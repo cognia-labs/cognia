@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react"
 import type { Meta, StoryObj } from "@storybook/nextjs"
 import { fn } from "storybook/test"
 
@@ -29,7 +30,7 @@ const meta = {
 } satisfies Meta<typeof TaskForm>
 
 export default meta
-type Story = StoryObj<typeof meta>
+type Story = StoryObj<Omit<ComponentProps<typeof TaskForm>, "onSubmit" | "onCancel">>
 
 // Fresh create form — defaults to a chat task with the structured payload
 // editor and shows the "Quick Create from Template" affordance.
@@ -49,6 +50,7 @@ export const CreateWorkflowJson: Story = {
 // Edit mode — a named task hides the template picker and prefills the form.
 export const EditCronTask: Story = {
   args: {
+    editing: true,
     initialValues: {
       name: "Daily standup digest",
       description: "Summarize overnight activity and post a digest.",

@@ -64,9 +64,10 @@ describe("Agenda", () => {
   it("collapses a dense task into one row per day with its fire count", () => {
     const agenda = buildAgenda([item("fast", now + 5 * 60_000, 5 * 60_000)], { now, days: 1 })
     render(<Agenda agenda={agenda} windowDays={1} now={now} onSelectItem={jest.fn()} />)
-    // A one-day window from 09:00 spans two calendar days: one row each.
+    // Density and rows cover the same local calendar dates.
     const rows = screen.getAllByTestId("agenda-occurrence")
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveAttribute("data-count", "179")
     expect(Number(rows[0].dataset.count)).toBeGreaterThan(100)
     expect(rows[0]).toHaveTextContent(`×${rows[0].dataset.count}`)
     expect(rows[0]).toHaveTextContent(/until/)
@@ -106,4 +107,17 @@ describe("densityClass", () => {
     expect(densityClass(0, 4)).toBe("bg-muted")
     expect(densityClass(0, 0)).toBe("bg-muted")
   })
+})
+
+it("labels partial density and never presents it as an exact count", () => {
+  const now = new Date(2026, 8, 13, 9).getTime()
+  render(
+    <Agenda
+      agenda={buildAgenda([item("sample", now + HOUR, HOUR)], { now, days: 1, maxPerTask: 1 })}
+      windowDays={1}
+      now={now}
+      onSelectItem={jest.fn()}
+    />
+  )
+  expect(screen.getByRole("status")).toHaveTextContent(/at least/i)
 })

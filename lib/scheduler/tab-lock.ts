@@ -6,12 +6,17 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { hasBrowserWindow, hostLockManager } from "@/lib/locks/ownership-claims"
 
 const log = loggers.scheduler
 
 const CHANNEL_NAME = "cognia-scheduler-leader"
 const LOCK_NAME = "cognia-scheduler-leader-lock"
 const HEARTBEAT_KEY = "cognia-scheduler-leader-heartbeat"
+export function executionChannelName(scope: string): string {
+  return `cognia-scheduler-executions:${scope}`
+}
+
 const HEARTBEAT_INTERVAL = 2000 // 2 seconds
 const HEARTBEAT_TIMEOUT = 5000 // 5 seconds — leader considered dead if no heartbeat
 
@@ -21,6 +26,7 @@ interface TabLeaderState {
   isLeader: boolean
   tabId: string
   listeners: Set<LeaderChangeCallback>
+  heartbeatKey: string
   heartbeatTimer: ReturnType<typeof setInterval> | null
   channel: BroadcastChannel | null
   lockAbortController: AbortController | null
@@ -33,24 +39,11 @@ const state: TabLeaderState = {
   isLeader: false,
   tabId,
   listeners: new Set(),
+  heartbeatKey: HEARTBEAT_KEY,
   heartbeatTimer: null,
   channel: null,
   lockAbortController: null,
   storageHandler: null,
-}
-
-/**
- * True only for a real browser window with the DOM event surface. The headless
- * brain assigns `globalThis.window = globalThis` (fake-indexeddb shim), which
- * has no `addEventListener` — treating that as a browser tab used to throw
- * from the heartbeat fallback and abort scheduler initialization.
- */
-function hasBrowserWindow(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof (window as { addEventListener?: unknown }).addEventListener === "function" &&
-    typeof document !== "undefined"
-  )
 }
 
 function setLeader(value: boolean): void {
@@ -69,7 +62,9 @@ function setLeader(value: boolean): void {
 /**
  * Start leader election using Web Locks API (preferred) or heartbeat fallback.
  */
-export async function startLeaderElection(): Promise<void> {
+export async function startLeaderElection(scope = ""): Promise<void> {
+  const suffix = scope ? `:${scope}` : ""
+  state.heartbeatKey = HEARTBEAT_KEY + suffix
   if (!hasBrowserWindow()) {
     // SSR / Node (the headless Node backend installs a bare `globalThis` window shim
     // without the DOM event surface) — a single process, always leader.
@@ -79,8 +74,10 @@ export async function startLeaderElection(): Promise<void> {
 
   // Set up BroadcastChannel for cross-tab communication
   try {
-    state.channel = new BroadcastChannel(CHANNEL_NAME)
-    state.channel.onmessage = (event) => {
+    const channel = new BroadcastChannel(CHANNEL_NAME + suffix)
+    state.channel = channel
+    channel.onmessage = (event) => {
+      if (state.channel !== channel) return
       if (event.data?.type === "leader-claimed" && event.data?.tabId !== tabId) {
         setLeader(false)
       }
@@ -96,9 +93,8 @@ export async function startLeaderElection(): Promise<void> {
     log.warn("[TabLock] BroadcastChannel not available")
   }
 
-  // Try Web Locks API first (Chrome 69+, Firefox 96+, Safari 15.4+)
-  if ("locks" in navigator) {
-    startWebLocksElection()
+  if (hostLockManager()) {
+    startWebLocksElection(LOCK_NAME + suffix)
   } else {
     startHeartbeatElection()
   }
@@ -108,29 +104,22 @@ export async function startLeaderElection(): Promise<void> {
  * Web Locks API — acquires an exclusive lock. Only one tab holds it at a time.
  * When the tab closes or crashes, the lock is automatically released.
  */
-function startWebLocksElection(): void {
-  state.lockAbortController = new AbortController()
-
+function startWebLocksElection(lockName: string): void {
+  const controller = new AbortController()
+  state.lockAbortController = controller
+  const { signal } = controller
   navigator.locks
-    .request(LOCK_NAME, { signal: state.lockAbortController.signal }, async () => {
-      // We acquired the lock — we are the leader
+    .request(lockName, { signal }, () => {
+      if (signal.aborted) return
+      const hold = new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      )
       setLeader(true)
       broadcastLeaderClaimed()
-
-      // Hold the lock until the tab closes or stopLeaderElection is called
-      return new Promise<void>((resolve) => {
-        // This promise resolves only when we want to release the lock
-        const checkAbort = () => {
-          if (state.lockAbortController?.signal.aborted) {
-            resolve()
-          }
-        }
-        state.lockAbortController?.signal.addEventListener("abort", checkAbort)
-      })
+      return hold
     })
     .catch((err) => {
-      // AbortError is expected when we stop the election
-      if (err instanceof DOMException && err.name === "AbortError") return
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return
       log.warn("[TabLock] Web Locks election error, falling back to heartbeat", {
         error: String(err),
       })
@@ -145,13 +134,13 @@ function startWebLocksElection(): void {
 function startHeartbeatElection(): void {
   const tryClaimLeadership = () => {
     try {
-      const raw = localStorage.getItem(HEARTBEAT_KEY)
+      const raw = localStorage.getItem(state.heartbeatKey)
       if (raw) {
         const data = JSON.parse(raw) as { tabId: string; timestamp: number }
         const age = Date.now() - data.timestamp
 
         if (data.tabId === tabId) {
-          // We are already the leader — refresh heartbeat
+          setLeader(true)
           writeHeartbeat()
           return
         }
@@ -184,7 +173,7 @@ function startHeartbeatElection(): void {
 
   // Listen for storage events from other tabs
   state.storageHandler = (event: StorageEvent) => {
-    if (event.key === HEARTBEAT_KEY && event.newValue) {
+    if (event.key === state.heartbeatKey && event.newValue) {
       try {
         const data = JSON.parse(event.newValue) as { tabId: string; timestamp: number }
         if (data.tabId !== tabId) {
@@ -202,7 +191,7 @@ function startHeartbeatElection(): void {
 
 function writeHeartbeat(): void {
   try {
-    localStorage.setItem(HEARTBEAT_KEY, JSON.stringify({ tabId, timestamp: Date.now() }))
+    localStorage.setItem(state.heartbeatKey, JSON.stringify({ tabId, timestamp: Date.now() }))
   } catch {
     /* quota exceeded — ignore */
   }
@@ -234,11 +223,11 @@ export function stopLeaderElection(): void {
 
   // Clean up localStorage
   try {
-    const raw = localStorage.getItem(HEARTBEAT_KEY)
+    const raw = localStorage.getItem(state.heartbeatKey)
     if (raw) {
       const data = JSON.parse(raw) as { tabId: string }
       if (data.tabId === tabId) {
-        localStorage.removeItem(HEARTBEAT_KEY)
+        localStorage.removeItem(state.heartbeatKey)
       }
     }
   } catch {

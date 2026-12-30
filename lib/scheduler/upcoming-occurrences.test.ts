@@ -1,12 +1,51 @@
+import { buildAgenda } from "./agenda"
+import { getNextCronTimes } from "./cron-parser"
 import {
   computeUnifiedOccurrences,
   countOccurrencesByDay,
   dayKey,
   groupOccurrencesByDay,
   groupOccurrencesByTask,
+  projectTaskFireTimes,
   projectTriggerFireTimes,
+  scheduleProjection,
   type Occurrence,
 } from "./upcoming-occurrences"
+
+it("T066 gives the editor and task readers the same cursor, deadline and run budget", () => {
+  const from = new Date("2030-04-20T06:00:00Z")
+  const task = {
+    trigger: { type: "interval" as const, intervalMs: 60_000 },
+    nextRunAt: new Date(+from + 90_000),
+    endAt: new Date(+from + 210_000),
+    config: { maxRuns: 3 },
+    runCount: 1,
+  }
+  expect(projectTaskFireTimes(task, 10, from)).toEqual([task.nextRunAt, new Date(+from + 150_000)])
+  expect(projectTaskFireTimes({ ...task, runCount: 2 }, 10, from)).toEqual([task.nextRunAt])
+  expect(projectTaskFireTimes({ ...task, runCount: 3 }, 10, from)).toEqual([])
+})
+
+it.each([
+  ["2030-03-10T05:00:00Z", "2030-03-11T04:00:00Z", 690],
+  ["2030-11-03T04:00:00Z", "2030-11-04T05:00:00Z", 750],
+] as const)(
+  "counts a two-minute cron on a New York clock change from %s until %s",
+  (from, until, count) => {
+    const start = Date.parse(from)
+    const stop = Date.parse(until)
+    const day = scheduleProjection(
+      { type: "cron", cron: "*/2 * * * *", timezone: "America/New_York", nextRunAtMs: start },
+      start,
+      stop,
+      10000
+    )
+    expect(day.count).toBe(count)
+    expect(day.sequences).toHaveLength(count / 30)
+    const last = day.sequences.at(-1)!
+    expect(last.first + last.step * (last.count - 1)).toBe(stop - 120000)
+  }
+)
 
 describe("dayKey", () => {
   it("formats a local YYYY-MM-DD key", () => {
@@ -130,6 +169,105 @@ describe("computeUnifiedOccurrences", () => {
     } as import("@/types/scheduler/unified").UnifiedScheduledItem
   }
 
+  it.each([
+    [2, 8],
+    [10, 1],
+  ])("uses local calendar days across transition %i/%i", (month, day) => {
+    const from = new Date(2026, month, day, 0)
+    const end = new Date(2026, month, day + 1, 0)
+    const rows = computeUnifiedOccurrences([unified({ sourceId: "hourly" })], { from, days: 1 })
+    expect(rows).toHaveLength((end.getTime() - from.getTime()) / 3600000 - 1)
+  })
+  it("does not resurrect a skipped cron or project past the deadline and remaining budget", () => {
+    const first = Date.parse("2026-03-03T09:00:00Z")
+    const triggerSummary = { type: "cron" as const, cron: "0 9 * * *", timezone: "UTC" }
+    const project = (
+      extra: Partial<typeof triggerSummary> & { endAtMs?: number; remainingRuns?: number }
+    ) =>
+      computeUnifiedOccurrences(
+        [
+          unified({
+            sourceId: "cron",
+            nextRunAt: first,
+            triggerSummary: { ...triggerSummary, ...extra },
+          }),
+        ],
+        { from, days: 14 }
+      ).map((x) => x.date.getTime())
+    expect(project({ remainingRuns: 1 })).toEqual([first])
+    expect(project({ endAtMs: first + 86_400_000 })).toEqual([first])
+    expect(project({ remainingRuns: 0 })).toEqual([])
+    expect(project({ endAtMs: first })).toEqual([])
+  })
+
+  it.each([
+    ["30 2 * * *", "America/New_York", "2026-03-08T06:12:00Z", "2026-03-08T07:30:00Z"],
+    ["0,30 2 * * *", "America/New_York", "2026-03-08T06:44:00Z", "2026-03-08T07:00:00Z"],
+    ["15 2 * * *", "Australia/Lord_Howe", "2026-10-03T15:17:00Z", "2026-10-03T15:45:00Z"],
+    ["30 1 * * *", "America/New_York", "2026-11-01T06:02:00Z", "2026-11-01T06:30:00Z"],
+  ])("keeps the engine cursor and budget for %s in %s starting %s", (cron, timezone, at, first) => {
+    const from = new Date(at)
+    const expected = getNextCronTimes(cron, 3, from, timezone)
+    const nextRunAt = new Date(first)
+    expect(expected[0]).toEqual(nextRunAt)
+    const trigger = { type: "cron" as const, cronExpression: cron, timezone }
+    const task = unified({
+      sourceId: "clock-change",
+      nextRunAt: +nextRunAt,
+      triggerSummary: { type: "cron", cron, timezone, remainingRuns: 3 },
+    })
+    for (const start of [from, nextRunAt]) {
+      const agenda = buildAgenda([task], { now: +start, days: 5 })
+      expect(agenda.totalCount).toBe(3)
+      expect(agenda.occurrences.map((run) => run.date)).toEqual(expected)
+      expect(projectTriggerFireTimes(trigger, 3, { from: start, nextRunAt })).toEqual(expected)
+      expect(projectTriggerFireTimes(trigger, 1, { from: start, nextRunAt })).toEqual([nextRunAt])
+    }
+    const expired = { from, nextRunAt, endAtMs: +nextRunAt }
+    expect(projectTriggerFireTimes(trigger, 3, expired)).toEqual([])
+  })
+
+  it("does not restore a clock-shifted cursor that was excluded or replaced", () => {
+    const from = new Date("2026-03-08T06:12:00Z")
+    const nextRunAt = new Date("2026-03-08T07:30:00Z")
+    const following = new Date("2026-03-09T06:30:00Z")
+    const trigger = {
+      type: "cron" as const,
+      cronExpression: "30 2 * * *",
+      timezone: "America/New_York",
+    }
+    const skipped = { ...trigger, excludedDates: ["2026-03-08"] }
+    expect(projectTriggerFireTimes(skipped, 1, { from, nextRunAt })).toEqual([following])
+    const runAt = new Date("2026-03-08T07:00:00Z")
+    const moved = { ...trigger, nextRunOverride: { runAt, replacesSlot: nextRunAt } }
+    expect(projectTriggerFireTimes(moved, 2, { from, nextRunAt: runAt })).toEqual([
+      runAt,
+      following,
+    ])
+  })
+
+  it("treats a late moved slot as next and resumes on the original interval grid", () => {
+    const at = from.getTime()
+    const override = at + 175000
+    const projected = computeUnifiedOccurrences(
+      [
+        unified({
+          sourceId: "override",
+          nextRunAt: override,
+          triggerSummary: {
+            type: "interval",
+            intervalMs: 60000,
+            replacesSlotMs: at + 60000,
+            nextRunOverrideMs: override,
+            remainingRuns: 3,
+          },
+        }),
+      ],
+      { from, days: 1 }
+    )
+    expect(projected.map((x) => x.date.getTime() - at)).toEqual([175000, 180000, 240000])
+  })
+
   it("projects every source, not just app items", () => {
     const occ = computeUnifiedOccurrences(
       [
@@ -221,6 +359,20 @@ describe("computeUnifiedOccurrences", () => {
     expect(occ[0].kind).toBe("system")
   })
 
+  it("T066 never extends an empty or explicitly bounded calendar to a distant cursor", () => {
+    const nextRunAt = Date.parse("2030-09-26T08:00:00Z")
+    const item = unified({
+      sourceId: "far",
+      nextRunAt,
+      triggerSummary: { type: "once", runAtMs: nextRunAt },
+    })
+    expect(computeUnifiedOccurrences([item], { from, days: 366 })).toEqual([])
+    expect(computeUnifiedOccurrences([item], { from: new Date(nextRunAt), days: 0 })).toEqual([])
+    expect(computeUnifiedOccurrences([item], { from: new Date(nextRunAt), days: 1 })).toHaveLength(
+      1
+    )
+  })
+
   it("drops an unexpandable item whose next run is outside the window", () => {
     const occ = computeUnifiedOccurrences(
       [
@@ -299,6 +451,15 @@ describe("projectTriggerFireTimes", () => {
     expect(dates.map((date) => date.toISOString())).toEqual(["2026-09-29T00:00:00.000Z"])
   })
 
+  it("uses the engine interval anchor until a next cursor is known", () => {
+    const trigger = { type: "interval" as const, intervalMs: 60000 }
+    const intervalAnchorMs = from.getTime() - 85000
+    const times = projectTriggerFireTimes(trigger, 2, { from, intervalAnchorMs })
+    expect(times.map((time) => time.getTime() - from.getTime())).toEqual([35000, 95000])
+    expect(
+      projectTriggerFireTimes(trigger, 1, { from, intervalAnchorMs: from.getTime() + 17000 })
+    ).toEqual([new Date(from.getTime() + 77000)])
+  })
   it("lists the next cron fires in the trigger's own zone", () => {
     const dates = projectTriggerFireTimes(
       { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
@@ -324,6 +485,72 @@ describe("projectTriggerFireTimes", () => {
     ])
   })
 
+  it("T066 previews distant one-offs, intervals and overrides", () => {
+    const runAt = new Date("2030-09-26T08:00:00Z")
+    const once = { type: "once" as const, runAt }
+    expect(projectTriggerFireTimes(once, 3, { from })).toEqual([runAt])
+    expect(projectTriggerFireTimes(once, 3, { from, nextRunAt: runAt })).toEqual([runAt])
+    expect(projectTriggerFireTimes(once, 3, { from, endAtMs: +runAt })).toEqual([])
+    expect(projectTriggerFireTimes(once, 3, { from, remainingRuns: 0 })).toEqual([])
+    const intervalMs = 700 * 86_400_000
+    const interval = { type: "interval" as const, intervalMs }
+    expect(projectTriggerFireTimes(interval, 2, { from })).toEqual([
+      new Date(+from + intervalMs),
+      new Date(+from + 2 * intervalMs),
+    ])
+    expect(
+      projectTriggerFireTimes({ ...interval, nextRunOverride: { runAt } }, 1, { from })
+    ).toEqual([runAt])
+  })
+
+  it("T066 stops at the last representable interval without losing the final valid instant", () => {
+    const intervalMs = 4_000_000_000_000_000
+    const dates = projectTriggerFireTimes({ type: "interval", intervalMs }, 3, { from })
+    expect(dates).toEqual([new Date(+from + intervalMs), new Date(+from + 2 * intervalMs)])
+    const last = new Date(8_640_000_000_000_000)
+    expect(
+      projectTriggerFireTimes({ type: "interval", intervalMs: 60_000 }, 2, {
+        from: new Date(+last - 60_000),
+      })
+    ).toEqual([last])
+  })
+
+  it("T066 stops an interval with exclusions at the last representable local date", () => {
+    const last = new Date(8_640_000_000_000_000)
+    const intervalMs = 60_000
+    const trigger = {
+      type: "interval" as const,
+      timezone: "America/New_York",
+      excludedDates: ["2030-04-20"],
+      intervalMs,
+    }
+    expect(projectTriggerFireTimes(trigger, 3, { from: new Date(+last - 2 * intervalMs) })).toEqual(
+      [new Date(+last - intervalMs), last]
+    )
+  })
+
+  it.each([0, -1, 0.5, NaN, Infinity])("T066 rejects invalid preview count %s", (count) => {
+    expect(
+      projectTriggerFireTimes({ type: "interval", intervalMs: 60_000 }, count, { from })
+    ).toEqual([])
+  })
+
+  it("T066 finds sparse valid dates after a timezone exclusion and stops on impossible dates", () => {
+    const leap = {
+      type: "cron" as const,
+      cronExpression: "0 23 29 2 *",
+      timezone: "America/New_York",
+      excludedDates: ["2028-02-29"],
+    }
+    expect(projectTriggerFireTimes(leap, 1, { from })).toEqual([new Date("2032-03-01T04:00:00Z")])
+    expect(projectTriggerFireTimes({ ...leap, cronExpression: "0 9 31 2 *" }, 3, { from })).toEqual(
+      []
+    )
+    expect(
+      projectTriggerFireTimes(leap, 1, { from, endAtMs: Date.parse("2030-01-01T00:00:00Z") })
+    ).toEqual([])
+  })
+
   it("returns a one-off only while it is still ahead", () => {
     const runAt = new Date("2026-09-26T08:00:00Z")
     expect(projectTriggerFireTimes({ type: "once", runAt }, 3, { from })).toEqual([runAt])
@@ -343,4 +570,14 @@ describe("projectTriggerFireTimes", () => {
     )
     expect(projectTriggerFireTimes({ type: "interval", intervalMs: 1000 }, 0, { from })).toEqual([])
   })
+})
+
+it("T066 resumes a displaced interval on its existing phase after an unpaired override", () => {
+  const createdAt = new Date("2030-04-20T10:00:00Z")
+  const runAt = new Date("2030-04-20T11:30:00Z")
+  const trigger = { type: "interval" as const, intervalMs: 3_600_000, nextRunOverride: { runAt } }
+  expect(projectTaskFireTimes({ trigger, createdAt, nextRunAt: runAt }, 2, createdAt)).toEqual([
+    runAt,
+    new Date("2030-04-20T12:00:00Z"),
+  ])
 })

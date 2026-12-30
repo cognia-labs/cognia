@@ -62,6 +62,28 @@ function sshBindingOf(context: unknown): SessionSshWorkspaceBinding | null {
   return binding?.kind === "ssh" ? binding : null
 }
 
+function scheduledSessionId(payload: Readonly<Record<string, unknown>>): string | undefined {
+  return typeof payload.sessionId === "string" && payload.sessionId.trim()
+    ? payload.sessionId
+    : undefined
+}
+
+function sshTarget(context: unknown, sessionId?: string): SshWorkspaceScheduleTarget | null {
+  const binding = sshBindingOf(context)
+  return binding ? { binding, ...(sessionId ? { sessionId } : {}) } : null
+}
+
+export function assertResolvedScheduleTargetRunsUnattended(
+  payload: Readonly<Record<string, unknown>> | null | undefined,
+  sessionContext?: SessionExecutionContext | null
+): void {
+  if (!payload) return
+  const sessionId = scheduledSessionId(payload)
+  const target =
+    sshTarget(payload.executionContext, sessionId) ?? sshTarget(sessionContext, sessionId)
+  if (target) throw sshWorkspaceScheduleError(target)
+}
+
 /**
  * The lightweight SSH workspace `payload` would run in, or `null`. The
  * payload's own execution context is read first, as the executor reads it.
@@ -71,21 +93,16 @@ export async function sshWorkspaceScheduleTarget(
   deps: SshWorkspaceScheduleDeps = {}
 ): Promise<SshWorkspaceScheduleTarget | null> {
   if (!payload) return null
-  const sessionId =
-    typeof payload.sessionId === "string" && payload.sessionId.trim()
-      ? payload.sessionId
-      : undefined
-  const own = sshBindingOf(payload.executionContext)
-  if (own) return { binding: own, ...(sessionId ? { sessionId } : {}) }
-  if (!sessionId) return null
+  const sessionId = scheduledSessionId(payload)
+  const own = sshTarget(payload.executionContext, sessionId)
+  if (own || !sessionId) return own
   const lookup = deps.sessionContext ?? defaultSessionContext
   const { value: context } = await withTimeoutOrFallback(
     () => lookup(sessionId),
     "ssh-workspace-schedule-target",
     { timeoutMs: deps.timeoutMs ?? SSH_TARGET_LOOKUP_TIMEOUT_MS, fallback: null }
   )
-  const named = sshBindingOf(context)
-  return named ? { binding: named, sessionId } : null
+  return sshTarget(context, sessionId)
 }
 
 /** The refusal of a task that would run in `target`. */

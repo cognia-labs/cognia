@@ -25,6 +25,7 @@ import {
   type TaskTemplate,
   type TaskTemplateCategory,
 } from "@/lib/scheduler/task-templates"
+import { useSchedulerHostTarget } from "@/hooks/scheduler/use-scheduler-host-target"
 import type { CreateScheduledTaskInput } from "@/types/scheduler"
 
 interface TaskTemplateGalleryProps {
@@ -42,6 +43,7 @@ export function TaskTemplateGallery({
 }: TaskTemplateGalleryProps) {
   const t = useTranslations("scheduler")
   const locale = useLocale()
+  const { target } = useSchedulerHostTarget()
   const isZh = locale === "zh-CN" || locale === "zh"
   const [category, setCategory] = useState<"all" | TaskTemplateCategory>("all")
 
@@ -52,7 +54,9 @@ export function TaskTemplateGallery({
 
   const handleSelect = (template: TaskTemplate) => {
     const input = template.getInput()
-    onSelect(input)
+    onSelect(
+      isZh ? { ...input, name: template.nameZh, description: template.descriptionZh } : input
+    )
     onOpenChange(false)
   }
 
@@ -113,10 +117,18 @@ export function TaskTemplateGallery({
                       variant="outline"
                       size="sm"
                       className="mt-3 h-8 w-full text-xs transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
+                      disabled={
+                        template.taskType === "attachment-upload-cleanup" && target !== "local"
+                      }
                       onClick={() => handleSelect(template)}
                     >
                       {t("templateGallery.useTemplate") || "Use Template"}
                     </Button>
+                    {template.taskType === "attachment-upload-cleanup" && target !== "local" && (
+                      <p className="text-xs text-muted-foreground">
+                        {t("templateGallery.cleanupLocal")}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

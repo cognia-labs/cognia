@@ -57,6 +57,7 @@ import type {
   TaskExecutorResult,
 } from "@/types/scheduler"
 import { openWorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
+import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import {
   acquireWorkspaceBundle,
   getWorkspaceBundle,
@@ -77,6 +78,9 @@ import { scheduleAuthorization } from "../local-authorization"
 import { registerTaskPrewarmer } from "../prewarm"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import { isDeliveryUncertainError } from "../delivery-errors"
+import { createTaskStepRetry } from "../retry-policy"
+import { readRetryAttempts } from "../task-revision"
+import { schedulerDb } from "../scheduler-db"
 import { registerTaskExecutor, type TaskExecutor } from "../task-scheduler"
 import { BUILT_IN_EXECUTOR_TASK_TYPES, type BuiltInExecutorTaskType } from "../executor-owners"
 import { executePluginTask } from "./plugin-executor"
@@ -89,6 +93,7 @@ import { executeAgentTeamTask } from "./team-executor"
 import { executeGoalTask } from "./goal-executor"
 import { scheduledSessionAttribution } from "./session-attribution"
 import {
+  listAvailableTaskSkillIds,
   loadOwningWorkspace,
   missingOwningWorkspaceError,
   resolveScheduledWorkspaceTrust,
@@ -97,7 +102,8 @@ import {
 import { executePlanTask } from "./plan-executor"
 import { executeBotTask } from "./bot-executor"
 import { executeBackgroundCommandTask, executeMonitorTask } from "./background-job-executor"
-import { executeScript } from "../script-executor"
+import { executeInlineScript } from "../script-executor"
+import { normalizeInlineScriptPayload } from "../task-wire"
 import {
   sendPrompt,
   onClaudeMessage,
@@ -131,12 +137,11 @@ import {
   settleAgentTaskAttempt,
 } from "@/lib/db/agent-tasks"
 import { getSettings } from "@/lib/db/settings"
-import type { WorkspaceCapabilityScope } from "@/lib/db/workspace-capabilities"
+import { activeDatabaseSignal } from "@/lib/db/schema"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { appPresetCatalog } from "@/lib/agent/composition/app-preset-catalog"
 import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
 import { visiblePresets } from "@/lib/agent/composition/preset-catalog"
-import { listEnabledSkillsByIds } from "@/lib/db/skills"
 import { resolveCharacterById } from "@/lib/db/characters"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
@@ -147,6 +152,7 @@ import { executeOnExternalAgent, getExternalAgentManager } from "@/lib/ai/agent/
 import { isHeadlessHost } from "@/lib/platform/detect"
 import {
   ensureHostAgentPlacement,
+  placeDispatchedAgent,
   type HostAgentPlacement,
 } from "@/lib/sandbox/host-agent-placement"
 import { loggers } from "@cognia/logging"
@@ -173,17 +179,17 @@ async function openScheduledWritableBundle(
   task: ScheduledTask,
   execution: TaskExecution,
   sourceRoot: string,
-  agentKind: string,
+  agentKind: "scheduled-chat" | "scheduled-script" | "scheduled-external-agent",
   base: NonNullable<BeginTaskWorkspaceTurn["base"]> = { kind: "remoteDefault" },
   sessionId: string = task.id,
   // The run's cancel. Aborting it while the worktree is being created cancels
   // the checkout on the host (keyed by this task as its owner), which kills the
   // git it waits on instead of letting a cancelled run finish its checkout.
   signal?: AbortSignal,
-  // The execution run the turn runs as; the scheduler execution's id unless
-  // the turn is a child run (ADR-0264 §5).
-  executionRunId: string = execution.id
+  executionRunId?: string
 ) {
+  const turnId = execution.runRevision ?? execution.id
+  const origin = agentKind === "scheduled-chat" ? undefined : ({ kind: "local" } as const)
   const primaryLogicalRootId = "primary"
   // A scheduled run gets a fresh worktree with no `node_modules` every time it
   // fires. Whatever the workspace provisions its chat worktrees with applies
@@ -204,23 +210,29 @@ async function openScheduledWritableBundle(
       ],
       ...provisioning,
     },
-    signal ? { signal } : {}
+    { signal, origin }
   )
-  const lease = await openWorkspaceBundleTurnLease(bundle, primaryLogicalRootId, {
-    executorStopRequired:
-      agentKind === "scheduled-chat" || agentKind === "scheduled-external-agent",
-    taskId: `scheduled:${task.id}`,
-    sessionId,
-    runId: `scheduled:${execution.id}:${agentKind}`,
-    executionRunId,
-    turnId: execution.id,
-    attemptId: "a1",
-    surface: "scheduler",
-    agentId: "scheduler",
-    agentKind,
-    workspaceRoot: sourceRoot,
-    base,
-  })
+  signal?.throwIfAborted()
+  const lease = await openWorkspaceBundleTurnLease(
+    bundle,
+    primaryLogicalRootId,
+    {
+      executorStopRequired:
+        agentKind === "scheduled-chat" || agentKind === "scheduled-external-agent",
+      taskId: `scheduled:${task.id}`,
+      sessionId,
+      runId: `scheduled:${turnId}:${agentKind}`,
+      ...(executionRunId && { executionRunId }),
+      turnId,
+      attemptId: "a1",
+      surface: "scheduler",
+      agentId: "scheduler",
+      agentKind,
+      workspaceRoot: sourceRoot,
+      base,
+    },
+    origin
+  )
   if (!lease) throw new Error("Scheduled Registry Bundle Turn is unavailable")
   return lease
 }
@@ -473,13 +485,10 @@ async function resolveOrCreateSession(
  */
 async function assertTaskSkillAvailable(
   skillId: string,
-  capabilityScope: WorkspaceCapabilityScope
+  projectId: string | null
 ): Promise<string | null> {
-  const host = await listEnabledSkillsByIds([skillId], capabilityScope)
-  if (host.length > 0) return null
-  const { getSkill } = await import("@/lib/plugin/registries/skill-registry")
-  if (getSkill(skillId)) return null
-  return `Skill "${skillId}" is not enabled`
+  const available = await listAvailableTaskSkillIds([skillId], projectId)
+  return available.has(skillId) ? null : `Skill "${skillId}" is not enabled`
 }
 
 /**
@@ -770,13 +779,12 @@ async function runChatPrompt(
   // the authority for that session: an unbound task has no owning workspace.
   const sessionProjectId = sessionResult.created ? task.projectId : session.projectId
   const owningProjectId = payload.executionContext?.projectId ?? sessionProjectId ?? null
-  const capabilityScope: WorkspaceCapabilityScope = { projectId: owningProjectId }
   // Independent reads: the workspace load overlaps the skill check. The skill
   // verdict is still read first, so a missing skill fails the run exactly as
   // before, and the workspace load never throws (it degrades to Restricted).
   const owningRead = inFlight(loadOwningWorkspace(owningProjectId, { taskId: task.id }))
   if (options.skillId) {
-    const missingSkill = await assertTaskSkillAvailable(options.skillId, capabilityScope)
+    const missingSkill = await assertTaskSkillAvailable(options.skillId, owningProjectId)
     if (missingSkill) {
       recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
       return { success: false, error: missingSkill }
@@ -867,7 +875,7 @@ async function runChatPrompt(
     ? {
         taskId: executionContext.taskWorkspace.taskId,
         sessionId,
-        runId: `scheduled:${execution.id}`,
+        runId: `scheduled:${execution.runRevision ?? execution.id}`,
         agentId: "scheduler",
         agentKind: "scheduled-chat",
         workspaceRoot: boundWorkspaceRoot!,
@@ -1532,49 +1540,57 @@ async function executeSkillTask(
   })
 }
 
-async function executeScriptTask(
+function workspaceExecutor(
+  name: "script" | "external-agent task",
+  execute: (
+    task: ScheduledTask,
+    execution: TaskExecution,
+    signal: AbortSignal,
+    project: Project | null
+  ) => Promise<TaskExecutorResult>
+): TaskExecutor {
+  return async (task, execution, callerSignal) => {
+    const refused = assertTaskTypeSupportedOnHost(task.type)
+    if (refused) return refused
+    const aborted = {
+      success: false,
+      error:
+        name === "script" ? "Script execution aborted before start" : "External agent task aborted",
+    }
+    const signal = activeDatabaseSignal(callerSignal)
+    if (signal.aborted) return aborted
+    let project: Project | null = null
+    if (task.projectId) {
+      const context = { taskId: task.id }
+      const owning = await loadOwningWorkspace(task.projectId, context)
+      if (signal.aborted) return aborted
+      if (owning.missing)
+        return { success: false, error: missingOwningWorkspaceError(task.projectId) }
+      const trust = await resolveScheduledWorkspaceTrust(owning, context)
+      if (signal.aborted) return aborted
+      if (trust.restricted) {
+        return {
+          success: false,
+          error: `Scheduled ${name} refused: target workspace is restricted (untrusted).`,
+        }
+      }
+      project = owning.project
+    }
+    return execute(task, execution, signal, project)
+  }
+}
+
+const executeScriptTask = workspaceExecutor("script", runScheduledScript)
+const executeExternalAgentTask = workspaceExecutor("external-agent task", runScheduledExternalAgent)
+
+async function runScheduledScript(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
 ): Promise<ChatExecutionResult> {
-  const payload = task.payload as
-    | {
-        language?: string
-        code?: string
-        working_dir?: string
-        args?: string[]
-        env?: Record<string, string>
-        timeout_secs?: number
-        memory_mb?: number
-        use_sandbox?: boolean
-      }
-    | undefined
-
-  const refused = assertTaskTypeSupportedOnHost(task.type)
-  if (refused) return refused
-
-  if (!payload?.language || !payload.code) {
-    return { success: false, error: "script task requires `language` and `code` in payload" }
-  }
-
-  if (signal?.aborted) {
-    return { success: false, error: "Script execution aborted before start" }
-  }
-
-  // AGT08: enforce Workspace Trust before running a scheduled script against a project.
-  if (task.projectId) {
-    const [{ getAllProjects }, { isWorkspaceRestricted }] = await Promise.all([
-      import("@/lib/db/projects"),
-      import("@/lib/workspace/trust-gate"),
-    ])
-    const project = (await getAllProjects()).find((p) => p.id === task.projectId)
-    if (project && (await isWorkspaceRestricted(project))) {
-      return {
-        success: false,
-        error: "Scheduled script refused: target workspace is restricted (untrusted).",
-      }
-    }
-  }
+  const parsed = normalizeInlineScriptPayload(task.payload)
+  if (!parsed.ok) return { success: false, retryable: false, error: parsed.error }
+  const payload = parsed.payload
 
   const workspaceLease = payload.working_dir
     ? await openScheduledWritableBundle(
@@ -1587,19 +1603,14 @@ async function executeScriptTask(
         signal
       )
     : null
-  let result: Awaited<ReturnType<typeof executeScript>>
+  let result: Awaited<ReturnType<typeof executeInlineScript>>
   try {
-    result = await executeScript(
+    signal.throwIfAborted()
+    result = await executeInlineScript(
       {
-        type: "execute_script",
-        language: payload.language,
-        code: payload.code,
+        ...payload,
         working_dir: workspaceLease?.primaryAlias,
-        args: payload.args,
-        env: payload.env,
         timeout_secs: payload.timeout_secs ?? Math.floor((task.config.timeout || 300_000) / 1000),
-        memory_mb: payload.memory_mb,
-        use_sandbox: payload.use_sandbox,
       },
       { signal, taskId: task.id }
     )
@@ -1607,11 +1618,18 @@ async function executeScriptTask(
     await workspaceLease?.settle(signal.aborted ? "cancelled" : "failed").catch(() => undefined)
     throw error
   }
-  if (signal?.aborted) {
-    await workspaceLease?.settle("cancelled")
-    return { success: false, error: "Script execution was cancelled" }
+  const cancelled = signal.aborted || result.cancelled
+  const { success, error, ...output } = result
+  try {
+    await workspaceLease?.settle(cancelled ? "cancelled" : success ? "ready" : "failed")
+  } catch (settleError) {
+    return {
+      success: false,
+      output,
+      retryable: false,
+      error: settleError instanceof Error ? settleError.message : String(settleError),
+    }
   }
-  await workspaceLease?.settle(result.success ? "ready" : "failed")
 
   log.info("Scheduler script task complete", {
     taskId: task.id,
@@ -1620,25 +1638,22 @@ async function executeScriptTask(
   })
 
   return {
-    success: result.success,
-    output: {
-      exit_code: result.exit_code,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      duration_ms: result.duration_ms,
-    },
-    error: result.error,
+    success: !cancelled && success,
+    output,
+    error: signal.aborted ? "Script execution was cancelled" : error,
+    ...(result.timed_out && { terminalReason: "execution-timeout" as const }),
+    ...(cancelled || result.exit_unknown || result.timed_out || result.supervision_failed
+      ? { retryable: false }
+      : {}),
   }
 }
 
-async function executeExternalAgentTask(
+async function runScheduledExternalAgent(
   task: ScheduledTask,
   execution: TaskExecution,
-  signal: AbortSignal
+  signal: AbortSignal,
+  project: Project | null
 ): Promise<ChatExecutionResult> {
-  const refused = assertTaskTypeSupportedOnHost(task.type)
-  if (refused) return refused
-
   const payload = (task.payload ?? {}) as Partial<ExternalAgentTaskPayload>
   if (!payload.prompt || !payload.prompt.trim()) {
     return { success: false, error: "external-agent task requires `prompt` in payload" }
@@ -1647,21 +1662,23 @@ async function executeExternalAgentTask(
     return { success: false, error: "external-agent task requires `agentId` in payload" }
   }
 
-  if (signal?.aborted) {
-    return { success: false, error: "External agent task aborted" }
-  }
-
-  // AGT08: enforce Workspace Trust before running a scheduled external-agent task.
-  if (task.projectId) {
-    const [{ getAllProjects }, { isWorkspaceRestricted }] = await Promise.all([
-      import("@/lib/db/projects"),
-      import("@/lib/workspace/trust-gate"),
-    ])
-    const project = (await getAllProjects()).find((p) => p.id === task.projectId)
-    if (project && (await isWorkspaceRestricted(project))) {
+  const home = schedulerDb.pinned()
+  if (execution.retryAttempt > 0) {
+    const { attempts, complete } = await readRetryAttempts(home, execution, signal)
+    const confirmed = attempts.find((run) => run.output?.agentDispatched === true)
+    if (confirmed) {
       return {
         success: false,
-        error: "Scheduled external-agent task refused: target workspace is restricted (untrusted).",
+        retryable: false,
+        output: confirmed.output,
+        error: "The external agent already completed this run. Check its workspace capture.",
+      }
+    }
+    if (!complete || attempts.some((run) => run.terminalReason === "delivery-uncertain")) {
+      return {
+        success: false,
+        terminalReason: "delivery-uncertain",
+        error: "External agent dispatch could not be verified.",
       }
     }
   }
@@ -1688,12 +1705,10 @@ async function executeExternalAgentTask(
     // On an always-on Host a workspace whose folder is not here runs in a
     // clone of its repository (ADR-0224); one it cannot supply fails here.
     let cwd = payload.cwd
-    if (isHeadlessHost() && task.projectId) {
-      const [{ getDb }, { hostWorkingDirectory }] = await Promise.all([
-        import("@/lib/db/schema"),
-        import("@/lib/remote-host/code-supply/host-project-source"),
-      ])
-      const project = await getDb().projects.get(task.projectId)
+    if (isHeadlessHost() && project) {
+      const { hostWorkingDirectory } =
+        await import("@/lib/remote-host/code-supply/host-project-source")
+      signal.throwIfAborted()
       cwd = await hostWorkingDirectory({ cwd, project })
     }
     const manager = getExternalAgentManager()
@@ -1704,6 +1719,7 @@ async function executeExternalAgentTask(
         await import("@/lib/task-workspace/capture-support")
       captureAvailable = externalAgentWorkspaceCaptureSupport(registeredConfig).available
     }
+    signal.throwIfAborted()
     workspaceLease =
       cwd && captureAvailable
         ? await openScheduledWritableBundle(
@@ -1718,6 +1734,7 @@ async function executeExternalAgentTask(
         : null
     // The agent starts in the project's runtime environment (ADR-0224); a
     // refusal fails the run before anything starts.
+    signal.throwIfAborted()
     const workingDirectory = workspaceLease?.primaryAlias ?? cwd
     let placement: HostAgentPlacement | undefined
     if (isHeadlessHost()) {
@@ -1732,7 +1749,6 @@ async function executeExternalAgentTask(
       )
     } else {
       // F16: run non-chat external placement on Desktop hosts too.
-      const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
       placement = await placeDispatchedAgent(payload.agentId, workingDirectory, manager, {
         ...(task.projectId ? { projectId: task.projectId } : {}),
         ...(cwd ? { projectPath: cwd } : {}),
@@ -1756,34 +1772,15 @@ async function executeExternalAgentTask(
         await staleLease.settle("cancelled", executorStop).catch(() => undefined)
       }
     }
-    // Mint the Host executionRuns authority row before dispatching to
-    // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
-    // scheduled/service run instead of failing with `run_not_found`.
-    // Guard against colliding with an unrelated pre-existing row id.
-    const { startToolExecutionRun, finishToolExecutionRun } =
-      await import("@/lib/execution/acting-authority")
-    finishHostRun = finishToolExecutionRun
-    const existingCollision = await import("@/lib/db/schema")
-      .then(({ getDb }) => getDb().executionRuns.get(execution.id))
-      .catch(() => undefined)
-    const mintedRunId = existingCollision
-      ? `scheduled:${execution.id}:${crypto.randomUUID().slice(0, 8)}`
-      : execution.id
-    const hostRun = await startToolExecutionRun(undefined, {
-      runId: mintedRunId,
-      automation: "schedule",
-      scheduleAuthorization: scheduleAuthorization(task),
-      title: `Scheduled external agent: ${task.name}`,
-    })
-    hostRunId = hostRun.id
-
     // AGT08: clamp scheduled external-agent permissionMode against the Host's
     // configured settings ceiling so scheduled tasks cannot silently escalate
     // to bypassPermissions, and avoid passing local host paths when remotely placed.
-    const [{ getSettings }, { deriveExternalSessionPermission }] = await Promise.all([
-      import("@/lib/db/settings"),
-      import("@/lib/ai/agent/external/policy/permission-cascade"),
-    ])
+    const [{ startToolExecutionRun, finishToolExecutionRun }, { deriveExternalSessionPermission }] =
+      await Promise.all([
+        import("@/lib/execution/acting-authority"),
+        import("@/lib/ai/agent/external/policy/permission-cascade"),
+      ])
+    signal.throwIfAborted()
     const hostSettings = await getSettings().catch(() => undefined)
     const hostPermissionCeiling =
       hostSettings?.permissionMode && hostSettings.permissionMode !== "auto"
@@ -1799,6 +1796,19 @@ async function executeExternalAgentTask(
       ? undefined
       : (workspaceLease?.primaryAlias ?? cwd)
 
+    signal.throwIfAborted()
+    const hostRun = await startToolExecutionRun(undefined, {
+      runId: execution.id,
+      automation: "schedule",
+      scheduleAuthorization: scheduleAuthorization(task),
+      title: `Scheduled external agent: ${task.name}`,
+    })
+    hostRunId = hostRun.id
+    finishHostRun = finishToolExecutionRun
+    signal.throwIfAborted()
+    if (workspaceLease) {
+      useTaskWorkspaceStore.getState().bindExecutionRun(workspaceLease.run.runId, hostRun.id)
+    }
     dispatched = true
     const result = await executeOnExternalAgent(
       payload.prompt,
@@ -1883,13 +1893,26 @@ async function executeExternalAgentTask(
       duration: result.duration,
       tokenUsage: result.tokenUsage,
       toolCalls: result.toolCalls,
+      ...(result.success ? { agentDispatched: true } : {}),
     }
     if (workspaceLease) {
       const lease = workspaceLease
-      const settle = () => lease.settle(result.success ? "ready" : "failed", executorStop)
       try {
-        // The agent's work is done: only the capture is tried again.
-        await settle().catch(settle)
+        if (result.success) {
+          output.workspaceCapture = "pending"
+          await home.checkpointExecution(execution, output).catch((error: unknown) => {
+            log.error("Could not persist external-agent result before workspace capture", {
+              taskId: task.id,
+              executionId: execution.id,
+              error,
+            })
+          })
+          const retry = createTaskStepRetry(task.config, execution.retryAttempt, signal)
+          await retry(() => lease.settle("ready", executorStop))
+          output.workspaceCapture = "ready"
+        } else {
+          await lease.settle("failed", executorStop)
+        }
       } catch (settleErr) {
         log.error("Scheduled external agent workspace settle failed", {
           taskId: task.id,
@@ -1897,13 +1920,13 @@ async function executeExternalAgentTask(
           error: settleErr instanceof Error ? settleErr.message : String(settleErr),
         })
         if (result.success) {
-          // Flip Host executionRuns outcome to failed when workspace capture fails.
-          hostRunOutcome = true
+          hostRunOutcome = signal.aborted ? "cancelled" : true
+          if (signal.aborted) await lease.settle("cancelled", executorStop).catch(() => undefined)
           return {
             success: false,
             // Another attempt would send the prompt to the agent a second time.
             retryable: false,
-            output,
+            output: { ...output, workspaceCapture: "failed" },
             error: `Workspace changes could not be settled: ${
               settleErr instanceof Error ? settleErr.message : String(settleErr)
             }`,
@@ -1949,10 +1972,12 @@ async function executeExternalAgentTask(
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),
-      ...(isDeliveryUncertainError(err) ? { terminalReason: "delivery-uncertain" as const } : {}),
+      ...(dispatched || isDeliveryUncertainError(err)
+        ? { terminalReason: "delivery-uncertain" as const }
+        : {}),
     }
   } finally {
-    if (hostRunId && finishHostRun) {
+    if (hostRunId && finishHostRun && home.isActive()) {
       await finishHostRun(hostRunId, hostRunOutcome).catch(() => undefined)
     }
   }
@@ -2000,6 +2025,11 @@ const BUILT_IN_EXECUTORS = {
   monitor: executeMonitorTask,
   plugin: executePluginTask,
   backup: executeBackupTask,
+  "attachment-upload-cleanup": async (_task, _execution, signal) => {
+    const { sweepAttachmentUploads } = await import("@/lib/db/session-attachment-uploads")
+    const deletedCount = await sweepAttachmentUploads(Date.now(), signal)
+    return { success: true, output: { deletedCount } }
+  },
   custom: executeCustomTask,
   "external-agent": executeExternalAgentTask,
   twin: executeTwinTask,

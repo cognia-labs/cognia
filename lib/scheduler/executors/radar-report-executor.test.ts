@@ -91,6 +91,13 @@ describe("executeRadarReportTask", () => {
   })
 })
 
+it("forwards retry channels to the stored report and all-clear notices", async () => {
+  await resendRadarNotice({ id: "e1", taskId: "t1", output: { reportId: "r1" } }, ["desktop"])
+  expect(mockNotice).toHaveBeenCalledWith("r1", "t1", ["desktop"])
+  await resendRadarNotice({ id: "e2", taskId: "t1", output: { reason: "all-clear" } }, ["toast"])
+  expect(mockAllClear).toHaveBeenCalledWith("e2", "t1", ["toast"])
+})
+
 it("sends the notice of the report a run made again, and nothing for a run that made none", async () => {
   await expect(
     resendRadarNotice({ taskId: "t1", output: { reportId: "r1" } } as unknown as TaskExecution)

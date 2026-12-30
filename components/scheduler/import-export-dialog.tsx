@@ -4,7 +4,10 @@
  * Import/Export Dialogs for scheduler tasks
  */
 
-import { useState, useRef, useCallback } from "react"
+import { useState, useEffect, useCallback } from "react"
+import { isUnsupportedSchedulerAction } from "@/lib/scheduler/scheduler-host-target"
+import { SchedulerApprovalCancelledError } from "@/lib/scheduler/errors"
+import { taskImportIssues } from "@/lib/scheduler/task-import"
 import { useTranslations } from "next-intl"
 import { Download, Upload, AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -21,7 +24,9 @@ import {
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { toast } from "sonner"
-import { useScheduler } from "@/hooks/scheduler"
+import { downloadFile } from "@/lib/files/download"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { useSchedulerStore, type TaskImportPreview } from "@/stores/scheduler/scheduler-store"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
@@ -34,27 +39,24 @@ interface ExportTasksDialogProps {
 
 export function ExportTasksDialog({ open, onOpenChange, selectedTaskIds }: ExportTasksDialogProps) {
   const t = useTranslations("scheduler")
-  const { exportTasks } = useScheduler()
+  const exportTasks = useSchedulerStore((state) => state.exportTasks)
   const [scope, setScope] = useState<"all" | "selected">("all")
   const [isExporting, setIsExporting] = useState(false)
 
-  const hasSelection = selectedTaskIds && selectedTaskIds.size > 0
+  const hasSelection = Boolean(selectedTaskIds?.size)
 
   const handleExport = useCallback(async () => {
     setIsExporting(true)
     try {
-      const taskIds =
-        scope === "selected" && hasSelection ? Array.from(selectedTaskIds!) : undefined
-      const data = await exportTasks(taskIds)
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = `cognia-scheduler-export-${new Date().toISOString().slice(0, 10)}.json`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      const taskIds = scope === "selected" ? Array.from(selectedTaskIds!) : undefined
+      const json = await exportTasks(taskIds)
+      const outcome = await downloadFile(
+        `cognia-scheduler-export-${new Date().toISOString().slice(0, 10)}.json`,
+        json,
+        "application/json"
+      )
+      if (outcome.kind === "cancelled") return
+      if (outcome.kind === "error") throw new Error(outcome.message)
       log.info("Tasks exported", { scope, selectedCount: taskIds?.length ?? "all" })
       toast.success(t("exportSuccess"))
       onOpenChange(false)
@@ -65,7 +67,7 @@ export function ExportTasksDialog({ open, onOpenChange, selectedTaskIds }: Expor
     } finally {
       setIsExporting(false)
     }
-  }, [scope, hasSelection, selectedTaskIds, exportTasks, onOpenChange, t])
+  }, [scope, selectedTaskIds, exportTasks, onOpenChange, t])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -73,26 +75,23 @@ export function ExportTasksDialog({ open, onOpenChange, selectedTaskIds }: Expor
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Download className="h-4 w-4" />
-            {t("importExport.exportTitle") || "Export Tasks"}
+            {t("importExport.exportTitle")}
           </DialogTitle>
-          <DialogDescription>
-            {t("importExport.exportDescription") || "Download your scheduled tasks as a JSON file"}
-          </DialogDescription>
+          <DialogDescription>{t("importExport.exportDescription")}</DialogDescription>
         </DialogHeader>
 
         <RadioGroup value={scope} onValueChange={(v) => setScope(v as "all" | "selected")}>
           <div className="flex items-center space-x-2">
             <RadioGroupItem value="all" id="export-all" />
             <Label htmlFor="export-all" className="text-sm">
-              {t("importExport.exportAll") || "Export all tasks"}
+              {t("importExport.exportAll")}
             </Label>
           </div>
           {hasSelection && (
             <div className="flex items-center space-x-2">
               <RadioGroupItem value="selected" id="export-selected" />
               <Label htmlFor="export-selected" className="text-sm">
-                {t("importExport.exportSelected", { count: selectedTaskIds!.size }) ||
-                  `Export selected (${selectedTaskIds!.size})`}
+                {t("importExport.exportSelected", { count: selectedTaskIds!.size })}
               </Label>
             </div>
           )}
@@ -100,11 +99,15 @@ export function ExportTasksDialog({ open, onOpenChange, selectedTaskIds }: Expor
 
         <DialogFooter>
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            {t("cancel") || "Cancel"}
+            {t("cancel")}
           </Button>
-          <Button size="sm" onClick={handleExport} disabled={isExporting}>
+          <Button
+            size="sm"
+            onClick={handleExport}
+            disabled={isExporting || (scope === "selected" && !hasSelection)}
+          >
             <Download className="h-3.5 w-3.5 mr-1.5" />
-            {isExporting ? "..." : t("importExport.exportTitle") || "Export"}
+            {isExporting ? t("processing") : t("importExport.exportTitle")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -118,130 +121,188 @@ interface ImportTasksDialogProps {
 }
 
 export function ImportTasksDialog({ open, onOpenChange }: ImportTasksDialogProps) {
+  const hostRevision = useSchedulerStore((state) => state.hostRevision)
+  return open ? <ImportForm key={hostRevision} onOpenChange={onOpenChange} /> : null
+}
+
+function ImportForm({ onOpenChange }: Pick<ImportTasksDialogProps, "onOpenChange">) {
   const t = useTranslations("scheduler")
-  const { importTasks } = useScheduler()
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const previewTaskImport = useSchedulerStore((state) => state.previewTaskImport)
+  const importTasks = useSchedulerStore((state) => state.importTasks)
   const [mode, setMode] = useState<"merge" | "replace">("merge")
-  const [fileData, setFileData] = useState<string | null>(null)
-  const [previewCount, setPreviewCount] = useState(0)
+  const [file, setFile] = useState<File>()
+  const [preview, setPreview] = useState<TaskImportPreview>()
+  const [errors, setErrors] = useState<string[]>([])
   const [isImporting, setIsImporting] = useState(false)
+  const importMessages = useCallback(
+    (error: unknown) => {
+      if (isUnsupportedSchedulerAction(error)) return [t("hostSupport.unsupportedOperation")]
+      return taskImportIssues(error).map(({ code, detail, row, name }) => {
+        const reason = t(
+          `importExport.issue.${code}`,
+          detail === undefined ? undefined : { detail }
+        )
+        if (row !== undefined) return t("importExport.issue.row", { row, reason })
+        if (name) return t("importExport.issue.task", { name, reason })
+        return reason
+      })
+    },
+    [t]
+  )
 
-  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
+  useEffect(() => {
     if (!file) return
-
+    let current = true
     const reader = new FileReader()
-    reader.onload = (ev) => {
-      const text = ev.target?.result as string
-      setFileData(text)
+    reader.onload = async () => {
       try {
-        const parsed = JSON.parse(text)
-        const tasks = Array.isArray(parsed) ? parsed : parsed.tasks || []
-        setPreviewCount(tasks.length)
-      } catch {
-        setPreviewCount(0)
+        const next = await previewTaskImport(String(reader.result), mode)
+        if (!current) return
+        if (!next.data.tasks.length) {
+          setErrors([t("importExport.empty")])
+          return
+        }
+        setPreview(next)
+      } catch (error) {
+        if (current) setErrors(importMessages(error))
       }
     }
+    reader.onerror = () => setErrors([t("importExport.readError")])
     reader.readAsText(file)
-  }, [])
+    return () => {
+      current = false
+      reader.abort()
+    }
+  }, [file, mode, previewTaskImport, t, importMessages])
 
-  const handleImport = useCallback(async () => {
-    if (!fileData) return
+  function resetPreview() {
+    setPreview(undefined)
+    setErrors([])
+  }
+
+  async function handleImport() {
+    if (!preview) return
+    setErrors([])
     setIsImporting(true)
     try {
-      const result = await importTasks(fileData, mode)
-      const imported = result?.imported ?? 0
-      const skipped = result?.skipped ?? 0
-      const errors = result?.errors?.length ?? 0
-      log.info("Tasks imported", { mode, imported, skipped, errors })
-      const msg = t("importExport.importResult", { imported, skipped, errors })
-      toast.success(msg)
+      const { imported, skipped, errors } = await importTasks(preview)
+      const summary = t("importExport.importResult", { imported, skipped, errors: errors.length })
+      if (!imported || errors.length) {
+        setErrors([summary, ...errors.flatMap(importMessages)])
+        toast.error(summary)
+        return
+      }
+      toast.success(summary)
       onOpenChange(false)
-      setFileData(null)
-      setPreviewCount(0)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      log.error("Task import failed", { error: message, mode })
-      toast.error(t("importError", { message }))
+    } catch (error) {
+      if (error instanceof SchedulerApprovalCancelledError) return
+      const messages = importMessages(error)
+      setErrors(messages)
+      toast.error(messages[0])
     } finally {
       setIsImporting(false)
     }
-  }, [fileData, mode, importTasks, onOpenChange, t])
+  }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(v) => {
-        onOpenChange(v)
-        if (!v) {
-          setFileData(null)
-          setPreviewCount(0)
-        }
-      }}
-    >
-      <DialogContent className="max-w-sm">
+    <Dialog open onOpenChange={isImporting ? undefined : onOpenChange}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-sm">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Upload className="h-4 w-4" />
-            {t("importExport.importTitle") || "Import Tasks"}
+            {t("importExport.importTitle")}
           </DialogTitle>
-          <DialogDescription>
-            {t("importExport.importDescription") || "Import scheduled tasks from a JSON file"}
-          </DialogDescription>
+          <DialogDescription>{t("importExport.importDescription")}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
           <div>
             <Input
-              ref={fileInputRef}
+              aria-label={t("importExport.selectFile")}
               type="file"
               accept=".json"
-              onChange={handleFileChange}
+              disabled={isImporting}
+              onChange={(e) => {
+                resetPreview()
+                setFile(e.target.files?.[0])
+              }}
               className="h-auto py-1.5 text-sm"
             />
-            {previewCount > 0 && (
+            {preview && (
               <Badge variant="secondary" className="mt-2 text-xs">
-                {t("importExport.preview", { count: previewCount }) ||
-                  `${previewCount} task(s) found in file`}
+                {t("importExport.preview", { count: preview.data.tasks.length })}
               </Badge>
             )}
           </div>
-
-          <RadioGroup value={mode} onValueChange={(v) => setMode(v as "merge" | "replace")}>
+          <RadioGroup
+            value={mode}
+            disabled={isImporting}
+            onValueChange={(v) => {
+              resetPreview()
+              setMode(v as "merge" | "replace")
+            }}
+          >
             <div className="flex items-center space-x-2">
               <RadioGroupItem value="merge" id="import-merge" />
               <Label htmlFor="import-merge" className="text-sm">
-                {t("importExport.mergeMode") || "Merge with existing tasks"}
+                {t("importExport.mergeMode")}
               </Label>
             </div>
             <div className="flex items-center space-x-2">
               <RadioGroupItem value="replace" id="import-replace" />
               <Label htmlFor="import-replace" className="text-sm">
-                {t("importExport.replaceMode") || "Replace all existing tasks"}
+                {t("importExport.replaceMode")}
               </Label>
             </div>
           </RadioGroup>
-
           {mode === "replace" && (
             <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              {t("importExport.replaceWarning") ||
-                "This will delete all existing tasks before importing"}
+              <div>
+                {t("importExport.replaceWarning")}
+                {preview?.replacements && (
+                  <details open>
+                    <summary>
+                      {t("importExport.affected", {
+                        count: preview.replacements.length,
+                        host: t(`host.${preview.host}`),
+                      })}
+                    </summary>
+                    <ul className="max-h-32 overflow-y-auto">
+                      {preview.replacements.map(({ id, name }) => (
+                        <li key={id} className="break-all">
+                          {name}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
             </div>
+          )}
+          {errors.length > 0 && (
+            <Alert variant="destructive">
+              <AlertDescription className="max-h-36 overflow-y-auto break-all">
+                {errors.map((message, index) => (
+                  <p key={index}>{message}</p>
+                ))}
+              </AlertDescription>
+            </Alert>
           )}
         </div>
 
         <DialogFooter>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            {t("cancel") || "Cancel"}
-          </Button>
           <Button
+            variant="outline"
             size="sm"
-            onClick={handleImport}
-            disabled={isImporting || !fileData || previewCount === 0}
+            disabled={isImporting}
+            onClick={() => onOpenChange(false)}
           >
+            {t("cancel")}
+          </Button>
+          <Button size="sm" onClick={handleImport} disabled={isImporting || !preview}>
             <Upload className="h-3.5 w-3.5 mr-1.5" />
-            {isImporting ? "..." : t("importExport.importTitle") || "Import"}
+            {isImporting ? t("processing") : t("importExport.importTitle")}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -33,19 +33,53 @@
  */
 
 import { liveQuery } from "dexie"
-import type {
-  ScheduledTask,
-  TaskExecution,
-  TaskExecutorResult,
-  WorkflowTaskPayload,
-} from "@/types/scheduler"
+import type { ScheduledTask, TaskExecution, TaskExecutorResult } from "@/types/scheduler"
 import type { RunStatus, WorkflowRunError } from "@cognia/plugin-contract/types/workflow/visual"
 import type { ExecuteDeployedWorkflowResult } from "@/lib/workflow/runtime/execution-authority"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import {
+  hasWorkflowTriggerBinding,
+  InvalidWorkflowVersionError,
+} from "@/lib/db/workflow-deployments"
+import { normalizeWorkflowTaskPayload } from "../task-wire"
 import { SCHEDULER_STOPPED_REASON, followedRunHost, type FollowedRunHost } from "../followed-run"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
+
+export async function prepareWorkflowTargetCheck(db: ReturnType<typeof getDb>, accountId: string) {
+  const [{ createWorkflowDeploymentGraph, WorkflowDependencyError }, { validateStartInputs }] =
+    await Promise.all([
+      import("@/lib/workflow/runtime/run-admission"),
+      import("@/lib/workflow/runtime/start-inputs"),
+    ])
+  const graphs = new Map<string, ReturnType<typeof createWorkflowDeploymentGraph>>()
+  return async (task: ScheduledTask): Promise<boolean> => {
+    const normalized = normalizeWorkflowTaskPayload(task.payload)
+    if (!normalized.ok) return false
+    const { workflowId, environment = "production", triggerId, inputs } = normalized.payload
+    let graph = graphs.get(environment)
+    if (!graph) {
+      graph = createWorkflowDeploymentGraph(db, accountId, environment)
+      graphs.set(environment, graph)
+    }
+    try {
+      const resolved = await graph.resolve(workflowId)
+      if (
+        !resolved ||
+        (triggerId && !hasWorkflowTriggerBinding(resolved.workflow, triggerId, "trigger.cron")) ||
+        !validateStartInputs(inputs ?? {}, resolved.version.interface.inputSchema).ok
+      )
+        return false
+      await graph.lock(resolved.version)
+      return true
+    } catch (error) {
+      if (error instanceof InvalidWorkflowVersionError || error instanceof WorkflowDependencyError)
+        return false
+      throw error
+    }
+  }
+}
 
 /** Statuses of a run that does nothing until a slot opens or a person acts. */
 const STANDING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(["pending", "waiting", "paused"])
@@ -55,41 +89,6 @@ const FULL_WORKFLOW_CODES: ReadonlySet<string> = new Set([
   "workflow-concurrency-limit",
   "workflow-queue-full",
 ])
-
-type NormalizedWorkflowPayload =
-  { ok: true; payload: WorkflowTaskPayload } | { ok: false; error: string }
-
-function normalizePayload(raw: unknown): NormalizedWorkflowPayload {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ok: false, error: "workflow task requires a payload with `workflowId`" }
-  }
-  const payload = raw as Partial<WorkflowTaskPayload>
-  if (typeof payload.workflowId !== "string" || payload.workflowId.trim().length === 0) {
-    return { ok: false, error: "workflow task requires `workflowId` in payload" }
-  }
-  const environment =
-    typeof payload.environment === "string" && payload.environment.trim().length > 0
-      ? payload.environment.trim()
-      : undefined
-  const triggerId =
-    typeof payload.triggerId === "string" && payload.triggerId.trim().length > 0
-      ? payload.triggerId.trim()
-      : undefined
-  const idempotencyKey =
-    typeof payload.idempotencyKey === "string" && payload.idempotencyKey.trim().length > 0
-      ? payload.idempotencyKey.trim()
-      : undefined
-  return {
-    ok: true,
-    payload: {
-      workflowId: payload.workflowId.trim(),
-      environment,
-      inputs: payload.inputs,
-      triggerId,
-      idempotencyKey,
-    },
-  }
-}
 
 /** Error codes of a run that ended before its first step: there is nothing to repeat. */
 const UNSTARTED_RUN_CODES: ReadonlySet<string> = new Set([
@@ -105,7 +104,8 @@ function parkWhileStanding(runId: string, host: FollowedRunHost): () => void {
     release?.()
     release = undefined
   }
-  const subscription = liveQuery(() => getDb().workflowRuns.get(runId)).subscribe({
+  const runs = getDb().workflowRuns
+  const subscription = liveQuery(() => runs.get(runId)).subscribe({
     next: (run) => {
       if (run && STANDING_RUN_STATUSES.has(run.status)) release ??= host.park()
       else goOn()
@@ -128,18 +128,39 @@ function isRepeatable(error: WorkflowRunError | undefined): boolean {
   return error?.nodeId !== undefined && error.retryable !== false
 }
 
+export async function waitForWorkflowDrain(runId: string): Promise<void> {
+  const home = captureDatabaseScope()
+  const { isRunSettled, waitForRunEnd } = await import("@/lib/workflow/runtime/await-run")
+  home.assertActive()
+  const runs = getDb().workflowRuns
+  const run = await runs.get(runId)
+  if (!run || isRunSettled(run)) return
+  home.assertActive()
+  const controller = new AbortController()
+  if (run.cancelRequestedAt === undefined) controller.abort("user-cancelled")
+  try {
+    await waitForRunEnd(runId, controller.signal, undefined, "await-end")
+  } catch (error) {
+    if (controller.signal.aborted && error === controller.signal.reason) return
+    home.assertActive()
+    if (await runs.get(runId)) throw error
+  }
+}
+
 export async function executeWorkflowTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
 ): Promise<TaskExecutorResult> {
-  const normalized = normalizePayload(task.payload)
+  const normalized = normalizeWorkflowTaskPayload(task.payload)
   if (!normalized.ok) return { success: false, error: normalized.error, retryable: false }
   const payload = normalized.payload
 
-  if (signal.aborted) {
+  const host = followedRunHost(signal)
+  if (signal.aborted && !host.runId) {
     return { success: false, error: "Workflow task aborted before start" }
   }
+  const home = captureDatabaseScope()
 
   // Lazy import keeps the workflow runtime graph out of the scheduler
   // executor module graph at load time (and out of test hoisting order).
@@ -156,20 +177,30 @@ export async function executeWorkflowTask(
   ])
 
   const startedAt = execution.startedAt.getTime()
-  const host = followedRunHost(signal)
+  home.assertActive()
   let runId = host.runId
   // Whether the next scheduler finds this run again if this one stops.
   let followed = runId !== undefined
-  const letsGo = (reason: unknown) => followed && reason === SCHEDULER_STOPPED_REASON
+  const letsGo = (reason: unknown) =>
+    (followed || host.runId !== undefined) && reason === SCHEDULER_STOPPED_REASON
   const runAbort = new AbortController()
   let leave!: (reason: unknown) => void
   const left = new Promise<never>((_resolve, reject) => {
     leave = reject
   })
   left.catch(() => undefined)
+  let ending: ReturnType<typeof waitForRunEnd> | undefined
   const onAbort = () => {
-    if (letsGo(signal.reason)) leave(new Error("The scheduler stopped following the run"))
-    else runAbort.abort(signal.reason)
+    if (letsGo(signal.reason)) {
+      leave(new Error("The scheduler stopped following the run"))
+      return
+    }
+    const admitted = runId ?? host.runId
+    if (admitted && !ending && home.isActive()) {
+      ending = waitForRunEnd(admitted, signal, letsGo, "await-end")
+      void ending.catch(() => undefined)
+    }
+    runAbort.abort(signal.reason)
   }
   if (signal.aborted) onAbort()
   else signal.addEventListener("abort", onAbort, { once: true })
@@ -205,6 +236,7 @@ export async function executeWorkflowTask(
         payload: payload.inputs ?? {},
         signal: runAbort.signal,
         triggeredBy: { source: "schedule" },
+        reserveScheduledRun: host.reserve,
         // The workspace the task was made for, not the one open when it fires.
         ...(task.projectId ? { projectId: task.projectId } : {}),
         onAdmitted: async (admittedRunId) => {
@@ -227,7 +259,7 @@ export async function executeWorkflowTask(
         if (isRunSettled({ status: admitted.result.status as RunStatus })) ended = admitted.result
       } catch (error) {
         // An admitted run answers for itself, whatever broke around it.
-        if (!runId || signal.aborted) throw error
+        if (!runId || letsGo(signal.reason)) throw error
         log.warn("Scheduler workflow task lost its admitted run's driver", {
           taskId: task.id,
           runId,
@@ -237,8 +269,10 @@ export async function executeWorkflowTask(
     }
     facts.runId = runId
     if (!ended) {
+      home.assertActive()
       stopParking = parkWhileStanding(runId!, host)
-      ended = await waitForRunEnd(runId!, signal, letsGo)
+      ending ??= waitForRunEnd(runId!, signal, letsGo, "await-end")
+      ended = await ending
     }
 
     const { status, error } = ended

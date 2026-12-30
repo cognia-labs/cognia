@@ -3,9 +3,14 @@
  * Shared here by cron bridges and maintenance installers; notification policy
  * stays in the pure maintenance classifier used by notification producers.
  */
-import type { CreateScheduledTaskInput, ScheduledTask } from "@/types/scheduler"
+import type {
+  CreateScheduledTaskInput,
+  ScheduledTask,
+  UpdateScheduledTaskInput,
+} from "@/types/scheduler"
 import type { TaskSchedulerImpl } from "./task-scheduler"
 import { SchedulerError } from "./errors"
+import { taskActionTarget } from "./task-revision"
 import {
   isSilentMaintenanceType,
   maintenanceNotificationPatch,
@@ -15,7 +20,12 @@ import {
 } from "./maintenance-tasks"
 
 type Scheduler = Pick<TaskSchedulerImpl, "getAllTasks" | "createTask" | "updateTask">
-const installs = new WeakMap<Scheduler, Map<string, Promise<void>>>()
+type Install = { isCurrent: () => boolean; done: Promise<void> }
+type MaintenanceReview = {
+  tasks: readonly ScheduledTask[]
+  configPatch: (config: ScheduledTask["config"]) => CreateScheduledTaskInput["config"]
+}
+const installs = new WeakMap<Scheduler, Map<string, Install>>()
 
 function eligible(task: ScheduledTask, type: string): boolean {
   return (
@@ -26,22 +36,58 @@ function eligible(task: ScheduledTask, type: string): boolean {
   )
 }
 
+function identityCollision(taskId: string): SchedulerError {
+  return new SchedulerError(
+    "MAINTENANCE_IDENTITY_COLLISION",
+    "Managed task changed or its identity is occupied",
+    {
+      taskId,
+    }
+  )
+}
+
+function managedTarget(task: ScheduledTask, type: ScheduledTask["type"]) {
+  if (!eligible(task, type)) throw identityCollision(task.id)
+  return taskActionTarget(task)
+}
+
+export async function deleteManagedTask(
+  scheduler: Pick<TaskSchedulerImpl, "deleteTask">,
+  task: ScheduledTask,
+  type: ScheduledTask["type"]
+): Promise<void> {
+  const deleted = await scheduler.deleteTask(task.id, managedTarget(task, type))
+  if (!deleted) throw identityCollision(task.id)
+}
+
+export async function updateManagedTask(
+  scheduler: Pick<TaskSchedulerImpl, "updateTask">,
+  task: ScheduledTask,
+  type: ScheduledTask["type"],
+  patch: UpdateScheduledTaskInput
+): Promise<ScheduledTask> {
+  const updated = await scheduler.updateTask(task.id, patch, managedTarget(task, type))
+  if (!updated) throw identityCollision(task.id)
+  return updated
+}
+
 /** Save settings immediately into the live clock, retaining history and manual pauses. */
 export async function saveManagedTask(
   scheduler: Scheduler,
   next: ScheduledTask,
   existing: ScheduledTask | null
-): Promise<void> {
-  if (!existing) {
-    await scheduler.createTask(next)
-    return
-  }
-  await scheduler.updateTask(next.id, {
+): Promise<ScheduledTask> {
+  if (!existing) return scheduler.createTask(next)
+  return updateManagedTask(scheduler, existing, next.type, {
     name: next.name,
     description: next.description,
     trigger: next.trigger,
     payload: next.payload,
     config: next.config,
+    clearFields:
+      existing.config?.stopCondition && !next.config.stopCondition
+        ? ["config.stopCondition"]
+        : undefined,
     notification: next.notification,
     tags: next.tags,
   })
@@ -50,30 +96,34 @@ export async function saveManagedTask(
 /** One local singleton per type. Retired duplicates retain their executions. */
 export function ensureMaintenanceSchedule(
   scheduler: Scheduler,
-  draft: CreateScheduledTaskInput
+  draft: CreateScheduledTaskInput,
+  isCurrent: () => boolean = () => true,
+  review?: MaintenanceReview
 ): Promise<void> {
+  if (!isCurrent()) return Promise.resolve()
   let pending = installs.get(scheduler)
   if (!pending) installs.set(scheduler, (pending = new Map()))
   const current = pending.get(draft.type)
-  if (current) return current
-  const install = reconcileMaintenanceSchedule(scheduler, draft).finally(() => {
-    pending.delete(draft.type)
+  if (current?.isCurrent()) return current.done
+  const done = reconcileMaintenanceSchedule(scheduler, draft, isCurrent, review).finally(() => {
+    if (pending.get(draft.type)?.done === done) pending.delete(draft.type)
   })
-  pending.set(draft.type, install)
-  return install
+  pending.set(draft.type, { isCurrent, done })
+  return done
 }
 
 async function reconcileMaintenanceSchedule(
   scheduler: Scheduler,
-  draft: CreateScheduledTaskInput
+  draft: CreateScheduledTaskInput,
+  isCurrent: () => boolean,
+  review?: MaintenanceReview
 ): Promise<void> {
-  const all = await scheduler.getAllTasks()
+  const all = review?.tasks ?? (await scheduler.getAllTasks())
+  if (!isCurrent()) return
   const id = `system:${draft.type}`
   const reserved = all.find((task) => task.id === id)
   if (reserved && !eligible(reserved, draft.type)) {
-    throw new SchedulerError("MAINTENANCE_IDENTITY_COLLISION", "Maintenance identity is occupied", {
-      taskId: id,
-    })
+    throw identityCollision(id)
   }
   const rows = all
     .filter((task) => eligible(task, draft.type))
@@ -90,27 +140,35 @@ async function reconcileMaintenanceSchedule(
       // A second window may have won the unique primary-key insert. Other
       // failures (including a failed arm after insert) must remain visible.
       if (!(error instanceof Error) || error.name !== "ConstraintError") throw error
+      if (!isCurrent()) return
       const winner = (await scheduler.getAllTasks()).find((task) => task.id === id)
+      if (!isCurrent()) return
       if (!winner) throw error
-      if (!eligible(winner, draft.type)) {
-        throw new SchedulerError(
-          "MAINTENANCE_IDENTITY_COLLISION",
-          "Maintenance identity is occupied",
-          { taskId: id }
-        )
-      }
-      await scheduler.updateTask(id, {})
+      await scheduler.updateTask(id, {}, managedTarget(winner, draft.type))
     }
     return
   }
-  const patch = maintenanceNotificationPatch(canonical.notification)
-  if (patch) await scheduler.updateTask(canonical.id, { notification: patch })
+  const notification = maintenanceNotificationPatch(canonical.notification)
+  const config = review?.configPatch(canonical.config)
+  if (notification || config) {
+    const repaired = await scheduler.updateTask(
+      canonical.id,
+      { ...(notification && { notification }), ...(config && { config }) },
+      taskActionTarget(canonical)
+    )
+    if (!repaired) return
+  }
   for (const duplicate of duplicates) {
-    await scheduler.updateTask(duplicate.id, {
-      status: "disabled",
-      notification: SILENT_MAINTENANCE_NOTIFICATION,
-      tags: [...(duplicate.tags ?? []), RETIRED_MAINTENANCE_TAG, `duplicate-of:${canonical.id}`],
-    })
+    if (!isCurrent()) return
+    await scheduler.updateTask(
+      duplicate.id,
+      {
+        status: "disabled",
+        notification: SILENT_MAINTENANCE_NOTIFICATION,
+        tags: [...(duplicate.tags ?? []), RETIRED_MAINTENANCE_TAG, `duplicate-of:${canonical.id}`],
+      },
+      taskActionTarget(duplicate)
+    )
   }
 }
 
@@ -124,6 +182,6 @@ export async function reconcileMaintenanceNotifications(
     if (task.owner?.kind === "remote-host") continue
     if (!isSilentMaintenanceType(task.type)) continue
     const patch = maintenanceNotificationPatch(task.notification)
-    if (patch) await scheduler.updateTask(task.id, { notification: patch })
+    if (patch) await scheduler.updateTask(task.id, { notification: patch }, taskActionTarget(task))
   }
 }

@@ -11,7 +11,17 @@
  */
 
 import { Spinner } from "@/components/ui/spinner"
-import { useId } from "react"
+import { useId, useState } from "react"
+import { toast } from "sonner"
+import { sameActionTarget } from "@/lib/scheduler/task-revision"
+import {
+  manualRunConfirmation,
+  manualRunException,
+  matchesManualRunException,
+  visibleNextRunAt,
+  type ManualRunException,
+} from "@/lib/scheduler/sources/app-task-mapper"
+import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
@@ -30,6 +40,7 @@ import {
   Trash2Icon,
 } from "lucide-react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 
 import { RunsOnHostBadge } from "@/components/remote-host/runs-on-host-badge"
 import { Button } from "@/components/ui/button"
@@ -42,13 +53,14 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import { formatNextRun } from "@/lib/scheduler/format-utils"
+import { useSchedulerHostTarget } from "@/hooks/scheduler/use-scheduler-host-target"
 import type { PendingItemAction } from "@/hooks/scheduler/use-scheduler-item-actions"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 import { AuthoredByBadge, ItemStatusBadge, KindPlate, useTriggerText } from "../kind-visuals"
 
 export interface ItemActions {
-  onRunNow: (item: UnifiedScheduledItem) => void
+  onRunNow: (item: UnifiedScheduledItem, review?: ManualRunException) => void
   onPause: (item: UnifiedScheduledItem) => void
   onResume: (item: UnifiedScheduledItem) => void
   /** Present when this page can edit the item in place. */
@@ -65,6 +77,7 @@ export interface ItemActions {
   /** Whether the task is currently promoted to the OS scheduler. */
   promoted?: boolean
   promotionAvailable?: boolean
+  promotionRoundingMs?: number
   promotionUnavailableReason?: string
 }
 
@@ -101,6 +114,37 @@ function ActionIcon({ pending, icon: Icon }: { pending: boolean; icon: typeof Pl
   )
 }
 
+function MirrorOwnerAction({ href }: { href: string }) {
+  const t = useTranslations("scheduler")
+  const { target, setTarget } = useSchedulerHostTarget()
+  const router = useRouter()
+  if (target === "paired") {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        className="h-7 gap-1.5 text-xs"
+        aria-label={t("hostBar.switchToLocal")}
+        onClick={() => {
+          setTarget("local")
+          router.push(href)
+        }}
+      >
+        <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
+        <span className={COMPACT_LABEL}>{t("hostBar.switchToLocal")}</span>
+      </Button>
+    )
+  }
+  return (
+    <Button asChild size="sm" className="h-7 gap-1.5 text-xs">
+      <Link href={href} aria-label={t("openInSourceEditor")}>
+        <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
+        <span className={COMPACT_LABEL}>{t("openInSourceEditor")}</span>
+      </Link>
+    </Button>
+  )
+}
+
 export function ItemHero({
   item,
   actions,
@@ -114,14 +158,42 @@ export function ItemHero({
   const triggerText = useTriggerText()
   const reduceMotion = useReducedMotion()
   const reasonId = useId()
+  const [exception, setException] = useState<{
+    item: UnifiedScheduledItem
+    review: ManualRunException
+  } | null>(null)
+  const currentException =
+    exception &&
+    exception.item.unifiedId === item.unifiedId &&
+    sameActionTarget(exception.item.actionTarget, item.actionTarget) &&
+    item.capabilities.runNow
+  if (exception && !currentException) setException(null)
+  const confirmation = currentException
+    ? manualRunConfirmation(
+        exception.review,
+        { id: item.unifiedId, name: item.name, kind: item.kind },
+        t
+      )
+    : null
   const isPaused = item.status === "paused"
   const starting = pendingAction === "starting"
   const toggling = pendingAction === "pausing" || pendingAction === "resuming"
   const deleting = pendingAction === "deleting"
   const anyPending = pendingAction !== undefined
-  const nextRun = item.nextRunAt ? new Date(item.nextRunAt) : undefined
+  const nextRunAt = visibleNextRunAt(item)
+  const nextRun = nextRunAt === undefined ? undefined : new Date(nextRunAt)
 
-  const runReason = item.capabilities.runNow ? undefined : tDetail("cannot.runNow")
+  const openOwner =
+    item.kind === "system" &&
+    !item.capabilities.runNow &&
+    item.origin.deepLinkHref.startsWith("/scheduler?taskId=")
+  const runReason = openOwner
+    ? undefined
+    : busy || item.capabilities.runNowDisabledReason === "already-running"
+      ? t("itemActions.alreadyRunning")
+      : item.capabilities.runNow
+        ? undefined
+        : tDetail("cannot.runNow")
   const pauseReason = item.capabilities.pause ? undefined : tDetail("cannot.pause")
   const deleteReason = item.capabilities.delete ? undefined : tDetail("cannot.delete")
   // Editable here, editable elsewhere, or not editable at all: three answers.
@@ -147,6 +219,27 @@ export function ItemHero({
 
   return (
     <div className={cn("shrink-0 border-b px-4 py-3.5", className)} data-testid="item-hero">
+      {exception && confirmation && (
+        <ConfirmActionDialog
+          open
+          tone="warning"
+          onOpenChange={(open) => {
+            if (!open) setException(null)
+          }}
+          title={confirmation.title}
+          description={confirmation.text}
+          confirmLabel={t("manualException.confirm")}
+          cancelLabel={t("cancel")}
+          onConfirm={() => {
+            setException(null)
+            if (!matchesManualRunException(item, exception.review, Date.now())) {
+              toast.error(t("itemActions.taskChanged"))
+              return
+            }
+            actions.onRunNow(exception.item, exception.review)
+          }}
+        />
+      )}
       {onBack ? (
         <Button
           type="button"
@@ -208,20 +301,28 @@ export function ItemHero({
         </div>
 
         <div className="flex shrink-0 items-center gap-2" data-testid="item-hero-actions">
-          <Button
-            type="button"
-            size="sm"
-            className="h-7 gap-1.5 text-xs"
-            onClick={() => actions.onRunNow(item)}
-            disabled={busy || anyPending || !item.capabilities.runNow}
-            title={runReason}
-            aria-describedby={describedBy(runReason, "run")}
-            aria-busy={starting || undefined}
-            data-testid="item-action-run"
-          >
-            <ActionIcon pending={starting} icon={PlayIcon} />
-            {starting ? tDetail("starting") : t("runNow")}
-          </Button>
+          {openOwner ? (
+            <MirrorOwnerAction href={item.origin.deepLinkHref} />
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 gap-1.5 text-xs"
+              onClick={() => {
+                const review = manualRunException(item, Date.now())
+                if (review) setException({ item, review })
+                else actions.onRunNow(item)
+              }}
+              disabled={busy || anyPending || !item.capabilities.runNow}
+              title={runReason}
+              aria-describedby={describedBy(runReason, "run")}
+              aria-busy={starting || undefined}
+              data-testid="item-action-run"
+            >
+              <ActionIcon pending={starting} icon={PlayIcon} />
+              {starting ? tDetail("starting") : t("runNow")}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -362,7 +463,14 @@ export function ItemHero({
                   data-testid="item-action-promote"
                 >
                   <MonitorUpIcon className="mr-2 size-3.5" />
-                  {t("promote.button")}
+                  <span>
+                    {t("promote.button")}
+                    {actions.promotionRoundingMs ? (
+                      <span className="block max-w-60 text-xs whitespace-normal text-muted-foreground">
+                        {t("promote.precision", { delay: actions.promotionRoundingMs })}
+                      </span>
+                    ) : null}
+                  </span>
                 </DropdownMenuItem>
               ) : null}
               {actions.onUnpromote && actions.promoted ? (

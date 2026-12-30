@@ -6,8 +6,7 @@
  * One `FactList` per kind, with the reads the old per-kind detail panels
  * did: a workflow schedule and its workflow, the backup schedule from
  * settings, a plugin job's payload, a connector digest's payload, the
- * outbound queue's breaker, an OS task's platform record. App tasks have no
- * kind facts of their own; everything about them is in the other sections.
+ * outbound queue's breaker, an OS task's platform record and missed task slots.
  */
 
 import { useEffect, useState } from "react"
@@ -43,11 +42,13 @@ export interface KindFactsSectionProps {
 
 /** True when the kind has facts of its own; the caller skips the section otherwise. */
 export function kindHasFacts(item: UnifiedScheduledItem): boolean {
-  return item.kind !== "app"
+  return item.kind !== "app" || !!item.missedSummary
 }
 
 export function KindFactsSection(props: KindFactsSectionProps) {
   switch (props.item.kind) {
+    case "app":
+      return <AppMissedFacts item={props.item} />
     case "workflow":
       return <WorkflowFacts item={props.item} />
     case "backup":
@@ -65,6 +66,41 @@ export function KindFactsSection(props: KindFactsSectionProps) {
     default:
       return null
   }
+}
+
+function AppMissedFacts({ item }: { item: UnifiedScheduledItem }) {
+  const t = useTranslations("scheduler")
+  const summary = item.missedSummary
+  if (!summary) return null
+  const {
+    startAt,
+    endAt,
+    missedCount,
+    missedCountIsLowerBound,
+    replayedCount,
+    skippedCount,
+    expiredCount,
+  } = summary
+  return (
+    <FactList>
+      <FactRow label={t("workflowTriggerMissedRuns")}>
+        {t(missedCountIsLowerBound ? "missedSummary.minimum" : "missedSummary.exact", {
+          due: missedCount,
+          replayed: replayedCount,
+          skipped: skippedCount,
+          expired: expiredCount,
+        })}
+      </FactRow>
+      {startAt !== undefined && endAt !== undefined ? (
+        <FactRow label={t("missedSummary.period")}>
+          {t("missedSummary.range", {
+            start: new Date(startAt).toLocaleString(),
+            end: new Date(endAt).toLocaleString(),
+          })}
+        </FactRow>
+      ) : null}
+    </FactList>
+  )
 }
 
 function WorkflowFacts({ item }: { item: UnifiedScheduledItem }) {

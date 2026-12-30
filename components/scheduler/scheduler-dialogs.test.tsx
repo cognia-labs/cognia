@@ -2,10 +2,11 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent } from "@testing-library/react"
+import { act, render, screen, fireEvent } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => Object.assign((key: string) => key, { has: () => false }),
+  useLocale: () => "en",
 }))
 
 // Settings → Scheduled Tasks → "Defaults for new tasks". The dialog reads them
@@ -16,7 +17,6 @@ jest.mock("@/stores/scheduler/scheduler-store", () => ({
     selector({ permissionPolicy: { taskDefaults: taskDefaultsRef.value } }),
 }))
 
-// Stub the sub-forms with harnesses that surface their callbacks via test buttons.
 jest.mock("./task-form", () => ({
   __esModule: true,
   TaskForm: ({
@@ -24,13 +24,16 @@ jest.mock("./task-form", () => ({
     onCancel,
     initialValues,
     defaultTimezone,
+    createPlacement,
   }: {
+    createPlacement?: React.ReactNode
     onSubmit: (input: { name: string }) => Promise<void>
     onCancel: () => void
     initialValues?: { name?: string; notification?: unknown; config?: unknown }
     defaultTimezone?: string
   }) => (
     <div data-testid="task-form-stub">
+      {createPlacement}
       <span data-testid="task-form-initial">{initialValues?.name ?? "_new"}</span>
       <span data-testid="task-form-seeded">{JSON.stringify(initialValues ?? null)}</span>
       <span data-testid="task-form-default-tz">{defaultTimezone ?? "_none"}</span>
@@ -42,33 +45,6 @@ jest.mock("./task-form", () => ({
         submit
       </button>
       <button type="button" onClick={onCancel} data-testid="task-form-cancel">
-        cancel
-      </button>
-    </div>
-  ),
-}))
-
-jest.mock("./system-task-form", () => ({
-  __esModule: true,
-  SystemTaskForm: ({
-    onSubmit,
-    onCancel,
-    initialValues,
-  }: {
-    onSubmit: (input: { name: string }) => Promise<void>
-    onCancel: () => void
-    initialValues?: { name?: string }
-  }) => (
-    <div data-testid="system-task-form-stub">
-      <span data-testid="system-task-form-initial">{initialValues?.name ?? "_new"}</span>
-      <button
-        type="button"
-        onClick={() => void onSubmit({ name: "system-submitted" })}
-        data-testid="system-task-form-submit"
-      >
-        submit
-      </button>
-      <button type="button" onClick={onCancel} data-testid="system-task-form-cancel">
         cancel
       </button>
     </div>
@@ -121,6 +97,19 @@ import { SchedulerDialogs } from "./scheduler-dialogs"
 
 type DialogProps = React.ComponentProps<typeof SchedulerDialogs>
 
+function systemTask(id: string, seconds = 60): NonNullable<DialogProps["selectedSystemTask"]> {
+  return {
+    id,
+    name: id,
+    trigger: { type: "interval", seconds },
+    action: { type: "run_command", command: "fixture-" + id, args: ["arg " + id, ""] },
+    run_level: "user",
+    status: "disabled",
+    requires_admin: false,
+    tags: [id],
+  }
+}
+
 function buildProps(overrides: Partial<DialogProps> = {}): DialogProps {
   return {
     showCreateSheet: false,
@@ -135,7 +124,16 @@ function buildProps(overrides: Partial<DialogProps> = {}): DialogProps {
     onShowSystemCreateSheetChange: jest.fn(),
     onCreateSystemTask: jest.fn(async () => undefined),
     systemSubmitting: false,
-    systemCapabilities: null,
+    systemCapabilities: {
+      os: "macos",
+      backend: "launchd",
+      available: true,
+      can_elevate: false,
+      max_tasks: 100,
+      supported_triggers: ["interval"],
+      trigger_capabilities: [],
+      supported_actions: ["run_command"],
+    },
     showSystemEditSheet: false,
     onShowSystemEditSheetChange: jest.fn(),
     onEditSystemTask: jest.fn(async () => undefined),
@@ -257,8 +255,17 @@ describe("SchedulerDialogs", () => {
     render(
       <SchedulerDialogs {...buildProps({ showSystemCreateSheet: true, onCreateSystemTask })} />
     )
-    fireEvent.click(screen.getByTestId("system-task-form-submit"))
-    expect(onCreateSystemTask).toHaveBeenCalledWith({ name: "system-submitted" })
+    fireEvent.change(screen.getByPlaceholderText("taskNamePlaceholder"), {
+      target: { value: "system-submitted" },
+    })
+    fireEvent.change(screen.getByPlaceholderText("/usr/bin/echo"), { target: { value: "example" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onCreateSystemTask).toHaveBeenCalledWith({
+      name: "system-submitted",
+      trigger: { type: "interval", seconds: 3600 },
+      action: { type: "run_command", command: "example" },
+      run_level: "user",
+    })
   })
 
   it("cancels the system create sheet via the form's cancel callback", () => {
@@ -268,7 +275,7 @@ describe("SchedulerDialogs", () => {
         {...buildProps({ showSystemCreateSheet: true, onShowSystemCreateSheetChange })}
       />
     )
-    fireEvent.click(screen.getByTestId("system-task-form-cancel"))
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
     expect(onShowSystemCreateSheetChange).toHaveBeenCalledWith(false)
   })
 
@@ -276,26 +283,75 @@ describe("SchedulerDialogs", () => {
     const { rerender } = render(
       <SchedulerDialogs {...buildProps({ showSystemEditSheet: true, selectedSystemTask: null })} />
     )
-    expect(screen.queryByTestId("system-task-form-stub")).toBeNull()
+    expect(screen.queryByPlaceholderText("taskNamePlaceholder")).toBeNull()
 
     rerender(
       <SchedulerDialogs
         {...buildProps({
           showSystemEditSheet: true,
-          selectedSystemTask: {
-            id: "sys-1",
-            name: "Backup",
-            description: "d",
-            trigger: { kind: "cron", cron: "0 * * * *" },
-            action: { kind: "shell", command: "echo" },
-            run_level: "highest",
-            tags: [],
-          } as unknown as DialogProps["selectedSystemTask"],
+          selectedSystemTask: systemTask("Backup"),
         })}
       />
     )
-    expect(screen.getByTestId("system-task-form-stub")).toBeInTheDocument()
-    expect(screen.getByTestId("system-task-form-initial").textContent).toBe("Backup")
+    expect(screen.getByDisplayValue("Backup")).toBeVisible()
+    expect(screen.getByDisplayValue("fixture-Backup")).toBeVisible()
+  })
+
+  it("retains edits on refresh and resets the form when switching system tasks", () => {
+    const onEditSystemTask = jest.fn()
+    const dialog = (id: string, seconds: number) => (
+      <SchedulerDialogs
+        {...buildProps({
+          showSystemEditSheet: true,
+          selectedSystemTask: systemTask(id, seconds),
+          onEditSystemTask,
+        })}
+      />
+    )
+    const view = render(dialog("first", 60))
+    fireEvent.change(screen.getByDisplayValue("first"), { target: { value: "in progress" } })
+    view.rerender(dialog("first", 60))
+    expect(screen.getByDisplayValue("in progress")).toBeVisible()
+    view.rerender(dialog("second", 180))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onEditSystemTask).toHaveBeenCalledWith({
+      name: "second",
+      trigger: { type: "interval", seconds: 180 },
+      action: systemTask("second").action,
+      run_level: "user",
+      tags: ["second"],
+      enabled: false,
+    })
+  })
+
+  it("discards an earlier task's approval if navigation changes the active editor", async () => {
+    type Approval = import("@/types/scheduler").ValidationResult
+    let resolve!: (value: Approval) => void
+    const approval = new Promise<Approval>((done) => {
+      resolve = done
+    })
+    const onValidateSystemTask = jest.fn(() => approval)
+    const onEditSystemTask = jest.fn()
+    const dialog = (id: string) => (
+      <SchedulerDialogs
+        {...buildProps({
+          showSystemEditSheet: true,
+          selectedSystemTask: systemTask(id),
+          onEditSystemTask,
+          onValidateSystemTask,
+        })}
+      />
+    )
+    const view = render(dialog("first"))
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onValidateSystemTask).toHaveBeenCalledWith(expect.objectContaining({ name: "first" }))
+    view.rerender(dialog("second"))
+    await act(async () =>
+      resolve({ valid: true, errors: [], warnings: [], risk_level: "low", requires_admin: false })
+    )
+    expect(onEditSystemTask).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue("fixture-second")).toBeVisible()
+    expect(screen.getByRole("button", { name: "save" })).toBeEnabled()
   })
 
   it("cancels system edit via the form's cancel callback", () => {
@@ -304,20 +360,12 @@ describe("SchedulerDialogs", () => {
       <SchedulerDialogs
         {...buildProps({
           showSystemEditSheet: true,
-          selectedSystemTask: {
-            id: "sys-1",
-            name: "Backup",
-            description: "d",
-            trigger: { kind: "cron" },
-            action: { kind: "shell" },
-            run_level: "highest",
-            tags: [],
-          } as unknown as DialogProps["selectedSystemTask"],
+          selectedSystemTask: systemTask("Backup"),
           onShowSystemEditSheetChange,
         })}
       />
     )
-    fireEvent.click(screen.getByTestId("system-task-form-cancel"))
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }))
     expect(onShowSystemEditSheetChange).toHaveBeenCalledWith(false)
   })
 
@@ -357,21 +405,21 @@ describe("SchedulerDialogs", () => {
       <SchedulerDialogs
         {...buildProps({
           showSystemEditSheet: true,
-          selectedSystemTask: {
-            id: "sys-1",
-            name: "Backup",
-            description: "",
-            trigger: { kind: "cron" },
-            action: { kind: "shell" },
-            run_level: "highest",
-            tags: [],
-          } as unknown as DialogProps["selectedSystemTask"],
+          selectedSystemTask: systemTask("Backup"),
           onEditSystemTask,
         })}
       />
     )
-    fireEvent.click(screen.getByTestId("system-task-form-submit"))
-    expect(onEditSystemTask).toHaveBeenCalledWith({ name: "system-submitted" })
+    fireEvent.change(screen.getByDisplayValue("Backup"), { target: { value: "system-submitted" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onEditSystemTask).toHaveBeenCalledWith({
+      name: "system-submitted",
+      trigger: systemTask("Backup").trigger,
+      action: systemTask("Backup").action,
+      run_level: "user",
+      tags: ["Backup"],
+      enabled: false,
+    })
   })
 
   it("opens the system delete AlertDialog and dispatches confirm", () => {

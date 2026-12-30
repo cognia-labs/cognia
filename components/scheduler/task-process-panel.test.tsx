@@ -1,28 +1,21 @@
 /** @jest-environment jsdom */
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
+import { toast } from "sonner"
+import scheduler from "@/i18n/messages/en/scheduler.json"
 
 import { TaskProcessPanel } from "./task-process-panel"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import type { TaskProcesses } from "@/lib/scheduler/task-processes"
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 
-const messages = {
-  scheduler: {
-    processes: {
-      title: "Processes",
-      none: "Nothing is running for this task right now.",
-      stop: "Stop",
-      stopped: "Stopped",
-      stopFailed: "Could not stop it",
-      pid: "PID {pid}",
-      noPid: "No PID recorded",
-      exitCode: "exit {code}",
-      watching: "Watching: {condition}",
-    },
-  },
-}
+beforeEach(() => {
+  jest.clearAllMocks()
+})
+
+const messages = { scheduler }
 
 function renderPanel(props: Partial<React.ComponentProps<typeof TaskProcessPanel>> = {}) {
   return render(
@@ -30,6 +23,7 @@ function renderPanel(props: Partial<React.ComponentProps<typeof TaskProcessPanel
       <TaskProcessPanel
         taskId="task-1"
         taskType="background-command"
+        createdAt={new Date(1)}
         loadProcesses={async () => ({ supported: true, jobs: [], monitors: [] })}
         {...props}
       />
@@ -99,7 +93,9 @@ it("offers no stop button on a job that already exited", async () => {
 })
 
 it("kills the job it names when Stop is pressed", async () => {
-  const onKillJob = jest.fn().mockResolvedValue({ id: "job-1", status: "killed" })
+  const onKillJob = jest
+    .fn()
+    .mockResolvedValue({ id: "job-1", status: "killed", stopInitiated: true })
   renderPanel({
     loadProcesses: async () => ({ supported: true, jobs: [job()], monitors: [] }) as TaskProcesses,
     onKillJob,
@@ -107,10 +103,152 @@ it("kills the job it names when Stop is pressed", async () => {
 
   await userEvent.click(await screen.findByTestId("task-process-kill"))
   expect(onKillJob).toHaveBeenCalledWith("job-1")
+  expect(toast.success).toHaveBeenCalledWith("Stopped")
+})
+
+it("T044 reports a job stopped by a different request as already finished", async () => {
+  renderPanel({
+    loadProcesses: jest.fn().mockResolvedValue({ supported: true, jobs: [job()], monitors: [] }),
+    onKillJob: jest.fn().mockResolvedValue({ status: "killed", stopInitiated: false }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(toast.info).toHaveBeenCalledWith(messages.scheduler.processes.alreadyFinished)
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("T044 acknowledges an older host's terminal status without claiming the stop", async () => {
+  renderPanel({
+    loadProcesses: jest.fn().mockResolvedValue({ supported: true, jobs: [job()], monitors: [] }),
+    onKillJob: jest.fn().mockResolvedValue({ status: "killed" }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(toast.info).toHaveBeenCalledWith(messages.scheduler.processes.stopSourceUnknown)
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("T044 distinguishes an earlier monitor cancellation from this request", async () => {
+  renderPanel({
+    taskType: "monitor",
+    loadProcesses: jest
+      .fn()
+      .mockResolvedValue({ supported: true, jobs: [], monitors: [monitor()] }),
+    onCancelMonitor: jest.fn().mockResolvedValue({ status: "cancelled", stopInitiated: false }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(toast.info).toHaveBeenCalledWith(messages.scheduler.processes.alreadyFinished)
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("reports a monitor that fired before cancellation as already finished", async () => {
+  renderPanel({
+    taskType: "monitor",
+    loadProcesses: jest
+      .fn()
+      .mockResolvedValue({ supported: true, jobs: [], monitors: [monitor()] }),
+    onCancelMonitor: jest.fn().mockResolvedValue({ status: "fired" }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(toast.info).toHaveBeenCalledWith(messages.scheduler.processes.alreadyFinished)
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("leaves an unconfirmed stop visible for a retry", async () => {
+  renderPanel({
+    loadProcesses: jest.fn().mockResolvedValue({ supported: true, jobs: [job()], monitors: [] }),
+    onKillJob: jest.fn().mockResolvedValue({ status: "running" }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  expect(toast.error).toHaveBeenCalledWith(messages.scheduler.processes.stopUnconfirmed)
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled()
+})
+
+it("does not report a failed refresh as a failed stop", async () => {
+  const loadProcesses = jest
+    .fn()
+    .mockResolvedValueOnce({ supported: true, jobs: [job()], monitors: [] })
+    .mockRejectedValue(new Error("offline"))
+  renderPanel({
+    loadProcesses,
+    onKillJob: jest.fn().mockResolvedValue({ status: "killed", stopInitiated: true }),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  await waitFor(() => expect(loadProcesses).toHaveBeenCalledTimes(2))
+  expect(toast.success).toHaveBeenCalledWith("Stopped")
+  expect(toast.error).not.toHaveBeenCalled()
+})
+
+it("discards a failed stop from the previous account", async () => {
+  let reject!: (error: Error) => void
+  const pending = new Promise((_, fail) => {
+    reject = fail
+  })
+  renderPanel({
+    loadProcesses: jest.fn().mockResolvedValue({ supported: true, jobs: [job()], monitors: [] }),
+    onKillJob: jest.fn().mockReturnValue(pending),
+  })
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }))
+  try {
+    await act(async () => {
+      activateAccountDatabase("other-account")
+      reject(new Error("old account"))
+    })
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => clearAccountDatabaseSelection())
+  }
+})
+
+it.each([{ createdAt: new Date(2) }, { createdAt: new Date(1), processRevision: "new-owner" }])(
+  "hides obsolete process controls immediately when a task ID is reused with %o",
+  async (next) => {
+    const loadProcesses = jest
+      .fn()
+      .mockResolvedValueOnce({ supported: true, jobs: [job()], monitors: [] })
+      .mockImplementation(() => new Promise(() => {}))
+    const { rerender } = renderPanel({ loadProcesses })
+    expect(await screen.findByTestId("task-process-kill")).toBeInTheDocument()
+    rerender(
+      <NextIntlClientProvider locale="en" messages={messages}>
+        <TaskProcessPanel
+          taskId="task-1"
+          taskType="background-command"
+          {...next}
+          loadProcesses={loadProcesses}
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.queryByTestId("task-process-kill")).not.toBeInTheDocument()
+    expect(loadProcesses).toHaveBeenLastCalledWith({
+      id: "task-1",
+      type: "background-command",
+      ...next,
+    })
+  }
+)
+
+it("drops the previous account's process controls before the next supervisor poll resolves", async () => {
+  const loadProcesses = jest
+    .fn()
+    .mockResolvedValueOnce({ supported: true, jobs: [job()], monitors: [] })
+    .mockImplementation(() => new Promise(() => {}))
+  const { unmount } = renderPanel({ loadProcesses })
+  try {
+    expect(await screen.findByTestId("task-process-kill")).toBeInTheDocument()
+    act(() => activateAccountDatabase("account-next"))
+    expect(screen.queryByTestId("task-process-kill")).not.toBeInTheDocument()
+    expect(loadProcesses).toHaveBeenCalledTimes(2)
+  } finally {
+    unmount()
+    clearAccountDatabaseSelection()
+  }
 })
 
 it("cancels a waiting monitor without touching the job it watches", async () => {
-  const onCancelMonitor = jest.fn().mockResolvedValue({ id: "mon-1", status: "cancelled" })
+  const onCancelMonitor = jest
+    .fn()
+    .mockResolvedValue({ id: "mon-1", status: "cancelled", stopInitiated: true })
   const onKillJob = jest.fn()
   renderPanel({
     loadProcesses: async () =>

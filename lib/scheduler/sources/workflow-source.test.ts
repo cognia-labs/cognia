@@ -5,10 +5,16 @@ import {
   toUnifiedTrigger,
   WorkflowSourceWriteNotSupportedError,
   type WorkflowScheduleEntry,
+  type WorkflowRawObservable,
 } from "./workflow-source"
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { dispatchPlacedWorkflowTrigger } from "@/lib/workflow/runtime/placed-trigger"
+
+jest.mock("@/lib/workflow/runtime/placed-trigger", () => ({
+  dispatchPlacedWorkflowTrigger: jest.fn(),
+}))
 
 // Only the two reads `listWorkflowSchedules` makes are replaced; a Proxy keeps
 // every other export live, because both modules sit in a circular import with
@@ -111,9 +117,24 @@ describe("deriveWorkflowSchedules (WF-07)", () => {
 })
 
 describe("toUnifiedTrigger", () => {
+  const registration = {
+    workflowId: "wf-1",
+    triggerId: "trigger-1",
+    status: "registered" as const,
+    recordedAt: 1,
+  }
+
+  it("does not predict an unreachable calendar or an unconfirmed registration", () => {
+    for (const row of [entry(), entry({ cron: "0 0 31 2 *", registration })]) {
+      const item = toUnifiedTrigger(row)
+      expect(item.status).toBe("unknown")
+      expect(item.nextRunAt).toBeUndefined()
+    }
+  })
+
   it("maps a published schedule with its next fire time", () => {
     const now = Date.UTC(2026, 0, 1, 8, 0, 0)
-    const u = toUnifiedTrigger(entry(), now)
+    const u = toUnifiedTrigger(entry({ registration }), now)
     expect(u.unifiedId).toBe("workflow:wf-1:trigger-1")
     expect(u.sourceId).toBe("wf-1:trigger-1")
     expect(u.status).toBe("active")
@@ -130,12 +151,14 @@ describe("toUnifiedTrigger", () => {
   })
 
   it("shows the date the daemon fires, which needs both the day and the weekday (T11)", () => {
-    const u = toUnifiedTrigger(entry({ cron: "0 0 13 * 5" }), Date.UTC(2026, 5, 1))
+    const u = toUnifiedTrigger(entry({ cron: "0 0 13 * 5", registration }), Date.UTC(2026, 5, 1))
     expect(u.nextRunAt).toBe(Date.UTC(2026, 10, 13))
   })
 
   it.each([
     ["unhosted", "unknown", false],
+    ["unregistered", "unknown", false],
+    ["skipped", "unknown", false],
     ["paired-host", "active", true],
   ] as const)("shows a %s schedule for what it is (T09)", (status, shown, fires) => {
     const u = toUnifiedTrigger(
@@ -246,8 +269,10 @@ describe("createWorkflowSource", () => {
   })
 
   it("loads recent workflow runs through the source contract", async () => {
+    expect(createWorkflowSource().liveRuns).toBe(true)
     const listRuns = jest.fn(async () => [])
     const source = createWorkflowSource({ ...makeStubs(), listRuns })
+    expect(source.liveRuns).toBe(false)
     await expect(source.listRuns?.(7)).resolves.toEqual([])
     expect(listRuns).toHaveBeenCalledWith(7)
   })
@@ -357,6 +382,38 @@ describe("createWorkflowSource", () => {
     await expect(source.resume("wf-1:trigger-1")).rejects.toThrow("invalid cron expression")
   })
 
+  it("waits for a fresh schedule list before publishing health updates after a read error", () => {
+    let stream!: Parameters<WorkflowRawObservable["subscribe"]>[0]
+    let healthChanged!: () => void
+    const source = createWorkflowSource({
+      ...makeStubs(),
+      observe: () => ({
+        subscribe: (observer) => {
+          stream = observer
+          return { unsubscribe: jest.fn() }
+        },
+      }),
+      subscribeRegistrationHealth: (listener) => {
+        healthChanged = listener
+        return jest.fn()
+      },
+    })
+    const next = jest.fn()
+    const error = jest.fn()
+    const sub = source.subscribe({ next, error })
+    stream.next([entry()])
+    const failure = new Error("database closed")
+    stream.error?.(failure)
+    healthChanged()
+    expect(error).toHaveBeenCalledWith(failure)
+    expect(next).toHaveBeenCalledTimes(1)
+    stream.next([])
+    healthChanged()
+    expect(next).toHaveBeenCalledTimes(3)
+    expect(next).toHaveBeenLastCalledWith([])
+    sub.unsubscribe()
+  })
+
   it("re-emits subscribed workflow items when registration health changes (F02)", () => {
     const healthListeners = new Set<() => void>()
     let registrations: Array<{
@@ -365,7 +422,7 @@ describe("createWorkflowSource", () => {
       status: "registered" | "unregistered" | "skipped" | "failed"
       error?: string
       recordedAt: number
-    }> = []
+    }> = [{ workflowId: "wf-1", triggerId: "trigger-1", status: "registered", recordedAt: 1 }]
     let pushRows: ((rows: WorkflowScheduleEntry[]) => void) | undefined
     const source = createWorkflowSource({
       ...makeStubs(),
@@ -431,6 +488,43 @@ describe("createWorkflowSource", () => {
     await source.update("wf-1:trigger-1", {})
     expect(stubs.setPaused).not.toHaveBeenCalled()
   })
+
+  it.each(["runNow", "pause", "resume"] as const)(
+    "T005/T070 rejects %s when another account takes over during the published schedule lookup",
+    async (action) => {
+      const stubs = makeStubs()
+      const pending = createWorkflowSource(stubs)[action]("wf-1:trigger-1")
+      activateAccountDatabase("workflow-next")
+      try {
+        await expect(pending).rejects.toMatchObject({ code: "database_scope_changed" })
+        expect(stubs.run).not.toHaveBeenCalled()
+        expect(stubs.setPaused).not.toHaveBeenCalled()
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
+  it.each(["before admission", "before commit"])(
+    "T005/T070 checks the initiating activation %s when a lock cycle returns to the same account",
+    async (phase) => {
+      const admitted = jest.fn()
+      jest.mocked(dispatchPlacedWorkflowTrigger).mockImplementationOnce(async (input) => {
+        const finish = phase === "before commit" ? await input.admissionCheck?.() : undefined
+        activateAccountDatabase("workflow-away")
+        clearAccountDatabaseSelection()
+        if (phase === "before admission") await input.admissionCheck?.()
+        else finish?.()
+        admitted()
+        return { kind: "local", runId: "unexpected" }
+      })
+      const source = createWorkflowSource({ list: makeStubs().list })
+      await expect(source.runNow("wf-1:trigger-1")).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(admitted).not.toHaveBeenCalled()
+    }
+  )
 
   it("runNow invokes the deployment authority adapter", async () => {
     const stubs = makeStubs()

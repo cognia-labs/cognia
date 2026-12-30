@@ -27,9 +27,13 @@ import {
   listBackgroundJobs,
   listBackgroundMonitors,
   type BackgroundJobRecord,
+  type BackgroundStopReceipt,
   type BackgroundMonitorRecord,
 } from "@/lib/jobs/background-jobs"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import type { ScheduledTask } from "@/types/scheduler"
 import { getTaskTypeHostSupport } from "./host-support"
+import { scheduledProcessOwner } from "./process-reaper"
 
 /**
  * What the schedule knows about one task's processes.
@@ -51,9 +55,9 @@ export function taskTypeSpawnsProcesses(type: string): boolean {
 
 function ownedBy(
   owner: BackgroundJobRecord["owner"] | BackgroundMonitorRecord["owner"],
-  taskId: string
+  ownerKey: string
 ): boolean {
-  return owner.kind === "scheduledTask" && owner.taskId === taskId
+  return owner.kind === "scheduledTask" && owner.taskId === ownerKey
 }
 
 /**
@@ -68,6 +72,8 @@ function ownedBy(
 export async function listTaskProcesses(task: {
   id: string
   type: string
+  createdAt: Date
+  processRevision?: string
 }): Promise<TaskProcesses> {
   const support = getTaskTypeHostSupport(task.type as never)
   if (!support.supported) {
@@ -77,14 +83,13 @@ export async function listTaskProcesses(task: {
     }
   }
 
-  try {
-    const [jobs, monitors] = await Promise.all([listBackgroundJobs(), listBackgroundMonitors()])
-    return {
-      supported: true,
-      jobs: jobs.filter((job) => ownedBy(job.owner, task.id)),
-      monitors: monitors.filter((monitor) => ownedBy(monitor.owner, task.id)),
-    }
-  } catch {
+  const scope = captureDatabaseScope()
+  const ownerKey = scheduledProcessOwner(task, scope.databaseName)
+  const processes = await Promise.all([listBackgroundJobs(), listBackgroundMonitors()]).catch(
+    () => null
+  )
+  scope.assertActive()
+  if (!processes) {
     // The host claims the capability but the supervisor did not answer. Web
     // builds reach here through a transport with no such command. Reported as
     // unsupported rather than as an empty list, for the same reason as above.
@@ -92,6 +97,12 @@ export async function listTaskProcesses(task: {
       supported: false,
       reason: "The process supervisor did not answer on this host.",
     }
+  }
+  const [jobs, monitors] = processes
+  return {
+    supported: true,
+    jobs: jobs.filter((job) => ownedBy(job.owner, ownerKey)),
+    monitors: monitors.filter((monitor) => ownedBy(monitor.owner, ownerKey)),
   }
 }
 
@@ -103,6 +114,19 @@ export function isJobLive(job: BackgroundJobRecord): boolean {
 /** True while the monitor is still waiting on its condition. */
 export function isMonitorLive(monitor: BackgroundMonitorRecord): boolean {
   return monitor.status === "waiting"
+}
+
+export type ProcessStatus = BackgroundJobRecord["status"] | BackgroundMonitorRecord["status"]
+
+export type ProcessStopReceipt = BackgroundStopReceipt<{ status: ProcessStatus }>
+
+export function processStopOutcome({ status, stopInitiated }: ProcessStopReceipt) {
+  if (status === "killed" || status === "cancelled") {
+    if (stopInitiated === undefined) return "finished"
+    return stopInitiated ? "stopped" : "already-finished"
+  }
+  if (status === "running" || status === "waiting") return "unconfirmed"
+  return "already-finished"
 }
 
 /**
@@ -124,44 +148,38 @@ export function countLiveProcesses(processes: TaskProcesses): number {
  * `CREATE_NEW_PROCESS_GROUP` on Windows) precisely so that a scheduled
  * `npm run build` does not leave its children behind when the user stops it.
  */
-export function killTaskJob(jobId: string): Promise<BackgroundJobRecord> {
+export function killTaskJob(jobId: string): Promise<BackgroundStopReceipt<BackgroundJobRecord>> {
   return killBackgroundJob(jobId)
 }
 
-/**
- * Task names for the ids a supervisor row carries.
- *
- * The Job Center lists jobs by owner, and a `scheduledTask` owner is a bare id.
- * "scheduledTask xR9k2..." is not something a user can act on, and it is the
- * only label the one surface that CAN stop these processes ever showed. This
- * resolves the ids so that list can name the schedule instead.
- *
- * A task deleted while its process outlived it is simply absent from the map,
- * which is a real state: killing an orphan is exactly when this list matters
- * most, so the caller falls back to the id rather than hiding the row.
- */
 export async function resolveScheduledTaskNames(
-  taskIds: readonly string[]
-): Promise<Map<string, string>> {
-  const unique = Array.from(new Set(taskIds))
-  if (unique.length === 0) return new Map()
-
+  ownerKeys: readonly string[]
+): Promise<Map<string, Pick<ScheduledTask, "id" | "name">>> {
+  const owners = new Set(ownerKeys)
+  if (owners.size === 0) return new Map()
+  const scope = captureDatabaseScope()
   const { schedulerDb } = await import("./scheduler-db")
-  const names = new Map<string, string>()
-  await Promise.all(
-    unique.map(async (id) => {
-      try {
-        const task = await schedulerDb.getTask(id)
-        if (task) names.set(id, task.name)
-      } catch {
-        // One unreadable row must not cost the caller every other name.
-      }
-    })
-  )
+  if (!scope.isActive()) return new Map()
+  const home = schedulerDb.pinned(scope.databaseName, scope.databaseEpoch)
+  const names = new Map<string, Pick<ScheduledTask, "id" | "name">>()
+  const results = await Promise.allSettled([
+    home.getTasksByType("background-command"),
+    home.getTasksByType("monitor"),
+  ])
+  if (!home.isActive()) return names
+  for (const result of results) {
+    if (result.status !== "fulfilled") continue
+    for (const task of result.value) {
+      const key = scheduledProcessOwner(task, home.accountScope)
+      if (owners.has(key)) names.set(key, { id: task.id, name: task.name })
+    }
+  }
   return names
 }
 
 /** Stop one monitor without touching the job it may be watching. */
-export function cancelTaskMonitor(monitorId: string): Promise<BackgroundMonitorRecord> {
+export function cancelTaskMonitor(
+  monitorId: string
+): Promise<BackgroundStopReceipt<BackgroundMonitorRecord>> {
   return cancelBackgroundMonitor(monitorId)
 }

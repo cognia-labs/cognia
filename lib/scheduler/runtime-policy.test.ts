@@ -9,10 +9,14 @@ import { getNextCronTime } from "./cron-parser"
 import {
   advancePastExcludedDates,
   applyJitter,
+  changesTaskDefinition,
   computeOutputDigest,
   evaluateMonitorOutcome,
   formatDateKeyInTimezone,
   isAtMaxRuns,
+  withoutHostPlacement,
+  reconcileManualCharges,
+  startBudget,
   isExcludedDate,
   isSlotMissed,
   isPastEndAt,
@@ -53,6 +57,32 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
     ...overrides,
   }
 }
+
+it("keeps pending work across accounting and one-shot overrides but replaces it for instruction changes", () => {
+  const task = makeTask()
+  expect(
+    changesTaskDefinition(task, {
+      trigger: { ...task.trigger, nextRunOverride: { runAt: new Date() } },
+      successCount: 2,
+    })
+  ).toBe(false)
+  expect(changesTaskDefinition(task, { trigger: { ...task.trigger, intervalMs: 90000 } })).toBe(
+    true
+  )
+  expect(changesTaskDefinition(task, { payload: { prompt: "new" } })).toBe(true)
+  expect(changesTaskDefinition(task, { owner: undefined })).toBe(true)
+})
+
+it("T005 changes the wakeup revision only for edits to the rule", () => {
+  const payload = { issueId: "i", instruction: "respond" }
+  const state = { ...payload, deferred: [{ ts: 12 }], heldDueAt: 8, barrierSignal: { readAt: 5 } }
+  const task = makeTask({ type: "issue-wakeup", payload })
+  expect(changesTaskDefinition(task, { payload: state })).toBe(false)
+  expect(changesTaskDefinition({ ...task, payload: state }, { payload })).toBe(false)
+  expect(changesTaskDefinition(task, { payload: { ...state, instruction: "edit" } })).toBe(true)
+  expect(changesTaskDefinition(task, { payload: state, status: "paused" })).toBe(true)
+  expect(changesTaskDefinition({ ...task, type: "test" }, { payload: state })).toBe(true)
+})
 
 describe("resolveOverlapPolicy", () => {
   it("returns the explicit overlapPolicy when set", () => {
@@ -182,6 +212,12 @@ describe("isSlotOutsideCatchupWindow", () => {
     expect(isSlotOutsideCatchupWindow(new Date(now - 60_001), new Date(now), 60_000)).toBe(true)
   })
 
+  it("measures lateness from the end of the allowed jitter", () => {
+    const slot = new Date(now - 61_000)
+    expect(isSlotOutsideCatchupWindow(slot, new Date(now), 60_000, 1000)).toBe(false)
+    expect(isSlotOutsideCatchupWindow(slot, new Date(now + 1), 60_000, 1000)).toBe(true)
+  })
+
   it("is false for a fresh slot", () => {
     expect(isSlotOutsideCatchupWindow(new Date(now - 1_000), new Date(now), 60_000)).toBe(false)
   })
@@ -252,6 +288,20 @@ describe("planMissedRunSlots", () => {
     expect(plan.nextFutureSlot?.getTime()).toBe(baseMs + intervalMs)
   })
 
+  it("T030 resumes a capped forward scan before choosing the latest slot", () => {
+    const now = new Date(baseMs + 12_345 * intervalMs)
+    const planFrom = (firstMissedSlot: Date) =>
+      planMissedRunSlots({ firstMissedSlot, now, policy: "latest", nextSlotAfter: nextAfter })
+
+    const partial = planFrom(new Date(baseMs))
+    expect(partial.dueSlots).toEqual([])
+    expect(partial.nextFutureSlot).toEqual(new Date(baseMs + 10_000 * intervalMs))
+
+    const resumed = planFrom(partial.nextFutureSlot!)
+    expect(resumed.dueSlots).toEqual([now])
+    expect(resumed.nextFutureSlot).toEqual(nextAfter(now))
+  })
+
   it("drops all slots and advances past now under policy=skip", () => {
     const first = new Date(baseMs - 3 * intervalMs)
     const now = new Date(baseMs + 5_000)
@@ -311,6 +361,44 @@ describe("excludedDates helpers", () => {
     expect(landed?.toISOString()).toBe("2026-10-04T09:00:00.000Z")
   })
 
+  it("T066 finds representable adjacent dates and stops when the next date is outside Date", () => {
+    const last = new Date(8_640_000_000_000_000)
+    const hourBefore = new Date(+last - 3_600_000)
+    expect(startOfNextDateInTimezone(hourBefore, "UTC")).toEqual(last)
+    expect(startOfNextDateInTimezone(hourBefore, "America/New_York")).toBeUndefined()
+    expect(startOfNextDateInTimezone(last, "UTC")).toBeUndefined()
+  })
+
+  it.each([1, -1] as const)(
+    "T066 stops an exclusion at the Date limit in direction %d",
+    (direction) => {
+      const limit = new Date(direction * 8_640_000_000_000_000)
+      const next = jest.fn()
+      expect(
+        advancePastExcludedDates(
+          limit,
+          next,
+          [formatDateKeyInTimezone(limit, "UTC")],
+          "UTC",
+          direction
+        )
+      ).toBeUndefined()
+      expect(next).not.toHaveBeenCalled()
+    }
+  )
+
+  it("walks back to the final millisecond before excluded local dates", () => {
+    expect(
+      advancePastExcludedDates(
+        new Date("2026-11-02T06:00:00Z"),
+        (until) => until,
+        ["2026-11-01", "2026-11-02"],
+        "America/New_York",
+        -1
+      )
+    ).toEqual(new Date("2026-11-01T03:59:59.999Z"))
+  })
+
   it.each([
     ["UTC", "2026-06-02T10:00:00Z", "2026-06-03T00:00:00.000Z"],
     // Spring forward: the date is 23 hours long.
@@ -320,7 +408,7 @@ describe("excludedDates helpers", () => {
     // Clocks jump over midnight, so the date starts at 01:00.
     ["Africa/Cairo", "2026-04-23T12:00:00Z", "2026-04-23T22:00:00.000Z"],
   ])("finds the start of the next date in %s from %s", (timezone, from, expected) => {
-    expect(startOfNextDateInTimezone(new Date(from), timezone).toISOString()).toBe(expected)
+    expect(startOfNextDateInTimezone(new Date(from), timezone)?.toISOString()).toBe(expected)
   })
 })
 
@@ -462,3 +550,55 @@ describe("condition monitoring helpers", () => {
     expect(evaluateMonitorOutcome({ task: successTask, output: {} }).stopTriggered).toBe(true)
   })
 })
+
+it("T001 imports the definition without control over the source host", () => {
+  const definition = { id: "task", name: "review", payload: { prompt: "keep me" } }
+  const row = {
+    ...definition,
+    owner: "host",
+    promotion: "timer",
+    contactLease: "lease",
+    provenance: "migration",
+  }
+  expect(withoutHostPlacement(row)).toEqual(definition)
+  expect(row.owner).toBe("host")
+})
+
+describe("T005 T083 manual run recovery", () => {
+  it("keeps the live peer's charge and releases only the expired admission once", () => {
+    const live = new Set(["live"])
+    const current = reconcileManualCharges(
+      { runCount: 3, pendingManualCharges: ["live", "expired"] },
+      live
+    )
+    expect(current).toEqual({ runCount: 2, pendingManualCharges: ["live"] })
+    expect(reconcileManualCharges(current, live)).toEqual(current)
+  })
+
+  it.each([
+    [1, ["held"], 0],
+    [2, ["held", "held"], 1],
+    [0, ["orphan"], 0],
+    [3, undefined, 3],
+  ] as const)(
+    "releases only distinct holds on restore from %i",
+    (runCount, pendingManualCharges, expected) => {
+      expect(reconcileManualCharges({ runCount, pendingManualCharges })).toEqual({
+        runCount: expected,
+        pendingManualCharges: undefined,
+      })
+    }
+  )
+})
+
+it.each(["run-now", "remote"] as const)(
+  "T130 only a reviewed %s request may exceed its run limit",
+  (source) => {
+    const task = makeTask({ config: { ...baseConfig, maxRuns: 1 } })
+    expect(startBudget({ task }, source, 0)).toBe("reserve")
+    expect(startBudget({ task }, source, 1)).toBe("exhausted")
+    expect(startBudget({ task, overLimitApproved: true }, source, 1)).toBe("reserve")
+    expect(startBudget({ task, overLimitApproved: true }, "event", 1)).toBe("exhausted")
+    expect(startBudget({ task, reserved: true }, "retry", 1)).toBe("uncharged")
+  }
+)

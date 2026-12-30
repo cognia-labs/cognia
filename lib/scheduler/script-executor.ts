@@ -1,14 +1,7 @@
 /**
- * Script executor for scheduled tasks. Cognia originally routed scripts
- * through a Pyodide/Docker sandbox; cognia-next has no sandbox runtime, so
- * we shell out to the host interpreter. The validator and language list
- * mirror Cognia so the existing UI (script-task-editor, system-task-form)
- * keeps working unchanged.
- *
  * Host neutrality: two runners share one contract ({@link ScriptRunner}).
  *
- *   - Tauri desktop → the synchronous `shell_exec` command (renderer-local,
- *     bounded output, unchanged behaviour).
+ *   - Tauri desktop → the cancellable project environment runner on local IPC.
  *   - Every other host with the `shell` capability (the headless Node backend today)
  *     → the jobs supervisor (`background_job_spawn_scheduled` +
  *     `background_job_read`), which cognia-server implements natively; the
@@ -17,22 +10,31 @@
  *     `lib/scheduler/host-support.ts`; the runner itself throws if reached.
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import { clipToBytes } from "@cognia/companion-client/clip-to-bytes"
+import { withTimeout } from "@cognia/primitives/with-timeout"
+import type { BackgroundJobOutput, BackgroundJobRecord } from "@/lib/jobs/background-jobs"
 import { isTauri } from "@/lib/platform/detect"
+import { sleep } from "@/lib/sync/scheduling"
+import { unlessAborted } from "@/lib/utils/abort"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { hasCapability } from "@/lib/platform/capabilities"
+import { bytesToBase64, encodeBase64Utf8 } from "@/lib/utils/base64"
+import { shellQuote } from "@/lib/utils/command-arguments"
+import { scriptInterpreterForPlatform } from "@/lib/platform/os"
+import { detectSystemSchedulerPlatform } from "./promote-to-system"
+import {
+  inlineScriptLanguages,
+  normalizeInlineScriptPayload,
+  type InlineScriptPayload,
+} from "./task-wire"
+import type { NativeEnvironmentResult } from "@/lib/project-environment/executor"
 import type { ExecuteScriptAction, TaskRunResult } from "@/types/scheduler"
-
-interface ShellResult {
-  stdout: string
-  stderr: string
-  exit_code: number | null
-  timed_out: boolean
-  stdout_truncated: boolean
-  stderr_truncated: boolean
-}
 
 export interface ScriptRunRequest {
   command: string
+  args?: string[]
+  env?: Record<string, string>
+  useSandbox?: boolean
   cwd: string
   timeoutSecs: number
   signal?: AbortSignal
@@ -41,7 +43,9 @@ export interface ScriptRunRequest {
 }
 
 /** Runs one shell command to completion and returns the captured result. */
-export type ScriptRunner = (request: ScriptRunRequest) => Promise<ShellResult>
+export type ScriptRunner = (
+  request: ScriptRunRequest
+) => Promise<NativeEnvironmentResult & { exit_unknown?: boolean; supervisionError?: string }>
 
 export interface ExecuteScriptOptions {
   signal?: AbortSignal
@@ -50,13 +54,40 @@ export interface ExecuteScriptOptions {
   runner?: ScriptRunner
 }
 
-/** Desktop runner: the renderer-local `shell_exec` Tauri command. */
-export const shellExecScriptRunner: ScriptRunner = async ({ command, cwd, timeoutSecs }) =>
-  invoke<ShellResult>("shell_exec", { cmd: command, cwd, timeoutSecs })
+export const shellExecScriptRunner: ScriptRunner = async ({
+  command,
+  cwd,
+  timeoutSecs,
+  env,
+  useSandbox,
+  signal,
+}) => {
+  const scope = captureDatabaseScope()
+  const [{ invokeHostExecute }, { localTransport }] = await Promise.all([
+    import("@/lib/project-environment/executor"),
+    import("@/lib/tauri/transport-instance"),
+  ])
+  return invokeHostExecute(
+    { transport: localTransport, assertCurrent: scope.assertActive },
+    {
+      script: { default: command },
+      cwd,
+      variables: env ?? {},
+      keyringReferences: [],
+      policy: { requireSandbox: useSandbox === true },
+      timeoutSecs,
+    },
+    signal,
+    undefined,
+    "scheduled"
+  )
+}
 
 /** Poll cadence for the jobs-supervisor runner. */
 const JOB_POLL_INTERVAL_MS = 500
 const JOB_READ_CHUNK_BYTES = 64 * 1024
+const JOB_STOP_REPLY_MS = 4_000
+const JOB_FINAL_READ_MS = 2_000
 
 /**
  * Host-neutral runner over the jobs supervisor. Spawns the command as a
@@ -65,69 +96,134 @@ const JOB_READ_CHUNK_BYTES = 64 * 1024
  */
 export const jobsSupervisorScriptRunner: ScriptRunner = async ({
   command,
+  env,
+  useSandbox,
   cwd,
   timeoutSecs,
   signal,
   taskId,
 }) => {
+  if (useSandbox || (env && Object.keys(env).length)) {
+    throw new Error("The jobs supervisor does not support script env or use_sandbox")
+  }
+  const scope = captureDatabaseScope()
   const jobs = await import("@/lib/jobs/background-jobs")
+  scope.assertActive()
+  signal?.throwIfAborted()
+  const deadline = Date.now() + timeoutSecs * 1000
   const job = await jobs.spawnScheduledBackgroundJob({
     taskId: taskId ?? "scheduler:script",
     command,
     cwd,
     label: "scheduled script",
   })
-  const deadline = Date.now() + timeoutSecs * 1000
   let offset = 0
   let output = ""
+  let room = JOB_READ_CHUNK_BYTES
   let status = job.status
-  let exitCode: number | undefined = job.exitCode
-  let timedOut = false
-  let truncated = false
-
-  const drain = async () => {
-    // Read every available chunk; `hasMore` tells us when we caught up.
-    for (;;) {
-      const chunk = await jobs.readBackgroundJobOutput(job.id, offset, JOB_READ_CHUNK_BYTES)
-      offset = chunk.nextOffset
-      output += chunk.data
-      status = chunk.status
-      exitCode = chunk.exitCode ?? exitCode
-      if (!chunk.hasMore) break
-    }
+  let exitCode = job.exitCode
+  let truncated = job.droppedOutputBytes > 0
+  let needsTail = true
+  let supervisionError: string | undefined
+  const read = async () => jobs.readBackgroundJobOutput(job.id, offset, JOB_READ_CHUNK_BYTES)
+  const capture = (chunk: BackgroundJobOutput) => {
+    const bytes = chunk.nextOffset - chunk.fromOffset
+    truncated ||= bytes > room || chunk.fromOffset > offset
+    if (room > 0) output += bytes > room ? clipToBytes(chunk.data, room).text : chunk.data
+    room = Math.max(0, room - bytes)
+    offset = chunk.nextOffset
+    if (status === "running") status = chunk.status
+    exitCode = chunk.exitCode ?? exitCode
+    needsTail = status === "running" || chunk.hasMore
   }
 
-  while (status === "running") {
-    if (signal?.aborted || Date.now() >= deadline) {
-      timedOut = !signal?.aborted
-      try {
-        const killed = await jobs.killBackgroundJob(job.id)
-        status = killed.status
-        exitCode = killed.exitCode
-      } catch {
-        status = "killed"
-      }
-      break
+  let pendingRead: Promise<BackgroundJobOutput> | undefined
+  const readWhileRunning = async () => {
+    const chunk = await read()
+    if (status === "running") {
+      capture(chunk)
+      pendingRead = undefined
     }
-    await drain()
-    if (status !== "running") break
-    await new Promise<void>((resolve) => setTimeout(resolve, JOB_POLL_INTERVAL_MS))
+    return chunk
   }
-  await drain()
-  const record = await jobs.listBackgroundJobs().then((all) => all.find((j) => j.id === job.id))
-  if (record) {
-    exitCode = record.exitCode ?? exitCode
-    truncated = record.droppedOutputBytes > 0
+  const cancellation = new AbortController()
+  const interrupt = () => cancellation.abort()
+  const timer = setTimeout(interrupt, Math.max(0, deadline - Date.now()))
+  signal?.addEventListener("abort", interrupt, { once: true })
+  try {
+    while (status === "running" && !signal?.aborted && Date.now() < deadline) {
+      pendingRead = Promise.resolve().then(readWhileRunning)
+      const chunk = await unlessAborted(pendingRead, cancellation.signal)
+      if (!chunk.hasMore && status === "running" && Date.now() < deadline)
+        await sleep(JOB_POLL_INTERVAL_MS, cancellation.signal)
+    }
+  } catch (error) {
+    if (!cancellation.signal.aborted)
+      supervisionError = error instanceof Error ? error.message : String(error)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", interrupt)
+  }
+
+  const deadlineReached = status === "running" && !signal?.aborted && supervisionError === undefined
+  let stopInitiated = false
+  const inspect = async () => {
+    const records = await withTimeout(
+      jobs.listBackgroundJobs(job.owner),
+      JOB_FINAL_READ_MS,
+      "Job status"
+    ).catch(() => [])
+    return records.find((record) => record.id === job.id)
+  }
+  const observe = (record: BackgroundJobRecord) => {
     if (status === "running") status = record.status
+    exitCode = record.exitCode ?? exitCode
+    truncated ||= record.droppedOutputBytes > 0
   }
-  // The supervisor merges stdout/stderr into one stream; report it as stdout.
-  // A job that never reached `exited` (killed / interrupted / failed) has no
-  // exit code; report -1 so the caller treats it as a failure rather than the
-  // "signal-terminated but fine" `null` that `shell_exec` uses.
+  if (status === "running") {
+    while (status === "running") {
+      const stopped = await withTimeout(
+        jobs.killBackgroundJob(job.id),
+        JOB_STOP_REPLY_MS,
+        "Stop job"
+      ).catch(() => undefined)
+      if (stopped) {
+        observe(stopped)
+        stopInitiated ||= stopped.stopInitiated === true
+      }
+      if (status !== "running") break
+      const current = await inspect()
+      if (current) observe(current)
+      if (status === "running") await sleep(JOB_POLL_INTERVAL_MS)
+    }
+  } else {
+    const record = await inspect()
+    if (record) observe(record)
+  }
+
+  // Reads are non-consuming. A reply in flight can outlive the supervisor's output log.
+  const drainUntil = Date.now() + JOB_FINAL_READ_MS
+  while (needsTail && room > 0 && Date.now() < drainUntil) {
+    const resumed = read()
+    const chunk = await withTimeout(
+      pendingRead ? Promise.any([resumed, pendingRead]) : resumed,
+      Math.max(1, drainUntil - Date.now()),
+      "Final job output"
+    ).catch(() => undefined)
+    if (!chunk) break
+    capture(chunk)
+    if (pendingRead && chunk.status === "running") needsTail = true
+    pendingRead = undefined
+  }
+  truncated ||= needsTail
+  const timedOut = deadlineReached && stopInitiated && status === "killed"
   return {
     stdout: output,
     stderr: "",
-    exit_code: typeof exitCode === "number" ? exitCode : status === "exited" ? 0 : -1,
+    exit_code: exitCode ?? null,
+    exit_unknown: status !== "exited" && status !== "killed",
+    supervisionError: status === "exited" ? undefined : supervisionError,
+    cancelled: !timedOut && supervisionError === undefined && status === "killed",
     timed_out: timedOut,
     stdout_truncated: truncated,
     stderr_truncated: false,
@@ -150,60 +246,73 @@ export function resolveDefaultScriptRunner(): ScriptRunner {
  * can't read from stdin won't work (none of the supported languages here
  * have that limitation).
  */
-function buildScriptCommand(action: ExecuteScriptAction): string | null {
-  const language = action.language.toLowerCase()
-  const code = action.code
+function buildScriptCommand(action: InlineScriptPayload): string {
+  const { language, code } = action
 
   // base64-encode the script body so we can pass arbitrary content (newlines,
   // quotes, special chars) through the cmd.exe / sh -c layer without
   // hand-rolling per-shell escaping. The decode side is a one-liner in each
   // interpreter.
-  const b64 = Buffer.from(code, "utf-8").toString("base64")
+  const b64 = encodeBase64Utf8(code)
+  const args = action.args ?? []
+  const argv = encodeBase64Utf8(JSON.stringify(args))
+  const nodeArgs = args.length
+    ? `process.argv.splice(1,Infinity,...JSON.parse(Buffer.from('${argv}','base64').toString('utf8')));`
+    : ""
 
   switch (language) {
     case "python":
     case "python3":
-      return `python -c "import base64; exec(base64.b64decode('${b64}').decode('utf-8'))"`
+      return `${scriptInterpreterForPlatform(language, detectSystemSchedulerPlatform())} -c "import base64,json,sys; sys.argv[1:]=json.loads(base64.b64decode('${argv}')); exec(base64.b64decode('${b64}').decode('utf-8'))"`
 
     case "javascript":
     case "js":
     case "node":
-      return `node -e "eval(Buffer.from('${b64}', 'base64').toString('utf-8'))"`
+      return `node -e "${nodeArgs}eval(Buffer.from('${b64}', 'base64').toString('utf-8'))"`
 
     case "typescript":
     case "ts":
       // tsx reads TypeScript on stdin, including on cmd.exe.
-      return `node -e "process.stdout.write(Buffer.from('${b64}','base64'))" | npx --yes tsx`
+      return `node -e "process.stdout.write(Buffer.from('${encodeBase64Utf8(nodeArgs + code)}','base64'))" | tsx`
 
     case "bash":
     case "sh":
-    case "shell":
-      return `echo ${b64} | base64 -d | bash`
+    case "shell": {
+      const source = args.length
+        ? `set -- ${args.map((arg) => shellQuote(arg)).join(" ")}\n${code}`
+        : code
+      return `echo ${encodeBase64Utf8(source)} | base64 -d | ${language === "sh" ? "sh" : "bash"}`
+    }
 
     case "powershell":
-    case "pwsh":
+    case "pwsh": {
       // PowerShell has its own -EncodedCommand flag; expects UTF-16LE base64.
-      const utf16 = Buffer.from(code, "utf16le").toString("base64")
-      return `powershell -EncodedCommand ${utf16}`
+      const source = args.length
+        ? `$argv = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argv}')) | ConvertFrom-Json)\n& {\n${code}\n} @argv`
+        : code
+      const utf16 = new DataView(new ArrayBuffer(source.length * 2))
+      for (let i = 0; i < source.length; i++) utf16.setUint16(i * 2, source.charCodeAt(i), true)
+      return `${scriptInterpreterForPlatform(language, detectSystemSchedulerPlatform())} -EncodedCommand ${bytesToBase64(new Uint8Array(utf16.buffer))}`
+    }
 
     case "ruby":
-      return `ruby -e "eval('${b64}'.unpack1('m0').force_encoding('UTF-8'))"`
-
-    case "go":
-    case "rust":
-      // Compiled languages — no inline `eval` mode. Caller should use the
-      // system scheduler "run command" action with a pre-built binary.
-      return null
-
-    default:
-      return null
+      return `ruby -rjson -e "ARGV.replace(JSON.parse('${argv}'.unpack1('m0')));eval('${b64}'.unpack1('m0').force_encoding('UTF-8'))"`
   }
 }
 
 export async function executeScript(
   action: ExecuteScriptAction,
   options: ExecuteScriptOptions = {}
-): Promise<TaskRunResult> {
+): Promise<TaskRunResult & { supervision_failed?: true }> {
+  const parsed = normalizeInlineScriptPayload(action)
+  if (!parsed.ok) return { success: false, error: parsed.error }
+  return executeInlineScript(parsed.payload, options)
+}
+
+export async function executeInlineScript(
+  script: InlineScriptPayload,
+  options: ExecuteScriptOptions
+): Promise<TaskRunResult & { supervision_failed?: true }> {
   if (!isTauri() && !hasCapability("shell")) {
     return {
       success: false,
@@ -211,23 +320,22 @@ export async function executeScript(
     }
   }
 
-  const command = buildScriptCommand(action)
-  if (!command) {
-    return {
-      success: false,
-      error: `Unsupported script language for inline execution: ${action.language}`,
-    }
-  }
+  if (options.signal?.aborted)
+    return { success: false, cancelled: true, error: "Script execution was cancelled" }
+  const command = buildScriptCommand(script)
 
   const cwd =
-    action.working_dir || (typeof process !== "undefined" ? (process.cwd?.() ?? ".") : ".")
-  const timeout_secs = Math.max(1, Math.min(action.timeout_secs ?? 300, 300))
+    script.working_dir || (typeof process !== "undefined" ? (process.cwd?.() ?? ".") : ".")
+  const timeout_secs = Math.max(1, Math.min(script.timeout_secs ?? 300, 300))
   const runner = options.runner ?? resolveDefaultScriptRunner()
 
   const start = Date.now()
   try {
     const result = await runner({
       command,
+      args: script.args,
+      env: script.env,
+      useSandbox: script.use_sandbox,
       cwd,
       timeoutSecs: timeout_secs,
       signal: options.signal,
@@ -235,33 +343,42 @@ export async function executeScript(
     })
 
     const duration = Date.now() - start
-    if (options.signal?.aborted) {
-      return {
-        success: false,
-        exit_code: result.exit_code ?? undefined,
-        stdout: result.stdout || undefined,
-        stderr: result.stderr || undefined,
-        error: "Script execution was cancelled",
-        duration_ms: duration,
-      }
-    }
-    const success = !result.timed_out && (result.exit_code === 0 || result.exit_code === null)
+    const cancelled = options.signal?.aborted === true || result.cancelled === true
+    const supervisionFailed = result.supervisionError !== undefined
+    const unknown =
+      !cancelled && !result.timed_out && (result.exit_unknown === true || result.exit_code == null)
+    const success =
+      !cancelled && !result.timed_out && !unknown && !supervisionFailed && result.exit_code === 0
 
     return {
       success,
+      cancelled,
+      ...(supervisionFailed && { supervision_failed: true as const }),
+      exit_unknown: unknown,
+      timed_out: result.timed_out,
+      stdout_truncated: result.stdout_truncated,
+      stderr_truncated: result.stderr_truncated,
       exit_code: result.exit_code ?? undefined,
       stdout: result.stdout || undefined,
       stderr: result.stderr || undefined,
-      error: result.timed_out
-        ? `Script timed out after ${timeout_secs}s`
-        : success
-          ? undefined
-          : `Script exited with code ${result.exit_code}`,
+      error:
+        result.supervisionError ??
+        (cancelled
+          ? "Script execution was cancelled"
+          : unknown
+            ? "The script ended without a confirmed exit status"
+            : result.timed_out
+              ? `Script timed out after ${timeout_secs}s`
+              : success
+                ? undefined
+                : `Script exited with code ${result.exit_code}`),
       duration_ms: duration,
     }
   } catch (error) {
     return {
       success: false,
+      cancelled: options.signal?.aborted === true,
+      exit_unknown: !options.signal?.aborted,
       error: error instanceof Error ? error.message : String(error),
       duration_ms: Date.now() - start,
     }
@@ -368,7 +485,7 @@ export function getScriptTemplate(language: string): string {
     case "bash":
     case "sh":
     case "shell":
-      return `#!/bin/bash\nset -e\necho "Hello from scheduled task!"\n`
+      return `#!/bin/${language.toLowerCase() === "sh" ? "sh" : "bash"}\nset -e\necho "Hello from scheduled task!"\n`
     case "powershell":
     case "pwsh":
       return `Write-Host "Hello from scheduled task!"\n`
@@ -380,5 +497,5 @@ export function getScriptTemplate(language: string): string {
 }
 
 export function getSupportedLanguages(): string[] {
-  return ["python", "javascript", "typescript", "bash", "powershell", "ruby"]
+  return [...inlineScriptLanguages]
 }

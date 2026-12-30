@@ -1,7 +1,14 @@
 /** @jest-environment jsdom */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import { SchedulerBulkToolbar } from "./scheduler-bulk-toolbar"
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import {
+  bulkSelectionKey,
+  SchedulerBulkToolbar,
+  type SchedulerBulkToolbarProps,
+} from "./scheduler-bulk-toolbar"
+import type { ItemActionArgs, ScheduledItemSource } from "@/lib/scheduler/sources/types"
+import { sameActionTarget } from "@/lib/scheduler/task-revision"
+import { SchedulerApprovalCancelledError } from "@/lib/scheduler/errors"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 const translateCalls: { key: string; values?: Record<string, unknown> }[] = []
@@ -40,7 +47,10 @@ function makeItem(overrides: Partial<UnifiedScheduledItem> = {}): UnifiedSchedul
   }
 }
 
-function fakeRegistry(calls: { action: string; kind: string; sourceId: string }[]) {
+function fakeRegistry(
+  calls: { action: string; kind: string; sourceId: string }[],
+  overrides: Partial<ScheduledItemSource> = {}
+) {
   return {
     register: jest.fn(),
     unregister: jest.fn(),
@@ -54,6 +64,7 @@ function fakeRegistry(calls: { action: string; kind: string; sourceId: string }[
       delete: jest.fn(async (sourceId: string) => {
         calls.push({ action: "delete", kind, sourceId })
       }),
+      ...overrides,
     })),
     listAllSources: jest.fn(),
     has: jest.fn(),
@@ -141,6 +152,36 @@ describe("SchedulerBulkToolbar", () => {
     await waitFor(() => expect(calls).toEqual([{ action: "delete", kind: "app", sourceId: "1" }]))
   })
 
+  it("freezes the shown targets and excludes hidden rows from deletion", async () => {
+    const calls: { action: string; kind: string; sourceId: string }[] = []
+    const props = {
+      registry: fakeRegistry(calls),
+      selectedItems: [
+        makeItem({ name: "Visible", sourceId: "v", unifiedId: "app:v", projectId: "P1" }),
+      ],
+      hiddenItems: [makeItem({ name: "Outside filter", sourceId: "h", unifiedId: "app:h" })],
+      host: "paired" as const,
+      onClearSelection: jest.fn(),
+    }
+    const { rerender } = render(<SchedulerBulkToolbar {...props} />)
+    fireEvent.click(screen.getByTestId("bulk-delete"))
+    expect(screen.getByText(/Visible/)).toBeInTheDocument()
+    expect(screen.getByText(/Outside filter/)).toBeInTheDocument()
+    expect(screen.getAllByText(/host.remote/)).toHaveLength(2)
+    rerender(
+      <SchedulerBulkToolbar
+        {...props}
+        selectedItems={[
+          ...props.selectedItems,
+          makeItem({ name: "New", sourceId: "n", unifiedId: "app:n" }),
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByTestId("bulk-delete-confirm"))
+    await waitFor(() => expect(props.onClearSelection).toHaveBeenCalled())
+    expect(calls).toEqual([{ action: "delete", kind: "app", sourceId: "v" }])
+  })
+
   it("passes the selected count to the delete confirmation message", () => {
     translateCalls.length = 0
     render(
@@ -192,6 +233,102 @@ describe("SchedulerBulkToolbar", () => {
   })
 })
 
+describe("SchedulerBulkToolbar · selected task versions", () => {
+  const target = {
+    expectedCreatedAt: "2026-01-01T00:00:00.000Z",
+    expectedUpdatedAt: "2026-01-02T00:00:00.000Z",
+    expectedDefinitionRevision: "original",
+  }
+  const selected = makeItem({ projectId: "p1", actionTarget: target })
+  const changed = (change: Partial<typeof target>) => ({
+    ...selected,
+    actionTarget: { ...target, ...change },
+  })
+  const recreated = changed({ expectedCreatedAt: "2026-01-02T00:00:00.000Z" })
+  const edited = changed({ expectedDefinitionRevision: "edited" })
+  const updated = changed({ expectedUpdatedAt: "2026-01-03T00:00:00.000Z" })
+
+  it("keeps selection across run updates and binds it to the definition, project and host", () => {
+    const key = bulkSelectionKey(selected, "paired")
+    expect(bulkSelectionKey(updated, "paired")).toBe(key)
+    expect(bulkSelectionKey(recreated, "paired")).not.toBe(key)
+    expect(bulkSelectionKey(edited, "paired")).not.toBe(key)
+    expect(bulkSelectionKey({ ...selected, projectId: "p2" }, "paired")).not.toBe(key)
+    expect(bulkSelectionKey(selected, "local")).not.toBe(key)
+  })
+
+  it.each<[string, Partial<SchedulerBulkToolbarProps>]>([
+    ["recreated", { selectedItems: [recreated] }],
+    ["edited", { selectedItems: [edited] }],
+    ["updated", { selectedItems: [updated] }],
+    ["on a different host", { host: "paired" }],
+    ["in a different project", { selectedItems: [{ ...selected, projectId: "p2" }] }],
+    ["hidden", { selectedItems: [], hiddenItems: [selected] }],
+    ["deselected", { selectedItems: [] }],
+  ])("discards the delete confirmation when a row is %s", (_, change) => {
+    const props = {
+      selectedItems: [selected],
+      onClearSelection: jest.fn(),
+      registry: fakeRegistry([]),
+    }
+    const { rerender } = render(<SchedulerBulkToolbar {...props} />)
+    fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    rerender(<SchedulerBulkToolbar {...props} selectedItems={[changed({})]} />)
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+    rerender(<SchedulerBulkToolbar {...props} {...change} />)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    rerender(<SchedulerBulkToolbar {...props} />)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(props.registry.getSource).not.toHaveBeenCalled()
+  })
+
+  it.each(["pause", "resume", "delete"] as const)(
+    "pins each %s to its selected version when a later row is replaced mid-batch",
+    async (action) => {
+      const first = Promise.withResolvers<void>()
+      const status = action === "resume" ? "paused" : "active"
+      const next = makeItem({
+        sourceId: "next",
+        unifiedId: "app:next",
+        name: "Next",
+        status,
+        actionTarget: { ...target, expectedDefinitionRevision: "next" },
+      })
+      let current = next
+      const dispatch = jest.fn(async (...[sourceId, expected]: ItemActionArgs) => {
+        if (sourceId === selected.sourceId) return first.promise
+        if (expected && !sameActionTarget(expected, current.actionTarget)) throw new Error("stale")
+      })
+      const registry = fakeRegistry([], { [action]: dispatch })
+      const onClearSelection = jest.fn()
+      const toolbar = () => (
+        <SchedulerBulkToolbar
+          selectedItems={[{ ...selected, status }, current]}
+          registry={registry}
+          onClearSelection={onClearSelection}
+        />
+      )
+      const { rerender } = render(toolbar())
+      fireEvent.click(screen.getByRole("button", { name: action }))
+      if (action === "delete") {
+        fireEvent.click(
+          within(screen.getByRole("alertdialog")).getByRole("button", { name: action })
+        )
+      }
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      current = { ...next, actionTarget: { ...target, expectedDefinitionRevision: "replacement" } }
+      rerender(toolbar())
+      first.resolve()
+      await waitFor(() => expect(onClearSelection).toHaveBeenCalledTimes(1))
+      expect(dispatch.mock.calls).toEqual([
+        [selected.sourceId, target],
+        [next.sourceId, next.actionTarget],
+      ])
+      expect(toastErrorMock).toHaveBeenCalledWith("bulkPartialFailure", { description: "Next" })
+    }
+  )
+})
+
 describe("SchedulerBulkToolbar · failures are reported", () => {
   it("tells the user which items a bulk pause could not update", async () => {
     const registry = {
@@ -231,6 +368,32 @@ describe("SchedulerBulkToolbar · only what the action changes", () => {
   beforeEach(() => {
     toastSuccessMock.mockClear()
     toastErrorMock.mockClear()
+  })
+
+  it("stops a batch on declined Host approval and reports only attempted operations", async () => {
+    const remove = jest.fn(async (id: string) => {
+      if (id === "timeout") throw new DOMException("Request timed out", "AbortError")
+      if (id === "declined") throw new SchedulerApprovalCancelledError()
+    })
+    const onClearSelection = jest.fn()
+    translateCalls.length = 0
+    render(
+      <SchedulerBulkToolbar
+        host="paired"
+        selectedItems={["deleted", "timeout", "declined", "next"].map((id) =>
+          makeItem({ sourceId: id, unifiedId: `app:${id}`, name: id })
+        )}
+        registry={fakeRegistry([], { delete: remove })}
+        onClearSelection={onClearSelection}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "delete" }))
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "delete" }))
+    await waitFor(() => expect(onClearSelection).toHaveBeenCalledTimes(1))
+    expect(remove.mock.calls.map(([id]) => id)).toEqual(["deleted", "timeout", "declined"])
+    expect(toastSuccessMock).toHaveBeenCalledWith("bulkDone.delete")
+    expect(translateCalls).toContainEqual({ key: "bulkDone.delete", values: { count: 1 } })
+    expect(toastErrorMock).toHaveBeenCalledWith("bulkPartialFailure", { description: "timeout" })
   })
 
   it("offers Resume only when something selected is paused, and Pause only when something is active", () => {
@@ -282,4 +445,11 @@ describe("SchedulerBulkToolbar · only what the action changes", () => {
     )
     expect(translateCalls).toContainEqual({ key: "bulkDeleteDescription", values: { n: 2 } })
   })
+})
+
+it("ties bulk system selection to the reviewed registration", () => {
+  const row = makeItem({ kind: "system", unifiedId: "system:t-1", systemTarget: "first" })
+  expect(bulkSelectionKey(row, "local")).not.toEqual(
+    bulkSelectionKey({ ...row, systemTarget: "second" }, "local")
+  )
 })

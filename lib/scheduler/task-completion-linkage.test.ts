@@ -7,9 +7,11 @@ const dispatchTrigger = jest.fn(async (_i: unknown) => ({
   kind: "admitted",
   receipt: { kind: "run", runId: "r1" },
 }))
-jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
-  dispatchTrigger: (i: unknown) => dispatchTrigger(i),
-}))
+const mockLoadBridge = jest.fn()
+jest.mock("@/lib/workflow/runtime/trigger-bridge", () => {
+  mockLoadBridge()
+  return { dispatchTrigger: (i: unknown) => dispatchTrigger(i) }
+})
 
 import { _seedTriggerSubscriptionsForTest } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { taskSubject, whileActingOn } from "@/lib/workflow/runtime/event-cause"
@@ -56,6 +58,14 @@ function execution(over: Partial<TaskExecution> = {}): TaskExecution {
 beforeEach(() => {
   jest.clearAllMocks()
   __resetTaskCompletionLinkageForTesting()
+})
+
+it("leaves the workflow runtime unloaded when no task-completion listener is registered", async () => {
+  await jest.isolateModulesAsync(async () => {
+    const { dispatchScheduledTaskSettled: settle } = await import("./task-completion-linkage")
+    await settle(task(), execution())
+    expect(mockLoadBridge).not.toHaveBeenCalled()
+  })
 })
 
 it("fans a settled task out to a subscribed workflow", async () => {

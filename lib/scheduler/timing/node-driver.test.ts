@@ -45,6 +45,19 @@ describe("NodeTimingDriver", () => {
     expect(due).toHaveBeenCalledTimes(1)
   })
 
+  it("waits for the absolute target after a wall clock rollback", () => {
+    const driver = new NodeTimingDriver()
+    const due = jest.fn()
+    driver.onDue(due)
+    const target = Date.now() + 30_000
+    driver.arm("rollback", target)
+    jest.setSystemTime(Date.now() - 3_600_000)
+    jest.advanceTimersByTime(30_000)
+    expect(due).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(3_600_000)
+    expect(due).toHaveBeenCalledWith("rollback", target)
+  })
+
   it("re-arming replaces the pending timer; disarm cancels it", () => {
     const driver = new NodeTimingDriver()
     const due = jest.fn()

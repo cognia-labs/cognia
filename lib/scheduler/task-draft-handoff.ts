@@ -23,7 +23,9 @@
  * days later.
  */
 
+import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import type { CreateScheduledTaskInput } from "@/types/scheduler"
+import { schedulerManagementIdentity, subscribeSchedulerManagement } from "./scheduler-host-target"
 
 /** A staged draft older than this is dropped rather than opened. */
 export const DRAFT_TTL_MS = 5 * 60_000
@@ -33,9 +35,16 @@ interface StagedDraft {
   /** Short human-readable summary of what was detected, for the sheet. */
   summary?: string
   stagedAtMs: number
+  isCurrent: () => boolean
+  release: () => void
 }
 
 let staged: StagedDraft | null = null
+
+function clearDraft(): void {
+  staged?.release()
+  staged = null
+}
 
 /**
  * Park a draft for the scheduler page. Replaces any previous one — the newest
@@ -45,10 +54,26 @@ export function stageScheduledTaskDraft(
   input: Partial<CreateScheduledTaskInput>,
   options: { summary?: string; nowMs?: number } = {}
 ): void {
+  clearDraft()
+  const account = captureDatabaseScope()
+  const host = schedulerManagementIdentity()
+  const isCurrent = () => account.isActive() && schedulerManagementIdentity() === host
+  const invalidate = () => {
+    if (staged?.isCurrent === isCurrent && !isCurrent()) clearDraft()
+  }
+  const unsubscribeAccount = onActiveDatabaseChange(invalidate)
+  const unsubscribeHost = subscribeSchedulerManagement(invalidate)
+  const expiry = setTimeout(clearDraft, DRAFT_TTL_MS + 1)
   staged = {
     input,
     summary: options.summary,
     stagedAtMs: options.nowMs ?? Date.now(),
+    isCurrent,
+    release() {
+      clearTimeout(expiry)
+      unsubscribeAccount()
+      unsubscribeHost()
+    },
   }
 }
 
@@ -61,8 +86,8 @@ export function consumeScheduledTaskDraft(
   options: { nowMs?: number } = {}
 ): { input: Partial<CreateScheduledTaskInput>; summary?: string } | null {
   const current = staged
-  staged = null
-  if (!current) return null
+  clearDraft()
+  if (!current?.isCurrent()) return null
   const now = options.nowMs ?? Date.now()
   if (now - current.stagedAtMs > DRAFT_TTL_MS) return null
   return { input: current.input, summary: current.summary }
@@ -70,5 +95,5 @@ export function consumeScheduledTaskDraft(
 
 /** Test seam. */
 export function __clearScheduledTaskDraftForTesting(): void {
-  staged = null
+  clearDraft()
 }

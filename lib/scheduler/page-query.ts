@@ -38,6 +38,33 @@ const LEGACY_SYSTEM_TASK_PARAM = "systemTaskId"
 /** The kinds whose rows live in the app scheduler's own table. */
 const APP_TABLE_KINDS = new Set(["app", "plugin", "connector"])
 
+/** Keep malformed escapes verbatim so the lookup uses the id the link actually carried. */
+export function decodeLinkSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+export function parseSchedulerTaskLink(input: URL | string) {
+  let url: URL
+  try {
+    url = typeof input === "string" ? new URL(input) : input
+  } catch {
+    return undefined
+  }
+  const parts = url.pathname.split("/").filter(Boolean)
+  if (url.protocol !== "cognia:" || (url.hostname || parts[0]) !== "scheduler") return undefined
+  return {
+    taskId:
+      parts[0] === "task" && parts[1]
+        ? decodeLinkSegment(parts[1])
+        : (url.searchParams.get("taskId") ?? undefined),
+    runToken: url.searchParams.get("run") || undefined,
+  }
+}
+
 export interface SchedulerQuery {
   /** `?item=`, only when it parses as a unified id. */
   item?: string
@@ -86,7 +113,14 @@ export function resolveLegacySelection(
 ): string | undefined {
   if (query.legacyTaskId) {
     const id = query.legacyTaskId
-    const match = items.find((item) => item.sourceId === id && APP_TABLE_KINDS.has(item.kind))
+    const candidates = items.filter(
+      (item) => item.sourceId === id && APP_TABLE_KINDS.has(item.kind)
+    )
+    const runKind = query.run ? parseUnifiedId(query.run)?.kind : undefined
+    const match =
+      candidates.find((item) => item.kind === runKind) ??
+      candidates.find((item) => item.kind !== "connector") ??
+      candidates[0]
     if (match) return match.unifiedId
   }
   if (query.legacySystemTaskId) {

@@ -76,6 +76,13 @@ describe("SchedulerPageHeader", () => {
     expect(document.querySelector('[data-slot="feature-header-view-bar"]')).toBeNull()
   })
 
+  it("reports partial scheduler availability as a warning", () => {
+    renderHeader(props({ schedulerStatus: "degraded" }))
+    const badge = screen.getByTestId("scheduler-status-badge")
+    expect(badge).toHaveTextContent("Some schedules unavailable")
+    expect(badge).toHaveAttribute("data-tone", "warning")
+  })
+
   it("can omit the list trigger and says when the scheduler is stopped", () => {
     renderHeader(props({ schedulerStatus: "stopped", showListTrigger: false }))
     expect(screen.queryByTestId("sidebar-trigger")).not.toBeInTheDocument()

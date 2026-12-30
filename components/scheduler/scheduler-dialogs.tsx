@@ -28,6 +28,8 @@ import { AdminElevationDialog, TaskConfirmationDialog } from "./task-confirmatio
 import type {
   ScheduledTask,
   CreateScheduledTaskInput,
+  UpdateScheduledTaskInput,
+  ValidationResult,
   CreateSystemTaskInput,
   SchedulerCapabilities,
   SystemTask,
@@ -63,7 +65,7 @@ export interface SchedulerDialogsProps {
   // Edit task sheet
   showEditSheet: boolean
   onShowEditSheetChange: (open: boolean) => void
-  onEditTask: (input: CreateScheduledTaskInput) => Promise<void>
+  onEditTask: (input: UpdateScheduledTaskInput) => Promise<void>
   selectedTask: ScheduledTask | undefined
   /** The same, for the last refused edit. */
   editNotice?: React.ReactNode
@@ -71,6 +73,7 @@ export interface SchedulerDialogsProps {
   // Create system task sheet
   showSystemCreateSheet: boolean
   onShowSystemCreateSheetChange: (open: boolean) => void
+  onValidateSystemTask?: (input: CreateSystemTaskInput) => Promise<ValidationResult>
   onCreateSystemTask: (input: CreateSystemTaskInput) => Promise<void>
   systemSubmitting: boolean
   systemCapabilities?: SchedulerCapabilities | null
@@ -122,6 +125,7 @@ export function SchedulerDialogs({
   showSystemCreateSheet,
   onShowSystemCreateSheetChange,
   onCreateSystemTask,
+  onValidateSystemTask,
   systemSubmitting,
   systemCapabilities,
   showSystemEditSheet,
@@ -175,13 +179,13 @@ export function SchedulerDialogs({
                 <p data-testid="create-draft-summary">{createDraftSummary}</p>
               </Surface>
             )}
-            {createPlacement ? <div className="mb-4">{createPlacement}</div> : null}
             {createNotice ? <div className="mb-4">{createNotice}</div> : null}
             <TaskForm
               // Remount on a new draft OR on a change to the user's defaults:
               // TaskForm seeds its state once, so a second hand-off into an
               // already-open sheet would be ignored.
               key={JSON.stringify([createInitialValues ?? "blank", taskDefaults ?? "no-defaults"])}
+              createPlacement={createPlacement}
               initialValues={seededCreateValues}
               defaultTimezone={defaultTaskTimezone(taskDefaults)}
               onSubmit={onCreateTask}
@@ -209,19 +213,9 @@ export function SchedulerDialogs({
             {editNotice ? <div className="mb-4">{editNotice}</div> : null}
             {selectedTask && (
               <TaskForm
-                initialValues={{
-                  name: selectedTask.name,
-                  description: selectedTask.description,
-                  type: selectedTask.type,
-                  trigger: selectedTask.trigger,
-                  payload: selectedTask.payload,
-                  config: selectedTask.config,
-                  notification: selectedTask.notification,
-                  tags: selectedTask.tags,
-                  endAt: selectedTask.endAt,
-                  onSuccessTaskIds: selectedTask.onSuccessTaskIds,
-                  onFailureTaskIds: selectedTask.onFailureTaskIds,
-                }}
+                editing
+                key={selectedTask.id}
+                initialValues={selectedTask}
                 onSubmit={onEditTask}
                 onCancel={() => onShowEditSheetChange(false)}
                 isSubmitting={isSubmitting}
@@ -249,6 +243,7 @@ export function SchedulerDialogs({
           <div className="px-4 pb-6" data-testid="create-system-task-sheet-body">
             <SystemTaskForm
               capabilities={systemCapabilities}
+              onValidate={onValidateSystemTask}
               onSubmit={onCreateSystemTask}
               onCancel={() => onShowSystemCreateSheetChange(false)}
               isSubmitting={systemSubmitting}
@@ -274,8 +269,10 @@ export function SchedulerDialogs({
           <div className="px-4 pb-6" data-testid="edit-system-task-sheet-body">
             {selectedSystemTask && (
               <SystemTaskForm
+                key={selectedSystemTask.id}
                 initialValues={{
                   name: selectedSystemTask.name,
+                  enabled: selectedSystemTask.status !== "disabled",
                   description: selectedSystemTask.description,
                   trigger: selectedSystemTask.trigger,
                   action: selectedSystemTask.action,
@@ -283,6 +280,7 @@ export function SchedulerDialogs({
                   tags: selectedSystemTask.tags,
                 }}
                 capabilities={systemCapabilities}
+                onValidate={onValidateSystemTask}
                 onSubmit={onEditSystemTask}
                 onCancel={() => onShowSystemEditSheetChange(false)}
                 isSubmitting={systemSubmitting}
@@ -315,6 +313,7 @@ export function SchedulerDialogs({
       </AlertDialog>
 
       <TaskConfirmationDialog
+        key={pendingConfirmation?.confirmation_id}
         open={!!pendingConfirmation}
         confirmation={pendingConfirmation}
         loading={systemSubmitting}

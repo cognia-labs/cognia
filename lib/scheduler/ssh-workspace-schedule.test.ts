@@ -7,6 +7,7 @@ jest.mock("@/lib/db/sessions", () => ({
 
 import { SchedulerError } from "./errors"
 import {
+  assertResolvedScheduleTargetRunsUnattended,
   assertScheduleTargetRunsUnattended,
   SSH_WORKSPACE_SCHEDULE_REFUSAL,
   sshWorkspaceScheduleError,
@@ -124,4 +125,19 @@ describe("assertScheduleTargetRunsUnattended", () => {
       details: { profileId: "ssh-1", remoteRoot: "/srv/app" },
     })
   })
+})
+
+it("T001 checks a selected session inside the import transaction without a second lookup", () => {
+  const task = { sessionId: "picked", executionContext: localContext }
+  expect(() => assertResolvedScheduleTargetRunsUnattended(task, sshContext)).toThrow(
+    SSH_WORKSPACE_SCHEDULE_REFUSAL
+  )
+  expect(() =>
+    assertResolvedScheduleTargetRunsUnattended(
+      { ...task, executionContext: sshContext },
+      localContext
+    )
+  ).toThrow(SSH_WORKSPACE_SCHEDULE_REFUSAL)
+  expect(() => assertResolvedScheduleTargetRunsUnattended(task, localContext)).not.toThrow()
+  expect(getSession).not.toHaveBeenCalled()
 })

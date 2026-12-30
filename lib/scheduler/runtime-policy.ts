@@ -7,15 +7,56 @@
  * against deterministic inputs.
  */
 
+import { maxTime, minTime } from "date-fns/constants"
 import { validateSafePattern, REGEX_INPUT_CAP } from "@/lib/utils/safe-pattern"
 import type {
   ScheduledTask,
   TaskExecution,
   TaskExecutionConfig,
   TaskMissedRunPolicy,
+  TaskMissedSummary,
   TaskMonitorState,
   TaskOverlapPolicy,
 } from "@/types/scheduler"
+
+export function wakeupRule(payload: ScheduledTask["payload"], current?: ScheduledTask["payload"]) {
+  const {
+    deferred: _deferred,
+    heldDueAt: _heldDueAt,
+    barrierSignal: _barrierSignal,
+    ...rule
+  } = payload ?? {}
+  if (!current || current.issueId !== rule.issueId) return rule
+  const { deferred, heldDueAt, barrierSignal } = current
+  return { ...rule, deferred, heldDueAt, barrierSignal }
+}
+
+export function changesTaskDefinition(task: ScheduledTask, patch: Partial<ScheduledTask>): boolean {
+  if (
+    "payload" in patch &&
+    (task.type !== "issue-wakeup" ||
+      JSON.stringify(wakeupRule(task.payload)) !== JSON.stringify(wakeupRule(patch.payload)))
+  )
+    return true
+  if (
+    [
+      "status",
+      "projectId",
+      "config",
+      "notification",
+      "owner",
+      "endAt",
+      "onSuccessTaskIds",
+      "onFailureTaskIds",
+    ].some((key) => key in patch)
+  )
+    return true
+  return (
+    !!patch.trigger &&
+    JSON.stringify({ ...task.trigger, nextRunOverride: undefined }) !==
+      JSON.stringify({ ...patch.trigger, nextRunOverride: undefined })
+  )
+}
 
 /**
  * Resolve the effective overlap policy for a task config.
@@ -155,15 +196,104 @@ export function isDeferredFire(
 export function isSlotOutsideCatchupWindow(
   slot: Date,
   now: Date,
-  catchupWindowMs: number | undefined
+  catchupWindowMs: number | undefined,
+  jitterMs?: number
 ): boolean {
   if (typeof catchupWindowMs !== "number" || catchupWindowMs <= 0) return false
-  return now.getTime() - slot.getTime() > catchupWindowMs
+  return now.getTime() - slotWindowEndMs(slot, jitterMs) > catchupWindowMs
+}
+
+export function isManualTrigger(source: string | undefined): source is "run-now" | "remote" {
+  return source === "run-now" || source === "remote"
+}
+
+export function withoutHostPlacement<
+  T extends {
+    promotion?: unknown
+    owner?: unknown
+    contactLease?: unknown
+    provenance?: unknown
+  },
+>(task: T) {
+  const {
+    promotion: _promotion,
+    owner: _owner,
+    contactLease: _contactLease,
+    provenance: _provenance,
+    ...portable
+  } = task
+  return portable
+}
+
+export function reconcileManualCharges(
+  task: { runCount: number; pendingManualCharges?: readonly string[] },
+  live?: ReadonlySet<string>
+) {
+  const charges = new Set(
+    Array.isArray(task.pendingManualCharges)
+      ? task.pendingManualCharges.filter((id) => typeof id === "string" && id)
+      : []
+  )
+  const held = [...charges].filter((id) => live?.has(id))
+  return {
+    runCount: Math.max(0, task.runCount - (charges.size - held.length)),
+    pendingManualCharges: held.length ? held : undefined,
+  }
+}
+
+export function startBudget(
+  start: {
+    task: ScheduledTask
+    reserved?: boolean
+    overLimitApproved?: boolean
+    expectedManualException?: { limit: boolean } | null
+  },
+  source: string | undefined,
+  runCount: number
+): "reserve" | "exhausted" | "uncharged" {
+  const limit = start.task.config.maxRuns
+  if (start.reserved || !limit || limit <= 0) return "uncharged"
+  const manual = isManualTrigger(source)
+  if (!manual && source !== "event" && source !== "dependency" && source !== "backfill")
+    return "uncharged"
+  const approved = manual && (start.expectedManualException?.limit || start.overLimitApproved)
+  return runCount >= limit && !approved ? "exhausted" : "reserve"
+}
+
+export function startPastDeadline(
+  task: ScheduledTask,
+  source: string | undefined,
+  deadlineAt?: Date
+) {
+  return (
+    !deadlineAt &&
+    !isManualTrigger(source) &&
+    source !== "backfill" &&
+    isPastEndAt(task, new Date())
+  )
+}
+
+export function isExpiredScheduledStart(
+  task: ScheduledTask,
+  start: Pick<TaskExecution, "scheduledFor" | "triggerSource">,
+  now: Date
+): boolean {
+  return (
+    (start.triggerSource === "schedule" || start.triggerSource === "catch-up") &&
+    !!start.scheduledFor &&
+    isSlotOutsideCatchupWindow(
+      start.scheduledFor,
+      now,
+      task.config.catchupWindowMs,
+      task.trigger.jitterMs
+    )
+  )
 }
 
 export interface PlanMissedRunSlotsInput {
   firstMissedSlot: Date
   now: Date
+  lastMissedAt?: Date
   policy: TaskMissedRunPolicy
   catchupWindowMs?: number
   maxMissedRuns?: number
@@ -191,7 +321,8 @@ export interface MissedRunSlotPlan {
   skippedSlots: Date[]
   /** Bounded diagnostic sample of fresh slots dropped because `bounded-all` hit `maxMissedRuns`. */
   overflowSlots: Date[]
-  /** First scheduled slot strictly after `now`. */
+  summary?: TaskMissedSummary
+  /** First unprocessed slot. A capped scan may leave more due slots. */
   nextFutureSlot?: Date
 }
 
@@ -202,7 +333,8 @@ const MAX_DIAGNOSTIC_SAMPLE = 5
  * Scheduler (`TaskScheduler`) and workflow cron triggers (`cron-catchup.ts`).
  */
 export function planMissedRunSlots(input: PlanMissedRunSlotsInput): MissedRunSlotPlan {
-  const { firstMissedSlot, now, policy, catchupWindowMs, nextSlotAfter } = input
+  const { firstMissedSlot, policy, catchupWindowMs, nextSlotAfter } = input
+  const now = input.lastMissedAt ?? input.now
   const maxMissedRuns = Math.max(0, input.maxMissedRuns ?? 1)
   const dueSlots: Date[] = []
   const expiredSlots: Date[] = []
@@ -228,24 +360,25 @@ export function planMissedRunSlots(input: PlanMissedRunSlotsInput): MissedRunSlo
   if (
     typeof catchupWindowMs === "number" &&
     catchupWindowMs > 0 &&
-    isSlotOutsideCatchupWindow(cursor, now, catchupWindowMs)
+    isSlotOutsideCatchupWindow(cursor, input.now, catchupWindowMs)
   ) {
     // Retain bounded skip diagnostics, while ensuring expired slots never
     // consume the replay allowance of fresher slots inside the window.
     const expiredCap =
       policy === "latest"
         ? Math.max(1, Math.min(maxMissedRuns || 1, MAX_DIAGNOSTIC_SAMPLE))
-        : maxMissedRuns
+        : Math.max(1, Math.min(maxMissedRuns, MAX_DIAGNOSTIC_SAMPLE))
     let expired: Date | undefined = cursor
     while (
       expired &&
-      isSlotOutsideCatchupWindow(expired, now, catchupWindowMs) &&
+      expired <= now &&
+      isSlotOutsideCatchupWindow(expired, input.now, catchupWindowMs) &&
       expiredSlots.length < expiredCap
     ) {
       expiredSlots.push(expired)
       expired = nextSlotAfter(expired)
     }
-    const cutoffMs = now.getTime() - catchupWindowMs
+    const cutoffMs = input.now.getTime() - catchupWindowMs
     cursor = input.jumpToCutoff
       ? input.jumpToCutoff(cursor, cutoffMs)
       : nextSlotAfter(new Date(cutoffMs - 1))
@@ -289,6 +422,16 @@ export function planMissedRunSlots(input: PlanMissedRunSlotsInput): MissedRunSlo
         lastValid = walk
         walk = nextSlotAfter(walk)
         guard += 1
+      }
+      if (walk && walk <= now) {
+        return {
+          dueSlots,
+          expiredSlots,
+          coalescedSlots,
+          skippedSlots,
+          overflowSlots,
+          nextFutureSlot: walk,
+        }
       }
       latestSlot = lastValid
     }
@@ -351,6 +494,77 @@ export function planMissedRunSlots(input: PlanMissedRunSlotsInput): MissedRunSlo
     skippedSlots,
     overflowSlots,
     nextFutureSlot: cursor,
+  }
+}
+
+export function summarizeMissedRuns(
+  input: PlanMissedRunSlotsInput,
+  plan: MissedRunSlotPlan,
+  trigger: ScheduledTask["trigger"]
+): TaskMissedSummary {
+  const first = input.firstMissedSlot
+  const last = input.latestSlotAtOrBefore?.(first, input.lastMissedAt ?? input.now) ?? first
+  const startAt = first.getTime(),
+    endAt = last.getTime()
+  const cutoff =
+    input.catchupWindowMs && input.catchupWindowMs > 0
+      ? input.now.getTime() - input.catchupWindowMs
+      : 0
+  const irregular =
+    trigger.nextRunOverride ||
+    trigger.excludedDates?.some(
+      (key) =>
+        key >= formatDateKeyInTimezone(first, trigger.timezone) &&
+        key <= formatDateKeyInTimezone(last, trigger.timezone)
+    )
+  let missedCount = 0,
+    expiredCount = 0,
+    lowerBound = false
+  if (trigger.type === "interval" && trigger.intervalMs && !irregular) {
+    missedCount = 1 + Math.floor((endAt - startAt) / trigger.intervalMs)
+    expiredCount = Math.min(
+      missedCount,
+      Math.max(0, Math.ceil((cutoff - startAt) / trigger.intervalMs))
+    )
+  } else {
+    let slot: Date | undefined = first
+    while (slot && slot <= last && missedCount < 100) {
+      missedCount++
+      if (slot.getTime() < cutoff) expiredCount++
+      if (slot.getTime() === endAt) {
+        slot = undefined
+        break
+      }
+      slot = input.nextSlotAfter(slot)
+    }
+    if (slot && slot <= last) {
+      lowerBound = true
+      const fresh =
+        plan.dueSlots.length +
+        plan.coalescedSlots.length +
+        plan.overflowSlots.length +
+        plan.skippedSlots.length
+      missedCount = Math.max(missedCount + 1, expiredCount + fresh)
+    }
+  }
+  const reason = plan.coalescedSlots.length
+    ? "missed-run-coalesced"
+    : plan.skippedSlots.length || plan.overflowSlots.length
+      ? "missed-run-skipped"
+      : expiredCount
+        ? "catchup-window-expired"
+        : undefined
+  return {
+    at: Date.now(),
+    startAt,
+    endAt,
+    policy: input.policy,
+    missedCount,
+    expiredCount,
+    reason,
+    replayedCount: 0,
+    skippedCount: missedCount - expiredCount,
+    ...(lowerBound && { missedCountIsLowerBound: true }),
   }
 }
 
@@ -454,34 +668,48 @@ export function isExcludedDate(
 }
 
 /** First instant whose calendar date in `timezone` is later than `date`'s. */
-export function startOfNextDateInTimezone(date: Date, timezone?: string): Date {
+export function startOfNextDateInTimezone(date: Date, timezone?: string): Date | undefined {
+  return adjacentDateBoundary(date, timezone, 1)
+}
+
+function adjacentDateBoundary(
+  date: Date,
+  timezone: string | undefined,
+  direction: 1 | -1
+): Date | undefined {
   const key = formatDateKeyInTimezone(date, timezone)
   let sameDate = date.getTime()
-  // No civil day lasts 48 hours, so this instant is always on a later date.
-  let laterDate = sameDate + 48 * 60 * 60 * 1000
-  while (laterDate - sameDate > 1) {
-    const middle = Math.floor((sameDate + laterDate) / 2)
-    if (formatDateKeyInTimezone(new Date(middle), timezone) === key) sameDate = middle
-    else laterDate = middle
+  let otherDate = sameDate + direction * 48 * 60 * 60 * 1000
+  if (otherDate > maxTime || otherDate < minTime) {
+    otherDate = direction === 1 ? maxTime : minTime
+    if (formatDateKeyInTimezone(new Date(otherDate), timezone) === key) return
   }
-  return new Date(laterDate)
+  while (Math.abs(otherDate - sameDate) > 1) {
+    const middle = sameDate + Math.trunc((otherDate - sameDate) / 2)
+    if (formatDateKeyInTimezone(new Date(middle), timezone) === key) sameDate = middle
+    else otherDate = middle
+  }
+  return new Date(otherDate)
 }
 
 /**
  * The first slot from `candidate` on that is outside `excludedDates`. An
  * excluded date is left in one step, however many slots it holds:
- * `firstSlotFrom` solves the schedule again from the start of the next date.
+ * `firstSlotFrom` solves the schedule again at the adjacent date's boundary.
  * Every step uses up an excluded date, so the walk always ends.
  */
 export function advancePastExcludedDates(
   candidate: Date | undefined,
-  firstSlotFrom: (notBefore: Date, excludedSlot: Date) => Date | undefined,
+  firstSlotFrom: (boundary: Date, excludedSlot: Date) => Date | undefined,
   excludedDates?: readonly string[],
-  timezone?: string
+  timezone?: string,
+  direction: 1 | -1 = 1
 ): Date | undefined {
   let current = candidate
   while (current && isExcludedDate(current, excludedDates, timezone)) {
-    current = firstSlotFrom(startOfNextDateInTimezone(current, timezone), current)
+    const boundary = adjacentDateBoundary(current, timezone, direction)
+    if (!boundary) return
+    current = firstSlotFrom(boundary, current)
   }
   return current
 }
@@ -524,7 +752,7 @@ function canonicalizeValue(value: unknown, seen: WeakSet<object>): unknown {
   return out
 }
 
-function fnv1a32(input: string, seed: number): string {
+export function fnv1a32(input: string, seed: number = 0x811c9dc5): string {
   let hash = seed >>> 0
   for (let i = 0; i < input.length; i += 1) {
     hash ^= input.charCodeAt(i)
@@ -563,7 +791,7 @@ export function computeOutputDigest(output?: Record<string, unknown>): {
   canonical: string
 } {
   const canonical = JSON.stringify(canonicalizeValue(output ?? {}, new WeakSet()))
-  const digest = `${fnv1a32(canonical, 0x811c9dc5)}${fnv1a32(canonical, 0x9e3779b9)}`
+  const digest = `${fnv1a32(canonical)}${fnv1a32(canonical, 0x9e3779b9)}`
   const preview = extractReadablePreview(output, canonical)
   return { digest, preview, canonical }
 }

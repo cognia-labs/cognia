@@ -29,6 +29,18 @@ export interface TaskTemplate {
   getInput: () => CreateScheduledTaskInput
 }
 
+export const HEALTH_CHECK_SCRIPT =
+  'curl --fail --silent --show-error --max-time 10 --output /dev/null -- "$1"'
+
+export function healthCheckPayload(target: string) {
+  return {
+    language: "bash",
+    code: HEALTH_CHECK_SCRIPT,
+    timeout_secs: 30,
+    args: target ? [target] : [],
+  }
+}
+
 const localTimezone = (): string =>
   typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "UTC"
 
@@ -108,24 +120,20 @@ export const TASK_TEMPLATES: TaskTemplate[] = [
   // ===== Automation =====
   {
     id: "cleanup-temp",
-    name: "Clean Temp Files",
-    nameZh: "清理临时文件",
-    description: "Delete temp files weekly",
-    descriptionZh: "每周清理一次临时文件",
+    name: "Clean expired attachment uploads",
+    nameZh: "清理已过期的附件上传记录",
+    description: "Review unused temporary uploads in Cognia on this device",
+    descriptionZh: "核对此设备上 Cognia 未使用的临时附件上传记录",
     category: "automation",
     icon: "🧹",
-    taskType: "script",
+    taskType: "attachment-upload-cleanup",
     triggerType: "cron",
     getInput: () => ({
-      name: "Clean Temp Files",
-      description: "Weekly Sunday 3 AM cleanup",
-      type: "script",
+      name: "Clean expired attachment uploads",
+      description: "Weekly cleanup of unused temporary uploads in Cognia on this device",
+      type: "attachment-upload-cleanup",
       trigger: { type: "cron", cronExpression: "0 3 * * 0", timezone: localTimezone() },
-      payload: {
-        language: "bash",
-        code: 'find /tmp -type f -atime +7 -delete\necho "Temp cleanup complete"',
-        timeout_secs: 60,
-      },
+      payload: {},
       tags: ["cleanup", "automation"],
     }),
   },
@@ -146,11 +154,7 @@ export const TASK_TEMPLATES: TaskTemplate[] = [
       description: "Curl a URL every hour and surface failures",
       type: "script",
       trigger: { type: "interval", intervalMs: 60 * 60 * 1000 },
-      payload: {
-        language: "bash",
-        code: "curl --max-time 10 -fsS https://example.com >/dev/null && echo OK || echo FAIL",
-        timeout_secs: 30,
-      },
+      payload: healthCheckPayload(""),
       tags: ["monitoring"],
       notification: {
         onStart: false,

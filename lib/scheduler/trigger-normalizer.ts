@@ -4,7 +4,8 @@
  * so validation behavior is consistent across UI and programmatic flows.
  */
 
-import type { TaskNextRunOverride, TaskTrigger } from "@/types/scheduler"
+import { maxTime } from "date-fns/constants"
+import type { ScheduledTaskStatus, TaskNextRunOverride, TaskTrigger } from "@/types/scheduler"
 import { validateCronExpression } from "./cron-parser"
 import { OCCURRENCE_RESOLUTION_MS } from "./occurrence"
 import { validateExcludedDates } from "./runtime-policy"
@@ -12,6 +13,7 @@ import { SchedulerError } from "./errors"
 
 interface NormalizeTaskTriggerOptions {
   now?: Date
+  status?: ScheduledTaskStatus
 }
 
 /** Clamp jitter to a non-negative integer; invalid / zero values drop to undefined. */
@@ -129,7 +131,7 @@ export function normalizeTaskTrigger(
     }
 
     case "interval": {
-      const intervalMs = Number(trigger.intervalMs)
+      const intervalMs = Math.floor(Number(trigger.intervalMs))
       if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
         throw SchedulerError.invalidTrigger("Interval trigger requires intervalMs > 0", {
           triggerType: "interval",
@@ -151,12 +153,22 @@ export function normalizeTaskTrigger(
       if (timezone && !isValidTimezone(timezone)) {
         throw SchedulerError.invalidTimezone(timezone)
       }
+      if (now.getTime() + intervalMs > maxTime) {
+        throw SchedulerError.invalidTrigger(
+          "intervalMs places the first run outside the supported date range",
+          {
+            triggerType: "interval",
+            field: "intervalMs",
+            value: trigger.intervalMs,
+          }
+        )
+      }
       const excludedDates = normalizeTriggerExcludedDates("interval", trigger.excludedDates)
       const nextRunOverride = normalizeNextRunOverride(trigger.nextRunOverride)
 
       return {
         type: "interval",
-        intervalMs: Math.floor(intervalMs),
+        intervalMs,
         ...(timezone ? { timezone } : {}),
         dependsOn,
         jitterMs: normalizeJitterMs(trigger.jitterMs),
@@ -177,7 +189,7 @@ export function normalizeTaskTrigger(
         })
       }
 
-      if (runAt <= now) {
+      if (runAt <= now && (options.status ?? "active") === "active") {
         throw SchedulerError.invalidTrigger("One-time trigger runAt must be in the future", {
           triggerType: "once",
           field: "runAt",

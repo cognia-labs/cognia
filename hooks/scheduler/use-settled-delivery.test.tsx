@@ -9,6 +9,14 @@ import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
 
 import { useSettledDelivery } from "./use-settled-delivery"
 
+let mockTarget = "local"
+jest.mock("./use-scheduler-host-target", () => ({
+  useSchedulerHostTarget: () => ({ target: mockTarget }),
+}))
+afterEach(() => {
+  mockTarget = "local"
+})
+
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
 beforeEach(fixture.restore)
@@ -47,6 +55,22 @@ const delivery: TaskExecutionDeliverySummary = {
   ],
 }
 
+it.each(["app", "plugin"] as const)(
+  "uses the paired %s ledger even when a local job with the same id was delivered",
+  async (kind) => {
+    await getDb().outboundQueue.add(job({ status: "sent", updatedAt: 7 }))
+    const { result, rerender } = renderHook(({ source }) => useSettledDelivery(delivery, source), {
+      initialProps: { source: kind as "app" | "plugin" | "connector" },
+    })
+    await waitFor(() => expect(result.current?.status).toBe("delivered"))
+    mockTarget = "paired"
+    rerender({ source: kind })
+    expect(result.current).toBe(delivery)
+    rerender({ source: "connector" })
+    await waitFor(() => expect(result.current?.status).toBe("delivered"))
+  }
+)
+
 it("follows the queued message to the platform's answer, over a reroute", async () => {
   await getDb().outboundQueue.add(job({}))
   const { result } = renderHook(() => useSettledDelivery(delivery))
@@ -70,6 +94,12 @@ it("turns a refusal by the platform into a failure", async () => {
   const { result } = renderHook(() => useSettledDelivery(delivery))
   await waitFor(() => expect(result.current?.status).toBe("failed"))
   expect(result.current?.channels[0].error).toBe("chat not found")
+})
+
+it("shows a missing queue record as unknown", async () => {
+  const { result } = renderHook(() => useSettledDelivery(delivery))
+  await waitFor(() => expect(result.current?.status).toBe("unknown"))
+  expect(result.current?.channels[0].reason).toBe("queue-record-gone")
 })
 
 it("returns a ledger with nothing queued as it is", () => {

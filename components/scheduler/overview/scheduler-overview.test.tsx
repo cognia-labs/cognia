@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 
 import { SchedulerOverview, type SchedulerOverviewProps } from "./scheduler-overview"
 import { buildAgenda } from "@/lib/scheduler/agenda"
@@ -60,6 +60,23 @@ function props(over: Partial<SchedulerOverviewProps> = {}): SchedulerOverviewPro
 }
 
 describe("SchedulerOverview", () => {
+  it.each([
+    { maxPerTask: 17, count: "≥17" },
+    { maxPerTask: undefined, count: "39" },
+  ])("shows $count in the agenda header without expanding occurrences", ({ maxPerTask, count }) => {
+    const agenda = buildAgenda([item("hourly")], { now, days: 2, maxPerTask })
+    const expand = jest.spyOn(agenda, "occurrences", "get")
+    const expandDays = agenda.days.map((day) => jest.spyOn(day, "occurrences", "get"))
+    render(<SchedulerOverview {...props({ agenda, agendaDays: 2 })} />)
+
+    const heading = screen.getByRole("heading", { name: "Next 2 days" })
+    expect(within(heading.closest("header")!).getByText(count)).toBeInTheDocument()
+    if (maxPerTask) expect(screen.getByRole("status")).toHaveTextContent(/at least 17 runs/i)
+    else expect(screen.queryByRole("status")).toBeNull()
+    expect(expand).not.toHaveBeenCalled()
+    for (const expandDay of expandDays) expect(expandDay).not.toHaveBeenCalled()
+  })
+
   it("renders every section once with numbers from the same inputs", () => {
     const p = props()
     render(<SchedulerOverview {...p} />)

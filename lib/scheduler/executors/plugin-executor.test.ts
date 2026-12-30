@@ -27,8 +27,15 @@ jest.mock("@cognia/logging", () => {
 // The executor persists handler logs mid-run; the database is a spy here so
 // the suite can see those writes without a real IndexedDB.
 const updateExecution = jest.fn(async (_execution: unknown) => undefined)
+const mockHomeActive = jest.fn(() => true)
 jest.mock("../scheduler-db", () => ({
-  schedulerDb: { updateExecution: (execution: unknown) => updateExecution(execution) },
+  schedulerDb: {
+    pinned() {
+      return this
+    },
+    isActive: () => mockHomeActive(),
+    updateExecution: (execution: unknown) => updateExecution(execution),
+  },
 }))
 
 import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
@@ -140,6 +147,28 @@ describe("executePluginTask — activated handler dispatch", () => {
 
   afterEach(() => {
     reg.clearPluginTaskHandlers()
+  })
+
+  it("does not invoke a replacement handler if the original account was closed during dispatch", async () => {
+    const { detachPluginRuntimeWork, releasePluginRuntimeWork } =
+      await import("@/lib/plugin/lifecycle/runtime-state")
+    const handler = jest.fn(async () => ({ success: true }))
+    const task = makeTask({ pluginId: "p", handler: "handoff" })
+    detachPluginRuntimeWork("p", { isActive: mockHomeActive }, true)
+    try {
+      const running = executePluginTask(task, makeExecution(), new AbortController().signal)
+      mockHomeActive.mockReturnValue(false)
+      reg.registerPluginTaskHandler("p:handoff", handler)
+      releasePluginRuntimeWork("p")
+      await expect(running).resolves.toMatchObject({
+        success: false,
+        terminalReason: "user-cancelled",
+      })
+      expect(handler).not.toHaveBeenCalled()
+    } finally {
+      mockHomeActive.mockReturnValue(true)
+      releasePluginRuntimeWork("p")
+    }
   })
 
   it("records reportProgress on the execution instead of dropping it in a debug log", async () => {
@@ -347,6 +376,61 @@ describe("executePluginTask — activated handler dispatch", () => {
       new AbortController().signal
     )
     expect(getActivePluginTaskCount()).toBe(0)
+  })
+
+  it("T108 accepts cancellation only for the same plugin and task on the original account", async () => {
+    const hold = Promise.withResolvers<void>()
+    const ready = Promise.withResolvers<AbortSignal>()
+    reg.registerPluginTaskHandler("p:bound", async (_args, ctx) => {
+      ready.resolve(ctx.signal)
+      await hold.promise
+      return { success: true }
+    })
+    const run = executePluginTask(
+      makeTask({ pluginId: "p", handler: "bound" }),
+      { ...makeExecution(), runRevision: "live" },
+      new AbortController().signal
+    )
+    try {
+      const signal = await ready.promise
+      const owner = { pluginId: "p", taskId: "task-1", runRevision: "live" }
+      expect(cancelPluginTaskExecution("exec-1", { ...owner, runRevision: "old" })).toBe(false)
+      expect(cancelPluginTaskExecution("exec-1", { ...owner, runRevision: null })).toBe(false)
+      expect(cancelPluginTaskExecution("exec-1", { ...owner, taskId: "other" })).toBe(false)
+      expect(cancelPluginTaskExecution("exec-1", { ...owner, pluginId: "other" })).toBe(false)
+      mockHomeActive.mockReturnValue(false)
+      expect(cancelPluginTaskExecution("exec-1", owner)).toBe(false)
+      expect(signal.aborted).toBe(false)
+      mockHomeActive.mockReturnValue(true)
+      expect(cancelPluginTaskExecution("exec-1", owner)).toBe(true)
+      expect(signal.aborted).toBe(true)
+    } finally {
+      mockHomeActive.mockReturnValue(true)
+      hold.resolve()
+      await run
+    }
+  })
+
+  it("T108 ignores progress and log writes once the handler loses its account", async () => {
+    updateExecution.mockClear()
+    const execution = makeExecution()
+    reg.registerPluginTaskHandler("p:scope", async (_args, ctx) => {
+      mockHomeActive.mockReturnValue(false)
+      ctx.reportProgress(0.7, "late")
+      ctx.log("info", "late")
+      return { success: true }
+    })
+    try {
+      await executePluginTask(
+        makeTask({ pluginId: "p", handler: "scope" }),
+        execution,
+        new AbortController().signal
+      )
+      expect(updateExecution).not.toHaveBeenCalled()
+      expect(execution.logs.some((entry) => entry.message.includes("late"))).toBe(false)
+    } finally {
+      mockHomeActive.mockReturnValue(true)
+    }
   })
 
   it("cancelPluginTaskExecution aborts a running handler via its AbortSignal", async () => {

@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { DEFAULT_EXECUTION_CONFIG, type ScheduledTask } from "@/types/scheduler"
+import { RADAR_REPORT_TASK_ID, syncRadarCronToScheduler } from "@/lib/radar/radar-cron-bridge"
 import { schedulerDb } from "./scheduler-db"
+import { buildTaskEditPatch } from "./task-edit"
 import {
   getTaskScheduler,
   initTaskScheduler,
@@ -72,6 +74,78 @@ it("creates a silent maintenance singleton once under concurrent installation", 
   expect(scheduler.getStatus().scheduledCount).toBe(1)
 })
 
+it("keeps a stale asynchronous installer out of the next session's shared install", async () => {
+  const { installHarnessEvolutionSweepSchedule, HARNESS_EVOLUTION_SWEEP_TASK_TYPE } =
+    await import("@/lib/harness/runtime/background")
+  const scheduler = getTaskScheduler()
+  const read = jest.spyOn(scheduler, "getAllTasks")
+  try {
+    let current = true
+    const stale = installHarnessEvolutionSweepSchedule(() => current)
+    current = false
+    await Promise.all([stale, installHarnessEvolutionSweepSchedule(() => true)])
+    const tasks = await schedulerDb.getAllTasks()
+    expect(tasks.map((task) => task.id)).toEqual(["system:harness-evolution-sweep"])
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(scheduler.getStatus().scheduledCount).toBe(1)
+  } finally {
+    read.mockRestore()
+    unregisterTaskExecutor(HARNESS_EVOLUTION_SWEEP_TASK_TYPE)
+  }
+})
+
+it("T006 never joins a still-pending installer for an activation that has ended", async () => {
+  const scheduler = getTaskScheduler()
+  let finish!: (tasks: ScheduledTask[]) => void
+  const read = jest
+    .spyOn(scheduler, "getAllTasks")
+    .mockReturnValueOnce(new Promise<ScheduledTask[]>((resolve) => (finish = resolve)))
+  let current = true
+  try {
+    const request = { ...draft, tags: [...draft.tags] }
+    const old = ensureMaintenanceSchedule(scheduler, request, () => current)
+    current = false
+    const active = ensureMaintenanceSchedule(scheduler, request, () => true)
+    finish([])
+    await Promise.all([old, active])
+    expect((await schedulerDb.getAllTasks()).map((task) => task.id)).toEqual([
+      "system:conversation-auto-archive",
+    ])
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it.each(["notification", "retirement", "migration"] as const)(
+  "T006 protects a same-ID replacement during maintenance %s",
+  async (operation) => {
+    const scheduler = getTaskScheduler()
+    const original = row("reused", { definitionRevision: "before" })
+    const replacement = row(original.id, {
+      name: "Keep this replacement",
+      definitionRevision: "after",
+      createdAt: new Date(1),
+    })
+    await schedulerDb.createTask(replacement)
+    const snapshot =
+      operation === "retirement" ? [row("paused", { status: "paused" }), original] : [original]
+    const read = jest.spyOn(scheduler, "getAllTasks").mockResolvedValueOnce(snapshot)
+    try {
+      if (operation === "migration") await reconcileMaintenanceNotifications(scheduler)
+      else await ensureMaintenanceSchedule(scheduler, { ...draft, tags: [...draft.tags] })
+      expect(await schedulerDb.getTask(original.id)).toMatchObject({
+        status: replacement.status,
+        definitionRevision: "after",
+        notification: replacement.notification,
+        tags: replacement.tags,
+      })
+    } finally {
+      read.mockRestore()
+    }
+  }
+)
+
 it("records a failed maintenance run without emitting a user notification", async () => {
   const scheduler = getTaskScheduler()
   jest.mocked(notifyTaskEvent).mockClear()
@@ -113,6 +187,26 @@ it("retires duplicate alarms without deleting their history or undoing a manual 
   expect(scheduler.getStatus().scheduledCount).toBe(0)
   await ensureMaintenanceSchedule(scheduler, { ...draft, tags: [...draft.tags] })
   expect(await schedulerDb.getAllTasks()).toHaveLength(2)
+})
+
+it("keeps the active maintenance schedule when an edit clears a retired duplicate's tags", async () => {
+  const scheduler = getTaskScheduler()
+  await schedulerDb.createTask(row("canonical"))
+  await schedulerDb.createTask(row("retired", { createdAt: new Date(1) }))
+  const request = { ...draft, tags: [...draft.tags] }
+  await ensureMaintenanceSchedule(scheduler, request)
+  const retired = (await scheduler.getTask("retired"))!
+  const patch = buildTaskEditPatch(retired, { ...retired, tags: [] })
+  expect(patch).toEqual({ clearFields: ["tags"] })
+  await expect(scheduler.updateTask(retired.id, patch)).rejects.toMatchObject({
+    code: "RETIRED_MAINTENANCE_TASK",
+  })
+  await ensureMaintenanceSchedule(scheduler, request)
+  expect(await schedulerDb.getTask(retired.id)).toMatchObject({
+    tags: retired.tags,
+    status: "disabled",
+  })
+  expect(await schedulerDb.getTask("canonical")).toMatchObject({ status: "active" })
 })
 
 it("fences every lifecycle route of a retired duplicate, even after canonical deletion", async () => {
@@ -218,6 +312,19 @@ it("keeps identity, counts and manual pauses when settings retime a managed task
   expect(getTaskScheduler().getStatus().scheduledCount).toBe(0)
 })
 
+it("turns off Radar's stop rule in the stored schedule and applied settings", async () => {
+  const schedule = { mode: "daily" as const }
+  await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
+  const before = await schedulerDb.getTask(RADAR_REPORT_TASK_ID)
+  expect(before?.config.stopCondition).toBeDefined()
+  expect(before?.payload?.stopWhenClear).toBe(true)
+
+  await syncRadarCronToScheduler({ schedule, stopWhenClear: false })
+  const after = await schedulerDb.getTask(RADAR_REPORT_TASK_ID)
+  expect(after?.config.stopCondition).toBeUndefined()
+  expect(after?.payload?.stopWhenClear).toBe(false)
+})
+
 it("does not rewrite remote-host placeholders during boot migration", async () => {
   const remote = row("remote", {
     owner: {
@@ -298,4 +405,24 @@ it("adopts a concurrent winner through the live clock but propagates other failu
     })
   ).rejects.toThrow("disk unavailable")
   failed.mockRestore()
+})
+
+it("stops retiring duplicates when maintenance ownership changes after a write", async () => {
+  const scheduler = getTaskScheduler()
+  await schedulerDb.createTask(row("first"))
+  await schedulerDb.createTask(row("second"))
+  let current = true
+  const original = scheduler.updateTask.bind(scheduler)
+  const update = jest.spyOn(scheduler, "updateTask").mockImplementation(async (id, input) => {
+    const result = await original(id, input)
+    current = false
+    return result
+  })
+  try {
+    await ensureMaintenanceSchedule(scheduler, { ...draft, tags: [...draft.tags] }, () => current)
+    expect(update).toHaveBeenCalledTimes(1)
+    expect((await schedulerDb.getTask("second"))?.status).toBe("active")
+  } finally {
+    update.mockRestore()
+  }
 })

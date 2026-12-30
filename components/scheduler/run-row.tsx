@@ -29,6 +29,7 @@ import {
   type UnifiedExecutionRun,
 } from "@/types/scheduler/unified-runs"
 
+import type { TaskExecutionTerminalReason } from "@/types/scheduler"
 import { KindIcon } from "./kind-visuals"
 
 /** A run's status pill: `Needs approval` for a run that stopped for one. */
@@ -82,6 +83,16 @@ const TERMINAL_REASON_KEYS = {
   "missed-run-skipped": "missedRunSkipped",
   "missed-run-coalesced": "missedRunCoalesced",
   "catchup-window-expired": "catchupWindowExpired",
+  "retry-unavailable": "retryUnavailable",
+  "runtime-exceeded": "runtimeExceeded",
+  "unsupported-on-host": "unsupportedOnHost",
+  "delivery-uncertain": "deliveryUncertain",
+  "turn-incomplete": "turnIncomplete",
+  "wakeup-paused-loop": "wakeupPausedLoop",
+  "wakeup-paused-rate": "wakeupPausedRate",
+  "wakeup-paused-issue-closed": "wakeupPausedIssueClosed",
+  "wakeup-deferred": "wakeupDeferred",
+  "wakeup-refused": "wakeupRefused",
   "retry-scheduled": "retryScheduled",
   "retry-chain-active": "retryChainActive",
   "user-cancelled": "userCancelled",
@@ -96,13 +107,15 @@ const TERMINAL_REASON_KEYS = {
   "workspace-archived": "workspaceArchived",
   "plugin-vetoed": "pluginVetoed",
   "once-expired": "onceExpired",
+  "manual-review-changed": "manualReviewChanged",
   "max-runs-reached": "maxRunsReached",
   ended: "ended",
   "executor-not-found": "executorNotFound",
   "executor-failure": "executorFailure",
   "execution-error": "executionError",
   "deprecated-type": "deprecatedType",
-} as const
+} as const satisfies Record<Exclude<TaskExecutionTerminalReason, "completed">, string> &
+  Record<string, string>
 
 type KnownTerminalReason = keyof typeof TERMINAL_REASON_KEYS
 
@@ -159,7 +172,7 @@ export function RunRow({
   const approval = runApprovalRequest(run)
   const dispositionReason =
     !approval &&
-    (run.status === "skipped" || run.status === "cancelled") &&
+    (run.status === "skipped" || run.status === "cancelled" || run.status === "failed") &&
     run.terminalReason &&
     run.terminalReason !== "completed"
       ? terminalReasonLabel(run.terminalReason)
@@ -233,7 +246,8 @@ export function RunRow({
             >
               {run.error.message}
             </span>
-          ) : dispositionReason ? (
+          ) : null}
+          {dispositionReason ? (
             <span
               className="mt-0.5 block truncate text-[11px] text-muted-foreground"
               data-testid="run-row-reason"

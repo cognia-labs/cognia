@@ -1,13 +1,23 @@
 import type { ScheduledTask } from "@/types/scheduler"
-import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
+import {
+  describeOverrun,
+  scheduledProcessOwner,
+  selectOverrunJobs,
+  taskRuntimeLimitMs,
+} from "./process-reaper"
 
 const NOW = 1_000_000
 
-type ReaperTask = Pick<ScheduledTask, "id" | "name" | "type" | "payload">
+type ReaperTask = Pick<
+  ScheduledTask,
+  "id" | "createdAt" | "processRevision" | "name" | "type" | "payload"
+>
+const databaseName = "test-home"
 
 const task = (overrides: Partial<ReaperTask> = {}): ReaperTask =>
   ({
     id: "task-1",
+    createdAt: new Date(1),
     name: "Nightly build",
     type: "background-command",
     payload: { command: "pnpm build", cwd: "/repo", maxRuntimeMs: 60_000 },
@@ -19,7 +29,7 @@ const job = (overrides: Record<string, unknown> = {}) =>
     id: "job-1",
     command: "pnpm build",
     cwd: "/repo",
-    owner: { kind: "scheduledTask", taskId: "task-1" },
+    owner: { kind: "scheduledTask", taskId: scheduledProcessOwner(task(), databaseName) },
     status: "running",
     startedAtMs: NOW - 120_000,
     totalOutputBytes: 0,
@@ -30,7 +40,8 @@ const job = (overrides: Record<string, unknown> = {}) =>
 const select = (jobs: unknown[], tasks: ReaperTask[] = [task()]) =>
   selectOverrunJobs({
     jobs: jobs as never,
-    tasksById: new Map(tasks.map((t) => [t.id, t])),
+    tasks,
+    databaseName,
     nowMs: NOW,
   })
 
@@ -59,6 +70,29 @@ describe("taskRuntimeLimitMs", () => {
 })
 
 describe("selectOverrunJobs", () => {
+  it("keeps a renamed task's ownership but excludes same-time imports and earlier revisions", () => {
+    const original = task({ processRevision: "created" })
+    const owned = job({
+      owner: { kind: "scheduledTask", taskId: scheduledProcessOwner(original, databaseName) },
+    })
+    const imported = { ...original, processRevision: "imported" }
+    expect(select([owned], [imported])).toEqual([])
+    expect(select([job()], [imported])).toEqual([])
+    expect(select([owned], [{ ...original, name: "Renamed" }])).toMatchObject([
+      { taskName: "Renamed" },
+    ])
+  })
+
+  it("never applies today's limit to another account or a replaced task with the same ID", () => {
+    const owner = { kind: "scheduledTask", taskId: scheduledProcessOwner(task(), "other-database") }
+    expect(select([job({ owner })])).toEqual([])
+    expect(select([job()], [task({ createdAt: new Date(2) })])).toEqual([])
+    expect(select([job()], [task({ name: "Renamed" })])).toMatchObject([{ taskName: "Renamed" }])
+  })
+  it("leaves unscoped legacy jobs under manual control even when an active task has the same ID", () => {
+    expect(select([job({ owner: { kind: "scheduledTask", taskId: "task-1" } })])).toEqual([])
+  })
+
   it("selects a running job past its limit", () => {
     const overrun = select([job()])
     expect(overrun).toHaveLength(1)
@@ -107,7 +141,13 @@ describe("selectOverrunJobs", () => {
   it("selects across several tasks in one pass", () => {
     const other = task({ id: "task-2", name: "Nightly sync" })
     const overrun = select(
-      [job(), job({ id: "job-2", owner: { kind: "scheduledTask", taskId: "task-2" } })],
+      [
+        job(),
+        job({
+          id: "job-2",
+          owner: { kind: "scheduledTask", taskId: scheduledProcessOwner(other, databaseName) },
+        }),
+      ],
       [task(), other]
     )
     expect(overrun.map((entry) => entry.jobId).sort()).toEqual(["job-1", "job-2"])

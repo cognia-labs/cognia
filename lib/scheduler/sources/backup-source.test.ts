@@ -1,5 +1,8 @@
+/** @jest-environment jsdom */
+import "fake-indexeddb/auto"
+import { getSettings, saveSettings } from "@/lib/db/settings"
 import { BACKUP_SOURCE_ID, createBackupSource, toUnifiedBackup } from "./backup-source"
-import type { BackupAutoSchedule } from "@cognia/agent-config-types"
+import { DEFAULT_BACKUP_AUTO_SCHEDULE, type BackupAutoSchedule } from "@cognia/agent-config-types"
 
 function makeConfig(overrides: Partial<BackupAutoSchedule> = {}): BackupAutoSchedule {
   return {
@@ -54,8 +57,8 @@ describe("createBackupSource", () => {
   function makeStubs(initial?: BackupAutoSchedule) {
     let current = initial
     const read = jest.fn(async () => current)
-    const write = jest.fn(async (next: BackupAutoSchedule) => {
-      current = next
+    const write = jest.fn(async (change: (current: BackupAutoSchedule) => BackupAutoSchedule) => {
+      current = change(current ?? DEFAULT_BACKUP_AUTO_SCHEDULE)
     })
     const runNow = jest.fn(async () => true)
     return { read, write, runNow, getCurrent: () => current }
@@ -118,11 +121,58 @@ describe("createBackupSource", () => {
     expect(stubs.getCurrent()?.intervalDays).toBe(7) // default
   })
 
+  it("distinguishes an ineligible tick from an accepted backup", async () => {
+    const source = createBackupSource({ runNow: async () => false })
+    expect(await source.runNow(BACKUP_SOURCE_ID)).toEqual({ status: "skipped" })
+  })
+
   it("runNow calls the underlying scheduler tick", async () => {
     const stubs = makeStubs(makeConfig())
     const source = createBackupSource({ ...stubs, pollIntervalMs: 0 })
     await source.runNow(BACKUP_SOURCE_ID)
     expect(stubs.runNow).toHaveBeenCalledTimes(1)
+  })
+
+  it("T065 waits for slow settings, then retries and publishes the recovered schedule", async () => {
+    jest.useFakeTimers()
+    const stubs = makeStubs(makeConfig())
+    const first = Promise.withResolvers<BackupAutoSchedule>()
+    const failure = new Error("settings unavailable")
+    stubs.read.mockReturnValueOnce(first.promise)
+    const observer = { next: jest.fn(), error: jest.fn() }
+    const sub = createBackupSource({ ...stubs, pollIntervalMs: 1_000 }).subscribe(observer)
+    try {
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(stubs.read).toHaveBeenCalledTimes(1)
+      first.reject(failure)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(observer.error).toHaveBeenCalledWith(failure)
+      await jest.advanceTimersByTimeAsync(1_000)
+      expect(stubs.read).toHaveBeenCalledTimes(2)
+      expect(observer.next).toHaveBeenCalledWith([toUnifiedBackup(makeConfig())])
+    } finally {
+      sub.unsubscribe()
+      jest.useRealTimers()
+    }
+  })
+
+  it("T049 drops settings errors after unsubscribe and stops the timer", async () => {
+    jest.useFakeTimers()
+    const stubs = makeStubs()
+    const first = Promise.withResolvers<BackupAutoSchedule>()
+    stubs.read.mockReturnValueOnce(first.promise)
+    const observer = { next: jest.fn(), error: jest.fn() }
+    const sub = createBackupSource({ ...stubs, pollIntervalMs: 1_000 }).subscribe(observer)
+    try {
+      sub.unsubscribe()
+      first.reject(new Error("detached"))
+      await jest.advanceTimersByTimeAsync(2_000)
+      expect(observer.next).not.toHaveBeenCalled()
+      expect(observer.error).not.toHaveBeenCalled()
+      expect(stubs.read).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("subscribe emits the current item synchronously and exposes unsubscribe", async () => {
@@ -139,3 +189,27 @@ describe("createBackupSource", () => {
     sub.unsubscribe()
   })
 })
+
+it.each(["pause", "resume", "update"] as const)(
+  "keeps a concurrent backup destination and receipt when the scheduler requests %s",
+  async (action) => {
+    const initial = makeConfig({ enabled: action !== "resume" })
+    const replacement = makeConfig({
+      ...initial,
+      dirPath: "/destination/revised",
+      lastRunAt: "2026-06-05T00:00:00.000Z",
+    })
+    await saveSettings({ backupAutoSchedule: initial }, { mirrorToHost: false })
+    const source = createBackupSource()
+    const change = saveSettings({ backupAutoSchedule: replacement }, { mirrorToHost: false })
+    const edit =
+      action === "update"
+        ? source.update(BACKUP_SOURCE_ID, { intervalDays: 10 })
+        : source[action](BACKUP_SOURCE_ID)
+    await Promise.all([change, edit])
+    expect((await getSettings()).backupAutoSchedule).toMatchObject({
+      ...replacement,
+      ...(action === "update" ? { intervalDays: 10 } : { enabled: action === "resume" }),
+    })
+  }
+)

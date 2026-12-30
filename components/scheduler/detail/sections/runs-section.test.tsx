@@ -47,6 +47,41 @@ describe("RunsSection", () => {
     expect(screen.getByTestId("runs-section-empty")).toHaveTextContent("No executions yet")
   })
 
+  it("offers retry instead of an empty state when the first read fails", () => {
+    const retry = jest.fn()
+    render(
+      <RunsSection item={item()} runs={[]} onOpenRun={jest.fn()} error="history" onRetry={retry} />
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load run history")
+    expect(screen.queryByText("No executions yet")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps rows visible and retries the failed page without refetching from the start", () => {
+    const onLoadMore = jest.fn()
+    const onRetry = jest.fn()
+    const props = {
+      item: item(),
+      runs: [run("r1")],
+      onOpenRun: jest.fn(),
+      onLoadMore,
+      onRetry,
+      hasMore: true,
+    }
+    const { rerender } = render(<RunsSection {...props} error="more" />)
+    expect(screen.getByTestId("run-row-app:r1")).toBeInTheDocument()
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load older runs")
+    expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(onLoadMore).toHaveBeenCalledTimes(1)
+    expect(onRetry).not.toHaveBeenCalled()
+    rerender(<RunsSection {...props} loading />)
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Load More" })).toBeDisabled()
+    expect(screen.getByTestId("runs-section")).toHaveAttribute("aria-busy", "true")
+  })
+
   it("lists runs, marks the open one, cancels a running one and loads more", () => {
     const onOpenRun = jest.fn()
     const onCancelRun = jest.fn()

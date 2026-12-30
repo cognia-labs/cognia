@@ -2,10 +2,38 @@
  * @jest-environment jsdom
  */
 
-import { render } from "@testing-library/react"
+import { StrictMode } from "react"
+import { act, render, screen } from "@testing-library/react"
+import {
+  askForHostApproval,
+  canAskForHostApproval,
+} from "@/lib/plugin/lifecycle/host-approval-prompt"
 import SchedulerLayout, { metadata } from "./layout"
 
 describe("SchedulerLayout", () => {
+  it("shows one Host prompt across rerenders and cancels it when leaving the scheduler", async () => {
+    const route = (content: string) => (
+      <StrictMode>
+        <SchedulerLayout>{content}</SchedulerLayout>
+      </StrictMode>
+    )
+    const page = render(route("tasks"))
+    expect(canAskForHostApproval()).toBe(true)
+    let answer!: ReturnType<typeof askForHostApproval>
+    act(() => {
+      answer = askForHostApproval({ code: "SX12" })
+    })
+    page.rerender(route("runs"))
+    expect(
+      screen.getByRole("dialog", { name: "The Host is waiting for approval" })
+    ).toHaveTextContent("SX12")
+    page.unmount()
+    expect(canAskForHostApproval()).toBe(false)
+    render(route("tasks"))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    await expect(answer).resolves.toBe("cancel")
+  })
+
   it("renders children unchanged", () => {
     const { getByTestId } = render(
       <SchedulerLayout>

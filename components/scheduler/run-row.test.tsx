@@ -113,6 +113,42 @@ describe("RunRow", () => {
     })
   })
 
+  it("explains that a failed execution could not schedule its retry", () => {
+    render(
+      <RunRow
+        run={run({ status: "failed", terminalReason: "retry-unavailable" })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(screen.getByText("Failed. Could not save this retry.")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["retry-unavailable", "Failed. Could not save this retry."],
+    ["delivery-uncertain", "The agent may have received this task. Check before retrying."],
+  ])("keeps the %s disposition visible alongside the executor error", (terminalReason, message) => {
+    render(
+      <RunRow
+        run={run({ status: "failed", terminalReason, error: { message: "executor detail" } })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(screen.getByText(message)).toBeInTheDocument()
+    expect(screen.getByText("executor detail")).toBeInTheDocument()
+  })
+
+  it("T130 shows when a manual run needs a new review instead of reporting a user cancellation", () => {
+    render(
+      <RunRow
+        run={run({ status: "skipped", terminalReason: "manual-review-changed" })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(
+      screen.getByText("The task changed. Review it again before running.")
+    ).toBeInTheDocument()
+  })
+
   it("shows the localized terminal reason on skipped and cancelled rows", () => {
     const { rerender } = render(
       <RunRow

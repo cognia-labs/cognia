@@ -18,8 +18,9 @@
  * and consumed by the `useUnifiedScheduledItems` hook.
  */
 
+import type { TaskActionTarget } from "@/lib/scheduler/task-revision"
 import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
-import type { TaskMissedRunPolicy, TaskTriggerType } from "@/types/scheduler"
+import type { TaskMissedSummary, TaskTriggerType } from "@/types/scheduler"
 
 /** Single exhaustive runtime/type authority for every unified scheduler kind. */
 export const SCHEDULED_ITEM_KINDS = [
@@ -56,23 +57,16 @@ export interface UnifiedItemRegistrationHealth {
  * Latest missed-run reconciliation summary surfaced on a unified item (e.g.
  * workflow cron cold-start / late-wake reconciliation).
  */
-export interface UnifiedItemMissedSummary {
-  at: number
-  policy: TaskMissedRunPolicy
-  missedCount: number
-  /** The count stopped at its cap: at least this many slots were missed. */
-  missedCountIsLowerBound?: boolean
-  replayedCount: number
-  expiredCount: number
-  skippedCount: number
-  reason?: "missed-run-skipped" | "catchup-window-expired" | "missed-run-coalesced"
-}
+export type UnifiedItemMissedSummary = TaskMissedSummary
 
 /**
  * Trigger summary normalized across sources. Sources may populate any subset;
  * the UI renders whatever is present (cron expression preferred when known).
  */
 export interface UnifiedTriggerSummary {
+  intervalAnchorMs?: number
+  remainingRuns?: number
+  endAtMs?: number
   type: TaskTriggerType
   cron?: string
   /** Grammar and day matching `cron` runs under; the app's own when absent. */
@@ -95,6 +89,7 @@ export interface UnifiedTriggerSummary {
  */
 export interface UnifiedItemCapabilities {
   runNow: boolean
+  runNowDisabledReason?: "already-running"
   pause: boolean
   edit: boolean
   delete: boolean
@@ -127,6 +122,8 @@ export interface UnifiedScheduledItem {
   kind: ScheduledItemKind
   /** Source-native row id (Dexie pk, workflow id, etc.). */
   sourceId: string
+  actionTarget?: TaskActionTarget
+  systemTarget?: string
   name: string
   description?: string
   status: UnifiedItemStatus

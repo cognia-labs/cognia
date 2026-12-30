@@ -95,7 +95,54 @@ describe("Node event-loop hygiene", () => {
   })
 })
 
+describe("account election lifetime", () => {
+  it("ignores callbacks and leader broadcasts of an old account after restart", async () => {
+    const pending: (() => Promise<void>)[] = []
+    const request = jest.fn((_name, _opts, callback) => {
+      pending.push(callback)
+      return Promise.resolve()
+    })
+    Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
+    await startLeaderElection("account-a")
+    const old = MockBroadcastChannel.instances[0]
+    stopLeaderElection()
+    await startLeaderElection("account-b")
+    const current = MockBroadcastChannel.instances[1]
+    expect(request.mock.calls[1][0]).not.toBe(request.mock.calls[0][0])
+    expect(current.name).not.toBe(old.name)
+    void pending[0]()
+    expect(isLeaderTab()).toBe(false)
+    void pending[1]()
+    old.onmessage?.({ data: { type: "leader-claimed", tabId: "other" } })
+    expect(isLeaderTab()).toBe(true)
+    stopLeaderElection()
+    await startLeaderElection("account-a")
+    expect(request.mock.calls[2][0]).toBe(request.mock.calls[0][0])
+  })
+  it("does not take a different account's heartbeat as the local leader", async () => {
+    await startLeaderElection("a")
+    const key = localStorage.key(0)!
+    localStorage.setItem(key, JSON.stringify({ timestamp: Date.now(), tabId: "peer" }))
+    stopLeaderElection()
+    await startLeaderElection("b")
+    expect(isLeaderTab()).toBe(true)
+    expect(localStorage.length).toBe(2)
+    stopLeaderElection()
+    expect(localStorage.length).toBe(1)
+    await startLeaderElection("a")
+    expect(isLeaderTab()).toBe(false)
+  })
+})
 describe("Web Locks election path", () => {
+  it("uses the heartbeat when the browser exposes no lock manager", async () => {
+    Object.defineProperty(navigator, "locks", { value: undefined, configurable: true })
+    await startLeaderElection()
+    expect(isLeaderTab()).toBe(true)
+    expect(MockBroadcastChannel.instances[0].postedMessages[0]).toMatchObject({
+      type: "leader-claimed",
+    })
+  })
+
   it("claims leadership and broadcasts via BroadcastChannel", async () => {
     const requestMock = jest.fn().mockImplementation(async (_name, _opts, cb) => {
       // Acquire the lock, run the holder, then release.

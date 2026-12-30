@@ -54,23 +54,24 @@ export function SchedulerInitializer() {
       log.warn("[SchedulerInitializer] Failed to load the scheduler policy:", error)
     })
 
-    if (!isInitialized) {
-      initialize()
-        .then(async () => {
-          await reconcileAgentTaskRuntime()
-          if (!active) return
-          setSchedulerStatus("running")
-          log.info("[SchedulerInitializer] Scheduler system initialized")
-        })
-        .catch((error) => {
-          if (!active) return
-          log.error("[SchedulerInitializer] Failed to initialize scheduler:", error)
-          setSchedulerStatus("stopped")
-        })
-    } else {
+    const reconcile = () => {
+      if (!active) return
       void reconcileAgentTaskRuntime().catch((error) => {
         log.error("[SchedulerInitializer] Failed to reconcile Agent tasks:", error)
       })
+    }
+    if (isInitialized) {
+      reconcile()
+    } else {
+      void initialize()
+        .then(() => {
+          if (!active) return
+          log.info("[SchedulerInitializer] Scheduler initialization settled")
+          reconcile()
+        })
+        .catch((error) => {
+          if (active) log.error("[SchedulerInitializer] Failed to initialize scheduler:", error)
+        })
     }
 
     // Cleanup on component unmount

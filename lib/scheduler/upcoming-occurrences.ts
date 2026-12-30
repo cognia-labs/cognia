@@ -14,10 +14,18 @@
  * "every minute") cannot blow up the result set.
  */
 
+import { maxTime } from "date-fns/constants"
+import { overrideThroughMs } from "./occurrence"
 import type { ScheduledTask, ScheduledTaskStatus, ScheduledTaskType } from "@/types/scheduler"
 import type { ScheduledItemKind, UnifiedScheduledItem } from "@/types/scheduler/unified"
-import { getNextCronTime, getNextCronTimes } from "./cron-parser"
+import {
+  getNextCronSequences,
+  getNextCronTimes,
+  parseCronExpression,
+  type CronSequence,
+} from "./cron-parser"
 import { isExcludedDate, startOfNextDateInTimezone } from "./runtime-policy"
+import { projectionLimits, type TaskProjection } from "./sources/app-task-mapper"
 
 /** A single projected future run of a task. */
 export interface Occurrence {
@@ -50,138 +58,162 @@ export interface OccurrenceWindow {
 }
 
 const DEFAULT_MAX_PER_TASK = 100
-const DAY_MS = 24 * 60 * 60 * 1000
-
-/**
- * The shape the projection reduces to — a trigger description plus the
- * scheduler's own idea of when the item fires next. Keeping the expansion in
- * one place is what lets the calendar and the agenda show workflow / backup /
- * connector runs on exactly the same terms as app tasks.
- */
-interface ScheduleSpec {
-  type: ScheduledTask["trigger"]["type"]
-  cron?: string
-  cronDialect?: UnifiedScheduledItem["triggerSummary"]["cronDialect"]
-  intervalMs?: number
-  runAtMs?: number
-  timezone?: string
-  excludedDates?: string[]
-  nextRunOverrideMs?: number
-  replacesSlotMs?: number
-  /** Epoch ms of the next scheduled fire, when the source knows it. */
-  nextRunAtMs?: number
+function windowEndAfterDays(from: Date, days: number) {
+  const end = new Date(from)
+  end.setDate(from.getDate() + days)
+  return end
 }
 
-function applyNextRunOverrideToProjection(
-  dates: Date[],
-  spec: ScheduleSpec,
-  from: Date,
-  windowEnd: Date,
-  maxPerTask: number
-): Date[] {
-  const overrideMs = spec.nextRunOverrideMs
-  if (overrideMs === undefined) return dates
-  const filtered =
-    spec.replacesSlotMs !== undefined
-      ? dates.filter((d) => d.getTime() !== spec.replacesSlotMs)
-      : dates
+type ScheduleSpec = UnifiedScheduledItem["triggerSummary"] & { nextRunAtMs?: number }
+export type FireSequence = CronSequence
+
+function everyUnit(field: string): number | undefined {
+  const match = /^\*(?:\/(\d+))?$/.exec(field)
+  if (!match) return
+  const step = Number(match[1] ?? 1)
+  if (step > 0 && 60 % step === 0) return step
+}
+
+function regularCronStep(spec: ScheduleSpec): number | undefined {
+  if (!spec.cron || spec.cronDialect) return
+  const parts = parseCronExpression(spec.cron)
   if (
-    overrideMs >= from.getTime() &&
-    overrideMs < windowEnd.getTime() &&
-    !filtered.some((d) => d.getTime() === overrideMs)
-  ) {
-    filtered.push(new Date(overrideMs))
-    filtered.sort((a, b) => a.getTime() - b.getTime())
-  }
-  return filtered.slice(0, maxPerTask)
+    !parts ||
+    [parts.hour, parts.dayOfMonth, parts.month, parts.dayOfWeek].some((field) => field !== "*")
+  )
+    return
+  const secondStep = parts.seconds && everyUnit(parts.seconds)
+  if (secondStep && parts.minute === "*") return secondStep * 1000
+  if (parts.seconds && parts.seconds !== "0") return
+  const minuteStep = everyUnit(parts.minute)
+  if (minuteStep && 15 % minuteStep === 0) return minuteStep * 60_000
 }
 
-function expandSchedule(
+export function scheduleProjection(
+  spec: ScheduleSpec,
+  from: number,
+  until: number,
+  maxPerTask: number
+) {
+  const limit = Math.min(maxPerTask, spec.remainingRuns ?? Infinity)
+  const sequences: FireSequence[] = []
+  if (limit <= 0) return { sequences, count: 0 }
+  const end = Math.min(until, spec.endAtMs ?? Infinity)
+  const override = spec.nextRunOverrideMs
+  const cursor = spec.nextRunAtMs
+  const after = Math.max(
+    cursor === from ? from - 1 : from,
+    (cursor ?? -Infinity) - 1,
+    override === undefined ? -Infinity : overrideThroughMs(override, spec.replacesSlotMs)
+  )
+  const recurring = spec.type === "interval" || spec.type === "cron"
+  const single = recurring
+    ? override
+    : spec.type === "once"
+      ? (override ?? cursor ?? spec.runAtMs)
+      : cursor
+  const step =
+    spec.type === "interval"
+      ? spec.intervalMs
+      : spec.type === "cron"
+        ? regularCronStep(spec)
+        : undefined
+  const anchor =
+    step && spec.type === "cron"
+      ? getNextCronTimes(
+          spec.cron!,
+          1,
+          new Date(after),
+          spec.timezone,
+          Number.isFinite(end) ? new Date(end) : undefined,
+          spec.cronDialect
+        )[0]?.getTime()
+      : (spec.replacesSlotMs ??
+        (override === undefined ? cursor : undefined) ??
+        (spec.intervalAnchorMs !== undefined && step
+          ? spec.intervalAnchorMs + step
+          : (cursor ?? from)))
+  let remaining = limit
+  const add = (first: number, step = 0, count = 1) => {
+    sequences.push({ first, step, count })
+    remaining -= count
+  }
+  if (remaining > 0 && single !== undefined && single >= from && single < end) add(single)
+  const lower = Math.max(from, after + 1)
+  if (recurring && remaining > 0 && lower < end) {
+    if (step && step > 0 && anchor !== undefined) {
+      const seriesEnd = Math.min(end, maxTime + 1)
+      let first = anchor + Math.max(0, Math.ceil((lower - anchor) / step)) * step
+      while (first < seriesEnd && remaining > 0) {
+        const nextDate =
+          spec.excludedDates?.length && first + step < seriesEnd
+            ? startOfNextDateInTimezone(new Date(first), spec.timezone)
+            : undefined
+        const segmentEnd = nextDate ? Math.min(seriesEnd, nextDate.getTime()) : seriesEnd
+        const count = Math.ceil((segmentEnd - first) / step)
+        if (
+          !spec.excludedDates?.length ||
+          !isExcludedDate(new Date(first), spec.excludedDates, spec.timezone)
+        )
+          add(first, step, Math.min(remaining, count))
+        first += count * step
+      }
+    } else if (spec.type === "cron" && spec.cron) {
+      const excludeDate = spec.excludedDates?.length
+        ? (date: Date) => isExcludedDate(date, spec.excludedDates, spec.timezone)
+        : undefined
+      const runs = getNextCronSequences(
+        spec.cron,
+        remaining,
+        new Date(lower - 1),
+        spec.timezone,
+        Number.isFinite(end) ? new Date(end - 1) : undefined,
+        spec.cronDialect,
+        { excludeDate, scheduleAnchor: new Date(after) }
+      )
+      // A spring-forward slot armed before the jump can be absent from a fresh cron walk.
+      if (cursor === lower && runs[0]?.first !== cursor && !excludeDate?.(new Date(cursor)))
+        add(cursor)
+      for (const { first, step, count } of runs) {
+        if (remaining <= 0) break
+        add(first, step, Math.min(remaining, count))
+      }
+    } else if (cursor !== undefined && cursor >= from && cursor < end && cursor !== single)
+      add(cursor)
+  }
+  return {
+    sequences,
+    count: limit === Infinity ? sequences.reduce((sum, x) => sum + x.count, 0) : limit - remaining,
+  }
+}
+
+export function expandSchedule(
   spec: ScheduleSpec,
   from: Date,
-  windowEnd: Date,
+  windowEnd: Date | undefined,
   maxPerTask: number
 ): Date[] {
-  if (spec.type === "cron" && spec.cron) {
-    let out: Date[]
-    if (spec.excludedDates && spec.excludedDates.length > 0) {
-      if (typeof getNextCronTime === "function") {
-        out = []
-        let cursor = from
-        while (out.length < maxPerTask) {
-          const next = getNextCronTime(spec.cron, cursor, spec.timezone)
-          if (!next || next >= windowEnd) break
-          if (isExcludedDate(next, spec.excludedDates, spec.timezone)) {
-            cursor = new Date(startOfNextDateInTimezone(next, spec.timezone).getTime() - 1)
-            continue
-          }
-          out.push(next)
-          cursor = next
-        }
-      } else {
-        out = getNextCronTimes(
-          spec.cron,
-          maxPerTask + spec.excludedDates.length,
-          from,
-          spec.timezone,
-          windowEnd
-        )
-          .filter(
-            (d) =>
-              d >= from && d < windowEnd && !isExcludedDate(d, spec.excludedDates, spec.timezone)
-          )
-          .slice(0, maxPerTask)
-      }
-    } else {
-      // Enumerate up to maxPerTask future fires inside the window. The end
-      // bound matters: without it a sparse expression walks maxPerTask fires
-      // however far ahead they lie before the filter discards them.
-      out = getNextCronTimes(
-        spec.cron,
-        maxPerTask,
-        from,
-        spec.timezone,
-        windowEnd,
-        spec.cronDialect
-      ).filter((d) => d >= from && d < windowEnd)
-    }
-    return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
-  }
+  const { sequences } = scheduleProjection(
+    spec,
+    from.getTime(),
+    windowEnd?.getTime() ?? Infinity,
+    maxPerTask
+  )
+  return sequences.flatMap(({ first, step, count }) =>
+    Array.from({ length: count }, (_, i) => new Date(first + i * step))
+  )
+}
 
-  if (spec.type === "interval" && spec.intervalMs && spec.intervalMs > 0) {
-    const out: Date[] = []
-    // Anchor on the task's known next run (or the slot replaced by a one-off
-    // override) when it is still in the future; otherwise step forward from
-    // the window start.
-    const regularAnchorMs =
-      spec.nextRunOverrideMs !== undefined && spec.replacesSlotMs !== undefined
-        ? spec.replacesSlotMs
-        : spec.nextRunAtMs
-    const anchorMs =
-      regularAnchorMs !== undefined && regularAnchorMs > from.getTime()
-        ? regularAnchorMs
-        : from.getTime() + spec.intervalMs
-    let t = anchorMs
-    while (t < windowEnd.getTime() && out.length < maxPerTask) {
-      const slot = new Date(t)
-      if (isExcludedDate(slot, spec.excludedDates, spec.timezone)) {
-        const resumeAt = startOfNextDateInTimezone(slot, spec.timezone).getTime()
-        t += Math.ceil((resumeAt - t) / spec.intervalMs) * spec.intervalMs
-        continue
-      }
-      out.push(slot)
-      t += spec.intervalMs
-    }
-    return applyNextRunOverrideToProjection(out, spec, from, windowEnd, maxPerTask)
+export function unifiedOccurrence(item: UnifiedScheduledItem, date: Date): Occurrence {
+  return {
+    taskId: item.unifiedId,
+    taskName: item.name,
+    taskType: "custom",
+    triggerType: item.triggerSummary.type,
+    status: "active",
+    kind: item.kind,
+    date,
   }
-
-  if (spec.type === "once" && spec.runAtMs !== undefined) {
-    const at = spec.runAtMs
-    return at >= from.getTime() && at < windowEnd.getTime() ? [new Date(at)] : []
-  }
-
-  // event triggers (and malformed triggers) have no deterministic schedule.
-  return []
 }
 
 /**
@@ -205,54 +237,18 @@ export function computeUnifiedOccurrences(
 ): Occurrence[] {
   const { from, days } = window
   const maxPerTask = window.maxPerTask ?? DEFAULT_MAX_PER_TASK
-  const windowEnd = new Date(from.getTime() + days * DAY_MS)
+  const windowEnd = windowEndAfterDays(from, days)
   const out: Occurrence[] = []
 
   for (const item of items) {
     if (item.status !== "active") continue
-    const summary = item.triggerSummary
-    let dates = expandSchedule(
-      {
-        type: summary.type,
-        cron: summary.cron,
-        cronDialect: summary.cronDialect,
-        intervalMs: summary.intervalMs,
-        runAtMs: summary.runAtMs,
-        timezone: summary.timezone,
-        excludedDates: summary.excludedDates,
-        nextRunOverrideMs: summary.nextRunOverrideMs,
-        replacesSlotMs: summary.replacesSlotMs,
-        nextRunAtMs: item.nextRunAt,
-      },
+    const dates = expandSchedule(
+      { ...item.triggerSummary, nextRunAtMs: item.nextRunAt },
       from,
       windowEnd,
       maxPerTask
     )
-
-    // Fall back to the single instant the source already knows about, so an
-    // item with an opaque or event trigger is not dropped from the view.
-    if (
-      dates.length === 0 &&
-      item.nextRunAt !== undefined &&
-      item.nextRunAt >= from.getTime() &&
-      item.nextRunAt < windowEnd.getTime()
-    ) {
-      dates = [new Date(item.nextRunAt)]
-    }
-
-    for (const date of dates) {
-      out.push({
-        taskId: item.unifiedId,
-        taskName: item.name,
-        // Unified rows have no `ScheduledTaskType`; the trigger type is the
-        // only classification the shared row markup actually renders.
-        taskType: "custom",
-        triggerType: summary.type,
-        status: "active",
-        kind: item.kind,
-        date,
-      })
-    }
+    for (const date of dates) out.push(unifiedOccurrence(item, date))
   }
 
   out.sort((a, b) => {
@@ -266,8 +262,13 @@ export function computeUnifiedOccurrences(
   return out
 }
 
-/** How far ahead a single trigger preview looks before it gives up. */
-const TRIGGER_PREVIEW_HORIZON_DAYS = 366
+export function projectTaskFireTimes(task: TaskProjection, count: number, from?: Date): Date[] {
+  return projectTriggerFireTimes(task.trigger, count, {
+    from,
+    nextRunAt: task.nextRunAt,
+    ...projectionLimits(task),
+  })
+}
 
 /**
  * The next `count` fire times of ONE trigger, through the same expansion the
@@ -282,11 +283,16 @@ const TRIGGER_PREVIEW_HORIZON_DAYS = 366
 export function projectTriggerFireTimes(
   trigger: ScheduledTask["trigger"],
   count: number,
-  options: { from?: Date; nextRunAt?: Date } = {}
+  options: {
+    from?: Date
+    nextRunAt?: Date
+    endAtMs?: number
+    remainingRuns?: number
+    intervalAnchorMs?: number
+  } = {}
 ): Date[] {
-  if (count <= 0) return []
+  if (!Number.isSafeInteger(count) || count <= 0) return []
   const from = options.from ?? new Date()
-  const windowEnd = new Date(from.getTime() + TRIGGER_PREVIEW_HORIZON_DAYS * DAY_MS)
   const runAt =
     trigger.type === "once" && trigger.runAt !== undefined ? new Date(trigger.runAt) : undefined
   return expandSchedule(
@@ -300,9 +306,12 @@ export function projectTriggerFireTimes(
       nextRunOverrideMs: trigger.nextRunOverride?.runAt.getTime(),
       replacesSlotMs: trigger.nextRunOverride?.replacesSlot?.getTime(),
       nextRunAtMs: options.nextRunAt?.getTime(),
+      intervalAnchorMs: options.intervalAnchorMs,
+      endAtMs: options.endAtMs,
+      remainingRuns: options.remainingRuns,
     },
     from,
-    windowEnd,
+    undefined,
     count
   ).slice(0, count)
 }
@@ -317,12 +326,8 @@ export interface OccurrenceDay {
 }
 
 /** Local `YYYY-MM-DD` key for a date (used to bucket occurrences by day). */
-export function dayKey(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
-}
+export { toLocalDateInput as dayKey } from "./task-edit"
+import { toLocalDateInput as dayKey } from "./task-edit"
 
 /**
  * Group a sorted occurrence list into per-day buckets (ascending). Input is
@@ -385,7 +390,7 @@ export function groupOccurrencesByTask(occurrences: Occurrence[]): OccurrenceTas
       })
       continue
     }
-    if (existing.times.some((d) => d.getTime() === occ.date.getTime())) continue
+    if (existing.times.at(-1)?.getTime() === occ.date.getTime()) continue
     existing.times.push(occ.date)
   }
 

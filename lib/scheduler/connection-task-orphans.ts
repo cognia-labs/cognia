@@ -25,8 +25,9 @@
  */
 
 import type { ScheduledTask } from "@/types/scheduler"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { schedulerDb } from "./scheduler-db"
+import { taskPrecondition, type TaskPrecondition } from "./lifecycle-plan"
 
 /**
  * The connector task namespace. `lib/scheduler/sources/run-mappers.ts` and
@@ -44,12 +45,21 @@ export const ADAPTER_DISABLED_PRESENCE_TAG = "usage-presence:paused-adapter-disa
  * outside the scheduler lifecycle.
  */
 export interface ConnectionTaskDeletePort {
-  deleteTask(taskId: string): Promise<unknown>
+  deleteTask(
+    taskId: string,
+    options: TaskPrecondition & {
+      expectedAdapterId?: string
+      requireMissingAdapterId?: string
+    }
+  ): Promise<boolean>
+}
+
+export interface DisabledAdapterPause extends TaskPrecondition {
+  disabledAdapterId: string
 }
 
 interface ConnectionTaskPausePort {
-  pauseTask(taskId: string): Promise<unknown>
-  updateTask(taskId: string, input: { status: "paused"; tags: string[] }): Promise<unknown>
+  pauseTask(taskId: string, condition: DisabledAdapterPause): Promise<unknown>
 }
 
 /** Persist pause ownership together with status before retiring native timers. */
@@ -57,12 +67,12 @@ export async function pauseDisabledAdapterPresence(
   task: ScheduledTask,
   port: ConnectionTaskPausePort
 ): Promise<void> {
-  if (task.status !== "active") return
-  await port.updateTask(task.id, {
-    status: "paused",
-    tags: [...new Set([...(task.tags ?? []), ADAPTER_DISABLED_PRESENCE_TAG])],
+  const disabledAdapterId = connectionTaskAdapterId(task)
+  if (!disabledAdapterId || task.status !== "active") return
+  await port.pauseTask(task.id, {
+    disabledAdapterId,
+    ...taskPrecondition(task),
   })
-  await port.pauseTask(task.id)
 }
 
 /** Extract the bound adapter id from a task payload, when it carries one. */
@@ -82,14 +92,26 @@ async function listConnectionTasks(): Promise<ScheduledTask[]> {
  */
 export async function deleteConnectionTasksForAdapter(
   adapterId: string,
-  port: ConnectionTaskDeletePort
+  port: ConnectionTaskDeletePort,
+  scope = captureDatabaseScope()
 ): Promise<string[]> {
+  scope.assertActive()
   const tasks = await listConnectionTasks()
-  const doomed = tasks.filter((task) => connectionTaskAdapterId(task) === adapterId)
-  for (const task of doomed) {
-    await port.deleteTask(task.id)
+  const deleted: string[] = []
+  for (const task of tasks) {
+    if (connectionTaskAdapterId(task) !== adapterId) continue
+    scope.assertActive()
+    if (
+      await port.deleteTask(task.id, {
+        expectedAdapterId: adapterId,
+        ...taskPrecondition(task),
+      })
+    ) {
+      deleted.push(task.id)
+    }
   }
-  return doomed.map((task) => task.id)
+  scope.assertActive()
+  return deleted
 }
 
 /**
@@ -97,12 +119,27 @@ export async function deleteConnectionTasksForAdapter(
  * The desktop shell owns its rows; Capacitor and a paired web client are
  * companion replicas; an unpaired browser keeps its own data.
  */
-async function adapterRowsAreLocal(): Promise<boolean> {
+export async function adapterRowsAreLocal(): Promise<boolean> {
   const { isCapacitor, isTauri } = await import("@/lib/platform/detect")
   if (isTauri()) return true
   if (isCapacitor()) return false
   const { hasWebCompanionTarget } = await import("@/lib/platform/web-companion")
   return !hasWebCompanionTarget()
+}
+
+export async function deleteMissingConnectionTask(
+  task: ScheduledTask,
+  port: ConnectionTaskDeletePort,
+  scope = captureDatabaseScope(),
+  rowsAreLocal?: boolean
+): Promise<boolean> {
+  const adapterId = connectionTaskAdapterId(task)
+  if (!adapterId || !(rowsAreLocal ?? (await adapterRowsAreLocal()))) return false
+  scope.assertActive()
+  return port.deleteTask(task.id, {
+    requireMissingAdapterId: adapterId,
+    ...taskPrecondition(task),
+  })
 }
 
 /**
@@ -121,6 +158,7 @@ export async function reapOrphanedConnectionTasks(
   port: ConnectionTaskDeletePort & ConnectionTaskPausePort,
   options: { adapterRowsAreLocal?: () => boolean | Promise<boolean> } = {}
 ): Promise<string[]> {
+  const scope = captureDatabaseScope()
   const tasks = await listConnectionTasks()
   const bound = new Map<string, ScheduledTask[]>()
   for (const task of tasks) {
@@ -133,24 +171,27 @@ export async function reapOrphanedConnectionTasks(
   if (bound.size === 0) return []
 
   const boundIds = [...bound.keys()]
+  scope.assertActive()
   const rows = await getDb().adapterInstances.bulkGet(boundIds)
   const rowsAreLocal = await (options.adapterRowsAreLocal ?? adapterRowsAreLocal)()
-  const doomed: ScheduledTask[] = []
+  const deleted: string[] = []
   for (const [index, row] of rows.entries()) {
     const tasks = bound.get(boundIds[index]) ?? []
     if (!row) {
-      if (rowsAreLocal) doomed.push(...tasks)
+      for (const task of tasks) {
+        if (await deleteMissingConnectionTask(task, port, scope, rowsAreLocal)) {
+          deleted.push(task.id)
+        }
+      }
     } else if (!row.enabled) {
       for (const task of tasks) {
         if (task.type === "connection:presence:refresh" && task.status === "active") {
+          scope.assertActive()
           await pauseDisabledAdapterPresence(task, port)
         }
       }
     }
   }
 
-  for (const task of doomed) {
-    await port.deleteTask(task.id)
-  }
-  return doomed.map((task) => task.id)
+  return deleted
 }

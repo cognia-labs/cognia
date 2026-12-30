@@ -162,7 +162,9 @@ export function SchedulerOverview({
           title={t("agendaTitle", { days: agendaDays })}
           icon={CalendarDaysIcon}
           wide
-          meta={agenda.occurrences.length > 0 ? String(agenda.occurrences.length) : undefined}
+          meta={
+            agenda.totalCount > 0 ? `${agenda.truncated ? "≥" : ""}${agenda.totalCount}` : undefined
+          }
         >
           <Agenda agenda={agenda} windowDays={agendaDays} now={now} onSelectItem={onSelectItem} />
         </ConsoleSection>

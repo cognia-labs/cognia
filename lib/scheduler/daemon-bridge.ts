@@ -16,11 +16,10 @@ import { SchedulerError } from "./errors"
 
 import type { DaemonTaskDueEvent } from "@/types/scheduler"
 
-async function safeInvoke<T>(name: string, payload?: unknown): Promise<T | null> {
-  if (!isTauri()) return null
+async function invokeNative(name: string, payload: Record<string, unknown>): Promise<unknown> {
   try {
     const mod = await import("@tauri-apps/api/core")
-    return (await mod.invoke(name, payload as Record<string, unknown>)) as T
+    return await mod.invoke(name, payload)
   } catch (error) {
     throw SchedulerError.timingDriverFailed(name, error)
   }
@@ -30,13 +29,21 @@ async function safeInvoke<T>(name: string, payload?: unknown): Promise<T | null>
  * Arm (or re-arm) a task to fire at the given epoch-ms instant. The daemon
  * stores a single absolute timestamp per task id; re-arming replaces it.
  */
-export async function armTask(taskId: string, fireAtMs: number): Promise<void> {
-  await safeInvoke("scheduler_arm_task", { input: { taskId, fireAtMs } })
+export async function armTask(taskId: string, fireAtMs: number): Promise<number | undefined> {
+  if (!isTauri()) return
+  const generation = await invokeNative("scheduler_arm_task", { input: { taskId, fireAtMs } })
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) {
+    throw SchedulerError.timingDriverFailed(
+      "scheduler_arm_task",
+      new Error("Invalid native alarm generation")
+    )
+  }
+  return generation
 }
 
 /** Cancel a previously-armed task. Safe to call for unknown ids. */
-export async function disarmTask(taskId: string): Promise<void> {
-  await safeInvoke("scheduler_disarm_task", { taskId })
+export async function disarmTask(taskId: string, generation: number): Promise<void> {
+  if (isTauri()) await invokeNative("scheduler_disarm_task", { taskId, generation })
 }
 
 /**

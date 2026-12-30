@@ -31,10 +31,18 @@ interface FakeStore {
   loadMoreExecutions: jest.Mock
   cleanupOldExecutions: jest.Mock
   exportTasks: jest.Mock
+  previewBackfill: jest.Mock
+  previewTaskImport: jest.Mock
   importTasks: jest.Mock
   cloneTask: jest.Mock
 }
 
+let mockScope = "a"
+let mockEpoch = 0
+jest.mock("@/lib/db/schema", () => ({ activeDatabaseName: () => mockScope }))
+jest.mock("@/hooks/db/use-active-database-epoch", () => ({
+  useActiveDatabaseEpoch: () => mockEpoch,
+}))
 let storeRef: FakeStore = makeStore()
 
 function makeStore(): FakeStore {
@@ -66,6 +74,8 @@ function makeStore(): FakeStore {
     loadMoreExecutions: jest.fn(),
     cleanupOldExecutions: jest.fn(),
     exportTasks: jest.fn(),
+    previewBackfill: jest.fn(),
+    previewTaskImport: jest.fn(),
     importTasks: jest.fn(),
     cloneTask: jest.fn(),
   }
@@ -99,12 +109,49 @@ describe("useScheduler", () => {
     expect(storeRef.initialize).toHaveBeenCalledTimes(1)
   })
 
+  it("retries a failed core on manual refresh and keeps its error available", async () => {
+    storeRef.initialize.mockRejectedValueOnce(new Error("clock unavailable"))
+    storeRef.error = "Failed to initialize scheduler"
+    const { result } = renderHook(() => useScheduler())
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(storeRef.initialize).toHaveBeenCalledTimes(2)
+    expect(storeRef.refreshAll).not.toHaveBeenCalled()
+    expect(result.current.error).toBe(storeRef.error)
+  })
+
   it("does not initialize when already initialized", () => {
     storeRef.isInitialized = true
     renderHook(() => useScheduler())
     expect(storeRef.initialize).not.toHaveBeenCalled()
   })
 
+  it("subscribes to execution updates for the active account only", () => {
+    const channels: { name: string; close: jest.Mock }[] = []
+    const original = globalThis.BroadcastChannel
+    class Channel {
+      close = jest.fn()
+      constructor(readonly name: string) {
+        channels.push(this)
+      }
+    }
+    globalThis.BroadcastChannel = Channel as unknown as typeof BroadcastChannel
+    storeRef.isInitialized = true
+    const { rerender, unmount } = renderHook(() => useScheduler())
+    try {
+      mockScope = "b"
+      mockEpoch++
+      rerender()
+      expect(channels[0].close).toHaveBeenCalledTimes(1)
+      expect(channels[1].name).not.toBe(channels[0].name)
+    } finally {
+      unmount()
+      globalThis.BroadcastChannel = original
+      mockScope = "a"
+      mockEpoch = 0
+    }
+  })
   it("exposes store actions verbatim", () => {
     storeRef.isInitialized = true
     const { result } = renderHook(() => useScheduler())
@@ -118,7 +165,9 @@ describe("useScheduler", () => {
     expect(result.current.refresh).toBe(storeRef.refreshAll)
     expect(result.current.clearError).toBe(storeRef.clearError)
     expect(result.current.exportTasks).toBe(storeRef.exportTasks)
+    expect(result.current.previewTaskImport).toBe(storeRef.previewTaskImport)
     expect(result.current.importTasks).toBe(storeRef.importTasks)
+    expect(result.current.previewBackfill).toBe(storeRef.previewBackfill)
     expect(result.current.cloneTask).toBe(storeRef.cloneTask)
   })
 

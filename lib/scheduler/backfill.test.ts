@@ -3,9 +3,15 @@
  * cron-parser so cron slot math is verified end-to-end.
  */
 
+import { CronExpressionParser } from "cron-parser"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
-import { BACKFILL_MAX_SLOTS, enumerateBackfillSlots, summarizeBackfillExecutions } from "./backfill"
+import {
+  selectBackfillSlot,
+  BACKFILL_MAX_SLOTS,
+  enumerateBackfillSlots,
+  summarizeBackfillExecutions,
+} from "./backfill"
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -31,6 +37,62 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 describe("enumerateBackfillSlots", () => {
+  it.each(["* * * * *", "7,42 * * * 1-5"])(
+    "parses %s once for a full backfill preview",
+    (cronExpression) => {
+      const task = makeTask({ trigger: { type: "cron", cronExpression, timezone: "UTC" } })
+      const parsed = jest.spyOn(CronExpressionParser, "parse")
+      try {
+        const slots = enumerateBackfillSlots(
+          task,
+          new Date("2026-06-01T00:00:00Z"),
+          new Date("2026-08-01T00:00:00Z")
+        )
+        expect(slots).toHaveLength(BACKFILL_MAX_SLOTS)
+        expect(new Set(slots.map(Number)).size).toBe(BACKFILL_MAX_SLOTS)
+        expect(parsed).toHaveBeenCalledTimes(1)
+      } finally {
+        parsed.mockRestore()
+      }
+    }
+  )
+
+  it.each([
+    ["America/New_York", "2026-11-01T04:00:00Z", "2026-11-02T04:59:59Z", 25],
+    ["America/New_York", "2026-03-08T05:00:00Z", "2026-03-09T03:59:59Z", 23],
+    ["Australia/Lord_Howe", "2026-04-04T13:00:00Z", "2026-04-05T13:29:59Z", 24.5],
+    ["Australia/Lord_Howe", "2026-10-03T13:30:00Z", "2026-10-04T12:59:59Z", 23.5],
+  ] as const)(
+    "keeps the half-hour cadence across %s transitions at %s",
+    (timezone, from, to, hours) => {
+      const task = makeTask({ trigger: { type: "cron", cronExpression: "0,30 * * * *", timezone } })
+      const slots = enumerateBackfillSlots(task, new Date(from), new Date(to))
+      expect(slots.map(Number)).toEqual(
+        Array.from({ length: hours * 2 }, (_, i) => Date.parse(from) + i * 1800000)
+      )
+    }
+  )
+
+  it("keeps the inclusive historical window independent of a pending one-time override", () => {
+    const task = makeTask({
+      trigger: {
+        type: "cron",
+        cronExpression: "0 0 1 1 *",
+        timezone: "UTC",
+        nextRunOverride: {
+          runAt: new Date("2032-11-06T00:00:00Z"),
+          replacesSlot: new Date("2033-01-01T00:00:00Z"),
+        },
+      },
+    })
+    const slots = enumerateBackfillSlots(
+      task,
+      new Date("2021-01-01T00:00:00Z"),
+      new Date("2026-01-01T00:00:00Z")
+    )
+    expect(slots.map((x) => x.getUTCFullYear())).toEqual([2021, 2022, 2023, 2024, 2025, 2026])
+  })
+
   it("enumerates hourly cron slots inside the range, inclusive of boundaries", () => {
     const slots = enumerateBackfillSlots(
       makeTask(),
@@ -276,4 +338,13 @@ describe("summarizeBackfillExecutions (F05)", () => {
       cancelled: 1,
     })
   })
+})
+
+it("defaults to missing and never reprocesses running or queued slots", () => {
+  for (const status of ["missing", "failed", "completed", "running"] as const) {
+    const slot = { scheduledFor: new Date(), status }
+    expect(selectBackfillSlot(slot)).toBe(status === "missing")
+    expect(selectBackfillSlot(slot, "failed")).toBe(status === "failed")
+    expect(selectBackfillSlot(slot, "all")).toBe(status !== "running")
+  }
 })

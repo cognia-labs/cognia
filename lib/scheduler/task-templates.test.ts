@@ -19,7 +19,13 @@ describe("task-templates", () => {
       const ids = TASK_TEMPLATES.map((t) => t.id)
       expect(new Set(ids).size).toBe(ids.length)
 
-      const validTaskTypes = new Set(["chat", "agent", "skill", "script"])
+      const validTaskTypes = new Set([
+        "chat",
+        "agent",
+        "skill",
+        "script",
+        "attachment-upload-cleanup",
+      ])
       for (const tpl of TASK_TEMPLATES) {
         expect(tpl.id).toMatch(/^[a-z][a-z0-9-]*$/)
         expect(tpl.name).toBeTruthy()
@@ -132,4 +138,23 @@ describe("task-templates", () => {
       expect(getTemplateById("not-a-real-template")).toBeUndefined()
     })
   })
+})
+
+it("limits cleanup to the application's own expired attachment staging records", () => {
+  const draft = getTemplateById("cleanup-temp")!.getInput()
+  expect(draft.type).toBe("attachment-upload-cleanup")
+  expect(draft.payload).toEqual({})
+  expect(JSON.stringify(draft)).not.toMatch(/\/tmp|find |delete/)
+})
+it("takes a target only as an explicit argument and preserves curl failures", () => {
+  const draft = getTemplateById("health-check")!.getInput()
+  expect(draft.payload).toEqual(
+    expect.objectContaining({
+      language: "bash",
+      code: expect.stringContaining('-- "$1"'),
+      args: [],
+    })
+  )
+  expect(JSON.stringify(draft.payload)).not.toMatch(/example\.com|echo FAIL/)
+  expect(draft.notification?.onError).toBe(true)
 })

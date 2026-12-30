@@ -226,3 +226,29 @@ describe("KindFactsSection", () => {
     expect(container).toHaveTextContent("not found")
   })
 })
+
+it("keeps app missed slots visible after a later success including the lower bound and period", () => {
+  const startAt = Date.UTC(2030, 1, 2, 7)
+  const endAt = startAt + 3600000
+  const row = {
+    ...item("app"),
+    lastRunAt: endAt + 20000,
+    missedSummary: {
+      at: endAt + 30,
+      policy: "latest" as const,
+      missedCount: 87,
+      missedCountIsLowerBound: true,
+      replayedCount: 1,
+      skippedCount: 6,
+      expiredCount: 80,
+      startAt,
+      endAt,
+    },
+  }
+  expect(kindHasFacts(row)).toBe(true)
+  render(<KindFactsSection item={row} />)
+  expect(screen.getByText("At least 87 due, 1 replayed, 6 skipped, 80 expired")).toBeVisible()
+  expect(
+    screen.getByText(new Date(startAt).toLocaleString() + " – " + new Date(endAt).toLocaleString())
+  ).toBeVisible()
+})

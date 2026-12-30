@@ -15,7 +15,7 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { groupDayByItem, type Agenda as AgendaData, type AgendaEntry } from "@/lib/scheduler/agenda"
-import type { OccurrenceDay } from "@/lib/scheduler/upcoming-occurrences"
+import { dayKey, type OccurrenceDay } from "@/lib/scheduler/upcoming-occurrences"
 
 import { KindIcon } from "../kind-visuals"
 
@@ -61,16 +61,15 @@ export function Agenda({ agenda, windowDays, now, onSelectItem, className }: Age
   const today = new Date(now)
   today.setHours(0, 0, 0, 0)
   const densityDays = Array.from({ length: windowDays }, (_, offset) => {
-    const date = new Date(today.getTime() + offset * DAY_MS)
-    const key = localDayKey(date)
+    const date = new Date(today)
+    date.setDate(today.getDate() + offset)
+    const key = dayKey(date)
     return { key, date, count: agenda.countsByDay.get(key) ?? 0 }
   })
 
   const busiest = Math.max(0, ...densityDays.map((day) => day.count))
 
-  const matchingDays: OccurrenceDay[] = pinnedDay
-    ? agenda.days.filter((day) => day.key === pinnedDay)
-    : agenda.days
+  const matchingDays = pinnedDay ? agenda.days.filter((day) => day.key === pinnedDay) : agenda.days
   const hiddenDayCount =
     pinnedDay || showAllDays ? 0 : Math.max(0, matchingDays.length - AGENDA_INITIAL_DAYS)
   const days = hiddenDayCount > 0 ? matchingDays.slice(0, AGENDA_INITIAL_DAYS) : matchingDays
@@ -78,6 +77,11 @@ export function Agenda({ agenda, windowDays, now, onSelectItem, className }: Age
 
   return (
     <div className={cn("min-w-0", className)} data-testid="agenda">
+      {agenda.truncated && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("truncated", { count: agenda.totalCount })}
+        </p>
+      )}
       <ol className="flex gap-1" aria-label={t("densityLabel", { days: windowDays })}>
         {densityDays.map((day) => {
           const label = t("densityCell", {
@@ -117,7 +121,9 @@ export function Agenda({ agenda, windowDays, now, onSelectItem, className }: Age
               <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 {dayHeading(day, today, t)}
                 <span className="ms-2 font-normal normal-case tracking-normal tabular-nums">
-                  {t("runsCount", { count: day.occurrences.length })}
+                  {day.truncated
+                    ? t("atLeast", { count: day.count })
+                    : t("runsCount", { count: day.count })}
                 </span>
               </h4>
               <ol className="flex flex-col">
@@ -176,7 +182,9 @@ function EntryRow({
       </span>
       <KindIcon kind={first.kind} className="size-3 text-muted-foreground" />
       <span className="min-w-0 flex-1 truncate">{first.taskName}</span>
-      {count > 1 ? (
+      {entry.truncated ? (
+        <span className="text-xs text-muted-foreground">{t("atLeast", { count })}</span>
+      ) : count > 1 ? (
         <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
           {t("times", { count })}
           <span className="ms-1.5 hidden @[28rem]/console-pane:inline">
@@ -190,13 +198,6 @@ function EntryRow({
 
 function formatTime(date: Date): string {
   return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-}
-
-function localDayKey(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
 }
 
 function dayHeading(day: OccurrenceDay, today: Date, t: (key: string) => string): string {

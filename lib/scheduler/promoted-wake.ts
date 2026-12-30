@@ -57,7 +57,7 @@ export async function handlePromotedTaskWake(
   const { taskId, runToken } = input
   const store = await (deps.loadStore ?? defaultLoadStore)()
   store.selectTask(taskId)
-  deps.navigate("/scheduler")
+  deps.navigate(`/scheduler?taskId=${encodeURIComponent(taskId)}`)
   if (!runToken) return { ran: false }
   try {
     await store.initialize()

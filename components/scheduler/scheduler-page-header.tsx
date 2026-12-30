@@ -71,15 +71,17 @@ const STATUS_TONE: Record<SchedulerStatus, FeatureHeaderStatusTone> = {
   running: "success",
   idle: "neutral",
   stopped: "warning",
+  degraded: "warning",
 }
 
 const STATUS_KEY: Record<
   SchedulerStatus,
-  "schedulerRunning" | "schedulerIdle" | "schedulerStopped"
+  "schedulerRunning" | "schedulerIdle" | "schedulerStopped" | "schedulerDegraded"
 > = {
   running: "schedulerRunning",
   idle: "schedulerIdle",
   stopped: "schedulerStopped",
+  degraded: "schedulerDegraded",
 }
 
 export function SchedulerPageHeader({

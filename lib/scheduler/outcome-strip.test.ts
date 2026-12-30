@@ -1,4 +1,4 @@
-import { buildOutcomeCells, summarizeOutcomeCells } from "./outcome-strip"
+import { buildOutcomeCells, summarizeOutcomeCells, outcomeWindowStart } from "./outcome-strip"
 import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -41,12 +41,30 @@ describe("buildOutcomeCells", () => {
     expect(cells[0].other).toBe(1)
   })
 
+  it.each([
+    [2, 12],
+    [10, 5],
+  ])("keeps calendar midnights through DST, month %i", (month, day) => {
+    const end = new Date(2026, month, day, 12).getTime()
+    const cells = buildOutcomeCells([], { now: end, days: 7 })
+    expect(cells.map((c) => c.date)).toEqual(
+      Array.from({ length: 7 }, (_, i) => new Date(2026, month, day - 6 + i))
+    )
+    expect(outcomeWindowStart(end, 7)).toBe(new Date(2026, month, day - 6).getTime())
+  })
+
   it("defaults to fourteen days", () => {
     expect(buildOutcomeCells([], { now })).toHaveLength(14)
   })
 })
 
 describe("summarizeOutcomeCells", () => {
+  it("withholds the success rate when a source failed", () => {
+    const now = Date.now()
+    const cells = buildOutcomeCells([run(now, "succeeded")], { now, incomplete: true })
+    expect(summarizeOutcomeCells(cells)).toEqual({ succeeded: 1, failed: 0, successRate: null })
+  })
+
   it("totals and rates, with null when nothing finished", () => {
     const now = Date.now()
     expect(summarizeOutcomeCells(buildOutcomeCells([], { now }))).toEqual({
@@ -58,6 +76,16 @@ describe("summarizeOutcomeCells", () => {
       [run(now, "succeeded"), run(now, "succeeded"), run(now, "failed"), run(now, "running")],
       { now }
     )
-    expect(summarizeOutcomeCells(cells)).toEqual({ succeeded: 2, failed: 1, successRate: 67 })
+    expect(summarizeOutcomeCells(cells)).toEqual({ succeeded: 2, failed: 1, successRate: 66.7 })
   })
+})
+
+it("never reports a perfect window if any included run failed", () => {
+  const now = Date.now()
+  const cells = buildOutcomeCells(
+    [...Array.from({ length: 200 }, () => run(now, "succeeded")), run(now, "failed")],
+    { now, days: 1 }
+  )
+  expect(summarizeOutcomeCells(cells)).toEqual({ succeeded: 200, failed: 1, successRate: 99.5 })
+  expect(summarizeOutcomeCells([{ ...cells[0], succeeded: 100000 }]).successRate).toBeLessThan(100)
 })

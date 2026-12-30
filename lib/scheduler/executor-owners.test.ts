@@ -2,8 +2,13 @@
  * @jest-environment jsdom
  */
 
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { Platform } from "@/lib/platform/detect"
 import type { ScheduledTask, SchedulerTimingDriver } from "@/types/scheduler"
+
+jest.mock("@/lib/issues/wakeups/executor", () => ({
+  registerIssueWakeupExecutor: jest.fn(),
+}))
 
 const mockProviderDiagnosticsExecutor = jest.fn(async () => ({
   success: true,
@@ -75,32 +80,6 @@ jest.mock("./executors", () => ({
   }),
 }))
 
-jest.mock("./scheduler-db", () => ({
-  schedulerDb: {
-    // A run pins the facade to its account database; this suite has one.
-    pinned() {
-      return this
-    },
-    isActive: () => true,
-    getTasksByStatus: jest.fn().mockResolvedValue([]),
-    getOverdueActiveTasks: jest.fn().mockResolvedValue([]),
-    createTask: jest.fn().mockResolvedValue(undefined),
-    updateTask: jest.fn().mockResolvedValue(undefined),
-    claimTaskSlot: jest.fn().mockResolvedValue(null),
-    getTask: jest.fn().mockResolvedValue(null),
-    getAllTasks: jest.fn().mockResolvedValue([]),
-    getActiveEventTasks: jest.fn().mockResolvedValue([]),
-    createExecution: jest.fn().mockResolvedValue(undefined),
-    updateExecution: jest.fn().mockResolvedValue(undefined),
-    getTaskExecutions: jest.fn().mockResolvedValue([]),
-    getTasksByType: jest.fn().mockResolvedValue([]),
-    cleanupOldExecutions: jest.fn().mockResolvedValue(0),
-    interruptStaleExecutions: jest.fn().mockResolvedValue(0),
-    backfillTaskWorkspaces: jest.fn().mockResolvedValue(0),
-    getExecution: jest.fn().mockResolvedValue(undefined),
-  },
-}))
-
 jest.mock("./connection-task-orphans", () => ({
   reapOrphanedConnectionTasks: jest.fn(async () => []),
 }))
@@ -165,6 +144,7 @@ jest.mock("@cognia/logging", () => {
 
 import { registerProviderDiagnosticsRefreshExecutor } from "@/lib/provider-diagnostics/refresh"
 import { registerConversationAutoArchiveExecutor } from "@/lib/chat/auto-archive-schedule"
+import { registerIssueWakeupExecutor } from "@/lib/issues/wakeups/executor"
 import { registerBuiltInExecutors } from "./executors"
 import {
   BUILT_IN_EXECUTOR_TASK_TYPES,
@@ -178,10 +158,15 @@ import {
   createTaskScheduler,
   EXECUTOR_REGISTRATION_GRACE_MS,
   hasTaskExecutor,
+  registerEventFireGate,
+  registerTaskExecutor,
+  unregisterEventFireGate,
   unregisterTaskExecutor,
 } from "./task-scheduler"
 
-const mockSchedulerDb = schedulerDb as jest.Mocked<typeof schedulerDb>
+const fixture = createDbTestFixture()
+beforeAll(fixture.initialize)
+afterAll(fixture.dispose)
 
 function makeDriver(): SchedulerTimingDriver {
   return {
@@ -258,6 +243,8 @@ async function startWithoutSchedulerSystem() {
 }
 
 function unregisterEverythingTheOwnersRegister() {
+  unregisterEventFireGate("issue-wakeup")
+  unregisterTaskExecutor("issue-wakeup")
   unregisterTaskExecutor("provider-diagnostics-refresh")
   unregisterTaskExecutor("conversation-auto-archive")
   unregisterTaskExecutor("files-trash-purge")
@@ -265,9 +252,12 @@ function unregisterEverythingTheOwnersRegister() {
   for (const type of BUILT_IN_EXECUTOR_TASK_TYPES) unregisterTaskExecutor(type)
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await fixture.restore()
   jest.clearAllMocks()
-  jest.useFakeTimers()
+  jest.useFakeTimers({
+    doNotFake: ["setImmediate", "clearImmediate", "nextTick", "queueMicrotask"],
+  })
   mockPlatform = "web"
   unregisterEverythingTheOwnersRegister()
 })
@@ -278,6 +268,40 @@ afterEach(() => {
 })
 
 describe("a scheduler started without initSchedulerSystem", () => {
+  it("does not admit an event when its owner fails to load the gate", async () => {
+    const scheduler = await startWithoutSchedulerSystem()
+    const task = builtInTask("issue-wakeup")
+    task.trigger = { type: "event", eventType: "issue:activity" }
+    task.payload = { issueId: "A", instruction: "track comments" }
+    await schedulerDb.createTask(task)
+    const gate = jest.fn(async () => ({ fire: false as const, reason: "other-issue" }))
+    const execute = jest.fn(async () => ({ success: true }))
+    jest
+      .mocked(registerIssueWakeupExecutor)
+      .mockImplementationOnce(() => {
+        throw new Error("wakeup chunk unavailable")
+      })
+      .mockImplementationOnce(() => {
+        registerTaskExecutor("issue-wakeup", execute)
+        registerEventFireGate("issue-wakeup", gate)
+      })
+    try {
+      const fire = () => scheduler.fireEventTasks("issue:activity", undefined, { issueId: "B" })
+      const first = await fire()
+      await jest.advanceTimersByTimeAsync(100)
+      expect(first).toBe(0)
+      expect(registerIssueWakeupExecutor).toHaveBeenCalledTimes(1)
+      expect(await schedulerDb.getTaskExecutions(task.id)).toEqual([])
+      expect(await fire()).toBe(0)
+      expect(registerIssueWakeupExecutor).toHaveBeenCalledTimes(2)
+      expect(gate).toHaveBeenCalledTimes(1)
+      expect(execute).not.toHaveBeenCalled()
+      expect(await schedulerDb.getTaskExecutions(task.id)).toEqual([])
+    } finally {
+      scheduler.stop()
+    }
+  })
+
   it("runs the persisted provider-diagnostics task instead of failing with no executor", async () => {
     const scheduler = await startWithoutSchedulerSystem()
     expect(scheduler.getStatus().initialized).toBe(true)
@@ -286,7 +310,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     // The boot that would register it never comes: the grace window runs out.
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
     const task = providerDiagnosticsTask()
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id, { triggerSource: "schedule" })
 
@@ -301,7 +325,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
   it("does not reload the owner once its executor is registered", async () => {
     const scheduler = await startWithoutSchedulerSystem()
     const task = providerDiagnosticsTask()
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     await scheduler.runTaskNow(task.id)
     await scheduler.runTaskNow(task.id)
@@ -318,7 +342,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     const scheduler = await startWithoutSchedulerSystem()
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
     const task = providerDiagnosticsTask()
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id)
 
@@ -347,7 +371,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     // The workflow-automation chunk never mounts: the grace window runs out.
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
     const task = builtInTask("chat")
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id, { triggerSource: "schedule" })
 
@@ -364,7 +388,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     const scheduler = await startWithoutSchedulerSystem()
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
     const task = builtInTask("chat")
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id, { triggerSource: "schedule" })
 
@@ -377,10 +401,9 @@ describe("a scheduler started without initSchedulerSystem", () => {
 
   it("runs the plugin task whose creation started the scheduler", async () => {
     const scheduler = await startWithoutSchedulerSystem()
-    const [heartbeat] = mockSchedulerDb.createTask.mock.calls[0] as [ScheduledTask]
+    const [heartbeat] = await schedulerDb.getTasksByType("plugin")
     expect(heartbeat.type).toBe("plugin")
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
-    mockSchedulerDb.getTask.mockResolvedValue(heartbeat)
 
     const execution = await scheduler.runTaskNow(heartbeat.id, { triggerSource: "schedule" })
 
@@ -397,7 +420,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     mockPlatform = "tauri"
     const scheduler = await startWithoutSchedulerSystem()
     const task = builtInTask("backup")
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id)
 
@@ -411,7 +434,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     const scheduler = await startWithoutSchedulerSystem()
     for (const type of ["chat", "backup", "plugin"] as const) {
       const task = builtInTask(type)
-      mockSchedulerDb.getTask.mockResolvedValue(task)
+      await schedulerDb.createTask(task)
       await scheduler.runTaskNow(task.id)
     }
 
@@ -427,7 +450,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
     const scheduler = await startWithoutSchedulerSystem()
     jest.advanceTimersByTime(EXECUTOR_REGISTRATION_GRACE_MS + 1)
     const task = builtInTask("chat")
-    mockSchedulerDb.getTask.mockResolvedValue(task)
+    await schedulerDb.createTask(task)
 
     const execution = await scheduler.runTaskNow(task.id)
 
@@ -445,7 +468,7 @@ describe("a scheduler started without initSchedulerSystem", () => {
 
     // The failure is not remembered: the next built-in to come due loads again.
     const heartbeat = builtInTask("plugin")
-    mockSchedulerDb.getTask.mockResolvedValue(heartbeat)
+    await schedulerDb.createTask(heartbeat)
     const retried = await scheduler.runTaskNow(heartbeat.id)
     expect(retried?.status).toBe("completed")
     expect(registerBuiltInExecutors).toHaveBeenCalledTimes(2)

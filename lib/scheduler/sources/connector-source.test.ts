@@ -7,6 +7,7 @@ import {
   toUnifiedOutboundQueue,
 } from "./connector-source"
 import type { ScheduledTask } from "@/types/scheduler"
+import { getTaskScheduler, stopTaskScheduler } from "@/lib/scheduler/task-scheduler"
 
 function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -97,6 +98,10 @@ describe("toUnifiedConnectorDigest", () => {
     expect(unified.description).toBe(CONNECTOR_DIGEST_TYPE)
   })
 
+  it("carries workspace identity from the local connector row", () => {
+    expect(toUnifiedConnectorDigest(makeTask({ projectId: "one" })).projectId).toBe("one")
+  })
+
   it("collapses an unknown status to 'unknown'", () => {
     expect(toUnifiedConnectorDigest(makeTask({ status: "weird" as never })).status).toBe("unknown")
   })
@@ -185,14 +190,12 @@ describe("createConnectorSource — list", () => {
     expect(items.map((i) => i.sourceId)).toEqual(["d-1", "outbound:queue"])
   })
 
-  it("falls back to a zero queue length when the probe rejects", async () => {
+  it("signals an incomplete queue read when the probe rejects", async () => {
     const source = createConnectorSource({
       db: stubDb([]),
       outboundQueueProbe: { count: jest.fn().mockRejectedValue(new Error("dexie down")) },
     })
-    const items = await source.list()
-    expect(items).toHaveLength(1)
-    expect(items[0].name).toContain("(0)")
+    await expect(source.list()).rejects.toThrow("dexie down")
   })
 
   it("merges connector task executions and audit rows through the run contract", async () => {
@@ -256,6 +259,22 @@ describe("createConnectorSource — get", () => {
 })
 
 describe("createConnectorSource — mutations", () => {
+  it("uses the new local scheduler for connector actions after a restart", async () => {
+    const previous = jest.spyOn(getTaskScheduler(), "resumeTask").mockResolvedValue(true)
+    const source = createConnectorSource()
+    stopTaskScheduler()
+    const active = jest.spyOn(getTaskScheduler(), "resumeTask").mockResolvedValue(true)
+    try {
+      await source.resume("connector")
+      expect(active).toHaveBeenCalledWith("connector")
+      expect(previous).not.toHaveBeenCalled()
+    } finally {
+      active.mockRestore()
+      previous.mockRestore()
+      stopTaskScheduler()
+    }
+  })
+
   function setup(count = 0) {
     const tasks = [makeTask({ id: "d-1", type: CONNECTOR_DIGEST_TYPE })]
     const scheduler = {
@@ -288,6 +307,19 @@ describe("createConnectorSource — mutations", () => {
     expect(scheduler.runTaskNow).toHaveBeenCalledWith("d-1")
     expect(scheduler.deleteTask).toHaveBeenCalledWith("d-1")
     expect(scheduler.updateTask).toHaveBeenCalledWith("d-1", { name: "renamed" })
+  })
+
+  it("T130 forwards the displayed digest version to local dispatch", async () => {
+    const { scheduler, source } = setup()
+    const target = {
+      expectedCreatedAt: "2026-01-01T00:00:00.000Z",
+      expectedUpdatedAt: "2026-01-02T00:00:00.000Z",
+      expectedDefinitionRevision: "first",
+    }
+    await source.runNow("d-1", target)
+    await source.delete("d-1", target)
+    expect(scheduler.runTaskNow).toHaveBeenCalledWith("d-1", target)
+    expect(scheduler.deleteTask).toHaveBeenCalledWith("d-1", target)
   })
 
   it("no-ops mutation calls targeting the rollup row", async () => {
@@ -352,10 +384,27 @@ describe("createConnectorSource — subscribe", () => {
     const sub = source.subscribe({ next: (items) => emissions.push(items.length) })
 
     taskObservers[0].next([makeTask({ id: "d-1", type: CONNECTOR_DIGEST_TYPE })])
+    expect(emissions).toEqual([])
     queueObservers[0].next(4)
-    // Two emits: 1 digest + queue rollup (after task push, queue still 0) and then again after queue push
-    expect(emissions[0]).toBe(2)
-    expect(emissions[1]).toBe(2)
+    queueObservers[0].next(8)
+    expect(emissions).toEqual([2, 2])
     sub.unsubscribe()
   })
+})
+
+it("limits outbound queue history to delivery attempts rather than incoming traffic", async () => {
+  const events = ["inbound.received", "inbound.routing_dropped", "outbound.denied"] as const
+  const source = createConnectorSource({
+    db: {
+      getAllTasks: async () => [],
+      getTask: async () => null,
+      getRecentExecutionsMatching: async () => [],
+    },
+    listAuditRuns: async () =>
+      events.map((kind, i) => ({ id: String(i), adapterId: "a", at: i, kind })),
+  })
+  for (const rows of [await source.listExtraRuns!(100), await source.listRuns!(100)]) {
+    expect(rows.map((row) => row.status)).toEqual(["failed"])
+    expect(rows[0].origin.nativeId).toBe("2")
+  }
 })

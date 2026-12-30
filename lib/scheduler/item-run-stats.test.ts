@@ -33,7 +33,7 @@ describe("summarizeItemRuns", () => {
       total: 3,
       succeeded: 2,
       failed: 1,
-      successRate: 67,
+      successRate: 66.7,
       running: 1,
       basis: "loaded-runs",
     })
@@ -72,4 +72,12 @@ describe("summarizeItemRuns", () => {
     expect(stats.averageDurationMs).toBeNull()
     expect(stats.lastRun).toBeNull()
   })
+})
+
+it("distinguishes a small failure rate from a perfect result", () => {
+  expect(summarizeItemRuns([], { successCount: 200, failureCount: 1 }).successRate).toBe(99.5)
+  expect(summarizeItemRuns([], { successCount: 100000, failureCount: 1 }).successRate).toBeLessThan(
+    100
+  )
+  expect(summarizeItemRuns([], { successCount: 200, failureCount: 0 }).successRate).toBe(100)
 })

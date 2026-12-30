@@ -10,11 +10,13 @@
 
 import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
+import { settledSuccessRate } from "./item-run-stats"
 import { dayKey } from "./upcoming-occurrences"
 
 export type OutcomeTone = "none" | "success" | "failure" | "mixed" | "running"
 
 export interface OutcomeCell {
+  incomplete?: boolean
   /** Local `YYYY-MM-DD`. */
   key: string
   /** Local midnight of the day. */
@@ -29,13 +31,11 @@ export interface OutcomeCell {
 
 export const OUTCOME_STRIP_DAYS = 14
 
-const DAY_MS = 24 * 60 * 60 * 1000
-
 /** Local midnight timestamp of the oldest day covered by `buildOutcomeCells`. */
 export function outcomeWindowStart(now: number, days = OUTCOME_STRIP_DAYS): number {
   const today = new Date(now)
   today.setHours(0, 0, 0, 0)
-  return today.getTime() - (days - 1) * DAY_MS
+  return today.setDate(today.getDate() - days + 1)
 }
 
 function toneFor(cell: Pick<OutcomeCell, "succeeded" | "failed" | "running">): OutcomeTone {
@@ -52,7 +52,7 @@ function toneFor(cell: Pick<OutcomeCell, "succeeded" | "failed" | "running">): O
  */
 export function buildOutcomeCells(
   runs: readonly UnifiedExecutionRun[],
-  options: { now: number; days?: number }
+  options: { now: number; days?: number; incomplete?: boolean }
 ): OutcomeCell[] {
   const days = options.days ?? OUTCOME_STRIP_DAYS
   const today = new Date(options.now)
@@ -60,8 +60,10 @@ export function buildOutcomeCells(
   const cells: OutcomeCell[] = []
   const byKey = new Map<string, OutcomeCell>()
   for (let offset = days - 1; offset >= 0; offset -= 1) {
-    const date = new Date(today.getTime() - offset * DAY_MS)
+    const date = new Date(today)
+    date.setDate(today.getDate() - offset)
     const cell: OutcomeCell = {
+      ...(options.incomplete ? { incomplete: true } : {}),
       key: dayKey(date),
       date,
       succeeded: 0,
@@ -106,10 +108,11 @@ export function summarizeOutcomeCells(cells: readonly OutcomeCell[]): {
     succeeded += cell.succeeded
     failed += cell.failed
   }
-  const total = succeeded + failed
   return {
     succeeded,
     failed,
-    successRate: total > 0 ? Math.round((succeeded / total) * 100) : null,
+    successRate: cells.some((cell) => cell.incomplete)
+      ? null
+      : settledSuccessRate(succeeded, failed),
   }
 }

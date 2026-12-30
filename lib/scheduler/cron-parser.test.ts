@@ -12,6 +12,7 @@ import {
   validateCronExpression,
   getNextCronTime,
   getNextCronTimes,
+  getNextCronSequences,
   getNextWorkflowCronTime,
   countWorkflowCronTimes,
   getPreviousCronTime,
@@ -25,6 +26,19 @@ import {
 import workflowVectors from "@/protocol/workflow-cron-vectors.json"
 import dialectContract from "@/test-fixtures/scheduler/cron-dialect.json"
 
+it("T066 stops at the requested count without a date window and honors an explicit window", () => {
+  const from = new Date("2026-09-25T00:00:00Z")
+  const leapDay = "0 9 29 2 *"
+  const first = Date.parse("2028-02-29T09:00:00Z")
+  expect(getNextCronSequences(leapDay, 1, from, "UTC", undefined)).toMatchObject([
+    { first, count: 1 },
+  ])
+  expect(getNextCronSequences(leapDay, 0, from, "UTC", undefined)).toEqual([])
+  expect(getNextCronSequences(leapDay, Infinity, from, "UTC", undefined)).toEqual([])
+  expect(getNextCronSequences(leapDay, 1, from, "UTC", from)).toEqual([])
+  expect(getNextCronSequences(leapDay, 1, from, "UTC", new Date(first - 1))).toEqual([])
+})
+
 /** Read the wall-clock hour of `date` in a given IANA zone. */
 function hourInZone(date: Date, timeZone: string): number {
   const s = new Intl.DateTimeFormat("en-US", {
@@ -36,6 +50,42 @@ function hourInZone(date: Date, timeZone: string): number {
 }
 
 describe("Cron Parser", () => {
+  it.each([
+    ["*/2 * * * *", "America/New_York", "2030-03-10T05:37:30Z", "general"],
+    ["5-59/4 * * * *", "America/New_York", "2030-11-03T04:25:30Z", "general"],
+    ["*/4 * * * *", "America/New_York", "2030-11-03T04:25:30Z", "workflow"],
+    ["*/3 1,2,3 * * *", "America/New_York", "2030-03-10T05:53:00Z", "general"],
+    ["*/4 1,2,3 * * *", "Australia/Lord_Howe", "2026-10-03T14:53:07Z", "general"],
+    ["7,23,54 */2 * * * *", "Asia/Kathmandu", "2030-01-01T16:42:03Z", "general"],
+  ] as const)(
+    "compresses %s without changing the %s wall-clock sequence from %s (%s)",
+    (cron, zone, start, dialect) => {
+      const from = new Date(start)
+      const until = new Date(+from + 4 * 3600_000)
+      const expected = getNextCronTimes(cron, 309, from, zone, until, dialect)
+      const runs = getNextCronSequences(cron, 309, from, zone, until, dialect)
+      expect(
+        runs.flatMap(({ first, step, count }) =>
+          Array.from({ length: count }, (_, i) => new Date(first + step * i))
+        )
+      ).toEqual(expected)
+      expect(runs.length).toBeLessThan(expected.length)
+    }
+  )
+  it.each([
+    ["30 1 * * *", "11-01T05:30", "11-01T06:15", "11-02T06:30"],
+    ["30 1 * * *", "11-01T06:00", "11-01T06:15", "11-01T06:30"],
+    ["30 * * * *", "11-01T05:30", "11-01T06:15", "11-01T06:30"],
+    ["30 2 * * *", "03-07T07:30", "03-08T07:10", "03-08T07:30"],
+    ["30 2 * * *", "03-07T07:30", "03-08T07:30", "03-09T06:30"],
+  ])("keeps %s anchored at %s while seeking past %s", (expression, start, cursor, expected) => {
+    const at = (value: string) => new Date("2026-" + value + ":00Z")
+    const zone = "America/New_York"
+    const forward = getNextCronTimes(expression, 3, at(start), zone)
+    expect(forward.find((slot) => slot > at(cursor))).toEqual(at(expected))
+    expect(getNextCronTime(expression, at(cursor), zone, at(start))).toEqual(at(expected))
+  })
+
   describe("workflow TS/Rust dialect contract", () => {
     it.each(dialectContract.cases)(
       "keeps parser acceptance and next-fire parity for $expression",
@@ -390,6 +440,82 @@ describe("workflow cron shared vectors", () => {
       getNextWorkflowCronTime("0 9 13 * 5", new Date("2026-03-13T08:00:00Z"), "UTC")?.toISOString()
     ).toBe("2026-03-13T09:00:00.000Z")
   })
+
+  it.each([
+    ["30 1 * * *", "04:00", "08:00", "05:30"],
+    ["30 1 * * *", "06:00", "08:00", "06:30"],
+    ["30 1 * * *", "05:30", "08:00", undefined],
+    ["* * * * *", "04:00", "06:05", "05:59"],
+    ["* * * * *", "06:00", "06:05", "06:05"],
+  ])(
+    "uses the same workflow slots in both directions for %s from %s until %s",
+    (cron, after, until, newest) => {
+      const at = (time: string) => new Date(`2026-11-01T${time}:00Z`)
+      const zone = "America/New_York"
+      const slots = getNextCronTimes(
+        cron,
+        200,
+        at(after),
+        zone,
+        new Date(+at(until) + 1),
+        "workflow"
+      )
+      const latest = getPreviousCronTime(cron, at(until), zone, "workflow", at(after))
+      expect(latest).toEqual(newest ? at(newest) : null)
+      expect(latest).toEqual(slots.at(-1) ?? null)
+    }
+  )
+
+  it.each([
+    ["30 2 * * *", "07:02", "07:40", null],
+    ["15,45 1,2 * * *", "05:30", "07:54", "07:15"],
+  ])(
+    "only shifts the first missing spring slot when armed before the gap for %s",
+    (cron, after, until, expected) => {
+      const at = (time: string) => new Date("2026-03-08T" + time + ":00Z")
+      const zone = "America/New_York"
+      const newest = expected ? at(expected) : null
+      expect(getNextCronTimes(cron, 10, at(after), zone, at(until)).at(-1) ?? null).toEqual(newest)
+      expect(getPreviousCronTime(cron, at(until), zone, "general", at(after))).toEqual(newest)
+    }
+  )
+
+  it("resumes from the shifted instant across a half-hour spring transition", () => {
+    const at = (time: string) => new Date("2026-10-03T" + time + ":00Z")
+    const zone = "Australia/Lord_Howe",
+      cron = "15,30,45 1,2 * * *"
+    expect(getNextCronTimes(cron, 10, at("15:00"), zone, at("15:56"))).toEqual([
+      at("15:15"),
+      at("15:45"),
+    ])
+    expect(getPreviousCronTime(cron, at("15:42"), zone, "general", at("15:00"))).toEqual(
+      at("15:15")
+    )
+    expect(getPreviousCronTime(cron, at("15:56"), zone, "general", at("15:00"))).toEqual(
+      at("15:45")
+    )
+  })
+
+  it.each<["general" | "workflow", string, string, string, string[]]>([
+    ["general", "15,45 1,2 * * *", "14:02", "15:24", ["14:15", "14:45"]],
+    ["workflow", "15,45 1,2 * * *", "14:02", "15:24", ["14:15", "14:45"]],
+    ["workflow", "0 * * * *", "14:02", "16:05", ["15:30"]],
+    ["workflow", "45 1 * * *", "15:00", "16:05", ["15:15"]],
+    ["general", "45 * * * *", "14:02", "16:05", ["14:45", "15:15"]],
+    ["general", "0 * * * *", "14:02", "16:05", ["15:30"]],
+  ])(
+    "walks %s %s in both directions across a half-hour offset change",
+    (dialect, cron, after, until, expected) => {
+      const at = (time: string) => new Date("2026-04-04T" + time + ":00Z")
+      const zone = "Australia/Lord_Howe"
+      expect(getNextCronTimes(cron, 10, at(after), zone, at(until), dialect)).toEqual(
+        expected.map(at)
+      )
+      expect(getPreviousCronTime(cron, at(until), zone, dialect, at(after))).toEqual(
+        at(expected.at(-1)!)
+      )
+    }
+  )
 
   it("counts the slots of a window up to a limit, and knows its own slots", () => {
     const from = new Date("2026-06-01T08:00:00Z")

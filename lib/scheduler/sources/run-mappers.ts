@@ -23,6 +23,7 @@ export function toUnifiedFromTaskExecution(exec: TaskExecution): UnifiedExecutio
   const kind = taskExecutionKind(exec.taskType)
   return {
     unifiedId: makeUnifiedId(kind, exec.id),
+    ...(exec.runRevision !== undefined ? { runRevision: exec.runRevision } : {}),
     kind,
     itemUnifiedId: makeUnifiedId(kind, exec.taskId),
     itemName: exec.taskName,
@@ -61,11 +62,16 @@ export function resolveWorkflowScheduleOwnership(
   // `TaskExecution` under `app-source` (`caller: "scheduler:task:<id>"`).
   // Excluding them here prevents double-counting one execution across both
   // `app` and `workflow` sources.
-  if (row.executionBinding?.caller?.startsWith("scheduler:task:")) {
+  const binding = row.executionBinding
+  if (binding?.caller?.startsWith("scheduler:task:")) {
     return undefined
   }
   if (row.triggerKind !== "trigger.cron" || !row.triggerId) return undefined
-  const automatic = (row.triggeredBy?.source ?? "trigger") === "trigger"
+  const runNow =
+    binding?.caller === "scheduler:run-now" ||
+    (binding?.caller?.startsWith("host:") &&
+      binding.idempotencyKey?.startsWith("scheduler:run-now:"))
+  const automatic = !runNow && (row.triggeredBy?.source ?? "trigger") === "trigger"
   return { triggerId: row.triggerId, triggerSource: automatic ? "schedule" : "manual" }
 }
 
@@ -119,26 +125,21 @@ export function toUnifiedFromBackupHistory(row: BackupHistoryRow): UnifiedExecut
  */
 export const CONNECTOR_QUEUE_ITEM_ID = makeUnifiedId("connector", "outbound:queue")
 
-/**
- * An audit row is a delivery the outbound queue made or failed to make, so it
- * belongs to the queue rollup item. It used to point at `connector:<adapterId>`,
- * an id no item has ever carried, so no detail could show these runs and the
- * run sheet had nothing to open.
- */
 export function toUnifiedFromAudit(row: ConnectorAuditRow): UnifiedExecutionRun {
+  const status = mapAuditKind(row.kind)
   return {
     unifiedId: makeUnifiedId("connector", row.id),
     kind: "connector",
     itemUnifiedId: CONNECTOR_QUEUE_ITEM_ID,
     itemName: row.adapterId,
-    status: mapAuditKind(row.kind),
+    status,
     startedAt: row.at,
     finishedAt: row.at,
     durationMs: 0,
     payload: row.fields,
     error:
-      row.kind.startsWith("delivery.error") || row.kind === "delivery.deadlettered"
-        ? { message: row.message ?? row.reason ?? "Delivery failure", code: row.reason }
+      status === "failed"
+        ? { message: row.message ?? row.reason ?? row.kind, code: row.reason ?? row.kind }
         : undefined,
     origin: { tableName: "connectorAudit", nativeId: row.id },
   }
@@ -177,18 +178,18 @@ function mapWorkflowStatus(status: WorkflowRunRow["status"]): UnifiedRunStatus {
 }
 
 function mapAuditKind(kind: ConnectorAuditRow["kind"]): UnifiedRunStatus {
-  if (kind === "delivery.success" || kind.startsWith("inbound.")) return "succeeded"
-  if (kind === "delivery.error" || kind === "delivery.deadlettered" || kind === "adapter.error") {
-    return "failed"
-  }
+  if (kind === "delivery.success") return "succeeded"
   if (
-    kind === "delivery.downgraded" ||
-    kind.startsWith("circuit.") ||
-    kind === "rate_limit.tripped"
-  ) {
-    return "skipped"
-  }
-  return "succeeded"
+    kind === "delivery.deadlettered" ||
+    kind.endsWith(".error") ||
+    kind.endsWith("_failed") ||
+    kind.endsWith(".failed") ||
+    kind.endsWith(".denied") ||
+    kind.endsWith("_denied") ||
+    kind === "broadcast.partial_failure"
+  )
+    return "failed"
+  return "skipped"
 }
 
 function mapTaskExecLog(log: TaskExecutionLog): UnifiedRunLog {

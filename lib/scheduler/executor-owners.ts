@@ -54,6 +54,7 @@ export const BUILT_IN_EXECUTOR_TASK_TYPES = Object.freeze([
   "monitor",
   "plugin",
   "backup",
+  "attachment-upload-cleanup",
   "custom",
   "external-agent",
   "twin",

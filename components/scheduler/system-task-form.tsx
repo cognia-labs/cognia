@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { useTranslations } from "next-intl"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { TimezoneSelect } from "@/components/scheduler/timezone-select"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -33,6 +34,45 @@ import type {
 } from "@/types/scheduler"
 import { DEFAULT_SCRIPT_SETTINGS } from "@/types/scheduler"
 
+import { formatArgumentLines, parseArgumentLines } from "@/lib/utils/command-arguments"
+import { readLocalInstant, toLocalDateInput, toLocalTimeInput } from "@/lib/scheduler/task-edit"
+
+function readArguments(value: string, original?: string[]) {
+  return value === formatArgumentLines(original) ? original : parseArgumentLines(value)
+}
+
+const nativeMessages = new Map([
+  ["Task name is required", "name"],
+  ["Task name must be 255 characters or less", "nameLength"],
+  ["Cron expression must have exactly 5 fields", "cronFields"],
+  ["Intervals less than 60 seconds may impact system performance", "shortInterval"],
+  ["Invalid datetime format for run_at", "date"],
+  ["Script code cannot be empty", "emptyScript"],
+  ["Script language is required", "language"],
+  ["Native script actions require an app script task", "appScript"],
+  ["Scripts will be executed with the privileges specified. Review carefully.", "scriptPrivileges"],
+  ["Command cannot be empty", "command"],
+  ["Application path cannot be empty", "app"],
+  ["This task will run with administrator privileges", "admin"],
+  ["This task will run at system boot", "boot"],
+  ["This task will run at user logon", "logon"],
+  ["Command involves system directories", "directories"],
+])
+
+function nativeMessageKey(message: string, warning: boolean) {
+  const text = message.split(" / ").at(-1)!.trim()
+  const known = nativeMessages.get(text)
+  if (known) return `systemValidation.${known}`
+  if (text.includes("script will run outside sandbox")) return "systemValidation.outsideSandbox"
+  if (text.includes("launchd has minute precision")) return "systemValidation.precision"
+  if (/local timezone|unknown IANA timezone/i.test(text)) return "systemValidation.localTimezone"
+  if (/cron|calendar interval/i.test(text)) return "systemValidation.cron"
+  if (/interval|start_at/i.test(text)) return "systemValidation.interval"
+  if (/datetime|run_at/i.test(text)) return "systemValidation.date"
+  if (/trigger|on_logon|on_boot/i.test(text)) return "systemValidation.trigger"
+  return warning ? "systemValidation.warning" : "systemValidationFailed"
+}
+
 interface SystemTaskFormProps {
   initialValues?: Partial<CreateSystemTaskInput>
   capabilities?: SchedulerCapabilities | null
@@ -45,13 +85,17 @@ interface SystemTaskFormProps {
 type SystemTriggerType = SystemTaskTrigger["type"]
 type SystemActionType = SystemTaskAction["type"]
 
+const actionLabels = {
+  execute_script: "actionScript",
+  run_command: "actionCommand",
+  launch_app: "actionApp",
+} as const
+
 const defaultScriptAction: ExecuteScriptAction = {
   type: "execute_script",
   language: "python",
   code: "",
   timeout_secs: DEFAULT_SCRIPT_SETTINGS.timeout_secs,
-  memory_mb: DEFAULT_SCRIPT_SETTINGS.memory_mb,
-  use_sandbox: DEFAULT_SCRIPT_SETTINGS.use_sandbox,
 }
 
 interface SystemFormState {
@@ -59,9 +103,10 @@ interface SystemFormState {
   description: string
   runLevel: RunLevel
   triggerType: SystemTriggerType
-  actionType: SystemActionType
+  actionType?: SystemActionType
   cronExpression: string
   cronTimezone: string
+  useSystemTimezone: boolean
   intervalSeconds: number
   runAtDate: string
   runAtTime: string
@@ -93,7 +138,7 @@ function createSystemInitialState(
   const bootTrigger = iv?.trigger?.type === "on_boot" ? iv.trigger : null
   const logonTrigger = iv?.trigger?.type === "on_logon" ? iv.trigger : null
   const eventTrigger = iv?.trigger?.type === "on_event" ? iv.trigger : null
-  const initialActionType = iv?.action?.type || "execute_script"
+  const initialActionType = iv?.action?.type
   const supportedTriggers = capabilities?.supported_triggers ?? []
   const initialTriggerType = iv?.trigger?.type || "cron"
   const normalizedTriggerType =
@@ -106,8 +151,8 @@ function createSystemInitialState(
   if (iv?.trigger?.type === "once") {
     const date = new Date(iv.trigger.run_at)
     if (!Number.isNaN(date.getTime())) {
-      initialRunAtDate = date.toISOString().split("T")[0]
-      initialRunAtTime = date.toISOString().split("T")[1]?.slice(0, 5) || ""
+      initialRunAtDate = toLocalDateInput(date)
+      initialRunAtTime = toLocalTimeInput(date)
     }
   }
 
@@ -119,6 +164,7 @@ function createSystemInitialState(
     actionType: initialActionType,
     cronExpression: cronTrigger?.expression || "0 9 * * *",
     cronTimezone: cronTrigger?.timezone || "UTC",
+    useSystemTimezone: !!cronTrigger && !cronTrigger.timezone,
     intervalSeconds: intervalTrigger?.seconds || 3600,
     runAtDate: initialRunAtDate,
     runAtTime: initialRunAtTime,
@@ -134,20 +180,20 @@ function createSystemInitialState(
       initialActionType === "run_command" ? (iv?.action as RunCommandAction).command || "" : "",
     commandArgs:
       initialActionType === "run_command"
-        ? ((iv?.action as RunCommandAction).args || []).join(" ")
+        ? formatArgumentLines((iv?.action as RunCommandAction).args)
         : "",
     commandWorkingDir:
       initialActionType === "run_command" ? (iv?.action as RunCommandAction).working_dir || "" : "",
     appPath: initialActionType === "launch_app" ? (iv?.action as LaunchAppAction).path || "" : "",
     appArgs:
       initialActionType === "launch_app"
-        ? ((iv?.action as LaunchAppAction).args || []).join(" ")
+        ? formatArgumentLines((iv?.action as LaunchAppAction).args)
         : "",
   }
 }
 
 export function SystemTaskForm({
-  initialValues,
+  initialValues: seedValues,
   capabilities,
   onSubmit,
   onCancel,
@@ -155,6 +201,7 @@ export function SystemTaskForm({
   isSubmitting,
 }: SystemTaskFormProps) {
   const t = useTranslations("scheduler")
+  const [initialValues] = useState(seedValues)
   const [f, updateForm] = useReducer(systemFormReducer, { initialValues, capabilities }, (value) =>
     createSystemInitialState(value.initialValues, value.capabilities)
   )
@@ -186,6 +233,7 @@ export function SystemTaskForm({
     () => triggerCapabilities.find((tc) => tc.trigger_type === f.triggerType),
     [triggerCapabilities, f.triggerType]
   )
+  const triggerNote = `systemTriggerNotes.${capabilities?.os}.${f.triggerType}`
   const initialTriggerWasUnsupported =
     !!initialValues?.trigger?.type &&
     supportedTriggerTypes.length > 0 &&
@@ -208,17 +256,30 @@ export function SystemTaskForm({
   )
 
   // Debounced backend validation
-  const [validationResult, setValidationResult] = useState<ValidationResult | null>(null)
-  const validationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [validation, setValidation] = useState<{
+    input: CreateSystemTaskInput
+    result: ValidationResult | null
+  } | null>(null)
+  const [validating, setValidating] = useState(false)
+  const currentValidation = useRef<symbol | null>(null)
 
-  const actionTypeOptions = useMemo(
-    () => [
-      { value: "execute_script", label: t("actionScript") || "Script" },
-      { value: "run_command", label: t("actionCommand") || "Command" },
-      { value: "launch_app", label: t("actionApp") || "App" },
-    ],
-    [t]
-  )
+  const actionTypeOptions = useMemo(() => {
+    const advertised = capabilities?.supported_actions
+    return (advertised?.length ? advertised : Object.keys(actionLabels)).filter(
+      (type): type is keyof typeof actionLabels => Object.hasOwn(actionLabels, type)
+    )
+  }, [capabilities?.supported_actions])
+  const supportsAction = (value?: SystemActionType) =>
+    actionTypeOptions.some((type) => type === value)
+  const savedType = initialValues?.action?.type
+  const unsupportedSavedAction = !!savedType && !supportsAction(savedType)
+  const actionType = unsupportedSavedAction
+    ? savedType
+    : supportsAction(f.actionType)
+      ? f.actionType
+      : actionTypeOptions[0]
+  const unavailable = unsupportedSavedAction || !actionType
+  const fieldsDisabled = isSubmitting || unavailable
 
   const buildTrigger = useCallback((): SystemTaskTrigger | null => {
     switch (f.triggerType) {
@@ -227,14 +288,27 @@ export function SystemTaskForm({
         return {
           type: "cron",
           expression: f.cronExpression.trim(),
-          timezone: f.cronTimezone || undefined,
+          ...(!f.useSystemTimezone && { timezone: f.cronTimezone }),
         }
       case "interval":
         if (f.intervalSeconds <= 0) return null
-        return { type: "interval", seconds: f.intervalSeconds }
+        return {
+          ...(initialValues?.trigger?.type === "interval" && initialValues.trigger),
+          type: "interval",
+          seconds: f.intervalSeconds,
+        }
       case "once":
         if (!f.runAtDate || !f.runAtTime) return null
-        return { type: "once", run_at: new Date(`${f.runAtDate}T${f.runAtTime}`).toISOString() }
+        {
+          const original =
+            initialValues?.trigger?.type === "once" ? initialValues.trigger.run_at : undefined
+          const prior = original ? new Date(original) : undefined
+          const instant = readLocalInstant(f.runAtDate, f.runAtTime, prior)
+          return {
+            type: "once",
+            run_at: original && instant === prior ? original : instant.toISOString(),
+          }
+        }
       case "on_boot":
         return { type: "on_boot", delay_seconds: f.bootDelaySeconds || 0 }
       case "on_logon":
@@ -245,10 +319,11 @@ export function SystemTaskForm({
       default:
         return null
     }
-  }, [f])
+  }, [f, initialValues])
 
   const buildAction = useCallback((): SystemTaskAction | null => {
-    switch (f.actionType) {
+    if (unavailable) return null
+    switch (actionType) {
       case "execute_script":
         if (workflowManagedScript) {
           return {
@@ -263,7 +338,11 @@ export function SystemTaskForm({
         return {
           type: "run_command",
           command: f.command.trim(),
-          args: f.commandArgs.split(" ").filter(Boolean),
+          args: readArguments(
+            f.commandArgs,
+            initialValues?.action?.type === "run_command" ? initialValues.action.args : undefined
+          ),
+          env: initialValues?.action?.type === "run_command" ? initialValues.action.env : undefined,
           working_dir: f.commandWorkingDir.trim() || undefined,
         }
       case "launch_app":
@@ -271,81 +350,94 @@ export function SystemTaskForm({
         return {
           type: "launch_app",
           path: f.appPath.trim(),
-          args: f.appArgs.split(" ").filter(Boolean),
+          args: readArguments(
+            f.appArgs,
+            initialValues?.action?.type === "launch_app" ? initialValues.action.args : undefined
+          ),
         }
       default:
         return null
     }
-  }, [f, workflowManagedScript])
+  }, [actionType, unavailable, f, workflowManagedScript, initialValues])
 
-  useEffect(() => {
-    if (!onValidate) return
-    if (validationTimerRef.current) clearTimeout(validationTimerRef.current)
-    validationTimerRef.current = setTimeout(() => {
-      const trigger = buildTrigger()
-      const action = buildAction()
-      if (!f.name.trim() || !trigger || !action) {
-        setValidationResult(null)
-        return
-      }
-      void onValidate({
-        name: f.name.trim(),
-        description: f.description.trim() || undefined,
-        trigger,
-        action,
-        run_level: f.runLevel,
-      })
-        .then(setValidationResult)
-        .catch(() => setValidationResult(null))
-    }, 500)
-    return () => {
-      if (validationTimerRef.current) clearTimeout(validationTimerRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    f.triggerType,
-    f.cronExpression,
-    f.intervalSeconds,
-    f.runAtDate,
-    f.runAtTime,
-    f.bootDelaySeconds,
-    f.name,
-    f.runLevel,
-    f.actionType,
-    buildTrigger,
-    buildAction,
-  ])
-
-  const handleSubmit = useCallback(async () => {
+  const candidate = useMemo((): CreateSystemTaskInput | null => {
     const trigger = buildTrigger()
     const action = buildAction()
-    if (!f.name.trim() || !trigger || !action) return
-
-    await onSubmit({
+    if (!f.name.trim() || !action || !trigger) return null
+    return {
       name: f.name.trim(),
       description: f.description.trim() || undefined,
       trigger,
       action,
       run_level: f.runLevel,
-    })
-  }, [buildTrigger, buildAction, f.name, f.description, f.runLevel, onSubmit])
+      tags: initialValues?.tags,
+      enabled: initialValues?.enabled,
+    }
+  }, [
+    buildTrigger,
+    buildAction,
+    f.name,
+    f.description,
+    f.runLevel,
+    initialValues?.tags,
+    initialValues?.enabled,
+  ])
 
-  const isSubmitDisabled = useMemo(() => {
-    return isSubmitting || !f.name.trim() || buildTrigger() === null || buildAction() === null
-  }, [isSubmitting, f.name, buildTrigger, buildAction])
+  const validationResult = validation?.input === candidate ? validation.result : null
+  const validationFailure =
+    validation?.input === candidate &&
+    (!validationResult ||
+      ((!validationResult.valid || validationResult.translation?.valid === false) &&
+        !validationResult.errors.length &&
+        !validationResult.translation?.errors.length))
+  const validate = useCallback(
+    async (input: CreateSystemTaskInput) => {
+      if (!onValidate) return true
+      const request = Symbol()
+      currentValidation.current = request
+      try {
+        const result = await onValidate(input)
+        if (request !== currentValidation.current) return false
+        setValidation({ input, result })
+        return result.valid && result.translation?.valid !== false
+      } catch {
+        if (request === currentValidation.current) setValidation({ input, result: null })
+        return false
+      }
+    },
+    [onValidate]
+  )
+
+  const validationTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    if (!candidate || !onValidate) return
+    validationTimerRef.current = setTimeout(() => void validate(candidate), 500)
+    return () => {
+      clearTimeout(validationTimerRef.current)
+      currentValidation.current = null
+    }
+  }, [candidate, onValidate, validate])
+
+  const handleSubmit = async () => {
+    if (!candidate) return
+    if (onValidate) {
+      clearTimeout(validationTimerRef.current)
+      setValidating(true)
+      const valid = await validate(candidate)
+      setValidating(false)
+      if (!valid) return
+    }
+    await onSubmit(candidate)
+  }
+
+  const isSubmitDisabled = isSubmitting || validating || !candidate
 
   return (
     <div className="space-y-4">
       {initialTriggerWasUnsupported && initialTriggerCapability?.constraint_notes?.length ? (
         <Alert>
           <AlertTitle>{t("systemTriggerType") || "Trigger Type"}</AlertTitle>
-          <AlertDescription>
-            <div className="space-y-1">
-              {initialTriggerCapability.constraint_notes.map((note) => (
-                <p key={note}>{note}</p>
-              ))}
-            </div>
-          </AlertDescription>
+          <AlertDescription>{t("systemValidation.trigger")}</AlertDescription>
         </Alert>
       ) : null}
 
@@ -355,7 +447,7 @@ export function SystemTaskForm({
           value={f.name}
           onChange={(e) => updateForm({ name: e.target.value })}
           placeholder={t("taskNamePlaceholder") || "Enter task name"}
-          disabled={isSubmitting}
+          disabled={fieldsDisabled}
         />
       </div>
 
@@ -366,7 +458,7 @@ export function SystemTaskForm({
           onChange={(e) => updateForm({ description: e.target.value })}
           placeholder={t("descriptionPlaceholder") || "Describe what this task does"}
           rows={2}
-          disabled={isSubmitting}
+          disabled={fieldsDisabled}
         />
       </div>
 
@@ -374,6 +466,7 @@ export function SystemTaskForm({
         <div className="space-y-2">
           <Label>{t("systemRunLevel") || "Run Level"}</Label>
           <Select
+            disabled={fieldsDisabled}
             value={f.runLevel}
             onValueChange={(value) => updateForm({ runLevel: value as RunLevel })}
           >
@@ -389,6 +482,7 @@ export function SystemTaskForm({
         <div className="space-y-2">
           <Label>{t("systemTriggerType") || "Trigger Type"}</Label>
           <Select
+            disabled={fieldsDisabled}
             value={f.triggerType}
             onValueChange={(value) => updateForm({ triggerType: value as SystemTriggerType })}
           >
@@ -406,10 +500,8 @@ export function SystemTaskForm({
         </div>
       </div>
 
-      {currentTriggerCapability?.backend_notes?.length ? (
-        <p className="text-xs text-muted-foreground -mt-2">
-          {currentTriggerCapability.backend_notes[0]}
-        </p>
+      {currentTriggerCapability?.backend_notes?.length && t.has(triggerNote) ? (
+        <p className="text-xs text-muted-foreground -mt-2">{t(triggerNote)}</p>
       ) : null}
 
       {f.triggerType === "cron" && (
@@ -420,17 +512,28 @@ export function SystemTaskForm({
               value={f.cronExpression}
               onChange={(e) => updateForm({ cronExpression: e.target.value })}
               placeholder="0 9 * * *"
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
           <div className="space-y-2">
             <Label>{t("timezone") || "Timezone"}</Label>
-            <TimezoneSelect
-              value={f.cronTimezone}
-              onValueChange={(value) => updateForm({ cronTimezone: value })}
-              triggerClassName="h-10"
-              disabled={isSubmitting}
-            />
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="system-local-timezone"
+                checked={f.useSystemTimezone}
+                disabled={fieldsDisabled}
+                onCheckedChange={(checked) => updateForm({ useSystemTimezone: checked === true })}
+              />
+              <Label htmlFor="system-local-timezone">{t("systemLocalTimezone")}</Label>
+            </div>
+            {!f.useSystemTimezone && (
+              <TimezoneSelect
+                value={f.cronTimezone}
+                onValueChange={(value) => updateForm({ cronTimezone: value })}
+                triggerClassName="h-10"
+                disabled={fieldsDisabled}
+              />
+            )}
           </div>
         </div>
       )}
@@ -443,7 +546,7 @@ export function SystemTaskForm({
             min={1}
             value={f.intervalSeconds}
             onChange={(e) => updateForm({ intervalSeconds: parseInt(e.target.value) || 0 })}
-            disabled={isSubmitting}
+            disabled={fieldsDisabled}
           />
         </div>
       )}
@@ -456,7 +559,7 @@ export function SystemTaskForm({
               type="date"
               value={f.runAtDate}
               onChange={(e) => updateForm({ runAtDate: e.target.value })}
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
           <div className="space-y-2">
@@ -465,7 +568,7 @@ export function SystemTaskForm({
               type="time"
               value={f.runAtTime}
               onChange={(e) => updateForm({ runAtTime: e.target.value })}
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
         </div>
@@ -479,7 +582,7 @@ export function SystemTaskForm({
             min={0}
             value={f.bootDelaySeconds}
             onChange={(e) => updateForm({ bootDelaySeconds: parseInt(e.target.value) || 0 })}
-            disabled={isSubmitting}
+            disabled={fieldsDisabled}
           />
         </div>
       )}
@@ -491,7 +594,7 @@ export function SystemTaskForm({
             value={f.logonUser}
             onChange={(e) => updateForm({ logonUser: e.target.value })}
             placeholder={t("onLogonUserPlaceholder")}
-            disabled={isSubmitting}
+            disabled={fieldsDisabled}
           />
         </div>
       )}
@@ -504,7 +607,7 @@ export function SystemTaskForm({
               value={f.eventSource}
               onChange={(e) => updateForm({ eventSource: e.target.value })}
               placeholder={t("eventSourceLiteralPlaceholder")}
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
           <div className="space-y-2">
@@ -514,32 +617,44 @@ export function SystemTaskForm({
               min={0}
               value={f.eventId}
               onChange={(e) => updateForm({ eventId: parseInt(e.target.value) || 0 })}
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
         </div>
       )}
 
-      <div className="space-y-2">
-        <Label>{t("systemActionType") || "Action Type"}</Label>
-        <Select
-          value={f.actionType}
-          onValueChange={(value) => updateForm({ actionType: value as SystemActionType })}
-        >
-          <SelectTrigger disabled={workflowManagedScript}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {actionTypeOptions.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      {unavailable ? (
+        <Alert>
+          <AlertTitle>{t("systemActionType")}</AlertTitle>
+          <AlertDescription>
+            {actionType === "execute_script"
+              ? t("systemValidation.appScript")
+              : t("systemValidation.unsupportedAction")}
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <div className="space-y-2">
+          <Label htmlFor="system-actionType">{t("systemActionType")}</Label>
+          <Select
+            value={actionType}
+            onValueChange={(value) => updateForm({ actionType: value as SystemActionType })}
+            disabled={isSubmitting || workflowManagedScript}
+          >
+            <SelectTrigger id="system-actionType">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {actionTypeOptions.map((type) => (
+                <SelectItem key={type} value={type}>
+                  {t(actionLabels[type])}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
 
-      {f.actionType === "execute_script" && (
+      {actionType === "execute_script" && (
         <div className="space-y-3">
           {workflowManagedScript && (
             <Alert>
@@ -553,12 +668,12 @@ export function SystemTaskForm({
           <ScriptTaskEditor
             value={f.scriptAction}
             onChange={(v) => updateForm({ scriptAction: v })}
-            disabled={isSubmitting || workflowManagedScript}
+            disabled={fieldsDisabled || workflowManagedScript}
           />
         </div>
       )}
 
-      {f.actionType === "run_command" && (
+      {actionType === "run_command" && (
         <div className="space-y-3">
           <div className="space-y-2">
             <Label>{t("command") || "Command"}</Label>
@@ -568,19 +683,19 @@ export function SystemTaskForm({
               placeholder={
                 /* i18n-exempt: a literal command-line example, identical in every language */ "/usr/bin/echo"
               }
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
           <div className="space-y-2">
-            <Label>{t("commandArgs") || "Command Arguments"}</Label>
-            <Input
+            <Label htmlFor="system-commandArgs">{t("commandArgs")}</Label>
+            <Textarea
+              id="system-commandArgs"
               value={f.commandArgs}
               onChange={(e) => updateForm({ commandArgs: e.target.value })}
-              placeholder={
-                /* i18n-exempt: a literal command-line example, identical in every language */ "arg1 arg2"
-              }
-              disabled={isSubmitting}
+              placeholder={t("systemArgumentLines")}
+              disabled={fieldsDisabled}
             />
+            <p className="text-xs text-muted-foreground">{t("systemArgumentLines")}</p>
           </div>
           <div className="space-y-2">
             <Label>{t("workingDir") || "Working Directory"}</Label>
@@ -590,13 +705,13 @@ export function SystemTaskForm({
               placeholder={
                 /* i18n-exempt: a literal command-line example, identical in every language */ "/path/to/dir"
               }
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
         </div>
       )}
 
-      {f.actionType === "launch_app" && (
+      {actionType === "launch_app" && (
         <div className="space-y-3">
           <div className="space-y-2">
             <Label>{t("appPath") || "Application Path"}</Label>
@@ -606,36 +721,53 @@ export function SystemTaskForm({
               placeholder={
                 /* i18n-exempt: a literal command-line example, identical in every language */ "/Applications/MyApp.app"
               }
-              disabled={isSubmitting}
+              disabled={fieldsDisabled}
             />
           </div>
           <div className="space-y-2">
-            <Label>{t("appArgs") || "Application Arguments"}</Label>
-            <Input
+            <Label htmlFor="system-appArgs">{t("appArgs")}</Label>
+            <Textarea
+              id="system-appArgs"
               value={f.appArgs}
               onChange={(e) => updateForm({ appArgs: e.target.value })}
-              placeholder={
-                /* i18n-exempt: a literal command-line example, identical in every language */ "--flag value"
-              }
-              disabled={isSubmitting}
+              placeholder={t("systemArgumentLines")}
+              disabled={fieldsDisabled}
             />
+            <p className="text-xs text-muted-foreground">{t("systemArgumentLines")}</p>
           </div>
         </div>
       )}
 
-      {validationResult?.translation && (
+      {validationFailure && (
+        <p role="alert" className="text-xs text-destructive">
+          {t("systemValidationFailed")}
+        </p>
+      )}
+      {validationResult && (
         <div className="space-y-1.5">
-          {validationResult.translation.errors.map((err, i) => (
-            <p key={i} className="text-xs text-destructive">
-              {err}
+          {Array.from(
+            new Set(
+              [...validationResult.errors, ...(validationResult.translation?.errors ?? [])].map(
+                (message) => nativeMessageKey(message, false)
+              )
+            )
+          ).map((key) => (
+            <p key={key} role="alert" className="text-xs text-destructive">
+              {t(key)}
             </p>
           ))}
-          {validationResult.translation.warnings.map((warn, i) => (
-            <p key={i} className="text-xs text-amber-600">
-              {warn}
+          {Array.from(
+            new Set(
+              [...validationResult.warnings, ...(validationResult.translation?.warnings ?? [])].map(
+                (message) => nativeMessageKey(message, true)
+              )
+            )
+          ).map((key) => (
+            <p key={key} className="text-xs text-amber-600">
+              {t(key)}
             </p>
           ))}
-          {validationResult.translation.native_representation && (
+          {validationResult.translation?.native_representation && (
             <div className="rounded-md border border-transparent bg-muted/60 px-2.5 py-1.5 text-xs font-mono text-muted-foreground">
               {validationResult.translation.native_representation}
             </div>

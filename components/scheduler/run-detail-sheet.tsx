@@ -127,9 +127,11 @@ export function RunDetailSheet({
   const [isResending, setIsResending] = useState(false)
 
   useAcknowledgeRun(open && run ? scheduledRunWorkKey(run) : null, run?.finishedAt)
-  const delivery = useSettledDelivery(open ? run?.delivery : undefined)
+  const delivery = useSettledDelivery(open ? run?.delivery : undefined, run?.kind)
 
   if (!run) return null
+  const multipleEvents =
+    delivery && new Set(delivery.channels.map((record) => record.eventType)).size > 1
 
   // A run that stopped for want of an approver keeps its session link and
   // result: the conversation is where the user sees what it was about to do.
@@ -178,7 +180,7 @@ export function RunDetailSheet({
                 ) : null}
               </SheetDescription>
             </div>
-            {onNavigate && runs.length > 1 ? (
+            {onNavigate && index >= 0 && runs.length > 1 ? (
               <div className="flex shrink-0 items-center gap-1 pe-8">
                 <Button
                   type="button"
@@ -295,15 +297,14 @@ export function RunDetailSheet({
                     {tDelivery(`statuses.${delivery.status}`)}
                   </Badge>
                 </div>
-                {onResendNotification && run.status !== "running" ? (
+                {onResendNotification &&
+                run.status !== "running" &&
+                delivery.channels.some(
+                  (record) => record.status === "failed" && record.channel !== "none"
+                ) ? (
                   <Button
                     type="button"
                     size="xs"
-                    variant={
-                      delivery.status === "failed" || delivery.status === "partial"
-                        ? "default"
-                        : "outline"
-                    }
                     className="h-6 gap-1 px-2 text-[11px]"
                     disabled={isResending}
                     onClick={async () => {
@@ -320,15 +321,22 @@ export function RunDetailSheet({
                       className={isResending ? "size-3 animate-spin" : "size-3"}
                       aria-hidden="true"
                     />
-                    {isResending ? tDelivery("resending") : tDelivery("resend")}
+                    {isResending ? tDelivery("resending") : tDelivery("retryFailedChannels")}
                   </Button>
                 ) : null}
               </div>
               <FactList>
                 {delivery.channels.map((record) => (
                   <FactRow
-                    key={`${record.channel}-${record.eventType}`}
-                    label={tDelivery(`channels.${record.channel}`)}
+                    key={JSON.stringify([record.eventType, record.channel, record.targetId])}
+                    label={
+                      multipleEvents
+                        ? tDelivery("eventChannel", {
+                            event: tDelivery(`events.${record.eventType}`),
+                            channel: tDelivery(`channels.${record.channel}`),
+                          })
+                        : tDelivery(`channels.${record.channel}`)
+                    }
                   >
                     <div
                       className="space-y-0.5 text-xs"

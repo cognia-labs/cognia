@@ -14,13 +14,33 @@ jest.mock("./host-support", () => ({
   getTaskTypeHostSupport: (...args: unknown[]) => getTaskTypeHostSupport(...args),
 }))
 
+const getTasksByType = jest.fn()
+jest.mock("./scheduler-db", () => ({
+  schedulerDb: {
+    pinned: (accountScope: string) => ({
+      accountScope,
+      getTasksByType,
+      isActive: () => accountScope === activeDatabaseName(),
+    }),
+  },
+}))
+import {
+  activeDatabaseName,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
+import { scheduledProcessOwner } from "./process-reaper"
 import {
   cancelTaskMonitor,
   countLiveProcesses,
   killTaskJob,
   listTaskProcesses,
+  processStopOutcome,
+  resolveScheduledTaskNames,
   taskTypeSpawnsProcesses,
 } from "./task-processes"
+
+const mine = { id: "mine", type: "background-command", createdAt: new Date(1) }
 
 const job = (id: string, taskId: string, status = "running") => ({
   id,
@@ -62,16 +82,74 @@ describe("taskTypeSpawnsProcesses", () => {
 })
 
 describe("listTaskProcesses", () => {
-  it("returns only what this task owns", async () => {
-    listBackgroundJobs.mockResolvedValue([job("j1", "mine"), job("j2", "theirs")])
-    listBackgroundMonitors.mockResolvedValue([monitor("m1", "theirs"), monitor("m2", "mine")])
+  it("does not grant ownership of legacy jobs or monitors to a new task sharing their ID", async () => {
+    listBackgroundJobs.mockResolvedValue([job("legacy", "mine")])
+    listBackgroundMonitors.mockResolvedValue([monitor("legacy-m", "mine")])
+    expect(
+      await listTaskProcesses({ id: "mine", type: "background-command", createdAt: new Date(1) })
+    ).toEqual({ supported: true, jobs: [], monitors: [] })
+  })
 
-    const result = await listTaskProcesses({ id: "mine", type: "background-command" })
+  it("returns only what this task owns", async () => {
+    const current = scheduledProcessOwner(mine, activeDatabaseName())
+    const foreign = scheduledProcessOwner(mine, "another-account")
+    const former = scheduledProcessOwner({ ...mine, createdAt: new Date(0) }, activeDatabaseName())
+    listBackgroundJobs.mockResolvedValue([
+      job("j1", current),
+      job("j2", foreign),
+      job("j3", former),
+    ])
+    listBackgroundMonitors.mockResolvedValue([
+      monitor("m1", foreign),
+      monitor("m2", current),
+      monitor("m3", former),
+    ])
+
+    const result = await listTaskProcesses(mine)
 
     expect(result.supported).toBe(true)
     if (!result.supported) throw new Error("expected support")
     expect(result.jobs.map((j) => j.id)).toEqual(["j1"])
     expect(result.monitors.map((m) => m.id)).toEqual(["m2"])
+  })
+
+  it("rejects a supervisor reply after switching away and back", async () => {
+    listBackgroundJobs.mockImplementationOnce(async () => {
+      activateAccountDatabase("other-account")
+      clearAccountDatabaseSelection()
+      return []
+    })
+    await expect(listTaskProcesses(mine)).rejects.toMatchObject({ code: "database_scope_changed" })
+  })
+
+  it("only offers controls for the imported task's own jobs and monitors", async () => {
+    const old = { ...mine, processRevision: "former" }
+    const restored = { ...mine, processRevision: "restored" }
+    const oldKey = scheduledProcessOwner(old, activeDatabaseName())
+    const current = scheduledProcessOwner(restored, activeDatabaseName())
+    listBackgroundJobs.mockResolvedValue([job("old", oldKey), job("current", current)])
+    listBackgroundMonitors.mockResolvedValue([
+      monitor("old-monitor", oldKey),
+      monitor("current-monitor", current),
+    ])
+    await expect(listTaskProcesses(restored)).resolves.toMatchObject({
+      jobs: [{ id: "current" }],
+      monitors: [{ id: "current-monitor" }],
+    })
+  })
+
+  it("links only current scoped owners even if the other task type cannot be read", async () => {
+    const task = { ...mine, name: "Nightly", processRevision: "new-owner" }
+    const current = scheduledProcessOwner(task, activeDatabaseName())
+    getTasksByType.mockResolvedValueOnce([task]).mockRejectedValueOnce(new Error("offline"))
+    expect(
+      await resolveScheduledTaskNames([
+        task.id,
+        scheduledProcessOwner(task, "other"),
+        scheduledProcessOwner(mine, activeDatabaseName()),
+        current,
+      ])
+    ).toEqual(new Map([[current, { id: task.id, name: task.name }]]))
   })
 
   it("ignores jobs owned by a session or by the app itself", async () => {
@@ -80,7 +158,7 @@ describe("listTaskProcesses", () => {
       { ...job("j2", "mine"), owner: { kind: "app" } },
     ])
 
-    const result = await listTaskProcesses({ id: "mine", type: "background-command" })
+    const result = await listTaskProcesses(mine)
     if (!result.supported) throw new Error("expected support")
     // A session id that happens to equal a task id must not match.
     expect(result.jobs).toEqual([])
@@ -91,7 +169,7 @@ describe("listTaskProcesses", () => {
   it("reports a host with no supervisor as unsupported, not as empty", async () => {
     getTaskTypeHostSupport.mockReturnValue({ supported: false, reason: "missing-capability" })
 
-    const result = await listTaskProcesses({ id: "mine", type: "background-command" })
+    const result = await listTaskProcesses(mine)
 
     expect(result.supported).toBe(false)
     expect(listBackgroundJobs).not.toHaveBeenCalled()
@@ -100,7 +178,7 @@ describe("listTaskProcesses", () => {
   it("reports a supervisor that does not answer as unsupported, not as empty", async () => {
     listBackgroundJobs.mockRejectedValue(new Error("no such command"))
 
-    const result = await listTaskProcesses({ id: "mine", type: "background-command" })
+    const result = await listTaskProcesses(mine)
 
     expect(result.supported).toBe(false)
     if (result.supported) throw new Error("expected a refusal")
@@ -126,6 +204,27 @@ describe("countLiveProcesses", () => {
 })
 
 describe("stopping", () => {
+  it.each([
+    ["killed", "stopped"],
+    ["cancelled", "stopped"],
+    ["exited", "already-finished"],
+    ["failed", "already-finished"],
+    ["interrupted", "already-finished"],
+    ["expired", "already-finished"],
+    ["fired", "already-finished"],
+    ["unsatisfiable", "already-finished"],
+    ["running", "unconfirmed"],
+    ["waiting", "unconfirmed"],
+  ] as const)("reports a %s receipt as %s", (status, expected) => {
+    expect(processStopOutcome({ status, stopInitiated: true })).toBe(expected)
+  })
+
+  it.each(["killed", "cancelled"] as const)("T044 distinguishes who initiated %s", (status) => {
+    expect(processStopOutcome({ status, stopInitiated: true })).toBe("stopped")
+    expect(processStopOutcome({ status, stopInitiated: false })).toBe("already-finished")
+    expect(processStopOutcome({ status })).toBe("finished")
+  })
+
   it("kills a job by id", async () => {
     killBackgroundJob.mockResolvedValue({ id: "j1", status: "killed" })
     await expect(killTaskJob("j1")).resolves.toMatchObject({ status: "killed" })

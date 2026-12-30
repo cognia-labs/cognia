@@ -27,17 +27,33 @@
 import type { ScheduledTask } from "@/types/scheduler"
 import type {
   CreateSystemTaskInput,
+  SystemTask,
   SystemTaskTrigger,
   SystemTaskAction,
 } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import { validateCronExpression } from "./cron-parser"
+import { calculateNextRunTime } from "./lifecycle-plan"
+import { parseSchedulerTaskLink } from "./page-query"
 import { isDeprecatedTaskType } from "./host-support"
+import { isValidTimezone } from "./trigger-normalizer"
 
 /** Trigger types that can be mapped to system triggers */
 export const PROMOTABLE_TRIGGER_TYPES: ReadonlySet<string> = new Set(["cron", "interval", "once"])
 
 /** Tag every promoted OS task carries so the unified list can link it back. */
 export const PROMOTED_TASK_TAG = "cognia-promoted"
+const APP_TASK_TAG = "cognia-task:"
+
+export function normalizedSystemTaskId(id: string): string {
+  return /^\\?cognia_/i.test(id) ? id.replace(/^\\/, "").toLowerCase() : id
+}
+
+export function promotedAppTaskId(task: Pick<SystemTask, "tags">): string | undefined {
+  if (!task.tags.includes(PROMOTED_TASK_TAG)) return undefined
+  return (
+    task.tags.find((tag) => tag.startsWith(APP_TASK_TAG))?.slice(APP_TASK_TAG.length) || undefined
+  )
+}
 
 export interface PromoteResult {
   promotable: boolean
@@ -85,7 +101,69 @@ export function promotionTokenMatches(
   return diff === 0
 }
 
+export function matchesPromotionAction(
+  taskId: string,
+  token: string,
+  action: SystemTaskAction
+): boolean {
+  const urls =
+    action.type === "open_url"
+      ? [action.url]
+      : action.type === "run_command"
+        ? (action.args ?? [])
+        : []
+  const wakes = urls.map(parseSchedulerTaskLink).filter((link) => link?.runToken)
+  return (
+    wakes.length === 1 &&
+    wakes[0]?.taskId === taskId &&
+    promotionTokenMatches(token, wakes[0].runToken)
+  )
+}
+
+export type MirrorIdentity = Pick<
+  NonNullable<ScheduledTask["promotion"]>,
+  "systemTaskId" | "token" | "registrationIdentity"
+>
+
+export function sameMirrorIdentity(a?: MirrorIdentity, b?: MirrorIdentity) {
+  return (
+    a?.systemTaskId === b?.systemTaskId &&
+    a?.token === b?.token &&
+    a?.registrationIdentity === b?.registrationIdentity
+  )
+}
+
 export type SystemSchedulerPlatform = "macos" | "windows" | "linux" | "unknown"
+
+export function promotionRoundingMs(
+  task: ScheduledTask,
+  platform: SystemSchedulerPlatform = detectSystemSchedulerPlatform()
+): number {
+  if (platform === "unknown") return 0
+  const { trigger } = task
+  const first =
+    trigger.type === "once" && trigger.runAt
+      ? new Date(trigger.runAt)
+      : trigger.type === "interval" && platform === "windows"
+        ? (task.nextRunAt ?? calculateNextRunTime(task))
+        : undefined
+  if (!first) return 0
+  const precision = platform === "macos" ? 60_000 : 1000
+  const at = first.getTime()
+  return Math.ceil(at / precision) * precision - at
+}
+
+export function promotionWindowConflict(
+  task: ScheduledTask,
+  platform: SystemSchedulerPlatform = detectSystemSchedulerPlatform(task.promotion?.backend)
+): string | undefined {
+  const windowMs = task.config.catchupWindowMs
+  if (!windowMs || windowMs <= 0) return
+  const delay = promotionRoundingMs(task, platform)
+  if (delay > windowMs) {
+    return `The OS would delay wake-up by ${delay} ms, beyond the ${windowMs} ms catch-up window.`
+  }
+}
 
 /**
  * Attempt to promote an app-level task to a system-level task.
@@ -119,20 +197,75 @@ export function promoteToSystemTask(
   // without silently losing semantics — reject explicitly with a clear reason
   // rather than letting the Rust backend fail with an opaque "exactly 5 fields"
   // message.
-  if (task.trigger.type === "cron" && task.trigger.cronExpression) {
-    const guard = checkOsCronCompatibility(task.trigger.cronExpression, platform)
+  if (task.trigger.nextRunOverride) {
+    return {
+      promotable: false,
+      reason: "Wait for the rescheduled occurrence before moving this task to the OS.",
+    }
+  }
+  if (task.trigger.jitterMs) {
+    return { promotable: false, reason: "The OS scheduler cannot reproduce app jitter." }
+  }
+  let trigger: SystemTaskTrigger
+  if (task.trigger.type === "interval") {
+    const ms = task.trigger.intervalMs
+    if (!ms || ms < 0 || ms % 1000 !== 0) {
+      return {
+        promotable: false,
+        reason: "OS intervals require a positive whole number of seconds.",
+      }
+    }
+    if (platform === "windows" && (ms % 60_000 !== 0 || ms > 31 * 86_400_000)) {
+      return {
+        promotable: false,
+        reason: "Windows intervals require whole minutes from one minute to 31 days.",
+      }
+    }
+    const first = task.nextRunAt ?? calculateNextRunTime(task)
+    if (!first) return { promotable: false, reason: "Interval has no scheduled occurrence." }
+    if (platform === "linux" && 86_400_000 % ms !== 0) {
+      return {
+        promotable: false,
+        reason: "An anchored systemd interval must divide a UTC day evenly.",
+      }
+    }
+    if (platform === "macos" && (ms % 60_000 || 3_600_000 % ms || first.getTime() % 60_000)) {
+      return {
+        promotable: false,
+        reason: "launchd requires a whole-minute start and an interval dividing one hour.",
+      }
+    }
+    trigger = { type: "interval", seconds: ms / 1000, start_at: first.toISOString() }
+  } else if (task.trigger.type === "cron") {
+    const timezone = task.trigger.timezone
+    if (timezone) {
+      if (!isValidTimezone(timezone)) return { promotable: false, reason: "Invalid cron timezone." }
+      if (
+        platform !== "linux" &&
+        Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone !==
+          Intl.DateTimeFormat().resolvedOptions().timeZone
+      ) {
+        return { promotable: false, reason: "This OS scheduler only supports the host timezone." }
+      }
+    }
+    const expression = task.trigger.cronExpression ?? ""
+    const guard = checkOsCronCompatibility(expression, platform)
     if (!guard.ok) {
       return { promotable: false, reason: guard.reason }
     }
-  }
-
-  const trigger = mapTrigger(task)
-  if (!trigger) {
+    trigger = { type: "cron", expression, timezone }
+  } else if (task.trigger.type === "once" && task.trigger.runAt) {
+    const { runAt } = task.trigger
+    trigger = { type: "once", run_at: runAt instanceof Date ? runAt.toISOString() : String(runAt) }
+  } else {
     return {
       promotable: false,
       reason: "Failed to map task trigger to system trigger.",
     }
   }
+
+  const conflict = promotionWindowConflict(task, platform)
+  if (conflict) return { promotable: false, reason: conflict }
 
   // Action: wake the app through its deep link; the app runs the task.
   const token = options.token ?? generatePromotionToken()
@@ -143,11 +276,12 @@ export function promoteToSystemTask(
     token,
     input: {
       name: `Cognia: ${task.name}`,
+      enabled: task.status === "active",
       description: task.description || `Promoted from app task: ${task.name}`,
       trigger,
       action,
       run_level: "user",
-      tags: [PROMOTED_TASK_TAG, `cognia-task:${task.id}`, ...(task.tags || [])],
+      tags: [PROMOTED_TASK_TAG, `${APP_TASK_TAG}${task.id}`, ...(task.tags || [])],
     },
   }
 }
@@ -175,23 +309,31 @@ function checkOsCronCompatibility(
       reason: `Cron macros (e.g. "${trimmed}") cannot be promoted to a system service. Use an explicit 5-field expression.`,
     }
   }
-  if (trimmed.split(/\s+/).length > 5) {
+  const fields = trimmed.split(/\s+/)
+  if (fields.length > 5) {
     return {
       ok: false,
       reason:
         "Seconds-level (6-field) cron expressions are not supported by the OS scheduler. Use a 5-field expression (minute hour day month weekday).",
     }
   }
-  if (/[L#]/i.test(trimmed)) {
+  if (fields.length !== 5)
+    return { ok: false, reason: "OS schedules require exactly five cron fields." }
+  if (/[L#]/i.test(fields[2]) || /[L#]/i.test(fields[4])) {
     return {
       ok: false,
       reason:
         "Advanced cron modifiers (L for last-day, # for nth-weekday) are not supported by the OS scheduler. Use a plain 5-field expression.",
     }
   }
+  if (platform === "windows") {
+    const step = /^\*\/(\d+)\s/.exec(trimmed)
+    if (step && 60 % Number(step[1]) !== 0) {
+      return { ok: false, reason: "Windows cannot preserve this cron step's hourly phase." }
+    }
+  }
   if (platform !== "macos") return { ok: true }
 
-  const fields = trimmed.split(/\s+/)
   const stepped = fields.find((field) => field.includes("/"))
   if (stepped) {
     return {
@@ -222,10 +364,16 @@ function checkOsCronCompatibility(
         '" cannot be promoted because launchd requires a wildcard or one fixed value.',
     }
   }
+  if (fields.some((field) => field !== "*" && !/^\d+$/.test(field))) {
+    return { ok: false, reason: "launchd requires numeric cron fields or wildcards." }
+  }
   return { ok: true }
 }
 
-function detectSystemSchedulerPlatform(): SystemSchedulerPlatform {
+export function detectSystemSchedulerPlatform(backend?: string): SystemSchedulerPlatform {
+  if (backend === "Task Scheduler") return "windows"
+  if (backend === "systemd") return "linux"
+  if (backend === "launchd") return "macos"
   if (typeof navigator !== "undefined") {
     const userAgent = navigator.userAgent.toLowerCase()
     if (userAgent.includes("mac")) return "macos"
@@ -238,31 +386,4 @@ function detectSystemSchedulerPlatform(): SystemSchedulerPlatform {
     if (process.platform === "linux") return "linux"
   }
   return "unknown"
-}
-
-function mapTrigger(task: ScheduledTask): SystemTaskTrigger | null {
-  switch (task.trigger.type) {
-    case "cron":
-      return {
-        type: "cron",
-        expression: task.trigger.cronExpression || "0 9 * * *",
-        timezone: task.trigger.timezone,
-      }
-    case "interval":
-      return {
-        type: "interval",
-        seconds: Math.round((task.trigger.intervalMs || 3600000) / 1000),
-      }
-    case "once":
-      return {
-        type: "once",
-        run_at: task.trigger.runAt
-          ? task.trigger.runAt instanceof Date
-            ? task.trigger.runAt.toISOString()
-            : String(task.trigger.runAt)
-          : new Date().toISOString(),
-      }
-    default:
-      return null
-  }
 }

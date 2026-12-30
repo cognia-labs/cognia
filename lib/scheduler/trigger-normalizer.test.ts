@@ -141,6 +141,17 @@ describe("trigger-normalizer", () => {
       })
     })
 
+    it("T066 only accepts an interval with a representable first run", () => {
+      const now = new Date("2026-01-01T00:00:00Z")
+      const intervalMs = 8_640_000_000_000_000 - now.getTime()
+      expect(normalizeTaskTrigger({ type: "interval", intervalMs }, { now }).intervalMs).toBe(
+        intervalMs
+      )
+      expect(() =>
+        normalizeTaskTrigger({ type: "interval", intervalMs: intervalMs + 1 }, { now })
+      ).toThrow(/intervalMs/)
+    })
+
     it("normalizes valid one-time trigger", () => {
       const future = new Date(Date.now() + 5 * 60_000)
       const trigger = normalizeTaskTrigger({
@@ -151,6 +162,17 @@ describe("trigger-normalizer", () => {
       expect(trigger.type).toBe("once")
       expect(trigger.runAt).toEqual(future)
     })
+
+    it.each(["expired", "disabled", "paused"] as const)(
+      "preserves a historical %s one-shot",
+      (status) => {
+        const runAt = new Date(0)
+        expect(normalizeTaskTrigger({ type: "once", runAt }, { status })).toMatchObject({
+          type: "once",
+          runAt,
+        })
+      }
+    )
 
     it("throws when one-time runAt is in the past", () => {
       const past = new Date(Date.now() - 60_000)

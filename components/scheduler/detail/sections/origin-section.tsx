@@ -21,6 +21,7 @@ import type { ScheduledTask } from "@/types/scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
 
 import { focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
 
@@ -42,7 +43,7 @@ function AgentSignIn({ task }: { task: ScheduledTask }) {
   async function confirm() {
     setBusy(true)
     try {
-      const updated = await updateTask(task.id, {}, { source: "user" })
+      const updated = await updateTask(task.id, {}, { ...taskActionTarget(task), source: "user" })
       if (updated) toast.success(t("agentSignInConfirmed"))
       else toast.error(t("agentSignInFailed"))
     } catch (error) {

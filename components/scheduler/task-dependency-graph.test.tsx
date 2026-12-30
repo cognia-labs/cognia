@@ -72,6 +72,27 @@ describe("TaskDependencyGraph", () => {
     expect(edge.getAttribute("class") ?? "").toContain("stroke-red-500")
   })
 
+  it("distinguishes tasks blocked upstream from cycle members and explains each relationship", () => {
+    const graph: DependencyGraph = {
+      ...cyclic,
+      levelCount: 2,
+      blockedNodeIds: ["z"],
+      nodes: [
+        ...cyclic.nodes,
+        { ...chain.nodes[1], id: "z", name: "Blocked", blockedByCycle: true },
+      ],
+      edges: [
+        ...cyclic.edges,
+        { from: "x", to: "z", inCycle: false, kinds: ["success", "failure", "dependency"] },
+      ],
+    }
+    render(<TaskDependencyGraph graph={graph} onSelectTask={jest.fn()} />)
+    expect(screen.getByTestId("dependency-node-z")).toHaveTextContent("blockedByCycle")
+    expect(screen.getByTestId("dependency-node-x")).not.toHaveTextContent("blockedByCycle")
+    for (const name of ["success", "failure", "dependency"])
+      expect(screen.getByText("edge." + name)).toBeInTheDocument()
+  })
+
   it("renders the empty state when the graph has no nodes", () => {
     render(<TaskDependencyGraph graph={empty} onSelectTask={jest.fn()} />)
     expect(screen.getByTestId("dependency-graph-empty")).toBeInTheDocument()

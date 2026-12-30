@@ -11,7 +11,13 @@
  */
 
 import { loggers } from "@cognia/logging"
-import { initTaskScheduler, stopTaskScheduler } from "./task-scheduler"
+import {
+  captureDatabaseScope,
+  LEGACY_COGNIA_DB_NAME,
+  onActiveDatabaseChange,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
+import { getTaskScheduler, initTaskScheduler, stopTaskScheduler } from "./task-scheduler"
 import { registerBuiltInExecutors } from "./executors"
 import type { SchedulerTimingDriver } from "@/types/scheduler"
 
@@ -42,6 +48,9 @@ export {
 
 // Backfill (slot enumeration and outcome summary are reused by the UI and store)
 export {
+  type BackfillRange,
+  type BackfillSlot,
+  selectBackfillSlot,
   enumerateBackfillSlots,
   summarizeBackfillExecutions,
   emptyBackfillSummary,
@@ -148,28 +157,135 @@ export {
   type SchedulerEventData,
 } from "./event-integration"
 
-/** Initialize the scheduler — register executors, start the loop. */
-export async function initSchedulerSystem(driver?: SchedulerTimingDriver): Promise<void> {
-  registerBuiltInExecutors()
-  await initTaskScheduler(driver)
-  const { installProviderDiagnosticsRefreshSchedule } =
-    await import("@/lib/provider-diagnostics/refresh")
-  await installProviderDiagnosticsRefreshSchedule()
-  const { installConversationAutoArchiveSchedule } =
-    await import("@/lib/chat/auto-archive-schedule")
-  await installConversationAutoArchiveSchedule()
-  const { installFilesTrashPurgeSchedule } =
-    await import("@/lib/files-library/trash-purge-schedule")
-  await installFilesTrashPurgeSchedule()
-  const { installHarnessEvolutionSweepSchedule } = await import("@/lib/harness/runtime/background")
-  await installHarnessEvolutionSweepSchedule()
-  const { reconcileRadarTask } = await import("./executors/radar-report-executor")
-  await reconcileRadarTask()
-  log.info("[Scheduler] Scheduler system initialized")
+const maintenanceInstallers = {
+  "provider-diagnostics-refresh": () =>
+    import("@/lib/provider-diagnostics/refresh").then(
+      (m) => m.installProviderDiagnosticsRefreshSchedule
+    ),
+  "conversation-auto-archive": () =>
+    import("@/lib/chat/auto-archive-schedule").then(
+      (m) => m.installConversationAutoArchiveSchedule
+    ),
+  "files-trash-purge": () =>
+    import("@/lib/files-library/trash-purge-schedule").then(
+      (m) => m.installFilesTrashPurgeSchedule
+    ),
+  "harness-evolution-sweep": () =>
+    import("@/lib/harness/runtime/background").then((m) => m.installHarnessEvolutionSweepSchedule),
+  "radar-report": () =>
+    import("./executors/radar-report-executor").then((m) => m.reconcileRadarTask),
 }
 
-/** Stop the scheduler. */
-export async function stopSchedulerSystem(): Promise<void> {
+type MaintenanceId = keyof typeof maintenanceInstallers
+
+export interface SchedulerSystemHealth {
+  status: "running" | "degraded" | "stopped"
+  failedTaskIds: string[]
+  maintenance: Partial<Record<MaintenanceId, "installed" | "failed">>
+}
+
+interface SchedulerSession {
+  scope: DatabaseScopeSnapshot
+  unsubscribe: () => void
+  maintenance: SchedulerSystemHealth["maintenance"]
+  pending?: Promise<SchedulerSystemHealth>
+}
+
+let session: SchedulerSession | undefined
+let resumeOnRefresh = false
+
+function stopped(): SchedulerSystemHealth {
+  return { status: "stopped", failedTaskIds: [], maintenance: {} }
+}
+
+async function installMaintenance(active: SchedulerSession): Promise<SchedulerSystemHealth> {
+  if (session !== active || !active.scope.isActive()) return stopped()
+  const scheduler = getTaskScheduler()
+  const isCurrent = () =>
+    session === active && active.scope.isActive() && scheduler.getStatus().initialized
+  if (!isCurrent()) return stopped()
+  const ids = Object.keys(maintenanceInstallers) as MaintenanceId[]
+  await Promise.all(
+    ids.map(async (id) => {
+      if (active.maintenance[id] === "installed") return
+      try {
+        const install = await maintenanceInstallers[id]()
+        if (!isCurrent()) return
+        await install(isCurrent)
+        if (!isCurrent()) return
+        active.maintenance[id] = "installed"
+      } catch (error) {
+        if (!isCurrent()) return
+        active.maintenance[id] = "failed"
+        log.error("scheduler.maintenance.installFailed", { id, error })
+      }
+    })
+  )
+  if (!isCurrent()) return stopped()
+  const core = scheduler.getStatus()
+  const degraded =
+    core.failedTaskIds.length > 0 || ids.some((id) => active.maintenance[id] === "failed")
+  return {
+    status: degraded ? "degraded" : "running",
+    failedTaskIds: core.failedTaskIds,
+    maintenance: { ...active.maintenance },
+  }
+}
+
+function trackHealth(active: SchedulerSession, operation: Promise<SchedulerSystemHealth>) {
+  active.pending = operation.finally(() => {
+    active.pending = undefined
+  })
+  return active.pending
+}
+
+export function refreshSchedulerSystem(): Promise<SchedulerSystemHealth> {
+  const active = session
+  if (!active) return resumeOnRefresh ? initSchedulerSystem() : Promise.resolve(stopped())
+  return active.pending ?? trackHealth(active, installMaintenance(active))
+}
+
+async function startScheduler(active: SchedulerSession, driver?: SchedulerTimingDriver) {
+  try {
+    registerBuiltInExecutors()
+    await initTaskScheduler(driver)
+  } catch (error) {
+    if (session !== active) return stopped()
+    stopSchedulerSystem()
+    throw error
+  }
+  return installMaintenance(active)
+}
+
+export function initSchedulerSystem(
+  driver?: SchedulerTimingDriver
+): Promise<SchedulerSystemHealth> {
+  if (session) return refreshSchedulerSystem()
+  const scope = captureDatabaseScope()
+  if (scope.databaseEpoch > 0 && scope.databaseName === LEGACY_COGNIA_DB_NAME) {
+    return Promise.resolve(stopped())
+  }
+  const active: SchedulerSession = {
+    scope,
+    maintenance: {},
+    unsubscribe: onActiveDatabaseChange(() => {
+      if (session !== active) return
+      releaseSchedulerSession(true)
+    }),
+  }
+  session = active
+  resumeOnRefresh = false
+  return trackHealth(active, startScheduler(active, driver))
+}
+
+function releaseSchedulerSession(resume: boolean): void {
+  session?.unsubscribe()
+  session = undefined
+  resumeOnRefresh = resume
   stopTaskScheduler()
+}
+
+export function stopSchedulerSystem(): void {
+  releaseSchedulerSession(false)
   log.info("[Scheduler] Scheduler system stopped")
 }

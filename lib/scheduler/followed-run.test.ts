@@ -13,6 +13,7 @@ describe("followedRunHost", () => {
 
   it("records nothing outside a scheduler, so the caller keeps its run to itself", async () => {
     const host = followedRunHost(new AbortController().signal)
+    expect(host.reserve).toBeUndefined()
     await expect(host.follow("run-1")).resolves.toBe(false)
     expect(host.park()()).toBeUndefined()
   })

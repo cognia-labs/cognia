@@ -2,9 +2,38 @@
  * Tests for SchedulerError class and factory helpers.
  */
 
-import { SchedulerError, type SchedulerErrorCode } from "./errors"
+import {
+  backfillErrorKey,
+  SchedulerApprovalCancelledError,
+  SchedulerError,
+  type SchedulerErrorCode,
+} from "./errors"
+
+describe("backfillErrorKey", () => {
+  it.each([
+    ["backfill_future_slots", "backfill.endMustBePast"],
+    ["Backfill cannot run future slots", "backfill.endMustBePast"],
+    ["backfill_unsupported_trigger", "backfill.unsupportedTrigger"],
+    ["Backfill supports cron and interval triggers only", "backfill.unsupportedTrigger"],
+    ["SchedulerError: backfill_task_changed", "backfill.taskChanged"],
+    ["Task not found: t1", "backfill.taskChanged"],
+    ["Could not load backfill_task_changed diagnostics", undefined],
+    ["transport interrupted", undefined],
+  ] as const)("maps %s to its scheduler message", (message, key) => {
+    expect(backfillErrorKey(message)).toBe(key)
+  })
+})
 
 describe("SchedulerError", () => {
+  it("distinguishes a cancelled approval from an aborted request or a stopped execution", () => {
+    const cancellation = new SchedulerApprovalCancelledError()
+    expect(cancellation).toBeInstanceOf(SchedulerError)
+    expect(cancellation.code).toBe("APPROVAL_CANCELLED")
+    expect(new DOMException("disconnected", "AbortError")).not.toBeInstanceOf(
+      SchedulerApprovalCancelledError
+    )
+  })
+
   it("captures code, message, and is an Error subclass", () => {
     const err = new SchedulerError("UNKNOWN", "something broke")
     expect(err).toBeInstanceOf(Error)

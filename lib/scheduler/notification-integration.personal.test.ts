@@ -1,4 +1,9 @@
 /** @jest-environment jsdom */
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: jest.fn((namespace: string) =>
+    jest.requireMock("next-intl").getTranslations(namespace)
+  ),
+}))
 // Separate from the channel unit suite so its policy mocks cannot replace the
 // real Dexie personal gate at this outbound boundary.
 jest.mock("@/lib/connectors/personal-delivery", () => ({
@@ -20,7 +25,11 @@ import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-
 import { notifyWithReceipt as centerNotify } from "@/lib/notifications/runtime"
 import { deliverWebhook } from "@/lib/webhooks/delivery"
 import { publishOutboundEvent } from "@/lib/webhooks/egress-registry"
-import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import {
+  makeScheduledTask,
+  makeTaskExecution,
+  makeNotificationConfig,
+} from "@/lib/storybook/fixtures/scheduler"
 import { notifyTaskEvent } from "./notification-integration"
 
 const fixture = createDbTestFixture()
@@ -31,17 +40,19 @@ beforeEach(async () => {
 })
 afterAll(fixture.dispose)
 
-const task = {
+const task = makeScheduledTask({
   id: "task",
   name: "Task",
   type: "chat",
-  trigger: { type: "once" },
-  notification: {
+  createdAt: new Date("2026-01-01T00:00:00Z"),
+  updatedAt: new Date("2026-01-01T00:00:00Z"),
+  trigger: { type: "once", runAt: new Date("2026-01-02T00:00:00Z") },
+  notification: makeNotificationConfig({
     channels: ["im", "toast", "webhook"],
     imTarget: { conversationKey: "lark:bot:oc_group" },
     webhookUrl: "https://hooks.test/task",
-  },
-} as unknown as ScheduledTask
+  }),
+})
 
 it("withholds a marked execution's IM and webhook content while retaining the local notification", async () => {
   const run = await startToolExecutionRun(undefined, {
@@ -51,11 +62,12 @@ it("withholds a marked execution's IM and webhook content while retaining the lo
   await getDb().executionRuns.update(run.id, {
     personalMarks: [{ person: { kind: "local-person" }, source: "calendar", markedAt: 1 }],
   })
-  const execution = {
+  const execution = makeTaskExecution({
     id: run.id,
+    taskId: task.id,
     status: "failed",
     error: "private failure detail",
-  } as TaskExecution
+  })
   await notifyTaskEvent(task, execution, "error")
   expect(centerNotify).toHaveBeenCalledWith(
     expect.objectContaining({ channels: ["center", "toast"] }),
@@ -75,7 +87,12 @@ it("withholds a marked execution's IM and webhook content while retaining the lo
 it("withholds legacy execution output whose canonical Host run cannot be verified", async () => {
   await notifyTaskEvent(
     task,
-    { id: "missing-execution", status: "failed", error: "private detail" } as TaskExecution,
+    makeTaskExecution({
+      id: "missing-execution",
+      taskId: task.id,
+      status: "failed",
+      error: "private detail",
+    }),
     "error"
   )
   expect(deliverWebhook).not.toHaveBeenCalled()

@@ -4,6 +4,7 @@ import {
   MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES,
   MAX_PENDING_STARTS,
   buildPendingQueuedStart,
+  canRunQueuedStart,
   decideRecoveredQueuedStart,
   decideRecoveredSlot,
   durablePayloadOverride,
@@ -67,6 +68,19 @@ describe("pending starts column", () => {
     expect(parsePendingStarts(serializePendingStarts(starts))).toEqual(starts)
   })
 
+  it("T045 persists the retry revision separately from its origin", () => {
+    const starts = [
+      retry({ runRevision: "child", originExecutionId: "root", originRunRevision: "parent" }),
+    ]
+    expect(parsePendingStarts(serializePendingStarts(starts))).toEqual(starts)
+  })
+
+  it("T024 preserves the physical retry origin without inventing one for older chains", () => {
+    const origin = { originExecutionId: "root", originRunRevision: "first" }
+    const starts = [retry(origin), retry({ executionId: "old", originExecutionId: "root" })]
+    expect(parsePendingStarts(serializePendingStarts(starts))).toEqual(starts)
+  })
+
   it("has no column at all when nothing is pending", () => {
     expect(serializePendingStarts([])).toBeUndefined()
     expect(withoutPendingStarts(serializePendingStarts([claim()]), () => true)).toBeUndefined()
@@ -91,6 +105,11 @@ describe("pending starts column", () => {
     expect(parsePendingStarts(column)).toEqual([retry({ attempt: 2 })])
   })
 
+  it("keeps the stored bytes when the stale recovery snapshot matches nothing", () => {
+    const raw = JSON.stringify([claim()], null, 2)
+    expect(withoutPendingStarts(raw, (start) => start.kind === "retry")).toBe(raw)
+  })
+
   it("removes only the entries asked for", () => {
     const column = serializePendingStarts([claim(), retry()])
     expect(parsePendingStarts(withoutPendingStarts(column, (s) => s.kind === "retry"))).toEqual([
@@ -111,12 +130,14 @@ describe("pending starts column", () => {
 describe("followed runs and retry overrides in the column", () => {
   const followed: PendingFollowedRun = {
     kind: "follow",
+    runRevision: "followed-attempt",
     executionId: "exec-1",
     runId: "run-1",
     triggerSource: "retry",
     startedAt: SLOT,
     attempt: 1,
     originExecutionId: "exec-0",
+    originRunRevision: "first-root",
     scheduledFor: SLOT,
     scheduledSlotClaimed: true,
     deferNextRunUpdate: true,
@@ -125,6 +146,8 @@ describe("followed runs and retry overrides in the column", () => {
 
   it("round-trips a followed run with everything its end needs", () => {
     expect(parsePendingStarts(serializePendingStarts([followed]))).toEqual([followed])
+    const draining: PendingFollowedRun = { ...followed, drainingStatus: "cancelled" }
+    expect(parsePendingStarts(serializePendingStarts([draining]))).toEqual([draining])
     const bare: PendingFollowedRun = {
       kind: "follow",
       executionId: "exec-2",
@@ -160,6 +183,17 @@ describe("followed runs and retry overrides in the column", () => {
     expect(
       durablePayloadOverride({ blob: "x".repeat(MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) })
     ).toBeNull()
+    for (const value of [
+      undefined,
+      Number.NaN,
+      Infinity,
+      () => ({}),
+      new Date(),
+      new Set(["a"]),
+      "中".repeat(6000),
+    ]) {
+      expect(durablePayloadOverride({ args: { value } })).toBeNull()
+    }
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
     expect(durablePayloadOverride(cyclic)).toBeNull()
@@ -194,6 +228,22 @@ describe("decideRecoveredSlot", () => {
         nextAfter: everyMinute,
       })
     ).toEqual({ run: true })
+  })
+
+  it("keeps the same jitter allowance when recovering an interrupted slot", () => {
+    const scheduled = task({
+      trigger: { type: "interval", intervalMs: 60_000, jitterMs: 10_000 },
+      config: { ...task().config, runMissedOnStartup: true, catchupWindowMs: 60_000 },
+    })
+    const decision = (age: number) =>
+      decideRecoveredSlot({
+        task: scheduled,
+        claim: claim(),
+        now: new Date(+SLOT + age),
+        nextAfter: everyMinute,
+      })
+    expect(decision(70_000)).toEqual({ run: true })
+    expect(decision(70_001)).toMatchObject({ run: false, terminalReason: "catchup-window-expired" })
   })
 
   it("skips a missed slot older than the catch-up window", () => {
@@ -234,11 +284,69 @@ describe("withdrawnStartReason", () => {
 })
 
 describe("PendingQueuedStart serialization and recovery decisions (F04)", () => {
+  it("T007 binds a queued deadline delivery to its original expiration", () => {
+    const rule = task({
+      status: "expired",
+      definitionRevision: "end",
+      lastTerminalReason: "ended",
+      lastTerminalAt: SLOT,
+    })
+    const queued = buildPendingQueuedStart({
+      task: rule,
+      executionId: "timeout",
+      triggerSource: "schedule",
+      queuedAt: SLOT,
+      deadlineAt: SLOT,
+    })!
+    const [stored] = parsePendingStarts(serializePendingStarts([queued]))
+    expect(stored).toMatchObject({ deadlineAt: SLOT })
+    expect(canRunQueuedStart(rule, queued)).toBe(true)
+    expect(canRunQueuedStart(rule, { ...queued, deadlineAt: undefined })).toBe(false)
+    expect(canRunQueuedStart(rule, { ...queued, triggerSource: "event" })).toBe(false)
+    expect(canRunQueuedStart({ ...rule, definitionRevision: "new" }, queued)).toBe(false)
+    expect(canRunQueuedStart({ ...rule, lastTerminalAt: new Date(0) }, queued)).toBe(false)
+    expect(canRunQueuedStart({ ...rule, lastTerminalReason: "max-runs-reached" }, queued)).toBe(
+      false
+    )
+    expect(canRunQueuedStart({ ...rule, status: "active" }, queued)).toBe(false)
+    expect(parsePendingStarts(JSON.stringify([{ ...queued, deadlineAt: "invalid" }]))).toEqual([])
+  })
+
+  it("T011 only accepts a paused manual start for its submitted definition", () => {
+    const paused = task({ status: "paused", definitionRevision: "paused-A" })
+    const manual = { triggerSource: "run-now", definitionRevision: "paused-A" } as const
+    expect(canRunQueuedStart(paused, manual)).toBe(true)
+    expect(canRunQueuedStart(paused, { ...manual, triggerSource: "remote" })).toBe(true)
+    expect(canRunQueuedStart(paused, { ...manual, definitionRevision: "before-pause" })).toBe(false)
+    expect(canRunQueuedStart(paused, { triggerSource: "run-now" })).toBe(false)
+    expect(canRunQueuedStart(paused, { ...manual, triggerSource: "event" })).toBe(false)
+    expect(canRunQueuedStart({ ...paused, status: "active" }, { triggerSource: "event" })).toBe(
+      true
+    )
+  })
+
+  it("persists approval to exceed the run limit only on the reviewed queued start", () => {
+    const request = { task: task(), queuedAt: SLOT, triggerSource: "run-now" as const }
+    const approved = buildPendingQueuedStart({
+      ...request,
+      executionId: "first",
+      overLimitApproved: true,
+    })!
+    const other = buildPendingQueuedStart({ ...request, executionId: "second" })!
+    const [first, second] = parsePendingStarts(serializePendingStarts([approved, other]))
+    expect(first).toMatchObject({ executionId: "first", overLimitApproved: true })
+    expect(second).not.toHaveProperty("overLimitApproved")
+  })
+
   it("round-trips durable queued starts including payloadOverride and custom TTL", () => {
-    const t = task({ config: { ...task().config, queueRetentionMs: 5 * 60_000 } })
+    const t = task({
+      definitionRevision: "rev",
+      config: { ...task().config, queueRetentionMs: 5 * 60_000 },
+    })
     const queued = buildPendingQueuedStart({
       task: t,
       executionId: "q-1",
+      runRevision: "request-revision",
       triggerSource: "run-now",
       queuedAt: SLOT,
       scheduledFor: SLOT,
@@ -246,6 +354,8 @@ describe("PendingQueuedStart serialization and recovery decisions (F04)", () => 
       payloadOverride: { echo: "hello", nested: { count: 2 } },
     })
     expect(queued).not.toBeNull()
+    expect(queued?.definitionRevision).toBe("rev")
+    expect(queued?.runRevision).toBe("request-revision")
     expect(queued!.expiresAt.getTime()).toBe(SLOT.getTime() + 5 * 60_000)
 
     const parsed = parsePendingStarts(serializePendingStarts([queued!]))

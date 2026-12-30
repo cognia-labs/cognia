@@ -22,15 +22,16 @@ function node(
   return { id, type, typeVersion: 1, position: { x: 0, y: 0 }, data: { label: id, params } }
 }
 
-/** Two schedules and a manual trigger, each with a branch of its own. */
-async function threeBranches() {
+async function createBranches(sibling: "manual" | "cron" | "both") {
   const branches = [
     node("morning", "trigger.cron", { cron: "0 9 * * *", timezone: "UTC" }),
-    node("evening", "trigger.cron", { cron: "0 21 * * *", timezone: "UTC" }),
-    node("by-hand", "trigger.manual"),
+    ...(sibling === "manual"
+      ? []
+      : [node("evening", "trigger.cron", { cron: "0 21 * * *", timezone: "UTC" })]),
+    ...(sibling === "cron" ? [] : [node("by-hand", "trigger.manual")]),
   ]
   const workflow = await createWorkflow({
-    name: "three branches",
+    name: "separate branches",
     nodes: branches.flatMap((trigger) => [
       trigger,
       node(`after-${trigger.id}`, "flow.set", { variable: "from", value: trigger.id }),
@@ -41,41 +42,45 @@ async function threeBranches() {
   return workflow.id
 }
 
-it("runs the branch of the schedule it was clicked on, and says a person started it", async () => {
-  const workflowId = await threeBranches()
-  const source = createWorkflowSource()
-  const items = (await source.list()).filter((item) => item.sourceId.startsWith(workflowId))
-  expect(items).toHaveLength(2)
-  for (const triggerId of ["morning", "evening"]) {
-    await source.runNow(`${workflowId}:${triggerId}`)
-    await source.runNow(`${workflowId}:${triggerId}`)
-  }
-
-  const runs = await getDb().workflowRuns.toArray()
-  expect(runs).toHaveLength(4)
-  for (const triggerId of ["morning", "evening"]) {
-    const own = runs.filter((run) => run.triggerId === triggerId)
-    expect(own).toHaveLength(2)
-    for (const run of own) {
-      expect(run).toMatchObject({
-        status: "succeeded",
-        triggerKind: "trigger.cron",
-        triggeredBy: { source: "ui" },
-      })
-      const steps = await getDb()
-        .workflowRunEvents.where("[runId+type+ts]")
-        .between([run.id, "step_completed", 0], [run.id, "step_completed", Infinity])
-        .toArray()
-      expect(steps.map((step) => step.stepId)).toContain(`after-${triggerId}`)
-      expect(steps.map((step) => step.stepId)).not.toContain("after-by-hand")
-      expect(steps.filter((step) => step.stepId?.startsWith("after-"))).toHaveLength(1)
+it.each(["manual", "cron", "both"] as const)(
+  "runs only the selected schedule with %s siblings",
+  async (sibling) => {
+    const workflowId = await createBranches(sibling)
+    const source = createWorkflowSource()
+    const items = (await source.list()).filter((item) => item.sourceId.startsWith(workflowId))
+    const schedules = sibling === "manual" ? ["morning"] : ["morning", "evening"]
+    expect(items).toHaveLength(schedules.length)
+    for (const triggerId of schedules) {
+      await source.runNow(`${workflowId}:${triggerId}`)
+      await source.runNow(`${workflowId}:${triggerId}`)
     }
+
+    const runs = await getDb().workflowRuns.toArray()
+    expect(runs).toHaveLength(2 * schedules.length)
+    for (const triggerId of schedules) {
+      const own = runs.filter((run) => run.triggerId === triggerId)
+      expect(own).toHaveLength(2)
+      for (const run of own) {
+        expect(run).toMatchObject({
+          status: "succeeded",
+          triggerKind: "trigger.cron",
+          triggeredBy: { source: "ui" },
+          executionBinding: { caller: "scheduler:run-now" },
+        })
+        const steps = await getDb()
+          .workflowRunEvents.where("[runId+type+ts]")
+          .between([run.id, "step_completed", 0], [run.id, "step_completed", Infinity])
+          .toArray()
+        expect(steps.map((step) => step.stepId)).toContain(`after-${triggerId}`)
+        expect(steps.map((step) => step.stepId)).not.toContain("after-by-hand")
+        expect(steps.filter((step) => step.stepId?.startsWith("after-"))).toHaveLength(1)
+      }
+    }
+    const history = await source.listRuns!(10)
+    expect(history.map((run) => [run.itemUnifiedId, run.triggerSource]).sort()).toEqual(
+      schedules
+        .flatMap((triggerId) => Array(2).fill([`workflow:${workflowId}:${triggerId}`, "manual"]))
+        .sort()
+    )
   }
-  const history = await source.listRuns!(10)
-  expect(history.map((run) => [run.itemUnifiedId, run.triggerSource]).sort()).toEqual([
-    [`workflow:${workflowId}:evening`, "manual"],
-    [`workflow:${workflowId}:evening`, "manual"],
-    [`workflow:${workflowId}:morning`, "manual"],
-    [`workflow:${workflowId}:morning`, "manual"],
-  ])
-})
+)

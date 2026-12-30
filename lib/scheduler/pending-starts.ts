@@ -18,22 +18,31 @@
  * An entry for a start is consumed in the transaction that writes the row its
  * start produced (`SchedulerDatabase.createExecution`), whether that start ran
  * or was settled without running. A start that has begun is therefore never
- * replayed by a restart: its row says how far it got. A followed run's entry
- * goes in the transaction that writes how its execution ended.
+ * replayed by a restart: its row says how far it got. A followed run stays
+ * reserved until the workflow ends, even after cancellation was requested.
  */
+import type { Table } from "dexie"
+import { z } from "zod"
+import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import type {
   ScheduledTask,
   TaskExecutionTerminalReason,
   TaskExecutionTriggerSource,
 } from "@/types/scheduler"
-import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import { isSlotOutsideCatchupWindow, resolveMissedRunPolicy } from "./runtime-policy"
+import { isOwnedElsewhere, parseStoredItemOwner } from "@/lib/placement/ownership"
+import {
+  isManualTrigger,
+  isSlotOutsideCatchupWindow,
+  resolveMissedRunPolicy,
+} from "./runtime-policy"
 
 /** Default retention TTL for durably queued starts across a restart (1 hour). */
 export const DEFAULT_QUEUED_START_TTL_MS = 60 * 60_000
 
 /** Upper bound on serialized `payloadOverride` size stored inside `pendingStarts`. */
 export const MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES = 16_384
+
+const payloadSchema = z.record(z.string(), z.json())
 
 const VALID_TRIGGER_SOURCES: ReadonlySet<string> = new Set<TaskExecutionTriggerSource>([
   "schedule",
@@ -49,6 +58,8 @@ const VALID_TRIGGER_SOURCES: ReadonlySet<string> = new Set<TaskExecutionTriggerS
 /** A slot claimed with its cursor whose start has not begun. */
 export interface PendingSlotClaim {
   kind: "slot"
+  runRevision?: string
+  definitionRevision?: string | null
   /** The slot's occurrence id, which the start's row will carry. */
   executionId: string
   scheduledFor: Date
@@ -56,16 +67,25 @@ export interface PendingSlotClaim {
   /** A catch-up replay leaves the cursor to the sweep that claimed it. */
   deferNextRunUpdate?: boolean
   claimedAt: Date
+  nextRunAt?: Date
 }
 
 /** A retry a failed attempt scheduled and that has not begun. */
+export interface TaskCause {
+  rootExecutionId: string
+  ancestors: readonly string[]
+}
+
 export interface PendingRetry {
   kind: "retry"
+  runRevision?: string
+  definitionRevision?: string | null
   /** Chosen when the retry is scheduled, so the run it becomes is known. */
   executionId: string
   failedExecutionId: string
   /** Execution id of attempt 0 in this logical occurrence / retry chain. */
   originExecutionId?: string
+  originRunRevision?: string
   /** Original scheduled slot of attempt 0 when schedule-bound. */
   scheduledFor?: Date
   /** The retry's own attempt number (the failed one's plus one). */
@@ -74,12 +94,26 @@ export interface PendingRetry {
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
   /** Bounded JSON-serializable payload override the failed attempt ran with. */
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
 }
+
+const followedNotificationSchema = z.object({
+  onComplete: z.boolean(),
+  onError: z.boolean(),
+  channels: z.array(z.string()),
+  imTargetId: z.string().nullable(),
+  webhookTargetId: z.string().nullable(),
+})
+export type FollowedNotification = z.infer<typeof followedNotificationSchema>
 
 /** An execution whose outcome is that of a run it admitted. */
 export interface PendingFollowedRun {
   kind: "follow"
+  drainingStatus?: "cancelled" | "failed"
+  runRevision?: string
+  definitionRevision?: string | null
+  notification?: FollowedNotification
   executionId: string
   /** The admitted run. It is waited for, never admitted again. */
   runId: string
@@ -87,10 +121,12 @@ export interface PendingFollowedRun {
   startedAt: Date
   attempt: number
   originExecutionId?: string
+  originRunRevision?: string
   scheduledFor?: Date
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
   /** Bounded JSON-serializable payload override the execution runs with. */
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
   /** The override could not be kept, so nothing can repeat this work after a restart. */
   finalAttempt?: boolean
@@ -98,16 +134,21 @@ export interface PendingFollowedRun {
 
 /** A buffered start (manual, event, backfill, etc.) persisted so it survives a restart. */
 export interface PendingQueuedStart {
+  overLimitApproved?: true
   kind: "queued"
+  runRevision?: string
+  definitionRevision?: string | null
   /** Placeholder execution id, reused when the start runs or settles. */
   executionId: string
   triggerSource: TaskExecutionTriggerSource
   queuedAt: Date
   /** After this instant, recovery skips the start with `queue-expired`. */
   expiresAt: Date
+  deadlineAt?: Date
   scheduledFor?: Date
   deferNextRunUpdate?: boolean
   /** Bounded JSON-serializable payload override carried with this queued start. */
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
 }
 
@@ -122,49 +163,67 @@ export const MAX_PENDING_STARTS = 200
 
 interface StoredSlotClaim {
   kind: "slot"
+  runRevision?: string
+  definitionRevision?: string | null
   executionId: string
   scheduledFor: string
   triggerSource: "schedule" | "catch-up"
   deferNextRunUpdate?: boolean
   claimedAt: string
+  nextRunAt?: string
 }
 
 interface StoredRetry {
   kind: "retry"
+  runRevision?: string
+  definitionRevision?: string | null
   executionId: string
   failedExecutionId: string
   originExecutionId?: string
+  originRunRevision?: string
   scheduledFor?: string
   attempt: number
   availableAt: string
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
 }
 
 interface StoredFollowedRun {
   kind: "follow"
+  drainingStatus?: PendingFollowedRun["drainingStatus"]
+  runRevision?: string
+  definitionRevision?: string | null
+  notification?: FollowedNotification
   executionId: string
   runId: string
   triggerSource: TaskExecutionTriggerSource
   startedAt: string
   attempt: number
   originExecutionId?: string
+  originRunRevision?: string
   scheduledFor?: string
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
   finalAttempt?: boolean
 }
 
 interface StoredQueuedStart {
+  overLimitApproved?: true
   kind: "queued"
+  runRevision?: string
+  definitionRevision?: string | null
   executionId: string
   triggerSource: TaskExecutionTriggerSource
   queuedAt: string
   expiresAt: string
+  deadlineAt?: string
   scheduledFor?: string
   deferNextRunUpdate?: boolean
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
 }
 
@@ -181,23 +240,12 @@ export function durablePayloadOverride(
 ): Record<string, unknown> | null {
   try {
     const json = JSON.stringify(override)
-    if (typeof json !== "string" || json.length > MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) return null
-    const reparsed: unknown = JSON.parse(json)
-    return isPlainRecord(reparsed) ? reparsed : null
+    if (new TextEncoder().encode(json).byteLength > MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) return null
+    const copy = payloadSchema.safeParse(override)
+    return copy.success ? copy.data : null
   } catch {
     return null
   }
-}
-
-/**
- * The retry as its entry can hold it. `undefined` when its override cannot be
- * kept: after a restart it would run without its arguments, so it is only run
- * from memory.
- */
-export function durableRetry(retry: PendingRetry): PendingRetry | undefined {
-  if (!retry.payloadOverride) return retry
-  const payloadOverride = durablePayloadOverride(retry.payloadOverride)
-  return payloadOverride ? { ...retry, payloadOverride } : undefined
 }
 
 /**
@@ -207,12 +255,16 @@ export function durableRetry(retry: PendingRetry): PendingRetry | undefined {
  * ephemeral placeholder instead of replaying with missing arguments.
  */
 export function buildPendingQueuedStart(input: {
+  overLimitApproved?: boolean
+  runRevision?: string
   task: ScheduledTask
   executionId: string
   triggerSource: TaskExecutionTriggerSource
   queuedAt: Date
+  deadlineAt?: Date
   scheduledFor?: Date
   deferNextRunUpdate?: boolean
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
 }): PendingQueuedStart | null {
   const clonedOverride = input.payloadOverride
@@ -227,12 +279,17 @@ export function buildPendingQueuedStart(input: {
       : DEFAULT_QUEUED_START_TTL_MS
   return {
     kind: "queued",
+    runRevision: input.runRevision,
+    definitionRevision: input.task.definitionRevision ?? null,
     executionId: input.executionId,
     triggerSource: input.triggerSource,
     queuedAt: input.queuedAt,
+    ...(input.overLimitApproved && { overLimitApproved: true }),
     expiresAt: new Date(input.queuedAt.getTime() + retentionMs),
+    ...(input.deadlineAt && { deadlineAt: input.deadlineAt }),
     ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
     ...(input.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+    ...(input.cause && { cause: input.cause }),
     ...(clonedOverride ? { payloadOverride: clonedOverride } : {}),
   }
 }
@@ -250,33 +307,70 @@ function parseEntry(raw: unknown): PendingStart | null {
     triggerSource?: unknown
     deferNextRunUpdate?: unknown
     claimedAt?: unknown
+    nextRunAt?: unknown
     failedExecutionId?: unknown
     originExecutionId?: unknown
+    originRunRevision?: unknown
     attempt?: unknown
     availableAt?: unknown
+    definitionRevision?: unknown
     scheduledSlotClaimed?: unknown
     queuedAt?: unknown
+    overLimitApproved?: unknown
+    deadlineAt?: unknown
+    runRevision?: unknown
     expiresAt?: unknown
+    cause?: TaskCause
     payloadOverride?: unknown
     runId?: unknown
     startedAt?: unknown
+    notification?: unknown
+    drainingStatus?: unknown
     finalAttempt?: unknown
   }
+  if (
+    entry.cause &&
+    (typeof entry.cause.rootExecutionId !== "string" ||
+      !Array.isArray(entry.cause.ancestors) ||
+      entry.cause.ancestors.some((id) => typeof id !== "string"))
+  )
+    return null
   if (typeof entry.executionId !== "string" || entry.executionId.length === 0) return null
+  const revision =
+    typeof entry.runRevision === "string" && entry.runRevision
+      ? { runRevision: entry.runRevision }
+      : undefined
   if (entry.kind === "slot") {
     if (entry.triggerSource !== "schedule" && entry.triggerSource !== "catch-up") return null
     const scheduledFor = new Date(String(entry.scheduledFor))
     const claimedAt = new Date(String(entry.claimedAt))
-    if (!isDate(scheduledFor) || !isDate(claimedAt)) return null
+    const nextRunAt = typeof entry.nextRunAt === "string" ? new Date(entry.nextRunAt) : undefined
+    if (!isDate(scheduledFor) || !isDate(claimedAt) || (nextRunAt && !isDate(nextRunAt)))
+      return null
     return {
       kind: "slot",
+      ...revision,
+      ...(typeof entry.definitionRevision === "string" || entry.definitionRevision === null
+        ? { definitionRevision: entry.definitionRevision }
+        : {}),
       executionId: entry.executionId,
       scheduledFor,
       triggerSource: entry.triggerSource,
       ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
       claimedAt,
+      ...(nextRunAt && { nextRunAt }),
     }
   }
+  const origin =
+    typeof entry.originExecutionId === "string" && entry.originExecutionId
+      ? {
+          originExecutionId: entry.originExecutionId,
+          ...(typeof entry.originRunRevision === "string" &&
+            entry.originRunRevision && {
+              originRunRevision: entry.originRunRevision,
+            }),
+        }
+      : undefined
   if (entry.kind === "retry") {
     const availableAt = new Date(String(entry.availableAt))
     const scheduledFor =
@@ -294,16 +388,19 @@ function parseEntry(raw: unknown): PendingStart | null {
     }
     return {
       kind: "retry",
+      ...revision,
+      ...(typeof entry.definitionRevision === "string" || entry.definitionRevision === null
+        ? { definitionRevision: entry.definitionRevision }
+        : {}),
       executionId: entry.executionId,
       failedExecutionId: entry.failedExecutionId,
-      ...(typeof entry.originExecutionId === "string" && entry.originExecutionId.length > 0
-        ? { originExecutionId: entry.originExecutionId }
-        : {}),
+      ...origin,
       ...(scheduledFor ? { scheduledFor } : {}),
       attempt: entry.attempt,
       availableAt,
       ...(entry.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
       ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(entry.cause && { cause: entry.cause }),
       ...(entry.payloadOverride ? { payloadOverride: entry.payloadOverride } : {}),
     }
   }
@@ -325,19 +422,27 @@ function parseEntry(raw: unknown): PendingStart | null {
     ) {
       return null
     }
+    const notification = followedNotificationSchema.safeParse(entry.notification)
     return {
       kind: "follow",
+      ...revision,
+      ...(entry.drainingStatus === "cancelled" || entry.drainingStatus === "failed"
+        ? { drainingStatus: entry.drainingStatus }
+        : {}),
+      ...(typeof entry.definitionRevision === "string" || entry.definitionRevision === null
+        ? { definitionRevision: entry.definitionRevision }
+        : {}),
+      ...(notification.success && { notification: notification.data }),
       executionId: entry.executionId,
       runId: entry.runId,
       triggerSource: entry.triggerSource as TaskExecutionTriggerSource,
       startedAt,
       attempt: entry.attempt,
-      ...(typeof entry.originExecutionId === "string" && entry.originExecutionId.length > 0
-        ? { originExecutionId: entry.originExecutionId }
-        : {}),
+      ...origin,
       ...(scheduledFor ? { scheduledFor } : {}),
       ...(entry.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
       ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(entry.cause && { cause: entry.cause }),
       ...(entry.payloadOverride ? { payloadOverride: entry.payloadOverride } : {}),
       ...(entry.finalAttempt ? { finalAttempt: true } : {}),
     }
@@ -351,11 +456,13 @@ function parseEntry(raw: unknown): PendingStart | null {
     }
     const queuedAt = new Date(String(entry.queuedAt))
     const expiresAt = new Date(String(entry.expiresAt))
+    const deadlineAt = typeof entry.deadlineAt === "string" ? new Date(entry.deadlineAt) : undefined
     const scheduledFor =
       typeof entry.scheduledFor === "string" ? new Date(entry.scheduledFor) : undefined
     if (
       !isDate(queuedAt) ||
       !isDate(expiresAt) ||
+      (entry.deadlineAt !== undefined && (!deadlineAt || !isDate(deadlineAt))) ||
       (scheduledFor !== undefined && !isDate(scheduledFor)) ||
       (entry.payloadOverride !== undefined && !isPlainRecord(entry.payloadOverride))
     ) {
@@ -363,12 +470,19 @@ function parseEntry(raw: unknown): PendingStart | null {
     }
     return {
       kind: "queued",
+      ...revision,
+      ...(typeof entry.definitionRevision === "string" || entry.definitionRevision === null
+        ? { definitionRevision: entry.definitionRevision }
+        : {}),
       executionId: entry.executionId,
       triggerSource: entry.triggerSource as TaskExecutionTriggerSource,
       queuedAt,
       expiresAt,
+      ...(entry.overLimitApproved === true && { overLimitApproved: true }),
+      ...(deadlineAt && { deadlineAt }),
       ...(scheduledFor ? { scheduledFor } : {}),
       ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(entry.cause && { cause: entry.cause }),
       ...(entry.payloadOverride ? { payloadOverride: entry.payloadOverride } : {}),
     }
   }
@@ -388,6 +502,37 @@ export function parsePendingStarts(raw: string | undefined): PendingStart[] {
   return parsed.map(parseEntry).filter((entry): entry is PendingStart => entry !== null)
 }
 
+export async function assertSchedulesReplaceable(
+  rows: readonly DBScheduledTask[],
+  runs: Table<DBTaskExecution, string>,
+  scope: "all" | "matching"
+) {
+  if (scope === "matching" && !rows.length) return
+  if (
+    rows.some(
+      (row) =>
+        row.promotion || row.contactLease || isOwnedElsewhere(parseStoredItemOwner(row.owner))
+    )
+  ) {
+    throw new Error("Remove system scheduling or take back remote tasks before replacing them")
+  }
+  const states = ["pending", "running", "draining"]
+  const live =
+    scope === "all"
+      ? runs.where("status").anyOf(states)
+      : runs
+          .where("[taskId+status]")
+          .anyOf(rows.flatMap(({ id }) => states.map((status) => [id, status])))
+  if (
+    rows.some(
+      (row) => row.pendingManualCharges?.length || parsePendingStarts(row.pendingStarts).length
+    ) ||
+    (await live.first())
+  ) {
+    throw new Error("Wait for active and queued tasks before replacing them")
+  }
+}
+
 /** The column for these entries; `undefined` (no column) when there are none. */
 export function serializePendingStarts(starts: readonly PendingStart[]): string | undefined {
   if (starts.length === 0) return undefined
@@ -396,51 +541,69 @@ export function serializePendingStarts(starts: readonly PendingStart[]): string 
       if (start.kind === "slot") {
         return {
           kind: "slot",
+          runRevision: start.runRevision,
+          definitionRevision: start.definitionRevision,
           executionId: start.executionId,
           scheduledFor: start.scheduledFor.toISOString(),
           triggerSource: start.triggerSource,
           ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
           claimedAt: start.claimedAt.toISOString(),
+          nextRunAt: start.nextRunAt?.toISOString(),
         }
       }
       if (start.kind === "retry") {
         return {
           kind: "retry",
+          runRevision: start.runRevision,
+          definitionRevision: start.definitionRevision,
           executionId: start.executionId,
           failedExecutionId: start.failedExecutionId,
-          ...(start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
+          originExecutionId: start.originExecutionId,
+          originRunRevision: start.originRunRevision,
           ...(start.scheduledFor ? { scheduledFor: start.scheduledFor.toISOString() } : {}),
           attempt: start.attempt,
           availableAt: start.availableAt.toISOString(),
           ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
           ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+          ...(start.cause && { cause: start.cause }),
           ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
         }
       }
       if (start.kind === "follow") {
         return {
           kind: "follow",
+          drainingStatus: start.drainingStatus,
+          runRevision: start.runRevision,
+          notification: start.notification,
+          definitionRevision: start.definitionRevision,
           executionId: start.executionId,
           runId: start.runId,
           triggerSource: start.triggerSource,
           startedAt: start.startedAt.toISOString(),
           attempt: start.attempt,
-          ...(start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
+          originExecutionId: start.originExecutionId,
+          originRunRevision: start.originRunRevision,
           ...(start.scheduledFor ? { scheduledFor: start.scheduledFor.toISOString() } : {}),
           ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
           ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+          ...(start.cause && { cause: start.cause }),
           ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
           ...(start.finalAttempt ? { finalAttempt: true } : {}),
         }
       }
       return {
         kind: "queued",
+        runRevision: start.runRevision,
+        definitionRevision: start.definitionRevision,
         executionId: start.executionId,
         triggerSource: start.triggerSource,
         queuedAt: start.queuedAt.toISOString(),
+        overLimitApproved: start.overLimitApproved,
         expiresAt: start.expiresAt.toISOString(),
+        ...(start.deadlineAt && { deadlineAt: start.deadlineAt.toISOString() }),
         ...(start.scheduledFor ? { scheduledFor: start.scheduledFor.toISOString() } : {}),
         ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+        ...(start.cause && { cause: start.cause }),
         ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
       }
     })
@@ -458,7 +621,9 @@ export function withoutPendingStarts(
   raw: string | undefined,
   drop: (start: PendingStart) => boolean
 ): string | undefined {
-  return serializePendingStarts(parsePendingStarts(raw).filter((entry) => !drop(entry)))
+  const entries = parsePendingStarts(raw)
+  const kept = entries.filter((entry) => !drop(entry))
+  return kept.length === entries.length ? raw : serializePendingStarts(kept)
 }
 
 export type RecoveredSlotDecision =
@@ -499,7 +664,14 @@ export function decideRecoveredSlot(input: {
         "Skipped: this slot was claimed but had not started when the scheduler stopped, and the task does not run missed slots",
     }
   }
-  if (isSlotOutsideCatchupWindow(claim.scheduledFor, now, task.config.catchupWindowMs)) {
+  if (
+    isSlotOutsideCatchupWindow(
+      claim.scheduledFor,
+      now,
+      task.config.catchupWindowMs,
+      task.trigger.jitterMs
+    )
+  ) {
     return {
       run: false,
       terminalReason: "catchup-window-expired",
@@ -535,6 +707,32 @@ export function decideRecoveredQueuedStart(input: {
   return { run: true }
 }
 
+export function matchesDeadlineDelivery(
+  task: { status: string; lastTerminalReason?: string; lastTerminalAt?: string | Date },
+  source: TaskExecutionTriggerSource | undefined,
+  deadlineAt: Date | undefined
+): boolean {
+  const at = task.lastTerminalAt
+  return (
+    source === "schedule" &&
+    task.status === "expired" &&
+    task.lastTerminalReason === "ended" &&
+    !!deadlineAt &&
+    (typeof at === "string" ? at : at?.toISOString()) === deadlineAt.toISOString()
+  )
+}
+
+export function canRunQueuedStart(
+  task: ScheduledTask,
+  start: Pick<PendingQueuedStart, "definitionRevision" | "triggerSource" | "deadlineAt">
+): boolean {
+  if (isOwnedElsewhere(task.owner)) return false
+  if (start.definitionRevision === undefined) return !start.deadlineAt && task.status === "active"
+  if (start.definitionRevision !== (task.definitionRevision ?? null)) return false
+  if (start.deadlineAt) return matchesDeadlineDelivery(task, start.triggerSource, start.deadlineAt)
+  return task.status === "active" || isManualTrigger(start.triggerSource)
+}
+
 /**
  * The terminal reason for a start that will not begin because its task stopped
  * taking runs first: paused, disabled, expired, moved to another host or
@@ -550,6 +748,10 @@ export function withdrawnStartReason(task: ScheduledTask | null): TaskExecutionT
       ? task.lastTerminalReason
       : "ended"
   }
-  if (task.lastTerminalReason === "auto-paused" && task.status === "paused") return "auto-paused"
+  if (
+    task.status === "paused" &&
+    (task.lastTerminalReason === "auto-paused" || task.lastTerminalReason === "condition-met")
+  )
+    return task.lastTerminalReason
   return "user-cancelled"
 }

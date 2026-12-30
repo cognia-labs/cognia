@@ -10,8 +10,9 @@
  */
 
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
-import { getNextCronTime } from "./cron-parser"
-import { isExcludedDate, startOfNextDateInTimezone } from "./runtime-policy"
+import type { TaskVersion } from "./task-wire"
+import { intervalAnchor } from "./lifecycle-plan"
+import { expandSchedule } from "./upcoming-occurrences"
 
 /** Hard cap on enumerated slots to prevent runaway ranges. */
 export const BACKFILL_MAX_SLOTS = 1000
@@ -21,6 +22,30 @@ export const BACKFILL_MAX_SLOTS = 1000
  * Keeps accepted/returned rows distinct from completed runs so failed,
  * skipped, queued, or cancelled entries are never miscounted as completed.
  */
+export interface BackfillRange {
+  expectedTask?: TaskVersion
+  start: Date
+  end: Date
+  reprocess?: "missing" | "failed" | "all"
+  concurrency?: number
+}
+
+export interface BackfillSlot {
+  scheduledFor: Date
+  status: "missing" | "failed" | "completed" | "running"
+}
+
+export interface BackfillCandidate extends BackfillSlot {
+  latestExecutionId?: string
+}
+
+export function selectBackfillSlot(
+  slot: BackfillSlot,
+  mode: BackfillRange["reprocess"] = "missing"
+): boolean {
+  return slot.status !== "running" && (mode === "all" || mode === slot.status)
+}
+
 export interface BackfillSummary {
   total: number
   completed: number
@@ -74,16 +99,7 @@ export function summarizeBackfillExecutions(executions: readonly TaskExecution[]
   return summary
 }
 
-/**
- * Enumerate the schedule slots of `task` that fall inside [start, end]
- * (inclusive), oldest first, capped at `maxSlots`.
- *
- * - cron: walks `getNextCronTime` from just before `start` (timezone-aware).
- * - interval: phase-anchored on `createdAt` (the same base
- *   `calculateNextRunTime` uses), slots at `createdAt + k*intervalMs`, k ≥ 1.
- * - once/event: no deterministic historical schedule → empty.
- * - `end` before `start`: empty.
- */
+/** Inclusive historical window. A pending one-time override only affects future fires. */
 export function enumerateBackfillSlots(
   task: ScheduledTask,
   start: Date,
@@ -91,45 +107,19 @@ export function enumerateBackfillSlots(
   maxSlots: number = BACKFILL_MAX_SLOTS
 ): Date[] {
   if (end.getTime() < start.getTime() || maxSlots <= 0) return []
-  const trigger = task.trigger
-
-  if (trigger.type === "cron" && trigger.cronExpression) {
-    const slots: Date[] = []
-    // getNextCronTime returns the next occurrence strictly after the cursor,
-    // so starting 1ms early makes `start` itself eligible.
-    let cursor = new Date(start.getTime() - 1)
-    while (slots.length < maxSlots) {
-      const next = getNextCronTime(trigger.cronExpression, cursor, trigger.timezone)
-      if (!next || next.getTime() > end.getTime()) break
-      if (isExcludedDate(next, trigger.excludedDates, trigger.timezone)) {
-        cursor = new Date(startOfNextDateInTimezone(next, trigger.timezone).getTime() - 1)
-        continue
-      }
-      slots.push(next)
-      cursor = next
-    }
-    return slots
-  }
-
-  if (trigger.type === "interval" && trigger.intervalMs && trigger.intervalMs > 0) {
-    const intervalMs = trigger.intervalMs
-    const baseMs = task.createdAt.getTime()
-    // First slot is base + 1 interval; find the first k whose slot is >= start.
-    const k0 = Math.max(1, Math.ceil((start.getTime() - baseMs) / intervalMs))
-    const slots: Date[] = []
-    let t = baseMs + k0 * intervalMs
-    while (t <= end.getTime() && slots.length < maxSlots) {
-      const slot = new Date(t)
-      if (isExcludedDate(slot, trigger.excludedDates, trigger.timezone)) {
-        const resumeAt = startOfNextDateInTimezone(slot, trigger.timezone).getTime()
-        t += Math.ceil((resumeAt - t) / intervalMs) * intervalMs
-        continue
-      }
-      slots.push(slot)
-      t += intervalMs
-    }
-    return slots
-  }
-
-  return []
+  const { trigger } = task
+  if (trigger.type !== "cron" && trigger.type !== "interval") return []
+  return expandSchedule(
+    {
+      type: trigger.type,
+      cron: trigger.cronExpression,
+      intervalMs: trigger.intervalMs,
+      intervalAnchorMs: trigger.type === "interval" ? intervalAnchor(task).getTime() : undefined,
+      timezone: trigger.timezone,
+      excludedDates: trigger.excludedDates,
+    },
+    new Date(start.getTime() - 1),
+    new Date(end.getTime() + 1),
+    maxSlots
+  )
 }

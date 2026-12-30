@@ -3,9 +3,11 @@
 import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
-import { resolveOutboundJobFollowingReroutes } from "@/lib/db/outbound-jobs"
-import { aggregateDeliveryStatus, settleQueuedChannel } from "@/lib/scheduler/delivery-status"
+import { readOutboundDeliveryJobs } from "@/lib/db/outbound-jobs"
+import { queuedJobIds, settledDelivery } from "@/lib/scheduler/delivery-status"
 import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
+import type { ScheduledItemKind } from "@/types/scheduler/unified"
+import { useSchedulerHostTarget } from "./use-scheduler-host-target"
 
 /**
  * A run's delivery ledger with its queued channels read from the outbound
@@ -13,32 +15,19 @@ import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
  * the platform answers later.
  */
 export function useSettledDelivery(
-  delivery: TaskExecutionDeliverySummary | undefined
+  delivery: TaskExecutionDeliverySummary | undefined,
+  kind?: ScheduledItemKind
 ): TaskExecutionDeliverySummary | undefined {
-  const jobIds = useMemo(
-    () =>
-      (delivery?.channels ?? []).flatMap((record) =>
-        record.status === "queued" && record.outboundJobId ? [record.outboundJobId] : []
-      ),
-    [delivery]
-  )
+  const { target } = useSchedulerHostTarget()
+  const paired = target === "paired" && (kind === "app" || kind === "plugin")
+  const jobIds = useMemo(() => (paired ? [] : queuedJobIds(delivery)), [paired, delivery])
   const jobs = useLiveQuery(
-    async () =>
-      new Map(
-        await Promise.all(
-          jobIds.map(async (id) => [id, await resolveOutboundJobFollowingReroutes(id)] as const)
-        )
-      ),
-    [jobIds.join("\n")]
+    () => (jobIds.length ? readOutboundDeliveryJobs(jobIds) : undefined),
+    [JSON.stringify(jobIds)]
   )
 
   return useMemo(() => {
-    if (!delivery || !jobs) return delivery
-    const channels = delivery.channels.map((record) =>
-      record.outboundJobId && jobs.has(record.outboundJobId)
-        ? settleQueuedChannel(record, jobs.get(record.outboundJobId))
-        : record
-    )
-    return { ...delivery, channels, status: aggregateDeliveryStatus(channels) }
-  }, [delivery, jobs])
+    if (paired || !delivery || !jobs?.size) return delivery
+    return settledDelivery(delivery, jobs)
+  }, [paired, delivery, jobs])
 }

@@ -18,6 +18,8 @@
  */
 
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { CogniaDB } from "@/lib/db/schema"
+import { listEnabledSkillsByIds } from "@/lib/db/skills"
 import { getAllProjects } from "@/lib/db/projects"
 import { allRootPaths } from "@/lib/workspace/roots"
 import { resolveSessionWorkspace } from "@/lib/workspace/session-workspace"
@@ -28,6 +30,24 @@ import {
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
+
+export async function listAvailableTaskSkillIds(
+  ids: string[],
+  projectId: string | null,
+  pluginSkill?: (id: string) => unknown,
+  db?: CogniaDB
+): Promise<Set<string>> {
+  const scope = projectId ? { projectId } : { workspaceScoped: false }
+  const host = await listEnabledSkillsByIds(ids, scope, db)
+  const available = new Set(host.map((skill) => skill.id))
+  const missing = ids.filter((id) => !available.has(id))
+  if (missing.length) {
+    const getSkill =
+      pluginSkill ?? (await import("@/lib/plugin/registries/skill-registry")).getSkill
+    for (const id of missing) if (getSkill(id)) available.add(id)
+  }
+  return available
+}
 
 export interface OwningWorkspace {
   /** The run's workspace, or `null` when it names none or it no longer exists. */

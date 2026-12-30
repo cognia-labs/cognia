@@ -22,9 +22,11 @@ jest.mock("@/lib/workflow/runtime/local-host-ref", () => ({
   workflowTaskReadiness: (...args: unknown[]) => readinessMock(...args),
 }))
 
-const cancelWorkflowRunMock = jest.fn(async (..._args: unknown[]) => undefined)
+const cancelWorkflowRunMock = jest.fn(async (runId: string, _reason: string) => {
+  await getDb().workflowRuns.update(runId, { status: "cancelled" })
+})
 jest.mock("@/lib/workflow/runtime/cancel-run", () => ({
-  cancelWorkflowRun: (...args: unknown[]) => cancelWorkflowRunMock(...args),
+  cancelWorkflowRun: (runId: string, reason: string) => cancelWorkflowRunMock(runId, reason),
 }))
 
 jest.mock("@cognia/logging", () => {
@@ -33,7 +35,7 @@ jest.mock("@cognia/logging", () => {
 })
 
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { SCHEDULER_STOPPED_REASON, provideFollowedRunHost } from "../followed-run"
 import { executeWorkflowTask } from "./workflow-executor"
@@ -149,6 +151,20 @@ describe("executeWorkflowTask", () => {
       controller.signal
     )
     expect(r).toEqual({ success: false, error: "Workflow task aborted before start" })
+  })
+
+  it("T005 never resumes or cancels in a replacement account after loading", async () => {
+    const { controller, signal } = followedExecution("run_1")
+    controller.abort("user-cancelled")
+    const run = executeWorkflowTask(makeTask({ workflowId: "wf1" }), makeExecution(), signal)
+    try {
+      activateAccountDatabase("workflow-away")
+      await expect(run).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+      expect(cancelWorkflowRunMock).not.toHaveBeenCalled()
+      expect(executeDeployedWorkflowMock).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
   })
 
   it("refuses a workflow that is pinned to another Host, and does not try again", async () => {
@@ -424,6 +440,23 @@ describe("executeWorkflowTask", () => {
         retryable: false,
         error: expect.stringContaining("no longer exists"),
       })
+    })
+
+    it("T013 cancels an admitted pending run when its driver rejects during abort", async () => {
+      const { controller, signal } = followedExecution()
+      executeDeployedWorkflowMock.mockImplementationOnce(
+        async (input: { onAdmitted: (id: string) => Promise<void> }) => {
+          await putRun()
+          await input.onAdmitted("run_1")
+          controller.abort("user-cancelled")
+          throw new Error("Workflow admission aborted")
+        }
+      )
+      await expect(
+        executeWorkflowTask(makeTask({ workflowId: "wf1" }), makeExecution(), signal)
+      ).resolves.toMatchObject({ success: false, retryable: false })
+      expect(cancelWorkflowRunMock).toHaveBeenCalledWith("run_1", "Caller cancelled")
+      expect((await getDb().workflowRuns.get("run_1"))?.status).toBe("cancelled")
     })
 
     it("asks the run itself when the call that drove it broke", async () => {

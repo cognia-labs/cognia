@@ -5,7 +5,11 @@
 
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef } from "react"
+import { loggers } from "@cognia/logging"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { activeDatabaseName } from "@/lib/db/schema"
+import { executionChannelName } from "@/lib/scheduler/tab-lock"
 import { useShallow } from "zustand/react/shallow"
 import {
   useSchedulerStore,
@@ -54,6 +58,7 @@ export function useScheduler() {
       recordPromotion: s.recordPromotion,
       unpromoteTask: s.unpromoteTask,
       runTaskNow: s.runTaskNow,
+      previewBackfill: s.previewBackfill,
       backfillTask: s.backfillTask,
       skipNextOccurrence: s.skipNextOccurrence,
       rescheduleNextOccurrence: s.rescheduleNextOccurrence,
@@ -66,27 +71,35 @@ export function useScheduler() {
       cancelExecution: s.cancelExecution,
       resendExecutionNotification: s.resendExecutionNotification,
       exportTasks: s.exportTasks,
+      previewTaskImport: s.previewTaskImport,
       importTasks: s.importTasks,
       cloneTask: s.cloneTask,
     }))
   )
   const { initialize, refreshAll } = actions
 
+  const start = useCallback(
+    () =>
+      initialize().catch((error) => {
+        loggers.scheduler.error("Scheduler initialization failed", error)
+      }),
+    [initialize]
+  )
+
   // Initialize on mount — store handles deduplication of concurrent calls
   useEffect(() => {
-    if (!isInitialized) {
-      initialize()
-    }
-  }, [isInitialized, initialize])
+    if (!isInitialized) void start()
+  }, [isInitialized, start])
 
   // Real-time execution status updates via BroadcastChannel (debounced)
+  const databaseEpoch = useActiveDatabaseEpoch()
   const broadcastDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     if (!isInitialized) return
 
     let channel: BroadcastChannel | null = null
     try {
-      channel = new BroadcastChannel("cognia-scheduler-executions")
+      channel = new BroadcastChannel(executionChannelName(activeDatabaseName()))
       channel.onmessage = (event) => {
         if (event.data?.type === "execution-update") {
           // Debounce: coalesce rapid-fire updates into a single refresh
@@ -113,7 +126,7 @@ export function useScheduler() {
         /* ignore */
       }
     }
-  }, [isInitialized, refreshAll])
+  }, [isInitialized, refreshAll, databaseEpoch])
 
   // Auto-refresh with visibility-aware polling (PERF-3)
   useEffect(() => {
@@ -180,13 +193,14 @@ export function useScheduler() {
     recordPromotion: actions.recordPromotion,
     unpromoteTask: actions.unpromoteTask,
     runTaskNow: actions.runTaskNow,
+    previewBackfill: actions.previewBackfill,
     backfillTask: actions.backfillTask,
     skipNextOccurrence: actions.skipNextOccurrence,
     rescheduleNextOccurrence: actions.rescheduleNextOccurrence,
     selectTask: actions.selectTask,
     setFilter: actions.setFilter,
     clearFilter: actions.clearFilter,
-    refresh: refreshAll,
+    refresh: isInitialized ? refreshAll : start,
     clearError: actions.clearError,
     loadMoreExecutions: actions.loadMoreExecutions,
     cleanupOldExecutions: actions.cleanupOldExecutions,
@@ -195,6 +209,7 @@ export function useScheduler() {
 
     // Import/Export & Clone
     exportTasks: actions.exportTasks,
+    previewTaskImport: actions.previewTaskImport,
     importTasks: actions.importTasks,
     cloneTask: actions.cloneTask,
 

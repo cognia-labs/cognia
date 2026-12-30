@@ -63,7 +63,10 @@ function recordingPort() {
     calls,
     pauseTask: jest.fn(async (_id: string) => true),
     updateTask: jest.fn(async (_id: string, _input: unknown) => true),
-    deleteTask: jest.fn(async (id: string) => void calls.push(id)),
+    deleteTask: jest.fn(async (id: string) => {
+      calls.push(id)
+      return true
+    }),
   }
 }
 
@@ -77,6 +80,23 @@ describe("connectionTaskAdapterId", () => {
 })
 
 describe("deleteConnectionTasksForAdapter", () => {
+  it("checks the original binding during a removal cascade while the adapter still exists", async () => {
+    await seedAdapter("owner")
+    await seedTask(makeTask({ id: "moving", payload: { adapterId: "owner" } }))
+    await seedTask(makeTask({ id: "owned", payload: { adapterId: "owner" } }))
+    const { getTaskScheduler } = await import("./task-scheduler")
+    const deleted = await deleteConnectionTasksForAdapter("owner", {
+      deleteTask: async (id, options) => {
+        if (id === "moving")
+          await schedulerDb.mutateTask(id, () => ({ payload: { adapterId: "elsewhere" } }))
+        return getTaskScheduler().deleteTask(id, options)
+      },
+    })
+    expect(deleted).toEqual(["owned"])
+    expect((await schedulerDb.getTask("moving"))?.payload).toMatchObject({ adapterId: "elsewhere" })
+    expect(await schedulerDb.getTask("owned")).toBeNull()
+  })
+
   it("deletes every connection:* task bound to the adapter and nothing else", async () => {
     await seedTask(
       makeTask({
@@ -122,6 +142,155 @@ describe("deleteConnectionTasksForAdapter", () => {
 })
 
 describe("reapOrphanedConnectionTasks", () => {
+  it.each(["delete", "pause"] as const)(
+    "T134 stale %s leaves a replacement made in the same millisecond intact",
+    async (action) => {
+      const task = makeTask({
+        id: "replaced",
+        definitionRevision: "old",
+        payload: { adapterId: "adapter" },
+      })
+      if (action === "pause") {
+        await seedAdapter("adapter")
+        await getDb().adapterInstances.update("adapter", { enabled: false })
+      }
+      await seedTask(task)
+      const { getTaskScheduler } = await import("./task-scheduler")
+      const replace = async () => {
+        await schedulerDb.deleteTask(task.id)
+        await seedTask({ ...task, definitionRevision: "new", name: "replacement" })
+      }
+      const applied = jest.fn()
+      const deleted = await reapOrphanedConnectionTasks({
+        ...recordingPort(),
+        async deleteTask(id, expected) {
+          await replace()
+          const result = await getTaskScheduler().deleteTask(id, expected)
+          applied(result)
+          return result
+        },
+        async pauseTask(id, condition) {
+          await replace()
+          const result = await getTaskScheduler().pauseTask(id, condition)
+          applied(result)
+          return result
+        },
+      })
+      expect(applied).toHaveBeenCalledWith(false)
+      expect(deleted).toEqual([])
+      expect(await schedulerDb.getTask(task.id)).toMatchObject({
+        name: "replacement",
+        status: "active",
+        definitionRevision: "new",
+      })
+    }
+  )
+
+  it.each(["enabled", "rebound", "edited", "manual", "removed", "disabled"])(
+    "checks the adapter and the presence task together at pause time (%s)",
+    async (change) => {
+      const db = getDb()
+      await seedAdapter("initial")
+      await db.adapterInstances.update("initial", { enabled: false })
+      const task = makeTask({ payload: { adapterId: "initial" }, tags: ["kept"] })
+      await seedTask(task)
+      const { getTaskScheduler } = await import("./task-scheduler")
+      const scheduler = getTaskScheduler()
+      const deleted = await reapOrphanedConnectionTasks(scheduler, {
+        adapterRowsAreLocal: async () => {
+          if (change === "enabled") await db.adapterInstances.update("initial", { enabled: true })
+          if (change === "removed") await db.adapterInstances.delete("initial")
+          if (change === "manual") await scheduler.pauseTask(task.id)
+          if (change === "rebound")
+            await schedulerDb.mutateTask(task.id, () => ({ payload: { adapterId: "new" } }))
+          if (change === "edited")
+            await schedulerDb.mutateTask(task.id, () => ({ tags: ["edited"] }))
+          return true
+        },
+      })
+      expect(deleted).toEqual([])
+      expect(await schedulerDb.getTask(task.id)).toMatchObject({
+        payload: { adapterId: change === "rebound" ? "new" : "initial" },
+        status: change === "manual" || change === "disabled" ? "paused" : "active",
+        tags:
+          change === "disabled"
+            ? ["kept", ADAPTER_DISABLED_PRESENCE_TAG]
+            : change === "edited"
+              ? ["edited"]
+              : ["kept"],
+      })
+    }
+  )
+
+  it.each(["missing", "restored", "restored during removal"] as const)(
+    "T134 conditions OS removal on current connector ownership (%s)",
+    async (state) => {
+      const { createTaskScheduler } = await import("./task-scheduler")
+      const scheduler = createTaskScheduler()
+      const remove = jest.fn(async () => {
+        if (state === "restored during removal") await seedAdapter("missing")
+        return true
+      })
+      scheduler.setSystemSchedulerPort({ deleteSystemTask: remove } as never)
+      const task = makeTask({
+        id: "promoted",
+        status: "paused",
+        payload: { adapterId: "missing" },
+        promotion: { systemTaskId: "os1", token: "test", promotedAt: new Date() },
+      })
+      try {
+        await seedTask(task)
+        const deleted = await reapOrphanedConnectionTasks({
+          ...recordingPort(),
+          async deleteTask(id, conditions) {
+            if (state === "restored") await seedAdapter("missing")
+            return scheduler.deleteTask(id, conditions)
+          },
+        })
+        const saved = await schedulerDb.getTask(task.id)
+        expect(deleted).toEqual(state === "missing" ? [task.id] : [])
+        expect(remove).toHaveBeenCalledTimes(state === "restored" ? 0 : 1)
+        if (state === "missing") expect(saved).toBeNull()
+        else {
+          expect(saved?.status).toBe("paused")
+          expect(saved?.promotion?.systemTaskId).toBe(state === "restored" ? "os1" : undefined)
+        }
+      } finally {
+        scheduler.stop()
+      }
+    }
+  )
+
+  it.each(["restore", "rebind"])(
+    "preserves the task and history after %s between selection and deletion",
+    async (change) => {
+      const task = makeTask({ id: "candidate", payload: { adapterId: "missing" } })
+      await seedTask(task)
+      await schedulerDb.createExecution({
+        taskId: task.id,
+        id: "receipt",
+        taskName: task.name,
+        taskType: task.type,
+        startedAt: new Date(),
+        status: "completed",
+        logs: [],
+        retryAttempt: 0,
+      })
+      const { getTaskScheduler } = await import("./task-scheduler")
+      const deleted = await reapOrphanedConnectionTasks({
+        ...recordingPort(),
+        deleteTask: async (id, options) => {
+          if (change === "restore") await seedAdapter("missing")
+          else await schedulerDb.mutateTask(id, () => ({ payload: { adapterId: "rebound" } }))
+          return getTaskScheduler().deleteTask(id, options)
+        },
+      })
+      expect(deleted).toEqual([])
+      expect(await schedulerDb.getTask(task.id)).not.toBeNull()
+      expect(await schedulerDb.getExecution("receipt")).not.toBeNull()
+    }
+  )
+
   it("deletes only tasks whose adapter row is gone", async () => {
     await seedAdapter("ad-alive")
     await seedTask(
@@ -195,14 +364,16 @@ describe("reapOrphanedConnectionTasks", () => {
 it("pauses disabled adapters' presence schedules during boot instead of deleting them", async () => {
   await seedAdapter("disabled")
   await getDb().adapterInstances.update("disabled", { enabled: false })
-  await seedTask(makeTask({ id: "disabled-presence", payload: { adapterId: "disabled" } }))
+  const task = makeTask({ id: "disabled-presence", payload: { adapterId: "disabled" } })
+  await seedTask(task)
   const port = recordingPort()
   expect(await reapOrphanedConnectionTasks(port)).toEqual([])
-  expect(port.pauseTask).toHaveBeenCalledWith("disabled-presence")
-  expect(port.updateTask).toHaveBeenCalledWith("disabled-presence", {
-    status: "paused",
-    tags: [ADAPTER_DISABLED_PRESENCE_TAG],
+  expect(port.pauseTask).toHaveBeenCalledWith("disabled-presence", {
+    disabledAdapterId: "disabled",
+    expectedUpdatedAt: task.updatedAt.toISOString(),
+    expectedDefinitionRevision: null,
   })
+  expect(port.updateTask).not.toHaveBeenCalled()
   expect(port.deleteTask).not.toHaveBeenCalled()
 })
 

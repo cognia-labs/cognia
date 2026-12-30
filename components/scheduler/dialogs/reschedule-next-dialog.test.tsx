@@ -29,6 +29,55 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 describe("RescheduleNextDialog", () => {
+  it.each(["once", "interval"] as const)(
+    "T066 only accepts runs strictly before the task deadline (%s)",
+    async (type) => {
+      const now = new Date(2030, 5, 5, 10)
+      const nextRunAt = new Date(2030, 5, 5, 10, 30)
+      const endAt = new Date(2030, 5, 5, 11)
+      const task = makeTask({
+        trigger: type === "once" ? { type, runAt: nextRunAt } : { type, intervalMs: 3_600_000 },
+        nextRunAt,
+        endAt,
+      })
+      const onOpenChange = jest.fn()
+      const onReschedule = jest.fn(async (runAt: Date) => ({ ...task, nextRunAt: runAt }))
+      const clock = jest.spyOn(Date, "now").mockReturnValue(now.getTime())
+      try {
+        render(
+          <RescheduleNextDialog
+            open
+            onOpenChange={onOpenChange}
+            task={task}
+            onReschedule={onReschedule}
+          />
+        )
+        const time = screen.getByLabelText("Time")
+        const confirm = screen.getByRole("button", { name: "Reschedule" })
+        expect(time).toHaveValue("10:30")
+        for (const value of ["11:00", "11:01"]) {
+          fireEvent.change(time, { target: { value } })
+          expect(confirm).toBeDisabled()
+          expect(screen.getByRole("alert")).toHaveTextContent(
+            `Choose a time before the task ends at ${endAt.toLocaleString()}.`
+          )
+          fireEvent.click(confirm)
+          expect(onReschedule).not.toHaveBeenCalled()
+          expect(onOpenChange).not.toHaveBeenCalled()
+        }
+        fireEvent.change(time, { target: { value: "10:59" } })
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+        expect(confirm).toBeEnabled()
+        fireEvent.click(confirm)
+        await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+        expect(onReschedule).toHaveBeenCalledTimes(1)
+        expect(onReschedule).toHaveBeenCalledWith(new Date(2030, 5, 5, 10, 59))
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
+
   it("submits a chosen future timestamp and closes the dialog on success", async () => {
     const user = userEvent.setup()
     const onOpenChange = jest.fn()

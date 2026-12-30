@@ -141,7 +141,7 @@ export function validateCronExpression(expression: string): { valid: boolean; er
   }
 
   try {
-    CronExpressionParser.parse(expression, { tz: localTimezone() })
+    CronExpressionParser.parse(expression, { tz: "UTC" }).next()
     return { valid: true }
   } catch (err) {
     return {
@@ -201,7 +201,7 @@ function workflowCronFields(expression: string): number[][] {
     [1, 12],
     [1, 7],
   ]
-  return fields.map((field, index) => {
+  const parsed = fields.map((field, index) => {
     const standardWeekday = index === 5 && !/[a-z]/i.test(field) && field !== "*"
     const [min, max] = standardWeekday ? [0, 7] : bounds[index]
     const names = index === 4 ? WORKFLOW_MONTH_NAMES : index === 5 ? WORKFLOW_WEEKDAY_NAMES : []
@@ -249,6 +249,11 @@ function workflowCronFields(expression: string): number[][] {
     }
     return [...values].sort((a, b) => a - b)
   })
+  const firstDay = parsed[3][0]
+  if (!parsed[4].some((month) => firstDay <= new Date(Date.UTC(2000, month, 0)).getUTCDate())) {
+    throw new Error("Workflow cron has no matching calendar date")
+  }
+  return parsed
 }
 
 export function validateWorkflowCronExpression(expression: string): {
@@ -289,18 +294,16 @@ export function validateWorkflowCronTimezone(timezone: string): { valid: boolean
 export function getNextCronTime(
   expression: string,
   fromDate: Date = new Date(),
-  timezone?: string
+  timezone?: string,
+  scheduleAnchor?: Date
 ): Date | null {
-  if (usesNearestWeekday(expression)) return null
-  try {
-    const interval = CronExpressionParser.parse(expression, {
-      currentDate: fromDate,
-      tz: timezone ?? localTimezone(),
-    })
-    return interval.next().toDate()
-  } catch {
-    return null
-  }
+  return (
+    walkCalendar(expression, timezone, "general", {
+      from: fromDate,
+      count: 1,
+      scheduleAnchor,
+    })[0] ?? null
+  )
 }
 
 /**
@@ -318,26 +321,50 @@ export function getNextCronTimes(
   endDate?: Date,
   dialect: "general" | "workflow" = "general"
 ): Date[] {
-  if (count <= 0) return []
-  if (dialect === "workflow")
-    return getNextWorkflowCronTimes(expression, count, fromDate, timezone, endDate)
-  if (usesNearestWeekday(expression)) return []
-  try {
-    const interval = CronExpressionParser.parse(expression, {
-      currentDate: fromDate,
-      endDate,
-      tz: timezone ?? localTimezone(),
-    })
-    return interval.take(count).map((d) => d.toDate())
-  } catch {
-    return []
+  return walkCalendar(expression, timezone, dialect, { from: fromDate, count, until: endDate })
+}
+
+export interface CronSequence {
+  first: number
+  step: number
+  count: number
+}
+
+export function getNextCronSequences(
+  expression: string,
+  count: number,
+  from: Date,
+  timezone: string | undefined,
+  until: Date | undefined,
+  dialect: "general" | "workflow" = "general",
+  options: { excludeDate?: (date: Date) => boolean; scheduleAnchor?: Date } = {}
+): CronSequence[] {
+  if (!until && !Number.isFinite(count)) return []
+  const sequences: CronSequence[] = []
+  walkCalendar(expression, timezone, dialect, { from, count, until, sequences, ...options })
+  return sequences
+}
+
+function hourlySequences(minutes: readonly number[], seconds: readonly number[]) {
+  const sequences: CronSequence[] = []
+  for (const minute of minutes) {
+    for (const second of seconds) {
+      const at = (minute * 60 + second) * 1000
+      const last = sequences.at(-1)
+      if (last && (last.count === 1 || last.first + last.step * last.count === at)) {
+        if (last.count === 1) last.step = at - last.first
+        last.count++
+      } else {
+        sequences.push({ first: at, step: 1000, count: 1 })
+      }
+    }
   }
+  return sequences
 }
 
 const wallClockFormats = new LruCache<string, Intl.DateTimeFormat>({ maxEntries: 64 })
 
-/** A sortable wall-clock reading of `date` in `timeZone`: `YYYY-MM-DD HH:MM:SS`. */
-function wallClock(date: Date, timeZone: string): string {
+function wallClock(date: Date, timeZone: string): number {
   let format = wallClockFormats.get(timeZone)
   if (!format) {
     format = new Intl.DateTimeFormat("en-US", {
@@ -380,60 +407,217 @@ function wallClock(date: Date, timeZone: string): string {
         break
     }
   }
-  return `${year}-${month}-${day} ${hour}:${minute}:${second}`
+  return Date.UTC(+year, +month - 1, +day, +hour, +minute, +second)
 }
 
+const DAY_MS = 86_400_000
+interface CalendarOffsets {
+  before: number
+  after: number
+  changeAt: number
+}
+const calendarOffsets = new LruCache<string, CalendarOffsets>({ maxEntries: 256 })
+
+function offsetsOnDay(wall: number, zone: string): CalendarOffsets {
+  const day = Math.floor(wall / DAY_MS) * DAY_MS
+  const key = zone + "@" + day
+  const cached = calendarOffsets.get(key)
+  if (cached) return cached
+  const offset = (at: number) => wallClock(new Date(at), zone) - at
+  let left = day - DAY_MS
+  let right = day + 2 * DAY_MS
+  const before = offset(left)
+  const after = offset(right)
+  if (before !== after) {
+    while (right - left > 1000) {
+      const middle = Math.floor((left + right) / 2000) * 1000
+      if (offset(middle) === before) left = middle
+      else right = middle
+    }
+  }
+  const offsets = { before, after, changeAt: right }
+  calendarOffsets.set(key, offsets)
+  return offsets
+}
+
+function reachedWall(at: Date, anchor: Date | undefined, zone: string, includeShifted = false) {
+  const wall = wallClock(at, zone)
+  const { before, after, changeAt } = offsetsOnDay(wall, zone)
+  if (
+    (before > after || includeShifted) &&
+    +at >= changeAt &&
+    +at < changeAt + Math.abs(before - after) &&
+    (!anchor || +anchor < changeAt)
+  ) {
+    return changeAt + before - 1000
+  }
+  return wall
+}
+
+type CalendarQuery =
+  | {
+      from: Date
+      count: number
+      until?: Date
+      scheduleAnchor?: Date
+      sequences?: CronSequence[]
+      excludeDate?: (date: Date) => boolean
+    }
+  | { latest: Date; after?: Date }
+
 /**
- * Rust uses DOM/DOW intersection, skips nonexistent DST wall times, and walks
- * wall-clock times strictly after the anchor's (`next_fire_after` in
- * cron_daemon.rs): inside a repeated fall-back hour a wall time already
- * reached does not fire again, while one still ahead of the anchor's wall
- * clock fires at its first instant after the anchor.
+ * Iterate cron fields in local calendar order using UTC as the wall-clock
+ * coordinate. Resolve offsets separately so a transition can be any duration.
+ * Workflow schedules intersect DOM and DOW and fire once per wall time. App
+ * schedules with unrestricted hours traverse both passes of an overlap.
  */
-function getNextWorkflowCronTimes(
+function walkCalendar(
   expression: string,
-  count: number,
-  fromDate: Date,
-  timezone?: string,
-  endDate?: Date
+  timezone: string | undefined,
+  dialect: "general" | "workflow",
+  query: CalendarQuery
 ): Date[] {
+  const reverse = "latest" in query
+  const start = reverse ? query.latest : query.from
+  const count = reverse ? 1 : query.count
+  const after = reverse ? query.after : query.from
+  const until = reverse ? query.latest : query.until
+  if (count <= 0 || (after && until && after >= until) || usesNearestWeekday(expression)) return []
   try {
-    const fields = workflowCronFields(expression)
-    const normalized = fields.map((values, index) =>
-      values.length === [60, 60, 24, 31, 12, 7][index] ? "*" : values.join(",")
-    )
-    // Iterate DOM alone to avoid the general parser's DOM/DOW union. Skip a
-    // whole local day when DOW disagrees, even for second-granularity crons.
-    normalized[5] = "*"
     const zone = timezone ?? localTimezone()
-    const interval = CronExpressionParser.parse(normalized.join(" "), {
-      currentDate: fromDate,
-      endDate: endDate ?? new Date("2101-01-02T00:00:00Z"),
-      tz: zone,
+    const workflow = dialect === "workflow"
+    let weekdays: number[] | undefined
+    if (workflow) {
+      const fields = workflowCronFields(expression)
+      const normalized = fields.map((values, index) =>
+        values.length === [60, 60, 24, 31, 12, 7][index] ? "*" : values.join(",")
+      )
+      weekdays = fields[5]
+      normalized[5] = "*"
+      expression = normalized.join(" ")
+    }
+    let cursor = +start
+    const scheduleAnchor = reverse ? query.after : query.scheduleAnchor
+    const fromWall = wallClock(start, zone) + (reverse ? 1000 : 0)
+    const interval = CronExpressionParser.parse(expression, {
+      tz: "UTC",
+      currentDate: new Date(fromWall),
     })
+    const repeatHours = !workflow && interval.fields.hour.values.length === 24
+    if (!repeatHours && (reverse || scheduleAnchor)) {
+      const wall = reachedWall(start, scheduleAnchor, zone, !reverse && !workflow)
+      interval.reset(new Date(wall + (reverse ? 1000 : 0)))
+    }
     const result: Date[] = []
-    let lastWall = wallClock(fromDate, zone)
-    while (result.length < count && interval.hasNext()) {
-      const next = interval.next()
-      if (next.getFullYear() > 2100) break
-      if (!fields[5].includes(next.getDay())) {
-        next.setHours(23)
-        next.setMinutes(59)
-        next.setSeconds(59)
-        interval.reset(next)
-        continue
-      }
-      if (
-        fields[2].includes(next.getHours()) &&
-        fields[1].includes(next.getMinutes()) &&
-        fields[0].includes(next.getSeconds())
-      ) {
-        const wall = wallClock(next.toDate(), zone)
-        if (wall > lastWall) {
-          lastWall = wall
-          result.push(next.toDate())
+    const series =
+      !reverse && query.sequences
+        ? hourlySequences(interval.fields.minute.values, interval.fields.second.values)
+        : undefined
+    let remaining = count
+    while (remaining > 0) {
+      const next = interval.take(reverse ? -1 : 1)[0]
+      if (!next) break
+      const wall = next.getTime()
+      if (workflow && (next.getFullYear() < 1970 || next.getFullYear() > 2100)) break
+      const { before, after: later, changeAt } = offsetsOnDay(wall, zone)
+      const oldWall = changeAt + before
+      const newWall = changeAt + later
+      let offset = wall < oldWall ? before : later
+      let shifted = false
+      if (before > later) {
+        if (repeatHours && !reverse && cursor < changeAt && wall >= oldWall) {
+          cursor = changeAt
+          interval.reset(new Date(newWall - 1000))
+          continue
+        }
+        if (repeatHours && reverse && cursor >= changeAt && wall < newWall) {
+          cursor = changeAt - 1000
+          interval.reset(new Date(oldWall))
+          continue
+        }
+        if (wall >= newWall && wall < oldWall) {
+          const inSecondPass = repeatHours ? cursor >= changeAt : after && +after >= changeAt
+          offset = inSecondPass ? later : before
+        }
+      } else if (before < later && wall >= oldWall) {
+        const gap = later - before
+        const armed = scheduleAnchor ?? after
+        const skipGap = workflow || repeatHours || (armed && +armed >= changeAt)
+        if (skipGap && wall < newWall) {
+          interval.reset(new Date(reverse ? oldWall : newWall - 1000))
+          continue
+        }
+        if (!skipGap && reverse && wall < newWall + gap) {
+          // Forward iteration shifts the first missing slot, then resumes
+          // from the shifted wall time even if the jump is less than one hour.
+          interval.reset(new Date(oldWall - 1000))
+          const first = interval.next().getTime()
+          if (first < newWall && wall <= first + gap) {
+            const shifted = first - before
+            if (shifted <= +start) return [new Date(shifted)]
+            interval.reset(new Date(oldWall))
+            continue
+          }
+        } else if (wall < newWall) {
+          offset = before
+          shifted = true
+          interval.reset(new Date(wall + gap))
         }
       }
+      const slot = wall - offset
+      if (!reverse && slot <= +start) continue
+      if (reverse && after && slot <= +after) break
+      if (!reverse && until && slot > +until) break
+      if (reverse && until && slot > +until) continue
+      if (weekdays && !weekdays.includes(next.getDay())) {
+        const day = Math.floor(wall / DAY_MS) * DAY_MS
+        interval.reset(new Date(reverse ? day : day + DAY_MS - 1000))
+        continue
+      }
+      cursor = slot
+      if (!reverse && query.sequences && series) {
+        const excluded = query.excludeDate?.(new Date(slot))
+        if (shifted) {
+          if (!excluded) {
+            query.sequences.push({ first: slot, step: 0, count: 1 })
+            remaining--
+          }
+          continue
+        }
+        // Expand only within a matching wall day at a constant UTC offset.
+        // The parser owns date rules and both sides of every clock change.
+        const midnight = Math.floor(wall / DAY_MS) * DAY_MS
+        const stop = Math.min(
+          midnight + DAY_MS,
+          before !== later && offset === before ? oldWall : Infinity,
+          until ? +until + offset + 1 : Infinity
+        )
+        if (!excluded) {
+          for (const hour of interval.fields.hour.values) {
+            const base = midnight + hour * 3_600_000
+            if (base >= stop || remaining <= 0) break
+            if (base + 3_600_000 <= wall) continue
+            for (const { first, step, count } of series) {
+              const start = base + first
+              if (start >= stop || remaining <= 0) break
+              const index = Math.max(0, Math.ceil((wall - start) / step))
+              const size = Math.min(
+                remaining,
+                Math.min(count, Math.ceil((stop - start) / step)) - index
+              )
+              if (size <= 0) continue
+              query.sequences.push({ first: start + step * index - offset, step, count: size })
+              remaining -= size
+            }
+          }
+        }
+        if (until && stop > +until + offset) break
+        cursor = stop - 1 - offset
+        interval.reset(new Date(stop - 1))
+        continue
+      }
+      result.push(new Date(slot))
+      remaining--
     }
     return result
   } catch {
@@ -441,15 +625,20 @@ function getNextWorkflowCronTimes(
   }
 }
 
-/**
- * Get the next occurrence of a workflow-dialect cron expression after `fromDate`.
- */
+/** Get the next occurrence under the workflow daemon's calendar rules. */
 export function getNextWorkflowCronTime(
   expression: string,
   fromDate: Date = new Date(),
-  timezone?: string
+  timezone?: string,
+  scheduleAnchor?: Date
 ): Date | null {
-  return getNextWorkflowCronTimes(expression, 1, fromDate, timezone)[0] ?? null
+  return (
+    walkCalendar(expression, timezone, "workflow", {
+      from: fromDate,
+      count: 1,
+      scheduleAnchor,
+    })[0] ?? null
+  )
 }
 
 /** Whether `slot` is an instant this workflow schedule names. */
@@ -466,10 +655,7 @@ export function countWorkflowCronTimes(
   timezone: string | undefined,
   limit: number
 ): number {
-  const end = new Date(until.getTime() + 1)
-  return getNextWorkflowCronTimes(expression, limit, after, timezone, end).filter(
-    (slot) => slot.getTime() <= until.getTime()
-  ).length
+  return walkCalendar(expression, timezone, "workflow", { from: after, count: limit, until }).length
 }
 
 /**
@@ -480,71 +666,10 @@ export function getPreviousCronTime(
   expression: string,
   atOrBefore: Date = new Date(),
   timezone?: string,
-  dialect: "general" | "workflow" = "general"
+  dialect: "general" | "workflow" = "general",
+  after?: Date
 ): Date | null {
-  if (dialect === "workflow") {
-    return getPreviousWorkflowCronTime(expression, atOrBefore, timezone)
-  }
-  if (usesNearestWeekday(expression)) return null
-  try {
-    const anchorMs = Math.floor(atOrBefore.getTime() / 1_000) * 1_000 + 1_000
-    const interval = CronExpressionParser.parse(expression, {
-      currentDate: new Date(anchorMs),
-      tz: timezone ?? localTimezone(),
-    })
-    let candidate = interval.prev().toDate()
-    if (candidate.getTime() > atOrBefore.getTime()) {
-      candidate = interval.prev().toDate()
-    }
-    return candidate.getTime() <= atOrBefore.getTime() ? candidate : null
-  } catch {
-    return null
-  }
-}
-
-function getPreviousWorkflowCronTime(
-  expression: string,
-  atOrBefore: Date,
-  timezone?: string
-): Date | null {
-  try {
-    const fields = workflowCronFields(expression)
-    const normalized = fields.map((values, index) =>
-      values.length === [60, 60, 24, 31, 12, 7][index] ? "*" : values.join(",")
-    )
-    normalized[5] = "*"
-    const zone = timezone ?? localTimezone()
-    const anchorMs = Math.floor(atOrBefore.getTime() / 1_000) * 1_000 + 1_000
-    const interval = CronExpressionParser.parse(normalized.join(" "), {
-      currentDate: new Date(anchorMs),
-      startDate: new Date("1970-01-01T00:00:00Z"),
-      tz: zone,
-    })
-    while (interval.hasPrev()) {
-      const prev = interval.prev()
-      if (prev.getFullYear() < 1970) break
-      if (!fields[5].includes(prev.getDay())) {
-        prev.setHours(0)
-        prev.setMinutes(0)
-        prev.setSeconds(0)
-        interval.reset(prev)
-        continue
-      }
-      if (
-        fields[2].includes(prev.getHours()) &&
-        fields[1].includes(prev.getMinutes()) &&
-        fields[0].includes(prev.getSeconds())
-      ) {
-        const candidate = prev.toDate()
-        if (candidate.getTime() <= atOrBefore.getTime()) {
-          return candidate
-        }
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
+  return walkCalendar(expression, timezone, dialect, { latest: atOrBefore, after })[0] ?? null
 }
 
 /**

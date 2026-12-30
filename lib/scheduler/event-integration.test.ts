@@ -4,6 +4,8 @@
 
 import {
   emitSchedulerEvent,
+  SCHEDULER_EVENT_TYPES,
+  TASK_COMPLETED_EVENT,
   createEventData,
   isValidEventType,
   type SchedulerEventType,
@@ -11,6 +13,17 @@ import {
 
 // Mock the task scheduler
 const mockTriggerEventTask = jest.fn().mockResolvedValue(undefined)
+let mockEpoch = 0
+jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => {
+    const epoch = mockEpoch
+    return {
+      assertActive: () => {
+        if (epoch !== mockEpoch) throw new Error("account changed")
+      },
+    }
+  },
+}))
 jest.mock("./task-scheduler", () => ({
   getTaskScheduler: jest.fn(() => ({
     triggerEventTask: mockTriggerEventTask,
@@ -32,6 +45,26 @@ describe("event-integration", () => {
   })
 
   describe("emitSchedulerEvent", () => {
+    it("does not deliver an event after its account changed during scheduler loading", async () => {
+      const emission = emitSchedulerEvent("custom", { text: "from first account" })
+      mockEpoch++
+      await expect(emission).rejects.toThrow("account changed")
+      expect(mockTriggerEventTask).not.toHaveBeenCalled()
+    })
+
+    it("delivers the registered completion event, source and lineage once", async () => {
+      expect(SCHEDULER_EVENT_TYPES).toContain("task:completed")
+      expect(isValidEventType(TASK_COMPLETED_EVENT)).toBe(true)
+      await emitSchedulerEvent(TASK_COMPLETED_EVENT, { runId: "r" }, "source", ["source"])
+      expect(mockTriggerEventTask).toHaveBeenCalledTimes(1)
+      expect(mockTriggerEventTask).toHaveBeenCalledWith(
+        "task:completed",
+        "source",
+        { runId: "r" },
+        ["source"]
+      )
+    })
+
     it("should emit event with correct parameters", async () => {
       const eventType: SchedulerEventType = "session:completed"
       const data = { sessionId: "test-123" }

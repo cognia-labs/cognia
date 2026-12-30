@@ -3,14 +3,27 @@
  * Core service for managing scheduled tasks execution
  */
 
+import {
+  initialTaskRevisions,
+  matchesRunRevision,
+  matchesTaskVersion,
+  reviewedTaskVersion,
+  taskActionTarget,
+  type TaskOccurrenceTarget,
+} from "./task-revision"
+import {
+  manualRunException,
+  matchesManualRunCondition,
+  type ManualRunCondition,
+} from "./sources/app-task-mapper"
 import { holdExecutionClock, startExecutionClock } from "./execution-clock"
 import { SCHEDULER_STOPPED_REASON, provideFollowedRunHost } from "./followed-run"
 import { isDeliveryUncertainError } from "./delivery-errors"
 import { nanoid } from "nanoid"
-import { computeBackoffDelay } from "@cognia/primitives"
+import { NamedLockUnavailable, withNamedLock, type NamedLockOptions } from "@/lib/locks/named-lock"
 import {
   type ScheduledTask,
-  type NotificationChannel,
+  type TaskChannelDeliveryRecord,
   type TaskExecution,
   type TaskExecutionLog,
   type TaskExecutionConfig,
@@ -34,6 +47,8 @@ import {
   getTaskTypeHostSupport,
   isDeprecatedTaskType,
 } from "./host-support"
+import { authorizationAfterEdit, localAuthorization } from "./local-authorization"
+import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
 import { CONTACT_LOST_TERMINAL_REASON, contactLeaseLapsed } from "./contact-lease"
 import {
@@ -43,25 +58,113 @@ import {
   WORKSPACE_ARCHIVED_TERMINAL_REASON,
 } from "./archived-workspace-gate"
 import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
-import { authorizationAfterEdit, localAuthorization } from "./local-authorization"
-import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
-import { getNextCronTime, getPreviousCronTime } from "./cron-parser"
-import { enumerateBackfillSlots } from "./backfill"
-import { schedulerDb, type SchedulerDatabase, type TaskRunCounts } from "./scheduler-db"
+import {
+  activationTiming,
+  calculateNextRunTime,
+  getRawNextRunAfter,
+  nextAfterOverride,
+  scheduleHasEnded,
+  regularSlot,
+  intervalAnchor,
+  pausePlan,
+  resumePlan,
+  sameTaskDefinition,
+  sameTaskRevision,
+  skipExcludedDates,
+  taskPrecondition,
+  matchesTaskPrecondition,
+  type TaskPrecondition,
+} from "./lifecycle-plan"
+import { ADAPTER_DISABLED_PRESENCE_TAG } from "./connection-task-orphans"
+import { removedChatPause } from "./im-push-orphans"
+import {
+  enumerateBackfillSlots,
+  selectBackfillSlot,
+  type BackfillCandidate,
+  type BackfillRange,
+  type BackfillSlot,
+} from "./backfill"
+import {
+  schedulerDb,
+  beginSchedulerAdmission,
+  finishSchedulerAdmission,
+  EXECUTION_LEASE_MS,
+  type BufferedStartOptions,
+  type ExecutionAdmission,
+  type SchedulerDatabase,
+  type TaskRunCounts,
+  type TaskDeletionConditions,
+  isSchedulerOverlapConflictError,
+} from "./scheduler-db"
 
-interface TaskDeleteOptions {
+// IndexedDB serializes stores, not keys. Bound the number of stores across request IDs.
+const REQUEST_STORES = Array.from({ length: 64 }, (_, index) => `requests-${index}`)
+
+function schedulerLockOptions(
+  operation: "admission" | "resend" | "mirror" | "reap",
+  lock: string
+): NamedLockOptions {
+  const tryOnce = operation === "resend" || operation === "reap"
+  return {
+    allowInProcess: true,
+    databaseName: `cognia-scheduler-${operation}`,
+    stores: REQUEST_STORES,
+    storeName: REQUEST_STORES[parseInt(fnv1a32(lock), 16) % REQUEST_STORES.length],
+    waitMs: 3 * CANCEL_PREVIOUS_EXIT_TIMEOUT_MS,
+    isolateByName: tryOnce ? "reservation" : false,
+    ifAvailable: tryOnce ? true : undefined,
+  }
+}
+
+const MANUAL_REVIEW_CHANGED = {
+  status: "skipped",
+  terminalReason: "manual-review-changed",
+} as const
+
+async function manualRunReceipt(home: SchedulerDatabase, run: TaskExecution | null) {
+  if (run?.status === "pending" || run?.status === "running") {
+    if (!home.isActive()) return null
+    const receipt = await home.getExecution(run.id, {
+      expectedTaskId: run.taskId,
+      includePendingStarts: true,
+      receiptOnly: true,
+    })
+    if (!home.isActive() || receipt?.runRevision !== run.runRevision) return null
+    run = receipt
+  }
+  return run?.status === MANUAL_REVIEW_CHANGED.status &&
+    run.terminalReason === MANUAL_REVIEW_CHANGED.terminalReason
+    ? null
+    : run
+}
+
+interface RunTaskNowOptions extends Partial<TaskOccurrenceTarget>, ManualRunCondition {
+  triggerSource?: TaskExecutionTriggerSource
+  requestId?: string
+  /** Merged over the row's payload for this one run, as an event fire's is. */
+  payload?: Record<string, unknown>
+  /**
+   * Called with the execution row as soon as the run has started, before
+   * it settles. The returned promise still resolves with the settled row;
+   * this is for a caller that has to hand back an execution id now
+   * without waiting for the work, which can take as long as the task's
+   * timeout. Not called for a start that ended without running (skipped
+   * or buffered): the returned promise already answers those right away.
+   */
+  onAccepted?: (execution: TaskExecution) => void
+}
+
+interface TaskDeleteOptions extends Partial<TaskOccurrenceTarget> {
   confirmStop?: boolean
   stopTimeoutMs?: number
   expectedRunStats?: TaskRunCounts
+  requireMissingAdapterId?: string
+  expectedAdapterId?: string
 }
 
 function isSchedulerDatabaseMovedError(error: unknown): boolean {
   return error instanceof Error && error.name === "SchedulerDatabaseMovedError"
-}
-
-function isSchedulerOverlapConflictError(error: unknown): boolean {
-  return error instanceof Error && error.name === "SchedulerOverlapConflictError"
 }
 
 export { isDeliveryUncertainError }
@@ -74,25 +177,38 @@ import {
 } from "@/lib/runtime/boot-replay"
 import { publishTopic } from "@/lib/runtime/topics"
 import {
-  advancePastExcludedDates,
   applyJitter,
   evaluateMonitorOutcome,
+  fnv1a32,
   isAtMaxRuns,
   isDeferredFire,
   isPastEndAt,
   normalizeMissedRunConfig,
   isSlotMissed,
   planMissedRunSlots,
+  summarizeMissedRuns,
+  type PlanMissedRunSlotsInput,
   slotWindowEndMs,
+  isSlotOutsideCatchupWindow,
+  isExpiredScheduledStart,
+  isManualTrigger,
+  withoutHostPlacement,
+  startBudget,
+  startPastDeadline,
+  TIMER_LATENESS_GRACE_MS,
   resolveMissedRunPolicy,
   resolveOverlapPolicy,
+  wakeupRule,
   type MissedRunSlotPlan,
-  type MonitorEvaluationResult,
 } from "./runtime-policy"
 import { reconcileMaintenanceNotifications } from "./managed-tasks"
+import { awaitsAcceptance, deliveryChannelKey, mergeDeliverySummary } from "./delivery-status"
+import { matchesScheduledActionTarget, scheduledActionTarget } from "./notification-commands"
 import {
   deliverTaskNotification,
-  mergeDeliverySummary,
+  resolveImTargetId,
+  captureFollowedNotification,
+  resumeFollowedNotification,
   notifyTaskEvent,
   type TaskEventType,
 } from "./notification-integration"
@@ -101,8 +217,15 @@ import {
   isSilentMaintenanceType,
   SILENT_MAINTENANCE_NOTIFICATION,
 } from "./maintenance-tasks"
-import { emitSchedulerEvent } from "./event-integration"
+import { emitSchedulerEvent, TASK_COMPLETED_EVENT } from "./event-integration"
 import { SchedulerError } from "./errors"
+import type { ScheduleRegistrationUpdate } from "@/lib/plugin/core/lifecycle-state"
+import {
+  deferPluginTask,
+  isPluginRuntimeStarting,
+  type PluginTaskWake,
+  subscribePluginRuntimeReady,
+} from "@/lib/plugin/lifecycle/runtime-state"
 import { recordPhase, summarizePhases } from "./execution-phases"
 import {
   PREWARM_TIMEOUT_MS,
@@ -112,9 +235,11 @@ import {
   prewarmAlarmId,
 } from "./prewarm"
 import { hasTaskExecutorOwner, loadTaskExecutorOwner } from "./executor-owners"
+import { executionChannelName } from "./tab-lock"
 import { RendererTimingDriver } from "./timing/renderer-driver"
 import { RustDaemonTimingDriver } from "./timing/rust-daemon-driver"
-import { NodeTimingDriver } from "./timing/node-driver"
+import { MAX_TIMEOUT_MS, NodeTimingDriver } from "./timing/node-driver"
+import { WallClockTimers } from "./timing/wall-clock-timers"
 import { detectPlatform } from "@/lib/platform/detect"
 import { authorityHostLiveness } from "@/lib/placement/authority-host"
 import {
@@ -135,15 +260,25 @@ import type {
 } from "@cognia/plugin-contract/types/placement/item-owner"
 import {
   payloadWithTrustedProvenance,
+  readScheduleProvenance,
   withoutScheduleProvenance,
   type ImScheduleProvenance,
 } from "./schedule-provenance"
 import type { LeaderAwareTimingDriver, SchedulerTimingDriver } from "@/types/scheduler"
 import { loggers } from "@cognia/logging"
 import { getPluginEventHooks, getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
+import {
+  applyTaskEdit,
+  buildTaskEditPatch,
+  keepsTaskCursor,
+  sameTaskCadence,
+  sameTaskTrigger,
+} from "./task-edit"
 import { normalizeTaskTrigger } from "./trigger-normalizer"
+import { parseTaskImport, type TaskVersion } from "./task-import"
 
 export interface CreateTaskOptions {
+  intervalLoop?: import("@/types/loop").Loop
   /** The IM origin, from the host-side `/schedule` handler only. */
   imScheduleProvenance?: ImScheduleProvenance
   /** The local person is creating this task themselves (`local-authorization.ts`). */
@@ -165,7 +300,10 @@ function scheduledTaskHookSummary(task: ScheduledTask) {
   }
 }
 
-export interface UpdateTaskOptions {
+export interface UpdateTaskOptions extends Partial<TaskPrecondition> {
+  onSaved?: (stamp: TaskPrecondition) => void
+  suspendForPlugin?: true
+  replace?: boolean
   /** Who is writing; only `"user"` advances `humanRevision`. */
   source?: TaskWriteSource
   /** The local person is making this edit themselves (`local-authorization.ts`). */
@@ -186,45 +324,89 @@ export interface UpdateTaskOptions {
 function unrefTimer(handle: ReturnType<typeof setInterval> | null): void {
   ;(handle as unknown as { unref?: () => void } | null)?.unref?.()
 }
+
+function renewExecutionAdmission(
+  home: SchedulerDatabase,
+  executionId: string,
+  admissionId: string
+) {
+  const refresh = (parked?: boolean) => {
+    if (!home.isActive()) return
+    void home
+      .refreshAdmission(executionId, admissionId, parked)
+      .catch((error) => log.warn("Could not renew scheduler execution", error))
+  }
+  const lease = setInterval(() => refresh(), EXECUTION_LEASE_MS / 3)
+  unrefTimer(lease)
+  return { lease, refresh }
+}
+
 import { normalizeConversationalTaskPayload } from "./conversational-task-authoring"
-import { assertScheduleTargetRunsUnattended } from "./ssh-workspace-schedule"
+import {
+  assertResolvedScheduleTargetRunsUnattended,
+  assertScheduleTargetRunsUnattended,
+} from "./ssh-workspace-schedule"
 import { resolveCatchupDefaults } from "./catchup-policy"
-import { defaultMaxRetries } from "./retry-policy"
-import { latestElapsedSlot, scheduledOccurrenceExecutionId } from "./occurrence"
+import { defaultMaxRetries, taskRetryDelay } from "./retry-policy"
+import { latestElapsedSlot, overrideThroughMs, scheduledOccurrenceExecutionId } from "./occurrence"
 import {
   buildPendingQueuedStart,
+  canRunQueuedStart,
   decideRecoveredQueuedStart,
   decideRecoveredSlot,
   durablePayloadOverride,
-  durableRetry,
+  serializePendingStarts,
   withdrawnStartReason,
+  type TaskCause,
   type PendingFollowedRun,
-  type PendingQueuedStart,
+  type PendingStart,
   type PendingRetry,
   type PendingSlotClaim,
 } from "./pending-starts"
 import {
+  detectSystemSchedulerPlatform,
   promoteToSystemTask,
+  promotionWindowConflict,
+  normalizedSystemTaskId,
+  matchesPromotionAction,
+  sameMirrorIdentity,
+  type MirrorIdentity,
   promotionTokenMatches,
   type SystemSchedulerPlatform,
 } from "./promote-to-system"
 import type {
   CreateSystemTaskInput,
+  SystemTask,
   TaskOperationResponse,
 } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
 import type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 export type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 
+type SettledExecutionParams = {
+  /** Reuse an id a caller already holds; a fresh one otherwise. */
+  id?: string
+  runRevision?: string
+  status: TaskExecution["status"]
+  triggerSource: TaskExecutionTriggerSource
+  scheduledFor?: Date
+  backfillBatchId?: string
+  terminalReason: string
+  message: string
+  retryAttempt?: number
+}
+
 export type ResendNotificationOutcome =
   | {
       ok: true
       delivery: NonNullable<TaskExecution["delivery"]>
+      attemptDelivery?: TaskExecution["delivery"]
     }
   | {
       ok: false
       reason:
         "not-found" | "still-running" | "no-channels" | "delivery-failed" | "unsupported-on-remote"
       delivery?: TaskExecution["delivery"]
+      attemptDelivery?: TaskExecution["delivery"]
       error?: string
       /** Why no channel sent anything, as a `scheduler.delivery.reasons` key. */
       skipReason?: string
@@ -232,13 +414,7 @@ export type ResendNotificationOutcome =
 
 // Logger
 const log = loggers.scheduler
-
-/** Whether a goal run finished its work and left the result for the person to accept. */
-function awaitsAcceptance(execution: Pick<TaskExecution, "terminalReason" | "output">): boolean {
-  return (
-    execution.terminalReason === "needs-approval" && execution.output?.awaitingAcceptance === true
-  )
-}
+const activeResends = new Map<string, Promise<ResendNotificationOutcome>>()
 
 // Task executor registry
 export type TaskExecutor = (
@@ -248,6 +424,61 @@ export type TaskExecutor = (
 ) => Promise<TaskExecutorResult>
 
 const executors: Map<string, TaskExecutor> = new Map()
+
+type MirrorRegistration = Partial<
+  Pick<SystemTask, "action" | "registration_revision" | "registration_identity" | "metadata_state">
+> & { status: string }
+
+type ReviewedRegistration = { expectedRegistrationRevision?: string }
+
+export type PromotionReceipt = MirrorIdentity &
+  Pick<NonNullable<ScheduledTask["promotion"]>, "backend"> & {
+    registrationRevision?: string
+  }
+
+function matchesMirrorRegistration(
+  taskId: string,
+  mirror: MirrorIdentity,
+  observed: MirrorRegistration | undefined,
+  expectedRevision?: string
+) {
+  if (expectedRevision !== undefined && expectedRevision !== observed?.registration_revision)
+    return false
+  if (
+    mirror.registrationIdentity !== undefined
+      ? mirror.registrationIdentity !== observed?.registration_identity
+      : observed?.metadata_state === "degraded"
+  )
+    return false
+  if (!observed?.action)
+    return (
+      observed?.registration_revision === undefined && observed?.registration_identity === undefined
+    )
+  return matchesPromotionAction(taskId, mirror.token, observed.action)
+}
+
+function sameMirrorIntent(current: ScheduledTask, expected: ScheduledTask) {
+  return (
+    sameTaskRevision(current, expected) &&
+    sameMirrorIdentity(current.promotion, expected.promotion) &&
+    current.status === expected.status &&
+    current.promotion?.pendingRegistrationRevision ===
+      expected.promotion?.pendingRegistrationRevision &&
+    current.promotion?.desiredEnabled === expected.promotion?.desiredEnabled
+  )
+}
+
+function canKeepMirror(
+  taskId: string,
+  mirror: MirrorIdentity,
+  observed: MirrorRegistration | null | undefined
+) {
+  return (
+    observed !== null &&
+    (!observed || ["enabled", "running", "disabled"].includes(observed.status)) &&
+    matchesMirrorRegistration(taskId, mirror, observed)
+  )
+}
 
 /**
  * The OS-scheduler operations promotion needs. Defaults to
@@ -259,9 +490,11 @@ export interface PromotionSystemSchedulerPort {
     input: CreateSystemTaskInput,
     confirmed?: boolean
   ): Promise<TaskOperationResponse>
-  deleteSystemTask(systemTaskId: string): Promise<boolean>
-  enableSystemTask(systemTaskId: string): Promise<boolean>
-  disableSystemTask(systemTaskId: string): Promise<boolean>
+  listSystemTasks?(): Promise<(MirrorRegistration & { id: string })[]>
+  getSystemTask?(systemTaskId: string): Promise<MirrorRegistration | null>
+  deleteSystemTask(systemTaskId: string, expectedRevision?: string): Promise<boolean>
+  enableSystemTask(systemTaskId: string, expectedRevision?: string): Promise<boolean>
+  disableSystemTask(systemTaskId: string, expectedRevision?: string): Promise<boolean>
   getSchedulerCapabilities(): Promise<{ available: boolean; backend: string }>
 }
 
@@ -281,9 +514,11 @@ async function loadNativeSystemScheduler(): Promise<PromotionSystemSchedulerPort
   const native = await import("@/lib/native/system-scheduler")
   return {
     createSystemTask: (input, confirmed) => native.createSystemTask(input, confirmed),
-    deleteSystemTask: (id) => native.deleteSystemTask(id),
-    enableSystemTask: (id) => native.enableSystemTask(id),
-    disableSystemTask: (id) => native.disableSystemTask(id),
+    listSystemTasks: () => native.listSystemTasks(),
+    getSystemTask: (id) => native.getSystemTask(id),
+    deleteSystemTask: native.deleteSystemTask,
+    enableSystemTask: native.enableSystemTask,
+    disableSystemTask: native.disableSystemTask,
     getSchedulerCapabilities: () => native.getSchedulerCapabilities(),
   }
 }
@@ -358,7 +593,8 @@ export interface EventFireInput {
  */
 export type EventFireGate = (
   task: ScheduledTask,
-  event: EventFireInput
+  event: EventFireInput,
+  isCurrent: () => boolean
 ) => Promise<EventFireVerdict>
 
 const eventFireGates: Map<string, EventFireGate> = new Map()
@@ -382,7 +618,7 @@ export function unregisterEventFireGate(taskType: string): void {
 export type TaskExpiryHandler = (
   task: ScheduledTask,
   reason: "ended" | "max-runs-reached"
-) => Promise<void>
+) => Promise<void | { payload: Record<string, unknown> }>
 
 const taskExpiryHandlers: Map<string, TaskExpiryHandler> = new Map()
 
@@ -512,6 +748,17 @@ async function projectExistsHere(projectId: string): Promise<boolean> {
   return (await getDb().projects.get(projectId)) !== undefined
 }
 
+const RETRY_PREFIX = "retry:"
+const TASK_PREFIX = "task:"
+
+function taskAlarmId(taskId: string): string {
+  return taskId.startsWith(TASK_PREFIX) ||
+    taskId.startsWith(RETRY_PREFIX) ||
+    parsePrewarmAlarmId(taskId) !== null
+    ? TASK_PREFIX + taskId
+    : taskId
+}
+
 /**
  * Pick the timing driver for the local host:
  *
@@ -536,7 +783,6 @@ export function resolveDefaultTimingDriver(): SchedulerTimingDriver {
 /**
  * Task Scheduler class
  */
-const EXECUTION_CHANNEL_NAME = "cognia-scheduler-executions"
 
 /**
  * How long a read of the concurrency cap stays good for. Short enough that
@@ -578,14 +824,43 @@ export type ExecutionStatusEvent = {
 export type ExecutionCancelRequest = {
   type: "execution-cancel-request"
   executionId: string
+  expectedTaskId: string
+  target:
+    | { admissionId: string; reason: "task-deleted" | "overlap-cancelled" | "user-cancelled" }
+    | { queuedRevision: string | null; runRevision?: string }
 }
 
-type SchedulerChannelMessage = ExecutionStatusEvent | ExecutionCancelRequest
+type ExecutionControl = { controller: AbortController; admissionId?: string; runRevision?: string }
 
-interface ExecuteTaskContext {
+type AlarmActivation =
+  (TaskPrecondition & { prepared: true; resumeAtMs?: number }) | { prepared: false; id: string }
+type TimingChange =
+  | {
+      taskId: string
+      retryId?: string
+      queued?: boolean
+      activation?: AlarmActivation
+    }
+  | { replacedIds: string[] }
+type AlarmChange = TimingChange & { type: "alarm-change"; requestId: string }
+type SchedulerChannelMessage =
+  | ExecutionStatusEvent
+  | ExecutionCancelRequest
+  | AlarmChange
+  | { type: "alarm-confirmation"; requestId: string; error?: string }
+
+interface ExecuteTaskContext extends ManualRunCondition {
+  deadlineAt?: Date
+  expectedNextRunAt?: string | null
+  recoveryAttempts?: number
+  runRevision?: string
+  backfill?: { candidate: BackfillCandidate; batchId: string }
+  recovering?: boolean
+  buffered?: { start: QueuedStart; receipt: TaskExecution }
   triggerSource?: TaskExecutionTriggerSource
   scheduledFor?: Date
   originExecutionId?: string
+  originRunRevision?: string
   deferNextRunUpdate?: boolean
   scheduledSlotClaimed?: boolean
   /**
@@ -607,13 +882,20 @@ interface ExecuteTaskContext {
    * can re-apply it to the row it reloads when it drains, instead of running
    * with the stored payload and silently dropping it.
    */
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
   /**
    * Goes on with an execution an earlier process left waiting for a run
    * (`followed-run.ts`) instead of starting one: it was let in then, so nothing
    * here may refuse, buffer or announce it again.
    */
-  followed?: { runId: string; execution: TaskExecution; finalAttempt?: boolean }
+  followed?: {
+    runId: string
+    execution: TaskExecution
+    finalAttempt?: boolean
+    imTargetId?: string | null
+    definitionRevision?: string | null
+  }
   /** Called once with the execution as soon as the scheduler has decided what this start is. */
   onAccepted?: (execution: TaskExecution) => void
   /**
@@ -632,17 +914,20 @@ function withPayloadOverride(
   return override ? { ...task, payload: { ...task.payload, ...override } } : task
 }
 
-type TaskDrainReason = "task-deleted" | "owned-elsewhere"
-
-/**
- * What becomes of buffered starts when their task stops taking runs: each is
- * settled `cancelled` with this reason and message. `"deleted"` writes
- * nothing, because the task's rows were deleted with it.
- */
-type QueueDropDisposition = "deleted" | { reason: TaskExecutionTerminalReason; message: string }
+type TaskDrain = { task: ScheduledTask; reason: "task-deleted" | "owned-elsewhere" }
 
 /** A buffered start waiting for the running execution to finish (queue-one / queue-all). */
 interface QueuedStart {
+  overLimitApproved?: boolean
+  deadlineAt?: Date
+  recoveryAttempts?: number
+  runRevision?: string
+  persisted?: Promise<TaskExecution>
+  durable?: boolean
+  claiming?: boolean
+  drainRequested?: boolean
+  recovering?: boolean
+  definitionRevision?: string | null
   triggerSource: TaskExecutionTriggerSource
   scheduledFor?: Date
   deferNextRunUpdate?: boolean
@@ -651,22 +936,61 @@ interface QueuedStart {
   /** The placeholder's id, reused by the run (or skipped row) this start becomes. */
   executionId: string
   /** See `ExecuteTaskContext.payloadOverride`. */
+  cause?: TaskCause
   payloadOverride?: Record<string, unknown>
   /** Pinned account database this buffered start belongs to. */
   home?: SchedulerDatabase
 }
 
+function needsLocalAlarm(task: ScheduledTask) {
+  return task.trigger.type !== "event" || !!task.endAt
+}
+
+function isSpentOnce(task: ScheduledTask): boolean {
+  return (
+    task.trigger.type === "once" &&
+    !task.nextRunAt &&
+    !!task.trigger.runAt &&
+    task.trigger.runAt.getTime() <= Date.now()
+  )
+}
+
+interface TaskAlarm {
+  canonicalMs: number
+  fireAtMs: number
+  registeredAtMs: number
+  definitionRevision?: string
+}
+
+interface SchedulingPass {
+  home: SchedulerDatabase
+  version: number
+  current: () => boolean
+}
+
+interface RetryStart {
+  retry: PendingRetry
+  home: SchedulerDatabase
+  lifecycleVersion: number
+  taskLifecycleVersion: number
+  state: "waiting" | "releasing" | "ready" | "dispatching"
+}
+
+const MAX_BOOT_RECOVERY_RETRIES = 5
+
 class TaskSchedulerImpl {
   /** Ids currently armed in the timing driver (mirrors driver state for getStatus). */
   private armedTaskIds: Set<string> = new Set()
+  private readonly failedAlarms = new Map<string, TaskAlarm | undefined>()
+  private readonly failedSlotTaskIds = new Set<string>()
   /** Canonical (un-jittered) armed slot per task — `scheduledFor` always uses this. */
-  private armedSlots = new Map<string, { canonicalMs: number; fireAtMs: number }>()
+  private armedSlots = new Map<string, TaskAlarm>()
   /** Prewarm alarms armed per task id (see `./prewarm`), mirroring driver state. */
   private armedPrewarms: Map<string, number> = new Map()
   /** Prewarms in flight, aborted when their task is unscheduled or the scheduler stops. */
   private prewarmControllers: Map<string, AbortController> = new Map()
   /** Tasks currently draining for migration fence or confirmed deletion; blocks new starts (W02). */
-  private stoppingTasks = new Map<string, TaskDrainReason>()
+  private stoppingTasks = new Map<string, TaskDrain>()
   /** Running executions per task (executionId → execution); >1 entry under "allow". */
   private runningByTask: Map<string, Map<string, TaskExecution>> = new Map()
   /**
@@ -677,7 +1001,7 @@ class TaskSchedulerImpl {
    */
   private drainingByTask: Map<string, Set<string>> = new Map()
   /** Abort controllers per running execution (cancel-previous + timeout share them). */
-  private executionControllers: Map<string, AbortController> = new Map()
+  private executionControllers = new Map<string, ExecutionControl>()
   /**
    * Settles once an execution has let go of everything it holds: its row is
    * no longer counted as running AND its executor has returned. A timed-out or
@@ -691,37 +1015,20 @@ class TaskSchedulerImpl {
   /** Buffered starts per task for the queue-one / queue-all overlap policies. */
   private queues: Map<string, QueuedStart[]> = new Map()
   /**
-   * Bumped whenever a task's whole buffer is dropped (pause, delete, expiry,
-   * auto-pause, a move to another host). A start the drain already took out
-   * of the buffer is no longer in it to be dropped, so it compares this
-   * across its row read instead.
-   */
-  private queueEpochs: Map<string, number> = new Map()
-  /** Why each task's buffer was last dropped, for a start the drain was holding. */
-  private queueDrops: Map<string, QueueDropDisposition> = new Map()
-  /**
    * Slot occurrences a start is deciding on right now (see `executeTask`).
    * Held from before the row lookup until the start is running, buffered or
    * recorded, so two fires of one slot cannot both miss each other.
    */
   private occurrenceClaims: Set<string> = new Set()
-  private retryChains: Set<string> = new Set()
+  private readonly interruptedSlots = new Map<
+    string,
+    { taskId: string; runRevision?: string; attempts: number }
+  >()
+  private readonly retryChains = new Map<string, Map<string, RetryStart>>()
   /** One replay pipeline per task and lifecycle; minute polls may overlap slow work. */
   private catchupVersions = new Map<string, number>()
-  /** Retry timers must not outlive pause/delete/stop lifecycle transitions. */
-  private retryTimers: Map<string, Set<ReturnType<typeof setTimeout>>> = new Map()
-  /** Retries armed in the timing driver, keyed by taskId (`retry:<taskId>`). */
-  private armedRetries: Map<
-    string,
-    {
-      fireAtMs: number
-      retry: PendingRetry
-      lifecycleVersion: number
-      taskLifecycleVersion: number
-      timer?: ReturnType<typeof setTimeout>
-      consume: () => boolean
-    }
-  > = new Map()
+  private readonly armedRetries = new Map<string, RetryStart>()
+  private readonly retryTimers = new WallClockTimers(MAX_TIMEOUT_MS)
   /** Invalidates async work from an older pause/delete lifecycle for one task. */
   private taskLifecycleVersions: Map<string, number> = new Map()
   private isInitialized = false
@@ -729,6 +1036,7 @@ class TaskSchedulerImpl {
   private initializationPromise: Promise<void> | null = null
   /** Invalidates async initialization work when stop() begins a new lifecycle. */
   private lifecycleVersion = 0
+  private leadershipVersion = 0
   /** Becomes true immediately after driver.start(), before boot tasks are armed. */
   private driverReady = false
   /** Epoch-ms when the driver started; anchors the executor-registration grace. */
@@ -743,10 +1051,14 @@ class TaskSchedulerImpl {
    * other task is armed and fires as usual.
    */
   private heldStartTasks = new Set<string>()
-  private heldCatchUpTasks = new Set<string>()
+  private readonly pluginBootTasks = new Map<string, Map<string, PluginTaskWake | undefined>>()
+  private stopWaitingForPlugins?: () => void
+  private heldCatchUpTasks = new Map<
+    string,
+    { task: ScheduledTask; home: SchedulerDatabase; version: number } | undefined
+  >()
   private pendingStartsWaiting = false
   private catchUpWaiting = false
-  /** Guards the one-shot deprecated-type sweep per process (see `pauseDeprecatedTasks`). */
   private deprecatedTasksSwept = false
   /** Guards the one-shot orphaned `connection:*` sweep per process. */
   private connectionOrphansSwept = false
@@ -775,9 +1087,20 @@ class TaskSchedulerImpl {
   /** Injectable randomness source for deterministic jitter in tests. */
   private rng: () => number
 
-  constructor(driver?: SchedulerTimingDriver, opts: { rng?: () => number } = {}) {
+  private suspended: boolean
+
+  constructor(
+    driver?: SchedulerTimingDriver,
+    opts: { rng?: () => number; suspended?: boolean } = {}
+  ) {
+    this.suspended = opts.suspended ?? false
     this.driver = driver ?? null
     this.rng = opts.rng ?? Math.random
+    this.retryTimers.onDue((taskId, fireAtMs) => {
+      void this.handleRetryDue(taskId, fireAtMs, this.lifecycleVersion).catch((error) =>
+        log.error("Retry timer failed", error)
+      )
+    })
   }
 
   /** Whether any execution of this task is currently running or still draining. */
@@ -835,22 +1158,245 @@ class TaskSchedulerImpl {
    * for a person may wait for days.
    */
   private parkedExecutions = new Set<string>()
+  private stopListeningToReleases?: () => void
+  private alarmRequests = new Map<string, (error?: string) => void>()
+
+  private async notifyTimingLeader(
+    change: TimingChange,
+    requireConfirmation = false
+  ): Promise<void> {
+    const channel = this.executionChannel
+    const driver = this.driver
+    if (!driver?.supportsLeaderElection || (driver as LeaderAwareTimingDriver).isLeader()) return
+    if (!channel) {
+      if (requireConfirmation)
+        throw new Error("No channel to confirm the alarm with the timing leader")
+      return
+    }
+    const requestId = nanoid()
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: string) => {
+        clearTimeout(timer)
+        this.alarmRequests.delete(requestId)
+        if (error) reject(new Error(error))
+        else resolve()
+      }
+      const timer = setTimeout(() => finish("Timing leader did not confirm the alarm"), 2000)
+      this.alarmRequests.set(requestId, finish)
+      try {
+        channel.postMessage({ type: "alarm-change", requestId, ...change } satisfies AlarmChange)
+      } catch (error) {
+        finish(String(error))
+      }
+    })
+  }
+
+  private async syncActivationAlarm(
+    task: ScheduledTask,
+    version: number,
+    activation: AlarmActivation
+  ): Promise<void> {
+    if (!this.driverReady && !this.suspended) await this.initialize()
+    if (this.suspended || !this.driverReady || version !== this.lifecycleVersion)
+      throw new Error("The scheduler changed during activation")
+    if (
+      this.driver?.supportsLeaderElection &&
+      !(this.driver as LeaderAwareTimingDriver).isLeader()
+    ) {
+      return this.notifyTimingLeader({ taskId: task.id, activation }, true)
+    }
+    if (!activation.prepared) {
+      const due = task.trigger.type === "event" ? task.endAt : task.nextRunAt
+      const arm = this.armedSlots.get(task.id)
+      if (arm && this.armedTaskIds.has(task.id) && arm.canonicalMs === due?.getTime()) {
+        arm.definitionRevision = task.definitionRevision
+        return
+      }
+      if (due && due.getTime() <= Date.now()) {
+        await this.handleTaskDue(task.id, arm?.fireAtMs ?? due.getTime(), version)
+        return
+      }
+    }
+    const resumeAtMs = activation.prepared ? activation.resumeAtMs : undefined
+    const schedule =
+      resumeAtMs === undefined ? task : { ...task, ...resumePlan(task, new Date(resumeAtMs)) }
+    await this.scheduleTask({ ...schedule, status: "active" }, version)
+    if (
+      !this.armedTaskIds.has(task.id) ||
+      this.armedSlots.get(task.id)?.definitionRevision !== task.definitionRevision
+    )
+      throw new Error("The alarm was not registered")
+  }
+
+  private async activateWithAlarm(
+    task: ScheduledTask,
+    { home, version, current }: SchedulingPass,
+    resume?: {
+      at: Date
+      plan: Partial<ScheduledTask>
+      onPluginSuspended?: (stamp: TaskPrecondition) => void
+    }
+  ): Promise<ScheduledTask | null> {
+    const id = nanoid()
+    let active: ScheduledTask | null = null
+    try {
+      await this.syncActivationAlarm(task, version, {
+        ...taskActionTarget(task),
+        prepared: true,
+        resumeAtMs: resume?.at.getTime(),
+      })
+      active = await home.mutateTask(
+        task.id,
+        (stored) =>
+          current() && stored.status === "paused" && sameTaskRevision(stored, task)
+            ? (resume?.plan ?? { status: "active" })
+            : null,
+        { beginAlarmActivation: id }
+      )
+    } finally {
+      if (!active && current()) {
+        const arm = this.armedSlots.get(task.id)
+        if (arm && arm.definitionRevision === task.definitionRevision) this.unscheduleTask(task.id)
+        await this.notifyTimingLeader({ taskId: task.id })
+      }
+    }
+    if (!active) return null
+    const due = active.nextRunAt?.getTime()
+    try {
+      const saved = current() ? await home.getTask(task.id, id) : null
+      if (!current()) throw new Error("The scheduler changed during activation")
+      if (!saved || saved.status !== "active") return saved
+      await this.syncActivationAlarm(saved, version, { prepared: false, id })
+      if (!current()) throw new Error("The scheduler changed during activation")
+      return await home.getTask(task.id, id)
+    } catch (error) {
+      if (home.isActive()) {
+        const paused = await home.mutateTask(
+          task.id,
+          (stored) => {
+            if (stored.status !== "active" || stored.nextRunAt?.getTime() !== due) return null
+            const pause = pausePlan(stored)
+            if (
+              !pause ||
+              !resume ||
+              task.lastTerminalReason !== "auto-paused" ||
+              stored.lastTerminalAt
+            )
+              return pause
+            return {
+              ...pause,
+              consecutiveFailures: task.consecutiveFailures,
+              lastTerminalReason: task.lastTerminalReason,
+              lastTerminalAt: task.lastTerminalAt,
+            }
+          },
+          { expectedAlarmActivation: id, suspendForPlugin: !!resume?.onPluginSuspended }
+        )
+        if (paused && home.isActive()) resume?.onPluginSuspended?.(taskPrecondition(paused))
+        if (paused && current()) {
+          this.unscheduleTask(task.id)
+          await this.notifyTimingLeader({ taskId: task.id })
+        }
+      }
+      throw error
+    }
+  }
+
+  private schedulingPass(version: number): SchedulingPass {
+    const home = schedulerDb.pinned()
+    return { home, version, current: () => version === this.lifecycleVersion && home.isActive() }
+  }
+
+  private async applyAlarmChange(message: AlarmChange, version: number): Promise<void> {
+    const pass = this.schedulingPass(version)
+    const { home } = pass
+    const leader = () =>
+      pass.current() &&
+      this.driver?.supportsLeaderElection === true &&
+      (this.driver as LeaderAwareTimingDriver).isLeader()
+    if (!leader()) return
+    const { requestId } = message
+    try {
+      if ("replacedIds" in message) {
+        await this.reconcileRemovedTasks(home, message.replacedIds, leader)
+      } else if (message.queued) {
+        await this.collectBufferedStarts(pass, message.taskId)
+      } else if (message.retryId) {
+        const [row] = await home.listTasksWithPendingStarts(message.taskId)
+        const retry = row?.pending.find(
+          (start) => start.kind === "retry" && start.executionId === message.retryId
+        )
+        if (!leader()) return
+        if (retry?.kind === "retry") await this.recoverPendingRetry(row.task, retry, pass)
+      } else {
+        const { taskId } = message
+        const { activation } = message
+        const observed = this.observeTaskRuntime(taskId)
+        const task = await home.getTask(
+          taskId,
+          activation?.prepared === false ? activation.id : undefined
+        )
+        if (!leader()) return
+        if (!observed()) {
+          if (activation) throw new Error("The saved task changed before scheduling")
+          return
+        }
+        if (activation) {
+          if (activation.prepared) {
+            if (task?.status !== "paused" || !matchesTaskPrecondition(task, activation)) {
+              throw new Error("The saved task changed before scheduling")
+            }
+            await this.syncActivationAlarm(task, version, activation)
+          } else if (task?.status === "active") {
+            await this.syncActivationAlarm(task, version, activation)
+          }
+        } else if (task?.status === "active") {
+          this.unscheduleTask(taskId)
+          this.retireSupersededStarts(task)
+          await this.scheduleTask(task, version)
+        } else {
+          this.unscheduleTask(taskId)
+          this.invalidateTaskLifecycle(taskId)
+          this.clearTaskRetries(taskId)
+          this.dropQueuedStarts(taskId)
+        }
+      }
+      if (leader())
+        this.executionChannel?.postMessage({
+          type: "alarm-confirmation",
+          requestId,
+        } satisfies SchedulerChannelMessage)
+    } catch (error) {
+      if (leader())
+        this.executionChannel?.postMessage({
+          type: "alarm-confirmation",
+          requestId,
+          error: String(error),
+        } satisfies SchedulerChannelMessage)
+    }
+  }
 
   /** What the host's execution ceiling is measured against. */
   private occupiedSlots(): number {
     return this.totalRunning() - this.parkedExecutions.size
   }
 
-  private parkExecution(executionId: string, signal: AbortSignal): () => void {
+  private parkExecution(
+    executionId: string,
+    signal: AbortSignal,
+    refresh: (parked: boolean) => void
+  ): () => void {
     if (signal.aborted) return () => undefined
     const releaseClock = holdExecutionClock(signal)
     this.parkedExecutions.add(executionId)
+    refresh(true)
     // One slot came free, as at the end of an execution.
     this.drainQueuedStart()
     // The run may come back while every slot is taken. It is going by then, so
     // the ceiling is over by one until something ends.
     return () => {
       this.parkedExecutions.delete(executionId)
+      refresh(false)
       releaseClock()
     }
   }
@@ -860,25 +1406,9 @@ class TaskSchedulerImpl {
     return this.totalRunning()
   }
 
-  /**
-   * The host's execution ceiling, kept fresh in the background.
-   *
-   * Read synchronously on the dispatch path, which is the whole design. The
-   * first version of this awaited `loadSchedulerPolicy()` inline, and the
-   * settings read does not always answer: in a host with no account database
-   * resolved it never settles at all, which turned an unavailable setting into
-   * a scheduler that stopped dispatching. A ceiling on how much may run is not
-   * worth blocking the thing it governs.
-   *
-   * So the cap is a field, seeded with the shipped default, refreshed on
-   * initialize and whenever a dispatch finds it stale. This is a deliberate
-   * departure from `write-authority.ts`, which reads the policy at check time
-   * and must: that gate decides whether an agent may write to the user's
-   * schedule, where a stale permissive answer is a real failure. This one
-   * decides how many things run at once, where being one refresh interval
-   * behind costs a little scheduling accuracy and nothing else.
-   */
-  private concurrencyCap = resolveConcurrencyLimit(undefined)
+  // A settings read can wait indefinitely for the account DB. One slot keeps
+  // dispatch live without exceeding any valid policy before its first read.
+  private concurrencyCap = 1
   private concurrencyCapReadAtMs = 0
   private concurrencyCapRefresh: Promise<void> | null = null
 
@@ -886,12 +1416,17 @@ class TaskSchedulerImpl {
     // One refresh in flight at a time. A burst of fires must not queue a burst
     // of settings reads behind each other.
     if (this.concurrencyCapRefresh) return
+    const version = this.lifecycleVersion
     this.concurrencyCapRefresh = loadSchedulerPolicy()
       .then((policy) => {
+        if (this.lifecycleVersion !== version) return
+        const previous = this.concurrencyCap
         this.concurrencyCap = resolveConcurrencyLimit(policy.maxConcurrentExecutions)
         this.concurrencyCapReadAtMs = Date.now()
+        if (this.concurrencyCap > previous) this.drainQueuedStart()
       })
       .catch((err) => {
+        if (this.lifecycleVersion !== version) return
         // Keep the last known cap rather than failing open or shut. Stamp the
         // clock anyway so a settings store that is permanently unavailable is
         // retried on the interval instead of on every single fire.
@@ -899,7 +1434,7 @@ class TaskSchedulerImpl {
         log.warn("Could not read the scheduler concurrency policy, keeping the last cap:", err)
       })
       .finally(() => {
-        this.concurrencyCapRefresh = null
+        if (this.lifecycleVersion === version) this.concurrencyCapRefresh = null
       })
   }
 
@@ -926,6 +1461,7 @@ class TaskSchedulerImpl {
    * unchanged.
    */
   private isTimingAuthorityFor(task: Pick<ScheduledTask, "owner">): boolean {
+    if (this.suspended) return false
     const driver = this.driver
     if (driver?.supportsLeaderElection && !(driver as LeaderAwareTimingDriver).isLeader()) {
       return false
@@ -1022,6 +1558,7 @@ class TaskSchedulerImpl {
    * Initialize the scheduler
    */
   async initialize(): Promise<void> {
+    this.suspended = false
     if (this.isInitialized) return
     if (this.initializationPromise) return this.initializationPromise
 
@@ -1038,45 +1575,61 @@ class TaskSchedulerImpl {
   }
 
   private async initializeOnce(version: number): Promise<void> {
+    const { home, current } = this.schedulingPass(version)
+    const stillInitializing = () => {
+      if (version !== this.lifecycleVersion) return false
+      if (home.isActive()) return true
+      this.stop()
+      return false
+    }
     log.info("Initializing task scheduler...")
 
     try {
+      this.refreshConcurrencyCap()
       // Resolve the timing driver for this host (see resolveDefaultTimingDriver).
       if (!this.driver) {
         this.driver = resolveDefaultTimingDriver()
       }
       const driver = this.driver
 
-      // A task becomes due → execute it through the normal pipeline. A prewarm
-      // alarm shares the driver under its own id; only one this instance armed
-      // is routed as a prewarm, so a task id that merely looks like one still
-      // fires as a task.
+      const answerTaskAlarm = (alarmId: string, firedAtMs: number) => {
+        const taskId = alarmId.startsWith(TASK_PREFIX) ? alarmId.slice(TASK_PREFIX.length) : alarmId
+        void this.handleTaskDue(taskId, firedAtMs, version).catch((error) =>
+          log.error(`Error handling due task ${taskId}:`, error)
+        )
+      }
+      if (driver instanceof RustDaemonTimingDriver) {
+        driver.onRestoreFailure((alarmId, firedAtMs) => {
+          if (version !== this.lifecycleVersion || alarmId.startsWith(RETRY_PREFIX)) return
+          const prewarmId = parsePrewarmAlarmId(alarmId)
+          if (prewarmId !== null) {
+            if (this.armedPrewarms.get(prewarmId) === firedAtMs)
+              this.armedPrewarms.delete(prewarmId)
+            return
+          }
+          answerTaskAlarm(alarmId, firedAtMs)
+        })
+      }
       driver.onDue((alarmId, firedAtMs) => {
         const prewarmTaskId = parsePrewarmAlarmId(alarmId)
-        if (prewarmTaskId !== null && this.armedPrewarms.has(prewarmTaskId)) {
+        if (prewarmTaskId !== null) {
+          if (this.armedPrewarms.get(prewarmTaskId) !== firedAtMs) return
           void this.handlePrewarmDue(prewarmTaskId, version).catch((error) =>
             log.error(`Error handling prewarm for ${prewarmTaskId}:`, error)
           )
           return
         }
-        if (alarmId.startsWith("retry:")) {
-          const retryTaskId = alarmId.slice("retry:".length)
-          if (this.armedRetries.has(retryTaskId)) {
-            void this.handleRetryDue(retryTaskId, firedAtMs, version).catch((error) =>
-              log.error(`Error handling due retry for ${retryTaskId}:`, error)
-            )
-            return
-          }
+        if (alarmId.startsWith(RETRY_PREFIX)) {
+          const retryTaskId = alarmId.slice(RETRY_PREFIX.length)
+          void this.handleRetryDue(retryTaskId, firedAtMs, version).catch((error) =>
+            log.error(`Error handling due retry for ${retryTaskId}:`, error)
+          )
+          return
         }
-        void this.handleTaskDue(alarmId, firedAtMs, version).catch((error) =>
-          log.error(`Error handling due task ${alarmId}:`, error)
-        )
+        answerTaskAlarm(alarmId, firedAtMs)
       })
       await driver.start()
-      if (version !== this.lifecycleVersion) {
-        driver.stop()
-        return
-      }
+      if (!stillInitializing()) return
       this.driverReady = true
       this.startedAtMs = Date.now()
 
@@ -1084,11 +1637,15 @@ class TaskSchedulerImpl {
         // Renderer: only the leader tab arms/executes. Subscribe to leadership
         // changes to (re)arm or disarm all tasks.
         const leaderAware = driver as LeaderAwareTimingDriver
+        let ownsClock = leaderAware.isLeader()
         this.leaderUnsubscribe = leaderAware.onLeaderChange((isLeader) => {
-          if (version !== this.lifecycleVersion) return
+          if (version !== this.lifecycleVersion || isLeader === ownsClock) return
+          ownsClock = isLeader
+          this.leadershipVersion++
           if (isLeader) {
             log.info("This tab became leader — scheduling all active tasks")
             this.pendingStartsRecovered = false
+            this.pendingStartRecoveryAttempts = 0
             this.scheduleAllActiveTasks(version).catch((err) => {
               log.error("Error scheduling tasks after becoming leader:", err)
             })
@@ -1104,10 +1661,7 @@ class TaskSchedulerImpl {
         // Rust daemon: single native process is the sole authority.
         await this.scheduleAllActiveTasks(version)
       }
-      if (version !== this.lifecycleVersion) {
-        driver.stop()
-        return
-      }
+      if (!stillInitializing()) return
 
       // Start periodic check for missed tasks (belt-and-suspenders in both
       // modes — the executeTask concurrency guard prevents double-fire).
@@ -1122,14 +1676,9 @@ class TaskSchedulerImpl {
       // Start auto-cleanup for old executions (runs every 24 hours)
       this.startAutoCleanup()
 
-      // Warm the execution cap before anything can be dispatched, so the first
-      // fires of a session are governed by the user's number rather than by the
-      // seeded default. Deliberately not awaited: boot must not wait on it.
-      this.refreshConcurrencyCap()
-
       // Initialize BroadcastChannel for real-time execution status updates
       try {
-        this.executionChannel = new BroadcastChannel(EXECUTION_CHANNEL_NAME)
+        this.executionChannel = new BroadcastChannel(executionChannelName(home.accountScope))
         // Node's BroadcastChannel refs the event loop on its own, so this
         // status fan-out alone kept `cognia-agent run --plugin-tools` alive
         // forever once a plugin registered a scheduled task. Same reasoning as
@@ -1141,19 +1690,48 @@ class TaskSchedulerImpl {
         // context ignores an id it does not own, which makes the broadcast
         // self-addressing without a routing table.
         this.executionChannel.onmessage = (event: MessageEvent<SchedulerChannelMessage>) => {
+          if (!current()) return
           const message = event.data
-          if (message?.type !== "execution-cancel-request") return
-          const controller = this.executionControllers.get(message.executionId)
-          if (!controller) {
-            // A buffered start held here has a pending row the asking context
-            // can see, so it was told the request went out; withdraw it.
-            void this.withdrawQueuedStart(message.executionId).catch((error) =>
-              log.warn(`Could not withdraw buffered start ${message.executionId}:`, error)
-            )
+          if (message?.type === "alarm-change") {
+            void this.applyAlarmChange(message, version)
             return
           }
-          log.info(`Execution ${message.executionId} cancelled on request from another context`)
-          controller.abort("user-cancelled")
+          if (message?.type === "alarm-confirmation") {
+            this.alarmRequests.get(message.requestId)?.(message.error)
+            return
+          }
+          if (
+            message?.type === "execution-update" &&
+            message.status !== "running" &&
+            message.status !== "pending"
+          ) {
+            if (message.status === "cancelled")
+              this.finishPendingRetry(message.taskId, message.executionId)
+            if (this.queues.size || this.retryChains.size) this.drainQueuedStart(message.taskId)
+            return
+          }
+          if (message?.type !== "execution-cancel-request") return
+          if (!message.target || !this.ownsStart(message.executionId, message.expectedTaskId))
+            return
+          const target = message.target
+          if ("admissionId" in target) {
+            const control = this.executionControllers.get(message.executionId)
+            if (control?.admissionId === target.admissionId) control.controller.abort(target.reason)
+          } else {
+            const control = this.executionControllers.get(message.executionId)
+            if (target.runRevision !== undefined && control?.runRevision === target.runRevision) {
+              control.controller.abort("user-cancelled")
+              return
+            }
+            const queued = this.queues
+              .get(message.expectedTaskId)
+              ?.find((row) => row.executionId === message.executionId)
+            if (!queued || (queued.definitionRevision ?? null) !== target.queuedRevision) return
+            void this.withdrawQueuedStart(message.executionId, target.runRevision ?? null).catch(
+              (error) =>
+                log.warn(`Could not withdraw buffered start ${message.executionId}:`, error)
+            )
+          }
         }
       } catch {
         log.warn("BroadcastChannel not available for execution status updates")
@@ -1174,14 +1752,21 @@ class TaskSchedulerImpl {
         document.addEventListener("visibilitychange", this.visibilityHandler)
       }
 
+      if (!this.executionChannel) {
+        this.stopListeningToReleases = subscribeToTaskExecutions(({ execution }) => {
+          if (
+            execution.status !== "pending" &&
+            execution.status !== "running" &&
+            (this.queues.size > 0 || this.retryChains.size > 0)
+          )
+            this.drainQueuedStart(execution.taskId)
+        })
+      }
       this.isInitialized = true
       publishTopic("scheduler.readiness", { initialized: true })
       log.info("Task scheduler initialized successfully")
     } catch (error) {
-      if (version !== this.lifecycleVersion) {
-        this.driver?.stop()
-        return
-      }
+      if (version !== this.lifecycleVersion) return
       this.stop()
       log.error("Failed to initialize task scheduler:", error)
       throw SchedulerError.initFailed(
@@ -1197,24 +1782,30 @@ class TaskSchedulerImpl {
    * succeeds, and subsequent periodic ticks retry up to `MAX_BOOT_RECOVERY_RETRIES`
    * while excluding executions created by this process (#6).
    */
-  private async runBootRecoveryIfNeeded(version: number): Promise<void> {
+  private async runBootRecoveryIfNeeded(pass: SchedulingPass): Promise<void> {
+    const { home, current } = pass
     if (this.bootRecoveryInFlight) {
       await this.bootRecoveryInFlight
       return
     }
-    const MAX_BOOT_RECOVERY_RETRIES = 5
     const run = (async () => {
-      if (version !== this.lifecycleVersion) return
+      if (!current()) return
       if (
         !this.staleExecutionsReconciled &&
         this.staleReconcileAttempts < MAX_BOOT_RECOVERY_RETRIES
       ) {
         this.staleReconcileAttempts += 1
         try {
-          const reconciled = await schedulerDb.interruptStaleExecutions(new Date(), {
+          const releasedTasks = new Set<string>()
+          const reconciled = await home.interruptStaleExecutions(new Date(), {
             excludeExecutionIds: this.postBootExecutionIds,
+            releasedTasks,
           })
-          if (version === this.lifecycleVersion) {
+          if (current()) {
+            for (const id of releasedTasks) {
+              if (!this.armedSlots.has(id) && !this.failedAlarms.has(id))
+                this.failedAlarms.set(id, undefined)
+            }
             this.staleExecutionsReconciled = true
             this.postBootExecutionIds.clear()
           }
@@ -1228,7 +1819,7 @@ class TaskSchedulerImpl {
           )
         }
       }
-      if (version !== this.lifecycleVersion) return
+      if (!current()) return
 
       if (
         !this.pendingStartsRecovered &&
@@ -1236,16 +1827,17 @@ class TaskSchedulerImpl {
       ) {
         if (!bootReplayAllowed()) {
           try {
-            await this.holdPendingStarts()
+            await this.holdPendingStarts(pass)
           } catch (err) {
             log.error("Failed to hold pending scheduled starts on boot:", err)
           }
         } else {
           this.pendingStartRecoveryAttempts += 1
           try {
-            const allRecovered = await this.recoverPendingStarts(version)
-            if (allRecovered && version === this.lifecycleVersion) {
+            const allRecovered = await this.recoverPendingStarts(pass)
+            if (allRecovered && current()) {
               this.pendingStartsRecovered = true
+              this.pendingStartRecoveryAttempts = 0
             }
           } catch (err) {
             log.error(
@@ -1280,11 +1872,13 @@ class TaskSchedulerImpl {
   }
 
   private async armActiveTasks(version: number): Promise<void> {
+    const pass = this.schedulingPass(version)
+    const { home, current } = pass
     this.armedAsHostAuthority = this.resolveHostAuthority().isAuthority
     // Boot reconcile & pending-start recovery (retried on subsequent ticks if
     // a transient DB error hits during boot; see `runBootRecoveryIfNeeded`).
-    await this.runBootRecoveryIfNeeded(version)
-    if (version !== this.lifecycleVersion) return
+    await this.runBootRecoveryIfNeeded(pass)
+    if (!current()) return
 
     // Stamp the owning workspace onto rows written before scheduler v5. Here
     // rather than in the Dexie upgrade hook: the answer lives in the MAIN
@@ -1294,26 +1888,26 @@ class TaskSchedulerImpl {
     if (!this.taskWorkspacesBackfilled) {
       try {
         const { backfillSessionWorkspace } = await import("./task-workspace-binding")
-        const stamped = await schedulerDb.backfillTaskWorkspaces(backfillSessionWorkspace)
-        if (version === this.lifecycleVersion) this.taskWorkspacesBackfilled = true
+        const stamped = await home.backfillTaskWorkspaces(backfillSessionWorkspace)
+        if (current()) this.taskWorkspacesBackfilled = true
         if (stamped > 0) log.info(`Bound ${stamped} scheduled task(s) to their workspace`)
       } catch (err) {
         log.error("Failed to backfill scheduled-task workspaces on boot:", err)
       }
-      if (version !== this.lifecycleVersion) return
+      if (!current()) return
     }
 
     // Deprecated task types (`sync`, `ai-generation`) have no executor: park
     // them instead of letting them fire into EXECUTOR_NOT_FOUND every slot.
     if (!this.deprecatedTasksSwept) {
       try {
-        const paused = await this.pauseDeprecatedTasks()
-        if (version === this.lifecycleVersion) this.deprecatedTasksSwept = true
+        const paused = await this.pauseDeprecatedTasks(pass)
+        if (current()) this.deprecatedTasksSwept = true
         if (paused > 0) log.warn(`Paused ${paused} scheduled task(s) with a deprecated type`)
       } catch (err) {
         log.error("Failed to sweep deprecated-type tasks on boot:", err)
       }
-      if (version !== this.lifecycleVersion) return
+      if (!current()) return
     }
 
     // `connection:*` tasks bind one adapter instance in their payload, but
@@ -1325,8 +1919,9 @@ class TaskSchedulerImpl {
     if (!this.connectionOrphansSwept) {
       try {
         const { reapOrphanedConnectionTasks } = await import("./connection-task-orphans")
+        if (!current()) return
         const reaped = await reapOrphanedConnectionTasks(this)
-        if (version === this.lifecycleVersion) this.connectionOrphansSwept = true
+        if (current()) this.connectionOrphansSwept = true
         if (reaped.length > 0) {
           log.warn(
             `Deleted ${reaped.length} connector task(s) bound to removed adapters: ${reaped.join(", ")}`
@@ -1335,19 +1930,53 @@ class TaskSchedulerImpl {
       } catch (err) {
         log.error("Failed to sweep orphaned connector tasks on boot:", err)
       }
-      if (version !== this.lifecycleVersion) return
+      if (!current()) return
     }
 
-    await reconcileMaintenanceNotifications(this, () => version === this.lifecycleVersion)
-    if (version !== this.lifecycleVersion) return
+    await reconcileMaintenanceNotifications(this, current)
+    if (!current()) return
 
-    const tasks = await schedulerDb.getTasksByStatus("active")
-    if (version !== this.lifecycleVersion) return
+    // Reading the list and registering its alarms can span a concurrent edit or fire.
+    const versions = new Map(this.taskLifecycleVersions)
+    const alarms = new Map(this.armedSlots)
+    const tasks = await home.getTasksByStatus("active")
+    if (!current()) return
+    const inactive =
+      this.systemSchedulerPort || detectPlatform() === "tauri"
+        ? await home.getInactivePromotedTasks()
+        : []
+    if (!current()) return
+    for (const task of [...tasks, ...inactive]) {
+      if (task.promotion && this.isTimingAuthorityFor(task))
+        this.mirrorWatches.set(task.id, Symbol())
+    }
+    await this.reconcileOsMirrors(version)
     log.info(`Found ${tasks.length} active tasks to schedule`)
     for (const task of tasks) {
-      if (version !== this.lifecycleVersion) return
-      if (this.heldStartTasks.has(task.id)) continue
-      await this.scheduleTask(task, version)
+      if (!current()) return
+      if (
+        this.heldStartTasks.has(task.id) ||
+        this.taskLifecycleVersions.get(task.id) !== versions.get(task.id) ||
+        this.armedSlots.get(task.id) !== alarms.get(task.id) ||
+        (alarms.has(task.id) && !this.armedTaskIds.has(task.id))
+      )
+        continue
+      await this.armStoredTask(task, version)
+    }
+  }
+
+  private async armStoredTask(
+    task: ScheduledTask,
+    version: number,
+    restore?: TaskAlarm
+  ): Promise<void> {
+    try {
+      await this.scheduleTask(task, version, undefined, restore)
+    } catch (error) {
+      if (version !== this.lifecycleVersion || isSchedulerDatabaseMovedError(error)) return
+      if (!this.failedAlarms.has(task.id) && !this.armedSlots.has(task.id))
+        this.failedAlarms.set(task.id, restore)
+      log.error(`Scheduling ${task.id} failed`, error)
     }
   }
 
@@ -1356,8 +1985,9 @@ class TaskSchedulerImpl {
    * boot replays may run, then recover those starts and arm the tasks as a
    * new authority would.
    */
-  private async holdPendingStarts(): Promise<void> {
-    const rows = await schedulerDb.listTasksWithPendingStarts()
+  private async holdPendingStarts({ home, current, version }: SchedulingPass): Promise<void> {
+    const rows = await home.listTasksWithPendingStarts()
+    if (!current()) return
     if (rows.length === 0) {
       this.pendingStartsRecovered = true
       return
@@ -1368,28 +1998,45 @@ class TaskSchedulerImpl {
     const held = rows.reduce((count, row) => count + row.pending.length, 0)
     log.info(`Holding ${held} pending scheduled start(s) until boot replays may run`)
     void whenBootReplayAllowed("scheduler-pending-start", () => held).then(() => {
+      if (!current()) return
       this.pendingStartsWaiting = false
       this.heldStartTasks.clear()
       if (!this.driverReady) return
-      this.scheduleAllActiveTasks(this.lifecycleVersion).catch((err) =>
+      this.scheduleAllActiveTasks(version).catch((err) =>
         log.error("Error scheduling held tasks after boot replays resumed:", err)
       )
     })
   }
 
+  private replayHeldWake(task: PluginTaskWake, version: number): void {
+    void this.answerDueSlot(task.id, task.nextRunAt?.getTime(), undefined, version, {
+      token: task.promotion?.token,
+      held: task,
+    }).catch((error) => log.error("Unable to replay a held OS wake", error))
+  }
+
   /** Hold a recurring task's missed-slot replay until boot replays may run. */
-  private holdCatchUp(taskId: string): void {
-    this.heldCatchUpTasks.add(taskId)
+  private holdCatchUp(task: ScheduledTask, version: number): void {
+    this.heldCatchUpTasks.set(
+      task.id,
+      task.promotion ? { task, version, home: schedulerDb.pinned() } : undefined
+    )
     reportHeldBootReplays("scheduler-catch-up", this.heldCatchUpTasks.size)
     if (this.catchUpWaiting) return
     this.catchUpWaiting = true
     void whenBootReplayAllowed("scheduler-catch-up", () => this.heldCatchUpTasks.size).then(() => {
       this.catchUpWaiting = false
+      const held = [...this.heldCatchUpTasks.values()]
       this.heldCatchUpTasks.clear()
       if (!this.driverReady) return
-      this.checkMissedTasks().catch((err) =>
-        log.error("Error catching up held tasks after boot replays resumed:", err)
-      )
+      for (const wake of held) {
+        if (!wake || !wake.home.isActive() || wake.version !== this.lifecycleVersion) continue
+        this.replayHeldWake(wake.task, wake.version)
+      }
+      if (held.includes(undefined))
+        this.checkMissedTasks().catch((err) =>
+          log.error("Error catching up held tasks after boot replays resumed:", err)
+        )
     })
   }
 
@@ -1402,17 +2049,39 @@ class TaskSchedulerImpl {
    * waiting for that run. Returns `true` when every entry was handled without
    * error.
    */
-  private async recoverPendingStarts(version: number): Promise<boolean> {
-    const rows = await schedulerDb.listTasksWithPendingStarts()
+  private async collectBufferedStarts(pass: SchedulingPass, taskId?: string): Promise<void> {
+    if (!bootReplayAllowed()) return
+    const { home, current } = pass
+    if (!taskId && this.interruptedSlots.size) await this.recoverInterruptedSlots(pass)
+    if (!current()) return
+    const rows = await home.listBufferedStarts(taskId)
+    for (const { task, pending } of rows) {
+      if (!current()) return
+      if (!this.isTimingAuthorityFor(task)) continue
+      for (const start of pending) {
+        if (!current()) return
+        if (this.executionControllers.has(start.executionId)) continue
+        if (start.kind === "retry") {
+          if (!this.retryChains.get(task.id)?.has(start.executionId))
+            await this.recoverPendingRetry(task, start, pass)
+        }
+      }
+      await this.recoverQueuedStarts(task, pending, pass)
+    }
+  }
+
+  private async recoverPendingStarts(pass: SchedulingPass): Promise<boolean> {
+    const { home, current } = pass
+    const rows = await home.listTasksWithPendingStarts()
     let allSucceeded = true
     // These began before the restart, so they come back before anything their
     // tasks' overlap policies would hold against them.
     for (const { task, pending } of rows) {
       for (const start of pending) {
         if (start.kind !== "follow") continue
-        if (version !== this.lifecycleVersion) return false
+        if (!current()) return false
         try {
-          await this.recoverFollowedRun(task, start, version)
+          await this.recoverFollowedRun(task, start, pass)
         } catch (error) {
           allSucceeded = false
           log.error(`Could not go on following run ${start.runId}:`, error)
@@ -1420,21 +2089,24 @@ class TaskSchedulerImpl {
       }
     }
     for (const { task, pending } of rows) {
-      const queuedStarts: PendingQueuedStart[] = []
       for (const start of pending) {
-        if (version !== this.lifecycleVersion) return false
+        if (!current()) return false
+        if (
+          this.executionControllers.has(start.executionId) ||
+          this.queues.get(task.id)?.some((queued) => queued.executionId === start.executionId)
+        )
+          continue
         try {
-          if (start.kind === "retry") await this.recoverPendingRetry(task, start, version)
-          else if (start.kind === "slot") await this.recoverClaimedSlot(task, start, version)
-          else if (start.kind === "queued") queuedStarts.push(start)
+          if (start.kind === "retry") await this.recoverPendingRetry(task, start, pass)
+          else if (start.kind === "slot") await this.recoverClaimedSlot(task, start, pass)
         } catch (error) {
           allSucceeded = false
           log.error(`Could not recover the pending start ${start.executionId}:`, error)
         }
       }
-      if (queuedStarts.length > 0 && version === this.lifecycleVersion) {
+      if (current()) {
         try {
-          await this.recoverQueuedStarts(task, queuedStarts, version)
+          await this.recoverQueuedStarts(task, pending, pass, true)
         } catch (error) {
           allSucceeded = false
           log.error(`Could not recover queued starts for ${task.name}:`, error)
@@ -1442,6 +2114,29 @@ class TaskSchedulerImpl {
       }
     }
     return allSucceeded
+  }
+
+  private discardRecoveredStart(home: SchedulerDatabase, taskId: string, original: PendingStart) {
+    return home.removePendingStarts(
+      taskId,
+      (entry) =>
+        entry.executionId === original.executionId &&
+        entry.kind === original.kind &&
+        serializePendingStarts([entry]) === serializePendingStarts([original])
+    )
+  }
+
+  private async needsRecovery(
+    pass: SchedulingPass,
+    taskId: string,
+    original: PendingStart
+  ): Promise<boolean> {
+    if (!pass.current()) return false
+    const dispatched = await pass.home.hasDispatchedExecution(original.executionId, taskId)
+    if (!pass.current()) return false
+    if (!dispatched) return true
+    await this.discardRecoveredStart(pass.home, taskId, original)
+    return false
   }
 
   /**
@@ -1452,36 +2147,34 @@ class TaskSchedulerImpl {
    */
   private async recoverQueuedStarts(
     task: ScheduledTask,
-    queuedStarts: readonly PendingQueuedStart[],
-    version: number
+    pending: readonly PendingStart[],
+    pass: SchedulingPass,
+    recovering = false
   ): Promise<void> {
-    const home = schedulerDb.pinned()
+    const { home, current } = pass
     const now = new Date()
     const eligible: QueuedStart[] = []
     let taskExpiredReason: "max-runs-reached" | "ended" | null = null
 
-    for (const queued of queuedStarts) {
-      if (version !== this.lifecycleVersion || !home.isActive()) return
-      const alreadyDispatched =
-        typeof home.hasDispatchedExecution === "function"
-          ? await home.hasDispatchedExecution(queued.executionId)
-          : await home
-              .getExecution(queued.executionId)
-              .then((e) => Boolean(e && e.status !== "pending"))
-      if (alreadyDispatched) {
-        await home.removePendingStarts(task.id, (start) => start.executionId === queued.executionId)
+    const known = new Set(this.queues.get(task.id)?.map((start) => start.executionId))
+    for (const queued of pending) {
+      if (
+        queued.kind !== "queued" ||
+        known.has(queued.executionId) ||
+        (!recovering && this.executionControllers.has(queued.executionId))
+      )
         continue
-      }
-      if (task.status !== "active" || isOwnedElsewhere(task.owner)) {
+      if (!(await this.needsRecovery(pass, task.id, queued))) continue
+      if (!canRunQueuedStart(task, queued)) {
         await this.createSettledExecution(
           task,
           {
             id: queued.executionId,
+            runRevision: queued.runRevision,
             status: "cancelled",
             triggerSource: queued.triggerSource,
             scheduledFor: queued.scheduledFor,
-            terminalReason:
-              task.status === "active" ? "owned-elsewhere" : withdrawnStartReason(task),
+            terminalReason: withdrawnStartReason(task),
             message:
               "Not started: the task stopped taking runs here before this queued start resumed",
           },
@@ -1500,6 +2193,7 @@ class TaskSchedulerImpl {
           task,
           {
             id: queued.executionId,
+            runRevision: queued.runRevision,
             triggerSource: queued.triggerSource,
             scheduledFor: queued.scheduledFor,
             terminalReason: ttlDecision.terminalReason,
@@ -1509,12 +2203,17 @@ class TaskSchedulerImpl {
         )
         continue
       }
-      if (isPastEndAt(task, now) || isAtMaxRuns(task)) {
+      if (
+        !isManualTrigger(queued.triggerSource) &&
+        !queued.deadlineAt &&
+        (isPastEndAt(task, now) || isAtMaxRuns(task))
+      ) {
         taskExpiredReason = isAtMaxRuns(task) ? "max-runs-reached" : "ended"
         await this.createSettledExecution(
           task,
           {
             id: queued.executionId,
+            runRevision: queued.runRevision,
             status: "cancelled",
             triggerSource: queued.triggerSource,
             scheduledFor: queued.scheduledFor,
@@ -1527,10 +2226,17 @@ class TaskSchedulerImpl {
         continue
       }
       eligible.push({
+        runRevision: queued.runRevision,
+        durable: true,
+        overLimitApproved: queued.overLimitApproved,
+        deadlineAt: queued.deadlineAt,
+        recovering,
+        definitionRevision: task.definitionRevision ?? null,
         triggerSource: queued.triggerSource,
         scheduledFor: queued.scheduledFor,
         deferNextRunUpdate: queued.deferNextRunUpdate,
         executionId: queued.executionId,
+        ...(queued.cause && { cause: queued.cause }),
         ...(queued.payloadOverride ? { payloadOverride: queued.payloadOverride } : {}),
         home,
       })
@@ -1540,7 +2246,7 @@ class TaskSchedulerImpl {
       await this.expireTask(task, taskExpiredReason, home)
       return
     }
-    if (eligible.length === 0 || version !== this.lifecycleVersion || !home.isActive()) return
+    if (eligible.length === 0 || !current()) return
 
     // Honor `queue-one` if multiple durable entries survived recovery: newest wins.
     let toEnqueue = eligible
@@ -1552,6 +2258,7 @@ class TaskSchedulerImpl {
           task,
           {
             id: old.executionId,
+            runRevision: old.runRevision,
             triggerSource: old.triggerSource,
             scheduledFor: old.scheduledFor,
             terminalReason: "overlap-skipped",
@@ -1562,12 +2269,20 @@ class TaskSchedulerImpl {
       }
     }
 
+    if (!current()) return
     const existingQueue = this.queues.get(task.id) ?? []
     const existingIds = new Set(existingQueue.map((entry) => entry.executionId))
     const merged = [
       ...existingQueue,
       ...toEnqueue.filter((entry) => !existingIds.has(entry.executionId)),
     ]
+    if (existingQueue.length) {
+      const order = new Map(pending.map((entry, index) => [entry.executionId, index]))
+      merged.sort(
+        (a, b) =>
+          (order.get(a.executionId) ?? order.size) - (order.get(b.executionId) ?? order.size)
+      )
+    }
     if (merged.length > 0) {
       log.info(
         `Re-queueing ${merged.length} durable buffered start(s) for ${task.name} after restart`
@@ -1592,10 +2307,10 @@ class TaskSchedulerImpl {
   private async recoverFollowedRun(
     task: ScheduledTask,
     start: PendingFollowedRun,
-    version: number
+    { home, current: isCurrent }: SchedulingPass
   ): Promise<void> {
     const { executionId } = start
-    const current = this.executionControllers.get(executionId)
+    const current = this.executionControllers.get(executionId)?.controller
     if (current && !current.signal.aborted) return
     // Another tab or host holds the authority; the entry waits for it.
     if (!this.isTimingAuthorityFor(task)) return
@@ -1603,26 +2318,49 @@ class TaskSchedulerImpl {
     if (current && !(await this.awaitReleased([executionId], CANCEL_PREVIOUS_EXIT_TIMEOUT_MS))) {
       throw new Error(`Execution ${executionId} has not let go of run ${start.runId}`)
     }
-    const home = schedulerDb.pinned()
-    const execution = await home.getExecution(executionId, { includePendingStarts: true })
-    if (version !== this.lifecycleVersion || !home.isActive()) return
+    if (!isCurrent()) return
+    const execution = await home.getExecution(executionId, {
+      includePendingStarts: true,
+      expectedTaskId: task.id,
+    })
+    if (!isCurrent()) return
+    if (execution?.taskType === "workflow" && start.drainingStatus) {
+      void this.recoverWorkflowDrain(task, start, execution, home, isCurrent).catch((error) => {
+        if (home.isActive())
+          log.error(`Error draining workflow ${start.runId} of ${task.name}:`, error)
+      })
+      return
+    }
     if (!execution || (execution.status !== "running" && execution.status !== "pending")) {
-      await home.removePendingStarts(task.id, (entry) => entry.executionId === executionId)
+      await this.discardRecoveredStart(home, task.id, start)
       return
     }
     log.info(`Following run ${start.runId} of ${task.name} again after a restart`)
-    void this.executeTask(withPayloadOverride(task, start.payloadOverride), start.attempt, {
+    const notification = await resumeFollowedNotification(task, start.notification)
+    if (!isCurrent() || !this.isTimingAuthorityFor(task)) return
+    const original = {
+      ...task,
+      name: execution.taskName,
+      notification,
+      payload: execution.input ?? task.payload,
+    }
+    void this.executeTask(withPayloadOverride(original, start.payloadOverride), start.attempt, {
       triggerSource: start.triggerSource,
       ...(start.scheduledFor ? { scheduledFor: start.scheduledFor } : {}),
       ...(start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
+      ...(start.originRunRevision ? { originRunRevision: start.originRunRevision } : {}),
       ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
       ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(start.cause && { cause: start.cause }),
       ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
       executionId,
       followed: {
         runId: start.runId,
         execution,
-        ...(start.finalAttempt ? { finalAttempt: true } : {}),
+        finalAttempt:
+          start.finalAttempt || start.definitionRevision !== (task.definitionRevision ?? null),
+        imTargetId: start.notification?.imTargetId,
+        definitionRevision: start.definitionRevision,
       },
       home,
     }).catch((error) => {
@@ -1632,34 +2370,59 @@ class TaskSchedulerImpl {
     })
   }
 
+  private async recoverWorkflowDrain(
+    task: ScheduledTask,
+    start: PendingFollowedRun,
+    execution: TaskExecution,
+    home: SchedulerDatabase,
+    current: () => boolean
+  ): Promise<void> {
+    const { waitForWorkflowDrain } = await import("./executors/workflow-executor")
+    const isCurrent = () => current() && this.isTimingAuthorityFor(task)
+    if (!isCurrent()) return
+    const id = await beginSchedulerAdmission()
+    let lease: ReturnType<typeof setInterval> | undefined
+    try {
+      const claimed = await home.updateExecution(execution, {
+        resume: { runId: start.runId, id, isCurrent },
+        draining: true,
+      })
+      if (!claimed || !home.isActive()) return
+      lease = renewExecutionAdmission(home, execution.id, id).lease
+      await waitForWorkflowDrain(start.runId)
+      if (!home.isActive()) return
+      await home.releaseDrainingExecution(execution.id, id)
+      if (current()) this.drainQueuedStart(task.id)
+    } finally {
+      if (lease) clearInterval(lease)
+      finishSchedulerAdmission(id)
+    }
+  }
+
   /** Arm a scheduled retry again, at its time or at once if that has passed. */
   private async recoverPendingRetry(
     task: ScheduledTask,
     retry: PendingRetry,
-    version: number
+    pass: SchedulingPass
   ): Promise<void> {
-    const alreadyDispatched =
-      typeof schedulerDb.hasDispatchedExecution === "function"
-        ? await schedulerDb.hasDispatchedExecution(retry.executionId)
-        : Boolean(await schedulerDb.getExecution(retry.executionId))
-    if (alreadyDispatched) {
-      await schedulerDb.removePendingStarts(
-        task.id,
-        (start) => start.executionId === retry.executionId
-      )
-      return
-    }
-    if (version !== this.lifecycleVersion) return
+    if (!(await this.needsRecovery(pass, task.id, retry))) return
+    const { home } = pass
     if (task.status !== "active" || isOwnedElsewhere(task.owner)) {
-      await this.createSettledExecution(task, {
-        id: retry.executionId,
-        status: "cancelled",
-        triggerSource: "retry",
-        retryAttempt: retry.attempt,
-        scheduledFor: retry.scheduledFor ?? retry.availableAt,
-        terminalReason: task.status === "active" ? "owned-elsewhere" : withdrawnStartReason(task),
-        message: "Not started: the task stopped taking runs here before this scheduled retry began",
-      })
+      await this.createSettledExecution(
+        task,
+        {
+          id: retry.executionId,
+          runRevision: retry.runRevision,
+          status: "cancelled",
+          triggerSource: "retry",
+          retryAttempt: retry.attempt,
+          scheduledFor: retry.scheduledFor ?? retry.availableAt,
+          terminalReason: task.status === "active" ? "owned-elsewhere" : withdrawnStartReason(task),
+          message:
+            "Not started: the task stopped taking runs here before this scheduled retry began",
+        },
+        home
+      )
       return
     }
     if (!this.isTimingAuthorityFor(task)) {
@@ -1668,8 +2431,43 @@ class TaskSchedulerImpl {
       return
     }
     log.info(`Re-arming retry ${retry.attempt} of ${task.name} after a restart`)
-    this.retryChains.add(task.id)
-    await this.scheduleRetry(task, retry, version, this.getTaskLifecycleVersion(task.id))
+    await this.scheduleRetry(task, retry, pass.version, this.getTaskLifecycleVersion(task.id), home)
+  }
+
+  private deferInterruptedSlot(
+    taskId: string,
+    executionId: string,
+    runRevision?: string,
+    attempts = 0
+  ) {
+    if (attempts >= MAX_BOOT_RECOVERY_RETRIES) {
+      this.failedSlotTaskIds.add(taskId)
+      return
+    }
+    this.interruptedSlots.set(executionId, { taskId, runRevision, attempts: attempts + 1 })
+  }
+
+  private async recoverInterruptedSlots(pass: SchedulingPass): Promise<void> {
+    for (const [executionId, failed] of [...this.interruptedSlots]) {
+      if (!pass.current()) return
+      if (this.interruptedSlots.get(executionId) !== failed) continue
+      this.interruptedSlots.delete(executionId)
+      const { taskId, runRevision, attempts } = failed
+      try {
+        const [row] = await pass.home.listTasksWithPendingStarts(taskId)
+        const claim = row?.pending.find(
+          (start) =>
+            start.kind === "slot" &&
+            start.executionId === executionId &&
+            start.runRevision === runRevision
+        )
+        if (claim?.kind === "slot" && !this.ownsStart(executionId, taskId))
+          await this.recoverClaimedSlot(row.task, claim, pass, attempts)
+      } catch (error) {
+        if (pass.current()) this.deferInterruptedSlot(taskId, executionId, runRevision, attempts)
+        log.error(`Could not recover interrupted slot ${executionId}`, error)
+      }
+    }
   }
 
   /**
@@ -1679,33 +2477,48 @@ class TaskSchedulerImpl {
   private async recoverClaimedSlot(
     task: ScheduledTask,
     claim: PendingSlotClaim,
-    version: number
+    pass: SchedulingPass,
+    attempts = 0
   ): Promise<void> {
-    const alreadyDispatched =
-      typeof schedulerDb.hasDispatchedExecution === "function"
-        ? await schedulerDb.hasDispatchedExecution(claim.executionId)
-        : Boolean(await schedulerDb.getExecution(claim.executionId))
-    if (alreadyDispatched) {
-      // Its start reached its executor (or settled terminally); the claim only outlived it.
-      await schedulerDb.removePendingStarts(
-        task.id,
-        (start) => start.executionId === claim.executionId
+    if (!(await this.needsRecovery(pass, task.id, claim))) return
+    const { home } = pass
+    if (
+      task.status !== "active" ||
+      isOwnedElsewhere(task.owner) ||
+      (claim.definitionRevision !== undefined &&
+        claim.definitionRevision !== (task.definitionRevision ?? null))
+    ) {
+      await this.createSettledExecution(
+        task,
+        {
+          id: claim.executionId,
+          runRevision: claim.runRevision,
+          status: "cancelled",
+          triggerSource: claim.triggerSource,
+          scheduledFor: claim.scheduledFor,
+          terminalReason: withdrawnStartReason(task),
+          message: "Not started: the task stopped taking runs here before this claimed slot began",
+        },
+        home
       )
       return
     }
-    if (version !== this.lifecycleVersion) return
-    if (task.status !== "active" || isOwnedElsewhere(task.owner)) {
-      await this.createSettledExecution(task, {
-        id: claim.executionId,
-        status: "cancelled",
-        triggerSource: claim.triggerSource,
-        scheduledFor: claim.scheduledFor,
-        terminalReason: task.status === "active" ? "owned-elsewhere" : withdrawnStartReason(task),
-        message: "Not started: the task stopped taking runs here before this claimed slot began",
-      })
-      return
-    }
-    if (!this.isTimingAuthorityFor(task)) {
+    if (!this.isTimingAuthorityFor(task) || this.deferPluginStart(task)) return
+    if (isPastEndAt(task, new Date())) {
+      await this.createSettledExecution(
+        task,
+        {
+          id: claim.executionId,
+          runRevision: claim.runRevision,
+          status: "cancelled",
+          triggerSource: claim.triggerSource,
+          scheduledFor: claim.scheduledFor,
+          terminalReason: "ended",
+          message: "The schedule ended before the reserved start was dispatched",
+        },
+        home
+      )
+      await this.expireTask(task, "ended", home)
       return
     }
     const decision = decideRecoveredSlot({
@@ -1715,16 +2528,21 @@ class TaskSchedulerImpl {
       nextAfter: (slot) => this.getNextRunAfter(task.trigger, slot),
     })
     if (!decision.run) {
-      await this.createSkippedExecution(task, {
-        id: claim.executionId,
-        triggerSource: claim.triggerSource,
-        scheduledFor: claim.scheduledFor,
-        terminalReason: decision.terminalReason,
-        message: decision.message,
-      })
+      await this.createSkippedExecution(
+        task,
+        {
+          id: claim.executionId,
+          runRevision: claim.runRevision,
+          triggerSource: claim.triggerSource,
+          scheduledFor: claim.scheduledFor,
+          terminalReason: decision.terminalReason,
+          message: decision.message,
+        },
+        home
+      )
       // The claim spent the run budget and the cursor; settle the bounds as a
       // finished run of the slot would.
-      await this.finalizeClaimedScheduledRun(task)
+      await this.finalizeClaimedScheduledRun(task, home)
       return
     }
     log.info(
@@ -1732,12 +2550,18 @@ class TaskSchedulerImpl {
     )
     // Dispatch without holding up `initialize()` on long-running executors.
     void this.executeTask(task, 0, {
+      home,
+      recovering: true,
+      recoveryAttempts: attempts,
       executionId: claim.executionId,
+      runRevision: claim.runRevision,
       triggerSource: claim.triggerSource,
       scheduledFor: claim.scheduledFor,
       scheduledSlotClaimed: true,
       ...(claim.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
     }).catch((err) => {
+      if (pass.current())
+        this.deferInterruptedSlot(task.id, claim.executionId, claim.runRevision, attempts)
       log.error(`Error executing recovered claimed slot for ${task.name}:`, err)
     })
   }
@@ -1748,31 +2572,42 @@ class TaskSchedulerImpl {
    * view can explain what happened. Idempotent: paused rows are left alone.
    * Returns the number of tasks paused.
    */
-  private async pauseDeprecatedTasks(): Promise<number> {
+  private async pauseDeprecatedTasks({ home, current }: SchedulingPass): Promise<number> {
     let paused = 0
     for (const type of DEPRECATED_TASK_TYPES) {
-      const rows = await schedulerDb.getTasksByType(type)
+      if (!current()) break
+      const rows = await home.getTasksByType(type)
       for (const task of rows) {
+        if (!current()) return paused
         if (task.status !== "active") continue
-        const now = new Date()
-        const parked = await schedulerDb.mutateTask(task.id, (current) =>
-          current.status === "active"
-            ? {
-                status: "paused",
-                nextRunAt: undefined,
-                lastTerminalReason: "deprecated-type",
-                lastTerminalAt: now,
-                updatedAt: now,
-              }
-            : null
-        )
-        if (!parked) continue
-        this.unscheduleTask(task.id)
-        await this.createSkippedExecution(task, {
+        const receipt = this.settledExecution(task, {
+          status: "skipped",
           triggerSource: "schedule",
           terminalReason: "deprecated-type",
           message: `Task type "${task.type}" is deprecated and has no executor; the task was paused. Recreate it as a "chat" task or delete it.`,
         })
+        const parked = await home.mutateTask(
+          task.id,
+          (stored) =>
+            current() &&
+            stored.status === "active" &&
+            stored.type === type &&
+            sameTaskDefinition(stored, task)
+              ? {
+                  status: "paused",
+                  nextRunAt: undefined,
+                  ...(stored.promotion
+                    ? { promotion: { ...stored.promotion, desiredEnabled: false } }
+                    : {}),
+                  lastTerminalReason: "deprecated-type",
+                  lastTerminalAt: receipt.startedAt,
+                  updatedAt: receipt.startedAt,
+                }
+              : null,
+          { receipt }
+        )
+        if (!parked || !current()) continue
+        this.broadcastExecutionStatus(parked, receipt)
         paused += 1
       }
     }
@@ -1789,11 +2624,12 @@ class TaskSchedulerImpl {
     for (const taskId of Array.from(this.armedRetries.keys())) {
       this.disarmRetry(taskId)
     }
-    for (const timers of this.retryTimers.values()) {
-      for (const timer of timers) clearTimeout(timer)
-    }
-    this.retryTimers.clear()
     this.retryChains.clear()
+    for (const [taskId, queue] of this.queues) {
+      const local = queue.filter((start) => !start.durable && !start.scheduledSlotClaimed)
+      if (local.length) this.queues.set(taskId, local)
+      else this.queues.delete(taskId)
+    }
   }
 
   /**
@@ -1812,11 +2648,19 @@ class TaskSchedulerImpl {
     if (!this.driver || !this.driverReady) return
     // Per task since ADR-0224: a task pinned here stays armed when the global
     // authority moves away, and a placeholder is never armed at all.
-    for (const taskId of Array.from(this.armedTaskIds)) {
-      const task = await schedulerDb.getTask(taskId).catch(() => null)
-      if (!task || !this.isTimingAuthorityFor(task)) this.unscheduleTask(taskId)
+    const { home, current, version } = this.schedulingPass(this.lifecycleVersion)
+    for (const id of new Set([...this.armedTaskIds, ...this.retryChains.keys()])) {
+      const observed = this.observeTaskRuntime(id)
+      const retries = this.retryChains.get(id)
+      const task = await home.getTask(id)
+      if (!current()) return
+      if (!observed() || (task && this.isTimingAuthorityFor(task))) continue
+      if (this.armedTaskIds.has(id)) this.unscheduleTask(id)
+      if (retries && this.retryChains.get(id) === retries) this.clearTaskRetries(id)
     }
-    await this.scheduleAllActiveTasks()
+    this.pendingStartsRecovered = false
+    this.pendingStartRecoveryAttempts = 0
+    await this.scheduleAllActiveTasks(version)
   }
 
   /**
@@ -1833,6 +2677,10 @@ class TaskSchedulerImpl {
     this.armedTaskIds.delete(taskId)
     try {
       await this.answerDueSlot(taskId, armed?.canonicalMs ?? firedAtMs, firedAtMs, version)
+    } catch (error) {
+      if (armed && this.armedSlots.get(taskId) === armed && !isSchedulerDatabaseMovedError(error))
+        this.failedAlarms.set(taskId, armed)
+      throw error
     } finally {
       // Kept until the slot is claimed or handed on, so a sweep in between does
       // not take it for a missed one. A re-arm has replaced it already.
@@ -1842,29 +2690,45 @@ class TaskSchedulerImpl {
 
   private async answerDueSlot(
     taskId: string,
-    canonicalMs: number,
-    firedAtMs: number,
-    version: number
-  ): Promise<void> {
+    canonicalMs: number | undefined,
+    firedAtMs: number | undefined,
+    version: number,
+    wake?: { token?: string; held?: PluginTaskWake }
+  ): Promise<TaskExecution | undefined> {
     const taskVersion = this.getTaskLifecycleVersion(taskId)
+    const home = schedulerDb.pinned()
     const isCurrent = () =>
-      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(taskId)
-    const task = await schedulerDb.getTask(taskId)
-    if (!isCurrent()) return
-    if (!task || task.status !== "active") return
-    // A slot armed before the operator handed timing to another host must not
-    // fire here. The occurrence is not consumed and `nextRunAt` is not advanced:
-    // the authority owns this occurrence, and rewriting the schedule from a host
-    // that stood down would desynchronise the two.
-    if (!this.isTimingAuthorityFor(task)) {
-      log.debug(`Skipping ${task.name}: another host holds the execution authority`)
-      return
-    }
+      home.isActive() &&
+      version === this.lifecycleVersion &&
+      taskVersion === this.getTaskLifecycleVersion(taskId)
+    const task = await home.getTask(taskId)
+    if (!isCurrent() || !task || !this.takesRunsHere(task)) return
+    if (wake) {
+      if (!task.promotion || !promotionTokenMatches(task.promotion.token, wake.token)) return
+      const held = wake.held
+      if (
+        held &&
+        (held.createdAt.getTime() !== task.createdAt.getTime() ||
+          held.definitionRevision !== task.definitionRevision ||
+          !sameMirrorIdentity(held.promotion, task.promotion) ||
+          canonicalMs !== task.nextRunAt?.getTime())
+      )
+        return
+      canonicalMs = (
+        task.nextRunAt ?? (task.trigger.type === "once" ? task.trigger.runAt : undefined)
+      )?.getTime()
+    } else if (task.promotion) return
     const now = new Date()
     // Lifecycle bounds are checked before consuming the persisted slot so an
     // expired task records its terminal state without advancing the schedule.
-    if (isPastEndAt(task, now) || isAtMaxRuns(task)) {
-      await this.expireTask(task, isAtMaxRuns(task) ? "max-runs-reached" : "ended")
+    if ((await this.expireDueTask(home, task, now)) || !isCurrent()) return
+    const restoreAlarm = async (row: ScheduledTask) => {
+      const arm = this.armedSlots.get(taskId)
+      if (arm && arm.fireAtMs === firedAtMs && !this.armedTaskIds.has(taskId) && isCurrent())
+        await this.scheduleTask(row, version, taskVersion, arm)
+    }
+    if (!wake && firedAtMs !== undefined && firedAtMs > Date.now()) {
+      await restoreAlarm(task)
       return
     }
     // An event task is armed only to expire at its `endAt` (`scheduleTask`);
@@ -1874,6 +2738,20 @@ class TaskSchedulerImpl {
       await this.scheduleTask(task)
       return
     }
+    if (canonicalMs === undefined || (wake && canonicalMs > now.getTime())) return
+    if (
+      this.deferPluginStart(
+        task,
+        wake && {
+          id: task.id,
+          createdAt: task.createdAt,
+          definitionRevision: task.definitionRevision,
+          promotion: task.promotion,
+          nextRunAt: task.nextRunAt,
+        }
+      )
+    )
+      return
     const scheduledFor = new Date(canonicalMs)
     const nextRunAt = this.computeNextAfterSlot(task, scheduledFor)
     // Claiming a missed slot would run what the policy may drop and persist a
@@ -1885,32 +2763,38 @@ class TaskSchedulerImpl {
       (task.trigger.type === "interval" || task.trigger.type === "cron") &&
       this.isRecurringSlotMissed(task, scheduledFor, now)
     ) {
-      await this.reconcileMissedRecurringTask(task, now, version)
-      return
+      return this.reconcileMissedRecurringTask(task, now, version)
     }
     const occurrenceId = scheduledOccurrenceExecutionId({
       taskId,
       triggerSource: "schedule",
       scheduledFor,
     })
-    const claimedTask = await schedulerDb.claimTaskSlot(
+    const runRevision = nanoid()
+    const claimedTask = await home.claimTaskSlot(
       taskId,
       scheduledFor,
       nextRunAt,
-      occurrenceId ? { executionId: occurrenceId, triggerSource: "schedule" } : undefined
+      occurrenceId
+        ? {
+            executionId: occurrenceId,
+            runRevision,
+            triggerSource: "schedule",
+            expected: task,
+            notBeforeMs: firedAtMs ?? canonicalMs,
+          }
+        : undefined
     )
-    if (claimedTask && occurrenceId && !isCurrent()) {
-      await this.withdrawClaimedSlot(taskId, {
-        executionId: occurrenceId,
-        triggerSource: "schedule",
-        scheduledFor,
-        version,
-      })
+    if (!claimedTask) {
+      if (!wake && isCurrent() && this.armedSlots.has(taskId)) {
+        const pending = await home.getTask(taskId)
+        if (pending?.nextRunAt?.getTime() === canonicalMs && this.takesRunsHere(pending))
+          await restoreAlarm(pending)
+      }
       return
     }
-    if (!isCurrent()) return
-    if (!claimedTask) return
-    if (claimedTask.nextRunAt) {
+    const armingNext = !!claimedTask.nextRunAt && isCurrent()
+    if (armingNext) {
       try {
         await this.scheduleTask(claimedTask, version)
       } catch (error) {
@@ -1919,13 +2803,29 @@ class TaskSchedulerImpl {
         log.error(`Failed to arm next slot for ${claimedTask.name}:`, error)
       }
     }
-    if (!isCurrent()) return
-    this.executeTask(claimedTask, 0, {
+    if (!isCurrent()) {
+      if (occurrenceId)
+        await this.withdrawClaimedSlot(home, claimedTask, {
+          runRevision,
+          executionId: occurrenceId,
+          triggerSource: "schedule",
+          scheduledFor,
+          version,
+          release: armingNext,
+        })
+      return
+    }
+    if (this.deferPluginStart(claimedTask)) return
+    const run = this.executeTask(claimedTask, 0, {
+      home,
+      runRevision,
       triggerSource: "schedule",
       scheduledFor,
       scheduledSlotClaimed: true,
       armedAtMs: firedAtMs,
-    }).catch((err) => {
+    })
+    if (wake) return run
+    void run.catch((err) => {
       log.error(`Error executing scheduled task ${claimedTask.name}:`, err)
     })
   }
@@ -1961,10 +2861,42 @@ class TaskSchedulerImpl {
    * schedule that never opted in pays one indexed read and no supervisor call.
    */
   private async reapOverrunProcesses(): Promise<void> {
-    const commandTasks = await schedulerDb.getTasksByType("background-command")
-    const limited = commandTasks.filter((task) => taskRuntimeLimitMs(task) !== undefined)
+    if (!this.ownsTimingDriver()) return
+    const pass = this.schedulingPass(this.lifecycleVersion)
+    const authority = this.leadershipVersion
+    const current = () =>
+      pass.current() && authority === this.leadershipVersion && this.ownsTimingDriver()
+    const commandTasks = await pass.home.getTasksByType("background-command")
+    if (!current()) return
+    const limited = commandTasks.filter(
+      (task) => taskRuntimeLimitMs(task) !== undefined && this.isTimingAuthorityFor(task)
+    )
     if (limited.length === 0) return
+    const lock = `scheduler:reap:${pass.home.accountScope}`
+    try {
+      await withNamedLock(
+        lock,
+        () => this.stopOverruns(limited, pass.home, current),
+        schedulerLockOptions("reap", lock)
+      )
+    } catch (error) {
+      if (!(error instanceof NamedLockUnavailable)) throw error
+    }
+  }
 
+  private ownsTimingDriver(): boolean {
+    return (
+      this.driverReady &&
+      (!this.driver?.supportsLeaderElection || (this.driver as LeaderAwareTimingDriver).isLeader())
+    )
+  }
+
+  private async stopOverruns(
+    limited: ScheduledTask[],
+    home: SchedulerDatabase,
+    current: () => boolean
+  ): Promise<void> {
+    if (!current()) return
     // One supervisor read for the whole sweep, filtered here against every
     // limited task, rather than one read per task.
     const { killTaskJob } = await import("./task-processes")
@@ -1976,29 +2908,58 @@ class TaskSchedulerImpl {
 
     const overrun = selectOverrunJobs({
       jobs,
-      tasksById: new Map(limited.map((task) => [task.id, task])),
+      tasks: limited,
+      databaseName: home.accountScope,
       nowMs: Date.now(),
     })
 
+    if (!overrun.length) return
+    const reviewed = new Map(limited.map((task) => [task.id, task]))
     for (const job of overrun) {
+      if (!current()) return
+      const id = `runtime-exceeded:${job.jobId}`
+      if (await home.getExecution(id, { expectedTaskId: job.taskId })) continue
+      const task = await home.getTask(job.taskId)
+      if (!current()) return
+      const selected = reviewed.get(job.taskId)
+      if (
+        !task ||
+        !selected ||
+        !sameTaskDefinition(task, selected) ||
+        task.processRevision !== selected.processRevision ||
+        !this.isTimingAuthorityFor(task) ||
+        taskRuntimeLimitMs(task) !== job.limitMs
+      )
+        continue
       try {
-        await killTaskJob(job.jobId)
+        const receipt = await killTaskJob(job.jobId)
+        if (receipt.status !== "killed" || receipt.stopInitiated !== true) {
+          if (receipt.status !== "exited" && receipt.stopInitiated !== false)
+            log.warn(`No confirmed stop for ${job.jobId}: ${receipt.status}`)
+          continue
+        }
       } catch (err) {
         log.error(`Could not kill overrun job ${job.jobId}:`, err)
         continue
       }
-      const task = limited.find((candidate) => candidate.id === job.taskId)
-      if (!task) continue
+      if (!home.isActive()) return
       log.warn(`Killed ${job.jobId} for task ${job.taskName}: ${describeOverrun(job)}`)
       // Recorded against the task, because the execution that spawned this
       // process settled long ago and the run history is where a user looks to
       // find out what happened overnight. The supervisor's own row ages out.
-      await this.createSettledExecution(task, {
-        status: "cancelled",
-        triggerSource: "schedule",
-        terminalReason: "runtime-exceeded",
-        message: describeOverrun(job),
-      })
+      try {
+        const receipt = this.settledExecution(task, {
+          id,
+          status: "cancelled",
+          triggerSource: "schedule",
+          terminalReason: "runtime-exceeded",
+          message: describeOverrun(job),
+        })
+        await home.createExecution(receipt, { expectedProcessOwner: task })
+        if (home.isActive()) this.broadcastExecutionStatus(task, receipt)
+      } catch (error) {
+        if (!(error instanceof Error && error.name === "SchedulerStartWithdrawn")) throw error
+      }
     }
   }
 
@@ -2042,48 +3003,135 @@ class TaskSchedulerImpl {
    * Check and run any missed tasks
    */
   private async checkMissedTasks(): Promise<void> {
-    const version = this.lifecycleVersion
-    if (!this.driverReady) return
+    const pass = this.schedulingPass(this.lifecycleVersion)
+    const { home, current, version } = pass
+    if (!this.ownsTimingDriver()) return
+    const abandoned = this.staleExecutionsReconciled && (await home.hasAbandonedExecutions())
+    if (!current()) return
+    if (abandoned) {
+      this.staleExecutionsReconciled = false
+      this.staleReconcileAttempts = 0
+      this.pendingStartsRecovered = false
+      this.pendingStartRecoveryAttempts = 0
+    }
     // Retry any boot recovery scan that hit a transient DB error during init (#6).
     if (!this.staleExecutionsReconciled || !this.pendingStartsRecovered) {
-      await this.runBootRecoveryIfNeeded(version)
-      if (version !== this.lifecycleVersion || !this.driverReady) return
+      await this.runBootRecoveryIfNeeded(pass)
+      if (!current() || !this.driverReady) return
     }
     // Before judging anything missed: a slot this host left to the authority is
     // armed again when it takes over, not expired for having no timer.
     await this.followHostAuthority()
-    if (version !== this.lifecycleVersion || !this.driverReady) return
-    const now = new Date()
-    const tasks = await schedulerDb.getOverdueActiveTasks(now)
-    for (const task of tasks) {
-      if (version !== this.lifecycleVersion || !this.driverReady) return
-      // The next sweep judges what is left, once the timers match who fires them.
-      if (!this.isArmedAsJudged()) return
-      if (!task.nextRunAt || task.promotion || !this.isTimingAuthorityFor(task)) continue
-      // Its starts are recovered before it is touched; see `holdPendingStarts`.
-      if (this.heldStartTasks.has(task.id)) continue
-      // `nextRunAt` is the slot, not the moment its timer fires: jitter fires it
-      // later, and a slot whose timer is just being answered is not missed.
-      const timerHolds = this.armedSlots.get(task.id)?.canonicalMs === task.nextRunAt.getTime()
-      if (task.trigger.type === "once") {
-        if (!timerHolds) await this.expireMissedOneTimeTask(task)
-      } else if (task.trigger.type === "cron" || task.trigger.type === "interval") {
-        const windowOpen = slotWindowEndMs(task.nextRunAt, task.trigger.jitterMs) >= now.getTime()
-        if (windowOpen) continue
-        if (timerHolds && !this.isRecurringSlotMissed(task, task.nextRunAt, now)) continue
-        await this.reconcileMissedRecurringTask(task, now, version)
+    if (!current() || !this.driverReady) return
+    await this.reconcileOsMirrors(version)
+    if (!current() || !this.driverReady) return
+    for (const [id, failed] of [...this.failedAlarms]) {
+      const observed = this.observeTaskRuntime(id)
+      const task = await home.getTask(id)
+      if (!current()) return
+      if (!observed() || this.failedAlarms.get(id) !== failed || !this.failedAlarms.delete(id))
+        continue
+      if (!task || !this.takesRunsHere(task)) continue
+      const restore =
+        failed &&
+        failed.definitionRevision === task.definitionRevision &&
+        failed.canonicalMs === task.nextRunAt?.getTime()
+          ? failed
+          : undefined
+      if (
+        task.trigger.type === "once" &&
+        task.nextRunAt &&
+        !this.withinAlarmRecovery(task, restore)
+      )
+        continue
+      await this.armStoredTask(task, version, restore)
+    }
+    await this.collectBufferedStarts(pass)
+    if (!current()) return
+    this.drainQueuedStart()
+    const tasks = await home.getOverdueActiveTasks(new Date())
+    const width = Math.min(
+      tasks.length,
+      Math.max(1, this.currentConcurrencyCap() - this.occupiedSlots())
+    )
+    let index = 0
+    const worker = async () => {
+      while (index < tasks.length) {
+        if (!current() || !this.driverReady || !this.isArmedAsJudged()) return
+        const task = tasks[index++]
+        if (
+          !task.nextRunAt ||
+          task.promotion ||
+          !this.isTimingAuthorityFor(task) ||
+          this.heldStartTasks.has(task.id)
+        )
+          continue
+        if (this.deferPluginStart(task)) continue
+        const now = new Date()
+        const alarm = this.armedSlots.get(task.id)
+        const timerHolds = alarm?.canonicalMs === task.nextRunAt.getTime()
+        if (timerHolds && !this.armedTaskIds.has(task.id)) continue
+        try {
+          if (isPastEndAt(task, now)) {
+            await this.expireTask(task, "ended", home)
+          } else if (task.trigger.type === "once") {
+            if (isAtMaxRuns(task)) {
+              await this.expireTask(task, "max-runs-reached", home)
+              continue
+            }
+            if (timerHolds || this.failedAlarms.has(task.id)) {
+              if (
+                this.withinAlarmRecovery(task, timerHolds ? alarm : this.failedAlarms.get(task.id))
+              )
+                continue
+            }
+            await this.expireMissedOneTimeTask(task, task.nextRunAt, home)
+          } else if (task.trigger.type === "cron" || task.trigger.type === "interval") {
+            if (slotWindowEndMs(task.nextRunAt, task.trigger.jitterMs) >= now.getTime()) continue
+            if (!this.isRecurringSlotMissed(task, task.nextRunAt, now)) {
+              if (!timerHolds) {
+                const observed = this.observeTaskRuntime(task.id)
+                const latest = await home.getTask(task.id)
+                if (
+                  current() &&
+                  observed() &&
+                  latest &&
+                  sameTaskDefinition(latest, task) &&
+                  latest.nextRunAt?.getTime() === task.nextRunAt.getTime() &&
+                  this.takesRunsHere(latest)
+                )
+                  await this.scheduleTask(latest, version)
+              }
+              continue
+            }
+            await this.reconcileMissedRecurringTask(task, now, version)
+          }
+        } catch (error) {
+          if (!current()) return
+          log.error(`Could not reconcile missed runs for ${task.id}`, error)
+        }
       }
     }
+    await Promise.all(Array.from({ length: width }, worker))
   }
 
-  /** Whether `slot` goes to the missed-run policy instead of running (`isSlotMissed`). */
+  private withinAlarmRecovery(task: ScheduledTask, alarm?: TaskAlarm): boolean {
+    if (!task.nextRunAt) return false
+    const due = alarm
+      ? Math.max(alarm.registeredAtMs, alarm.fireAtMs)
+      : slotWindowEndMs(task.nextRunAt, task.trigger.jitterMs)
+    return Date.now() <= due + TIMER_LATENESS_GRACE_MS
+  }
+
   private isRecurringSlotMissed(task: ScheduledTask, slot: Date, now: Date): boolean {
+    if (isSlotOutsideCatchupWindow(slot, now, task.config.catchupWindowMs, task.trigger.jitterMs))
+      return true
     return isSlotMissed({
       slot,
       nextSlot: this.computeNextAfterSlot(task, slot),
       jitterMs: task.trigger.jitterMs,
       now,
-      clockStartedAtMs: this.startedAtMs,
+      clockStartedAtMs: task.promotion?.promotedAt.getTime() ?? this.startedAtMs,
     })
   }
 
@@ -2092,7 +3140,10 @@ class TaskSchedulerImpl {
    * slot still inside its jitter window can run normally, so it is the next
    * slot rather than a missed one.
    */
-  private collectMissedRunSlots(task: ScheduledTask, at: Date): MissedRunSlotPlan {
+  private collectMissedRunSlots(
+    task: ScheduledTask,
+    at: Date
+  ): MissedRunSlotPlan & { live?: Date } {
     const now = new Date(at.getTime() - (slotWindowEndMs(at, task.trigger.jitterMs) - at.getTime()))
     const cursor = task.nextRunAt
     if (!cursor) {
@@ -2106,57 +3157,50 @@ class TaskSchedulerImpl {
       }
     }
     const trigger = task.trigger
-    const hasExcludedDates = (trigger.excludedDates?.length ?? 0) > 0
-    const intervalMs =
-      trigger.type === "interval" && trigger.intervalMs && trigger.intervalMs > 0
-        ? trigger.intervalMs
-        : undefined
-    return planMissedRunSlots({
+    const after = (from: Date, at: Date) => this.computeNextAfterSlot(task, from, at)
+    const latestSlotAtOrBefore = (from: Date, at: Date) =>
+      latestElapsedSlot({
+        nextRunAt: from,
+        now: at,
+        trigger,
+        intervalAnchorMs: task.intervalAnchorMs ?? task.createdAt.getTime(),
+      })
+    const alarm = this.armedSlots.get(task.id)
+    const registeredAt =
+      task.promotion?.promotedAt.getTime() ??
+      (alarm?.canonicalMs === cursor.getTime() ? alarm.registeredAtMs : undefined)
+    let live: Date | undefined
+    if (registeredAt !== undefined && registeredAt < now.getTime()) {
+      const latest = latestSlotAtOrBefore(cursor, now)
+      if (
+        latest &&
+        latest > cursor &&
+        registeredAt < latest.getTime() &&
+        !this.isRecurringSlotMissed(task, latest, at)
+      )
+        live = latest
+    }
+    const input: PlanMissedRunSlotsInput = {
       firstMissedSlot: cursor,
       now,
+      ...(live && { lastMissedAt: new Date(Math.min(now.getTime(), live.getTime() - 1)) }),
       policy: resolveMissedRunPolicy(task.config),
       catchupWindowMs: task.config.catchupWindowMs,
       maxMissedRuns: task.config.maxMissedRuns,
       nextSlotAfter: (slot) => this.computeNextAfterSlot(task, slot),
-      latestSlotAtOrBefore:
-        hasExcludedDates || trigger.nextRunOverride
-          ? undefined
-          : (from, at) => {
-              if (intervalMs) {
-                const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs)
-                return steps >= 0 ? new Date(from.getTime() + steps * intervalMs) : undefined
-              }
-              if (trigger.type === "cron" && trigger.cronExpression) {
-                return (
-                  getPreviousCronTime(trigger.cronExpression, at, trigger.timezone) ?? undefined
-                )
-              }
-              return undefined
-            },
-      jumpToCutoff:
-        intervalMs && !trigger.nextRunOverride
-          ? (from, cutoffMs) => {
-              const steps = Math.ceil((cutoffMs - from.getTime()) / intervalMs)
-              const candidate = new Date(from.getTime() + steps * intervalMs)
-              return this.skipExcludedDates(trigger, candidate)
-            }
-          : undefined,
-      jumpPastNow:
-        intervalMs && !trigger.nextRunOverride
-          ? (from, at) => {
-              const steps = Math.floor((at.getTime() - from.getTime()) / intervalMs) + 1
-              const candidate = new Date(from.getTime() + steps * intervalMs)
-              return this.skipExcludedDates(trigger, candidate)
-            }
-          : undefined,
-    })
+      latestSlotAtOrBefore,
+      jumpToCutoff: (from, cutoffMs) => after(from, new Date(cutoffMs - 1)),
+      jumpPastNow: after,
+    }
+    const plan = planMissedRunSlots(input)
+    return { ...plan, live, summary: summarizeMissedRuns(input, plan, trigger) }
   }
 
   private async reconcileMissedRecurringTask(
     task: ScheduledTask,
     now: Date,
     version: number = this.lifecycleVersion
-  ): Promise<void> {
+  ): Promise<TaskExecution | undefined> {
     if (!task.nextRunAt || this.catchupVersions.get(task.id) === version) return
     // The arm that led here may be older than the row: its slot was already
     // answered and the row waits for a later one.
@@ -2165,7 +3209,7 @@ class TaskSchedulerImpl {
     // Replaying missed slots is a boot replay (ADR-0260 §4); skipping them is
     // not, so a task that would only skip goes on to its next slot now.
     if (missedRunPolicy !== "skip" && !bootReplayAllowed()) {
-      this.holdCatchUp(task.id)
+      this.holdCatchUp(task, version)
       return
     }
     this.catchupVersions.set(task.id, version)
@@ -2176,11 +3220,9 @@ class TaskSchedulerImpl {
         home.isActive() &&
         version === this.lifecycleVersion &&
         taskVersion === this.getTaskLifecycleVersion(task.id) &&
-        this.driverReady
-      const { dueSlots, expiredSlots, coalescedSlots, nextFutureSlot } = this.collectMissedRunSlots(
-        task,
-        now
-      )
+        (this.driverReady || !!task.promotion)
+      const { dueSlots, expiredSlots, coalescedSlots, nextFutureSlot, summary, live } =
+        this.collectMissedRunSlots(task, now)
       for (const slot of expiredSlots) {
         if (!isCurrent()) return
         await this.createSkippedExecution(
@@ -2227,27 +3269,36 @@ class TaskSchedulerImpl {
             home
           )
         }
-        if (!isCurrent() || !this.isTimingAuthorityFor(task)) return
-        const advanced = await home.advanceTaskSchedule(
-          task.id,
-          task.nextRunAt,
-          nextFutureSlot,
-          terminalReason
-        )
-        if (advanced && isCurrent() && this.isTimingAuthorityFor(advanced)) {
-          await this.scheduleTask(advanced, version)
+        if (!live) {
+          if (!isCurrent() || !this.isTimingAuthorityFor(task)) return
+          const advanced = await home.advanceTaskSchedule(
+            task.id,
+            task.nextRunAt,
+            nextFutureSlot,
+            terminalReason,
+            nextFutureSlot ? "active" : "expired",
+            task,
+            undefined,
+            summary
+          )
+          if (advanced && isCurrent() && this.isTimingAuthorityFor(advanced)) {
+            await this.scheduleTask(advanced, version)
+          }
+          return
         }
-        return
       }
+      const slots = live ? [...dueSlots, live] : dueSlots
+      let result: TaskExecution | undefined
       let expectedRunAt: Date | undefined = task.nextRunAt
-      for (let index = 0; index < dueSlots.length; index += 1) {
+      for (let index = 0; index < slots.length; index += 1) {
         if (!isCurrent() || !expectedRunAt) return
         const latest = await home.getTask(task.id)
         if (
           !isCurrent() ||
           !latest ||
           latest.status !== "active" ||
-          latest.promotion ||
+          !sameMirrorIdentity(latest.promotion, task.promotion) ||
+          latest.definitionRevision !== task.definitionRevision ||
           latest.nextRunAt?.getTime() !== expectedRunAt.getTime() ||
           !this.isTimingAuthorityFor(latest)
         )
@@ -2256,41 +3307,69 @@ class TaskSchedulerImpl {
           await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended", home)
           return
         }
-        const nextRunAt = dueSlots[index + 1] ?? nextFutureSlot
+        const slot = slots[index]
+        const triggerSource = slot === live ? "schedule" : "catch-up"
+        const nextRunAt =
+          slot === live
+            ? this.computeNextAfterSlot(latest, slot)
+            : (slots[index + 1] ?? nextFutureSlot)
         const occurrenceId = scheduledOccurrenceExecutionId({
           taskId: task.id,
-          triggerSource: "catch-up",
-          scheduledFor: dueSlots[index],
+          triggerSource,
+          scheduledFor: slot,
         })
+        const runRevision = nanoid()
         const claimed = await home.claimTaskSlot(
           task.id,
           expectedRunAt,
           nextRunAt,
           occurrenceId
             ? {
+                expected: latest,
+                notBeforeMs: slot.getTime(),
+                missedSummary: index === 0 ? summary : undefined,
                 executionId: occurrenceId,
-                triggerSource: "catch-up",
+                runRevision,
+                triggerSource,
                 deferNextRunUpdate: true,
-                scheduledFor: dueSlots[index],
+                scheduledFor: slot,
               }
             : undefined
         )
-        if (!claimed) return
+        if (!claimed) {
+          if (isCurrent() && Date.now() < slot.getTime()) {
+            const pending = await home.getTask(task.id)
+            if (
+              pending &&
+              isCurrent() &&
+              !this.armedTaskIds.has(task.id) &&
+              pending.nextRunAt?.getTime() === expectedRunAt.getTime() &&
+              sameTaskDefinition(pending, latest) &&
+              this.takesRunsHere(pending) &&
+              this.isTimingAuthorityFor(pending)
+            )
+              await this.scheduleTask(pending, version, taskVersion, this.armedSlots.get(task.id))
+          }
+          return
+        }
         if (!isCurrent() || !this.isTimingAuthorityFor(claimed)) {
           if (occurrenceId && home.isActive()) {
-            await this.withdrawClaimedSlot(task.id, {
+            await this.withdrawClaimedSlot(home, claimed, {
+              runRevision,
               executionId: occurrenceId,
-              triggerSource: "catch-up",
-              scheduledFor: dueSlots[index],
+              triggerSource,
+              scheduledFor: slot,
               version,
             })
           }
           return
         }
+        if (this.deferPluginStart(claimed)) return
         try {
-          await this.executeTask(claimed, 0, {
-            triggerSource: "catch-up",
-            scheduledFor: dueSlots[index],
+          result = await this.executeTask(claimed, 0, {
+            runRevision,
+            triggerSource,
+            scheduledFor: slot,
             deferNextRunUpdate: true,
             scheduledSlotClaimed: true,
             home,
@@ -2300,7 +3379,11 @@ class TaskSchedulerImpl {
           throw error
         }
         if (!isCurrent()) return
-        expectedRunAt = claimed.nextRunAt
+        expectedRunAt =
+          result?.terminalReason === "catchup-window-expired" ||
+          result?.terminalReason === "dependencies-unmet"
+            ? nextRunAt
+            : claimed.nextRunAt
       }
       const latest = await home.getTask(task.id)
       if (
@@ -2312,6 +3395,7 @@ class TaskSchedulerImpl {
       ) {
         await this.scheduleTask(latest, version)
       }
+      return result
     } catch (error) {
       if (isSchedulerDatabaseMovedError(error)) return
       throw error
@@ -2320,28 +3404,67 @@ class TaskSchedulerImpl {
     }
   }
 
-  private async expireMissedOneTimeTask(task: ScheduledTask): Promise<void> {
-    if (!task.nextRunAt) return
-    const version = this.lifecycleVersion
-    const taskVersion = this.getTaskLifecycleVersion(task.id)
-    const isCurrent = () =>
-      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(task.id)
-    await this.createSkippedExecution(task, {
+  private async expireDueTask(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    now: Date
+  ): Promise<boolean> {
+    if (isPastEndAt(task, now) || isAtMaxRuns(task)) {
+      await this.expireTask(task, isAtMaxRuns(task) ? "max-runs-reached" : "ended", home)
+      return true
+    }
+    if (task.promotion && task.trigger.type === "once") {
+      const slot = task.nextRunAt ?? (task.runCount === 0 ? task.trigger.runAt : undefined)
+      if (slot && now.getTime() > slot.getTime() + TIMER_LATENESS_GRACE_MS) {
+        await this.expireMissedOneTimeTask(task, slot, home)
+        return true
+      }
+    }
+    return false
+  }
+
+  private async expireMissedOneTimeTask(
+    task: ScheduledTask,
+    slot: Date,
+    home: SchedulerDatabase
+  ): Promise<void> {
+    const isCurrent = this.observeTaskLifecycle(task.id, home)
+    const receipt = this.settledExecution(task, {
+      id: scheduledOccurrenceExecutionId({
+        taskId: task.id,
+        triggerSource: "catch-up",
+        scheduledFor: slot,
+      }),
+      status: "skipped",
       triggerSource: "catch-up",
-      scheduledFor: task.nextRunAt,
+      scheduledFor: slot,
       terminalReason: "once-expired",
       message: "One-time task expired before execution",
     })
-
-    if (!isCurrent()) return
-    const expired = await schedulerDb.advanceTaskSchedule(
+    const expired = await home.advanceTaskSchedule(
       task.id,
-      task.nextRunAt,
+      slot,
       undefined,
       "once-expired",
-      "expired"
+      "expired",
+      task,
+      { receipt, isCurrent }
     )
-    if (expired && isCurrent()) this.unscheduleTask(task.id)
+    if (!expired || !isCurrent()) return
+    this.unscheduleTask(task.id)
+    if (expired.promotion && !(await this.disableExpiredMirror(expired, home, isCurrent))) return
+    this.broadcastExecutionStatus(expired, receipt)
+  }
+
+  private async disableExpiredMirror(
+    expired: ScheduledTask,
+    home: SchedulerDatabase,
+    current: () => boolean
+  ): Promise<boolean> {
+    await this.syncPromotedOsTaskEnabled(expired, false, home)
+    if (!current()) return false
+    const latest = await home.getTask(expired.id)
+    return current() && latest?.status === "expired" && sameTaskDefinition(latest, expired)
   }
 
   /**
@@ -2351,35 +3474,36 @@ class TaskSchedulerImpl {
    * start-up decides (`recoverPendingStarts`).
    */
   private async withdrawClaimedSlot(
-    taskId: string,
-    claim: {
-      executionId: string
-      triggerSource: "schedule" | "catch-up"
-      scheduledFor: Date
-      version: number
-    }
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    claim: Pick<
+      PendingSlotClaim,
+      "executionId" | "runRevision" | "triggerSource" | "scheduledFor"
+    > & { version: number; release?: boolean }
   ): Promise<void> {
-    if (claim.version !== this.lifecycleVersion) return
-    const latest = await schedulerDb.getTask(taskId).catch(() => null)
-    // Deleted: its rows and its claims went with it.
-    if (!latest) return
-    try {
-      await this.createSettledExecution(latest, {
-        id: claim.executionId,
-        status: "cancelled",
-        triggerSource: claim.triggerSource,
-        scheduledFor: claim.scheduledFor,
-        terminalReason: isOwnedElsewhere(latest.owner)
+    const current = () => home.isActive() && claim.version === this.lifecycleVersion
+    if (!current()) return
+    const latest = await home.getTask(task.id)
+    if (!latest || !current()) return
+    const receipt = this.settledExecution(latest, {
+      id: claim.executionId,
+      runRevision: claim.runRevision,
+      status: "cancelled",
+      triggerSource: claim.triggerSource,
+      scheduledFor: claim.scheduledFor,
+      terminalReason:
+        isOwnedElsewhere(latest.owner) || !this.isTimingAuthorityFor(latest)
           ? "owned-elsewhere"
-          : !this.isTimingAuthorityFor(latest)
-            ? "owned-elsewhere"
-            : withdrawnStartReason(latest),
-        message: "Not started: the task changed or stopped taking runs after this slot was claimed",
-      })
-    } catch (error) {
-      // The start wrote its own row first; that row is the answer.
-      log.debug(`Claimed slot ${claim.executionId} already has a row`, { error: String(error) })
-    }
+          : withdrawnStartReason(latest),
+      message: "Not started: the task changed or stopped taking runs after this slot was claimed",
+    })
+    const settled = await home.settlePendingStart(latest, receipt, {
+      kind: "slot",
+      definitionRevision: task.definitionRevision ?? null,
+      current,
+      release: claim.release,
+    })
+    if (settled && !claim.release) await this.finishSettledExecution(latest, receipt, home)
   }
 
   /**
@@ -2387,21 +3511,23 @@ class TaskSchedulerImpl {
    */
   stop(): void {
     log.info("Stopping task scheduler...")
+    this.suspended = true
     this.lifecycleVersion += 1
     this.initializationPromise = null
+    this.concurrencyCap = 1
+    this.concurrencyCapReadAtMs = 0
+    this.concurrencyCapRefresh = null
 
-    for (const controller of this.executionControllers.values()) {
+    for (const { controller } of this.executionControllers.values()) {
       controller.abort("scheduler-stopped")
     }
     for (const controller of this.prewarmControllers.values()) {
       controller.abort("scheduler-stopped")
     }
     this.prewarmControllers.clear()
-    for (const timers of this.retryTimers.values()) {
-      for (const timer of timers) clearTimeout(timer)
-    }
-    this.retryTimers.clear()
+    for (const taskId of [...this.armedRetries.keys()]) this.disarmRetry(taskId)
     this.retryChains.clear()
+    this.stoppingTasks.clear()
     this.queues.clear()
     // Do NOT clear `drainingByTask` or `executionReleases` on stop —
     // an executor ignoring abort may still be executing in JS, and its own
@@ -2420,6 +3546,9 @@ class TaskSchedulerImpl {
       this.visibilityHandler = null
     }
 
+    for (const finish of this.alarmRequests.values()) finish("Scheduler stopped")
+    this.stopListeningToReleases?.()
+    this.stopListeningToReleases = undefined
     this.stopFollowingAuthority?.()
     this.stopFollowingAuthority = null
     this.armedAsHostAuthority = null
@@ -2429,6 +3558,9 @@ class TaskSchedulerImpl {
     this.driver?.stop()
     this.armedTaskIds.clear()
     this.armedSlots.clear()
+    this.failedAlarms.clear()
+    this.failedSlotTaskIds.clear()
+    this.mirrorWatches.clear()
     this.armedPrewarms.clear()
     this.armedRetries.clear()
 
@@ -2457,13 +3589,19 @@ class TaskSchedulerImpl {
     this.driverReady = false
     // A stop → start cycle is a fresh boot; reconcile orphaned executions again.
     this.staleExecutionsReconciled = false
+    this.deprecatedTasksSwept = false
     this.pendingStartsRecovered = false
     this.staleReconcileAttempts = 0
     this.pendingStartRecoveryAttempts = 0
     this.postBootExecutionIds.clear()
     this.bootRecoveryInFlight = null
+    this.pendingStartsWaiting = false
     this.heldStartTasks.clear()
+    this.interruptedSlots.clear()
     this.heldCatchUpTasks.clear()
+    this.stopWaitingForPlugins?.()
+    this.stopWaitingForPlugins = undefined
+    this.pluginBootTasks.clear()
     log.info("Task scheduler stopped")
   }
 
@@ -2503,6 +3641,7 @@ class TaskSchedulerImpl {
     input: CreateScheduledTaskInput,
     options: CreateTaskOptions = {}
   ): Promise<ScheduledTask> {
+    const { home, current, version } = this.schedulingPass(this.lifecycleVersion)
     if (isDeprecatedTaskType(input.type)) {
       throw SchedulerError.deprecatedTaskType(input.type)
     }
@@ -2552,10 +3691,12 @@ class TaskSchedulerImpl {
 
     const task: ScheduledTask = {
       id: input.id ?? nanoid(),
+      ...initialTaskRevisions(input.type, nanoid()),
       name: input.name,
       description: input.description,
       type: input.type,
       trigger: normalizedTrigger,
+      ...(normalizedTrigger.type === "interval" && { intervalAnchorMs: now.getTime() }),
       payload: normalizeConversationalTaskPayload(
         input.type,
         payloadWithTrustedProvenance(input.payload, options.imScheduleProvenance)
@@ -2570,7 +3711,7 @@ class TaskSchedulerImpl {
           : DEFAULT_NOTIFICATION_CONFIG),
         ...input.notification,
       },
-      status: "active",
+      status: input.status ?? "active",
       createdBy: input.createdBy ?? { kind: "user" },
       ...localAuthorization(options.localAuthorization),
       projectId,
@@ -2585,27 +3726,67 @@ class TaskSchedulerImpl {
       updatedAt: now,
     }
 
-    task.nextRunAt = this.calculateNextRunTime(task, { fromDate: now })
+    if (task.status === "active") {
+      const immediate =
+        task.type === "plugin" &&
+        task.trigger.type === "interval" &&
+        task.payload?.startImmediately === true
+      if (immediate && !task.trigger.nextRunOverride) task.nextRunAt = now
+      else Object.assign(task, activationTiming(task, now))
+    }
 
     // Save, then arm. A create that reports failure must leave no runnable row
     // behind: its caller retries with a new id, and the next start would arm
     // both. So an arm failure undoes the write, and the create hook announces
     // the task only once it stands.
-    await schedulerDb.createTask(task)
+    if (!current()) {
+      throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
+    }
+    await home.createTask(
+      task,
+      options.intervalLoop,
+      input.id === undefined ? "generated" : "assigned"
+    )
+    if (!current()) return task
+    if (input.id !== undefined) {
+      this.invalidateTaskLifecycle(task.id)
+      this.retireSupersededStarts(task)
+    }
+    const announce = () => {
+      if (current())
+        void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
+    }
     log.info(`Created task: ${task.name} (${task.id})`)
 
     if (task.status === "active") {
       try {
-        await this.scheduleTask(task)
+        await this.scheduleTask(task, version)
       } catch (armError) {
+        if (!current()) {
+          throw SchedulerError.taskSavedNotScheduled(task.id, task.name, armError)
+        }
+        let undone: boolean
         try {
-          await this.removeTask(task.id, { announce: false })
+          undone = await this.removeTask(
+            task.id,
+            { announce: false, ...taskPrecondition(task) },
+            home
+          )
         } catch (undoError) {
           log.error(`Could not undo the create of ${task.name} (${task.id})`, undoError)
           // It stays saved and active, so the next start arms it. Say so: a
           // caller told "failed" would create it a second time.
-          void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
+          announce()
           throw SchedulerError.taskSavedNotScheduled(task.id, task.name, armError)
+        }
+        if (!undone) {
+          if (!current()) throw SchedulerError.taskSavedNotScheduled(task.id, task.name, armError)
+          throw new SchedulerError(
+            "SCHEDULE_FAILED",
+            `Task "${task.name}" changed during scheduling. Refresh before trying again.`,
+            { taskId: task.id, taskName: task.name },
+            armError instanceof Error ? armError : undefined
+          )
         }
         log.warn(`Undid the create of ${task.name} (${task.id}): it could not be scheduled`, {
           error: String(armError),
@@ -2614,7 +3795,7 @@ class TaskSchedulerImpl {
       }
     }
 
-    void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(task))
+    announce()
     return task
   }
 
@@ -2633,47 +3814,17 @@ class TaskSchedulerImpl {
     options: UpdateTaskOptions = {}
   ): Promise<ScheduledTask | null> {
     const version = this.lifecycleVersion
-    if (
-      input.trigger ||
-      input.config ||
-      input.payload ||
-      input.notification ||
-      input.projectId !== undefined ||
-      input.onSuccessTaskIds !== undefined ||
-      input.onFailureTaskIds !== undefined ||
-      input.endAt !== undefined ||
-      (input.status !== undefined && input.status !== "active")
-    ) {
-      this.invalidateTaskLifecycle(taskId)
-      // A pending retry would be dropped by the lifecycle check when its timer
-      // fires; cancel it now so a restart in between cannot revive it either.
-      this.clearTaskRetries(taskId)
-    }
-    if (input.status !== undefined && input.status !== "active") {
-      this.unscheduleTask(taskId)
-      this.clearTaskRetries(taskId)
-      this.dropQueuedStarts(taskId, {
-        reason: "user-cancelled",
-        message: `Not started: the task was set to ${input.status} before this buffered start ran`,
-      })
-    }
-    const task = await schedulerDb.getTask(taskId)
-    if (version !== this.lifecycleVersion) return null
-    if (!task) {
-      log.warn(`Task not found: ${taskId}`)
-      return null
-    }
-    // A placeholder is a record of where the task went, not a definition: an
-    // edit here would not reach the host, and re-activating it would run the
-    // same task on two machines. Ownership changes go through `setTaskOwner`.
-    // (The disarm above is a no-op for a placeholder, which is never armed.)
+    const home = schedulerDb.pinned()
+    const task = await home.getTask(taskId)
+    const isCurrent = () => home.isActive() && version === this.lifecycleVersion
+    if (!task || !isCurrent() || !matchesTaskPrecondition(task, options)) return null
     assertRunsHere("scheduled-task", task.owner)
-
     const now = new Date()
+    const edits = applyTaskEdit(task, input, options.replace)
     if (
       isRetiredMaintenanceTask(task) &&
-      ((input.status !== undefined && input.status !== "disabled") ||
-        (input.tags !== undefined && !isRetiredMaintenanceTask({ tags: input.tags })))
+      ((edits.status !== undefined && edits.status !== "disabled") ||
+        ("tags" in edits && !isRetiredMaintenanceTask(edits)))
     ) {
       throw new SchedulerError(
         "RETIRED_MAINTENANCE_TASK",
@@ -2681,101 +3832,95 @@ class TaskSchedulerImpl {
         { taskId }
       )
     }
-    const mergedTrigger: TaskTrigger = {
-      ...task.trigger,
-      ...(input.trigger ?? {}),
-      ...(input.trigger && input.trigger.nextRunOverride === undefined
-        ? { nextRunOverride: undefined }
-        : {}),
+    if (edits.trigger) {
+      const trigger = edits.trigger
+      const sameCadence = sameTaskCadence(trigger, task.trigger)
+      if (!sameCadence && !input.trigger?.nextRunOverride) delete trigger.nextRunOverride
+      if (!sameCadence)
+        edits.intervalAnchorMs = trigger.type === "interval" ? now.getTime() : undefined
+      if (!sameTaskTrigger(task.trigger, trigger))
+        edits.trigger = normalizeTaskTrigger(trigger, { now })
+      else delete edits.trigger
     }
-    const normalizedTrigger = input.trigger
-      ? normalizeTaskTrigger(mergedTrigger, { now })
-      : task.trigger
-
-    // Refuse a payload that cannot run before anything is written. The write
-    // below merges it again, over the payload as it is at that moment.
     if (input.payload) {
-      const nextPayload = {
-        ...(task.payload || {}),
-        ...withoutScheduleProvenance(input.payload),
-      }
-      normalizeConversationalTaskPayload(task.type, nextPayload)
-      await assertScheduleTargetRunsUnattended(nextPayload)
+      const payload = options.replace
+        ? payloadWithTrustedProvenance(input.payload, readScheduleProvenance(task) ?? undefined)
+        : { ...task.payload, ...withoutScheduleProvenance(input.payload) }
+      edits.payload = normalizeConversationalTaskPayload(task.type, payload)
+      await assertScheduleTargetRunsUnattended(edits.payload)
     }
-
-    // The fields this edit sets. Only these are written, merged against the
-    // row as it is at write time: a run settling meanwhile keeps its counters,
-    // and inputs an issue wakeup held meanwhile stay in the payload.
-    const updatedTask = await schedulerDb.mutateTask(taskId, (current) => {
-      const next: Partial<ScheduledTask> = {
-        ...(input.name !== undefined && { name: input.name }),
-        ...(input.description !== undefined && { description: input.description }),
-        ...(input.trigger && { trigger: normalizedTrigger }),
-        ...(input.payload && {
-          payload: normalizeConversationalTaskPayload(current.type, {
-            ...(current.payload || {}),
-            ...withoutScheduleProvenance(input.payload),
-          }),
-        }),
-        ...(input.config && {
-          config: {
-            ...current.config,
-            ...input.config,
-            ...normalizeMissedRunConfig(current.config, input.config),
-            maxMissedRuns: Math.max(
-              0,
-              input.config.maxMissedRuns ??
-                current.config.maxMissedRuns ??
-                DEFAULT_EXECUTION_CONFIG.maxMissedRuns ??
-                1
-            ),
-          },
-        }),
-        ...(input.notification && {
-          notification: { ...current.notification, ...input.notification },
-        }),
-        ...(input.status !== undefined && { status: input.status }),
-        ...(input.tags !== undefined && { tags: input.tags }),
-        // endAt: null clears the bound, undefined leaves it untouched
-        ...(input.endAt !== undefined && { endAt: input.endAt ?? undefined }),
-        // Same convention for the owning workspace: null un-binds the schedule
-        // (it belongs to every workspace again), undefined leaves it alone.
-        ...(input.projectId !== undefined && { projectId: input.projectId ?? undefined }),
-        ...(input.onSuccessTaskIds !== undefined && { onSuccessTaskIds: input.onSuccessTaskIds }),
-        ...(input.onFailureTaskIds !== undefined && { onFailureTaskIds: input.onFailureTaskIds }),
-        ...(options.source === "user" && { humanRevision: (current.humanRevision ?? 0) + 1 }),
-        updatedAt: now,
+    if (edits.config) {
+      if (
+        input.config?.missedRunPolicy !== undefined ||
+        input.config?.runMissedOnStartup !== undefined
+      ) {
+        Object.assign(edits.config, normalizeMissedRunConfig(task.config, input.config))
       }
-      Object.assign(next, authorizationAfterEdit(current, next, options.localAuthorization))
-      // Recalculate next run time if trigger changed
-      if (input.trigger) {
-        next.nextRunAt = this.calculateNextRunTime({ ...current, ...next }, { fromDate: now })
-      }
-      return next
-    })
-    if (!updatedTask) {
-      log.warn(`Task deleted while it was being updated: ${taskId}`)
-      return null
+      if (edits.config.maxMissedRuns !== undefined)
+        edits.config.maxMissedRuns = Math.max(0, edits.config.maxMissedRuns)
+    }
+    for (const key of Object.keys(edits) as (keyof ScheduledTask)[]) {
+      if (JSON.stringify(task[key]) === JSON.stringify(edits[key])) delete edits[key]
+    }
+    if (!isCurrent()) return null
+    const changedTiming = !!edits.trigger || "status" in edits || "endAt" in edits
+    const updatedTask = await this.editTaskTiming(
+      home,
+      task,
+      version,
+      changedTiming,
+      (current) => {
+        if (!matchesTaskPrecondition(current, options)) return null
+        if (!isCurrent() || !sameTaskDefinition(current, task)) return null
+        assertRunsHere("scheduled-task", current.owner)
+        const next = { ...edits }
+        if (current.type === "issue-wakeup" && next.payload)
+          next.payload = wakeupRule(next.payload, current.payload)
+        if (options.source === "user") next.humanRevision = (current.humanRevision ?? 0) + 1
+        Object.assign(next, authorizationAfterEdit(current, next, options.localAuthorization))
+        const updated = { ...current, ...next }
+        if (
+          !changedTiming &&
+          current.promotion &&
+          updated.config.catchupWindowMs !== current.config.catchupWindowMs
+        ) {
+          const conflict = promotionWindowConflict(updated)
+          if (conflict) throw SchedulerError.invalidTrigger(conflict, { taskId })
+        }
+        if (next.trigger && !keepsTaskCursor(current.trigger, next.trigger)) {
+          Object.assign(next, activationTiming(updated, now))
+        } else if (next.status === "active" && current.status === "paused") {
+          Object.assign(next, resumePlan({ ...updated, status: "paused" }, now))
+        }
+        return next
+      },
+      options.suspendForPlugin
+    )
+    if (!updatedTask || !isCurrent()) return updatedTask
+    options.onSaved?.(taskPrecondition(updatedTask))
+    const affectsExecution = !sameTaskDefinition(task, updatedTask)
+    if (affectsExecution) {
+      this.invalidateTaskLifecycle(taskId)
+      this.clearTaskRetries(taskId)
+      this.dropQueuedStarts(taskId)
     }
     void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(updatedTask), {
       ...input,
     })
-    if (version !== this.lifecycleVersion) return updatedTask
-    log.info(`Updated task: ${updatedTask.name} (${taskId})`)
-
-    // Reschedule
-    this.unscheduleTask(taskId)
-    if (updatedTask.status !== "active") {
-      this.clearTaskRetries(taskId)
-      this.dropQueuedStarts(taskId, {
-        reason: "user-cancelled",
-        message: `Not started: the task was set to ${updatedTask.status} before this buffered start ran`,
-      })
+    if (changedTiming) this.unscheduleTask(taskId)
+    else if (affectsExecution) {
+      const arm = this.armedSlots.get(taskId)
+      if (arm && arm.definitionRevision === task.definitionRevision)
+        arm.definitionRevision = updatedTask.definitionRevision
     }
-    if (updatedTask.status === "active") {
+    if (updatedTask.status !== "active" && affectsExecution) {
+      await this.notifyTimingLeader({ taskId })
+    } else if (
+      updatedTask.status === "active" &&
+      (changedTiming || "config" in edits || !this.armedTaskIds.has(taskId))
+    ) {
       await this.scheduleTask(updatedTask, version)
     }
-
     return updatedTask
   }
 
@@ -2795,87 +3940,143 @@ class TaskSchedulerImpl {
    */
   private async removeTask(
     taskId: string,
-    options: TaskDeleteOptions & { announce: boolean }
+    options: TaskDeleteOptions & { announce: boolean },
+    home = schedulerDb.pinned()
   ): Promise<boolean> {
-    const confirmStop = options.confirmStop || options.expectedRunStats !== undefined
-    const home = confirmStop ? schedulerDb.pinned() : schedulerDb
-    if (confirmStop) {
-      const version = this.lifecycleVersion
-      const taskVersion = this.getTaskLifecycleVersion(taskId)
-      // Reversible drain phase: block new starts and confirm all running/draining
-      // executions settle BEFORE irreversibly clearing retries/queues or deleting (W02).
-      try {
-        await this.drainTaskExecutions(
-          home,
-          taskId,
-          "task-deleted",
-          options.stopTimeoutMs ?? CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
-        )
-        // Preserve retries and queues until the database confirms the same
-        // counters the receiving machine durably recorded.
-        let deleted: boolean
-        try {
-          deleted = await this.finalizeTaskRemoval(
-            home,
-            taskId,
-            options.announce,
-            options.expectedRunStats
-          )
-        } catch (error) {
-          await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
-          throw error
-        }
-        this.invalidateTaskLifecycle(taskId)
-        this.clearTaskRetries(taskId)
-        this.dropQueuedStarts(taskId, "deleted")
-        return deleted
-      } finally {
-        this.stoppingTasks.delete(taskId)
-      }
-    }
-    this.invalidateTaskLifecycle(taskId)
-    this.unscheduleTask(taskId)
-    this.clearTaskRetries(taskId)
-    this.dropQueuedStarts(taskId, "deleted")
-    const running = this.runningByTask.get(taskId)
-    for (const executionId of running ? Array.from(running.keys()) : []) {
-      this.executionControllers.get(executionId)?.abort("task-deleted")
-    }
-    return this.finalizeTaskRemoval(home, taskId, options.announce)
-  }
-
-  private async finalizeTaskRemoval(
-    home: SchedulerDatabase,
-    taskId: string,
-    announce: boolean,
-    expectedRunStats?: TaskRunCounts
-  ): Promise<boolean> {
+    const version = this.lifecycleVersion
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
+    const current = () => home.isActive() && version === this.lifecycleVersion
+    const observed = this.observeTaskRuntime(taskId)
     const existing = await home.getTask(taskId)
-    const deleted = expectedRunStats
-      ? await home.deleteTask(taskId, expectedRunStats)
-      : await home.deleteTask(taskId)
-    if (deleted) {
-      if (announce) void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
-      log.info(`Deleted task: ${taskId}`)
-      if (existing?.promotion) {
-        // Best effort: an orphaned OS timer would keep waking the app for a
-        // task that no longer exists.
-        try {
-          const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
-          await port.deleteSystemTask(existing.promotion.systemTaskId)
-        } catch (err) {
-          log.warn(`Failed to remove the OS task for deleted task ${taskId}`, {
-            err: String(err),
-          })
-        }
+    if (!existing || !current() || !observed() || !matchesTaskPrecondition(existing, options))
+      return false
+    const stop: TaskDrain | undefined =
+      options.confirmStop || options.expectedRunStats !== undefined
+        ? { task: existing, reason: "task-deleted" }
+        : undefined
+    let mirrorRemoved = false
+    let deleted = false
+    try {
+      const drained =
+        stop &&
+        (await this.drainTaskExecutions(
+          stop,
+          options.stopTimeoutMs ?? CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
+        ))
+      if (version !== this.lifecycleVersion || !home.isActive()) return false
+      const latest = stop ? await home.getTask(taskId) : existing
+      if (!latest || !sameTaskDefinition(latest, existing)) return false
+      if (
+        !matchesTaskPrecondition(latest, options) &&
+        (!drained ||
+          latest.humanRevision !== existing.humanRevision ||
+          latest.nextRunAt?.getTime() !== existing.nextRunAt?.getTime() ||
+          JSON.stringify(latest.promotion) !== JSON.stringify(existing.promotion) ||
+          Object.keys(buildTaskEditPatch(existing, latest)).length > 0)
+      )
+        return false
+      const conditions = {
+        expectedUpdatedAt: latest.updatedAt.toISOString(),
+        expectedNextRunAt: options.expectedNextRunAt,
+        expectedTask: latest,
+        requireIdle: Boolean(stop),
+        onRetired: (executionId: string, admissionId: string) => {
+          if (!current()) return
+          const control = this.executionControllers.get(executionId)
+          if (control?.admissionId === admissionId) control.controller.abort("task-deleted")
+          else
+            this.requestPeerCancellation(taskId, executionId, {
+              admissionId,
+              reason: "task-deleted",
+            })
+        },
+        requireMissingAdapterId: options.requireMissingAdapterId,
+        expectedAdapterId: options.expectedAdapterId,
+      }
+      if (latest.promotion) {
+        assertRunsHere("scheduled-task", latest.owner)
+        mirrorRemoved = await this.removeTaskMirror(home, latest, version, {
+          expectedRunStats: options.expectedRunStats,
+          conditions,
+        })
+        if (!mirrorRemoved) return false
+      }
+      if (version !== this.lifecycleVersion || !home.isActive()) return false
+      const retiring = Array.from(
+        this.runningByTask.get(taskId)?.keys() ?? [],
+        (id) => this.executionControllers.get(id)?.controller
+      )
+      deleted = await home.deleteTask(taskId, options.expectedRunStats, conditions)
+      if (!deleted || !current()) return deleted
+      for (const controller of retiring) controller?.abort("task-deleted")
+      await this.reconcileRemovedTasks(home, [taskId], current)
+      if (!current()) return true
+      if (options.announce) void getPluginEventHooks().dispatchScheduledTaskDelete(taskId)
+      await this.notifyTimingLeader({ replacedIds: [taskId] })
+      return true
+    } finally {
+      if (stop) this.releaseDrain(stop)
+      if (!deleted && home.isActive()) {
+        if (mirrorRemoved) await this.restoreLocalTimer(home, existing, version, "removed")
+        else if (stop && version === this.lifecycleVersion)
+          await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
       }
     }
-    return deleted
   }
 
-  // ── OS promotion (desktop only) ─────────────────────────────────────────
+  private observeTaskLifecycle(
+    id: string,
+    home: SchedulerDatabase,
+    version = this.lifecycleVersion,
+    taskVersion = this.getTaskLifecycleVersion(id)
+  ) {
+    return () =>
+      home.isActive() &&
+      version === this.lifecycleVersion &&
+      taskVersion === this.getTaskLifecycleVersion(id)
+  }
 
-  /** Test / host seam for the OS scheduler port. */
+  private observeTaskRuntime(id: string) {
+    const version = this.getTaskLifecycleVersion(id)
+    const arm = this.armedSlots.get(id)
+    const running = this.runningByTask.get(id)
+    const starts = running && new Set(running.values())
+    return () => {
+      if (this.getTaskLifecycleVersion(id) !== version || this.armedSlots.get(id) !== arm)
+        return false
+      for (const run of this.runningByTask.get(id)?.values() ?? [])
+        if (!starts?.has(run)) return false
+      return true
+    }
+  }
+
+  private async reconcileRemovedTasks(
+    home: SchedulerDatabase,
+    ids: string[],
+    current: () => boolean
+  ): Promise<void> {
+    // A stable id may already belong to another task when a commit or a peer message arrives.
+    const observed = ids.map((id) => this.observeTaskRuntime(id))
+    const revisions = await home.getTaskRevisions(ids)
+    if (!current()) return
+    for (const [index, id] of ids.entries()) {
+      if (!observed[index]()) continue
+      const revision = revisions.get(id)
+      if (revision !== undefined) {
+        const arm = this.armedSlots.get(id)
+        if (arm && (arm.definitionRevision ?? null) !== revision) this.unscheduleTask(id)
+        this.retireSupersededStarts({ id, definitionRevision: revision ?? undefined })
+        continue
+      }
+      this.mirrorWatches.delete(id)
+      this.invalidateTaskLifecycle(id)
+      this.unscheduleTask(id)
+      this.clearTaskRetries(id)
+      this.dropQueuedStarts(id)
+    }
+  }
+
+  private readonly mirrorWatches = new Map<string, symbol>()
   private systemSchedulerPort: PromotionSystemSchedulerPort | null = null
 
   setSystemSchedulerPort(port: PromotionSystemSchedulerPort | null): void {
@@ -2890,22 +4091,74 @@ class TaskSchedulerImpl {
    */
   async promoteTask(
     taskId: string,
-    options: { platform?: SystemSchedulerPlatform; confirmed?: boolean; token?: string } = {}
+    options: {
+      platform?: SystemSchedulerPlatform
+      confirmed?: boolean
+      token?: string
+      isCurrentHost?: () => boolean
+      expectedTask?: ScheduledTask
+    } = {}
   ): Promise<PromoteTaskResult> {
     const version = this.lifecycleVersion
+    const home = schedulerDb.pinned()
     const taskVersion = this.getTaskLifecycleVersion(taskId)
     const isCurrent = () =>
-      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(taskId)
-    const task = await schedulerDb.getTask(taskId)
-    if (!isCurrent()) return { status: "error", reason: "Task changed during OS promotion" }
+      options.isCurrentHost?.() !== false &&
+      home.isActive() &&
+      version === this.lifecycleVersion &&
+      taskVersion === this.getTaskLifecycleVersion(taskId)
+    let task = await home.getTask(taskId)
+    if (
+      !isCurrent() ||
+      (task && options.expectedTask && !sameTaskRevision(task, options.expectedTask))
+    )
+      return { status: "error", reason: "Task changed during OS promotion" }
     if (!task) return { status: "error", reason: `Task not found: ${taskId}` }
     if (isOwnedElsewhere(task.owner)) {
       return { status: "error", reason: `This task runs on ${task.owner.hostLabel}` }
     }
-    if (task.promotion) {
-      return { status: "promoted", task, systemTaskId: task.promotion.systemTaskId }
-    }
     const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+    if (task.promotion) {
+      try {
+        const mirror = await port.getSystemTask?.(task.promotion.systemTaskId)
+        if (!isCurrent()) return { status: "error", reason: "Task changed during OS promotion" }
+        if (canKeepMirror(taskId, task.promotion, mirror)) {
+          if (mirror) {
+            const live = await home.getTask(taskId)
+            if (
+              !live ||
+              !isCurrent() ||
+              !sameTaskRevision(live, task) ||
+              !sameMirrorIdentity(live.promotion, task.promotion)
+            )
+              return { status: "error", reason: "Task changed during OS promotion" }
+            if (live.status === "active" && (await this.expireDueTask(home, live, new Date())))
+              return { status: "not_promotable", reason: "The schedule has expired" }
+            const synced = await this.reconcileOsTaskState(home, live, mirror)
+            const updated = await home.getTask(taskId)
+            if (
+              !synced ||
+              !isCurrent() ||
+              !updated ||
+              !sameMirrorIdentity(updated.promotion, task.promotion)
+            )
+              return {
+                status: "error",
+                reason: updated?.promotion?.syncError ?? "The OS registration changed",
+              }
+            return { status: "promoted", task: updated, systemTaskId: task.promotion.systemTaskId }
+          }
+          if (task.promotion.syncError) return { status: "error", reason: task.promotion.syncError }
+          return { status: "promoted", task, systemTaskId: task.promotion.systemTaskId }
+        }
+        task = await this.restoreLocalTimer(home, task, version, "observed")
+        if (mirror) return { status: "error", reason: "The OS registration changed" }
+        if (!task || !isCurrent())
+          return { status: "error", reason: "Task changed during OS promotion" }
+      } catch (error) {
+        return { status: "error", reason: String(error) }
+      }
+    }
     let capabilities: { available: boolean; backend: string; supported_actions?: string[] }
     try {
       capabilities = await port.getSchedulerCapabilities()
@@ -2928,7 +4181,8 @@ class TaskSchedulerImpl {
       }
     }
     if (!isCurrent()) return { status: "error", reason: "Task changed during OS promotion" }
-    const mapped = promoteToSystemTask(task, options.platform, { token: options.token })
+    const platform = options.platform ?? detectSystemSchedulerPlatform(capabilities.backend)
+    const mapped = promoteToSystemTask(task, platform, { token: options.token })
     if (!mapped.promotable || !mapped.input || !mapped.token) {
       return { status: "not_promotable", reason: mapped.reason ?? "Task cannot be promoted." }
     }
@@ -2951,145 +4205,325 @@ class TaskSchedulerImpl {
     }
     const promotion = {
       systemTaskId: response.task.id,
+      registrationRevision: response.task.registration_revision,
+      registrationIdentity: response.task.registration_identity,
       token: mapped.token,
-      promotedAt: new Date(),
       backend: capabilities.backend,
     }
-    let promoted: ScheduledTask | null
     try {
-      promoted = await schedulerDb.setTaskPromotion(
-        taskId,
-        promotion,
-        (current) =>
-          isCurrent() &&
-          !current.promotion &&
-          current.status === task.status &&
-          current.updatedAt.getTime() === task.updatedAt.getTime()
-      )
-    } catch {
-      try {
-        await this.rollbackOsPromotion(taskId, promotion, port)
-      } catch {
-        return {
-          status: "error",
-          reason: `Promotion persistence failed; remove orphan OS task ${promotion.systemTaskId}`,
-        }
-      }
-      return { status: "error", reason: "Promotion persistence failed; OS task removed" }
+      const promoted = await this.commitPromotion(home, taskId, promotion, task, isCurrent)
+      if (!promoted)
+        return { status: "error", reason: "Task changed during OS promotion; OS task removed" }
+      return { status: "promoted", task: promoted, systemTaskId: response.task.id }
+    } catch (error) {
+      return { status: "error", reason: error instanceof Error ? error.message : String(error) }
     }
-    if (!promoted || !isCurrent()) {
-      try {
-        await this.rollbackOsPromotion(taskId, promotion, port)
-      } catch {
-        return {
-          status: "error",
-          reason: `Task changed; remove orphan OS task ${promotion.systemTaskId}`,
-        }
-      }
-      return { status: "error", reason: "Task changed during OS promotion; OS task removed" }
-    }
-    // The OS timer owns the cadence from here on.
-    this.unscheduleTask(taskId)
-    log.info(`Promoted task ${task.name} (${taskId}) to the OS scheduler as ${response.task.id}`)
-    return { status: "promoted", task: promoted, systemTaskId: response.task.id }
   }
 
-  /**
-   * Record a promotion whose OS task was created out-of-band (after the user
-   * confirmed an elevation prompt via `useSystemScheduler`). Same effect as a
-   * successful `promoteTask`.
-   */
   async recordPromotion(
     taskId: string,
-    promotion: { systemTaskId: string; token: string; backend?: string }
+    promotion: PromotionReceipt,
+    expectedTask?: ScheduledTask,
+    isCurrentHost: () => boolean = () => true
   ): Promise<ScheduledTask | null> {
+    const home = schedulerDb.pinned()
     const version = this.lifecycleVersion
     const taskVersion = this.getTaskLifecycleVersion(taskId)
-    const isCurrent = () =>
-      version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(taskId)
-    const task = await schedulerDb.getTask(taskId)
-    if (!task) return null
-    const record = { ...promotion, promotedAt: new Date() }
-    let promoted: ScheduledTask | null
-    try {
-      promoted = await schedulerDb.setTaskPromotion(
-        taskId,
-        record,
-        (current) =>
-          isCurrent() &&
-          !current.promotion &&
-          current.status === task.status &&
-          current.updatedAt.getTime() === task.updatedAt.getTime()
-      )
-    } catch (error) {
-      const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
-      await this.rollbackOsPromotion(taskId, record, port)
-      throw error
-    }
-    if (!promoted || !isCurrent()) {
-      const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
-      await this.rollbackOsPromotion(taskId, record, port)
-      return null
-    }
-    this.unscheduleTask(taskId)
-    return promoted
+    return this.commitPromotion(
+      home,
+      taskId,
+      promotion,
+      expectedTask,
+      () =>
+        isCurrentHost() &&
+        home.isActive() &&
+        version === this.lifecycleVersion &&
+        taskVersion === this.getTaskLifecycleVersion(taskId)
+    )
   }
 
-  private async rollbackOsPromotion(
+  private async commitPromotion(
+    home: SchedulerDatabase,
     taskId: string,
-    promotion: NonNullable<ScheduledTask["promotion"]>,
-    port: PromotionSystemSchedulerPort
-  ): Promise<void> {
+    { registrationRevision, ...promotion }: PromotionReceipt,
+    expectedTask: ScheduledTask | undefined,
+    isCurrent: () => boolean
+  ): Promise<ScheduledTask | null> {
+    let promoted: ScheduledTask | null = null
     let failure: unknown
     try {
-      if (!(await port.deleteSystemTask(promotion.systemTaskId)))
-        throw new Error("OS task removal refused")
+      const task = isCurrent() ? await home.getTask(taskId) : null
+      if (task && sameMirrorIdentity(task.promotion, promotion) && isCurrent()) return task
+      if (
+        task &&
+        !task.promotion &&
+        !isOwnedElsewhere(task.owner) &&
+        isCurrent() &&
+        (!expectedTask || sameTaskRevision(task, expectedTask))
+      ) {
+        const enabled = task.status === "active"
+        promoted = await home.setTaskPromotion(
+          taskId,
+          {
+            ...promotion,
+            promotedAt: new Date(),
+            desiredEnabled: enabled,
+            confirmedEnabled: enabled,
+          },
+          (current) =>
+            isCurrent() &&
+            !current.promotion &&
+            current.status === task.status &&
+            sameTaskRevision(current, task)
+        )
+      }
     } catch (error) {
       failure = error
     }
-    try {
-      await schedulerDb.setTaskPromotion(
-        taskId,
-        undefined,
-        (current) =>
-          current.promotion?.systemTaskId === promotion.systemTaskId &&
-          current.promotion?.token === promotion.token
-      )
-    } catch (error) {
-      failure ??= error
+    if (promoted && isCurrent()) {
+      this.mirrorWatches.set(taskId, Symbol())
+      this.unscheduleTask(taskId)
+      await this.notifyTimingLeader({ taskId })
+      return promoted
     }
-    if (failure) throw failure
-  }
-
-  /**
-   * Remove the OS task and hand the cadence back to the app scheduler.
-   * Missing OS tasks (already deleted by the user in the OS UI) are tolerated.
-   */
-  async unpromoteTask(taskId: string): Promise<ScheduledTask | null> {
-    const task = await schedulerDb.getTask(taskId)
-    if (!task) return null
-    if (!task.promotion) return task
-    const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
     try {
-      await port.deleteSystemTask(task.promotion.systemTaskId)
-    } catch (err) {
-      log.warn(`OS task ${task.promotion.systemTaskId} could not be deleted while un-promoting`, {
-        err: String(err),
+      const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+      const observed = await port.getSystemTask?.(promotion.systemTaskId)
+      if (
+        observed !== null &&
+        matchesMirrorRegistration(taskId, promotion, observed, registrationRevision)
+      )
+        await this.removeOsMirror(promotion.systemTaskId, port, observed?.registration_revision)
+      if (promoted) await this.restoreLocalTimer(home, promoted, this.lifecycleVersion, "removed")
+    } catch (error) {
+      throw new Error(`Promotion failed; remove orphan OS task ${promotion.systemTaskId}`, {
+        cause: error,
       })
     }
-    const now = new Date()
-    const restored = await schedulerDb.mutateTask(taskId, (current) => ({
-      promotion: undefined,
-      nextRunAt:
-        current.status === "active"
-          ? this.calculateNextRunTime(current, { fromDate: now })
-          : undefined,
-      updatedAt: now,
-    }))
-    if (!restored) return null
-    if (restored.status === "active") await this.scheduleTask(restored)
-    log.info(`Un-promoted task ${task.name} (${taskId}); app scheduler owns it again`)
+    if (failure)
+      throw new Error("Promotion persistence failed; OS task removed", { cause: failure })
+    return null
+  }
+
+  private async removeTaskMirror(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    version: number,
+    {
+      expectedRunStats,
+      conditions,
+      expectedRegistrationRevision,
+      isCurrentHost,
+    }: ReviewedRegistration & {
+      expectedRunStats?: TaskRunCounts
+      conditions?: TaskDeletionConditions
+      isCurrentHost?: () => boolean
+    } = {}
+  ): Promise<boolean> {
+    const mirror = task.promotion
+    if (!mirror) return false
+    const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+    const observed = await port.getSystemTask?.(mirror.systemTaskId)
+    if (
+      observed === null
+        ? expectedRegistrationRevision !== undefined
+        : !matchesMirrorRegistration(task.id, mirror, observed, expectedRegistrationRevision)
+    )
+      return false
+    const accepted = await home.canRemoveTaskMirror(task, expectedRunStats, conditions)
+    if (
+      !accepted ||
+      !home.isActive() ||
+      this.lifecycleVersion !== version ||
+      isCurrentHost?.() === false
+    )
+      return false
+    if (observed !== null)
+      await this.removeOsMirror(mirror.systemTaskId, port, observed?.registration_revision)
+    return true
+  }
+
+  private async removeOsMirror(
+    id: string,
+    port: PromotionSystemSchedulerPort,
+    revision?: string
+  ): Promise<void> {
+    try {
+      if (await port.deleteSystemTask(id, ...(revision === undefined ? [] : [revision]))) return
+      throw new Error("The operating system did not remove the task")
+    } catch (error) {
+      if ((await port.getSystemTask?.(id)) !== null) throw error
+    }
+  }
+
+  private async editTaskTiming(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    version: number,
+    changesTiming: boolean,
+    edit: (current: ScheduledTask) => Partial<ScheduledTask> | null,
+    suspendForPlugin?: true
+  ): Promise<ScheduledTask | null> {
+    const intent = { suspendForPlugin }
+    if (!changesTiming) return home.mutateTask(task.id, edit, intent)
+    const mirror = task.promotion
+    if (mirror && !(await this.removeTaskMirror(home, task, version))) return null
+    let updated: ScheduledTask | null = null
+    try {
+      updated = await home.mutateTask(
+        task.id,
+        (current) => {
+          if (
+            !home.isActive() ||
+            version !== this.lifecycleVersion ||
+            !sameTaskDefinition(current, task) ||
+            (mirror ? !sameMirrorIdentity(current.promotion, mirror) : current.promotion)
+          )
+            return null
+          const patch = edit(current)
+          return mirror && patch ? { ...patch, promotion: undefined } : patch
+        },
+        intent
+      )
+      if (updated && mirror) this.mirrorWatches.delete(task.id)
+      return updated
+    } finally {
+      if (mirror && !updated) await this.restoreLocalTimer(home, task, version, "removed")
+    }
+  }
+
+  private async restoreLocalTimer(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    version: number,
+    reason: "observed" | "removed"
+  ): Promise<ScheduledTask | null> {
+    const mirror = task.promotion
+    if (!mirror) return task
+    const restored = await home.mutateTask(task.id, (current) => {
+      const matches =
+        reason === "observed"
+          ? sameMirrorIntent(current, task)
+          : sameMirrorIdentity(current.promotion, mirror)
+      if (!matches) return null
+      if (current.status === "paused" && current.promotion?.desiredEnabled) {
+        return { ...resumePlan(current, new Date()), promotion: undefined }
+      }
+      return {
+        promotion: undefined,
+        nextRunAt:
+          current.nextRunAt ??
+          (current.status === "active"
+            ? (current.trigger.nextRunOverride?.runAt ??
+              this.calculateNextRunTime(current, { fromDate: new Date() }))
+            : undefined),
+      }
+    })
+    if (restored && home.isActive() && version === this.lifecycleVersion) {
+      this.mirrorWatches.delete(task.id)
+      if (restored.status === "active") await this.armStoredTask(restored, version)
+    }
     return restored
+  }
+
+  async unpromoteTask(
+    taskId: string,
+    condition?: TaskPrecondition & ReviewedRegistration,
+    isCurrentHost: () => boolean = () => true
+  ): Promise<ScheduledTask | null> {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const task = await home.getTask(taskId)
+    if (!task || version !== this.lifecycleVersion || !home.isActive()) return null
+    if (condition && !matchesTaskPrecondition(task, condition)) return null
+    if (!task.promotion) return condition ? null : task
+    assertRunsHere("scheduled-task", task.owner)
+    if (
+      !(await this.removeTaskMirror(home, task, version, {
+        expectedRegistrationRevision: condition?.expectedRegistrationRevision,
+        isCurrentHost,
+      }))
+    )
+      return null
+    return this.restoreLocalTimer(home, task, version, "removed")
+  }
+
+  private async reconcileOsTaskState(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    observed: MirrorRegistration
+  ): Promise<boolean> {
+    const mirror = task.promotion!
+    if (mirror.pendingRegistrationRevision !== undefined && !observed.registration_revision)
+      return false
+    const pendingResume = task.status === "paused" && mirror.desiredEnabled === true
+    const enabled =
+      task.status === "active" ||
+      (pendingResume && resumePlan(task, new Date())?.status === "active")
+    if (enabled !== (observed.status !== "disabled")) {
+      if (
+        mirror.pendingRegistrationRevision !== undefined &&
+        mirror.pendingRegistrationRevision !== observed.registration_revision
+      )
+        return false
+      return this.syncPromotedOsTaskEnabled(task, enabled, home, observed)
+    }
+    if (
+      pendingResume ||
+      mirror.syncError ||
+      mirror.confirmedEnabled !== enabled ||
+      mirror.desiredEnabled !== enabled
+    )
+      return this.recordOsTaskState(home, task, enabled)
+    return true
+  }
+
+  private async reconcileOsMirrors(version: number): Promise<void> {
+    if (!this.mirrorWatches.size) return
+    const home = schedulerDb.pinned()
+    const watches = [...this.mirrorWatches]
+    let tasks: Map<string, ScheduledTask>
+    let port: PromotionSystemSchedulerPort
+    try {
+      tasks = await home.getTasksByIds(watches.map(([id]) => id))
+      port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+    } catch (error) {
+      log.error("Cannot read OS mirror state", error)
+      return
+    }
+    if (version !== this.lifecycleVersion || !home.isActive()) return
+    let registrations: Map<string, MirrorRegistration> | undefined
+    if (port.listSystemTasks) {
+      try {
+        registrations = new Map(
+          (await port.listSystemTasks()).map((row) => [normalizedSystemTaskId(row.id), row])
+        )
+      } catch (error) {
+        log.error("Cannot reconcile OS registrations", error)
+      }
+    }
+    for (const [id, watch] of watches) {
+      if (version !== this.lifecycleVersion || !home.isActive()) return
+      if (this.mirrorWatches.get(id) !== watch) continue
+      try {
+        const task = tasks.get(id)
+        if (!task?.promotion || !this.isTimingAuthorityFor(task)) {
+          this.mirrorWatches.delete(id)
+          continue
+        }
+        if (task.status === "active" && (await this.expireDueTask(home, task, new Date()))) continue
+        const mirror = task.promotion
+        const observed =
+          registrations?.get(normalizedSystemTaskId(mirror.systemTaskId)) ??
+          (await port.getSystemTask?.(mirror.systemTaskId))
+        if (version !== this.lifecycleVersion || !home.isActive()) return
+        if (!canKeepMirror(task.id, mirror, observed)) {
+          await this.restoreLocalTimer(home, task, version, "observed")
+        } else if (observed) await this.reconcileOsTaskState(home, task, observed)
+      } catch (error) {
+        log.error(`Unable to reconcile OS schedule for ${id}`, error)
+      }
+    }
   }
 
   /**
@@ -3099,48 +4533,111 @@ class TaskSchedulerImpl {
    * then only navigates.
    */
   async runPromotedTask(taskId: string, token: string | undefined): Promise<TaskExecution | null> {
-    const version = this.lifecycleVersion
-    const taskVersion = this.getTaskLifecycleVersion(taskId)
-    const task = await schedulerDb.getTask(taskId)
-    if (version !== this.lifecycleVersion || taskVersion !== this.getTaskLifecycleVersion(taskId))
-      return null
-    if (!task?.promotion) return null
-    if (!promotionTokenMatches(task.promotion.token, token)) {
-      log.warn(`Rejected promoted-task wake for ${taskId}: token mismatch`)
-      return null
-    }
-    if (task.status !== "active") {
-      log.info(`Ignored promoted-task wake for ${taskId}: task is ${task.status}`)
-      return null
-    }
-    // The OS timer fired for a slot; name the run after that slot, not the
-    // moment the wake reached us (ADR-0224). A wake late by hours, or a
-    // second wake for the same slot, still belongs to the same occurrence.
-    // Promotion retains the canonical head even though the app timer is
-    // disarmed. Older one-shot rows lost it; their trigger is authoritative.
-    const now = new Date()
-    const head = task.trigger.type === "once" ? task.trigger.runAt : task.nextRunAt
-    if (head && head.getTime() > now.getTime()) return null
-    const slot = latestElapsedSlot({
-      nextRunAt: head,
-      now,
-      next: (after) => this.getNextRunAfter(task.trigger, after),
-    })
-    return this.executeTask(task, 0, { triggerSource: "schedule", scheduledFor: slot ?? now })
+    return (
+      (await this.answerDueSlot(taskId, undefined, undefined, this.lifecycleVersion, { token })) ??
+      null
+    )
   }
 
-  /**
-   * Get a task by ID
-   */
+  /** Get task by ID. */
   async getTask(taskId: string): Promise<ScheduledTask | null> {
     return schedulerDb.getTask(taskId)
+  }
+
+  private deferPluginStart(task: ScheduledTask, wake?: PluginTaskWake): boolean {
+    if (task.type !== "plugin" || typeof task.payload?.pluginId !== "string") return false
+    const pluginId = task.payload.pluginId
+    if (deferPluginTask(pluginId, task.id, wake)) return true
+    if (!isPluginRuntimeStarting()) return false
+    const tasks =
+      this.pluginBootTasks.get(pluginId) ?? new Map<string, PluginTaskWake | undefined>()
+    tasks.set(task.id, wake ?? tasks.get(task.id))
+    this.pluginBootTasks.set(pluginId, tasks)
+    if (!this.stopWaitingForPlugins) {
+      const pass = this.schedulingPass(this.lifecycleVersion)
+      this.stopWaitingForPlugins = subscribePluginRuntimeReady(() => {
+        this.stopWaitingForPlugins?.()
+        this.stopWaitingForPlugins = undefined
+        const held = [...this.pluginBootTasks]
+        this.pluginBootTasks.clear()
+        if (!pass.current()) return
+        for (const [id, pending] of held) void this.releasePluginTasks(id, pending)
+      })
+    }
+    return true
+  }
+
+  async releasePluginTasks(
+    pluginId: string,
+    missed: ReadonlyMap<string, PluginTaskWake | undefined>
+  ): Promise<void> {
+    const pass = this.schedulingPass(this.lifecycleVersion)
+    for (const [taskId, wake] of missed) {
+      if (!pass.current()) return
+      try {
+        const [row] = await pass.home.listTasksWithPendingStarts(taskId)
+        const task = row?.task ?? (await pass.home.getTask(taskId))
+        if (!pass.current()) return
+        if (
+          task?.type !== "plugin" ||
+          task.payload?.pluginId !== pluginId ||
+          isOwnedElsewhere(task.owner) ||
+          !this.isTimingAuthorityFor(task) ||
+          this.deferPluginStart(task, wake)
+        )
+          continue
+        const active = task.status === "active"
+        if (active && wake) this.replayHeldWake(wake, pass.version)
+        if (this.heldStartTasks.has(taskId)) continue
+        if (row) {
+          const releasing = row.pending
+            .filter((start) => start.kind !== "follow")
+            .map((start) => this.executionReleases.get(start.executionId))
+            .filter((release) => release !== undefined)
+          if (releasing.length) {
+            void Promise.all(releasing).then(() => {
+              if (pass.current())
+                void this.releasePluginTasks(pluginId, new Map([[taskId, undefined]]))
+            })
+            continue
+          }
+          for (const start of row.pending) {
+            if (active && start.kind === "slot" && !this.ownsStart(start.executionId, task.id))
+              await this.recoverClaimedSlot(task, start, pass)
+          }
+          await this.recoverQueuedStarts(task, row.pending, pass)
+        }
+        if (!pass.current()) return
+        if ((active && this.retryChains.has(taskId)) || this.queues.has(taskId))
+          this.drainQueuedStart(taskId)
+        if (active && task.nextRunAt && !this.armedTaskIds.has(taskId))
+          await this.armStoredTask(task, pass.version)
+      } catch (error) {
+        if (!pass.current()) return
+        this.pendingStartsRecovered = false
+        if (!this.failedAlarms.has(taskId)) this.failedAlarms.set(taskId, undefined)
+        log.error(`Could not resume scheduled plugin task ${taskId}`, error)
+      }
+    }
+  }
+
+  async setPluginScheduleRegistration(
+    registrationId: string,
+    tasks: ScheduledTask[] | ScheduleRegistrationUpdate
+  ): Promise<void> {
+    return schedulerDb.pinned().setPluginScheduleRegistration(registrationId, tasks)
   }
 
   /**
    * Get all tasks
    */
-  async getAllTasks(): Promise<ScheduledTask[]> {
-    return schedulerDb.getAllTasks()
+  async getAllTasks(
+    type?: ScheduledTask["type"],
+    options?: { includePluginSuspension?: boolean; includePluginRegistration?: boolean }
+  ): Promise<ScheduledTask[]> {
+    return type === undefined
+      ? schedulerDb.getAllTasks()
+      : schedulerDb.getTasksByType(type, options)
   }
 
   /** Compensate a failed admission without disarming an accepted execution. */
@@ -3150,92 +4647,257 @@ class TaskSchedulerImpl {
     return this.pauseTask(taskId)
   }
 
-  /**
-   * Pause a task
-   */
-  async pauseTask(taskId: string): Promise<boolean> {
-    // Invalidate first: a running execution can settle while the database read
-    // below is pending, and must not recreate a retry after pause has begun.
+  private async reviewedMirror(
+    task: ScheduledTask | null,
+    expectedRevision: string
+  ): Promise<MirrorRegistration | null> {
+    if (!task?.promotion) return null
+    const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+    const registration = await port.getSystemTask?.(task.promotion.systemTaskId)
+    return registration &&
+      matchesMirrorRegistration(task.id, task.promotion, registration, expectedRevision)
+      ? registration
+      : null
+  }
+
+  async pauseTask(
+    taskId: string,
+    condition?: Partial<TaskPrecondition> &
+      ReviewedRegistration & {
+        expectedUpdatedAt: string
+        disabledAdapterId?: string
+        removedConversationKey?: string
+        suspendForPlugin?: boolean
+        pauseTerminal?: Required<Pick<ScheduledTask, "lastTerminalReason" | "lastTerminalAt">>
+        onPaused?: (revision: string, stamp: TaskPrecondition) => void
+      }
+  ): Promise<boolean> {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const reviewed =
+      condition?.expectedRegistrationRevision === undefined
+        ? undefined
+        : await this.reviewedMirror(
+            await home.getTask(taskId),
+            condition.expectedRegistrationRevision
+          )
+    if (reviewed === null || !home.isActive() || version !== this.lifecycleVersion) return false
+    let previous: ScheduledTask | undefined
+    const task = await home.mutateTask(
+      taskId,
+      (current) => {
+        if (version !== this.lifecycleVersion || !home.isActive()) return null
+        if (condition && !matchesTaskPrecondition(current, condition)) return null
+        previous = current
+        const patch = pausePlan(current)
+        if (patch && condition?.removedConversationKey !== undefined) {
+          const removed = removedChatPause(current, condition.removedConversationKey)
+          if (!removed) return null
+          Object.assign(patch, removed)
+        }
+        if (patch && condition?.pauseTerminal) {
+          patch.lastTerminalReason = condition.pauseTerminal.lastTerminalReason
+          patch.lastTerminalAt = condition.pauseTerminal.lastTerminalAt
+        }
+        if (patch && condition?.disabledAdapterId !== undefined)
+          patch.tags = [...new Set([...(current.tags ?? []), ADAPTER_DISABLED_PRESENCE_TAG])]
+        if (patch && current.promotion)
+          patch.promotion = {
+            ...current.promotion,
+            desiredEnabled: false,
+            pendingRegistrationRevision: reviewed?.registration_revision,
+          }
+        return patch
+      },
+      condition
+    )
+    if (!task || !previous || version !== this.lifecycleVersion || !home.isActive()) return false
     this.invalidateTaskLifecycle(taskId)
     this.unscheduleTask(taskId)
     this.clearTaskRetries(taskId)
-    this.dropQueuedStarts(taskId, {
-      reason: "user-cancelled",
-      message: "Not started: the task was paused before this buffered start ran",
-    })
-    let previous: ScheduledTask | undefined
-    const task = await schedulerDb.mutateTask(taskId, (current) => {
-      previous = current
-      // A placeholder stays `disabled`: pausing it would let `resumeTask` reach
-      // it later through the paused branch.
-      if (isOwnedElsewhere(current.owner)) return null
-      if (isRetiredMaintenanceTask(current)) return null
-      return { status: "paused" }
-    })
-    if (!task || !previous) return false
+    this.dropQueuedStarts(taskId)
     if (previous.status !== "paused") void getPluginEventHooks().dispatchScheduledTaskPause(taskId)
     log.info(`Paused task: ${task.name} (${taskId})`)
     // Mirror the pause onto the OS timer so a promoted task stops waking the app.
-    if (task.promotion) await this.syncPromotedOsTaskEnabled(task, false)
-    return true
+    condition?.onPaused?.(task.definitionRevision!, taskPrecondition(task))
+    const confirmed =
+      !task.promotion || (await this.syncPromotedOsTaskEnabled(task, false, home, reviewed))
+    await this.notifyTimingLeader({ taskId })
+    return confirmed
   }
 
-  /** Best-effort enable/disable of the OS task behind a promoted app task. */
-  private async syncPromotedOsTaskEnabled(task: ScheduledTask, enabled: boolean): Promise<void> {
-    if (!task.promotion) return
+  private async syncPromotedOsTaskEnabled(
+    task: ScheduledTask,
+    enabled: boolean,
+    home = schedulerDb.pinned(),
+    reviewed?: MirrorRegistration
+  ): Promise<boolean> {
+    const mirror = task.promotion
+    if (!mirror) return true
+    if (!home.isActive()) return false
+    this.mirrorWatches.set(task.id, Symbol())
+    const lock = JSON.stringify([
+      "scheduler-mirror",
+      home.accountScope,
+      normalizedSystemTaskId(mirror.systemTaskId),
+    ])
+    let error: string | undefined
     try {
-      const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
-      if (enabled) await port.enableSystemTask(task.promotion.systemTaskId)
-      else await port.disableSystemTask(task.promotion.systemTaskId)
-    } catch (err) {
-      log.warn(`Failed to ${enabled ? "enable" : "disable"} the OS task for ${task.id}`, {
-        err: String(err),
-      })
+      const applied = await withNamedLock(
+        lock,
+        async (assertHeld) => {
+          const port = this.systemSchedulerPort ?? (await loadNativeSystemScheduler())
+          const observed = reviewed ?? (await port.getSystemTask?.(mirror.systemTaskId))
+          const current = await home.getTask(task.id)
+          if (!current || !home.isActive() || !sameMirrorIntent(current, task)) return null
+          if (
+            observed === null ||
+            !matchesMirrorRegistration(
+              task.id,
+              mirror,
+              observed,
+              mirror.pendingRegistrationRevision
+            )
+          )
+            return "The OS registration changed"
+          const revision = observed?.registration_revision
+          const args: [string, string?] =
+            revision === undefined ? [mirror.systemTaskId] : [mirror.systemTaskId, revision]
+          assertHeld()
+          const ok = enabled
+            ? await port.enableSystemTask(...args)
+            : await port.disableSystemTask(...args)
+          if (!ok)
+            return enabled
+              ? "OS scheduler did not enable the task"
+              : "OS scheduler did not disable the task"
+        },
+        schedulerLockOptions("mirror", lock)
+      )
+      if (applied === null) return false
+      error = applied
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause)
     }
+    if (!home.isActive()) return false
+    if (error) log.error(`OS task ${task.id} change failed`, error)
+    return this.recordOsTaskState(home, task, enabled, error)
   }
 
-  /**
-   * Resume a task
-   */
+  private async recordOsTaskState(
+    home: SchedulerDatabase,
+    task: ScheduledTask,
+    enabled: boolean,
+    syncError?: string
+  ): Promise<boolean> {
+    const mirror = task.promotion!
+    const updated = await home.mutateTask(task.id, (current) => {
+      if (!home.isActive() || !sameMirrorIntent(current, task)) return null
+      const resume =
+        current.status === "paused" && mirror.desiredEnabled === true
+          ? resumePlan(current, new Date())
+          : undefined
+      const transition =
+        resume?.status === "expired" || (enabled && !syncError) ? resume : undefined
+      const promotion = {
+        ...current.promotion!,
+        desiredEnabled: transition?.status === "expired" ? false : enabled,
+        confirmedEnabled: syncError ? current.promotion?.confirmedEnabled : enabled,
+        pendingRegistrationRevision: syncError ? mirror.pendingRegistrationRevision : undefined,
+        syncError,
+      }
+      return { ...transition, promotion }
+    })
+    return !!updated && !syncError && (updated.status === "active") === enabled
+  }
+
   async resumeTask(
     taskId: string,
+    condition?: Partial<TaskPrecondition> &
+      ReviewedRegistration & {
+        expectedDefinitionRevision: string | null
+        onResumed?: (stamp: TaskPrecondition) => void
+        onPluginSuspended?: (stamp: TaskPrecondition) => void
+        onExpired?: (stamp: TaskPrecondition) => void
+      },
     options: Pick<UpdateTaskOptions, "localAuthorization"> = {}
   ): Promise<boolean> {
-    const task = await schedulerDb.getTask(taskId)
-    if (!task) return false
-    assertRunsHere("scheduled-task", task.owner)
-    if (task.status !== "paused") return false
-    if (isRetiredMaintenanceTask(task)) return false
-    if (isDeprecatedTaskType(task.type)) {
-      throw SchedulerError.deprecatedTaskType(task.type)
+    const pass = this.schedulingPass(this.lifecycleVersion)
+    const { home, current } = pass
+    let paused = await home.getTask(taskId)
+    if (!paused || !current() || (condition && !matchesTaskPrecondition(paused, condition)))
+      return false
+    if (options.localAuthorization && paused.status === "paused" && !paused.authorizedBy) {
+      // Before it is armed, so a run due at once already acts for the person.
+      const reviewedTask = paused
+      paused = await home.mutateTask(taskId, (stored) =>
+        current() && sameTaskRevision(stored, reviewedTask)
+          ? { ...localAuthorization(options.localAuthorization), updatedAt: stored.updatedAt }
+          : null
+      )
+      if (!paused || !current()) return false
     }
-
-    const now = new Date()
-    const updatedTask = await schedulerDb.mutateTask(taskId, (current) => {
-      if (current.status !== "paused") return null
-      const activeOverride =
-        current.trigger.nextRunOverride && current.trigger.nextRunOverride.runAt > now
-          ? current.trigger.nextRunOverride
-          : undefined
-      const cleanedTrigger =
-        current.trigger.nextRunOverride && !activeOverride
-          ? { ...current.trigger, nextRunOverride: undefined }
-          : current.trigger
-      return {
-        status: "active",
-        ...localAuthorization(options.localAuthorization),
-        ...(cleanedTrigger !== current.trigger ? { trigger: cleanedTrigger } : {}),
-        nextRunAt: activeOverride
-          ? activeOverride.runAt
-          : this.calculateNextRunTime({ ...current, trigger: cleanedTrigger }, { fromDate: now }),
-      }
-    })
-    if (!updatedTask) return false
-    await this.scheduleTask(updatedTask)
+    const reviewed =
+      condition?.expectedRegistrationRevision === undefined
+        ? undefined
+        : await this.reviewedMirror(paused, condition.expectedRegistrationRevision)
+    if (reviewed === null || !current()) return false
+    const at = new Date()
+    const plan = resumePlan(paused, at)
+    if (!plan) return false
+    let task: ScheduledTask | null
+    if (
+      !this.suspended &&
+      plan.status === "active" &&
+      !paused.promotion &&
+      needsLocalAlarm(paused)
+    ) {
+      task = await this.activateWithAlarm(paused, pass, {
+        at,
+        plan,
+        onPluginSuspended: condition?.onPluginSuspended,
+      })
+    } else {
+      task = await home.mutateTask(taskId, (stored) => {
+        if (!current() || !sameTaskRevision(stored, paused)) return null
+        if (!stored.promotion || plan.status !== "active") return plan
+        return {
+          promotion: {
+            ...stored.promotion,
+            desiredEnabled: true,
+            pendingRegistrationRevision: reviewed?.registration_revision,
+          },
+        }
+      })
+    }
+    if (!task || !current()) return false
+    if (task.status === "expired") {
+      condition?.onExpired?.(taskPrecondition(task))
+      return false
+    }
+    if (task.promotion && task.status === "paused") {
+      if (!(await this.syncPromotedOsTaskEnabled(task, true, home, reviewed))) return false
+      task = await home.getTask(taskId)
+    }
+    if (!task || task.status !== "active" || !current()) return false
+    condition?.onResumed?.(taskPrecondition(task))
     void getPluginEventHooks().dispatchScheduledTaskResume(taskId)
-    if (task.promotion) await this.syncPromotedOsTaskEnabled(task, true)
     log.info(`Resumed task: ${task.name} (${taskId})`)
     return true
+  }
+
+  private async mutateContact(
+    taskId: string,
+    change: (task: ScheduledTask) => Partial<ScheduledTask> | null
+  ): Promise<ScheduledTask | null> {
+    const { home, current } = this.schedulingPass(this.lifecycleVersion)
+    try {
+      const updated = await home.mutateTask(taskId, (task) => (current() ? change(task) : null))
+      return current() ? updated : null
+    } catch (error) {
+      if (isSchedulerDatabaseMovedError(error)) return null
+      throw error
+    }
   }
 
   /**
@@ -3253,7 +4915,7 @@ class TaskSchedulerImpl {
     windowMs: number | null,
     sentAt?: number
   ): Promise<boolean> {
-    const updated = await schedulerDb.mutateTask(taskId, (current) => {
+    const updated = await this.mutateContact(taskId, (current) => {
       const { provenance, contactLease } = current
       if (provenance?.kind !== "migration" || provenance.operationId !== operationId) return null
       if (sentAt !== undefined && sentAt < (contactLease?.sentAt ?? 0)) {
@@ -3281,7 +4943,7 @@ class TaskSchedulerImpl {
     operationId: string,
     change: (guard: ItemContactGuard | undefined) => ItemContactGuard | undefined
   ): Promise<ItemOwnerRemoteHost | null> {
-    const updated = await schedulerDb.mutateTask(taskId, (current) => {
+    const updated = await this.mutateContact(taskId, (current) => {
       if (!isOwnedElsewhere(current.owner) || current.owner.operationId !== operationId) return null
       const { contactGuard, ...owner } = current.owner
       const next = change(contactGuard)
@@ -3315,6 +4977,7 @@ class TaskSchedulerImpl {
       stopTimeoutMs?: number
       /** Shared by offline restoration and every later attempt to finish it. */
       takeBackOperationId?: string
+      timing?: Pick<ScheduledTask, "trigger" | "nextRunAt" | "intervalAnchorMs">
       runStats?: {
         runCount: number
         successCount: number
@@ -3323,9 +4986,16 @@ class TaskSchedulerImpl {
       }
     } = {}
   ): Promise<ScheduledTask | null> {
+    const version = this.lifecycleVersion
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
     const home = schedulerDb.pinned()
+    const observed = this.observeTaskRuntime(taskId)
     const task = await home.getTask(taskId)
-    if (!task) return null
+    const stillHere = () =>
+      home.isActive() &&
+      version === this.lifecycleVersion &&
+      taskVersion === this.getTaskLifecycleVersion(taskId)
+    if (!task || !stillHere() || !observed()) return null
     if (isRetiredMaintenanceTask(task) && options.status && options.status !== "disabled") {
       throw new SchedulerError(
         "RETIRED_MAINTENANCE_TASK",
@@ -3348,48 +5018,68 @@ class TaskSchedulerImpl {
       // Reversible drain phase: hold the per-task barrier and confirm all
       // in-flight local executions settle BEFORE clearing retries/queues,
       // bumping lifecycle version, or committing the remote fence (W02).
+      let committed = false
+      const stop: TaskDrain = { task, reason: "owned-elsewhere" }
       try {
         await this.drainTaskExecutions(
-          home,
-          taskId,
-          "owned-elsewhere",
+          stop,
           options.stopTimeoutMs ?? CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
         )
+        const fenced = await home.mutateTask(
+          taskId,
+          (current) => {
+            if (!stillHere() || !sameTaskDefinition(current, task) || current.promotion) return null
+            if (
+              isOwnedElsewhere(current.owner) &&
+              current.owner.operationId !== owner.operationId
+            ) {
+              throw new Error(
+                `ownership_conflict: "${current.name}" is already owned by ${current.owner.hostLabel} (${current.owner.operationId})`
+              )
+            }
+            return {
+              owner,
+              status: "disabled",
+              nextRunAt: undefined,
+              ...(!isOwnedElsewhere(current.owner) &&
+                current.nextRunAt && {
+                  takeBackLedger: {
+                    operationId: owner.operationId,
+                    runCount: current.runCount,
+                    successCount: current.successCount,
+                    failureCount: current.failureCount,
+                    nextRunAtMs: current.nextRunAt.getTime(),
+                  },
+                }),
+              updatedAt: now,
+            }
+          },
+          { requireIdle: true }
+        )
+        if (!fenced) return null
+        committed = true
+        if (!stillHere()) return fenced
         this.invalidateTaskLifecycle(taskId)
         this.clearTaskRetries(taskId)
-        this.dropQueuedStarts(taskId, {
-          reason: "owned-elsewhere",
-          message: `Not started: the task moved to ${owner.hostLabel} before this buffered start ran`,
-        })
-        const fenced = await home.mutateTask(taskId, (current) => {
-          if (isOwnedElsewhere(current.owner) && current.owner.operationId !== owner.operationId) {
-            throw new Error(
-              `ownership_conflict: "${current.name}" is already owned by ${current.owner.hostLabel} (${current.owner.operationId})`
-            )
-          }
-          return {
-            owner,
-            status: "disabled",
-            nextRunAt: undefined,
-            updatedAt: now,
-          }
-        })
-        if (!fenced) return null
+        this.dropQueuedStarts(taskId)
         void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(fenced), {
           owner,
           status: fenced.status,
         })
+        await this.notifyTimingLeader({ taskId })
         log.info(`Task ${task.name} now runs on ${owner.hostLabel}`)
         return fenced
       } finally {
-        this.stoppingTasks.delete(taskId)
+        this.releaseDrain(stop)
+        if (!committed && stillHere())
+          await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
       }
     }
 
     // Disarm first either way: the new owner may change whether this machine
     // is the one allowed to fire it.
-    this.unscheduleTask(taskId)
     const next = await home.mutateTask(taskId, (current, ledger) => {
+      if (!stillHere() || !sameTaskDefinition(current, task) || current.promotion) return null
       const requestedStatus = options.status ?? current.status
       // On offline restoration, the fenced counters are shared history. Once
       // both copies can run, add only remote increments since that checkpoint.
@@ -3422,9 +5112,30 @@ class TaskSchedulerImpl {
         current.config.maxRuns > 0 &&
         runs.total >= current.config.maxRuns
       const effectiveStatus: ScheduledTaskStatus = exhaustedMaxRuns ? "expired" : requestedStatus
-      const scheduleBasis = mergedLastRunAt ? { ...current, lastRunAt: mergedLastRunAt } : current
+      const timing = isOwnedElsewhere(current.owner) ? options.timing : undefined
+      const changes = timing && {
+        trigger:
+          current.trigger.type === "once"
+            ? { ...current.trigger, runAt: timing.trigger.runAt }
+            : { ...current.trigger, nextRunOverride: timing.trigger.nextRunOverride },
+        ...(timing.intervalAnchorMs !== undefined && { intervalAnchorMs: timing.intervalAnchorMs }),
+      }
+      const cursor = timing
+        ? timing.nextRunAt
+        : isOwnedElsewhere(current.owner) &&
+            ledger?.operationId === current.owner.operationId &&
+            ledger.nextRunAtMs !== undefined
+          ? new Date(ledger.nextRunAtMs)
+          : current.nextRunAt
+      const scheduleBasis = {
+        ...current,
+        ...changes,
+        nextRunAt: cursor,
+        lastRunAt: mergedLastRunAt,
+      }
       return {
         owner,
+        ...changes,
         status: effectiveStatus,
         ...(operationId
           ? {
@@ -3444,21 +5155,18 @@ class TaskSchedulerImpl {
               ...(mergedLastRunAt ? { lastRunAt: mergedLastRunAt } : {}),
             }
           : {}),
-        nextRunAt:
-          effectiveStatus === "active"
-            ? this.calculateNextRunTime(scheduleBasis, { fromDate: now })
-            : undefined,
+        ...(effectiveStatus === "active"
+          ? activationTiming(scheduleBasis, now, cursor)
+          : { nextRunAt: effectiveStatus === "paused" ? cursor : undefined }),
         updatedAt: now,
       }
     })
-    if (!next) return null
+    if (!next || !stillHere()) return next
+    this.unscheduleTask(taskId)
     if (next.status !== "active") {
       this.invalidateTaskLifecycle(taskId)
       this.clearTaskRetries(taskId)
-      this.dropQueuedStarts(taskId, {
-        reason: "user-cancelled",
-        message: `Not started: the task was set to ${next.status} before this buffered start ran`,
-      })
+      this.dropQueuedStarts(taskId)
     }
     void getPluginEventHooks().dispatchScheduledTaskUpdate(scheduledTaskHookSummary(next), {
       owner,
@@ -3471,35 +5179,89 @@ class TaskSchedulerImpl {
   /**
    * Run a task immediately
    */
-  async runTaskNow(
-    taskId: string,
-    opts: {
-      triggerSource?: TaskExecutionTriggerSource
-      /** Merged over the row's payload for this one run, as an event fire's is. */
-      payload?: Record<string, unknown>
-      /**
-       * Called with the execution row as soon as the run has started, before
-       * it settles. The returned promise still resolves with the settled row;
-       * this is for a caller that has to hand back an execution id now
-       * without waiting for the work, which can take as long as the task's
-       * timeout. Not called for a start that ended without running (skipped
-       * or buffered): the returned promise already answers those right away.
-       */
-      onAccepted?: (execution: TaskExecution) => void
-    } = {}
-  ): Promise<TaskExecution | null> {
+  async runTaskNow(taskId: string, opts: RunTaskNowOptions = {}): Promise<TaskExecution | null> {
     const home = schedulerDb.pinned()
+    const requestedAt = Date.now()
+    if (!opts.requestId)
+      return manualRunReceipt(home, await this.startManualRun(home, taskId, opts, requestedAt))
+    const executionId = `manual-${opts.requestId}`
+    const lock = JSON.stringify(["scheduler-run", home.accountScope, executionId])
+    const { result } = await withNamedLock(
+      lock,
+      async () => {
+        let release!: () => void
+        const dispatched = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const result = this.startManualRun(
+          home,
+          taskId,
+          {
+            ...opts,
+            onAccepted: (run) => {
+              release()
+              opts.onAccepted?.(run)
+            },
+          },
+          requestedAt,
+          executionId
+        )
+        await Promise.race([dispatched, result])
+        return { result }
+      },
+      schedulerLockOptions("admission", lock)
+    )
+    return manualRunReceipt(home, await result)
+  }
+
+  private async startManualRun(
+    home: SchedulerDatabase,
+    taskId: string,
+    opts: RunTaskNowOptions,
+    requestedAt: number,
+    executionId?: string
+  ): Promise<TaskExecution | null> {
+    if (!home.isActive()) return null
+    const existing = executionId
+      ? await home.getExecution(executionId, { includePendingStarts: true, receiptTaskId: taskId })
+      : null
+    if (!home.isActive()) return null
     const task = await home.getTask(taskId)
     if (!home.isActive()) return null
     if (!task) {
       log.warn(`Task not found for immediate run: ${taskId}`)
       return null
     }
+    const { expectedCreatedAt, expectedDefinitionRevision } = opts
+    if (!matchesTaskPrecondition(task, { expectedCreatedAt })) return null
+    if (
+      expectedDefinitionRevision !== undefined &&
+      expectedDefinitionRevision !== (task.definitionRevision ?? null)
+    ) {
+      if (!executionId || task.status !== "expired") return null
+      assertRunsHere("scheduled-task", task.owner)
+      const receipt = await home.getExpiredRunReceipt(task, executionId, expectedDefinitionRevision)
+      return home.isActive() ? receipt : null
+    }
     assertRunsHere("scheduled-task", task.owner)
 
-    const run = opts.payload ? { ...task, payload: { ...task.payload, ...opts.payload } } : task
+    if (existing) return existing.taskId === taskId ? existing : null
+    if (!matchesTaskPrecondition(task, opts) || this.deferPluginStart(task)) return null
+    const triggerSource = opts.triggerSource ?? "run-now"
+    const expectedManualException =
+      opts.expectedManualException !== undefined
+        ? opts.expectedManualException
+        : isManualTrigger(triggerSource)
+          ? (manualRunException(task, requestedAt) ?? null)
+          : undefined
+    if (!matchesManualRunCondition(task, expectedManualException)) return null
+    const run = withPayloadOverride(task, opts.payload)
     return this.executeTask(run, 0, {
-      triggerSource: opts.triggerSource ?? "run-now",
+      triggerSource,
+      expectedManualException,
+      expectedNextRunAt: opts.expectedNextRunAt,
+      deferNextRunUpdate: true,
+      executionId,
       home,
       ...(opts.payload ? { payloadOverride: opts.payload } : {}),
       ...(opts.onAccepted ? { onAccepted: opts.onAccepted } : {}),
@@ -3528,10 +5290,24 @@ class TaskSchedulerImpl {
    * settled a second time when the real run ends. The request is broadcast
    * instead, and the owner answers.
    */
-  async cancelExecution(executionId: string): Promise<CancelExecutionOutcome> {
-    const controller = this.executionControllers.get(executionId)
-    if (controller) {
-      controller.abort("user-cancelled")
+  async cancelExecution(
+    executionId: string,
+    expectedTaskId?: string,
+    expectedRunRevision?: string | null
+  ): Promise<CancelExecutionOutcome> {
+    const home = schedulerDb.pinned()
+    const control = this.executionControllers.get(executionId)
+    if (
+      expectedTaskId !== undefined &&
+      (control || this.getQueuedStartTaskId(executionId)) &&
+      !this.ownsStart(executionId, expectedTaskId)
+    ) {
+      return { cancelled: false, reason: "task-mismatch" }
+    }
+    if (control) {
+      if (!matchesRunRevision(control.runRevision, expectedRunRevision))
+        return { cancelled: false, reason: "not-found" }
+      control.controller.abort("user-cancelled")
       log.info(`Execution ${executionId} cancelled on request`)
       return { cancelled: true }
     }
@@ -3540,57 +5316,114 @@ class TaskSchedulerImpl {
     // controller yet, only a queue entry (and its pending row). Withdrawing it
     // is the cancel: the entry leaves the queue and its row is settled
     // cancelled under the same id, so the id resolves to what happened.
-    if (await this.withdrawQueuedStart(executionId)) return { cancelled: true }
+    if (await this.withdrawQueuedStart(executionId, expectedRunRevision)) return { cancelled: true }
 
-    const execution = await schedulerDb.getExecution(executionId, { includePendingStarts: true })
-    if (!execution) return { cancelled: false, reason: "not-found" }
+    const { execution, admissionId, queuedRevision } = await home.getCancellationTarget(executionId)
+    if (
+      !execution ||
+      !home.isActive() ||
+      !matchesRunRevision(execution.runRevision, expectedRunRevision)
+    )
+      return { cancelled: false, reason: "not-found" }
+    if (expectedTaskId !== undefined && execution.taskId !== expectedTaskId)
+      return { cancelled: false, reason: "task-mismatch" }
+    if (execution.status === "pending" && execution.triggerSource === "retry") {
+      const cancelled = await home.cancelPendingRetry(
+        execution.taskId,
+        executionId,
+        "user-cancelled",
+        execution.runRevision ?? null
+      )
+      if (cancelled) {
+        this.finishPendingRetry(execution.taskId, executionId)
+        const task = await home.getTask(execution.taskId)
+        if (task && home.isActive()) {
+          this.broadcastExecutionStatus(task, cancelled)
+          if (!task.nextRunAt) await this.finalizeClaimedScheduledRun(task, home, "user-cancelled")
+        }
+        return { cancelled: true }
+      }
+    }
     if (execution.status !== "running" && execution.status !== "pending") {
       return { cancelled: false, reason: "already-settled", status: execution.status }
     }
 
-    // The row says running and this context has no controller for it, so the
-    // run belongs to another tab. Ask its owner rather than guessing.
-    if (this.executionChannel) {
-      try {
-        this.executionChannel.postMessage({
-          type: "execution-cancel-request",
-          executionId,
-        } satisfies ExecutionCancelRequest)
-        return { cancelled: false, reason: "requested" }
-      } catch {
-        // Channel closed. Fall through to the honest refusal.
-      }
+    const target: ExecutionCancelRequest["target"] | undefined = admissionId
+      ? { admissionId, reason: "user-cancelled" }
+      : queuedRevision !== undefined
+        ? { queuedRevision, runRevision: execution.runRevision }
+        : undefined
+    return {
+      cancelled: false,
+      reason:
+        target && this.requestPeerCancellation(execution.taskId, executionId, target)
+          ? "requested"
+          : "not-owned-here",
     }
-    return { cancelled: false, reason: "not-owned-here" }
   }
 
-  /** Take one buffered start out of its queue and settle it cancelled. */
-  private async withdrawQueuedStart(executionId: string): Promise<boolean> {
+  private requestPeerCancellation(
+    expectedTaskId: string,
+    executionId: string,
+    target: ExecutionCancelRequest["target"]
+  ): boolean {
+    if (!this.executionChannel) return false
+    try {
+      this.executionChannel.postMessage({
+        type: "execution-cancel-request",
+        executionId,
+        expectedTaskId,
+        target,
+      } satisfies ExecutionCancelRequest)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private ownsStart(executionId: string, expectedTaskId: string): boolean {
+    return (
+      this.runningByTask.get(expectedTaskId)?.has(executionId) === true ||
+      this.getQueuedStartTaskId(executionId) === expectedTaskId
+    )
+  }
+
+  private async withdrawQueuedStart(
+    executionId: string,
+    expectedRunRevision?: string | null
+  ): Promise<boolean> {
     for (const [taskId, queue] of this.queues) {
       const index = queue.findIndex((start) => start.executionId === executionId)
       if (index < 0) continue
-      const [start] = queue.splice(index, 1)
-      if (queue.length === 0) this.queues.delete(taskId)
+      if (!matchesRunRevision(queue[index].runRevision, expectedRunRevision)) return false
+      const start = queue[index]
       const db = start.home ?? schedulerDb
-      if (!db.isActive()) return true
+      if (!db.isActive()) return false
+      if (start.persisted && (await start.persisted).status !== "pending") return false
       const task = await db.getTask(taskId).catch((error) => {
         if (isSchedulerDatabaseMovedError(error)) return null
         throw error
       })
-      if (task && db.isActive()) {
-        await this.createSettledExecution(
-          task,
-          {
-            id: executionId,
-            status: "cancelled",
-            triggerSource: start.triggerSource,
-            scheduledFor: start.scheduledFor,
-            terminalReason: "user-cancelled",
-            message: "Cancelled before it started: the buffered start was withdrawn",
-          },
-          db
-        )
+      if (!task || !db.isActive()) return false
+      const receipt = this.settledExecution(task, {
+        id: executionId,
+        runRevision: start.runRevision,
+        status: "cancelled",
+        triggerSource: start.triggerSource,
+        scheduledFor: start.scheduledFor,
+        terminalReason: "user-cancelled",
+        message: "Cancelled before it started: the buffered start was withdrawn",
+      })
+      const settled = await db.settlePendingStart(task, receipt, { kind: "queued" })
+      this.removeBufferedStart(taskId, start)
+      if (index === 0 && queue.length) this.drainQueuedStart(taskId)
+      if (!settled) {
+        const active = this.executionControllers.get(executionId)
+        if (!start.runRevision || active?.runRevision !== start.runRevision) return false
+        active.controller.abort("user-cancelled")
+        return true
       }
+      await this.finishSettledExecution(task, receipt, db)
       log.info(`Buffered start ${executionId} withdrawn on request`)
       return true
     }
@@ -3604,101 +5437,211 @@ class TaskSchedulerImpl {
    * which has no row until it runs.
    */
   getQueuedStartTaskId(executionId: string): string | undefined {
+    return this.getQueuedStartTarget(executionId)?.taskId
+  }
+
+  getQueuedStartTarget(executionId: string) {
     for (const [taskId, queue] of this.queues) {
-      if (queue.some((start) => start.executionId === executionId)) return taskId
+      const start = queue.find((entry) => entry.executionId === executionId)
+      if (start) return { taskId, runRevision: start.runRevision }
     }
     return undefined
   }
 
-  /**
-   * Resend the notification for an already-settled execution WITHOUT re-running
-   * its task executor. When `failedOnly` is true (default) and the execution
-   * already recorded failed channels, only those failed channels are retried;
-   * otherwise all configured channels are re-delivered.
-   */
   async resendExecutionNotification(
     executionId: string,
-    options: { failedOnly?: boolean } = {}
+    options: { failedOnly?: boolean; expectedTaskId?: string; expectedRunRevision?: string } = {}
   ): Promise<ResendNotificationOutcome> {
     const home = schedulerDb.pinned()
-    if (!home.isActive()) {
+    const execution = await home.getExecution(executionId, {
+      expectedTaskId: options.expectedTaskId,
+    })
+    if (
+      !home.isActive() ||
+      !execution ||
+      (options.expectedRunRevision !== undefined &&
+        execution.runRevision !== options.expectedRunRevision)
+    )
       return { ok: false, reason: "not-found" }
-    }
-    const execution = await home.getExecution(executionId)
-    if (!home.isActive() || !execution) {
-      return { ok: false, reason: "not-found" }
-    }
     if (execution.status === "running" || execution.status === "pending") {
       return { ok: false, reason: "still-running" }
     }
-    const task = await home.getTask(execution.taskId)
-    if (!home.isActive() || !task) {
-      return { ok: false, reason: "not-found" }
-    }
-    let summary: TaskExecutionDeliverySummary | null = null
-    if (task.type === "radar-report") {
-      // Such a run announces its report itself, so the same notice goes out again.
-      const { resendRadarNotice } = await import("./executors/radar-report-executor")
-      summary = await resendRadarNotice(execution)
-    }
-    if (!summary) {
-      const configured: NotificationChannel[] = (task.notification.channels ?? []).filter(
-        (ch) => ch !== "none"
-      )
-      if (configured.length === 0) {
-        return { ok: false, reason: "no-channels" }
-      }
-      const failedChannels =
-        execution.delivery?.channels
-          .filter((record) => record.status === "failed" && configured.includes(record.channel))
-          .map((record) => record.channel) ?? []
-      const targetChannels =
-        options.failedOnly !== false && failedChannels.length > 0 ? failedChannels : configured
-
-      const eventType: TaskEventType =
-        execution.delivery?.eventType ??
-        (execution.status === "completed"
-          ? "complete"
-          : execution.terminalReason === "needs-approval"
-            ? "needs-approval"
-            : execution.terminalReason === "auto-paused"
-              ? "auto-paused"
-              : "error")
-
-      summary = await deliverTaskNotification(task, execution, eventType, {
-        channels: targetChannels,
+    const failedOnly = options.failedOnly !== false
+    const lock = JSON.stringify([
+      "scheduler-resend",
+      home.accountScope,
+      execution.taskId,
+      execution.id,
+    ])
+    const key = JSON.stringify([lock, home.accountEpoch, execution.runRevision, failedOnly])
+    const existing = activeResends.get(key)
+    if (existing) return existing
+    const action = withNamedLock(
+      lock,
+      async (assertHeld) => this.resendStoredDelivery(home, execution, failedOnly, assertHeld),
+      schedulerLockOptions("resend", lock)
+    )
+      .catch((error): ResendNotificationOutcome => {
+        if (error instanceof NamedLockUnavailable) {
+          return { ok: false, reason: "delivery-failed", skipReason: "resend-in-progress" }
+        }
+        if (!home.isActive() || isSchedulerDatabaseMovedError(error))
+          return { ok: false, reason: "not-found" }
+        throw error
       })
-    }
-    if (!home.isActive()) {
-      return { ok: false, reason: "not-found" }
-    }
-    const merged = mergeDeliverySummary(execution.delivery, summary, true)
-    const updated: TaskExecution = {
-      ...execution,
-      delivery: merged,
-      logs: [
-        ...execution.logs,
-        this.createLog(
-          merged.status === "delivered" || merged.status === "queued" ? "info" : "warn",
-          `Resent notification (${summary.channels.map((row) => row.channel).join(", ")}): ${merged.status}`
-        ),
-      ],
-    }
-    await home.updateExecution(updated)
-    publishExecutionEvent(task, updated)
+      .finally(() => activeResends.delete(key))
+    activeResends.set(key, action)
+    return action
+  }
 
-    if (merged.status === "delivered" || merged.status === "queued") {
-      return { ok: true, delivery: merged }
+  private async resendStoredDelivery(
+    home: SchedulerDatabase,
+    initial: TaskExecution,
+    failedOnly: boolean,
+    assertHeld: () => void
+  ): Promise<ResendNotificationOutcome> {
+    const readCurrentDelivery = async () => {
+      const snapshot = await home.readDeliverySnapshot(initial)
+      assertHeld()
+      if (
+        !home.isActive() ||
+        !snapshot ||
+        snapshot.task.type !== initial.taskType ||
+        snapshot.execution.taskType !== initial.taskType ||
+        snapshot.execution.status !== initial.status ||
+        snapshot.execution.runRevision !== initial.runRevision ||
+        snapshot.execution.startedAt.getTime() !== initial.startedAt.getTime()
+      )
+        return null
+      return snapshot
     }
-    const firstError = merged.channels.find((c) => c.status === "failed")?.error
+    const snapshot = await readCurrentDelivery()
+    if (!snapshot) return { ok: false, reason: "not-found" }
+    const { task: current, execution } = snapshot
+    if (isOwnedElsewhere(current.owner)) return { ok: false, reason: "unsupported-on-remote" }
+    if (execution.delivery?.resendCount !== initial.delivery?.resendCount)
+      return { ok: false, reason: "delivery-failed", skipReason: "resend-in-progress" }
+    const delivery = execution.delivery
+    const groups = new Map<TaskEventType, Set<string>>()
+    const eligible = (task: ScheduledTask, row: TaskChannelDeliveryRecord) => {
+      const { channels, onStart, onComplete, onError, onProgress } = task.notification
+      if (
+        task.type === "radar-report" &&
+        row.eventType === "complete" &&
+        (row.channel === "desktop" || row.channel === "toast")
+      )
+        return true
+      if (!channels?.includes(row.channel) || channels.includes("none")) return false
+      switch (row.eventType) {
+        case "start":
+          return onStart
+        case "complete":
+          return onComplete
+        case "progress":
+          return onProgress
+        case "error":
+        case "needs-approval":
+          return onError
+        case "auto-paused":
+          return true
+      }
+    }
+    for (const row of delivery?.channels ?? []) {
+      if (row.channel === "none" || (failedOnly && row.status !== "failed")) continue
+      if (!eligible(current, row)) continue
+      const group = groups.get(row.eventType) ?? new Set<string>()
+      group.add(deliveryChannelKey(row))
+      groups.set(row.eventType, group)
+    }
+    if (!groups.size) {
+      const changed = delivery?.channels.some((row) => row.status === "failed")
+      return {
+        ok: false,
+        reason: "no-channels",
+        delivery,
+        skipReason: changed
+          ? "target-changed"
+          : failedOnly
+            ? "no-failed-channels"
+            : "notifications-disabled",
+      }
+    }
+    const readResendTargets = async (group: ReadonlySet<string>) => {
+      const live = await readCurrentDelivery()
+      if (
+        !live?.execution.delivery ||
+        live.task.createdAt.getTime() !== current.createdAt.getTime() ||
+        live.execution.delivery.resendCount !== delivery?.resendCount
+      )
+        return { reason: "not-found" } as const
+      if (isOwnedElsewhere(live.task.owner)) return { reason: "unsupported-on-remote" } as const
+      const task = { ...live.task, name: execution.taskName }
+      const candidates = live.execution.delivery.channels.filter(
+        (row) => group.has(deliveryChannelKey(row)) && eligible(task, row)
+      )
+      const rows = failedOnly ? candidates.filter((row) => row.status === "failed") : candidates
+      return { task, rows, candidates }
+    }
+    let attempt: TaskExecutionDeliverySummary | undefined
+    for (const [event, group] of groups) {
+      const radar =
+        current.type === "radar-report" && event === "complete"
+          ? await import("./executors/radar-report-executor")
+          : undefined
+      const targets = await readResendTargets(group)
+      if (targets.reason) {
+        if (attempt && targets.reason === "unsupported-on-remote") break
+        return { ok: false, reason: targets.reason }
+      }
+      const { task, rows } = targets
+      if (!rows.length) continue
+      const channels = [...new Set(rows.map((row) => row.channel))]
+      let summary: TaskExecutionDeliverySummary | null = null
+      if (radar) {
+        summary = await radar.resendRadarNotice(
+          execution,
+          channels.filter((channel) => channel === "desktop" || channel === "toast")
+        )
+      } else {
+        const expectedTargets = rows.map(({ channel, targetId }) => ({ channel, targetId }))
+        summary = await deliverTaskNotification(task, execution, event, {
+          channels,
+          expectedTargets,
+          readResendTargets: async () => {
+            const active = await readResendTargets(group)
+            return active.reason ? null : active
+          },
+        })
+      }
+      if (summary) attempt = mergeDeliverySummary(attempt, summary)
+    }
+    if (!attempt) return { ok: false, reason: "no-channels", delivery }
+    if (!home.isActive()) return { ok: false, reason: "not-found" }
+    assertHeld()
+    const accepted = (summary: TaskExecutionDeliverySummary) =>
+      summary.status === "delivered" || summary.status === "queued"
+    const recorded = await home.commitNotificationDelivery(current, execution, attempt, (summary) =>
+      this.createLog(
+        accepted(summary) ? "info" : "warn",
+        `Resent notification (${summary.channels.map((row) => row.channel).join(", ")}): ${summary.status}`
+      )
+    )
+    if (!recorded || !home.isActive()) return { ok: false, reason: "not-found" }
+    publishExecutionEvent(current, recorded.execution)
+    const { attemptDelivery, delivery: merged } = recorded
+    if (accepted(attemptDelivery)) return { ok: true, delivery: merged, attemptDelivery }
+    const error = attemptDelivery.channels.find((row) => row.status === "failed")?.error
     const skipReason =
-      merged.status === "skipped" ? merged.channels.find((c) => c.reason)?.reason : undefined
+      attemptDelivery.status === "skipped"
+        ? attemptDelivery.channels.find((row) => row.reason)?.reason
+        : undefined
     return {
       ok: false,
       reason: "delivery-failed",
       delivery: merged,
-      ...(firstError ? { error: firstError } : {}),
-      ...(skipReason ? { skipReason } : {}),
+      attemptDelivery,
+      ...(error && { error }),
+      ...(skipReason && { skipReason }),
     }
   }
 
@@ -3709,34 +5652,17 @@ class TaskSchedulerImpl {
     return schedulerDb.getTaskExecutions(taskId, limit)
   }
 
-  /**
-   * Manually re-run the past schedule slots of a cron/interval task inside
-   * [start, end] (Temporal backfill semantics). Slots execute sequentially,
-   * oldest first, with `triggerSource: "backfill"` and the slot as
-   * `scheduledFor`; the live `nextRunAt` cadence is never touched
-   * (`deferNextRunUpdate`). Runs go through the task's normal overlap policy,
-   * so a live fire mid-backfill is governed uniformly.
-   *
-   * The entire batch is pinned to the originating account database (name and
-   * activation epoch), scheduler lifecycle version, task lifecycle version,
-   * and host ownership. Every slot re-verifies those boundaries against a
-   * fresh row before starting so an account switch/lock, scheduler stop, task
-   * delete, host migration, mid-batch pause, or `maxRuns` exhaustion halts
-   * remaining slots cleanly while still permitting explicit backfill of a task
-   * that was already paused when the batch began.
-   */
-  async backfillTask(taskId: string, range: { start: Date; end: Date }): Promise<TaskExecution[]> {
-    const home = schedulerDb.pinned()
-    const version = this.lifecycleVersion
-    const taskVersion = this.getTaskLifecycleVersion(taskId)
-    const initialTask = await home.getTask(taskId)
-    if (!home.isActive() || version !== this.lifecycleVersion) {
-      return []
-    }
-    if (!initialTask) {
-      throw SchedulerError.taskNotFound(taskId)
-    }
+  private async planBackfill(
+    home: SchedulerDatabase,
+    initialTask: ScheduledTask,
+    range: BackfillRange
+  ): Promise<BackfillCandidate[]> {
     assertRunsHere("scheduled-task", initialTask.owner)
+    const expected = range.expectedTask
+    if (expected && !matchesTaskVersion(reviewedTaskVersion(initialTask), expected)) {
+      throw SchedulerError.invalidTrigger("backfill_task_changed")
+    }
+    if (initialTask.status === "disabled") return []
     if (isRetiredMaintenanceTask(initialTask)) {
       throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
         taskId: initialTask.id,
@@ -3746,109 +5672,93 @@ class TaskSchedulerImpl {
       throw SchedulerError.deprecatedTaskType(initialTask.type)
     }
     if (initialTask.trigger.type !== "cron" && initialTask.trigger.type !== "interval") {
-      throw SchedulerError.invalidTrigger("Backfill supports cron and interval triggers only", {
+      throw SchedulerError.invalidTrigger("backfill_unsupported_trigger", {
         triggerType: initialTask.trigger.type,
       })
     }
 
-    const allowPaused = initialTask.status === "paused"
+    if (range.end.getTime() > Date.now() || range.start.getTime() > Date.now()) {
+      throw SchedulerError.invalidTrigger("backfill_future_slots")
+    }
     const slots = enumerateBackfillSlots(initialTask, range.start, range.end)
-    log.info(`Backfilling task ${initialTask.name}: ${slots.length} slot(s) in range`)
+    return home.backfillCandidates(initialTask.id, slots)
+  }
 
-    const executions: TaskExecution[] = []
-    for (let index = 0; index < slots.length; index += 1) {
-      const slot = slots[index]
-      if (!home.isActive() || version !== this.lifecycleVersion) {
-        log.info(
-          `Stopping backfill for ${initialTask.name}: originating account or scheduler lifecycle ended`
-        )
-        break
-      }
+  async previewBackfill(taskId: string, range: BackfillRange): Promise<BackfillSlot[]> {
+    const home = schedulerDb.pinned()
+    const task = await home.getTask(taskId)
+    if (!task) throw SchedulerError.taskNotFound(taskId)
+    const candidates = await this.planBackfill(home, task, range)
+    return candidates.map(({ scheduledFor, status }) => ({ scheduledFor, status }))
+  }
 
-      let latest: ScheduledTask | null
-      if (index === 0) {
-        latest = initialTask
-      } else {
+  /** Backfill preserves the active cursor. Workers share the original account and task revision. */
+  async backfillTask(taskId: string, range: BackfillRange): Promise<TaskExecution[]> {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
+    const current = () =>
+      home.isActive() &&
+      this.lifecycleVersion === version &&
+      this.getTaskLifecycleVersion(taskId) === taskVersion
+    const initial = await home.getTask(taskId)
+    if (!current()) return []
+    if (!initial) throw SchedulerError.taskNotFound(taskId)
+    const slots = (await this.planBackfill(home, initial, range)).filter((slot) =>
+      selectBackfillSlot(slot, range.reprocess)
+    )
+    const batchId = nanoid()
+    const executions = new Array<TaskExecution | undefined>(slots.length)
+    const width =
+      resolveOverlapPolicy(initial.config) === "allow"
+        ? Math.min(range.concurrency ?? 1, this.currentConcurrencyCap(), slots.length)
+        : 1
+    let next = 0
+    const worker = async () => {
+      while (current() && next < slots.length) {
+        const index = next++
+        const candidate = slots[index]
         try {
-          latest = await home.getTask(taskId)
-        } catch (error) {
-          if (isSchedulerDatabaseMovedError(error) || !home.isActive()) {
-            log.info(`Stopping backfill for ${initialTask.name}: account database moved`)
-            break
+          const latest = await home.getTask(taskId)
+          if (
+            !current() ||
+            !latest ||
+            latest.definitionRevision !== initial.definitionRevision ||
+            latest.status !== initial.status ||
+            latest.createdAt.getTime() !== initial.createdAt.getTime() ||
+            isOwnedElsewhere(latest.owner) ||
+            isRetiredMaintenanceTask(latest) ||
+            isDeprecatedTaskType(latest.type) ||
+            (latest.trigger.type !== "cron" && latest.trigger.type !== "interval")
+          )
+            return
+          if (isAtMaxRuns(latest)) {
+            if (latest.status === "active") await this.expireTask(latest, "max-runs-reached", home)
+            return
           }
+          const result = await this.executeTask(latest, 0, {
+            triggerSource: "backfill",
+            scheduledFor: candidate.scheduledFor,
+            backfill: { batchId, candidate },
+            deferNextRunUpdate: true,
+            home,
+          })
+          if (result.terminalReason !== "backfill-slot-changed") executions[index] = result
+        } catch (error) {
+          if (
+            isSchedulerDatabaseMovedError(error) ||
+            !current() ||
+            (error instanceof SchedulerError && error.code === "EXECUTION_CANCELLED")
+          )
+            return
+          next = slots.length
           throw error
         }
       }
-      // A transfer can be draining the previous slot before it writes the new owner.
-      if (
-        !home.isActive() ||
-        version !== this.lifecycleVersion ||
-        taskVersion !== this.getTaskLifecycleVersion(taskId)
-      ) {
-        break
-      }
-      if (!latest) {
-        log.info(`Stopping backfill for ${initialTask.name}: task was deleted`)
-        break
-      }
-      if (isOwnedElsewhere(latest.owner)) {
-        log.info(`Stopping backfill for ${latest.name}: task moved to ${latest.owner.hostLabel}`)
-        break
-      }
-      if (isRetiredMaintenanceTask(latest) || isDeprecatedTaskType(latest.type)) {
-        log.info(`Stopping backfill for ${latest.name}: task type is no longer runnable`)
-        break
-      }
-      if (latest.status === "disabled") {
-        log.info(`Stopping backfill for ${latest.name}: task is disabled`)
-        break
-      }
-      if (latest.status === "paused" && !allowPaused) {
-        log.info(`Stopping backfill for ${latest.name}: task was paused`)
-        break
-      }
-      if (isAtMaxRuns(latest)) {
-        if (latest.status === "active") {
-          await this.expireTask(latest, "max-runs-reached", home).catch((err) => {
-            if (!isSchedulerDatabaseMovedError(err)) {
-              log.warn(`Failed to expire ${latest.name} after maxRuns during backfill:`, err)
-            }
-          })
-        }
-        log.info(`Stopping backfill for ${latest.name}: maxRuns quota reached`)
-        break
-      }
-      if (latest.status === "expired" && initialTask.status !== "expired") {
-        log.info(`Stopping backfill for ${latest.name}: task expired`)
-        break
-      }
-      if (latest.trigger.type !== "cron" && latest.trigger.type !== "interval") {
-        log.info(`Stopping backfill for ${latest.name}: trigger is no longer recurring`)
-        break
-      }
-
-      try {
-        const execution = await this.executeTask(latest, 0, {
-          triggerSource: "backfill",
-          scheduledFor: slot,
-          deferNextRunUpdate: true,
-          home,
-        })
-        executions.push(execution)
-      } catch (error) {
-        if (
-          isSchedulerDatabaseMovedError(error) ||
-          !home.isActive() ||
-          version !== this.lifecycleVersion ||
-          (error instanceof SchedulerError && error.code === "EXECUTION_CANCELLED")
-        ) {
-          log.info(`Stopping backfill for ${latest.name}: execution cancelled or scope closed`)
-          break
-        }
-        throw error
-      }
     }
-    return executions
+    const workers = await Promise.allSettled(Array.from({ length: width }, worker))
+    for (const outcome of workers) if (outcome.status === "rejected") throw outcome.reason
+    return executions.filter((row): row is TaskExecution => !!row)
   }
 
   /**
@@ -3857,13 +5767,16 @@ class TaskSchedulerImpl {
    * execution row with `terminalReason: "occurrence-skipped"` and re-arms the
    * following slot (respecting `excludedDates`).
    */
-  async skipNextOccurrence(taskId: string): Promise<ScheduledTask | null> {
+  async skipNextOccurrence(
+    taskId: string,
+    target?: TaskOccurrenceTarget
+  ): Promise<ScheduledTask | null> {
     const home = schedulerDb.pinned()
     const version = this.lifecycleVersion
     if (!home.isActive()) return null
     const task = await home.getTask(taskId)
     if (!home.isActive() || version !== this.lifecycleVersion) return null
-    if (!task) return null
+    if (!task || (target && !matchesTaskPrecondition(task, target))) return null
     assertRunsHere("scheduled-task", task.owner)
     if (isRetiredMaintenanceTask(task)) {
       throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
@@ -3887,10 +5800,8 @@ class TaskSchedulerImpl {
     const followingSlot = this.computeNextAfterSlot(task, skippedSlot)
     const now = new Date()
 
-    this.invalidateTaskLifecycle(taskId)
-    this.unscheduleTask(taskId)
-
-    const updated = await home.mutateTask(taskId, (current) => {
+    const updated = await this.editTaskTiming(home, task, version, true, (current) => {
+      if (target && !matchesTaskPrecondition(current, target)) return null
       if (current.status !== "active" || current.nextRunAt?.getTime() !== skippedSlot.getTime()) {
         return null
       }
@@ -3900,12 +5811,18 @@ class TaskSchedulerImpl {
       return {
         ...(nextTrigger !== current.trigger ? { trigger: nextTrigger } : {}),
         nextRunAt: followingSlot,
+        ...(!followingSlot && { status: "expired" as const }),
         lastTerminalReason: "occurrence-skipped",
         lastTerminalAt: now,
         updatedAt: now,
       }
     })
     if (!updated || !home.isActive() || version !== this.lifecycleVersion) return null
+    if (!sameTaskDefinition(updated, task)) {
+      this.invalidateTaskLifecycle(taskId)
+      this.retireSupersededStarts(updated)
+    }
+    this.unscheduleTask(taskId)
 
     await this.createSkippedExecution(
       updated,
@@ -3930,10 +5847,15 @@ class TaskSchedulerImpl {
    * altering its recurring cron expression or interval. Once the overridden
    * slot runs (or is skipped), regular cadence resumes automatically.
    */
-  async rescheduleNextOccurrence(taskId: string, runAt: Date): Promise<ScheduledTask | null> {
+  async rescheduleNextOccurrence(
+    taskId: string,
+    runAt: Date,
+    target?: TaskOccurrenceTarget
+  ): Promise<ScheduledTask | null> {
     const targetDate = runAt instanceof Date ? runAt : new Date(runAt)
-    if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now()) {
-      throw SchedulerError.invalidTrigger("Rescheduled run time must be in the future", {
+    const isFutureSlot = () => targetDate.getTime() > overrideThroughMs(Date.now())
+    if (!isFutureSlot()) {
+      throw SchedulerError.invalidTrigger("Rescheduled run time must be in a future second", {
         taskId,
         field: "runAt",
       })
@@ -3944,7 +5866,7 @@ class TaskSchedulerImpl {
     if (!home.isActive()) return null
     const task = await home.getTask(taskId)
     if (!home.isActive() || version !== this.lifecycleVersion) return null
-    if (!task) return null
+    if (!task || (target && !matchesTaskPrecondition(task, target))) return null
     assertRunsHere("scheduled-task", task.owner)
     if (isRetiredMaintenanceTask(task)) {
       throw new SchedulerError("RETIRED_MAINTENANCE_TASK", "Retired maintenance tasks cannot run", {
@@ -3957,6 +5879,12 @@ class TaskSchedulerImpl {
         status: task.status,
       })
     }
+    if (isPastEndAt(task, targetDate)) {
+      throw SchedulerError.invalidTrigger("Rescheduled run time must be before endAt", {
+        taskId: task.id,
+        field: "runAt",
+      })
+    }
     if (task.trigger.type === "event") {
       throw SchedulerError.invalidTrigger("Event-triggered tasks do not have a scheduled slot", {
         taskId: task.id,
@@ -3965,11 +5893,9 @@ class TaskSchedulerImpl {
     }
 
     const now = new Date()
-    this.invalidateTaskLifecycle(taskId)
-    this.unscheduleTask(taskId)
-
-    const updated = await home.mutateTask(taskId, (current) => {
-      if (current.status !== "active") return null
+    const updated = await this.editTaskTiming(home, task, version, true, (current) => {
+      if (target && !matchesTaskPrecondition(current, target)) return null
+      if (current.status !== "active" || !isFutureSlot()) return null
       if (current.trigger.type === "once") {
         return {
           trigger: { ...current.trigger, runAt: targetDate },
@@ -3977,7 +5903,7 @@ class TaskSchedulerImpl {
           updatedAt: now,
         }
       }
-      const replacesSlot = current.trigger.nextRunOverride?.replacesSlot ?? current.nextRunAt
+      const replacesSlot = regularSlot(current)
       return {
         trigger: {
           ...current.trigger,
@@ -3991,6 +5917,11 @@ class TaskSchedulerImpl {
       }
     })
     if (!updated || !home.isActive() || version !== this.lifecycleVersion) return null
+    if (!sameTaskDefinition(updated, task)) {
+      this.invalidateTaskLifecycle(taskId)
+      this.retireSupersededStarts(updated)
+    }
+    this.unscheduleTask(taskId)
 
     if (home.isActive() && version === this.lifecycleVersion) {
       await this.scheduleTask(updated, version)
@@ -4007,20 +5938,21 @@ class TaskSchedulerImpl {
   private async scheduleTask(
     task: ScheduledTask,
     expectedVersion?: number,
-    expectedTaskVersion?: number
+    expectedTaskVersion?: number,
+    restore?: TaskAlarm
   ): Promise<void> {
     const version = expectedVersion ?? this.lifecycleVersion
     const taskVersion = expectedTaskVersion ?? this.getTaskLifecycleVersion(task.id)
     const isCurrent = () =>
       version === this.lifecycleVersion && taskVersion === this.getTaskLifecycleVersion(task.id)
     if (!isCurrent()) return
-    if (this.stoppingTasks.has(task.id)) return
+    if (this.suspended || this.drainFor(task)) return
     if (task.status !== "active") return
     if (isRetiredMaintenanceTask(task)) return
     // An event task has no slot to arm, but a bounded one has a deadline: arm
     // that, so it expires when its `endAt` passes rather than whenever the
     // next event happens to arrive (which may be never).
-    if (task.trigger.type === "event" && !task.endAt) return
+    if (!needsLocalAlarm(task)) return
     // Promoted to the OS scheduler: the OS timer wakes the app and the
     // deep-link handler runs the task — arming it here too would double-fire.
     if (task.promotion) return
@@ -4028,8 +5960,27 @@ class TaskSchedulerImpl {
     // Lazy lifecycle check: never arm a task that has crossed its bounds unless
     // an already-claimed slot is still finishing its retry chain (`finalizeClaimedScheduledRun`
     // / `updateNextRunTime` expires it once the retry chain settles).
-    if (!this.retryChains.has(task.id) && (isPastEndAt(task, new Date()) || isAtMaxRuns(task))) {
-      await this.expireTask(task, isAtMaxRuns(task) ? "max-runs-reached" : "ended")
+    if (
+      isSpentOnce(task) &&
+      task.lastTerminalReason !== "wakeup-deferred" &&
+      !this.retryChains.has(task.id)
+    ) {
+      await this.finalizeClaimedScheduledRun(
+        task,
+        schedulerDb.pinned(),
+        task.lastTerminalReason ?? "once-expired"
+      )
+      return
+    }
+    if (
+      !this.retryChains.has(task.id) &&
+      (scheduleHasEnded(task, new Date()) || isAtMaxRuns(task))
+    ) {
+      await this.expireTask(
+        task,
+        isAtMaxRuns(task) ? "max-runs-reached" : "ended",
+        schedulerDb.pinned()
+      )
       return
     }
 
@@ -4061,19 +6012,35 @@ class TaskSchedulerImpl {
       driver = this.driver
     }
     if (!isCurrent()) return
-    if (!driver || !this.driverReady || !this.isTimingAuthorityFor(task)) return
+    if (!driver || !this.driverReady) return
+    if (!this.isTimingAuthorityFor(task)) {
+      await this.notifyTimingLeader({ taskId: task.id }, true)
+      return
+    }
 
     const canonicalMs = nextRun.getTime()
-    const armedAtMs = applyJitter(canonicalMs, task.trigger.jitterMs, this.rng)
-    const arm = { canonicalMs, fireAtMs: armedAtMs }
+    const original =
+      restore?.canonicalMs === canonicalMs && restore.definitionRevision === task.definitionRevision
+        ? restore
+        : undefined
+    const armedAtMs =
+      original?.fireAtMs ?? applyJitter(canonicalMs, task.trigger.jitterMs, this.rng)
+    const arm = {
+      canonicalMs,
+      fireAtMs: armedAtMs,
+      registeredAtMs: original?.registeredAtMs ?? Date.now(),
+      definitionRevision: task.definitionRevision,
+    }
     this.armedTaskIds.add(task.id)
     this.armedSlots.set(task.id, arm)
     try {
-      await driver.arm(task.id, armedAtMs)
+      await driver.arm(taskAlarmId(task.id), armedAtMs)
+      if (this.armedSlots.get(task.id) === arm) this.failedAlarms.delete(task.id)
     } catch (error) {
       if (this.armedSlots.get(task.id) === arm) {
         this.armedTaskIds.delete(task.id)
         this.armedSlots.delete(task.id)
+        this.failedAlarms.set(task.id, arm)
       }
       throw error
     }
@@ -4130,9 +6097,15 @@ class TaskSchedulerImpl {
    */
   private async handlePrewarmDue(taskId: string, version: number): Promise<void> {
     if (version !== this.lifecycleVersion) return
+    const taskVersion = this.getTaskLifecycleVersion(taskId)
     this.armedPrewarms.delete(taskId)
     const task = await schedulerDb.getTask(taskId).catch(() => null)
-    if (version !== this.lifecycleVersion) return
+    if (
+      version !== this.lifecycleVersion ||
+      taskVersion !== this.getTaskLifecycleVersion(taskId) ||
+      this.armedPrewarms.has(taskId)
+    )
+      return
     if (!task || task.status !== "active" || task.promotion) return
     if (!this.isTimingAuthorityFor(task)) return
 
@@ -4167,11 +6140,13 @@ class TaskSchedulerImpl {
    * Unschedule a task
    */
   private unscheduleTask(taskId: string): void {
+    this.failedAlarms.delete(taskId)
+    this.failedSlotTaskIds.delete(taskId)
     if (this.armedTaskIds.delete(taskId)) {
       log.debug(`Unscheduled task: ${taskId}`)
     }
     this.armedSlots.delete(taskId)
-    void Promise.resolve(this.driver?.disarm(taskId)).catch((error) =>
+    void Promise.resolve(this.driver?.disarm(taskAlarmId(taskId))).catch((error) =>
       log.error(`Failed to disarm task ${taskId}:`, error)
     )
     this.disarmPrewarm(taskId)
@@ -4179,7 +6154,8 @@ class TaskSchedulerImpl {
 
   private disarmRetry(taskId: string): void {
     if (this.armedRetries.delete(taskId)) {
-      void Promise.resolve(this.driver?.disarm(`retry:${taskId}`)).catch((error) =>
+      this.retryTimers.disarm(taskId)
+      void Promise.resolve(this.driver?.disarm(RETRY_PREFIX + taskId)).catch((error) =>
         log.error(`Failed to disarm retry for ${taskId}:`, error)
       )
     }
@@ -4193,37 +6169,53 @@ class TaskSchedulerImpl {
   private async expireTask(
     task: ScheduledTask,
     reason: "ended" | "max-runs-reached",
-    db: SchedulerDatabase = schedulerDb
+    db: SchedulerDatabase
   ): Promise<void> {
+    const isCurrent = this.observeTaskLifecycle(task.id, db)
     const now = new Date()
     // The bound is checked again against the row as it is now. The caller read
     // it a moment ago, and a pause or an edit that raised `maxRuns` since then
     // must win over an expiry decided on the older row.
     let settledReason = reason
-    const expired = await db.mutateTask(task.id, (current) => {
-      if (current.status !== "active") return null
-      if (isAtMaxRuns(current)) settledReason = "max-runs-reached"
-      else if (isPastEndAt(current, now)) settledReason = "ended"
-      else return null
-      return {
-        status: "expired",
-        nextRunAt: undefined,
-        lastTerminalReason: settledReason,
-        lastTerminalAt: now,
-        updatedAt: now,
-      }
-    })
-    if (!expired || !db.isActive()) return
+    const expired = await db.mutateTask(
+      task.id,
+      (current) => {
+        if (!isCurrent() || !sameTaskDefinition(current, task) || current.status !== "active")
+          return null
+        if (isAtMaxRuns(current)) settledReason = "max-runs-reached"
+        else if (scheduleHasEnded(current, now)) settledReason = "ended"
+        else return null
+        return {
+          status: "expired",
+          nextRunAt: undefined,
+          lastTerminalReason: settledReason,
+          lastTerminalAt: now,
+          updatedAt: now,
+        }
+      },
+      { afterReservations: reason === "max-runs-reached" && !isPastEndAt(task, now) }
+    )
+    if (!expired || !isCurrent()) return
     this.unscheduleTask(task.id)
-    this.dropQueuedStarts(task.id, {
-      reason: settledReason,
-      message: `Not started: the task expired (${settledReason}) before this buffered start ran`,
-    })
+    if (expired.promotion && !(await this.disableExpiredMirror(expired, db, isCurrent))) return
+    this.dropQueuedStarts(task.id)
+    void this.notifyTimingLeader({ taskId: task.id }).catch((error) =>
+      log.warn("Could not notify the timing leader of expiry", error)
+    )
     log.info(`Task ${task.name} expired (${settledReason})`)
     const handler = taskExpiryHandlers.get(task.type)
     if (handler) {
       try {
-        await handler(expired, settledReason)
+        const delivery = await handler(expired, settledReason)
+        if (delivery && settledReason === "ended" && isCurrent()) {
+          await this.executeTask(withPayloadOverride(expired, delivery.payload), 0, {
+            home: db,
+            triggerSource: "schedule",
+            deadlineAt: now,
+            payloadOverride: delivery.payload,
+            deferNextRunUpdate: true,
+          })
+        }
       } catch (error) {
         log.error(`Expiry handler for "${task.type}" threw on task ${task.name}`, error)
       }
@@ -4247,7 +6239,7 @@ class TaskSchedulerImpl {
     // The run belongs to the account database the task was read from, the
     // one active now. Everything it writes goes there or nowhere.
     const home = context.home ?? schedulerDb.pinned()
-    if (!home.isActive()) {
+    if (this.suspended || !home.isActive()) {
       throw SchedulerError.executionCancelled(task.name, "scheduler-stopped")
     }
     context = { ...context, home }
@@ -4256,17 +6248,40 @@ class TaskSchedulerImpl {
       : scheduledOccurrenceExecutionId({
           taskId: task.id,
           triggerSource: context.triggerSource ?? (retryAttempt > 0 ? "retry" : "schedule"),
+          rootExecutionId: context.cause?.rootExecutionId,
           ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
         })
-    if (!occurrenceId) return this.startTask(task, retryAttempt, context)
+    const dispatch = async (start: ExecuteTaskContext) => {
+      const result = await this.startTask(task, retryAttempt, start)
+      if (
+        start.scheduledSlotClaimed &&
+        start.scheduledFor &&
+        (start.triggerSource === "schedule" || start.triggerSource === "catch-up") &&
+        result.status === "cancelled" &&
+        result.terminalReason === "user-cancelled" &&
+        this.isTimingAuthorityFor(task)
+      ) {
+        await this.withdrawClaimedSlot(home, task, {
+          executionId: result.id,
+          runRevision: start.runRevision,
+          triggerSource: start.triggerSource,
+          scheduledFor: start.scheduledFor,
+          version,
+        })
+      }
+      return result
+    }
+    if (!occurrenceId) return dispatch(context)
     const live = this.liveOccurrence(task, occurrenceId)
     if (live) {
-      log.info(`Task ${task.name}: slot already started (${occurrenceId}); not starting it again`)
+      log.info(
+        `Task ${task.name}: occurrence already started (${occurrenceId}); not starting it again`
+      )
       return live
     }
     this.occurrenceClaims.add(occurrenceId)
     try {
-      const recorded = await home.getExecution(occurrenceId)
+      const recorded = await home.getExecution(occurrenceId, { expectedTaskId: task.id })
       if (
         !home.isActive() ||
         version !== this.lifecycleVersion ||
@@ -4275,7 +6290,8 @@ class TaskSchedulerImpl {
         // A slot this fire claimed is answered here when only the task
         // changed; a stopped scheduler leaves it to the next start-up.
         if (context.scheduledSlotClaimed && !recorded && home.isActive()) {
-          await this.withdrawClaimedSlot(task.id, {
+          await this.withdrawClaimedSlot(home, task, {
+            runRevision: context.runRevision,
             executionId: occurrenceId,
             triggerSource: context.triggerSource === "catch-up" ? "catch-up" : "schedule",
             scheduledFor: context.scheduledFor ?? new Date(),
@@ -4290,17 +6306,29 @@ class TaskSchedulerImpl {
         )
       }
       if (recorded?.id === occurrenceId && recorded.taskId === task.id) {
-        log.info(`Task ${task.name}: slot already ran (${occurrenceId}); not running it again`)
+        log.info(
+          `Task ${task.name}: occurrence already ran (${occurrenceId}); not running it again`
+        )
         // A claim on a slot that another path already ran is answered by
         // that row.
         if (context.scheduledSlotClaimed) {
           await home
-            .removePendingStarts(task.id, (start) => start.executionId === occurrenceId)
+            .removePendingStarts(
+              task.id,
+              (start) =>
+                start.kind === "slot" &&
+                start.executionId === occurrenceId &&
+                start.runRevision === context.runRevision
+            )
             .catch((error) => log.warn(`Could not clear the claim on ${occurrenceId}:`, error))
         }
         return recorded
       }
-      return await this.startTask(task, retryAttempt, { ...context, executionId: occurrenceId })
+      return await dispatch({ ...context, executionId: occurrenceId })
+    } catch (error) {
+      if (context.scheduledSlotClaimed && home.isActive() && version === this.lifecycleVersion)
+        this.deferInterruptedSlot(task.id, occurrenceId, context.runRevision)
+      throw error
     } finally {
       this.occurrenceClaims.delete(occurrenceId)
     }
@@ -4324,7 +6352,7 @@ class TaskSchedulerImpl {
       status: "pending",
       retryAttempt: 0,
       startedAt: new Date(),
-      logs: [this.createLog("info", "This slot is already being started")],
+      logs: [this.createLog("info", "This occurrence is already being started")],
     }
   }
 
@@ -4339,9 +6367,20 @@ class TaskSchedulerImpl {
       })
     }
     const executionLifecycleVersion = this.lifecycleVersion
+    const leadershipVersion = this.leadershipVersion
     const taskLifecycleVersion = this.getTaskLifecycleVersion(task.id)
     const executionId = context.executionId ?? nanoid()
     const { followed } = context
+    const runRevision =
+      followed?.execution.runRevision ??
+      context.buffered?.receipt.runRevision ??
+      context.runRevision ??
+      nanoid()
+    const admittedRevision = followed
+      ? followed.definitionRevision
+      : (task.definitionRevision ?? null)
+    const actionTarget =
+      admittedRevision === (task.definitionRevision ?? null) ? scheduledActionTarget(task) : null
     const startTime = followed?.execution.startedAt ?? new Date()
     const triggerSource = context.triggerSource ?? (retryAttempt > 0 ? "retry" : "schedule")
     // Everything this run records goes to the account database it started in,
@@ -4369,9 +6408,17 @@ class TaskSchedulerImpl {
     const holdSwitch = () => {
       releaseSwitch ??= this.holdAccountSwitch()
     }
-    const stoppingReason = this.stoppingTasks.get(task.id)
-    if (stoppingReason) throw SchedulerError.executionCancelled(task.name, stoppingReason)
-
+    const attempt = {
+      id: executionId,
+      runRevision,
+      triggerSource,
+      scheduledFor: context.scheduledFor,
+      ...(context.backfill && { backfillBatchId: context.backfill.batchId }),
+      retryAttempt,
+    }
+    const skip = (reason: Pick<SettledExecutionParams, "terminalReason" | "message">) =>
+      this.createSkippedExecution(task, { ...attempt, ...reason }, db)
+    this.assertNotDraining(task)
     // Every run path ends here, so a placeholder for a task that moved to a
     // paired host (ADR-0224) is refused here once, whichever path asked: a
     // retry armed before the move, a workflow node, a chained follow-up. The
@@ -4379,18 +6426,10 @@ class TaskSchedulerImpl {
     // so the refusal is visible rather than silent.
     if (!followed && isOwnedElsewhere(task.owner)) {
       log.warn(`Not running ${task.name} here: it runs on ${task.owner.hostLabel}`)
-      return this.createSkippedExecution(
-        task,
-        {
-          id: executionId,
-          triggerSource,
-          scheduledFor: context.scheduledFor,
-          terminalReason: "owned-elsewhere",
-          message: `Skipped: this task runs on ${task.owner.hostLabel}`,
-          retryAttempt,
-        },
-        db
-      )
+      return skip({
+        terminalReason: "owned-elsewhere",
+        message: `Skipped: this task runs on ${task.owner.hostLabel}`,
+      })
     }
     // A task moved here pauses while its device is out of contact (ADR-0275).
     // Read again: a start armed earlier holds the lease as it was then. A
@@ -4399,18 +6438,10 @@ class TaskSchedulerImpl {
       const { contactLease } = (await db.getTask(task.id)) ?? task
       if (contactLeaseLapsed(contactLease, Date.now())) {
         log.warn(`Not running ${task.name}: its device has been out of contact too long`)
-        return this.createSkippedExecution(
-          task,
-          {
-            id: executionId,
-            triggerSource,
-            scheduledFor: context.scheduledFor,
-            terminalReason: CONTACT_LOST_TERMINAL_REASON,
-            message: "Skipped: the device this task was moved from has been out of contact",
-            retryAttempt,
-          },
-          db
-        )
+        return skip({
+          terminalReason: CONTACT_LOST_TERMINAL_REASON,
+          message: "Skipped: the device this task was moved from has been out of contact",
+        })
       }
     }
     // An archived workspace starts no new run, whichever path asked.
@@ -4420,107 +6451,281 @@ class TaskSchedulerImpl {
       !followed && taskNamesWorkspace(task) ? await archivedWorkspaceOfTask(task) : null
     if (archivedWorkspace) {
       log.warn(`Not running ${task.name}: its workspace ${archivedWorkspace.id} is archived`)
-      return this.createSkippedExecution(
-        task,
-        {
-          id: executionId,
-          triggerSource,
-          scheduledFor: context.scheduledFor,
-          terminalReason: WORKSPACE_ARCHIVED_TERMINAL_REASON,
-          message: archivedWorkspaceSkipMessage(archivedWorkspace),
-          retryAttempt,
-        },
-        db
-      )
+      return skip({
+        terminalReason: WORKSPACE_ARCHIVED_TERMINAL_REASON,
+        message: archivedWorkspaceSkipMessage(archivedWorkspace),
+      })
     }
     const isRetryExecution = triggerSource === "retry"
-    const retryChainActive = this.retryChains.has(task.id)
-
+    const needsClock =
+      triggerSource === "schedule" ||
+      triggerSource === "catch-up" ||
+      isRetryExecution ||
+      (context.buffered?.start.durable === true && this.driver?.supportsLeaderElection === true)
+    const ownsClock = () =>
+      leadershipVersion === this.leadershipVersion && this.isTimingAuthorityFor(task)
+    const finishBlocked = async (receipt: TaskExecution): Promise<TaskExecution> => {
+      if (
+        context.scheduledSlotClaimed &&
+        !context.deferNextRunUpdate &&
+        !task.nextRunAt &&
+        ownsClock()
+      ) {
+        const restored = await db.getTask(task.id)
+        if (restored?.nextRunAt && sameTaskDefinition(restored, task) && ownsClock()) {
+          await this.settleQuietly(receipt, "arm the restored slot", () =>
+            this.scheduleTask(restored, executionLifecycleVersion, taskLifecycleVersion)
+          )
+        }
+      }
+      if (atHome() && executionLifecycleVersion === this.lifecycleVersion)
+        this.broadcastExecutionStatus(task, receipt)
+      return receipt
+    }
+    const startConditions = {
+      backfill: context.backfill?.candidate,
+      causal: !!context.cause,
+      deadlineAt: context.deadlineAt,
+      expectedNextRunAt: context.expectedNextRunAt,
+      expectedManualException: context.expectedManualException,
+      requiresPending: !!context.buffered || isRetryExecution,
+      overLimitApproved: context.buffered?.start.overLimitApproved,
+      reserved: context.scheduledSlotClaimed,
+      task,
+    }
+    const skipBlocked = (reason: "dependencies-unmet" | "catchup-window-expired") =>
+      db.skipBlockedStart(
+        this.settledExecution(task, {
+          ...attempt,
+          status: "skipped",
+          terminalReason: reason,
+          message:
+            reason === "dependencies-unmet"
+              ? "Waiting for the remaining dependencies"
+              : "The scheduled slot is outside the catch-up window",
+        }),
+        {
+          ...startConditions,
+          isCurrent: () =>
+            atHome() &&
+            executionLifecycleVersion === this.lifecycleVersion &&
+            taskLifecycleVersion === this.getTaskLifecycleVersion(task.id) &&
+            (!needsClock || ownsClock()),
+        },
+        reason
+      )
+    const checkDependencies = async () => {
+      const blocked = await skipBlocked("dependencies-unmet")
+      return !blocked || blocked.terminalReason === "backfill-slot-changed"
+        ? blocked
+        : finishBlocked(blocked)
+    }
+    if (!followed && task.trigger.dependsOn?.length) {
+      const blocked = await checkDependencies()
+      if (blocked) return blocked
+    }
+    const waitForRetryCapacity = (): TaskExecution => ({
+      ...this.createQueuedPlaceholderExecution(task, executionId, {
+        ...context,
+        executionId,
+        triggerSource,
+      }),
+      retryAttempt,
+      originExecutionId: context.originExecutionId,
+      originRunRevision: context.originRunRevision,
+    })
     // Overlap policy: decide what happens when this start collides with a
     // running execution (or an active retry chain, which is a continuation of
     // the same logical run).
-    const overlapPolicy = resolveOverlapPolicy(task.config)
-    const retryBlocked = retryChainActive && !isRetryExecution
+    const configuredOverlap = resolveOverlapPolicy(task.config)
+    const overlapPolicy =
+      context.backfill && configuredOverlap !== "allow" ? "skip" : configuredOverlap
+    const buffer = (blockedBy: "overlap" | "concurrency") =>
+      this.bufferStart(task, executionId, {
+        deadlineAt: context.deadlineAt,
+        expectedNextRunAt: context.expectedNextRunAt,
+        expectedManualException: context.expectedManualException,
+        runRevision,
+        overlapPolicy: overlapPolicy === "queue-one" ? "queue-one" : "queue-all",
+        triggerSource,
+        retryAttempt,
+        scheduledFor: context.scheduledFor,
+        deferNextRunUpdate: context.deferNextRunUpdate,
+        scheduledSlotClaimed: context.scheduledSlotClaimed,
+        recoveryAttempts: context.recoveryAttempts,
+        armedAtMs: context.armedAtMs,
+        cause: context.cause,
+        payloadOverride: context.payloadOverride,
+        blockedBy,
+        home: db,
+      })
     // Bound cross-instance liveness to task timeout + 60s grace so
     // an abandoned row from a crashed peer instance cannot permanently DoS skip.
     const maxLiveAgeMs =
       Math.max(task.config.timeout || DEFAULT_EXECUTION_CONFIG.timeout, 10_000) + 60_000
-    const remoteLiveIds =
-      !followed &&
-      overlapPolicy !== "allow" &&
-      !this.isTaskRunning(task.id) &&
-      typeof db.listLiveTaskExecutionIds === "function"
+    const replacing = !followed && overlapPolicy === "cancel-previous"
+    const observed = replacing ? this.observeTaskRuntime(task.id) : undefined
+    const readReplacement = () =>
+      db.getReplacementTargets(task, maxLiveAgeMs, context.expectedNextRunAt)
+    const canReplace = () =>
+      atHome() &&
+      executionLifecycleVersion === this.lifecycleVersion &&
+      (!needsClock || ownsClock()) &&
+      observed?.()
+    let replacement = replacing ? await readReplacement() : undefined
+    if (replacement === null || (replacing && !canReplace()))
+      throw SchedulerError.executionCancelled(
+        task.name,
+        atHome() && executionLifecycleVersion === this.lifecycleVersion
+          ? "overlap-cancelled"
+          : "scheduler-stopped"
+      )
+    const hooks = getPluginEventHooks()
+    let hasPreRunGate = !followed && hooks.hasAnyHook("onScheduledTaskBeforeRun")
+    if (
+      replacement &&
+      hasPreRunGate &&
+      !context.buffered &&
+      !isRetryExecution &&
+      !this.retryChains.has(task.id) &&
+      (this.isTaskRunning(task.id) || replacement.targets.size > 0)
+    ) {
+      const previous = replacement.targets
+      const allowed = await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId)
+      hasPreRunGate = false
+      if (canReplace() && allowed && task.trigger.dependsOn?.length) {
+        const blocked = await checkDependencies()
+        if (blocked) return blocked
+      }
+      replacement = canReplace() ? await readReplacement() : null
+      if (
+        !replacement ||
+        !canReplace() ||
+        [...replacement.targets].some(
+          ([id, admission]) => !previous.has(id) || previous.get(id) !== admission
+        )
+      ) {
+        return this.settledExecution(task, {
+          ...attempt,
+          status: "cancelled",
+          terminalReason: "overlap-cancelled",
+          message: "The task or the execution to replace changed while awaiting plugin approval",
+        })
+      }
+      if (!allowed)
+        return skip({
+          terminalReason: "plugin-vetoed",
+          message: "A plugin denied the scheduled task before execution",
+        })
+      this.assertNotDraining(task)
+    }
+    const retryBlocked = this.retryChains.has(task.id) && !isRetryExecution
+    if (
+      replacement &&
+      !matchesManualRunCondition(task, context.expectedManualException, replacement)
+    )
+      return this.settledExecution(task, {
+        ...attempt,
+        ...MANUAL_REVIEW_CHANGED,
+        message: "The manual run needs a new review before replacing an active execution",
+      })
+    const targets = replacement?.targets
+    const remoteLiveIds = targets
+      ? [...targets.keys()].filter((id) => id !== executionId)
+      : !followed && overlapPolicy !== "allow" && !this.isTaskRunning(task.id)
         ? (await db.listLiveTaskExecutionIds(task.id, maxLiveAgeMs)).filter(
             (id) => id !== executionId
           )
         : []
     if (
+      context.buffered &&
+      (this.queues.get(task.id)?.[0] !== context.buffered.start || (needsClock && !ownsClock()))
+    )
+      return context.buffered.receipt
+    if (!followed && isExpiredScheduledStart(task, attempt, new Date())) {
+      const blocked = await skipBlocked("catchup-window-expired")
+      if (blocked) return finishBlocked(blocked)
+    }
+    if (
       !followed &&
       overlapPolicy !== "allow" &&
       (this.isTaskRunning(task.id) || remoteLiveIds.length > 0 || retryBlocked)
     ) {
+      if (isRetryExecution) return waitForRetryCapacity()
+      if (context.buffered) return context.buffered.receipt
       switch (overlapPolicy) {
         case "queue-one":
         case "queue-all": {
-          return this.bufferStart(task, executionId, {
-            overlapPolicy,
-            triggerSource,
-            retryAttempt,
-            scheduledFor: context.scheduledFor,
-            deferNextRunUpdate: context.deferNextRunUpdate,
-            scheduledSlotClaimed: context.scheduledSlotClaimed,
-            armedAtMs: context.armedAtMs,
-            payloadOverride: context.payloadOverride,
-            blockedBy: "overlap",
-            home: db,
-          })
+          return buffer("overlap")
         }
         case "cancel-previous": {
           if (retryBlocked) {
             // A pending retry timer cannot be aborted safely — treat as skip.
             log.warn(`Task ${task.name} execution skipped due to retry-chain-active`)
-            return this.createSkippedExecution(
-              task,
-              {
-                id: executionId,
-                triggerSource,
-                scheduledFor: context.scheduledFor,
-                terminalReason: "retry-chain-active",
-                message: "Skipped: retry chain is still active for this task",
-                retryAttempt,
-              },
-              db
-            )
+            return skip({
+              terminalReason: "retry-chain-active",
+              message: "Skipped: retry chain is still active for this task",
+            })
           }
-          // Abort every running execution of this task, wait for them to
-          // actually stop (including already-cancelled runs still draining, A3,
-          // and peer-instance runs sharing the account DB, A11), then go on to
-          // the host cap with the slot they held given back.
-          const epoch = (this.replacementEpochs.get(task.id) ?? 0) + 1
-          this.replacementEpochs.set(task.id, epoch)
+          if (startPastDeadline(task, triggerSource, context.deadlineAt))
+            return skip({ terminalReason: "ended", message: "Skipped: the task has ended" })
+          if (
+            replacement &&
+            startBudget(startConditions, triggerSource, replacement.runCount) === "exhausted"
+          )
+            return skip({
+              terminalReason: "max-runs-reached",
+              message: "Skipped: run limit reached",
+            })
+          if (
+            replacement?.pendingCharges &&
+            startBudget(
+              startConditions,
+              triggerSource,
+              replacement.runCount + replacement.pendingCharges
+            ) === "exhausted"
+          )
+            return skip({
+              terminalReason: "overlap-skipped",
+              message: "Another start is committing the last available run",
+            })
           const perTask = this.runningByTask.get(task.id)
+          for (const id of perTask?.keys() ?? []) {
+            const admissionId = this.executionControllers.get(id)?.admissionId
+            if (!admissionId || targets?.get(id) !== admissionId)
+              return skip({
+                terminalReason: "overlap-skipped",
+                message: "An execution was not part of the replacement snapshot",
+              })
+          }
           const draining = this.drainingByTask.get(task.id)
           const localDisplaced = Array.from(
             new Set([...(perTask?.keys() ?? []), ...(draining ?? [])])
           )
+          const freed = localDisplaced.filter((id) => !this.parkedExecutions.has(id)).length
+          const projected = decideConcurrencyAdmission({
+            runningCount: Math.max(this.occupiedSlots() - freed, replacement?.otherOccupied ?? 0),
+            limit: this.currentConcurrencyCap(),
+            overlapPolicy,
+          })
+          if (!projected.admit && projected.disposition === "drop")
+            return skip({ terminalReason: "concurrency-blocked", message: projected.message })
+          // Wait for local, draining and peer executions to release their slots before admission.
+          const epoch = (this.replacementEpochs.get(task.id) ?? 0) + 1
+          this.replacementEpochs.set(task.id, epoch)
           for (const runningId of localDisplaced) {
-            this.executionControllers.get(runningId)?.abort("overlap-cancelled")
+            this.executionControllers.get(runningId)?.controller.abort("overlap-cancelled")
           }
           const localSet = new Set(localDisplaced)
           const remoteDisplaced = remoteLiveIds.filter((id) => !localSet.has(id))
-          if (remoteDisplaced.length > 0 && this.executionChannel) {
-            for (const remoteId of remoteDisplaced) {
-              try {
-                this.executionChannel.postMessage({
-                  type: "execution-cancel-request",
-                  executionId: remoteId,
-                } satisfies ExecutionCancelRequest)
-              } catch {
-                // Channel closed — wait loop below will time out honestly.
-              }
-            }
+          for (const id of remoteDisplaced) {
+            const admissionId = targets?.get(id)
+            if (admissionId)
+              this.requestPeerCancellation(task.id, id, {
+                admissionId,
+                reason: "overlap-cancelled",
+              })
           }
-          log.info(`Task ${task.name}: cancelled previous execution(s) (cancel-previous)`)
           const localStopped = await this.awaitReleased(
             localDisplaced,
             CANCEL_PREVIOUS_EXIT_TIMEOUT_MS
@@ -4541,38 +6746,21 @@ class TaskSchedulerImpl {
           if (this.replacementEpochs.get(task.id) !== epoch) {
             // A newer start of this task arrived while this one waited. The
             // newest start is the one `cancel-previous` keeps.
-            return this.createSkippedExecution(
-              task,
-              {
-                id: executionId,
-                triggerSource,
-                scheduledFor: context.scheduledFor,
-                terminalReason: "overlap-skipped",
-                message:
-                  "Skipped: a newer start replaced this one before it began (cancel-previous)",
-                retryAttempt,
-              },
-              db
-            )
+            return skip({
+              terminalReason: "overlap-skipped",
+              message: "Skipped: a newer start replaced this one before it began (cancel-previous)",
+            })
           }
           if (!stopped) {
             log.warn(
               `Task ${task.name}: the cancelled execution did not stop; not starting another`
             )
-            return this.createSkippedExecution(
-              task,
-              {
-                id: executionId,
-                triggerSource,
-                scheduledFor: context.scheduledFor,
-                terminalReason: "overlap-skipped",
-                message: `Skipped: the previous execution did not stop within ${Math.round(
-                  CANCEL_PREVIOUS_EXIT_TIMEOUT_MS / 1000
-                )}s of being cancelled (cancel-previous)`,
-                retryAttempt,
-              },
-              db
-            )
+            return skip({
+              terminalReason: "overlap-skipped",
+              message: `Skipped: the previous execution did not stop within ${Math.round(
+                CANCEL_PREVIOUS_EXIT_TIMEOUT_MS / 1000
+              )}s of being cancelled (cancel-previous)`,
+            })
           }
           break
         }
@@ -4580,30 +6768,18 @@ class TaskSchedulerImpl {
         default: {
           const terminalReason = retryBlocked ? "retry-chain-active" : "overlap-skipped"
           log.warn(`Task ${task.name} execution skipped due to ${terminalReason}`)
-          return this.createSkippedExecution(
-            task,
-            {
-              id: executionId,
-              triggerSource,
-              scheduledFor: context.scheduledFor,
-              terminalReason,
-              message:
-                terminalReason === "retry-chain-active"
-                  ? "Skipped: retry chain is still active for this task"
-                  : "Skipped: concurrent execution not allowed (overlap policy: skip)",
-              retryAttempt,
-            },
-            db
-          )
+          return skip({
+            terminalReason,
+            message:
+              terminalReason === "retry-chain-active"
+                ? "Skipped: retry chain is still active for this task"
+                : "Skipped: concurrent execution not allowed (overlap policy: skip)",
+          })
         }
       }
     }
 
-    // Host execution cap. Runs AFTER the per-task overlap policy on purpose:
-    // `cancel-previous` frees its own slot by aborting the run it collided
-    // with, so asking the cap first would block a start that is about to take a
-    // slot it already owns. The overlap policy is about this task, the cap is
-    // about the host, and the narrower question is answered first.
+    // Recheck actual capacity after any displaced executions have released their slots.
     // An idle host cannot be over its own ceiling, because `resolveConcurrencyLimit`
     // never answers less than 1. Checking that first keeps the settings read off
     // the overwhelmingly common path, where this fire is the only thing running.
@@ -4615,60 +6791,43 @@ class TaskSchedulerImpl {
       overlapPolicy,
     })
     if (!followed && !admission.admit) {
+      if (isRetryExecution) return waitForRetryCapacity()
+      if (context.buffered) return context.buffered.receipt
       if (admission.disposition === "buffer") {
         // The task asked to queue, so the fire waits for a slot rather than
         // being lost. `drainQueuedStart` is capacity-aware, and a completing
         // run on any task drains whatever is waiting.
-        return this.bufferStart(task, executionId, {
-          overlapPolicy: overlapPolicy === "queue-one" ? "queue-one" : "queue-all",
-          triggerSource,
-          retryAttempt,
-          scheduledFor: context.scheduledFor,
-          deferNextRunUpdate: context.deferNextRunUpdate,
-          scheduledSlotClaimed: context.scheduledSlotClaimed,
-          armedAtMs: context.armedAtMs,
-          payloadOverride: context.payloadOverride,
-          blockedBy: "concurrency",
-          home: db,
-        })
+        return buffer("concurrency")
       }
       log.warn(`Task ${task.name} start blocked: host concurrency cap (${concurrencyCap}) reached`)
-      return this.createSkippedExecution(
-        task,
-        {
-          id: executionId,
-          triggerSource,
-          scheduledFor: context.scheduledFor,
-          terminalReason: "concurrency-blocked",
-          message: admission.message,
-          retryAttempt,
-        },
-        db
-      )
+      return skip({ terminalReason: "concurrency-blocked", message: admission.message })
     }
 
-    const hooks = getPluginEventHooks()
-    const hasPreRunGate = !followed && hooks.hasAnyHook("onScheduledTaskBeforeRun")
+    this.assertNotDraining(task)
+    const manualStart = !followed && isManualTrigger(triggerSource)
+    const notifyAfterDispatch = manualStart && !context.buffered
     // Reserve the host/task slot while a bounded plugin pre-run gate is pending.
     const originExecutionId =
       context.originExecutionId ?? (retryAttempt === 0 ? executionId : undefined)
+    const originRunRevision =
+      context.originRunRevision ?? (retryAttempt === 0 && !followed ? runRevision : undefined)
     const execution: TaskExecution = {
-      id: executionId,
+      ...attempt,
       taskId: task.id,
       taskName: task.name,
       taskType: task.type,
-      status: hasPreRunGate ? "pending" : "running",
+      status: hasPreRunGate || manualStart ? "pending" : "running",
+      monitorRevision: task.monitorRevision,
       input: task.payload,
-      retryAttempt,
       ...(originExecutionId ? { originExecutionId } : {}),
-      scheduledFor: context.scheduledFor,
-      triggerSource,
+      ...(originRunRevision ? { originRunRevision } : {}),
       startedAt: startTime,
       logs: [this.createLog("info", `Starting task execution (attempt ${retryAttempt + 1})`)],
       ...(followed
         ? {
-            input: followed.execution.input ?? task.payload,
-            ...(followed.execution.phases ? { phases: followed.execution.phases } : {}),
+            ...followed.execution,
+            runRevision: followed.execution.runRevision,
+            status: "running" as const,
             logs: [
               ...followed.execution.logs,
               this.createLog(
@@ -4684,162 +6843,188 @@ class TaskSchedulerImpl {
     }
 
     let shouldRetry = false
-    // The run whose end is this execution's end, once there is one.
+    let followOnDrain: PendingFollowedRun | undefined
+    let registeringFollow: Promise<boolean> | undefined
     let followedRunId = followed?.runId
+    let reservedRunId: string | undefined
     // Nothing more is recorded here: the next start-up waits for the followed
     // run again, or another tab recorded its end first.
     let leftToOthers = false
     const leftForNextStart = () =>
-      followedRunId !== undefined && controller.signal.reason === SCHEDULER_STOPPED_REASON
+      (followedRunId !== undefined ||
+        reservedRunId !== undefined ||
+        registeringFollow !== undefined) &&
+      controller.signal.reason === SCHEDULER_STOPPED_REASON
     // An edit or a pause calls off a start. A run that is already going is past that.
     const calledOff = () =>
       !followed && taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
 
+    let resumedId: string | undefined
+    if (followed) {
+      const id = await beginSchedulerAdmission()
+      const isCurrent = () =>
+        executionLifecycleVersion === this.lifecycleVersion && atHome() && ownsClock()
+      try {
+        const resumed = await db.updateExecution(execution, {
+          resume: { runId: followed.runId, id, isCurrent },
+        })
+        if (!resumed || !isCurrent()) return execution
+        resumedId = id
+      } finally {
+        if (!resumedId) finishSchedulerAdmission(id)
+      }
+    }
+
     const controller = new AbortController()
-    this.executionControllers.set(executionId, controller)
+    const current = () => executionLifecycleVersion === this.lifecycleVersion && atHome()
+    const canStart = () => current() && !controller.signal.aborted && !calledOff()
+    const startCancellation = () =>
+      controller.signal.aborted
+        ? this.abortErrorFor(controller, task.config.timeout)
+        : SchedulerError.executionCancelled(
+            task.id,
+            current() ? "user-cancelled" : "scheduler-stopped"
+          )
+    const assertCanStart = () => {
+      if (!canStart()) throw startCancellation()
+    }
+    let lifecycleHooks: ReturnType<typeof getPluginLifecycleHooks> | undefined
+    const dispatchSettlement = () => {
+      if (!current() || execution.status === "cancelled") return
+      try {
+        const hooks = followed ? getPluginLifecycleHooks() : lifecycleHooks
+        if (execution.status === "completed") {
+          hooks?.dispatchOnScheduledTaskComplete(task.id, executionId, {
+            success: true,
+            output: execution.output,
+          })
+        } else if (execution.status === "failed") {
+          hooks?.dispatchOnScheduledTaskError(
+            task.id,
+            executionId,
+            execution.terminalReason === "needs-approval"
+              ? SchedulerError.needsApproval(task.name, execution.error ?? "", execution.output)
+              : new Error(execution.error || "Unknown error")
+          )
+        }
+      } catch {
+        /* plugin system may not be initialized */
+      }
+    }
+    const control: ExecutionControl = { controller, runRevision: execution.runRevision }
+    this.executionControllers.set(executionId, control)
     if (!this.staleExecutionsReconciled) {
       this.postBootExecutionIds.add(executionId)
     }
     this.trackRunning(execution)
     let executorWork: Promise<unknown> | undefined
     let executorWorkSettled = false
+    const isDraining = () =>
+      registeringFollow !== undefined || (executorWork !== undefined && !executorWorkSettled)
+    let scriptOutput: TaskExecution["output"]
     let release!: () => void
     const released = new Promise<void>((resolve) => {
       release = resolve
     })
     this.executionReleases.set(executionId, released)
-    const supportsPreDispatch = typeof db.markExecutionDispatched === "function"
+    let dispatchCommitted = Boolean(followed)
+    let executorInvoked = Boolean(followed)
+    let sourceAtSettlement = task
+    const claim: ExecutionAdmission = {
+      ...startConditions,
+      isCurrent: needsClock ? ownsClock : undefined,
+      shouldDefer: task.type === "plugin" ? () => this.deferPluginStart(task) : undefined,
+      id: resumedId ?? (await beginSchedulerAdmission()),
+      limit: concurrencyCap,
+      recovering:
+        context.recovering ||
+        (context.buffered?.start.recovering && this.driver?.supportsLeaderElection),
+    }
+    control.admissionId = claim.id
+    let budgetReserved = context.scheduledSlotClaimed === true
+    let lease: ReturnType<typeof setInterval> | undefined
     let createExecutionError: unknown
     try {
-      if (followed) {
-        await db.updateExecution(execution)
-      } else if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
-        await db.createExclusiveExecution(execution, {
-          maxLiveAgeMs,
-          ...(supportsPreDispatch ? { preDispatch: true } : {}),
-        })
-      } else if (supportsPreDispatch) {
-        await db.createExecution(execution, { preDispatch: true })
-      } else {
-        await db.createExecution(execution)
+      if (!followed) {
+        const options = { preDispatch: true, admission: claim }
+        if (overlapPolicy === "allow") await db.createExecution(execution, options)
+        else await db.createExclusiveExecution(execution, { ...options, maxLiveAgeMs })
       }
     } catch (error) {
       if (isSchedulerOverlapConflictError(error)) {
-        // Under `cancel-previous`, if two instances raced past the
-        // initial probe simultaneously, request cancellation of the winning peer
-        // execution, wait for it to release, and retry exclusive admission once.
-        let admittedAfterRetry = false
-        if (
-          overlapPolicy === "cancel-previous" &&
-          typeof db.createExclusiveExecution === "function"
-        ) {
-          const conflictingId = (error as { conflictingExecutionId?: string })
-            .conflictingExecutionId
-          if (conflictingId && this.executionChannel) {
-            try {
-              this.executionChannel.postMessage({
-                type: "execution-cancel-request",
-                executionId: conflictingId,
-              } satisfies ExecutionCancelRequest)
-            } catch {
-              // Channel closed; wait below will time out honestly.
-            }
-          }
-          const stopped = conflictingId
-            ? await this.awaitRemoteReleased(
-                task.id,
-                [conflictingId],
-                CANCEL_PREVIOUS_EXIT_TIMEOUT_MS,
-                db
-              )
-            : false
-          if (stopped && atHome() && executionLifecycleVersion === this.lifecycleVersion) {
-            try {
-              await db.createExclusiveExecution(execution, {
-                maxLiveAgeMs,
-                ...(supportsPreDispatch ? { preDispatch: true } : {}),
-              })
-              admittedAfterRetry = true
-            } catch (retryErr) {
-              if (!isSchedulerOverlapConflictError(retryErr)) {
-                createExecutionError = retryErr
-              }
-            }
-          }
+        // Admission lost to a run outside the original replacement snapshot.
+        finishSchedulerAdmission(claim.id)
+        this.untrackRunning(execution)
+        this.executionControllers.delete(executionId)
+        release()
+        if (this.executionReleases.get(executionId) === released) {
+          this.executionReleases.delete(executionId)
         }
-        if (!admittedAfterRetry && createExecutionError === undefined) {
-          this.untrackRunning(execution)
-          this.executionControllers.delete(executionId)
-          release()
-          if (this.executionReleases.get(executionId) === released) {
-            this.executionReleases.delete(executionId)
-          }
-          if (overlapPolicy === "queue-one" || overlapPolicy === "queue-all") {
-            return this.bufferStart(task, executionId, {
-              overlapPolicy,
-              triggerSource,
-              retryAttempt,
-              scheduledFor: context.scheduledFor,
-              deferNextRunUpdate: context.deferNextRunUpdate,
-              scheduledSlotClaimed: context.scheduledSlotClaimed,
-              armedAtMs: context.armedAtMs,
-              payloadOverride: context.payloadOverride,
-              blockedBy: "overlap",
-              home: db,
-            })
-          }
-          return this.createSkippedExecution(
-            task,
-            {
-              id: executionId,
-              triggerSource,
-              scheduledFor: context.scheduledFor,
-              terminalReason: "overlap-skipped",
-              message:
-                overlapPolicy === "cancel-previous"
+        if (isRetryExecution) return waitForRetryCapacity()
+        if (context.buffered) return context.buffered.receipt
+        if (overlapPolicy === "queue-one" || overlapPolicy === "queue-all") {
+          return buffer(error.conflict === "capacity" ? "concurrency" : "overlap")
+        }
+        return skip({
+          terminalReason:
+            error.conflict === "capacity"
+              ? "concurrency-blocked"
+              : error.conflict === "retry"
+                ? "retry-chain-active"
+                : "overlap-skipped",
+          message:
+            error.conflict === "capacity"
+              ? "Host concurrency limit reached"
+              : error.conflict === "retry"
+                ? "Skipped: retry chain is still active for this task"
+                : overlapPolicy === "cancel-previous"
                   ? "Skipped: another instance started this task concurrently (cancel-previous)"
                   : "Skipped: concurrent execution not allowed (overlap policy: skip)",
-              retryAttempt,
-            },
-            db
-          )
-        }
+        })
       } else {
         createExecutionError = error
       }
     }
+    if (context.buffered) this.removeBufferedStart(task.id, context.buffered.start)
     /** Turn a failed attempt into a scheduled retry, when the task has one left. */
+    const retryInput = context.payloadOverride
+      ? durablePayloadOverride(context.payloadOverride)
+      : undefined
+    const retryUnavailable = () => {
+      execution.terminalReason = "retry-unavailable"
+      delete execution.retryScheduledAt
+    }
     const prepareRetry = (): PendingRetry | undefined => {
       if (
+        !executorInvoked ||
         retryAttempt >= task.config.maxRetries ||
-        followed?.finalAttempt ||
         taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
       ) {
         return undefined
       }
-      const delay = this.calculateRetryDelay(task.config, retryAttempt)
-      const availableAt = new Date(Date.now() + delay)
-      shouldRetry = true
+      if (retryInput === null || followed?.finalAttempt) {
+        retryUnavailable()
+        execution.logs.push(this.createLog("warn", "Cannot preserve the original inputs for retry"))
+        return undefined
+      }
+      const availableAt = new Date(Date.now() + this.calculateRetryDelay(task.config, retryAttempt))
       execution.retryScheduledAt = availableAt
       execution.terminalReason = "retry-scheduled"
-      execution.logs.push(
-        this.createLog(
-          "info",
-          `Scheduling retry ${retryAttempt + 1}/${task.config.maxRetries} in ${Math.round(delay / 1000)}s`
-        )
-      )
-      this.retryChains.add(task.id)
       return {
         kind: "retry",
+        definitionRevision: task.definitionRevision ?? null,
         executionId: nanoid(),
+        runRevision: nanoid(),
         failedExecutionId: executionId,
         originExecutionId: originExecutionId ?? executionId,
+        originRunRevision: execution.originRunRevision,
         ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
         attempt: retryAttempt + 1,
         availableAt,
-        ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+        ...(budgetReserved ? { scheduledSlotClaimed: true } : {}),
         ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
-        ...(context.payloadOverride ? { payloadOverride: context.payloadOverride } : {}),
+        ...(context.cause && { cause: context.cause }),
+        ...(retryInput && { payloadOverride: retryInput }),
       }
     }
     /**
@@ -4848,41 +7033,152 @@ class TaskSchedulerImpl {
      * when this scheduler has nothing more to record about the execution.
      */
     const recordOutcome = async (retry: PendingRetry | undefined): Promise<boolean> => {
-      const kept = retry ? durableRetry(retry) : undefined
-      if (followedRunId) {
-        await this.settleQuietly(execution, "record the end of the run it followed", async () => {
-          leftToOthers = !(await db.settleFollowedExecution(execution, kept))
-        })
-      } else if (kept) {
-        await this.persistPendingRetry(execution, kept, db)
+      if (!dispatchCommitted) {
+        const settled =
+          (!needsClock || ownsClock()) &&
+          (await db.updateExecution(execution, { admissionId: claim.id }))
+        if (!settled) {
+          leftToOthers = true
+          return false
+        }
       }
-      // Armed only for the account that recorded it.
-      if (leftToOthers || !atHome()) return false
-      if (retry) {
-        await this.scheduleRetry(task, retry, executionLifecycleVersion, taskLifecycleVersion)
+      if (followedRunId || retry) {
+        const saved = await this.settleQuietly(
+          execution,
+          followedRunId ? "record the end of the run it followed" : "record the scheduled retry",
+          async () => {
+            if (followedRunId) {
+              const outcome = await db.settleFollowedExecution(execution, retry, {
+                admissionId: claim.id,
+                draining: isDraining(),
+              })
+              leftToOthers = outcome === "superseded"
+              if (outcome === "retry-withdrawn") {
+                retryUnavailable()
+                retry = undefined
+              }
+            } else if (retry)
+              await db.addPendingStart(execution.taskId, retry, {
+                execution,
+                admissionId: claim.id,
+              })
+            return true
+          }
+        )
+        if (leftToOthers || !atHome()) return false
+        if (!saved) {
+          if (retry) retryUnavailable()
+          return true
+        }
+      }
+      if (!atHome()) return false
+      const scheduledRetry = retry
+      if (scheduledRetry) {
+        shouldRetry = true
+        execution.logs.push(
+          this.createLog(
+            "info",
+            `Scheduled retry ${scheduledRetry.attempt}/${task.config.maxRetries} for ${scheduledRetry.availableAt.toISOString()}`
+          )
+        )
+        await this.settleQuietly(execution, "arm the scheduled retry", () =>
+          this.isTimingAuthorityFor(task)
+            ? this.scheduleRetry(
+                task,
+                scheduledRetry,
+                executionLifecycleVersion,
+                taskLifecycleVersion,
+                db
+              )
+            : this.notifyTimingLeader({ taskId: task.id, retryId: scheduledRetry.executionId })
+        )
       }
       return true
     }
+    const releasesBudget = () => budgetReserved && manualStart && !executorInvoked
+    const recordStats = () =>
+      this.settleQuietly(execution, "update the task's statistics", () =>
+        this.updateTaskStats(
+          task,
+          execution,
+          releasesBudget()
+            ? "release"
+            : budgetReserved
+              ? "reserved"
+              : executorInvoked
+                ? "dispatched"
+                : "not-dispatched",
+          db,
+          claim.id
+        )
+      )
+    let imTargetId = followed?.imTargetId
+    const notifyRun = (row: ScheduledTask, event: TaskEventType) => {
+      if (
+        !actionTarget ||
+        !matchesScheduledActionTarget(task, actionTarget) ||
+        !sameTaskDefinition(row, sourceAtSettlement)
+      )
+        return notifyTaskEvent(row, execution, event, { imTargetId, actionTarget })
+      return imTargetId === undefined
+        ? notifyTaskEvent(row, execution, event)
+        : notifyTaskEvent(row, execution, event, { imTargetId })
+    }
+    const notifyFailure = async (committed: ScheduledTask | null | undefined) => {
+      if (!committed || !current() || shouldRetry || execution.status !== "failed") return
+      const autoPaused = committed.lastTerminalReason === "auto-paused"
+      if (!autoPaused && !committed.notification.onError) return
+      const event = autoPaused
+        ? "auto-paused"
+        : execution.terminalReason === "needs-approval"
+          ? "needs-approval"
+          : "error"
+      await this.settleQuietly(execution, "send the failure notification", () =>
+        notifyRun(committed, event)
+      )
+    }
     try {
-      if (createExecutionError !== undefined) throw createExecutionError
+      if (createExecutionError !== undefined) {
+        leftToOthers = true
+        if (
+          createExecutionError instanceof Error &&
+          createExecutionError.name === "SchedulerManualReviewChanged"
+        )
+          return { ...execution, ...MANUAL_REVIEW_CHANGED }
+        if (
+          createExecutionError instanceof Error &&
+          createExecutionError.name === "BackfillSlotChanged"
+        ) {
+          return { ...execution, status: "skipped", terminalReason: "backfill-slot-changed" }
+        }
+        if (
+          createExecutionError instanceof Error &&
+          (createExecutionError.name === "ConstraintError" ||
+            createExecutionError.name === "SchedulerStartWithdrawn")
+        ) {
+          const existing = await db.getExecution(executionId)
+          if (existing?.taskId === task.id) return existing
+          execution.status = "cancelled"
+          execution.terminalReason = "user-cancelled"
+          return execution
+        }
+        throw createExecutionError
+      }
+      const renewal = renewExecutionAdmission(db, executionId, claim.id)
+      lease = renewal.lease
       const allowed =
-        !hasPreRunGate || (await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId))
+        !hasPreRunGate ||
+        (canStart() && (await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId)))
       if (leftForNextStart()) {
         leftToOthers = true
         return execution
       }
-      const stale =
-        !atHome() ||
-        controller.signal.aborted ||
-        executionLifecycleVersion !== this.lifecycleVersion ||
-        calledOff()
+      const stale = !canStart()
       if (!allowed || stale) {
         execution.status = stale ? "cancelled" : "skipped"
-        execution.terminalReason = !atHome()
-          ? "scheduler-stopped"
-          : stale
-            ? "user-cancelled"
-            : "plugin-vetoed"
+        execution.terminalReason = stale
+          ? this.getTerminalReasonFromError(startCancellation())
+          : "plugin-vetoed"
         execution.completedAt = new Date()
         execution.duration = execution.completedAt.getTime() - startTime.getTime()
         execution.logs.push(
@@ -4895,27 +7191,46 @@ class TaskSchedulerImpl {
         )
         return execution
       }
-      execution.status = "running"
+      if (!manualStart) execution.status = "running"
       if (hasPreRunGate) {
-        if (supportsPreDispatch) await db.updateExecution(execution, { preDispatch: true })
-        else await db.updateExecution(execution)
-      }
-      this.broadcastExecutionStatus(task, execution)
-      context.onAccepted?.(execution)
-
-      // Notify start
-      if (!followed && task.notification.onStart && atHome()) {
-        await notifyTaskEvent(task, execution, "start")
-      }
-
-      // Dispatch plugin hook for task start
-      if (!followed) {
-        try {
-          getPluginLifecycleHooks().dispatchOnScheduledTaskStart(task.id, executionId)
-        } catch {
-          /* plugin system may not be initialized */
+        const approved = await db.updateExecution(execution, {
+          preDispatch: true,
+          admissionId: claim.id,
+        })
+        if (!approved) {
+          leftToOthers = true
+          if (!current()) return execution
+          return (await db.getExecution(executionId, { expectedTaskId: task.id })) ?? execution
         }
+        assertCanStart()
       }
+      if (needsClock && !followed && !ownsClock()) {
+        leftToOthers = true
+        return execution
+      }
+      if (!manualStart) this.broadcastExecutionStatus(task, execution)
+
+      if (
+        !followed &&
+        task.notification.channels?.includes("im") &&
+        !task.notification.imTarget?.conversationKey?.trim() &&
+        canStart()
+      ) {
+        imTargetId = await resolveImTargetId(task)
+      }
+      const announce =
+        !followed &&
+        task.notification.onStart &&
+        canStart() &&
+        (await db.claimStartNotification(executionId, claim))
+      if (
+        announce &&
+        !notifyAfterDispatch &&
+        canStart() &&
+        !startPastDeadline(task, triggerSource, context.deadlineAt) &&
+        !isExpiredScheduledStart(task, execution, new Date())
+      )
+        await notifyRun(task, "start")
 
       log.info(`Executing task: ${task.name} (execution: ${executionId})`)
 
@@ -4972,80 +7287,170 @@ class TaskSchedulerImpl {
       // too means the structured `unsupported-on-host` row cannot be skipped by
       // a future executor, and costs one table lookup per fire.
       const refusedByHost = assertTaskTypeSupportedOnHost(task.type)
+      const workflowNotification =
+        task.type === "workflow" && !followed && !refusedByHost && atHome()
+          ? await captureFollowedNotification(task, imTargetId)
+          : undefined
 
       // Commit the dispatch boundary right before invoking the executor so a
       // crash anywhere above (plugin gate, start notification, executor chunk
       // load, or boot-registration wait) leaves the claimed slot recoverable
       // instead of permanently cancelled without ever running (#12).
-      if (!refusedByHost && supportsPreDispatch && !followed) {
-        if (
-          !atHome() ||
-          controller.signal.aborted ||
-          executionLifecycleVersion !== this.lifecycleVersion ||
-          taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
-        ) {
-          throw SchedulerError.executionCancelled(
-            task.id,
-            !atHome() || executionLifecycleVersion !== this.lifecycleVersion
-              ? "scheduler-stopped"
-              : "user-cancelled"
-          )
+      if (!refusedByHost && !followed) {
+        assertCanStart()
+        execution.status = "running"
+        const dispatch = await db.markExecutionDispatched(execution, claim)
+        if (dispatch === "deferred") {
+          leftToOthers = true
+          execution.status = "pending"
+          return execution
         }
-        await db.markExecutionDispatched(execution)
+        if (dispatch === "superseded") {
+          leftToOthers = true
+          return (await db.getExecution(executionId)) ?? execution
+        }
+        if (typeof dispatch === "object") {
+          leftToOthers = true
+          return finishBlocked(dispatch.blocked)
+        }
+        if (dispatch === "manual-review-changed") {
+          Object.assign(execution, MANUAL_REVIEW_CHANGED, { completedAt: new Date() })
+          return execution
+        }
+        if (dispatch === "withdrawn" || dispatch === "exhausted") {
+          execution.status = dispatch === "withdrawn" ? "cancelled" : "skipped"
+          execution.terminalReason =
+            dispatch === "exhausted" ? "max-runs-reached" : "user-cancelled"
+          execution.completedAt = new Date()
+          return execution
+        }
+        dispatchCommitted = true
+        budgetReserved ||= dispatch === "reserved"
+        if (manualStart && canStart()) this.broadcastExecutionStatus(task, execution)
+        if (context.onAccepted && canStart()) context.onAccepted(execution)
+        if (announce && notifyAfterDispatch && canStart()) {
+          await this.settleQuietly(execution, "send the start notification", () =>
+            notifyRun(task, "start")
+          )
+          if (execution.delivery && current()) {
+            const saved = await this.settleQuietly(execution, "record the start notification", () =>
+              db.updateExecution(execution, { admissionId: claim.id })
+            )
+            if (saved === false) {
+              leftToOthers = true
+              return (await db.getExecution(executionId, { expectedTaskId: task.id })) ?? execution
+            }
+          }
+        }
       }
 
+      const manualAdmission =
+        manualStart && !refusedByHost
+          ? { ...claim, isCurrent: () => canStart() && (!needsClock || ownsClock()) }
+          : undefined
+      if (manualAdmission && ((announce && notifyAfterDispatch) || context.onAccepted)) {
+        assertCanStart()
+        if (!(await db.confirmManualStart(executionId, manualAdmission, "announce"))) {
+          throw startCancellation()
+        }
+      }
+
+      // Dispatch plugin hook for task start
+      if (!followed) {
+        assertCanStart()
+        try {
+          const started = getPluginLifecycleHooks()
+          started.dispatchOnScheduledTaskStart(task.id, executionId)
+          lifecycleHooks = started
+        } catch {
+          /* plugin system may not be initialized */
+        }
+      }
+
+      const registerFollow = async (runId: string) => {
+        const start: PendingFollowedRun = {
+          kind: "follow",
+          runRevision,
+          definitionRevision: admittedRevision,
+          executionId,
+          runId,
+          triggerSource,
+          startedAt: startTime,
+          attempt: retryAttempt,
+          ...(originExecutionId ? { originExecutionId } : {}),
+          ...(originRunRevision ? { originRunRevision } : {}),
+          ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
+          ...(budgetReserved ? { scheduledSlotClaimed: true } : {}),
+          ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+          ...(context.cause && { cause: context.cause }),
+          ...(retryInput && { payloadOverride: retryInput }),
+          ...(retryInput === null && { finalAttempt: true }),
+        }
+        if (task.type === "workflow") followOnDrain = start
+        const notification =
+          workflowNotification ?? (await captureFollowedNotification(task, imTargetId))
+        if (controller.signal.aborted && !leftForNextStart()) return false
+        await db.addPendingStart(
+          task.id,
+          { ...start, notification },
+          { execution, admissionId: claim.id }
+        )
+        return true
+      }
       provideFollowedRunHost(controller.signal, {
-        ...(followed ? { runId: followed.runId } : {}),
+        get runId() {
+          return followedRunId ?? reservedRunId
+        },
+        ...(workflowNotification && {
+          reserve: async (runId: string) => {
+            if (!(await registerFollow(runId))) {
+              throw SchedulerError.executionCancelled(task.id, controller.signal.reason)
+            }
+            reservedRunId = runId
+          },
+        }),
         follow: async (runId) => {
-          // Set first: a stop that lands during the write finds the record too.
-          followedRunId = runId
-          const override = context.payloadOverride
-            ? durablePayloadOverride(context.payloadOverride)
-            : undefined
+          if (followed) return followed.runId === runId
+          if (reservedRunId === runId) {
+            followedRunId = runId
+            return true
+          }
           try {
-            await db.addPendingStart(task.id, {
-              kind: "follow",
-              executionId,
-              runId,
-              triggerSource,
-              startedAt: startTime,
-              attempt: retryAttempt,
-              ...(originExecutionId ? { originExecutionId } : {}),
-              ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
-              ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
-              ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
-              ...(override ? { payloadOverride: override } : {}),
-              ...(override === null ? { finalAttempt: true } : {}),
-            })
+            registeringFollow = registerFollow(runId)
+            if (!(await registeringFollow)) return false
+            followedRunId = runId
+            return true
           } catch (error) {
-            followedRunId = undefined
             log.warn(`Task ${task.name}: could not record the run ${runId} it waits for:`, {
               error: String(error),
             })
             return false
+          } finally {
+            registeringFollow = undefined
           }
-          return true
         },
-        park: () => this.parkExecution(executionId, controller.signal),
+        park: () => this.parkExecution(executionId, controller.signal, renewal.refresh),
       })
+
+      if (manualAdmission && budgetReserved) {
+        assertCanStart()
+        if (!(await db.confirmManualStart(executionId, manualAdmission, "invoke"))) {
+          throw startCancellation()
+        }
+      }
 
       // Execute with timeout (controller is shared with cancel-previous aborts)
       const result: TaskExecutorResult =
         refusedByHost ??
         (await this.executeWithTimeout(
           (signal) => {
-            if (!atHome() || executionLifecycleVersion !== this.lifecycleVersion || calledOff()) {
-              throw SchedulerError.executionCancelled(
-                task.id,
-                !atHome() || executionLifecycleVersion !== this.lifecycleVersion
-                  ? "scheduler-stopped"
-                  : "user-cancelled"
-              )
-            }
+            if (!current() || calledOff()) throw startCancellation()
+            executorInvoked = true
             const work = executor(task, execution, signal)
             executorWork = work
             void work.then(
-              () => {
+              (answer) => {
+                if (task.type === "script") scriptOutput = answer.output
                 executorWorkSettled = true
               },
               () => {
@@ -5055,7 +7460,8 @@ class TaskSchedulerImpl {
             return work
           },
           task.config.timeout,
-          controller
+          controller,
+          !!followed && !leftForNextStart()
         ))
 
       // An executor that honours its abort signal answers with a failure once
@@ -5076,10 +7482,14 @@ class TaskSchedulerImpl {
           ? "cancelled"
           : "failed"
       execution.output = result.output
-      if (result.delivery) execution.delivery = result.delivery
-      execution.error = result.success
-        ? undefined
-        : result.error || "Executor returned unsuccessful result"
+      if (result.delivery)
+        execution.delivery = mergeDeliverySummary(execution.delivery, result.delivery)
+      const errorMessage =
+        result.error ||
+        (execution.status === "cancelled"
+          ? SchedulerError.executionCancelled(task.name, "user-cancelled").message
+          : "Executor returned unsuccessful result")
+      execution.error = result.success ? undefined : errorMessage
       execution.completedAt = new Date()
       execution.duration = execution.completedAt.getTime() - startTime.getTime()
       execution.terminalReason =
@@ -5088,17 +7498,17 @@ class TaskSchedulerImpl {
       // is waiting on a person, and a retry would replay the same turn into
       // the same wall. It still settles `failed` (the work was not done), but
       // it is announced, handed to plugins and retried differently below.
-      const needsApproval = !result.success && execution.terminalReason === "needs-approval"
-      execution.logs.push(
-        this.createLog(
-          result.success ? "info" : needsApproval ? "warn" : "error",
-          result.success
-            ? "Task completed successfully"
-            : needsApproval
-              ? `Task needs approval: ${execution.error}`
-              : `Task failed: ${execution.error}`
-        )
-      )
+      const needsApproval =
+        execution.status === "failed" && execution.terminalReason === "needs-approval"
+      if (execution.status === "cancelled") {
+        execution.logs.push(this.createLog("warn", errorMessage))
+      } else if (needsApproval) {
+        execution.logs.push(this.createLog("warn", `Task needs approval: ${execution.error}`))
+      } else if (execution.status === "failed") {
+        execution.logs.push(this.createLog("error", `Task failed: ${execution.error}`))
+      } else {
+        execution.logs.push(this.createLog("info", "Task completed successfully"))
+      }
 
       if (!atHome()) return execution
 
@@ -5128,64 +7538,15 @@ class TaskSchedulerImpl {
       // path is for a run that did not finish, and it retries, which would run
       // an executor that already succeeded (or already failed and scheduled
       // its retry) a second time.
-      await this.settleQuietly(execution, "update the task's statistics", () =>
-        this.updateTaskStats(task, execution, context.scheduledSlotClaimed === true, db)
-      )
-      if (!atHome()) return execution
-
-      // Condition monitoring (notify-only-on-change digest & declarative stop
-      // condition) runs after stats are recorded so the latest monitorState is
-      // persisted before notifying or auto-pausing.
-      let monitorOutcome: MonitorEvaluationResult | null = null
-      let conditionStopped = false
-      if (result.success && (task.notification.notifyOnlyOnChange || task.config.stopCondition)) {
-        await this.settleQuietly(execution, "evaluate task monitor conditions", async () => {
-          const currentRow = (await db.getTask(task.id)) ?? task
-          monitorOutcome = evaluateMonitorOutcome({
-            task: currentRow,
-            output: result.output,
-            now: execution.completedAt ?? new Date(),
-          })
-          const evaluated = monitorOutcome
-          const pausedAt = execution.completedAt ?? new Date()
-          await db.mutateTask(task.id, (current) => {
-            const updates: Partial<ScheduledTask> = {
-              monitorState: evaluated.nextMonitorState,
-              updatedAt: pausedAt,
-            }
-            if (evaluated.stopTriggered && current.status === "active") {
-              conditionStopped = true
-              updates.status = "paused"
-              updates.nextRunAt = undefined
-              updates.lastTerminalReason = "condition-met"
-              updates.lastTerminalAt = pausedAt
-            }
-            return updates
-          })
-          if (conditionStopped) {
-            this.invalidateTaskLifecycle(task.id)
-            this.unscheduleTask(task.id)
-            this.dropQueuedStarts(task.id, {
-              reason: "condition-met",
-              message:
-                "Not started: the task's stop condition was met before this buffered start ran",
-            })
-            execution.logs.push(
-              this.createLog("info", "Stop condition satisfied; task paused automatically")
-            )
-            if (currentRow.promotion) {
-              await this.syncPromotedOsTaskEnabled(currentRow, false)
-            }
-          }
-        })
-      }
-      if (!atHome()) return execution
-
-      // Notify completion and persist delivery ledger separately from execution outcome.
-      if (result.success && task.notification.onComplete) {
-        if (monitorOutcome && !(monitorOutcome as MonitorEvaluationResult).shouldNotify) {
+      const settlement = await recordStats()
+      if (!current()) return execution
+      if (settlement?.stoppedSource) sourceAtSettlement = settlement.task
+      const notificationTask = settlement?.task
+      if (result.success && notificationTask?.notification.onComplete) {
+        const committed = notificationTask
+        if (settlement?.shouldNotify === false) {
           const nowMs = Date.now()
-          execution.delivery = {
+          execution.delivery = mergeDeliverySummary(execution.delivery, {
             status: "skipped",
             eventType: "complete",
             updatedAt: nowMs,
@@ -5199,87 +7560,27 @@ class TaskSchedulerImpl {
                 reason: "unchanged",
               },
             ],
-          }
+          })
           execution.logs.push(
             this.createLog("info", "Completion notification suppressed: output unchanged")
           )
-          await this.settleQuietly(execution, "record suppressed delivery state", async () => {
-            if (atHome()) await db.updateExecution(execution)
-          })
         } else {
-          await this.settleQuietly(execution, "send the completion notification", async () => {
-            await notifyTaskEvent(task, execution, "complete")
-            if (execution.delivery && atHome()) {
-              await db.updateExecution(execution)
-            }
-          })
+          await this.settleQuietly(execution, "send the completion notification", () =>
+            notifyRun(committed, "complete")
+          )
         }
-      } else if (execution.status === "failed" && !shouldRetry && task.notification.onError) {
-        await this.settleQuietly(execution, "send the failure notification", async () => {
-          await notifyTaskEvent(task, execution, needsApproval ? "needs-approval" : "error")
-          if (execution.delivery && atHome()) {
-            await db.updateExecution(execution)
-          }
-        })
+      } else {
+        await notifyFailure(notificationTask)
       }
       if (!atHome()) return execution
 
-      // Emit scheduler events for event-triggered task chaining
-      const eventType = result.success ? (`${task.type}:completed` as const) : undefined
-      if (eventType) {
-        emitSchedulerEvent(
-          eventType === "workflow:completed" ||
-            eventType === "agent:completed" ||
-            eventType === "backup:completed" ||
-            eventType === "sync:completed" ||
-            eventType === "goal:completed" ||
-            eventType === "agent-team:completed" ||
-            eventType === "plan:completed"
-            ? eventType
-            : "custom",
-          {
-            taskId: task.id,
-            taskName: task.name,
-            executionId: execution.id,
-            output: result.output,
-          },
-          task.type
-        ).catch((err) => log.error("Failed to emit post-execution event:", err))
-      }
-
-      // Dispatch plugin hooks for completion/failure
-      try {
-        if (result.success) {
-          getPluginLifecycleHooks().dispatchOnScheduledTaskComplete(task.id, executionId, {
-            success: true,
-            output: result.output,
-          })
-        } else {
-          getPluginLifecycleHooks().dispatchOnScheduledTaskError(
-            task.id,
-            executionId,
-            needsApproval
-              ? SchedulerError.needsApproval(task.name, execution.error ?? "", result.output)
-              : new Error(execution.error || "Unknown error")
-          )
-        }
-      } catch {
-        /* plugin system may not be initialized */
-      }
-
       log.info(
-        `Task ${task.name} ${result.success ? "completed" : needsApproval ? "needs approval" : "failed"} in ${execution.duration}ms`
+        `Task ${task.name} ${needsApproval ? "needs approval" : execution.status} in ${execution.duration}ms`
       )
-
-      // Trigger dependent tasks on success
-      if (result.success) {
-        this.triggerDependentTasks(task, "success").catch((err) => {
-          log.error("Failed to trigger dependent tasks:", err)
-        })
-      }
     } catch (error) {
-      if (leftForNextStart()) {
+      if (leftForNextStart() || leftToOthers) {
         leftToOthers = true
+        if (createExecutionError !== undefined) throw createExecutionError
         return execution
       }
       const errorMessage = error instanceof Error ? error.message : String(error)
@@ -5291,11 +7592,14 @@ class TaskSchedulerImpl {
       execution.duration = execution.completedAt.getTime() - startTime.getTime()
       execution.terminalReason = this.getTerminalReasonFromError(error)
       execution.logs.push(
-        this.createLog(isCancelled ? "warn" : "error", `Execution error: ${errorMessage}`)
+        isCancelled
+          ? this.createLog("warn", errorMessage)
+          : this.createLog("error", `Execution error: ${errorMessage}`)
       )
       holdSwitch()
 
-      log.error(`Task ${task.name} failed with error:`, error)
+      if (isCancelled) log.info(`Task ${task.name} cancelled: ${errorMessage}`)
+      else log.error(`Task ${task.name} failed with error:`, error)
       if (!atHome()) return execution
 
       // Handle retry with exponential backoff + jitter.
@@ -5306,31 +7610,10 @@ class TaskSchedulerImpl {
         !isTimeout && !isCancelled && isRetryableTerminalReason(execution.terminalReason)
       if (!(await recordOutcome(retryable ? prepareRetry() : undefined))) return execution
 
-      // Dispatch plugin hook for error
-      try {
-        getPluginLifecycleHooks().dispatchOnScheduledTaskError(
-          task.id,
-          executionId,
-          new Error(errorMessage)
-        )
-      } catch {
-        /* plugin system may not be initialized */
-      }
-
-      // Notify error, once per chain of attempts.
-      if (task.notification.onError && !shouldRetry) {
-        await this.settleQuietly(execution, "send the failure notification", async () => {
-          await notifyTaskEvent(task, execution, "error")
-          if (execution.delivery && atHome()) {
-            await db.updateExecution(execution)
-          }
-        })
-      }
       if (!atHome()) return execution
-
-      await this.settleQuietly(execution, "update the task's statistics", () =>
-        this.updateTaskStats(task, execution, context.scheduledSlotClaimed === true, db)
-      )
+      const notificationTask = await recordStats()
+      if (notificationTask?.stoppedSource) sourceAtSettlement = notificationTask.task
+      await notifyFailure(notificationTask?.task)
     } finally {
       holdSwitch()
       try {
@@ -5341,59 +7624,71 @@ class TaskSchedulerImpl {
         // Released when the executor itself has returned too, which for one that
         // ignored its abort signal is later than now. Keep it in `drainingByTask`
         // until it exits so a fresh trigger cannot overlap still-running work.
-        const stillDraining = executorWork !== undefined && !executorWorkSettled
+        if (scriptOutput) execution.output = scriptOutput
+        const stillDraining = isDraining()
         if (stillDraining) {
           this.trackDraining(task.id, executionId)
         }
-        void Promise.resolve(executorWork)
-          .catch(() => undefined)
-          .then(() => {
-            if (stillDraining) {
-              this.untrackDraining(task.id, executionId)
+        const persisted = (async () => {
+          if (leftToOthers || !atHome()) return false
+          return db.updateExecution(execution, {
+            admissionId: claim.id,
+            draining: stillDraining,
+            followOnDrain: stillDraining ? followOnDrain : undefined,
+          })
+        })().catch((error) => {
+          log.error(`Could not record the outcome of ${task.name} (${executionId}):`, error)
+          return false
+        })
+        void Promise.allSettled([executorWork, persisted, registeringFollow]).then(
+          async ([, outcome]) => {
+            if (lease) clearInterval(lease)
+            const recorded = outcome.status === "fulfilled" && outcome.value
+            if ((stillDraining || !recorded) && atHome() && !leftToOthers) {
+              await db
+                .releaseDrainingExecution(executionId, claim.id, scriptOutput)
+                .catch((error) => log.warn("Could not release scheduler execution", error))
+              if (recorded && executionLifecycleVersion === this.lifecycleVersion)
+                this.broadcastExecutionStatus(task, execution)
             }
+            if (stillDraining) this.untrackDraining(task.id, executionId)
+            finishSchedulerAdmission(claim.id)
             release()
             if (this.executionReleases.get(executionId) === released) {
               this.executionReleases.delete(executionId)
             }
-            if (
-              stillDraining &&
-              !shouldRetry &&
-              executionLifecycleVersion === this.lifecycleVersion &&
-              atHome()
-            ) {
+            if (stillDraining && executionLifecycleVersion === this.lifecycleVersion && atHome()) {
               this.drainQueuedStart(task.id)
             }
-          })
-        if (leftToOthers || !atHome()) {
-          this.retryChains.delete(task.id)
-          if (executionLifecycleVersion === this.lifecycleVersion && atHome()) {
-            this.drainQueuedStart(task.id)
           }
-          return execution
+        )
+        const recorded = await persisted
+        if (current() && recorded) {
+          dispatchSettlement()
+          if (current()) this.broadcastExecutionStatus(task, execution)
         }
-        try {
-          await db.updateExecution(execution)
-        } catch (error) {
-          // The run is over whatever its row says. Keep settling it: the next
-          // slot, the drain and the follow-ups below must not wait on a write
-          // that failed. A row left `running` is reconciled on the next boot.
-          log.error(`Could not record the outcome of ${task.name} (${executionId}):`, error)
-        }
-        if (atHome()) this.broadcastExecutionStatus(task, execution)
-
-        if (!shouldRetry) {
-          this.retryChains.delete(task.id)
-
-          if (executionLifecycleVersion !== this.lifecycleVersion || !atHome()) {
-            return execution
-          }
-
-          // Forward failure chain fires only on a *terminal* failure (cancelled
-          // runs were displaced, not failed — they trigger nothing).
-          if (execution.status === "failed") {
-            this.triggerDependentTasks(task, "failure").catch((err) => {
-              log.error("Failed to trigger failure-chain tasks:", err)
-            })
+        if (current() && (!recorded || shouldRetry)) this.drainQueuedStart(task.id)
+        if (current() && recorded && !shouldRetry) {
+          const latest = await this.settleQuietly(
+            execution,
+            "check the settled task definition",
+            () => db.getTask(task.id)
+          )
+          const publish = latest && sameTaskDefinition(latest, sourceAtSettlement) && current()
+          if (publish && (execution.status === "completed" || execution.status === "failed")) {
+            const cause: TaskCause = {
+              rootExecutionId:
+                context.cause?.rootExecutionId ?? execution.originExecutionId ?? execution.id,
+              ancestors: [...(context.cause?.ancestors ?? []), task.id],
+            }
+            if (execution.status === "completed") this.emitCompletion(task, execution, cause)
+            void this.triggerDependentTasks(
+              task,
+              execution.status === "completed" ? "success" : "failure",
+              cause,
+              db,
+              executionLifecycleVersion
+            ).catch((error) => log.error("Failed to trigger dependent tasks:", error))
           }
 
           // Workflow fan-out for `trigger.scheduler.taskCompleted`. This is the
@@ -5402,13 +7697,14 @@ class TaskSchedulerImpl {
           // `emitSchedulerEvent` cannot stand in for it, because that one fires
           // only on success and collapses the type into a hard-coded subset, so
           // a failed task emits nothing at all.
-          void import("./task-completion-linkage")
-            .then(({ dispatchScheduledTaskSettled }) =>
-              atHome() ? dispatchScheduledTaskSettled(task, execution) : undefined
-            )
-            .catch((err) => {
-              log.warn?.("Failed to fan a settled task out to workflows:", err)
-            })
+          if (publish)
+            void import("./task-completion-linkage")
+              .then(({ dispatchScheduledTaskSettled }) =>
+                current() ? dispatchScheduledTaskSettled(task, execution) : undefined
+              )
+              .catch((err) => {
+                log.warn?.("Failed to fan a settled task out to workflows:", err)
+              })
 
           try {
             if (task.trigger.type === "once" && isDeferredFire(task, execution)) {
@@ -5419,12 +7715,17 @@ class TaskSchedulerImpl {
                 taskLifecycleVersion
               )
             } else if (context.scheduledSlotClaimed) {
-              await this.finalizeClaimedScheduledRun(task, db)
-            } else if (!context.deferNextRunUpdate) {
+              if (publish) await this.finalizeClaimedScheduledRun(task, db)
+            } else {
               const referenceDate = execution.scheduledFor ?? execution.startedAt
               await this.updateNextRunTime(
                 task,
-                { fromDate: referenceDate, intervalBase: referenceDate },
+                {
+                  fromDate: referenceDate,
+                  intervalBase: referenceDate,
+                  preserveCursor: context.deferNextRunUpdate,
+                  releasedBudget: releasesBudget(),
+                },
                 db,
                 executionLifecycleVersion,
                 taskLifecycleVersion
@@ -5437,7 +7738,7 @@ class TaskSchedulerImpl {
 
           // Drain one buffered start (queue-one / queue-all). A retry chain is a
           // continuation of the same logical run, so draining waits for it.
-          if (atHome()) this.drainQueuedStart(task.id)
+          if (current()) this.drainQueuedStart(task.id)
         }
       } finally {
         releaseSwitch?.()
@@ -5447,49 +7748,33 @@ class TaskSchedulerImpl {
     return execution
   }
 
-  /**
-   * Abort all running/draining executions for `taskId` and loop until none
-   * remain (while `stoppingTasks` blocks new starts), bounded by `timeoutMs`.
-   * On timeout, re-arms the timer cleanly because retries, queues, and
-   * `taskLifecycleVersion` were left untouched (W02).
-   */
-  private async drainTaskExecutions(
-    home: SchedulerDatabase,
-    taskId: string,
-    abortReason: TaskDrainReason,
-    timeoutMs: number
-  ): Promise<void> {
-    this.stoppingTasks.set(taskId, abortReason)
-    this.unscheduleTask(taskId)
-    const deadline = Date.now() + timeoutMs
-    for (;;) {
-      const activeIds = new Set<string>()
-      const running = this.runningByTask.get(taskId)
-      for (const executionId of running ? Array.from(running.keys()) : []) {
-        activeIds.add(executionId)
-        this.executionControllers.get(executionId)?.abort(abortReason)
-      }
-      for (const executionId of this.drainingByTask.get(taskId) ?? []) {
-        activeIds.add(executionId)
-      }
-      if (activeIds.size === 0) return
-      const remaining = Math.max(0, deadline - Date.now())
-      await this.confirmTaskStopped(home, taskId, activeIds, remaining)
-    }
+  private drainFor(task: ScheduledTask): TaskDrain | undefined {
+    const stop = this.stoppingTasks.get(task.id)
+    return stop && sameTaskDefinition(stop.task, task) ? stop : undefined
   }
 
-  /** A failed handoff or deletion leaves the original owner responsible for future slots. */
-  private async confirmTaskStopped(
-    home: SchedulerDatabase,
-    taskId: string,
-    activeIds: Set<string>,
-    timeoutMs: number
-  ): Promise<void> {
-    const version = this.lifecycleVersion
-    const taskVersion = this.getTaskLifecycleVersion(taskId)
-    if (await this.awaitReleased([...activeIds], timeoutMs)) return
-    await this.rearmAfterFailedDrain(home, taskId, version, taskVersion)
-    throw new Error(`scheduled_task_still_running: task ${taskId} did not stop in time`)
+  private assertNotDraining(task: ScheduledTask): void {
+    const stop = this.drainFor(task)
+    if (stop) throw SchedulerError.executionCancelled(task.name, stop.reason)
+  }
+
+  private releaseDrain(stop: TaskDrain): void {
+    const id = stop.task.id
+    if (this.stoppingTasks.get(id) === stop) this.stoppingTasks.delete(id)
+  }
+
+  private async drainTaskExecutions(stop: TaskDrain, timeoutMs: number): Promise<boolean> {
+    const { task, reason } = stop
+    this.assertNotDraining(task)
+    this.stoppingTasks.set(task.id, stop)
+    this.unscheduleTask(task.id)
+    const running = [...(this.runningByTask.get(task.id)?.keys() ?? [])]
+    const active = [...running, ...(this.drainingByTask.get(task.id) ?? [])]
+    for (const id of running) this.executionControllers.get(id)?.controller.abort(reason)
+    if (!(await this.awaitReleased(active, timeoutMs))) {
+      throw new Error(`scheduled_task_still_running: task ${task.id} did not stop in time`)
+    }
+    return active.length > 0
   }
 
   private async rearmAfterFailedDrain(
@@ -5498,9 +7783,6 @@ class TaskSchedulerImpl {
     version: number,
     taskVersion: number
   ): Promise<void> {
-    // Release the draining barrier before deciding whether to re-arm so a
-    // still-active local task resumes cleanly while paused/transferred tasks stay disarmed.
-    this.stoppingTasks.delete(taskId)
     // A concurrent pause, transfer or account switch takes precedence over recovery.
     const latest = home.isActive() ? await home.getTask(taskId) : null
     if (latest && home.isActive() && this.takesRunsHere(latest)) {
@@ -5534,33 +7816,19 @@ class TaskSchedulerImpl {
    * run's own outcome. The failure is logged and noted on the execution so the
    * run history says what did not get recorded.
    */
-  private async settleQuietly(
+  private async settleQuietly<T>(
     execution: TaskExecution,
     what: string,
-    step: () => Promise<unknown>
-  ): Promise<void> {
+    step: () => Promise<T>
+  ): Promise<T | undefined> {
     try {
-      await step()
+      return await step()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       log.error(`Task ${execution.taskName}: could not ${what}:`, error)
       execution.logs.push(this.createLog("warn", `Could not ${what}: ${message}`))
+      return undefined
     }
-  }
-
-  /**
-   * Record a scheduled retry on its task, so a restart before it runs arms it
-   * again (`recoverPendingStarts`). The in-memory timer still runs it in this
-   * process; a failure to record it costs only the restart guarantee.
-   */
-  private async persistPendingRetry(
-    execution: TaskExecution,
-    retry: PendingRetry,
-    db: SchedulerDatabase = schedulerDb
-  ): Promise<void> {
-    await this.settleQuietly(execution, "record the scheduled retry", () =>
-      db.addPendingStart(execution.taskId, retry)
-    )
   }
 
   /**
@@ -5590,165 +7858,140 @@ class TaskSchedulerImpl {
     }
   }
 
-  /** Forget a scheduled retry that will not run. */
-  private forgetPendingRetry(taskId: string, executionId: string): void {
-    void schedulerDb
-      .removePendingStarts(taskId, (start) => start.executionId === executionId)
-      .catch((error) => log.warn(`Could not forget the retry ${executionId} of ${taskId}:`, error))
-  }
-
-  /** Start one scheduled retry of `task`, with the arguments the failed attempt had. */
-  private runRetry(task: ScheduledTask, retry: PendingRetry, armedAtMs?: number) {
-    return this.executeTask(withPayloadOverride(task, retry.payloadOverride), retry.attempt, {
-      triggerSource: "retry",
-      scheduledFor: retry.scheduledFor ?? retry.availableAt,
-      originExecutionId: retry.originExecutionId ?? retry.failedExecutionId,
-      deferNextRunUpdate: retry.deferNextRunUpdate,
-      scheduledSlotClaimed: retry.scheduledSlotClaimed,
-      ...(armedAtMs !== undefined ? { armedAtMs } : {}),
-      executionId: retry.executionId,
-      ...(retry.payloadOverride ? { payloadOverride: retry.payloadOverride } : {}),
-    })
-  }
-
   private async scheduleRetry(
     task: ScheduledTask,
     retry: PendingRetry,
     lifecycleVersion: number,
-    taskLifecycleVersion: number
+    taskLifecycleVersion: number,
+    home: SchedulerDatabase
   ): Promise<void> {
-    const { executionId } = retry
-    const fireRetry = () => {
-      // A stopped scheduler keeps the retry for the next start-up.
-      if (lifecycleVersion !== this.lifecycleVersion) {
-        this.retryChains.delete(task.id)
-        return
-      }
-      if (taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)) {
-        this.retryChains.delete(task.id)
-        this.forgetPendingRetry(task.id, executionId)
-        return
-      }
-
-      void schedulerDb
-        .getTask(task.id)
-        .then((latest) => {
-          if (lifecycleVersion !== this.lifecycleVersion) {
-            this.retryChains.delete(task.id)
-            return
-          }
-          if (
-            !latest ||
-            latest.status !== "active" ||
-            taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
-          ) {
-            this.retryChains.delete(task.id)
-            if (latest) this.forgetPendingRetry(task.id, executionId)
-            return
-          }
-          if (!this.isTimingAuthorityFor(latest)) {
-            this.retryChains.delete(task.id)
-            return
-          }
-          return this.runRetry(latest, retry)
-        })
-        .catch((err) => {
-          this.retryChains.delete(task.id)
-          log.error(`Retry failed for task ${task.name}:`, err)
-        })
-    }
-
-    let consumed = false
-    const consume = (): boolean => {
-      if (consumed) return false
-      consumed = true
-      return true
-    }
-
-    const timer = setTimeout(
-      () => {
-        const timers = this.retryTimers.get(task.id)
-        timers?.delete(timer)
-        if (timers?.size === 0) this.retryTimers.delete(task.id)
-        if (this.armedRetries.get(task.id)?.retry.executionId === executionId) {
-          this.disarmRetry(task.id)
-        }
-        if (!consume()) return
-        fireRetry()
-      },
-      Math.max(0, retry.availableAt.getTime() - Date.now())
+    if (
+      !home.isActive() ||
+      lifecycleVersion !== this.lifecycleVersion ||
+      taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id) ||
+      !this.isTimingAuthorityFor(task)
     )
-    unrefTimer(timer as unknown as ReturnType<typeof setInterval>)
+      return
+    const entries = this.retryChains.get(task.id) ?? new Map<string, RetryStart>()
+    if (entries.has(retry.executionId)) return
+    entries.set(retry.executionId, {
+      retry,
+      home,
+      lifecycleVersion,
+      taskLifecycleVersion,
+      state: "waiting",
+    })
+    this.retryChains.set(task.id, entries)
+    await this.armNextRetry(task.id)
+  }
 
-    const timers = this.retryTimers.get(task.id) ?? new Set()
-    timers.add(timer)
-    this.retryTimers.set(task.id, timers)
-
-    const driver = this.driver
-    if (driver && this.driverReady && this.isTimingAuthorityFor(task)) {
-      const fireAtMs = retry.availableAt.getTime()
-      const entry = { fireAtMs, retry, lifecycleVersion, taskLifecycleVersion, timer, consume }
-      this.armedRetries.set(task.id, entry)
-      try {
-        await driver.arm(`retry:${task.id}`, fireAtMs)
-      } catch (error) {
-        if (this.armedRetries.get(task.id) === entry) {
-          this.armedRetries.delete(task.id)
-        }
-        log.warn(`Timing driver could not arm retry for ${task.name}; falling back to timer:`, {
-          error,
-        })
-      }
+  private async armNextRetry(taskId: string): Promise<void> {
+    const entries = this.retryChains.get(taskId)
+    const upcoming =
+      entries &&
+      [...entries.values()]
+        .filter((entry) => entry.state === "waiting")
+        .sort((a, b) => a.retry.availableAt.getTime() - b.retry.availableAt.getTime())[0]
+    if (this.armedRetries.get(taskId) === upcoming) return
+    this.disarmRetry(taskId)
+    if (!upcoming) return
+    const fireAtMs = upcoming.retry.availableAt.getTime()
+    this.armedRetries.set(taskId, upcoming)
+    this.retryTimers.arm(taskId, fireAtMs)
+    if (!this.driverReady || !this.driver) return
+    try {
+      await this.driver.arm(RETRY_PREFIX + taskId, fireAtMs)
+    } catch (error) {
+      log.warn(`Timing driver could not arm retry for ${taskId}; falling back to timer`, { error })
     }
   }
 
   private async handleRetryDue(taskId: string, firedAtMs: number, version: number): Promise<void> {
     if (version !== this.lifecycleVersion) return
-    const armed = this.armedRetries.get(taskId)
-    if (!armed || armed.fireAtMs !== firedAtMs) return
-    this.armedRetries.delete(taskId)
-    if (armed.timer) {
-      clearTimeout(armed.timer)
-      const timers = this.retryTimers.get(taskId)
-      timers?.delete(armed.timer)
-      if (timers?.size === 0) this.retryTimers.delete(taskId)
-    }
-    if (!armed.consume()) return
+    const start = this.armedRetries.get(taskId)
+    if (!start || start.retry.availableAt.getTime() !== firedAtMs) return
+    this.disarmRetry(taskId)
+    start.state = "releasing"
+    await this.armNextRetry(taskId)
+    await this.executionReleases.get(start.retry.failedExecutionId)
+    if (this.retryChains.get(taskId)?.get(start.retry.executionId) !== start) return
+    start.state = "ready"
+    this.drainQueuedStart(taskId)
+  }
 
-    if (armed.lifecycleVersion !== this.lifecycleVersion) {
-      this.retryChains.delete(taskId)
-      return
-    }
-    if (armed.taskLifecycleVersion !== this.getTaskLifecycleVersion(taskId)) {
-      this.retryChains.delete(taskId)
-      this.forgetPendingRetry(taskId, armed.retry.executionId)
-      return
-    }
+  private finishPendingRetry(taskId: string, executionId: string): void {
+    const entries = this.retryChains.get(taskId)
+    if (!entries?.delete(executionId)) return
+    if (!entries.size) this.retryChains.delete(taskId)
+    void this.armNextRetry(taskId)
+    this.drainQueuedStart(taskId)
+  }
 
-    const latest = await schedulerDb.getTask(taskId)
-    if (version !== this.lifecycleVersion || armed.lifecycleVersion !== this.lifecycleVersion) {
-      this.retryChains.delete(taskId)
-      return
-    }
-    if (
-      !latest ||
-      latest.status !== "active" ||
-      armed.taskLifecycleVersion !== this.getTaskLifecycleVersion(taskId)
-    ) {
-      this.retryChains.delete(taskId)
-      if (latest) this.forgetPendingRetry(taskId, armed.retry.executionId)
-      return
-    }
-    if (!this.isTimingAuthorityFor(latest)) {
-      this.retryChains.delete(taskId)
-      return
-    }
-
+  private async dispatchRetry(taskId: string, start: RetryStart): Promise<"deferred" | void> {
+    const { retry, home, lifecycleVersion, taskLifecycleVersion } = start
+    const active = () =>
+      home.isActive() &&
+      lifecycleVersion === this.lifecycleVersion &&
+      taskLifecycleVersion === this.getTaskLifecycleVersion(taskId) &&
+      this.retryChains.get(taskId)?.get(retry.executionId) === start
+    start.state = "dispatching"
     try {
-      await this.runRetry(latest, armed.retry, firedAtMs)
-    } catch (err) {
-      this.retryChains.delete(taskId)
-      log.error(`Retry failed for task ${latest.name}:`, err)
+      const task = await home.getTask(taskId)
+      if (!active() || !task || !this.isTimingAuthorityFor(task)) return
+      if (this.deferPluginStart(task)) {
+        start.state = "ready"
+        return "deferred"
+      }
+      if (
+        task.status !== "active" ||
+        isPastEndAt(task, new Date()) ||
+        (retry.definitionRevision !== undefined &&
+          retry.definitionRevision !== (task.definitionRevision ?? null))
+      ) {
+        const ended = isPastEndAt(task, new Date())
+        await home.cancelPendingRetry(
+          taskId,
+          retry.executionId,
+          ended ? "ended" : "user-cancelled",
+          retry.runRevision ?? null
+        )
+        if (ended) await this.expireTask(task, "ended", home)
+        return
+      }
+      const result = await this.executeTask(
+        withPayloadOverride(task, retry.payloadOverride),
+        retry.attempt,
+        {
+          home,
+          triggerSource: "retry",
+          scheduledFor: retry.scheduledFor ?? retry.availableAt,
+          originExecutionId: retry.originExecutionId ?? retry.failedExecutionId,
+          originRunRevision: retry.originRunRevision,
+          deferNextRunUpdate: retry.deferNextRunUpdate,
+          scheduledSlotClaimed: retry.scheduledSlotClaimed,
+          armedAtMs: retry.availableAt.getTime(),
+          executionId: retry.executionId,
+          runRevision: retry.runRevision,
+          cause: retry.cause,
+          payloadOverride: retry.payloadOverride,
+        }
+      )
+      if (result.status === "pending" && active()) {
+        start.state = "ready"
+        return
+      }
+    } catch (error) {
+      if (active()) {
+        this.pendingStartsRecovered = false
+        log.error(`Could not dispatch retry ${retry.executionId}`, error)
+      }
+    } finally {
+      if (
+        start.state === "dispatching" &&
+        this.retryChains.get(taskId)?.get(retry.executionId) === start
+      ) {
+        this.finishPendingRetry(taskId, retry.executionId)
+      }
     }
   }
 
@@ -5760,112 +8003,29 @@ class TaskSchedulerImpl {
     this.taskLifecycleVersions.set(taskId, this.getTaskLifecycleVersion(taskId) + 1)
   }
 
-  /**
-   * Drop every start buffered for a task, including one the drain is holding,
-   * and settle each one's row under `disposition`. A deleted task's rows went
-   * with it, so nothing is written for one.
-   */
-  private dropQueuedStarts(taskId: string, disposition: QueueDropDisposition): void {
-    this.queueEpochs.set(taskId, (this.queueEpochs.get(taskId) ?? 0) + 1)
-    this.queueDrops.set(taskId, disposition)
-    const dropped = this.queues.get(taskId) ?? []
+  private dropQueuedStarts(taskId: string): void {
     this.queues.delete(taskId)
-    if (dropped.length > 0) void this.settleDroppedStarts(taskId, dropped, disposition)
-    // Also drop/settle any durable queued starts persisted on the task row
-    // that were not yet loaded into memory (e.g. paused while boot replay held).
-    if (disposition !== "deleted") {
-      const droppedIds = new Set(dropped.map((entry) => entry.executionId))
-      void this.settleUnloadedDurableQueuedStarts(taskId, droppedIds, disposition)
-    }
   }
 
-  private async settleUnloadedDurableQueuedStarts(
-    taskId: string,
-    alreadySettledIds: ReadonlySet<string>,
-    disposition: Exclude<QueueDropDisposition, "deleted">
-  ): Promise<void> {
-    const home = schedulerDb.pinned()
-    if (!home.isActive()) return
-    try {
-      const rows = await home.listTasksWithPendingStarts()
-      const match = rows.find((row) => row.task.id === taskId)
-      if (!match) return
-      const leftover = match.pending.filter(
-        (start): start is PendingQueuedStart =>
-          start.kind === "queued" && !alreadySettledIds.has(start.executionId)
-      )
-      for (const start of leftover) {
-        if (!home.isActive()) return
-        await this.createSettledExecution(
-          match.task,
-          {
-            id: start.executionId,
-            status: "cancelled",
-            triggerSource: start.triggerSource,
-            scheduledFor: start.scheduledFor,
-            terminalReason: disposition.reason,
-            message: disposition.message,
-          },
-          home
-        )
-      }
-    } catch (error) {
-      if (!isSchedulerDatabaseMovedError(error)) {
-        log.warn(`Could not settle durable queued starts of ${taskId}:`, {
-          error: String(error),
-        })
+  private retireSupersededStarts(task: Pick<ScheduledTask, "id" | "definitionRevision">): void {
+    const queue = this.queues.get(task.id)
+    if (queue?.length && queue[0].definitionRevision !== (task.definitionRevision ?? null))
+      this.dropQueuedStarts(task.id)
+    const entries = this.retryChains.get(task.id)
+    if (!entries) return
+    for (const { retry } of entries.values()) {
+      if (
+        retry.definitionRevision !== undefined &&
+        retry.definitionRevision !== (task.definitionRevision ?? null)
+      ) {
+        this.finishPendingRetry(task.id, retry.executionId)
       }
     }
   }
 
-  /** Write what became of starts that left a buffer without running. */
-  private async settleDroppedStarts(
-    taskId: string,
-    starts: readonly QueuedStart[],
-    disposition: QueueDropDisposition
-  ): Promise<void> {
-    if (disposition === "deleted") return
-    for (const start of starts) {
-      const db = start.home ?? schedulerDb
-      if (!db.isActive()) continue
-      const task = await db.getTask(taskId).catch(() => null)
-      if (!task || !db.isActive()) continue
-      try {
-        await this.createSettledExecution(
-          task,
-          {
-            id: start.executionId,
-            status: "cancelled",
-            triggerSource: start.triggerSource,
-            scheduledFor: start.scheduledFor,
-            terminalReason: disposition.reason,
-            message: disposition.message,
-          },
-          db
-        )
-      } catch (error) {
-        log.warn(`Could not settle the dropped start ${start.executionId}:`, {
-          error: String(error),
-        })
-      }
-    }
-  }
-
-  /**
-   * Cancel a task's scheduled retries, in memory and on its row, so a restart
-   * does not bring back a retry a pause or an edit already called off.
-   */
   private clearTaskRetries(taskId: string): void {
     this.disarmRetry(taskId)
-    const timers = this.retryTimers.get(taskId)
-    if (timers) {
-      for (const timer of timers) clearTimeout(timer)
-      this.retryTimers.delete(taskId)
-    }
     this.retryChains.delete(taskId)
-    void schedulerDb
-      .removePendingStarts(taskId, (start) => start.kind === "retry")
-      .catch((error) => log.warn(`Could not cancel the scheduled retries of ${taskId}:`, error))
   }
 
   /**
@@ -5881,7 +8041,11 @@ class TaskSchedulerImpl {
   private async bufferStart(
     task: ScheduledTask,
     executionId: string,
-    options: {
+    options: ManualRunCondition & {
+      runRevision: string
+      deadlineAt?: Date
+      expectedNextRunAt?: string | null
+      recoveryAttempts?: number
       overlapPolicy: "queue-one" | "queue-all"
       triggerSource: TaskExecutionTriggerSource
       retryAttempt: number
@@ -5889,6 +8053,7 @@ class TaskSchedulerImpl {
       deferNextRunUpdate?: boolean
       scheduledSlotClaimed?: boolean
       armedAtMs?: number
+      cause?: TaskCause
       payloadOverride?: Record<string, unknown>
       blockedBy: "overlap" | "concurrency"
       home?: SchedulerDatabase
@@ -5905,102 +8070,131 @@ class TaskSchedulerImpl {
       blockedBy === "concurrency" ? "concurrency-blocked" : "overlap-skipped"
     const queue = this.queues.get(task.id) ?? []
     const queuedStart: QueuedStart = {
+      overLimitApproved: options.expectedManualException?.limit,
+      deadlineAt: options.deadlineAt,
+      runRevision: options.runRevision,
+      definitionRevision: task.definitionRevision ?? null,
       triggerSource,
       scheduledFor: options.scheduledFor,
       deferNextRunUpdate: options.deferNextRunUpdate,
       scheduledSlotClaimed: options.scheduledSlotClaimed,
+      recoveryAttempts: options.recoveryAttempts,
       ...(options.armedAtMs !== undefined ? { armedAtMs: options.armedAtMs } : {}),
       executionId,
+      ...(options.cause && { cause: options.cause }),
       ...(options.payloadOverride ? { payloadOverride: options.payloadOverride } : {}),
       home: db,
     }
 
-    if (overlapPolicy === "queue-one") {
-      // Newest wins: any displaced pending start is dropped as skipped. The
-      // buffer is replaced before anything is awaited, so starts arriving
-      // together each displace exactly what was there when they arrived:
-      // every displaced start is recorded once, and none is overwritten
-      // without a record.
-      this.queues.set(task.id, [queuedStart])
-      for (const displaced of queue) {
-        const displacedDb = displaced.home ?? db
-        if (!displacedDb.isActive()) continue
-        // The displaced start's placeholder id was handed to whoever asked for
-        // it, so its skipped row reuses that id: the caller's id resolves to a
-        // row that says what happened, rather than to nothing.
-        await this.createSkippedExecution(
-          task,
-          {
-            id: displaced.executionId,
-            triggerSource: displaced.triggerSource,
-            scheduledFor: displaced.scheduledFor,
-            terminalReason: "overlap-skipped",
-            message: "Skipped: displaced by a newer buffered start (queue-one)",
-          },
-          displacedDb
-        )
-      }
-      log.debug(`Task ${task.name} start buffered (queue-one, blocked by ${blockedBy})`)
-      return this.persistBufferedStart(task, executionId, queuedStart, db)
-    }
-
-    const maxQueueSize = Math.max(
+    queue.push(queuedStart)
+    this.queues.set(task.id, queue)
+    const limit = Math.max(
       1,
       task.config.maxQueueSize ?? DEFAULT_EXECUTION_CONFIG.maxQueueSize ?? 10
     )
-    if (queue.length >= maxQueueSize) {
-      log.warn(`Task ${task.name} start dropped: queue full (${maxQueueSize})`)
-      return this.createSkippedExecution(
-        task,
-        {
+    const decide = (waiting: TaskExecution[]) => {
+      if (overlapPolicy === "queue-one")
+        return waiting.map((previous) =>
+          this.settledExecution(task, {
+            id: previous.id,
+            runRevision: previous.runRevision,
+            status: "skipped",
+            triggerSource: previous.triggerSource ?? triggerSource,
+            scheduledFor: previous.scheduledFor,
+            terminalReason: "overlap-skipped",
+            message: "Skipped: displaced by a newer buffered start (queue-one)",
+          })
+        )
+      if (waiting.length < limit) return []
+      return [
+        this.settledExecution(task, {
           id: executionId,
+          runRevision: queuedStart.runRevision,
+          status: "skipped",
           triggerSource,
           scheduledFor: options.scheduledFor,
           terminalReason: overflowReason,
-          message: `Skipped: start buffer full (queue-all, max ${maxQueueSize})`,
+          message: `Skipped: start buffer full (queue-all, max ${limit})`,
           retryAttempt,
-        },
-        db
-      )
+        }),
+      ]
     }
-
-    queue.push(queuedStart)
-    this.queues.set(task.id, queue)
-    log.debug(
-      `Task ${task.name} start buffered (queue-all, ${queue.length} pending, blocked by ${blockedBy})`
-    )
-    return this.persistBufferedStart(task, executionId, queuedStart, db)
+    queuedStart.persisted = this.persistBufferedStart(task, queuedStart, db, {
+      decide,
+      expectedNextRunAt: options.expectedNextRunAt,
+      expectedManualException: options.expectedManualException,
+    })
+    try {
+      return await queuedStart.persisted
+    } catch (error) {
+      this.removeBufferedStart(task.id, queuedStart)
+      throw error
+    }
   }
 
-  /**
-   * The placeholder a buffered start is answered with, written as a row so its
-   * id resolves at once and a restart can say what became of it. A claimed
-   * slot is not written here: its claim is already durable on the task, and a
-   * restart decides it by the task's missed-run policy instead
-   * (`recoverPendingStarts`).
-   */
+  private removeBufferedStart(taskId: string, start: QueuedStart) {
+    const queue = this.queues.get(taskId)
+    if (!queue) return
+    const index = queue.indexOf(start)
+    if (index >= 0) queue.splice(index, 1)
+    if (!queue.length) this.queues.delete(taskId)
+  }
+
   private async persistBufferedStart(
     task: ScheduledTask,
-    executionId: string,
     queued: QueuedStart,
-    db: SchedulerDatabase = schedulerDb
+    db: SchedulerDatabase,
+    options: BufferedStartOptions
   ): Promise<TaskExecution> {
+    const { executionId } = queued
     const placeholder = this.createQueuedPlaceholderExecution(task, executionId, queued)
-    if (!queued.scheduledSlotClaimed && db.isActive()) {
-      const pendingQueued = buildPendingQueuedStart({
-        task,
-        executionId,
-        triggerSource: queued.triggerSource,
-        queuedAt: placeholder.startedAt,
-        scheduledFor: queued.scheduledFor,
-        deferNextRunUpdate: queued.deferNextRunUpdate,
-        payloadOverride: queued.payloadOverride,
-      })
+    const pending = queued.scheduledSlotClaimed
+      ? undefined
+      : (buildPendingQueuedStart({
+          task,
+          overLimitApproved: queued.overLimitApproved,
+          runRevision: queued.runRevision,
+          executionId,
+          triggerSource: queued.triggerSource,
+          queuedAt: placeholder.startedAt,
+          deadlineAt: queued.deadlineAt,
+          scheduledFor: queued.scheduledFor,
+          deferNextRunUpdate: queued.deferNextRunUpdate,
+          cause: queued.cause,
+          payloadOverride: queued.payloadOverride,
+        }) ?? undefined)
+    queued.durable = !!pending
+    const skipped = await db.recordBufferedStart(placeholder, pending, task, options)
+    if (!skipped || !db.isActive()) {
+      this.removeBufferedStart(task.id, queued)
+      return {
+        ...placeholder,
+        ...(!skipped && options.expectedManualException !== undefined
+          ? MANUAL_REVIEW_CHANGED
+          : { status: "cancelled" as const, terminalReason: "user-cancelled" }),
+        completedAt: new Date(),
+      }
+    }
+    for (const receipt of skipped) {
+      const displaced = this.queues.get(task.id)?.find((entry) => entry.executionId === receipt.id)
+      if (displaced) this.removeBufferedStart(task.id, displaced)
+      this.broadcastExecutionStatus(task, receipt)
+      if (receipt.id === executionId) {
+        if (queued.scheduledSlotClaimed && !task.nextRunAt)
+          await this.finalizeClaimedScheduledRun(task, db, receipt.terminalReason)
+        return receipt
+      }
+    }
+    if (
+      pending &&
+      this.driver?.supportsLeaderElection &&
+      !(this.driver as LeaderAwareTimingDriver).isLeader()
+    ) {
+      this.removeBufferedStart(task.id, queued)
       try {
-        await db.recordBufferedStart(placeholder, pendingQueued ?? undefined)
+        await this.notifyTimingLeader({ taskId: task.id, queued: true })
       } catch (error) {
-        // The start still waits in memory; only its durable record is missing.
-        log.warn(`Could not record the buffered start ${executionId} of ${task.name}:`, {
+        log.warn("The timing leader will recover the persisted queue on its next sweep", {
           error: String(error),
         })
       }
@@ -6008,131 +8202,108 @@ class TaskSchedulerImpl {
     return placeholder
   }
 
-  /**
-   * Pop and run the FIFO head of a task's buffered-start queue. Each drained
-   * run drains the next on its own completion (via its `finally`).
-   */
   private drainQueuedStart(finishedTaskId?: string): void {
     void this.drainOneBufferedStart(finishedTaskId).catch((err) => {
       log.error("Error draining a buffered start after a slot came free:", err)
     })
   }
 
-  /**
-   * Release exactly one buffered start, now that a slot has just been freed.
-   *
-   * One per completion is the whole concurrency argument. A completion frees
-   * exactly one execution slot, so releasing exactly one buffered start can
-   * never exceed the cap, and it needs no reservation counter to be correct.
-   * A loop that released "as many as capacity allows" would race itself:
-   * `executeTask` is async and does not call `trackRunning` until it has read
-   * the policy, so a second iteration would still see the old running count and
-   * over-admit. Each released run drains the next when it finishes, so a queue
-   * still empties at exactly the rate the host can absorb.
-   *
-   * The task that just finished is offered first, because its buffered starts
-   * were waiting on it specifically and FIFO within a task is what `queue-all`
-   * promises. Other tasks follow, because under the host cap a start can now be
-   * buffered while its own task is idle, waiting on somebody else's execution.
-   * Before this existed, such a start had nothing that would ever release it.
-   *
-   * A task that is currently running is skipped rather than started. Its buffer
-   * exists precisely because its overlap policy says not to run it twice, and
-   * `allow` never buffers, so a running task is never a legal drain target.
-   *
-   * Known and accepted: raising the cap at runtime does not immediately release
-   * the extra starts it just permitted. They wait for the next completion. The
-   * alternative is a poller for a case that resolves itself.
-   */
+  /** Leave the head in place until admission commits. Capacity and overlap are shared across pages. */
   private async drainOneBufferedStart(finishedTaskId?: string): Promise<void> {
-    if (this.queues.size === 0) return
+    if (!this.queues.size && !this.retryChains.size) return
 
     if (this.occupiedSlots() >= this.currentConcurrencyCap()) return
 
-    const candidates =
-      finishedTaskId !== undefined
-        ? [finishedTaskId, ...Array.from(this.queues.keys()).filter((id) => id !== finishedTaskId)]
-        : Array.from(this.queues.keys())
-
+    const candidates = new Set([
+      ...(finishedTaskId ? [finishedTaskId] : []),
+      ...this.retryChains.keys(),
+      ...this.queues.keys(),
+    ])
     for (const taskId of candidates) {
-      if (this.retryChains.has(taskId)) continue
       if (this.isTaskRunning(taskId)) continue
-
-      const queue = this.queues.get(taskId)
-      if (!queue || queue.length === 0) {
-        this.queues.delete(taskId)
+      const retries = this.retryChains.get(taskId)
+      if (retries) {
+        const next = [...retries.values()].find((start) => start.state === "ready")
+        if (!next) continue
+        if ((await this.dispatchRetry(taskId, next)) === "deferred") continue
+        return
+      }
+      const next = this.queues.get(taskId)?.[0]
+      if (!next) continue
+      if (next.claiming) {
+        next.drainRequested = true
         continue
       }
-
-      const next = queue.shift()!
-      if (queue.length === 0) this.queues.delete(taskId)
-
-      const db = next.home ?? schedulerDb.pinned()
-      if (!db.isActive()) continue
-
-      // This start has left the buffer, so a pause, delete, expiry or stop that
-      // lands during the row read below cannot drop it the way it drops the
-      // starts still waiting. Both are compared after the read instead.
+      next.claiming = true
+      next.drainRequested = false
+      let waiting = false
       const version = this.lifecycleVersion
-      const epoch = this.queueEpochs.get(taskId) ?? 0
-      const latest = await db.getTask(taskId).catch((err) => {
-        if (!isSchedulerDatabaseMovedError(err)) {
-          log.error(`Error loading task ${taskId} for its buffered start:`, err)
+      const db = next.home ?? schedulerDb.pinned()
+      try {
+        if (!db.isActive()) continue
+        if (next.persisted && (await next.persisted).status !== "pending") continue
+        if (this.queues.get(taskId)?.[0] !== next) continue
+        const latest = await db.getTask(taskId)
+        if (version !== this.lifecycleVersion || !db.isActive()) return
+        if (!latest || !canRunQueuedStart(latest, next)) continue
+        const current = await db.getExecution(next.executionId, {
+          includePendingStarts: true,
+          expectedTaskId: taskId,
+        })
+        if (!db.isActive() || version !== this.lifecycleVersion) return
+        if (this.queues.get(taskId)?.[0] !== next) continue
+        if (
+          !current ||
+          current.taskId !== taskId ||
+          (next.runRevision !== undefined && next.runRevision !== current.runRevision) ||
+          (current.status !== "pending" && !(next.recovering && current.status === "running"))
+        )
+          continue
+        if (
+          this.isTaskRunning(taskId) ||
+          this.retryChains.has(taskId) ||
+          this.deferPluginStart(latest)
+        ) {
+          waiting = true
+          continue
         }
-        return undefined
-      })
-      if (version !== this.lifecycleVersion || !db.isActive()) return
-      if (epoch !== (this.queueEpochs.get(taskId) ?? 0)) {
-        // Dropped with the rest of its buffer; settled the same way.
-        void this.settleDroppedStarts(taskId, [next], this.queueDrops.get(taskId) ?? "deleted")
-        continue
-      }
-      // A task deleted while its start sat in the buffer drops that start and
-      // moves on to the next candidate, rather than consuming the freed slot.
-      if (!latest) continue
-      // Another start of this task began during the read (the task was idle,
-      // so it was admitted directly). Running this one too would break the
-      // overlap policy the buffer exists for: it goes back to the head of the
-      // buffer and drains when that run finishes. Under `queue-one` a newer
-      // start buffered meanwhile has already displaced it.
-      if (this.isTaskRunning(taskId) || this.retryChains.has(taskId)) {
-        const waiting = this.queues.get(taskId) ?? []
-        if (resolveOverlapPolicy(latest.config) === "queue-one" && waiting.length > 0) {
-          await this.createSkippedExecution(
-            latest,
-            {
-              id: next.executionId,
-              triggerSource: next.triggerSource,
-              scheduledFor: next.scheduledFor,
-              terminalReason: "overlap-skipped",
-              message: "Skipped: displaced by a newer buffered start (queue-one)",
-            },
-            db
+        const result = await this.executeTask(
+          withPayloadOverride(latest, next.payloadOverride),
+          0,
+          {
+            buffered: { start: next, receipt: current },
+            deadlineAt: next.deadlineAt,
+            triggerSource: next.triggerSource,
+            scheduledFor: next.scheduledFor,
+            deferNextRunUpdate: next.deferNextRunUpdate,
+            scheduledSlotClaimed: next.scheduledSlotClaimed,
+            armedAtMs: next.armedAtMs,
+            executionId: next.executionId,
+            cause: next.cause,
+            payloadOverride: next.payloadOverride,
+            home: db,
+          }
+        )
+        waiting = result === current
+        if (!waiting) return
+      } catch (error) {
+        if (next.scheduledSlotClaimed && version === this.lifecycleVersion && db.isActive())
+          this.deferInterruptedSlot(
+            taskId,
+            next.executionId,
+            next.runRevision,
+            next.recoveryAttempts
           )
-        } else {
-          this.queues.set(taskId, [next, ...waiting])
+        throw error
+      } finally {
+        next.claiming = false
+        if (waiting && next.drainRequested && this.queues.get(taskId)?.[0] === next) {
+          this.drainQueuedStart(taskId)
+        } else if (!waiting && this.queues.get(taskId)?.[0] === next) {
+          this.removeBufferedStart(taskId, next)
+          if (this.queues.has(taskId)) this.drainQueuedStart(taskId)
         }
-        continue
       }
-
-      // The row is reloaded so the run sees edits made while it waited, and the
-      // start's own override is laid back over it: a buffered run-now keeps its
-      // arguments and a buffered event fire keeps its event.
-      void this.executeTask(withPayloadOverride(latest, next.payloadOverride), 0, {
-        triggerSource: next.triggerSource,
-        scheduledFor: next.scheduledFor,
-        deferNextRunUpdate: next.deferNextRunUpdate,
-        scheduledSlotClaimed: next.scheduledSlotClaimed,
-        armedAtMs: next.armedAtMs,
-        executionId: next.executionId,
-        payloadOverride: next.payloadOverride,
-        home: db,
-      }).catch((err) => {
-        if (!isSchedulerDatabaseMovedError(err)) {
-          log.error(`Error executing buffered start for task ${taskId}:`, err)
-        }
-      })
-      return
     }
   }
 
@@ -6149,6 +8320,7 @@ class TaskSchedulerImpl {
     const now = new Date()
     return {
       id: executionId,
+      runRevision: queued.runRevision,
       taskId: task.id,
       taskName: task.name,
       taskType: task.type,
@@ -6175,21 +8347,24 @@ class TaskSchedulerImpl {
   private async executeWithTimeout<T>(
     fn: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
-    controller: AbortController = new AbortController()
+    controller: AbortController = new AbortController(),
+    resuming = false
   ): Promise<T> {
     // Pausable: an unattended turn parked on a person holds it (ADR-0224).
     const clock = startExecutionClock(controller, timeoutMs)
     const abortError = () => this.abortErrorFor(controller, timeoutMs)
 
     try {
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && !resuming) {
         throw abortError()
       }
       const result = await Promise.race([
-        fn(controller.signal),
         new Promise<never>((_resolve, reject) => {
-          controller.signal.addEventListener("abort", () => reject(abortError()), { once: true })
+          const stop = () => reject(abortError())
+          if (controller.signal.aborted) stop()
+          else controller.signal.addEventListener("abort", stop, { once: true })
         }),
+        fn(controller.signal),
       ])
       return result
     } finally {
@@ -6218,77 +8393,140 @@ class TaskSchedulerImpl {
   private async updateTaskStats(
     task: ScheduledTask,
     execution: TaskExecution,
-    runBudgetReserved: boolean = false,
-    db: SchedulerDatabase = schedulerDb
-  ): Promise<void> {
+    budget: "reserved" | "release" | "dispatched" | "not-dispatched" = "dispatched",
+    db: SchedulerDatabase = schedulerDb,
+    statsAdmissionId?: string
+  ): Promise<{ task: ScheduledTask; shouldNotify: boolean; stoppedSource: boolean } | null> {
     // Counted against the row as it is at write time, inside one transaction:
     // two runs settling together both count, a later slot's reservation is
     // never rolled back, and a status somebody else set (a pause, an expiry)
     // is never overwritten. Deletion is terminal: no row, nothing written.
     let autoPaused = false
-    const updatedTask = await db.mutateTask(task.id, (current) => {
-      autoPaused = false
-      const updates: Partial<ScheduledTask> = {
-        lastRunAt: execution.startedAt,
-        lastTerminalReason: execution.terminalReason,
-        lastTerminalAt: execution.completedAt ?? new Date(),
-        updatedAt: new Date(),
-      }
-      // Scheduled slots reserve their run budget inside `claimTaskSlot` before
-      // execution. Completion and retry attempts must not consume it again.
-      if (isDeferredFire(current, execution)) {
-        // The run that delivers it is the one that counts, and must find room.
-        if (runBudgetReserved) updates.runCount = Math.max(0, current.runCount - 1)
-        return updates
-      }
-      if (!runBudgetReserved) updates.runCount = current.runCount + 1
-      if (execution.status === "completed") {
-        updates.successCount = current.successCount + 1
-        updates.lastError = undefined
-        updates.consecutiveFailures = 0
-      } else if (awaitsAcceptance(execution)) {
-        // The work is done and waits for the person to accept it. Counted as a
-        // failure, a few unread results would pause the task for being broken.
-        updates.lastError = undefined
-        updates.consecutiveFailures = 0
-      } else if (execution.status === "failed") {
-        updates.failureCount = current.failureCount + 1
-        updates.lastError = execution.error
-        // A retry chain counts as ONE logical failure: only the terminal attempt
-        // (no further retry scheduled) increments the consecutive counter.
-        if (execution.terminalReason !== "retry-scheduled") {
-          const consecutive = (current.consecutiveFailures ?? 0) + 1
-          updates.consecutiveFailures = consecutive
-          const threshold = current.config.pauseAfterConsecutiveFailures
-          // Only an active task auto-pauses; one the user paused or that
-          // expired meanwhile keeps the status it has.
-          if (
-            current.status === "active" &&
-            typeof threshold === "number" &&
-            threshold > 0 &&
-            consecutive >= threshold
-          ) {
-            autoPaused = true
-            updates.status = "paused"
-            updates.lastTerminalReason = "auto-paused"
+    let conditionStopped = false
+    let sameDefinition = false
+    let shouldNotify = true
+    const updatedTask = await db.mutateTask(
+      task.id,
+      (current) => {
+        if (current.createdAt.getTime() !== task.createdAt.getTime()) return null
+        if (budget === "release") return { runCount: current.runCount - 1 }
+        if (current.monitorRevision !== execution.monitorRevision) return null
+        sameDefinition = sameTaskDefinition(current, task)
+        autoPaused = false
+        const updates: Partial<ScheduledTask> = {
+          lastRunAt: execution.startedAt,
+          lastTerminalReason: execution.terminalReason,
+          lastTerminalAt: execution.completedAt ?? new Date(),
+          updatedAt: new Date(),
+        }
+        // Scheduled slots reserve their run budget inside `claimTaskSlot` before
+        // execution. Completion and retry attempts must not consume it again.
+        if (isDeferredFire(current, execution)) {
+          // The run that delivers it is the one that counts, and must find room.
+          if (budget === "reserved") updates.runCount = Math.max(0, current.runCount - 1)
+          return updates
+        }
+        if (budget === "dispatched" && execution.retryAttempt === 0)
+          updates.runCount = current.runCount + 1
+        if (execution.status === "completed") {
+          updates.successCount = current.successCount + 1
+          updates.lastError = undefined
+          updates.consecutiveFailures = 0
+          if (current.notification.notifyOnlyOnChange || current.config.stopCondition) {
+            const outcome = evaluateMonitorOutcome({
+              task: current,
+              output: execution.output,
+              now: execution.completedAt,
+            })
+            updates.monitorState = outcome.nextMonitorState
+            shouldNotify = outcome.shouldNotify
+            if (outcome.stopTriggered && current.status === "active") {
+              conditionStopped = true
+              updates.status = "paused"
+              updates.nextRunAt = undefined
+              updates.lastTerminalReason = "condition-met"
+            }
+          }
+        } else if (awaitsAcceptance(execution)) {
+          // The work is done and waits for the person to accept it. Counted as a
+          // failure, a few unread results would pause the task for being broken.
+          updates.lastError = undefined
+          updates.consecutiveFailures = 0
+        } else if (execution.status === "failed") {
+          updates.failureCount = current.failureCount + 1
+          updates.lastError = execution.error
+          // A retry chain counts as ONE logical failure: only the terminal attempt
+          // (no further retry scheduled) increments the consecutive counter.
+          if (execution.terminalReason !== "retry-scheduled") {
+            const consecutive = (current.consecutiveFailures ?? 0) + 1
+            updates.consecutiveFailures = consecutive
+            const threshold = current.config.pauseAfterConsecutiveFailures
+            // Only an active task auto-pauses; one the user paused or that
+            // expired meanwhile keeps the status it has.
+            if (
+              current.status === "active" &&
+              typeof threshold === "number" &&
+              threshold > 0 &&
+              consecutive >= threshold
+            ) {
+              autoPaused = true
+              updates.status = "paused"
+              updates.lastTerminalReason = "auto-paused"
+              updates.nextRunAt = undefined
+            }
           }
         }
+        if ((conditionStopped || autoPaused) && current.promotion) {
+          updates.promotion = { ...current.promotion, desiredEnabled: false }
+        }
+        return updates
+      },
+      {
+        statsExecutionId: execution.id,
+        statsAdmissionId,
+        ...(budget === "release" && { refundManualChargeFor: task }),
       }
-      return updates
-    })
-    if (!updatedTask || !db.isActive()) return
-
-    if (autoPaused) {
+    )
+    if (!updatedTask || !db.isActive()) return null
+    if (autoPaused || conditionStopped) {
+      this.invalidateTaskLifecycle(task.id)
       this.unscheduleTask(task.id)
-      this.dropQueuedStarts(task.id, {
-        reason: "auto-paused",
-        message:
-          "Not started: the task was paused after repeated failures before this buffered start ran",
-      })
-      log.warn(
-        `Task ${task.name} auto-paused after ${updatedTask.consecutiveFailures} consecutive failures`
+      this.clearTaskRetries(task.id)
+      this.dropQueuedStarts(task.id)
+      if (conditionStopped)
+        execution.logs.push(
+          this.createLog("info", "Stop condition satisfied; task paused automatically")
+        )
+      else
+        log.warn(
+          `Task ${task.name} auto-paused after ${updatedTask.consecutiveFailures} consecutive failures`
+        )
+      if (updatedTask.promotion) await this.syncPromotedOsTaskEnabled(updatedTask, false, db)
+    }
+    const initial = task.notification
+    const current = updatedTask.notification
+    const channels = initial.channels?.filter((channel) => {
+      if (
+        initial.channels?.includes("none") ||
+        !current.channels?.includes(channel) ||
+        current.channels.includes("none")
       )
-      await notifyTaskEvent(updatedTask, execution, "auto-paused")
+        return false
+      if (channel === "im")
+        return initial.imTarget?.conversationKey === current.imTarget?.conversationKey
+      if (channel === "webhook") return initial.webhookUrl === current.webhookUrl
+      return true
+    })
+    const notification = {
+      ...current,
+      channels,
+      onComplete: initial.onComplete && current.onComplete,
+      onError: initial.onError && current.onError,
+    }
+    return {
+      task: { ...updatedTask, name: task.name, notification },
+      shouldNotify,
+      stoppedSource: sameDefinition && (autoPaused || conditionStopped),
     }
   }
 
@@ -6297,19 +8535,42 @@ class TaskSchedulerImpl {
    */
   private async updateNextRunTime(
     task: ScheduledTask,
-    options: { fromDate?: Date; intervalBase?: Date } = {},
-    db: SchedulerDatabase = schedulerDb,
+    options: {
+      fromDate?: Date
+      intervalBase?: Date
+      preserveCursor?: boolean
+      releasedBudget?: boolean
+    } = {},
+    db: SchedulerDatabase,
     expectedVersion?: number,
     expectedTaskVersion?: number
   ): Promise<void> {
+    const isCurrent = this.observeTaskLifecycle(task.id, db, expectedVersion, expectedTaskVersion)
     // Re-fetch the latest row: `task` may be a pre-execution snapshot.
     const latest = await db.getTask(task.id)
-    if (!latest) return
+    if (!latest || !isCurrent() || !sameTaskDefinition(latest, task)) return
 
     // Lifecycle bounds: a task that just consumed its maxRuns budget (or whose
     // endAt passed) expires instead of re-arming.
-    if (latest.status === "active" && (isPastEndAt(latest, new Date()) || isAtMaxRuns(latest))) {
+    if (
+      latest.status === "active" &&
+      (scheduleHasEnded(latest, new Date()) || isAtMaxRuns(latest))
+    ) {
       await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended", db)
+      return
+    }
+
+    if (options.preserveCursor) {
+      if (isSpentOnce(latest)) {
+        await this.finalizeClaimedScheduledRun(task, db)
+      } else if (
+        options.releasedBudget &&
+        latest.nextRunAt &&
+        !this.armedTaskIds.has(task.id) &&
+        (latest.trigger.type !== "once" || this.withinAlarmRecovery(latest))
+      ) {
+        await this.scheduleTask(latest, expectedVersion, expectedTaskVersion)
+      }
       return
     }
 
@@ -6317,14 +8578,15 @@ class TaskSchedulerImpl {
     // task is still active: a task paused while this run settled stays paused,
     // and `resumeTask` computes its next slot when it is resumed.
     const written = await db.mutateTask(task.id, (current) => {
-      if (current.status !== "active") return null
+      if (!isCurrent() || current.status !== "active" || !sameTaskDefinition(current, task))
+        return null
       const nextRunAt = this.calculateNextRunTime(current, options)
       if (nextRunAt) return { nextRunAt }
-      // One-time task completed, mark as expired
-      if (current.trigger.type === "once") return { status: "expired", nextRunAt: undefined }
+      if (current.trigger.type === "once" || current.trigger.type === "interval")
+        return { status: "expired", nextRunAt: undefined }
       return null
     })
-    if (written?.status === "active" && written.nextRunAt && db.isActive()) {
+    if (written?.status === "active" && written.nextRunAt && isCurrent()) {
       await this.scheduleTask(written, expectedVersion, expectedTaskVersion)
     }
   }
@@ -6337,25 +8599,42 @@ class TaskSchedulerImpl {
    */
   private async finalizeClaimedScheduledRun(
     task: ScheduledTask,
-    db: SchedulerDatabase = schedulerDb
+    db: SchedulerDatabase = schedulerDb.pinned(),
+    reason?: ScheduledTask["lastTerminalReason"]
   ): Promise<void> {
+    const isCurrent = this.observeTaskLifecycle(task.id, db)
     const latest = await db.getTask(task.id)
-    if (!latest || latest.status !== "active") return
-    if (latest.trigger.type === "once") {
+    if (!isCurrent() || latest?.status !== "active" || !sameTaskDefinition(latest, task)) return
+    const consumedLastSlot = (row: ScheduledTask) =>
+      row.trigger.type === "once"
+        ? !row.nextRunAt && row.trigger.runAt?.getTime() === task.trigger.runAt?.getTime()
+        : row.trigger.type === "interval" && !row.nextRunAt && !isAtMaxRuns(row)
+    if (consumedLastSlot(latest)) {
+      const terminal = reason ?? (latest.trigger.type === "interval" ? "ended" : undefined)
       // An executor may have re-armed its one-shot subscription while running.
       // Completing the claimed old slot must not expire that new slot. Decided
       // again inside the write, so a pause or a re-arm that lands after the
       // read above is not overwritten.
-      await db.mutateTask(task.id, (current) =>
-        current.status === "active" &&
-        current.trigger.type === "once" &&
-        current.trigger.runAt?.getTime() === task.trigger.runAt?.getTime()
-          ? { status: "expired", nextRunAt: undefined }
-          : null
+      const expired = await db.mutateTask(
+        task.id,
+        (current) =>
+          isCurrent() &&
+          current.status === "active" &&
+          sameTaskDefinition(current, task) &&
+          consumedLastSlot(current)
+            ? {
+                status: "expired",
+                nextRunAt: undefined,
+                ...(terminal && { lastTerminalReason: terminal, lastTerminalAt: new Date() }),
+              }
+            : null,
+        { afterReservations: true }
       )
+      if (expired?.promotion && isCurrent())
+        await this.syncPromotedOsTaskEnabled(expired, false, db)
       return
     }
-    if (isPastEndAt(latest, new Date()) || isAtMaxRuns(latest)) {
+    if (scheduleHasEnded(latest, new Date()) || isAtMaxRuns(latest)) {
       await this.expireTask(latest, isAtMaxRuns(latest) ? "max-runs-reached" : "ended", db)
     }
   }
@@ -6371,10 +8650,11 @@ class TaskSchedulerImpl {
     expectedVersion?: number,
     expectedTaskVersion?: number
   ): Promise<void> {
+    const isCurrent = this.observeTaskLifecycle(task.id, db, expectedVersion, expectedTaskVersion)
     const latest = await db.getTask(task.id)
-    if (!latest || latest.status !== "active") return
+    if (!isCurrent() || latest?.status !== "active" || !sameTaskDefinition(latest, task)) return
     if (isPastEndAt(latest, new Date())) await this.expireTask(latest, "ended", db)
-    else if (latest.endAt && db.isActive()) {
+    else if (latest.endAt) {
       await this.scheduleTask(latest, expectedVersion, expectedTaskVersion)
     }
   }
@@ -6383,22 +8663,15 @@ class TaskSchedulerImpl {
    * Compute the regular slot following `scheduledFor`, restoring the recurring
    * cadence cleanly when `scheduledFor` was a one-shot `nextRunOverride`.
    */
-  private computeNextAfterSlot(task: ScheduledTask, scheduledFor: Date): Date | undefined {
+  private computeNextAfterSlot(
+    task: ScheduledTask,
+    scheduledFor: Date,
+    through?: Date
+  ): Date | undefined {
     const override = task.trigger.nextRunOverride
-    if (override && override.runAt.getTime() === scheduledFor.getTime()) {
-      const regularBase =
-        override.replacesSlot && override.replacesSlot.getTime() > scheduledFor.getTime()
-          ? override.replacesSlot
-          : scheduledFor
-      return this.calculateNextRunTime(
-        { ...task, trigger: { ...task.trigger, nextRunOverride: undefined } },
-        {
-          fromDate: regularBase,
-          ...(override.replacesSlot ? { intervalBase: override.replacesSlot } : {}),
-        }
-      )
-    }
-    return this.getNextRunAfter(task.trigger, scheduledFor)
+    if (override?.runAt.getTime() === scheduledFor.getTime())
+      return nextAfterOverride(task, override, through ?? scheduledFor)
+    return this.getNextRunAfter(task.trigger, through ?? scheduledFor, through && scheduledFor)
   }
 
   /**
@@ -6408,90 +8681,19 @@ class TaskSchedulerImpl {
     task: ScheduledTask,
     options: { fromDate?: Date; intervalBase?: Date } = {}
   ): Date | undefined {
-    const trigger = task.trigger
-    const now = options.fromDate ?? new Date()
-
-    switch (trigger.type) {
-      case "cron":
-        if (trigger.cronExpression) {
-          const candidate =
-            getNextCronTime(trigger.cronExpression, now, trigger.timezone) || undefined
-          return this.skipExcludedDates(trigger, candidate)
-        }
-        break
-
-      case "interval":
-        if (trigger.intervalMs && trigger.intervalMs > 0) {
-          const baseTime = options.intervalBase || task.lastRunAt || task.createdAt
-          let candidate: Date
-          if (!baseTime) {
-            candidate = new Date(now.getTime() + trigger.intervalMs)
-          } else if (baseTime.getTime() >= now.getTime()) {
-            candidate = new Date(baseTime.getTime() + trigger.intervalMs)
-          } else {
-            const elapsed = now.getTime() - baseTime.getTime()
-            const intervalsElapsed = Math.floor(elapsed / trigger.intervalMs) + 1
-            candidate = new Date(baseTime.getTime() + intervalsElapsed * trigger.intervalMs)
-          }
-          return this.skipExcludedDates(trigger, candidate)
-        }
-        break
-
-      case "once":
-        if (trigger.runAt && trigger.runAt > now) {
-          return trigger.runAt
-        }
-        break
-
-      case "event":
-        // Event-based tasks don't have a scheduled time
-        return undefined
-    }
-
-    return undefined
+    return calculateNextRunTime(task, options)
   }
 
-  private getRawNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
-    switch (trigger.type) {
-      case "cron":
-        return trigger.cronExpression
-          ? getNextCronTime(trigger.cronExpression, reference, trigger.timezone) || undefined
-          : undefined
-      case "interval":
-        return trigger.intervalMs && trigger.intervalMs > 0
-          ? new Date(reference.getTime() + trigger.intervalMs)
-          : undefined
-      case "once":
-        return trigger.runAt && trigger.runAt > reference ? trigger.runAt : undefined
-      case "event":
-        return undefined
-      default:
-        return undefined
-    }
+  private getNextRunAfter(
+    trigger: TaskTrigger,
+    reference: Date,
+    scheduleAnchor?: Date
+  ): Date | undefined {
+    return skipExcludedDates(trigger, getRawNextRunAfter(trigger, reference, scheduleAnchor))
   }
 
-  private getNextRunAfter(trigger: TaskTrigger, reference: Date): Date | undefined {
-    const candidate = this.getRawNextRunAfter(trigger, reference)
-    return this.skipExcludedDates(trigger, candidate)
-  }
-
-  /** Move a recurring slot off its excluded dates, staying on the schedule's own grid. */
   private skipExcludedDates(trigger: TaskTrigger, candidate: Date | undefined): Date | undefined {
-    if (trigger.type !== "cron" && trigger.type !== "interval") return candidate
-    return advancePastExcludedDates(
-      candidate,
-      (notBefore, excludedSlot) => {
-        if (trigger.type === "cron") {
-          return this.getRawNextRunAfter(trigger, new Date(notBefore.getTime() - 1))
-        }
-        const intervalMs = trigger.intervalMs
-        if (!intervalMs || intervalMs <= 0) return undefined
-        const steps = Math.ceil((notBefore.getTime() - excludedSlot.getTime()) / intervalMs)
-        return new Date(excludedSlot.getTime() + steps * intervalMs)
-      },
-      trigger.excludedDates,
-      trigger.timezone
-    )
+    return skipExcludedDates(trigger, candidate)
   }
 
   /**
@@ -6499,12 +8701,7 @@ class TaskSchedulerImpl {
    * Formula: min(baseDelay * 2^attempt + random_jitter, maxDelay)
    */
   private calculateRetryDelay(config: TaskExecutionConfig, attempt: number): number {
-    return computeBackoffDelay(attempt, {
-      baseDelayMs: config.retryDelay,
-      maxDelayMs: config.maxRetryDelay || 60000,
-      // 0-25% of the exponential delay, to prevent thundering herd.
-      jitter: { kind: "ratio", ratio: 0.25, rng: this.rng },
-    })
+    return taskRetryDelay(config, attempt, this.rng)
   }
 
   /**
@@ -6534,12 +8731,16 @@ class TaskSchedulerImpl {
     timeoutMs: number,
     db: SchedulerDatabase
   ): Promise<boolean> {
-    if (remoteIds.length === 0 || typeof db.listLiveTaskExecutionIds !== "function") return true
+    if (remoteIds.length === 0) return true
     const watched = new Set(remoteIds)
     const deadline = Date.now() + timeoutMs
     while (true) {
       if (!db.isActive()) return false
-      const live = await db.listLiveTaskExecutionIds(taskId).catch(() => [] as string[])
+      const live = await db.listLiveTaskExecutionIds(taskId).catch((error) => {
+        log.warn("Could not confirm the previous execution stopped", error)
+        return null
+      })
+      if (!live) return false
       if (!live.some((id) => watched.has(id))) return true
       const remaining = deadline - Date.now()
       if (remaining <= 0) return false
@@ -6572,15 +8773,7 @@ class TaskSchedulerImpl {
 
   private createSkippedExecution(
     task: ScheduledTask,
-    params: {
-      /** Reuse an id a caller already holds; a fresh one otherwise. */
-      id?: string
-      triggerSource: TaskExecutionTriggerSource
-      scheduledFor?: Date
-      terminalReason: string
-      message: string
-      retryAttempt?: number
-    },
+    params: Omit<SettledExecutionParams, "status">,
     db: SchedulerDatabase = schedulerDb
   ): Promise<TaskExecution> {
     return this.createSettledExecution(task, { ...params, status: "skipped" }, db)
@@ -6595,20 +8788,42 @@ class TaskSchedulerImpl {
    */
   private async createSettledExecution(
     task: ScheduledTask,
-    params: {
-      id?: string
-      status: TaskExecution["status"]
-      triggerSource: TaskExecutionTriggerSource
-      scheduledFor?: Date
-      terminalReason: string
-      message: string
-      retryAttempt?: number
-    },
+    params: SettledExecutionParams,
     db: SchedulerDatabase = schedulerDb
   ): Promise<TaskExecution> {
+    const receipt = this.settledExecution(task, params)
+    await db.createExecution(receipt, { expectedTask: task })
+    return this.finishSettledExecution(task, receipt, db)
+  }
+
+  private async finishSettledExecution(
+    task: ScheduledTask,
+    receipt: TaskExecution,
+    db: SchedulerDatabase
+  ): Promise<TaskExecution> {
+    if (
+      task.status === "active" &&
+      !task.nextRunAt &&
+      (receipt.triggerSource === "schedule" ||
+        receipt.triggerSource === "catch-up" ||
+        receipt.triggerSource === "retry" ||
+        (isManualTrigger(receipt.triggerSource) &&
+          (isAtMaxRuns(task) ||
+            (isSpentOnce(task) &&
+              task.runCount > 0 &&
+              task.lastTerminalReason !== "wakeup-deferred"))))
+    ) {
+      await this.finalizeClaimedScheduledRun(task, db, receipt.terminalReason)
+    }
+    if (db.isActive()) this.broadcastExecutionStatus(task, receipt)
+    return receipt
+  }
+
+  private settledExecution(task: ScheduledTask, params: SettledExecutionParams): TaskExecution {
     const now = new Date()
-    const skippedExecution: TaskExecution = {
+    return {
       id: params.id ?? nanoid(),
+      runRevision: params.runRevision,
       taskId: task.id,
       taskName: task.name,
       taskType: task.type,
@@ -6616,119 +8831,77 @@ class TaskSchedulerImpl {
       retryAttempt: params.retryAttempt ?? 0,
       triggerSource: params.triggerSource,
       scheduledFor: params.scheduledFor,
+      ...(params.backfillBatchId && { backfillBatchId: params.backfillBatchId }),
       terminalReason: params.terminalReason,
       startedAt: now,
       completedAt: now,
       duration: 0,
       logs: [this.createLog("info", params.message)],
     }
-    await db.createExecution(skippedExecution)
-    if (db.isActive()) this.broadcastExecutionStatus(task, skippedExecution)
-    return skippedExecution
   }
 
-  /** Track task IDs currently being triggered via dependency chain to detect cycles */
-  private dependencyChainVisited: Set<string> = new Set()
+  private emitCompletion(task: ScheduledTask, execution: TaskExecution, cause: TaskCause): void {
+    const data = {
+      taskId: task.id,
+      taskName: task.name,
+      executionId: execution.id,
+      rootExecutionId: cause.rootExecutionId,
+      ...(execution.output !== undefined ? { output: execution.output } : {}),
+    }
+    const failed = (error: unknown) => log.error("Failed to emit post-execution event:", error)
+    void emitSchedulerEvent(TASK_COMPLETED_EVENT, data, task.id, cause.ancestors).catch(failed)
+    const type = `${task.type}:completed` as const
+    if (
+      type === "workflow:completed" ||
+      type === "agent:completed" ||
+      type === "backup:completed" ||
+      type === "sync:completed" ||
+      type === "goal:completed" ||
+      type === "agent-team:completed" ||
+      type === "plan:completed"
+    ) {
+      void emitSchedulerEvent(type, data, task.type, cause.ancestors).catch(failed)
+    }
+  }
 
-  /**
-   * Trigger tasks chained to the finished task.
-   *
-   * - `success`: inverse `dependsOn` dependents (success-gated AND-join,
-   *   unchanged behavior) plus the forward `onSuccessTaskIds` list.
-   * - `failure`: the forward `onFailureTaskIds` list only.
-   *
-   * Forward chains are fire-and-forget (no AND-join). Both directions share
-   * the cycle guard so a task appearing on multiple edges fires once.
-   */
   private async triggerDependentTasks(
-    sourceTask: ScheduledTask,
-    outcome: "success" | "failure"
+    source: ScheduledTask,
+    outcome: "success" | "failure",
+    cause: TaskCause,
+    home: SchedulerDatabase,
+    version: number
   ): Promise<void> {
-    const sourceTaskId = sourceTask.id
-    // Cycle detection: if this task is already in the chain, abort
-    if (this.dependencyChainVisited.has(sourceTaskId)) {
-      log.warn(`Dependency cycle detected at task ${sourceTaskId}, aborting chain`)
-      return
-    }
-
-    this.dependencyChainVisited.add(sourceTaskId)
-
-    try {
-      const firedTaskIds = new Set<string>()
-
-      if (outcome === "success") {
-        const activeTasks = await schedulerDb.getTasksByStatus("active")
-        const dependentTasks = activeTasks.filter(
-          (t) => t.trigger.dependsOn && t.trigger.dependsOn.includes(sourceTaskId)
-        )
-
-        for (const depTask of dependentTasks) {
-          // Skip if this dependent task is already in the chain (another cycle check)
-          if (this.dependencyChainVisited.has(depTask.id)) {
-            log.warn(`Skipping task "${depTask.name}" to prevent dependency cycle`)
-            continue
-          }
-
-          const allDepsComplete = await this.checkAllDependenciesComplete(depTask)
-          if (allDepsComplete) {
-            log.info(`All dependencies met for task "${depTask.name}", triggering execution`)
-            firedTaskIds.add(depTask.id)
-            this.executeTask(depTask, 0, { triggerSource: "dependency" }).catch((err) => {
-              log.error(`Error executing dependent task ${depTask.name}:`, err)
-            })
-          }
-        }
+    const targets = new Map<string, ScheduledTask>()
+    const current = () => home.isActive() && this.lifecycleVersion === version
+    if (outcome === "success") {
+      for (const task of await home.getTasksByStatus("active")) {
+        if (task.trigger.dependsOn?.includes(source.id)) targets.set(task.id, task)
       }
-
-      const forwardIds =
-        outcome === "success" ? sourceTask.onSuccessTaskIds : sourceTask.onFailureTaskIds
-      for (const targetId of forwardIds ?? []) {
-        if (firedTaskIds.has(targetId)) continue
-        if (this.dependencyChainVisited.has(targetId)) {
-          log.warn(`Skipping forward-chain target ${targetId} to prevent dependency cycle`)
-          continue
-        }
-        const target = await schedulerDb.getTask(targetId)
-        if (!target) {
-          log.warn(`Forward-chain target ${targetId} not found, skipping`)
-          continue
-        }
-        if (target.status !== "active") {
-          log.warn(`Forward-chain target "${target.name}" is ${target.status}, skipping`)
-          continue
-        }
-        log.info(`Forward ${outcome} chain firing task "${target.name}"`)
-        firedTaskIds.add(targetId)
-        this.executeTask(target, 0, { triggerSource: "dependency" }).catch((err) => {
-          log.error(`Error executing forward-chain task ${target.name}:`, err)
-        })
-      }
-    } catch (error) {
-      log.error("Error checking dependent tasks:", error)
-    } finally {
-      this.dependencyChainVisited.delete(sourceTaskId)
     }
-  }
-
-  /**
-   * Check if all dependency tasks have completed successfully (most recent execution)
-   */
-  private async checkAllDependenciesComplete(task: ScheduledTask): Promise<boolean> {
-    const deps = task.trigger.dependsOn
-    if (!deps || deps.length === 0) return true
-
-    for (const depTaskId of deps) {
-      const depTask = await schedulerDb.getTask(depTaskId)
-      if (!depTask) return false
-      if (!depTask.lastRunAt) return false
-
-      const executions = await schedulerDb.getTaskExecutions(depTaskId, 1)
-      if (executions.length === 0) return false
-
-      const lastExec = executions[0]
-      if (lastExec.status !== "completed") return false
+    const forward = outcome === "success" ? source.onSuccessTaskIds : source.onFailureTaskIds
+    for (const id of forward ?? []) {
+      if (!current()) return
+      if (targets.has(id) || cause.ancestors.includes(id)) continue
+      const task = await home.getTask(id)
+      if (task?.status === "active") targets.set(id, task)
     }
-    return true
+    for (const task of targets.values()) {
+      if (!current()) return
+      if (cause.ancestors.includes(task.id) || isOwnedElsewhere(task.owner)) continue
+      if (
+        !forward?.includes(task.id) &&
+        task.trigger.dependsOn?.length &&
+        !(await home.hasFreshDependencies(task))
+      )
+        continue
+      if (!current()) return
+      void this.executeTask(task, 0, {
+        triggerSource: "dependency",
+        cause,
+        home,
+        deferNextRunUpdate: true,
+      }).catch((error) => log.error(`Error executing dependent task ${task.name}:`, error))
+    }
   }
 
   /**
@@ -6737,9 +8910,14 @@ class TaskSchedulerImpl {
   async triggerEventTask(
     eventType: string,
     eventSource?: string,
-    payload?: Record<string, unknown>
+    payload?: Record<string, unknown>,
+    lineage?: readonly string[]
   ): Promise<void> {
-    await this.fireEventTasks(eventType, eventSource, payload)
+    const cause =
+      lineage && typeof payload?.rootExecutionId === "string"
+        ? { rootExecutionId: payload.rootExecutionId, ancestors: lineage }
+        : undefined
+    await this.fireEventTasks(eventType, eventSource, payload, { cause })
   }
 
   /**
@@ -6762,43 +8940,93 @@ class TaskSchedulerImpl {
     eventType: string,
     eventSource?: string,
     payload?: Record<string, unknown>,
-    options: { filter?: (task: ScheduledTask) => boolean } = {}
+    options: { filter?: (task: ScheduledTask) => boolean; cause?: TaskCause } = {}
   ): Promise<number> {
-    // Use targeted query instead of loading all tasks
-    const eventTasks = await schedulerDb.getActiveEventTasks(eventType)
+    if (this.suspended) return 0
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const eventTasks = await home.getActiveEventTasks(eventType)
+    const matchesEvent = (task: ScheduledTask) =>
+      task.trigger.type === "event" &&
+      task.trigger.eventType === eventType &&
+      (!task.trigger.eventSource || task.trigger.eventSource === eventSource)
     let fired = 0
 
     for (const task of eventTasks) {
+      if (options.cause?.ancestors.includes(task.id)) continue
+      if (!home.isActive() || version !== this.lifecycleVersion) break
       if (options.filter && !options.filter(task)) continue
-      if (!task.trigger.eventSource || task.trigger.eventSource === eventSource) {
+      if (this.deferPluginStart(task)) continue
+      if (matchesEvent(task)) {
+        if (isOwnedElsewhere(task.owner)) {
+          const placeholder = await home.getTask(task.id)
+          if (!home.isActive() || version !== this.lifecycleVersion) break
+          if (
+            placeholder &&
+            sameTaskDefinition(placeholder, task) &&
+            isOwnedElsewhere(placeholder.owner) &&
+            matchesEvent(placeholder)
+          ) {
+            await this.createSkippedExecution(
+              placeholder,
+              {
+                id: nanoid(),
+                triggerSource: "event",
+                terminalReason: "owned-elsewhere",
+                message: "This task runs on another host",
+                retryAttempt: 0,
+              },
+              home
+            )
+          }
+          continue
+        }
         // The deadline timer may not have run (another host held the timing
         // authority, the app was closed across it): an event is never the one
         // that fires a task past its bounds.
         if (isPastEndAt(task, new Date()) || isAtMaxRuns(task)) {
-          await this.expireTask(task, isAtMaxRuns(task) ? "max-runs-reached" : "ended")
+          await this.expireTask(task, isAtMaxRuns(task) ? "max-runs-reached" : "ended", home)
           continue
         }
-        const verdict = await this.askEventFireGate(task, {
+        const event = {
           type: eventType,
           ...(eventSource !== undefined ? { source: eventSource } : {}),
           ...(payload !== undefined ? { data: payload } : {}),
-        })
+        }
+        const isCurrent = this.observeTaskLifecycle(task.id, home, version)
+        const verdict = await this.askEventFireGate(task, event, isCurrent)
         if (!verdict.fire) {
           log.debug(`Event ${eventType} did not fire task ${task.name}: ${verdict.reason}`)
           continue
         }
+        if (!isCurrent()) continue
+        const current = await home.getTask(task.id)
+        if (
+          !isCurrent() ||
+          !current ||
+          current.status !== "active" ||
+          isOwnedElsewhere(current.owner) ||
+          !sameTaskDefinition(current, task) ||
+          !matchesEvent(current) ||
+          this.deferPluginStart(current) ||
+          isPastEndAt(current, new Date()) ||
+          isAtMaxRuns(current)
+        )
+          continue
         log.info(`Event ${eventType} triggered task: ${task.name}`)
 
         // Merge event payload with task payload
         const eventOverride: Record<string, unknown> = {
-          event: { type: eventType, source: eventSource, data: payload },
+          event,
           ...(verdict.payload ?? {}),
         }
-        const taskWithPayload = { ...task, payload: { ...task.payload, ...eventOverride } }
+        const taskWithPayload = withPayloadOverride(current, eventOverride)
 
         fired += 1
         this.executeTask(taskWithPayload, 0, {
           triggerSource: "event",
+          home,
+          cause: options.cause,
           payloadOverride: eventOverride,
         }).catch((err) => {
           log.error(`Error executing event-triggered task ${task.name}:`, err)
@@ -6817,23 +9045,28 @@ class TaskSchedulerImpl {
    */
   private async askEventFireGate(
     task: ScheduledTask,
-    event: EventFireInput
+    event: EventFireInput,
+    isCurrent: () => boolean
   ): Promise<EventFireVerdict> {
     if (
       !eventFireGates.has(task.type) &&
       !executors.has(task.type) &&
       hasTaskExecutorOwner(task.type)
     ) {
-      await loadTaskExecutorOwner(task.type).catch((error) => {
+      try {
+        await loadTaskExecutorOwner(task.type)
+      } catch (error) {
         log.warn(`Loading the owner of "${task.type}" for its fire gate failed`, {
           error: error instanceof Error ? error.message : String(error),
         })
-      })
+        return { fire: false, reason: "gate-error" }
+      }
     }
+    if (!isCurrent()) return { fire: false, reason: "task-changed" }
     const gate = eventFireGates.get(task.type)
     if (!gate) return { fire: true }
     try {
-      return await gate(task, event)
+      return await gate(task, event, isCurrent)
     } catch (error) {
       log.error(`Fire gate for "${task.type}" threw on task ${task.name}`, error)
       return { fire: false, reason: "gate-error" }
@@ -6857,7 +9090,7 @@ class TaskSchedulerImpl {
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
-      tasks,
+      tasks: tasks.map(({ processRevision: _processRevision, ...portable }) => portable),
     }
   }
 
@@ -6877,30 +9110,37 @@ class TaskSchedulerImpl {
   async importTasks(
     data: { version: number; tasks: ScheduledTask[] },
     mode: "merge" | "replace" = "merge",
-    options: { provenance?: Omit<ScheduledTaskProvenance, "at"> } = {}
+    options: {
+      provenance?: Omit<ScheduledTaskProvenance, "at">
+      expectedTaskVersions?: TaskVersion[]
+    } = {}
   ): Promise<{ imported: number; skipped: number; errors: string[] }> {
     const result = { imported: 0, skipped: 0, errors: [] as string[] }
 
-    if (!data?.version || !Array.isArray(data.tasks)) {
-      result.errors.push("Invalid import format: missing version or tasks array")
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const current = () => home.isActive() && version === this.lifecycleVersion
+    let tasks: ScheduledTask[]
+    try {
+      tasks = parseTaskImport(data, "commit").tasks
+      if (!tasks.length && mode === "replace")
+        throw new Error("Cannot replace tasks with an empty import")
+    } catch (error) {
+      result.errors.push(...(error instanceof Error ? error.message : String(error)).split("\n"))
+      result.skipped = Array.isArray(data?.tasks) ? data.tasks.length : 0
       return result
     }
-
-    if (mode === "replace") {
-      const existingTasks = await schedulerDb.getAllTasks()
-      for (const task of existingTasks) {
-        await this.deleteTask(task.id)
-      }
+    const provenance: ScheduledTaskProvenance = {
+      kind: options.provenance?.kind ?? "import",
+      at: Date.now(),
+      operationId: options.provenance?.operationId ?? nanoid(),
+      ...(options.provenance?.sourceLabel && { sourceLabel: options.provenance.sourceLabel }),
     }
-
-    for (const task of data.tasks) {
+    const isMigration = provenance.kind === "migration"
+    const prepared: ScheduledTask[] = []
+    for (const task of tasks) {
+      if (!current()) break
       try {
-        if (!task.name || !task.type || !task.trigger) {
-          result.errors.push(`Skipped invalid task: ${task.name || task.id || "unknown"}`)
-          result.skipped++
-          continue
-        }
-
         if (isDeprecatedTaskType(task.type)) {
           result.errors.push(`Skipped "${task.name}": the ${task.type} task type is deprecated`)
           result.skipped++
@@ -6922,26 +9162,15 @@ class TaskSchedulerImpl {
           continue
         }
 
-        if (mode === "merge") {
-          const existing = await schedulerDb.getTask(task.id)
-          if (existing) {
-            result.skipped++
-            continue
-          }
-        }
-
-        // Neither travels: see the method comment. Nor does the IM origin or
-        // the human revision: a file can claim any conversation, and the
-        // imported task starts its own instruction history here.
         const {
-          promotion: _promotion,
-          owner: _owner,
           humanRevision: _humanRevision,
           authorizedBy: _authorizedBy,
-          contactLease: _contactLease,
+          consecutiveFailures: _failures,
+          monitorState: _monitorState,
+          monitorRevision: _monitorRevision,
+          missedSummary: _missedSummary,
           ...portable
-        } = task
-        const isMigration = options.provenance?.kind === "migration"
+        } = withoutHostPlacement(task)
         const nonNegInt = (value: unknown): number => {
           const n = Number(value)
           return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
@@ -6962,11 +9191,8 @@ class TaskSchedulerImpl {
           migratedRunCount >= task.config.maxRuns
         const importedTask: ScheduledTask = {
           ...portable,
-          trigger: normalizeTaskTrigger(task.trigger, { now: new Date() }),
-          payload: normalizeConversationalTaskPayload(
-            task.type,
-            withoutScheduleProvenance(task.payload)
-          ),
+          ...initialTaskRevisions(task.type, nanoid()),
+          payload: withoutScheduleProvenance(task.payload),
           config: {
             ...DEFAULT_EXECUTION_CONFIG,
             ...task.config,
@@ -6991,36 +9217,113 @@ class TaskSchedulerImpl {
           lastTerminalReason: undefined,
           lastTerminalAt: undefined,
           status: maxRunsExhausted ? "expired" : importedTaskStatus(task.status),
-          provenance: {
-            kind: options.provenance?.kind ?? "import",
-            at: Date.now(),
-            ...(options.provenance?.sourceLabel
-              ? { sourceLabel: options.provenance.sourceLabel }
-              : {}),
-            ...(options.provenance?.operationId
-              ? { operationId: options.provenance.operationId }
-              : {}),
-          },
+          provenance,
         }
 
-        importedTask.nextRunAt =
-          importedTask.status === "active"
-            ? this.calculateNextRunTime(importedTask, { fromDate: new Date() })
-            : undefined
-        await assertScheduleTargetRunsUnattended(importedTask.payload)
-        await schedulerDb.createTask(importedTask)
-        void getPluginEventHooks().dispatchScheduledTaskCreate(
-          scheduledTaskHookSummary(importedTask)
-        )
-
-        if (importedTask.status === "active" && this.isTimingAuthorityFor(importedTask)) {
-          await this.scheduleTask(importedTask)
+        if (importedTask.trigger.type === "interval")
+          importedTask.intervalAnchorMs = intervalAnchor(task).getTime()
+        const now = new Date()
+        const recurring =
+          importedTask.trigger.type === "interval" || importedTask.trigger.type === "cron"
+        if (
+          importedTask.status === "paused" &&
+          recurring &&
+          !importedTask.trigger.nextRunOverride &&
+          task.nextRunAt &&
+          task.nextRunAt > now
+        ) {
+          const regular = this.calculateNextRunTime(importedTask, { fromDate: now })
+          if (regular?.getTime() !== task.nextRunAt.getTime())
+            importedTask.nextRunAt = task.nextRunAt
         }
-
-        result.imported++
+        if (importedTask.status === "active") {
+          Object.assign(importedTask, activationTiming(importedTask, now, task.nextRunAt))
+          if (
+            importedTask.endAt &&
+            (importedTask.endAt <= now ||
+              (importedTask.nextRunAt && importedTask.nextRunAt >= importedTask.endAt))
+          ) {
+            importedTask.status = "expired"
+            importedTask.nextRunAt = undefined
+            importedTask.lastTerminalAt = now
+            importedTask.lastTerminalReason = "ended"
+          }
+        }
+        assertResolvedScheduleTargetRunsUnattended(importedTask.payload)
+        prepared.push(importedTask)
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error)
         result.errors.push(`Failed to import task "${task.name}": ${msg}`)
+        result.skipped++
+      }
+    }
+    if (!current()) {
+      result.errors.push("The scheduler changed during import")
+      result.skipped = tasks.length
+      return result
+    }
+    if (prepared.length === 0 || (mode === "replace" && result.errors.length)) {
+      result.skipped = tasks.length
+      return result
+    }
+    const needsAlarm = new Set<string>()
+    const rows = prepared.map((task) => {
+      if (task.status !== "active" || !needsLocalAlarm(task)) return task
+      needsAlarm.add(task.id)
+      return { ...task, status: "paused" as const }
+    })
+    let committed: Awaited<ReturnType<SchedulerDatabase["commitTaskImport"]>>
+    try {
+      committed = await home.commitTaskImport(
+        { tasks: rows, needsAlarm, current },
+        mode,
+        options.expectedTaskVersions
+      )
+    } catch (error) {
+      result.errors.push(error instanceof Error ? error.message : String(error))
+      result.skipped = tasks.length
+      return result
+    }
+    result.imported = committed.inserted.length
+    result.skipped = tasks.length - result.imported
+    if (!current()) {
+      result.errors.push("The scheduler changed. Imported tasks awaiting alarms were saved paused.")
+      return result
+    }
+    if (committed.removed.length) {
+      try {
+        await this.reconcileRemovedTasks(home, committed.removed, current)
+        if (current()) {
+          for (const id of committed.removed)
+            void getPluginEventHooks().dispatchScheduledTaskDelete(id)
+          await this.notifyTimingLeader({ replacedIds: committed.removed })
+        }
+      } catch (error) {
+        result.errors.push(`The timing leader did not confirm replacement: ${String(error)}`)
+      }
+    }
+    for (const task of committed.inserted) {
+      if (!current()) {
+        result.errors.push(
+          "The scheduler changed. Imported tasks awaiting alarms were saved paused."
+        )
+        break
+      }
+      let saved = task
+      if (needsAlarm.has(task.id)) {
+        try {
+          const active = await this.activateWithAlarm(task, { home, version, current })
+          if (!active) throw new Error("The saved task changed before activation")
+          saved = active
+        } catch (error) {
+          const paused = current() && (await home.getTask(task.id))?.status === "paused"
+          result.errors.push(
+            `Saved "${task.name}"${paused ? " paused" : ""}, scheduling failed: ${error instanceof Error ? error.message : String(error)}`
+          )
+        }
+      }
+      if (current()) {
+        void getPluginEventHooks().dispatchScheduledTaskCreate(scheduledTaskHookSummary(saved))
       }
     }
 
@@ -7033,17 +9336,23 @@ class TaskSchedulerImpl {
   /**
    * Get scheduler status
    */
-  getStatus(): { initialized: boolean; scheduledCount: number; runningCount: number } {
+  getStatus(): {
+    initialized: boolean
+    scheduledCount: number
+    runningCount: number
+    failedTaskIds: string[]
+  } {
     let runningCount = 0
     for (const perTask of this.runningByTask.values()) {
       runningCount += perTask.size
     }
     const scheduledIds = new Set<string>(this.armedTaskIds)
     for (const taskId of this.armedRetries.keys()) scheduledIds.add(taskId)
-    for (const taskId of this.retryTimers.keys()) scheduledIds.add(taskId)
+    for (const taskId of this.retryChains.keys()) scheduledIds.add(taskId)
     return {
       initialized: this.isInitialized,
       scheduledCount: scheduledIds.size,
+      failedTaskIds: [...new Set([...this.failedAlarms.keys(), ...this.failedSlotTaskIds])],
       runningCount,
     }
   }
@@ -7090,10 +9399,8 @@ export async function initTaskScheduler(driver?: SchedulerTimingDriver): Promise
  * Stop the task scheduler
  */
 export function stopTaskScheduler(): void {
-  if (schedulerInstance) {
-    schedulerInstance.stop()
-    schedulerInstance = null
-  }
+  schedulerInstance?.stop()
+  schedulerInstance = new TaskSchedulerImpl(undefined, { suspended: true })
 }
 
 export { TaskSchedulerImpl }

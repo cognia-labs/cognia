@@ -17,23 +17,38 @@ import {
 } from "@/lib/execution/personal-sink"
 import { resolveConnectorSinkAudience } from "@/lib/execution/personal-delivery"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
-import type { NotificationChannel as CenterChannel, NotificationLevel } from "@/types/notifications"
+import type {
+  NotificationAction,
+  NotificationChannel as CenterChannel,
+  NotificationLevel,
+} from "@/types/notifications"
 import type { OutboundWebhookEvent, WebhookHeader } from "@/types/webhooks"
-import { notify } from "@/lib/tauri/notification"
-import { notifyWithReceipt } from "@/lib/notifications/runtime"
+import { notify, ensureNotificationPermission } from "@/lib/tauri/notification"
+import { isTauri } from "@/lib/tauri"
+import { notifyWithReceipt, refreshOsPermission } from "@/lib/notifications/runtime"
 import type { NotifyChannelOutcome } from "@/lib/notifications/notify"
 import { COALESCE_UNTIL_ARCHIVED } from "@/lib/notifications/dedup"
 import { truncateInline } from "@/lib/error/serialize-error"
+import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { sha256String } from "@/lib/utils/hash"
+import type { FollowedNotification } from "./pending-starts"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { loggers } from "@cognia/logging"
-import { aggregateDeliveryStatus } from "./delivery-status"
+import { aggregateDeliveryStatus, awaitsAcceptance, mergeDeliverySummary } from "./delivery-status"
+export { mergeDeliverySummary } from "./delivery-status"
 import { SchedulerError } from "./errors"
+import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { formatDuration } from "./format-utils"
 import { isMaintenanceTask } from "./maintenance-tasks"
 import { runAgentSession } from "./run-artifact-link"
+import { manualRunException } from "./sources/app-task-mapper"
 import {
   SCHEDULER_PAUSE_TASK_COMMAND,
   SCHEDULER_RESUME_TASK_COMMAND,
   SCHEDULER_RUN_NOW_COMMAND,
+  matchesScheduledActionTarget,
+  scheduledActionArgs,
+  scheduledActionTarget,
 } from "./notification-commands"
 
 // Logger
@@ -84,46 +99,57 @@ export function taskEventDedupeKey(
     : `task:${task.id}:${eventType}`
 }
 
+function centerActions(
+  t: RuntimeTranslator,
+  task: ScheduledTask,
+  eventType: TaskEventType,
+  target: TaskExecutionDeliverySummary["actionTarget"]
+): NotificationAction[] | undefined {
+  if (eventType === "start" || eventType === "progress") return
+  // An omitted list would keep the previous occurrence's actions when the center coalesces.
+  if (!matchesScheduledActionTarget(task, target) || manualRunException(task, Date.now())) return []
+  const args = scheduledActionArgs(task)
+  const run: NotificationAction = {
+    id: "run_now",
+    label:
+      eventType === "auto-paused"
+        ? t("runOnce")
+        : eventType === "error"
+          ? t("retry")
+          : t("runAgain"),
+    command: SCHEDULER_RUN_NOW_COMMAND,
+    args,
+    variant: eventType === "complete" || eventType === "auto-paused" ? "secondary" : "primary",
+  }
+  if (eventType === "auto-paused") {
+    return [
+      {
+        id: "resume",
+        label: t("resume"),
+        command: SCHEDULER_RESUME_TASK_COMMAND,
+        args,
+        variant: "primary",
+      },
+      run,
+    ]
+  }
+  return [
+    run,
+    {
+      id: "pause",
+      label: t("pause"),
+      command: SCHEDULER_PAUSE_TASK_COMMAND,
+      args,
+      variant: "secondary",
+    },
+  ]
+}
+
 function centerLevelFor(eventType: TaskEventType): NotificationLevel {
   if (eventType === "error") return "error"
   if (eventType === "auto-paused" || eventType === "needs-approval") return "warning"
   if (eventType === "complete") return "success"
   return "info"
-}
-
-/**
- * Merge a new notification delivery pass (initial or resend) onto an existing
- * execution delivery summary. Keeps previously delivered channels intact when a
- * resend targets only failed channels, accumulates attempt counts, and
- * recomputes aggregate status.
- */
-export function mergeDeliverySummary(
-  previous: TaskExecutionDeliverySummary | undefined,
-  next: TaskExecutionDeliverySummary,
-  isResend = false
-): TaskExecutionDeliverySummary {
-  const byChannel = new Map<NotificationChannel, TaskChannelDeliveryRecord>()
-  if (previous) {
-    for (const record of previous.channels) {
-      byChannel.set(record.channel, record)
-    }
-  }
-  for (const record of next.channels) {
-    const prev = byChannel.get(record.channel)
-    byChannel.set(record.channel, {
-      ...record,
-      attempts: (prev?.attempts ?? 0) + record.attempts,
-    })
-  }
-  const channels = Array.from(byChannel.values())
-  const resendCount = (previous?.resendCount ?? 0) + (isResend ? 1 : 0)
-  return {
-    status: aggregateDeliveryStatus(channels),
-    eventType: next.eventType,
-    updatedAt: next.updatedAt,
-    ...(resendCount > 0 ? { resendCount } : {}),
-    channels,
-  }
 }
 
 /** What the Notification Center says one channel did, as a ledger row. */
@@ -145,6 +171,7 @@ export function channelRecord(
         status: "failed",
         attempts: 1,
         ...(outcome.error ? { error: outcome.error } : {}),
+        ...(!outcome.error && channel === "desktop" ? { reason: "delivery" } : {}),
       }
     default:
       return {
@@ -159,6 +186,14 @@ export function channelRecord(
 export interface DeliverTaskNotificationOptions {
   /** Override which channels to deliver to (used when resending failed channels only). */
   channels?: readonly NotificationChannel[]
+  imTargetId?: string | null
+  actionTarget?: TaskExecutionDeliverySummary["actionTarget"] | null
+  expectedTargets?: readonly Pick<TaskChannelDeliveryRecord, "channel" | "targetId">[]
+  readResendTargets?: () => Promise<{
+    task: ScheduledTask
+    rows: readonly TaskChannelDeliveryRecord[]
+    candidates: readonly TaskChannelDeliveryRecord[]
+  } | null>
 }
 
 /**
@@ -196,7 +231,9 @@ export async function deliverTaskNotification(
     }
   }
 
-  const { title, body } = getNotificationContent(task, execution, eventType)
+  const scope = captureDatabaseScope()
+  const t = await getRuntimeTranslator("scheduler.notify")
+  const { title, body } = getNotificationContent(t, task, execution, eventType)
   const records: TaskChannelDeliveryRecord[] = []
 
   // Legacy maintenance has no explicit reminder policy. Retain its routine
@@ -209,12 +246,57 @@ export async function deliverTaskNotification(
   const recurring = task.trigger.type !== "once"
 
   // Desktop ("desktop" → os) + toast + im → ONE Notification Center emit.
-  const wantsToast = channels.includes("toast")
-  const wantsDesktop = channels.includes("desktop")
-  const wantsIm = channels.includes("im")
+  const targets: Partial<Record<"im" | "webhook", string>> = {}
+  const imTarget = channels.includes("im") ? await resolveImConversationKey(task) : undefined
+  const webhook = channels.includes("webhook") ? task.notification.webhookUrl : undefined
+  if (imTarget) targets.im = await sha256String(imTarget)
+  if (webhook) targets.webhook = await sha256String(webhook)
+  scope.assertActive()
+  const skipTarget = (
+    channel: NotificationChannel,
+    targetId?: string,
+    reason = "target-changed"
+  ) => {
+    records.push({
+      channel,
+      eventType,
+      status: "skipped",
+      attempts: 0,
+      attemptedAt: now,
+      targetId,
+      reason,
+    })
+  }
+  const targetMatches = (channel: "im" | "webhook") => {
+    if (
+      channel === "im" &&
+      options.imTargetId !== undefined &&
+      (targets.im ?? null) !== options.imTargetId
+    ) {
+      skipTarget(channel, options.imTargetId ?? undefined)
+      return false
+    }
+    if (!options.expectedTargets) return true
+    let matched = false
+    for (const expected of options.expectedTargets) {
+      if (expected.channel !== channel) continue
+      if (expected.targetId && expected.targetId === targets[channel]) matched = true
+      else skipTarget(channel, expected.targetId)
+    }
+    return matched
+  }
+  const centerTargets = new Set(
+    (["toast", "desktop", "im"] as const).filter(
+      (channel) => channels.includes(channel) && (channel !== "im" || targetMatches(channel))
+    )
+  )
+  const awaitingAcceptance = awaitsAcceptance(execution)
   const schedulerMeta: Record<string, unknown> = {
     cardKind: "scheduler_event",
     eventType,
+    ...(eventType === "needs-approval"
+      ? { awaitingAcceptance, countsAsFailure: !awaitingAcceptance }
+      : {}),
     taskId: task.id,
     taskName: task.name,
     triggerType: task.trigger.type,
@@ -233,7 +315,7 @@ export async function deliverTaskNotification(
     ...(execution.triggerSource === "catch-up" ? { isLate: true } : {}),
   }
 
-  const imConversationKey = wantsIm ? await resolveImConversationKey(task) : undefined
+  const imConversationKey = centerTargets.has("im") ? imTarget : undefined
   let imAllowed = Boolean(imConversationKey)
   let imError: string | undefined
   if (imConversationKey) {
@@ -252,12 +334,45 @@ export async function deliverTaskNotification(
     }
   }
 
-  if (routineMaintenance && (wantsToast || wantsDesktop || wantsIm)) {
-    for (const ch of [
-      ...(wantsToast ? (["toast"] as const) : []),
-      ...(wantsDesktop ? (["desktop"] as const) : []),
-      ...(wantsIm ? (["im"] as const) : []),
-    ]) {
+  let actionTarget: TaskExecutionDeliverySummary["actionTarget"]
+  if (centerTargets.size && eventType !== "start" && eventType !== "progress") {
+    if (options.expectedTargets) {
+      if (execution.delivery?.eventType === eventType)
+        actionTarget = execution.delivery.actionTarget
+    } else if (options.actionTarget !== null) {
+      actionTarget = options.actionTarget ?? scheduledActionTarget(task)
+    }
+  }
+  let currentTask = task
+  const { readResendTargets } = options
+  if (readResendTargets && centerTargets.size && !routineMaintenance) {
+    const fallback =
+      centerTargets.has("im") && !explicitImTarget(task)
+        ? await resolveFallbackConversationKey()
+        : undefined
+    const live = await readResendTargets()
+    if (live) currentTask = live.task
+    for (const channel of centerTargets) {
+      const targetId = channel === "im" ? targets.im : undefined
+      const matches = (row: TaskChannelDeliveryRecord) =>
+        row.channel === channel && row.targetId === targetId
+      const selected = live?.rows.some(matches)
+      if (
+        live &&
+        selected &&
+        (channel !== "im" || (explicitImTarget(live.task) || fallback) === imTarget)
+      )
+        continue
+      centerTargets.delete(channel)
+      const settled = !selected && live?.candidates.some(matches)
+      skipTarget(channel, targetId, settled ? "no-failed-channels" : "target-changed")
+    }
+  }
+  const wantsToast = centerTargets.has("toast")
+  const wantsDesktop = centerTargets.has("desktop")
+  const wantsIm = centerTargets.has("im")
+  if (routineMaintenance) {
+    for (const ch of centerTargets) {
       records.push({
         channel: ch,
         status: "skipped",
@@ -267,66 +382,14 @@ export async function deliverTaskNotification(
         reason: "routine-maintenance",
       })
     }
-  } else if (wantsToast || wantsDesktop || wantsIm) {
+  } else if (centerTargets.size) {
+    scope.assertActive()
     const coreChannels: CenterChannel[] = ["center"]
     if (wantsToast) coreChannels.push("toast")
     if (wantsDesktop) coreChannels.push("os")
-    if (imAllowed) coreChannels.push("im")
+    if (wantsIm && imAllowed) coreChannels.push("im")
     try {
-      const actions =
-        eventType === "auto-paused"
-          ? [
-              {
-                id: "resume",
-                label: "Resume schedule",
-                command: SCHEDULER_RESUME_TASK_COMMAND,
-                args: { taskId: task.id },
-                variant: "primary" as const,
-              },
-              {
-                id: "run_now",
-                label: "Run once",
-                command: SCHEDULER_RUN_NOW_COMMAND,
-                args: { taskId: task.id },
-                variant: "secondary" as const,
-              },
-            ]
-          : eventType === "error" || eventType === "needs-approval"
-            ? [
-                {
-                  id: "run_now",
-                  label: eventType === "needs-approval" ? "Run again" : "Retry now",
-                  command: SCHEDULER_RUN_NOW_COMMAND,
-                  args: { taskId: task.id },
-                  variant: "primary" as const,
-                },
-                {
-                  id: "pause",
-                  label: "Pause task",
-                  command: SCHEDULER_PAUSE_TASK_COMMAND,
-                  args: { taskId: task.id },
-                  variant: "secondary" as const,
-                },
-              ]
-            : eventType === "complete"
-              ? [
-                  {
-                    id: "run_now",
-                    label: "Run again",
-                    command: SCHEDULER_RUN_NOW_COMMAND,
-                    args: { taskId: task.id },
-                    variant: "secondary" as const,
-                  },
-                  {
-                    id: "pause",
-                    label: "Pause task",
-                    command: SCHEDULER_PAUSE_TASK_COMMAND,
-                    args: { taskId: task.id },
-                    variant: "secondary" as const,
-                  },
-                ]
-              : undefined
-
+      const actions = centerActions(t, currentTask, eventType, actionTarget)
       const receipt = await notifyWithReceipt(
         {
           source: "scheduler",
@@ -348,11 +411,28 @@ export async function deliverTaskNotification(
           // that instead of the task ref. Emitting two records (one per ref) would
           // double every entry in the feed, so the conversation wins and
           // `groupKey` keeps the task grouping intact either way.
-          sourceRef: imConversationKey
-            ? { kind: "conversation", id: imConversationKey }
-            : { kind: "task", id: task.id },
+          sourceRef:
+            wantsIm && imConversationKey
+              ? { kind: "conversation", id: imConversationKey }
+              : { kind: "task", id: task.id },
         },
-        { personalContext: { executionRunId: execution.id } }
+        {
+          personalContext: { executionRunId: execution.id },
+          ...(wantsIm &&
+            imAllowed &&
+            targets.im && {
+              schedulerDelivery: {
+                owner: { taskId: task.id, executionId: execution.id },
+                runRevision: execution.runRevision,
+                startedAt: execution.startedAt.toISOString(),
+                eventType,
+                attemptedAt: now,
+                targetId: targets.im,
+                actionTarget,
+                resend: options.expectedTargets !== undefined,
+              },
+            }),
+        }
       )
       if (wantsToast) {
         records.push(channelRecord("toast", receipt.channels.toast, eventType, now))
@@ -382,11 +462,7 @@ export async function deliverTaskNotification(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       log.error("Failed to dispatch scheduler notification to the center:", error)
-      for (const ch of [
-        ...(wantsToast ? (["toast"] as const) : []),
-        ...(wantsDesktop ? (["desktop"] as const) : []),
-        ...(wantsIm ? (["im"] as const) : []),
-      ]) {
+      for (const ch of centerTargets) {
         records.push({
           channel: ch,
           status: "failed",
@@ -399,47 +475,63 @@ export async function deliverTaskNotification(
     }
   }
 
-  // Webhook — scheduler-owned outbound integration, retained verbatim.
-  if (channels.includes("webhook")) {
-    if (!task.notification.webhookUrl) {
+  if (channels.includes("webhook") && targetMatches("webhook")) {
+    scope.assertActive()
+    const payload = {
+      task: { id: task.id, name: task.name, type: task.type },
+      execution: {
+        id: execution.id,
+        status: execution.status,
+        duration: execution.duration,
+        error: execution.error,
+      },
+      eventType,
+      timestamp: new Date().toISOString(),
+    }
+    if (!webhook || !hasNoLeakingPiiDeep(payload)) {
       records.push({
         channel: "webhook",
         status: "skipped",
         eventType,
         attempts: 0,
         attemptedAt: now,
-        reason: "webhook-url-missing",
+        reason: webhook ? "pii-blocked" : "webhook-url-missing",
       })
     } else {
       try {
         const webhookResult = await sendWebhookNotification(
-          task.notification.webhookUrl,
-          {
-            task: { id: task.id, name: task.name, type: task.type },
-            execution: {
-              id: execution.id,
-              status: execution.status,
-              duration: execution.duration,
-              error: execution.error,
-            },
-            eventType,
-            timestamp: new Date().toISOString(),
-          },
-          { executionRunId: execution.id }
+          webhook,
+          payload,
+          { executionRunId: execution.id },
+          !options.expectedTargets,
+          readResendTargets
+            ? async () => {
+                const live = await readResendTargets()
+                return (
+                  !!live &&
+                  live.task.notification.webhookUrl === webhook &&
+                  live.rows.some(
+                    (row) => row.channel === "webhook" && row.targetId === targets.webhook
+                  )
+                )
+              }
+            : undefined
         )
-        records.push({
-          channel: "webhook",
-          status: "delivered",
-          eventType,
-          attempts: 1,
-          attemptedAt: now,
-          deliveredAt: now,
-          ...(webhookResult.httpStatus !== undefined
-            ? { httpStatus: webhookResult.httpStatus }
-            : {}),
-        })
+        if (!webhookResult) skipTarget("webhook", targets.webhook)
+        else
+          records.push({
+            channel: "webhook",
+            status: "delivered",
+            eventType,
+            attempts: 1,
+            attemptedAt: now,
+            deliveredAt: now,
+            ...(webhookResult.httpStatus !== undefined
+              ? { httpStatus: webhookResult.httpStatus }
+              : {}),
+          })
       } catch (error) {
-        log.error("Failed to send webhook notification:", error)
+        log.error("Failed to send task webhook notification")
         const httpStatus =
           error instanceof SchedulerError &&
           typeof (error.details as { status?: unknown } | undefined)?.status === "number"
@@ -458,10 +550,19 @@ export async function deliverTaskNotification(
     }
   }
 
+  for (const record of records) {
+    if (
+      (record.channel === "im" || record.channel === "webhook") &&
+      record.reason !== "target-changed"
+    ) {
+      record.targetId = targets[record.channel]
+    }
+  }
   return {
     status: aggregateDeliveryStatus(records),
     eventType,
     updatedAt: now,
+    ...(actionTarget && { actionTarget }),
     channels: records,
   }
 }
@@ -472,12 +573,59 @@ export async function deliverTaskNotification(
 export async function notifyTaskEvent(
   task: ScheduledTask,
   execution: TaskExecution,
-  eventType: TaskEventType
+  eventType: TaskEventType,
+  options?: Pick<DeliverTaskNotificationOptions, "imTargetId" | "actionTarget">
 ): Promise<void> {
-  const summary = await deliverTaskNotification(task, execution, eventType)
+  const summary = await deliverTaskNotification(task, execution, eventType, options)
   if (summary.channels.some((record) => record.channel !== "none")) {
     execution.delivery = mergeDeliverySummary(execution.delivery, summary, false)
   }
+}
+
+export async function captureFollowedNotification(
+  task: ScheduledTask,
+  fallbackId?: string | null
+): Promise<FollowedNotification> {
+  const { channels = [], onComplete, onError, webhookUrl } = task.notification
+  const eligible = channels.includes("none") ? [] : channels
+  return {
+    channels: eligible,
+    onComplete,
+    onError,
+    imTargetId: eligible.includes("im")
+      ? fallbackId === undefined
+        ? await resolveImTargetId(task)
+        : fallbackId
+      : null,
+    webhookTargetId:
+      eligible.includes("webhook") && webhookUrl ? await sha256String(webhookUrl) : null,
+  }
+}
+
+export async function resumeFollowedNotification(
+  task: ScheduledTask,
+  initial?: FollowedNotification
+): Promise<ScheduledTask["notification"]> {
+  const current = task.notification
+  if (!initial) return { ...current, channels: [], onComplete: false, onError: false }
+  const resolved = await captureFollowedNotification(task)
+  const channels = current.channels?.filter(
+    (channel) =>
+      initial.channels.includes(channel) &&
+      (channel !== "im" || initial.imTargetId === resolved.imTargetId) &&
+      (channel !== "webhook" || initial.webhookTargetId === resolved.webhookTargetId)
+  )
+  return {
+    ...current,
+    channels,
+    onComplete: initial.onComplete && current.onComplete,
+    onError: initial.onError && current.onError,
+  }
+}
+
+export async function resolveImTargetId(task: ScheduledTask): Promise<string | null> {
+  const key = await resolveImConversationKey(task)
+  return key ? sha256String(key) : null
 }
 
 /**
@@ -507,9 +655,11 @@ export function __setSchedulerNotificationSettingsForTesting(
  * and lose the audit trail.
  */
 async function resolveImConversationKey(task: ScheduledTask): Promise<string | undefined> {
-  const taskTarget = task.notification.imTarget?.conversationKey?.trim()
-  if (taskTarget) return taskTarget
-  return resolveFallbackConversationKey()
+  return explicitImTarget(task) || resolveFallbackConversationKey()
+}
+
+function explicitImTarget(task: ScheduledTask) {
+  return task.notification.imTarget?.conversationKey?.trim()
 }
 
 /** Layer 2 alone — the global ops channel. Shared with the channel test. */
@@ -534,93 +684,36 @@ async function resolveFallbackConversationKey(): Promise<string | undefined> {
  * Get notification content based on event type
  */
 function getNotificationContent(
+  t: RuntimeTranslator,
   task: ScheduledTask,
   execution: TaskExecution,
   eventType: TaskEventType
-): { title: string; body: string; icon: string } {
-  switch (eventType) {
-    case "start":
-      return {
-        title: `Task Started: ${task.name}`,
-        body: `The scheduled task "${task.name}" has started execution.`,
-        icon: "🚀",
-      }
-
-    case "progress":
-      return {
-        title: `Task Progress: ${task.name}`,
-        body: `Task "${task.name}" is in progress...`,
-        icon: "⏳",
-      }
-
-    case "complete":
-      const duration = execution.duration
-        ? `Completed in ${formatDuration(execution.duration)}.`
-        : "Completed successfully."
-      return {
-        title: `Task Completed: ${task.name}`,
-        body: `The scheduled task "${task.name}" has completed. ${duration}`,
-        icon: "✅",
-      }
-
-    case "error": {
-      const summary = execution.error
-        ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
-        : ""
-      return {
-        title: `Task Failed: ${task.name}`,
-        body: `The scheduled task "${task.name}" failed: ${summary || "Unknown error"}`,
-        icon: "❌",
-      }
-    }
-
-    case "needs-approval": {
-      const summary = execution.error
-        ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
-        : ""
-      if (runAgentSession(execution.output)?.waiting) {
-        return {
-          title: `Agent Has a Question: ${task.name}`,
-          body: `The agent stopped the scheduled task "${task.name}" to ask: ${summary || "it needs an answer"}. Open the run and answer in chat to let it go on.`,
-          icon: "✋",
-        }
-      }
-      return {
-        title: `Task Needs Approval: ${task.name}`,
-        body: `The scheduled task "${task.name}" stopped at a step nobody was there to approve (${summary || "needs approval"}). It was not retried: allow it, then run the task again.`,
-        icon: "✋",
-      }
-    }
-
-    case "auto-paused":
-      return {
-        title: `Task Auto-Paused: ${task.name}`,
-        body: `The scheduled task "${task.name}" was paused after ${task.config.pauseAfterConsecutiveFailures ?? "several"} consecutive failures. Resume it from the scheduler once the underlying issue is fixed.`,
-        icon: "⏸️",
-      }
-
-    default:
-      return {
-        title: `Task Event: ${task.name}`,
-        body: `Event occurred for task "${task.name}".`,
-        icon: "ℹ️",
-      }
+) {
+  const kind =
+    eventType !== "needs-approval"
+      ? eventType
+      : awaitsAcceptance(execution)
+        ? "awaitingAcceptance"
+        : runAgentSession(execution.output)?.waiting
+          ? "awaitingAnswer"
+          : eventType
+  const name = task.name
+  const values: Record<string, unknown> = { name }
+  if (kind === "complete") {
+    values.duration = execution.duration
+      ? t("duration", { time: formatDuration(execution.duration) })
+      : t("completed")
+  } else if (kind === "error" || kind === "needs-approval" || kind === "awaitingAnswer") {
+    values.reason = execution.error
+      ? truncateInline(execution.error, MAX_NOTIFICATION_ERROR_CHARS)
+      : t(kind === "error" ? "unknownError" : "noApproval")
+  } else if (kind === "auto-paused") {
+    values.count = task.config.pauseAfterConsecutiveFailures ?? t("several")
   }
+  return { title: t(`${kind}.title`, { name }), body: t(`${kind}.body`, values) }
 }
 
 const MAX_NOTIFICATION_ERROR_CHARS = 200
-
-/**
- * Send desktop notification
- */
-async function sendDesktopNotification(title: string, body: string): Promise<void> {
-  try {
-    await notify({ title, body })
-    log.debug(`Desktop notification sent: ${title}`)
-  } catch (error) {
-    log.warn("Failed to send desktop notification:", { error })
-  }
-}
 
 /**
  * Send toast notification — sonner uses (message, options) shape, with the
@@ -667,8 +760,11 @@ function toHeaderList(headers?: Record<string, string>): WebhookHeader[] {
 async function sendWebhookNotification(
   url: string,
   payload: Record<string, unknown>,
-  personalContext: PersonalSinkContext
-): Promise<{ httpStatus?: number }> {
+  personalContext: PersonalSinkContext,
+  publishEvent = false,
+  canResendWebhook?: () => Promise<boolean>
+): Promise<{ httpStatus?: number } | null> {
+  const scope = captureDatabaseScope()
   const [
     { getWebhookOutboundConfig },
     { deliverWebhook },
@@ -681,7 +777,9 @@ async function sendWebhookNotification(
     import("@/lib/webhooks/audit"),
   ])
 
+  scope.assertActive()
   const cfg = await getWebhookOutboundConfig()
+  scope.assertActive()
   const event: OutboundWebhookEvent = {
     id: "msg_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8),
     eventType: String(payload.eventType ?? "task"),
@@ -695,9 +793,11 @@ async function sendWebhookNotification(
     JSON.stringify(event),
     url
   )
+  if (canResendWebhook && !(await canResendWebhook())) return null
 
   // Deliver to the task's own webhook URL (per-task), signed + with the user's
   // custom default headers.
+  scope.assertActive()
   const result = await deliverWebhook({
     credentialContext: personalContext,
     endpoint: {
@@ -712,8 +812,8 @@ async function sendWebhookNotification(
     limits: cfg.delivery,
   })
 
-  // Also fan the same event out to any standalone egress endpoints.
-  void publishOutboundEvent(event, personalContext)
+  scope.assertActive()
+  if (publishEvent) void publishOutboundEvent(event, personalContext)
 
   void appendWebhookAudit({
     direction: "outbound",
@@ -725,14 +825,9 @@ async function sendWebhookNotification(
   }).catch(() => {})
 
   if (!result.ok) {
-    log.error(`Failed to send webhook notification to ${url}: ${result.error ?? result.httpStatus}`)
-    throw SchedulerError.webhookFailed(
-      url,
-      result.httpStatus,
-      result.error ? new Error(result.error) : undefined
-    )
+    throw SchedulerError.webhookFailed("task-webhook", result.httpStatus)
   }
-  log.debug(`Webhook notification sent to: ${url}`)
+  log.debug("Scheduler webhook notification sent")
   return { httpStatus: result.httpStatus }
 }
 
@@ -749,7 +844,13 @@ export async function testNotificationChannel(
   /** Why nothing was sent, as a `scheduler.delivery.reasons` key. */
   reason?: string
 }> {
+  if (channel === "none") return { success: true }
+  const scope = captureDatabaseScope()
   try {
+    const t = await getRuntimeTranslator("scheduler.notify")
+    const title = t("test.title")
+    const body = t("test.body")
+    scope.assertActive()
     switch (channel) {
       case "im": {
         // Resolve the same two layers a real delivery uses, so the test fails
@@ -760,12 +861,13 @@ export async function testNotificationChannel(
           return { success: false, reason: "im-target-missing" }
         }
         const { notifyConversationOverIM } = await import("@/lib/notifications/conversation-notify")
+        scope.assertActive()
         const receipt = await notifyConversationOverIM(
           {
             conversationKey,
             source: "scheduler",
-            title: "Notification Test",
-            body: "This is a test notification from the scheduler.",
+            title,
+            body,
             dedupeKey: `scheduler-im-test:${conversationKey}`,
           },
           { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
@@ -780,43 +882,48 @@ export async function testNotificationChannel(
           ...(outcome?.status === "failed" && outcome.error ? { error: outcome.error } : {}),
         }
       }
-      case "desktop":
-        await sendDesktopNotification(
-          "Notification Test",
-          "This is a test notification from the scheduler."
-        )
+      case "desktop": {
+        if (!isTauri()) return { success: false, reason: "unsupported" }
+        const permission = await ensureNotificationPermission()
+        refreshOsPermission()
+        if (permission !== "granted")
+          return { success: false, reason: permission === "denied" ? "permission" : "delivery" }
+        scope.assertActive()
+        await notify({ title, body })
         break
+      }
 
       case "toast":
-        await sendToastNotification(
-          "Notification Test",
-          "This is a test notification from the scheduler.",
-          "start"
-        )
+        await sendToastNotification(title, body, "start")
         break
 
       case "webhook":
         if (!webhookUrl) {
-          return { success: false, error: "Webhook URL is required" }
+          return { success: false, reason: "webhook-url-missing", error: "Webhook URL is required" }
         }
         await sendWebhookNotification(
           webhookUrl,
           {
             test: true,
-            message: "This is a test notification from the scheduler.",
+            message: body,
             timestamp: new Date().toISOString(),
           },
           explicitHostPersonalSinkContext("fixed-notice")
         )
         break
-
-      case "none":
-        return { success: true }
     }
 
     return { success: true }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
-    return { success: false, error: errorMessage }
+    return {
+      success: false,
+      error: errorMessage,
+      ...(channel === "desktop"
+        ? { reason: "delivery" }
+        : channel === "webhook"
+          ? { reason: "webhook-failed" }
+          : {}),
+    }
   }
 }

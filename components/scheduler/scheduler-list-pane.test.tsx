@@ -190,6 +190,25 @@ describe("SchedulerListPane · a row that was just added", () => {
 })
 
 describe("SchedulerListPane · the keyboard highlight", () => {
+  it("scrolls the selected deep link into view when its source finishes loading", () => {
+    const original = HTMLElement.prototype.scrollIntoView
+    const scroll = jest.fn()
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scroll(this.dataset.itemId)
+    }
+    try {
+      const rows = [item("Alpha"), item("Beta")]
+      const { rerender } = render(
+        <SchedulerListPane {...props({ items: [rows[0]], selectedId: rows[1].unifiedId })} />
+      )
+      expect(scroll).not.toHaveBeenCalled()
+      rerender(<SchedulerListPane {...props({ items: rows, selectedId: rows[1].unifiedId })} />)
+      expect(scroll).toHaveBeenCalledWith(rows[1].unifiedId)
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+    }
+  })
+
   it("scrolls the highlighted row into view as the arrows move it", () => {
     const scrollIntoView = jest.fn()
     const original = HTMLElement.prototype.scrollIntoView
@@ -206,4 +225,29 @@ describe("SchedulerListPane · the keyboard highlight", () => {
       HTMLElement.prototype.scrollIntoView = original
     }
   })
+})
+
+it("mounts a bounded window, retaining deep links, focus and keyboard targets across a thousand rows", () => {
+  const items = Array.from({ length: 1000 }, (_, i) => item(String(i)))
+  const selectedId = items[920].unifiedId
+  const pane = props({ items, selectedId, totalCount: items.length, checkedIds: [selectedId] })
+  const { rerender } = render(<SchedulerListPane {...pane} />)
+  expect(screen.getAllByRole("listitem").length).toBeLessThan(40)
+  const selected = screen.getByTestId("scheduler-list-row-app:920")
+  expect(selected).toHaveAttribute("data-selected", "true")
+  const focused = selected.querySelector("button[aria-current]")!
+  fireEvent.focus(focused)
+  rerender(<SchedulerListPane {...pane} selectedId={null} highlightedId="app:999" />)
+  expect(screen.getByTestId("scheduler-list-row-app:920")).toBeInTheDocument()
+  expect(
+    screen.getByTestId("scheduler-list-row-app:999").closest('[role="listitem"]')
+  ).toHaveAttribute("aria-posinset", "1000")
+  expect(screen.getAllByRole("listitem").length).toBeLessThan(40)
+  fireEvent.click(screen.getByTestId("scheduler-check-all"))
+  expect(pane.onCheckAll).toHaveBeenCalledTimes(1)
+  rerender(<SchedulerListPane {...pane} selectedId={null} justCreatedId="app:990" />)
+  expect(document.querySelector('[data-just-created="true"]')).toHaveAttribute(
+    "data-item-id",
+    "app:990"
+  )
 })

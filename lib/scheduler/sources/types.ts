@@ -12,16 +12,40 @@
  * subscribe API keeps the contract Dexie-shaped without dragging RxJS in.
  */
 
+import type { BackupDestination } from "@/types/scheduler"
 import type { UnifiedScheduledItem, ScheduledItemKind } from "@/types/scheduler/unified"
 import type { UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
+
+export type ItemActionArgs = [sourceId: string, target?: UnifiedScheduledItem["actionTarget"]]
+
+type SourceActionArgs = [sourceId: string, target?: UnifiedScheduledItem["actionTarget"] | string]
+
+export function sourceArgs(
+  item: Pick<UnifiedScheduledItem, "sourceId" | "actionTarget" | "systemTarget">
+): SourceActionArgs {
+  return item.systemTarget ? [item.sourceId, item.systemTarget] : taskArgs(item)
+}
+
+export function taskArgs(
+  item: Pick<UnifiedScheduledItem, "sourceId" | "actionTarget">
+): ItemActionArgs {
+  return item.actionTarget ? [item.sourceId, item.actionTarget] : [item.sourceId]
+}
 
 export interface ScheduledItemSubscription {
   unsubscribe(): void
 }
 
 export interface ScheduledItemSourceObserver {
+  loading?(): void
   next(items: UnifiedScheduledItem[]): void
   error?(err: unknown): void
+}
+
+export interface ScheduledSourceRunResult {
+  status: "accepted" | "skipped" | "failed" | "completed"
+  reason?: string
+  unrecorded?: readonly BackupDestination[]
 }
 
 export interface ListRunsOptions {
@@ -52,6 +76,11 @@ export interface ScheduledItemSource<CreateInput = unknown, UpdateInput = unknow
   /** One-shot read of all items in this source. */
   list(): Promise<UnifiedScheduledItem[]>
 
+  readonly liveRuns?: boolean
+  readonly sharedRunsLive?: boolean
+  readonly sharedTaskRuns?: (limit: number, since?: number) => Promise<UnifiedExecutionRun[]>
+  listExtraRuns?(limit: number, options?: ListRunsOptions): Promise<UnifiedExecutionRun[]>
+
   /** One-shot read of recent executions owned by this source, newest first. */
   listRuns?(limit: number, options?: ListRunsOptions): Promise<UnifiedExecutionRun[]>
 
@@ -67,11 +96,11 @@ export interface ScheduledItemSource<CreateInput = unknown, UpdateInput = unknow
   /** Partial update — fields the caller wants to change. */
   update(sourceId: string, input: UpdateInput): Promise<void>
 
-  delete(sourceId: string): Promise<void>
+  delete(...args: SourceActionArgs): Promise<void>
 
-  pause(sourceId: string): Promise<void>
+  pause(...args: SourceActionArgs): Promise<void>
 
-  resume(sourceId: string): Promise<void>
+  resume(...args: SourceActionArgs): Promise<void>
 
-  runNow(sourceId: string): Promise<void>
+  runNow(...args: SourceActionArgs): Promise<void | ScheduledSourceRunResult>
 }

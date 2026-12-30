@@ -17,6 +17,9 @@ const meta = {
   args: {
     open: true,
     onOpenChange: fn(),
+    previewBackfill: fn(async () => [
+      { scheduledFor: new Date(FIXTURE_NOW), status: "missing" as const },
+    ]),
     onBackfill: fn(async () => ({
       total: 12,
       completed: 12,

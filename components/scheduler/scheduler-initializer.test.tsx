@@ -96,14 +96,14 @@ beforeEach(() => {
 })
 
 describe("SchedulerInitializer", () => {
-  it("calls initialize and sets status to running on mount", async () => {
+  it("leaves the reported runtime status to the store on mount", async () => {
     await act(async () => {
       render(<SchedulerInitializer />)
       await Promise.resolve()
       await Promise.resolve()
     })
     expect(storeState.initialize).toHaveBeenCalledTimes(1)
-    expect(storeState.setSchedulerStatus).toHaveBeenCalledWith("running")
+    expect(storeState.setSchedulerStatus).not.toHaveBeenCalled()
     expect(reconcileAgentTaskRuntime).toHaveBeenCalled()
     expect(logInfo).toHaveBeenCalled()
   })
@@ -149,7 +149,7 @@ describe("SchedulerInitializer", () => {
     })
   })
 
-  it("logs an error and sets status to stopped when initialize fails", async () => {
+  it("logs initialization errors without guessing runtime status", async () => {
     const boom = new Error("init boom")
     storeState.initialize = jest.fn(async () => {
       throw boom
@@ -160,7 +160,16 @@ describe("SchedulerInitializer", () => {
       await Promise.resolve()
     })
     expect(logError).toHaveBeenCalled()
-    expect(storeState.setSchedulerStatus).toHaveBeenCalledWith("stopped")
+    expect(storeState.setSchedulerStatus).not.toHaveBeenCalled()
+  })
+
+  it("does not mark the scheduler stopped if agent reconciliation fails", async () => {
+    reconcileAgentTaskRuntime.mockRejectedValueOnce(new Error("agent history unavailable"))
+    await act(async () => {
+      render(<SchedulerInitializer />)
+    })
+    expect(logError).toHaveBeenCalled()
+    expect(storeState.setSchedulerStatus).not.toHaveBeenCalled()
   })
 
   it("skips initialization when isInitialized is true", () => {

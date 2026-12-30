@@ -20,13 +20,15 @@
  * reads as "the desktop's command finished".
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useReducer, useState } from "react"
 import { useTranslations } from "next-intl"
 import { SquareIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { activeDatabaseEpoch } from "@/lib/db/schema"
 import {
   cancelTaskMonitor,
   countLiveProcesses,
@@ -34,7 +36,9 @@ import {
   isMonitorLive,
   killTaskJob,
   listTaskProcesses,
+  processStopOutcome,
   taskTypeSpawnsProcesses,
+  type ProcessStopReceipt,
   type TaskProcesses,
 } from "@/lib/scheduler/task-processes"
 
@@ -42,32 +46,78 @@ import {
 const POLL_LIVE_MS = 3_000
 const POLL_IDLE_MS = 20_000
 
+export function useProcessStop(epoch: number) {
+  const t = useTranslations("scheduler.processes")
+  return async (
+    request: () => Promise<ProcessStopReceipt>,
+    success: string,
+    failure: (error: unknown) => string
+  ) => {
+    if (activeDatabaseEpoch() !== epoch) return false
+    let receipt
+    try {
+      receipt = await request()
+    } catch (error) {
+      if (activeDatabaseEpoch() === epoch) toast.error(failure(error))
+      return false
+    }
+    if (activeDatabaseEpoch() !== epoch) return false
+    const outcome = processStopOutcome(receipt)
+    if (outcome === "stopped") toast.success(success)
+    else if (outcome === "finished") toast.info(t("stopSourceUnknown"))
+    else if (outcome === "already-finished") toast.info(t("alreadyFinished"))
+    else toast.error(t("stopUnconfirmed"))
+    return true
+  }
+}
+
 export interface TaskProcessPanelProps {
   taskId: string
   taskType: string
+  createdAt: Date
+  processRevision?: string
   /** Injected in tests so the suite does not need a process supervisor. */
-  loadProcesses?: (task: { id: string; type: string }) => Promise<TaskProcesses>
-  onKillJob?: (jobId: string) => Promise<unknown>
-  onCancelMonitor?: (monitorId: string) => Promise<unknown>
+  loadProcesses?: typeof listTaskProcesses
+  onKillJob?: typeof killTaskJob
+  onCancelMonitor?: typeof cancelTaskMonitor
 }
 
-export function TaskProcessPanel({
+export function TaskProcessPanel(props: TaskProcessPanelProps) {
+  const epoch = useActiveDatabaseEpoch()
+  const key = JSON.stringify([
+    epoch,
+    props.taskId,
+    props.createdAt.getTime(),
+    props.taskType,
+    props.processRevision,
+  ])
+  return <ProcessList key={key} {...props} epoch={epoch} />
+}
+
+function ProcessList({
   taskId,
   taskType,
+  createdAt,
+  processRevision,
+  epoch,
   loadProcesses = listTaskProcesses,
   onKillJob = killTaskJob,
   onCancelMonitor = cancelTaskMonitor,
-}: TaskProcessPanelProps) {
+}: TaskProcessPanelProps & { epoch: number }) {
   const t = useTranslations("scheduler.processes")
   const [processes, setProcesses] = useState<TaskProcesses | null>(null)
   const [stopping, setStopping] = useState<string | null>(null)
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0)
+  const requestStop = useProcessStop(epoch)
 
   const spawns = taskTypeSpawnsProcesses(taskType)
+  const started = createdAt.getTime()
 
-  const refresh = useCallback(async () => {
-    const next = await loadProcesses({ id: taskId, type: taskType })
-    setProcesses(next)
-  }, [loadProcesses, taskId, taskType])
+  const load = useCallback(
+    () =>
+      loadProcesses({ id: taskId, type: taskType, createdAt: new Date(started), processRevision }),
+    [loadProcesses, taskId, taskType, started, processRevision]
+  )
 
   useEffect(() => {
     if (!spawns) return
@@ -79,8 +129,9 @@ export function TaskProcessPanel({
     let latest: TaskProcesses | null = null
 
     const tick = async () => {
+      if (activeDatabaseEpoch() !== epoch) return
       try {
-        const next = await loadProcesses({ id: taskId, type: taskType })
+        const next = await load()
         if (cancelled) return
         latest = next
         setProcesses(next)
@@ -99,7 +150,7 @@ export function TaskProcessPanel({
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [spawns, loadProcesses, taskId, taskType])
+  }, [spawns, load, epoch, revision])
 
   if (!spawns) return null
   if (!processes) return null
@@ -129,16 +180,13 @@ export function TaskProcessPanel({
 
   const stop = async (kind: "job" | "monitor", id: string) => {
     setStopping(id)
-    try {
-      if (kind === "job") await onKillJob(id)
-      else await onCancelMonitor(id)
-      toast.success(t("stopped"))
-      await refresh()
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("stopFailed"))
-    } finally {
-      setStopping(null)
-    }
+    const received = await requestStop(
+      () => (kind === "job" ? onKillJob(id) : onCancelMonitor(id)),
+      t("stopped"),
+      (error) => (error instanceof Error ? error.message : t("stopFailed"))
+    )
+    if (received) refresh()
+    setStopping(null)
   }
 
   return (

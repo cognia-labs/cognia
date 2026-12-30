@@ -11,6 +11,7 @@
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
@@ -31,6 +32,8 @@ export interface RunsSectionProps {
   hasMore?: boolean
   onLoadMore?: () => void
   loading?: boolean
+  error?: "history" | "more"
+  onRetry?: () => void
 }
 
 export function RunsSection({
@@ -42,6 +45,8 @@ export function RunsSection({
   hasMore = false,
   onLoadMore,
   loading = false,
+  error,
+  onRetry,
 }: RunsSectionProps) {
   const t = useTranslations("scheduler")
   const tDetail = useTranslations("scheduler.detail")
@@ -56,7 +61,7 @@ export function RunsSection({
     )
   }
 
-  if (runs.length === 0) {
+  if (runs.length === 0 && !error) {
     if (loading) {
       return (
         <div
@@ -78,8 +83,9 @@ export function RunsSection({
     )
   }
 
+  const retry = error === "more" ? onLoadMore : onRetry
   return (
-    <div className="flex flex-col" data-testid="runs-section">
+    <div className="flex flex-col" data-testid="runs-section" aria-busy={loading}>
       {/* The rows already on screen stay still; a run that starts while the
           detail is open slides in at the top instead of appearing. */}
       <AnimatePresence initial={false}>
@@ -100,7 +106,18 @@ export function RunsSection({
           </motion.div>
         ))}
       </AnimatePresence>
-      {hasMore && onLoadMore ? (
+      {error ? (
+        <Alert variant="destructive" className="mt-1">
+          <AlertDescription>
+            {error === "more" ? tDetail("historyPageFailed") : tDetail("historyLoadFailed")}
+            {retry ? (
+              <Button type="button" variant="outline" size="sm" onClick={retry} disabled={loading}>
+                {t("retry")}
+              </Button>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : hasMore && onLoadMore ? (
         <Button
           type="button"
           variant="ghost"

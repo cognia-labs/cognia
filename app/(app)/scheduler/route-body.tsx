@@ -20,23 +20,37 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import {
+  detectSystemSchedulerPlatform,
+  promotedAppTaskId,
+  promotionRoundingMs,
+} from "@/lib/scheduler/promote-to-system"
+import { sameTaskRevision, taskActionTarget } from "@/lib/scheduler/task-revision"
+import { systemActionTarget } from "@/lib/scheduler/sources/system-source"
+import { localDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { useScheduler, useSystemScheduler } from "@/hooks/scheduler"
 import { useLocalisedItems } from "@/hooks/scheduler/use-localised-items"
 import { useSchedulerListFilter } from "@/hooks/scheduler/use-scheduler-list-filter"
-import { useSchedulerSelection } from "@/hooks/scheduler/use-scheduler-selection"
+import {
+  useSchedulerSelection,
+  useSchedulerHistory,
+  useSchedulerDraft,
+} from "@/hooks/scheduler/use-scheduler-selection"
 import { useSshScheduleRefusal } from "@/hooks/scheduler/use-ssh-schedule-refusal"
 import {
   isAppTableKind,
+  reviewedAppTask,
   taskAnnouncesOutcome,
   useSchedulerItemActions,
+  useCurrentActionHost,
+  useSchedulerRunActions,
+  useSchedulerTaskActions,
 } from "@/hooks/scheduler/use-scheduler-item-actions"
 import { useUnifiedScheduledItems } from "@/hooks/scheduler/use-unified-items"
-import {
-  toUnifiedFromTaskExecution,
-  useUnifiedRecentRuns,
-} from "@/hooks/scheduler/use-unified-recent-runs"
+import { useUnifiedRecentRuns } from "@/hooks/scheduler/use-unified-recent-runs"
 import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+import { isMachineMaintenanceTask } from "@/lib/placement/machine-bound"
 import { usePlaceNewItem } from "@/hooks/remote-host/use-place-new-item"
 import { AGENDA_DAYS, buildAgenda } from "@/lib/scheduler/agenda"
 import { deriveAttention, signalsForItem, type AttentionSignal } from "@/lib/scheduler/attention"
@@ -49,15 +63,13 @@ import {
 } from "@/lib/scheduler/outcome-strip"
 import { bootstrapSchedulerSources } from "@/lib/scheduler/sources/bootstrap"
 import { getSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
-import { consumeScheduledTaskDraft } from "@/lib/scheduler/task-draft-handoff"
 import { workspaceScopeForSchedulerHost } from "@/lib/scheduler/task-workspace-binding"
 import { deriveUnifiedStatistics, filterUnifiedItems } from "@/lib/scheduler/unified-filter"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSchedulerStore } from "@/stores/scheduler/scheduler-store"
-import type { CreateScheduledTaskInput, CreateSystemTaskInput } from "@/types/scheduler"
+import type { CreateScheduledTaskInput, CreateSystemTaskInput, SystemTask } from "@/types/scheduler"
 import {
   makeUnifiedId,
-  parseUnifiedId,
   unifiedKindForTaskType,
   type UnifiedScheduledItem,
 } from "@/types/scheduler/unified"
@@ -89,7 +101,10 @@ import {
   staticIf,
   viewSwitchVariants,
 } from "@/components/scheduler/scheduler-motion"
-import { SchedulerBulkToolbar } from "@/components/scheduler/scheduler-bulk-toolbar"
+import {
+  bulkSelectionKey,
+  SchedulerBulkToolbar,
+} from "@/components/scheduler/scheduler-bulk-toolbar"
 import { useSchedulerHostSummary } from "@/components/scheduler/scheduler-host-popover"
 import { SchedulerListPane, SchedulerListSidebar } from "@/components/scheduler/scheduler-list-pane"
 import { SchedulerPageHeader } from "@/components/scheduler/scheduler-page-header"
@@ -135,16 +150,11 @@ function keyboardIsBusy(target: EventTarget | null): boolean {
   return role === "textbox" || role === "combobox" || role === "searchbox"
 }
 
-/** A coarse clock for sorting and bucketing: the second ticker would reorder the list every second. */
-function useMinuteClock(): number {
-  const now = useNowTicker()
-  return Math.floor(now / 60_000) * 60_000
-}
-
 export default function SchedulerPage() {
+  const hostRevision = useSchedulerStore((s) => s.hostRevision)
   return (
     <Suspense fallback={<SchedulerSkeleton />}>
-      <SchedulerPageBody />
+      <SchedulerPageBody key={hostRevision} />
     </Suspense>
   )
 }
@@ -173,7 +183,6 @@ function SchedulerPageBody() {
   const {
     tasks,
     executions,
-    selectedTask,
     schedulerStatus,
     isLoading,
     isInitialized,
@@ -186,6 +195,7 @@ function SchedulerPageBody() {
     recordPromotion,
     unpromoteTask,
     runTaskNow,
+    previewBackfill,
     backfillTask,
     skipNextOccurrence,
     rescheduleNextOccurrence,
@@ -209,7 +219,7 @@ function SchedulerPageBody() {
     updateTask: updateSystemTask,
     deleteTask: deleteSystemTask,
     confirmPending,
-    confirmTask: confirmSystemTask,
+    queuePromotion,
     cancelPending,
     validateTask,
     requestElevation,
@@ -217,6 +227,7 @@ function SchedulerPageBody() {
   } = useSystemScheduler()
 
   const multiSelection = useSchedulerStore((s) => s.multiSelection)
+  const selectedIds = useMemo(() => new Set(multiSelection), [multiSelection])
   const toggleMultiSelection = useSchedulerStore((s) => s.toggleMultiSelection)
   const clearMultiSelection = useSchedulerStore((s) => s.clearMultiSelection)
   const setMultiSelection = useSchedulerStore((s) => s.setMultiSelection)
@@ -238,13 +249,30 @@ function SchedulerPageBody() {
   useEffect(() => {
     bootstrapSchedulerSources()
   }, [])
-  const { items: rawItems, errors: sourceErrors } = useUnifiedScheduledItems({
+  const {
+    items: rawItems,
+    errors: itemErrors,
+    isLoading: loadingItems,
+    updatedAt,
+    refresh: refreshItems,
+  } = useUnifiedScheduledItems({
     registry: getSchedulerSourceRegistry(),
   })
   const items = useLocalisedItems(rawItems)
-  const now = useMinuteClock()
+  const now = useNowTicker("minute")
   const outcomeSince = useMemo(() => outcomeWindowStart(now, OUTCOME_STRIP_DAYS), [now])
-  const { runs: recentRuns } = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
+  const sourceHistory = useUnifiedRecentRuns({ limit: 200, coverSince: outcomeSince })
+  const {
+    runs: recentRuns,
+    errors: historyErrors,
+    isLoading: loadingHistory,
+    refresh: refreshHistory,
+  } = sourceHistory
+  const sourceErrors = useMemo(
+    () => ({ ...itemErrors, ...historyErrors }),
+    [itemErrors, historyErrors]
+  )
+  const incomplete = loadingItems || loadingHistory || Object.keys(sourceErrors).length > 0
 
   // --- Scope, filter, order ---
   const localProjectId = useProjectStore((s) => s.activeProjectId)
@@ -299,7 +327,10 @@ function SchedulerPageBody() {
     [filter.facets.visibleItems, signalByItem, now]
   )
 
-  const outcomeCells = useMemo(() => buildOutcomeCells(scopedRuns, { now }), [scopedRuns, now])
+  const outcomeCells = useMemo(
+    () => buildOutcomeCells(scopedRuns, { now, incomplete }),
+    [scopedRuns, now, incomplete]
+  )
   const agenda = useMemo(
     () => buildAgenda(scopedItems, { now, days: AGENDA_DAYS }),
     [scopedItems, now]
@@ -310,23 +341,29 @@ function SchedulerPageBody() {
   )
 
   // --- Selection (the address) ---
-  const selection = useSchedulerSelection(items, isInitialized)
+  const selection = useSchedulerSelection(scopedItems, isInitialized && updatedAt)
   const selectedItem = useMemo(
-    () => items.find((item) => item.unifiedId === selection.itemId) ?? null,
-    [items, selection.itemId]
+    () => scopedItems.find((item) => item.unifiedId === selection.itemId) ?? null,
+    [scopedItems, selection.itemId]
   )
-  const selectedIsAppTable = isAppTableKind(selectedItem?.kind)
-  // The app store's selection follows the address for app-table rows, which
-  // is what loads their executions (and the load-more cursor) into the store.
-  const selectedSourceId = selectedIsAppTable ? selectedItem!.sourceId : null
-  useEffect(() => {
-    selectTask(selectedSourceId)
-  }, [selectedSourceId, selectTask])
-
-  const selectedAppTask = useMemo(
-    () => (selectedSourceId ? (tasksById.get(selectedSourceId) ?? selectedTask) : undefined),
-    [selectedSourceId, tasksById, selectedTask]
-  )
+  const {
+    itemRuns,
+    selectedRun,
+    selectedIsAppTable,
+    refreshSelectedRun,
+    runsLoading,
+    runsError,
+    retryHistory,
+  } = useSchedulerHistory({
+    selectedItem,
+    sourceHistory,
+    runId: mounted && !compact ? selection.runId : null,
+    scopedItemIds,
+    scopedRuns,
+    executions,
+    selectTask,
+  })
+  const selectedAppTask = reviewedAppTask(selectedItem, tasksById)
   const selectedSystemTask = useMemo(
     () =>
       selectedItem?.kind === "system"
@@ -335,53 +372,34 @@ function SchedulerPageBody() {
     [selectedItem, systemTasks]
   )
 
-  const itemRuns = useMemo<UnifiedExecutionRun[]>(() => {
-    if (!selectedItem) return []
-    if (selectedIsAppTable) return executions.map(toUnifiedFromTaskExecution)
-    return recentRuns.filter((run) => run.itemUnifiedId === selectedItem.unifiedId)
-  }, [selectedItem, selectedIsAppTable, executions, recentRuns])
-  const itemOutcomeCells = useMemo(() => buildOutcomeCells(itemRuns, { now }), [itemRuns, now])
+  const itemOutcomeCells = useMemo(
+    () =>
+      buildOutcomeCells(
+        scopedRuns.filter((run) => run.itemUnifiedId === selectedItem?.unifiedId),
+        { now, incomplete }
+      ),
+    [scopedRuns, selectedItem?.unifiedId, now, incomplete]
+  )
   const itemSignals = useMemo(
     () => (selectedItem ? signalsForItem(signals, selectedItem.unifiedId) : []),
     [signals, selectedItem]
   )
 
-  const selectedRun = useMemo(() => {
-    if (!selection.runId) return null
-    return (
-      itemRuns.find((run) => run.unifiedId === selection.runId) ??
-      scopedRuns.find((run) => run.unifiedId === selection.runId) ??
-      null
-    )
-  }, [selection.runId, itemRuns, scopedRuns])
-  const sheetRuns = itemRuns.length > 0 ? itemRuns : scopedRuns
+  const sheetRuns = selectedItem ? itemRuns : scopedRuns
 
   // --- Dialog state ---
-  const [showCreateSheet, setShowCreateSheet] = useState(false)
+  const { showCreateSheet, setShowCreateSheet, createDraft, openDraft } = useSchedulerDraft(
+    mounted && !compact
+  )
   const {
     refusal: sshRefusal,
     note: noteSshRefusal,
     clear: clearSshRefusal,
   } = useSshScheduleRefusal()
-  const [createDraft, setCreateDraft] = useState<{
-    input: Partial<CreateScheduledTaskInput>
-    summary?: string
-  } | null>(null)
-  // Pick up a draft handed over by the composer exactly once; the stash
-  // clears itself. Deferred by a microtask so the effect body sets no state.
-  useEffect(() => {
-    const handed = consumeScheduledTaskDraft()
-    if (!handed) return
-    queueMicrotask(() => {
-      setCreateDraft(handed)
-      setShowCreateSheet(true)
-    })
-  }, [])
-  const [showEditSheet, setShowEditSheet] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<UnifiedScheduledItem | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [showSystemCreateSheet, setShowSystemCreateSheet] = useState(false)
-  const [showSystemEditSheet, setShowSystemEditSheet] = useState(false)
+  const [editingSystemTask, setEditingSystemTask] = useState<SystemTask | null>(null)
   const [systemDeleteTaskId, setSystemDeleteTaskId] = useState<string | null>(null)
   const [systemSubmitting, setSystemSubmitting] = useState(false)
   const [showAdminDialog, setShowAdminDialog] = useState(false)
@@ -392,12 +410,8 @@ function SchedulerPageBody() {
   const [showBackupDialog, setShowBackupDialog] = useState(false)
   const [showDependencyDialog, setShowDependencyDialog] = useState(false)
   const [showBackfillDialog, setShowBackfillDialog] = useState(false)
-  const [showRescheduleDialog, setShowRescheduleDialog] = useState(false)
-  const [pendingPromotion, setPendingPromotion] = useState<{
-    taskId: string
-    token: string
-  } | null>(null)
-  const [highlightedIndex, setHighlightedIndex] = useState(-1)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const highlightedIndex = cursor ? orderedItems.findIndex((item) => item.unifiedId === cursor) : -1
   const [showCleanupDialog, setShowCleanupDialog] = useState(false)
 
   // The row a create just added: ringed and scrolled into view, then let go.
@@ -434,18 +448,25 @@ function SchedulerPageBody() {
     resumeTask,
     deleteTask,
     runs: scopedRuns,
-    onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId),
+    onOpenRun: (runUnifiedId) => selection.openRun(runUnifiedId, null),
     announcesOutcome: (item, outcome) =>
-      isAppTableKind(item.kind) && taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
+      item.kind !== "connector" &&
+      isAppTableKind(item.kind) &&
+      taskAnnouncesOutcome(tasksById.get(item.sourceId), outcome),
   })
 
-  // The keyboard cursor resets whenever the rows change.
-  const listKey = orderedItems.map((item) => item.unifiedId).join("|")
-  const [prevListKey, setPrevListKey] = useState(listKey)
-  if (listKey !== prevListKey) {
-    setPrevListKey(listKey)
-    setHighlightedIndex(-1)
-  }
+  const visibleIds = useMemo(
+    () => new Set(orderedItems.map((row) => row.unifiedId)),
+    [orderedItems]
+  )
+  const checkedItems = useMemo(
+    () =>
+      selectedIds.size
+        ? items.filter((item) => selectedIds.has(bulkSelectionKey(item, host.target)))
+        : [],
+    [selectedIds, items, host.target]
+  )
+  const checkedIds = useMemo(() => checkedItems.map((item) => item.unifiedId), [checkedItems])
 
   // --- Handlers ---
   const handleSelectItem = useCallback(
@@ -459,15 +480,19 @@ function SchedulerPageBody() {
     [items, selection]
   )
   const handleOpenRun = useCallback(
-    (run: UnifiedExecutionRun) => selection.openRun(run.unifiedId),
-    [selection]
+    (run: UnifiedExecutionRun) =>
+      selection.openRun(run.unifiedId, selectedItem ? run.itemUnifiedId : null),
+    [selection, selectedItem]
   )
 
+  const isCurrentHost = useCurrentActionHost()
   const handleCreateTask = useCallback(
     async (input: CreateScheduledTaskInput) => {
+      if (!isCurrentHost()) return
       setIsSubmitting(true)
       try {
         const created = await createTask(input)
+        if (!isCurrentHost()) return
         if (!created) {
           // A refusal by the permission policy keeps the sheet open and says why.
           const error = useSchedulerStore.getState().error
@@ -483,55 +508,24 @@ function SchedulerPageBody() {
         selection.selectItem(createdId)
         setJustCreatedId(createdId)
         toast.success(t("itemActions.created", { name: created.name }))
-        if (placesNewTasks) {
+        if (placesNewTasks && !isMachineMaintenanceTask(created.type)) {
           placement.place({ ref: { kind: "scheduled-task", id: created.id }, label: created.name })
         }
       } finally {
         setIsSubmitting(false)
       }
     },
-    [clearSshRefusal, createTask, noteSshRefusal, placement, placesNewTasks, selection, t]
-  )
-
-  const handleEditTask = useCallback(
-    async (input: CreateScheduledTaskInput) => {
-      if (!selectedAppTask) return
-      setIsSubmitting(true)
-      try {
-        const updated = await updateTask(
-          selectedAppTask.id,
-          {
-            name: input.name,
-            description: input.description,
-            trigger: input.trigger,
-            payload: input.payload,
-            notification: input.notification,
-            config: input.config,
-            tags: input.tags,
-            // null clears a previously-set end bound; undefined would leave it.
-            endAt: input.endAt ?? null,
-            onSuccessTaskIds: input.onSuccessTaskIds ?? [],
-            onFailureTaskIds: input.onFailureTaskIds ?? [],
-          },
-          // A person's edit: a new instruction for the task's unattended runs.
-          { source: "user" }
-        )
-        if (!updated) {
-          // The sheet stays open with the user's edits; closing it would read
-          // as saved.
-          const error = useSchedulerStore.getState().error
-          toast.error(t("updateTaskFailed"), { description: error ?? undefined })
-          void noteSshRefusal("edit", input.payload, error)
-          return
-        }
-        clearSshRefusal()
-        setShowEditSheet(false)
-        toast.success(t("itemActions.saved", { name: updated.name }))
-      } finally {
-        setIsSubmitting(false)
-      }
-    },
-    [clearSshRefusal, noteSshRefusal, selectedAppTask, updateTask, t]
+    [
+      clearSshRefusal,
+      isCurrentHost,
+      createTask,
+      noteSshRefusal,
+      placement,
+      placesNewTasks,
+      selection,
+      setShowCreateSheet,
+      t,
+    ]
   )
 
   const submitSystemTask = useCallback(
@@ -543,11 +537,6 @@ function SchedulerPageBody() {
       setSystemSubmitting(true)
       clearSystemError()
       try {
-        const validation = await validateTask(input)
-        if (!validation.valid) {
-          clearSystemError()
-          return
-        }
         const response = await send(input)
         if (response.status === "success") {
           onSuccess()
@@ -559,7 +548,7 @@ function SchedulerPageBody() {
         setSystemSubmitting(false)
       }
     },
-    [clearSystemError, validateTask]
+    [clearSystemError]
   )
 
   const handleCreateSystemTask = useCallback(
@@ -568,21 +557,37 @@ function SchedulerPageBody() {
     [submitSystemTask, createSystemTask]
   )
 
+  const canEditSystemTask =
+    selectedItem?.kind === "system" &&
+    selectedItem.capabilities.edit &&
+    !!selectedSystemTask &&
+    (!selectedItem.systemTarget ||
+      selectedItem.systemTarget === systemActionTarget(selectedSystemTask)) &&
+    !promotedAppTaskId(selectedSystemTask)
+
   const handleEditSystemTask = useCallback(
     (input: CreateSystemTaskInput) => {
-      if (!selectedSystemTask) return Promise.resolve()
+      if (!editingSystemTask || !isCurrentHost()) return Promise.resolve()
       return submitSystemTask(
         input,
-        (next) => updateSystemTask(selectedSystemTask.id, next),
-        () => setShowSystemEditSheet(false)
+        (next) =>
+          updateSystemTask(
+            editingSystemTask.id,
+            next,
+            false,
+            systemActionTarget(editingSystemTask)
+          ),
+        () => setEditingSystemTask((current) => (current === editingSystemTask ? null : current))
       )
     },
-    [submitSystemTask, selectedSystemTask, updateSystemTask]
+    [editingSystemTask, isCurrentHost, submitSystemTask, updateSystemTask]
   )
 
   const handleSystemDeleteConfirm = useCallback(async () => {
     if (!systemDeleteTaskId) return
-    const name = systemTasks.find((task) => task.id === systemDeleteTaskId)?.name ?? ""
+    const task = systemTasks.find((row) => row.id === systemDeleteTaskId)
+    if (!task || promotedAppTaskId(task)) return
+    const name = task.name
     const ok = await deleteSystemTask(systemDeleteTaskId).catch(() => false)
     setSystemDeleteTaskId(null)
     if (ok) toast.success(t("itemActions.deleted", { name }))
@@ -595,136 +600,72 @@ function SchedulerPageBody() {
     if (!item) return
     setPendingDelete(null)
     const removed = await removeItem(item)
-    if (removed && selection.itemId === item.unifiedId) selection.clear()
+    if (removed) selection.clearIfSelected(item.unifiedId)
   }, [pendingDelete, removeItem, selection])
 
-  /**
-   * Stop a running run, and say what actually happened. Only app-table runs
-   * have a cancel path; the rest are told so rather than shown a control
-   * that silently does nothing.
-   */
-  const handleCancelRun = useCallback(
-    async (run: UnifiedExecutionRun) => {
-      const parsed = parseUnifiedId(run.unifiedId)
-      if (!parsed || !isAppTableKind(run.kind)) {
-        toast.error(t("cancelRunUnreachable"))
-        return
-      }
-      const outcome = await cancelExecution(parsed.sourceId)
-      if (outcome.cancelled) {
-        toast.success(t("cancelRunSuccess"))
-        return
-      }
-      switch (outcome.reason) {
-        case "requested":
-          toast.info(t("cancelRunRequested"))
-          break
-        case "already-settled":
-          toast.info(t("cancelRunAlreadyFinished"))
-          break
-        case "unsupported-on-remote":
-          toast.error(t("cancelRunRemoteUnsupported"))
-          break
-        default:
-          toast.error(t("cancelRunUnreachable"))
-      }
-    },
-    [cancelExecution, t]
-  )
-  const handleCancelRunId = useCallback(
-    (runUnifiedId: string) => {
-      const run = scopedRuns.find((candidate) => candidate.unifiedId === runUnifiedId)
-      if (run) void handleCancelRun(run)
-    },
-    [scopedRuns, handleCancelRun]
-  )
+  const { handleCancelRun, handleCancelRunId, handleResendNotification } = useSchedulerRunActions({
+    scopedRuns,
+    scopedItemIds,
+    cancelExecution,
+    resendExecutionNotification,
+  })
 
-  const handleResendNotification = useCallback(
-    async (run: UnifiedExecutionRun) => {
-      const parsed = parseUnifiedId(run.unifiedId)
-      if (!parsed || !isAppTableKind(run.kind)) {
-        toast.error(t("delivery.resendFailed"))
-        return
-      }
-      const outcome = await resendExecutionNotification(parsed.sourceId)
-      if (outcome.ok) {
-        toast.success(t("delivery.resendSuccess"))
-        return
-      }
-      if (outcome.reason === "unsupported-on-remote") {
-        toast.error(t("delivery.resendRemoteUnsupported"))
-      } else if (outcome.reason === "no-channels") {
-        toast.info(t("delivery.resendNoChannels"))
-      } else if (outcome.error) {
-        toast.error(t("delivery.resendFailedWith", { error: outcome.error }))
-      } else if (outcome.skipReason) {
-        toast.info(
-          t("delivery.resendSkipped", { reason: t(`delivery.reasons.${outcome.skipReason}`) })
-        )
-      } else {
-        toast.error(t("delivery.resendFailed"))
-      }
-    },
-    [resendExecutionNotification, t]
-  )
-
-  const handleCloneTask = useCallback(async () => {
-    if (!selectedAppTask) return
-    const clone = await cloneTask(selectedAppTask.id)
-    if (!clone) {
-      toast.error(t("cloneFailed"))
-      return
-    }
-    const cloneId = makeUnifiedId(unifiedKindForTaskType(clone.type), clone.id)
-    selection.selectItem(cloneId)
-    setJustCreatedId(cloneId)
-    toast.success(t("cloneSuccess", { name: clone.name }))
-  }, [selectedAppTask, cloneTask, selection, t])
-
-  const handleSkipNextOccurrence = useCallback(async () => {
-    if (!selectedAppTask) return
-    const updated = await skipNextOccurrence(selectedAppTask.id)
-    if (!updated) {
-      toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.skipFailed"))
-      return
-    }
-    toast.success(
-      t("personalSchedule.skipSuccess", {
-        name: updated.name,
-        when: updated.nextRunAt ? updated.nextRunAt.toLocaleString() : t("noSchedule"),
-      })
-    )
-  }, [selectedAppTask, skipNextOccurrence, t])
-
-  const handleRescheduleNextOccurrence = useCallback(
-    async (runAt: Date) => {
-      if (!selectedAppTask) return null
-      const updated = await rescheduleNextOccurrence(selectedAppTask.id, runAt)
-      if (!updated) {
-        toast.error(useSchedulerStore.getState().error ?? t("personalSchedule.rescheduleFailed"))
-        return null
-      }
-      toast.success(
-        t("personalSchedule.rescheduleSuccess", {
-          name: updated.name,
-          when: runAt.toLocaleString(),
-        })
-      )
-      return updated
-    },
-    [selectedAppTask, rescheduleNextOccurrence, t]
-  )
+  const {
+    editingTask,
+    reschedulingTask,
+    openEditSheet,
+    openRescheduleDialog,
+    closeTaskDialog,
+    handleEditTask,
+    isSavingEdit,
+    handleCloneTask,
+    handleSkipNextOccurrence,
+    handleRescheduleNextOccurrence,
+    handleLoadMoreRuns,
+  } = useSchedulerTaskActions({
+    selectedAppTask,
+    updateTask,
+    onEditClosed: clearSshRefusal,
+    onEditRefused: (payload, error) => void noteSshRefusal("edit", payload, error),
+    openDraft,
+    cloneTask,
+    skipNextOccurrence,
+    rescheduleNextOccurrence,
+    loadMoreExecutions,
+  })
 
   const handlePromote = useCallback(async () => {
-    if (!selectedAppTask) return
-    const result = await promoteTask(selectedAppTask.id)
+    if (!selectedAppTask || !isCurrentHost()) return
+    const result = await promoteTask(selectedAppTask.id, { expectedTask: selectedAppTask })
+    if (!isCurrentHost()) return
     switch (result.status) {
       case "promoted":
         toast.success(t("promote.success"))
         break
       case "confirmation_required":
-        setPendingPromotion({ taskId: selectedAppTask.id, token: result.token })
-        await refreshSystem()
+        await queuePromotion({
+          taskId: selectedAppTask.id,
+          confirmationId: result.confirmationId,
+          action: result.input.action,
+          isCurrentHost,
+          isCurrent: async () => {
+            const task = await localDataSource.getTask(selectedAppTask.id)
+            return !!task && !task.promotion && sameTaskRevision(task, selectedAppTask)
+          },
+          record: (systemTaskId, registrationRevision, registrationIdentity) =>
+            recordPromotion(
+              selectedAppTask.id,
+              {
+                systemTaskId,
+                token: result.token,
+                backend: capabilities?.backend,
+                registrationRevision,
+                registrationIdentity,
+              },
+              selectedAppTask,
+              isCurrentHost
+            ),
+        })
         break
       case "not_promotable":
         toast.error(t("promote.notPromotable"), { description: result.reason })
@@ -735,63 +676,51 @@ function SchedulerPageBody() {
       default:
         toast.error(t("promote.failed"), { description: result.reason })
     }
-  }, [selectedAppTask, promoteTask, refreshSystem, t])
-
-  const handleUnpromote = useCallback(async () => {
-    if (!selectedAppTask) return
-    const ok = await unpromoteTask(selectedAppTask.id)
-    if (ok) toast.success(t("promote.removed"))
-    else toast.error(t("promote.removeFailed"))
-  }, [selectedAppTask, unpromoteTask, t])
-
-  const handleConfirmPending = useCallback(async () => {
-    if (!pendingPromotion) {
-      await confirmPending()
-      return
-    }
-    const confirmationId = pendingConfirmation?.confirmation_id || pendingConfirmation?.task_id
-    if (!confirmationId) return
-    const created = await confirmSystemTask(confirmationId)
-    const parked = pendingPromotion
-    setPendingPromotion(null)
-    if (created) {
-      const ok = await recordPromotion(parked.taskId, {
-        systemTaskId: created.id,
-        token: parked.token,
-        backend: capabilities?.backend,
-      })
-      if (ok) toast.success(t("promote.success"))
-      else toast.error(t("promote.failed"))
-    } else {
-      toast.error(t("promote.failed"))
-    }
   }, [
-    pendingPromotion,
-    pendingConfirmation,
-    confirmPending,
-    confirmSystemTask,
+    selectedAppTask,
+    isCurrentHost,
+    promoteTask,
+    queuePromotion,
     recordPromotion,
     capabilities?.backend,
     t,
   ])
 
+  const handleUnpromote = useCallback(async () => {
+    if (!selectedAppTask || !isCurrentHost()) return
+    const ok = await unpromoteTask(selectedAppTask.id, taskActionTarget(selectedAppTask))
+    if (!isCurrentHost()) return
+    if (ok) toast.success(t("promote.removed"))
+    else toast.error(t("promote.removeFailed"))
+  }, [isCurrentHost, selectedAppTask, unpromoteTask, t])
+
+  const handleConfirmPending = useCallback(async () => {
+    if (!isCurrentHost()) return
+    setSystemSubmitting(true)
+    try {
+      const result = await confirmPending()
+      if (!isCurrentHost()) return
+      if (result === "promoted") toast.success(t("promote.success"))
+      else if (result === "failed") toast.error(t("systemConfirmationFailed"))
+      else if (pendingConfirmation?.operation === "create") setShowSystemCreateSheet(false)
+      else if (
+        pendingConfirmation?.operation === "update" &&
+        pendingConfirmation.target_task_id === editingSystemTask?.id
+      )
+        setEditingSystemTask((current) => (current === editingSystemTask ? null : current))
+    } catch {
+      if (isCurrentHost()) toast.error(t("systemConfirmationFailed"))
+    } finally {
+      setSystemSubmitting(false)
+    }
+  }, [confirmPending, pendingConfirmation, editingSystemTask, isCurrentHost, t])
+
   const handleTemplateSelect = useCallback(
-    async (input: CreateScheduledTaskInput) => {
-      setIsSubmitting(true)
-      try {
-        const created = await createTask(input)
-        if (!created) toast.error(useSchedulerStore.getState().error ?? t("createTaskFailed"))
-        else {
-          const createdId = makeUnifiedId(unifiedKindForTaskType(created.type), created.id)
-          selection.selectItem(createdId)
-          setJustCreatedId(createdId)
-          toast.success(t("itemActions.created", { name: created.name }))
-        }
-      } finally {
-        setIsSubmitting(false)
-      }
+    (input: CreateScheduledTaskInput) => {
+      setShowTemplateGallery(false)
+      openDraft(input)
     },
-    [createTask, selection, t]
+    [openDraft]
   )
 
   const handleRequestElevation = useCallback(async () => {
@@ -803,9 +732,12 @@ function SchedulerPageBody() {
   }, [requestElevation, refreshSystem])
 
   const handleRefresh = useCallback(() => {
+    refreshItems()
+    refreshHistory()
+    refreshSelectedRun()
     refresh()
     refreshSystem()
-  }, [refresh, refreshSystem])
+  }, [refresh, refreshSystem, refreshItems, refreshHistory, refreshSelectedRun])
 
   /**
    * Run / pause / resume / delete for any kind, through the shared hook: the
@@ -820,11 +752,11 @@ function SchedulerPageBody() {
       onDelete: (item) => setPendingDelete(item),
       onEdit:
         selectedItem?.kind === "app"
-          ? () => setShowEditSheet(true)
-          : selectedItem?.kind === "system"
-            ? () => setShowSystemEditSheet(true)
+          ? openEditSheet
+          : canEditSystemTask
+            ? () => setEditingSystemTask(selectedSystemTask)
             : undefined,
-      onDuplicate: selectedItem?.kind === "app" ? handleCloneTask : undefined,
+      onDuplicate: selectedItem?.kind === "app" && selectedAppTask ? handleCloneTask : undefined,
       onSkipNextOccurrence:
         selectedAppTask &&
         selectedItem?.kind === "app" &&
@@ -838,7 +770,7 @@ function SchedulerPageBody() {
         selectedItem?.kind === "app" &&
         selectedAppTask.status === "active" &&
         selectedAppTask.trigger.type !== "event"
-          ? () => setShowRescheduleDialog(true)
+          ? openRescheduleDialog
           : undefined,
       onBackfill:
         selectedAppTask &&
@@ -848,10 +780,17 @@ function SchedulerPageBody() {
           : undefined,
       onOpenDependencyGraph:
         selectedItem?.kind === "app" ? () => setShowDependencyDialog(true) : undefined,
-      onPromote: selectedItem?.kind === "app" ? handlePromote : undefined,
-      onUnpromote: selectedItem?.kind === "app" ? handleUnpromote : undefined,
+      onPromote: selectedItem?.kind === "app" && selectedAppTask ? handlePromote : undefined,
+      onUnpromote: selectedItem?.kind === "app" && selectedAppTask ? handleUnpromote : undefined,
       promoted: Boolean(selectedAppTask?.promotion),
       promotionAvailable,
+      promotionRoundingMs:
+        promotionAvailable && selectedAppTask
+          ? promotionRoundingMs(
+              selectedAppTask,
+              detectSystemSchedulerPlatform(capabilities?.backend)
+            )
+          : 0,
       promotionUnavailableReason,
     }
   }, [
@@ -860,21 +799,26 @@ function SchedulerPageBody() {
     resumeItem,
     selectedItem?.kind,
     selectedAppTask,
+    openEditSheet,
+    openRescheduleDialog,
     handleCloneTask,
+    canEditSystemTask,
+    selectedSystemTask,
     handleSkipNextOccurrence,
     handlePromote,
     handleUnpromote,
+    capabilities?.backend,
     promotionAvailable,
     promotionUnavailableReason,
   ])
 
   const handleCheckAll = useCallback(
-    () => setMultiSelection(orderedItems.map((item) => item.unifiedId)),
-    [setMultiSelection, orderedItems]
+    () => setMultiSelection(orderedItems.map((item) => bulkSelectionKey(item, host.target))),
+    [setMultiSelection, orderedItems, host.target]
   )
   const handleToggleCheck = useCallback(
-    (item: UnifiedScheduledItem) => toggleMultiSelection(item.unifiedId),
-    [toggleMultiSelection]
+    (item: UnifiedScheduledItem) => toggleMultiSelection(bulkSelectionKey(item, host.target)),
+    [toggleMultiSelection, host.target]
   )
 
   // Keyboard: arrows walk the rendered list, Enter opens, Delete asks, n / r.
@@ -884,10 +828,12 @@ function SchedulerPageBody() {
       if (keyboardIsBusy(event.target)) return
       if (event.key === "ArrowDown") {
         event.preventDefault()
-        setHighlightedIndex((prev) => Math.min(prev + 1, orderedItems.length - 1))
+        setCursor(
+          orderedItems[Math.min(highlightedIndex + 1, orderedItems.length - 1)]?.unifiedId ?? null
+        )
       } else if (event.key === "ArrowUp") {
         event.preventDefault()
-        setHighlightedIndex((prev) => Math.max(prev - 1, 0))
+        setCursor(orderedItems[Math.max(highlightedIndex - 1, 0)]?.unifiedId ?? null)
       } else if (
         event.key === "Enter" &&
         highlightedIndex >= 0 &&
@@ -910,16 +856,25 @@ function SchedulerPageBody() {
         handleRefresh()
       } else if (event.key === "Escape") {
         setShowCreateSheet(false)
-        setShowEditSheet(false)
+        closeTaskDialog()
         setShowSystemCreateSheet(false)
-        setShowSystemEditSheet(false)
+        setEditingSystemTask(null)
         if (selection.runId) selection.openRun(null)
         else if (selection.itemId) selection.clear()
       }
     }
     document.addEventListener("keydown", handler)
     return () => document.removeEventListener("keydown", handler)
-  }, [orderedItems, highlightedIndex, selectedItem, handleSelectItem, handleRefresh, selection])
+  }, [
+    closeTaskDialog,
+    orderedItems,
+    highlightedIndex,
+    selectedItem,
+    handleSelectItem,
+    handleRefresh,
+    selection,
+    setShowCreateSheet,
+  ])
 
   if (compact || !isInitialized) {
     return <SchedulerSkeleton />
@@ -932,7 +887,9 @@ function SchedulerPageBody() {
 
   const bulkToolbar = (
     <SchedulerBulkToolbar
-      selectedItems={items.filter((item) => multiSelection.includes(item.unifiedId))}
+      host={host.target}
+      selectedItems={checkedItems.filter((item) => visibleIds.has(item.unifiedId))}
+      hiddenItems={checkedItems.filter((item) => !visibleIds.has(item.unifiedId))}
       onClearSelection={clearMultiSelection}
     />
   )
@@ -948,7 +905,7 @@ function SchedulerPageBody() {
         sourceErrors={sourceErrors}
         selectedId={selection.itemId}
         highlightedId={highlightedId}
-        checkedIds={multiSelection}
+        checkedIds={checkedIds}
         onSelect={handleSelectItem}
         onToggleCheck={handleToggleCheck}
         onCheckAll={handleCheckAll}
@@ -1000,9 +957,11 @@ function SchedulerPageBody() {
                     systemTask={selectedSystemTask}
                     signals={itemSignals}
                     runs={itemRuns}
-                    runsLoading={isLoading}
+                    runsLoading={runsLoading}
+                    runsError={runsError}
+                    onRetryRuns={retryHistory}
                     hasMoreRuns={selectedIsAppTable ? hasMoreExecutions : false}
-                    onLoadMoreRuns={selectedIsAppTable ? loadMoreExecutions : undefined}
+                    onLoadMoreRuns={selectedIsAppTable ? handleLoadMoreRuns : undefined}
                     selectedRunId={selection.runId}
                     outcomeCells={itemOutcomeCells}
                     allTasks={tasks}
@@ -1061,22 +1020,14 @@ function SchedulerPageBody() {
         }
         onShowCreateSheetChange={(open) => {
           setShowCreateSheet(open)
-          // Closing the sheet retires the hand-off; reopening it from the
-          // header must give a blank form, not the draft again.
-          if (!open) {
-            setCreateDraft(null)
-            clearSshRefusal()
-          }
-        }}
-        onCreateTask={handleCreateTask}
-        isSubmitting={isSubmitting}
-        showEditSheet={showEditSheet}
-        onShowEditSheetChange={(open) => {
-          setShowEditSheet(open)
           if (!open) clearSshRefusal()
         }}
+        onCreateTask={handleCreateTask}
+        isSubmitting={isSubmitting || isSavingEdit}
+        showEditSheet={Boolean(editingTask)}
+        onShowEditSheetChange={closeTaskDialog}
         onEditTask={handleEditTask}
-        selectedTask={selectedItem?.kind === "app" ? selectedAppTask : undefined}
+        selectedTask={editingTask}
         editNotice={
           sshRefusal?.sheet === "edit" ? (
             <SshWorkspaceHostGuidance binding={sshRefusal.binding} capability="scheduledTasks" />
@@ -1087,10 +1038,13 @@ function SchedulerPageBody() {
         onCreateSystemTask={handleCreateSystemTask}
         systemSubmitting={systemSubmitting}
         systemCapabilities={capabilities}
-        showSystemEditSheet={showSystemEditSheet}
-        onShowSystemEditSheetChange={setShowSystemEditSheet}
+        onValidateSystemTask={validateTask}
+        showSystemEditSheet={!!editingSystemTask}
+        onShowSystemEditSheetChange={(open) => {
+          if (!open) setEditingSystemTask(null)
+        }}
         onEditSystemTask={handleEditSystemTask}
-        selectedSystemTask={selectedSystemTask ?? null}
+        selectedSystemTask={editingSystemTask}
         systemDeleteTaskId={systemDeleteTaskId}
         onSystemDeleteTaskIdChange={setSystemDeleteTaskId}
         onSystemDeleteConfirm={handleSystemDeleteConfirm}
@@ -1099,8 +1053,7 @@ function SchedulerPageBody() {
           void handleConfirmPending()
         }}
         onCancelPending={() => {
-          setPendingPromotion(null)
-          cancelPending()
+          void cancelPending()
         }}
         showAdminDialog={showAdminDialog}
         onShowAdminDialogChange={setShowAdminDialog}
@@ -1149,7 +1102,10 @@ function SchedulerPageBody() {
         onNavigate={handleOpenRun}
         onOpenItem={handleSelectUnifiedId}
         onCancelRun={handleCancelRun}
-        onResendNotification={handleResendNotification}
+        onResendNotification={async (run) => {
+          await handleResendNotification(run)
+          refreshSelectedRun()
+        }}
       />
 
       <TaskDependencyDialog
@@ -1161,6 +1117,8 @@ function SchedulerPageBody() {
       />
 
       <BackfillDialog
+        key={selectedAppTask?.id}
+        previewBackfill={previewBackfill}
         open={showBackfillDialog}
         onOpenChange={setShowBackfillDialog}
         task={selectedAppTask ?? null}
@@ -1179,9 +1137,9 @@ function SchedulerPageBody() {
       />
 
       <RescheduleNextDialog
-        open={showRescheduleDialog}
-        onOpenChange={setShowRescheduleDialog}
-        task={selectedAppTask ?? null}
+        open={Boolean(reschedulingTask)}
+        onOpenChange={closeTaskDialog}
+        task={reschedulingTask ?? null}
         onReschedule={handleRescheduleNextOccurrence}
       />
 

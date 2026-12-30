@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 
 jest.mock("./sections/kind-facts-section", () => ({
   kindHasFacts: (item: { kind: string }) => item.kind !== "app",
@@ -7,8 +7,22 @@ jest.mock("./sections/kind-facts-section", () => ({
   ),
 }))
 jest.mock("../task-process-panel", () => ({
-  TaskProcessPanel: ({ taskId }: { taskId: string }) => (
-    <div data-testid="process-panel">{taskId}</div>
+  TaskProcessPanel: ({
+    taskId,
+    createdAt,
+    processRevision,
+  }: {
+    taskId: string
+    createdAt: Date
+    processRevision?: string
+  }) => (
+    <div
+      data-testid="process-panel"
+      data-created-at={createdAt.toISOString()}
+      data-revision={processRevision}
+    >
+      {taskId}
+    </div>
   ),
 }))
 jest.mock("../task-workspace-move", () => ({
@@ -75,6 +89,15 @@ function props(over: Partial<ItemDetailProps> = {}): ItemDetailProps {
 }
 
 describe("ItemDetail", () => {
+  it("allows the runs section to retry the selected task's unavailable history", () => {
+    const onRetryRuns = jest.fn()
+    render(<ItemDetail {...props({ runsError: "history", onRetryRuns })} />)
+    const runs = within(screen.getByTestId("console-section-runs"))
+    expect(runs.getByRole("alert")).toBeInTheDocument()
+    fireEvent.click(runs.getByRole("button", { name: "Try again" }))
+    expect(onRetryRuns).toHaveBeenCalledTimes(1)
+  })
+
   it("asks for a selection when there is none", () => {
     render(<ItemDetail {...props({ item: null })} />)
     expect(screen.getByTestId("item-detail-empty")).toBeInTheDocument()
@@ -104,11 +127,17 @@ describe("ItemDetail", () => {
     const upstream = task({ id: "up", name: "Upstream" })
     const chained = task({
       type: "background-command",
+      processRevision: "reviewed-owner",
       trigger: { type: "cron", cronExpression: "* * * * *", dependsOn: ["up"] },
     })
     const p = props({ task: chained, allTasks: [chained, upstream] })
     render(<ItemDetail {...p} />)
     expect(screen.getByTestId("process-panel")).toHaveTextContent("t1")
+    expect(screen.getByTestId("process-panel")).toHaveAttribute("data-revision", "reviewed-owner")
+    expect(screen.getByTestId("process-panel")).toHaveAttribute(
+      "data-created-at",
+      chained.createdAt.toISOString()
+    )
     screen.getByTestId("dependency-graph").click()
     expect(p.onSelectItem).toHaveBeenCalledWith("app:up")
   })

@@ -33,7 +33,7 @@ describe("daemon-bridge (web mode)", () => {
 
   it("armTask / disarmTask resolve without invoking", async () => {
     await expect(armTask("task_1", 123)).resolves.toBeUndefined()
-    await expect(disarmTask("task_1")).resolves.toBeUndefined()
+    await expect(disarmTask("task_1", 0)).resolves.toBeUndefined()
     expect(invokeMock).not.toHaveBeenCalled()
   })
 
@@ -49,15 +49,29 @@ describe("daemon-bridge (Tauri mode)", () => {
   beforeEach(() => mockedIsTauri.mockReturnValue(true))
 
   it("armTask invokes scheduler_arm_task with the camelCase input shape", async () => {
-    await armTask("task_1", 1700000000000)
+    invokeMock.mockResolvedValueOnce(0)
+    await expect(armTask("task_1", 1700000000000)).resolves.toBe(0)
     expect(invokeMock).toHaveBeenCalledWith("scheduler_arm_task", {
       input: { taskId: "task_1", fireAtMs: 1700000000000 },
     })
   })
 
-  it("disarmTask invokes scheduler_disarm_task with the task id", async () => {
-    await disarmTask("task_1")
-    expect(invokeMock).toHaveBeenCalledWith("scheduler_disarm_task", { taskId: "task_1" })
+  it.each([null, undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, "0"])(
+    "rejects an invalid native alarm acknowledgement %p",
+    async (ack) => {
+      invokeMock.mockResolvedValueOnce(ack)
+      await expect(armTask("task_1", 1700000000000)).rejects.toMatchObject({
+        code: "TIMING_DRIVER_FAILED",
+      })
+    }
+  )
+
+  it("disarmTask invokes scheduler_disarm_task with the generation the arm returned", async () => {
+    await disarmTask("task_1", 3)
+    expect(invokeMock).toHaveBeenCalledWith("scheduler_disarm_task", {
+      taskId: "task_1",
+      generation: 3,
+    })
   })
 
   it("listenTaskDue subscribes to scheduler:task-due and forwards the payload", async () => {
@@ -65,13 +79,15 @@ describe("daemon-bridge (Tauri mode)", () => {
     const unsub = jest.fn()
     listenMock.mockImplementation(async (_event: string, cb: (e: unknown) => void) => {
       // Simulate the daemon firing.
-      cb({ payload: { taskId: "task_1", firedAtMs: 42, scheduledForMs: 40 } })
+      cb({ payload: { taskId: "task_1", generation: 5, firedAtMs: 42, scheduledForMs: 40 } })
       return unsub
     })
 
     const stop = await listenTaskDue((e) => received.push(e))
     expect(listenMock).toHaveBeenCalledWith("scheduler:task-due", expect.any(Function))
-    expect(received).toEqual([{ taskId: "task_1", firedAtMs: 42, scheduledForMs: 40 }])
+    expect(received).toEqual([
+      { taskId: "task_1", generation: 5, firedAtMs: 42, scheduledForMs: 40 },
+    ])
     expect(unsub).not.toHaveBeenCalled()
     stop()
     expect(unsub).toHaveBeenCalledTimes(1)

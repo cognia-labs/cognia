@@ -11,24 +11,15 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import {
   describeSchedulerTargetHost,
+  pairedSchedulerHostIdentity,
   getEffectiveSchedulerHostTarget,
   isPairedSchedulerHostAvailable,
   setPreferredSchedulerHostTarget,
-  subscribeSchedulerHostTarget,
+  subscribeSchedulerManagement,
   type SchedulerHostTarget,
 } from "@/lib/scheduler/scheduler-host-target"
-import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { SchedulerHostDescriptor } from "@/lib/scheduler/host-support"
 import { describeLocalSchedulerHost } from "@/lib/scheduler/host-support"
-
-function subscribe(listener: () => void): () => void {
-  const a = subscribeSchedulerHostTarget(listener)
-  const b = subscribeActiveRemoteTransport(() => listener())
-  return () => {
-    a()
-    b()
-  }
-}
 
 export interface SchedulerHostTargetState {
   target: SchedulerHostTarget
@@ -38,12 +29,12 @@ export interface SchedulerHostTargetState {
 
 export function useSchedulerHostTarget(): SchedulerHostTargetState {
   const target = useSyncExternalStore(
-    subscribe,
+    subscribeSchedulerManagement,
     getEffectiveSchedulerHostTarget,
     () => "local" as SchedulerHostTarget
   )
   const pairedAvailable = useSyncExternalStore(
-    subscribe,
+    subscribeSchedulerManagement,
     isPairedSchedulerHostAvailable,
     () => false
   )
@@ -53,19 +44,36 @@ export function useSchedulerHostTarget(): SchedulerHostTargetState {
   return { target, pairedAvailable, setTarget }
 }
 
+const localIdentity = () => undefined
+
 /** Platform + capabilities of the host whose schedule is being managed. */
-export function useSchedulerTargetHost(target?: SchedulerHostTarget): SchedulerHostDescriptor {
+export function useSchedulerTargetHost(target?: SchedulerHostTarget) {
   const { target: effective } = useSchedulerHostTarget()
-  const resolvedTarget = target ?? effective
-  const [host, setHost] = useState<SchedulerHostDescriptor>(() => describeLocalSchedulerHost())
+  const paired = (target ?? effective) === "paired"
+  const identity = useSyncExternalStore(
+    subscribeSchedulerManagement,
+    paired ? pairedSchedulerHostIdentity : localIdentity,
+    localIdentity
+  )
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => setAttempt((value) => value + 1), [])
+  const [snapshot, setSnapshot] = useState<{
+    identity: typeof identity
+    attempt: number
+    host: SchedulerHostDescriptor | null
+  }>()
   useEffect(() => {
-    let cancelled = false
-    void describeSchedulerTargetHost(resolvedTarget).then((descriptor) => {
-      if (!cancelled) setHost(descriptor)
-    })
-    return () => {
-      cancelled = true
+    if (!paired) return
+    let active = true
+    const publish = (host: SchedulerHostDescriptor | null) => {
+      if (active) setSnapshot({ identity, attempt, host })
     }
-  }, [resolvedTarget])
-  return host
+    void describeSchedulerTargetHost("paired").then(publish, () => publish(null))
+    return () => {
+      active = false
+    }
+  }, [paired, identity, attempt])
+  if (!paired) return { host: describeLocalSchedulerHost(), loading: false, retry }
+  const current = snapshot && snapshot.identity === identity && snapshot.attempt === attempt
+  return { host: current ? snapshot.host : null, loading: !current, retry }
 }

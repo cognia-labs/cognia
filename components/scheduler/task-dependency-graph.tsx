@@ -16,6 +16,7 @@ import { useTranslations } from "next-intl"
 import { motion, useReducedMotion } from "motion/react"
 import { AlertTriangle } from "lucide-react"
 
+import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import type { DependencyGraph } from "@cognia/plugin-contract/types/scheduler/dependency"
 import { graphNodeVariants, listContainerVariants, staticIf } from "./scheduler-motion"
@@ -38,6 +39,7 @@ interface Placed {
   id: string
   name: string
   inCycle: boolean
+  blockedByCycle?: boolean
   x: number
   y: number
 }
@@ -149,31 +151,63 @@ export function TaskDependencyGraph({
                 type="button"
                 variants={graphNodeVariants}
                 onClick={() => onSelectTask(p.id)}
-                aria-label={t("nodeAria", { name: p.name })}
+                aria-label={t("nodeAria", {
+                  name: p.blockedByCycle ? `${p.name}, ${t("blockedByCycle")}` : p.name,
+                })}
                 data-testid={`dependency-node-${p.id}`}
                 style={{ left: p.x + PAD, top: p.y + PAD, width: NODE_W, height: NODE_H }}
                 className={cn(
                   "absolute flex items-center gap-2 rounded-lg border border-transparent bg-card shadow-(--card-shadow) px-2.5 text-left transition-colors hover:bg-accent",
                   p.inCycle
                     ? "border-red-500/60"
-                    : isFocus
-                      ? "border-primary ring-1 ring-primary/40"
-                      : "border-border/70"
+                    : p.blockedByCycle
+                      ? "border-amber-500/70"
+                      : isFocus
+                        ? "border-primary ring-1 ring-primary/40"
+                        : "border-border/70"
                 )}
               >
                 <span
                   className={cn(
                     "h-2 w-2 shrink-0 rounded-full",
-                    p.inCycle ? "bg-red-500" : "bg-green-500"
+                    p.inCycle ? "bg-red-500" : p.blockedByCycle ? "bg-amber-500" : "bg-green-500"
                   )}
                   aria-hidden="true"
                 />
-                <span className="min-w-0 flex-1 truncate text-xs font-medium">{p.name}</span>
+                <span className="min-w-0 flex-1 text-xs font-medium">
+                  <span className="block truncate">{p.name}</span>
+                  {p.blockedByCycle && (
+                    <span className="block truncate text-[10px] text-amber-700 dark:text-amber-300">
+                      {t("blockedByCycle")}
+                    </span>
+                  )}
+                </span>
               </motion.button>
             )
           })}
         </motion.div>
       </div>
+      {graph.edges.some((edge) => edge.kinds?.length) && (
+        <ul aria-label={t("relationships")} className="space-y-1 text-xs">
+          {graph.edges.map((edge) =>
+            edge.kinds?.length ? (
+              <li
+                key={JSON.stringify([edge.from, edge.to])}
+                className="flex flex-wrap items-center gap-1"
+              >
+                <span>
+                  {posById.get(edge.from)?.name} → {posById.get(edge.to)?.name}
+                </span>
+                {edge.kinds.map((kind) => (
+                  <Badge variant="secondary" key={kind}>
+                    {t(`edge.${kind}`)}
+                  </Badge>
+                ))}
+              </li>
+            ) : null
+          )}
+        </ul>
+      )}
     </div>
   )
 }
@@ -201,6 +235,7 @@ function layout(graph: DependencyGraph): { placed: Placed[]; width: number; heig
         id: node.id,
         name: node.name,
         inCycle: node.inCycle,
+        blockedByCycle: node.blockedByCycle,
         x: level * (NODE_W + COL_GAP),
         y: yStart + row * (NODE_H + ROW_GAP),
       })

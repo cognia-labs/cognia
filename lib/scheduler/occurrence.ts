@@ -14,8 +14,13 @@
  * - {@link scheduledBotTickRecordId} keys a Bot's timed tick on its slot.
  */
 
+import { maxTime } from "date-fns/constants"
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { alignOccurrenceInstant } from "@/lib/workflow/runtime/trigger-idempotency"
-import type { TaskExecutionTriggerSource } from "@/types/scheduler"
+import type { TaskExecutionTriggerSource, TaskTrigger } from "@/types/scheduler"
+import { getPreviousCronTime } from "./cron-parser"
+import { advancePastExcludedDates } from "./runtime-policy"
 
 /**
  * The finest distinction an occurrence id can make: slot instants are aligned
@@ -26,52 +31,83 @@ import type { TaskExecutionTriggerSource } from "@/types/scheduler"
  */
 export const OCCURRENCE_RESOLUTION_MS = 1_000
 
-/**
- * Trigger sources that fire a slot on their own. A run-now, a backfill, a
- * retry or an event is a start somebody asked for, and two of them are two
- * runs.
- */
+export function overrideThroughMs(runAt: number, replacesSlot?: number): number {
+  const lastMs = Math.min(maxTime, alignOccurrenceInstant(runAt) + OCCURRENCE_RESOLUTION_MS - 1)
+  return Math.max(lastMs, replacesSlot ?? runAt)
+}
+
 const SLOT_FIRE_SOURCES: ReadonlySet<TaskExecutionTriggerSource> = new Set(["schedule", "catch-up"])
 
 /**
- * The execution id of an automatic fire of a slot, or `undefined` for a start
- * that is not one. The id holds only characters a file name can, because
- * task workspaces name directories after executions.
+ * Automatic fires share a run per slot. Forwarding and completion events
+ * from one execution share a run per downstream task, even across branches.
+ * Independent events, retries and manual starts keep their own identities.
+ * Workspace directory names require bounded, filename-safe IDs.
  */
 export function scheduledOccurrenceExecutionId(input: {
   taskId: string
   triggerSource: TaskExecutionTriggerSource
   scheduledFor?: Date
+  rootExecutionId?: string
 }): string | undefined {
+  if (
+    input.rootExecutionId &&
+    (input.triggerSource === "event" || input.triggerSource === "dependency")
+  ) {
+    const identity = JSON.stringify([input.rootExecutionId, input.taskId])
+    return `cause-${bytesToHex(sha256(utf8ToBytes(identity)))}`
+  }
   if (!SLOT_FIRE_SOURCES.has(input.triggerSource)) return undefined
   const slot = input.scheduledFor?.getTime()
   if (slot === undefined || !Number.isFinite(slot)) return undefined
   return `occ-${input.taskId}-${alignOccurrenceInstant(slot)}`
 }
 
-/** Longest walk through a schedule's slots before giving up. */
-const MAX_SLOT_STEPS = 100_000
-
 /**
- * The latest slot at or before `now`, walking forward from the task's
+ * The latest slot at or before `now`, anchored on the task's
  * persisted `nextRunAt`. `undefined` when no slot has elapsed (the wake came
  * early or the schedule has no slot due), so the caller decides what an
  * unanchored wake means.
  */
 export function latestElapsedSlot(input: {
+  intervalAnchorMs?: number
   nextRunAt: Date | undefined
   now: Date
-  next: (after: Date) => Date | undefined
+  trigger: TaskTrigger
 }): Date | undefined {
-  let slot = input.nextRunAt
-  if (!slot || slot.getTime() > input.now.getTime()) return undefined
-  for (let step = 0; step < MAX_SLOT_STEPS; step += 1) {
-    const following = input.next(slot)
-    if (!following || following.getTime() > input.now.getTime()) return slot
-    if (following.getTime() <= slot.getTime()) return slot
-    slot = following
+  const { nextRunAt: head, now, trigger } = input
+  if (!head || head > now || trigger.type === "event") return undefined
+  if (trigger.type === "once") return head
+  const moved = trigger.nextRunOverride
+  const override = moved?.runAt.getTime() === head.getTime() ? moved : undefined
+  const replaced = override?.replacesSlot
+  const replacedThrough = override
+    ? new Date(overrideThroughMs(head.getTime(), replaced?.getTime()))
+    : head
+  const latest = (until: Date): Date | undefined => {
+    if (until < head) return undefined
+    if (until <= replacedThrough) return head
+    if (trigger.type === "interval" && trigger.intervalMs && trigger.intervalMs > 0) {
+      const anchor =
+        replaced?.getTime() ?? (override ? input.intervalAnchorMs : undefined) ?? head.getTime()
+      const steps = Math.floor((until.getTime() - anchor) / trigger.intervalMs)
+      const slot = new Date(anchor + steps * trigger.intervalMs)
+      return slot > replacedThrough ? slot : head
+    }
+    if (trigger.type === "cron" && trigger.cronExpression) {
+      return (
+        getPreviousCronTime(
+          trigger.cronExpression,
+          until,
+          trigger.timezone,
+          "general",
+          replacedThrough
+        ) ?? head
+      )
+    }
+    return head
   }
-  return slot
+  return advancePastExcludedDates(latest(now), latest, trigger.excludedDates, trigger.timezone, -1)
 }
 
 /**

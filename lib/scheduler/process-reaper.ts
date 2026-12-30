@@ -21,8 +21,23 @@
  * a supervisor, a clock or a database.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type { BackgroundJobRecord } from "@/lib/jobs/background-jobs"
 import type { BackgroundCommandTaskPayload, ScheduledTask } from "@/types/scheduler"
+
+export function scheduledProcessOwner(
+  task: Pick<ScheduledTask, "id" | "createdAt" | "processRevision">,
+  databaseName: string
+): string {
+  const identity = JSON.stringify([
+    databaseName,
+    task.id,
+    task.createdAt.getTime(),
+    task.processRevision ?? null,
+  ])
+  return `schedule:${bytesToHex(sha256(utf8ToBytes(identity)))}`
+}
 
 /** A job that has outlived its task's limit, and by how much. */
 export interface OverrunJob {
@@ -55,8 +70,11 @@ export function taskRuntimeLimitMs(
 
 export interface SelectOverrunInput {
   jobs: readonly BackgroundJobRecord[]
-  /** The scheduled tasks that own them, by id. */
-  tasksById: ReadonlyMap<string, Pick<ScheduledTask, "id" | "name" | "type" | "payload">>
+  databaseName: string
+  tasks: readonly Pick<
+    ScheduledTask,
+    "id" | "createdAt" | "processRevision" | "name" | "type" | "payload"
+  >[]
   nowMs: number
 }
 
@@ -69,14 +87,18 @@ export interface SelectOverrunInput {
  * killing processes under a rule nobody set.
  */
 export function selectOverrunJobs(input: SelectOverrunInput): OverrunJob[] {
-  const { jobs, tasksById, nowMs } = input
+  const { jobs, tasks, databaseName, nowMs } = input
+  if (!jobs.some((job) => job.status === "running" && job.owner.kind === "scheduledTask")) return []
+  const tasksByOwner = new Map(
+    tasks.map((task) => [scheduledProcessOwner(task, databaseName), task])
+  )
   const overrun: OverrunJob[] = []
 
   for (const job of jobs) {
     if (job.status !== "running") continue
     if (job.owner.kind !== "scheduledTask") continue
 
-    const task = tasksById.get(job.owner.taskId)
+    const task = tasksByOwner.get(job.owner.taskId)
     if (!task) continue
 
     const limitMs = taskRuntimeLimitMs(task)

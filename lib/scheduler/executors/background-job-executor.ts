@@ -9,7 +9,9 @@ import {
   registerScheduledBackgroundMonitor,
   spawnScheduledBackgroundJob,
 } from "@/lib/jobs/background-jobs"
+import { activeDatabaseName } from "@/lib/db/schema"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
+import { scheduledProcessOwner } from "../process-reaper"
 
 type ExecutionResult = TaskExecutorResult
 
@@ -37,7 +39,7 @@ export async function executeBackgroundCommandTask(
 
   try {
     const job = await spawnScheduledBackgroundJob({
-      taskId: task.id,
+      taskId: scheduledProcessOwner(task, activeDatabaseName()),
       command: payload.command,
       cwd: payload.cwd,
       label: payload.label ?? task.name,
@@ -79,7 +81,7 @@ export async function executeMonitorTask(
 
   try {
     const monitor = await registerScheduledBackgroundMonitor({
-      taskId: task.id,
+      taskId: scheduledProcessOwner(task, activeDatabaseName()),
       condition: payload.condition,
       expiresAtMs: expiryMillis(payload.expiresAt),
       label: payload.label ?? task.name,

@@ -12,8 +12,10 @@
 export const SCHEDULER_STOPPED_REASON = "scheduler-stopped"
 
 export interface FollowedRunHost {
-  /** The run an earlier process followed for this execution: wait for it, admit nothing. */
+  /** A restored run or the current admission's reservation. A stop leaves that run to the next owner. */
   readonly runId?: string
+  /** Write the follow in the run's admission transaction. Call follow only after commit. */
+  reserve?: (runId: string) => Promise<void>
   /**
    * Record that this execution's outcome is that of `runId`. True once a
    * restarted scheduler will find the record and wait for the run again, and

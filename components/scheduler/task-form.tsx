@@ -4,7 +4,8 @@
  * TaskForm - Create or edit a scheduled task
  */
 
-import { useReducer, useCallback, useMemo } from "react"
+import { isMachineMaintenanceTask } from "@/lib/placement/machine-bound"
+import { useReducer, useCallback, useId, useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { Clock, Calendar, Zap, Bell, Settings, ChevronDown, ChevronUp } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -25,6 +26,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { cn } from "@/lib/utils"
 import {
   type CreateScheduledTaskInput,
+  type UpdateScheduledTaskInput,
   type ScheduledTask,
   type ScheduledTaskType,
   type TaskMissedRunPolicy,
@@ -37,6 +39,7 @@ import {
   DEFAULT_EXECUTION_CONFIG,
 } from "@/types/scheduler"
 import { defaultMaxRetries } from "@/lib/scheduler/retry-policy"
+import { OCCURRENCE_RESOLUTION_MS } from "@/lib/scheduler/occurrence"
 import { normalizeExcludedDates, resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import {
@@ -48,7 +51,12 @@ import {
   isCardAuthoredTaskType,
   type SchedulerHostDescriptor,
 } from "@/lib/scheduler/host-support"
-import { useSchedulerTargetHost } from "@/hooks/scheduler/use-scheduler-host-target"
+import { useLiveQuery } from "dexie-react-hooks"
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  useSchedulerTargetHost,
+  useSchedulerHostTarget,
+} from "@/hooks/scheduler/use-scheduler-host-target"
 import {
   ChatPayloadEditor,
   ExternalAgentPayloadEditor,
@@ -107,10 +115,35 @@ import {
   TASK_TEMPLATES,
   TEMPLATE_CATEGORIES,
   type TaskTemplate,
+  HEALTH_CHECK_SCRIPT,
+  healthCheckPayload,
 } from "@/lib/scheduler/task-templates"
 
-interface TaskFormProps {
-  initialValues?: Partial<CreateScheduledTaskInput>
+import {
+  buildTaskEditPatch,
+  applyTaskEdit,
+  previewTaskTiming,
+  sameTaskTrigger,
+  readLocalInstant,
+  toLocalDateInput,
+  toLocalTimeInput,
+} from "@/lib/scheduler/task-edit"
+
+type TaskFormProps = (
+  | {
+      editing: true
+      onSubmit: (input: UpdateScheduledTaskInput) => Promise<void>
+    }
+  | {
+      editing?: false
+      onSubmit: (input: CreateScheduledTaskInput) => Promise<void>
+    }
+) & {
+  initialValues?: Partial<
+    CreateScheduledTaskInput &
+      Pick<ScheduledTask, "nextRunAt" | "createdAt" | "intervalAnchorMs" | "runCount">
+  >
+  createPlacement?: React.ReactNode
   /**
    * Settings → Scheduled Tasks → Defaults → "Default timezone". Used only when
    * `initialValues` names none, which is the blank-create case: a blank sheet
@@ -118,7 +151,6 @@ interface TaskFormProps {
    * so it arrives as its own prop rather than as a synthesised half-trigger.
    */
   defaultTimezone?: string
-  onSubmit: (input: CreateScheduledTaskInput) => Promise<void>
   onCancel: () => void
   isSubmitting?: boolean
   existingTasks?: ScheduledTask[]
@@ -205,19 +237,6 @@ const STOP_CONDITION_MODE_KEYS: Record<StopConditionModeOption, string> = {
   "output-matches": "outputMatches",
   "output-changed": "outputChanged",
   "on-success": "onSuccess",
-}
-
-function toLocalDateInput(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
-}
-
-function toLocalTimeInput(date: Date): string {
-  const h = String(date.getHours()).padStart(2, "0")
-  const min = String(date.getMinutes()).padStart(2, "0")
-  return `${h}:${min}`
 }
 
 /** Chip-style multi-select over existing tasks (used by the forward chains). */
@@ -308,6 +327,8 @@ interface TaskFormState {
   name: string
   description: string
   taskType: ScheduledTaskType
+  healthUrl: string | null
+  approvedCleanupCount: number | null
   triggerType: TaskTriggerType
   cronExpression: string
   cronPreset: string
@@ -499,17 +520,26 @@ function createInitialState(
 ): TaskFormState {
   const initialType: ScheduledTaskType = initialValues?.type || "chat"
   const startInStructured = isStructuredEditableTaskType(initialType)
+  const payload = initialValues?.payload
+  const healthUrl =
+    initialType === "script" && payload && "code" in payload && payload.code === HEALTH_CHECK_SCRIPT
+      ? "args" in payload && Array.isArray(payload.args)
+        ? (payload.args[0] ?? "")
+        : ""
+      : null
   return {
     name: initialValues?.name || "",
     description: initialValues?.description || "",
     taskType: initialType,
+    healthUrl,
+    approvedCleanupCount: null,
     triggerType: initialValues?.trigger?.type || "cron",
     cronExpression: initialValues?.trigger?.cronExpression || "0 9 * * *",
     cronPreset: "",
     useCustomCron: false,
-    intervalMinutes: 60,
-    runAtDate: "",
-    runAtTime: "",
+    intervalMinutes: (initialValues?.trigger?.intervalMs ?? 3_600_000) / 60_000,
+    runAtDate: initialValues?.trigger?.runAt ? toLocalDateInput(initialValues.trigger.runAt) : "",
+    runAtTime: initialValues?.trigger?.runAt ? toLocalTimeInput(initialValues.trigger.runAt) : "",
     // Editing an event task used to reset this to blank.
     eventType: initialValues?.trigger?.eventType || "",
     timezone: initialValues?.trigger?.timezone || defaultTimezone || "UTC",
@@ -574,11 +604,9 @@ function createInitialState(
     maxRuns: initialValues?.config?.maxRuns ?? 0,
     pauseAfterConsecutiveFailures: initialValues?.config?.pauseAfterConsecutiveFailures ?? 0,
     catchupWindowMinutes: initialValues?.config?.catchupWindowMs
-      ? Math.round(initialValues.config.catchupWindowMs / 60_000)
+      ? initialValues.config.catchupWindowMs / 60_000
       : 0,
-    jitterSeconds: initialValues?.trigger?.jitterMs
-      ? Math.round(initialValues.trigger.jitterMs / 1_000)
-      : 0,
+    jitterSeconds: initialValues?.trigger?.jitterMs ? initialValues.trigger.jitterMs / 1_000 : 0,
     excludedDates: normalizeExcludedDates(initialValues?.trigger?.excludedDates) ?? [],
     excludedDateInput: "",
     stopConditionMode: initialValues?.config?.stopCondition?.mode ?? "none",
@@ -601,6 +629,132 @@ function createInitialState(
   }
 }
 
+function taskFormSchedule(
+  f: Pick<
+    TaskFormState,
+    | "triggerType"
+    | "timezone"
+    | "cronExpression"
+    | "intervalMinutes"
+    | "excludedDates"
+    | "dependsOn"
+    | "jitterSeconds"
+    | "runAtDate"
+    | "runAtTime"
+    | "eventType"
+    | "endAtDate"
+    | "endAtTime"
+  >,
+  initialValues?: Partial<CreateScheduledTaskInput>
+) {
+  const trigger: TaskTrigger = {
+    type: f.triggerType,
+    timezone: f.timezone,
+    ...(f.dependsOn.length > 0 ? { dependsOn: f.dependsOn } : {}),
+    jitterMs:
+      (f.triggerType === "cron" || f.triggerType === "interval") && f.jitterSeconds > 0
+        ? f.jitterSeconds * 1_000
+        : undefined,
+    excludedDates:
+      (f.triggerType === "cron" || f.triggerType === "interval") && f.excludedDates.length > 0
+        ? f.excludedDates
+        : undefined,
+  }
+
+  switch (f.triggerType) {
+    case "cron":
+      trigger.cronExpression = f.cronExpression
+      break
+    case "interval":
+      trigger.intervalMs = Math.round(f.intervalMinutes * 60_000)
+      break
+    case "event":
+      trigger.eventType = f.eventType
+      break
+    case "once":
+      if (f.runAtDate && f.runAtTime)
+        trigger.runAt = readLocalInstant(f.runAtDate, f.runAtTime, initialValues?.trigger?.runAt)
+      break
+  }
+  const endAt =
+    f.triggerType === "cron" || f.triggerType === "interval"
+      ? f.endAtDate
+        ? readLocalInstant(f.endAtDate, f.endAtTime || "23:59", initialValues?.endAt)
+        : undefined
+      : initialValues?.endAt
+  return { trigger, endAt }
+}
+
+function taskFormInput(
+  f: TaskFormState,
+  payload: CreateScheduledTaskInput["payload"],
+  initialValues?: Partial<CreateScheduledTaskInput>
+): CreateScheduledTaskInput {
+  const { trigger, endAt } = taskFormSchedule(f, initialValues)
+  return {
+    name: f.name.trim(),
+    description: f.description.trim() || undefined,
+    type: f.taskType,
+    trigger,
+    payload,
+    config: {
+      timeout: f.taskTimeout,
+      maxRetries: f.maxRetries ?? defaultMaxRetries(f.taskType),
+      retryDelay: f.retryDelay,
+      maxRetryDelay: f.maxRetryDelay > 0 ? f.maxRetryDelay : undefined,
+      missedRunPolicy: f.missedRunPolicy,
+      runMissedOnStartup: f.missedRunPolicy !== "skip",
+      maxMissedRuns: Math.max(0, f.maxMissedRuns),
+      overlapPolicy: f.overlapPolicy,
+      // Mirror the legacy boolean for older readers of persisted configs.
+      allowConcurrent: f.overlapPolicy === "allow",
+      // Explicit undefined so edit-mode merges clear previously-set limits.
+      maxQueueSize: f.overlapPolicy === "queue-all" ? Math.max(1, f.maxQueueSize) : undefined,
+      maxRuns: f.maxRuns > 0 ? f.maxRuns : undefined,
+      pauseAfterConsecutiveFailures:
+        f.pauseAfterConsecutiveFailures > 0 ? f.pauseAfterConsecutiveFailures : undefined,
+      catchupWindowMs: f.catchupWindowMinutes > 0 ? f.catchupWindowMinutes * 60_000 : undefined,
+      stopCondition:
+        f.stopConditionMode !== "none"
+          ? {
+              mode: f.stopConditionMode,
+              ...(f.stopConditionMode === "output-matches"
+                ? { pattern: f.stopConditionPattern.trim() }
+                : {}),
+              ...(f.stopConditionMatchCount > 1
+                ? { matchCount: Math.max(1, f.stopConditionMatchCount) }
+                : {}),
+            }
+          : undefined,
+    },
+    notification: {
+      onStart: f.notifyOnStart,
+      onComplete: f.notifyOnComplete,
+      notifyOnlyOnChange: f.notifyOnlyOnChange,
+      onError: f.notifyOnError,
+      // Producers are executors that report mid-run — plugin handlers today
+      // (`PluginTaskContext.reportProgress`). Types with no reporter simply
+      // never raise the event; the switch is not a lie, it is unused.
+      onProgress: f.notifyOnProgress,
+      dueReminder: f.notifyDueReminder,
+      channels: f.notificationChannels,
+      // Only persisted when the channel is actually on and a key was typed;
+      // an empty key means "fall back to the global ops channel", which is
+      // expressed by the field's absence rather than by an empty string.
+      ...(f.notificationChannels.includes("webhook") && f.notificationWebhookUrl.trim()
+        ? { webhookUrl: f.notificationWebhookUrl.trim() }
+        : {}),
+      ...(f.notificationChannels.includes("im") && f.notificationImConversationKey.trim()
+        ? { imTarget: { conversationKey: f.notificationImConversationKey.trim() } }
+        : {}),
+    },
+    tags: f.tags,
+    ...(endAt ? { endAt } : {}),
+    ...(f.onSuccessTaskIds.length > 0 ? { onSuccessTaskIds: f.onSuccessTaskIds } : {}),
+    ...(f.onFailureTaskIds.length > 0 ? { onFailureTaskIds: f.onFailureTaskIds } : {}),
+  }
+}
+
 /** The built-in event types the form offers; the copy lives under `eventTypePresets`. */
 export const EVENT_TYPE_PRESETS = [
   "session:created",
@@ -615,10 +769,13 @@ export const EVENT_TYPE_PRESETS = [
   "sync:failed",
 ] as const
 const EVENT_TYPE_CUSTOM = "custom"
+const MIN_INTERVAL_MINUTES = OCCURRENCE_RESOLUTION_MS / 60_000
 
 export function TaskForm({
-  initialValues,
-  defaultTimezone,
+  editing,
+  createPlacement,
+  initialValues: seedValues,
+  defaultTimezone: seedTimezone,
   onSubmit,
   onCancel,
   isSubmitting,
@@ -626,48 +783,56 @@ export function TaskForm({
   hostForTesting,
 }: TaskFormProps) {
   const t = useTranslations("scheduler")
+  const scheduleId = useId()
   const tCron = useTranslations("scheduler.cronDescribe")
   // Reuses the settings section's channel labels + webhook copy so the two
   // surfaces cannot drift into naming the same channel differently.
   const tChannel = useTranslations("scheduler.settings.defaults.notification")
   const locale = useLocale()
   const isZh = locale.startsWith("zh")
-  const [f, updateForm] = useReducer(formReducer, { initialValues, defaultTimezone }, (init) =>
-    createInitialState(init.initialValues, init.defaultTimezone)
-  )
-  // The trigger as the form currently describes it, for the next-runs preview.
-  // Same shapes the submit handler builds; `null` while a field is unusable so
-  // the preview stays quiet instead of repeating the field's own error.
-  const previewTrigger = useMemo<TaskTrigger | null>(() => {
-    const excludedDates = f.excludedDates.length > 0 ? f.excludedDates : undefined
-    switch (f.triggerType) {
-      case "cron":
-        return f.cronError
-          ? null
-          : {
-              type: "cron",
-              cronExpression: f.cronExpression,
-              timezone: f.timezone,
-              ...(excludedDates ? { excludedDates } : {}),
-            }
-      case "interval":
-        return f.intervalMinutes > 0
-          ? {
-              type: "interval",
-              intervalMs: f.intervalMinutes * 60 * 1000,
-              timezone: f.timezone,
-              ...(excludedDates ? { excludedDates } : {}),
-            }
-          : null
-      case "once": {
-        if (!f.runAtDate || !f.runAtTime) return null
-        const runAt = new Date(`${f.runAtDate}T${f.runAtTime}`)
-        return Number.isNaN(runAt.getTime()) ? null : { type: "once", runAt }
-      }
-      case "event":
-        return { type: "event", eventType: f.eventType }
-      default:
-        return null
+  const [baseline] = useState(() => ({
+    initialValues: seedValues,
+    defaultTimezone: seedTimezone,
+    initialForm: createInitialState(seedValues, seedTimezone),
+  }))
+  const { initialValues, defaultTimezone, initialForm } = baseline
+  const [f, updateForm] = useReducer(formReducer, initialForm)
+  const runPreview = useMemo(() => {
+    const { trigger, endAt } = taskFormSchedule(
+      {
+        triggerType: f.triggerType,
+        cronExpression: f.cronExpression,
+        timezone: f.timezone,
+        intervalMinutes: f.intervalMinutes,
+        excludedDates: f.excludedDates,
+        dependsOn: f.dependsOn,
+        jitterSeconds: f.jitterSeconds,
+        runAtDate: f.runAtDate,
+        runAtTime: f.runAtTime,
+        eventType: f.eventType,
+        endAtDate: f.endAtDate,
+        endAtTime: f.endAtTime,
+      },
+      initialValues
+    )
+    if (
+      (trigger.type === "cron" && f.cronError) ||
+      (trigger.type === "interval" && !(f.intervalMinutes >= MIN_INTERVAL_MINUTES)) ||
+      (trigger.type === "once" && (!trigger.runAt || Number.isNaN(trigger.runAt.getTime())))
+    )
+      return { trigger: null }
+    const original = editing ? initialValues : undefined
+    let proposed = trigger
+    if (original?.trigger) {
+      const initial = taskFormSchedule(initialForm, original).trigger
+      if (sameTaskTrigger(initial, trigger)) proposed = original.trigger
+      else if (!original.trigger.timezone && trigger.timezone === initial.timezone)
+        delete trigger.timezone
+    }
+    return {
+      ...previewTaskTiming(original, proposed, "patch"),
+      endAt,
+      config: { maxRuns: f.maxRuns },
     }
   }, [
     f.triggerType,
@@ -676,19 +841,42 @@ export function TaskForm({
     f.timezone,
     f.intervalMinutes,
     f.excludedDates,
+    f.dependsOn,
+    f.jitterSeconds,
     f.runAtDate,
     f.runAtTime,
     f.eventType,
+    f.endAtDate,
+    f.endAtTime,
+    f.maxRuns,
+    initialValues,
+    editing,
+    initialForm,
   ])
   // The host whose schedule is being edited (this device or the paired host):
   // task types the host cannot run are shown disabled with the reason —
   // never hidden (Working Rule 7).
-  const resolvedHost = useSchedulerTargetHost()
-  const host: SchedulerHostDescriptor = hostForTesting ?? resolvedHost
+  const { target } = useSchedulerHostTarget()
+  const resolvedHost = useSchedulerTargetHost(target)
+  const cleanup = f.taskType === "attachment-upload-cleanup"
+  const preview = useLiveQuery(async () => {
+    if (!cleanup || target !== "local") return null
+    const { previewAttachmentUploadCleanup } = await import("@/lib/db/session-attachment-uploads")
+    return previewAttachmentUploadCleanup().catch(() => null)
+  }, [cleanup, target])
+  const healthUrl = f.healthUrl?.trim()
+  const hasHealthTarget =
+    !!healthUrl &&
+    URL.canParse(healthUrl) &&
+    ["https:", "http:"].includes(new URL(healthUrl).protocol)
+  const templatePending = cleanup
+    ? target !== "local" || preview == null || f.approvedCleanupCount !== preview
+    : f.healthUrl !== null && !hasHealthTarget
+  const host = hostForTesting ?? resolvedHost.host
+  const supported = host && (editing || getTaskTypeHostSupport(f.taskType, host).supported)
 
   // Validation constants
   const MAX_NAME_LENGTH = 100
-  const MIN_INTERVAL_MINUTES = 1
   const MAX_PAYLOAD_SIZE = 64 * 1024 // 64KB
 
   // Validate cron expression
@@ -715,31 +903,55 @@ export function TaskForm({
   // just typed (still unsaved), so the test resolves the same two layers a real
   // delivery would instead of only reading persisted config.
   const imConversationKey = f.notificationImConversationKey
+  const webhookUrl = f.notificationWebhookUrl.trim()
   const handleTestNotification = useCallback(
     async (channel: NotificationChannel) => {
-      updateForm({ isTestingNotification: true, notificationTestResult: null })
-      try {
-        const result = await testNotificationChannel(channel, undefined, imConversationKey)
-        updateForm({
-          notificationTestResult: {
-            channel,
-            success: result.success,
-            error: result.reason ? t(`delivery.reasons.${result.reason}`) : result.error,
-          },
-          isTestingNotification: false,
-        })
-      } catch (err) {
+      if (
+        channel === "webhook" &&
+        (!URL.canParse(webhookUrl) || !["http:", "https:"].includes(new URL(webhookUrl).protocol))
+      ) {
         updateForm({
           notificationTestResult: {
             channel,
             success: false,
-            error: err instanceof Error ? err.message : "Test failed",
+            error: webhookUrl ? t("testWebhookInvalid") : t("delivery.reasons.webhook-url-missing"),
+          },
+        })
+        return
+      }
+      updateForm({ isTestingNotification: true, notificationTestResult: null })
+      const fallback =
+        channel === "webhook" ? t("delivery.reasons.webhook-failed") : t("testFailed")
+      try {
+        const result = await testNotificationChannel(
+          channel,
+          channel === "webhook" ? webhookUrl : undefined,
+          imConversationKey
+        )
+        updateForm({
+          notificationTestResult: {
+            channel,
+            success: result.success,
+            error: result.success
+              ? undefined
+              : result.reason && t.has(`delivery.reasons.${result.reason}`)
+                ? t(`delivery.reasons.${result.reason}`)
+                : fallback,
+          },
+          isTestingNotification: false,
+        })
+      } catch {
+        updateForm({
+          notificationTestResult: {
+            channel,
+            success: false,
+            error: fallback,
           },
           isTestingNotification: false,
         })
       }
     },
-    [imConversationKey, t]
+    [imConversationKey, webhookUrl, t]
   )
 
   // ---- Payload editor mode + task-type change -----------------------------
@@ -797,6 +1009,8 @@ export function TaskForm({
       const willBeStructured = isStructuredEditableTaskType(next)
       const updates: Partial<TaskFormState> = {
         taskType: next,
+        healthUrl: null,
+        approvedCleanupCount: null,
         payloadFieldErrors: {},
         payloadError: null,
       }
@@ -844,80 +1058,18 @@ export function TaskForm({
     [f]
   )
 
-  // Apply task template to fill form
-  const applyTemplate = useCallback((template: TaskTemplate) => {
-    const input = template.getInput()
-    updateForm({
-      name: input.name,
-      description: input.description || "",
-      tags: input.tags ? [...input.tags] : [],
-      taskType: input.type,
-      triggerType: input.trigger.type,
-      cronExpression: input.trigger.cronExpression || "0 9 * * *",
-      timezone: input.trigger.timezone || "UTC",
-      intervalMinutes: input.trigger.intervalMs ? input.trigger.intervalMs / 60000 : 60,
-      payloadJson: input.payload ? JSON.stringify(input.payload, null, 2) : "{}",
-      chatLikeDraft: isChatLikeTaskType(input.type)
-        ? payloadToChatLikeDraft(input.type, input.payload)
-        : { ...EMPTY_CHAT_LIKE_DRAFT },
-      externalAgentDraft:
-        input.type === "external-agent"
-          ? payloadToExternalAgentDraft(input.payload)
-          : { ...EMPTY_EXTERNAL_AGENT_DRAFT },
-      agentTeamDraft:
-        input.type === "agent-team"
-          ? payloadToAgentTeamDraft(input.payload)
-          : { ...EMPTY_AGENT_TEAM_DRAFT },
-      goalDraft:
-        input.type === "goal" ? payloadToGoalDraft(input.payload) : { ...EMPTY_GOAL_DRAFT },
-      planDraft:
-        input.type === "plan" ? payloadToPlanDraft(input.payload) : { ...EMPTY_PLAN_DRAFT },
-      workflowDraft:
-        input.type === "workflow"
-          ? payloadToWorkflowDraft(input.payload)
-          : { ...EMPTY_WORKFLOW_DRAFT },
-      imPushDraft:
-        input.type === "im-push" ? payloadToImPushDraft(input.payload) : { ...EMPTY_IM_PUSH_DRAFT },
-      backgroundCommandDraft:
-        input.type === "background-command"
-          ? payloadToBackgroundCommandDraft(input.payload)
-          : { ...EMPTY_BACKGROUND_COMMAND_DRAFT },
-      payloadEditorMode: isStructuredEditableTaskType(input.type) ? "structured" : "json",
-      payloadFieldErrors: {},
-      notifyOnStart: input.notification?.onStart ?? false,
-      notifyOnComplete: input.notification?.onComplete ?? true,
-      notifyOnlyOnChange: input.notification?.notifyOnlyOnChange ?? false,
-      notifyOnError: input.notification?.onError ?? true,
-      notifyOnProgress: input.notification?.onProgress ?? false,
-      notifyDueReminder: input.notification?.dueReminder ?? true,
-      notificationChannels: input.notification?.channels || ["toast"],
-      notificationImConversationKey: input.notification?.imTarget?.conversationKey ?? "",
-      notificationWebhookUrl: input.notification?.webhookUrl ?? "",
-      taskTimeout: input.config?.timeout ?? DEFAULT_EXECUTION_CONFIG.timeout,
-      maxRetries: input.config?.maxRetries,
-      retryDelay: input.config?.retryDelay ?? DEFAULT_EXECUTION_CONFIG.retryDelay,
-      maxRetryDelay:
-        input.config?.maxRetryDelay ?? DEFAULT_EXECUTION_CONFIG.maxRetryDelay ?? 60_000,
-      missedRunPolicy: resolveMissedRunPolicy({
-        missedRunPolicy: input.config?.missedRunPolicy,
-        runMissedOnStartup:
-          input.config?.runMissedOnStartup ?? DEFAULT_EXECUTION_CONFIG.runMissedOnStartup,
-      }),
-      maxMissedRuns: input.config?.maxMissedRuns ?? DEFAULT_EXECUTION_CONFIG.maxMissedRuns ?? 1,
-      overlapPolicy:
-        input.config?.overlapPolicy ?? (input.config?.allowConcurrent ? "allow" : "skip"),
-      excludedDates: normalizeExcludedDates(input.trigger.excludedDates) ?? [],
-      excludedDateInput: "",
-      stopConditionMode: input.config?.stopCondition?.mode ?? "none",
-      stopConditionPattern: input.config?.stopCondition?.pattern ?? "",
-      stopConditionMatchCount: input.config?.stopCondition?.matchCount ?? 1,
-      stopConditionError: null,
-      nameError: null,
-      cronError: null,
-      payloadError: null,
-      triggerError: null,
-    })
-  }, [])
+  const applyTemplate = useCallback(
+    (template: TaskTemplate) => {
+      const input = template.getInput()
+      updateForm(
+        createInitialState(
+          isZh ? { ...input, name: template.nameZh, description: template.descriptionZh } : input,
+          defaultTimezone
+        )
+      )
+    },
+    [defaultTimezone, isZh]
+  )
 
   // Handle cron preset selection
   const handlePresetSelect = useCallback((presetId: string) => {
@@ -961,7 +1113,9 @@ export function TaskForm({
     // the existing free-form JSON behaviour.
     let payload: Record<string, unknown> = {}
     let payloadFieldErrors: Record<string, string> | undefined
-    if (f.payloadEditorMode === "structured" && isStructuredEditableTaskType(f.taskType)) {
+    if (cleanup) payload = {}
+    else if (healthUrl) payload = healthCheckPayload(healthUrl)
+    else if (f.payloadEditorMode === "structured" && isStructuredEditableTaskType(f.taskType)) {
       try {
         payload = buildStructuredPayload(f)
         const serialized = JSON.stringify(payload)
@@ -1001,35 +1155,23 @@ export function TaskForm({
       ;(errors as Partial<TaskFormState>).payloadFieldErrors = {}
     }
 
-    const trigger: CreateScheduledTaskInput["trigger"] = {
-      type: f.triggerType,
-      timezone: f.timezone,
-      ...(f.dependsOn.length > 0 ? { dependsOn: f.dependsOn } : {}),
-      // Explicit undefined so edit-mode merges clear a previously-set jitter.
-      jitterMs:
-        (f.triggerType === "cron" || f.triggerType === "interval") && f.jitterSeconds > 0
-          ? f.jitterSeconds * 1_000
-          : undefined,
-      excludedDates:
-        (f.triggerType === "cron" || f.triggerType === "interval") && f.excludedDates.length > 0
-          ? f.excludedDates
-          : undefined,
-    }
-
     if (f.stopConditionMode === "output-matches" && !f.stopConditionPattern.trim()) {
       errors.stopConditionError = t("monitoring.patternRequired")
       hasErrors = true
     }
 
-    // Lifecycle end bound (recurring triggers only)
-    let endAt: Date | undefined
-    if ((f.triggerType === "cron" || f.triggerType === "interval") && f.endAtDate) {
-      endAt = new Date(`${f.endAtDate}T${f.endAtTime || "23:59"}`)
+    const input = taskFormInput(f, payload, initialValues)
+    const { endAt, trigger } = input
+    if (
+      (f.triggerType === "cron" || f.triggerType === "interval") &&
+      endAt &&
+      endAt !== initialValues?.endAt
+    ) {
       if (Number.isNaN(endAt.getTime())) {
-        errors.triggerError = t("lifecycle.endAtInvalid") || "Invalid end date"
+        errors.triggerError = t("lifecycle.endAtInvalid")
         hasErrors = true
       } else if (endAt <= new Date()) {
-        errors.triggerError = t("lifecycle.endAtInPast") || "End time must be in the future"
+        errors.triggerError = t("lifecycle.endAtInPast")
         hasErrors = true
       }
     }
@@ -1039,27 +1181,26 @@ export function TaskForm({
         if (f.cronError) {
           hasErrors = true
         }
-        trigger.cronExpression = f.cronExpression
         break
       case "interval":
         if (f.intervalMinutes < MIN_INTERVAL_MINUTES) {
-          errors.triggerError =
-            t("intervalTooShort") || `Interval must be at least ${MIN_INTERVAL_MINUTES} minute(s)`
+          errors.triggerError = t("intervalTooShort")
           hasErrors = true
         }
-        trigger.intervalMs = f.intervalMinutes * 60 * 1000
         break
       case "once":
         if (!f.runAtDate || !f.runAtTime) {
           errors.triggerError = t("dateTimeRequired") || "Date and time are required"
           hasErrors = true
         } else {
-          const runAt = new Date(`${f.runAtDate}T${f.runAtTime}`)
-          if (runAt <= new Date()) {
+          if (
+            trigger.runAt &&
+            trigger.runAt <= new Date() &&
+            !(editing && trigger.runAt === initialValues?.trigger?.runAt)
+          ) {
             errors.triggerError = t("dateInPast") || "Scheduled time must be in the future"
             hasErrors = true
           }
-          trigger.runAt = runAt
         }
         break
       case "event":
@@ -1067,83 +1208,44 @@ export function TaskForm({
           errors.triggerError = t("eventTypeRequired") || "Event type is required"
           hasErrors = true
         }
-        trigger.eventType = f.eventType
         break
     }
 
     updateForm(errors)
     if (hasErrors) return
 
-    const input: CreateScheduledTaskInput = {
-      name: trimmedName,
-      description: f.description.trim() || undefined,
-      type: f.taskType,
-      trigger,
-      payload,
-      config: {
-        timeout: f.taskTimeout,
-        maxRetries: f.maxRetries ?? defaultMaxRetries(f.taskType),
-        retryDelay: f.retryDelay,
-        maxRetryDelay: f.maxRetryDelay > 0 ? f.maxRetryDelay : undefined,
-        missedRunPolicy: f.missedRunPolicy,
-        runMissedOnStartup: f.missedRunPolicy !== "skip",
-        maxMissedRuns: Math.max(0, f.maxMissedRuns),
-        overlapPolicy: f.overlapPolicy,
-        // Mirror the legacy boolean for older readers of persisted configs.
-        allowConcurrent: f.overlapPolicy === "allow",
-        // Explicit undefined so edit-mode merges clear previously-set limits.
-        maxQueueSize: f.overlapPolicy === "queue-all" ? Math.max(1, f.maxQueueSize) : undefined,
-        maxRuns: f.maxRuns > 0 ? f.maxRuns : undefined,
-        pauseAfterConsecutiveFailures:
-          f.pauseAfterConsecutiveFailures > 0 ? f.pauseAfterConsecutiveFailures : undefined,
-        catchupWindowMs: f.catchupWindowMinutes > 0 ? f.catchupWindowMinutes * 60_000 : undefined,
-        stopCondition:
-          f.stopConditionMode !== "none"
-            ? {
-                mode: f.stopConditionMode,
-                ...(f.stopConditionMode === "output-matches"
-                  ? { pattern: f.stopConditionPattern.trim() }
-                  : {}),
-                ...(f.stopConditionMatchCount > 1
-                  ? { matchCount: Math.max(1, f.stopConditionMatchCount) }
-                  : {}),
-              }
-            : undefined,
-      },
-      notification: {
-        onStart: f.notifyOnStart,
-        onComplete: f.notifyOnComplete,
-        notifyOnlyOnChange: f.notifyOnlyOnChange,
-        onError: f.notifyOnError,
-        // Producers are executors that report mid-run — plugin handlers today
-        // (`PluginTaskContext.reportProgress`). Types with no reporter simply
-        // never raise the event; the switch is not a lie, it is unused.
-        onProgress: f.notifyOnProgress,
-        dueReminder: f.notifyDueReminder,
-        channels: f.notificationChannels,
-        // Only persisted when the channel is actually on and a key was typed;
-        // an empty key means "fall back to the global ops channel", which is
-        // expressed by the field's absence rather than by an empty string.
-        ...(f.notificationChannels.includes("webhook") && f.notificationWebhookUrl.trim()
-          ? { webhookUrl: f.notificationWebhookUrl.trim() }
-          : {}),
-        ...(f.notificationChannels.includes("im") && f.notificationImConversationKey.trim()
-          ? { imTarget: { conversationKey: f.notificationImConversationKey.trim() } }
-          : {}),
-      },
-      tags: f.tags,
-      ...(endAt ? { endAt } : {}),
-      ...(f.onSuccessTaskIds.length > 0 ? { onSuccessTaskIds: f.onSuccessTaskIds } : {}),
-      ...(f.onFailureTaskIds.length > 0 ? { onFailureTaskIds: f.onFailureTaskIds } : {}),
+    const editPatch = () => {
+      const initialPayload =
+        initialForm.payloadEditorMode === "structured"
+          ? JSON.parse(serializeStructuredDraft(initialForm))
+          : (initialValues?.payload ?? {})
+      return buildTaskEditPatch(taskFormInput(initialForm, initialPayload, initialValues), input)
     }
-
+    if (editing) return onSubmit(editPatch())
+    if (initialValues?.workspaceResolved) {
+      const changes = editPatch()
+      const original = {
+        ...input,
+        trigger: initialValues.trigger ?? input.trigger,
+        config: initialValues.config,
+        notification: initialValues.notification,
+        payload: changes.payload ?? initialValues.payload ?? input.payload,
+        workspaceResolved: true,
+        projectId: initialValues.projectId,
+        status: initialValues.status,
+      }
+      return onSubmit({ ...original, ...applyTaskEdit(original, changes) })
+    }
+    if (initialValues?.projectId) input.projectId = initialValues.projectId
+    if (initialValues?.status) input.status = initialValues.status
     await onSubmit(input)
   }
 
   return (
     <div className="space-y-4 sm:space-y-5" data-testid="scheduler-task-form">
+      {!isMachineMaintenanceTask(f.taskType) && createPlacement}
       {/* Template Quick Create */}
-      {!initialValues?.name && (
+      {!editing && !initialValues?.name && (
         <Collapsible>
           <CollapsibleTrigger asChild>
             <Button
@@ -1162,7 +1264,9 @@ export function TaskForm({
                 if (templates.length === 0) return null
                 return (
                   <div key={cat.id}>
-                    <p className="mb-1.5 text-xs font-medium text-muted-foreground">{cat.name}</p>
+                    <p className="mb-1.5 text-xs font-medium text-muted-foreground">
+                      {isZh ? cat.nameZh : cat.name}
+                    </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       {templates.map((tpl) => (
                         <Button
@@ -1170,14 +1274,22 @@ export function TaskForm({
                           type="button"
                           variant="outline"
                           size="sm"
+                          disabled={
+                            tpl.taskType === "attachment-upload-cleanup" && target !== "local"
+                          }
+                          title={
+                            tpl.taskType === "attachment-upload-cleanup" && target !== "local"
+                              ? t("templateGallery.cleanupLocal")
+                              : undefined
+                          }
                           onClick={() => applyTemplate(tpl)}
                           className="h-auto justify-start gap-2.5 bg-card p-2.5 text-left whitespace-normal hover:border-primary/50"
                         >
                           <span className="text-base">{tpl.icon}</span>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium">{tpl.name}</p>
+                            <p className="truncate font-medium">{isZh ? tpl.nameZh : tpl.name}</p>
                             <p className="truncate text-xs text-muted-foreground">
-                              {tpl.description}
+                              {isZh ? tpl.descriptionZh : tpl.description}
                             </p>
                           </div>
                         </Button>
@@ -1248,41 +1360,58 @@ export function TaskForm({
           <div className="space-y-2">
             <Label className="text-sm font-medium">{t("taskType") || "Task Type"}</Label>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5">
-              {TASK_TYPES.map((type) => {
-                const support = getTaskTypeHostSupport(type.value, host)
-                const reason = support.supported
-                  ? undefined
-                  : t(`hostSupport.reason.${support.reason ?? "missing-capability"}`, {
-                      missing: support.missing.join(", "),
-                    })
-                return (
-                  <Button
-                    key={type.value}
-                    type="button"
-                    variant={f.taskType === type.value ? "secondary" : "outline"}
-                    size="sm"
-                    aria-pressed={f.taskType === type.value}
-                    aria-disabled={!support.supported}
-                    disabled={!support.supported}
-                    title={reason}
-                    onClick={() => handleTaskTypeChange(type.value)}
-                    data-testid={`task-type-${type.value}`}
-                    data-host-supported={support.supported ? "true" : "false"}
-                    className={cn(
-                      "rounded-lg border border-transparent bg-muted/50 px-2 py-2 text-xs font-medium transition-all",
-                      "hover:border-primary/50 hover:bg-primary/5",
-                      f.taskType === type.value
-                        ? "border-primary bg-primary/10 text-primary shadow-sm"
-                        : "border-border bg-background text-muted-foreground",
-                      !support.supported && "opacity-60"
-                    )}
-                  >
-                    {t(`taskTypes.${type.value}`)}
-                  </Button>
-                )
-              })}
+              {host &&
+                TASK_TYPES.map((type) => {
+                  const support = getTaskTypeHostSupport(type.value, host)
+                  const reason = support.supported
+                    ? undefined
+                    : t(`hostSupport.reason.${support.reason ?? "missing-capability"}`, {
+                        missing: support.missing.join(", "),
+                      })
+                  return (
+                    <Button
+                      key={type.value}
+                      type="button"
+                      variant={f.taskType === type.value ? "secondary" : "outline"}
+                      size="sm"
+                      aria-pressed={f.taskType === type.value}
+                      aria-disabled={
+                        editing || initialValues?.workspaceResolved || !support.supported
+                      }
+                      disabled={editing || initialValues?.workspaceResolved || !support.supported}
+                      title={reason}
+                      onClick={() => handleTaskTypeChange(type.value)}
+                      data-testid={`task-type-${type.value}`}
+                      data-host-supported={support.supported ? "true" : "false"}
+                      className={cn(
+                        "rounded-lg border border-transparent bg-muted/50 px-2 py-2 text-xs font-medium transition-all",
+                        "hover:border-primary/50 hover:bg-primary/5",
+                        f.taskType === type.value
+                          ? "border-primary bg-primary/10 text-primary shadow-sm"
+                          : "border-border bg-background text-muted-foreground",
+                        !support.supported && "opacity-60"
+                      )}
+                    >
+                      {t(`taskTypes.${type.value}`)}
+                    </Button>
+                  )
+                })}
             </div>
             {(() => {
+              if (!host)
+                return resolvedHost.loading ? (
+                  <p role="status">{t("hostSupport.loading")}</p>
+                ) : (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-2 text-sm text-destructive"
+                  >
+                    {t("hostSupport.unavailable")}
+                    <Button type="button" variant="outline" size="sm" onClick={resolvedHost.retry}>
+                      {t("retry")}
+                    </Button>
+                  </div>
+                )
               const current = getTaskTypeHostSupport(f.taskType, host)
               if (current.supported) return null
               return (
@@ -1438,9 +1567,13 @@ export function TaskForm({
               <Label className="text-sm">{t("intervalMinutes") || "Interval (minutes)"}</Label>
               <Input
                 type="number"
-                min={1}
+                aria-label={t("intervalMinutes")}
+                min={MIN_INTERVAL_MINUTES}
                 value={f.intervalMinutes}
-                onChange={(e) => updateForm({ intervalMinutes: parseInt(e.target.value) || 1 })}
+                step="any"
+                onChange={(e) =>
+                  updateForm({ intervalMinutes: Number(e.target.value), triggerError: null })
+                }
                 className="h-10 transition-all focus:ring-2 focus:ring-primary/20"
               />
             </div>
@@ -1450,8 +1583,11 @@ export function TaskForm({
           {f.triggerType === "once" && (
             <div className="grid grid-cols-2 gap-3 rounded-lg border border-dashed bg-muted/30 p-3">
               <div className="space-y-2">
-                <Label className="text-sm">{t("date") || "Date"}</Label>
+                <Label htmlFor={`${scheduleId}-date`} className="text-sm">
+                  {t("date")}
+                </Label>
                 <Input
+                  id={`${scheduleId}-date`}
                   type="date"
                   value={f.runAtDate}
                   onChange={(e) => updateForm({ runAtDate: e.target.value })}
@@ -1459,8 +1595,11 @@ export function TaskForm({
                 />
               </div>
               <div className="space-y-2">
-                <Label className="text-sm">{t("time") || "Time"}</Label>
+                <Label htmlFor={`${scheduleId}-time`} className="text-sm">
+                  {t("time")}
+                </Label>
                 <Input
+                  id={`${scheduleId}-time`}
                   type="time"
                   value={f.runAtTime}
                   onChange={(e) => updateForm({ runAtTime: e.target.value })}
@@ -1601,7 +1740,7 @@ export function TaskForm({
             </div>
           )}
 
-          <TriggerPreview trigger={previewTrigger} />
+          <TriggerPreview {...runPreview} />
 
           {/* Trigger validation error */}
           {f.triggerError && <p className="text-xs text-destructive">{f.triggerError}</p>}
@@ -1625,8 +1764,11 @@ export function TaskForm({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-2">
-              <Label className="text-sm">{t("lifecycle.endDate") || "End date"}</Label>
+              <Label htmlFor={`${scheduleId}-end-date`} className="text-sm">
+                {t("lifecycle.endDate")}
+              </Label>
               <Input
+                id={`${scheduleId}-end-date`}
                 type="date"
                 value={f.endAtDate}
                 onChange={(e) => updateForm({ endAtDate: e.target.value, triggerError: null })}
@@ -1635,8 +1777,11 @@ export function TaskForm({
               />
             </div>
             <div className="space-y-2">
-              <Label className="text-sm">{t("lifecycle.endTime") || "End time"}</Label>
+              <Label htmlFor={`${scheduleId}-end-time`} className="text-sm">
+                {t("lifecycle.endTime")}
+              </Label>
               <Input
+                id={`${scheduleId}-end-time`}
                 type="time"
                 value={f.endAtTime}
                 onChange={(e) => updateForm({ endAtTime: e.target.value, triggerError: null })}
@@ -1645,8 +1790,11 @@ export function TaskForm({
               />
             </div>
             <div className="space-y-2">
-              <Label className="text-sm">{t("lifecycle.maxRuns") || "Max runs"}</Label>
+              <Label htmlFor={`${scheduleId}-max-runs`} className="text-sm">
+                {t("lifecycle.maxRuns")}
+              </Label>
               <Input
+                id={`${scheduleId}-max-runs`}
                 type="number"
                 min={0}
                 value={f.maxRuns}
@@ -1807,23 +1955,69 @@ export function TaskForm({
           />
         )}
 
-        {(f.payloadEditorMode === "json" || !isStructuredEditableTaskType(f.taskType)) && (
-          <div className="space-y-2">
-            <Textarea
-              value={f.payloadJson}
-              onChange={(e) => updateForm({ payloadJson: e.target.value, payloadError: null })}
-              placeholder={t("payload.jsonPlaceholder")}
-              className={cn(
-                "min-h-[100px] resize-none font-mono text-sm transition-all",
-                f.payloadError
-                  ? "border-destructive focus:ring-destructive/20"
-                  : "focus:ring-2 focus:ring-primary/20"
-              )}
-              rows={4}
-              data-testid="scheduler-task-payload-json"
-            />
+        {cleanup && (
+          <div className="space-y-2 text-sm">
+            <p>{t("templateGallery.cleanupScope")}</p>
+            {target !== "local" ? (
+              <p role="alert">{t("templateGallery.cleanupLocal")}</p>
+            ) : preview === null ? (
+              <p role="alert">{t("templateGallery.cleanupFailed")}</p>
+            ) : preview === undefined ? (
+              <p role="status">{t("templateGallery.cleanupLoading")}</p>
+            ) : (
+              <>
+                <p>{t("templateGallery.cleanupCount", { count: preview })}</p>
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="approve-cleanup"
+                    checked={f.approvedCleanupCount === preview}
+                    onCheckedChange={(value) =>
+                      updateForm({ approvedCleanupCount: value === true ? preview : null })
+                    }
+                  />
+                  <Label htmlFor="approve-cleanup">{t("templateGallery.cleanupConsent")}</Label>
+                </div>
+              </>
+            )}
           </div>
         )}
+        {f.healthUrl !== null && (
+          <div className="space-y-2">
+            <Label htmlFor="health-url">{t("templateGallery.healthTarget")}</Label>
+            <Input
+              id="health-url"
+              type="url"
+              value={f.healthUrl}
+              onChange={(e) => updateForm({ healthUrl: e.target.value })}
+            />
+            {hasHealthTarget ? (
+              <p className="break-all text-sm">
+                {t("templateGallery.healthPreview")} <code>{healthUrl}</code>
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t("templateGallery.healthHint")}</p>
+            )}
+          </div>
+        )}
+        {!cleanup &&
+          f.healthUrl === null &&
+          (f.payloadEditorMode === "json" || !isStructuredEditableTaskType(f.taskType)) && (
+            <div className="space-y-2">
+              <Textarea
+                value={f.payloadJson}
+                onChange={(e) => updateForm({ payloadJson: e.target.value, payloadError: null })}
+                placeholder={t("payload.jsonPlaceholder")}
+                className={cn(
+                  "min-h-[100px] resize-none font-mono text-sm transition-all",
+                  f.payloadError
+                    ? "border-destructive focus:ring-destructive/20"
+                    : "focus:ring-2 focus:ring-primary/20"
+                )}
+                rows={4}
+                data-testid="scheduler-task-payload-json"
+              />
+            </div>
+          )}
         {f.payloadError && <p className="mt-2 text-xs text-destructive">{f.payloadError}</p>}
       </div>
 
@@ -2034,8 +2228,8 @@ export function TaskForm({
                 )}
               >
                 {f.notificationTestResult.success
-                  ? `${f.notificationTestResult.channel}: ${t("testSuccess") || "Test passed"}`
-                  : `${f.notificationTestResult.channel}: ${f.notificationTestResult.error || t("testFailed") || "Test failed"}`}
+                  ? `${t(`delivery.channels.${f.notificationTestResult.channel}`)}: ${f.notificationTestResult.channel === "desktop" ? t("desktopTestAccepted") : t("testSuccess")}`
+                  : `${t(`delivery.channels.${f.notificationTestResult.channel}`)}: ${f.notificationTestResult.error || t("testFailed")}`}
               </p>
             )}
           </div>
@@ -2455,7 +2649,7 @@ export function TaskForm({
         </Button>
         <Button
           onClick={handleSubmit}
-          disabled={isSubmitting || !f.name.trim()}
+          disabled={isSubmitting || !f.name.trim() || templatePending || !supported}
           data-testid="scheduler-task-submit"
           className="flex-1 h-10 sm:h-11 bg-gradient-to-r from-primary to-primary/80 shadow-(--elevation-2) transition-all hover:shadow-(--elevation-3)"
         >

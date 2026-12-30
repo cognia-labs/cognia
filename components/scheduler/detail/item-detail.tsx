@@ -60,7 +60,7 @@ import { ItemHero, type ItemActions } from "./item-hero"
 import { KindFactsSection, kindHasFacts } from "./sections/kind-facts-section"
 import { OriginSection } from "./sections/origin-section"
 import { PayloadSection } from "./sections/payload-section"
-import { RunsSection } from "./sections/runs-section"
+import { RunsSection, type RunsSectionProps } from "./sections/runs-section"
 import { ScheduleSection } from "./sections/schedule-section"
 
 /** A chapter: the air above and below it; the hairline between is the list's. */
@@ -76,6 +76,8 @@ export interface ItemDetailProps {
   signals: readonly AttentionSignal[]
   runs: readonly UnifiedExecutionRun[]
   runsLoading?: boolean
+  runsError?: RunsSectionProps["error"]
+  onRetryRuns?: () => void
   hasMoreRuns?: boolean
   onLoadMoreRuns?: () => void
   selectedRunId?: string | null
@@ -105,6 +107,8 @@ export function ItemDetail({
   signals,
   runs,
   runsLoading,
+  runsError,
+  onRetryRuns,
   hasMoreRuns,
   onLoadMoreRuns,
   selectedRunId,
@@ -321,6 +325,8 @@ export function ItemDetail({
                 hasMore={hasMoreRuns}
                 onLoadMore={onLoadMoreRuns}
                 loading={runsLoading}
+                error={runsError}
+                onRetry={onRetryRuns}
               />
             </ConsoleSection>
 
@@ -333,7 +339,12 @@ export function ItemDetail({
                 variant="sheet"
                 className={CHAPTER}
               >
-                <TaskProcessPanel taskId={task.id} taskType={task.type} />
+                <TaskProcessPanel
+                  taskId={task.id}
+                  taskType={task.type}
+                  createdAt={task.createdAt}
+                  processRevision={task.processRevision}
+                />
               </ConsoleSection>
             ) : null}
 

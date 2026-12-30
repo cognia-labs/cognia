@@ -10,7 +10,12 @@ jest.mock("next-intl", () => ({
 }))
 
 // Mock the templates to a small deterministic set.
+let mockHostTarget = "local"
+jest.mock("@/hooks/scheduler/use-scheduler-host-target", () => ({
+  useSchedulerHostTarget: () => ({ target: mockHostTarget }),
+}))
 jest.mock("@/lib/scheduler/task-templates", () => ({
+  ...jest.requireActual("@/lib/scheduler/task-templates"),
   TASK_TEMPLATES: [
     {
       id: "tmpl-1",
@@ -129,4 +134,26 @@ describe("TaskTemplateGallery", () => {
     )
     expect(screen.getByTestId("custom-trigger")).toBeInTheDocument()
   })
+})
+
+it("disables cleanup on hosts whose temporary uploads cannot be previewed", () => {
+  const templates = jest.requireMock("@/lib/scheduler/task-templates").TASK_TEMPLATES
+  const cleanup = jest
+    .requireActual("@/lib/scheduler/task-templates")
+    .getTemplateById("cleanup-temp")
+  mockHostTarget = "paired"
+  templates.push(cleanup)
+  try {
+    const select = jest.fn()
+    render(<TaskTemplateGallery open onOpenChange={jest.fn()} onSelect={select} />)
+    const cleanupButton = screen
+      .getAllByRole("button", { name: "templateGallery.useTemplate" })
+      .at(-1)!
+    expect(cleanupButton).toBeDisabled()
+    fireEvent.click(cleanupButton)
+    expect(select).not.toHaveBeenCalled()
+  } finally {
+    mockHostTarget = "local"
+    templates.pop()
+  }
 })

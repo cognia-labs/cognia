@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { isPastEndAt } from "@/lib/scheduler/runtime-policy"
+import { readLocalInstant, toLocalDateInput, toLocalTimeInput } from "@/lib/scheduler/task-edit"
 import type { ScheduledTask } from "@/types/scheduler"
 
 export interface RescheduleNextDialogProps {
@@ -29,22 +31,9 @@ export interface RescheduleNextDialogProps {
   onReschedule: (runAt: Date) => Promise<ScheduledTask | null>
 }
 
-function toLocalDate(date: Date): string {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, "0")
-  const d = String(date.getDate()).padStart(2, "0")
-  return `${y}-${m}-${d}`
-}
-
-function toLocalTime(date: Date): string {
-  const h = String(date.getHours()).padStart(2, "0")
-  const min = String(date.getMinutes()).padStart(2, "0")
-  return `${h}:${min}`
-}
-
-function parseDateTime(date: string, time: string): Date | null {
+function parseDateTime(date: string, time: string, original?: Date): Date | null {
   if (!date || !time) return null
-  const parsed = new Date(`${date}T${time}`)
+  const parsed = readLocalInstant(date, time, original)
   return Number.isNaN(parsed.getTime()) ? null : parsed
 }
 
@@ -65,25 +54,27 @@ export function RescheduleNextDialog({
   const seedKey = open && task ? `${task.id}:${task.nextRunAt?.getTime() ?? 0}` : null
   if (seedKey && seedKey !== seededForId) {
     setSeededForId(seedKey)
-    setDate(task?.nextRunAt ? toLocalDate(task.nextRunAt) : "")
-    setTime(task?.nextRunAt ? toLocalTime(task.nextRunAt) : "")
+    setDate(task?.nextRunAt ? toLocalDateInput(task.nextRunAt) : "")
+    setTime(task?.nextRunAt ? toLocalTimeInput(task.nextRunAt) : "")
     setError(null)
   } else if (!open && seededForId !== null) {
     setSeededForId(null)
   }
 
-  const targetDate = parseDateTime(date, time)
-  const isPast = Boolean(targetDate && nowMs > 0 && targetDate.getTime() <= nowMs)
-  const canConfirm = Boolean(task && targetDate && !isPast && !isSaving)
+  const targetDate = parseDateTime(date, time, task?.nextRunAt)
+  const validationError =
+    targetDate && task?.endAt && isPastEndAt(task, targetDate)
+      ? t("personalSchedule.rescheduleBeforeEnd", { when: task.endAt.toLocaleString() })
+      : targetDate && targetDate.getTime() <= nowMs
+        ? t("personalSchedule.rescheduleMustBeFuture")
+        : null
+  const canConfirm = Boolean(task && targetDate && !validationError && !isSaving)
   const isRecurring = task?.trigger.type === "cron" || task?.trigger.type === "interval"
 
   const handleConfirm = async () => {
     const currentNow = Date.now()
     setNowMs(currentNow)
-    if (!targetDate || targetDate.getTime() <= currentNow) {
-      setError(t("personalSchedule.rescheduleMustBeFuture"))
-      return
-    }
+    if (!targetDate || targetDate.getTime() <= currentNow) return
     setIsSaving(true)
     setError(null)
     try {
@@ -155,9 +146,13 @@ export function RescheduleNextDialog({
             </div>
           </div>
 
-          {isPast ? (
-            <p className="text-xs text-destructive" data-testid="reschedule-validation-error">
-              {t("personalSchedule.rescheduleMustBeFuture")}
+          {validationError ? (
+            <p
+              role="alert"
+              className="text-xs text-destructive"
+              data-testid="reschedule-validation-error"
+            >
+              {validationError}
             </p>
           ) : error ? (
             <p className="text-xs text-destructive" data-testid="reschedule-submit-error">

@@ -1,4 +1,4 @@
-import { requireSourceOutcome } from "./outcome"
+import { requireSourceOutcome, sourceRunOutcome } from "./outcome"
 
 describe("requireSourceOutcome", () => {
   it("turns a backend's 'no' into a rejection", () => {
@@ -11,5 +11,30 @@ describe("requireSourceOutcome", () => {
     expect(() => requireSourceOutcome({ id: "run-1" }, "x")).not.toThrow()
     expect(() => requireSourceOutcome(undefined, "x")).not.toThrow()
     expect(() => requireSourceOutcome(0, "x")).not.toThrow()
+  })
+})
+
+describe("sourceRunOutcome", () => {
+  it.each([
+    [null, { status: "failed" }],
+    [false, { status: "failed" }],
+    [undefined, { status: "accepted" }],
+    [{ status: "running" }, { status: "accepted" }],
+    [{ status: "pending" }, { status: "accepted" }],
+    [{ status: "completed" }, { status: "completed" }],
+    [
+      { status: "skipped", terminalReason: "already running" },
+      { status: "skipped", reason: "already running" },
+    ],
+    [
+      { status: "cancelled", terminalReason: "cancelled" },
+      { status: "failed", reason: "cancelled" },
+    ],
+    [
+      { status: "failed", error: "worker failed" },
+      { status: "failed", reason: "worker failed" },
+    ],
+  ])("maps execution %p", (execution, expected) => {
+    expect(sourceRunOutcome(execution)).toEqual(expected)
   })
 })

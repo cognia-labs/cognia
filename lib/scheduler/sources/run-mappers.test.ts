@@ -4,6 +4,7 @@ import {
   filterRunsByKind,
   taskExecutionKind,
   toUnifiedFromTaskExecution,
+  toUnifiedFromAudit,
   toUnifiedFromWorkflowRun,
 } from "./run-mappers"
 
@@ -66,6 +67,18 @@ describe("scheduler run mappers", () => {
     expect(mapped.triggerSource).toBe("manual")
     const fired = { ...runNowRow, triggeredBy: { source: "trigger" as const } }
     expect(toUnifiedFromWorkflowRun(fired).triggerSource).toBe("schedule")
+    for (const binding of [
+      { caller: "scheduler:run-now" },
+      { caller: "host:remote", idempotencyKey: "scheduler:run-now:click-1" },
+    ]) {
+      expect(
+        toUnifiedFromWorkflowRun({
+          ...fired,
+          triggerPayload: { triggerId: "unrelated" },
+          executionBinding: { ...fired.executionBinding!, ...binding },
+        })
+      ).toMatchObject({ itemUnifiedId: "workflow:wf%3A1:trigger-1", triggerSource: "manual" })
+    }
 
     // App-table scheduled workflow tasks (`caller: "scheduler:task:*"`) are
     // owned by app-source and must not be claimed as workflow schedule runs.
@@ -84,6 +97,25 @@ describe("scheduler run mappers", () => {
     expect(toUnifiedFromWorkflowRun(appTaskWorkflowRow).triggerSource).toBeUndefined()
   })
 
+  it.each([
+    ["outbound.denied", "failed"],
+    ["inbound.routing_dropped", "skipped"],
+    ["outbound.queue_capped", "skipped"],
+    ["inbound.signature_failed", "failed"],
+    ["delivery.success", "succeeded"],
+  ] as const)("classifies connector audit %s by outcome", (kind, status) => {
+    const result = toUnifiedFromAudit({
+      kind,
+      id: "job1",
+      adapterId: "mail",
+      at: 120,
+      reason: "policy",
+    })
+    expect(result.status).toBe(status)
+    expect(result.itemUnifiedId).toBe("connector:outbound:queue")
+    if (status === "failed") expect(result.error?.message).toBe("policy")
+  })
+
   it("classifies task executions by their owning source", () => {
     expect(taskExecutionKind("plugin")).toBe("plugin")
     expect(taskExecutionKind("connection:scheduled:digest")).toBe("connector")
@@ -96,6 +128,19 @@ describe("scheduler run mappers", () => {
     expect(filterRunsByKind([run], "plugin")).toEqual([run])
     expect(filterRunsByKind([run], "app")).toEqual([])
   })
+
+  it.each(["chat", "plugin", "connection:scheduled:digest"] as const)(
+    "T051 preserves physical %s run identity even if a manual request ID was reused",
+    (taskType) => {
+      const original = { ...execution, taskType, id: "manual-same", runRevision: "original" }
+      const first = toUnifiedFromTaskExecution(original)
+      const next = toUnifiedFromTaskExecution({ ...original, runRevision: "replacement" })
+      expect(next.unifiedId).toBe(first.unifiedId)
+      expect(first.runRevision).toBe("original")
+      expect(next.runRevision).toBe("replacement")
+      expect(toUnifiedFromTaskExecution(execution)).not.toHaveProperty("runRevision")
+    }
+  )
 
   it("carries phase timings when the run measured any", () => {
     const phases = [{ name: "turn" as const, startOffsetMs: 0, durationMs: 900 }]

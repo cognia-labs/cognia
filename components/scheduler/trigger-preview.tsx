@@ -8,7 +8,7 @@
  * words without ever showing a date. Shown under the trigger fields of the task
  * form while it is being written, and in the agent's approval dialog before a
  * schedule write is confirmed, through the same expansion the calendar uses
- * (`projectTriggerFireTimes`), so the three cannot disagree.
+ * (`projectTaskFireTimes`), so the three cannot disagree.
  */
 
 import { Surface } from "@/components/surface/surface"
@@ -18,15 +18,14 @@ import { CalendarClockIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
-import { projectTriggerFireTimes } from "@/lib/scheduler/upcoming-occurrences"
+import { projectTaskFireTimes } from "@/lib/scheduler/upcoming-occurrences"
+import type { TaskProjection } from "@/lib/scheduler/sources/app-task-mapper"
 import type { TaskTrigger } from "@/types/scheduler"
 
 export const TRIGGER_PREVIEW_COUNT = 3
 
-export interface TriggerPreviewProps {
+export interface TriggerPreviewProps extends Omit<TaskProjection, "trigger"> {
   trigger: TaskTrigger | null | undefined
-  /** The task's known next run, which anchors an interval's phase. */
-  nextRunAt?: Date
   count?: number
   /** Injected in tests; defaults to the current time. */
   now?: Date
@@ -36,10 +35,12 @@ export interface TriggerPreviewProps {
 function formatFireTime(date: Date, locale: string, timezone?: string): string {
   const options: Intl.DateTimeFormatOptions = {
     weekday: "short",
+    year: "numeric",
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
   }
   // A trigger pinned to another zone shows its own wall clock, labelled, so
   // "09:00 Asia/Shanghai" is not silently rendered as 02:00 local.
@@ -60,6 +61,11 @@ function formatFireTime(date: Date, locale: string, timezone?: string): string {
 export function TriggerPreview({
   trigger,
   nextRunAt,
+  intervalAnchorMs,
+  createdAt,
+  endAt,
+  config,
+  runCount,
   count = TRIGGER_PREVIEW_COUNT,
   now,
   className,
@@ -69,6 +75,7 @@ export function TriggerPreview({
   // should read the same dates the rest of the page shows.
   const locale = useLocale()
   const nowMs = now?.getTime()
+  const maxRuns = config?.maxRuns
 
   const state = useMemo(() => {
     if (!trigger) return { kind: "empty" as const }
@@ -79,15 +86,20 @@ export function TriggerPreview({
         return { kind: "invalid" as const }
       }
     }
-    const dates = projectTriggerFireTimes(trigger, count, {
-      from: nowMs !== undefined ? new Date(nowMs) : new Date(),
-      nextRunAt,
-    })
+    const from = nowMs !== undefined ? new Date(nowMs) : new Date()
+    const dates = projectTaskFireTimes(
+      { trigger, nextRunAt, intervalAnchorMs, createdAt, endAt, config: { maxRuns }, runCount },
+      count,
+      from
+    )
     if (dates.length === 0) {
-      return { kind: trigger.type === "once" ? ("past" as const) : ("none" as const) }
+      const onceAt = trigger.nextRunOverride?.runAt ?? nextRunAt ?? trigger.runAt
+      return trigger.type === "once" && onceAt && onceAt < from
+        ? { kind: "past" as const }
+        : { kind: "none" as const }
     }
     return { kind: "dates" as const, dates }
-  }, [trigger, count, nextRunAt, nowMs])
+  }, [trigger, count, nextRunAt, intervalAnchorMs, createdAt, endAt, maxRuns, runCount, nowMs])
 
   if (state.kind === "empty") return null
 
@@ -112,7 +124,9 @@ export function TriggerPreview({
               className="tabular-nums text-foreground"
               data-testid="trigger-preview-date"
             >
-              {formatFireTime(date, locale, trigger?.timezone)}
+              <time dateTime={date.toISOString()}>
+                {formatFireTime(date, locale, trigger?.timezone)}
+              </time>
             </li>
           ))}
         </ol>

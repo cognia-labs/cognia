@@ -20,6 +20,7 @@ import {
   TaskSchedulerImpl,
   subscribeToTaskExecutions,
 } from "./task-scheduler"
+import { changesTaskDefinition } from "./runtime-policy"
 import { NodeTimingDriver } from "./timing/node-driver"
 import {
   PREWARM_LEAD_MS,
@@ -76,30 +77,52 @@ jest.mock("./archived-workspace-gate", () => ({
 
 // Mock dependencies
 jest.mock("./scheduler-db", () => ({
+  ...jest.requireActual("./scheduler-db"),
   schedulerDb: {
     // A run pins the facade to its account database; this suite has one.
     pinned() {
       return this
     },
     isActive: () => true,
+    hasAbandonedExecutions: jest.fn(async () => false),
+    listBufferedStarts: jest.fn(async () => []),
+    getInactivePromotedTasks: jest.fn().mockResolvedValue([]),
     getTasksByStatus: jest.fn().mockResolvedValue([]),
     getOverdueActiveTasks: jest.fn().mockResolvedValue([]),
     createTask: jest.fn().mockResolvedValue(undefined),
+    commitTaskImport: jest.fn(),
+    backfillCandidates: jest.fn(async (_id: string, slots: Date[]) =>
+      slots.map((scheduledFor) => ({ scheduledFor, status: "missing" }))
+    ),
     updateTask: jest.fn().mockResolvedValue(undefined),
     mutateTask: jest.fn(),
     setTaskPromotion: jest.fn(),
     claimTaskSlot: jest.fn().mockResolvedValue(null),
     advanceTaskSchedule: jest.fn().mockResolvedValue(null),
+    canRemoveTaskMirror: jest.fn().mockResolvedValue(true),
     deleteTask: jest.fn().mockResolvedValue(true),
     getTask: jest.fn().mockResolvedValue(null),
+    getTasksByIds: jest.fn().mockResolvedValue(new Map()),
+    getTaskRevisions: jest.fn().mockResolvedValue(new Map()),
     getAllTasks: jest.fn().mockResolvedValue([]),
     getActiveEventTasks: jest.fn().mockResolvedValue([]),
     createExecution: jest.fn().mockResolvedValue(undefined),
+    createExclusiveExecution: jest.fn(),
+    listLiveTaskExecutionIds: jest.fn(async () => []),
+    getReplacementTargets: jest.fn(),
+    settlePendingStart: jest.fn(),
+    getCancellationTarget: jest.fn(),
+    hasDispatchedExecution: jest.fn(async () => false),
+    markExecutionDispatched: jest.fn(async () => "dispatched"),
+    claimStartNotification: jest.fn(async () => true),
+    confirmManualStart: jest.fn(async () => true),
+    refreshAdmission: jest.fn(async () => true),
+    releaseDrainingExecution: jest.fn(async () => {}),
     recordBufferedStart: jest.fn().mockResolvedValue(undefined),
     addPendingStart: jest.fn().mockResolvedValue(undefined),
     removePendingStarts: jest.fn().mockResolvedValue(undefined),
     listTasksWithPendingStarts: jest.fn().mockResolvedValue([]),
-    updateExecution: jest.fn().mockResolvedValue(undefined),
+    updateExecution: jest.fn().mockResolvedValue(true),
     getTaskExecutions: jest.fn().mockResolvedValue([]),
     getTasksByType: jest.fn().mockResolvedValue([]),
     cleanupOldExecutions: jest.fn().mockResolvedValue(0),
@@ -137,6 +160,7 @@ jest.mock("./notification-integration", () => ({
 }))
 
 jest.mock("./cron-parser", () => ({
+  ...jest.requireActual("./cron-parser"),
   validateCronExpression: jest.fn().mockReturnValue({ valid: true }),
   getNextCronTime: jest.fn().mockReturnValue(new Date(Date.now() + 60000)),
 }))
@@ -149,6 +173,7 @@ jest.mock("./executors", () => ({ registerBuiltInExecutors: jest.fn() }))
 
 const mockProjectsGet = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/schema", () => ({
+  activeDatabaseName: () => "scheduler-test",
   getDb: () => ({ projects: { get: (id: string) => mockProjectsGet(id) } }),
 }))
 
@@ -167,7 +192,7 @@ jest.mock("@cognia/logging", () => {
   }
 })
 
-import { schedulerDb } from "./scheduler-db"
+import { schedulerDb, type BufferedStartOptions } from "./scheduler-db"
 import { getNextCronTime, validateCronExpression } from "./cron-parser"
 import { CATCHUP_GRACE_WINDOW_MS, CATCHUP_MAX_REPLAYED_RUNS } from "./catchup-policy"
 import { loggers } from "@cognia/logging"
@@ -258,18 +283,81 @@ function mockTaskStorage(initial: ScheduledTask): void {
 describe("TaskScheduler", () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockSchedulerDb.createExclusiveExecution.mockImplementation((run, options) =>
+      mockSchedulerDb.createExecution(run, { ...options, disallowOverlap: true })
+    )
+    mockSchedulerDb.getReplacementTargets.mockImplementation(async (task) => ({
+      status: task.status,
+      runCount: task.runCount,
+      pendingCharges: 0,
+      otherOccupied: 0,
+      targets: new Map(
+        mockSchedulerDb.createExclusiveExecution.mock.calls
+          .filter(
+            ([row]) =>
+              row.taskId === task.id && (row.status === "running" || row.status === "pending")
+          )
+          .map(([row, options]) => [row.id, options?.admission?.id])
+      ),
+    }))
+    const buffered = new Map<string, TaskExecution>()
+    mockSchedulerDb.recordBufferedStart.mockImplementation(
+      async (run, _pending, _task, { decide }: BufferedStartOptions = {}) => {
+        const skipped =
+          decide?.([...buffered.values()].filter((row) => row.taskId === run.taskId)) ?? []
+        for (const row of skipped) {
+          buffered.delete(row.id)
+          await mockSchedulerDb.createExecution(row)
+        }
+        if (!skipped.some((row) => row.id === run.id)) buffered.set(run.id, run)
+        return skipped
+      }
+    )
+    mockSchedulerDb.getExecution.mockImplementation(async (id) => buffered.get(id) ?? null)
+    mockSchedulerDb.settlePendingStart.mockImplementation(async (task, receipt) => {
+      const row = buffered.get(receipt.id)
+      if (!row || row.taskId !== task.id || row.runRevision !== receipt.runRevision) return false
+      await mockSchedulerDb.createExecution(receipt, { expectedTask: task })
+      buffered.delete(receipt.id)
+      return true
+    })
     mockScheduledTaskHooks.hasAnyHook.mockReturnValue(false)
     mockScheduledTaskHooks.dispatchScheduledTaskBeforeRun.mockResolvedValue(true)
     // The real write is one transaction over the current row; here it is the
     // same read-decide-write over the mocked row, so assertions on the row
     // `updateTask` received keep describing what was written.
-    mockSchedulerDb.mutateTask.mockImplementation(async (id, mutate) => {
-      const current = await mockSchedulerDb.getTask(id)
+    mockSchedulerDb.getCancellationTarget.mockImplementation(async (id) => ({
+      execution: await mockSchedulerDb.getExecution(id),
+    }))
+    const imported = new Map<string, ScheduledTask>()
+    mockSchedulerDb.commitTaskImport.mockImplementation(async ({ tasks }, mode) => {
+      const removed =
+        mode === "replace" ? (await mockSchedulerDb.getAllTasks()).map((task) => task.id) : []
+      const inserted: ScheduledTask[] = []
+      for (const task of tasks) {
+        if (mode === "merge" && (await mockSchedulerDb.getTask(task.id))) continue
+        await mockSchedulerDb.createTask(task)
+        imported.set(task.id, task)
+        inserted.push(task)
+      }
+      const read = mockSchedulerDb.getTask.getMockImplementation()
+      mockSchedulerDb.getTask.mockImplementation(
+        async (id) => imported.get(id) ?? (await read?.(id)) ?? null
+      )
+      return { inserted, removed }
+    })
+    let definition = 0
+    mockSchedulerDb.mutateTask.mockImplementation(async (id, mutate, options) => {
+      const current = imported.get(id) ?? (await mockSchedulerDb.getTask(id))
       if (!current) return null
       const patch = mutate(current, undefined)
       if (!patch) return null
       const updated = { ...current, ...patch, updatedAt: patch.updatedAt ?? new Date() }
+      if (changesTaskDefinition(current, patch)) updated.definitionRevision = String(++definition)
       await mockSchedulerDb.updateTask(updated)
+      if (options?.receipt)
+        await mockSchedulerDb.createExecution(options.receipt, { expectedTask: updated })
+      if (imported.has(id)) imported.set(id, updated)
       return updated
     })
     mockSchedulerDb.setTaskPromotion.mockImplementation(async (id, promotion, accepts) => {
@@ -406,20 +494,25 @@ describe("TaskScheduler", () => {
         type: "external-sync-renewal",
         trigger: { type: "once", runAt: new Date(Date.now() + 60_000) },
       })
-      const rearmed = {
-        ...original,
-        trigger: { type: "once" as const, runAt: new Date(Date.now() + 120_000) },
+      mockTaskStorage(original)
+      const claimed = await mockSchedulerDb.claimTaskSlot(original.id, original.nextRunAt!)
+      expect(claimed).toMatchObject({ nextRunAt: undefined, runCount: 1 })
+      const runtime = scheduler as unknown as {
+        finalizeClaimedScheduledRun(task: ScheduledTask): Promise<void>
       }
-      mockSchedulerDb.getTask.mockResolvedValue(rearmed)
+      const nextSlot = new Date(Date.now() + 120_000)
       mockSchedulerDb.updateTask.mockClear()
-      await (
-        scheduler as unknown as { finalizeClaimedScheduledRun(task: ScheduledTask): Promise<void> }
-      ).finalizeClaimedScheduledRun(original)
+      mockSchedulerDb.getTask.mockResolvedValueOnce({
+        ...claimed!,
+        trigger: { type: "once", runAt: nextSlot },
+        nextRunAt: nextSlot,
+      })
+      await runtime.finalizeClaimedScheduledRun(claimed!)
       expect(mockSchedulerDb.updateTask).not.toHaveBeenCalled()
-      mockSchedulerDb.getTask.mockResolvedValue(original)
-      await (
-        scheduler as unknown as { finalizeClaimedScheduledRun(task: ScheduledTask): Promise<void> }
-      ).finalizeClaimedScheduledRun(original)
+      mockSchedulerDb.getTask.mockResolvedValueOnce({ ...claimed!, nextRunAt: original.nextRunAt })
+      await runtime.finalizeClaimedScheduledRun(claimed!)
+      expect(mockSchedulerDb.updateTask).not.toHaveBeenCalled()
+      await runtime.finalizeClaimedScheduledRun(claimed!)
       expect(mockSchedulerDb.updateTask).toHaveBeenCalledWith(
         expect.objectContaining({ status: "expired" })
       )
@@ -438,7 +531,7 @@ describe("TaskScheduler", () => {
         expect(
           mockScheduledTaskHooks.dispatchScheduledTaskCreate.mock.calls[0][0]
         ).not.toHaveProperty("pluginId")
-        mockSchedulerDb.getTask.mockResolvedValue(task)
+        mockTaskStorage(task)
         await scheduler.updateTask(task.id, { name: "Updated" })
         expect(mockScheduledTaskHooks.dispatchScheduledTaskUpdate).toHaveBeenCalledWith(
           expect.objectContaining({ id: task.id, name: "Updated" }),
@@ -446,7 +539,6 @@ describe("TaskScheduler", () => {
         )
         await scheduler.pauseTask(task.id)
         expect(mockScheduledTaskHooks.dispatchScheduledTaskPause).toHaveBeenCalledWith(task.id)
-        mockSchedulerDb.getTask.mockResolvedValue({ ...task, status: "paused" })
         await scheduler.resumeTask(task.id)
         expect(mockScheduledTaskHooks.dispatchScheduledTaskResume).toHaveBeenCalledWith(task.id)
         await scheduler.deleteTask(task.id)
@@ -490,7 +582,6 @@ describe("TaskScheduler", () => {
         ).rejects.toThrow("write failed")
         expect(mockScheduledTaskHooks.dispatchScheduledTaskCreate).not.toHaveBeenCalled()
         mockSchedulerDb.getTask.mockResolvedValue(null)
-        mockSchedulerDb.deleteTask.mockResolvedValueOnce(false)
         await scheduler.updateTask("missing", { name: "Changed" })
         await scheduler.pauseTask("missing")
         await scheduler.resumeTask("missing")
@@ -971,8 +1062,13 @@ describe("TaskScheduler", () => {
         }
         mockSchedulerDb.getTask.mockResolvedValue(existingTask)
 
-        const result = await scheduler.updateTask("task-1", { name: "Updated" })
+        const onSaved = jest.fn()
+        const result = await scheduler.updateTask("task-1", { name: "Updated" }, { onSaved })
 
+        expect(onSaved).toHaveBeenCalledWith({
+          expectedUpdatedAt: result?.updatedAt.toISOString(),
+          expectedDefinitionRevision: result?.definitionRevision ?? null,
+        })
         expect(result?.name).toBe("Updated")
         expect(mockSchedulerDb.updateTask).toHaveBeenCalled()
       })
@@ -1163,6 +1259,13 @@ describe("TaskScheduler", () => {
         const result = await scheduler.runTaskNow("task-1")
         expect(result).toBeDefined()
         expect(executor).toHaveBeenCalled()
+        expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
+          expect.objectContaining({ id: result?.id }),
+          expect.objectContaining({
+            preDispatch: true,
+            admission: expect.objectContaining({ task, id: expect.any(String) }),
+          })
+        )
       })
 
       it("refuses centrally when the host cannot run the type, even if the executor forgot to", async () => {
@@ -1172,6 +1275,7 @@ describe("TaskScheduler", () => {
         // letting the run reach a host that cannot serve it.
         const ungated = jest.fn().mockResolvedValue({ success: true })
         registerTaskExecutor("chat", ungated)
+        const previousPlatform = platformState.value
         platformState.value = "web"
 
         const task: ScheduledTask = {
@@ -1202,7 +1306,7 @@ describe("TaskScheduler", () => {
           expect(execution?.status).toBe("failed")
           expect(execution?.terminalReason).toBe("unsupported-on-host")
         } finally {
-          platformState.value = "tauri"
+          platformState.value = previousPlatform
           unregisterTaskExecutor("chat")
         }
       })
@@ -1236,7 +1340,11 @@ describe("TaskScheduler", () => {
         await scheduler.runTaskNow("task-remote", { triggerSource: "remote" })
 
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ triggerSource: "remote" })
+          expect.objectContaining({ triggerSource: "remote" }),
+          expect.objectContaining({
+            preDispatch: true,
+            admission: expect.objectContaining({ id: expect.any(String) }),
+          })
         )
       })
     })
@@ -1262,25 +1370,28 @@ describe("TaskScheduler", () => {
           },
         })
 
-        mockSchedulerDb.getTask.mockResolvedValueOnce(created)
+        mockTaskStorage(created)
         const paused = await scheduler.pauseTask(created.id)
         expect(paused).toBe(true)
 
-        mockSchedulerDb.getTask.mockResolvedValue({ ...created, status: "paused" })
         const resumed = await scheduler.resumeTask(created.id)
         expect(resumed).toBe(true)
 
-        mockSchedulerDb.getTask.mockResolvedValue({ ...created, status: "active" })
         await scheduler.runTaskNow(created.id)
         await jest.advanceTimersByTimeAsync(20)
 
         expect(flakyExecutor).toHaveBeenCalledTimes(2)
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledTimes(2)
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ triggerSource: "run-now" })
+          expect.objectContaining({ triggerSource: "run-now" }),
+          expect.objectContaining({
+            preDispatch: true,
+            admission: expect.objectContaining({ id: expect.any(String) }),
+          })
         )
         expect(mockSchedulerDb.updateExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ status: "completed" })
+          expect.objectContaining({ status: "completed" }),
+          expect.objectContaining({ admissionId: expect.any(String), draining: false })
         )
       })
 
@@ -1387,7 +1498,8 @@ describe("TaskScheduler", () => {
             status: "skipped",
             terminalReason: "missed-run-skipped",
             triggerSource: "catch-up",
-          })
+          }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
         expect(mockSchedulerDb.updateTask).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -1540,6 +1652,7 @@ describe("TaskScheduler", () => {
           createdAt: new Date(),
           updatedAt: new Date(),
         }
+        mockSchedulerDb.getTask.mockResolvedValue(eventTask)
         mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([eventTask])
 
         await scheduler.triggerEventTask("test-event")
@@ -1577,6 +1690,7 @@ describe("TaskScheduler", () => {
           createdAt: new Date(),
           updatedAt: new Date(),
         }
+        mockSchedulerDb.getTask.mockResolvedValue(task)
         mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([task])
 
         await scheduler.triggerEventTask("archived-event")
@@ -1596,7 +1710,8 @@ describe("TaskScheduler", () => {
                 message: expect.stringContaining("Restore the workspace to run this"),
               }),
             ],
-          })
+          }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
         // No failure counted: nothing that could auto-pause it.
         expect(mockSchedulerDb.mutateTask).not.toHaveBeenCalled()
@@ -1642,11 +1757,15 @@ describe("TaskScheduler", () => {
         await scheduler.triggerEventTask("gated-event", "src-1", { n: 1 })
         await jest.advanceTimersByTimeAsync(100)
 
-        expect(gate).toHaveBeenCalledWith(expect.objectContaining({ id: "gated-task-1" }), {
-          type: "gated-event",
-          source: "src-1",
-          data: { n: 1 },
-        })
+        expect(gate).toHaveBeenCalledWith(
+          expect.objectContaining({ id: "gated-task-1" }),
+          { type: "gated-event", source: "src-1", data: { n: 1 } },
+          expect.any(Function)
+        )
+        const isCurrent = gate.mock.calls[0][2]
+        expect(isCurrent()).toBe(true)
+        scheduler.stop()
+        expect(isCurrent()).toBe(false)
         expect(executor).not.toHaveBeenCalled()
         expect(mockSchedulerDb.createExecution).not.toHaveBeenCalled()
       })
@@ -1658,7 +1777,9 @@ describe("TaskScheduler", () => {
           fire: true,
           payload: { released: true },
         }))
-        mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([gatedTask()])
+        const current = gatedTask()
+        mockSchedulerDb.getTask.mockResolvedValue(current)
+        mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([current])
 
         await scheduler.triggerEventTask("gated-event", "src-1", { n: 1 })
         await jest.advanceTimersByTimeAsync(100)
@@ -1967,6 +2088,13 @@ describe("TaskScheduler", () => {
             runCount: 0,
             successCount: 0,
             failureCount: 0,
+            status: "paused",
+          })
+        )
+        expect(result.errors).toEqual([])
+        expect(mockSchedulerDb.updateTask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: "import-1",
             status: "active",
           })
         )
@@ -2125,7 +2253,7 @@ describe("TaskScheduler", () => {
           await scheduler.importTasks({ version: 1, tasks: [exported()] })
           expect(
             (mockSchedulerDb.createTask.mock.calls[0]?.[0] as ScheduledTask).provenance
-          ).toEqual({ kind: "import", at: expect.any(Number) })
+          ).toEqual({ kind: "import", at: expect.any(Number), operationId: expect.any(String) })
         })
 
         it("refuses a type this host cannot run, a deprecated type and an unknown workspace", async () => {
@@ -2167,7 +2295,7 @@ describe("TaskScheduler", () => {
         })
       })
 
-      it("should delete all tasks in replace mode before importing", async () => {
+      it("commits replacement as a batch without separate pre-deletes", async () => {
         const existingTasks: ScheduledTask[] = [
           {
             id: "old-1",
@@ -2224,7 +2352,16 @@ describe("TaskScheduler", () => {
           "replace"
         )
 
-        expect(mockSchedulerDb.deleteTask).toHaveBeenCalledWith("old-1")
+        expect(mockSchedulerDb.commitTaskImport).toHaveBeenCalledWith(
+          {
+            tasks: [expect.objectContaining({ id: "new-1", status: "paused" })],
+            needsAlarm: new Set(["new-1"]),
+            current: expect.any(Function),
+          },
+          "replace",
+          undefined
+        )
+        expect(mockSchedulerDb.deleteTask).not.toHaveBeenCalled()
         expect(result.imported).toBe(1)
       })
     })
@@ -2675,7 +2812,10 @@ describe("TaskScheduler", () => {
           expect(mockSchedulerDb.advanceTaskSchedule).not.toHaveBeenCalled()
 
           answers = false
-          await jest.advanceTimersByTimeAsync(10 * 60_000)
+          for (let minute = 0; minute < 10 && !armed(driver).includes("once"); minute += 1) {
+            await jest.advanceTimersByTimeAsync(60_000)
+          }
+          await jest.advanceTimersByTimeAsync(59_000)
           expect(armed(driver)).toContain("once")
           expect(mockSchedulerDb.advanceTaskSchedule).not.toHaveBeenCalled()
           probe.mockReset()
@@ -2690,19 +2830,19 @@ describe("TaskScheduler", () => {
         const sched = createTaskScheduler(driver)
         await sched.initialize()
         mockSchedulerDb.createExecution.mockClear()
+        const moved = {
+          ...ownedTask("owned", placeholder),
+          trigger: { type: "event", eventType: "custom" } as const,
+        }
+        mockSchedulerDb.getTask.mockResolvedValue(moved)
         // A stale event index (or a retry armed before the move) still names it.
-        mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([
-          {
-            ...ownedTask("owned", placeholder),
-            status: "active",
-            trigger: { type: "event", eventType: "custom" },
-          },
-        ])
+        mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([{ ...moved, status: "active" }])
         await sched.triggerEventTask("custom")
         await jest.advanceTimersByTimeAsync(10)
         expect(executor).not.toHaveBeenCalled()
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ taskId: "owned", terminalReason: "owned-elsewhere" })
+          expect.objectContaining({ taskId: "owned", terminalReason: "owned-elsewhere" }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
         sched.stop()
       })
@@ -2880,6 +3020,7 @@ describe("TaskScheduler", () => {
       await initialization
 
       expect(sched.getStatus()).toEqual({
+        failedTaskIds: [],
         initialized: false,
         scheduledCount: 0,
         runningCount: 0,
@@ -3258,12 +3399,23 @@ describe("TaskScheduler", () => {
       const sched = createTaskScheduler(driver)
       await sched.initialize()
 
-      await sched.createTask({
-        name: "Follower Task",
-        type: "plugin",
-        trigger: { type: "interval", intervalMs: 60_000 },
+      mockSchedulerDb.createTask.mockImplementationOnce(async (task) => {
+        mockSchedulerDb.getTask.mockResolvedValue(task)
       })
-
+      await expect(
+        sched.createTask({
+          name: "Follower Task",
+          type: "plugin",
+          trigger: { type: "interval", intervalMs: 60_000 },
+        })
+      ).rejects.toThrow(/timing leader/)
+      expect(mockSchedulerDb.deleteTask).toHaveBeenCalledWith(
+        expect.any(String),
+        undefined,
+        expect.objectContaining({
+          expectedTask: expect.objectContaining({ name: "Follower Task" }),
+        })
+      )
       expect(driver.arm).not.toHaveBeenCalled()
       sched.stop()
     })
@@ -3278,11 +3430,10 @@ describe("TaskScheduler", () => {
         trigger: { type: "interval", intervalMs: 60_000 },
       })
 
-      mockSchedulerDb.getTask.mockResolvedValueOnce(task)
+      mockTaskStorage(task)
       await expect(sched.pauseTask(task.id)).resolves.toBe(true)
       expect(driver.disarm).toHaveBeenCalledWith(task.id)
 
-      mockSchedulerDb.getTask.mockResolvedValue({ ...task, status: "paused" })
       const armsBeforeResume = (driver.arm as jest.Mock).mock.calls.length
       await expect(sched.resumeTask(task.id)).resolves.toBe(true)
       const resumedArms = (driver.arm as jest.Mock).mock.calls.slice(armsBeforeResume)
@@ -3363,7 +3514,13 @@ describe("TaskScheduler", () => {
         await sched.resumeTask(task.id)
 
         mockSchedulerDb.getTask.mockResolvedValue(task)
-        driver.fire(prewarmAlarmId(task.id), Date.now())
+        const [, at] = jest
+          .mocked(driver.arm)
+          .mock.calls.find(([id]) => id === prewarmAlarmId(task.id))!
+        driver.fire(prewarmAlarmId(task.id), at - 60000)
+        await jest.advanceTimersByTimeAsync(10)
+        expect(prewarmer).not.toHaveBeenCalled()
+        driver.fire(prewarmAlarmId(task.id), at)
         await jest.advanceTimersByTimeAsync(10)
 
         expect(prewarmer).toHaveBeenCalledWith(
@@ -3387,7 +3544,10 @@ describe("TaskScheduler", () => {
         await sched.resumeTask(task.id)
 
         mockSchedulerDb.getTask.mockResolvedValue(task)
-        driver.fire(prewarmAlarmId(task.id), Date.now())
+        const [, at] = jest
+          .mocked(driver.arm)
+          .mock.calls.find(([id]) => id === prewarmAlarmId(task.id))!
+        driver.fire(prewarmAlarmId(task.id), at)
         await expect(jest.advanceTimersByTimeAsync(10)).resolves.not.toThrow()
         sched.stop()
       })
@@ -3409,7 +3569,10 @@ describe("TaskScheduler", () => {
         mockSchedulerDb.getTask.mockResolvedValue({ ...task, status: "paused" })
         await sched.resumeTask(task.id)
         mockSchedulerDb.getTask.mockResolvedValue(task)
-        driver.fire(prewarmAlarmId(task.id), Date.now())
+        const [, at] = jest
+          .mocked(driver.arm)
+          .mock.calls.find(([id]) => id === prewarmAlarmId(task.id))!
+        driver.fire(prewarmAlarmId(task.id), at)
         await jest.advanceTimersByTimeAsync(10)
         expect(seenSignal?.aborted).toBe(false)
 
@@ -3426,11 +3589,15 @@ describe("TaskScheduler", () => {
         const driver = makeMockDriver()
         const sched = createTaskScheduler(driver)
         await sched.initialize()
-        const task = prewarmTask({ id: "prewarm:odd" })
+        const task = prewarmTask({ id: "prewarm:odd", nextRunAt: new Date(Date.now() + 60_000) })
+        mockSchedulerDb.getTask.mockResolvedValue({ ...task, status: "paused" })
+        await sched.resumeTask(task.id)
         mockSchedulerDb.getTask.mockResolvedValue(task)
         mockSchedulerDb.claimTaskSlot.mockResolvedValue(task)
 
-        driver.fire(task.id, Date.now())
+        const [alarmId, at] = jest.mocked(driver.arm).mock.calls[0]
+        jest.setSystemTime(at)
+        driver.fire(alarmId, at)
         await jest.advanceTimersByTimeAsync(10)
 
         expect(executor).toHaveBeenCalled()
@@ -3511,7 +3678,11 @@ describe("TaskScheduler", () => {
 
       expect(executor).toHaveBeenCalled()
       expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-        expect.objectContaining({ triggerSource: "schedule", scheduledFor: new Date(slot) })
+        expect.objectContaining({ triggerSource: "schedule", scheduledFor: new Date(slot) }),
+        expect.objectContaining({
+          preDispatch: true,
+          admission: expect.objectContaining({ id: expect.any(String) }),
+        })
       )
       sched.stop()
     })
@@ -3639,7 +3810,8 @@ describe("TaskScheduler", () => {
         expect(executor).not.toHaveBeenCalled()
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledTimes(1)
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ status: "skipped", terminalReason: "missed-run-skipped" })
+          expect.objectContaining({ status: "skipped", terminalReason: "missed-run-skipped" }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
 
         // Re-armed strictly in the future, so the driver cannot re-fire at once.
@@ -3677,7 +3849,11 @@ describe("TaskScheduler", () => {
 
         expect(executor).toHaveBeenCalledTimes(2)
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ triggerSource: "catch-up", scheduledFor: new Date(staleSlot) })
+          expect.objectContaining({ triggerSource: "catch-up", scheduledFor: new Date(staleSlot) }),
+          expect.objectContaining({
+            preDispatch: true,
+            admission: expect.objectContaining({ id: expect.any(String) }),
+          })
         )
         expect(lastPersistedTask().nextRunAt!.getTime()).toBeGreaterThan(firedAt)
         sched.stop()
@@ -3741,7 +3917,8 @@ describe("TaskScheduler", () => {
             status: "skipped",
             terminalReason: "missed-run-skipped",
             scheduledFor: new Date(staleSlot),
-          })
+          }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
         expect(lastPersistedTask().nextRunAt!.getTime()).toBeGreaterThan(firedAt)
         sched.stop()
@@ -3814,7 +3991,10 @@ describe("TaskScheduler", () => {
           new Date(slot),
           new Date(slot + intervalMs),
           {
+            expected: task,
             executionId: `occ-on-time-task-${Math.floor(slot / 1000) * 1000}`,
+            notBeforeMs: slot,
+            runRevision: expect.any(String),
             triggerSource: "schedule",
           }
         )
@@ -4027,7 +4207,6 @@ describe("TaskScheduler", () => {
         await Promise.resolve()
         const second = await scheduler.runTaskNow(task.id)
 
-        // Buffered: placeholder only, no persisted execution row for it yet.
         expect(second?.status).toBe("pending")
         expect(executor).toHaveBeenCalledTimes(1)
 
@@ -4314,14 +4493,43 @@ describe("TaskScheduler", () => {
     })
 
     describe("cancelling a run", () => {
+      it.each([undefined, "Cancelled in the workflow"])(
+        "keeps executor cancellation and output without signalling a failure (%s)",
+        async (error) => {
+          const task = makePolicyTask({ id: "workflow-cancelled" })
+          mockSchedulerDb.getTask.mockResolvedValue(task)
+          const output = { runId: "cancelled-workflow" }
+          registerTaskExecutor("test", async () => ({
+            success: false,
+            terminalReason: "user-cancelled",
+            error,
+            output,
+          }))
+
+          const settled = await scheduler.runTaskNow(task.id)
+          expect(settled).toMatchObject({
+            status: "cancelled",
+            terminalReason: "user-cancelled",
+            error: error ?? "Execution cancelled on request",
+            output,
+          })
+          expect(settled?.logs).not.toContainEqual(expect.objectContaining({ level: "error" }))
+          expect(mockDispatchOnScheduledTaskError).not.toHaveBeenCalled()
+          expect(mockDispatchOnScheduledTaskComplete).not.toHaveBeenCalled()
+          expect(loggers.scheduler.info).not.toHaveBeenCalledWith(
+            expect.stringContaining("failed in")
+          )
+        }
+      )
+
       it("aborts a running execution and settles it as user-cancelled", async () => {
-        const { executor } = makeBlockingExecutor()
+        const { executor, release } = makeBlockingExecutor()
         registerTaskExecutor("test", executor)
         const task = makePolicyTask({ id: "cancel-me" })
         mockSchedulerDb.getTask.mockResolvedValue(task)
 
         const running = scheduler.runTaskNow(task.id)
-        await Promise.resolve()
+        await jest.advanceTimersByTimeAsync(0)
 
         const started = mockSchedulerDb.createExecution.mock.calls
           .map(([execution]) => execution)
@@ -4336,16 +4544,21 @@ describe("TaskScheduler", () => {
         // Distinct from `overlap-cancelled`, which is the scheduler displacing
         // a run of its own accord rather than somebody asking it to stop.
         expect(settled?.terminalReason).toBe("user-cancelled")
+        expect(mockDispatchOnScheduledTaskError).not.toHaveBeenCalled()
+        expect(loggers.scheduler.error).not.toHaveBeenCalled()
+        expect(settled?.logs).not.toContainEqual(expect.objectContaining({ level: "error" }))
+        release()
+        await jest.advanceTimersByTimeAsync(0)
       })
 
-      it("frees the slot it was holding, so the next start is admitted", async () => {
-        const { executor } = makeBlockingExecutor()
+      it("frees the slot for the next start only when the cancelled executor exits", async () => {
+        const { executor, release } = makeBlockingExecutor()
         registerTaskExecutor("test", executor)
         const task = makePolicyTask({ id: "cancel-frees-slot" })
         mockSchedulerDb.getTask.mockResolvedValue(task)
 
         const running = scheduler.runTaskNow(task.id)
-        await Promise.resolve()
+        await jest.advanceTimersByTimeAsync(0)
         const started = mockSchedulerDb.createExecution.mock.calls
           .map(([execution]) => execution)
           .find((execution) => execution.status === "running")
@@ -4353,12 +4566,16 @@ describe("TaskScheduler", () => {
         expect(await scheduler.cancelExecution(started!.id)).toEqual({ cancelled: true })
         expect((await running)?.status).toBe("cancelled")
 
-        // Proven by running something, rather than by reading a private
-        // counter. A fresh executor because the blocking one above is a
-        // one-shot: its point was to hold the slot, not to be reused.
-        registerTaskExecutor("test", jest.fn().mockResolvedValue({ success: true }))
+        expect(await scheduler.runTaskNow(task.id)).toMatchObject({
+          status: "skipped",
+          terminalReason: "overlap-skipped",
+        })
+        expect(executor).toHaveBeenCalledTimes(1)
+        release()
+        await jest.advanceTimersByTimeAsync(0)
         const next = await scheduler.runTaskNow(task.id)
         expect(next?.status).toBe("completed")
+        expect(executor).toHaveBeenCalledTimes(2)
       })
 
       it("says not-found for an execution id that does not exist", async () => {
@@ -4413,7 +4630,8 @@ describe("TaskScheduler", () => {
             id: buffered!.id,
             status: "cancelled",
             terminalReason: "user-cancelled",
-          })
+          }),
+          { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
         )
 
         release()
@@ -4555,8 +4773,9 @@ describe("TaskScheduler", () => {
           statuses.push(execution.status)
         )
 
-        const first = scheduler.runTaskNow(task.id)
-        await Promise.resolve()
+        const started = Promise.withResolvers<void>()
+        const first = scheduler.runTaskNow(task.id, { onAccepted: () => started.resolve() })
+        await started.promise
         await scheduler.runTaskNow(task.id)
         release()
         await first
@@ -4597,8 +4816,10 @@ describe("TaskScheduler", () => {
       it("fires only the tasks the filter accepts and answers how many", async () => {
         const executor = jest.fn().mockResolvedValue({ success: true })
         registerTaskExecutor("test", executor)
+        const mine = eventTask("mine", { payload: { owner: "p1" } })
+        mockSchedulerDb.getTask.mockResolvedValue(mine)
         mockSchedulerDb.getActiveEventTasks.mockResolvedValueOnce([
-          eventTask("mine", { payload: { owner: "p1" } }),
+          mine,
           eventTask("theirs", { payload: { owner: "p2" } }),
           eventTask("other-source", {
             payload: { owner: "p1" },
@@ -4840,6 +5061,38 @@ describe("TaskScheduler", () => {
     })
 
     describe("pause-on-failure", () => {
+      it.each(["ordinary", "approval", "exception"])(
+        "announces a single committed outcome for %s auto-pause",
+        async (kind) => {
+          const task = makePolicyTask({
+            notification: { onStart: false, onComplete: true, onError: true, channels: ["toast"] },
+            config: { ...makePolicyTask().config, pauseAfterConsecutiveFailures: 1 },
+          })
+          registerTaskExecutor("test", async () => {
+            if (kind === "exception") throw new Error("failed")
+            return {
+              success: false,
+              error: "declined",
+              terminalReason: kind === "approval" ? "needs-approval" : "executor-failure",
+            }
+          })
+          const { notifyTaskEvent } = jest.requireMock("./notification-integration") as {
+            notifyTaskEvent: jest.Mock
+          }
+          notifyTaskEvent.mockClear()
+          mockSchedulerDb.getTask.mockResolvedValue(task)
+          await scheduler.runTaskNow(task.id)
+          expect(
+            notifyTaskEvent.mock.calls.map(([snapshot, , event]) => [
+              snapshot.status,
+              snapshot.failureCount,
+              snapshot.consecutiveFailures,
+              event,
+            ])
+          ).toEqual([["paused", 1, 1, "auto-paused"]])
+        }
+      )
+
       it("auto-pauses after the consecutive-failure threshold and notifies", async () => {
         const executor = jest.fn().mockResolvedValue({ success: false, error: "boom" })
         registerTaskExecutor("test", executor)
@@ -5281,7 +5534,10 @@ describe("TaskScheduler", () => {
 
         await expect(
           scheduler.backfillTask(task.id, { start: new Date(0), end: new Date() })
-        ).rejects.toMatchObject({ code: "INVALID_TRIGGER" })
+        ).rejects.toMatchObject({
+          code: "INVALID_TRIGGER",
+          message: "backfill_unsupported_trigger",
+        })
       })
 
       it("rejects backfill for unknown tasks", async () => {
@@ -5469,11 +5725,16 @@ describe("TaskScheduler", () => {
           ...task,
           nextRunAt: new Date(canonicalMs + 60_000),
         })
+        jest.setSystemTime(canonicalMs + 5_000)
         driver.fire(task.id, canonicalMs + 5_000)
         await jest.advanceTimersByTimeAsync(10)
 
         expect(mockSchedulerDb.createExecution).toHaveBeenCalledWith(
-          expect.objectContaining({ scheduledFor: new Date(canonicalMs) })
+          expect.objectContaining({ scheduledFor: new Date(canonicalMs) }),
+          expect.objectContaining({
+            preDispatch: true,
+            admission: expect.objectContaining({ id: expect.any(String) }),
+          })
         )
         sched.stop()
       })
@@ -5562,8 +5823,7 @@ describe("TaskScheduler", () => {
       const executor = jest.fn().mockResolvedValue({ success: true, output: { ok: 1 } })
       const run = sched.runTaskNow(task.id)
       // Let the run reach the wait; then register within the grace window.
-      await Promise.resolve()
-      await Promise.resolve()
+      await jest.advanceTimersByTimeAsync(0)
       registerTaskExecutor("connection:presence:refresh", executor)
       const execution = await run
       expect(executor).toHaveBeenCalled()
@@ -5643,7 +5903,8 @@ describe("TaskScheduler", () => {
           taskId: "old-sync",
           status: "skipped",
           terminalReason: "deprecated-type",
-        })
+        }),
+        { expectedTask: expect.objectContaining({ id: expect.any(String) }) }
       )
       sched.stop()
       mockSchedulerDb.getTasksByType.mockResolvedValue([])
@@ -5731,6 +5992,7 @@ describe("TaskScheduler", () => {
     }
 
     type MockPort = {
+      getSystemTask?: jest.Mock
       createSystemTask: jest.Mock
       deleteSystemTask: jest.Mock
       enableSystemTask: jest.Mock
@@ -5766,10 +6028,28 @@ describe("TaskScheduler", () => {
       sched.stop()
     })
 
+    it("T089 rejects promotion if the schedule changed after displaying precision", async () => {
+      const sched = createTaskScheduler(makeMockDriver())
+      const port = makePort()
+      sched.setSystemSchedulerPort(port)
+      const task = makeTask({ definitionRevision: "new", nextRunAt: new Date(Date.now() + 60000) })
+      mockSchedulerDb.getTask.mockResolvedValue(task)
+      const result = await sched.promoteTask(task.id, {
+        expectedTask: { ...task, definitionRevision: "old" },
+      })
+      expect(result.status).toBe("error")
+      expect(port.createSystemTask).not.toHaveBeenCalled()
+      sched.stop()
+    })
+
     it("promotes a task: creates the OS task, records the promotion, disarms the app timer", async () => {
       const driver = makeMockDriver()
       const sched = createTaskScheduler(driver)
       const port = makePort()
+      port.createSystemTask.mockResolvedValueOnce({
+        status: "success",
+        task: { id: "sys-1", registration_identity: "original", registration_revision: "version" },
+      })
       sched.setSystemSchedulerPort(port)
       await sched.initialize()
       const task = makeTask({ nextRunAt: new Date(Date.now() + 60000) })
@@ -5788,6 +6068,7 @@ describe("TaskScheduler", () => {
           nextRunAt: task.nextRunAt,
           promotion: expect.objectContaining({
             systemTaskId: "sys-1",
+            registrationIdentity: "original",
             token: "tok",
             backend: "launchd",
           }),
@@ -5849,16 +6130,23 @@ describe("TaskScheduler", () => {
     it("recordPromotion stores an out-of-band promotion", async () => {
       const sched = createTaskScheduler(makeMockDriver())
       mockSchedulerDb.getTask.mockResolvedValue(makeTask())
+      const port = makePort()
+      sched.setSystemSchedulerPort(port)
       const rec = await sched.recordPromotion("task-p", { systemTaskId: "sys-9", token: "t9" })
       expect(rec?.promotion).toMatchObject({ systemTaskId: "sys-9", token: "t9" })
       mockSchedulerDb.getTask.mockResolvedValue(null)
       expect(await sched.recordPromotion("nope", { systemTaskId: "s", token: "t" })).toBeNull()
+      expect(port.deleteSystemTask).toHaveBeenCalledWith("s")
     })
 
-    it("un-promotes: deletes the OS task (tolerating failure) and re-arms the app timer", async () => {
+    it("re-arms the app timer on removal failure only when the OS confirms absence", async () => {
       const driver = makeMockDriver()
       const sched = createTaskScheduler(driver)
       const port = makePort({
+        getSystemTask: jest
+          .fn()
+          .mockResolvedValueOnce({ status: "enabled" })
+          .mockResolvedValue(null),
         deleteSystemTask: jest.fn(async () => {
           throw new Error("gone")
         }),
@@ -5887,9 +6175,10 @@ describe("TaskScheduler", () => {
       registerTaskExecutor("test", executor)
       const sched = createTaskScheduler(makeMockDriver())
       const promoted = makeTask({
+        nextRunAt: new Date(),
         promotion: { systemTaskId: "sys-1", token: "secret", promotedAt: new Date() },
       })
-      mockSchedulerDb.getTask.mockResolvedValue(promoted)
+      mockTaskStorage(promoted)
       expect(await sched.runPromotedTask("task-p", "wrong")).toBeNull()
       expect(await sched.runPromotedTask("task-p", undefined)).toBeNull()
       expect(executor).not.toHaveBeenCalled()
@@ -5907,25 +6196,27 @@ describe("TaskScheduler", () => {
       const executor = jest.fn().mockResolvedValue({ success: true })
       registerTaskExecutor("test", executor)
       const sched = createTaskScheduler(makeMockDriver())
-      // The slot was ten minutes ago on a one-minute interval; the wake came
-      // late (the machine slept), so the last elapsed slot is the occurrence.
       const nextRunAt = new Date(Date.now() - 10 * 60_000)
       const promoted = makeTask({
         nextRunAt,
-        promotion: { systemTaskId: "sys-1", token: "secret", promotedAt: new Date() },
+        promotion: {
+          systemTaskId: "sys-1",
+          token: "secret",
+          promotedAt: new Date(nextRunAt.getTime() - 60_000),
+        },
       })
-      mockSchedulerDb.getTask.mockResolvedValue(promoted)
+      mockTaskStorage(promoted)
       const execution = await sched.runPromotedTask("task-p", "secret")
       const slot = execution?.scheduledFor?.getTime() ?? 0
+      expect(execution?.triggerSource).toBe("schedule")
       expect((slot - nextRunAt.getTime()) % 60_000).toBe(0)
       expect(slot).toBeLessThanOrEqual(Date.now())
       expect(Date.now() - slot).toBeLessThan(60_000)
       expect(execution?.id).toBe(`occ-task-p-${Math.floor(slot / 1000) * 1000}`)
 
       // A second wake for the same slot finds the first run's row.
-      mockSchedulerDb.getExecution.mockResolvedValueOnce({ ...execution!, taskId: "task-p" })
       const again = await sched.runPromotedTask("task-p", "secret")
-      expect(again?.id).toBe(execution?.id)
+      expect(again).toBeNull()
       expect(executor).toHaveBeenCalledTimes(1)
     })
 
@@ -5974,20 +6265,28 @@ describe("TaskScheduler", () => {
       const promoted = makeTask({
         promotion: { systemTaskId: "sys-1", token: "t", promotedAt: new Date() },
       })
-      mockSchedulerDb.getTask.mockResolvedValue(promoted)
-      await sched.pauseTask("task-p")
+      mockTaskStorage(promoted)
+      await expect(sched.pauseTask("task-p")).resolves.toBe(true)
       expect(port.disableSystemTask).toHaveBeenCalledWith("sys-1")
-      mockSchedulerDb.getTask.mockResolvedValue({ ...promoted, status: "paused" })
-      await sched.resumeTask("task-p")
+      expect(await sched.getTask("task-p")).toMatchObject({
+        status: "paused",
+        promotion: { confirmedEnabled: false },
+      })
+      await expect(sched.resumeTask("task-p")).resolves.toBe(true)
       expect(port.enableSystemTask).toHaveBeenCalledWith("sys-1")
-      mockSchedulerDb.getTask.mockResolvedValue(promoted)
+      expect(await sched.getTask("task-p")).toMatchObject({
+        status: "active",
+        promotion: { confirmedEnabled: true },
+      })
       mockSchedulerDb.deleteTask.mockResolvedValueOnce(true)
       await sched.deleteTask("task-p")
       expect(port.deleteSystemTask).toHaveBeenCalledWith("sys-1")
-      // Failures on the port are swallowed.
       port.disableSystemTask.mockRejectedValueOnce(new Error("x"))
-      mockSchedulerDb.getTask.mockResolvedValue(promoted)
-      await expect(sched.pauseTask("task-p")).resolves.toBe(true)
+      await expect(sched.pauseTask("task-p")).resolves.toBe(false)
+      expect(await sched.getTask("task-p")).toMatchObject({
+        status: "paused",
+        promotion: { syncError: "x" },
+      })
     })
 
     it.each([true, false])(
@@ -6021,7 +6320,11 @@ describe("TaskScheduler", () => {
         if (exitsInTime) {
           release()
           await expect(deletion).resolves.toBe(true)
-          expect(mockSchedulerDb.deleteTask).toHaveBeenCalledWith(task.id)
+          expect(mockSchedulerDb.deleteTask).toHaveBeenCalledWith(
+            task.id,
+            undefined,
+            expect.objectContaining({ expectedUpdatedAt: task.updatedAt.toISOString() })
+          )
           expect(driver.arm).not.toHaveBeenCalled()
         } else {
           const rejection = expect(deletion).rejects.toThrow(/scheduled_task_still_running/)
@@ -6122,7 +6425,7 @@ describe("TaskScheduler", () => {
       // Inject a hanging execution that ignores abort to verify stop confirmation refusal.
       const internal = sched as unknown as {
         runningByTask: Map<string, Map<string, TaskExecution>>
-        executionControllers: Map<string, AbortController>
+        executionControllers: Map<string, { controller: AbortController }>
         executionReleases: Map<string, Promise<void>>
       }
       const ctrl = new AbortController()
@@ -6134,7 +6437,7 @@ describe("TaskScheduler", () => {
         "task-run",
         new Map([["exec-1", { id: "exec-1", taskId: "task-run" } as TaskExecution]])
       )
-      internal.executionControllers.set("exec-1", ctrl)
+      internal.executionControllers.set("exec-1", { controller: ctrl })
       internal.executionReleases.set("exec-1", releasePromise)
 
       const pendingFence = sched.setTaskOwner(

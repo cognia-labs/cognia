@@ -1,6 +1,7 @@
 import {
   hasLegacySchedulerParams,
   parseSchedulerQuery,
+  parseSchedulerTaskLink,
   resolveLegacySelection,
   schedulerHref,
   schedulerItemHref,
@@ -20,6 +21,29 @@ function item(kind: UnifiedScheduledItem["kind"], sourceId: string): UnifiedSche
     capabilities: { runNow: true, pause: true, edit: true, delete: true },
   }
 }
+
+describe("parseSchedulerTaskLink", () => {
+  it.each([
+    ["cognia://scheduler/task/job%252F1%2F2?run=t%2F1&taskId=other", "job%2F1/2", "t/1"],
+    ["cognia://scheduler?taskId=job%252F1%2F2&run=t%2F1", "job%2F1/2", "t/1"],
+    ["cognia://scheduler/task/%E0%A4%A?run=", "%E0%A4%A", undefined],
+    ["cognia://scheduler/other", undefined, undefined],
+  ] as const)(
+    "parses the same target for native and navigation URLs (%s)",
+    (raw, taskId, runToken) => {
+      expect(parseSchedulerTaskLink(raw)).toStrictEqual({ taskId, runToken })
+      expect(parseSchedulerTaskLink(new URL(raw))).toStrictEqual({ taskId, runToken })
+    }
+  )
+
+  it.each([
+    "cognia://scheduler-other/task/t?run=fixture",
+    "cognia://[",
+    "https://scheduler/task/t?run=fixture",
+  ])("ignores non-scheduler arguments (%s)", (raw) => {
+    expect(parseSchedulerTaskLink(raw)).toBeUndefined()
+  })
+})
 
 describe("parseSchedulerQuery", () => {
   it("reads item and run when they are unified ids", () => {
@@ -67,6 +91,23 @@ describe("resolveLegacySelection", () => {
   it("resolves a system id only against system rows", () => {
     expect(resolveLegacySelection({ legacySystemTaskId: "s1" }, items)).toBe("system:s1")
     expect(resolveLegacySelection({ legacySystemTaskId: "t1" }, items)).toBeUndefined()
+  })
+
+  it("prefers a managed task over the same local connector id in either list order", () => {
+    for (const kind of ["app", "plugin"] as const) {
+      const matching = [item("connector", "shared"), item(kind, "shared")]
+      expect(resolveLegacySelection({ legacyTaskId: "shared" }, matching)).toBe(`${kind}:shared`)
+      expect(resolveLegacySelection({ legacyTaskId: "shared" }, matching.reverse())).toBe(
+        `${kind}:shared`
+      )
+    }
+  })
+
+  it("uses the run's source to disambiguate shared ids on older notification links", () => {
+    const rows = [item("app", "shared"), item("connector", "shared")]
+    expect(resolveLegacySelection({ legacyTaskId: "shared", run: "connector:event" }, rows)).toBe(
+      "connector:shared"
+    )
   })
 
   it("answers nothing for an unknown id", () => {

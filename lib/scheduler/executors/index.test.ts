@@ -15,6 +15,9 @@
 // `platform` for a host `tauri` cannot describe (the headless brain).
 // State lives inside the factory: `detectPlatform()` runs during module
 // import (transport selection), before a top-level `let` would be initialised.
+import "fake-indexeddb/auto"
+import { schedulerDb } from "../scheduler-db"
+
 jest.mock("@/lib/platform/detect", () => {
   const hostState: { tauri: boolean; platform?: string } = { tauri: true }
   return {
@@ -290,7 +293,7 @@ jest.mock("@/lib/sandbox/host-agent-placement", () => ({
 
 const executeScriptMock = jest.fn()
 jest.mock("../script-executor", () => ({
-  executeScript: (action: unknown, options?: unknown) => executeScriptMock(action, options),
+  executeInlineScript: (script: unknown, options?: unknown) => executeScriptMock(script, options),
 }))
 
 const executePluginTaskMock = jest.fn(async (..._args: unknown[]) => ({
@@ -371,6 +374,7 @@ import {
   prewarmChatLikeTask,
   CHAT_LIKE_PREWARM_TYPES,
 } from "./index"
+import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -464,6 +468,7 @@ beforeEach(() => {
   startToolExecutionRunMock.mockClear()
   finishToolExecutionRunMock.mockClear()
   executeOnExternalAgentMock.mockReset()
+  placeDispatchedAgentMock.mockClear()
   executeOnExternalAgentMock.mockResolvedValue(null)
   customModeStoreState.customModes = {}
 })
@@ -519,13 +524,41 @@ function emitTerminalResult(sessionId = "session-created", frame: Record<string,
 }
 
 describe("registerBuiltInExecutors", () => {
-  it("registers exactly the types the scheduler loads it for on demand, and is idempotent", () => {
+  it("registers the built-ins once and runs cleanup through its registered handler", async () => {
     registerBuiltInExecutors()
     const types = registerTaskExecutorMock.mock.calls.map((c) => c[0])
     // `executor-owners.ts` routes a due task of these types to this function.
     expect([...types].sort()).toEqual([...BUILT_IN_EXECUTOR_TASK_TYPES].sort())
     expect(registerTaskExecutorMock).toHaveBeenCalledWith("chat", executeChatTask)
     expect(registerTaskExecutorMock).toHaveBeenCalledWith("custom", executeCustomTask)
+    const cleanupType = "attachment-upload-cleanup"
+    expect(registerTaskExecutorMock).toHaveBeenCalledWith(cleanupType, expect.any(Function))
+    const cleanup = registerTaskExecutorMock.mock.calls.find(([type]) => type === cleanupType)?.[1]
+    const { beginAttachmentUpload, previewAttachmentUploadCleanup } =
+      await import("@/lib/db/session-attachment-uploads")
+    await beginAttachmentUpload({
+      deviceId: "test-device",
+      sessionId: "test-session",
+      hash: "0".repeat(64),
+      name: "expired.png",
+      mediaType: "image/png",
+      size: 32,
+      now: 1,
+    })
+    expect(await previewAttachmentUploadCleanup()).toBe(1)
+    const task = makeTask({ type: cleanupType })
+    const execution = { ...makeExecution(), taskType: cleanupType }
+    const controller = new AbortController()
+    controller.abort()
+    await expect(cleanup(task, execution, controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(await previewAttachmentUploadCleanup()).toBe(1)
+    await expect(cleanup(task, execution, makeSignal())).resolves.toEqual({
+      success: true,
+      output: { deletedCount: 1 },
+    })
+    expect(await previewAttachmentUploadCleanup()).toBe(0)
     const firstCount = registerTaskExecutorMock.mock.calls.length
     registerBuiltInExecutors()
     expect(registerTaskExecutorMock.mock.calls.length).toBe(firstCount)
@@ -983,7 +1016,8 @@ describe("executeChatTask", () => {
     expect(openWorkspaceBundleTurnLeaseMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.any(String),
-      expect.objectContaining({ executorStopRequired: true })
+      expect.objectContaining({ executorStopRequired: true }),
+      undefined
     )
     expect(result.success).toBe(true)
   })
@@ -1232,12 +1266,8 @@ describe("executeChatTask", () => {
     expect(openWorkspaceBundleTurnLeaseMock).toHaveBeenCalledWith(
       expect.anything(),
       "primary",
-      expect.objectContaining({ base: { kind: "workingState" } })
-    )
-    expect(openWorkspaceBundleTurnLeaseMock).toHaveBeenCalledWith(
-      expect.anything(),
-      "primary",
-      expect.objectContaining({ sessionId: "session-created" })
+      expect.objectContaining({ base: { kind: "workingState" }, sessionId: "session-created" }),
+      undefined
     )
     expect(sendPromptMock).toHaveBeenCalledWith(
       "session-created",
@@ -2812,7 +2842,274 @@ describe("chat-style runs — Workspace Trust", () => {
   })
 })
 
+describe.each([
+  ["external-agent", executeExternalAgentTask, { prompt: "go", agentId: "a", cwd: "/old" }],
+  ["script", executeScriptTask, { language: "bash", code: "pwd", working_dir: "/old" }],
+] as const)("%s workspace admission", (type, execute, payload) => {
+  beforeEach(() => {
+    executeScriptMock.mockResolvedValue({ success: true })
+  })
+  it("T005 stops before transferring an old workspace path to the next account's Host", async () => {
+    const { activateAccountDatabase, clearAccountDatabaseSelection } =
+      await import("@/lib/db/schema")
+    getAllProjectsMock.mockImplementationOnce(async () => {
+      activateAccountDatabase("external-agent-project")
+      return [makeProject("project-1", { roots: [{ id: "root", path: "/repo", isPrimary: true }] })]
+    })
+    try {
+      const result = await execute(
+        makeTask({ type, projectId: "project-1", payload }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(result.success).toBe(false)
+      expect(isWorkspaceTrustedMock).not.toHaveBeenCalled()
+      expect(executeScriptMock).not.toHaveBeenCalled()
+      expect(placeDispatchedAgentMock).not.toHaveBeenCalled()
+      expect(startToolExecutionRunMock).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
+  it("T006 refuses a missing owning workspace before leasing its old directory", async () => {
+    const result = await execute(
+      makeTask({ type, projectId: "deleted", payload }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("deleted") })
+    expect(acquireWorkspaceBundleMock).not.toHaveBeenCalled()
+    expect(executeScriptMock).not.toHaveBeenCalled()
+    expect(placeDispatchedAgentMock).not.toHaveBeenCalled()
+    expect(startToolExecutionRunMock).not.toHaveBeenCalled()
+  })
+
+  it("T006 only opens a checkout after its bound workspace is trusted", async () => {
+    isWorkspaceTrustedMock.mockResolvedValueOnce(false)
+    const result = await execute(
+      makeTask({ type, projectId: "project-1", payload }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("restricted") })
+    expect(isWorkspaceTrustedMock).toHaveBeenCalledWith("/repo")
+    expect(acquireWorkspaceBundleMock).not.toHaveBeenCalled()
+    expect(executeScriptMock).not.toHaveBeenCalled()
+    expect(startToolExecutionRunMock).not.toHaveBeenCalled()
+  })
+})
+
+it.each(["script", "external-agent"] as const)(
+  "T005 keeps a scheduled %s checkout, cancellation and turn on the executing Host",
+  async (type) => {
+    const task = makeTask({
+      type,
+      payload:
+        type === "script"
+          ? { language: "js", code: "1", working_dir: "/repo" }
+          : { prompt: "hi", agentId: "a", cwd: "/repo" },
+    })
+    if (type === "script") {
+      executeScriptMock.mockResolvedValueOnce({ success: true })
+      await executeScriptTask(task, makeExecution(), makeSignal())
+    } else {
+      executeOnExternalAgentMock.mockResolvedValueOnce({ success: false, error: "stopped" })
+      await executeExternalAgentTask(task, makeExecution(), makeSignal())
+    }
+    expect(acquireWorkspaceBundleOptionsMock).toHaveBeenCalledWith({
+      signal: expect.any(AbortSignal),
+      origin: { kind: "local" },
+    })
+    expect(openWorkspaceBundleTurnLeaseMock.mock.calls[0][3]).toEqual({ kind: "local" })
+  }
+)
+
+describe("scheduled workspace identity", () => {
+  afterEach(() => useTaskWorkspaceStore.getState().clear())
+
+  it.each(["script", "external-agent"] as const)(
+    "T005/T108 binds %s turns to physical runs and only the actual Host journal",
+    async (type) => {
+      const turns: string[] = []
+      const runs: string[] = []
+      openWorkspaceBundleTurnLeaseMock.mockImplementation(async (_bundle, _primary, input) => {
+        turns.push(input.turnId)
+        runs.push(input.runId)
+        useTaskWorkspaceStore.getState().activate({
+          ...input,
+          state: "running",
+          executionRoot: "/workspace",
+          bundleTurnId: input.turnId,
+        })
+        return {
+          run: { runId: input.runId },
+          primaryAlias: "/workspace",
+          settle: settleTaskWorkspaceMock,
+        }
+      })
+      const observed: (string | undefined)[] = []
+      const task = makeTask({
+        type,
+        payload:
+          type === "script"
+            ? { language: "js", code: "1", working_dir: "/repo" }
+            : { prompt: "hi", agentId: "a", cwd: "/repo" },
+      })
+      for (const runRevision of ["first", "second"]) {
+        const execution = { ...makeExecution(), id: "manual-same", runRevision }
+        if (type === "external-agent") {
+          startToolExecutionRunMock.mockResolvedValueOnce({ id: "host-" + runRevision })
+          executeOnExternalAgentMock.mockResolvedValueOnce({ success: false, error: "stopped" })
+          await executeExternalAgentTask(task, execution, makeSignal())
+        } else {
+          executeScriptMock.mockResolvedValueOnce({ success: true })
+          await executeScriptTask(task, execution, makeSignal())
+        }
+        observed.push(useTaskWorkspaceStore.getState().activeByRun[runs.at(-1)!].executionRunId)
+      }
+      expect(observed).toEqual(
+        type === "script" ? [undefined, undefined] : ["host-first", "host-second"]
+      )
+      expect(new Set(turns).size).toBe(2)
+      expect(new Set(runs).size).toBe(2)
+      expect(settleTaskWorkspaceMock).toHaveBeenCalledTimes(2)
+    }
+  )
+})
+
 describe("executeExternalAgentTask", () => {
+  it("T005 leaves a same-ID Host journal in the new account untouched after a late completion", async () => {
+    const { activateAccountDatabase, activeDatabaseName, clearAccountDatabaseSelection, getDb } =
+      await import("@/lib/db/schema")
+    const { AccountContentCipher, activateAccountContentCipher, lockAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    const { default: Dexie } = await import("dexie")
+    const authority = jest.requireActual<typeof import("@/lib/execution/acting-authority")>(
+      "@/lib/execution/acting-authority"
+    )
+    const originalFinish = finishToolExecutionRunMock.getMockImplementation()!
+    const execution = { ...makeExecution(), id: "cross-account-external" }
+    const databases: string[] = []
+    const activate = async (accountId: string) => {
+      activateAccountDatabase(accountId)
+      const name = activeDatabaseName()
+      databases.push(name)
+      activateAccountContentCipher(await AccountContentCipher.createForTesting(accountId, name))
+    }
+    try {
+      await activate("scheduled-agent-original")
+      startToolExecutionRunMock.mockImplementationOnce(authority.startToolExecutionRun)
+      finishToolExecutionRunMock.mockImplementation(async (...args) => {
+        await authority.finishToolExecutionRun(
+          ...(args as Parameters<typeof authority.finishToolExecutionRun>)
+        )
+        return undefined
+      })
+      executeOnExternalAgentMock.mockImplementationOnce(async () => {
+        expect(await getDb().executionRuns.get(execution.id)).toMatchObject({
+          status: "running",
+          title: "Scheduled external agent: Test",
+        })
+        await activate("scheduled-agent-next")
+        await authority.startToolExecutionRun(undefined, {
+          runId: execution.id,
+          title: "Another journal",
+          automation: "service",
+        })
+        return { success: true, finalResponse: "late" }
+      })
+      const result = await executeExternalAgentTask(
+        makeTask({ type: "external-agent", payload: { prompt: "scheduled", agentId: "a" } }),
+        execution,
+        makeSignal()
+      )
+      expect(result.success).toBe(false)
+      expect(databases).toHaveLength(2)
+      expect(databases[0]).not.toEqual(databases[1])
+      expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+      expect(finishToolExecutionRunMock).not.toHaveBeenCalled()
+      expect(await getDb().executionRuns.toArray()).toEqual([
+        expect.objectContaining({ id: execution.id, status: "running", title: "Another journal" }),
+      ])
+      expect((await getDb().executionRunEvents.toArray()).map((event) => event.type)).toEqual([
+        "run.started",
+      ])
+    } finally {
+      finishToolExecutionRunMock.mockImplementation(originalFinish)
+      clearAccountDatabaseSelection()
+      lockAccountContentCipher()
+      for (const name of databases) await Dexie.delete(name)
+    }
+  })
+
+  it.each(["acquisition", "placement", "dispatch", "reactivation"])(
+    "T005/T024 stops the old account's work on a switch during %s",
+    async (phase) => {
+      const { activateAccountDatabase, clearAccountDatabaseSelection } =
+        await import("@/lib/db/schema")
+      const switchAccount = () => activateAccountDatabase("external-agent-next")
+      if (phase === "acquisition") {
+        acquireWorkspaceBundleMock.mockImplementationOnce(async () => {
+          switchAccount()
+          return { bundleId: "original-bundle" }
+        })
+      } else if (phase === "placement") {
+        placeDispatchedAgentMock.mockImplementationOnce(async () => switchAccount())
+      } else {
+        executeOnExternalAgentMock.mockImplementationOnce(async () => {
+          switchAccount()
+          if (phase === "reactivation") clearAccountDatabaseSelection()
+          return { success: true, finalResponse: "late" }
+        })
+      }
+      try {
+        const result = await executeExternalAgentTask(
+          makeTask({
+            type: "external-agent",
+            payload: { prompt: "scheduled", agentId: "a", cwd: "/repo" },
+          }),
+          makeExecution(),
+          makeSignal()
+        )
+        if (phase === "acquisition") {
+          expect(openWorkspaceBundleTurnLeaseMock).not.toHaveBeenCalled()
+          expect(placeDispatchedAgentMock).not.toHaveBeenCalled()
+        } else {
+          expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("cancelled", expect.any(Promise))
+        }
+        if (phase === "acquisition" || phase === "placement") {
+          expect(startToolExecutionRunMock).not.toHaveBeenCalled()
+          expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
+        } else {
+          expect(startToolExecutionRunMock).toHaveBeenCalledTimes(1)
+          expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+          expect(executeOnExternalAgentMock.mock.calls[0]?.[1]).toMatchObject({
+            signal: { aborted: true },
+          })
+        }
+        expect(finishToolExecutionRunMock).not.toHaveBeenCalled()
+        expect(result.success).toBe(false)
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
+  it("T006 does not mint a Host run on return from a cancelled placement", async () => {
+    const controller = new AbortController()
+    placeDispatchedAgentMock.mockImplementationOnce(async () => controller.abort())
+    const result = await executeExternalAgentTask(
+      makeTask({ type: "external-agent", payload: { prompt: "scheduled", agentId: "a" } }),
+      makeExecution(),
+      controller.signal
+    )
+    expect(result.success).toBe(false)
+    expect(startToolExecutionRunMock).not.toHaveBeenCalled()
+    expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
+    expect(finishToolExecutionRunMock).not.toHaveBeenCalled()
+  })
+
   it("rejects without prompt", async () => {
     const r = await executeExternalAgentTask(
       makeTask({ payload: { agentId: "a" } }),
@@ -2861,6 +3158,12 @@ describe("executeExternalAgentTask", () => {
       makeExecution(),
       makeSignal()
     )
+    expect(placeDispatchedAgentMock).toHaveBeenCalledWith(
+      "a",
+      "/bundle/primary",
+      hostAgentManager,
+      { projectPath: "/tmp" }
+    )
     expect(executeOnExternalAgentMock).toHaveBeenCalledWith(
       "hi",
       expect.objectContaining({
@@ -2884,17 +3187,213 @@ describe("executeExternalAgentTask", () => {
         runId: "scheduled:exec-1:scheduled-external-agent",
         surface: "scheduler",
         base: { kind: "remoteDefault" },
-      })
+      }),
+      { kind: "local" }
     )
     expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("ready", expect.any(Promise))
     expect(r.success).toBe(true)
   })
 
+  it.each([
+    { name: "a replaced root", root: "new", requested: "old", dispatch: false },
+    {
+      name: "a legacy retry against a new root",
+      root: "new",
+      requested: undefined,
+      dispatch: false,
+    },
+    { name: "an unversioned chain", root: undefined, requested: undefined, dispatch: true },
+    { name: "the current chain", root: "new", requested: "new", dispatch: true },
+  ])("checks the physical origin for $name", async ({ root, requested, dispatch }) => {
+    const task = makeTask({ type: "external-agent", payload: { prompt: "hi", agentId: "a" } })
+    const original: TaskExecution = {
+      ...makeExecution(),
+      taskType: task.type,
+      status: "failed",
+      runRevision: root,
+    }
+    await schedulerDb.createTask(task)
+    try {
+      await schedulerDb.createExecution(original)
+      const result = await executeExternalAgentTask(
+        task,
+        {
+          ...makeExecution(),
+          taskType: task.type,
+          id: "retry",
+          originExecutionId: original.id,
+          originRunRevision: requested,
+          runRevision: "retry-run",
+          retryAttempt: 1,
+        },
+        makeSignal()
+      )
+      expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(dispatch ? 1 : 0)
+      if (!dispatch) expect(result.terminalReason).toBe("delivery-uncertain")
+    } finally {
+      await schedulerDb.clearAll()
+    }
+  })
+
+  it.each(["missing", "confirmed elsewhere", "duplicate", "older page"])(
+    "requires a preceding attempt from this dispatch chain (%s)",
+    async (scenario) => {
+      const task = makeTask({ type: "external-agent", payload: { prompt: "hi", agentId: "a" } })
+      const original: TaskExecution = {
+        ...makeExecution(),
+        taskType: task.type,
+        status: "failed",
+        runRevision: "current",
+      }
+      const retry = {
+        ...original,
+        originExecutionId: original.id,
+        originRunRevision: original.runRevision,
+        retryAttempt: 1,
+      }
+      await schedulerDb.createTask(task)
+      try {
+        await schedulerDb.createExecution(original)
+        await schedulerDb.createExecution({
+          ...retry,
+          id: "earlier",
+          runRevision: "earlier-attempt",
+          originRunRevision: scenario === "duplicate" ? original.runRevision : "replaced",
+          ...(scenario === "confirmed elsewhere" && { output: { agentDispatched: true } }),
+        })
+        if (scenario !== "missing") {
+          await schedulerDb.createExecution({ ...retry, id: "first-retry", runRevision: "first" })
+        }
+        if (scenario === "older page") {
+          for (let index = 0; index < 51; index++) {
+            const id = `unrelated-${index}`
+            await schedulerDb.createExecution({
+              ...original,
+              id,
+              runRevision: id,
+              status: "skipped",
+            })
+          }
+        }
+        const result = await executeExternalAgentTask(
+          task,
+          {
+            ...retry,
+            id: "next",
+            status: "running",
+            runRevision: "next",
+            retryAttempt: scenario === "duplicate" ? 3 : 2,
+          },
+          makeSignal()
+        )
+        if (scenario === "confirmed elsewhere" || scenario === "older page") {
+          expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+        } else {
+          expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
+          expect(result.terminalReason).toBe("delivery-uncertain")
+        }
+      } finally {
+        await schedulerDb.clearAll()
+      }
+    }
+  )
+
+  it.each(["capture", "uncertain"])(
+    "does not redispatch a stale retry after the previous retry recorded %s",
+    async (outcome) => {
+      const task = makeTask({ type: "external-agent", payload: { prompt: "hi", agentId: "a" } })
+      const original: TaskExecution = {
+        ...makeExecution(),
+        taskType: task.type,
+        status: "failed",
+        terminalReason: "retry-scheduled",
+      }
+      await schedulerDb.createTask(task)
+      try {
+        await schedulerDb.createExecution(original)
+        await schedulerDb.createExecution({
+          ...original,
+          id: "retry-1",
+          originExecutionId: original.id,
+          retryAttempt: 1,
+          ...(outcome === "capture"
+            ? { output: { agentDispatched: true, workspaceCapture: "failed" } }
+            : { terminalReason: "delivery-uncertain" }),
+        })
+        const next = {
+          ...makeExecution(),
+          taskType: task.type,
+          id: "retry-2",
+          originExecutionId: original.id,
+          retryAttempt: 2,
+        }
+        const result = await executeExternalAgentTask(task, next, makeSignal())
+        expect(executeOnExternalAgentMock).not.toHaveBeenCalled()
+        expect(result).toMatchObject(
+          outcome === "capture"
+            ? { success: false, retryable: false, output: { agentDispatched: true } }
+            : { success: false, terminalReason: "delivery-uncertain" }
+        )
+      } finally {
+        await schedulerDb.clearAll()
+      }
+    }
+  )
+
+  it("retries the same workspace capture without dispatching another successful turn", async () => {
+    const task = makeTask({
+      type: "external-agent",
+      payload: { prompt: "hi", agentId: "a", cwd: "/tmp" },
+    })
+    task.config.maxRetries = 1
+    task.config.retryDelay = 1
+    executeOnExternalAgentMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "session",
+      finalResponse: "done",
+      duration: 12,
+      toolCalls: [],
+    })
+    const execution = { ...makeExecution(), taskType: task.type }
+    await schedulerDb.createTask(task)
+    await schedulerDb.createExecution(execution)
+    let checkpoint: TaskExecution["output"]
+    settleTaskWorkspaceMock.mockImplementationOnce(async () => {
+      checkpoint = (await schedulerDb.getExecution(execution.id))?.output
+      throw new Error("disk full")
+    })
+    try {
+      const result = await executeExternalAgentTask(task, execution, makeSignal())
+      expect(checkpoint).toMatchObject({
+        agentDispatched: true,
+        workspaceCapture: "pending",
+        finalResponse: "done",
+      })
+      expect(result).toMatchObject({
+        success: true,
+        output: {
+          finalResponse: "done",
+          agentSession: { agentId: "a", sessionId: "session", cwd: "/tmp" },
+          workspaceCapture: "ready",
+        },
+      })
+      expect(settleTaskWorkspaceMock).toHaveBeenCalledTimes(2)
+      expect(settleTaskWorkspaceMock).toHaveBeenNthCalledWith(2, "ready", expect.any(Promise))
+      expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
+      expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", false)
+    } finally {
+      await schedulerDb.clearAll()
+    }
+  })
+
   it("forwards abort signal and never settles ready or reports success after cancel (A04)", async () => {
     const controller = new AbortController()
+    const reason = new Error("user cancelled the schedule")
+    const cancelled = jest.fn()
     executeOnExternalAgentMock.mockImplementationOnce(async (_prompt, opts) => {
-      expect((opts as { signal?: AbortSignal } | undefined)?.signal).toBe(controller.signal)
-      controller.abort()
+      const { signal } = opts as { signal: AbortSignal }
+      signal.addEventListener("abort", () => cancelled(signal.reason))
+      controller.abort(reason)
       return {
         success: true,
         sessionId: "s",
@@ -2910,6 +3409,8 @@ describe("executeExternalAgentTask", () => {
       makeExecution(),
       controller.signal
     )
+    expect(cancelled).toHaveBeenCalledTimes(1)
+    expect(cancelled).toHaveBeenCalledWith(reason)
     expect(r.success).toBe(false)
     expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("cancelled", expect.any(Promise))
     expect(settleTaskWorkspaceMock).not.toHaveBeenCalledWith("ready", expect.anything())
@@ -3124,6 +3625,17 @@ describe("executeExternalAgentTask", () => {
   })
 
   it("does not place anything off an always-on host", async () => {
+    const { placeDispatchedAgent } = jest.requireActual<
+      typeof import("@/lib/sandbox/host-agent-placement")
+    >("@/lib/sandbox/host-agent-placement")
+    placeDispatchedAgentMock.mockImplementationOnce(async (...args) => {
+      hostState.tauri = false
+      try {
+        await placeDispatchedAgent(...(args as Parameters<typeof placeDispatchedAgent>))
+      } finally {
+        hostState.tauri = true
+      }
+    })
     ensureHostAgentPlacementMock.mockClear()
     executeOnExternalAgentMock.mockResolvedValueOnce({
       success: true,
@@ -3140,6 +3652,8 @@ describe("executeExternalAgentTask", () => {
       makeSignal()
     )
     expect(ensureHostAgentPlacementMock).not.toHaveBeenCalled()
+    expect(placeDispatchedAgentMock).toHaveBeenCalledTimes(1)
+    expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
   })
 
   it("fails closed when the requested cwd cannot acquire a Registry Bundle", async () => {
@@ -3180,6 +3694,7 @@ describe("executeExternalAgentTask", () => {
       makeSignal()
     )
     expect(r.error).toBe("nope")
+    expect(r.terminalReason).toBe("delivery-uncertain")
   })
   it("coerces non-Error throws", async () => {
     executeOnExternalAgentMock.mockRejectedValueOnce("string-error")
@@ -3325,11 +3840,165 @@ describe("executeExternalAgentTask", () => {
     )
     expect(r.success).toBe(false)
     expect(r.error).toMatch(/capture disk full/)
+    expect(r).toMatchObject({
+      retryable: false,
+      output: {
+        finalResponse: "ok",
+        agentSession: { agentId: "a", sessionId: "s", cwd: "/tmp" },
+        workspaceCapture: "failed",
+      },
+    })
     expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
   })
 })
 
 describe("executeScriptTask", () => {
+  it.each([{ args: [false] }, { memory_mb: 512 }, { language: "go" }, { timeout_secs: "15" }])(
+    "T041 rejects invalid stored settings before acquiring a checkout or retrying %p",
+    async (invalid) => {
+      executeScriptMock.mockResolvedValueOnce({ success: true })
+      const result = await executeScriptTask(
+        makeTask({
+          type: "script",
+          payload: { language: "bash", code: "fixture", working_dir: "/repo", ...invalid },
+        }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(acquireWorkspaceBundleMock).not.toHaveBeenCalled()
+      expect(executeScriptMock).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ success: false, retryable: false })
+      expect(result.error).toContain(Object.keys(invalid)[0])
+    }
+  )
+
+  it("T041 retains script defaults and normalizes aliases without rewriting the payload", async () => {
+    executeScriptMock.mockResolvedValueOnce({ success: true })
+    const payload = { language: "PyThOn3", code: "  fixture  ", args: ["", "a b"] }
+    const task = makeTask({ type: "script", payload })
+    task.config.timeout = 45_000
+    await executeScriptTask(task, makeExecution(), makeSignal())
+    expect(executeScriptMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ...payload, language: "python3", timeout_secs: 45 }),
+      expect.anything()
+    )
+    expect(payload.language).toBe("PyThOn3")
+  })
+
+  it.each([false, true])(
+    "T005/T042 cancels an unbound script on account close and drains until exit (checkout %s)",
+    async (checkout) => {
+      const { activateAccountDatabase, clearAccountDatabaseSelection } =
+        await import("@/lib/db/schema")
+      let finish!: () => void
+      let entered!: () => void
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const stopped = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      executeScriptMock.mockImplementationOnce(async () => {
+        entered()
+        await stopped
+        return { success: true }
+      })
+      const run = executeScriptTask(
+        makeTask({
+          type: "script",
+          payload: { language: "bash", code: "pwd", ...(checkout ? { working_dir: "/repo" } : {}) },
+        }),
+        makeExecution(),
+        makeSignal()
+      )
+      try {
+        await started
+        if (!checkout) expect(getAllProjectsMock).not.toHaveBeenCalled()
+        expect(executeScriptMock.mock.calls[0][1].signal.aborted).toBe(false)
+        activateAccountDatabase("script-next")
+        expect(executeScriptMock.mock.calls[0][1].signal.aborted).toBe(true)
+        expect(settleTaskWorkspaceMock).not.toHaveBeenCalled()
+        finish()
+        await expect(run).resolves.toMatchObject({ success: false, retryable: false })
+        if (checkout) expect(settleTaskWorkspaceMock).toHaveBeenCalledWith("cancelled")
+        else expect(settleTaskWorkspaceMock).not.toHaveBeenCalled()
+      } finally {
+        finish()
+        clearAccountDatabaseSelection()
+        await run
+      }
+    }
+  )
+
+  it.each(["output failure", "timeout", "host cancellation"] as const)(
+    "retains the script evidence and blocks a replay after %s",
+    async (reason) => {
+      const { executeInlineScript } =
+        jest.requireActual<typeof import("../script-executor")>("../script-executor")
+      const cancelled = reason === "host cancellation"
+      const timedOut = reason === "timeout"
+      executeScriptMock.mockImplementationOnce((action, options) =>
+        executeInlineScript(action, {
+          ...options,
+          runner: async () => ({
+            stdout: "partial",
+            stderr: "",
+            exit_code: 143,
+            timed_out: timedOut,
+            cancelled,
+            stdout_truncated: true,
+            stderr_truncated: false,
+            supervisionError: reason === "output failure" ? "output unavailable" : undefined,
+          }),
+        })
+      )
+      const result = await executeScriptTask(
+        makeTask({ payload: { language: "bash", code: "fixture", working_dir: "/tmp" } }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(result).toMatchObject({
+        success: false,
+        retryable: false,
+        output: {
+          cancelled,
+          timed_out: timedOut,
+          exit_code: 143,
+          stdout: "partial",
+          stdout_truncated: true,
+        },
+      })
+      expect(settleTaskWorkspaceMock).toHaveBeenCalledWith(cancelled ? "cancelled" : "failed")
+      if (timedOut) expect(result.terminalReason).toBe("execution-timeout")
+      if (reason === "output failure") expect(result.error).toBe("output unavailable")
+      if (cancelled) expect(result.error).toMatch(/cancelled/)
+    }
+  )
+  it("keeps the native flags and stops retries when the outcome cannot be established", async () => {
+    executeScriptMock.mockResolvedValueOnce({
+      success: false,
+      exit_unknown: true,
+      timed_out: false,
+      stdout_truncated: true,
+      stderr_truncated: true,
+      error: "missing exit status",
+    })
+    const result = await executeScriptTask(
+      makeTask({ payload: { language: "bash", code: "fixture" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({
+      success: false,
+      retryable: false,
+      output: {
+        exit_unknown: true,
+        timed_out: false,
+        stdout_truncated: true,
+        stderr_truncated: true,
+      },
+    })
+  })
   it("rejects without language and code", async () => {
     const r = await executeScriptTask(makeTask({ payload: {} }), makeExecution(), makeSignal())
     expect(r.error).toMatch(/language.*code/)
@@ -3384,6 +4053,7 @@ describe("executeScriptTask", () => {
     // A cancelled run cancels its checkout instead of waiting it out.
     expect(acquireWorkspaceBundleOptionsMock).toHaveBeenCalledWith({
       signal: expect.any(AbortSignal),
+      origin: { kind: "local" },
     })
   })
   it("does not run a script whose checkout was cancelled with its run", async () => {
@@ -3400,7 +4070,10 @@ describe("executeScriptTask", () => {
         controller.signal
       )
     ).rejects.toThrow("the acquisition was cancelled")
-    expect(acquireWorkspaceBundleOptionsMock).toHaveBeenCalledWith({ signal: controller.signal })
+    expect(acquireWorkspaceBundleOptionsMock).toHaveBeenCalledWith({
+      signal: controller.signal,
+      origin: { kind: "local" },
+    })
     expect(executeScriptMock).not.toHaveBeenCalled()
   })
   it("reflects errors from executeScript", async () => {
@@ -3481,4 +4154,36 @@ describe("re-exports", () => {
     await executePluginTask(makeTask({}), makeExecution(), makeSignal())
     expect(executePluginTaskMock).toHaveBeenCalled()
   })
+})
+
+describe("template health checks", () => {
+  it.each([
+    [0, false, true],
+    [22, false, false],
+    [28, true, false],
+  ])(
+    "propagates exit %i and timeout %s to the notification outcome",
+    async (exitCode, timedOut, success) => {
+      const { getTemplateById } = await import("../task-templates")
+      const draft = getTemplateById("health-check")!.getInput()
+      const args = ["https://service.example.test/health"]
+      executeScriptMock.mockResolvedValueOnce({
+        success,
+        exit_code: exitCode,
+        timed_out: timedOut,
+        stderr: success ? "" : "check failed",
+      })
+      const outcome = await executeScriptTask(
+        makeTask({ type: "script", payload: { ...draft.payload, args } }),
+        makeExecution(),
+        makeSignal()
+      )
+      expect(executeScriptMock).toHaveBeenCalledWith(
+        expect.objectContaining({ args, code: expect.stringContaining('-- "$1"') }),
+        expect.anything()
+      )
+      expect(outcome.success).toBe(success)
+      expect(draft.notification?.onError).toBe(true)
+    }
+  )
 })

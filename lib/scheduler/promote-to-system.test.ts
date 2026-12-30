@@ -7,10 +7,16 @@
 import {
   buildPromotionWakeUrl,
   generatePromotionToken,
+  matchesPromotionAction,
+  sameMirrorIdentity,
   promoteToSystemTask,
+  promotionRoundingMs,
+  promotedAppTaskId,
   promotionTokenMatches,
   PROMOTED_TASK_TAG,
 } from "./promote-to-system"
+import { getNextCronTimes } from "./cron-parser"
+import dialect from "@/test-fixtures/scheduler/cron-dialect.json"
 import type { ScheduledTask } from "@/types/scheduler"
 
 function createMockTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
@@ -38,6 +44,115 @@ function createMockTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 describe("promoteToSystemTask", () => {
+  it.each(dialect.systemWeekdays)(
+    "maps the app weekday field $field to the shared native days",
+    ({ field, days }) => {
+      const cronExpression = "0 9 * * " + field
+      const task = createMockTask({ trigger: { type: "cron", cronExpression } })
+      const dates = getNextCronTimes(cronExpression, 20, new Date(dialect.anchorUtc), "UTC")
+      expect([...new Set(dates.map((date) => date.getUTCDay()))].sort()).toEqual(days)
+      for (const platform of ["linux", "windows"] as const) {
+        expect(promoteToSystemTask(task, platform).input?.trigger).toMatchObject({
+          type: "cron",
+          expression: cronExpression,
+        })
+      }
+    }
+  )
+
+  it.each(["windows", "linux", "macos"] as const)(
+    "anchors %s at the persisted first interval, even on a paused task",
+    (platform) => {
+      const nextRunAt = new Date("2027-01-01T09:00:00Z")
+      const task = createMockTask({
+        trigger: { type: "interval", intervalMs: 3600000 },
+        createdAt: new Date("2027-01-01T08:00:00Z"),
+        nextRunAt,
+      })
+      for (const status of ["active", "paused"] as const) {
+        const input = promoteToSystemTask({ ...task, status }, platform).input
+        expect(input?.trigger).toEqual({
+          type: "interval",
+          seconds: 3600,
+          start_at: nextRunAt.toISOString(),
+        })
+        expect(input?.enabled).toBe(status === "active")
+      }
+    }
+  )
+
+  it("reports the same wake rounding as the platform adapters", () => {
+    const start = new Date("2027-01-01T09:00:35.100Z")
+    const task = createMockTask({
+      nextRunAt: start,
+      trigger: { type: "interval", intervalMs: 3600000 },
+    })
+    expect(promotionRoundingMs(task, "windows")).toBe(900)
+    expect(promotionRoundingMs(task, "linux")).toBe(0)
+    task.trigger = { type: "once", runAt: start }
+    expect(promotionRoundingMs(task, "windows")).toBe(900)
+    expect(promotionRoundingMs(task, "linux")).toBe(900)
+    expect(promotionRoundingMs(task, "macos")).toBe(24900)
+    task.trigger = { type: "cron", cronExpression: "0 9 * * *" }
+    expect(promotionRoundingMs(task, "windows")).toBe(0)
+  })
+
+  it.each([
+    ["macos", 59_900],
+    ["windows", 900],
+    ["linux", 900],
+  ] as const)("T089 checks a one-shot window against %s wake precision", (platform, delay) => {
+    const task = createMockTask({
+      trigger: { type: "once", runAt: new Date("2027-01-01T09:00:00.100Z") },
+    })
+    task.config.catchupWindowMs = 500
+    expect(promoteToSystemTask(task, platform)).toMatchObject({
+      promotable: false,
+      reason: expect.stringContaining(String(delay) + " ms"),
+    })
+    task.config.catchupWindowMs = delay
+    expect(promoteToSystemTask(task, platform).promotable).toBe(true)
+  })
+
+  it("compares the native interval boundary with the exact catch-up window", () => {
+    const task = createMockTask({
+      nextRunAt: new Date("2027-01-01T09:00:00.100Z"),
+      trigger: { type: "interval", intervalMs: 3_600_000 },
+    })
+    task.config.catchupWindowMs = 500
+    const windows = promoteToSystemTask(task, "windows")
+    expect(windows.promotable).toBe(false)
+    expect(windows.reason).toMatch(/900 ms.*500 ms/)
+    expect(promoteToSystemTask(task, "linux").input?.trigger).toMatchObject({
+      type: "interval",
+      seconds: 3600,
+      start_at: "2027-01-01T09:00:00.100Z",
+    })
+    expect(promoteToSystemTask(task, "macos").promotable).toBe(false)
+    task.config.catchupWindowMs = 900
+    expect(promoteToSystemTask(task, "windows").promotable).toBe(true)
+    task.config.catchupWindowMs = 0
+    expect(promoteToSystemTask(task, "windows").promotable).toBe(true)
+    task.config.catchupWindowMs = 1
+    task.nextRunAt = new Date("2027-01-01T09:00:00Z")
+    for (const platform of ["windows", "macos", "linux"] as const) {
+      expect(promoteToSystemTask(task, platform).promotable).toBe(true)
+    }
+  })
+
+  it("declines intervals that cannot be aligned on the platform calendar", () => {
+    const task = createMockTask({
+      trigger: { type: "interval", intervalMs: 420000 },
+      nextRunAt: new Date("2027-01-01T09:07:00Z"),
+    })
+    expect(promoteToSystemTask(task, "windows").promotable).toBe(true)
+    expect(promoteToSystemTask(task, "linux").promotable).toBe(false)
+    expect(promoteToSystemTask(task, "macos").promotable).toBe(false)
+    task.trigger.intervalMs = 3600000
+    task.nextRunAt = new Date("2027-01-01T09:00:15Z")
+    expect(promoteToSystemTask(task, "macos").promotable).toBe(false)
+  })
+
   describe("promotable tasks (wake + delegate)", () => {
     it("promotes a script task with cron trigger into an open_url wake action", () => {
       const task = createMockTask({
@@ -78,7 +193,11 @@ describe("promoteToSystemTask", () => {
       const result = promoteToSystemTask(task, "linux", { token: "t" })
       expect(result.promotable).toBe(true)
       expect(result.input?.action.type).toBe("open_url")
-      expect(result.input?.trigger).toEqual({ type: "interval", seconds: 3600 })
+      expect(result.input?.trigger).toEqual({
+        type: "interval",
+        seconds: 3600,
+        start_at: new Date(task.createdAt.getTime() + 3600000).toISOString(),
+      })
     })
 
     it("mints a fresh token per promotion when none is supplied", () => {
@@ -113,6 +232,62 @@ describe("promoteToSystemTask", () => {
       expect(result.promotable).toBe(true)
       expect(result.input?.trigger).toEqual({ type: "once", run_at: runAt.toISOString() })
     })
+  })
+
+  it("installs a paused mirror disabled and retains its app identity independently of display name", () => {
+    const task = createMockTask({ id: "t-1", name: "每日报告", status: "paused" })
+    const input = promoteToSystemTask(task, "linux", { token: "t" }).input!
+    expect(input.enabled).toBe(false)
+    expect(promotedAppTaskId({ tags: input.tags! })).toBe("t-1")
+    expect(promotedAppTaskId({ tags: ["cognia-task:t-1"] })).toBeUndefined()
+    expect(promotedAppTaskId({ tags: [PROMOTED_TASK_TAG] })).toBeUndefined()
+    expect(promoteToSystemTask({ ...task, status: "active" }, "linux").input?.enabled).toBe(true)
+  })
+
+  it("preserves Linux IANA timezone and refuses unsupported local-only translation", () => {
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const foreign = local === "America/New_York" ? "Asia/Tokyo" : "America/New_York"
+    const at = (timezone: string) =>
+      createMockTask({ trigger: { type: "cron", cronExpression: "0 9 * * *", timezone } })
+    expect(promoteToSystemTask(at(foreign), "linux").input?.trigger).toMatchObject({
+      timezone: foreign,
+    })
+    expect(promoteToSystemTask(at("bad-zone"), "linux").reason).toMatch(/timezone/i)
+    for (const platform of ["macos", "windows"] as const) {
+      expect(promoteToSystemTask(at(local), platform).promotable).toBe(true)
+      expect(promoteToSystemTask(at(foreign), platform).reason).toMatch(/timezone/i)
+    }
+  })
+
+  it("does not silently round intervals, drop jitter or change the hourly phase", () => {
+    for (const platform of ["windows", "macos", "linux"] as const) {
+      expect(
+        promoteToSystemTask(
+          createMockTask({ trigger: { type: "interval", intervalMs: 1500 } }),
+          platform
+        ).reason
+      ).toMatch(/second/i)
+      expect(
+        promoteToSystemTask(
+          createMockTask({
+            trigger: { type: "cron", cronExpression: "0 9 * * *", jitterMs: 1000 },
+          }),
+          platform
+        ).reason
+      ).toMatch(/jitter/i)
+    }
+    expect(
+      promoteToSystemTask(
+        createMockTask({ trigger: { type: "interval", intervalMs: 90000 } }),
+        "windows"
+      ).reason
+    ).toMatch(/minute/i)
+    expect(
+      promoteToSystemTask(
+        createMockTask({ trigger: { type: "cron", cronExpression: "*/7 * * * *" } }),
+        "windows"
+      ).reason
+    ).toMatch(/phase/i)
   })
 
   describe("wake-up token helpers", () => {
@@ -189,6 +364,27 @@ describe("promoteToSystemTask", () => {
       }
     })
 
+    it("keeps named months distinct from last-day modifiers", () => {
+      const task = createMockTask({ trigger: { type: "cron", cronExpression: "0 9 1 JUL *" } })
+      expect(promoteToSystemTask(task, "linux").input?.trigger).toMatchObject({
+        expression: "0 9 1 JUL *",
+      })
+      expect(promoteToSystemTask(task, "windows").input?.trigger).toMatchObject({
+        expression: "0 9 1 JUL *",
+      })
+      expect(promoteToSystemTask(task, "macos").promotable).toBe(false)
+    })
+
+    it("checks the same Windows interval ceiling as the native scheduler", () => {
+      const every = (days: number) =>
+        promoteToSystemTask(
+          createMockTask({ trigger: { type: "interval", intervalMs: days * 86400000 } }),
+          "windows"
+        )
+      expect(every(31).promotable).toBe(true)
+      expect(every(32).promotable).toBe(false)
+    })
+
     it("rejects seconds-level (6-field) cron", () => {
       const task = createMockTask({
         trigger: { type: "cron", cronExpression: "*/30 0 9 * * *" },
@@ -253,4 +449,24 @@ describe("promoteToSystemTask", () => {
       expect(result.input?.tags).toContain("cognia-promoted")
     })
   })
+})
+
+it("T080 validates both the task and the wake token of each OS mirror action", () => {
+  const url = buildPromotionWakeUrl("a task", "version")
+  const command = { type: "run_command" as const, command: "open", args: [url] }
+  expect(matchesPromotionAction("a task", "version", { type: "open_url", url })).toBe(true)
+  expect(matchesPromotionAction("a task", "version", command)).toBe(true)
+  expect(matchesPromotionAction("different", "version", command)).toBe(false)
+  expect(matchesPromotionAction("a task", "expired", command)).toBe(false)
+  expect(
+    matchesPromotionAction("a task", "version", { type: "open_url", url: "https://example.org" })
+  ).toBe(false)
+})
+
+it("T080 separates the native definition from a reusable OS name and wake action", () => {
+  const first = { systemTaskId: "mirror", token: "url", registrationIdentity: "daily" }
+  expect(sameMirrorIdentity(first, { ...first })).toBe(true)
+  expect(sameMirrorIdentity(first, { ...first, registrationIdentity: "monthly" })).toBe(false)
+  expect(sameMirrorIdentity(first, { systemTaskId: "mirror", token: "url" })).toBe(false)
+  expect(sameMirrorIdentity(undefined, undefined)).toBe(true)
 })

@@ -15,7 +15,7 @@
 import { DEFAULT_BACKUP_AUTO_SCHEDULE, type BackupAutoSchedule } from "@cognia/agent-config-types"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { listBackupHistory } from "@/lib/db/backup-history"
-import { runOnce as runBackupOnce } from "@/components/providers/backup-scheduler-provider"
+import { runOnceDetailed as runBackupOnce } from "@/components/providers/backup-scheduler-provider"
 import {
   makeUnifiedId,
   type UnifiedScheduledItem,
@@ -23,18 +23,20 @@ import {
 } from "@/types/scheduler/unified"
 import type {
   ScheduledItemSource,
+  ScheduledSourceRunResult,
   ScheduledItemSourceObserver,
   ScheduledItemSubscription,
 } from "./types"
 import { toUnifiedFromBackupHistory } from "./run-mappers"
+import { startSourcePoll } from "./source-poll"
 
 export const BACKUP_SOURCE_ID = "default"
 const POLL_INTERVAL_MS = 60_000
 
 export interface BackupSourceDeps {
   read?: () => Promise<BackupAutoSchedule | undefined>
-  write?: (next: BackupAutoSchedule) => Promise<void>
-  runNow?: () => Promise<boolean>
+  write?: (change: (current: BackupAutoSchedule) => BackupAutoSchedule) => Promise<void>
+  runNow?: () => Promise<boolean | ScheduledSourceRunResult>
   /**
    * Optional poller — defaults to a setInterval(1min) re-read. Tests inject
    * a synchronous tick.
@@ -52,10 +54,12 @@ export function createBackupSource(
       const settings = await getSettings()
       return settings.backupAutoSchedule
     })
-  const write =
+  const write: NonNullable<BackupSourceDeps["write"]> =
     deps.write ??
-    (async (next: BackupAutoSchedule) => {
-      await saveSettings({ backupAutoSchedule: next })
+    (async (change) => {
+      await saveSettings(({ backupAutoSchedule }) => ({
+        backupAutoSchedule: change(backupAutoSchedule ?? DEFAULT_BACKUP_AUTO_SCHEDULE),
+      }))
     })
   const runNow = deps.runNow ?? runBackupOnce
   const pollMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS
@@ -63,29 +67,15 @@ export function createBackupSource(
 
   return {
     kind: "backup",
+    liveRuns: !deps.listRuns,
 
     subscribe(observer: ScheduledItemSourceObserver): ScheduledItemSubscription {
-      let cancelled = false
-      const emit = async () => {
-        try {
-          const cfg = await read()
-          if (cancelled) return
-          observer.next([toUnifiedBackup(cfg)])
-        } catch (err) {
-          observer.error?.(err)
-        }
-      }
-      void emit()
-      const timer =
-        pollMs > 0 && typeof setInterval === "function"
-          ? setInterval(() => void emit(), pollMs)
-          : null
-      return {
-        unsubscribe() {
-          cancelled = true
-          if (timer) clearInterval(timer)
-        },
-      }
+      return startSourcePoll({
+        intervalMs: pollMs,
+        read,
+        next: (cfg) => observer.next([toUnifiedBackup(cfg)]),
+        error: (err) => observer.error?.(err),
+      })
     },
 
     async list(): Promise<UnifiedScheduledItem[]> {
@@ -110,33 +100,30 @@ export function createBackupSource(
     },
 
     async create(input: BackupAutoSchedule): Promise<UnifiedScheduledItem> {
-      await write({ ...DEFAULT_BACKUP_AUTO_SCHEDULE, ...input })
-      const cfg = await read()
-      return toUnifiedBackup(cfg)
+      const schedule = { ...DEFAULT_BACKUP_AUTO_SCHEDULE, ...input }
+      await write(() => schedule)
+      return toUnifiedBackup(schedule)
     },
 
-    async update(_sourceId, input): Promise<void> {
-      const current = (await read()) ?? DEFAULT_BACKUP_AUTO_SCHEDULE
-      await write({ ...current, ...input })
+    update(_sourceId, input) {
+      return write((current) => ({ ...current, ...input }))
     },
 
-    async delete(): Promise<void> {
-      // Reset to defaults — the singleton row always exists conceptually.
-      await write({ ...DEFAULT_BACKUP_AUTO_SCHEDULE, enabled: false })
+    delete() {
+      return write(() => ({ ...DEFAULT_BACKUP_AUTO_SCHEDULE, enabled: false }))
     },
 
-    async pause(): Promise<void> {
-      const current = (await read()) ?? DEFAULT_BACKUP_AUTO_SCHEDULE
-      await write({ ...current, enabled: false })
+    pause() {
+      return write((current) => ({ ...current, enabled: false }))
     },
 
-    async resume(): Promise<void> {
-      const current = (await read()) ?? DEFAULT_BACKUP_AUTO_SCHEDULE
-      await write({ ...current, enabled: true })
+    resume() {
+      return write((current) => ({ ...current, enabled: true }))
     },
 
-    async runNow(): Promise<void> {
-      await runNow()
+    async runNow(): Promise<ScheduledSourceRunResult> {
+      const outcome = await runNow()
+      return typeof outcome === "boolean" ? { status: outcome ? "completed" : "skipped" } : outcome
     },
   }
 }

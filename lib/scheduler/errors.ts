@@ -22,6 +22,7 @@ export type SchedulerErrorCode =
   | "PLUGIN_HANDLER_NOT_FOUND"
   | "DEPRECATED_TASK_TYPE"
   | "NEEDS_APPROVAL"
+  | "APPROVAL_CANCELLED"
   | "RETIRED_MAINTENANCE_TASK"
   | "MAINTENANCE_IDENTITY_COLLISION"
   | "SCHEDULE_FAILED"
@@ -203,4 +204,25 @@ export class SchedulerError extends Error {
       cause
     )
   }
+}
+
+export class SchedulerApprovalCancelledError extends SchedulerError {
+  constructor() {
+    super("APPROVAL_CANCELLED", "Scheduler approval cancelled")
+    this.name = "AbortError"
+  }
+}
+
+export function backfillErrorKey(message: string) {
+  const reason = message.replace(/^(?:SchedulerError|Error): /, "")
+  if (reason === "backfill_task_changed" || reason.startsWith("Task not found:"))
+    return "backfill.taskChanged"
+  if (reason === "backfill_future_slots" || reason === "Backfill cannot run future slots")
+    return "backfill.endMustBePast"
+  if (
+    reason === "backfill_unsupported_trigger" ||
+    reason === "Backfill supports cron and interval triggers only"
+  )
+    return "backfill.unsupportedTrigger"
+  return undefined
 }

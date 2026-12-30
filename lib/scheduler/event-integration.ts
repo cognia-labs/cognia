@@ -6,47 +6,53 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { captureDatabaseScope } from "@/lib/db/schema"
 
 const log = loggers.scheduler
 
 /**
  * Event types that can trigger scheduled tasks
  */
-export type SchedulerEventType =
-  | "session:created"
-  | "session:completed"
-  | "session:deleted"
-  | "sync:started"
-  | "sync:completed"
-  | "sync:failed"
-  | "backup:needed"
-  | "backup:completed"
-  | "workflow:completed"
-  | "agent:completed"
+export const TASK_COMPLETED_EVENT = "task:completed"
+export const SCHEDULER_EVENT_TYPES = [
+  TASK_COMPLETED_EVENT,
+  "session:created",
+  "session:completed",
+  "session:deleted",
+  "sync:started",
+  "sync:completed",
+  "sync:failed",
+  "backup:needed",
+  "backup:completed",
+  "workflow:completed",
+  "agent:completed",
   // A single chat turn finished. Emitted by the ExecutionBroker event bridge
   // (`lib/execution/event-bridge.ts`) when a `chat` leg settles, so an
   // event-triggered task / forward chain can react to "any chat turn finished".
   // No subsystem emitted a per-turn chat event before the broker existed.
-  | "chat:completed"
+  "chat:completed",
   // Built-in multi-agent terminal events (ADR-0019 / 0022 / 0045). Emitted
   // when a Goal / Agent Team / Plan reaches a terminal status — from either a
   // direct (chat-driven) run or a scheduled run — so an event-triggered task
   // or a forward chain can react ("when goal X finishes → run task Y").
-  | "goal:completed"
-  | "agent-team:completed"
-  | "plan:completed"
-  | "custom"
+  "goal:completed",
+  "agent-team:completed",
+  "plan:completed",
+  "custom",
   // Platform Connectors — proactive outbound events
-  | "connection:outbound:send"
-  | "connection:scheduled:digest"
-  | "connection:housekeeping:daily"
-  | "job:exited"
-  | "monitor:fired"
+  "connection:outbound:send",
+  "connection:scheduled:digest",
+  "connection:housekeeping:daily",
+  "job:exited",
+  "monitor:fired",
   // Every entry appended to an issue's activity trail, published by
   // `lib/issues/wakeups/bridge.ts` on `eventSource: "issue:<id>"`. The trail
   // kind and the actor ride in the data (`IssueActivityEventData`), so one
   // event type serves every issue wakeup rule.
-  | "issue:activity"
+  "issue:activity",
+] as const
+
+export type SchedulerEventType = (typeof SCHEDULER_EVENT_TYPES)[number]
 
 /**
  * Event data that can be passed to event-triggered tasks
@@ -75,16 +81,20 @@ export interface SchedulerEventData {
 export async function emitSchedulerEvent(
   eventType: SchedulerEventType,
   data?: Record<string, unknown>,
-  eventSource?: string
+  eventSource?: string,
+  lineage?: readonly string[]
 ): Promise<void> {
+  const scope = captureDatabaseScope()
   try {
     const { getTaskScheduler } = await import("./task-scheduler")
+    scope.assertActive()
     const scheduler = getTaskScheduler()
 
-    log.debug(`Emitting scheduler event: ${eventType}`, { data, eventSource })
+    log.debug(`Emitting scheduler event: ${eventType}`, { eventSource })
 
     // Trigger any tasks that listen for this event
-    await scheduler.triggerEventTask(eventType, eventSource, data)
+    if (lineage) await scheduler.triggerEventTask(eventType, eventSource, data, lineage)
+    else await scheduler.triggerEventTask(eventType, eventSource, data)
 
     log.info(`Scheduler event emitted: ${eventType}`)
   } catch (error) {
@@ -111,28 +121,5 @@ export function createEventData(
  * Check if an event type is a valid scheduler event
  */
 export function isValidEventType(eventType: string): eventType is SchedulerEventType {
-  const validTypes: SchedulerEventType[] = [
-    "session:created",
-    "session:completed",
-    "session:deleted",
-    "sync:started",
-    "sync:completed",
-    "sync:failed",
-    "backup:needed",
-    "backup:completed",
-    "workflow:completed",
-    "agent:completed",
-    "chat:completed",
-    "goal:completed",
-    "agent-team:completed",
-    "plan:completed",
-    "custom",
-    "connection:outbound:send",
-    "connection:scheduled:digest",
-    "connection:housekeeping:daily",
-    "job:exited",
-    "monitor:fired",
-    "issue:activity",
-  ]
-  return validTypes.includes(eventType as SchedulerEventType)
+  return SCHEDULER_EVENT_TYPES.includes(eventType as SchedulerEventType)
 }

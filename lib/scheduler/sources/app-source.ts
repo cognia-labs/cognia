@@ -36,9 +36,19 @@ import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
   getSchedulerDataSource,
+  readLocalSchedulerRuns,
   type SchedulerDataSource,
 } from "@/lib/scheduler/scheduler-data-source"
-import { subscribeSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import {
+  getRuntimeTargetContextRevision,
+  subscribeRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import {
+  schedulerManagementIdentity,
+  subscribeSchedulerHostTarget,
+  subscribePairedTaskChanges,
+} from "@/lib/scheduler/scheduler-host-target"
 import type {
   CreateScheduledTaskInput,
   ScheduledTask,
@@ -47,10 +57,13 @@ import type {
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
 import { unifiedKindForTaskType, type UnifiedScheduledItem } from "@/types/scheduler/unified"
+import type { TaskActionTarget } from "../task-revision"
 import { toUnified } from "./app-task-mapper"
 export { toUnified }
-import { requireSourceOutcome } from "./outcome"
+import { requireSourceOutcome, sourceRunOutcome } from "./outcome"
+import { startSourcePoll } from "./source-poll"
 import type {
+  ItemActionArgs,
   ScheduledItemSource,
   ScheduledItemSourceObserver,
   ScheduledItemSubscription,
@@ -78,12 +91,12 @@ function isPluginOwnedTask(task: ScheduledTask): boolean {
 export interface AppSourceScheduler {
   createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
   updateTask(taskId: string, input: UpdateScheduledTaskInput): Promise<ScheduledTask | null>
-  deleteTask(taskId: string): Promise<boolean>
-  pauseTask(taskId: string): Promise<boolean>
-  resumeTask(taskId: string): Promise<boolean>
+  deleteTask(...args: ItemActionArgs): Promise<boolean>
+  pauseTask(...args: ItemActionArgs): Promise<boolean>
+  resumeTask(...args: ItemActionArgs): Promise<boolean>
   runTaskNow(
     taskId: string,
-    opts?: { triggerSource?: TaskExecutionTriggerSource }
+    opts?: Partial<TaskActionTarget> & { triggerSource?: TaskExecutionTriggerSource }
   ): Promise<unknown>
 }
 
@@ -162,38 +175,34 @@ interface TaskSourceBackend {
   ): Promise<TaskExecution[]>
   createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
   updateTask(taskId: string, input: UpdateScheduledTaskInput): Promise<unknown>
-  deleteTask(taskId: string): Promise<unknown>
-  pauseTask(taskId: string): Promise<unknown>
-  resumeTask(taskId: string): Promise<unknown>
-  runTaskNow(taskId: string): Promise<unknown>
+  deleteTask(...args: ItemActionArgs): Promise<unknown>
+  pauseTask(...args: ItemActionArgs): Promise<unknown>
+  resumeTask(...args: ItemActionArgs): Promise<unknown>
+  runTaskNow(...args: ItemActionArgs): Promise<unknown>
 }
 
-function localBackend(scheduler: AppSourceScheduler, db: AppSourceDb): TaskSourceBackend {
+function localBackend(scheduler: () => AppSourceScheduler, db?: AppSourceDb): TaskSourceBackend {
   return {
     host: "local",
-    listTasks: () => db.getAllTasks(),
-    getTask: (taskId) => db.getTask(taskId),
+    listTasks: () => (db ?? schedulerDb).getAllTasks(),
+    getTask: (taskId) => (db ?? schedulerDb).getTask(taskId),
     listRuns: (limit, ownsExecution, since) => {
-      if (since !== undefined) {
-        const sinceIso = new Date(since).toISOString()
-        if (db.getExecutionsSinceMatching) {
-          return db.getExecutionsSinceMatching(ownsExecution, sinceIso)
-        }
-        if (!db.getRecentExecutionsMatching) {
-          return schedulerDb.getExecutionsSinceMatching(ownsExecution, sinceIso)
-        }
-      }
-      return (
-        db.getRecentExecutionsMatching?.(ownsExecution, limit) ??
-        schedulerDb.getRecentExecutionsMatching(ownsExecution, limit)
+      if (since !== undefined && db?.getExecutionsSinceMatching)
+        return db.getExecutionsSinceMatching(ownsExecution, new Date(since).toISOString())
+      if (db?.getRecentExecutionsMatching)
+        return db.getRecentExecutionsMatching(ownsExecution, limit)
+      return readLocalSchedulerRuns((home) =>
+        since === undefined
+          ? home.getRecentExecutionsMatching(ownsExecution, limit)
+          : home.getExecutionsSinceMatching(ownsExecution, new Date(since).toISOString())
       )
     },
-    createTask: (input) => scheduler.createTask(input),
-    updateTask: (taskId, input) => scheduler.updateTask(taskId, input),
-    deleteTask: (taskId) => scheduler.deleteTask(taskId),
-    pauseTask: (taskId) => scheduler.pauseTask(taskId),
-    resumeTask: (taskId) => scheduler.resumeTask(taskId),
-    runTaskNow: (taskId) => scheduler.runTaskNow(taskId),
+    createTask: (input) => scheduler().createTask(input),
+    updateTask: (taskId, input) => scheduler().updateTask(taskId, input),
+    deleteTask: (...args) => scheduler().deleteTask(...args),
+    pauseTask: (...args) => scheduler().pauseTask(...args),
+    resumeTask: (...args) => scheduler().resumeTask(...args),
+    runTaskNow: (...args) => scheduler().runTaskNow(...args),
   }
 }
 
@@ -202,26 +211,47 @@ function remoteBackend(source: SchedulerDataSource): TaskSourceBackend {
     host: "remote",
     listTasks: () => source.listTasks(),
     getTask: (taskId) => source.getTask(taskId),
-    // The RPC has no "recent executions matching these task types" shape, so
-    // the host returns the newest runs across every type and the kind split
-    // happens here. Over-fetch so a busy `app` schedule cannot starve the
-    // `plugin` list (and vice versa) out of one shared page.
     listRuns: async (limit, ownsExecution, since) => {
-      const fetchCap = since !== undefined ? 1_000 : Math.min(limit * 4, 200)
-      const rows = await source.getRecentExecutions(fetchCap)
-      const owned = rows.filter((row) => ownsExecution(row.taskType))
-      if (since !== undefined) {
-        return owned.filter((row) => row.startedAt.getTime() >= since)
-      }
-      return owned.slice(0, limit)
+      if (since === undefined) return source.getRecentExecutionsMatching(ownsExecution, limit)
+      const window = await source.getExecutionsSince(new Date(since))
+      return window.filter((row) => ownsExecution(row.taskType))
     },
     createTask: (input) => source.createTask(input),
     updateTask: (taskId, input) => source.updateTask(taskId, input),
-    deleteTask: (taskId) => source.deleteTask(taskId),
-    pauseTask: (taskId) => source.pauseTask(taskId),
-    resumeTask: (taskId) => source.resumeTask(taskId),
-    runTaskNow: (taskId) => source.runTaskNow(taskId, { triggerSource: "run-now" }),
+    deleteTask: (taskId, target) => source.deleteTask(taskId, undefined, undefined, target),
+    pauseTask: (taskId, target) => source.pauseTask(taskId, undefined, target),
+    resumeTask: (taskId, target) => source.resumeTask(taskId, undefined, target),
+    runTaskNow: (taskId, target) => source.runTaskNow(taskId, { triggerSource: "run-now", target }),
   }
+}
+
+export async function readLocalTaskRuns(limit: number, since?: number) {
+  const rows = await readLocalSchedulerRuns((home) => home.getRunSnapshot(limit, since))
+  return rows.map(toUnifiedFromTaskExecution)
+}
+
+type SnapshotReader = NonNullable<ScheduledItemSource["sharedTaskRuns"]>
+const pairedReaders = new WeakMap<SchedulerDataSource, SnapshotReader>()
+
+function sharedTaskReader(source: SchedulerDataSource): SnapshotReader | undefined {
+  if (source.host === "local") return readLocalTaskRuns
+  if (!source.getRunSnapshot) return
+  let read = pairedReaders.get(source)
+  if (!read) {
+    const snapshot = source.getRunSnapshot.bind(source)
+    const mapped = new WeakMap<TaskExecution[], Awaited<ReturnType<SnapshotReader>>>()
+    read = async (limit, since) => {
+      const rows = await snapshot(limit, since)
+      let runs = mapped.get(rows)
+      if (!runs) {
+        runs = rows.map(toUnifiedFromTaskExecution)
+        mapped.set(rows, runs)
+      }
+      return runs
+    }
+    pairedReaders.set(source, read)
+  }
+  return read
 }
 
 export function createAppSource(
@@ -242,8 +272,7 @@ function createTaskSource(
   ownsTask: (task: ScheduledTask) => boolean,
   deps: AppSourceDeps
 ): ScheduledItemSource<CreateScheduledTaskInput, UpdateScheduledTaskInput> {
-  const scheduler = deps.scheduler ?? getTaskScheduler()
-  const db = deps.db ?? schedulerDb
+  const local = localBackend(() => deps.scheduler ?? getTaskScheduler(), deps.db)
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
@@ -259,37 +288,54 @@ function createTaskSource(
    */
   function backend(): TaskSourceBackend {
     const dataSource = resolveDataSource()
-    return dataSource.host === "remote" ? remoteBackend(dataSource) : localBackend(scheduler, db)
+    return dataSource.host === "remote" ? remoteBackend(dataSource) : local
   }
 
-  /** Subscribers to nudge after a write, so a remote list does not sit stale
-   * until the next poll. No-op while the local Dexie feed is driving. */
-  const remoteRefreshers = new Set<() => void>()
-  function afterWrite(): void {
-    for (const refresh of remoteRefreshers) refresh()
+  const remoteRefreshers = new Map<() => void, string>()
+  function remoteTarget() {
+    return `${getRuntimeTargetContextRevision()}:${schedulerManagementIdentity()}`
+  }
+
+  async function write<T>(operation: (active: TaskSourceBackend) => Promise<T>) {
+    const active = backend()
+    if (active.host === "local") return operation(active)
+    const target = remoteTarget()
+    const result = await operation(active)
+    for (const [refresh, current] of remoteRefreshers) {
+      if (current === target) refresh()
+    }
+    return result
   }
 
   return {
     kind,
+    get sharedRunsLive() {
+      return resolveDataSource().host === "local"
+    },
+    get sharedTaskRuns() {
+      return deps.db ? undefined : sharedTaskReader(resolveDataSource())
+    },
 
     subscribe(observer: ScheduledItemSourceObserver): ScheduledItemSubscription {
       let disposed = false
       let detach: (() => void) | null = null
 
-      const emit = (tasks: ScheduledTask[]) => {
-        if (disposed) return
-        observer.next(tasks.filter(ownsTask).map(toUnified))
-      }
-      const fail = (err: unknown) => {
-        if (disposed) return
-        observer.error?.(err)
-      }
-
+      let generation = 0
       const attach = () => {
+        const revision = ++generation
         detach?.()
         detach = null
         if (disposed) return
         const active = backend()
+        observer.loading?.()
+        const emit = (tasks: ScheduledTask[]) => {
+          if (disposed || generation !== revision) return
+          observer.next(tasks.filter(ownsTask).map(toUnified))
+        }
+        const fail = (err: unknown) => {
+          if (disposed || generation !== revision) return
+          observer.error?.(err)
+        }
 
         if (active.host === "local") {
           const sub = observe(() => active.listTasks()).subscribe({
@@ -300,26 +346,36 @@ function createTaskSource(
           return
         }
 
-        // Remote: poll, and re-read on demand after our own writes.
-        const read = () => {
-          void active.listTasks().then(emit).catch(fail)
-        }
-        read()
-        const timer = setInterval(read, remotePollIntervalMs)
-        remoteRefreshers.add(read)
+        const target = remoteTarget()
+        const poll = startSourcePoll({
+          intervalMs: remotePollIntervalMs,
+          read: active.listTasks,
+          next: emit,
+          error: fail,
+        })
+        const offWrites = subscribePairedTaskChanges((tasks) => {
+          if (tasks) poll.publish(tasks)
+          else poll.refresh()
+        })
+        remoteRefreshers.set(poll.refresh, target)
         detach = () => {
-          clearInterval(timer)
-          remoteRefreshers.delete(read)
+          offWrites()
+          poll.unsubscribe()
+          remoteRefreshers.delete(poll.refresh)
         }
       }
 
-      attach()
       const offTargetChange = onHostTargetChange(attach)
+      const offRemoteChange = subscribeActiveRemoteTransport(attach)
+      const offContextChange = subscribeRuntimeTargetContext(attach)
+      attach()
 
       return {
         unsubscribe: () => {
           disposed = true
           offTargetChange()
+          offRemoteChange()
+          offContextChange()
           detach?.()
           detach = null
         },
@@ -346,39 +402,38 @@ function createTaskSource(
     },
 
     async create(input: CreateScheduledTaskInput): Promise<UnifiedScheduledItem> {
-      const task = await backend().createTask(input)
-      afterWrite()
+      const task = await write((active) => active.createTask(input))
       return toUnified(task)
     },
 
     async update(sourceId: string, input: UpdateScheduledTaskInput): Promise<void> {
-      const result = await backend().updateTask(sourceId, input)
-      afterWrite()
+      const result = await write((active) => active.updateTask(sourceId, input))
       requireSourceOutcome(result, `Scheduled task ${sourceId} was not found.`)
     },
 
-    async delete(sourceId: string): Promise<void> {
-      const result = await backend().deleteTask(sourceId)
-      afterWrite()
+    async delete(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
+      const result = await write((active) => active.deleteTask(...args))
       requireSourceOutcome(result, `Scheduled task ${sourceId} was not found.`)
     },
 
-    async pause(sourceId: string): Promise<void> {
-      const result = await backend().pauseTask(sourceId)
-      afterWrite()
+    async pause(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
+      const result = await write((active) => active.pauseTask(...args))
       requireSourceOutcome(result, `Scheduled task ${sourceId} could not be paused.`)
     },
 
-    async resume(sourceId: string): Promise<void> {
-      const result = await backend().resumeTask(sourceId)
-      afterWrite()
+    async resume(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
+      const result = await write((active) => active.resumeTask(...args))
       requireSourceOutcome(result, `Scheduled task ${sourceId} could not be resumed.`)
     },
 
-    async runNow(sourceId: string): Promise<void> {
-      const result = await backend().runTaskNow(sourceId)
-      afterWrite()
+    async runNow(...args: ItemActionArgs) {
+      const [sourceId] = args
+      const result = await write((active) => active.runTaskNow(...args))
       requireSourceOutcome(result, `Scheduled task ${sourceId} was not found.`)
+      return sourceRunOutcome(result)
     },
   }
 }

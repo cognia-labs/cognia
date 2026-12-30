@@ -2,21 +2,43 @@
  * @jest-environment jsdom
  */
 
+import "fake-indexeddb/auto"
 import { render, screen, fireEvent } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () =>
+    Object.assign((key: string) => key, {
+      has: (key: string) =>
+        [
+          "delivery.reasons.permission",
+          "delivery.reasons.delivery",
+          "delivery.reasons.webhook-failed",
+          "delivery.reasons.webhook-url-missing",
+        ].includes(key),
+    }),
   useLocale: () => "en",
+}))
+
+jest.mock("@/lib/scheduler/host-support", () => ({
+  ...jest.requireActual("@/lib/scheduler/host-support"),
+  describeLocalSchedulerHost: () => ({
+    platform: "tauri",
+    capabilities: ["sidecar", "shell", "keyring", "connector-runtime", "mcp-runtime"],
+  }),
 }))
 
 // The cron parser is exercised heavily — stub to deterministic results.
 jest.mock("@/lib/scheduler/cron-parser", () => ({
+  ...jest.requireActual("@/lib/scheduler/cron-parser"),
   validateCronExpression: () => ({ valid: true, error: null }),
   describeCronExpression: (expr: string) => `desc:${expr}`,
   formatCronExpression: (parts: string[]) => parts.join(" "),
   parseCronExpression: () => null,
   // The next-runs preview under the trigger fields expands the cron.
   getNextCronTimes: () => [new Date(Date.now() + 3_600_000), new Date(Date.now() + 7_200_000)],
+  getNextCronSequences: jest.fn(() => [
+    { first: Date.now() + 3_600_000, step: 3_600_000, count: 2 },
+  ]),
 }))
 
 jest.mock("@/lib/scheduler/notification-integration", () => ({
@@ -24,7 +46,12 @@ jest.mock("@/lib/scheduler/notification-integration", () => ({
 }))
 
 // Stub task-templates to a small list.
+jest.mock("@/lib/db/session-attachment-uploads", () => ({
+  previewAttachmentUploadCleanup: jest.fn(async () => 3),
+  sweepAttachmentUploads: jest.fn(),
+}))
 jest.mock("@/lib/scheduler/task-templates", () => ({
+  ...jest.requireActual("@/lib/scheduler/task-templates"),
   TASK_TEMPLATES: [
     {
       id: "tmpl-1",
@@ -113,6 +140,11 @@ jest.mock("@/components/scheduler/payload-editors", () => ({
 jest.mock("@/components/usage/run-estimate-hint", () => ({ RunEstimateHint: jest.fn(() => null) }))
 
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
+import { getNextCronSequences } from "@/lib/scheduler/cron-parser"
+import { calculateNextRunTime } from "@/lib/scheduler/lifecycle-plan"
+import { applyTaskEdit } from "@/lib/scheduler/task-edit"
+import { makeScheduledTask } from "@/lib/storybook/fixtures/scheduler"
+import type { UpdateScheduledTaskInput } from "@/types/scheduler"
 import { TaskForm } from "./task-form"
 
 const hintMock = RunEstimateHint as unknown as jest.Mock
@@ -545,6 +577,7 @@ describe("TaskForm", () => {
       <TaskForm
         onSubmit={jest.fn(async () => undefined)}
         onCancel={jest.fn()}
+        initialValues={{ name: "Unsupported", type: "chat" }}
         hostForTesting={{ platform: "web", capabilities: ["webview"] }}
       />
     )
@@ -552,6 +585,7 @@ describe("TaskForm", () => {
     // type, surfaces the inline warning; test needs nothing → enabled.
     const chat = screen.getByTestId("task-type-chat")
     expect(chat).toBeDisabled()
+    expect(screen.getByTestId("scheduler-task-submit")).toBeDisabled()
     expect(chat.getAttribute("data-host-supported")).toBe("false")
     expect(chat.getAttribute("title")).toContain("hostSupport.reason.")
     expect(screen.getByTestId("task-type-test")).not.toBeDisabled()
@@ -745,6 +779,92 @@ describe("TaskForm — webhook notification channel", () => {
 })
 
 describe("TaskForm — next runs preview", () => {
+  it("T066 matches the saved next run when removing today's exclusion", async () => {
+    const now = new Date("2030-04-20T08:00:00Z")
+    jest.useFakeTimers({ now })
+    const parser = jest.requireActual<typeof import("@/lib/scheduler/cron-parser")>(
+      "@/lib/scheduler/cron-parser"
+    )
+    try {
+      await jest
+        .mocked(getNextCronSequences)
+        .withImplementation(parser.getNextCronSequences, async () => {
+          const task = makeScheduledTask({
+            type: "custom",
+            payload: {},
+            trigger: {
+              type: "cron",
+              cronExpression: "0 9 * * *",
+              timezone: "UTC",
+              excludedDates: ["2030-04-20"],
+            },
+            nextRunAt: new Date("2030-04-21T09:00:00Z"),
+          })
+          const onSubmit = jest.fn(async (_input: UpdateScheduledTaskInput) => undefined)
+          render(<TaskForm editing initialValues={task} onSubmit={onSubmit} onCancel={jest.fn()} />)
+          expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("Apr 21")
+          fireEvent.click(
+            screen.getByRole("button", { name: "personalSchedule.removeExcludedDate" })
+          )
+          fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+          await Promise.resolve()
+          expect(onSubmit).toHaveBeenCalledTimes(1)
+          const edits = applyTaskEdit(task, onSubmit.mock.calls[0][0])
+          expect(edits.trigger).not.toHaveProperty("excludedDates")
+          const saved = calculateNextRunTime({ ...task, ...edits }, { fromDate: now })
+          expect(saved?.toISOString()).toBe("2030-04-20T09:00:00.000Z")
+          expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("Apr 20")
+        })
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("T066 bounds the proposed interval by the deadline before saving it", () => {
+    render(
+      <TaskForm
+        initialValues={{
+          trigger: { type: "interval", intervalMs: 60_000 },
+          endAt: new Date(Date.now() + 85_000),
+        }}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    )
+    expect(screen.getAllByTestId("trigger-preview-date")).toHaveLength(1)
+  })
+
+  it("T066 preserves the reviewed slot until cadence changes and counts previous runs", () => {
+    const nextRunAt = new Date(Date.now() + 17 * 60_000)
+    const task = {
+      trigger: {
+        type: "interval" as const,
+        intervalMs: 60_000,
+        timezone: "UTC",
+        nextRunOverride: { runAt: nextRunAt, replacesSlot: new Date(Date.now() + 60_000) },
+      },
+      config: { maxRuns: 4 },
+      runCount: 3,
+      nextRunAt,
+    }
+    render(<TaskForm editing initialValues={task} onSubmit={jest.fn()} onCancel={jest.fn()} />)
+    const time = nextRunAt.toLocaleTimeString("en", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZone: "UTC",
+    })
+    expect(screen.getByTestId("trigger-preview-date")).toHaveTextContent(time)
+    expect(screen.getByTestId("trigger-preview-date").querySelector("time")).toHaveAttribute(
+      "datetime",
+      nextRunAt.toISOString()
+    )
+    fireEvent.change(screen.getByRole("spinbutton", { name: "intervalMinutes" }), {
+      target: { value: "2" },
+    })
+    expect(screen.getByTestId("trigger-preview-date")).not.toHaveTextContent(time)
+  })
+
   it("shows when the trigger being written will fire", () => {
     render(<TaskForm onSubmit={jest.fn(async () => undefined)} onCancel={jest.fn()} />)
     const preview = screen.getByTestId("trigger-preview")
@@ -811,4 +931,363 @@ describe("TaskForm — excluded dates and condition monitoring", () => {
       })
     )
   })
+})
+
+describe("scheduler edit semantics", () => {
+  it.each([1000, 1500, 30000, 300000, 903125])("keeps a draft's %i ms interval", (intervalMs) => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        initialValues={{ name: "Timer", type: "test", trigger: { type: "interval", intervalMs } }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit.mock.calls[0][0].trigger.intervalMs).toBe(intervalMs)
+  })
+  it.each([1000, 1500, 30000])("keeps the %i ms interval when renaming a task", (intervalMs) => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        editing
+        initialValues={{ name: "Timer", type: "test", trigger: { type: "interval", intervalMs } }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    fireEvent.change(screen.getByDisplayValue("Timer"), { target: { value: "Revised" } })
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onSubmit).toHaveBeenCalledWith({ name: "Revised" })
+  })
+
+  it("keeps the interval field and submit validation at the scheduler's one-second minimum", () => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        initialValues={{
+          name: "Timer",
+          type: "test",
+          trigger: { type: "interval", intervalMs: 1500 },
+        }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    const field = screen.getByRole("spinbutton", { name: "intervalMinutes" })
+    expect(field).toHaveValue(0.025)
+    expect(field).toBeValid()
+    fireEvent.change(field, { target: { value: String(999 / 60000) } })
+    expect(field).toBeInvalid()
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(screen.getByText("intervalTooShort")).toBeVisible()
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: String(1000 / 60000) } })
+    expect(field).toBeValid()
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit.mock.calls[0][0].trigger.intervalMs).toBe(1000)
+  })
+  it("confirms a paused copy without widening event scope or discarding execution settings", () => {
+    const original = {
+      workspaceResolved: true,
+      projectId: "project",
+      status: "paused",
+      name: "Copy",
+      description: "Remove",
+      type: "test",
+      trigger: { type: "event", eventType: "session:created", eventSource: "project-events" },
+      config: { queueRetentionMs: 5000, maxRuns: 3 },
+      notification: { onError: false },
+      onFailureTaskIds: ["recover"],
+      onSuccessTaskIds: ["summarize"],
+      endAt: new Date(Date.now() + 60_000),
+    } as const
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        initialValues={{
+          ...original,
+          onFailureTaskIds: [...original.onFailureTaskIds],
+          onSuccessTaskIds: [...original.onSuccessTaskIds],
+        }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    fireEvent.change(screen.getByDisplayValue("Copy"), { target: { value: "Renamed" } })
+    fireEvent.change(screen.getByDisplayValue("Remove"), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ ...original, name: "Renamed", description: undefined })
+    )
+  })
+  it("T066 links the schedule controls to the displayed date, time and run limits", () => {
+    const { rerender } = render(
+      <TaskForm
+        key="once"
+        initialValues={{ name: "Once", type: "test", trigger: { type: "once" } }}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    )
+    expect(screen.getByLabelText("date")).toHaveAttribute("type", "date")
+    expect(screen.getByLabelText("time")).toHaveAttribute("type", "time")
+    rerender(<TaskForm key="cron" onSubmit={jest.fn()} onCancel={jest.fn()} />)
+    expect(screen.getByLabelText("lifecycle.endDate")).toHaveAttribute("type", "date")
+    expect(screen.getByLabelText("lifecycle.endTime")).toHaveAttribute("type", "time")
+    expect(screen.getByLabelText("lifecycle.maxRuns")).toHaveAttribute("type", "number")
+  })
+
+  it("retains an untouched instant including its seconds and milliseconds", () => {
+    const runAt = new Date(Date.now() + 86_400_123)
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        initialValues={{ name: "Once", type: "test", trigger: { type: "once", runAt } }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ trigger: expect.objectContaining({ runAt }) })
+    )
+  })
+  it("only sends the rename when the event trigger, payload and hidden deadline are untouched", () => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        editing
+        initialValues={{
+          name: "Old",
+          type: "test",
+          trigger: { type: "event", eventType: "session:created" },
+          endAt: new Date(Date.now() + 90_123),
+        }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("task-type-chat")).toBeDisabled()
+    fireEvent.change(screen.getByDisplayValue("Old"), { target: { value: "New" } })
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(onSubmit).toHaveBeenCalledWith({ name: "New" })
+  })
+  it("sends explicit clear operations through JSON", () => {
+    const onSubmit = jest.fn()
+    render(
+      <TaskForm
+        editing
+        initialValues={{
+          name: "Example",
+          description: "Old",
+          type: "test",
+          trigger: { type: "interval", intervalMs: 300000 },
+          notification: { channels: ["im"], imTarget: { conversationKey: "chat-123" } },
+        }}
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+      />
+    )
+    for (const old of ["Old", "chat-123"])
+      fireEvent.change(screen.getByDisplayValue(old), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(JSON.parse(JSON.stringify(onSubmit.mock.calls[0][0]))).toEqual({
+      clearFields: expect.arrayContaining(["description", "notification.imTarget"]),
+    })
+  })
+  it("tests only the current, valid webhook URL", async () => {
+    const { testNotificationChannel } = jest.requireMock("@/lib/scheduler/notification-integration")
+    testNotificationChannel.mockClear()
+    render(
+      <TaskForm
+        initialValues={{ notification: { channels: ["webhook"] } }}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    )
+    const test = screen.getByRole("button", { name: "testChannel" })
+    fireEvent.click(test)
+    expect(screen.getByText(/delivery.reasons.webhook-url-missing/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText("webhookUrl"), {
+      target: { value: "example.invalid" },
+    })
+    fireEvent.click(test)
+    expect(screen.getByText(/testWebhookInvalid/)).toBeVisible()
+    expect(testNotificationChannel).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("webhookUrl"), {
+      target: { value: "https://hooks.example.test/channel" },
+    })
+    fireEvent.click(test)
+    expect(testNotificationChannel).toHaveBeenCalledTimes(1)
+    expect(testNotificationChannel).toHaveBeenCalledWith(
+      "webhook",
+      "https://hooks.example.test/channel",
+      ""
+    )
+    await screen.findByText(/testSuccess/)
+  })
+  it.each(["rejected", "returned", "unknownReason", "webhook-failed", "webhook-url-missing"])(
+    "localizes a %s webhook test failure",
+    async (mode) => {
+      const { testNotificationChannel } = jest.requireMock(
+        "@/lib/scheduler/notification-integration"
+      )
+      const detail = "Webhook notification failed for task-webhook"
+      if (mode === "rejected") testNotificationChannel.mockRejectedValueOnce(new Error(detail))
+      else
+        testNotificationChannel.mockResolvedValueOnce({
+          success: false,
+          error: detail,
+          reason:
+            mode === "unknownReason" ? "future-error" : mode === "returned" ? undefined : mode,
+        })
+      render(
+        <TaskForm
+          initialValues={{
+            notification: {
+              channels: ["webhook"],
+              webhookUrl: "https://hooks.example.test/channel",
+            },
+          }}
+          onSubmit={jest.fn()}
+          onCancel={jest.fn()}
+        />
+      )
+      fireEvent.click(screen.getByRole("button", { name: "testChannel" }))
+      await screen.findByText(
+        mode === "webhook-url-missing"
+          ? /delivery.reasons.webhook-url-missing/
+          : /delivery.reasons.webhook-failed/
+      )
+      expect(screen.queryByText(/Webhook notification failed|future-error/)).not.toBeInTheDocument()
+    }
+  )
+
+  it.each(["permission", "delivery"])(
+    "replaces the previous desktop acceptance after a %s failure",
+    async (reason) => {
+      const { testNotificationChannel } = jest.requireMock(
+        "@/lib/scheduler/notification-integration"
+      )
+      testNotificationChannel
+        .mockResolvedValueOnce({ success: true })
+        .mockResolvedValueOnce({ success: false, reason })
+      render(
+        <TaskForm
+          initialValues={{ notification: { channels: ["desktop"] } }}
+          onSubmit={jest.fn()}
+          onCancel={jest.fn()}
+        />
+      )
+      const test = screen.getByRole("button", { name: "testChannel" })
+      fireEvent.click(test)
+      await screen.findByText(/desktopTestAccepted/)
+      fireEvent.click(test)
+      await screen.findByText((text) => text.includes(`delivery.reasons.${reason}`))
+      expect(screen.queryByText(/testSuccess|desktopTestAccepted/)).not.toBeInTheDocument()
+    }
+  )
+})
+
+describe("template review", () => {
+  it("requires a local eligible count and explicit approval before a cleanup can be submitted", async () => {
+    const { getTemplateById } = jest.requireActual("@/lib/scheduler/task-templates")
+    const { sweepAttachmentUploads } = jest.requireMock("@/lib/db/session-attachment-uploads")
+    const submit = jest.fn()
+    render(
+      <TaskForm
+        createPlacement={<span>Move to saved remote</span>}
+        initialValues={getTemplateById("cleanup-temp").getInput()}
+        onSubmit={submit}
+        onCancel={jest.fn()}
+      />
+    )
+    const save = screen.getByTestId("scheduler-task-submit")
+    expect(save).toBeDisabled()
+    expect(screen.queryByText("Move to saved remote")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("scheduler-task-payload-json")).not.toBeInTheDocument()
+    const confirm = await screen.findByRole("checkbox", { name: "templateGallery.cleanupConsent" })
+    await screen.findByText("templateGallery.cleanupCount")
+    expect(sweepAttachmentUploads).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.click(confirm)
+    fireEvent.click(save)
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "attachment-upload-cleanup", payload: {} })
+    )
+  })
+  it("requires an explicit health endpoint, previews it and keeps it out of the program", () => {
+    const { getTemplateById } = jest.requireActual("@/lib/scheduler/task-templates")
+    const submit = jest.fn()
+    render(
+      <TaskForm
+        hostForTesting={{ platform: "headless", capabilities: ["shell"] }}
+        initialValues={getTemplateById("health-check").getInput()}
+        onSubmit={submit}
+        onCancel={jest.fn()}
+      />
+    )
+    const save = screen.getByTestId("scheduler-task-submit")
+    expect(save).toBeDisabled()
+    const field = screen.getByLabelText("templateGallery.healthTarget")
+    fireEvent.change(field, { target: { value: "file:///invalid" } })
+    expect(save).toBeDisabled()
+    const url = "https://service.example.test/health"
+    fireEvent.change(field, { target: { value: url } })
+    expect(screen.getByText(url)).toBeVisible()
+    fireEvent.click(save)
+    const payload = submit.mock.calls[0][0].payload
+    expect(payload.args).toEqual([url])
+    expect(payload.code).not.toContain(url)
+  })
+})
+
+it("switches away from the saved remote placement when cleanup is chosen inside the create form", async () => {
+  const templates = jest.requireMock("@/lib/scheduler/task-templates").TASK_TEMPLATES
+  const cleanup = jest
+    .requireActual("@/lib/scheduler/task-templates")
+    .getTemplateById("cleanup-temp")
+  templates.push({ ...cleanup, category: "data" })
+  try {
+    render(
+      <TaskForm
+        createPlacement={<span>Move to saved remote</span>}
+        onSubmit={jest.fn()}
+        onCancel={jest.fn()}
+      />
+    )
+    expect(screen.getByText("Move to saved remote")).toBeVisible()
+    fireEvent.click(screen.getByText(cleanup.name))
+    await screen.findByText("templateGallery.cleanupCount")
+    expect(screen.queryByText("Move to saved remote")).not.toBeInTheDocument()
+  } finally {
+    templates.pop()
+  }
+})
+
+it("diffs against the opened draft when another writer edits its schedule and resets on selection change", () => {
+  const save = jest.fn()
+  function edit(id: string, intervalMs: number) {
+    return (
+      <TaskForm
+        key={id}
+        editing
+        initialValues={{ name: id, type: "test", trigger: { type: "interval", intervalMs } }}
+        onSubmit={save}
+        onCancel={jest.fn()}
+      />
+    )
+  }
+  const view = render(edit("A", 300000))
+  fireEvent.change(screen.getByDisplayValue("A"), { target: { value: "rename" } })
+  view.rerender(edit("A", 600000))
+  fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+  expect(save).toHaveBeenCalledWith({ name: "rename" })
+  view.rerender(edit("B", 1200000))
+  expect(screen.getByDisplayValue("B")).toBeVisible()
+  fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+  expect(save).toHaveBeenLastCalledWith({})
 })

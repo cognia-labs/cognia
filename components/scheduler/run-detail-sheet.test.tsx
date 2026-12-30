@@ -16,9 +16,11 @@ jest.mock("@/lib/db/run-acknowledgements", () => ({
   acknowledgeRuns: (keys: string[]) => acknowledgeRuns(keys),
 }))
 
-const settledDelivery = jest.fn((delivery: UnifiedExecutionRun["delivery"]) => delivery)
+const settledDelivery = jest.fn(
+  (delivery: UnifiedExecutionRun["delivery"], _kind?: UnifiedExecutionRun["kind"]) => delivery
+)
 jest.mock("@/hooks/scheduler/use-settled-delivery", () => ({
-  useSettledDelivery: (delivery: UnifiedExecutionRun["delivery"]) => settledDelivery(delivery),
+  useSettledDelivery: (...args: Parameters<typeof settledDelivery>) => settledDelivery(...args),
 }))
 
 import { RunDetailSheet, runProgressFraction } from "./run-detail-sheet"
@@ -101,6 +103,20 @@ describe("RunDetailSheet", () => {
       />
     )
     expect(screen.getAllByTestId("run-sheet-previous")[1]).toBeDisabled()
+  })
+
+  it("does not announce a position of zero for an older deep link outside the loaded page", () => {
+    render(
+      <RunDetailSheet
+        open
+        onOpenChange={() => {}}
+        run={makeRun()}
+        runs={[makeRun({ unifiedId: "app:a" }), makeRun({ unifiedId: "app:b" })]}
+        onNavigate={jest.fn()}
+      />
+    )
+    expect(screen.queryByText("0 of 2")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("run-sheet-previous")).not.toBeInTheDocument()
   })
 
   it("shows a trigger-source badge only when the run carries provenance", () => {
@@ -376,6 +392,79 @@ describe("RunDetailSheet · stopping a run from where it is read", () => {
     expect(screen.getByTestId("run-phase-breakdown")).toHaveTextContent("Agent turn")
   })
 
+  it("distinguishes notification events and multiple targets without claiming a missing receipt is queued", () => {
+    const run = makeRun({
+      status: "succeeded",
+      delivery: {
+        status: "unknown",
+        eventType: "complete",
+        updatedAt: 2000,
+        channels: [
+          {
+            channel: "im",
+            targetId: "old",
+            eventType: "start",
+            status: "failed",
+            attemptedAt: 1100,
+            attempts: 1,
+          },
+          {
+            channel: "im",
+            targetId: "old",
+            eventType: "complete",
+            status: "delivered",
+            attemptedAt: 1200,
+            attempts: 1,
+          },
+          {
+            channel: "im",
+            targetId: "current",
+            eventType: "complete",
+            status: "unknown",
+            attemptedAt: 2000,
+            attempts: 1,
+            reason: "queue-record-gone",
+          },
+        ],
+      },
+    })
+    render(<RunDetailSheet open onOpenChange={jest.fn()} run={run} />)
+    expect(screen.getByTestId("run-sheet-delivery-status")).toHaveTextContent("Delivery unknown")
+    expect(settledDelivery).toHaveBeenCalledWith(run.delivery, run.kind)
+    expect(screen.getByText("Started · IM")).toBeInTheDocument()
+    expect(screen.getAllByText("Completed · IM")).toHaveLength(2)
+    expect(screen.getByText("Unknown")).toBeInTheDocument()
+  })
+
+  it.each(["delivered", "queued", "unknown", "skipped"] as const)(
+    "does not offer retry when the settled ledger contains only %s and successful channels",
+    (status) => {
+      const eventType = "complete" as const
+      const row = { eventType, attempts: 1, attemptedAt: 1 }
+      const run = makeRun({
+        delivery: {
+          status: "failed",
+          eventType,
+          updatedAt: 1,
+          channels: [{ ...row, channel: "im", status: "failed" }],
+        },
+      })
+      settledDelivery.mockReturnValueOnce({
+        status,
+        eventType,
+        updatedAt: 1,
+        channels: [
+          { ...row, channel: "im", status },
+          { ...row, channel: "toast", status: "delivered" },
+        ],
+      })
+      render(
+        <RunDetailSheet open onOpenChange={jest.fn()} run={run} onResendNotification={jest.fn()} />
+      )
+      expect(screen.queryByTestId("run-sheet-resend-notification")).not.toBeInTheDocument()
+    }
+  )
+
   it("renders per-channel notification delivery outcomes and triggers standalone resend", async () => {
     const onResendNotification = jest.fn().mockResolvedValue(undefined)
     const run = makeRun({
@@ -419,10 +508,61 @@ describe("RunDetailSheet · stopping a run from where it is read", () => {
     expect(screen.getByTestId("run-sheet-delivery-channel-webhook")).toHaveTextContent(
       "Bad Gateway"
     )
+    expect(screen.getByRole("button", { name: "Retry failed channels" })).toBeEnabled()
     fireEvent.click(screen.getByTestId("run-sheet-resend-notification"))
     expect(onResendNotification).toHaveBeenCalledWith(run)
-    await screen.findByText("Resend notification")
+    await screen.findByText("Retry failed channels")
   })
+
+  it("allows only a confirmed failed channel to enable retry in a mixed pending ledger", () => {
+    const row = { eventType: "complete" as const, attempts: 1, attemptedAt: 1 }
+    const run = makeRun({
+      delivery: {
+        status: "queued",
+        eventType: "complete",
+        updatedAt: 1,
+        channels: [{ ...row, channel: "im", status: "queued" }],
+      },
+    })
+    settledDelivery.mockReturnValueOnce({
+      status: "partial",
+      eventType: "complete",
+      updatedAt: 2,
+      channels: [
+        { ...row, channel: "im", status: "unknown" },
+        { ...row, channel: "desktop", status: "queued" },
+        { ...row, channel: "webhook", status: "failed" },
+      ],
+    })
+    render(
+      <RunDetailSheet open onOpenChange={jest.fn()} run={run} onResendNotification={jest.fn()} />
+    )
+    expect(screen.getByRole("button", { name: "Retry failed channels" })).toBeEnabled()
+  })
+
+  it.each([
+    { status: "running" as const, channel: "webhook" as const },
+    { status: "succeeded" as const, channel: "none" as const },
+  ])(
+    "does not offer retry for a $status run with only a failed $channel channel",
+    ({ status, channel }) => {
+      const run = makeRun({
+        status,
+        delivery: {
+          status: "failed",
+          eventType: "complete",
+          updatedAt: 1,
+          channels: [
+            { channel, eventType: "complete", status: "failed", attempts: 1, attemptedAt: 1 },
+          ],
+        },
+      })
+      render(
+        <RunDetailSheet open onOpenChange={jest.fn()} run={run} onResendNotification={jest.fn()} />
+      )
+      expect(screen.queryByTestId("run-sheet-resend-notification")).not.toBeInTheDocument()
+    }
+  )
 
   it("reads a queued channel from the outbound queue, and says why one was skipped", () => {
     settledDelivery.mockReturnValueOnce({

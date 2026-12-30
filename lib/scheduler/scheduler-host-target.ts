@@ -24,7 +24,14 @@
  */
 
 import { detectHostProfile } from "@/lib/platform/capabilities"
-import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
+import {
+  isRemoteHostActive,
+  getActiveRemoteTransport,
+  getActiveRemoteEndpoint,
+  subscribeActiveRemoteTransport,
+} from "@/lib/tauri/transport-routing"
+import type { ScheduledTask } from "@/types/scheduler"
+import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import type { CapabilityId } from "@/lib/platform/capabilities"
 import type { Platform } from "@/lib/platform/detect"
@@ -32,9 +39,15 @@ import { describeLocalSchedulerHost, type SchedulerHostDescriptor } from "./host
 
 export type SchedulerHostTarget = "local" | "paired"
 
+export function isUnsupportedSchedulerAction(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "unsupported-on-remote"
+}
+
 const STORAGE_KEY = "cognia.scheduler.hostTarget.v1"
 
 let preferred: SchedulerHostTarget | null | undefined
+let managementRevision = 0
+let lastManagedHost: string | undefined
 const listeners = new Set<() => void>()
 
 function readStoredPreference(): SchedulerHostTarget | null {
@@ -82,9 +95,20 @@ export function getPreferredSchedulerHostTarget(): SchedulerHostTarget | null {
 
 /** Remember (or clear with `null`) the preferred target and notify subscribers. */
 export function setPreferredSchedulerHostTarget(target: SchedulerHostTarget | null): void {
+  const previous = getEffectiveSchedulerHostTarget()
   preferred = target
+  if (previous !== getEffectiveSchedulerHostTarget()) managementRevision++
   writeStoredPreference(target)
   for (const listener of listeners) listener()
+}
+
+export function schedulerManagementIdentity(): string {
+  const host = pairedSchedulerHostIdentity()
+  if (host !== lastManagedHost) {
+    lastManagedHost = host
+    managementRevision++
+  }
+  return `${managementRevision}:${host}`
 }
 
 /**
@@ -100,14 +124,37 @@ export function getEffectiveSchedulerHostTarget(): SchedulerHostTarget {
 
 export function subscribeSchedulerHostTarget(listener: () => void): () => void {
   listeners.add(listener)
+  let identity = pairedSchedulerHostIdentity()
+  const changed = () => {
+    const next = pairedSchedulerHostIdentity()
+    if (identity === next) return
+    identity = next
+    listener()
+  }
+  const disconnect = onTransportChange(changed)
+  if (typeof window !== "undefined")
+    window.addEventListener("cognia:companion-config-changed", changed)
   return () => {
     listeners.delete(listener)
+    disconnect()
+    if (typeof window !== "undefined")
+      window.removeEventListener("cognia:companion-config-changed", changed)
+  }
+}
+
+export function subscribeSchedulerManagement(listener: () => void): () => void {
+  const unsubscribeHost = subscribeSchedulerHostTarget(listener)
+  const unsubscribeRemote = subscribeActiveRemoteTransport(() => listener())
+  return () => {
+    unsubscribeHost()
+    unsubscribeRemote()
   }
 }
 
 /** Test seam. */
 export function __resetSchedulerHostTargetForTesting(): void {
   preferred = undefined
+  managementRevision++
   listeners.clear()
   writeStoredPreference(null)
 }
@@ -115,7 +162,67 @@ export function __resetSchedulerHostTargetForTesting(): void {
 // ── Describing the target host for the type picker ─────────────────────────
 
 const PAIRED_HOST_CACHE_TTL_MS = 60_000
-let pairedHostCache: { at: number; value: SchedulerHostDescriptor } | null = null
+let lastTransport: object | undefined
+let transportRevision = 0
+export function pairedSchedulerHostIdentity(): string {
+  const desktop = getActiveRemoteTransport()
+  const current = desktop ?? transport
+  if (current !== lastTransport) {
+    lastTransport = current
+    transportRevision++
+  }
+  const config = desktop ? null : loadCompanionConfig()
+  return JSON.stringify([
+    transportRevision,
+    config?.accountId,
+    config?.targetId,
+    config?.deviceId,
+    config?.baseUrl,
+    config?.rendezvousId,
+  ])
+}
+
+export function schedulerPairingKey(): string {
+  if (getActiveRemoteTransport()) {
+    const remote = getActiveRemoteEndpoint()
+    if (!remote) return pairedSchedulerHostIdentity()
+    return JSON.stringify([
+      "desktop",
+      remote.accountId,
+      remote.remoteHost?.id ?? remote.baseUrl,
+      remote.deviceId,
+    ])
+  }
+  const config = loadCompanionConfig()
+  if (!config) return pairedSchedulerHostIdentity()
+  return JSON.stringify([
+    "companion",
+    config.accountId,
+    config.targetId ?? config.rendezvousId ?? config.baseUrl,
+    config.deviceId,
+  ])
+}
+
+type PairedTaskListener = (tasks?: ScheduledTask[]) => void
+const taskListeners = new Map<string, Set<PairedTaskListener>>()
+export function subscribePairedTaskChanges(listener: PairedTaskListener) {
+  const identity = pairedSchedulerHostIdentity()
+  const group = taskListeners.get(identity) ?? new Set<PairedTaskListener>()
+  taskListeners.set(identity, group)
+  group.add(listener)
+  return () => {
+    group.delete(listener)
+    if (!group.size) taskListeners.delete(identity)
+  }
+}
+export function publishPairedTaskChanges(identity: string, tasks?: ScheduledTask[]) {
+  for (const listener of taskListeners.get(identity) ?? []) listener(tasks)
+}
+let pairedHostCache: {
+  at: number
+  identity: ReturnType<typeof pairedSchedulerHostIdentity>
+  request: Promise<SchedulerHostDescriptor>
+} | null = null
 
 interface HostCapabilitiesResponse {
   platform?: Platform
@@ -126,8 +233,7 @@ interface HostCapabilitiesResponse {
  * Platform + capabilities of the host whose schedule `target` refers to.
  * `local` is the process baseline; `paired` asks the host through the
  * `host_capabilities` RPC (answered in TS on both the desktop and the brain,
- * so the answer is authoritative for that host). Falls back to a conservative
- * server-backed guess when the RPC fails so the picker never crashes.
+ * so the answer is authoritative for that host).
  */
 export async function describeSchedulerTargetHost(
   target: SchedulerHostTarget = getEffectiveSchedulerHostTarget(),
@@ -138,42 +244,37 @@ export async function describeSchedulerTargetHost(
 ): Promise<SchedulerHostDescriptor> {
   if (target === "local") return describeLocalSchedulerHost()
   const now = deps.now ?? Date.now
-  if (pairedHostCache && now() - pairedHostCache.at < PAIRED_HOST_CACHE_TTL_MS) {
-    return pairedHostCache.value
+  const identity = pairedSchedulerHostIdentity()
+  if (
+    pairedHostCache &&
+    pairedHostCache.identity === identity &&
+    now() - pairedHostCache.at < PAIRED_HOST_CACHE_TTL_MS
+  ) {
+    return pairedHostCache.request
   }
+  const call =
+    deps.call ??
+    (async <T>(name: string, args?: Record<string, unknown>) => {
+      const { transport } = await import("@/lib/tauri")
+      return transport.call<T>(name, args)
+    })
+  const request = call<HostCapabilitiesResponse>("host_capabilities").then(
+    (response): SchedulerHostDescriptor => {
+      if (
+        (response?.platform !== "tauri" && response?.platform !== "headless") ||
+        !Array.isArray(response.capabilities)
+      ) {
+        throw new Error("Missing scheduler host capabilities")
+      }
+      return { platform: response.platform, capabilities: response.capabilities }
+    }
+  )
+  pairedHostCache = { at: now(), identity, request }
   try {
-    const call =
-      deps.call ??
-      (async <T>(name: string, args?: Record<string, unknown>) => {
-        const { transport } = await import("@/lib/tauri")
-        return transport.call<T>(name, args)
-      })
-    const response = await call<HostCapabilitiesResponse>("host_capabilities")
-    const platform: Platform =
-      response?.platform === "tauri" || response?.platform === "headless"
-        ? response.platform
-        : "headless"
-    const value: SchedulerHostDescriptor = {
-      platform,
-      capabilities: Array.isArray(response?.capabilities) ? response.capabilities : [],
-    }
-    pairedHostCache = { at: now(), value }
-    return value
-  } catch {
-    // Unknown paired host: assume the server-backed execution plane so the
-    // picker leans towards "available"; the executor's own gate is authoritative.
-    return {
-      platform: "headless",
-      capabilities: [
-        "shell",
-        "sidecar",
-        "keyring",
-        "always-on",
-        "connector-runtime",
-        "mcp-runtime",
-        "headless",
-      ],
-    }
+    return await request
+  } catch (error) {
+    if (pairedHostCache?.request === request) pairedHostCache = null
+    throw error
   }
 }
 

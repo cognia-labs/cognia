@@ -7,6 +7,34 @@ import { TriggerPreview } from "./trigger-preview"
 const now = new Date("2026-09-25T00:00:00Z")
 
 describe("TriggerPreview", () => {
+  it("T066 treats an exhausted budget as no more runs even for a future one-shot", () => {
+    render(
+      <TriggerPreview
+        trigger={{ type: "once", runAt: new Date(+now + 60_000) }}
+        now={now}
+        runCount={1}
+        config={{ maxRuns: 1 }}
+      />
+    )
+    expect(screen.getByTestId("trigger-preview")).toHaveAttribute("data-state", "none")
+    expect(screen.getByTestId("trigger-preview-message")).toHaveTextContent(
+      "No upcoming runs match this schedule."
+    )
+  })
+
+  it("T066 shows the year and exact instant for a distant one-time run", () => {
+    const runAt = new Date("2030-01-01T00:30:00Z")
+    render(
+      <TriggerPreview
+        trigger={{ type: "once", runAt, timezone: "America/Los_Angeles" }}
+        now={now}
+      />
+    )
+    const line = screen.getByRole("listitem")
+    expect(line).toHaveTextContent("2029")
+    expect(line.querySelector("time")).toHaveAttribute("datetime", runAt.toISOString())
+  })
+
   it("lists the next three fire times of a cron", () => {
     render(
       <TriggerPreview
@@ -54,4 +82,17 @@ describe("TriggerPreview", () => {
     const { container } = render(<TriggerPreview trigger={null} now={now} />)
     expect(container).toBeEmptyDOMElement()
   })
+})
+
+it("T066 distinguishes consecutive firings in the same minute", () => {
+  render(
+    <TriggerPreview
+      trigger={{ type: "cron", cronExpression: "*/30 * * * * *", timezone: "UTC" }}
+      now={new Date("2026-09-25T10:59:59Z")}
+      count={2}
+    />
+  )
+  const dates = screen.getAllByRole("listitem")
+  expect(dates[0]).toHaveTextContent("11:00:00")
+  expect(dates[1]).toHaveTextContent("11:00:30")
 })

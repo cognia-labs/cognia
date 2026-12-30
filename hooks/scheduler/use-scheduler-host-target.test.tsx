@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 const state = { target: "local" as "local" | "paired", paired: false }
+let identity = "one"
 const listeners = new Set<() => void>()
 const setPreferred = jest.fn((next: "local" | "paired") => {
   state.target = next
@@ -13,17 +14,15 @@ const describeMock = jest.fn(async (target: string) =>
     : { platform: "web", capabilities: ["webview"] }
 )
 jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
+  pairedSchedulerHostIdentity: () => identity,
   getEffectiveSchedulerHostTarget: () => state.target,
   isPairedSchedulerHostAvailable: () => state.paired,
   setPreferredSchedulerHostTarget: (t: "local" | "paired") => setPreferred(t),
-  subscribeSchedulerHostTarget: (l: () => void) => {
+  subscribeSchedulerManagement: (l: () => void) => {
     listeners.add(l)
     return () => listeners.delete(l)
   },
   describeSchedulerTargetHost: (t: string) => describeMock(t),
-}))
-jest.mock("@/lib/tauri/transport-routing", () => ({
-  subscribeActiveRemoteTransport: () => () => undefined,
 }))
 
 import { useSchedulerHostTarget, useSchedulerTargetHost } from "./use-scheduler-host-target"
@@ -49,14 +48,30 @@ describe("useSchedulerHostTarget", () => {
 describe("useSchedulerTargetHost", () => {
   it("resolves the descriptor for the effective target and refreshes when it flips", async () => {
     const { result } = renderHook(() => useSchedulerTargetHost())
-    await waitFor(() => expect(result.current.platform).toBe("web"))
+    await waitFor(() => expect(result.current.host?.platform).toBe("web"))
     act(() => setPreferred("paired"))
-    await waitFor(() => expect(result.current.platform).toBe("headless"))
+    await waitFor(() => expect(result.current.host?.platform).toBe("headless"))
     expect(describeMock).toHaveBeenLastCalledWith("paired")
+  })
+
+  it("replaces a paired descriptor when the paired identity changes and offers retry after a failure", async () => {
+    const { result } = renderHook(() => useSchedulerTargetHost("paired"))
+    await waitFor(() => expect(result.current.host?.capabilities).toContain("sidecar"))
+    describeMock.mockRejectedValueOnce(new Error("offline"))
+    act(() => {
+      identity = "two"
+      listeners.forEach((l) => l())
+    })
+    expect(result.current.host).toBeNull()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.host).toBeNull()
+    describeMock.mockResolvedValueOnce({ platform: "tauri", capabilities: ["shell"] })
+    act(() => result.current.retry())
+    await waitFor(() => expect(result.current.host?.capabilities).toEqual(["shell"]))
   })
 
   it("honours an explicit target", async () => {
     const { result } = renderHook(() => useSchedulerTargetHost("paired"))
-    await waitFor(() => expect(result.current.platform).toBe("headless"))
+    await waitFor(() => expect(result.current.host?.platform).toBe("headless"))
   })
 })

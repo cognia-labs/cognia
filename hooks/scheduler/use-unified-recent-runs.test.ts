@@ -1,3 +1,9 @@
+import "fake-indexeddb/auto"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { createAppSource, createPluginTaskSource } from "@/lib/scheduler/sources/app-source"
+import { createConnectorSource } from "@/lib/scheduler/sources/connector-source"
+import { makeTaskExecution } from "@/lib/storybook/fixtures/scheduler"
+
 /**
  * Tests for unified recent-run mapping and registry aggregation.
  */
@@ -7,17 +13,18 @@ import {
   toUnifiedFromWorkflowRun,
   toUnifiedFromBackupHistory,
   toUnifiedFromAudit,
-  loadUnifiedRecentRuns,
   RECENT_RUN_REFRESH_INTERVAL_MS,
   useUnifiedRecentRuns,
+  type UseUnifiedRecentRunsOptions,
 } from "./use-unified-recent-runs"
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import type { TaskExecution } from "@/types/scheduler"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { BackupHistoryRow } from "@/lib/db/backup-history"
 import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 import { createSchedulerSourceRegistry } from "@/lib/scheduler/sources/registry"
 import type { ScheduledItemSource } from "@/lib/scheduler/sources/types"
+import { pairedSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 
 describe("toUnifiedFromTaskExecution", () => {
   const baseExec: TaskExecution = {
@@ -185,7 +192,17 @@ describe("toUnifiedFromBackupHistory", () => {
   })
 })
 
-describe("loadUnifiedRecentRuns", () => {
+describe("useUnifiedRecentRuns", () => {
+  async function readFirstWindow(options: UseUnifiedRecentRunsOptions) {
+    const { result, unmount } = renderHook(() => useUnifiedRecentRuns(options))
+    try {
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+      return result.current
+    } finally {
+      unmount()
+    }
+  }
+
   it("includes runs from a registered source without changing the hook", async () => {
     const registry = createSchedulerSourceRegistry()
     const run = {
@@ -203,7 +220,7 @@ describe("loadUnifiedRecentRuns", () => {
     } as unknown as ScheduledItemSource
     registry.register(source)
 
-    await expect(loadUnifiedRecentRuns(registry)).resolves.toEqual([run])
+    expect((await readFirstWindow({ registry })).runs).toEqual([run])
     expect(source.listRuns).toHaveBeenCalledWith(20)
   })
 
@@ -227,7 +244,113 @@ describe("loadUnifiedRecentRuns", () => {
       listRuns: async () => Promise.reject(new Error("unavailable")),
     } as unknown as ScheduledItemSource)
 
-    await expect(loadUnifiedRecentRuns(registry)).resolves.toEqual([run])
+    const { runs, errors } = await readFirstWindow({ registry })
+    expect(runs).toEqual([run])
+    expect(errors.plugin).toEqual(new Error("unavailable"))
+  })
+
+  it("keeps the connector history pending until both its task and audit feeds answer", async () => {
+    const registry = createSchedulerSourceRegistry()
+    const audit = Promise.withResolvers<[]>()
+    const sharedTaskRuns = jest.fn().mockResolvedValue([])
+    registry.register({
+      kind: "app",
+      sharedTaskRuns,
+      sharedRunsLive: false,
+    } as unknown as ScheduledItemSource)
+    registry.register({
+      kind: "connector",
+      sharedTaskRuns,
+      sharedRunsLive: false,
+      listExtraRuns: () => audit.promise,
+    } as unknown as ScheduledItemSource)
+    const { result, unmount } = renderHook(() => useUnifiedRecentRuns({ registry }))
+    try {
+      await waitFor(() => expect(result.current.updatedAt.app).toEqual(expect.any(Number)))
+      expect(result.current.isLoading).toBe(true)
+      expect(result.current.updatedAt.connector).toBeUndefined()
+      await act(async () => audit.resolve([]))
+      expect(result.current.updatedAt.connector).toEqual(expect.any(Number))
+      expect(result.current.isLoading).toBe(false)
+    } finally {
+      unmount()
+    }
+  })
+
+  it("uses one local read for app, plugin and connector tasks while preserving the audit feed", async () => {
+    const registry = createSchedulerSourceRegistry()
+    const sharedTaskRuns = jest.fn(async () =>
+      ["app", "plugin", "connector"].map((kind) => ({
+        unifiedId: kind + ":1",
+        kind,
+        itemUnifiedId: kind + ":t1",
+        startedAt: 123,
+        status: "succeeded",
+      }))
+    )
+    const listRuns = jest.fn(async () => [])
+    const listExtraRuns = jest.fn(async () => [
+      { kind: "connector", unifiedId: "connector:audit", startedAt: 120 },
+    ])
+    for (const kind of ["app", "plugin", "connector"])
+      registry.register({
+        kind,
+        sharedTaskRuns,
+        listRuns,
+        ...(kind === "connector" ? { listExtraRuns } : {}),
+      } as unknown as ScheduledItemSource)
+    const { runs: rows } = await readFirstWindow({ registry, limit: 200, coverSince: 100 })
+    expect(sharedTaskRuns).toHaveBeenCalledTimes(1)
+    expect(sharedTaskRuns).toHaveBeenCalledWith(200, 100)
+    expect(listRuns).not.toHaveBeenCalled()
+    expect(rows.map((run) => run.unifiedId).sort()).toEqual([
+      "app:1",
+      "connector:1",
+      "connector:audit",
+      "plugin:1",
+    ])
+  })
+
+  it("coalesces slow polls and clears only recovered source errors on retry", async () => {
+    jest.useFakeTimers()
+    const registry = createSchedulerSourceRegistry()
+    let resolve!: (rows: unknown[]) => void
+    const slow = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolve = r
+          })
+      )
+      .mockResolvedValue([])
+    const flaky = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue([])
+    registry.register({ kind: "app", listRuns: slow } as unknown as ScheduledItemSource)
+    registry.register({ kind: "plugin", listRuns: flaky } as unknown as ScheduledItemSource)
+    const { result, unmount } = renderHook(() => useUnifiedRecentRuns({ registry }))
+    try {
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(result.current.errors.plugin).toBeInstanceOf(Error)
+      expect(result.current.isLoading).toBe(true)
+      await act(async () => {
+        jest.advanceTimersByTime(3 * RECENT_RUN_REFRESH_INTERVAL_MS)
+      })
+      expect(slow).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        resolve([])
+      })
+      expect(result.current.isLoading).toBe(false)
+      await act(async () => {
+        result.current.refresh()
+      })
+      expect(result.current.errors.plugin).toBeUndefined()
+      expect(result.current.updatedAt.plugin).toEqual(expect.any(Number))
+    } finally {
+      unmount()
+      jest.useRealTimers()
+    }
   })
 
   it("refreshes registered run sources while the scheduler page remains mounted", async () => {
@@ -292,14 +415,18 @@ describe("loadUnifiedRecentRuns", () => {
       ),
     } as unknown as ScheduledItemSource)
 
-    const loaded = await loadUnifiedRecentRuns(registry, { since: windowStart })
+    const { runs: loaded } = await readFirstWindow({ registry, since: windowStart })
     expect(loaded).toHaveLength(206)
     expect(loaded.some((r) => r.unifiedId === "workflow:older-fail")).toBe(true)
     expect(loaded.some((r) => r.unifiedId === "workflow:outside-window")).toBe(false)
 
     // With coverSince + limit, every run inside the 14-day window AND older
     // infrequent runs (e.g. a monthly schedule) are preserved together.
-    const covered = await loadUnifiedRecentRuns(registry, { limit: 200, coverSince: windowStart })
+    const { runs: covered } = await readFirstWindow({
+      registry,
+      limit: 200,
+      coverSince: windowStart,
+    })
     expect(covered).toHaveLength(206)
     const quietRegistry = createSchedulerSourceRegistry()
     quietRegistry.register({
@@ -310,7 +437,8 @@ describe("loadUnifiedRecentRuns", () => {
           : [all.at(-1)!].slice(0, lim)
       ),
     } as unknown as ScheduledItemSource)
-    const coveredWithMonthly = await loadUnifiedRecentRuns(quietRegistry, {
+    const { runs: coveredWithMonthly } = await readFirstWindow({
+      registry: quietRegistry,
       limit: 50,
       coverSince: windowStart,
     })
@@ -366,7 +494,121 @@ describe("toUnifiedFromAudit", () => {
     }
   })
 
-  it("treats inbound.* events as 'succeeded'", () => {
-    expect(toUnifiedFromAudit({ ...baseRow, kind: "inbound.received" }).status).toBe("succeeded")
+  it("keeps inbound receipt informational in the outbound queue", () => {
+    expect(toUnifiedFromAudit({ ...baseRow, kind: "inbound.received" }).status).toBe("skipped")
   })
+})
+
+it("polls a paired snapshot once across both kinds and reuses the window when unchanged", async () => {
+  jest.useFakeTimers()
+  const registry = createSchedulerSourceRegistry()
+  const records = [
+    ...Array.from({ length: 200 }, (_, i) =>
+      makeTaskExecution({ id: "ok-" + i, taskType: "chat" })
+    ),
+    makeTaskExecution({ id: "older", taskType: "chat", status: "failed" }),
+    makeTaskExecution({ id: "plugin", taskType: "plugin" }),
+    makeTaskExecution({ id: "other-host", taskType: "connection:scheduled:digest" }),
+  ]
+  const getRunSnapshot = jest.fn().mockResolvedValue(records)
+  const data = Object.assign(Object.create(pairedSchedulerDataSource), {
+    getRunSnapshot,
+    getRecentExecutionsMatching: jest.fn().mockResolvedValue([]),
+    getExecutionsSince: jest.fn().mockResolvedValue([]),
+  })
+  const deps = { dataSource: () => data }
+  registry.register(createAppSource(deps))
+  registry.register(createPluginTaskSource(deps))
+  const { result, unmount } = renderHook(() =>
+    useUnifiedRecentRuns({ registry, limit: 10, coverSince: 0 })
+  )
+  try {
+    await act(async () => {})
+    expect(getRunSnapshot).toHaveBeenCalledTimes(1)
+    expect(getRunSnapshot).toHaveBeenCalledWith(10, 0)
+    expect(data.getExecutionsSince).not.toHaveBeenCalled()
+    expect(data.getRecentExecutionsMatching).not.toHaveBeenCalled()
+    const initial = result.current.runs
+    expect(initial).toHaveLength(202)
+    expect(initial.find((x) => x.unifiedId === "app:older")?.status).toBe("failed")
+    expect(initial.find((x) => x.unifiedId === "plugin:plugin")).toBeDefined()
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(RECENT_RUN_REFRESH_INTERVAL_MS)
+    })
+    expect(getRunSnapshot).toHaveBeenCalledTimes(2)
+    expect(result.current.runs).toBe(initial)
+    getRunSnapshot.mockResolvedValueOnce(records.slice(0, 10))
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(RECENT_RUN_REFRESH_INTERVAL_MS)
+    })
+    expect(result.current.runs).toHaveLength(10)
+    unmount()
+    await jest.advanceTimersByTimeAsync(RECENT_RUN_REFRESH_INTERVAL_MS)
+    expect(getRunSnapshot).toHaveBeenCalledTimes(3)
+  } finally {
+    unmount()
+    jest.useRealTimers()
+  }
+})
+
+it("shares a live Dexie read across all three local task sources and releases it on unmount", async () => {
+  await schedulerDb.clearAll()
+  const registry = createSchedulerSourceRegistry()
+  registry.register(createAppSource())
+  registry.register(createPluginTaskSource())
+  registry.register(createConnectorSource())
+  const read = jest.spyOn(
+    Object.getPrototypeOf(schedulerDb) as typeof schedulerDb,
+    "getRunSnapshot"
+  )
+  const { result, unmount } = renderHook(() =>
+    useUnifiedRecentRuns({ registry, limit: 10, coverSince: 0 })
+  )
+  try {
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.errors).toEqual({})
+    expect(read).toHaveBeenCalledTimes(1)
+    let expected = 0
+    for (const taskType of ["chat", "connection:scheduled:digest", "plugin"] as const) {
+      await act(async () =>
+        schedulerDb.createExecution(makeTaskExecution({ id: taskType, taskType }))
+      )
+      expected++
+      await waitFor(() => expect(result.current.runs).toHaveLength(expected))
+      expect(read).toHaveBeenCalledTimes(expected + 1)
+    }
+    expect(result.current.runs.map((row) => row.kind).sort()).toEqual([
+      "app",
+      "connector",
+      "plugin",
+    ])
+    unmount()
+    await schedulerDb.clearAll()
+    expect(read).toHaveBeenCalledTimes(4)
+  } finally {
+    unmount()
+    read.mockRestore()
+    await schedulerDb.clearAll()
+  }
+})
+
+it("marks the current window incomplete immediately after an explicit refresh", async () => {
+  const registry = createSchedulerSourceRegistry()
+  let finish!: () => void
+  const listRuns = jest
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve([])
+        })
+    )
+  registry.register({ kind: "app", listRuns } as unknown as ScheduledItemSource)
+  const { result } = renderHook(() => useUnifiedRecentRuns({ registry }))
+  await waitFor(() => expect(result.current.isLoading).toBe(false))
+  act(() => result.current.refresh())
+  expect(result.current.isLoading).toBe(true)
+  await act(async () => finish())
+  expect(result.current.isLoading).toBe(false)
 })

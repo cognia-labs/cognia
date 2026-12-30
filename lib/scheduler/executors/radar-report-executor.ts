@@ -20,19 +20,24 @@ import { loggers } from "@cognia/logging"
 const log = loggers.scheduler
 
 /** Bring the radar's task in step with its settings, at scheduler start. */
-export async function reconcileRadarTask(): Promise<void> {
+export async function reconcileRadarTask(isCurrent: () => boolean = () => true): Promise<void> {
   // Loaded late: saving the settings creates the task, so that file needs the scheduler.
   const { reconcileRadarSchedule } = await import("@/lib/radar/radar-cron-bridge")
-  await reconcileRadarSchedule()
+  if (isCurrent()) await reconcileRadarSchedule(isCurrent)
 }
 
 /** Send the notice of this run once more; null when it had none to send. */
 export async function resendRadarNotice(
-  execution: Pick<TaskExecution, "id" | "output" | "taskId">
+  execution: Pick<TaskExecution, "id" | "output" | "taskId">,
+  channels?: readonly ("desktop" | "toast")[]
 ): Promise<TaskExecutionDeliverySummary | null> {
   const { reportId, reason } = execution.output ?? {}
-  if (typeof reportId === "string") return sendBriefingNotice(reportId, execution.taskId)
-  return reason === "all-clear" ? sendAllClearNotice(execution.id, execution.taskId) : null
+  const targets = channels ? ([channels] as const) : ([] as const)
+  if (typeof reportId === "string")
+    return sendBriefingNotice(reportId, execution.taskId, ...targets)
+  return reason === "all-clear"
+    ? sendAllClearNotice(execution.id, execution.taskId, ...targets)
+    : null
 }
 
 export async function executeRadarReportTask(

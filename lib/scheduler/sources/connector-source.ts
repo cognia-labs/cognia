@@ -29,24 +29,18 @@
  */
 
 import Dexie from "dexie"
+import type { ConnectorAuditRow } from "@/lib/db/connector-types"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { getDb } from "@/lib/db/schema"
 import { connectionsHref } from "@/lib/settings/deep-link"
+import type { ScheduledTask, UpdateScheduledTaskInput } from "@/types/scheduler"
+import { toUnified } from "./app-task-mapper"
+import { readLocalTaskRuns, type AppSourceScheduler } from "./app-source"
+import { makeUnifiedId, type UnifiedScheduledItem } from "@/types/scheduler/unified"
+import { requireSourceOutcome, sourceRunOutcome } from "./outcome"
 import type {
-  ScheduledTask,
-  ScheduledTaskStatus,
-  UpdateScheduledTaskInput,
-} from "@/types/scheduler"
-import { isOwnedElsewhere } from "@/lib/placement/ownership"
-import {
-  makeUnifiedId,
-  PLACEHOLDER_CAPABILITIES,
-  type UnifiedScheduledItem,
-  type UnifiedItemStatus,
-} from "@/types/scheduler/unified"
-import { requireSourceOutcome } from "./outcome"
-import type {
+  ItemActionArgs,
   ScheduledItemSource,
   ScheduledItemSourceObserver,
   ScheduledItemSubscription,
@@ -75,13 +69,7 @@ export const CONNECTOR_QUEUE_SOURCE_ID = "outbound:queue"
  */
 export const CONNECTOR_OUTBOUND_EVENT = "connector:outbound"
 
-export interface ConnectorSourceScheduler {
-  updateTask(taskId: string, input: UpdateScheduledTaskInput): Promise<ScheduledTask | null>
-  deleteTask(taskId: string): Promise<boolean>
-  pauseTask(taskId: string): Promise<boolean>
-  resumeTask(taskId: string): Promise<boolean>
-  runTaskNow(taskId: string): Promise<unknown>
-}
+export type ConnectorSourceScheduler = Omit<AppSourceScheduler, "createTask">
 
 export interface ConnectorSourceDb {
   getAllTasks(): Promise<ScheduledTask[]>
@@ -135,13 +123,21 @@ export interface ConnectorSourceDeps {
   listAuditRuns?: (
     limit: number,
     options?: import("./types").ListRunsOptions
-  ) => Promise<import("@/lib/db/connector-types").ConnectorAuditRow[]>
+  ) => Promise<ConnectorAuditRow[]>
+}
+
+function isOutboundAudit(row: ConnectorAuditRow) {
+  return (
+    row.kind.startsWith("outbound.") ||
+    row.kind.startsWith("delivery.") ||
+    row.kind.startsWith("broadcast.")
+  )
 }
 
 export function createConnectorSource(
   deps: ConnectorSourceDeps = {}
 ): ScheduledItemSource<never, UpdateScheduledTaskInput> {
-  const scheduler = deps.scheduler ?? getTaskScheduler()
+  const scheduler = () => deps.scheduler ?? getTaskScheduler()
   const db = deps.db ?? schedulerDb
   const queueProbe: OutboundQueueProbe = deps.outboundQueueProbe ?? {
     count: () => getDb().outboundQueue.count(),
@@ -151,14 +147,22 @@ export function createConnectorSource(
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
   const observe = deps.observe ?? ((querier) => Dexie.liveQuery(querier))
   const observeQueueCount = deps.observeQueueCount ?? ((querier) => Dexie.liveQuery(querier))
-  const listAuditRuns =
-    deps.listAuditRuns ??
-    ((limit: number, options?: import("./types").ListRunsOptions) => {
-      if (options?.since !== undefined) {
-        return getDb().connectorAudit.where("at").aboveOrEqual(options.since).reverse().toArray()
-      }
-      return getDb().connectorAudit.orderBy("at").reverse().limit(limit).toArray()
-    })
+  const listAuditRuns = async (limit: number, options?: import("./types").ListRunsOptions) => {
+    if (deps.listAuditRuns) {
+      const rows = await (options ? deps.listAuditRuns(limit, options) : deps.listAuditRuns(limit))
+      return rows.filter(isOutboundAudit)
+    }
+    const audit = getDb().connectorAudit
+    if (options?.since !== undefined) {
+      return audit
+        .where("at")
+        .aboveOrEqual(options.since)
+        .reverse()
+        .filter(isOutboundAudit)
+        .toArray()
+    }
+    return audit.orderBy("at").reverse().filter(isOutboundAudit).limit(limit).toArray()
+  }
 
   /**
    * Compose the unified list: connector digest items + the queue rollup row.
@@ -166,10 +170,7 @@ export function createConnectorSource(
    * belong to the app source).
    */
   async function buildItems(): Promise<UnifiedScheduledItem[]> {
-    const [allTasks, queueLength] = await Promise.all([
-      db.getAllTasks(),
-      queueProbe.count().catch(() => 0),
-    ])
+    const [allTasks, queueLength] = await Promise.all([db.getAllTasks(), queueProbe.count()])
     const digests = allTasks
       .filter((t) => t.type.startsWith(CONNECTOR_TASK_TYPE_PREFIX))
       .map((t) => toUnifiedConnectorDigest(t))
@@ -178,14 +179,17 @@ export function createConnectorSource(
 
   return {
     kind: "connector",
+    sharedTaskRuns: deps.db ? undefined : readLocalTaskRuns,
+    liveRuns: !deps.listAuditRuns,
+    async listExtraRuns(limit, options) {
+      return (await listAuditRuns(limit, options)).map(toUnifiedFromAudit)
+    },
 
     subscribe(observer: ScheduledItemSourceObserver): ScheduledItemSubscription {
-      // Two live observables: tasks (for digests) + queue count (for rollup).
-      // Push whichever fires; combined emit reuses `buildItems` so the snapshot
-      // stays consistent.
-      let latestTasks: ScheduledTask[] = []
-      let latestQueueLen = 0
+      let latestTasks: ScheduledTask[] | undefined
+      let latestQueueLen: number | undefined
       const emit = (): void => {
+        if (!latestTasks || latestQueueLen === undefined) return
         const digests = latestTasks
           .filter((t) => t.type.startsWith(CONNECTOR_TASK_TYPE_PREFIX))
           .map((t) => toUnifiedConnectorDigest(t))
@@ -197,14 +201,20 @@ export function createConnectorSource(
           latestTasks = tasks
           emit()
         },
-        error: (err: unknown) => observer.error?.(err),
+        error: (err: unknown) => {
+          latestTasks = undefined
+          observer.error?.(err)
+        },
       })
       const queueSub = observeQueueCount(() => queueProbe.count()).subscribe({
         next: (count: number) => {
-          latestQueueLen = typeof count === "number" ? count : 0
+          latestQueueLen = count
           emit()
         },
-        error: (err: unknown) => observer.error?.(err),
+        error: (err: unknown) => {
+          latestQueueLen = undefined
+          observer.error?.(err)
+        },
       })
 
       return {
@@ -246,7 +256,7 @@ export function createConnectorSource(
 
     async get(sourceId: string): Promise<UnifiedScheduledItem | undefined> {
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) {
-        const queueLength = await queueProbe.count().catch(() => 0)
+        const queueLength = await queueProbe.count()
         return toUnifiedOutboundQueue(queueLength)
       }
       const task = await db.getTask(sourceId)
@@ -266,41 +276,44 @@ export function createConnectorSource(
     async update(sourceId: string, input: UpdateScheduledTaskInput): Promise<void> {
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) return
       requireSourceOutcome(
-        await scheduler.updateTask(sourceId, input),
+        await scheduler().updateTask(sourceId, input),
         `Scheduled task ${sourceId} was not found.`
       )
     },
 
-    async delete(sourceId: string): Promise<void> {
+    async delete(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) return
       requireSourceOutcome(
-        await scheduler.deleteTask(sourceId),
+        await scheduler().deleteTask(...args),
         `Scheduled task ${sourceId} was not found.`
       )
     },
 
-    async pause(sourceId: string): Promise<void> {
+    async pause(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) return
       requireSourceOutcome(
-        await scheduler.pauseTask(sourceId),
+        await scheduler().pauseTask(...args),
         `Scheduled task ${sourceId} could not be paused.`
       )
     },
 
-    async resume(sourceId: string): Promise<void> {
+    async resume(...args: ItemActionArgs): Promise<void> {
+      const [sourceId] = args
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) return
       requireSourceOutcome(
-        await scheduler.resumeTask(sourceId),
+        await scheduler().resumeTask(...args),
         `Scheduled task ${sourceId} could not be resumed.`
       )
     },
 
-    async runNow(sourceId: string): Promise<void> {
+    async runNow(...args: ItemActionArgs) {
+      const [sourceId] = args
       if (sourceId === CONNECTOR_QUEUE_SOURCE_ID) return
-      requireSourceOutcome(
-        await scheduler.runTaskNow(sourceId),
-        `Scheduled task ${sourceId} was not found.`
-      )
+      const result = await scheduler().runTaskNow(...args)
+      requireSourceOutcome(result, `Scheduled task ${sourceId} was not found.`)
+      return sourceRunOutcome(result)
     },
   }
 }
@@ -311,35 +324,7 @@ export function createConnectorSource(
  * Dexie roundtrip.
  */
 export function toUnifiedConnectorDigest(task: ScheduledTask): UnifiedScheduledItem {
-  return {
-    unifiedId: makeUnifiedId("connector", task.id),
-    kind: "connector",
-    sourceId: task.id,
-    name: task.name,
-    description: task.description ?? task.type,
-    status: mapConnectorStatus(task.status),
-    triggerSummary: {
-      type: task.trigger.type,
-      cron: task.trigger.cronExpression,
-      intervalMs: task.trigger.intervalMs,
-      runAtMs: task.trigger.runAt ? task.trigger.runAt.getTime() : undefined,
-      eventType: task.trigger.eventType,
-      timezone: task.trigger.timezone,
-    },
-    nextRunAt: task.nextRunAt ? task.nextRunAt.getTime() : undefined,
-    lastRunAt: task.lastRunAt ? task.lastRunAt.getTime() : undefined,
-    successCount: task.successCount,
-    failureCount: task.failureCount,
-    tags: task.tags,
-    origin: {
-      tableName: "scheduledTasks",
-      deepLinkHref: `/scheduler?taskId=${encodeURIComponent(task.id)}`,
-    },
-    // A placeholder for an item a paired host runs (ADR-0224) does nothing here.
-    ...(isOwnedElsewhere(task.owner)
-      ? { owner: task.owner, capabilities: PLACEHOLDER_CAPABILITIES }
-      : { capabilities: { runNow: true, pause: true, edit: true, delete: true } }),
-  }
+  return { ...toUnified(task), description: task.description ?? task.type }
 }
 
 /**
@@ -369,17 +354,5 @@ export function toUnifiedOutboundQueue(queueLength: number): UnifiedScheduledIte
       deepLinkHref: connectionsHref({ tab: "outbound" }),
     },
     capabilities: { runNow: false, pause: false, edit: false, delete: false },
-  }
-}
-
-function mapConnectorStatus(status: ScheduledTaskStatus): UnifiedItemStatus {
-  switch (status) {
-    case "active":
-    case "paused":
-    case "disabled":
-    case "expired":
-      return status
-    default:
-      return "unknown"
   }
 }

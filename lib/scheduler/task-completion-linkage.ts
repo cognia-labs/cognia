@@ -22,6 +22,7 @@
 
 import { loggers } from "@cognia/logging"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import { listSubscribedTriggers } from "@/lib/workflow/runtime/trigger-subscriptions"
 import { taskSubject, workflowsActingOn } from "@/lib/workflow/runtime/event-cause"
 import {
   createFanOutState,
@@ -54,12 +55,14 @@ export async function dispatchScheduledTaskSettled(
   execution: TaskExecution
 ): Promise<void> {
   try {
+    const kind = "trigger.scheduler.taskCompleted"
+    if (!listSubscribedTriggers(kind).length) return
     const selfWorkflowId = task.type === "workflow" ? workflowIdOfTask(task) : undefined
     const causedBy = new Set(workflowsActingOn(taskSubject(task.id), Date.now()))
     if (selfWorkflowId) causedBy.add(selfWorkflowId)
     await fanOutTrigger({
       state: fanOutState(),
-      kind: "trigger.scheduler.taskCompleted",
+      kind,
       eventId: execution.id,
       match: {
         taskId: task.id,

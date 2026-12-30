@@ -1,26 +1,19 @@
-/**
- * Plugin task executor (§B-2 activation).
- *
- * Cognia's plugin runtime resolves a registered task handler keyed on
- * `${pluginId}:${handler}`. Phase 2 ports the handler registry from Cognia
- * (`lib/plugin/scheduler/scheduler-plugin-executor.ts`) — this executor now
- * delegates to that registry rather than short-circuiting with "not wired
- * up". When no plugin has registered a matching handler, the executor still
- * returns a clean failure so the scheduler can mark the task as failed and
- * surface the diagnostic to the user.
- *
- * The signature, payload type, and cancellation helpers are intentionally
- * unchanged — `lib/scheduler/task-scheduler.ts:registerTaskExecutor("plugin", …)`
- * call sites continue to work without edits.
- */
-
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
-import type { ScheduledTask, TaskExecution, TaskExecutionLog } from "@/types/scheduler"
+import type {
+  ScheduledTask,
+  TaskExecution,
+  TaskExecutionLog,
+  TaskExecutorResult,
+} from "@/types/scheduler"
 import { nanoid } from "nanoid"
 import { loggers } from "@cognia/logging"
 import { getPluginTaskHandler } from "@/lib/plugin/scheduler/scheduler-plugin-executor"
+import { waitForPluginReattachment } from "@/lib/plugin/lifecycle/runtime-state"
+import { isOwnedElsewhere } from "@/lib/placement/ownership"
 import { forgetExecutionProgress, reportTaskProgress } from "../execution-progress"
 import { schedulerDb } from "../scheduler-db"
+import { sameTaskDefinition } from "../task-revision"
+import { isPastEndAt } from "../runtime-policy"
 import {
   PLUGIN_TASK_HANDLER_LOG_KIND,
   PLUGIN_TASK_METRICS_LOG_KIND,
@@ -86,14 +79,14 @@ function readEventEnvelope(payload: PluginTaskPayload): PluginTaskContext["event
  * a long run's log is readable before it ends. `dispose` cancels a pending
  * write before the scheduler's own terminal write, which must be the last one.
  */
-function createHandlerLogSink(execution: TaskExecution) {
+function createHandlerLogSink(execution: TaskExecution, persistLogs: () => Promise<void>) {
   const handlerEntryIds: string[] = []
   let pendingWrite: ReturnType<typeof setTimeout> | null = null
   let lastWriteAt = 0
 
   const persist = () => {
     lastWriteAt = Date.now()
-    void schedulerDb.updateExecution(execution).catch((error: unknown) => {
+    void persistLogs().catch((error: unknown) => {
       log.debug("Failed to persist plugin handler logs", { executionId: execution.id, error })
     })
   }
@@ -125,18 +118,48 @@ function createHandlerLogSink(execution: TaskExecution) {
   }
 }
 
-const activeExecutions = new Map<string, AbortController>()
+interface PluginExecutionOwner {
+  taskId: string
+  pluginId: string
+  runRevision?: string | null
+}
+
+const activeExecutions = new Map<
+  string,
+  PluginExecutionOwner & {
+    controller: AbortController
+    isActive: () => boolean
+  }
+>()
 
 export async function executePluginTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
-): Promise<{ success: boolean; output?: Record<string, unknown>; error?: string }> {
+): Promise<TaskExecutorResult> {
   const payload = task.payload as unknown as PluginTaskPayload | undefined
   if (!payload?.pluginId || !payload.handler) {
     return { success: false, error: "Plugin task payload missing pluginId/handler" }
   }
 
+  const home = schedulerDb.pinned()
+  for (;;) {
+    const held = waitForPluginReattachment(payload.pluginId, signal)
+    if (!held) break
+    await held
+    const current = !signal.aborted && home.isActive() && (await home.getTask(task.id))
+    if (
+      !current ||
+      !home.isActive() ||
+      signal.aborted ||
+      !sameTaskDefinition(current, task) ||
+      isOwnedElsewhere(current.owner) ||
+      current.status !== task.status ||
+      (task.status === "active" && isPastEndAt(current, new Date()))
+    ) {
+      return { success: false, terminalReason: "user-cancelled", retryable: false }
+    }
+  }
   const fullName = `${payload.pluginId}:${payload.handler}`
   const handler = getPluginTaskHandler(fullName)
   if (!handler) {
@@ -151,9 +174,21 @@ export async function executePluginTask(
     }
   }
 
-  // Wire cancellation through `cancelPluginTaskExecution(executionId)`.
   const controller = new AbortController()
-  activeExecutions.set(execution.id, controller)
+  const isActive = () =>
+    !controller.signal.aborted &&
+    home.isActive() &&
+    activeExecutions.get(execution.id)?.controller === controller
+  const persist = async () => {
+    if (isActive()) await home.updateExecution(execution)
+  }
+  activeExecutions.set(execution.id, {
+    taskId: task.id,
+    pluginId: payload.pluginId,
+    runRevision: execution.runRevision ?? null,
+    controller,
+    isActive,
+  })
 
   let forwardAbort: (() => void) | undefined
   if (signal) {
@@ -165,7 +200,7 @@ export async function executePluginTask(
     }
   }
 
-  const sink = createHandlerLogSink(execution)
+  const sink = createHandlerLogSink(execution, persist)
   const event = readEventEnvelope(payload)
 
   try {
@@ -186,9 +221,10 @@ export async function executePluginTask(
         // `notification.onProgress`, raised through the notification center.
         // `reportTaskProgress` owns the write coalescing and the notification
         // rate limit; a report never fails the run.
-        reportTaskProgress(task, execution, { progress, message })
+        if (isActive()) reportTaskProgress(task, execution, { progress, message }, { persist })
       },
       log: (level, message, data) => {
+        if (!isActive()) return
         // Mirrored to the host logger, where it always went, and recorded on
         // the execution, where a plugin reading its own run history expects
         // to find it. Before, only the first half happened, so `getExecutions()`
@@ -243,17 +279,23 @@ export async function executePluginTask(
     if (forwardAbort && signal) {
       signal.removeEventListener("abort", forwardAbort)
     }
-    activeExecutions.delete(execution.id)
-    forgetExecutionProgress(execution.id)
+    if (activeExecutions.get(execution.id)?.controller === controller) {
+      activeExecutions.delete(execution.id)
+      forgetExecutionProgress(execution.id)
+    }
     sink.dispose()
   }
 }
 
-export function cancelPluginTaskExecution(executionId: string): boolean {
-  const controller = activeExecutions.get(executionId)
-  if (!controller) return false
-  controller.abort()
-  activeExecutions.delete(executionId)
+export function cancelPluginTaskExecution(
+  executionId: string,
+  owner?: PluginExecutionOwner
+): boolean {
+  const active = activeExecutions.get(executionId)
+  if (!active?.isActive()) return false
+  if (owner && (active.taskId !== owner.taskId || active.pluginId !== owner.pluginId)) return false
+  if (owner?.runRevision !== undefined && active.runRevision !== owner.runRevision) return false
+  active.controller.abort()
   return true
 }
 
@@ -262,5 +304,5 @@ export function getActivePluginTaskCount(): number {
 }
 
 export function isPluginTaskExecutionActive(executionId: string): boolean {
-  return activeExecutions.has(executionId)
+  return activeExecutions.get(executionId)?.isActive() === true
 }

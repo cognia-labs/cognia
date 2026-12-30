@@ -18,7 +18,7 @@ export interface ItemRunStats {
   total: number
   succeeded: number
   failed: number
-  /** Whole-percent success rate, or `null` when nothing has settled yet. */
+  /** Success rate rounded to one decimal place, or `null` when nothing has settled yet. */
   successRate: number | null
   /** Mean duration of the settled runs that recorded one, or `null` when none did. */
   averageDurationMs: number | null
@@ -30,9 +30,10 @@ export interface ItemRunStats {
   basis: "lifetime" | "loaded-runs"
 }
 
-function rate(succeeded: number, failed: number): number | null {
+export function settledSuccessRate(succeeded: number, failed: number): number | null {
   const settled = succeeded + failed
-  return settled === 0 ? null : Math.round((succeeded / settled) * 100)
+  if (!settled) return null
+  return failed === 0 ? 100 : Math.min(99.9, Math.round((succeeded / settled) * 1000) / 10)
 }
 
 export function summarizeItemRuns(
@@ -73,7 +74,7 @@ export function summarizeItemRuns(
       total: task.successCount + task.failureCount,
       succeeded: task.successCount,
       failed: task.failureCount,
-      successRate: rate(task.successCount, task.failureCount),
+      successRate: settledSuccessRate(task.successCount, task.failureCount),
       averageDurationMs,
       running,
       lastRun,
@@ -85,7 +86,7 @@ export function summarizeItemRuns(
     total: succeeded + failed,
     succeeded,
     failed,
-    successRate: rate(succeeded, failed),
+    successRate: settledSuccessRate(succeeded, failed),
     averageDurationMs,
     running,
     lastRun,

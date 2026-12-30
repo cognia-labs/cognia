@@ -1,5 +1,10 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
+const listSkills = jest.fn()
+jest.mock("@/lib/db/skills", () => ({
+  listEnabledSkillsByIds: (...args: unknown[]) => listSkills(...args),
+}))
+
 const getAllProjectsMock = jest.fn()
 const warnMock = jest.fn()
 const restrictedMock = jest.fn(async (_path: string) => false)
@@ -27,6 +32,7 @@ jest.mock("@cognia/logging", () => {
 })
 
 import {
+  listAvailableTaskSkillIds,
   loadOwningWorkspace,
   missingOwningWorkspaceError,
   resolveScheduledWorkspaceTrust,
@@ -142,4 +148,23 @@ describe("resolveScheduledWorkspaceTrust", () => {
       resolveScheduledWorkspaceTrust({ project: null, readFailed: false }, {})
     ).resolves.toEqual({ restricted: false, trustedRoots: [], untrustedRoots: [] })
   })
+})
+
+describe("scheduled skill references", () => {
+  it.each(["workspace", null])(
+    "batches host reads and falls back to plugin skills in %s",
+    async (projectId) => {
+      listSkills.mockResolvedValueOnce([{ id: "host" }])
+      const plugin = jest.fn((id: string) => (id === "plugin" ? { id } : undefined))
+      const ids = ["host", "plugin", "missing"]
+      const available = await listAvailableTaskSkillIds(ids, projectId, plugin)
+      expect(available).toEqual(new Set(["host", "plugin"]))
+      expect(listSkills).toHaveBeenCalledWith(
+        ids,
+        projectId ? { projectId } : { workspaceScoped: false },
+        undefined
+      )
+      expect(plugin.mock.calls).toEqual([["plugin"], ["missing"]])
+    }
+  )
 })

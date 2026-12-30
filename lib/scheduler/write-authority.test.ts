@@ -10,6 +10,7 @@ import type { SchedulerPermissionPolicy } from "@/types/scheduler"
 import { DEFAULT_PERMISSION_POLICY } from "@/types/scheduler"
 import {
   authorizeTaskWrite,
+  assertAgentMayRead,
   assertTaskWriteAllowed,
   verdictNeedsConfirmation,
 } from "./write-authority"
@@ -264,6 +265,14 @@ describe("authorizeTaskWrite · agent access and confirmation", () => {
   })
 })
 
+it("T005 requires the agent tool switch for reads independently of the creation quota", async () => {
+  const disabled = deps({ policy: { agentToolsEnabled: false } })
+  await expect(assertAgentMayRead(disabled)).rejects.toThrow("not allowed")
+  await expect(
+    assertAgentMayRead(deps({ policy: { agentAutoCreate: false }, owned: 1000 }))
+  ).resolves.toBeUndefined()
+})
+
 describe("assertTaskWriteAllowed", () => {
   it("resolves for an allowed write", async () => {
     await expect(
@@ -284,6 +293,30 @@ describe("assertTaskWriteAllowed", () => {
     ).rejects.toThrow(/scheduler panel/)
   })
 
+  it("directs agents to the scheduler panel to manage an existing task", async () => {
+    await expect(
+      assertTaskWriteAllowed(
+        { taskType: "chat", source: "agent", operation: "mutate" },
+        deps({ policy: { confirmationRequired: ["chat"] } })
+      )
+    ).rejects.toThrow("manage it from the scheduler panel")
+  })
+
+  it("identifies a policy refusal independently of transport errors", async () => {
+    await expect(
+      assertTaskWriteAllowed(
+        { taskType: "script", source: "plugin" },
+        deps({ policy: { scriptTasksEnabled: false } })
+      )
+    ).rejects.toMatchObject({ code: "TASK_WRITE_REFUSED" })
+    await expect(
+      assertTaskWriteAllowed(
+        { taskType: "goal", source: "plugin", pluginId: "p1" },
+        deps({ policy: { confirmationRequired: ["goal"] } })
+      )
+    ).rejects.toMatchObject({ code: "TASK_WRITE_REFUSED" })
+  })
+
   it("throws the refusal message for a denied write", async () => {
     await expect(
       assertTaskWriteAllowed(
@@ -292,4 +325,33 @@ describe("assertTaskWriteAllowed", () => {
       )
     ).rejects.toThrow(/turned off/)
   })
+})
+
+it.each([
+  [{ platform: "headless" as const, capabilities: ["sidecar" as const] }, true],
+  [{ platform: "web" as const, capabilities: [] }, false],
+])("uses the actual selected host for a user write on %o", async (host, allowed) => {
+  getTaskTypeHostSupport.mockImplementationOnce(
+    jest.requireActual<typeof import("./host-support")>("./host-support").getTaskTypeHostSupport
+  )
+  expect(await authorizeTaskWrite({ source: "user", taskType: "chat", host })).toMatchObject({
+    allowed,
+  })
+})
+
+it("describes missing capabilities on the actual target host", async () => {
+  const host = { platform: "headless" as const, capabilities: [] }
+  const support = {
+    supported: false,
+    missing: ["sidecar" as const],
+    requires: ["sidecar" as const],
+    reason: "missing-capability" as const,
+  }
+  getTaskTypeHostSupport.mockReturnValueOnce(support)
+  await authorizeTaskWrite({ source: "user", taskType: "chat", host })
+  expect(jest.requireMock("./host-support").describeUnsupportedTaskType).toHaveBeenCalledWith(
+    "chat",
+    support,
+    host
+  )
 })

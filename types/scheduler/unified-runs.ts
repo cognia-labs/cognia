@@ -43,6 +43,7 @@ export interface UnifiedRunLog {
 export interface UnifiedExecutionRun {
   /** Stable id `${kind}:${nativeId}` — use as the React key. */
   unifiedId: string
+  runRevision?: string
   kind: ScheduledItemKind
   /** Back-reference to the scheduled item that produced this run. */
   itemUnifiedId: string

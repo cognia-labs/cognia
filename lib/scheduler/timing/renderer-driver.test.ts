@@ -9,13 +9,15 @@ jest.mock("@cognia/logging", () => {
   return { loggers: { scheduler: stub }, createLogger: () => stub }
 })
 
+jest.mock("@/lib/db/schema", () => ({ activeDatabaseName: () => "a" }))
+
 const startLeaderElection = jest.fn().mockResolvedValue(undefined)
 const stopLeaderElection = jest.fn()
 const isLeaderTab = jest.fn().mockReturnValue(true)
 const onLeaderChange = jest.fn().mockReturnValue(() => {})
 
 jest.mock("../tab-lock", () => ({
-  startLeaderElection: () => startLeaderElection(),
+  startLeaderElection: (scope: string) => startLeaderElection(scope),
   stopLeaderElection: () => stopLeaderElection(),
   isLeaderTab: () => isLeaderTab(),
   onLeaderChange: (cb: (v: boolean) => void) => onLeaderChange(cb),
@@ -58,6 +60,23 @@ describe("RendererTimingDriver", () => {
     expect(due).toHaveBeenCalledWith("task_1", fireAt)
   })
 
+  it.each([30_000, 130_000])(
+    "waits out a clock rollback in the last segment of a %i ms arm",
+    (duration) => {
+      const due = jest.fn()
+      driver.onDue(due)
+      const target = Date.now() + duration
+      driver.arm("rollback", target)
+      jest.advanceTimersByTime(duration - 5_000)
+      jest.setSystemTime(Date.now() - 3_600_000)
+      jest.advanceTimersByTime(5_000)
+      expect(due).not.toHaveBeenCalled()
+      jest.advanceTimersByTime(3_600_000)
+      expect(due).toHaveBeenCalledTimes(1)
+      expect(due).toHaveBeenCalledWith("rollback", target)
+    }
+  )
+
   it("uses drift-resistant polling for long delays and still fires", () => {
     const due = jest.fn()
     driver.onDue(due)
@@ -93,7 +112,7 @@ describe("RendererTimingDriver", () => {
 
   it("delegates leader election to tab-lock", async () => {
     await driver.start()
-    expect(startLeaderElection).toHaveBeenCalled()
+    expect(startLeaderElection).toHaveBeenCalledWith("a")
     expect(driver.isLeader()).toBe(true)
     const cb = jest.fn()
     driver.onLeaderChange(cb)

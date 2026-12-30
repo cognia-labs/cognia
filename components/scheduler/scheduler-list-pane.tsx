@@ -14,7 +14,21 @@
  * what needs the user.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
+import {
+  useVirtualizer,
+  defaultRangeExtractor,
+  observeElementRect,
+  measureElement,
+} from "@tanstack/react-virtual"
 import { useTranslations } from "next-intl"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { AlertTriangleIcon, SearchIcon, XIcon } from "lucide-react"
@@ -65,6 +79,225 @@ export interface SchedulerListPaneProps {
   justCreatedId?: string | null
 }
 
+type SchedulerRowsProps = Pick<
+  SchedulerListPaneProps,
+  "items" | "signalByItem" | "selectedId" | "highlightedId" | "onSelect" | "justCreatedId"
+> & {
+  checked?: ReadonlySet<string>
+  onToggleCheck?: SchedulerListPaneProps["onToggleCheck"]
+  mobile?: boolean
+}
+
+const noCheck = () => {}
+const ROW_HEIGHT = 56
+
+function rowClasses(fresh: boolean) {
+  return cn(
+    "rounded-md ring-inset transition-[box-shadow] duration-700",
+    fresh && "ring-2 ring-primary/50"
+  )
+}
+
+function VirtualSchedulerRows({
+  items,
+  targetId,
+  justCreatedId,
+  mobile,
+  renderRow,
+}: {
+  items: SchedulerRowsProps["items"]
+  targetId?: string | null
+  justCreatedId?: string | null
+  mobile?: boolean
+  renderRow: (item: UnifiedScheduledItem) => ReactNode
+}) {
+  "use no memo"
+  const viewport = useRef<HTMLDivElement>(null)
+  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [margin, setMargin] = useState(0)
+  const parent = useCallback(
+    () =>
+      mobile
+        ? (viewport.current?.closest<HTMLElement>(".overflow-y-auto") ?? null)
+        : viewport.current,
+    [mobile]
+  )
+  useLayoutEffect(() => {
+    const scroll = parent()
+    const list = viewport.current
+    if (!mobile || !scroll || !list) return
+    const measure = () =>
+      setMargin(
+        list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop
+      )
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroll)
+    if (list.parentElement) observer.observe(list.parentElement)
+    return () => observer.disconnect()
+  }, [mobile, parent])
+  const indexById = useMemo(
+    () => new Map(items.map((row, index) => [row.unifiedId, index])),
+    [items]
+  )
+  const targetIndex = targetId ? indexById.get(targetId) : undefined
+  const focusedIndex = focusedId ? indexById.get(focusedId) : undefined
+  const rangeExtractor = useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indices = new Set(defaultRangeExtractor(range))
+      if (targetIndex !== undefined) indices.add(targetIndex)
+      if (focusedIndex !== undefined) indices.add(focusedIndex)
+      return [...indices].sort((a, b) => a - b)
+    },
+    [targetIndex, focusedIndex]
+  )
+  const getItemKey = useCallback((index: number) => items[index].unifiedId, [items])
+  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Virtual returns a mutable virtualizer
+  const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
+    count: items.length,
+    getScrollElement: parent,
+    getItemKey,
+    initialRect: { width: 360, height: 640 },
+    observeElementRect: (instance, notify) =>
+      observeElementRect(instance, (rect) => {
+        if (rect.height) notify(rect)
+      }),
+    measureElement: (node, entry, instance) => measureElement(node, entry, instance) || ROW_HEIGHT,
+    estimateSize: () => ROW_HEIGHT,
+    rangeExtractor,
+    scrollMargin: margin,
+    overscan: 5,
+  })
+  useEffect(() => {
+    if (targetIndex !== undefined && parent()?.clientHeight)
+      virtualizer.scrollToIndex(targetIndex, { align: "auto" })
+  }, [targetIndex, virtualizer, parent, margin])
+  return (
+    <div
+      ref={viewport}
+      className={mobile ? "-mx-2" : "min-h-0 flex-1 overflow-y-auto px-1.5 py-1"}
+      role="list"
+      data-testid={mobile ? "mobile-scheduler-list" : "scheduler-list"}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocusedId(null)
+      }}
+    >
+      <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+        {virtualizer.getVirtualItems().map(({ index, start, key }) => {
+          const item = items[index]
+          return (
+            <div
+              key={key}
+              role="listitem"
+              aria-posinset={index + 1}
+              aria-setsize={items.length}
+              data-index={index}
+              data-item-id={item.unifiedId}
+              ref={virtualizer.measureElement}
+              onFocusCapture={() => setFocusedId(item.unifiedId)}
+              data-just-created={justCreatedId === item.unifiedId || undefined}
+              className={cn(
+                "absolute inset-x-0 top-0",
+                rowClasses(justCreatedId === item.unifiedId)
+              )}
+              style={{ transform: `translateY(${start - margin}px)` }}
+            >
+              {renderRow(item)}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+export function SchedulerRows({
+  items,
+  signalByItem,
+  selectedId,
+  highlightedId,
+  checked,
+  onSelect,
+  onToggleCheck,
+  justCreatedId,
+  mobile,
+}: SchedulerRowsProps) {
+  const sharedNames = useMemo(() => duplicateNames(items), [items])
+  const virtual = items.length > LAYOUT_ANIMATION_ROW_LIMIT
+  const reduceMotion = useReducedMotion()
+  const rowVariants = staticIf(reduceMotion, listItemVariants)
+  const animateLayout = !reduceMotion && !mobile
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const targetId = highlightedId ?? justCreatedId ?? selectedId
+  const targetIndex =
+    !virtual && targetId ? items.findIndex((item) => item.unifiedId === targetId) : -1
+  useEffect(() => {
+    if (targetIndex < 0 || !listRef.current) return
+    const row = listRef.current.querySelectorAll<HTMLElement>("[data-item-id]")[targetIndex]
+    if (row?.dataset.itemId === targetId && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView(
+        targetId === justCreatedId
+          ? { block: "nearest", behavior: reduceMotion ? "auto" : "smooth" }
+          : { block: "nearest" }
+      )
+    }
+  }, [targetIndex, targetId, justCreatedId, reduceMotion])
+
+  const renderRow = (item: UnifiedScheduledItem) => (
+    <SchedulerListRow
+      item={item}
+      showIdentity={sharedNames.has(item.name)}
+      signal={signalByItem.get(item.unifiedId) ?? null}
+      selected={selectedId === item.unifiedId}
+      highlighted={highlightedId === item.unifiedId}
+      checked={checked?.has(item.unifiedId) ?? false}
+      checkMode={Boolean(checked?.size)}
+      checkable={!!onToggleCheck}
+      onSelect={onSelect}
+      onToggleCheck={onToggleCheck ?? noCheck}
+    />
+  )
+  if (virtual)
+    return (
+      <VirtualSchedulerRows
+        items={items}
+        targetId={targetId}
+        justCreatedId={justCreatedId}
+        mobile={mobile}
+        renderRow={renderRow}
+      />
+    )
+  return (
+    <div
+      ref={listRef}
+      className={mobile ? "-mx-2 flex flex-col" : "relative flex flex-col px-1.5 py-1"}
+      role="list"
+      data-testid={mobile ? "mobile-scheduler-list" : "scheduler-list"}
+    >
+      <AnimatePresence initial={false} mode="popLayout">
+        {items.map((item) => (
+          <motion.div
+            key={item.unifiedId}
+            role="listitem"
+            layout={animateLayout ? "position" : false}
+            variants={rowVariants}
+            initial="hidden"
+            animate="show"
+            exit="exit"
+            transition={{ layout: { duration: 0.22, ease: "easeOut" } }}
+            data-item-id={item.unifiedId}
+            data-just-created={justCreatedId === item.unifiedId || undefined}
+            className={rowClasses(justCreatedId === item.unifiedId)}
+          >
+            {renderRow(item)}
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    </div>
+  )
+}
+
 export function SchedulerListSidebar(props: SchedulerListPaneProps) {
   return (
     <Sidebar collapsible="offcanvas" className="border-r">
@@ -92,36 +325,7 @@ export function SchedulerListPane({
 }: SchedulerListPaneProps) {
   const t = useTranslations("scheduler")
   const tList = useTranslations("scheduler.list")
-  const reduceMotion = useReducedMotion()
-  const rowVariants = staticIf(reduceMotion, listItemVariants)
-  // Rows glide to their new place when attention re-orders the list, instead
-  // of jumping. Off for long lists (every re-order measures every row) and for
-  // reduced motion.
-  const animateLayout = !reduceMotion && items.length <= LAYOUT_ANIMATION_ROW_LIMIT
-  const listRef = useRef<HTMLDivElement>(null)
-
-  // A new row can land far down a long list; bring it into view once.
-  useEffect(() => {
-    if (!justCreatedId || !listRef.current) return
-    const row = Array.from(listRef.current.querySelectorAll<HTMLElement>("[data-item-id]")).find(
-      (element) => element.dataset.itemId === justCreatedId
-    )
-    if (row && typeof row.scrollIntoView === "function") {
-      row.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" })
-    }
-  }, [justCreatedId, reduceMotion])
-  // Arrow keys move a highlight the page owns; without this it walked off the
-  // bottom of a long list and the user steered by memory.
-  useEffect(() => {
-    if (!highlightedId || !listRef.current) return
-    const row = Array.from(listRef.current.querySelectorAll<HTMLElement>("[data-item-id]")).find(
-      (element) => element.dataset.itemId === highlightedId
-    )
-    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" })
-  }, [highlightedId])
   const checked = useMemo(() => new Set(checkedIds), [checkedIds])
-  // Shared with the ⌘K palette (`lib/global-search/providers/system.ts`).
-  const sharedNames = useMemo(() => duplicateNames(items), [items])
   const checkMode = checked.size > 0
   const allVisibleChecked = items.length > 0 && items.every((item) => checked.has(item.unifiedId))
 
@@ -233,47 +437,18 @@ export function SchedulerListPane({
           <TaskListEmptyState variant="filtered" onClearFilters={filter.reset} />
         ) : null}
 
-        {items.length > 0 ? (
-          <div
-            ref={listRef}
-            className="relative flex flex-col px-1.5 py-1"
-            role="list"
-            data-testid="scheduler-list"
-          >
-            <AnimatePresence initial={false} mode="popLayout">
-              {items.map((item) => (
-                <motion.div
-                  key={item.unifiedId}
-                  role="listitem"
-                  layout={animateLayout ? "position" : false}
-                  variants={rowVariants}
-                  initial="hidden"
-                  animate="show"
-                  exit="exit"
-                  transition={{ layout: { duration: 0.22, ease: "easeOut" } }}
-                  data-item-id={item.unifiedId}
-                  data-just-created={justCreatedId === item.unifiedId || undefined}
-                  className={cn(
-                    "rounded-md ring-inset transition-[box-shadow] duration-700",
-                    justCreatedId === item.unifiedId && "ring-2 ring-primary/50"
-                  )}
-                >
-                  <SchedulerListRow
-                    item={item}
-                    showIdentity={sharedNames.has(item.name)}
-                    signal={signalByItem.get(item.unifiedId) ?? null}
-                    selected={selectedId === item.unifiedId}
-                    highlighted={highlightedId === item.unifiedId}
-                    checked={checked.has(item.unifiedId)}
-                    checkMode={checkMode}
-                    onSelect={onSelect}
-                    onToggleCheck={onToggleCheck}
-                  />
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        ) : null}
+        {items.length > 0 && (
+          <SchedulerRows
+            items={items}
+            signalByItem={signalByItem}
+            selectedId={selectedId}
+            highlightedId={highlightedId}
+            justCreatedId={justCreatedId}
+            onSelect={onSelect}
+            checked={checked}
+            onToggleCheck={onToggleCheck}
+          />
+        )}
       </SidebarContent>
 
       <SidebarFooter>

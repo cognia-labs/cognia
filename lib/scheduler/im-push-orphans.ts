@@ -6,12 +6,23 @@
  */
 
 import type { ScheduledTask } from "@/types/scheduler"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { taskActionTarget, type TaskActionTarget } from "./task-revision"
 import { CONNECTION_REMOVED_ERROR } from "./attention"
 import { schedulerDb } from "./scheduler-db"
 
-const chatOf = (task: ScheduledTask): string => {
-  const key = (task.payload as { conversationKey?: unknown } | undefined)?.conversationKey
+function chatOf(task: ScheduledTask): string {
+  const key = task.payload?.conversationKey
   return typeof key === "string" ? key.trim() : ""
+}
+
+export function removedChatPause(task: ScheduledTask, key: string): Partial<ScheduledTask> | null {
+  if (task.type !== "im-push" || task.status !== "active" || chatOf(task) !== key) return null
+  return {
+    lastTerminalReason: "auto-paused",
+    lastTerminalAt: new Date(),
+    lastError: CONNECTION_REMOVED_ERROR,
+  }
 }
 
 /**
@@ -20,22 +31,24 @@ const chatOf = (task: ScheduledTask): string => {
  */
 export async function pauseImPushTasksOf(
   conversationKeyPrefix: string,
-  port: { pauseTask(taskId: string): Promise<boolean> }
+  port: {
+    pauseTask(
+      taskId: string,
+      condition: TaskActionTarget & { removedConversationKey: string }
+    ): Promise<boolean>
+  },
+  scope = captureDatabaseScope()
 ): Promise<string[]> {
+  scope.assertActive()
+  const home = schedulerDb.pinned(scope.databaseName, scope.databaseEpoch)
   const paused: string[] = []
-  for (const task of await schedulerDb.getTasksByType("im-push")) {
-    if (!chatOf(task).startsWith(conversationKeyPrefix)) continue
-    if (!(await port.pauseTask(task.id))) continue
-    await schedulerDb.mutateTask(task.id, ({ status }) =>
-      status === "paused"
-        ? {
-            lastTerminalReason: "auto-paused",
-            lastTerminalAt: new Date(),
-            lastError: CONNECTION_REMOVED_ERROR,
-          }
-        : null
-    )
-    paused.push(task.id)
+  for (const task of await home.getTasksByType("im-push")) {
+    scope.assertActive()
+    const key = chatOf(task)
+    if (!key.startsWith(conversationKeyPrefix)) continue
+    if (await port.pauseTask(task.id, { ...taskActionTarget(task), removedConversationKey: key }))
+      paused.push(task.id)
   }
+  scope.assertActive()
   return paused
 }

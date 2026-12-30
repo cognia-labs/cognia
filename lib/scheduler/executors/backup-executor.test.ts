@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
-import { listBackupHistory } from "@/lib/db/backup-history"
+import type { DispatchResult } from "@/lib/data/destinations"
+import { appendBackupHistory, listBackupHistory } from "@/lib/db/backup-history"
+import { getDb } from "@/lib/db/schema"
+import { schedulerDb } from "../scheduler-db"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { executeBackupTask, __TESTING__ } from "./backup-executor"
 
@@ -56,12 +59,15 @@ jest.mock("@/lib/webdav/passphrase-cache", () => ({
   getSyncPassphrase: () => syncPassphrase,
 }))
 
-const dispatchMock = jest.fn(
-  async (..._args: unknown[]): Promise<{ ok: boolean; target?: string; error?: string }> => ({
-    ok: true,
-    target: "/cognia-backups/cognia-backup-x.enc.cbk",
-  })
-)
+const dispatchMock = jest.fn(async (..._args: unknown[]): Promise<DispatchResult> => ({
+  ok: true,
+  target: "/cognia-backups/cognia-backup-x.enc.cbk",
+}))
+const mockWebdavUpload = jest.fn()
+jest.mock("@/lib/data/destinations/webdav", () => ({
+  ...jest.requireActual("@/lib/data/destinations/webdav"),
+  uploadSnapshotToWebDav: (...args: unknown[]) => mockWebdavUpload(...args),
+}))
 jest.mock("@/lib/data/destinations", () => ({
   ...jest.requireActual("@/lib/data/destinations"),
   dispatchBackupDestination: (...args: unknown[]) => dispatchMock(...args),
@@ -116,6 +122,23 @@ function makeExecution(): TaskExecution {
   }
 }
 
+const destination = {
+  enabled: true,
+  baseUrl: "https://old.invalid",
+  remoteDir: "/backups",
+  username: "a",
+}
+function dispatchActualOnce() {
+  const actual =
+    jest.requireActual<typeof import("@/lib/data/destinations")>("@/lib/data/destinations")
+  dispatchMock.mockImplementationOnce((...args) =>
+    actual.dispatchBackupDestination(
+      ...(args as Parameters<typeof actual.dispatchBackupDestination>)
+    )
+  )
+  return actual
+}
+
 const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 afterAll(dbFixture.dispose)
@@ -134,6 +157,343 @@ beforeEach(async () => {
 })
 
 describe("executeBackupTask", () => {
+  it("keeps distinct local snapshots when ids contain separators, repeat or exceed a file name", async () => {
+    const signal = new AbortController().signal
+    const files = new Set<string>()
+    for (const [taskId, requestId, runRevision] of [
+      ["job-manual-2", "X", "a"],
+      ["job", "2-manual-X", "b"],
+      ["job", "2-manual-X", "c"],
+      ["测".repeat(26), "X", "d"],
+    ]) {
+      const task = { ...makeTask({ backupType: "settings", destination: "local" }), id: taskId }
+      const run = { ...makeExecution(), id: `manual-${requestId}`, taskId, runRevision }
+      const result = await executeBackupTask(task, run, signal)
+      expect(result.success).toBe(true)
+      const { filename } = result.output?.local as { filename: string }
+      const temporaryName = `${filename}.${"0".repeat(36)}.tmp`
+      expect(new TextEncoder().encode(temporaryName).length).toBeLessThanOrEqual(255)
+      files.add(filename)
+    }
+    expect(files.size).toBe(4)
+    expect(await listBackupHistory()).toHaveLength(4)
+  })
+
+  it("recovers only the original physical backup receipt across retries and a restored task", async () => {
+    const task = makeTask({ destination: "webdav" })
+    const signal = new AbortController().signal
+    syncPassphrase = "sync-pass"
+    const original = { ...makeExecution(), runRevision: "old" }
+    expect((await executeBackupTask(task, original, signal)).success).toBe(true)
+    const replacement = { ...original, runRevision: "new", status: "failed" as const }
+    await schedulerDb.createTask(task)
+    await schedulerDb.createExecution(replacement)
+    const retry = {
+      ...makeExecution(),
+      id: "retry",
+      runRevision: "another-attempt",
+      originExecutionId: replacement.id,
+      originRunRevision: replacement.runRevision,
+      retryAttempt: 1,
+    }
+    await schedulerDb.createExecution(retry)
+    expect((await executeBackupTask(task, retry, signal)).success).toBe(true)
+    expect(dispatchMock).toHaveBeenCalledTimes(2)
+    expect(await listBackupHistory()).toHaveLength(2)
+    await getDb().scheduledTaskRuns.clear()
+    await getDb().scheduledTasks.update(task.id, { recentRunReceipts: undefined })
+    const restored = { ...retry, id: "restored", runRevision: "last", retryAttempt: 2 }
+    expect((await executeBackupTask(task, restored, signal)).success).toBe(true)
+    expect(dispatchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("recovers a legacy receipt for an unversioned retry chain", async () => {
+    const task = makeTask({ destination: "webdav" })
+    syncPassphrase = "sync-pass"
+    await appendBackupHistory({
+      id: "bh_cron:task-1:exec-1:webdav",
+      completedAt: Date.now(),
+      type: "scheduled",
+      success: true,
+      encryption: "passphrase",
+      producer: "cron",
+      destination: "webdav",
+    })
+    const retry = {
+      ...makeExecution(),
+      id: "retry",
+      runRevision: "new-attempt",
+      originExecutionId: "exec-1",
+      retryAttempt: 1,
+    }
+    const result = await executeBackupTask(task, retry, new AbortController().signal)
+    expect(result).toMatchObject({ success: true, output: { webdav: { status: "success" } } })
+    expect(dispatchMock).not.toHaveBeenCalled()
+  })
+
+  it("recovers the original upload checkpoint outside the newest history page", async () => {
+    const task = makeTask({ destination: "webdav" })
+    syncPassphrase = "sync-pass"
+    await schedulerDb.createTask(task)
+    const original = { ...makeExecution(), runRevision: "first", status: "failed" as const }
+    await schedulerDb.createExecution({
+      ...original,
+      output: { webdav: { status: "receipt-unknown", filename: "sent.enc.cbk" } },
+    })
+    for (let i = 0; i < 51; i++) {
+      const id = `unrelated-${i}`
+      await schedulerDb.createExecution({ ...original, id, runRevision: id, status: "skipped" })
+    }
+    const retry = {
+      ...makeExecution(),
+      id: "retry",
+      runRevision: "retry-run",
+      originExecutionId: original.id,
+      originRunRevision: original.runRevision,
+      retryAttempt: 1,
+    }
+    const result = await executeBackupTask(task, retry, new AbortController().signal)
+    expect(result.success).toBe(true)
+    expect(dispatchMock).not.toHaveBeenCalled()
+    expect(await listBackupHistory()).toMatchObject([{ success: true, filename: "sent.enc.cbk" }])
+  })
+
+  it("ignores an old retry checkpoint after the root ID is reused", async () => {
+    const task = makeTask({ destination: "webdav" })
+    syncPassphrase = "sync-pass"
+    await schedulerDb.createTask(task)
+    const root = { ...makeExecution(), runRevision: "new", status: "failed" as const }
+    const retry = {
+      ...makeExecution(),
+      id: "next-retry",
+      runRevision: "next-run",
+      originExecutionId: root.id,
+      originRunRevision: root.runRevision,
+      retryAttempt: 1,
+    }
+    await schedulerDb.createExecution(root)
+    await schedulerDb.createExecution({
+      ...retry,
+      id: "old-retry",
+      runRevision: "old-run",
+      originRunRevision: "old",
+      status: "completed",
+      output: { webdav: { status: "success" } },
+    })
+    const result = await executeBackupTask(task, retry, new AbortController().signal)
+    expect(result.success).toBe(true)
+    expect(dispatchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["Error", "AbortError"])(
+    "stores an unknown upload receipt after a provider %s and never replays it",
+    async (name) => {
+      mockWebdavUpload.mockClear()
+      syncPassphrase = "sync-pass"
+      const task = makeTask({ destination: "webdav" })
+      task.config.maxRetries = 1
+      const run = makeExecution()
+      await schedulerDb.createTask(task)
+      await schedulerDb.createExecution(run)
+      await saveSettings({ webdavSync: destination }, { mirrorToHost: false })
+      dispatchActualOnce()
+      mockWebdavUpload.mockRejectedValueOnce(
+        Object.assign(new Error("acknowledgement lost"), { name })
+      )
+      const result = await executeBackupTask(task, run, new AbortController().signal)
+      expect(result).toMatchObject({
+        success: false,
+        retryable: false,
+        output: { webdav: { status: "upload-uncertain" } },
+      })
+      expect(await listBackupHistory()).toMatchObject([
+        { success: false, result: { status: "upload-uncertain" } },
+      ])
+      await getDb().scheduledTaskRuns.clear()
+      await getDb().scheduledTasks.update(task.id, { recentRunReceipts: undefined })
+      const retry = { ...run, id: "retry", originExecutionId: run.id, retryAttempt: 1 }
+      await schedulerDb.createExecution(retry)
+      expect(await executeBackupTask(task, retry, new AbortController().signal)).toMatchObject({
+        success: false,
+        retryable: false,
+        output: { webdav: { status: "upload-uncertain" } },
+      })
+      expect(dispatchMock).toHaveBeenCalledTimes(1)
+      expect(mockWebdavUpload).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each([0, 1])(
+    "isolates an interrupted receipt and retries only its write with budget %i",
+    async (budget) => {
+      syncPassphrase = "sync-pass"
+      const task = makeTask({ destination: "all" })
+      task.config.maxRetries = budget
+      task.config.retryDelay = 1
+      const execution = makeExecution()
+      await schedulerDb.createTask(task)
+      await schedulerDb.createExecution(execution)
+      let writes = 0
+      getDb().backupHistory.hook("creating", (_id, row) => {
+        if (row.destination === "github" && row.success && writes++ === 0)
+          throw new Error("history write interrupted")
+      })
+      const result = await executeBackupTask(task, execution, new AbortController().signal)
+      expect(dispatchMock.mock.calls.map(([name]) => name)).toEqual([
+        "webdav",
+        "github",
+        "googledrive",
+      ])
+      expect(result.output).toMatchObject({
+        local: { status: "success" },
+        webdav: { status: "success" },
+        github: { status: budget ? "success" : "receipt-unknown" },
+        googledrive: { status: "success" },
+      })
+      const history = await listBackupHistory()
+      expect(history).toHaveLength(3 + budget)
+      expect(history.every((row) => row.success)).toBe(true)
+      expect(writes).toBe(1 + budget)
+      expect((await schedulerDb.getExecution(execution.id))?.output).toMatchObject({
+        webdav: { status: "success" },
+        github: { status: budget ? "success" : "receipt-unknown" },
+      })
+    }
+  )
+
+  it.each(["success", "upload-uncertain", "failed"])(
+    "retries only a rejected leg through the scheduler and persists its %s result",
+    async (finalStatus) => {
+      const { createTaskScheduler, registerTaskExecutor, unregisterTaskExecutor } =
+        await import("../task-scheduler")
+      const scheduler = createTaskScheduler()
+      const task = makeTask({ destination: "all" })
+      task.status = "paused"
+      task.config.maxRetries = 2
+      task.config.retryDelay = 1
+      syncPassphrase = "sync-pass"
+      let attempts = 0
+      dispatchMock.mockImplementation(async (leg): Promise<DispatchResult> => {
+        if (leg === "webdav" && (++attempts === 1 || finalStatus === "failed"))
+          return { ok: false, error: "rejected" }
+        if (leg === "github" || (leg === "webdav" && finalStatus === "upload-uncertain"))
+          return { ok: false, uploadUncertain: true, error: "reply lost" }
+        return { ok: true, target: "uploaded" }
+      })
+      registerTaskExecutor("backup", executeBackupTask)
+      try {
+        await schedulerDb.createTask(task)
+        const run = await scheduler.runTaskNow(task.id)
+        expect({ status: run?.status, error: run?.error }).toEqual({ status: "completed" })
+        expect(dispatchMock.mock.calls.map(([leg]) => leg)).toEqual([
+          "webdav",
+          "github",
+          "googledrive",
+          "webdav",
+          ...(finalStatus === "failed" ? ["webdav"] : []),
+        ])
+        expect(writeTextFileMock).toHaveBeenCalledTimes(1)
+        expect(attachPortableRetrievalKeysMock).toHaveBeenCalledTimes(1)
+        for (const [, body, meta] of dispatchMock.mock.calls.slice(3)) {
+          expect(body).toBe(dispatchMock.mock.calls[0][1])
+          expect(meta).toBe(dispatchMock.mock.calls[0][2])
+        }
+        const expected = {
+          local: { status: "success" },
+          webdav: { status: finalStatus },
+          github: { status: "upload-uncertain" },
+          googledrive: { status: "success" },
+        }
+        expect(run?.output).toMatchObject(expected)
+        expect(await schedulerDb.getTaskExecutions(task.id)).toMatchObject([
+          { id: run?.id, status: "completed", output: expected },
+        ])
+        const history = await listBackupHistory()
+        expect(history).toHaveLength(4)
+        expect(
+          Object.fromEntries(history.map((row) => [row.destination, row.result]))
+        ).toMatchObject(expected)
+      } finally {
+        unregisterTaskExecutor("backup")
+        scheduler.stop()
+      }
+    }
+  )
+
+  it("shares the retry budget with receipt writes and replaces a recovered rejection", async () => {
+    syncPassphrase = "sync-pass"
+    const task = makeTask({ destination: "all" })
+    task.config.maxRetries = 1
+    task.config.retryDelay = 1
+    const run = makeExecution()
+    await schedulerDb.createTask(task)
+    await schedulerDb.createExecution(run)
+    dispatchMock.mockResolvedValueOnce({ ok: false, error: "rejected" })
+    let writes = 0
+    getDb().backupHistory.hook("creating", (_id, row) => {
+      if (row.destination === "webdav" && row.success && writes++ === 0)
+        throw new Error("history write interrupted")
+    })
+    const result = await executeBackupTask(task, run, new AbortController().signal)
+    expect(dispatchMock).toHaveBeenCalledTimes(4)
+    expect(writes).toBe(1)
+    expect(result).toMatchObject({
+      success: true,
+      output: { webdav: { status: "receipt-unknown", receiptError: "history write interrupted" } },
+    })
+    expect((await listBackupHistory()).map((row) => row.destination).sort()).toEqual([
+      "github",
+      "googledrive",
+      "local",
+    ])
+  })
+
+  it("replays only a missed destination, including after a snapshot restart", async () => {
+    syncPassphrase = "sync-pass"
+    const task = makeTask({ destination: "all" })
+    const origin = makeExecution()
+    await schedulerDb.createTask(task)
+    await schedulerDb.createExecution(origin)
+    dispatchMock.mockResolvedValueOnce({ ok: false, error: "not available" })
+    const first = await executeBackupTask(task, origin, new AbortController().signal)
+    await schedulerDb.updateExecution({ ...origin, status: "failed", output: first.output })
+    await getDb().scheduledTaskRuns.clear()
+    const retry = { ...makeExecution(), id: "retry", originExecutionId: origin.id, retryAttempt: 1 }
+    await schedulerDb.createExecution(retry)
+    const result = await executeBackupTask(task, retry, new AbortController().signal)
+    expect(result.success).toBe(true)
+    expect(writeTextFileMock).toHaveBeenCalledTimes(1)
+    expect(dispatchMock.mock.calls.map(([name]) => name)).toEqual([
+      "webdav",
+      "github",
+      "googledrive",
+      "webdav",
+    ])
+    expect((await listBackupHistory()).filter((row) => row.success)).toHaveLength(4)
+  })
+
+  it("keeps confirmed results and marks a thrown transfer uncertain without skipping later legs", async () => {
+    syncPassphrase = "sync-pass"
+    dispatchMock
+      .mockResolvedValueOnce({ ok: true, target: "first" })
+      .mockRejectedValueOnce(new Error("ack lost"))
+    const result = await executeBackupTask(
+      makeTask({ destination: "all" }),
+      makeExecution(),
+      new AbortController().signal
+    )
+    expect(result.output).toMatchObject({
+      webdav: { status: "success", target: "first" },
+      github: { status: "upload-uncertain" },
+      googledrive: { status: "success" },
+    })
+    expect(dispatchMock).toHaveBeenCalledTimes(3)
+    expect((await listBackupHistory()).map((row) => row.destination).sort()).toEqual([
+      "googledrive",
+      "local",
+      "webdav",
+    ])
+  })
   it("keeps different cron requests as distinct files without stamping interval progress", async () => {
     await saveSettings(
       {
@@ -232,7 +592,8 @@ describe("executeBackupTask", () => {
       }),
       expect.any(Function),
       expect.any(AbortSignal),
-      { executionRunId: "exec-1" }
+      { executionRunId: "exec-1" },
+      expect.any(Function)
     )
     // webdav-only never touches the disk.
     expect(writeTextFileMock).not.toHaveBeenCalled()
@@ -295,6 +656,20 @@ describe("executeBackupTask", () => {
     expect((ok.output as { googledrive: { target: string } }).googledrive.target).toBe(
       "o/r:cognia-backups/x"
     )
+  })
+
+  it("retries remote preparation without rewriting the completed local stream", async () => {
+    syncPassphrase = "sync-pass"
+    const task = makeTask({ destination: "all" })
+    task.config.maxRetries = 1
+    task.config.retryDelay = 1
+    attachPortableRetrievalKeysMock.mockRejectedValueOnce(new Error("remote package unavailable"))
+    const result = await executeBackupTask(task, makeExecution(), new AbortController().signal)
+    expect(attachPortableRetrievalKeysMock).toHaveBeenCalledTimes(2)
+    expect(writeTextFileMock).toHaveBeenCalledTimes(1)
+    expect(dispatchMock.mock.calls.map(([leg]) => leg)).toEqual(["webdav", "github", "googledrive"])
+    expect(result.success).toBe(true)
+    expect(await listBackupHistory({ successOnly: true })).toHaveLength(4)
   })
 
   it("keeps the local stream and reports each remote leg when remote preparation fails", async () => {
@@ -492,5 +867,130 @@ describe("destination helpers", () => {
     expect(__TESTING__.wantsLocal("local")).toBe(true)
     expect(__TESTING__.wantsLocal("all")).toBe(true)
     expect(__TESTING__.wantsLocal("webdav")).toBe(false)
+  })
+})
+
+describe("T038 cron admission", () => {
+  it.each(["changed", "detached", "stable"])(
+    "publishes only to the configured headless directory (%s)",
+    async (mode) => {
+      const { setBackupHostFilesystem, createInjectedBackupHost } =
+        await import("@/lib/data/backup-host-filesystem")
+      const schedule = { enabled: false, dirPath: "/old", intervalDays: 7, retainCount: 3 }
+      await saveSettings({ backupAutoSchedule: schedule }, { mirrorToHost: false })
+      const published: string[] = []
+      let prepared = false
+      const fs = createInjectedBackupHost({
+        async writeStream(target, source, assertActive, beforePublish) {
+          let size = 0
+          for await (const chunk of source) size += chunk.byteLength
+          prepared = true
+          if (mode === "changed")
+            await saveSettings(
+              { backupAutoSchedule: { ...schedule, dirPath: "/new" } },
+              { mirrorToHost: false }
+            )
+          if (mode === "detached") setBackupHostFilesystem(null)
+          await beforePublish?.()
+          assertActive?.()
+          published.push(target)
+          return size
+        },
+        writeTextFile: jest.fn(),
+        readDirNames: jest.fn(),
+        remove: jest.fn(),
+      })
+      const dispose = setBackupHostFilesystem(fs)
+      try {
+        const result = await executeBackupTask(
+          makeTask({ destination: "local", backupType: "settings" }),
+          makeExecution(),
+          new AbortController().signal
+        )
+        expect(prepared).toBe(true)
+        expect(published).toEqual(mode === "stable" ? [expect.stringMatching(/^\/old\//)] : [])
+        if (mode === "stable") expect(result.success).toBe(true)
+        else
+          expect(result).toMatchObject({
+            success: false,
+            retryable: false,
+            output: { local: { status: "cancelled" } },
+          })
+      } finally {
+        dispose()
+      }
+    }
+  )
+  it.each(["changed", "stable", "rejected", "unknown"])(
+    "pins the original WebDAV destination through publication (%s)",
+    async (mode) => {
+      await saveSettings({ webdavSync: destination }, { mirrorToHost: false })
+      dispatchActualOnce()
+      syncPassphrase = "sync-pass"
+      const changeDestination = () =>
+        saveSettings(
+          { webdavSync: { ...destination, remoteDir: "/different" } },
+          { mirrorToHost: false }
+        )
+      mockWebdavUpload.mockReset().mockImplementationOnce(async () => {
+        if (mode === "stable") return { ok: true, remotePath: "/file" }
+        await changeDestination()
+        return { ok: false, error: "backup_interval_changed", uploadUncertain: mode === "unknown" }
+      })
+      attachPortableRetrievalKeysMock.mockImplementationOnce(async (pkg) => {
+        if (mode === "changed") await changeDestination()
+        return pkg
+      })
+      const result = await executeBackupTask(
+        makeTask({ destination: "webdav", backupType: "settings" }),
+        makeExecution(),
+        new AbortController().signal
+      )
+      expect(mockWebdavUpload).toHaveBeenCalledTimes(mode === "changed" ? 0 : 1)
+      if (mode === "stable") expect(result.success).toBe(true)
+      else
+        expect(result).toMatchObject({
+          success: false,
+          retryable: false,
+          output: { webdav: { status: mode === "unknown" ? "upload-uncertain" : "cancelled" } },
+        })
+    }
+  )
+  it("does not upload to a reloaded plugin under the same ID", async () => {
+    const actual = dispatchActualOnce()
+    syncPassphrase = "sync-pass"
+    const original = {
+      id: "archive",
+      label: "Archive",
+      readiness: async () => ({ state: "ready" as const }),
+      upload: jest.fn(async () => ({ remoteId: "original", bytes: 1 })),
+    }
+    const replacement = {
+      ...original,
+      upload: jest.fn(async () => ({ remoteId: "replacement", bytes: 1 })),
+    }
+    const owner = { pluginId: "cron-archive", declarations: [original] }
+    let dispose = actual.registerBackupDestination(original, owner)
+    attachPortableRetrievalKeysMock.mockImplementationOnce(async (pkg) => {
+      dispose()
+      dispose = actual.registerBackupDestination(replacement, owner)
+      return pkg
+    })
+    try {
+      const result = await executeBackupTask(
+        makeTask({ destination: "plugin:cron-archive/archive", backupType: "settings" }),
+        makeExecution(),
+        new AbortController().signal
+      )
+      expect(original.upload).not.toHaveBeenCalled()
+      expect(replacement.upload).not.toHaveBeenCalled()
+      expect(result).toMatchObject({
+        success: false,
+        retryable: false,
+        output: { "plugin:cron-archive/archive": { status: "cancelled" } },
+      })
+    } finally {
+      dispose()
+    }
   })
 })

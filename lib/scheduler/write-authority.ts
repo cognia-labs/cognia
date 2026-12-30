@@ -27,6 +27,7 @@ import {
   assertTaskTypeSupportedOnHost,
   describeUnsupportedTaskType,
   getTaskTypeHostSupport,
+  type SchedulerHostDescriptor,
 } from "./host-support"
 
 /** Who is asking. `user` is a person acting in the UI and is never gated. */
@@ -56,6 +57,7 @@ export type TaskWriteVerdict =
   | { allowed: false; reason: TaskWriteRefusalReason; message: string }
 
 export interface TaskWriteRequest {
+  host?: SchedulerHostDescriptor
   taskType: ScheduledTaskType
   source: TaskWriteSource
   /** Owning chat session, for an agent write. */
@@ -106,6 +108,16 @@ export async function loadSchedulerPolicy(): Promise<SchedulerPermissionPolicy> 
   return { ...DEFAULT_PERMISSION_POLICY, ...(stored ?? {}) }
 }
 
+const AGENT_TOOLS_DISABLED =
+  'Agents are not allowed to manage your schedule. Turn on "Allow agents to manage scheduled tasks" in the scheduler settings.'
+
+export async function assertAgentMayRead(
+  deps: Pick<TaskWriteAuthorityDeps, "loadPolicy"> = {}
+): Promise<void> {
+  const policy = await (deps.loadPolicy ?? loadSchedulerPolicy)()
+  if (policy.agentToolsEnabled === false) throw new Error(AGENT_TOOLS_DISABLED)
+}
+
 /**
  * How many tasks this source already owns.
  *
@@ -135,12 +147,12 @@ export async function authorizeTaskWrite(
   request: TaskWriteRequest,
   deps: TaskWriteAuthorityDeps = {}
 ): Promise<TaskWriteVerdict> {
-  const support = getTaskTypeHostSupport(request.taskType)
+  const support = getTaskTypeHostSupport(request.taskType, request.host)
   if (!support.supported) {
     return {
       allowed: false,
       reason: "unsupported-on-host",
-      message: describeUnsupportedTaskType(request.taskType, support),
+      message: describeUnsupportedTaskType(request.taskType, support, request.host),
     }
   }
 
@@ -159,8 +171,7 @@ export async function authorizeTaskWrite(
     return {
       allowed: false,
       reason: "agent-tools-disabled",
-      message:
-        'Agents are not allowed to manage your schedule. Turn on "Allow agents to manage scheduled tasks" in the scheduler settings.',
+      message: AGENT_TOOLS_DISABLED,
     }
   }
 
@@ -219,6 +230,10 @@ export function verdictNeedsConfirmation(
   return verdict.allowed && "requiresConfirmation" in verdict
 }
 
+class TaskWriteRefusedError extends Error {
+  readonly code = "TASK_WRITE_REFUSED"
+}
+
 /**
  * Throwing wrapper for callers with no confirmation surface of their own.
  *
@@ -234,11 +249,11 @@ export async function assertTaskWriteAllowed(
   const verdict = await authorizeTaskWrite(request, deps)
   if (verdict.allowed && !verdictNeedsConfirmation(verdict)) return
   if (verdictNeedsConfirmation(verdict)) {
-    throw new Error(
-      `${verdict.message} This caller has no way to ask, so add it from the scheduler panel instead.`
+    throw new TaskWriteRefusedError(
+      `${verdict.message} This caller has no way to ask, so manage it from the scheduler panel instead.`
     )
   }
-  throw new Error(verdict.message)
+  throw new TaskWriteRefusedError(verdict.message)
 }
 
 /** Re-exported so callers gate on one import rather than two. */

@@ -20,8 +20,7 @@
  *     (`lib/workflow/runtime/trigger-pauses.ts`). It never edits the draft
  *     graph or a version, and every projection (publish, rollback, boot
  *     reconcile) keeps honouring it.
- *   - `runNow` — invoke the active deployment through `ExecutionAuthority`
- *     with a synthetic `manual` trigger payload.
+ *   - `runNow` — place a manual invocation of the selected cron node.
  *   - `create` / `update` / `delete` — NOT supported at this layer. The
  *     canonical write path is the workflow editor (and the quick-add dialog
  *     for a new draft cron node); the UI deep-links to the editor.
@@ -29,7 +28,7 @@
 
 import Dexie from "dexie"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import {
   isWorkflowTriggerPaused,
   setWorkflowTriggerPaused,
@@ -280,29 +279,7 @@ export function createWorkflowSource(
   deps: WorkflowSourceDeps = {}
 ): ScheduledItemSource<never, Partial<{ enabled: boolean; cron: string }>> {
   const list = deps.list ?? listWorkflowSchedules
-  const setPaused =
-    deps.setPaused ??
-    ((workflowId: string, triggerId: string, paused: boolean) =>
-      setWorkflowTriggerPaused(workflowId, triggerId, paused))
-  const run =
-    deps.run ??
-    (async ({ workflowId, triggerId }) => {
-      const { dispatchPlacedWorkflowTrigger } =
-        await import("@/lib/workflow/runtime/placed-trigger")
-      const firedAt = now()
-      // In at the schedule's own trigger, as a fired slot goes in, but on no
-      // slot: it names none, takes none, and every click is a run.
-      return dispatchPlacedWorkflowTrigger({
-        event: {
-          workflowId,
-          kind: "trigger.cron",
-          triggerId,
-          payload: { triggerId, firedAt },
-          originAt: firedAt,
-        },
-        triggeredBy: { source: "ui" },
-      })
-    })
+  const setPaused = deps.setPaused ?? setWorkflowTriggerPaused
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
@@ -360,6 +337,7 @@ export function createWorkflowSource(
 
   return {
     kind: "workflow",
+    liveRuns: !deps.listRuns,
 
     subscribe(observer: ScheduledItemSourceObserver): ScheduledItemSubscription {
       let latestRows: WorkflowScheduleEntry[] | null = null
@@ -368,7 +346,10 @@ export function createWorkflowSource(
           latestRows = rows
           observer.next(mapRows(rows))
         },
-        error: (err: unknown) => observer.error?.(err),
+        error: (err: unknown) => {
+          latestRows = null
+          observer.error?.(err)
+        },
       })
       const unsubscribeHealth = subscribeRegistrationHealth(() => {
         if (latestRows !== null) observer.next(mapRows(latestRows))
@@ -410,7 +391,9 @@ export function createWorkflowSource(
       // is the Scheduler's to change.
       if (typeof input.cron === "string") throw new WorkflowSourceWriteNotSupportedError("update")
       if (typeof input.enabled !== "boolean") return
+      const { assertActive } = captureDatabaseScope()
       const entry = await publishedOrThrow(sourceId)
+      assertActive()
       const result = await setPaused(entry.workflowId, entry.triggerId, !input.enabled)
       const failure = extractProjectionFailure(result)
       if (failure) throw new Error(failure)
@@ -430,8 +413,34 @@ export function createWorkflowSource(
 
     async runNow(sourceId: string): Promise<void> {
       // Returning quietly here read as "it ran" to every caller.
-      const entry = await publishedOrThrow(sourceId)
-      await run({ workflowId: entry.workflowId, triggerId: entry.triggerId })
+      const { assertActive } = captureDatabaseScope()
+      const { workflowId, triggerId } = await publishedOrThrow(sourceId)
+      assertActive()
+      if (deps.run) {
+        await deps.run({ workflowId, triggerId })
+        return
+      }
+      const { dispatchPlacedWorkflowTrigger } =
+        await import("@/lib/workflow/runtime/placed-trigger")
+      assertActive()
+      const firedAt = now()
+      // In at the schedule's own trigger, as a fired slot goes in, but on no
+      // slot: it names none, takes none, and every click is a run.
+      await dispatchPlacedWorkflowTrigger({
+        caller: "scheduler:run-now",
+        admissionCheck: async () => {
+          assertActive()
+          return assertActive
+        },
+        event: {
+          workflowId,
+          kind: "trigger.cron",
+          triggerId,
+          payload: { triggerId, firedAt },
+          originAt: firedAt,
+        },
+        triggeredBy: { source: "ui" },
+      })
     },
   }
 }
@@ -456,7 +465,7 @@ export function toUnifiedTrigger(
     ...(entry.published
       ? { description: "trigger.cron" }
       : { descriptionKey: "workflowTriggerAwaitingPublish" }),
-    status: mapWorkflowStatus(entry),
+    status: mapWorkflowStatus(entry, next),
     triggerSummary: {
       type: "cron",
       cron: entry.cron,
@@ -503,7 +512,7 @@ export function toUnifiedTrigger(
 
 /** The registration says this schedule fires nowhere, whatever is configured. */
 function cannotFire(entry: WorkflowScheduleEntry): boolean {
-  return entry.registration?.status === "failed" || entry.registration?.status === "unhosted"
+  return entry.registration?.status !== "registered" && entry.registration?.status !== "paired-host"
 }
 
 function configuredWorkflowStatus(entry: WorkflowScheduleEntry): "active" | "paused" | "disabled" {
@@ -511,8 +520,9 @@ function configuredWorkflowStatus(entry: WorkflowScheduleEntry): "active" | "pau
   return entry.paused ? "paused" : "active"
 }
 
-function mapWorkflowStatus(entry: WorkflowScheduleEntry): UnifiedItemStatus {
+function mapWorkflowStatus(entry: WorkflowScheduleEntry, next: Date | null): UnifiedItemStatus {
   if (!entry.published) return "disabled"
-  if (cannotFire(entry)) return "unknown"
-  return entry.paused ? "paused" : "active"
+  if (entry.registration?.status === "failed") return "unknown"
+  if (entry.paused) return "paused"
+  return next ? "active" : "unknown"
 }

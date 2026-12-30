@@ -19,11 +19,30 @@
 
 import type { ScheduledTask, TaskExecution, TaskExecutorResult } from "@/types/scheduler"
 
+import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
 import { scheduledBotTickRecordId } from "../occurrence"
 
 export interface BotTaskPayload extends Record<string, unknown> {
   installationId: string
   triggerId: string
+}
+
+export async function prepareBotTargetCheck() {
+  const [{ hasScheduledBotTrigger }, { getBot }] = await Promise.all([
+    import("@/lib/bot/schedule/reconcile-timed-triggers"),
+    import("@/lib/plugin/registries/bot-registry"),
+  ])
+  return (
+    installation: BotInstallationRow,
+    definitions: ReadonlyMap<string, BotDefinitionRow>,
+    triggerId: string
+  ) => {
+    const definition =
+      installation.definitionSource === "plugin"
+        ? getBot(installation.definitionId)?.definition
+        : definitions.get(installation.definitionId)
+    return hasScheduledBotTrigger(definition, triggerId)
+  }
 }
 
 export async function executeBotTask(
@@ -53,6 +72,7 @@ export async function executeBotTask(
     { externalProvenance },
     { projectBotDeliveryPolicy },
     { isRunnableBot, resolveInstalledBot },
+    { schedulerTriggerFor },
   ] = await Promise.all([
     import("@/lib/db/bot-event-deliveries"),
     import("@/lib/db/bot-installations"),
@@ -60,6 +80,7 @@ export async function executeBotTask(
     import("@/lib/bot/events/provenance"),
     import("@/lib/bot/events/router"),
     import("@/lib/bot/installed-bot"),
+    import("@/lib/bot/schedule/reconcile-timed-triggers"),
   ])
 
   if (signal.aborted) return { success: false, error: "Bot task aborted" }
@@ -89,7 +110,7 @@ export async function executeBotTask(
       terminalReason: "executor-failure",
     }
   }
-  if (trigger.kind !== "schedule" && trigger.kind !== "poll" && trigger.kind !== "derivedState") {
+  if (!schedulerTriggerFor(trigger)) {
     return {
       success: false,
       error: `Trigger "${triggerId}" is a ${trigger.kind} trigger, which the scheduler does not fire`,
