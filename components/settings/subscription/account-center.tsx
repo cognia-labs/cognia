@@ -366,11 +366,15 @@ export function AccountCenter() {
           account={removeTarget}
           accounts={states[removeTarget.provider].accounts}
           onClose={() => setRemoveTarget(null)}
-          onConfirm={async (replacementId) => {
-            await states[removeTarget.provider].remove(removeTarget.id, replacementId)
+          onConfirm={async (replacementId, signOutRemotely) => {
+            await states[removeTarget.provider].remove(
+              removeTarget.id,
+              replacementId,
+              signOutRemotely
+            )
             setRemoveTarget(null)
             setMobileDetailOpen(false)
-            toast.success(t("actions.removed"))
+            toast.success(t(signOutRemotely ? "actions.removedAndSignedOut" : "actions.removed"))
           }}
         />
       )}

@@ -161,7 +161,7 @@ OpenCode 与 Anthropic / Codex 根本不同：它是一个**多 提供商 客户
 
 Codex 刷新与定向重新认证由 host 管理。按账号的生命周期锁会串行化 token 轮换与删除；设备流带可取消 generation；轮换后的整套 token 原子持久化；终止型刷新失败会保存稳定的 `reauth_required` reason。定向重新认证必须同时匹配原 workspace 与 subject；无法验证身份的 legacy 账号必须另存。Schema v4 迁移只从传入凭据 payload 推导身份，不得检查 host 环境。
 
-移除严格限定为 Cognia 本地操作。UI 使用「停用」表示清除 active 投影，使用「从 Cognia 移除」表示删除 vault 条目。不存在远程 revoke/logout 命令，这些操作也不会编辑外部 agent store 或 CCSwitch。
+移除默认只作用于 Cognia 本地。UI 使用「停用」表示清除 active 投影，使用「从 Cognia 移除」表示删除 vault 条目。自 2026-12-30 起，对于 Cognia 自己完成的 ChatGPT 登录，移除对话框还提供「同时在 OpenAI 退出登录」，默认不勾选；勾选后先撤销会话，撤销失败则不移除任何内容。这些操作不会编辑外部 agent store 或 CCSwitch，从外部采用的登录也绝不会被撤销。
 
 > **2026-07-25修订。** 以下列表中有两点内容被删减。
 >
@@ -173,7 +173,7 @@ Codex 刷新与定向重新认证由 host 管理。按账号的生命周期锁�
 
 人类特有（1）：`anthropic_oauth_save_pkce_result`（PKCE流在TS中运行;此hook仅持续于结果中）。
 
-Codex 生命周期命令包括：`codex_oauth_discover`、`codex_oauth_request_device_code`、`codex_oauth_poll_device_code`、`codex_oauth_cancel_device_code`、`subscription_refresh_codex_account`、`subscription_reauthenticate_codex_account`。远程 revoke 被有意省略。
+Codex 生命周期命令包括：`codex_oauth_discover`、`codex_oauth_request_device_code`、`codex_oauth_poll_device_code`、`codex_oauth_cancel_device_code`、`subscription_refresh_codex_account`、`subscription_reauthenticate_codex_account`。远程 revoke 没有单独的命令，它是 `subscription_delete_account` 的 `signOutRemotely` 选项。
 
 OpenCode-specific（2）：`opencode_oauth_discover`，`opencode_save_zen_key`。
 

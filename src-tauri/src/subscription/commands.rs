@@ -18,8 +18,8 @@ use crate::subscription::preset::ProviderPreset;
 use crate::subscription::provider::{for_provider, ProviderId};
 use crate::subscription::vault::mutations::{
     account_env_projection, build_active_projection, deletion_requires_runtime_clear,
-    remove_account_with_replacement, replace_credential, upsert_account_preserving_active,
-    validate_account_for_provider, ReplacementOptions,
+    remote_sign_out_token, remove_account_with_replacement, replace_credential,
+    upsert_account_preserving_active, validate_account_for_provider, ReplacementOptions,
 };
 use crate::subscription::vault::{
     self, Account, AccountDetail, AccountSummary, ProviderCredential, ProviderVault,
@@ -275,6 +275,7 @@ pub async fn subscription_delete_account(
     local_account_id: String,
     account_id: String,
     replacement_account_id: Option<String>,
+    sign_out_remotely: Option<bool>,
     active_state: State<'_, ActiveAccountState>,
     api_key_state: State<'_, ApiKeyState>,
     sidecar_state: State<'_, SidecarState>,
@@ -292,33 +293,23 @@ pub async fn subscription_delete_account(
     } else {
         None
     };
+    // Asked for, so its failure is the user's to know: nothing is removed, and
+    // they can retry or remove the account from this device only.
+    if sign_out_remotely.unwrap_or(false) {
+        let vault = vault::load_for_account(&local_account_id, id.clone())?
+            .unwrap_or_else(ProviderVault::empty);
+        let revoked = match remote_sign_out_token(&vault, &provider_account_id) {
+            Ok(token) => super::codex::oauth::revoke_token(&token).await,
+            Err(error) => Err(error),
+        };
+        revoked.map_err(|error| format!("remote_sign_out_failed: {error}"))?;
+    }
     let _mutation_guard = vault::VAULT_MUTATION_LOCK.lock().await;
     let mut vault = match vault::load_for_account(&local_account_id, id.clone())? {
         Some(v) => v,
         None => return Ok(()),
     };
     let changed_active = vault.active_account_id.as_deref() == Some(provider_account_id.as_str());
-    // Capture Cognia-owned OAuth refresh token before deletion so we can issue
-    // a best-effort upstream revocation after local removal succeeds. Adopted
-    // CLI credentials (`file` / `keyring`) are never revoked.
-    let revoke_codex_refresh_token = if id == ProviderId::Codex {
-        vault
-            .accounts
-            .iter()
-            .find(|a| a.id == provider_account_id)
-            .and_then(|a| match &a.credential {
-                vault::ProviderCredential::Codex(c)
-                    if c.auth_mode == "chatgpt"
-                        && !matches!(c.original_source.as_deref(), Some("file" | "keyring"))
-                        && !c.refresh_token.trim().is_empty() =>
-                {
-                    Some(c.refresh_token.clone())
-                }
-                _ => None,
-            })
-    } else {
-        None
-    };
     let removed = remove_account_with_replacement(
         &mut vault,
         &provider_account_id,
@@ -343,11 +334,6 @@ pub async fn subscription_delete_account(
     // Dropping a watcher joins its callback, which may be waiting for this
     // same mutation lock. The deletion is already persisted and projected.
     drop(_mutation_guard);
-    if let Some(refresh_token) = revoke_codex_refresh_token {
-        tauri::async_runtime::spawn(async move {
-            let _ = super::codex::oauth::revoke_token(&refresh_token).await;
-        });
-    }
     // ADR-0028 Phase 14 — stop the credential watcher so the deleted
     // account's file watch doesn't leak forever.
     if id == ProviderId::Anthropic {

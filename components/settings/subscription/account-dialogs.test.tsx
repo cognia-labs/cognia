@@ -76,10 +76,13 @@ it("previews references and migrates them to an explicit replacement", async () 
   expect(await screen.findByText("referenceSummary")).toBeInTheDocument()
   expect(screen.getByText("activeReference")).toBeInTheDocument()
   expect(screen.getByText("defaultReference")).toBeInTheDocument()
+  // Nobody is chosen on the user's behalf.
+  expect(screen.getByLabelText("replacementLabel")).toHaveValue("")
+  expect(screen.getByText("removeConfirm")).toBeDisabled()
   await selectOption(screen.getByLabelText("replacementLabel"), "a2")
   await user.click(screen.getByText("removeConfirm"))
 
-  await waitFor(() => expect(onConfirm).toHaveBeenCalledWith("a2"))
+  await waitFor(() => expect(onConfirm).toHaveBeenCalledWith("a2", false))
 })
 
 it("explains that unlinking an external OpenCode credential is local only", async () => {
@@ -98,5 +101,67 @@ it("explains that unlinking an external OpenCode credential is local only", asyn
   expect(screen.getByText("unlinkDialogBody")).toBeInTheDocument()
   await waitFor(() => expect(screen.getByText("unlinkConfirm")).toBeEnabled())
   await user.click(screen.getByText("unlinkConfirm"))
-  await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(null))
+  await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(null, false))
+})
+
+describe("signing out at the provider", () => {
+  const codex = (over: Partial<AccountSummary> = {}) =>
+    summary({ provider: "codex", variant: "codex", authMode: "chatgpt", ...over })
+  const open = (account: AccountSummary, onConfirm = jest.fn(async () => undefined)) => {
+    render(
+      <RemoveDialog
+        provider={account.provider}
+        account={account}
+        accounts={[account]}
+        onClose={() => {}}
+        onConfirm={onConfirm}
+      />
+    )
+    return onConfirm
+  }
+
+  it("removes from this device only unless the user asks for more", async () => {
+    const user = userEvent.setup()
+    const onConfirm = open(codex())
+    expect(screen.getByRole("checkbox")).not.toBeChecked()
+    expect(screen.getByText("removeDialogBody")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText("removeConfirm")).toBeEnabled())
+    await user.click(screen.getByText("removeConfirm"))
+    expect(onConfirm).toHaveBeenCalledWith(null, false)
+  })
+
+  it("says so and passes it on when the user does", async () => {
+    const user = userEvent.setup()
+    const onConfirm = open(codex())
+    await user.click(screen.getByLabelText("signOutRemotelyLabel"))
+    expect(screen.getByText("removeAndSignOutDialogBody")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText("removeConfirm")).toBeEnabled())
+    await user.click(screen.getByText("removeConfirm"))
+    expect(onConfirm).toHaveBeenCalledWith(null, true)
+  })
+
+  it.each([
+    ["a login adopted from the Codex CLI", codex({ isExternal: true })],
+    ["an API key", codex({ authMode: "api_key" })],
+  ])("is not offered for %s", (_name, account) => {
+    open(account)
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["remote_sign_out_failed: revoke_token 503", "signOutRemotelyFailed"],
+    ["keyring is locked", "keyring is locked"],
+  ])("shows %s and stays open", async (message, shown) => {
+    const user = userEvent.setup()
+    open(
+      codex(),
+      jest.fn(async () => {
+        throw new Error(message)
+      })
+    )
+    await waitFor(() => expect(screen.getByText("removeConfirm")).toBeEnabled())
+    await user.click(screen.getByText("removeConfirm"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(shown)
+    expect(screen.getByText("removeConfirm")).toBeEnabled()
+  })
 })

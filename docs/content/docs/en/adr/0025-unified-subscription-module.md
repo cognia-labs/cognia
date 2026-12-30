@@ -289,9 +289,11 @@ reauthentication must match both the prior workspace and subject; unverifiable l
 added separately. Schema v4 migration derives identity only from the credential payload passed to it and
 must not inspect the host environment.
 
-Removal is deliberately local-only. The UI says “Deactivate” for clearing the active projection and
-“Remove from Cognia” for deleting a vault entry. There is no remote revoke/logout command, and these
-operations never edit external agent stores or CCSwitch.
+Removal is local by default. The UI says “Deactivate” for clearing the active projection and
+“Remove from Cognia” for deleting a vault entry. Since 2026-12-30 the removal dialog of a ChatGPT
+login that Cognia made itself also offers “Also sign out at OpenAI”, unchecked. When it is chosen the
+session is revoked first, and a failed revoke removes nothing. These operations never edit external
+agent stores or CCSwitch, and an adopted login is never revoked.
 
 > **Amended 2026-07-25.** Two things drifted from the list below.
 >
@@ -321,7 +323,8 @@ TS; this hook only persists the result).
 Codex-specific lifecycle commands include `codex_oauth_discover`,
 `codex_oauth_request_device_code`, `codex_oauth_poll_device_code`,
 `codex_oauth_cancel_device_code`, `subscription_refresh_codex_account`, and
-`subscription_reauthenticate_codex_account`. Remote revoke is intentionally absent.
+`subscription_reauthenticate_codex_account`. Remote revoke has no command of its own: it is the
+`signOutRemotely` option of `subscription_delete_account`.
 
 OpenCode-specific (2): `opencode_oauth_discover`, `opencode_save_zen_key`.
 

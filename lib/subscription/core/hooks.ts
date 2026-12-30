@@ -231,12 +231,13 @@ export function useSubscriptionAccounts() {
             setActive: (id) =>
               run("activate", id ?? "", () => activateProviderAccount(provider.id, id)),
             rename: (id, label) => run("rename", id, () => renameAccount(provider.id, id, label)),
-            remove: (id, replacementAccountId = null) =>
+            remove: (id, replacementAccountId = null, signOutRemotely = false) =>
               run("delete", id, () =>
                 deleteProviderAccount({
                   provider: provider.id,
                   accountId: id,
                   replacementAccountId,
+                  signOutRemotely,
                 })
               ),
           }
@@ -270,7 +271,11 @@ export interface UseAccountsResult {
   /** Rename an account; `null` clears the label. */
   rename: (providerAccountId: string, label: string | null) => Promise<void>
   /** Delete an account; if active, clears the active pointer. */
-  remove: (providerAccountId: string, replacementAccountId?: string | null) => Promise<void>
+  remove: (
+    providerAccountId: string,
+    replacementAccountId?: string | null,
+    signOutRemotely?: boolean
+  ) => Promise<void>
 }
 
 export interface UseAccountsOptions {
@@ -478,12 +483,17 @@ export function useAccounts(provider: ProviderId, options?: UseAccountsOptions):
   )
 
   const remove = useCallback(
-    async (providerAccountId: string, replacementAccountId: string | null = null) => {
+    async (
+      providerAccountId: string,
+      replacementAccountId: string | null = null,
+      signOutRemotely = false
+    ) => {
       await runAction("delete", providerAccountId, async () => {
         await deleteProviderAccount({
           provider,
           accountId: providerAccountId,
           replacementAccountId,
+          signOutRemotely,
         })
         setState((prev) =>
           prev.provider === provider

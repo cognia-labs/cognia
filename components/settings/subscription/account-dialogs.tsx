@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import {
   Dialog,
   DialogContent,
@@ -16,6 +17,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Spinner } from "@/components/ui/spinner"
+import { accountCapabilities } from "@/lib/subscription/core/account-capabilities"
 import {
   inspectProviderAccountReferences,
   type ProviderAccountReferences,
@@ -76,6 +78,9 @@ export function RenameDialog({
   )
 }
 
+/** How the desktop host marks a removal it gave up because the remote sign-out failed. */
+const REMOTE_SIGN_OUT_FAILED = "remote_sign_out_failed:"
+
 export function RemoveDialog({
   provider,
   account,
@@ -87,10 +92,12 @@ export function RemoveDialog({
   account: AccountSummary
   accounts: AccountSummary[]
   onClose: () => void
-  onConfirm: (replacementAccountId: string | null) => Promise<void>
+  onConfirm: (replacementAccountId: string | null, signOutRemotely: boolean) => Promise<void>
 }) {
   const t = useTranslations("subscription.common.accountList")
   const [busy, setBusy] = useState(false)
+  const [signOutRemotely, setSignOutRemotely] = useState(false)
+  const [removeError, setRemoveError] = useState<string | null>(null)
   const [loadingReferences, setLoadingReferences] = useState(true)
   const [referenceError, setReferenceError] = useState<string | null>(null)
   const [references, setReferences] = useState<ProviderAccountReferences | null>(null)
@@ -111,19 +118,13 @@ export function RemoveDialog({
     setLoadingReferences(true)
     setReferenceError(null)
     try {
-      const next = await inspectProviderAccountReferences(provider, account.id)
-      setReferences(next)
-      const referenced =
-        next.sessions.length > 0 || next.characters.length > 0 || next.isDefault || next.isActive
-      if (remainingAccounts.length > 0 && referenced) {
-        setReplacementAccountId(remainingAccounts[0].id)
-      }
+      setReferences(await inspectProviderAccountReferences(provider, account.id))
     } catch (cause) {
       setReferenceError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setLoadingReferences(false)
     }
-  }, [account.id, provider, remainingAccounts])
+  }, [account.id, provider])
 
   useEffect(() => {
     let cancelled = false
@@ -146,7 +147,13 @@ export function RemoveDialog({
           </DialogDescription>
         </DialogHeader>
         <p className="text-sm text-muted-foreground">
-          {t(isDiscovered ? "unlinkDialogBody" : "removeDialogBody")}
+          {t(
+            isDiscovered
+              ? "unlinkDialogBody"
+              : signOutRemotely
+                ? "removeAndSignOutDialogBody"
+                : "removeDialogBody"
+          )}
         </p>
         {loadingReferences && (
           <p className="text-xs text-muted-foreground">
@@ -197,6 +204,9 @@ export function RemoveDialog({
                   value={replacementAccountId}
                   onChange={(event) => setReplacementAccountId(event.target.value)}
                 >
+                  <NativeSelectOption value="" disabled>
+                    {t("replacementPlaceholder")}
+                  </NativeSelectOption>
                   {remainingAccounts.map((candidate) => (
                     <NativeSelectOption key={candidate.id} value={candidate.id}>
                       {candidate.label || candidate.email || candidate.id.slice(0, 8)}
@@ -209,6 +219,25 @@ export function RemoveDialog({
             ) : null}
           </div>
         )}
+        {accountCapabilities(account).signOutRemotely && (
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="account-sign-out-remotely"
+              checked={signOutRemotely}
+              onCheckedChange={(checked) => setSignOutRemotely(checked === true)}
+              disabled={busy}
+            />
+            <div className="space-y-1">
+              <Label htmlFor="account-sign-out-remotely">{t("signOutRemotelyLabel")}</Label>
+              <p className="text-xs text-muted-foreground">{t("signOutRemotelyHelp")}</p>
+            </div>
+          </div>
+        )}
+        {removeError && (
+          <p role="alert" className="text-xs text-destructive">
+            {removeError}
+          </p>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>
             {t("cancel")}
@@ -217,8 +246,17 @@ export function RemoveDialog({
             variant="destructive"
             onClick={async () => {
               setBusy(true)
+              setRemoveError(null)
               try {
-                await onConfirm(requiresReplacement ? replacementAccountId : null)
+                await onConfirm(requiresReplacement ? replacementAccountId : null, signOutRemotely)
+              } catch (cause) {
+                const message = cause instanceof Error ? cause.message : String(cause)
+                const remote = message.split(REMOTE_SIGN_OUT_FAILED)[1]
+                setRemoveError(
+                  remote === undefined
+                    ? message
+                    : t("signOutRemotelyFailed", { message: remote.trim() })
+                )
               } finally {
                 setBusy(false)
               }

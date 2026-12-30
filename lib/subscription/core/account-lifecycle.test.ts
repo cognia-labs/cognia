@@ -131,7 +131,24 @@ describe("provider account lifecycle", () => {
     expect((await getDb().settings.get("singleton"))?.defaultAccountIds).toEqual({
       anthropic: REPLACEMENT,
     })
-    expect(deleteAccountMock).toHaveBeenCalledWith("anthropic", TARGET, REPLACEMENT)
+    expect(deleteAccountMock).toHaveBeenCalledWith("anthropic", TARGET, REPLACEMENT, false)
+  })
+
+  it("keeps every reference when the remote sign-out it was asked for fails", async () => {
+    await seedReferences()
+    deleteAccountMock.mockRejectedValueOnce(new Error("remote_sign_out_failed: 503"))
+
+    await expect(
+      deleteProviderAccount({
+        provider: "anthropic",
+        accountId: TARGET,
+        replacementAccountId: REPLACEMENT,
+        signOutRemotely: true,
+      })
+    ).rejects.toThrow(/remote_sign_out_failed/)
+
+    expect(deleteAccountMock).toHaveBeenCalledWith("anthropic", TARGET, REPLACEMENT, true)
+    expect((await getDb().sessions.get("session-1"))?.accountId).toBe(TARGET)
   })
 
   it("restores references when keyring deletion fails", async () => {
@@ -166,7 +183,7 @@ describe("provider account lifecycle", () => {
     expect((await getDb().sessions.get("session-1"))?.accountId).toBeUndefined()
     expect((await getDb().characters.get("character-1"))?.accountIdOverride).toBeUndefined()
     expect((await getDb().settings.get("singleton"))?.defaultAccountIds).toEqual({})
-    expect(deleteAccountMock).toHaveBeenCalledWith("anthropic", TARGET, null)
+    expect(deleteAccountMock).toHaveBeenCalledWith("anthropic", TARGET, null, false)
   })
 
   it("sets and clears a provider default without changing other providers", async () => {

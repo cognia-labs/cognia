@@ -36,7 +36,7 @@ const transport = {
   getActiveAccount: jest.fn<Promise<{ activeAccountId?: string; env: [] }>, [unknown]>(),
   setActiveAccount: jest.fn<Promise<void>, [unknown, string | null]>(),
   renameAccount: jest.fn<Promise<void>, [unknown, string, string | null]>(),
-  deleteAccount: jest.fn<Promise<void>, [unknown, string, (string | null)?]>(),
+  deleteAccount: jest.fn<Promise<void>, unknown[]>(),
   listPresets: jest.fn<Promise<ProviderPreset[]>, [unknown]>(),
   getProviderPreset: jest.fn<Promise<ProviderPreset | null>, [unknown]>(),
   saveProviderPreset: jest.fn<Promise<void>, [unknown, unknown]>(),
@@ -46,7 +46,7 @@ const transport = {
 
 jest.mock("./transport", () => ({
   // Account fns referenced by the module but unused in this suite.
-  deleteAccount: (...args: [unknown, string, (string | null)?]) => transport.deleteAccount(...args),
+  deleteAccount: (...args: unknown[]) => transport.deleteAccount(...args),
   getAccount: jest.fn(),
   getActiveAccount: (...args: [unknown]) => transport.getActiveAccount(...args),
   listAccounts: (...args: [unknown]) => transport.listAccounts(...args),
@@ -62,8 +62,13 @@ jest.mock("./transport", () => ({
 }))
 
 jest.mock("./account-lifecycle", () => ({
-  deleteProviderAccount: ({ provider, accountId, replacementAccountId }: Record<string, unknown>) =>
-    transport.deleteAccount(provider, accountId as string, replacementAccountId as string | null),
+  deleteProviderAccount: ({
+    provider,
+    accountId,
+    replacementAccountId,
+    signOutRemotely,
+  }: Record<string, unknown>) =>
+    transport.deleteAccount(provider, accountId, replacementAccountId, signOutRemotely),
 }))
 
 import {
@@ -153,11 +158,16 @@ describe("useAccounts", () => {
 
     let removal!: Promise<void>
     act(() => {
-      removal = result.current.remove("account-a", "account-b")
+      removal = result.current.remove("account-a", "account-b", true)
     })
     expect(result.current.pendingAction).toBe("delete")
     expect(result.current.pendingAccountId).toBe("account-a")
-    expect(transport.deleteAccount).toHaveBeenCalledWith("anthropic", "account-a", "account-b")
+    expect(transport.deleteAccount).toHaveBeenCalledWith(
+      "anthropic",
+      "account-a",
+      "account-b",
+      true
+    )
 
     await act(async () => {
       finish()
@@ -405,7 +415,7 @@ describe("useSubscriptionAccounts", () => {
     })
     expect(result.current.byProvider["disabled:provider"].accounts).toEqual([account])
     await act(async () => result.current.byProvider["disabled:provider"].remove("saved"))
-    expect(transport.deleteAccount).toHaveBeenCalledWith("disabled:provider", "saved", null)
+    expect(transport.deleteAccount).toHaveBeenCalledWith("disabled:provider", "saved", null, false)
   })
   it("immediately hides the previous local account while the next inventory is loading", async () => {
     transport.listAccounts.mockResolvedValue([account])

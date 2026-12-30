@@ -317,17 +317,19 @@ describe("subscription core transport", () => {
       localAccountId: "local_acct_a",
       accountId: "id-2",
       replacementAccountId: null,
+      signOutRemotely: false,
     })
   })
 
   it("deleteAccount forwards the selected replacement", async () => {
     mockedCall.mockResolvedValueOnce(undefined)
-    await deleteAccount("anthropic", "old", "replacement")
+    await deleteAccount("anthropic", "old", "replacement", true)
     expect(mockedCall).toHaveBeenCalledWith("subscription_delete_account", {
       provider: "anthropic",
       localAccountId: "local_acct_a",
       accountId: "old",
       replacementAccountId: "replacement",
+      signOutRemotely: true,
     })
   })
 

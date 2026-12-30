@@ -44,10 +44,20 @@ describe("accountCapabilities", () => {
     }
   })
   it("allows targeted reauthentication only for Cognia-managed Codex OAuth", () => {
-    expect(accountCapabilities(summary()).reauthenticate).toBe(true)
-    expect(accountCapabilities(summary({ authMode: "api_key" })).reauthenticate).toBe(false)
+    expect(accountCapabilities(summary())).toMatchObject({
+      reauthenticate: true,
+      signOutRemotely: true,
+    })
+    expect(accountCapabilities(summary({ authMode: "api_key" }))).toMatchObject({
+      reauthenticate: false,
+      signOutRemotely: false,
+    })
     expect(accountCapabilities(summary({ isExternal: true, credentialSource: "file" }))).toEqual(
-      expect.objectContaining({ reauthenticate: false, updateCredential: true })
+      expect.objectContaining({
+        reauthenticate: false,
+        signOutRemotely: false,
+        updateCredential: true,
+      })
     )
   })
 
@@ -70,6 +80,7 @@ describe("accountCapabilities", () => {
       updateCredential: false,
       reauthenticate: false,
       removeLocal: true,
+      signOutRemotely: false,
     })
   })
 

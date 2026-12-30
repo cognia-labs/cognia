@@ -28,6 +28,8 @@ export interface DeleteProviderAccountInput {
   provider: ProviderId
   accountId: string
   replacementAccountId: string | null
+  /** Also end the session at the provider. Off unless the user asks for it. */
+  signOutRemotely?: boolean
 }
 
 export async function persistProviderAccount(
@@ -112,6 +114,7 @@ export async function deleteProviderAccount({
   provider,
   accountId,
   replacementAccountId,
+  signOutRemotely = false,
 }: DeleteProviderAccountInput): Promise<void> {
   const [accounts, references] = await Promise.all([
     listAccounts(provider),
@@ -136,7 +139,7 @@ export async function deleteProviderAccount({
 
   const journal = await rewriteReferences(provider, accountId, normalizedReplacement)
   try {
-    await deleteAccount(provider, accountId, normalizedReplacement)
+    await deleteAccount(provider, accountId, normalizedReplacement, signOutRemotely)
   } catch (deleteError) {
     try {
       await restoreReferences(provider, accountId, normalizedReplacement, journal)

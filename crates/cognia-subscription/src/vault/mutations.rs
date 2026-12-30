@@ -196,6 +196,32 @@ pub fn remove_account_with_replacement(
     Ok(removed)
 }
 
+/// The refresh token to revoke when the user asked to sign an account out at
+/// the provider as well. Only a Codex sign-in Cognia made can be: one adopted
+/// from the Codex CLI (`file` / `keyring`) is still in use there, and an API
+/// key has no session.
+pub fn remote_sign_out_token(
+    vault: &ProviderVault,
+    provider_account_id: &str,
+) -> Result<String, String> {
+    match vault
+        .find_account(provider_account_id)
+        .map(|account| &account.credential)
+    {
+        Some(ProviderCredential::Codex(credential))
+            if credential.auth_mode == "chatgpt"
+                && !matches!(
+                    credential.original_source.as_deref(),
+                    Some("file" | "keyring")
+                )
+                && !credential.refresh_token.trim().is_empty() =>
+        {
+            Ok(credential.refresh_token.clone())
+        }
+        _ => Err("this account has no sign-in that Cognia can end remotely".into()),
+    }
+}
+
 pub fn deletion_requires_runtime_clear(changed_active: bool, vault: &ProviderVault) -> bool {
     changed_active || vault.accounts.is_empty()
 }
@@ -281,6 +307,45 @@ mod tests {
         assert_eq!(named.env, expected.env);
         assert!(account_env_projection(ProviderId::Anthropic, Some(&vault), "missing").is_none());
         assert!(account_env_projection(ProviderId::Anthropic, None, &account.id).is_none());
+    }
+
+    #[test]
+    fn only_a_codex_sign_in_cognia_made_can_be_ended_remotely() {
+        let codex = |id: &str, auth_mode: &str, source: Option<&str>, refresh_token: &str| {
+            let mut account = sample_anthropic_account();
+            account.id = id.into();
+            account.credential = serde_json::from_value(serde_json::json!({
+                "provider": "codex",
+                "accessToken": "access",
+                "refreshToken": refresh_token,
+                "authMode": auth_mode,
+                "originalSource": source,
+                "storedAtMs": 0,
+            }))
+            .unwrap();
+            account
+        };
+        let mut vault = ProviderVault::empty();
+        vault.accounts = vec![
+            codex("owned", "chatgpt", None, "refresh"),
+            codex("from-file", "chatgpt", Some("file"), "refresh"),
+            codex("from-keyring", "chatgpt", Some("keyring"), "refresh"),
+            codex("key", "api_key", None, ""),
+            codex("no-refresh", "chatgpt", None, " "),
+            sample_anthropic_account(),
+        ];
+        let claude = vault.accounts.last().unwrap().id.clone();
+        assert_eq!(remote_sign_out_token(&vault, "owned").unwrap(), "refresh");
+        for id in [
+            "from-file",
+            "from-keyring",
+            "key",
+            "no-refresh",
+            "gone",
+            &claude,
+        ] {
+            assert!(remote_sign_out_token(&vault, id).is_err(), "{id}");
+        }
     }
 
     #[test]

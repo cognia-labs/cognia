@@ -10,6 +10,8 @@ export interface AccountCapabilities {
   updateCredential: boolean
   reauthenticate: boolean
   removeLocal: boolean
+  /** Removing it can also end the session at the provider. */
+  signOutRemotely: boolean
 }
 
 const BASE: AccountCapabilities = {
@@ -21,6 +23,7 @@ const BASE: AccountCapabilities = {
   updateCredential: true,
   reauthenticate: false,
   removeLocal: true,
+  signOutRemotely: false,
 }
 
 /**
@@ -39,13 +42,16 @@ export function accountCapabilities(account: AccountSummary): AccountCapabilitie
       updateCredential: false,
       reauthenticate: false,
       removeLocal: true,
+      signOutRemotely: false,
     }
   }
 
+  const ownsChatgptLogin = account.authMode === "chatgpt" && !account.isExternal
   return {
     ...BASE,
     bindPreset: getSubscriptionProvider(account.provider)?.billingMode !== "subscription",
-    reauthenticate: account.authMode === "chatgpt" && !account.isExternal,
+    reauthenticate: ownsChatgptLogin,
+    signOutRemotely: ownsChatgptLogin,
   }
 }
 

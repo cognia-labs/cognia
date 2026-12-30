@@ -290,7 +290,10 @@ pub async fn refresh_token(refresh_token: &str) -> Result<TokenResponse, String>
         .map_err(|e| format!("refresh_token parse: {e}"))
 }
 
-/// Best-effort OAuth token revocation at `/oauth/revoke` (RFC 7009).
+/// A person waits for the answer, so an endpoint that never gives one is a failure.
+const REVOKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// OAuth token revocation at `/oauth/revoke` (RFC 7009).
 /// Callers must only revoke Cognia-owned OAuth refresh tokens, never tokens
 /// adopted read-only from `~/.codex/auth.json` or the CLI keyring.
 pub async fn revoke_token(refresh_token: &str) -> Result<(), String> {
@@ -301,6 +304,7 @@ pub async fn revoke_token(refresh_token: &str) -> Result<(), String> {
     let body = revoke_form_body(refresh_token);
     let res = client
         .post(OAUTH_REVOKE_URL)
+        .timeout(REVOKE_TIMEOUT)
         .form(&body)
         .send()
         .await

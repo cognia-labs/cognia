@@ -92,6 +92,7 @@ function subscriptionScope(): { localAccountId: string } {
  * unlocked when the flow began. A browser OAuth hand-off or a device-code poll
  * can outlive an account switch, and its credential must land in the account
  * that started it or nowhere, never in whichever account is unlocked by then.
+ * A backup pins its reads the same way, so one file never holds two accounts.
  */
 export interface SubscriptionWriteOptions {
   /** The account unlocked when the flow began; `null` when none was. */
@@ -114,7 +115,7 @@ export function isSubscriptionAccountChanged(error: unknown): boolean {
 
 /**
  * Refuse unless `options.owner` is still the unlocked account. Without options
- * the write follows the unlocked account, as background and settings paths do.
+ * the call follows the unlocked account, as background and settings paths do.
  */
 export function assertSubscriptionOwner(options?: SubscriptionWriteOptions): {
   localAccountId: string
@@ -142,28 +143,35 @@ export async function subscriptionInit(): Promise<void> {
 // Account CRUD
 // ---------------------------------------------------------------------------
 
-export async function listAccounts(provider: ProviderId): Promise<AccountSummary[]> {
+export async function listAccounts(
+  provider: ProviderId,
+  options?: SubscriptionWriteOptions
+): Promise<AccountSummary[]> {
   return await transport.call<AccountSummary[]>("subscription_list_accounts", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
   })
 }
 
 /** Includes persisted providers whose declaring plugin is currently disabled. */
-export async function listSubscriptionProviderIds(allowInteraction = false): Promise<ProviderId[]> {
+export async function listSubscriptionProviderIds(
+  allowInteraction = false,
+  options?: SubscriptionWriteOptions
+): Promise<ProviderId[]> {
   return transport.call<ProviderId[]>("subscription_list_provider_ids", {
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     ...(allowInteraction === true ? { allowInteraction: true } : {}),
   })
 }
 
 export async function getAccount(
   provider: ProviderId,
-  providerAccountId: string
+  providerAccountId: string,
+  options?: SubscriptionWriteOptions
 ): Promise<Account | null> {
   const got = await transport.call<Account | null>("subscription_get_account", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
     accountId: providerAccountId,
   })
   return got ?? null
@@ -246,7 +254,9 @@ export async function refreshAnthropicAccountCredential(
 export async function deleteAccount(
   provider: ProviderId,
   providerAccountId: string,
-  replacementAccountId: string | null = null
+  replacementAccountId: string | null = null,
+  /** Also end the session at the provider first. When that fails, nothing is removed. */
+  signOutRemotely = false
 ): Promise<void> {
   const scope = subscriptionScope()
   await transport.call("subscription_delete_account", {
@@ -254,6 +264,7 @@ export async function deleteAccount(
     ...scope,
     accountId: providerAccountId,
     replacementAccountId,
+    signOutRemotely,
   })
   await vaultConnectionMutated(provider, scope.localAccountId)
 }
@@ -287,9 +298,10 @@ export async function renameAccount(
  */
 export async function setActiveAccount(
   provider: ProviderId,
-  providerAccountId: string | null
+  providerAccountId: string | null,
+  options?: SubscriptionWriteOptions
 ): Promise<void> {
-  const scope = subscriptionScope()
+  const scope = assertSubscriptionOwner(options)
   await transport.call("subscription_set_active", {
     provider,
     ...scope,
@@ -325,10 +337,13 @@ export async function clearSubscriptionRuntime(localAccountId: string): Promise<
   await transport.call("subscription_clear_runtime", { localAccountId })
 }
 
-export async function getActiveAccount(provider: ProviderId): Promise<ActiveSnapshot> {
+export async function getActiveAccount(
+  provider: ProviderId,
+  options?: SubscriptionWriteOptions
+): Promise<ActiveSnapshot> {
   return await transport.call<ActiveSnapshot>("subscription_get_active", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
   })
 }
 
@@ -353,10 +368,13 @@ export async function getAccountEnv(
 // ---------------------------------------------------------------------------
 
 /** The provider's default preset, resolved from its library. */
-export async function getProviderPreset(provider: ProviderId): Promise<ProviderPreset | null> {
+export async function getProviderPreset(
+  provider: ProviderId,
+  options?: SubscriptionWriteOptions
+): Promise<ProviderPreset | null> {
   const got = await transport.call<ProviderPreset | null>("subscription_get_preset", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
   })
   return got ?? null
 }
@@ -366,19 +384,23 @@ export async function getProviderPreset(provider: ProviderId): Promise<ProviderP
 // ---------------------------------------------------------------------------
 
 /** Enumerate every preset in the provider's vault. */
-export async function listPresets(provider: ProviderId): Promise<ProviderPreset[]> {
+export async function listPresets(
+  provider: ProviderId,
+  options?: SubscriptionWriteOptions
+): Promise<ProviderPreset[]> {
   return await transport.call<ProviderPreset[]>("subscription_list_presets", {
     provider,
-    ...subscriptionScope(),
+    ...assertSubscriptionOwner(options),
   })
 }
 
 /** Upsert a preset by id into the provider's library. */
 export async function saveProviderPreset(
   provider: ProviderId,
-  preset: ProviderPreset
+  preset: ProviderPreset,
+  options?: SubscriptionWriteOptions
 ): Promise<void> {
-  const scope = subscriptionScope()
+  const scope = assertSubscriptionOwner(options)
   await transport.call("subscription_save_preset", { provider, ...scope, preset })
   await vaultConnectionMutated(provider, scope.localAccountId)
 }
@@ -397,9 +419,10 @@ export async function deleteProviderPreset(provider: ProviderId, presetId: strin
 /** Set or clear the provider-level default preset id. */
 export async function setDefaultPreset(
   provider: ProviderId,
-  presetId: string | null
+  presetId: string | null,
+  options?: SubscriptionWriteOptions
 ): Promise<void> {
-  const scope = subscriptionScope()
+  const scope = assertSubscriptionOwner(options)
   await transport.call("subscription_set_default_preset", {
     provider,
     ...scope,
