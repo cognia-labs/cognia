@@ -556,3 +556,24 @@ Team 调度将映射后的公开外部会话 ID 保存到已有的 durable child
 Squad 的目标仍只接受文本，其提示现在会说明它没有接收哪些图片。
 
 实现入口：`lib/ai/agent/external/session/{prompt-attachments,turn-images}.ts`、`lib/ai/agent/external/manager.ts`（`resolvePromptAttachments`）、`lib/ai/agent/external/capability/capability-live-facts.ts`、`lib/ai/agent/external/runtimes/remote/{remote-execute,remote-run-client,remote-run-service,remote-host-configs}.ts`、`hooks/chat/use-claude-chat-controller.ts`、`components/chat/composer/{image-input-notice.tsx,hooks/use-composer-image-input.ts}`、`packages/agent-runtime-kit/src/prompt-gate.ts`、`packages/redact/src/index.ts`、`packages/ocr/src/image-prep.ts`（`toPortableImage`）和 `protocol/companion-request-schemas.json`。
+
+## 2026-12-30 修订：主机保存它替页面运行的轮次
+
+### 问题
+
+配对页面在主机上运行外部 Agent 时，问题和回复只写进页面自己的数据库。主机上有这个对话，但没有消息，所以其他设备看到的是空对话。
+
+### 决定
+
+由主机保存这一轮。Agent 在主机上运行，即使页面中途关闭，主机也能看到完整回复。
+
+- **页面说明这一轮是什么。** `external_agent_run_turn.record` 携带主机可能缺少的消息、问题的 ID、回复的 ID 和元数据；编辑或重新生成时还携带分支。两边使用相同的 ID。
+- **主机接受这一轮之前先保存问题，报告结束之前先保存回复。** 对话还没有标题时，主机用第一条消息生成标题。
+- **主机没有这个对话的任何消息时，第一次记录会交出整个对话。** 之后页面从主机读取这个对话。超过 12 MiB 的记录不会发送，这样的对话仍留在页面上。
+- **发给正在运行的 Agent 的消息**作为 `message` 随 `steer` 操作发送，并与这一轮一起保存。
+- **Agent 自己发起的轮次**（Pi、OpenCode、DeepSeek Harness）在主机观察该会话期间也会保存。两边都从 `session_start` 事件推导 ID。
+- **能力标记是 `external_agent_run_turn_record`。** schema 是封闭的，所以页面不会向没有该标记的主机发送记录，这一轮和以前一样只留在页面上。
+
+内置 Agent 的一轮会附带其他 Agent 此前的内容，这部分只交给模型。主机保存的是用户输入的原话。
+
+实现入口：`lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,remote-run-service}.ts`、`lib/ai/agent/external/session/agent-turn.ts`、`hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`、`lib/chat/turn-route/history.ts`（`withoutForeignTurnsContext`）和 `protocol/companion-request-schemas.json`。

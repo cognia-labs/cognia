@@ -1093,3 +1093,45 @@ Implementation: `lib/ai/agent/external/session/{prompt-attachments,turn-images}.
 `packages/agent-runtime-kit/src/prompt-gate.ts`, `packages/redact/src/index.ts`,
 `packages/ocr/src/image-prep.ts` (`toPortableImage`) and
 `protocol/companion-request-schemas.json`.
+
+## 2026-12-30 amendment — the Host keeps the turns it runs for a page
+
+### The problem
+
+A paired page that ran an external agent on its Host stored the question and the
+reply in its own database only. The Host had the conversation and no messages,
+so every other device saw it empty.
+
+### The decision
+
+The Host stores the turn, because it runs the agent and sees the whole reply,
+also when the page closes before the end.
+
+- **The page says what the turn is.** `external_agent_run_turn.record` carries
+  the messages the Host may lack, the id of the question, the id and the
+  metadata of the reply and, for an edit or a regenerate, the branch. Both
+  copies use the same ids.
+- **The question is stored before the Host accepts the turn, the reply before it
+  reports the end.** The Host gives an untitled conversation its title from the
+  first message.
+- **The first recorded turn hands over the whole conversation** when the Host
+  holds nothing of it. From then on the page reads the conversation from the
+  Host. A record above 12 MiB is not sent, and such a conversation stays with
+  the page.
+- **A message sent to the running agent** travels as `message` with the `steer`
+  operation and is stored with the turn.
+- **Turns the agent starts by itself** (Pi, OpenCode, DeepSeek Harness) are kept
+  while the Host watches the session. Both sides derive the ids from the
+  `session_start` event.
+- **The capability marker is `external_agent_run_turn_record`.** Schemas are
+  closed, so a page sends no record to a Host without it, and the turn stays
+  with the page as before.
+
+What a built-in turn hands over about another agent's turns goes to the model
+only. The Host stores what the person typed.
+
+Implementation: `lib/ai/agent/external/runtimes/remote/{run-record,run-transcript,remote-run-service}.ts`,
+`lib/ai/agent/external/session/agent-turn.ts`,
+`hooks/chat/{agent-chat-external-turn,use-transcript-tail}.ts`,
+`lib/chat/turn-route/history.ts` (`withoutForeignTurnsContext`) and
+`protocol/companion-request-schemas.json`.
