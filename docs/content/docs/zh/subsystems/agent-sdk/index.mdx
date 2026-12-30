@@ -17,7 +17,7 @@ flowchart LR
   Host --> Audit["脱敏 trace 与 audit"]
 ```
 
-该包不包含模型运行时，也不接受 provider key。它先查找与 SDK 版本一致的 macOS arm64、Linux x64 或 Windows x64 optional host package，再回退到 `PATH` 中的 `cognia-agent`。托管部署和测试还可指定可执行文件路径或注入已连接的流。安装或启动期间不会下载可执行代码。
+该包不包含模型运行时，也不接受 provider key。它先查找该版本 SDK 指定的 macOS arm64、Linux x64 或 Windows x64 optional host package，再回退到 `PATH` 中的 `cognia-agent`。托管部署和测试还可指定可执行文件路径或注入已连接的流。安装或启动期间不会下载可执行代码。
 
 ```ts
 import { createCogniaClient } from "@cognia/agent"

@@ -17,7 +17,7 @@ flowchart LR
   Host --> Audit["Redacted trace and audit"]
 ```
 
-The package contains no model runtime and accepts no provider key. It discovers a version-matched optional host package for macOS arm64, Linux x64, or Windows x64, then falls back to `cognia-agent` on `PATH`. An explicit executable path and connected streams are available for managed deployments and tests. No executable is downloaded during installation or startup.
+The package contains no model runtime and accepts no provider key. It discovers the optional host package this release names for macOS arm64, Linux x64, or Windows x64, then falls back to `cognia-agent` on `PATH`. An explicit executable path and connected streams are available for managed deployments and tests. No executable is downloaded during installation or startup.
 
 ```ts
 import { createCogniaClient } from "@cognia/agent"

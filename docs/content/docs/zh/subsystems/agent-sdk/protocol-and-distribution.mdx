@@ -17,6 +17,15 @@ SDK 为 Node 20.19 及以上版本提供 ESM、CommonJS、declaration 和 source
 - `@cognia/agent-host-linux-x64`
 - `@cognia/agent-host-win32-x64`
 
-这些包是与 SDK 版本一致的 optional dependency，带 OS/CPU 限制、npm provenance，且没有 lifecycle downloader。`scripts/build/package-agent-host.mjs` 把通过认证的 `cli:build:binary` layout 复制到对应包。packed-consumer 测试在干净项目中安装 SDK tarball，并验证 ESM、CommonJS、declaration 和 protocol export。
+这些包是 optional dependency，带 OS/CPU 限制、npm provenance，且没有 lifecycle downloader。三个包共用一个版本。SDK 有自己的版本，并精确指定一个 Host 版本，因此修复 SDK 时不必发布新的 Host（[ADR-0284](/docs/adr/0284-a-version-check-names-the-failure-it-prevents)）。
+
+`scripts/build/package-agent-host.mjs` 把通过认证的 `cli:build:binary` layout 复制到对应包，并在包的 `integrity.json` 中记录 RPC 契约的摘要。摘要覆盖协议版本、错误码、各方法及其 schema、回调、通知和 handoff 规则。注释、错误文案和源码顺序不影响摘要。
+
+发布 SDK 前要通过两项针对 npm 的检查：
+
+- `scripts/ci/published-agent-host.mjs` 读取 SDK 指定的每个 Host 包中的摘要。Host 不在 npm 上，或者记录的契约不同，都会停止发布。契约变化后，Host 必须升版。
+- `pack-test.mjs --require-published-host` 在干净项目中安装 SDK tarball，由 npm 解析 Host，再执行握手和一次会话。不带这个参数时，无法运行的步骤会输出 `SKIPPED` 和原因。
+
+packed-consumer 测试还会验证 ESM、CommonJS、declaration 和 protocol export，并启动由同一份源码构建的 Host。
 
 `scripts/smoke/agent-sdk-rpc.mjs` 会把构建后的 CLI 作为真实子进程启动，验证协商与健康状态，在持久命令完成后强制终止 host，使用同一个 home 重连并确认 session 与幂等 receipt 恢复，最后验证优雅 shutdown 且没有残留进程。

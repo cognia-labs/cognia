@@ -84,6 +84,23 @@ Aggregation, delivery and retention take separate D1 leases with monotonic fence
 and every committing statement checks the fence. Rollups are rebuilt from dirty hours
 whose marks clear only if their sequence did not move.
 
+### 7. The page reaches its Worker as an artifact
+
+Amended 2026-12-30 ([ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)):
+the deploy in cognia-services checked this repository out at a pinned commit and built
+the whole app to get one page. Now this repository builds the page. A workflow started
+by hand (`.github/workflows/status-site.yml`) adds the archive to the `status-site`
+branch, in a folder named by its SHA-256, and prints a pin with the source commit, the
+address and the digest.
+
+cognia-services commits that pin. Its deploy downloads the archive and refuses it when
+the digest differs, when a file named in the archive's own manifest is missing or
+changed, or when the archive holds any other file. The mirror takes the same archive. A
+published archive is never replaced, so going back means pinning the previous digest.
+
+The switch needs one published archive. Until cognia-services pins one, its deploy
+keeps building the page from the app commit in `integrations/cognia-next.json`.
+
 ## Consequences
 
 - The page can show red, grey and "no data", and will. That is the point.
@@ -104,3 +121,4 @@ whose marks clear only if their sequence did not move.
 - Worker, probe and CLI: `pnpm -C services/status-server/{worker,probe,admin} test`.
 - Live protocol evidence: `pnpm -C services/status-server/probe test:live`.
 - Static distribution: `node scripts/build/build-status-site.mjs` after `pnpm build`.
+- Artifact: `node --test scripts/ci/publish-status-site.test.mjs`.

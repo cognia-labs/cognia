@@ -17,6 +17,15 @@ The SDK ships ESM, CommonJS, declarations, and source maps for Node 20.19 or new
 - `@cognia/agent-host-linux-x64`
 - `@cognia/agent-host-win32-x64`
 
-They are optional dependencies with matching versions, OS/CPU gates, npm provenance, and no lifecycle downloader. `scripts/build/package-agent-host.mjs` copies a certified `cli:build:binary` layout into the matching package. The packed-consumer test installs the SDK tarball in a clean project and verifies ESM, CommonJS, declarations, and protocol exports.
+They are optional dependencies with OS/CPU gates, npm provenance, and no lifecycle downloader. The three share one version. The SDK has a version of its own and names one exact Host version, so an SDK fix does not release new Hosts ([ADR-0284](/docs/adr/0284-a-version-check-names-the-failure-it-prevents)).
+
+`scripts/build/package-agent-host.mjs` copies a certified `cli:build:binary` layout into the matching package and records a digest of the RPC contract in its `integrity.json`. The digest covers the protocol version, error codes, methods with their schemas, callbacks, notifications, and the handoff rule. Comments, error texts, and source order do not change it.
+
+An SDK is published only after two checks against npm:
+
+- `scripts/ci/published-agent-host.mjs` reads the digest from each Host the SDK names. A Host that is missing, or that records another contract, stops the release. A changed contract needs a new Host version.
+- `pack-test.mjs --require-published-host` installs the SDK tarball in a clean project, lets npm resolve the Host, and runs the handshake and one session. Without the flag, a leg that cannot run prints `SKIPPED` and the reason.
+
+The packed-consumer test also verifies ESM, CommonJS, declarations, and protocol exports, and starts the Host built from the same checkout.
 
 `scripts/smoke/agent-sdk-rpc.mjs` launches the built CLI as a real subprocess, verifies negotiation and health, kills the host after a durable command, reconnects to the same home, proves session and idempotency-receipt recovery, and then verifies graceful shutdown with no leaked process.

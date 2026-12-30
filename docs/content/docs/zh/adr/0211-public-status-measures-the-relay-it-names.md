@@ -54,6 +54,14 @@ description: "公开 `/status` 页面通过协议探针报告官方中继（`sig
 
 聚合、投递和保留清理各自持有独立的 D1 租约，栅栏值单调递增，每条提交语句都会检查栅栏。汇总数据从脏小时重建，只有当脏标记的序号在重建期间没有变化时才会清除。
 
+### 7. 页面以产物的形式交给 Worker
+
+2026-12-30 修订（[ADR-0284](./0284-a-version-check-names-the-failure-it-prevents)）：此前 cognia-services 部署时要检出本仓库的固定提交，并为一个页面构建整个应用。现在由本仓库构建页面。手动触发的流程（`.github/workflows/status-site.yml`）把压缩包放进 `status-site` 分支，目录名是它的 SHA-256，并输出一份锁定信息，包含来源提交、下载地址和摘要。
+
+cognia-services 提交这份锁定信息。部署时下载压缩包，以下情况一律拒绝：摘要不符、压缩包自带清单里的文件缺失或内容不同、含有清单以外的文件。镜像使用同一份压缩包。已发布的压缩包不会被替换，回滚就是改回上一个摘要。
+
+切换需要先有一份已发布的压缩包。在 cognia-services 锁定它之前，部署仍按 `integrations/cognia-next.json` 中的应用提交构建页面。
+
 ## 影响
 
 - 页面会显示红色、灰色和「无数据」，这正是设计目的。
@@ -68,3 +76,4 @@ description: "公开 `/status` 页面通过协议探针报告官方中继（`sig
 - Worker、探针与 CLI：`pnpm -C services/status-server/{worker,probe,admin} test`。
 - 线上协议证据：`pnpm -C services/status-server/probe test:live`。
 - 静态分发：在 `pnpm build` 之后运行 `node scripts/build/build-status-site.mjs`。
+- 产物：`node --test scripts/ci/publish-status-site.test.mjs`。
