@@ -17,8 +17,9 @@
  *      asset request — catching lazily loaded chunks the static scan cannot
  *      name, such as each locale's message catalog.
  *
- * The status Worker lives in cognia-labs/cognia-services; its deploy checks out
- * this repository at a pinned revision and runs this script with `--dest`.
+ * The status Worker lives in cognia-labs/cognia-services. It takes this output
+ * as an artifact that `.github/workflows/status-site.yml` builds and
+ * `scripts/ci/publish-status-site.mjs` publishes.
  *
  * Output layout (consumed by `[assets]` in services/status-server/worker/
  * wrangler.toml and by the mirror's assetsDir):
@@ -397,7 +398,11 @@ async function assembleStatusSite(options) {
 
   for (const ref of missing) refs.delete(ref)
   const files = []
+  const recorded = new Set()
   const record = (relative) => {
+    // The crawl and the HTML both name the page's icons.
+    if (recorded.has(relative)) return
+    recorded.add(relative)
     const file = copyInto(out, dest, relative)
     const bytes = statSync(file).size
     if (bytes > MAX_ASSET_BYTES) throw new Error(`asset exceeds the Workers per-file limit: ${relative}`)

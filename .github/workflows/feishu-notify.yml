@@ -22,6 +22,7 @@ on:
       - Signaling Server
       - Standalone bootstrap scripts
       - Sync model catalog
+      - Status site
     types: [completed]
   workflow_dispatch:
     inputs:

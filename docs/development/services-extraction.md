@@ -46,7 +46,11 @@ A breaking contract change needs the services and the app out together, because 
 
 The revision pinned on 2026-12-27 adds the snapshot routes of ADR-0215 phase 3b and changes no contract. It is the oldest sync Worker that keeps an account's log from growing without end. The client also works against the one before: a sync Worker that answers `not_found` for `GET /snapshots` has never dropped an op, so a new device replays its whole log. Deploying the snapshot routes needs the Worker's R2 bucket first (`docs/runbooks/sync-worker.md` in cognia-services).
 
-The status Worker builds the public status page from a pinned revision of this repository (`integrations/cognia-next.json` in cognia-services). Bump that pin there when the page changes.
+## The status page
+
+This repository builds the public status page and cognia-services serves it (ADR-0211). When the page changes, run the `Status site` workflow by hand. It builds the page, adds the archive to the `status-site` branch in a folder named by its SHA-256, and prints a pin. Commit that pin in cognia-services as `integrations/status-site.json` and deploy from there. To go back, commit the previous pin: a published archive is never replaced.
+
+The first archive is not published yet. Until cognia-services pins one, its deploy builds the page from the app commit in its `integrations/cognia-next.json`; bump that pin when the page changes.
 
 ## Documentation
 

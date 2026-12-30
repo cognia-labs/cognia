@@ -26,6 +26,7 @@ what to do when one goes red, and how to set up the optional integrations.
 | **Report**   | `workflow_run` after the hot path                         | `report.yml` → PR comment + job summary                                   |
 | **Services** | pin bumps, `deploy/compose/**`                            | `test.yml` pinned cognia-services lane, `compose-e2e.yml`                 |
 | **Deploy**   | manual, opt-in                                            | `deploy.yml` (see below)                                                  |
+| **Artifact** | manual                                                    | `status-site.yml` → public status page archive on `status-site`           |
 | **Feishu**   | source workflow completion, opt-in digest, manual preview | `feishu-notify.yml` → signed group cards and delivery diagnostics         |
 
 Tauri **bundling** is deliberately off the hot path — it is the largest
@@ -784,6 +785,16 @@ Give `production` protection rules (required reviewers, branch restriction)
 under **Settings → Environments**. Service deployments (Workers, Fly.io) are
 documented in the cognia-services README.
 
+### Status page archive (`status-site.yml`, manual)
+
+`workflow_dispatch` only. The `build` job builds the static export, extracts the
+public status page with a Chromium crawl and packs it. The `publish` job installs
+nothing and is the only one with `contents: write`: it adds the archive to the
+`status-site` branch in a folder named by its SHA-256 and prints the pin for
+cognia-services in the run summary. Nothing is deployed from here, and a
+published archive is never replaced. See
+[the status page](services-extraction.md#the-status-page).
+
 ### Codecov
 
 - `CODECOV_TOKEN` — the integration is commented out in `test.yml`.
@@ -856,7 +867,7 @@ signing key.
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | CI         | CI/CD Pipeline, Code Quality, Test Suite, CI Report, Nightly, Compose E2E, Share Server, Signaling Server, Standalone bootstrap scripts | `FEISHU_CI_WEBHOOK_URL`, `FEISHU_CI_SIGNING_SECRET`           |
 | Release    | Release, Build Tauri, Images                                                                                                            | `FEISHU_RELEASE_WEBHOOK_URL`, `FEISHU_RELEASE_SIGNING_SECRET` |
-| Operations | Deploy, Sync model catalog, daily digest                                                                                                | `FEISHU_OPS_WEBHOOK_URL`, `FEISHU_OPS_SIGNING_SECRET`         |
+| Operations | Deploy, Sync model catalog, Status site, daily digest                                                                                   | `FEISHU_OPS_WEBHOOK_URL`, `FEISHU_OPS_SIGNING_SECRET`         |
 
 An absent route override falls back to the default pair. URLs and signing keys
 are passed only to the two notification CLI steps. The workflow checks out the

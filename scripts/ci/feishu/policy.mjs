@@ -20,6 +20,7 @@ export const WORKFLOWS = {
   "images.yml": "release",
   "deploy.yml": "ops",
   "sync-model-catalog.yml": "ops",
+  "status-site.yml": "ops",
 }
 const BAD = new Set(["failure", "timed_out", "startup_failure", "action_required", "stale"])
 export const isFailure = (status) => BAD.has(status)

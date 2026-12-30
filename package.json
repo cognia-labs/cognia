@@ -262,7 +262,7 @@
     "test:e2e:workflows:runs": "playwright test tests/e2e/workflows/runs/",
     "test:evals": "jest lib/ai/eval/ci",
     "scripts:test:build": "node scripts/test/node.mjs scripts/build/*.test.mjs scripts/build/lib/*.test.mjs",
-    "scripts:test:ci": "cargo build -q -p cognia-exec-sandbox --bin cognia-agent-proxy-launcher && node scripts/test/node.mjs scripts/test/*.test.mjs scripts/e2e/*.test.mjs scripts/dev/*.test.mjs scripts/ci/require-macos-release-signing.test.mjs scripts/ci/agent-sdk-release.test.mjs scripts/ci/release-agent-host.test.mjs scripts/ci/published-agent-host.test.mjs scripts/ci/release-publish-gate.test.mjs scripts/ci/workflow-contract.test.mjs scripts/ci/report/*.test.mjs scripts/ci/feishu/*.test.mjs scripts/release/*.test.mjs",
+    "scripts:test:ci": "cargo build -q -p cognia-exec-sandbox --bin cognia-agent-proxy-launcher && node scripts/test/node.mjs scripts/test/*.test.mjs scripts/e2e/*.test.mjs scripts/dev/*.test.mjs scripts/ci/require-macos-release-signing.test.mjs scripts/ci/agent-sdk-release.test.mjs scripts/ci/release-agent-host.test.mjs scripts/ci/published-agent-host.test.mjs scripts/ci/publish-status-site.test.mjs scripts/ci/release-publish-gate.test.mjs scripts/ci/workflow-contract.test.mjs scripts/ci/report/*.test.mjs scripts/ci/feishu/*.test.mjs scripts/release/*.test.mjs",
     "scripts:test:gates": "node scripts/test/node.mjs scripts/gates/*.test.mjs scripts/gates/lib/*.test.mjs",
     "scripts:test:load": "node scripts/test/node.mjs scripts/load/*.test.ts scripts/load/lib/*.test.ts scripts/load/host-capacity/*.test.ts protocol/load/*.test.mjs",
     "scripts:test:i18n": "node --test scripts/i18n/*.test.mjs",

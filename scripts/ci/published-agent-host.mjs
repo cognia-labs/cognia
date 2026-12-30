@@ -12,7 +12,6 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
 import { rpcContractDigest } from "../build/lib/rpc-contract.mjs"
@@ -121,6 +120,6 @@ export async function checkPublishedHosts(root, { log = console.log, ...wait } =
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await checkPublishedHosts(path.resolve(import.meta.dirname, "../.."))
 }

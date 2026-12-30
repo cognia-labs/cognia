@@ -19,10 +19,6 @@
   },
   "manual": [
     {
-      "path": "scripts/build/build-status-site.mjs",
-      "why": "Builds the status-only static distribution after `pnpm build` (ADR-0211); deployed by hand. CI runs only its test."
-    },
-    {
       "path": "scripts/dev/move-to-crate.mjs",
       "why": "Moves Rust modules from src-tauri into a crate without staging in the shared index (ADR-0196)."
     },

@@ -332,6 +332,7 @@ test("workspace pnpm caches account for the sidecar lock installed by root posti
     "deploy.yml",
     "compose-e2e.yml",
     "report.yml",
+    "status-site.yml",
   ]) {
     const { jobs } = parse(await readWorkflow(name))
     for (const [jobName, job] of Object.entries(jobs)) {
@@ -913,6 +914,7 @@ test("every root install restores standalone npm downloads before postinstall", 
     "deploy.yml",
     "compose-e2e.yml",
     "report.yml",
+    "status-site.yml",
   ]) {
     const { jobs } = parse(await readWorkflow(workflow))
     for (const [name, job] of Object.entries(jobs)) {
@@ -1090,7 +1092,7 @@ test("Rust caches are written only by trunk runs and restored everywhere", async
 })
 
 test("every CI job bounds its runtime below the six-hour platform default", async () => {
-  for (const name of ["ci.yml", "quality.yml", "test.yml"]) {
+  for (const name of ["ci.yml", "quality.yml", "test.yml", "status-site.yml"]) {
     const { jobs } = parse(await readWorkflow(name))
     for (const [jobName, job] of Object.entries(jobs)) {
       if (job.uses) continue
@@ -1582,7 +1584,7 @@ test("image validation runs without package write access on pull requests", asyn
   assert.equal(parse(await readWorkflow("report.yml")).permissions.checks, undefined)
 })
 test("release actions use immutable revisions and run blocks read untrusted fields through env", async () => {
-  for (const file of ["deploy", "release", "dual-host", "build-tauri", "test"]) {
+  for (const file of ["deploy", "release", "dual-host", "build-tauri", "test", "status-site"]) {
     for (const job of Object.values(parse(await readWorkflow(`${file}.yml`)).jobs)) {
       for (const step of job.steps ?? []) {
         if (
@@ -1600,4 +1602,38 @@ test("release actions use immutable revisions and run blocks read untrusted fiel
       }
     }
   }
+})
+
+test("the status page is built without write access and published by a job that installs nothing", async () => {
+  const { on, permissions, jobs } = parse(await readWorkflow("status-site.yml"))
+  assert.deepEqual(Object.keys(on), ["workflow_dispatch"])
+  assert.deepEqual(permissions, { contents: "read" })
+  assert.equal(jobs.build.permissions, undefined)
+  assert.equal(jobs.build.steps[0].with["persist-credentials"], false)
+  const built = jobs.build.steps.flatMap((step) => step.run ?? [])
+  const order = [
+    "pnpm build",
+    "node scripts/build/build-status-site.mjs --dest .cache/status-site",
+    "node scripts/ci/publish-status-site.mjs pack .cache/status-site .cache/status-site-archive",
+  ].map((command) => built.indexOf(command))
+  assert.ok(order.every((index) => index >= 0))
+  assert.deepEqual(
+    order,
+    [...order].sort((left, right) => left - right)
+  )
+
+  assert.deepEqual(jobs.publish.permissions, { contents: "write" })
+  assert.equal(jobs.publish.needs, "build")
+  assert.deepEqual(
+    jobs.publish.steps.flatMap((step) => step.run ?? []),
+    ["node scripts/ci/publish-status-site.mjs publish .cache/status-site-archive"]
+  )
+  const [upload] = jobs.build.steps.filter((step) =>
+    step.uses?.startsWith("actions/upload-artifact@")
+  )
+  const [download] = jobs.publish.steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@")
+  )
+  assert.equal(download.with.name, upload.with.name)
+  assert.equal(download.with["digest-mismatch"], "error")
 })

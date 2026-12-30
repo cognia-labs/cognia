@@ -1,0 +1,87 @@
+name: Status site
+
+# ============================================================================
+# Build the public status page and publish it as an artifact (ADR-0211).
+#
+# cognia-services serves the page and does not build this app. It pins one
+# archive by its SHA-256, checks it and deploys it. A run adds the archive to
+# the `status-site` branch, in a folder named by that digest, and prints the pin
+# to commit there. Nothing is deployed from here.
+#
+# Run it by hand when the page changes.
+# ============================================================================
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: status-site
+  # Two runs would race for the branch; the second one waits.
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the status site
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            sidecar/pnpm-lock.yaml
+      - name: Cache standalone npm downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-${{ runner.arch }}-node26-npm-${{ hashFiles('sidecar/vscode-ext-host/package-lock.json', 'sidecar/webclone/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-node26-npm-
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Build the static export
+        env:
+          NEXT_PUBLIC_GIT_COMMIT: ${{ github.sha }}
+        run: pnpm build
+      - name: Install Chromium for the asset crawl
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Extract the status page
+        run: node scripts/build/build-status-site.mjs --dest .cache/status-site
+      - name: Pack it
+        run: node scripts/ci/publish-status-site.mjs pack .cache/status-site .cache/status-site-archive
+      - uses: actions/upload-artifact@v7
+        with:
+          name: status-site-${{ github.sha }}
+          path: .cache/status-site-archive/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  # Only this job may write to the repository, and it runs no dependency.
+  publish:
+    name: Publish the archive
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/download-artifact@v8
+        with:
+          name: status-site-${{ github.sha }}
+          path: .cache/status-site-archive/
+          digest-mismatch: error
+      - name: Add it to the status-site branch
+        run: node scripts/ci/publish-status-site.mjs publish .cache/status-site-archive
