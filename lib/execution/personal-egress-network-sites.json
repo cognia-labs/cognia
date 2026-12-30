@@ -4117,7 +4117,7 @@
       "basis": ["lib/host-secrets/provider-key-overlay.ts#defaultHostProviderKeyDeps>load"]
     },
     {
-      "key": "lib/integrations/action-runner.ts::defaultAuthenticatedRequest>response::network::4aa48efd1ff4:1",
+      "key": "lib/integrations/action-runner.ts::defaultAuthenticatedRequest>response::network::2a71669dbdf1:1",
       "file": "lib/integrations/action-runner.ts",
       "owner": "defaultAuthenticatedRequest>response",
       "kind": "network",
@@ -4134,64 +4134,6 @@
         "lib/plugin/api/integrations-api.ts#createIntegrationsAPI"
       ],
       "entry": "lib/integrations/action-runner.ts#authenticatedRequest; lib/integrations/action-runner.ts#runIntegrationActionJob"
-    },
-    {
-      "key": "lib/integrations/github-auth.ts::discoverGithubAppInstallations>response::network::730ced1ec516:1",
-      "file": "lib/integrations/github-auth.ts",
-      "owner": "discoverGithubAppInstallations>response",
-      "kind": "network",
-      "primitive": "fetchImpl",
-      "line": 205,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-auth.ts#discoverGithubAppInstallations>response",
-      "reason": "GitHub App installation discovery is explicit integration-account configuration using an App JWT and fixed installation listing endpoint.",
-      "basis": ["lib/integrations/github-auth.ts#discoverGithubAppInstallations>response"]
-    },
-    {
-      "key": "lib/integrations/github-auth.ts::registerGithubIntegrationAuthProviders>registeredAppRequest>response::network::118c9ad3f38a:1",
-      "file": "lib/integrations/github-auth.ts",
-      "owner": "registerGithubIntegrationAuthProviders>registeredAppRequest>response",
-      "kind": "network",
-      "primitive": "fetchImpl",
-      "line": 377,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>registeredAppRequest>response",
-      "reason": "GitHub auth-provider helpers obtain App identity/installation tokens at fixed auth-control endpoints; run action requests use the separate authenticated action transport.",
-      "basis": [
-        "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>registeredAppRequest>response"
-      ]
-    },
-    {
-      "key": "lib/integrations/github-auth.ts::registerGithubIntegrationAuthProviders>resolveAppIdentity>response::network::22694484affe:1",
-      "file": "lib/integrations/github-auth.ts",
-      "owner": "registerGithubIntegrationAuthProviders>resolveAppIdentity>response",
-      "kind": "network",
-      "primitive": "fetchImpl",
-      "line": 410,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>resolveAppIdentity>response",
-      "reason": "GitHub auth-provider helpers obtain App identity/installation tokens at fixed auth-control endpoints; run action requests use the separate authenticated action transport.",
-      "basis": [
-        "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>resolveAppIdentity>response"
-      ]
-    },
-    {
-      "key": "lib/integrations/github-auth.ts::registerGithubIntegrationAuthProviders>resolveAppInstallationToken>response::network::dc3bddfcd464:1",
-      "file": "lib/integrations/github-auth.ts",
-      "owner": "registerGithubIntegrationAuthProviders>resolveAppInstallationToken>response",
-      "kind": "network",
-      "primitive": "fetchImpl",
-      "line": 488,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>resolveAppInstallationToken>response",
-      "reason": "GitHub auth-provider helpers obtain App identity/installation tokens at fixed auth-control endpoints; run action requests use the separate authenticated action transport.",
-      "basis": [
-        "lib/integrations/github-auth.ts#registerGithubIntegrationAuthProviders>resolveAppInstallationToken>response"
-      ]
     },
     {
       "key": "lib/jobs/background-jobs.ts::readSupervisorList::network::281151d0b576:1",

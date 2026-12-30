@@ -129,9 +129,16 @@ import {
   type IntegrationWritePlanInput,
 } from "@/lib/policy/action-review/plan-integration"
 import { createActionDrain } from "./action-drain"
-import { GITHUB_PAT_PROVIDER_ID, isUnverifiedGithubAccount } from "./github-account"
+import { isGithubProvider, isUnverifiedGithubAccount } from "./github-account"
+import {
+  GithubInstallationUnavailable,
+  resentGithubTarget,
+  shouldResendGithubRequest,
+  type GithubResend,
+} from "./github-app-tokens"
 import { githubHostOfConnection } from "./github-connection"
 import {
+  ACCEPTED_PERMISSIONS,
   assertGithubNotPaused,
   GithubAccountUnverified,
   githubKeyTarget,
@@ -207,6 +214,9 @@ interface RequestOperation {
   input: Record<string, unknown>
 }
 
+const accessOf = (method: string) =>
+  READ_METHODS.has(method.toUpperCase()) ? ("read" as const) : ("write" as const)
+
 /**
  * Runs before credential resolution, again at dispatch, and for queued handlers.
  * Action operations use operationId or <integrationId>.<actionId>. Raw requests
@@ -214,12 +224,14 @@ interface RequestOperation {
  * These are the same exact/prefix-wildcard operationPatterns as action grants.
  */
 async function authorizeAccountConnection(
-  account: IntegrationAccount,
+  account: IntegrationAccount & Pick<IntegrationAccountRow, "installation">,
   method: string,
   operation?: RequestOperation,
   expectedRevision?: number
 ) {
   if (isUnverifiedGithubAccount(account)) throw new GithubAccountUnverified(account.id)
+  if (account.installation === "revoked")
+    throw new GithubInstallationUnavailable("revoked", { access: accessOf(method) })
   if (account.connectionId === undefined) return undefined
   const manager = getConnectionManager()
   let connection
@@ -236,13 +248,11 @@ async function authorizeAccountConnection(
   } catch (error) {
     // The refusal marked the account when it came, and named the reason (ADR-0287).
     if (
-      account.providerId === GITHUB_PAT_PROVIDER_ID &&
+      isGithubProvider(account.providerId) &&
       error instanceof ConnectionUnavailableError &&
       error.reason === "needs-reauth"
     )
-      throw new ConnectionKeyUnavailable("key-rejected", {
-        access: READ_METHODS.has(method.toUpperCase()) ? "read" : "write",
-      })
+      throw new ConnectionKeyUnavailable("key-rejected", { access: accessOf(method) })
     // A revision race is not an outage: the caller re-authorizes at the new revision.
     if (error instanceof ConnectionUnavailableError || error instanceof ConnectionRevisionChanged)
       await updateIntegrationAccount(account.pluginId, account.id, {
@@ -951,14 +961,8 @@ export async function assertIntegrationJobCredential(
     actionId: job.actionId,
     input: job.input,
   })
-  const provider = getProvider(account.providerId)
   const credentialContext = jobCredentialContext(job.id)
-  if (
-    connection
-      ? connection.principalKind !== "user"
-      : account.providerId === "github-app" && provider?.pluginId === null
-  )
-    return { credentialContext }
+  if (connection && connection.principalKind !== "user") return { credentialContext }
   const admission = await admitPersonalCredential(credentialContext, {
     source: account.providerId.startsWith("github") ? "github-user" : "integration-user",
     person: LOCAL_PERSON,
@@ -969,10 +973,10 @@ export async function assertIntegrationJobCredential(
 
 const MAX_INTEGRATION_RESPONSE_BYTES = 8 * 1024 * 1024
 
-/** The repository owner an action works for, when the request's address names none. */
-function operationOwner({ operation }: { operation?: RequestOperation }): string | undefined {
+/** The repository an action works for, when the request's address names none. */
+function operationRepository({ operation }: { operation?: RequestOperation }): string | undefined {
   const repository = operation?.input.repoFullName
-  return typeof repository === "string" ? repository.split("/")[0] || undefined : undefined
+  return typeof repository === "string" && repository ? repository : undefined
 }
 
 /** A refusal made here, as the answer a plugin written against GitHub understands. */
@@ -986,6 +990,7 @@ function refusedAnswer<T>(error: unknown): {
   return { status: answer.status, headers: answer.headers, data: { message: answer.message } as T }
 }
 
+/** Undefined when GitHub's refusal calls for the same request with another token. */
 async function defaultAuthenticatedRequest<T>(
   pluginId: string,
   connectorAccountId: string,
@@ -1003,8 +1008,10 @@ async function defaultAuthenticatedRequest<T>(
     onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
     released?: () => Promise<boolean>
-  } = {}
-): Promise<{ status: number; headers: Record<string, string>; data: T }> {
+    /** What was tried for the request already. */
+    resend: GithubResend
+  }
+): Promise<{ status: number; headers: Record<string, string>; data: T } | undefined> {
   const credentialContext = init.hostBound
     ? init.credentialContext
     : restrictPluginCredentialContext(
@@ -1083,13 +1090,10 @@ async function defaultAuthenticatedRequest<T>(
       throw new Error(message)
     }
   }
-  // Connection identity is authoritative. Legacy built-in GitHub App accounts
-  // mint installation tokens; PAT, GitHub user OAuth, Lark/Google user OAuth,
-  // and unclassified legacy providers require personal admission. Operator
-  // SecretRefs use the separate MCP service path, never this personal fallback.
-  const personal = connection
-    ? connection.principalKind === "user"
-    : !(account.providerId === "github-app" && provider.pluginId === null)
+  // Connection identity is authoritative. User sign-ins and unclassified legacy
+  // providers require personal admission. Operator SecretRefs use the separate
+  // MCP service path, never this personal fallback.
+  const personal = !connection || connection.principalKind === "user"
   const pluginAccess = createPluginCredentialAccess(pluginId, async (ref) => {
     if (ref !== account.connectionId)
       throw new ConnectionUnavailableError("connection-binding-changed")
@@ -1138,14 +1142,22 @@ async function defaultAuthenticatedRequest<T>(
   }
   const headers = new Headers(init.headers)
   const requestAuth = strategy.requestAuth ?? { type: "bearer" as const }
-  // A connection with keys is a GitHub user's (ADR-0287).
+  // A connection with keys is GitHub's (ADR-0287).
   const keyed = connection?.keys ? connection : undefined
   if (keyed) await assertGithubNotPaused(keyed.id)
   const target =
     keyed &&
-    githubKeyTarget(
-      account,
-      githubRequestTarget(url.href, init, githubHostOfConnection(keyed), operationOwner(init))
+    resentGithubTarget(
+      githubKeyTarget(
+        account,
+        githubRequestTarget(
+          url.href,
+          init,
+          githubHostOfConnection(keyed),
+          operationRepository(init)
+        )
+      ),
+      init.resend
     )
   const credential = connection
     ? await (
@@ -1226,6 +1238,24 @@ async function defaultAuthenticatedRequest<T>(
     init.onRemoteWrite?.({ status: response.status })
     // Fence before parsing, and after body consumption: either may await the network.
     await assertStillAuthorized()
+    const accepted = response.headers.get(ACCEPTED_PERMISSIONS)
+    if (
+      target &&
+      (await shouldResendGithubRequest(
+        credential.accessToken,
+        target,
+        {
+          status: response.status,
+          headers: response.headers,
+          message: accepted
+            ? githubRefusalMessage(response.status, await response.clone().text())
+            : undefined,
+          accepted,
+        },
+        init.resend
+      ))
+    )
+      return undefined
     const responseHeaders = Object.fromEntries(response.headers.entries())
     // An upstream HTTP failure is authoritative even when its body cannot be parsed.
     // About one token, one repository or the person's quota, not the account.
@@ -1420,7 +1450,14 @@ async function authenticatedRequest<T>(
       init?.onRemoteWrite?.({ status: response.status })
       return response
     }
-    return defaultAuthenticatedRequest<T>(pluginId, connectorAccountId, input, boundInit)
+    const resend: GithubResend = {}
+    for (;;) {
+      const response = await defaultAuthenticatedRequest<T>(pluginId, connectorAccountId, input, {
+        ...boundInit,
+        resend,
+      })
+      if (response) return response
+    }
   }
   return runPersonalEgressOperation(source, send, false, released)
 }
@@ -2546,7 +2583,7 @@ export async function integrationApiBaseUrl(account: {
   providerId: string
   authSessionId: string
 }): Promise<string | undefined> {
-  if (account.providerId !== "github-app" && account.providerId !== "github-pat") return undefined
+  if (!isGithubProvider(account.providerId)) return undefined
   try {
     const { githubHostForSession } = await import("./github-auth")
     return (await githubHostForSession(account.authSessionId))?.apiBaseUrl

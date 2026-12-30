@@ -15,7 +15,6 @@ import { accountRow, connectionRow } from "./github-test-support"
 import { checkIntegrationAccountHealth } from "./providers"
 
 const mockRemoveSession = jest.fn()
-const mockJoinEndpoint = jest.fn()
 const mockCreateAccount = jest.fn()
 jest.mock("@/lib/plugin/api/auth-api", () => ({ getHostAuthSession: jest.fn() }))
 jest.mock("@/lib/plugin/api/integrations-api", () => ({ createIntegrationsAPI: jest.fn() }))
@@ -23,9 +22,6 @@ jest.mock("@/lib/plugin/auth/connections-api", () => ({ createAuthConnectionsAPI
 jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({
   ...jest.requireActual("@/lib/plugin/auth/auth-provider-registry"),
   getProvider: () => ({ removeSession: mockRemoveSession }),
-}))
-jest.mock("./github-app-endpoint", () => ({
-  joinGithubAppEndpoint: (...args: unknown[]) => mockJoinEndpoint(...args),
 }))
 jest.mock("./providers", () => ({ checkIntegrationAccountHealth: jest.fn() }))
 jest.mock("@/lib/db/integrations", () => ({
@@ -89,7 +85,6 @@ describe("connectIntegrationAccount", () => {
       label: "Acme",
       dedicatedAppConfirmed: true,
     })
-    expect(mockJoinEndpoint).toHaveBeenCalledWith(row)
     expect(checkIntegrationAccountHealth).toHaveBeenCalledWith("tracker-plugin", "new", {
       localAuthorization: LOCAL_PERSON_RUN,
     })

@@ -6,7 +6,10 @@ import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
 import type { IntegrationAccountLane } from "@/lib/integrations/account-groups"
-import { isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
+import {
+  GITHUB_PAT_PROVIDER_ID,
+  isUnverifiedGithubAccount,
+} from "@/lib/integrations/github-account"
 
 import { AccountBoard } from "./account-board"
 import { AccountEvents } from "./account-events"
@@ -49,7 +52,11 @@ export function AccountDetail({
   const definition = integrationEntryOf(entries, account)?.definition
   const paused = condition.kind === "paused"
   const check = actions.canCheck && !paused ? () => void actions.check() : undefined
-  const addToken = connection && (() => onConnect({ kind: "add-token", group }))
+  // An App has one key, which is replaced and never joined by another.
+  const addToken =
+    connection?.providerId === GITHUB_PAT_PROVIDER_ID
+      ? () => onConnect({ kind: "add-token", group })
+      : undefined
 
   function replaceToken(keyId: string) {
     const token = connection?.keys.find(({ id }) => id === keyId)

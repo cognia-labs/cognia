@@ -176,6 +176,7 @@ it("sends GitHub connections to the page that manages their tokens", () => {
   ): string | undefined => buildConnectionViews([row], projections, [], [], [], [])[0].managedAt
   expect(managedAt(github, [projection])).toBe("/integrations?account=a%2F1")
   expect(managedAt(github)).toBe("/integrations")
+  expect(managedAt({ ...github, providerId: "github-app" })).toBe("/integrations")
   expect(managedAt(connection, [projection])).toBeUndefined()
   // A plugin cannot claim it for a provider of its own.
   expect(managedAt({ ...github, ownerPluginId: "impostor" })).toBeUndefined()

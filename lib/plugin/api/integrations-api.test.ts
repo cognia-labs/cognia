@@ -12,7 +12,7 @@ import {
 } from "@/lib/integrations/registry"
 import * as botBinding from "./bot-integration-binding"
 import * as actionRunner from "@/lib/integrations/action-runner"
-import * as githubAuth from "@/lib/integrations/github-auth"
+import * as githubApp from "@/lib/integrations/github-app"
 import { setIntegrationAuthenticatedRequestExecutorForTesting } from "@/lib/integrations/action-runner"
 import {
   createIntegrationAccount,
@@ -57,9 +57,9 @@ jest.mock("@/lib/integrations/subscription-setup", () => ({
   __esModule: true,
   ...jest.requireActual("@/lib/integrations/subscription-setup"),
 }))
-jest.mock("@/lib/integrations/github-auth", () => ({
+jest.mock("@/lib/integrations/github-app", () => ({
   __esModule: true,
-  ...jest.requireActual("@/lib/integrations/github-auth"),
+  ...jest.requireActual("@/lib/integrations/github-app"),
 }))
 
 let outboundSettings: object = { agentPermissions: {} }
@@ -307,7 +307,7 @@ describe("ctx.integrations", () => {
   })
 
   it("subscribes a GitHub App's second account at the endpoint the App already reports to", async () => {
-    const key = jest.spyOn(githubAuth, "githubAppKey").mockResolvedValue("github.com/7")
+    const key = jest.spyOn(githubApp, "githubAppKey").mockResolvedValue("github.com/7")
     const api = createIntegrationsAPI("example-delivery", () => true)
     const subscribe = async (remoteAccountId: string) => {
       const { id } = await createIntegrationAccount("example-delivery", {
@@ -752,12 +752,9 @@ it("answers an App account's identity with its bot user, which an installation t
   jest
     .spyOn(botBinding, "resolveBotIntegrationBinding")
     .mockResolvedValue({ account, repository: "owner/repo" } as never)
-  const identity = jest.spyOn(githubAuth, "githubAppIdentity").mockResolvedValue({
-    slug: "cognia-bot",
-    login: "cognia-bot[bot]",
-    id: 77,
-    resolvedAt: 0,
-  })
+  const identity = jest
+    .spyOn(githubApp, "githubAppIdentity")
+    .mockResolvedValue({ login: "cognia-bot[bot]", id: 77 })
   const request = jest.fn()
   setIntegrationAuthenticatedRequestExecutorForTesting(request)
   const api = createIntegrationsAPI("bot", () => true)

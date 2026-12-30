@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { AccountList, type AccountListProps } from "./account-list"
 import type { IntegrationEntry } from "./integration-labels"
@@ -38,7 +38,7 @@ it("puts each account under its service, with the first thing to know about it",
     selectedId: "app",
     accounts: [
       { group: personWith(two), condition: { kind: "ok" } },
-      alone("app", { kind: "ok" }, { providerId: "github-app", label: "acme" }),
+      { group: appWith({ account: { id: "app" } }), condition: { kind: "ok" } },
       alone("old", { kind: "checking" }, { label: "typed" }),
       alone(
         "cal",

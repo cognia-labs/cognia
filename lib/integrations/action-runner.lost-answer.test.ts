@@ -4,14 +4,19 @@
 // the shipped GitHub Delivery plugin and a fetch-level fake GitHub.
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { claimIntegrationActionJob, createIntegrationAccount } from "@/lib/db/integrations"
+import { claimIntegrationActionJob } from "@/lib/db/integrations"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createGithubIssue, runGithubWriteback } from "@/lib/issues/github-writeback"
-import { __resetAuthRegistryForTesting, getSession } from "@/lib/plugin/auth/auth-provider-registry"
-import { loadBuiltinArtifactExports } from "@/lib/plugin/core/builtin-artifact-fixture"
+import { __resetAuthRegistryForTesting } from "@/lib/plugin/auth/auth-provider-registry"
+import { registerExternalServicesForPlugin } from "@/lib/plugin/bridge/external-services-bridge"
+import {
+  builtinArtifactManifest,
+  loadBuiltinArtifactExports,
+} from "@/lib/plugin/core/builtin-artifact-fixture"
 import type { PluginIntegrationDef } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { drainIntegrationActionJobs } from "./action-runner"
-import { registerGithubIntegrationAuthProviders } from "./github-auth"
+import { setGithubAccess } from "./github-access"
+import { connectScriptedApp, installGithubHost, scriptedGithubApp } from "./github-test-support"
 import { looksUpEarlierWrite } from "./github-write-lookup"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 
@@ -50,18 +55,17 @@ beforeEach(async () => {
   answers = []
   tokenStatus = 201
   readStatus = 200
+  const app = scriptedGithubApp({
+    42: { owner: "acme", permissions: { issues: "write", pull_requests: "write" } },
+  })
+  app.asApp = ({ url }) =>
+    tokenStatus !== 201 && url.endsWith("/access_tokens") ? { status: tokenStatus } : undefined
   const respond = ({ status, body, headers }: Answer) =>
     new Response(body, { status, headers: { "content-type": "application/json", ...headers } })
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input))
     const method = (init?.method ?? "GET").toUpperCase()
-    if (url.pathname.endsWith("/access_tokens"))
-      return respond(
-        json(
-          { token: "installation", expires_at: new Date(Date.now() + 3_600_000).toISOString() },
-          tokenStatus
-        )
-      )
+    if (url.pathname.startsWith("/app/")) return app.fetch(url, init)
     if (method === "GET")
       return respond(json(url.pathname === COMMENTS ? comments : [], readStatus))
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>
@@ -78,17 +82,7 @@ beforeEach(async () => {
     return respond(answer)
   }) as typeof globalThis.fetch
   global.fetch = fetch
-  const secrets = new Map<string, string>()
-  dispose = registerGithubIntegrationAuthProviders({
-    store: {
-      save: async (key, value) => void secrets.set(key, value),
-      load: async (key) => secrets.get(key) ?? null,
-      delete: async (key) => void secrets.delete(key),
-    },
-    fetch,
-    createAppJwt: async () => "app-jwt",
-    listAccountSessionIds: async () => [],
-  })
+  dispose = installGithubHost({ fetch }).dispose
   const plugin = await loadBuiltinArtifactExports("github-delivery")
   const definition = plugin.githubIntegration as PluginIntegrationDef
   registerIntegrationDefinitions({
@@ -101,18 +95,8 @@ beforeEach(async () => {
     resourceProviders: { github: plugin.listGithubResources as never },
     accountStatusProviders: { github: plugin.checkGithubHealth as never },
   })
-  const session = await getSession("github-app", [], {
-    createIfNone: true,
-    forceNewSession: true,
-    configuration: { appId: 1, installationId: 42, privateKey: "key", accountLabel: "acme" },
-  })
-  await createIntegrationAccount("github-delivery", {
-    integrationId: "github",
-    providerId: "github-app",
-    authSessionId: session!.id,
-    remoteAccountId: "42",
-    label: "acme",
-  })
+  registerExternalServicesForPlugin("github-delivery", builtinArtifactManifest("github-delivery"))
+  await setGithubAccess(await connectScriptedApp(app), "write")
 })
 
 afterEach(() => {
@@ -138,6 +122,7 @@ async function drainLater(): Promise<void> {
     .integrationActionJobs.where("status")
     .equals("retry_wait")
     .modify({ nextAttemptAt: new Date(0).toISOString() })
+  await getDb().authConnections.toCollection().modify({ pausedUntil: undefined })
   await drainIntegrationActionJobs()
 }
 

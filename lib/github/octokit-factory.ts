@@ -2,10 +2,7 @@
  * Octokit factory — single entry point for getting a request-ready Octokit
  * instance for a given repo.
  *
- * Routes between two credential strategies based on the repo's stored
- * `credentialMode`:
- *   - "app": uses `@octokit/auth-app` via {@link getInstallationToken} for
- *     auto-refreshing installation tokens.
+ * Routes between two credential strategies:
  *   - "pat": uses `@octokit/auth-token` with a token the caller holds.
  *   - "account": a connected account signs each request itself, through its
  *     own `fetch` (ADR-0287), so the client never holds a token.
@@ -19,7 +16,6 @@ import { Octokit } from "@octokit/core"
 import { retry } from "@octokit/plugin-retry"
 import { throttling } from "@octokit/plugin-throttling"
 import { createTokenAuth } from "@octokit/auth-token"
-import { getInstallationToken, type AppAuthConfig, type RefreshDeps } from "./auth-app"
 import { isGithubDotCom, type GithubHost } from "./host"
 
 const COGNIA_UA = "cognia-agent-team/1.0"
@@ -52,9 +48,7 @@ export function _e2eGithubBaseUrl(): string | undefined {
 export interface OctokitForRepoOptions {
   repoFullName: string
   /** Credential strategy. */
-  mode: "app" | "pat" | "account"
-  /** App credentials (when mode === "app"). */
-  app?: AppAuthConfig & { installationId: number }
+  mode: "pat" | "account"
   /** PAT (when mode === "pat"). */
   pat?: { token: string }
   /** The connected account's `fetch` (when mode === "account"). */
@@ -64,8 +58,6 @@ export interface OctokitForRepoOptions {
    * Surface via the audit log in production.
    */
   onWarning?: (msg: string) => void
-  /** For tests — see auth-app.RefreshDeps. */
-  refreshDeps?: RefreshDeps
   /**
    * Which GitHub deployment this repository lives on (ADR-0176).
    *
@@ -140,31 +132,11 @@ export async function getOctokitForRepo(opts: OctokitForRepoOptions): Promise<Co
       ...(baseUrl ? { baseUrl } : {}),
     })
   }
-  if (opts.mode === "pat") {
-    if (!opts.pat?.token) {
-      throw new Error(`PAT mode requires opts.pat.token (repo "${opts.repoFullName}")`)
-    }
-    return new ThrottledRetriedOctokit({
-      auth: opts.pat.token,
-      authStrategy: createTokenAuth,
-      userAgent: COGNIA_UA,
-      throttle: _throttleHandlers(opts.onWarning),
-      ...(baseUrl ? { baseUrl } : {}),
-    })
+  if (!opts.pat?.token) {
+    throw new Error(`PAT mode requires opts.pat.token (repo "${opts.repoFullName}")`)
   }
-
-  if (!opts.app) {
-    throw new Error(
-      `App mode requires opts.app with appId, privateKey, installationId (repo "${opts.repoFullName}")`
-    )
-  }
-  const token = await getInstallationToken(
-    { appId: opts.app.appId, privateKey: opts.app.privateKey },
-    opts.app.installationId,
-    opts.refreshDeps
-  )
   return new ThrottledRetriedOctokit({
-    auth: token,
+    auth: opts.pat.token,
     authStrategy: createTokenAuth,
     userAgent: COGNIA_UA,
     throttle: _throttleHandlers(opts.onWarning),

@@ -1,3 +1,4 @@
+import { GithubPausedError } from "@/lib/github/rate-limit"
 import type { GithubDeliveryCatchUp, IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
   reconcileGithubAppDeliveries,
@@ -270,6 +271,20 @@ describe("reconcileGithubAppDeliveries", () => {
     const resumed = await pass()
     expect(app.posts).toEqual(["1", "1"])
     expect(resumed.pausedUntil).toBeUndefined()
+  })
+
+  it("asks nothing before a wait is over that another request was told about", async () => {
+    const { app, deps, pass } = setup()
+    app.add("event", 503)
+    const { request } = deps
+    deps.request = async () => {
+      throw new GithubPausedError(START + HOUR, START)
+    }
+    expect((await pass()).pausedUntil).toBe(new Date(START + HOUR).toISOString())
+    deps.request = request
+    await pass(HOUR)
+    expect(app.pages).toEqual([])
+    expect((await pass()).pausedUntil).toBeUndefined()
   })
 
   it("keeps one record per App on each of its accounts, and nothing on their health", async () => {

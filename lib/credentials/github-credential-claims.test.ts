@@ -4,7 +4,6 @@ import { saveSettings } from "@/lib/db/settings"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { accountRow } from "@/lib/integrations/github-test-support"
 import {
-  claimGithubCredential,
   githubCredentialsInUse,
   publishGithubCredentialClaims,
   readGithubCredentialClaims,
@@ -48,17 +47,10 @@ it("counts the accounts' credentials and the backup's, and no other service's", 
   expect([...(await githubCredentialsInUse())].sort()).toEqual(["app:s2", "pat:s1", "pat:s9"])
 })
 
-it("says what the profile uses, and adds a name before its credential is stored", async () => {
+it("says what the profile uses, once it was opened", async () => {
   expect(await mine()).toBeUndefined()
   await publishGithubCredentialClaims(store)
   expect(await mine()).toEqual(["app:s2", "pat:s1"])
-  await claimGithubCredential(store, "pat:new")
-  expect(await mine()).toEqual(["app:s2", "pat:new", "pat:s1"])
-})
-
-it("claims what is in use too when the profile had not said anything yet", async () => {
-  await claimGithubCredential(store, "pat:new")
-  expect(await mine()).toEqual(["app:s2", "pat:new", "pat:s1"])
 })
 
 it("refuses to read a claim it cannot understand as an empty one", async () => {
@@ -69,6 +61,5 @@ it("refuses to read a claim it cannot understand as an empty one", async () => {
 it("writes nothing where the secret store is not shared between profiles", async () => {
   mockDesktop = false
   await publishGithubCredentialClaims(store)
-  await claimGithubCredential(store, "pat:new")
   expect(secrets.size).toBe(0)
 })

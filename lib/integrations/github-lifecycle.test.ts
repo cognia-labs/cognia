@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 
+import { getDb } from "@/lib/db/schema"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
   createIntegrationAccount,
@@ -10,8 +11,14 @@ import {
   updateIntegrationSubscription,
 } from "@/lib/db/integrations"
 import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import { forgetGithubInstallation } from "./github-app-tokens"
 import { reconcileGithubLifecycle } from "./github-lifecycle"
 import { subscriptionBlock } from "./subscription-state"
+
+jest.mock("./github-app-tokens", () => ({
+  ...jest.requireActual("./github-app-tokens"),
+  forgetGithubInstallation: jest.fn(),
+}))
 
 describe("reconcileGithubLifecycle", () => {
   const restoreDb = setupDbTestFixture({ seeded: false })
@@ -200,6 +207,62 @@ describe("reconcileGithubLifecycle", () => {
     const account = await getIntegrationAccount("github-delivery", id)
     expect(account).toMatchObject({ health: "healthy" })
     expect(account?.status?.code).toBeUndefined()
+  })
+
+  it("does not make up for a key GitHub refused", async () => {
+    const { id } = await fixture()
+    const refused = {
+      health: "revoked" as const,
+      code: "token-refused",
+      checkedAt: "2026-08-09T00:00:00.000Z",
+      recoveryAction: "reconnect" as const,
+    }
+    await updateIntegrationAccount("github-delivery", id, { health: "revoked", status: refused })
+    await apply(
+      id,
+      [
+        "installation.new_permissions_accepted",
+        { installation: { permissions: { issues: "write" } } },
+      ],
+      ["installation.unsuspend"]
+    )
+    expect(await getIntegrationAccount("github-delivery", id)).toMatchObject({
+      health: "revoked",
+      status: { ...refused, grantedPermissions: ["issues:write"] },
+    })
+  })
+
+  it("counts a permission above the one it needs", async () => {
+    const account = await fixture()
+    await updateIntegrationAccount("github-delivery", account.id, {
+      status: {
+        health: "healthy",
+        checkedAt: "2026-08-09T00:00:00.000Z",
+        requiredPermissions: ["contents:read", "issues:write"],
+      },
+    })
+    await reconcileGithubLifecycle(
+      event(account.id, "installation.new_permissions_accepted", {
+        installation: { permissions: { contents: "write", issues: "write" } },
+      })
+    )
+    expect(await getIntegrationAccount("github-delivery", account.id)).toMatchObject({
+      health: "healthy",
+    })
+  })
+
+  it("drops the tokens at hand when the installation changed, and only then", async () => {
+    const { id } = await fixture()
+    await getDb().integrationAccounts.update(id, { connectionId: "c1" })
+    jest.mocked(forgetGithubInstallation).mockClear()
+    await reconcileGithubLifecycle(event(id, "issues.opened"))
+    expect(forgetGithubInstallation).not.toHaveBeenCalled()
+    for (const [type, payload] of [
+      ["installation.suspend", {}],
+      ["installation_repositories.added", added],
+    ] as const)
+      await reconcileGithubLifecycle(event(id, type, payload))
+    expect(jest.mocked(forgetGithubInstallation).mock.calls).toEqual([["c1"], ["c1"]])
   })
 
   it("keeps the installation when a user only revokes their sign-in through the App", async () => {

@@ -13,12 +13,15 @@ jest.mock("@/lib/github/workspace", () => ({
   commitAndPush: jest.fn(),
   removeWorkspace: jest.fn(),
 }))
-jest.mock("./github-request", () => ({ openGithubCredential: jest.fn() }))
+jest.mock("./github-request", () => ({
+  ...jest.requireActual<typeof import("./github-request")>("./github-request"),
+  openGithubCredential: jest.fn(),
+}))
 
 import { executeAgent } from "@/lib/ai/agent/agent-executor"
 import { getIntegrationAccount, getIntegrationActionJob } from "@/lib/db/integrations"
 import { cloneToWorkspace, commitAndPush, removeWorkspace } from "@/lib/github/workspace"
-import { openGithubCredential } from "./github-request"
+import { githubGitTarget, openGithubCredential } from "./github-request"
 import type { IntegrationActionHandlerContext } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { runGithubIssueLoop, type GithubIssueLoopDependencies } from "./github-issue-loop"
 
@@ -137,8 +140,8 @@ describe("runGithubIssueLoop", () => {
     )
     expect(getIntegrationAccount).toHaveBeenCalledWith("github-delivery", "account-1")
     expect(jest.mocked(openGithubCredential).mock.calls).toEqual([
-      [account, { owner: "o", access: "read" }, authority],
-      [account, { owner: "o", access: "write" }, authority],
+      [account, githubGitTarget("o/r", "read"), authority],
+      [account, githubGitTarget("o/r", "write"), authority],
     ])
     expect(cloneToWorkspace).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -195,10 +198,11 @@ describe("runGithubIssueLoop", () => {
       "https://ghe.acme.io/api/v3/repos/o/r/pulls",
       expect.objectContaining({ method: "POST" })
     )
-    expect(deps.resolveCredential).toHaveBeenCalledWith("github-delivery", "account-1", {
-      owner: "o",
-      access: "read",
-    })
+    expect(deps.resolveCredential).toHaveBeenCalledWith(
+      "github-delivery",
+      "account-1",
+      githubGitTarget("o/r", "read")
+    )
     expect(deps.clone).toHaveBeenCalledWith(
       expect.objectContaining({ hostUrl: "https://ghe.acme.io" })
     )
@@ -212,10 +216,11 @@ describe("runGithubIssueLoop", () => {
       "https://api.github.com/repos/o/r/issues/7",
       expect.anything()
     )
-    expect(deps.resolveCredential).toHaveBeenCalledWith("github-delivery", "account-1", {
-      owner: "o",
-      access: "write",
-    })
+    expect(deps.resolveCredential).toHaveBeenCalledWith(
+      "github-delivery",
+      "account-1",
+      githubGitTarget("o/r", "write")
+    )
   })
 
   it("keeps same-named repositories on two servers apart from read to checkpoint", async () => {

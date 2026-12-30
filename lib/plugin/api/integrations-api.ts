@@ -38,7 +38,7 @@ import {
 } from "@/lib/integrations/action-runner"
 import { publishIntegrationEvent } from "@/lib/integrations/events"
 import { joinGithubAppEndpoint } from "@/lib/integrations/github-app-endpoint"
-import { githubAppIdentity } from "@/lib/integrations/github-auth"
+import { githubAppIdentity } from "@/lib/integrations/github-app"
 import { getRegisteredIntegration, listRegisteredIntegrations } from "@/lib/integrations/registry"
 import {
   checkIntegrationAccountHealth,

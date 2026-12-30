@@ -20,9 +20,9 @@
     "localListener": "Local listener",
     "selectInstallation": "Select an installation",
     "statusMessages": {
-      "installationRevoked": "The GitHub App installation was revoked.",
-      "installationSuspended": "The GitHub App installation is suspended.",
-      "permissionsMissing": "The GitHub App installation is missing required permissions."
+      "installationRevoked": "The GitHub App was uninstalled. Install it again, connect it as a new account, then remove this one.",
+      "installationSuspended": "The GitHub App installation is suspended. Check again once it is active on GitHub.",
+      "permissionsMissing": "The GitHub App installation is missing required permissions. Approve them on GitHub, then check again."
     },
     "webhookLocalOnly": "The webhook listener only accepts connections from this device. To receive events, expose it through a tunnel or reverse proxy (for example cloudflared) and enter that public https URL with Change webhook.",
     "removal": {
@@ -195,7 +195,6 @@
     "audioReceive": "Listening to a meeting as it happens is not supported."
   },
   "errors": {
-    "installationDiscovery": "Couldn't discover GitHub App installations.",
     "projectionRequired": "Select an Inbox view.",
     "publicUrlInvalid": "The public webhook URL must be an https address on a public host, not localhost or a private network.",
     "resourceDiscovery": "Couldn't discover resources.",
@@ -437,6 +436,7 @@
     "checking": "Being checked",
     "unclear": "Not confirmed",
     "tokensRefused": "{count, plural, one {# token refused} other {# tokens refused}}",
+    "keyRefused": "Private key refused",
     "signedOut": "Sign in again",
     "noToken": "No tokens",
     "waiting": "Waiting for GitHub",
@@ -451,14 +451,24 @@
       "stopped": "{uses} stopped. Cognia no longer sends this token. Work goes on once you replace it.",
       "idle": "Cognia no longer sends this token. Replace it to go on using it."
     },
+    "keyRefused": {
+      "title": "The App’s private key was refused",
+      "stopped": "{uses} stopped. Cognia no longer signs in with this key. Work goes on once you replace it.",
+      "idle": "Cognia no longer signs in with this key. Replace it to go on using the App."
+    },
     "signInAgain": {
       "title": "Sign in to “{account}” again",
       "body": "GitHub does not accept its stored token, which may have expired or been revoked. After you sign in, its subscriptions, webhook and Bots go on.",
+      "bodyApp": "Its private key is missing on this device or cannot be read. Once you give the App a key again, its subscriptions, webhook and Bots go on.",
       "action": "Sign in"
     },
     "checking": {
       "title": "Checking which GitHub user this account belongs to",
       "body": "It comes from an earlier version and only has a typed name. Its token is sent to GitHub once, and nothing uses the account until then."
+    },
+    "moving": {
+      "title": "This account is being moved",
+      "body": "It comes from an earlier version. Its private key moves to its connection as soon as the plugin runs, and nothing uses the account until then."
     },
     "unclear": {
       "title": "It is not known who this account belongs to",
@@ -471,7 +481,8 @@
     },
     "waiting": {
       "title": "GitHub asked to wait until {time}",
-      "body": "All tokens of one user share one limit. Cognia sends nothing for this account before then and goes on by itself."
+      "body": "All tokens of one user share one limit. Cognia sends nothing for this account before then and goes on by itself.",
+      "bodyApp": "Cognia sends nothing for this account before then and goes on by itself."
     },
     "paused": {
       "title": "This account is paused",
@@ -524,6 +535,7 @@
     "noExpiry": "Does not expire",
     "refusedAt": "Refused by GitHub · {time}",
     "refused": "The service no longer accepts it",
+    "keyMissing": "No usable private key",
     "checking": "Asking GitHub…",
     "waitingForCheck": "Waiting to be checked",
     "held": "On hold",
@@ -534,6 +546,7 @@
       "writesOwner": "Repositories of {owner} only",
       "writesUnstated": "Not stated; GitHub decides each time",
       "lastSync": "Last sync",
+      "appId": "App ID",
       "scope": "Covers",
       "installation": "Repositories chosen in the installation",
       "keyStaysHere": "The private key stays on this device; plugins cannot see it."
@@ -550,6 +563,7 @@
     },
     "check": "Check again",
     "replace": "Replace token",
+    "replaceKey": "Replace private key",
     "remove": "Remove",
     "removal": {
       "stops": "{uses} will stop once you remove it. The token is not revoked on GitHub.",
@@ -561,6 +575,7 @@
       "valid": "{count, plural, =1 {The token works} other {All # tokens work}}",
       "accountOk": "The account works",
       "refused": "GitHub refused this token. Cognia stopped using it.",
+      "keyRefused": "GitHub refused this private key. Cognia stopped using it.",
       "removed": "The token was removed from this device",
       "failed": "That did not work. Try again.",
       "offline": "GitHub could not be reached, so nothing was checked.",
@@ -580,7 +595,7 @@
     },
     "repositories": "{first} and {rest, plural, one {# more repository} other {# more repositories}}",
     "anyRepository": "Every subscribed repository",
-    "stopped": "Stopped until you replace the token",
+    "stopped": "Stopped until you fix it",
     "held": "Waiting to go on",
     "none": "Nothing uses it yet. Bots, workflows and syncs appear here once they do."
   },
@@ -665,12 +680,30 @@
       "accept": "Yes, as {login}",
       "decline": "No, use another token"
     },
+    "githubApp": {
+      "replaceTitle": "Replace the private key of {account}",
+      "newKey": "New private key",
+      "keyHint": "Paste the whole .pem file that GitHub downloaded. It stays on this device.",
+      "errors": {
+        "malformed": "This is not an RSA private key. Paste the whole .pem file, including its BEGIN and END lines.",
+        "refused": "GitHub does not accept this key for this App. The App ID may be wrong, or the key was deleted on GitHub. Nothing was saved.",
+        "clock": "The clock of this device is too far off for GitHub. Set it and try again.",
+        "notInstalled": "The App is not installed there any more. Nothing was saved.",
+        "blocked": "GitHub refused the request. The App may be suspended, or an organization limits the addresses it accepts. Nothing was saved.",
+        "offline": "GitHub could not be reached, so nothing was checked. The key is still in the field. Try again when you are online.",
+        "unexpected": "GitHub gave no clear answer. Nothing was saved. Try again later.",
+        "failed": "The account was not connected. Try again.",
+        "noInstallations": "The App is not installed anywhere yet. Install it on GitHub first, then look again."
+      }
+    },
     "done": {
       "connected": "Connected",
       "tokenAdded": "The token was added to this account",
       "tokenReplaced": "The new token is in place, and the old one was deleted from this device",
+      "keyReplaced": "The new private key is in place, and the old one was deleted from this device",
       "covers": "Can write to repositories of {owner}",
       "coversAll": "Reaches every repository you can",
+      "coversInstallation": "Reaches the repositories chosen in the installation",
       "writeLater": "Allow it in the account when you need it",
       "restored": "Restored. Its subscriptions, webhook and Bots go on"
     },

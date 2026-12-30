@@ -66,7 +66,7 @@ export function AccountPermissions({ group, entries, canChange }: AccountPermiss
       key={key}
       rows={rows}
       account={group.account.label}
-      isPerson={!!group.connection}
+      isGithub={!!group.connection}
       entry={integrationEntryOf(entries, rows[0])}
       named={owners.size > 1}
       canChange={canChange}
@@ -77,15 +77,15 @@ export function AccountPermissions({ group, entries, canChange }: AccountPermiss
 function PluginPermissions({
   rows,
   account,
-  isPerson,
+  isGithub,
   entry,
   named,
   canChange,
 }: {
   rows: IntegrationAccountRow[]
   account: string
-  /** The account is a GitHub person, whose access is decided here. */
-  isPerson: boolean
+  /** A GitHub person or App, whose access is decided here. */
+  isGithub: boolean
   entry: IntegrationEntry | undefined
   named: boolean
   canChange: boolean
@@ -95,15 +95,15 @@ function PluginPermissions({
   const heading = useId()
   const [asked, setAsked] = useState<"write" | "full">()
   const [busy, setBusy] = useState(false)
-  // The rows are the same person's, so the widest decision is what may happen.
+  // The rows are the same account, so the widest decision is what may happen.
   const access = useLiveQuery(async () => {
-    if (!isPerson) return undefined
+    if (!isGithub) return undefined
     const levels = await Promise.all(rows.map((row) => readGithubAccess(row)))
     return levels.reduce<GithubAccess | undefined>(
       (widest, level) => (LEVELS.indexOf(level) > LEVELS.indexOf(widest) ? level : widest),
       undefined
     )
-  }, [rows, isPerson])
+  }, [rows, isGithub])
   const plugin = pluginDisplayName(rows[0].pluginId)
   const definition = entry?.definition
   const connects = definition?.authStrategies.find(({ type }) => type === "connection")
@@ -116,7 +116,7 @@ function PluginPermissions({
     }
   }, [rows, connects, definition])
   if (!definition)
-    return isPerson ? (
+    return isGithub ? (
       <Section id={heading} title={t("title")}>
         <p className="text-[13px] text-muted-foreground">{t("unavailable", { plugin })}</p>
       </Section>
@@ -161,7 +161,7 @@ function PluginPermissions({
   const has = (risk: Risk) => LEVELS.indexOf(access) >= LEVELS.indexOf(LEVEL_OF[risk])
 
   function control(risk: Risk): React.ReactNode {
-    if (isPerson) {
+    if (isGithub) {
       const on = has(risk)
       const below = BELOW[risk]
       return (

@@ -16,7 +16,12 @@ import type {
   IntegrationAccountGroup,
   IntegrationAccountLane,
 } from "@/lib/integrations/account-groups"
-import { GITHUB_PLUGIN_ID, isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
+import {
+  GITHUB_APP_PROVIDER_ID,
+  GITHUB_PLUGIN_ID,
+  isUnverifiedGithubAccount,
+} from "@/lib/integrations/github-account"
+import { missingGithubPermissions } from "@/lib/integrations/github-app-permissions"
 import { cn } from "@/lib/utils"
 
 import type { ShownCondition } from "./account-condition"
@@ -69,6 +74,7 @@ export function AccountNotices({
   const text = useTokenText()
   const format = useFormatter()
   const { account, connection } = group
+  const isApp = account.providerId === GITHUB_APP_PROVIDER_ID
 
   switch (condition.kind) {
     case "removing":
@@ -90,8 +96,12 @@ export function AccountNotices({
       )
     case "checking":
       return (
-        <Notice tone="info" icon={FingerprintIcon} title={t("notice.checking.title")}>
-          {t("notice.checking.body")}
+        <Notice
+          tone="info"
+          icon={FingerprintIcon}
+          title={t(isApp ? "notice.moving.title" : "notice.checking.title")}
+        >
+          {t(isApp ? "notice.moving.body" : "notice.checking.body")}
         </Notice>
       )
     case "unclear":
@@ -127,7 +137,7 @@ export function AccountNotices({
             time: format.dateTime(new Date(condition.until), { timeStyle: "short" }),
           })}
         >
-          {t("notice.waiting.body")}
+          {t(isApp ? "notice.waiting.bodyApp" : "notice.waiting.body")}
         </Notice>
       )
     case "refused":
@@ -143,22 +153,28 @@ export function AccountNotices({
                 tone="bad"
                 icon={UnplugIcon}
                 title={
-                  key.reach.kind === "all"
-                    ? t("notice.tokenRefused.titleAll")
-                    : t("notice.tokenRefused.title", {
-                        token: text.tokenName(key, connection.accountLabel),
-                      })
+                  isApp
+                    ? t("notice.keyRefused.title")
+                    : key.reach.kind === "all"
+                      ? t("notice.tokenRefused.titleAll")
+                      : t("notice.tokenRefused.title", {
+                          token: text.tokenName(key, connection.accountLabel),
+                        })
                 }
                 action={
                   onReplaceToken && {
-                    label: t("token.replace"),
+                    label: t(isApp ? "token.replaceKey" : "token.replace"),
                     onClick: () => onReplaceToken(lane.id),
                   }
                 }
               >
-                {stopped
-                  ? t("notice.tokenRefused.stopped", { uses: stopped })
-                  : t("notice.tokenRefused.idle")}
+                {isApp
+                  ? stopped
+                    ? t("notice.keyRefused.stopped", { uses: stopped })
+                    : t("notice.keyRefused.idle")
+                  : stopped
+                    ? t("notice.tokenRefused.stopped", { uses: stopped })
+                    : t("notice.tokenRefused.idle")}
               </Notice>
             )
           })
@@ -170,7 +186,7 @@ export function AccountNotices({
             title={t("notice.signInAgain.title", { account: account.label })}
             action={onSignIn && { label: t("notice.signInAgain.action"), onClick: onSignIn }}
           >
-            {t("notice.signInAgain.body")}
+            {t(isApp ? "notice.signInAgain.bodyApp" : "notice.signInAgain.body")}
           </Notice>
         )
       return (
@@ -209,7 +225,9 @@ export function AccountNotices({
 
   function missingPermissions(): React.ReactNode {
     const { requiredPermissions = [], grantedPermissions = [] } = account.status ?? {}
-    const missing = requiredPermissions.filter((name) => !grantedPermissions.includes(name))
+    const missing = isApp
+      ? missingGithubPermissions(requiredPermissions, grantedPermissions)
+      : requiredPermissions.filter((name) => !grantedPermissions.includes(name))
     if (!missing.length) return null
     return (
       <span className="block [overflow-wrap:anywhere]">

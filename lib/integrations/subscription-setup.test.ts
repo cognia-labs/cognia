@@ -7,7 +7,7 @@ import {
   listIntegrationSubscriptions,
 } from "@/lib/db/integrations"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
-import { githubAppKey } from "./github-auth"
+import { githubAppKey } from "./github-app"
 import { GithubRepoWebhookError, syncGithubRepoWebhook } from "./github-repo-webhook"
 import { rotateGithubWebhookSecret } from "./github-webhook"
 import { getRegisteredIntegration } from "./registry"
@@ -31,8 +31,8 @@ jest.mock("./github-repo-webhook", () => ({
   syncGithubRepoWebhook: jest.fn(),
 }))
 jest.mock("./github-webhook", () => ({ rotateGithubWebhookSecret: jest.fn() }))
-jest.mock("./github-auth", () => ({
-  ...jest.requireActual("./github-auth"),
+jest.mock("./github-app", () => ({
+  ...jest.requireActual("./github-app"),
   githubAppKey: jest.fn(),
 }))
 jest.mock("./registry", () => ({

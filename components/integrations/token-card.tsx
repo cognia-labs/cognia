@@ -25,6 +25,7 @@ import type {
   IntegrationAccountGroup,
   IntegrationAccountLane,
 } from "@/lib/integrations/account-groups"
+import { GITHUB_APP_PROVIDER_ID, githubAppIdOf } from "@/lib/integrations/github-account"
 import { cn } from "@/lib/utils"
 
 import { GithubIdenticon } from "./account-avatar"
@@ -67,14 +68,21 @@ export function TokenCard({
   const { key, state } = lane
   const only = key ? undefined : text.onlyCredential(group)
   const name = key ? text.tokenName(key, group.connection!.accountLabel) : only!.name
-  const tag = key && key.reach.kind !== "unknown" ? t(`token.tag.${key.reach.kind}`) : undefined
+  const tag =
+    key && key.format !== "app-key" && key.reach.kind !== "unknown"
+      ? t(`token.tag.${key.reach.kind}`)
+      : undefined
   const expiry = key && text.expiry(key)
   const status = asking
     ? t("token.checking")
     : state === "refused"
       ? key
         ? t("token.refusedAt", { time: text.ago(key.checkedAt) })
-        : t("token.refused")
+        : t(
+            group.account.providerId === GITHUB_APP_PROVIDER_ID
+              ? "token.keyMissing"
+              : "token.refused"
+          )
       : state === "checking"
         ? t("token.waitingForCheck")
         : state === "ok"
@@ -185,6 +193,7 @@ function TokenBody({
   const { account, connection } = group
   const { key, state } = lane
   const refused = state === "refused"
+  const isApp = account.providerId === GITHUB_APP_PROVIDER_ID
 
   if (removal === "asked" && actions)
     return (
@@ -199,39 +208,41 @@ function TokenBody({
       />
     )
 
-  const facts: [string, string][] = key
-    ? [
-        [t("facts.checked"), text.ago(key.checkedAt)],
-        [
-          t("facts.writes"),
-          key.reach.kind === "all"
-            ? t("facts.writesAll")
-            : key.reach.kind === "unknown"
-              ? t("facts.writesUnstated")
-              : t("facts.writesOwner", { owner: text.tokenName(key, connection!.accountLabel) }),
-        ],
-      ]
-    : [
-        ...(account.status?.checkedAt
-          ? [
-              [t("facts.checked"), text.ago(Date.parse(account.status.checkedAt))] as [
-                string,
-                string,
-              ],
-            ]
-          : []),
-        ...(account.status?.lastSyncAt
-          ? [
-              [t("facts.lastSync"), text.ago(Date.parse(account.status.lastSyncAt))] as [
-                string,
-                string,
-              ],
-            ]
-          : []),
-        ...(account.providerId === "github-app"
-          ? [[t("facts.scope"), t("facts.installation")] as [string, string]]
-          : []),
-      ]
+  const facts: [string, string][] =
+    key && !isApp
+      ? [
+          [t("facts.checked"), text.ago(key.checkedAt)],
+          [
+            t("facts.writes"),
+            key.reach.kind === "all"
+              ? t("facts.writesAll")
+              : key.reach.kind === "unknown"
+                ? t("facts.writesUnstated")
+                : t("facts.writesOwner", { owner: text.tokenName(key, connection!.accountLabel) }),
+          ],
+        ]
+      : [
+          ...(account.status?.checkedAt
+            ? [
+                [t("facts.checked"), text.ago(Date.parse(account.status.checkedAt))] as [
+                  string,
+                  string,
+                ],
+              ]
+            : []),
+          ...(account.status?.lastSyncAt
+            ? [
+                [t("facts.lastSync"), text.ago(Date.parse(account.status.lastSyncAt))] as [
+                  string,
+                  string,
+                ],
+              ]
+            : []),
+          ...(connection && isApp
+            ? [[t("facts.appId"), String(githubAppIdOf(connection))] as [string, string]]
+            : []),
+          ...(isApp ? [[t("facts.scope"), t("facts.installation")] as [string, string]] : []),
+        ]
 
   return (
     <div className="grid gap-3 border-t pt-2.5">
@@ -245,16 +256,14 @@ function TokenBody({
           ))}
         </dl>
       )}
-      {account.providerId === "github-app" && (
-        <p className="text-xs text-muted-foreground">{t("facts.keyStaysHere")}</p>
-      )}
+      {isApp && <p className="text-xs text-muted-foreground">{t("facts.keyStaysHere")}</p>}
       {actions && key?.reach.kind === "unknown" && !refused && (
         <OwnerQuestion onSave={actions.stateOwner} />
       )}
       {actions && key && (
         <div className="flex flex-wrap gap-1.5">
           <Button size="sm" variant={refused ? "default" : "outline"} onClick={actions.replace}>
-            {t("replace")}
+            {t(isApp ? "replaceKey" : "replace")}
           </Button>
           <Button
             size="sm"
@@ -266,16 +275,19 @@ function TokenBody({
             <RefreshCwIcon aria-hidden />
             {t("check")}
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="text-destructive hover:text-destructive"
-            // Back from the question, on the button that asked it.
-            autoFocus={removal === "declined"}
-            onClick={() => setRemoval("asked")}
-          >
-            {t("remove")}
-          </Button>
+          {/* An App has one key, so without it there is no account either. */}
+          {!isApp && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-destructive hover:text-destructive"
+              // Back from the question, on the button that asked it.
+              autoFocus={removal === "declined"}
+              onClick={() => setRemoval("asked")}
+            >
+              {t("remove")}
+            </Button>
+          )}
         </div>
       )}
     </div>

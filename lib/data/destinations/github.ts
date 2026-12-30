@@ -111,7 +111,7 @@ export async function verifyGithubBackupDestination(
     return { ok: false, error: "GitHub backup is not configured.", code: "not-configured" }
   const token =
     deps.token ??
-    (await getGithubBackupToken(config.credential, deps.credentialContext, config.owner))
+    (await getGithubBackupToken(config.credential, deps.credentialContext, config.repoFullName))
   if (!token) return { ok: false, error: "No GitHub token is available.", code: "no-token" }
   const http = await githubBackupHttp(
     config,
@@ -248,7 +248,7 @@ export async function uploadSnapshotToGithub(
     return { ok: false, code: "not-configured", error: "GitHub backup is not configured." }
   const token =
     deps.token ??
-    (await getGithubBackupToken(config.credential, deps.credentialContext, config.owner))
+    (await getGithubBackupToken(config.credential, deps.credentialContext, config.repoFullName))
   if (!token) return { ok: false, code: "no-token", error: "No GitHub token is available." }
   // `http` above reads this for every request it sends.
   deps = {

@@ -12,25 +12,32 @@ import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { GITHUB_DOT_COM, parseGithubHost, type GithubHost } from "@/lib/github/host"
 import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { readGithubAccess } from "./github-access"
 import {
   __resetGithubAccountUpgradeForTesting,
   onIntegrationPluginReady,
   recheckUnverifiedGithubAccount,
+  recheckUnverifiedGithubApp,
   signInToGithubAccount,
+  signInToGithubAppAccount,
+  unverifiedGithubAppAccount,
   upgradeGithubAccounts,
 } from "./github-account-upgrade"
+import { authenticatedGithubAppRequest, githubAppIdentity } from "./github-app"
 import { connectGithubToken } from "./github-connection"
 import { openGithubCredential } from "./github-request"
 import {
+  appKey,
   classic,
+  connectScriptedApp,
   fineGrained,
   githubUser,
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
+  scriptedGithubApp,
   uninstallGithubPlugin,
 } from "./github-test-support"
 
@@ -255,7 +262,6 @@ describe("the automatic check", () => {
     const dispose = registerGithubIntegrationAuthProviders({
       store: {
         load: async () => null,
-        save: async () => {},
         delete: async () => {},
         isPersistent: () => false,
       },
@@ -490,5 +496,218 @@ describe("a person", () => {
     expect(others).toEqual([])
     expect(connection.keys).toHaveLength(2)
     expect((await account(id)).connectionId).toBe(connection.id)
+  })
+})
+
+describe("an App account of an earlier version", () => {
+  let app: ReturnType<typeof scriptedGithubApp>
+  const appDeps = () => ({ fetch: app.fetch, now: () => clock })
+  beforeEach(() => {
+    app = scriptedGithubApp({
+      42: { owner: "acme", permissions: { contents: "write", issues: "write" } },
+      43: { owner: "beta" },
+    })
+    host.dispose()
+    host = installGithubHost(appDeps() as never)
+    installGithubPlugin()
+  })
+
+  async function earlierApp(
+    session: string,
+    { label = "acme", installationId = 42, ...patch }: Record<string, unknown> = {}
+  ) {
+    host.stored.set(
+      `app:${session}`,
+      JSON.stringify({
+        appId: 7,
+        installationId,
+        accountLabel: label,
+        // The version before took PKCS#8 alone, so that is what it stored.
+        privateKey: appKey(),
+        ...patch,
+      })
+    )
+    const { id } = await createIntegrationAccount("github-delivery", {
+      integrationId: "github",
+      providerId: "github-app",
+      authSessionId: session,
+      remoteAccountId: String(installationId),
+      label: String(label),
+    })
+    return id
+  }
+
+  it("moves to its connection without a word to GitHub, and works as before", async () => {
+    const identity = { slug: "helper", login: "helper[bot]", id: 77, resolvedAt: clock }
+    const id = await earlierApp("s1", { label: "Work", identity })
+    await updateBackupDestinationsSettings({
+      github: {
+        enabled: true,
+        repo: "acme/backup",
+        credential: { kind: "auth-session", providerId: "github-app", sessionId: "s1" },
+      },
+    })
+    await upgrade()
+    expect(app.appRequests).toEqual([])
+    const [connection, ...others] = await connections()
+    expect(others).toEqual([])
+    expect(connection).toMatchObject({
+      providerId: "github-app",
+      clientId: "github-app:7",
+      principalId: "42",
+      principalKind: "service",
+      keys: [{ status: "valid", format: "app-key" }],
+    })
+    const moved = await account(id)
+    expect(moved).toMatchObject({
+      connectionId: connection.id,
+      authSessionId: connection.id,
+      connectionKeyId: connection.keys![0].id,
+      remoteAccountId: "42",
+      label: "Work",
+      providerOwnerPluginId: null,
+    })
+    expect(await readGithubAccess(moved)).toBe("full")
+    expect((await getSettings()).backupDestinations?.github?.credential).toEqual({
+      kind: "auth-session",
+      providerId: "github-app",
+      sessionId: connection.id,
+    })
+    // A Bot goes on recognising its own comments.
+    await expect(githubAppIdentity(connection.id, appDeps())).resolves.toEqual({
+      login: "helper[bot]",
+      id: 77,
+    })
+    expect([...host.stored.keys()]).toEqual([])
+    // No person has to be there, and the token reaches one repository.
+    const { token } = await openGithubCredential(
+      moved,
+      { access: "read", owner: "acme", need: { repository: "acme/web", permissions: {} } },
+      {}
+    )
+    expect(app.issued).toMatchObject([{ token, repositories: ["web"] }])
+    expect(await account(id)).toMatchObject({ label: "Work", health: "healthy" })
+    expect((await connections())[0].accountLabel).toBe("acme")
+  })
+
+  it.each([
+    ["is gone", { privateKey: undefined }, true],
+    ["is none", { privateKey: "KEY" }, false],
+  ])("waits for a person when its key %s", async (_name, patch, gone) => {
+    const id = await earlierApp("s1", patch)
+    if (gone) host.stored.clear()
+    await upgrade()
+    await upgrade()
+    expect(await account(id)).toMatchObject({
+      health: "revoked",
+      status: { code: "token-refused", recoveryAction: "reconnect" },
+    })
+    expect(await connections()).toEqual([])
+    await expect(recheckUnverifiedGithubApp(id, appDeps())).resolves.toBe("refused")
+    expect(app.appRequests).toEqual([])
+  })
+
+  it("moves the others when one cannot be, and tries that one again", async () => {
+    const [first, second] = [
+      await earlierApp("s1"),
+      await earlierApp("s2", { label: "beta", installationId: 43 }),
+    ]
+    const manager = getConnectionManager()
+    const store = jest
+      .spyOn(manager, "connectKey")
+      .mockRejectedValueOnce(new Error("The secret store is locked"))
+    await upgrade()
+    store.mockRestore()
+    expect([await account(first), await account(second)].map((row) => !!row.connectionId)).toEqual([
+      false,
+      true,
+    ])
+    expect(await account(first)).not.toMatchObject({ health: "revoked" })
+    await upgrade()
+    expect((await account(first)).connectionId).toBeDefined()
+  })
+
+  it("does not put its key over one that came later", async () => {
+    // The connection stays with another plugin's account, say, when this one is gone.
+    const { id: gone } = await connectScriptedApp(app, { privateKey: appKey("newer") })
+    await getDb().integrationAccounts.delete(gone)
+    const id = await earlierApp("s1")
+    await upgrade()
+    const [connection, ...others] = await connections()
+    expect(others).toEqual([])
+    const { secret } = await getConnectionManager().openConnectionKey(
+      connection.id,
+      connection.keys![0].id
+    )
+    expect(secret.trim()).toBe(appKey("newer").trim())
+    expect((await account(id)).connectionId).toBe(connection.id)
+  })
+
+  it("does not make a refused key good again by bringing the same one", async () => {
+    const { id: gone, connectionId } = await connectScriptedApp(app)
+    app.asApp = () => ({ status: 401 })
+    await authenticatedGithubAppRequest(connectionId!, "/app/hook/config", {}, appDeps())
+    await getDb().integrationAccounts.delete(gone)
+    const asked = app.appRequests.length
+    const id = await earlierApp("s1")
+    await upgrade()
+    expect((await account(id)).connectionId).toBe(connectionId)
+    expect(await connections()).toMatchObject([
+      { status: "needs-reauth", keys: [{ status: "rejected" }] },
+    ])
+    expect(app.appRequests).toHaveLength(asked)
+  })
+
+  it("is not taken for another server's installation of the same number", async () => {
+    const [one, two] = ["https://one.example.com", "https://two.example.com"].map((url) =>
+      parseGithubHost(url)!
+    )
+    const find = (at: GithubHost) => unverifiedGithubAppAccount("github-delivery", "42", at)
+    const id = await earlierApp("s1", { privateKey: "KEY", hostUrl: one.webBaseUrl })
+    expect(await find(one)).toMatchObject({ id })
+    expect(await find(two)).toBeUndefined()
+    // Where it belongs went with its credential.
+    host.stored.clear()
+    expect(await find(two)).toBeUndefined()
+    expect(await find(GITHUB_DOT_COM)).toMatchObject({ id })
+  })
+
+  it("is asked about as soon as a person wants to know", async () => {
+    const id = await earlierApp("s1")
+    await expect(recheckUnverifiedGithubApp(id, appDeps())).resolves.toBe("valid")
+    expect(app.appRequests).toHaveLength(1)
+    expect(await account(id)).toMatchObject({
+      health: "healthy",
+      status: { grantedPermissions: ["contents:write", "issues:write", "metadata:read"] },
+    })
+  })
+
+  it("goes on with a key a person gives it, for the installation it was", async () => {
+    const id = await earlierApp("s1", { label: "Work", privateKey: "KEY" })
+    await upgrade()
+    expect(await unverifiedGithubAppAccount("github-delivery", "42", GITHUB_DOT_COM)).toMatchObject(
+      { id }
+    )
+    expect(
+      await unverifiedGithubAppAccount("github-delivery", "43", GITHUB_DOT_COM)
+    ).toBeUndefined()
+    const given = { appId: 7, host: GITHUB_DOT_COM, privateKey: appKey("app", "pkcs1") }
+    app.asApp = () => ({ status: 401, body: { message: "Bad credentials" } })
+    await expect(signInToGithubAppAccount(id, given, appDeps())).rejects.toMatchObject({
+      problem: "refused",
+    })
+    expect(await connections()).toEqual([])
+    expect(host.stored.has("app:s1")).toBe(true)
+    app.asApp = () => undefined
+    await expect(signInToGithubAppAccount(id, given, appDeps())).resolves.toMatchObject({
+      id,
+      label: "acme",
+      health: "healthy",
+    })
+    expect(await readGithubAccess(await account(id))).toBe("full")
+    expect(host.stored.size).toBe(0)
+    expect(
+      await unverifiedGithubAppAccount("github-delivery", "42", GITHUB_DOT_COM)
+    ).toBeUndefined()
   })
 })

@@ -5,10 +5,14 @@ import type {
 import {
   reportGithubInstallation,
   setSubscribedRepositoriesReachable,
+  unavailableGithubInstallation,
   type InstallationReport,
 } from "./github-installation-store"
+import { GITHUB_TOKEN_REFUSED } from "./github-account"
+import { githubPermissionList, missingGithubPermissions } from "./github-app-permissions"
+import { forgetGithubInstallation } from "./github-app-tokens"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
-import { reprojectIntegrationAccountsForPlugin } from "@/lib/db/integrations"
+import { getIntegrationAccount, reprojectIntegrationAccountsForPlugin } from "@/lib/db/integrations"
 
 function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined
@@ -28,20 +32,19 @@ function repositoryNames(payload: unknown, key: string): Set<string> {
 /** The permissions an event says the installation has, as `name:level`. */
 function grantedPermissions(payload: unknown): string[] | undefined {
   const permissions = field(field(payload, "installation"), "permissions")
-  if (!permissions || typeof permissions !== "object") return undefined
-  return Object.entries(permissions)
-    .flatMap(([name, level]) => (typeof level === "string" ? [`${name}:${level}`] : []))
-    .sort()
+  return permissions && typeof permissions === "object"
+    ? githubPermissionList(permissions as Record<string, unknown>)
+    : undefined
 }
 
 /** The account's status when the installation itself works: only permissions can be short. */
-function workingStatus(
+export function workingInstallationStatus(
   account: IntegrationAccountRow,
   checkedAt: string,
   granted = account.status?.grantedPermissions
 ): IntegrationAccountStatus {
   const required = account.status?.requiredPermissions ?? []
-  const missing = granted ? required.filter((permission) => !granted.includes(permission)) : []
+  const missing = granted ? missingGithubPermissions(required, granted) : []
   return {
     health: missing.length ? "degraded" : "healthy",
     ...(missing.length
@@ -59,6 +62,17 @@ function workingStatus(
   }
 }
 
+/** The same after an event, which says nothing about a key GitHub refused. */
+function statusAfterEvent(
+  account: IntegrationAccountRow,
+  checkedAt: string,
+  granted?: string[]
+): IntegrationAccountStatus {
+  return account.status?.code === GITHUB_TOKEN_REFUSED
+    ? { ...account.status, ...(granted ? { grantedPermissions: granted } : {}) }
+    : workingInstallationStatus(account, checkedAt, granted)
+}
+
 /** What an event says about the installation as a whole, if anything. */
 function installationReport(
   event: IntegrationEventEnvelope,
@@ -66,42 +80,19 @@ function installationReport(
 ): ((account: IntegrationAccountRow) => InstallationReport) | undefined {
   switch (event.eventType) {
     case "installation.deleted":
-      return (account) => ({
-        installation: "revoked",
-        status: {
-          ...account.status,
-          health: "revoked",
-          code: "installation_revoked",
-          message: "GitHub App installation access was revoked",
-          checkedAt,
-          recoveryAction: "reauthorize",
-        },
-      })
+      return (account) => unavailableGithubInstallation(account, "revoked", checkedAt)
     case "installation.suspend":
-      return (account) =>
-        account.installation === "revoked"
-          ? { installation: "revoked" }
-          : {
-              installation: "suspended",
-              status: {
-                ...account.status,
-                health: "degraded",
-                code: "installation_suspended",
-                message: "GitHub App installation is suspended",
-                checkedAt,
-                recoveryAction: "reconnect",
-              },
-            }
+      return (account) => unavailableGithubInstallation(account, "suspended", checkedAt)
     case "installation.unsuspend":
       // A removed installation never comes back under its id.
       return (account) =>
         account.installation === "revoked"
           ? { installation: "revoked" }
-          : { status: workingStatus(account, checkedAt) }
+          : { status: statusAfterEvent(account, checkedAt) }
     case "installation.new_permissions_accepted":
       return (account) => {
         const granted = grantedPermissions(event.payload)
-        if (!account.installation) return { status: workingStatus(account, checkedAt, granted) }
+        if (!account.installation) return { status: statusAfterEvent(account, checkedAt, granted) }
         return {
           installation: account.installation,
           ...(account.status && granted
@@ -125,6 +116,11 @@ function installationReport(
  */
 export async function reconcileGithubLifecycle(event: IntegrationEventEnvelope): Promise<void> {
   if (event.pluginId !== "github-delivery" || event.integrationId !== "github") return
+  if (/^installation(?:_repositories)?\./.test(event.eventType)) {
+    // The tokens at hand were made for what the installation was before.
+    const account = await getIntegrationAccount(event.pluginId, event.accountId)
+    if (account?.connectionId) forgetGithubInstallation(account.connectionId)
+  }
   const report = installationReport(event, new Date().toISOString())
   if (report) {
     await reportGithubInstallation(event.accountId, report)

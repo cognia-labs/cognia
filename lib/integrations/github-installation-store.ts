@@ -12,6 +12,39 @@ export type InstallationReport = Pick<IntegrationAccountRow, "installation"> & {
   status?: IntegrationAccountStatus
 }
 
+/** The installation was removed, or its owner suspended it. */
+export function unavailableGithubInstallation(
+  account: Pick<IntegrationAccountRow, "installation" | "status">,
+  state: NonNullable<IntegrationAccountRow["installation"]>,
+  checkedAt: string
+): InstallationReport {
+  if (state === "revoked")
+    return {
+      installation: "revoked",
+      status: {
+        ...account.status,
+        health: "revoked",
+        code: "installation_revoked",
+        message: "GitHub App installation access was revoked",
+        checkedAt,
+        recoveryAction: "reauthorize",
+      },
+    }
+  // A removed installation never comes back under its id.
+  if (account.installation === "revoked") return { installation: "revoked" }
+  return {
+    installation: "suspended",
+    status: {
+      ...account.status,
+      health: "degraded",
+      code: "installation_suspended",
+      message: "GitHub App installation is suspended",
+      checkedAt,
+      recoveryAction: "reconnect",
+    },
+  }
+}
+
 export async function reportGithubInstallation(
   accountId: string,
   report: (account: IntegrationAccountRow) => InstallationReport

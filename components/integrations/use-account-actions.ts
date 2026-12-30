@@ -6,16 +6,25 @@ import { toast } from "sonner"
 
 import type { AuthKeyReach } from "@/lib/db/auth-connections"
 import { updateIntegrationAccount } from "@/lib/db/integrations"
+import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { IntegrationAccountGroup } from "@/lib/integrations/account-groups"
-import { recheckUnverifiedGithubAccount } from "@/lib/integrations/github-account-upgrade"
+import {
+  recheckUnverifiedGithubAccount,
+  recheckUnverifiedGithubApp,
+} from "@/lib/integrations/github-account-upgrade"
+import { recheckGithubAppKey } from "@/lib/integrations/github-app"
+import { GithubAppError } from "@/lib/integrations/github-app-client"
 import {
   GithubTokenError,
   recheckGithubToken,
   removeGithubToken,
   stateGithubTokenReach,
 } from "@/lib/integrations/github-connection"
-import { isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
+import {
+  GITHUB_APP_PROVIDER_ID,
+  isUnverifiedGithubAccount,
+} from "@/lib/integrations/github-account"
 import { checkIntegrationAccountHealth } from "@/lib/integrations/providers"
 
 /** A click is one person's own request, and each check is one request to the service. */
@@ -27,14 +36,23 @@ export function useAccountActions(group: IntegrationAccountGroup) {
   const format = useFormatter()
   const [asking, setAsking] = useState<ReadonlySet<string>>(() => new Set())
   const { account, connection, rows } = group
+  const isApp = account.providerId === GITHUB_APP_PROVIDER_ID
 
   const explain = useCallback(
     (error: unknown) => {
-      if (!(error instanceof GithubTokenError)) return t("token.result.failed")
+      const until =
+        error instanceof GithubTokenError
+          ? error.detail.until
+          : error instanceof GithubAppError
+            ? error.until
+            : undefined
+      if (!(error instanceof GithubTokenError) && !(error instanceof GithubAppError))
+        return t("token.result.failed")
       if (error.problem === "offline") return t("token.result.offline")
-      if (error.problem === "paused" && error.detail.until)
+      if (error.problem === "clock") return t("connect.githubApp.errors.clock")
+      if (until)
         return t("token.result.paused", {
-          time: format.dateTime(new Date(error.detail.until), { timeStyle: "short" }),
+          time: format.dateTime(new Date(until), { timeStyle: "short" }),
         })
       return t("token.result.unclear")
     },
@@ -64,7 +82,17 @@ export function useAccountActions(group: IntegrationAccountGroup) {
     }
   }
 
+  function checkAppKey(ask: () => Promise<"valid" | "refused">, id: string) {
+    return during([id], async () => {
+      if ((await ask()) === "refused") return void toast.error(t("token.result.keyRefused"))
+      const { health } = (await getDb().integrationAccounts.get(account.id))!
+      // Anything else is said on the page, with what to do about it.
+      if (health === "healthy") toast.success(t("token.result.accountOk"))
+    })
+  }
+
   function checkTokens(ids: string[]) {
+    if (isApp) return checkAppKey(() => recheckGithubAppKey(connection!.id, ids[0]), ids[0])
     return during(ids, async () => {
       let refused = 0
       // One after the other: GitHub counts sign-ins that come at once against the person.
@@ -81,6 +109,7 @@ export function useAccountActions(group: IntegrationAccountGroup) {
         // A refused token is only sent again when a person asks for that one.
         connection.keys.filter(({ status }) => status === "valid").map(({ id }) => id)
       )
+    if (isApp) return checkAppKey(() => recheckUnverifiedGithubApp(account.id), group.id)
     return during([group.id], async () => {
       if (isUnverifiedGithubAccount(account)) {
         const answer = await recheckUnverifiedGithubAccount(account.id)

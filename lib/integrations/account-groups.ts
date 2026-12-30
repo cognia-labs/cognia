@@ -11,9 +11,11 @@ import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { ConnectionKeyUnavailable, selectConnectionKey } from "@/lib/plugin/auth/connection-keys"
 import type { IntegrationAccountUse } from "./account-consumers"
 import {
+  GITHUB_APP_PROVIDER_ID,
   GITHUB_CHECK_PAUSED,
-  GITHUB_PAT_PROVIDER_ID,
+  GITHUB_TOKEN_REFUSED,
   githubCheckPausedUntil,
+  isGithubProvider,
   isUnverifiedGithubAccount,
 } from "./github-account"
 
@@ -23,7 +25,7 @@ export interface IntegrationAccountGroup {
   /** The oldest row: it says how the account is named and how it is doing. */
   account: IntegrationAccountRow
   rows: IntegrationAccountRow[]
-  /** The GitHub person behind the rows, once GitHub confirmed who it is. */
+  /** The GitHub person or App installation behind the rows, once it is known. */
   connection?: AuthConnectionRow & { keys: AuthConnectionKey[] }
 }
 
@@ -31,7 +33,7 @@ const hasKeys = (
   row: AuthConnectionRow | undefined
 ): row is AuthConnectionRow & { keys: AuthConnectionKey[] } => !!row?.keys
 
-/** Groups the rows by person, in the order the accounts were added. */
+/** Groups the rows by connection, in the order the accounts were added. */
 export function groupIntegrationAccounts(
   accounts: readonly IntegrationAccountRow[],
   connections: readonly AuthConnectionRow[]
@@ -40,10 +42,9 @@ export function groupIntegrationAccounts(
   for (const account of [...accounts].sort(
     (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   )) {
-    const connection =
-      account.providerId === GITHUB_PAT_PROVIDER_ID
-        ? connections.find(({ id }) => id === account.connectionId)
-        : undefined
+    const connection = isGithubProvider(account.providerId)
+      ? connections.find(({ id }) => id === account.connectionId)
+      : undefined
     const key = connection?.id ?? account.id
     const group = groups.get(key)
     if (group) group.rows.push(account)
@@ -84,7 +85,10 @@ export function accountCondition(
 ): IntegrationAccountCondition {
   if (rows.every((row) => !row.enabled)) return { kind: "paused" }
   if (isUnverifiedGithubAccount(account)) {
-    if (account.health === "revoked") return { kind: "refused", count: 1 }
+    // What an earlier version said about an App is open until its key has moved.
+    const answered =
+      account.providerId !== GITHUB_APP_PROVIDER_ID || account.status?.code === GITHUB_TOKEN_REFUSED
+    if (account.health === "revoked" && answered) return { kind: "refused", count: 1 }
     const until = githubCheckPausedUntil(account)
     if (until > now) return { kind: "waiting", until }
     const { code } = account.status ?? {}
@@ -107,7 +111,7 @@ export function accountCondition(
 
 export interface IntegrationAccountLane {
   id: string
-  /** The token, for a confirmed GitHub person. */
+  /** The token of a confirmed GitHub person, or an App's private key. */
   key?: AuthConnectionKey
   state: "ok" | "refused" | "waiting" | "checking" | "off"
   uses: IntegrationAccountUse[]
@@ -165,7 +169,7 @@ export function accountLanes(
   now: number
 ): IntegrationAccountLane[] {
   const condition = accountCondition(group, now)
-  const { connection, rows } = group
+  const { account, connection, rows } = group
   const lane = (id: string, state: IntegrationAccountLane["state"], key?: AuthConnectionKey) => ({
     id,
     state,
@@ -180,7 +184,8 @@ export function accountLanes(
   const lanes = connection.keys.map((key) =>
     lane(
       key.id,
-      condition.kind === "paused"
+      // GitHub gives no token for an installation that is suspended or gone.
+      condition.kind === "paused" || account.installation
         ? "off"
         : key.status === "rejected"
           ? "refused"

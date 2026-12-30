@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type { AuthConnectionKey } from "@/lib/db/auth-connections"
 import type { IntegrationAccountLane } from "@/lib/integrations/account-groups"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import { TokenCard, TokenConsumers, type TokenCardProps } from "./token-card"
 
 const actions = {
@@ -20,7 +20,7 @@ const lane = (
 const show = (of: IntegrationAccountLane, props: Partial<TokenCardProps> = {}) =>
   render(
     <TokenCard
-      group={personWith([of.key!])}
+      group={personWith(of.key ? [of.key] : [])}
       lane={of}
       open
       onOpenChange={jest.fn()}
@@ -38,6 +38,33 @@ it("says what the token covers and where it may write", () => {
     "acmeOrganizationFine-grained token"
   )
   expect(screen.getByText("Repositories of acme only")).toBeInTheDocument()
+})
+
+it("says when an App of an earlier version has no key", () => {
+  const account = accountRow("a1", { providerId: "github-app", health: "revoked" })
+  const group = { id: "a1", account, rows: [account] }
+  show({ id: "a1", state: "refused", uses: [] }, { group })
+  expect(screen.getByRole("button", { expanded: true })).toHaveTextContent("No usable private key")
+})
+
+it("shows an App's key without a way to remove it alone", () => {
+  const group = appWith({
+    account: { status: { health: "healthy", checkedAt: "2026-12-01T00:00:00Z" } },
+  })
+  const key = group.connection!.keys[0]
+  const { unmount } = show(lane(key), { group })
+  expect(screen.getByRole("button", { expanded: true })).toHaveTextContent("GitHub App")
+  expect(screen.getByText("App ID").nextSibling).toHaveTextContent("7")
+  expect(screen.getByText("Repositories chosen in the installation")).toBeInTheDocument()
+  expect(screen.getByText(/^The private key stays on this device/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Replace private key" }))
+  expect(actions.replace).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }))
+  expect(actions.check).toHaveBeenCalledTimes(1)
+  unmount()
+  show(lane(key), { group, actions: undefined })
+  expect(screen.queryByRole("button", { name: "Replace private key" })).not.toBeInTheDocument()
 })
 
 it("keeps a closed card's buttons out of reach", () => {
@@ -123,6 +150,6 @@ describe("TokenConsumers", () => {
     const { rerender } = render(<TokenConsumers lane={{ id: "k1", state: "ok", uses: [] }} />)
     expect(screen.getByText(/^Nothing uses it yet/)).toBeInTheDocument()
     rerender(<TokenConsumers lane={{ id: "k1", state: "refused", uses: [bot] }} />)
-    expect(screen.getByRole("link")).toHaveTextContent("Stopped until you replace the token")
+    expect(screen.getByRole("link")).toHaveTextContent("Stopped until you fix it")
   })
 })

@@ -15,22 +15,6 @@ jest.mock("@/lib/db/settings", () => ({
     ),
 }))
 
-const providerSessions: Record<string, unknown[]> = {}
-const requestCredentials: Record<string, () => Promise<{ accessToken: string }>> = {}
-const resolveRequestCredential = jest.fn(async () => ({ accessToken: "installation-token" }))
-jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({
-  getProvider: (id: string) =>
-    providerSessions[id]
-      ? {
-          id,
-          pluginId: null,
-          getSessions: async () => providerSessions[id],
-          resolveRequestCredential:
-            requestCredentials[id] ?? (id === "github-app" ? resolveRequestCredential : undefined),
-        }
-      : undefined,
-}))
-
 const driveAuthState = { bound: false, secret: false }
 jest.mock("./google-oauth", () => ({
   resolveGoogleDriveConnection: async () => (driveAuthState.bound ? { id: "connection" } : null),
@@ -80,8 +64,6 @@ beforeEach(() => {
   driveAuthState.secret = false
   settingsState.current = {}
   saveSettingsMock.mockClear()
-  for (const key of Object.keys(providerSessions)) delete providerSessions[key]
-  for (const key of Object.keys(requestCredentials)) delete requestCredentials[key]
 })
 
 afterAll(() => __setBackupDestinationSecretStoreForTesting(null))
@@ -166,27 +148,6 @@ describe("github config + token", () => {
     expect(
       await getGithubBackupToken({ kind: "keyring" }, { localAuthorization: LOCAL_PERSON_RUN })
     ).toBeNull()
-  })
-
-  // A connected person's account is covered in lib/integrations/github-backup.test.ts.
-  it("reuses a GitHub App session", async () => {
-    providerSessions["github-app"] = [{ id: "s2", accessToken: "jwt", account: { id: "b" } }]
-    const credential = {
-      kind: "auth-session",
-      providerId: "github-app",
-      sessionId: "s2",
-    } as const
-    await expect(
-      getGithubBackupToken(credential, { localAuthorization: LOCAL_PERSON_RUN })
-    ).resolves.toBe("installation-token")
-    await expect(getGithubBackupToken(credential)).resolves.toBe("installation-token")
-    expect(resolveRequestCredential).toHaveBeenCalledWith("s2", {
-      connectorAccountId: "b",
-      origin: "https://api.github.com",
-    })
-    await expect(getGithubBackupToken({ ...credential, sessionId: "missing" })).resolves.toBeNull()
-    delete providerSessions["github-app"]
-    await expect(getGithubBackupToken(credential)).resolves.toBeNull()
   })
 })
 

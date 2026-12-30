@@ -5,7 +5,10 @@ import { useFormatter, useNow, useTranslations } from "next-intl"
 import type { AuthConnectionKey } from "@/lib/db/auth-connections"
 import type { IntegrationAccountLane } from "@/lib/integrations/account-groups"
 import type { IntegrationAccountUse } from "@/lib/integrations/account-consumers"
-import { isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
+import {
+  GITHUB_APP_PROVIDER_ID,
+  isUnverifiedGithubAccount,
+} from "@/lib/integrations/github-account"
 import type { IntegrationAccountGroup } from "@/lib/integrations/account-groups"
 import { pluginDisplayName } from "@/lib/selection/plugin-catalog"
 
@@ -21,6 +24,7 @@ export function useTokenText() {
 
   /** Whose repositories the token covers: the name the person knows it by. */
   function tokenName(key: AuthConnectionKey, login: string): string {
+    if (key.format === "app-key") return t("token.format.app")
     switch (key.reach.kind) {
       case "self":
         return login
@@ -38,7 +42,9 @@ export function useTokenText() {
       ? t("token.format.fineGrained")
       : format === "classic"
         ? t("token.format.classic")
-        : t("token.format.stored")
+        : format === "app-key"
+          ? t("token.format.appSummary")
+          : t("token.format.stored")
   }
 
   const day = (at: Date) => format.dateTime(at, { dateStyle: "medium" })
@@ -60,9 +66,8 @@ export function useTokenText() {
 
   /** The credential of an account that holds just one. */
   function onlyCredential({ account }: IntegrationAccountGroup): { name: string; about?: string } {
+    if (account.providerId === GITHUB_APP_PROVIDER_ID) return { name: t("token.format.app") }
     if (isUnverifiedGithubAccount(account)) return { name: t("token.format.stored") }
-    if (account.providerId === "github-app")
-      return { name: t("token.format.app"), about: t("token.format.appSummary") }
     if (account.connectionId)
       return { name: t("token.format.connection"), about: t("token.format.connectionSummary") }
     return { name: t("token.format.credential") }

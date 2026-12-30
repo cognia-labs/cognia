@@ -14,6 +14,15 @@ export interface ConnectionKeyTarget {
   access: "read" | "write"
   /** Among keys that fit equally well, take this one. */
   preferKeyId?: string
+  /** For a key that signs for its credentials: what the issued one has to cover. */
+  need?: ConnectionCredentialNeed
+}
+
+export interface ConnectionCredentialNeed {
+  /** `owner/name`. Absent: the request is about no single repository. */
+  repository?: string
+  /** Absent: not known, so everything the access level allows. */
+  permissions?: Readonly<Record<string, "read" | "write">>
 }
 
 export type ConnectionKeyRefusal =

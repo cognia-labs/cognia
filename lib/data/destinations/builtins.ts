@@ -42,7 +42,11 @@ function descriptor(
       if (id === "github") {
         const config = resolveGithubBackupConfig(settings.github)
         if (!config) return { state: "needs-setup", reasonKey: "github" }
-        return (await getGithubBackupToken(config.credential, credentialContext, config.owner))
+        return (await getGithubBackupToken(
+          config.credential,
+          credentialContext,
+          config.repoFullName
+        ))
           ? { state: "ready" }
           : { state: "needs-auth", reasonKey: "github" }
       }

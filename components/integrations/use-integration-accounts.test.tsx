@@ -28,7 +28,7 @@ beforeEach(async () => {
 })
 const own = tokenRow("k1", { kind: "self" })
 const connect = (...args: Parameters<typeof connectionRow>) =>
-  putAuthConnection({ ...connectionRow(...args), providerId: "github-pat", identityKey: args[0] })
+  putAuthConnection({ ...connectionRow(...args), identityKey: args[0] })
 
 it("says nothing about the accounts before they are read", async () => {
   const { result, rerender } = renderHook(({ rows }) => useIntegrationAccounts(rows), {
@@ -51,13 +51,25 @@ it("shows two stored accounts of one person as one, with their state", async () 
   })
 })
 
+it("shows a GitHub App with the state of its key", async () => {
+  const key = tokenRow("k1", { kind: "all" }, { format: "app-key", status: "rejected" })
+  await connect("c1", [key], { providerId: "github-app", clientId: "github-app:7" })
+  const rows = [accountRow("a", { providerId: "github-app", connectionId: "c1" })]
+  const { result } = renderHook(() => useIntegrationAccounts(rows))
+  await waitFor(() => expect(result.current).toHaveLength(1))
+  expect(result.current![0]).toMatchObject({
+    group: { connection: { id: "c1", keys: [{ id: "k1" }] } },
+    condition: { kind: "refused", count: 1 },
+  })
+})
+
 it("says an account is going away only when all of it is", async () => {
   await connect("c1", [own])
   mockRemoving = ["a"]
   const rows = [
     accountRow("a", { connectionId: "c1" }),
     accountRow("b", { connectionId: "c1" }),
-    accountRow("c", { providerId: "github-app" }),
+    accountRow("c", { providerId: "lark-user" }),
   ]
   const kinds = () => result.current?.map(({ condition }) => condition.kind)
   const { result, unmount } = renderHook(() => useIntegrationAccounts(rows))

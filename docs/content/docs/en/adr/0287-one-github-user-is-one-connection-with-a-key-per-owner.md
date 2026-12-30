@@ -1,11 +1,11 @@
 ---
 title: "0287 — One GitHub user is one connection, with a key for each owner"
-description: "A GitHub personal access token is verified before anything is stored, and the account is the GitHub user it belongs to. One connection may hold several tokens, each marked with the owner whose repositories it reaches; the Host picks one by repository owner. A token GitHub refuses is out of use until a person restores it, and a rate limit pauses every API request of that user."
+description: "A GitHub personal access token is verified before anything is stored, and the account is the GitHub user it belongs to. One connection may hold several tokens, each marked with the owner whose repositories it reaches; the Host picks one by repository owner. A token GitHub refuses is out of use until a person restores it, and a rate limit pauses every API request of that user. An installation of a GitHub App is a connection too: its private key stays with the Host, which exchanges it for a token that fits each request."
 ---
 
 # ADR 0287 — One GitHub user is one connection, with a key for each owner
 
-**Status:** Accepted. Personal access tokens first; GitHub App accounts follow in a second batch.
+**Status:** Accepted. Personal access tokens and GitHub App accounts are both on connections.
 **Date:** 2026-12-30
 **Amends:** [ADR-0246](./0246-a-business-plugin-reaches-a-service-through-a-granted-connection) (one credential lineage per identity; what `needs-reauth` ends)
 **Related:** [ADR-0026](./0026-plugin-extension-point-expansion) (integrations), [ADR-0176](./0176-every-clone-shares-one-object-cache) (GitHub Enterprise hosts), [ADR-0243](./0243-a-run-acts-for-someone-and-says-who) (acting identity)
@@ -40,13 +40,27 @@ ADR-0246 already verifies an identity before it stores a credential, but it keep
     - Accounts of the same user point at one connection that holds all their tokens, and are shown as one account. Their rows stay, so Bots, workflows, subscriptions and webhook addresses go on without being rewritten.
     - They keep the read and write access they had. Their fine-grained tokens have no stated owner and are used for any owner until the person states it.
 11. **Leftover secrets are shown, not deleted.** The desktop's secret store is shared by all local Cognia profiles. The Host lists the names of GitHub secrets that no profile uses, and a person clears them.
-12. **An App token fits its request.** In the second batch each exchange names the target repository and only the permissions the request needs, and tokens are cached by that.
+12. **An installation of a GitHub App is a connection.** Its identity is the deployment, the App and GitHub's installation number, and its only key is the App's private key. GitHub's own download format works as well as PKCS#8.
+    - The key signs for short-lived tokens and is never handed out itself. Without the Host's exchange there is no credential.
+    - It belongs to no person, so a run needs nobody's admission to use it. It is not a bot identity in the sense of ADR-0246 either, so no standing grant lets it write without a person.
+    - Before anything is stored, one published request for the installation confirms the key. Reading comes with the connection and writing is granted separately, as for a person.
+13. **An App token fits its request.** Each exchange names the repository and only the permissions the request needs, and a token is reused only for that.
+    - What the request needs follows from its address. An address the Host does not know gets everything the installation was granted, at the level of the request: read for a read.
+    - For another owner's repository, a read gets a token without any repository, which sees what is public. A write is refused before it is sent.
+    - When GitHub refuses the narrow exchange, the Host asks again what the installation has. After that a read may go out without naming the repository, which covers a renamed one. A write is refused.
+    - A 403 that names a missing permission the installation has widens that one request once. A read never becomes a write.
+    - While GitHub asks to wait, no new token is asked for. Git may go on with one that is already there.
+14. **A temporary token is replaced once, a key is not tried again.** A token that gets a 401 is exchanged for a new one, once for all requests that shared it. When the new one is refused too, the key is out of use as in decision 5. GitHub's refusal of the key itself counts at once. When GitHub says that the time is wrong, the Host corrects it with GitHub's clock and refuses nothing. If that clock cannot be read, the Host signs in at most once a minute.
+15. **The key belongs to the App.** A key refused for one installation is refused for every installation here that has the same one, and a new key serves all of them.
+16. **Earlier App accounts move without a question to GitHub.** They always said which installation they are. They keep their name, their access, their webhook, the backup that uses them and the bot user they write as. An account whose key is missing or unreadable waits for a person. A key that GitHub had refused is not made good again by the move.
+17. **The Host checks the installation, not the plugin.** One published request says whether it exists, is suspended and lacks a permission the integration asks for. Each hour of use brings the same answer, which also ends a suspension whose event never arrived. A suspended installation keeps its queued work; a removed one does not come back.
 
 ## Considered options
 
 - **Repair the old session store.** Smaller at first, but identity, refusal and revision rules would exist twice.
 - **One connection per token.** It keeps one credential per identity by giving up the identity: the same person would again be several accounts, and rate limits could not be shared.
 - **Merge the rows of old accounts.** Workflow definitions and deployed versions name an account id, and two accounts can have two webhook addresses. Rewriting them during an upgrade risks more than showing them as one.
+- **Let the integration choose how narrow an App token is.** Every plugin would have to know GitHub's permission table, and one that asks for nothing would get everything. The Host reads it from the request instead.
 - **Ask GitHub which owner a token has.** No published API returns it, and guessing from the repositories a token can see is wrong for public ones.
 
 ## Consequences
@@ -55,3 +69,5 @@ ADR-0246 already verifies an identity before it stores a credential, but it keep
 - Everything that calls GitHub with a connected account goes through one place that picks the key, respects the wait and records a refusal.
 - `needs-reauth` no longer means that local data is purged for connections with keys. For all other connections it does, as before.
 - A plugin sees no tokens and no owners. It needs no new manifest entry and no new SDK.
+- The Host holds a table of GitHub addresses and the permissions they need. A gap in it costs one refused request, not access.
+- Signing in through GitHub's OAuth device flow is on connections as well. It stays switched off.

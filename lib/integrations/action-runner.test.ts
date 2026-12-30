@@ -14,7 +14,10 @@ import {
   finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
 import { liveQuery } from "dexie"
-import type { IntegrationActionHandlerContext } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type {
+  IntegrationActionHandler,
+  IntegrationActionHandlerContext,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import { getDb } from "@/lib/db/schema"
 import * as botBinding from "@/lib/plugin/api/bot-integration-binding"
@@ -29,10 +32,19 @@ import {
   updateIntegrationActionJob,
 } from "@/lib/db/integrations"
 import { putCapabilityGrant, putServiceConnection } from "@/lib/db/external-services"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
   registerAuthenticationProvider,
   releaseAuthProviderOwnership,
 } from "@/lib/plugin/auth/auth-provider-registry"
+import { setGithubAccess } from "./github-access"
+import {
+  connectScriptedApp,
+  installGithubHost,
+  installGithubPlugin,
+  type GithubPluginOptions,
+  scriptedGithubApp,
+} from "./github-test-support"
 import {
   __resetIntegrationRegistryForTesting,
   registerIntegrationDefinitions,
@@ -619,39 +631,43 @@ describe("Integration action runner", () => {
     })
   })
 
+  /** An installation that may write: its key belongs to nobody, so no run needs a person's say. */
+  async function withGithubApp(
+    options: GithubPluginOptions,
+    task: (account: IntegrationAccountRow) => Promise<void>
+  ) {
+    const github = scriptedGithubApp({ 42: { owner: "acme", permissions: { issues: "write" } } })
+    const host = installGithubHost({ fetch: github.fetch as typeof globalThis.fetch })
+    // Another test's manager may hold this database already, with its own store.
+    const manager = new AuthConnectionManager()
+    jest.mocked(getConnectionManager).mockReturnValue(manager)
+    try {
+      installGithubPlugin(options)
+      const account = await connectScriptedApp(github)
+      await setGithubAccess(account, "full")
+      await task(account)
+    } finally {
+      jest
+        .mocked(getConnectionManager)
+        .mockImplementation(
+          jest.requireActual("@/lib/plugin/auth/connection-manager").getConnectionManager
+        )
+      host.dispose()
+    }
+  }
+
   it.each(["GET", "POST"])(
     "passes the signal to fetch and records ambiguity only for writes (%s)",
     async (method) => {
       const dispatched = deferred<AbortSignal | null | undefined>()
       const response = deferred<Response>()
       let handlerSignal: AbortSignal | undefined
-      const account = await setup(
-        async (_input, context) => {
-          handlerSignal = context.signal
-          return context.authenticatedRequest("https://api.example.test/issues", { method })
-        },
-        undefined,
-        "required",
-        "github-app"
-      )
-      const dispose = registerAuthenticationProvider({
-        id: "github-app",
-        label: "Example",
-        pluginId: null,
-        getSessions: async () => [
-          {
-            id: "opaque",
-            accessToken: "secret",
-            account: { id: "acct", label: "Example" },
-            scopes: [],
-          },
-        ],
-        createSession: async () => {
-          throw new Error("not used")
-        },
-        removeSession: async () => undefined,
-      })
-      await stampProviderOwner(account.id, null)
+      const createIssue: IntegrationActionHandler = async (_input, context) => {
+        handlerSignal = context.signal
+        return context.authenticatedRequest("https://api.github.com/repos/acme/app/issues", {
+          method,
+        })
+      }
       setIntegrationAuthenticatedRequestExecutorForTesting()
       const originalFetch = global.fetch
       const fetchMock = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -660,29 +676,44 @@ describe("Integration action runner", () => {
       })
       global.fetch = fetchMock
       try {
-        const job = await queue(account.id)
-        const execution = runIntegrationActionJob(job.id, { localAuthorization: LOCAL_PERSON_RUN })
-        const signal = await dispatched.promise
-        expect(signal).toBe(handlerSignal)
-        expect(signal?.aborted).toBe(false)
-        const cancelled = await cancelIntegrationActionJob(job.id)
-        expect(signal?.aborted).toBe(true)
-        expect(cancelled.remoteOutcome).toBe(method === "POST" ? "unknown" : undefined)
-        response.resolve({
-          status: 200,
-          headers: new Headers(),
-          text: async () => "ok",
-        } as Response)
-        expect(await execution).toMatchObject({ status: "cancelled" })
-        const audit = await getDb()
-          .integrationAudit.where("kind")
-          .equals("action.issue.update.cancelled")
-          .first()
-        expect(audit?.detail?.remoteOutcome).toBe(method === "POST" ? "unknown" : undefined)
-        expect(fetchMock).toHaveBeenCalledTimes(1)
+        await withGithubApp({ handlers: { createIssue } }, async (account) => {
+          const job = await enqueueIntegrationActionJob({
+            pluginId: account.pluginId,
+            integrationId: account.integrationId,
+            accountId: account.id,
+            actionId: "createIssue",
+            input: {},
+            status: "queued",
+            risk: "write",
+            attempts: 0,
+            maxAttempts: 5,
+            idempotencyKey: "once",
+            source: "manual",
+          })
+          const execution = runIntegrationActionJob(job.id, {
+            localAuthorization: LOCAL_PERSON_RUN,
+          })
+          const signal = await dispatched.promise
+          expect(signal).toBe(handlerSignal)
+          expect(signal?.aborted).toBe(false)
+          const cancelled = await cancelIntegrationActionJob(job.id)
+          expect(signal?.aborted).toBe(true)
+          expect(cancelled.remoteOutcome).toBe(method === "POST" ? "unknown" : undefined)
+          response.resolve({
+            status: 200,
+            headers: new Headers(),
+            text: async () => "ok",
+          } as Response)
+          expect(await execution).toMatchObject({ status: "cancelled" })
+          const audit = await getDb()
+            .integrationAudit.where("kind")
+            .equals("action.createIssue.cancelled")
+            .first()
+          expect(audit?.detail?.remoteOutcome).toBe(method === "POST" ? "unknown" : undefined)
+          expect(fetchMock).toHaveBeenCalledTimes(1)
+        })
       } finally {
         global.fetch = originalFetch
-        dispose()
       }
     }
   )
@@ -1358,122 +1389,55 @@ describe("Integration action runner", () => {
     ).toMatchObject({ actingIdentity: { rootRunId: origins[winningIndex]!.id } })
   })
 
-  it("routes the first-party Issue Loop through the allowlisted host executor", async () => {
-    const hostExecutor = jest.fn(async () => ({ pullRequestNumber: 11 }))
-    setGithubIssueLoopExecutorForTesting(hostExecutor)
-    setGithubIssueLoopDesktopHostAvailableForTesting(true)
-    registerIntegrationDefinitions({
-      pluginId: "github-delivery",
-      definitions: [
-        {
-          id: "github",
-          label: "GitHub",
-          authStrategies: [
-            {
-              id: "github-app",
-              type: "app",
-              label: "App",
-              providerId: "github-app",
-            },
-          ],
-          resourceKinds: ["repository"],
-          eventTypes: [],
-          actions: [
-            {
-              id: "runIssueLoop",
-              label: "Issue Loop",
-              handler: "pluginRunIssueLoop",
-              inputSchema: { type: "object" },
-              risk: "write",
-              idempotency: "required",
-            },
-          ],
-        },
-      ],
-      handlers: {
-        "github:runIssueLoop": async () => {
-          throw new Error("plugin handler must not receive host privileges")
+  const withIssueLoop = (task: (accountId: string) => Promise<void>) =>
+    withGithubApp(
+      {
+        repositoryWrites: ["runIssueLoop"],
+        handlers: {
+          runIssueLoop: async () => {
+            throw new Error("plugin handler must not receive host privileges")
+          },
         },
       },
-    })
-    const account = await createIntegrationAccount("github-delivery", {
+      ({ id }) => task(id)
+    )
+  const issueLoop = (accountId: string) =>
+    executeIntegrationAction("github-delivery", {
       integrationId: "github",
-      providerId: "github-app",
-      authSessionId: "opaque",
-      remoteAccountId: "acct",
-      label: "GitHub account",
-    })
-    const awaiting = await executeIntegrationAction("github-delivery", {
-      integrationId: "github",
-      accountId: account.id,
+      accountId,
       actionId: "runIssueLoop",
-      input: {},
-      idempotencyKey: "issue-loop-1",
+      input: { repoFullName: "acme/app" },
+      idempotencyKey: "issue-loop",
     })
 
-    const completed = await approveIntegrationActionJob(awaiting.id)
-    expect(completed).toMatchObject({ status: "succeeded", output: { pullRequestNumber: 11 } })
-    expect(hostExecutor).toHaveBeenCalledTimes(1)
-  })
+  it("routes the first-party Issue Loop through the allowlisted host executor", () =>
+    withIssueLoop(async (accountId) => {
+      const hostExecutor = jest.fn(async () => ({ pullRequestNumber: 11 }))
+      setGithubIssueLoopExecutorForTesting(hostExecutor)
+      setGithubIssueLoopDesktopHostAvailableForTesting(true)
+      const awaiting = await issueLoop(accountId)
 
-  it("gates Issue Loop outside the desktop host while leaving HTTP actions available", async () => {
-    const hostExecutor = jest.fn(async () => ({ pullRequestNumber: 11 }))
-    setGithubIssueLoopExecutorForTesting(hostExecutor)
-    setGithubIssueLoopDesktopHostAvailableForTesting(false)
-    registerIntegrationDefinitions({
-      pluginId: "github-delivery",
-      definitions: [
-        {
-          id: "github",
-          label: "GitHub",
-          authStrategies: [
-            {
-              id: "github-app",
-              type: "app",
-              label: "App",
-              providerId: "github-app",
-            },
-          ],
-          resourceKinds: ["repository"],
-          eventTypes: [],
-          actions: [
-            {
-              id: "runIssueLoop",
-              label: "Issue Loop",
-              handler: "pluginRunIssueLoop",
-              inputSchema: { type: "object" },
-              risk: "write",
-              idempotency: "required",
-            },
-          ],
-        },
-      ],
-      handlers: { "github:runIssueLoop": async () => ({}) },
-    })
-    const account = await createIntegrationAccount("github-delivery", {
-      integrationId: "github",
-      providerId: "github-app",
-      authSessionId: "opaque",
-      remoteAccountId: "acct",
-      label: "GitHub account",
-    })
-    const awaiting = await executeIntegrationAction("github-delivery", {
-      integrationId: "github",
-      accountId: account.id,
-      actionId: "runIssueLoop",
-      input: {},
-      idempotencyKey: "issue-loop-browser",
-    })
+      const completed = await approveIntegrationActionJob(awaiting.id)
+      expect(completed).toMatchObject({ status: "succeeded", output: { pullRequestNumber: 11 } })
+      expect(hostExecutor).toHaveBeenCalledTimes(1)
+    }))
 
-    await expect(approveIntegrationActionJob(awaiting.id)).resolves.toMatchObject({
-      status: "failed",
-      error: "GitHub Issue Loop requires a desktop host.",
-    })
-    expect(hostExecutor).not.toHaveBeenCalled()
-    expect(resolveIntegrationActionAvailability("github-delivery", "github", "openPr")).toEqual({
-      available: true,
-    })
-  })
+  it("gates Issue Loop outside the desktop host while leaving HTTP actions available", () =>
+    withIssueLoop(async (accountId) => {
+      const hostExecutor = jest.fn(async () => ({ pullRequestNumber: 11 }))
+      setGithubIssueLoopExecutorForTesting(hostExecutor)
+      setGithubIssueLoopDesktopHostAvailableForTesting(false)
+      const awaiting = await issueLoop(accountId)
+
+      await expect(approveIntegrationActionJob(awaiting.id)).resolves.toMatchObject({
+        status: "failed",
+        error: "GitHub Issue Loop requires a desktop host.",
+      })
+      expect(hostExecutor).not.toHaveBeenCalled()
+      expect(resolveIntegrationActionAvailability("github-delivery", "github", "openPr")).toEqual({
+        available: true,
+      })
+    }))
 
   it("never bypasses approval for destructive actions and supports cancellation", async () => {
     const account = await setup()

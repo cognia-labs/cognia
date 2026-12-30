@@ -1,6 +1,7 @@
 /**
  * Connecting an account the way its integration declares, for every service
- * but a GitHub person, who has a flow of their own (`github-connection.ts`).
+ * but GitHub, whose people and Apps have flows of their own
+ * (`github-connection.ts`, `connect-github-app.ts`).
  */
 import type {
   IntegrationAuthStrategy,
@@ -18,7 +19,6 @@ import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { createAuthConnectionsAPI } from "@/lib/plugin/auth/connections-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
-import { joinGithubAppEndpoint } from "./github-app-endpoint"
 import { checkIntegrationAccountHealth } from "./providers"
 
 export interface ConnectAccountInput {
@@ -67,7 +67,6 @@ export async function connectIntegrationAccount({
     if (!used) await getProvider(strategy.providerId)?.removeSession?.(session.id)
     throw error
   }
-  await joinGithubAppEndpoint(account)
   // The account stays when the first check fails; it says what is wrong.
   await checkIntegrationAccountHealth(pluginId, account.id, {
     localAuthorization: LOCAL_PERSON_RUN,

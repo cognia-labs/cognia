@@ -37,6 +37,7 @@ import {
 import type { NewConnectionKey } from "@/lib/plugin/auth/connection-keys"
 import { GithubAccessUnavailable, startGithubAccess } from "./github-access"
 import {
+  GITHUB_APP_PROVIDER_ID,
   GITHUB_INTEGRATION_ID,
   GITHUB_PAT_PROVIDER_ID,
   GITHUB_PLUGIN_ID,
@@ -209,23 +210,25 @@ export async function listGithubConnections(): Promise<AuthConnectionRow[]> {
   return rows.filter((row) => row.status !== "revoked" && row.status !== "tombstoned")
 }
 
-/** Every stored account of this person, in every plugin that uses the connection. */
+/** Every stored account of this person or App installation, in every plugin that uses it. */
 export async function githubAccountsOfConnection(ref: string): Promise<IntegrationAccountRow[]> {
   return getDb()
     .integrationAccounts.where("providerId")
-    .equals(GITHUB_PAT_PROVIDER_ID)
+    .anyOf(GITHUB_PAT_PROVIDER_ID, GITHUB_APP_PROVIDER_ID)
     .filter((account) => account.connectionId === ref)
     .toArray()
 }
 
 /** An account is as usable as its connection; a stale word on it would keep readers away. */
-async function followConnection(ref: string, now: number): Promise<void> {
+export async function followGithubConnection(ref: string, now: number): Promise<void> {
   const row = await getAuthConnection(ref)
   if (!row?.keys) return
   const refused = !row.keys.some((key) => key.status === "valid")
   for (const account of await githubAccountsOfConnection(ref)) {
     // Another word on it, such as a missing permission, is not about the sign-in.
     if (!refused && account.health !== "revoked" && account.health !== "unknown") continue
+    // An installation that is gone does not come back with a new key.
+    if (!refused && account.installation) continue
     const health = refused ? ("revoked" as const) : ("healthy" as const)
     await updateIntegrationAccount(account.pluginId, account.id, {
       health,
@@ -239,13 +242,17 @@ async function followConnection(ref: string, now: number): Promise<void> {
 }
 
 /** Work that waited for a sign-in goes on now. */
-async function resumeWork(ref: string): Promise<void> {
+export async function resumeGithubWork(ref: string): Promise<void> {
   await wakeIntegrationActionJobs((await githubAccountsOfConnection(ref)).map(({ id }) => id))
 }
 
 type TokenEvent = "added" | "renewed" | "removed" | "refused" | "restored"
 
-async function record(ref: string, event: TokenEvent, reach?: AuthKeyReach): Promise<void> {
+export async function recordGithubToken(
+  ref: string,
+  event: TokenEvent,
+  reach?: AuthKeyReach
+): Promise<void> {
   const row = await getAuthConnection(ref)
   await appendIntegrationAudit({
     pluginId: GITHUB_PLUGIN_ID,
@@ -266,9 +273,9 @@ export async function announceGithubToken(
   event: "added" | "renewed",
   now: number
 ): Promise<void> {
-  await followConnection(ref, now)
-  await resumeWork(ref)
-  await record(ref, event, await reachOf(ref, keyId))
+  await followGithubConnection(ref, now)
+  await resumeGithubWork(ref)
+  await recordGithubToken(ref, event, await reachOf(ref, keyId))
 }
 
 async function reachOf(ref: string, keyId: string): Promise<AuthKeyReach | undefined> {
@@ -419,10 +426,10 @@ export async function recheckGithubToken(
       accountLabel: found.login,
       ...(found.expiresAt ? { expiresAt: found.expiresAt } : {}),
     })
-    await followConnection(ref, now())
+    await followGithubConnection(ref, now())
     if (before?.status === "rejected") {
-      await resumeWork(ref)
-      await record(ref, "restored", before.reach)
+      await resumeGithubWork(ref)
+      await recordGithubToken(ref, "restored", before.reach)
     }
     return "valid"
   } catch (error) {
@@ -444,15 +451,15 @@ export async function refuseGithubToken(
   // Several requests may have been under way; the first refusal says it all.
   if (current?.revision !== use.revision || current.status === "rejected") return
   await getConnectionManager().rejectConnectionKey(ref as AuthConnectionRef, use)
-  await followConnection(ref, now)
-  await record(ref, "refused", current.reach)
+  await followGithubConnection(ref, now)
+  await recordGithubToken(ref, "refused", current.reach)
 }
 
 export async function removeGithubToken(ref: string, keyId: string): Promise<void> {
   const reach = await reachOf(ref, keyId)
   await getConnectionManager().removeConnectionKey(ref as AuthConnectionRef, keyId)
-  await followConnection(ref, Date.now())
-  await record(ref, "removed", reach)
+  await followGithubConnection(ref, Date.now())
+  await recordGithubToken(ref, "removed", reach)
 }
 
 /** A person says whose repositories a token taken over from an earlier version covers. */
@@ -462,5 +469,5 @@ export async function stateGithubTokenReach(
   reach: AuthKeyReach
 ): Promise<void> {
   await getConnectionManager().stateKeyReach(ref as AuthConnectionRef, keyId, reach)
-  await resumeWork(ref)
+  await resumeGithubWork(ref)
 }

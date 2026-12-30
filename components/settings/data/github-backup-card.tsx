@@ -56,25 +56,25 @@ export interface GithubBackupCardProps {
 
 async function loadAuthSessions(): Promise<GithubAuthSessionOption[]> {
   try {
-    const [{ getProvider }, { listGithubConnections }] = await Promise.all([
-      import("@/lib/plugin/auth/auth-provider-registry"),
+    const [{ listGithubConnections }, { listGithubAppConnections }] = await Promise.all([
       import("@/lib/integrations/github-connection"),
+      import("@/lib/integrations/github-app"),
     ])
-    const apps = (await getProvider("github-app")?.getSessions(undefined, { silent: true })) ?? []
-    return [
-      ...(await listGithubConnections())
-        .filter((row) => row.issuer === GITHUB_DOT_COM.webBaseUrl)
-        .map((row) => ({
-          providerId: "github-pat" as const,
-          sessionId: row.id,
-          label: `@${row.accountLabel}`,
-        })),
-      ...apps.map((session) => ({
+    const options = [
+      ...(await listGithubConnections()).map((row) => ({
+        row,
+        providerId: "github-pat" as const,
+        label: `@${row.accountLabel}`,
+      })),
+      ...(await listGithubAppConnections()).map((row) => ({
+        row,
         providerId: "github-app" as const,
-        sessionId: session.id,
-        label: `${session.account.label} (GitHub App)`,
+        label: `${row.accountLabel} (GitHub App)`,
       })),
     ]
+    return options
+      .filter(({ row }) => row.issuer === GITHUB_DOT_COM.webBaseUrl)
+      .map(({ row, ...option }) => ({ ...option, sessionId: row.id }))
   } catch {
     return []
   }

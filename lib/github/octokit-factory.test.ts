@@ -1,4 +1,3 @@
-import { clearInstallationTokenCache } from "./auth-app"
 import { GITHUB_DOT_COM, parseGithubHost } from "./host"
 import {
   _e2eGithubBaseUrl,
@@ -6,8 +5,6 @@ import {
   _throttleHandlers,
   getOctokitForRepo,
 } from "./octokit-factory"
-
-beforeEach(() => clearInstallationTokenCache())
 
 describe("_resolveBaseUrl", () => {
   const originalEnv = process.env.NEXT_PUBLIC_E2E
@@ -109,29 +106,6 @@ describe("getOctokitForRepo", () => {
     await expect(getOctokitForRepo({ repoFullName: "acme/app", mode: "account" })).rejects.toThrow(
       "account"
     )
-  })
-
-  it("builds an App-mode Octokit using the supplied installation token minter", async () => {
-    const mintToken = jest.fn(async () => ({
-      token: "ghs_app_token",
-      expiresAt: Date.now() + 60 * 60_000,
-    }))
-    const client = await getOctokitForRepo({
-      repoFullName: "octocat/hello-world",
-      mode: "app",
-      app: { appId: 1, privateKey: "pk", installationId: 100 },
-      refreshDeps: { mintToken },
-    })
-    expect(client).toBeDefined()
-    expect(mintToken).toHaveBeenCalledTimes(1)
-    const cred = await client.auth()
-    expect(cred).toMatchObject({ type: "token", token: "ghs_app_token" })
-  })
-
-  it("throws when App mode is requested without app credentials", async () => {
-    await expect(
-      getOctokitForRepo({ repoFullName: "octocat/hello-world", mode: "app" })
-    ).rejects.toThrow(/App mode requires/)
   })
 
   it("calls onWarning when supplied (no-op default does not throw)", async () => {

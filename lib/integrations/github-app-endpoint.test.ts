@@ -14,7 +14,7 @@ import {
   joinGithubAppEndpoint,
 } from "./github-app-endpoint"
 
-jest.mock("./github-auth", () => ({
+jest.mock("./github-app", () => ({
   githubAppKey: async (session: string) => (session === "gone" ? undefined : session.split("/")[0]),
 }))
 

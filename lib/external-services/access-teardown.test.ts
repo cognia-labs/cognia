@@ -123,6 +123,26 @@ describe("an account whose connection holds tokens a person gave it", () => {
     disconnect.mockRestore()
   })
 
+  it("takes the tokens along when the account joined the connection meanwhile", async () => {
+    const manager = getConnectionManager()
+    const disconnect = jest.spyOn(manager, "disconnect").mockResolvedValue(undefined as never)
+    await getDb().authConnections.put({ id: ref, status: "connected", keys: [{}] } as never)
+    const { id } = await createIntegrationAccount("one", {
+      integrationId: "github",
+      providerId: "github-pat",
+      authSessionId: "before",
+      remoteAccountId: "42",
+      label: "octo",
+    })
+    jest.mocked(removeSession).mockImplementationOnce(async () => {
+      await getDb().integrationAccounts.update(id, { connectionId: ref, authSessionId: ref })
+    })
+    expect((await remove("one", id)).failed).toEqual([])
+    expect(disconnect).toHaveBeenCalledWith(ref)
+    expect(await getDb().integrationAccounts.count()).toBe(0)
+    disconnect.mockRestore()
+  })
+
   it("leaves a connection alone that its own service made", async () => {
     const disconnect = jest.spyOn(getConnectionManager(), "disconnect")
     await getDb().authConnections.put({ id: ref, status: "connected" } as never)

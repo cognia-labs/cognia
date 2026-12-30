@@ -401,7 +401,6 @@ const projectCommon: Config = {
     // surface our lib/github/* modules use.
     "^@octokit/core$": "<rootDir>/__mocks__/@octokit/core.js",
     "^@octokit/auth-token$": "<rootDir>/__mocks__/@octokit/auth-token.js",
-    "^@octokit/auth-app$": "<rootDir>/__mocks__/@octokit/auth-app.js",
     "^@octokit/plugin-throttling$": "<rootDir>/__mocks__/@octokit/plugin-throttling.js",
     "^@octokit/plugin-retry$": "<rootDir>/__mocks__/@octokit/plugin-retry.js",
   },

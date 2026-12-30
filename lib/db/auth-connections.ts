@@ -64,6 +64,11 @@ export interface AuthConnectionRow {
   keys?: AuthConnectionKey[]
   /** API requests of this identity wait until this time (epoch ms). */
   pausedUntil?: number
+  /**
+   * The name the service publishes this connection's writes under, when it is
+   * not the principal's own: a GitHub App's bot user.
+   */
+  actor?: { login: string; id: string; resolvedAt: number }
   /** Host-only binding to Rust-owned credentials. Never projected to plugins or synced. */
   hostMetadata?: {
     adapterId: string

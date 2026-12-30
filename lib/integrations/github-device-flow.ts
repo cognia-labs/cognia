@@ -2,18 +2,17 @@
  * GitHub OAuth device flow for a Cognia-owned OAuth App (ADR-0235 §5).
  *
  * A third way to hold a github.com credential, beside the `gh` CLI token and
- * the stored PAT and App accounts: the user approves Cognia on github.com
- * with a short code, and the resulting token is stored by the `github-oauth`
- * provider in the same `integration-github-credentials` store
- * (`./github-auth.ts`). The bootstrap of a Host over a VS Code tunnel uses it
- * to sign in to the tunnel service on a machine with no `gh` CLI.
+ * the connected PAT and App accounts: the user approves Cognia on github.com
+ * with a short code, and the resulting token becomes the key of that person's
+ * own Host connection (ADR-0287). The bootstrap of a Host over a VS Code
+ * tunnel uses it to sign in to the tunnel service on a machine with no `gh` CLI.
  *
  *   1. {@link beginGithubDeviceAuth} → `POST github.com/login/device/code`
  *   2. the user opens `verificationUri` and types `userCode`
  *   3. {@link pollGithubDeviceAuth} → `POST github.com/login/oauth/access_token`
  *      until GitHub answers with a token, a denial or an expiry
- *   4. {@link fetchGithubIdentity} reads the numeric account id the token
- *      belongs to, so an account is never matched by login alone
+ *   4. {@link connectGithubDeviceToken} has GitHub say whose the token is, by
+ *      the numeric account id, and keeps it for that person
  *
  * **Dormant until a build names the OAuth App.** The client id is build
  * configuration, `NEXT_PUBLIC_COGNIA_GITHUB_OAUTH_CLIENT_ID`; Cognia never
@@ -31,9 +30,13 @@
  * access tokens never reach a log line or an error message.
  */
 
+import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plugin-auth"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
+import { getConnectionManager } from "@/lib/plugin/auth/connection-manager"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { reachesNonCorsHosts } from "@/lib/network/platform-fetch"
+import { GITHUB_OAUTH_PROVIDER_ID } from "./github-account"
 
 export const GITHUB_DEVICE_CODE_URL = `${GITHUB_DOT_COM.webBaseUrl}/login/device/code`
 export const GITHUB_ACCESS_TOKEN_URL = `${GITHUB_DOT_COM.webBaseUrl}/login/oauth/access_token`
@@ -275,7 +278,7 @@ export interface GithubIdentity {
   login: string
 }
 
-/** Step 4: `GET /user`. A login without a positive integer id is refused. */
+/** `GET /user`. A login without a positive integer id is refused. */
 export async function fetchGithubIdentity(
   accessToken: string,
   deps: Pick<GithubDeviceFlowDeps, "fetch"> = {}
@@ -303,4 +306,27 @@ export async function fetchGithubIdentity(
     throw new GithubDeviceFlowError("malformed", "GitHub's /user answer had no account id")
   }
   return { id: user.id, login: user.login }
+}
+
+/** Step 4: the token becomes the key of the person it belongs to, in place of an earlier one. */
+export async function connectGithubDeviceToken(
+  accessToken: string,
+  deps: GithubDeviceFlowDeps = {}
+): Promise<{ ref: AuthConnectionRef; login: string }> {
+  const clientId = requireClientId(deps)
+  const provider = getProvider(GITHUB_OAUTH_PROVIDER_ID)
+  if (!provider) throw new Error("GitHub sign-in is not ready")
+  const { id, login } = await fetchGithubIdentity(accessToken, deps)
+  const { ref } = await getConnectionManager().connectKey(
+    provider,
+    {
+      issuer: GITHUB_DOT_COM.webBaseUrl,
+      clientId,
+      principal: { id: String(id), kind: "user" },
+      accountLabel: login,
+      scopes: [],
+    },
+    { reach: { kind: "all" }, secret: accessToken, format: "oauth" }
+  )
+  return { ref, login }
 }

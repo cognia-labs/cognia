@@ -18,7 +18,7 @@ import {
 } from "@/lib/github/workspace"
 import { GITHUB_DOT_COM, parseGithubHost } from "@/lib/github/host"
 import { openPullRequestOnce, type PullRequestTransport } from "@/lib/github/pull-request-create"
-import { openGithubCredential, type GithubTarget } from "./github-request"
+import { githubGitTarget, openGithubCredential, type GithubTarget } from "./github-request"
 
 interface GithubIssue {
   title?: string
@@ -183,7 +183,6 @@ export async function runGithubIssueLoop(
 ): Promise<Record<string, unknown>> {
   const deps = dependencies ?? defaultDependencies(context)
   const repoFullName = text(input, "repoFullName")
-  const owner = repoFullName.split("/")[0]
   const head = text(input, "head")
   const base = text(input, "base")
   const number = issueNumber(input)
@@ -225,10 +224,11 @@ export async function runGithubIssueLoop(
       )
       await checkpoint({ checkpoint: "issue_fetched" })
 
-      const credential = await deps.resolveCredential(context.pluginId, context.accountId, {
-        owner,
-        access: "read",
-      })
+      const credential = await deps.resolveCredential(
+        context.pluginId,
+        context.accountId,
+        githubGitTarget(repoFullName, "read")
+      )
       workspace = await deps.clone({
         repoFullName,
         branch: head,
@@ -276,10 +276,11 @@ export async function runGithubIssueLoop(
       await checkpoint({ checkpoint: "agent_completed", workspacePath: workspace.path })
       try {
         // Agent work may outlive a revocation or a steered identity change.
-        const pushCredential = await deps.resolveCredential(context.pluginId, context.accountId, {
-          owner,
-          access: "write",
-        })
+        const pushCredential = await deps.resolveCredential(
+          context.pluginId,
+          context.accountId,
+          githubGitTarget(repoFullName, "write")
+        )
         commitSha = await deps.commitAndPush({
           workspace,
           message: `fix: resolve GitHub issue #${number}`,

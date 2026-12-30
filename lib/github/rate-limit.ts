@@ -15,6 +15,19 @@ export interface GithubLimitAnswer {
   message?: string
 }
 
+/** GitHub asked this identity's requests to wait; none was sent. */
+export class GithubPausedError extends Error {
+  readonly retryAfterMs: number
+  constructor(
+    readonly until: number,
+    now = Date.now()
+  ) {
+    super(`GitHub asked this account to wait until ${new Date(until).toISOString()}`)
+    this.name = "GithubPausedError"
+    this.retryAfterMs = Math.max(0, until - now)
+  }
+}
+
 const UNSTATED_WAIT_MS = 60_000
 /** GitHub refuses even good credentials for a while after repeated bad ones, and names no time. */
 const LOGIN_LIMIT_WAIT_MS = 15 * 60_000

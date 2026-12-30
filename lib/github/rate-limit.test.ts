@@ -1,4 +1,4 @@
-import { githubQuotaSpentUntil, githubRetryAt } from "./rate-limit"
+import { GithubPausedError, githubQuotaSpentUntil, githubRetryAt } from "./rate-limit"
 
 const NOW = Date.UTC(2026, 11, 30, 8)
 const seconds = (at: number) => String(at / 1000)
@@ -67,4 +67,13 @@ describe("githubQuotaSpentUntil", () => {
     expect(githubQuotaSpentUntil(headers("core", "1"), NOW)).toBeUndefined()
     expect(githubQuotaSpentUntil(undefined, NOW)).toBeUndefined()
   })
+})
+
+it("a pause says until when, and never a time that is over", () => {
+  expect(new GithubPausedError(NOW + 5_000, NOW)).toMatchObject({
+    until: NOW + 5_000,
+    retryAfterMs: 5_000,
+    message: expect.stringContaining(new Date(NOW + 5_000).toISOString()),
+  })
+  expect(new GithubPausedError(NOW - 1, NOW).retryAfterMs).toBe(0)
 })

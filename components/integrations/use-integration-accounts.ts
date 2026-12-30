@@ -17,7 +17,7 @@ import {
   groupIntegrationAccounts,
   type IntegrationAccountGroup,
 } from "@/lib/integrations/account-groups"
-import { GITHUB_PAT_PROVIDER_ID } from "@/lib/integrations/github-account"
+import { GITHUB_APP_PROVIDER_ID, GITHUB_PAT_PROVIDER_ID } from "@/lib/integrations/github-account"
 import type { ShownCondition } from "./account-condition"
 
 export interface ShownAccount {
@@ -30,7 +30,13 @@ export function useIntegrationAccounts(
   /** Undefined while they are read. */
   accounts: readonly IntegrationAccountRow[] | undefined
 ): ShownAccount[] | undefined {
-  const connections = useLiveQuery(() => listAuthConnections(GITHUB_PAT_PROVIDER_ID), [])
+  const connections = useLiveQuery(
+    async () => [
+      ...(await listAuthConnections(GITHUB_PAT_PROVIDER_ID)),
+      ...(await listAuthConnections(GITHUB_APP_PROVIDER_ID)),
+    ],
+    []
+  )
   const ids = accounts?.map(({ id }) => id).join(" ") ?? ""
   const removing = useLiveQuery(async () => {
     const pending = await Promise.all(

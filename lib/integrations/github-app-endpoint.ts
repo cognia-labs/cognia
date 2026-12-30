@@ -8,7 +8,7 @@ import type { IntegrationVerifiedDelivery } from "@cognia/plugin-contract/types/
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { getIntegrationAccount, listIntegrationAccounts } from "@/lib/db/integrations"
 import { getDb } from "@/lib/db/schema"
-import { githubAppKey } from "./github-auth"
+import { githubAppKey } from "./github-app"
 
 /** The accounts here that are installations of `account`'s App, itself included. */
 export async function accountsOfGithubApp(

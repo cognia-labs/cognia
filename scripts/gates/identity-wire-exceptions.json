@@ -2687,39 +2687,6 @@
       "reason": "A child conversation inherits the parent ChatSession provider-account routing field; preserving both sides of this existing key prevents silently selecting a different provider account."
     },
     {
-      "file": "lib/integrations/github-auth.ts",
-      "rule": "bareAccountId",
-      "scope": "provider-account",
-      "field": "GithubOAuthMetadata.accountId",
-      "contract": "lib/integrations/github-auth.ts",
-      "test": "lib/integrations/github-auth.test.ts",
-      "source": "accountId: number",
-      "occurrences": 1,
-      "reason": "Encrypted GitHub OAuth metadata persists the provider numeric account id under this established key; cached sessions and native credential validation must read the same field after restart."
-    },
-    {
-      "file": "lib/integrations/github-auth.ts",
-      "rule": "bareAccountId",
-      "scope": "provider-account",
-      "field": "GithubOAuthMetadata.accountId",
-      "contract": "lib/integrations/github-auth.ts",
-      "test": "lib/integrations/github-auth.test.ts",
-      "source": "return session(id, String(metadata.accountId), metadata.accountLabel, metadata.scopes)",
-      "occurrences": 2,
-      "reason": "Encrypted GitHub OAuth metadata persists the provider numeric account id under this established key; cached sessions and native credential validation must read the same field after restart."
-    },
-    {
-      "file": "lib/integrations/github-auth.ts",
-      "rule": "bareAccountId",
-      "scope": "provider-account",
-      "field": "GithubOAuthMetadata.accountId",
-      "contract": "lib/integrations/github-auth.ts",
-      "test": "lib/integrations/github-auth.test.ts",
-      "source": "accountId: requiredPositiveInteger(values, \"accountId\"),",
-      "occurrences": 2,
-      "reason": "Encrypted GitHub OAuth metadata persists the provider numeric account id under this established key; cached sessions and native credential validation must read the same field after restart."
-    },
-    {
       "file": "lib/perf/operation-performance.ts",
       "rule": "bareAccountId",
       "scope": "local-profile",

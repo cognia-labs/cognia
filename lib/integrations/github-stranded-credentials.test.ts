@@ -4,11 +4,9 @@ import { saveSettings } from "@/lib/db/settings"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { isTauri, transport } from "@/lib/tauri"
 import {
-  claimGithubCredential,
   forgetGithubCredentialClaims,
   githubCredentialsInUse,
   publishGithubCredentialClaims,
-  readGithubCredentialClaims,
 } from "@/lib/credentials/github-credential-claims"
 import {
   clearStrandedGithubCredentials,
@@ -178,15 +176,6 @@ describe("with several local profiles", () => {
     })
   })
 
-  it("knows a credential another profile is about to store", async () => {
-    mockActive = "other"
-    await account("github-app", "theirs")
-    await claimGithubCredential(store, "app:new")
-    expect(await readGithubCredentialClaims(store, "other")).toEqual(["app:new", "app:theirs"])
-    await claimGithubCredential(store, "app:newer")
-    expect(await readGithubCredentialClaims(store, "other")).toHaveLength(3)
-  })
-
   it("does not take a damaged record for an empty one", async () => {
     stored.set("claims:other", "{}")
     await expect(listStrandedGithubCredentials(deps)).rejects.toThrow("cannot be read")
@@ -198,7 +187,6 @@ it("has no list where the secret store is the profile's own", async () => {
   stored.set("pat:left", token("octo"))
   expect(await listStrandedGithubCredentials(deps)).toBeUndefined()
   await expect(clearStrandedGithubCredentials(["pat:left"], deps)).resolves.toBe(0)
-  await claimGithubCredential(store, "app:new")
   await publishGithubCredentialClaims(store)
   expect([...stored.keys()]).toEqual(["pat:left"])
 })

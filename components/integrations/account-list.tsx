@@ -5,7 +5,10 @@ import { KeyRoundIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { useIsomorphicLayoutEffect } from "@/hooks/use-isomorphic-layout-effect"
-import { isUnverifiedGithubAccount } from "@/lib/integrations/github-account"
+import {
+  GITHUB_APP_PROVIDER_ID,
+  isUnverifiedGithubAccount,
+} from "@/lib/integrations/github-account"
 import { cn } from "@/lib/utils"
 
 import { AccountAvatar } from "./account-avatar"
@@ -62,9 +65,9 @@ export function AccountList({
   function about({ group, condition }: ShownAccount): string {
     if (condition.kind === "refused" || condition.kind === "no-token")
       return conditionText(condition, group)
+    if (group.account.providerId === GITHUB_APP_PROVIDER_ID) return t("token.format.app")
     if (group.connection) return t("list.tokens", { count: group.connection.keys.length })
     if (isUnverifiedGithubAccount(group.account)) return t("list.unconfirmed")
-    if (group.account.providerId === "github-app") return t("token.format.app")
     return conditionText(condition, group)
   }
 

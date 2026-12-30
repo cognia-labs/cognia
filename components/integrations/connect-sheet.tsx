@@ -21,12 +21,14 @@ import type { AuthConnectionKey } from "@/lib/db/auth-connections"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import type { IntegrationAccountGroup } from "@/lib/integrations/account-groups"
 import {
+  GITHUB_APP_PROVIDER_ID,
   GITHUB_INTEGRATION_ID,
   GITHUB_PAT_PROVIDER_ID,
   GITHUB_PLUGIN_ID,
 } from "@/lib/integrations/github-account"
 
 import { AccountAvatar, integrationBrand } from "./account-avatar"
+import { GithubAppForm, type GithubAppPurpose } from "./github-app-form"
 import { GithubTokenForm, type ConnectedToken, type GithubTokenPurpose } from "./github-token-form"
 import { useIntegrationLabels, type IntegrationEntry } from "./integration-labels"
 import { StrategyForm } from "./strategy-form"
@@ -76,9 +78,15 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
       )
     : []
   const strategy = strategies.find(({ id }) => id === strategyId) ?? strategies[0]
+  const providerId =
+    request.kind === "connect"
+      ? strategy?.providerId
+      : (request.kind === "sign-in" ? request.account : request.group.account).providerId
+  const takesKey = providerId === GITHUB_APP_PROVIDER_ID
   const takesToken =
-    request.kind !== "connect" ||
-    (!!entry && isGithub(entry) && strategy?.providerId === GITHUB_PAT_PROVIDER_ID)
+    !takesKey &&
+    (request.kind !== "connect" ||
+      (!!entry && isGithub(entry) && providerId === GITHUB_PAT_PROVIDER_ID))
 
   const purpose: GithubTokenPurpose =
     request.kind === "add-token"
@@ -88,23 +96,40 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
         : request.kind === "sign-in"
           ? request
           : { kind: "connect" }
+  const appPurpose: GithubAppPurpose =
+    request.kind === "sign-in"
+      ? request
+      : request.kind === "connect"
+        ? { kind: "connect", entry: entry! }
+        : { kind: "replace", group: request.group }
 
   const title =
     request.kind === "add-token"
       ? t("addTokenTitle", { account: request.group.account.label })
-      : request.kind === "replace-token"
-        ? request.token.reach.kind === "self" || request.token.reach.kind === "owner"
-          ? t("replaceTitle", {
-              token: text.tokenName(request.token, request.group.connection!.accountLabel),
-            })
-          : t("replaceAnyTitle")
-        : request.kind === "sign-in"
-          ? t("signInTitle", { account: request.account.label })
-          : entry
-            ? t("titleFor", { service: entry.definition.label })
-            : t("title")
+      : request.kind === "replace-token" && takesKey
+        ? t("githubApp.replaceTitle", { account: request.group.account.label })
+        : request.kind === "replace-token"
+          ? request.token.reach.kind === "self" || request.token.reach.kind === "owner"
+            ? t("replaceTitle", {
+                token: text.tokenName(request.token, request.group.connection!.accountLabel),
+              })
+            : t("replaceAnyTitle")
+          : request.kind === "sign-in"
+            ? t("signInTitle", { account: request.account.label })
+            : entry
+              ? t("titleFor", { service: entry.definition.label })
+              : t("title")
 
-  const fields = takesToken ? (
+  const fields = takesKey ? (
+    <GithubAppForm
+      id={form}
+      purpose={appPurpose}
+      busy={busy}
+      onBusyChange={setBusy}
+      onReadyChange={setReady}
+      onConnected={(token) => setDone({ account: token.account, token })}
+    />
+  ) : takesToken ? (
     <GithubTokenForm
       id={form}
       purpose={purpose}
@@ -144,7 +169,7 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
       <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto px-4 pb-4">
         {done ? (
           <Connected done={done} />
-        ) : !takesToken && !entry ? (
+        ) : !takesToken && !takesKey && !entry ? (
           <ServiceList label={t("chooseService")} entries={entries} onChoose={setEntry} />
         ) : request.kind === "connect" && strategies.length > 1 ? (
           <Tabs
@@ -159,7 +184,7 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
                 <TabsTrigger key={id} value={id} disabled={busy}>
                   {isGithub(entry!) && providerId === GITHUB_PAT_PROVIDER_ID
                     ? t("personalToken")
-                    : isGithub(entry!) && providerId === "github-app"
+                    : isGithub(entry!) && providerId === GITHUB_APP_PROVIDER_ID
                       ? t("app")
                       : label}
                 </TabsTrigger>
@@ -178,7 +203,7 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
           fields
         )}
       </div>
-      {(done || takesToken || entry) && (
+      {(done || takesToken || takesKey || entry) && (
         <div className="flex shrink-0 justify-end gap-2 border-t px-4 pt-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:[&_button]:min-h-11 max-md:[&_button]:flex-1">
           {done ? (
             <Button
@@ -200,8 +225,8 @@ export function ConnectSheet({ request, entries, onClose, onConnected }: Connect
               <Button type="submit" form={form} disabled={busy || !ready}>
                 {busy && <LoaderCircleIcon aria-hidden className="animate-spin" />}
                 {busy
-                  ? t(takesToken ? "verifying" : "connecting")
-                  : takesToken
+                  ? t(takesToken || takesKey ? "verifying" : "connecting")
+                  : takesToken || takesKey
                     ? t("submit")
                     : t(strategy?.type === "connection" ? "authorize" : "submitOther")}
               </Button>
@@ -282,11 +307,13 @@ function Connected({ done: { account, token } }: { done: Done }) {
             <div className="min-w-0">
               <p className="font-medium">{text.tokenFormat(key.format)}</p>
               <p className="text-[13px] text-muted-foreground">
-                {key.reach.kind === "all"
-                  ? t("connect.done.coversAll")
-                  : key.reach.kind === "unknown"
-                    ? t("token.unstated")
-                    : t("connect.done.covers", { owner: text.tokenName(key, token.login) })}
+                {key.format === "app-key"
+                  ? t("connect.done.coversInstallation")
+                  : key.reach.kind === "all"
+                    ? t("connect.done.coversAll")
+                    : key.reach.kind === "unknown"
+                      ? t("token.unstated")
+                      : t("connect.done.covers", { owner: text.tokenName(key, token.login) })}
               </p>
             </div>
           </li>

@@ -12,11 +12,13 @@ import {
 import { connectGithubToken } from "@/lib/integrations/github-connection"
 import {
   accountRow,
+  connectScriptedApp,
   fineGrained,
   githubUser,
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
+  scriptedGithubApp,
 } from "@/lib/integrations/github-test-support"
 import { useAccountActions } from "./use-account-actions"
 
@@ -140,4 +142,61 @@ it("notes whose token it is, and pauses every account of the person", async () =
   expect((await person()).connection!.keys[1].reach).toEqual({ kind: "owner", owner: "other" })
   await act(() => result.current.setEnabled(false))
   expect((await person()).rows.map(({ enabled }) => enabled)).toEqual([false, false])
+})
+
+describe("a GitHub App", () => {
+  let app: ReturnType<typeof scriptedGithubApp>
+  beforeEach(async () => {
+    await getDb().integrationAccounts.clear()
+    app = scriptedGithubApp({
+      42: { owner: "acme", permissions: { contents: "write", issues: "write" } },
+    })
+    mockFetch.mockImplementation(app.fetch)
+    await connectScriptedApp(app)
+    app.appRequests.length = 0
+  })
+  const check = async () => {
+    const { result } = renderHook(({ group }) => useAccountActions(group), {
+      initialProps: { group: await person() },
+    })
+    await act(() => result.current.check())
+  }
+
+  it("has its installation asked about, and says that it works", async () => {
+    await check()
+    expect(app.appRequests).toHaveLength(1)
+    expect(toast.success).toHaveBeenCalledWith("The account works")
+  })
+
+  it("leaves it to the page to say what the installation lacks", async () => {
+    app.installations[42].permissions = {}
+    await check()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+    expect((await person()).account.health).toBe("degraded")
+  })
+
+  it("retires a refused key, which a person may still have checked again", async () => {
+    app.asApp = () => ({ status: 401, body: { message: "Bad credentials" } })
+    await check()
+    expect(toast.error).toHaveBeenCalledWith(
+      "GitHub refused this private key. Cognia stopped using it."
+    )
+    const group = await person()
+    const { result } = renderHook(() => useAccountActions(group))
+    expect(result.current.canCheck).toBe(false)
+    app.asApp = () => undefined
+    await act(() => result.current.checkToken(group.connection!.keys[0].id))
+    expect((await person()).connection!.keys[0].status).toBe("valid")
+  })
+
+  it("says when the clock of this device is the problem", async () => {
+    app.asApp = () => ({
+      status: 401,
+      body: { message: "'Issued at' claim ('iat') must be an Integer representing the past" },
+    })
+    await check()
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/clock of this device/))
+    expect((await person()).connection!.keys[0].status).toBe("valid")
+  })
 })

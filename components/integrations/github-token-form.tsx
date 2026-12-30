@@ -33,7 +33,7 @@ export interface ConnectedToken {
   account: IntegrationAccountRow
   login: string
   key: AuthConnectionKey | undefined
-  outcome: "connected" | "restored" | "tokenAdded" | "tokenReplaced"
+  outcome: "connected" | "restored" | "tokenAdded" | "tokenReplaced" | "keyReplaced"
 }
 
 export interface GithubTokenFormProps {

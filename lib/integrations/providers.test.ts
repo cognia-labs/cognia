@@ -1,17 +1,19 @@
 /** @jest-environment jsdom */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { reportGithubInstallation, saveGithubDeliveryCatchUp } from "./github-installation-store"
+import { saveGithubDeliveryCatchUp } from "./github-installation-store"
 import { createIntegrationAccount, getIntegrationAccount } from "@/lib/db/integrations"
 import { getDb } from "@/lib/db/schema"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { connectGithubToken } from "./github-connection"
 import {
+  connectScriptedApp,
   fineGrained,
   githubUser,
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
+  scriptedGithubApp,
 } from "./github-test-support"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { checkIntegrationAccountHealth, listIntegrationResources } from "./providers"
@@ -162,7 +164,7 @@ describe("Integration resource and health providers", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-app",
+      providerId: "example-token",
       authSessionId: "session",
       remoteAccountId: "42",
       label: "GitHub",
@@ -180,7 +182,6 @@ describe("Integration resource and health providers", () => {
 
     const progress = { unread: [], settledGuids: [], missed: [], newestId: "7" }
     await saveGithubDeliveryCatchUp([account.id], progress)
-    await reportGithubInstallation(account.id, () => ({ installation: "suspended" }))
     await checkIntegrationAccountHealth("github-delivery", account.id)
     const checked = await getIntegrationAccount("github-delivery", account.id)
     expect(checked).toMatchObject({
@@ -191,10 +192,8 @@ describe("Integration resource and health providers", () => {
       },
       deliveryCatchUp: progress,
     })
-    // The installation answered, so it is not suspended whatever was heard before.
-    expect(checked?.installation).toBeUndefined()
 
-    // And reading deliveries in the meantime takes nothing from the check.
+    // Reading deliveries in the meantime takes nothing from the check.
     await saveGithubDeliveryCatchUp([account.id], { ...progress, newestId: "9" })
     expect(await getIntegrationAccount("github-delivery", account.id)).toEqual({
       ...checked,
@@ -269,7 +268,7 @@ describe("Integration resource and health providers", () => {
     })
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
-      providerId: "github-app",
+      providerId: "example-token",
       authSessionId: "session",
       remoteAccountId: "42",
       label: "GitHub",
@@ -354,5 +353,68 @@ describe("the health of a connected GitHub user", () => {
   it("cannot say anything about an account GitHub was never asked about", async () => {
     await getDb().integrationAccounts.update(accountId, { connectionId: undefined })
     await expect(check(person)).rejects.toThrow("has not been checked")
+  })
+})
+
+describe("the health of a GitHub App installation", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  const person = { localAuthorization: LOCAL_PERSON_RUN } as const
+  let host: ReturnType<typeof installGithubHost>
+  let github: ReturnType<typeof scriptedGithubApp>
+  let accountId: string
+  beforeEach(async () => {
+    await restoreDb()
+    github = scriptedGithubApp({
+      42: { owner: "acme", permissions: { contents: "write", issues: "write" } },
+    })
+    host = installGithubHost({ fetch: github.fetch as typeof fetch })
+    installGithubPlugin()
+    jest.mocked(proxyFetch).mockImplementation(github.fetch as never)
+    accountId = (await connectScriptedApp(github)).id
+    github.appRequests.length = 0
+  })
+  afterEach(() => host.dispose())
+  const check = (context?: PersonalCredentialContext) =>
+    checkIntegrationAccountHealth("github-delivery", accountId, context)
+
+  it("comes from the installation itself, an address GitHub publishes", async () => {
+    await expect(check()).resolves.toMatchObject({
+      health: "healthy",
+      requiredPermissions: ["contents:write", "issues:write", "metadata:read"],
+    })
+    expect(github.appRequests.map(({ url }) => url)).toEqual([
+      "https://api.github.com/app/installations/42",
+    ])
+    expect(github.requests).toEqual([])
+  })
+
+  it("names what the installation was not given", async () => {
+    github.installations[42].permissions = { contents: "read" }
+    await expect(check(person)).resolves.toMatchObject({
+      health: "degraded",
+      requiredPermissions: ["contents:write", "issues:write", "metadata:read"],
+      grantedPermissions: ["contents:read", "metadata:read"],
+    })
+  })
+
+  it("settles a suspension whose end nobody reported", async () => {
+    github.installations[42].suspended = true
+    await check()
+    const installation = async () =>
+      (await getIntegrationAccount("github-delivery", accountId))?.installation
+    expect(await installation()).toBe("suspended")
+    github.installations[42].suspended = false
+    await expect(check()).resolves.toMatchObject({ health: "healthy" })
+    expect(await installation()).toBeUndefined()
+  })
+
+  it("asks again about a refused key only for a person", async () => {
+    github.asApp = () => ({ status: 401, body: { message: "Bad credentials" } })
+    await expect(check()).resolves.toMatchObject({ health: "revoked", code: "token-refused" })
+    github.appRequests.length = 0
+    await expect(check()).resolves.toMatchObject({ health: "revoked" })
+    expect(github.appRequests).toEqual([])
+    github.asApp = () => undefined
+    await expect(check(person)).resolves.toMatchObject({ health: "healthy" })
   })
 })

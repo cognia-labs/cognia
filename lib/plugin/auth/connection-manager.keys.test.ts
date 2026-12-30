@@ -18,6 +18,7 @@ import {
   ConnectionKeyReachTaken,
   ConnectionLastKey,
   ReconnectIdentityMismatch,
+  registerConnectionKeyExchange,
 } from "./connection-manager"
 
 const db = createDbTestFixture()
@@ -256,4 +257,73 @@ it("deletes every token on disconnect, so the same person can connect again", as
   const again = await f.connect(self)
   expect(again.created).toBe(true)
   expect(again.ref).not.toBe(ref)
+})
+
+describe("a key that only signs", () => {
+  const signing = { reach: { kind: "all" }, secret: "private-key" } as const
+  const app = {
+    issuer: "https://github.com",
+    clientId: "github-app:7",
+    principal: { id: "42", kind: "service" as const },
+    accountLabel: "acme",
+    scopes: [],
+  }
+  const connectApp = (f: ReturnType<typeof setup>) =>
+    f.manager.connectKey(f.provider, app, signing, { authMethod: "client-credentials" })
+  const target = { access: "read" as const, need: { repository: "acme/web" } }
+
+  it("never leaves the Host: a request gets what it was exchanged for", async () => {
+    const f = setup()
+    const { ref, keyId } = await connectApp(f)
+    const exchange = jest.fn(async () => ({
+      accessToken: "short-lived",
+      expiresAt: "2026-12-30T11:00:00.000Z",
+    }))
+    const dispose = registerConnectionKeyExchange("github-pat", exchange)
+    try {
+      expect(() => registerConnectionKeyExchange("github-pat", exchange)).toThrow("already")
+      // It belongs to nobody, so no person has to be there.
+      await expect(f.manager.getCredentials(ref, { target })).resolves.toEqual({
+        accessToken: "short-lived",
+        expiresAt: "2026-12-30T11:00:00.000Z",
+        scopes: [],
+        key: { id: keyId, revision: 1 },
+      })
+      expect(exchange).toHaveBeenCalledWith(
+        expect.objectContaining({ id: ref, principalKind: "service" }),
+        { id: keyId, revision: 1, secret: "private-key" },
+        target
+      )
+    } finally {
+      dispose()
+    }
+    // Without the exchange there is no credential, and the key is not one.
+    await expect(f.manager.getCredentials(ref, { target })).rejects.toThrow("provider-unavailable")
+  })
+
+  it("stays with a person's own word where a person is behind it", async () => {
+    const f = setup()
+    const { ref, keyId } = await connectApp(f)
+    await expect(f.manager.openConnectionKey(ref, keyId)).resolves.toMatchObject({
+      secret: "private-key",
+    })
+    const own = await f.connect(self)
+    await expect(f.manager.openConnectionKey(own.ref, own.keyId)).rejects.toMatchObject({
+      name: "PersonalCredentialRefusedError",
+    })
+  })
+
+  it("remembers what the service calls it, also after a new key", async () => {
+    const f = setup()
+    const { ref } = await connectApp(f)
+    const actor = { login: "helper[bot]", id: "77", resolvedAt: 5 }
+    await f.manager.describeConnection(ref, { actor })
+    await f.manager.describeConnection(ref, { accountLabel: "acme-inc" })
+    expect(await f.row(ref)).toMatchObject({ actor, accountLabel: "acme-inc", revision: 1 })
+    await connectApp(f)
+    expect(await f.row(ref)).toMatchObject({ actor })
+    await f.manager.disconnect(ref)
+    await f.manager.describeConnection(ref, { accountLabel: "late" })
+    expect((await f.row(ref)).accountLabel).toBe("acme")
+  })
 })

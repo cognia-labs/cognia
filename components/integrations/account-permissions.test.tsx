@@ -17,11 +17,13 @@ import { readGithubAccess } from "@/lib/integrations/github-access"
 import { connectGithubToken } from "@/lib/integrations/github-connection"
 import {
   accountRow,
+  connectScriptedApp,
   fineGrained,
   githubUser,
   installGithubHost,
   installGithubPlugin,
   scriptedGithub,
+  scriptedGithubApp,
 } from "@/lib/integrations/github-test-support"
 import { listRegisteredIntegrationEntries } from "@/lib/integrations/registry"
 import { AccountPermissions } from "./account-permissions"
@@ -174,4 +176,22 @@ it("lists all actions only when asked", () => {
   expect(screen.queryByText("Do d")).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole("button", { name: "Show all actions", expanded: false }))
   expect(screen.getByText("Do d")).toBeInTheDocument()
+})
+
+it("lets a person decide what a GitHub App may do, the same way", async () => {
+  await connectScriptedApp(scriptedGithubApp({ 42: { owner: "acme" } }))
+  const [group] = groupIntegrationAccounts(
+    await getDb().integrationAccounts.toArray(),
+    await listAuthConnections()
+  )
+  render(
+    <AccountPermissions group={group} entries={listRegisteredIntegrationEntries()} canChange />
+  )
+  await waitFor(() => expect(row("Read")).toHaveTextContent("On"))
+  expect(row("Write")).toHaveTextContent("Off")
+  await press("Allow: Write")
+  await act(async () =>
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Allow" }))
+  )
+  await waitFor(async () => expect(await readGithubAccess(group.account)).toBe("write"))
 })

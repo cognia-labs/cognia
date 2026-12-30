@@ -14,7 +14,7 @@ import { getIntegrationAccount, listIntegrationAccounts } from "@/lib/db/integra
 import { getDb } from "@/lib/db/schema"
 import { loggers } from "@cognia/logging"
 import { accountsOfGithubApp } from "./github-app-endpoint"
-import { authenticatedGithubAppRequest } from "./github-auth"
+import { authenticatedGithubAppRequest } from "./github-app"
 import { IngressRouteSyncError, syncIntegrationIngressRoutes } from "./ingress-client"
 import { isPubliclyDeliverableUrl } from "./webhook-url"
 

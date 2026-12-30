@@ -1,8 +1,12 @@
+import { getAuthConnection } from "@/lib/db/auth-connections"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { installGithubHost } from "./github-test-support"
 import {
   GITHUB_ACCESS_TOKEN_URL,
   GITHUB_DEVICE_CODE_URL,
   GithubDeviceFlowError,
   beginGithubDeviceAuth,
+  connectGithubDeviceToken,
   fetchGithubIdentity,
   githubDeviceFlowAvailability,
   githubOAuthClientId,
@@ -211,5 +215,48 @@ describe("fetchGithubIdentity", () => {
       expect(error).toBeInstanceOf(GithubDeviceFlowError)
       expect(String(error)).not.toContain("gho_secret")
     }
+  })
+})
+
+describe("connectGithubDeviceToken", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  let host: ReturnType<typeof installGithubHost>
+  beforeEach(async () => {
+    await restoreDb()
+    host = installGithubHost()
+  })
+  afterEach(() => host.dispose())
+  const connect = (token: string, answer: Response) =>
+    connectGithubDeviceToken(token, { ...deps([answer]), clientId: CLIENT_ID })
+
+  it("keeps one connection for one person, with the newest token", async () => {
+    const first = await connect("gho_first", json({ id: 42, login: "octo" }))
+    const second = await connect("gho_second", json({ id: 42, login: "octo-renamed" }))
+    expect(second).toEqual({ ref: first.ref, login: "octo-renamed" })
+    const row = (await getAuthConnection(first.ref))!
+    expect(row).toMatchObject({
+      providerId: "github-oauth",
+      clientId: CLIENT_ID,
+      principalId: "42",
+      principalKind: "user",
+      accountLabel: "octo-renamed",
+      keys: [{ status: "valid", format: "oauth", reach: { kind: "all" } }],
+    })
+    expect(JSON.stringify(row)).not.toContain("gho_")
+    expect(host.everySecret()).toContain("gho_second")
+    expect(host.everySecret()).not.toContain("gho_first")
+  })
+
+  it("stores nothing GitHub did not say the owner of", async () => {
+    await expect(connect("gho_first", json({ message: "Bad credentials" }, 401))).rejects.toThrow(
+      GithubDeviceFlowError
+    )
+    expect(host.everySecret()).toBe("")
+  })
+
+  it("does nothing in a build that names no OAuth App", async () => {
+    const { calls, ...rest } = deps([])
+    await expect(connectGithubDeviceToken("gho_first", rest)).rejects.toThrow()
+    expect(calls).not.toHaveBeenCalled()
   })
 })

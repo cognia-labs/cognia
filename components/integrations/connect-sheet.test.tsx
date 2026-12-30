@@ -1,12 +1,20 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import { ConnectSheet, type ConnectRequest } from "./connect-sheet"
+import type { GithubAppFormProps } from "./github-app-form"
 import type { GithubTokenFormProps } from "./github-token-form"
 import type { IntegrationEntry } from "./integration-labels"
 import type { StrategyFormProps } from "./strategy-form"
 
 let mockToken: GithubTokenFormProps | undefined
 let mockStrategy: StrategyFormProps | undefined
+let mockApp: GithubAppFormProps | undefined
+jest.mock("./github-app-form", () => ({
+  GithubAppForm: (props: GithubAppFormProps) => {
+    mockApp = props
+    return <p>app form</p>
+  },
+}))
 jest.mock("./github-token-form", () => ({
   GithubTokenForm: (props: GithubTokenFormProps) => {
     mockToken = props
@@ -50,7 +58,7 @@ const dialog = () => screen.getByRole("dialog")
 const own = tokenRow("k1", { kind: "self" }, { format: "fine-grained" })
 beforeEach(() => {
   jest.clearAllMocks()
-  mockToken = mockStrategy = undefined
+  mockToken = mockStrategy = mockApp = undefined
 })
 
 it("lets the person choose a service, then starts GitHub with a personal token", async () => {
@@ -65,6 +73,7 @@ it("lets the person choose a service, then starts GitHub with a personal token",
   expect(mockToken?.purpose).toEqual({ kind: "connect" })
   fireEvent.mouseDown(screen.getByRole("tab", { name: "GitHub App" }), { button: 0 })
   expect(await screen.findByText("app form")).toBeInTheDocument()
+  expect(mockApp?.purpose).toEqual({ kind: "connect", entry: github })
 })
 
 it("goes straight to the only service, and names what its button does", () => {
@@ -100,6 +109,26 @@ it.each([
   expect(screen.queryByRole("tab")).not.toBeInTheDocument()
 })
 
+it.each([
+  [
+    { kind: "replace-token", group: appWith(), token: appWith().connection!.keys[0] },
+    "Replace the private key of acme",
+    "replace",
+  ],
+  [
+    { kind: "sign-in", account: accountRow("old", { providerId: "github-app" }) },
+    "Sign in to “old” again",
+    "sign-in",
+  ],
+] as const)("asks for an App's key where the account is an App: %#", (request, title, purpose) => {
+  show(request as ConnectRequest)
+  expect(dialog()).toHaveAccessibleName(title)
+  expect(mockApp?.purpose.kind).toBe(purpose)
+  expect(mockToken).toBeUndefined()
+  act(() => mockApp!.onBusyChange(true))
+  expect(screen.getByRole("button", { name: "Asking GitHub…" })).toBeDisabled()
+})
+
 it("stays open while GitHub is asked", () => {
   show({ kind: "add-token", group: personWith([own]) })
   act(() => mockToken!.onBusyChange(true))
@@ -127,6 +156,21 @@ it("says what was connected and what it may do, then shows the account", () => {
   fireEvent.click(finish)
   expect(onConnected).toHaveBeenCalledWith("new")
   expect(onClose).toHaveBeenCalled()
+})
+
+it("says what a connected App reaches", () => {
+  show({ kind: "sign-in", account: accountRow("old", { providerId: "github-app" }) })
+  act(() =>
+    mockApp!.onConnected({
+      account: accountRow("old", { providerId: "github-app", label: "acme" }),
+      login: "acme",
+      key: tokenRow("k1", { kind: "all" }, { format: "app-key" }),
+      outcome: "keyReplaced",
+    })
+  )
+  expect(screen.getByRole("status")).toHaveTextContent("acmeThe new private key is in place")
+  expect(dialog()).toHaveTextContent("Reaches the repositories chosen in the installation")
+  expect(dialog()).not.toHaveTextContent("Reaches every repository you can")
 })
 
 it("shows the new account also when the sheet is just closed", () => {

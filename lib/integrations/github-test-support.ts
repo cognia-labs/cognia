@@ -2,6 +2,7 @@
  * A Host with GitHub sign-in for tests: the real database and connection
  * manager, secrets in memory, and a GitHub that answers from a script.
  */
+import { generateKeyPairSync } from "node:crypto"
 import type {
   IntegrationActionHandler,
   IntegrationActionDef,
@@ -12,10 +13,18 @@ import {
   unregisterExternalServicesByPlugin,
 } from "@/lib/external-services/catalog"
 import type { AuthConnectionKey, AuthConnectionRow } from "@/lib/db/auth-connections"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { setHostAuthBackend, type HostAuthBackend } from "@/lib/plugin/auth/connection-credentials"
 import { groupIntegrationAccounts, type IntegrationAccountGroup } from "./account-groups"
-import { registerGithubIntegrationAuthProviders } from "./github-auth"
+import { githubAppClientId } from "./github-account"
+import { connectGithubApp, type ConnectGithubAppInput } from "./github-app"
+import { __resetGithubAppClockForTesting, type GithubPermissions } from "./github-app-client"
+import { __resetGithubAppTokensForTesting } from "./github-app-tokens"
+import {
+  registerGithubIntegrationAuthProviders,
+  type GithubIntegrationAuthDependencies,
+} from "./github-auth"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 
 export interface ScriptedAnswer {
@@ -30,6 +39,7 @@ export interface SeenRequest {
   url: string
   method: string
   token: string | undefined
+  body?: unknown
 }
 
 /** Answers by token for `/user`, and by `answer` for everything else. */
@@ -59,6 +69,112 @@ export function scriptedGithub(users: Record<string, ScriptedAnswer>) {
   return state
 }
 
+const appKeys = new Map<string, string>()
+/** A private key of its own for each name, in the form GitHub hands it out or in PKCS#8. */
+export function appKey(name = "app", type: "pkcs1" | "pkcs8" = "pkcs8"): string {
+  const id = `${name} ${type}`
+  if (!appKeys.has(id)) {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 1024 })
+    for (const form of ["pkcs1", "pkcs8"] as const)
+      appKeys.set(`${name} ${form}`, String(privateKey.export({ type: form, format: "pem" })))
+  }
+  return appKeys.get(id)!
+}
+
+export interface ScriptedInstallation {
+  owner: string
+  permissions?: GithubPermissions
+  suspended?: boolean
+  /** The repositories it was given; every one of the owner's when absent. */
+  repositories?: string[]
+}
+
+export interface IssuedAppToken {
+  token: string
+  installationId: string
+  repositories?: string[]
+  permissions?: Record<string, string>
+}
+
+/** A GitHub that knows one App, and hands out tokens the way the real one does. */
+export function scriptedGithubApp(installations: Record<string, ScriptedInstallation>) {
+  const state = {
+    installations,
+    /** What was asked as the App itself. */
+    appRequests: [] as SeenRequest[],
+    /** What was asked with an installation's token. */
+    requests: [] as SeenRequest[],
+    issued: [] as IssuedAppToken[],
+    /** Answers instead of the App's own part of GitHub. */
+    asApp: (_request: SeenRequest): ScriptedAnswer | undefined => undefined,
+    answer: (_request: SeenRequest): ScriptedAnswer => ({ body: {} }),
+    /** What the token a request came with may do. */
+    tokenOf: (request: SeenRequest) => state.issued.find(({ token }) => token === request.token),
+    fetch: async (url: string | URL, init: RequestInit = {}): Promise<Response> => {
+      const token = new Headers(init.headers).get("authorization")?.replace(/^Bearer /, "")
+      const request: SeenRequest = {
+        url: String(url),
+        method: init.method ?? "GET",
+        token,
+        ...(init.body ? { body: JSON.parse(String(init.body)) as unknown } : {}),
+      }
+      const isApp = /^(?:\/api\/v3)?\/app(?:\/|$)/.test(new URL(request.url).pathname)
+      ;(isApp ? state.appRequests : state.requests).push(request)
+      const answer = isApp
+        ? (state.asApp(request) ?? answerAsApp(state, request))
+        : state.answer(request)
+      if (answer.offline) throw new TypeError("Failed to fetch")
+      return new Response(JSON.stringify(answer.body ?? {}), {
+        status: answer.status ?? 200,
+        headers: { "content-type": "application/json", ...answer.headers },
+      })
+    },
+  }
+  return state
+}
+
+const LEVEL = ["read", "write", "admin"]
+
+function answerAsApp(
+  { installations, issued }: ReturnType<typeof scriptedGithubApp>,
+  { url, body }: SeenRequest
+): ScriptedAnswer {
+  const described = (id: string) => {
+    const { owner, permissions = {}, suspended } = installations[id]
+    return {
+      id: Number(id),
+      account: { login: owner },
+      permissions: { metadata: "read", ...permissions },
+      suspended_at: suspended ? "2026-12-01T00:00:00Z" : null,
+    }
+  }
+  const { pathname } = new URL(url)
+  if (pathname.endsWith("/app/installations"))
+    return { body: Object.keys(installations).map(described) }
+  const [, id, action] = /\/app\/installations\/(\d+)(\/access_tokens)?$/.exec(pathname) ?? []
+  if (!id) return { status: 404, body: { message: "Not Found" } }
+  if (!installations[id]) return { status: 404, body: { message: "Not Found" } }
+  if (!action) return { body: described(id) }
+  if (installations[id].suspended)
+    return { status: 403, body: { message: "This installation has been suspended" } }
+  const { repositories, permissions } = (body ?? {}) as Partial<IssuedAppToken>
+  const has: GithubPermissions = described(id).permissions
+  const given = installations[id].repositories
+  if (
+    Object.entries(permissions ?? {}).some(
+      ([name, level]) => LEVEL.indexOf(has[name] ?? "") < LEVEL.indexOf(level)
+    ) ||
+    (given && repositories?.some((name) => !given.includes(name)))
+  )
+    return { status: 422, body: { message: "Validation Failed" } }
+  const token = `ghs_${issued.length + 1}`
+  issued.push({ token, installationId: id, repositories, permissions })
+  return {
+    status: 201,
+    body: { token, expires_at: new Date(Date.now() + 60 * 60_000).toISOString() },
+  }
+}
+
 export const githubUser = (
   id: number,
   login: string,
@@ -77,7 +193,9 @@ const noSetup = async () => {}
  */
 const stores = new Map<string, Map<string, string>>()
 
-export function installGithubHost() {
+export function installGithubHost(deps: Omit<GithubIntegrationAuthDependencies, "store"> = {}) {
+  __resetGithubAppTokensForTesting()
+  __resetGithubAppClockForTesting()
   for (const secrets of stores.values()) secrets.clear()
   const secretsOf = (namespace: string) => {
     const known = stores.get(namespace) ?? new Map<string, string>()
@@ -101,10 +219,11 @@ export function installGithubHost() {
   }) as HostAuthBackend["lock"]
   setHostAuthBackend({ storeFor, lock })
   const dispose = registerGithubIntegrationAuthProviders({
+    ...deps,
     store: storeFor("integration-github-credentials"),
   })
   return {
-    /** Tokens of accounts from before connections, by key. */
+    /** Credentials of accounts from before connections, by their name there. */
     stored: secretsOf("integration-github-credentials"),
     everySecret: () => [...stores.values()].flatMap((secrets) => [...secrets.values()]).join("\n"),
     dispose: () => {
@@ -155,7 +274,13 @@ export function installGithubPlugin(options: GithubPluginOptions = {}): void {
         label: "GitHub",
         allowedOrigins: ["https://api.github.com"],
         authStrategies: [
-          { id: "github-app", type: "app", label: "App", providerId: "github-app" },
+          {
+            id: "github-app",
+            type: "app",
+            label: "App",
+            providerId: "github-app",
+            scopes: ["contents:write", "issues:write", "metadata:read"],
+          },
           { id: "pat", type: "personal-access-token", label: "Token", providerId: "github-pat" },
         ],
         resourceKinds: [],
@@ -208,6 +333,26 @@ export function uninstallGithubPlugin(): void {
   unregisterExternalServicesByPlugin("github-delivery")
 }
 
+/** Connects one installation the way a person does; `github` answers for it. */
+export async function connectScriptedApp(
+  github: Pick<ReturnType<typeof scriptedGithubApp>, "fetch">,
+  input: Partial<ConnectGithubAppInput> = {}
+): Promise<IntegrationAccountRow> {
+  const { account } = await connectGithubApp(
+    {
+      pluginId: "github-delivery",
+      integrationId: "github",
+      appId: 7,
+      installationId: "42",
+      privateKey: appKey(),
+      host: GITHUB_DOT_COM,
+      ...input,
+    },
+    { fetch: github.fetch }
+  )
+  return account
+}
+
 /** A stored account as the pages read it, without a database. */
 export const accountRow = (
   id: string,
@@ -249,6 +394,7 @@ export const connectionRow = (
 ) =>
   ({
     id,
+    providerId: "github-pat",
     issuer: "https://github.com",
     principalId: "42",
     accountLabel: "octo",
@@ -268,4 +414,26 @@ export function personWith(
     [accountRow("a1", { label: "octo", connectionId: "c1", ...account })],
     [connectionRow("c1", keys, connection)]
   )[0]
+}
+
+/** One installation of a GitHub App, the way the page groups the stored row. */
+export function appWith({
+  key,
+  account,
+  connection,
+}: {
+  key?: Partial<AuthConnectionKey>
+  account?: Partial<IntegrationAccountRow>
+  connection?: Partial<AuthConnectionRow>
+} = {}): IntegrationAccountGroup {
+  return personWith([tokenRow("k1", { kind: "all" }, { format: "app-key", ...key })], {
+    account: { label: "acme", providerId: "github-app", remoteAccountId: "42", ...account },
+    connection: {
+      providerId: "github-app",
+      clientId: githubAppClientId(7),
+      principalKind: "service",
+      accountLabel: "acme",
+      ...connection,
+    },
+  })
 }

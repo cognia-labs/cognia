@@ -164,6 +164,10 @@ async function removeAccount(account: IntegrationAccountRow): Promise<void> {
       await removeSession(account.providerId, account.authSessionId)
     }
   }
+  // It may have joined a connection while its old credential was taken away,
+  // and that connection holds a copy.
+  const current = await getDb().integrationAccounts.get(account.id)
+  if (current && current.connectionId !== account.connectionId) return removeAccount(current)
   await removeIntegrationAccount(account.pluginId, account.id)
 }
 

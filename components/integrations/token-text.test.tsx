@@ -1,5 +1,5 @@
 import { renderHook } from "@testing-library/react"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import type { IntegrationAccountGroup } from "@/lib/integrations/account-groups"
 import { useTokenText } from "./token-text"
 
@@ -17,6 +17,13 @@ it.each([
   [{ kind: "unknown" }, "Owner not stated"],
 ] as const)("names a token after what it covers: %j", (reach, name) => {
   expect(text().tokenName(tokenRow("k1", reach), "octo")).toBe(name)
+})
+
+it("calls an App's key by what it is, not by what it reaches", () => {
+  const [key] = appWith().connection!.keys
+  expect(text().tokenName(key, "acme")).toBe("GitHub App")
+  expect(text().tokenFormat(key.format)).not.toBe(text().tokenFormat(undefined))
+  expect(text().expiry(key)).toBeUndefined()
 })
 
 it.each([
@@ -62,7 +69,7 @@ it("shows the repositories of a consumer, or why it stands still", () => {
   expect(text().consumerDetail(use, "ok")).toBe("a/b and 2 more repositories")
   expect(text().consumerDetail({ ...use, repositories: ["a/b"] }, "ok")).toBe("a/b")
   expect(text().consumerDetail({ ...use, repositories: [] }, "ok")).toBe("Bot")
-  expect(text().consumerDetail(use, "refused")).toBe("Stopped until you replace the token")
+  expect(text().consumerDetail(use, "refused")).toBe("Stopped until you fix it")
   expect(text().consumerDetail(use, "waiting")).toBe("Waiting to go on")
   expect(text().consumerName({ kind: "backup", id: "backup", repositories: [] })).toBe(
     "Data backup"

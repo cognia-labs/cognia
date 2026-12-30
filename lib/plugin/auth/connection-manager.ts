@@ -134,6 +134,29 @@ export interface ConnectionKeyUse {
 /** Host-side result; `key` is present for a connection with keys (ADR-0287). */
 export type ConnectionCredentials = AuthCredentialSet & { key?: ConnectionKeyUse }
 
+/**
+ * Turns a key that only signs, such as a GitHub App's private key, into the
+ * short-lived credential one request needs. A connection marks such keys with
+ * the `client-credentials` method, and they never leave the Host as they are.
+ */
+export type ConnectionKeyExchange = (
+  row: AuthConnectionRow,
+  key: ConnectionKeyUse & { secret: string },
+  target: ConnectionKeyTarget
+) => Promise<{ accessToken: string; expiresAt?: string }>
+
+const keyExchanges = new Map<string, ConnectionKeyExchange>()
+export function registerConnectionKeyExchange(
+  providerId: string,
+  exchange: ConnectionKeyExchange
+): () => void {
+  if (keyExchanges.has(providerId)) throw new Error("Connection key exchange already registered")
+  keyExchanges.set(providerId, exchange)
+  return () => {
+    if (keyExchanges.get(providerId) === exchange) keyExchanges.delete(providerId)
+  }
+}
+
 /** Opaque, request-scoped Host proof; a serialized object cannot authorize a driver. */
 export interface HostConnectionCredentialAuthorization {
   readonly __hostConnectionCredentialAuthorization: unique symbol
@@ -866,6 +889,7 @@ export class AuthConnectionManager {
             identityKey,
             legacySessionId,
             ...(current?.pausedUntil ? { pausedUntil: current.pausedUntil } : {}),
+            ...(current?.actor ? { actor: current.actor } : {}),
             createdAt: current?.createdAt ?? this.now(),
             updatedAt: this.now(),
           }
@@ -938,12 +962,15 @@ export class AuthConnectionManager {
     provider: AuthenticationProvider,
     description: AuthIdentityDescription,
     key: NewConnectionKey,
-    options: Pick<ConnectOptions, "reconnect" | "signal"> = {}
+    options: Pick<ConnectOptions, "reconnect" | "signal"> & {
+      /** `client-credentials`: the key signs for its credentials, see {@link ConnectionKeyExchange}. */
+      authMethod?: "api-key" | "client-credentials"
+    } = {}
   ): Promise<{ ref: AuthConnectionRef; keyId: string; created: boolean }> {
     let stored: { keyId: string; created: boolean } | undefined
     const ref = await this.connect(provider, description, undefined, undefined, {
-      ...options,
       authMethod: "api-key",
+      ...options,
       key: { value: key, onStored: (keyId, created) => (stored = { keyId, created }) },
     })
     return { ref, ...stored! }
@@ -1033,18 +1060,30 @@ export class AuthConnectionManager {
       await this.publish({ ...row, pausedUntil: until, updatedAt: this.now() })
     })
   }
+  /** What the service calls the account, and under whose name it publishes the writes. */
+  async describeConnection(
+    ref: AuthConnectionRef,
+    found: Partial<Pick<AuthConnectionRow, "accountLabel" | "actor">>
+  ): Promise<void> {
+    await this.mutate(ref, async () => {
+      const row = await this.store.get(ref)
+      if (row && !terminal(row)) await this.publish({ ...row, ...found, updatedAt: this.now() })
+    })
+  }
   /** One key's secret whatever its state, for a check a person asked for. */
   async openConnectionKey(
     ref: AuthConnectionRef,
     keyId: string,
-    credentialContext: PersonalCredentialContext
+    credentialContext?: PersonalCredentialContext
   ): Promise<ConnectionKeyUse & { secret: string }> {
     const row = await this.requireRow(ref)
-    const decision = await admitPersonalCredential(credentialContext, {
-      source: personalSourceOf(row),
-      person: LOCAL_PERSON,
-    })
-    if (!decision.ok) throw new PersonalCredentialRefusedError(decision)
+    if (row.principalKind === "user") {
+      const decision = await admitPersonalCredential(credentialContext, {
+        source: personalSourceOf(row),
+        person: LOCAL_PERSON,
+      })
+      if (!decision.ok) throw new PersonalCredentialRefusedError(decision)
+    }
     const key = row.keys?.find((candidate) => candidate.id === keyId)
     const secret = (await this.credentials.read(ref)).keys?.[keyId]
     if (!key || !secret) throw new ConnectionUnavailableError("credentials-removed")
@@ -1126,11 +1165,18 @@ export class AuthConnectionManager {
     const key = selectConnectionKey(current.keys ?? [], target, current.accountLabel)
     const secret = secrets[key.id]
     if (!secret) throw new ConnectionUnavailableError("credentials-removed")
+    const use = { id: key.id, revision: key.revision }
+    if (current.authMethod === "client-credentials") {
+      const exchange = keyExchanges.get(current.providerId)
+      if (!exchange) throw new ConnectionUnavailableError("provider-unavailable")
+      const issued = await exchange(current, { ...use, secret }, target)
+      return { ...issued, scopes: [...current.scopes], key: use }
+    }
     return {
       accessToken: secret,
       ...(key.expiresAt ? { expiresAt: key.expiresAt } : {}),
       scopes: [...current.scopes],
-      key: { id: key.id, revision: key.revision },
+      key: use,
     }
   }
 

@@ -16,7 +16,8 @@ import type {
 import { saveGithubDeliveryCatchUp } from "./github-installation-store"
 import { appendIntegrationAudit, listIntegrationAccounts } from "@/lib/db/integrations"
 import { loggers } from "@cognia/logging"
-import { authenticatedGithubAppRequest, githubAppKey } from "./github-auth"
+import { GithubPausedError } from "@/lib/github/rate-limit"
+import { authenticatedGithubAppRequest, githubAppKey } from "./github-app"
 
 /** GitHub's own limit on repeating a delivery. */
 export const GITHUB_REDELIVERY_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
@@ -317,7 +318,12 @@ async function catchUpApp(
     }
     await save()
   } catch (error) {
-    const pausedUntil = error instanceof GithubDeliveryError ? error.pausedUntil : undefined
+    const pausedUntil =
+      error instanceof GithubDeliveryError
+        ? error.pausedUntil
+        : error instanceof GithubPausedError
+          ? error.until
+          : undefined
     await save(
       pausedUntil !== undefined
         ? { pausedUntil: iso(pausedUntil) }

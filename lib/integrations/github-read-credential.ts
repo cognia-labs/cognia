@@ -27,17 +27,22 @@ import { listAllIntegrationAccounts } from "@/lib/db/integrations"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { GITHUB_DOT_COM, type GithubHost } from "@/lib/github/host"
 import { connectionKeyFit } from "@/lib/plugin/auth/connection-keys"
-import { GITHUB_PAT_PROVIDER_ID, isUnverifiedGithubAccount } from "./github-account"
+import {
+  GITHUB_PAT_PROVIDER_ID,
+  isGithubProvider,
+  isUnverifiedGithubAccount,
+} from "./github-account"
 import { githubHostForSession } from "./github-auth"
 import {
   GithubAccountUnverified,
   createGithubOctokitFetch,
+  githubGitTarget,
+  githubRequestTarget,
   needsGithubSignIn,
   openGithubCredential,
   type GithubAuthority,
 } from "./github-request"
 
-const APP_PROVIDER_ID = "github-app"
 const isPersons = (account: { providerId: string }) => account.providerId === GITHUB_PAT_PROVIDER_ID
 
 export interface GithubReadCredentialDeps {
@@ -68,7 +73,7 @@ async function accountsOnHost(
   const accounts: IntegrationAccountRow[] = []
   let unplaced: IntegrationAccountRow | undefined
   for (const account of await deps.listAccounts()) {
-    if (account.providerId !== APP_PROVIDER_ID && !isPersons(account)) continue
+    if (!isGithubProvider(account.providerId)) continue
     // An account whose session cannot be read is not "github.com by default":
     // guessing the host is how a token reaches the wrong server.
     const accountHost = await deps.hostForSession(account.authSessionId).catch(() => undefined)
@@ -78,13 +83,17 @@ async function accountsOnHost(
   return { accounts, ...(unplaced ? { unplaced } : {}) }
 }
 
+/** An App that is not installed for the owner reads only what everybody can. */
+const OTHER_APP = 4
+
 async function rank(
   account: IntegrationAccountRow,
   owner: string | undefined,
   deps: Pick<GithubReadCredentialDeps, "connection">
 ): Promise<number> {
-  if (!isPersons(account)) return account.label.trim().toLowerCase() === owner ? 0 : 4
   const row = account.connectionId ? await deps.connection(account.connectionId) : undefined
+  if (!isPersons(account))
+    return (row?.accountLabel ?? account.label).trim().toLowerCase() === owner ? 0 : OTHER_APP
   // A token nobody has checked yet: ask for it before settling for less.
   if (!row?.keys) return 3
   const fit = connectionKeyFit(row.keys, owner, row.accountLabel)
@@ -95,19 +104,17 @@ async function ranked(
   accounts: readonly IntegrationAccountRow[],
   repoFullName: string,
   deps: Pick<GithubReadCredentialDeps, "connection">
-): Promise<IntegrationAccountRow[]> {
+): Promise<{ account: IntegrationAccountRow; rank: number }[]> {
   const owner = ownerOf(repoFullName)
-  const usable = accounts.filter(
-    // A refused token does not hide its account: see the module comment.
-    (account) => account.enabled && (isPersons(account) || account.health !== "revoked")
-  )
+  // A refused credential does not hide its account: see the module comment.
+  // An installation that is gone belongs to nobody any more.
+  const usable = accounts.filter((account) => account.enabled && account.installation !== "revoked")
   const ranks = await Promise.all(usable.map((account) => rank(account, owner, deps)))
   // Stable: `listAllIntegrationAccounts` is newest-first, and within a rank
   // the most recently configured account stays ahead.
   return usable
     .map((account, index) => ({ account, index, rank: ranks[index] }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map((entry) => entry.account)
 }
 
 const admitted = async (credentialContext: PersonalCredentialContext | undefined) =>
@@ -130,7 +137,8 @@ export async function githubReadAccountsFor(
   credentialContext?: PersonalCredentialContext
 ): Promise<IntegrationAccountRow[]> {
   const deps = { ...DEFAULT_DEPS, ...overrides }
-  const accounts = await ranked((await accountsOnHost(host, deps)).accounts, repoFullName, deps)
+  const { accounts: connected } = await accountsOnHost(host, deps)
+  const accounts = (await ranked(connected, repoFullName, deps)).map(({ account }) => account)
   if (!accounts.some(isPersons) || (await admitted(credentialContext))) return accounts
   return accounts.filter((account) => !isPersons(account))
 }
@@ -173,27 +181,28 @@ export async function resolveGithubReader(
     }
   }
   const authority: GithubAuthority = { credentialContext }
-  const owner = ownerOf(repoFullName)
+  // What every request to the repository can do; each asks for its own later.
+  const probe = githubRequestTarget(`${host.apiBaseUrl}/repos/${repoFullName}`, {}, host)
   let cause: unknown
   let personAdmitted: Promise<boolean> | undefined
-  for (const account of await ranked(connected, repoFullName, deps)) {
+  for (const { account, rank } of await ranked(connected, repoFullName, deps)) {
     if (options.accept && !options.accept(account)) continue
     if (isPersons(account)) {
       personAdmitted ??= admitted(credentialContext)
       if (!(await personAdmitted)) continue
     }
     try {
-      await deps.open(account, { access: "read", ...(owner ? { owner } : {}) }, authority, host)
+      await deps.open(account, probe, authority)
     } catch (error) {
       cause ??= error
-      if (needsGithubSignIn(error)) break
+      if (needsGithubSignIn(error) && rank !== OTHER_APP) break
       continue
     }
     return {
       kind: "account",
       account,
       host,
-      fetch: createGithubOctokitFetch(account, authority, { host, ...(owner ? { owner } : {}) }),
+      fetch: createGithubOctokitFetch(account, authority, { host, about: repoFullName }),
     }
   }
   return { kind: "unusable", cause }
@@ -211,10 +220,9 @@ export async function resolveGithubAccountGitAccess(
   repoFullName: string,
   authority: GithubAuthority
 ): Promise<{ host: GithubHost; token: string }> {
-  if (account.providerId !== APP_PROVIDER_ID && !isPersons(account))
+  if (!isGithubProvider(account.providerId))
     throw new Error("The bound account is not a GitHub account")
-  if (!account.enabled || (!isPersons(account) && account.health === "revoked"))
+  if (!account.enabled || account.installation === "revoked")
     throw new Error("The bound GitHub account is disabled or revoked")
-  const owner = ownerOf(repoFullName)
-  return openGithubCredential(account, { access: "read", ...(owner ? { owner } : {}) }, authority)
+  return openGithubCredential(account, githubGitTarget(repoFullName, "read"), authority)
 }

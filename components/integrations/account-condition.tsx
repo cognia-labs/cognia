@@ -16,6 +16,7 @@ import type {
   IntegrationAccountCondition,
   IntegrationAccountGroup,
 } from "@/lib/integrations/account-groups"
+import { GITHUB_APP_PROVIDER_ID } from "@/lib/integrations/github-account"
 import { cn } from "@/lib/utils"
 
 export type ShownCondition = IntegrationAccountCondition | { kind: "removing" }
@@ -52,9 +53,11 @@ export function useConditionText() {
     { connection }: Pick<IntegrationAccountGroup, "connection">
   ) =>
     condition.kind === "refused"
-      ? connection
-        ? t("tokensRefused", { count: condition.count })
-        : t("signedOut")
+      ? !connection
+        ? t("signedOut")
+        : connection.providerId === GITHUB_APP_PROVIDER_ID
+          ? t("keyRefused")
+          : t("tokensRefused", { count: condition.count })
       : t(NAME[condition.kind])
 }
 

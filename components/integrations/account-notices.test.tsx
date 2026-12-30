@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import type { IntegrationAccountGroup } from "@/lib/integrations/account-groups"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import { AccountNotices, type AccountNoticesProps } from "./account-notices"
 
 const actions = {
@@ -44,6 +44,50 @@ it("names the refused token, what stopped with it, and replaces that one", () =>
   expect(alert).toHaveTextContent("Reviewer, Inbox stopped.")
   fireEvent.click(screen.getByRole("button", { name: "Replace token" }))
   expect(actions.onReplaceToken).toHaveBeenCalledWith("team")
+})
+
+it("names an App's refused key and what stopped with it", () => {
+  const group = appWith({ key: { status: "rejected" } })
+  const condition = { kind: "refused", count: 1 } as const
+  const lane = { id: "k1", key: group.connection!.keys[0], state: "refused" as const }
+  const { unmount } = show({
+    group,
+    condition,
+    lanes: [{ ...lane, uses: [{ kind: "bot", id: "b1", name: "Reviewer", repositories: [] }] }],
+  })
+  expect(screen.getByRole("alert")).toHaveTextContent("The App’s private key was refused")
+  expect(screen.getByRole("alert")).toHaveTextContent("Reviewer stopped.")
+  fireEvent.click(screen.getByRole("button", { name: "Replace private key" }))
+  expect(actions.onReplaceToken).toHaveBeenCalledWith("k1")
+  unmount()
+  show({ group, condition, lanes: [{ ...lane, uses: [] }] })
+  expect(screen.getByRole("alert")).toHaveTextContent("Replace it to go on using the App.")
+})
+
+it("says for an App of an earlier version what it waits for", () => {
+  const { unmount } = show({ group: other({}), condition: { kind: "checking" } })
+  expect(screen.getByText("This account is being moved")).toBeInTheDocument()
+  unmount()
+  show({ group: other({ health: "revoked" }), condition: { kind: "refused", count: 1 } })
+  expect(screen.getByText(/^Its private key is missing on this device/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+  expect(actions.onSignIn).toHaveBeenCalled()
+})
+
+it("does not call a permission missing that a higher one covers", () => {
+  const status = {
+    health: "degraded" as const,
+    checkedAt: "",
+    code: "permissions_missing",
+    requiredPermissions: ["contents:read", "issues:write"],
+    grantedPermissions: ["contents:write", "issues:read"],
+  }
+  show({
+    group: appWith({ account: { health: "degraded", status } }),
+    condition: { kind: "attention" },
+  })
+  expect(screen.getByText(/issues:write/)).toBeInTheDocument()
+  expect(screen.queryByText(/contents:read/)).not.toBeInTheDocument()
 })
 
 it.each([

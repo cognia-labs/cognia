@@ -20,9 +20,9 @@
     "localListener": "本地监听地址",
     "selectInstallation": "选择安装实例",
     "statusMessages": {
-      "installationRevoked": "GitHub App 安装实例已被撤销。",
-      "installationSuspended": "GitHub App 安装实例已暂停。",
-      "permissionsMissing": "GitHub App 安装实例缺少所需权限。"
+      "installationRevoked": "这个组织或用户已经卸载了 GitHub App。重新安装后，请连接新的账号，再移除这个。",
+      "installationSuspended": "GitHub App 的安装已被暂停。在 GitHub 上恢复后，重新检查即可。",
+      "permissionsMissing": "GitHub App 的安装缺少所需权限。在 GitHub 上批准后，重新检查即可。"
     },
     "webhookLocalOnly": "Webhook 监听器只接受本机连接。要接收事件，请通过隧道或反向代理（例如 cloudflared）将其暴露出去，并通过“更改 Webhook”填入该公网 https 地址。",
     "removal": {
@@ -195,7 +195,6 @@
     "audioReceive": "不支持收听会议的实时声音。"
   },
   "errors": {
-    "installationDiscovery": "无法发现 GitHub App 安装实例。",
     "projectionRequired": "请选择收件箱视图。",
     "publicUrlInvalid": "公网 Webhook 地址必须是公网主机上的 https 地址，不能是 localhost 或内网地址。",
     "resourceDiscovery": "无法发现资源。",
@@ -437,6 +436,7 @@
     "checking": "正在核实",
     "unclear": "还没有核实",
     "tokensRefused": "{count, plural, other {# 份令牌失效}}",
+    "keyRefused": "私钥失效",
     "signedOut": "需要重新登录",
     "noToken": "没有令牌",
     "waiting": "等待 GitHub",
@@ -451,14 +451,24 @@
       "stopped": "{uses}已停下。Cognia 不会再用它发请求，换上新令牌后自动恢复。",
       "idle": "Cognia 不会再用它发请求。换上新令牌后即可继续使用。"
     },
+    "keyRefused": {
+      "title": "App 的私钥失效了",
+      "stopped": "{uses}已停下。Cognia 不会再用这份私钥登录，换上新私钥后自动恢复。",
+      "idle": "Cognia 不会再用这份私钥登录。换上新私钥后即可继续使用。"
+    },
     "signInAgain": {
       "title": "“{account}”需要重新登录",
       "body": "GitHub 不认它保存的令牌，可能已过期或被撤销。登录后，原来的订阅、Webhook 和 Bot 会继续工作。",
+      "bodyApp": "本机没有它的私钥，或者读不出来。重新提供私钥后，原来的订阅、Webhook 和 Bot 会继续工作。",
       "action": "重新登录"
     },
     "checking": {
       "title": "正在核实这个账号属于哪个 GitHub 用户",
       "body": "它来自旧版本，只有手填的名称。令牌只向 GitHub 请求一次，核实完成前暂不使用。"
+    },
+    "moving": {
+      "title": "正在迁移这个账号",
+      "body": "它来自旧版本。插件运行后，私钥会移到它的连接里，在那之前暂不使用这个账号。"
     },
     "unclear": {
       "title": "还不知道这个账号属于谁",
@@ -471,7 +481,8 @@
     },
     "waiting": {
       "title": "GitHub 要求等到 {time}",
-      "body": "同一用户的额度由全部令牌共用。在那之前 Cognia 不会用这个账号发请求，到时自动恢复。"
+      "body": "同一用户的额度由全部令牌共用。在那之前 Cognia 不会用这个账号发请求，到时自动恢复。",
+      "bodyApp": "在那之前 Cognia 不会用这个账号发请求，到时自动恢复。"
     },
     "paused": {
       "title": "这个账号已暂停",
@@ -524,6 +535,7 @@
     "noExpiry": "不过期",
     "refusedAt": "GitHub 拒绝了它 · {time}",
     "refused": "服务不再接受它",
+    "keyMissing": "没有可用的私钥",
     "checking": "正在向 GitHub 核实…",
     "waitingForCheck": "等待核实",
     "held": "暂停使用",
@@ -534,6 +546,7 @@
       "writesOwner": "仅 {owner} 名下",
       "writesUnstated": "未说明，由 GitHub 逐次决定",
       "lastSync": "最近同步",
+      "appId": "App ID",
       "scope": "范围",
       "installation": "安装时选定的仓库",
       "keyStaysHere": "私钥只留在本机，插件看不到。"
@@ -550,6 +563,7 @@
     },
     "check": "重新检查",
     "replace": "更换令牌",
+    "replaceKey": "更换私钥",
     "remove": "移除",
     "removal": {
       "stops": "移除后，{uses}会停下。GitHub 上的令牌不会被撤销。",
@@ -561,6 +575,7 @@
       "valid": "{count, plural, =1 {令牌可用} other {# 份令牌都可用}}",
       "accountOk": "账号可用",
       "refused": "GitHub 拒绝了这份令牌，Cognia 已停止使用它。",
+      "keyRefused": "GitHub 拒绝了这份私钥，Cognia 已停止使用它。",
       "removed": "令牌已从本机移除",
       "failed": "没有完成，请重试。",
       "offline": "连不上 GitHub，还没有核实。",
@@ -580,7 +595,7 @@
     },
     "repositories": "{first} 等 {count} 个仓库",
     "anyRepository": "订阅的全部仓库",
-    "stopped": "已停下，等待新令牌",
+    "stopped": "已停下，等你处理",
     "held": "等待恢复",
     "none": "还没有使用方。Bot、工作流或同步开始用它后，会出现在这里。"
   },
@@ -665,12 +680,30 @@
       "accept": "是，用 {login}",
       "decline": "不，换一份令牌"
     },
+    "githubApp": {
+      "replaceTitle": "更换 {account} 的私钥",
+      "newKey": "新私钥",
+      "keyHint": "粘贴从 GitHub 下载的整个 .pem 文件。私钥只留在本机。",
+      "errors": {
+        "malformed": "这不是 RSA 私钥。请粘贴整个 .pem 文件，包括 BEGIN 和 END 两行。",
+        "refused": "GitHub 不认这个 App 的这份私钥。可能是 App ID 填错了，或私钥已在 GitHub 上删除。没有保存任何内容。",
+        "clock": "本机时间和 GitHub 相差太多。请校准时间后再试。",
+        "notInstalled": "这个 App 已经不在那里安装了。没有保存任何内容。",
+        "blocked": "GitHub 拒绝了这次请求，可能是 App 被停用，或组织限制了访问地址。没有保存任何内容。",
+        "offline": "连不上 GitHub，还没有核实。私钥仍在输入框里，联网后再试。",
+        "unexpected": "GitHub 没有给出明确的回答。没有保存任何内容，请稍后再试。",
+        "failed": "没有连接成功，请重试。",
+        "noInstallations": "这个 App 还没有安装到任何地方。请先在 GitHub 上安装，再回来查找。"
+      }
+    },
     "done": {
       "connected": "已连接",
       "tokenAdded": "令牌已加到这个账号下面",
       "tokenReplaced": "新令牌已换上，旧令牌已从本机删除",
+      "keyReplaced": "新私钥已换上，旧私钥已从本机删除",
       "covers": "可写范围：{owner} 名下的仓库",
       "coversAll": "覆盖你有权限的全部仓库",
+      "coversInstallation": "覆盖安装时选定的仓库",
       "writeLater": "需要时再到账号里授权",
       "restored": "已恢复，原来的订阅、Webhook 和 Bot 会继续工作"
     },

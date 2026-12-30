@@ -3,14 +3,15 @@ import { getDb } from "@/lib/db/schema"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { GITHUB_DOT_COM } from "@/lib/github/host"
+import { GithubPausedError } from "@/lib/github/rate-limit"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { connectGithubToken } from "./github-connection"
 import {
   assertGithubNotPaused,
   createGithubAccountFetch,
   createGithubOctokitFetch,
-  GithubPausedError,
   type GithubAuthority,
+  githubGitTarget,
   githubRequestTarget,
   openGithubCredential,
 } from "./github-request"
@@ -28,27 +29,54 @@ const team = fineGrained("team")
 const person: GithubAuthority = { credentialContext: { localAuthorization: LOCAL_PERSON_RUN } }
 
 describe("githubRequestTarget", () => {
-  const target = (path: string, method = "GET", body?: string, owner?: string) =>
-    githubRequestTarget(`${api}${path}`, { method, body }, GITHUB_DOT_COM, owner)
+  const target = (path: string, method = "GET", body?: string, about?: string) =>
+    githubRequestTarget(`${api}${path}`, { method, body }, GITHUB_DOT_COM, about)
+  const graphql = (query: string, about?: string) =>
+    target("/graphql", "POST", JSON.stringify({ query }), about)
 
   it.each([
-    [target("/repos/Acme/app/issues"), { access: "read", owner: "Acme" }],
-    [target("/repos/acme/app/issues", "post"), { access: "write", owner: "acme" }],
+    [
+      target("/repos/Acme/app/issues"),
+      {
+        access: "read",
+        owner: "Acme",
+        need: { repository: "Acme/app", permissions: { issues: "read" } },
+      },
+    ],
+    [
+      target("/repos/acme/app/issues", "post"),
+      {
+        access: "write",
+        owner: "acme",
+        need: { repository: "acme/app", permissions: { issues: "write" } },
+      },
+    ],
+    [target("/repos/acme/app/new-feature"), { owner: "acme", need: { repository: "acme/app" } }],
     [target("/orgs/acme/repos"), { access: "read", owner: "acme" }],
-    [target("/search/issues?q=is%3Aopen+repo%3Aacme%2Fapp"), { access: "read", owner: "acme" }],
-    [target("/search/issues?q=org:acme+org:globex"), { access: "read" }],
-    [target("/user/repos"), { access: "read" }],
-    [target("/user/repos", "POST", undefined, "acme"), { access: "write", owner: "acme" }],
     [
-      target("/graphql", "POST", JSON.stringify({ query: "query { viewer { login } }" }), "acme"),
-      { access: "read", owner: "acme" },
+      target("/search/issues?q=is%3Aopen+repo%3AAcme%2Fapp"),
+      { access: "read", owner: "acme", need: { repository: "acme/app" } },
     ],
+    [target("/search/issues?q=repo:acme/app+repo:acme/web"), { access: "read", owner: "acme" }],
+    [target("/user/repos", "GET", undefined, "acme/app"), { access: "read", owner: "acme" }],
     [
-      target("/graphql", "POST", JSON.stringify({ query: "mutation { x }" }), "acme"),
-      { access: "write", owner: "acme" },
+      graphql("query { viewer { login } }", "acme/app"),
+      { access: "read", owner: "acme", need: { repository: "acme/app" } },
     ],
+    [graphql("mutation { x }", "acme"), { access: "write", owner: "acme", need: {} }],
   ])("reads %j", (found, expected) => {
-    expect(found).toEqual(expected)
+    expect(found).toMatchObject(expected)
+  })
+
+  it("names no owner and no repository when the address is about several", () => {
+    const everywhere = target("/search/issues?q=org:acme+org:globex")
+    expect(everywhere).not.toHaveProperty("owner")
+    expect(everywhere.need).not.toHaveProperty("repository")
+    const two = target("/search/issues?q=repo:acme/app+repo:acme/web")
+    expect(two.need).not.toHaveProperty("repository")
+    // The caller's repository says nothing about this address either.
+    const listed = target("/user/repos", "GET", undefined, "acme/app")
+    expect(listed.need).not.toHaveProperty("repository")
   })
 
   it.each([
@@ -58,11 +86,11 @@ describe("githubRequestTarget", () => {
     ['{ search(query: "mutation \\" testing") { nodes } }', "read"],
     [undefined, "write"],
   ])("knows whether GraphQL changes something: %j", (query, access) => {
-    expect(target("/graphql", "POST", JSON.stringify({ query }))).toEqual({ access })
+    expect(target("/graphql", "POST", JSON.stringify({ query }))).toEqual({ access, need: {} })
   })
 
   it("takes a GraphQL request it cannot read for a write", () => {
-    expect(target("/graphql", "POST", "{")).toEqual({ access: "write" })
+    expect(target("/graphql", "POST", "{")).toEqual({ access: "write", need: {} })
   })
 
   it("looks behind the API path of an Enterprise server", () => {
@@ -72,7 +100,22 @@ describe("githubRequestTarget", () => {
         {},
         { apiBaseUrl: "https://ghe.example.com/api/v3" }
       )
-    ).toEqual({ access: "read", owner: "acme" })
+    ).toEqual({
+      access: "read",
+      owner: "acme",
+      need: { repository: "acme/app", permissions: {} },
+    })
+  })
+
+  it("asks Git for the contents of one repository", () => {
+    expect(githubGitTarget("acme/app", "read")).toEqual({
+      access: "read",
+      owner: "acme",
+      need: { repository: "acme/app", permissions: { contents: "read" } },
+    })
+    expect(githubGitTarget("acme/app", "write").need?.permissions).toMatchObject({
+      contents: "write",
+    })
   })
 })
 
@@ -102,7 +145,7 @@ describe("requests with a connected account", () => {
       github.requests.length = 0
       return connected
     })
-  const send = (options: { owner?: string } = {}) =>
+  const send = (options: { about?: string } = {}) =>
     createGithubAccountFetch(account, person, {
       ...options,
       host: GITHUB_DOT_COM,
@@ -195,11 +238,7 @@ describe("requests with a connected account", () => {
 
   it("does not use an account whose token was never checked", async () => {
     await expect(
-      openGithubCredential(
-        { id: "old", providerId: "github-pat", authSessionId: "session" },
-        { access: "read" },
-        person
-      )
+      openGithubCredential({ id: "old" }, { access: "read" }, person)
     ).rejects.toMatchObject({ name: "GithubAccountUnverified" })
   })
 
@@ -208,7 +247,7 @@ describe("requests with a connected account", () => {
   describe("as Octokit's fetch", () => {
     const fetchOf = () =>
       createGithubOctokitFetch(account, person, {
-        owner: "octo",
+        about: "octo/notes",
         host: GITHUB_DOT_COM,
         fetch: github.fetch as never,
       })

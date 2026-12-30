@@ -29008,42 +29008,12 @@
     }
   },
   "integrations": {
-    "access": {
-      "allow": "授权",
-      "allowRead": "开通读取",
-      "allowTarget": "授权：{access}",
-      "allowWrite": "授权写入",
-      "approved": "{items}，每次仍需审批",
-      "destructive": "不可撤回的操作",
-      "dialog": {
-        "cancel": "取消",
-        "confirm": "授权",
-        "description": "授权之后，每次写入仍会先给你看内容，由你批准。",
-        "destructive": "{count, plural, other {不可撤回的 # 项}}",
-        "title": "允许 {plugin} 用 {account} 写入？",
-        "write": "{count, plural, other {写入 # 项}}"
-      },
-      "granted": "已授权",
-      "items": "{first} 等 {count} 项",
-      "off": "未开通",
-      "on": "已开通",
-      "read": "读取",
-      "result": {
-        "allowed": "已授权。每次写入仍会先请你批准。",
-        "failed": "无法更改授权，请重试。",
-        "reading": "已开通读取",
-        "withdrawn": "已收回授权"
-      },
-      "separator": "、",
-      "showAll": "查看全部操作",
-      "title": "插件可以做什么",
-      "titleFor": "{plugin} 可以做什么",
-      "unavailable": "{plugin} 没有运行，启动后才能更改授权。",
-      "withdraw": "收回",
-      "withdrawTarget": "收回：{access}",
-      "write": "写入"
-    },
     "accounts": {
+      "connectionReasons": {
+        "grantRequired": "日历权限未获批准或已被撤销。请检查读取授权后恢复同步。",
+        "revisionChanged": "连接已变更。请重新检查授权后恢复同步；原游标已保留。",
+        "unavailable": "连接已断开或认证提供方不可用。请重新连接后恢复同步。"
+      },
       "configFields": {
         "accountLabel": "账号名称",
         "appId": "App ID",
@@ -29052,20 +29022,58 @@
         "privateKey": "私钥",
         "token": "个人访问令牌"
       },
-      "connectionReasons": {
-        "grantRequired": "日历权限未获批准或已被撤销。请检查读取授权后恢复同步。",
-        "revisionChanged": "连接已变更。请重新检查授权后恢复同步；原游标已保留。",
-        "unavailable": "连接已断开或认证提供方不可用。请重新连接后恢复同步。"
-      },
       "dedicatedAppConfirmation": "我确认这是专用的集成应用。",
+      "discoverInstallations": "发现安装实例",
+      "installation": "安装实例",
+      "label": "账号名称",
+      "localListener": "本地监听地址",
+      "selectInstallation": "选择安装实例",
+      "statusMessages": {
+        "installationRevoked": "这个组织或用户已经卸载了 GitHub App。重新安装后，请连接新的账号，再移除这个。",
+        "installationSuspended": "GitHub App 的安装已被暂停。在 GitHub 上恢复后，重新检查即可。",
+        "permissionsMissing": "GitHub App 的安装缺少所需权限。在 GitHub 上批准后，重新检查即可。"
+      },
+      "webhookLocalOnly": "Webhook 监听器只接受本机连接。要接收事件，请通过隧道或反向代理（例如 cloudflared）将其暴露出去，并通过“更改 Webhook”填入该公网 https 地址。",
+      "removal": {
+        "title": "移除 {account}？",
+        "description": "此操作无法撤销。如果只想停止事件和操作并保留全部内容，请改为暂停账号。",
+        "counting": "正在检查此账号还有哪些内容……",
+        "events": "{waiting, plural, =0 {没有待处理的事件} other {# 个事件等待处理}}，{deadLetters, plural, =0 {没有可重试的失败投递} other {# 个失败投递仍可重试}}。",
+        "eventsUnknown": "无法统计本机上等待处理的事件。",
+        "eventsDeleted": "它们会随账号一起删除。",
+        "eventsShared": "另一个账号使用同一个 Webhook 地址，因此它们会保留。",
+        "runningActions": "{count} 个操作正在执行。Cognia 会停止处理，但已经送达服务的内容不会撤回。",
+        "unstartedActions": "{count} 个操作尚未开始，将被取消。",
+        "unknownWrites": "{count} 个写入的结果未知。它们会保留在作业列表中，方便你到服务中核实。",
+        "webhook": "服务上的 Webhook 不会被移除。请到服务中一并删除，否则它会继续向这里发送事件。",
+        "confirm": "移除账号",
+        "pauseInstead": "改为暂停",
+        "cancel": "取消",
+        "failed": "无法移除该账号，请重试。",
+        "continuing": "正在移除此账号，它已不再接收任何事件。剩余步骤由 Cognia 自动完成，重启后也会继续。"
+      },
+      "webhook": {
+        "change": "更改 Webhook",
+        "title": "更改 {account} 的 Webhook",
+        "description": "密钥和公网地址属于账号。此账号的所有订阅都使用它们，使用同一地址接收事件的其他账号也一样。",
+        "secret": "新的 Webhook 密钥",
+        "secretHint": "留空则保留当前密钥。保存新密钥后，用旧密钥签名的事件会被拒收。",
+        "publicBaseUrlHint": "留空则保留当前地址。",
+        "save": "保存 Webhook",
+        "cancel": "取消",
+        "failed": "无法更改 Webhook，请重试。",
+        "updated": "本机和服务上的 Webhook 都已更改。",
+        "manual": "只更改了本机上的 Webhook。请在服务的 Webhook 设置中填入相同的密钥和地址。",
+        "manualAt": "只更改了本机上的 Webhook。请在服务的 Webhook 设置中填入相同的密钥和地址 {url}。",
+        "failedRepositories": "本机上的 Webhook 已更改，但以下仓库仍在使用之前的设置：{repositories}。请在 GitHub 的仓库设置中更改。",
+        "changeTarget": "更改 Webhook（{account}）"
+      },
       "deliveries": {
         "checked": "上次检查漏收事件：{time}",
         "failed": "上次检查漏收事件失败。Cognia 会在 15 分钟内重试。",
         "failedStatus": "上次检查漏收事件失败：GitHub 返回状态码 {status}。Cognia 会在 15 分钟内重试。",
         "gaveUp": "{count, plural, other {# 个事件无法补收}}",
         "gaveUpHint": "请在 GitHub 上该 App 设置的 Advanced 页面中查看。",
-        "none": "没有漏收的事件。",
-        "notChecked": "还没有检查过。",
         "owed": "{count, plural, other {正在请 GitHub 重新投递 # 个漏收的事件}}",
         "paused": "GitHub 要求 Cognia 等到 {time} 再继续。",
         "reasons": {
@@ -29075,152 +29083,93 @@
         },
         "unknownEvent": "未知事件",
         "unread": "仍在检查更早的投递记录。",
-        "webhookPending": "GitHub 尚未确认新的 Webhook 设置，Cognia 会继续重试。"
+        "webhookPending": "GitHub 尚未确认新的 Webhook 设置，Cognia 会继续重试。",
+        "none": "没有漏收的事件。",
+        "notChecked": "还没有检查过。"
       },
-      "discoverInstallations": "发现安装实例",
-      "installation": "安装实例",
-      "label": "账号名称",
-      "localListener": "本地监听地址",
-      "removal": {
-        "cancel": "取消",
-        "confirm": "移除账号",
-        "continuing": "正在移除此账号，它已不再接收任何事件。剩余步骤由 Cognia 自动完成，重启后也会继续。",
-        "counting": "正在检查此账号还有哪些内容……",
-        "description": "此操作无法撤销。如果只想停止事件和操作并保留全部内容，请改为暂停账号。",
-        "events": "{waiting, plural, =0 {没有待处理的事件} other {# 个事件等待处理}}，{deadLetters, plural, =0 {没有可重试的失败投递} other {# 个失败投递仍可重试}}。",
-        "eventsDeleted": "它们会随账号一起删除。",
-        "eventsShared": "另一个账号使用同一个 Webhook 地址，因此它们会保留。",
-        "eventsUnknown": "无法统计本机上等待处理的事件。",
-        "failed": "无法移除该账号，请重试。",
-        "pauseInstead": "改为暂停",
-        "runningActions": "{count} 个操作正在执行。Cognia 会停止处理，但已经送达服务的内容不会撤回。",
-        "title": "移除 {account}？",
-        "unknownWrites": "{count} 个写入的结果未知。它们会保留在作业列表中，方便你到服务中核实。",
-        "unstartedActions": "{count} 个操作尚未开始，将被取消。",
-        "webhook": "服务上的 Webhook 不会被移除。请到服务中一并删除，否则它会继续向这里发送事件。"
-      },
-      "selectInstallation": "选择安装实例",
-      "statusMessages": {
-        "installationRevoked": "GitHub App 安装实例已被撤销。",
-        "installationSuspended": "GitHub App 安装实例已暂停。",
-        "permissionsMissing": "GitHub App 安装实例缺少所需权限。"
-      },
-      "switchFailed": "无法更改账号，请重试。",
-      "webhook": {
-        "cancel": "取消",
-        "change": "更改 Webhook",
-        "changeTarget": "更改 Webhook（{account}）",
-        "description": "密钥和公网地址属于账号。此账号的所有订阅都使用它们，使用同一地址接收事件的其他账号也一样。",
-        "failed": "无法更改 Webhook，请重试。",
-        "failedRepositories": "本机上的 Webhook 已更改，但以下仓库仍在使用之前的设置：{repositories}。请在 GitHub 的仓库设置中更改。",
-        "manual": "只更改了本机上的 Webhook。请在服务的 Webhook 设置中填入相同的密钥和地址。",
-        "manualAt": "只更改了本机上的 Webhook。请在服务的 Webhook 设置中填入相同的密钥和地址 {url}。",
-        "publicBaseUrlHint": "留空则保留当前地址。",
-        "save": "保存 Webhook",
-        "secret": "新的 Webhook 密钥",
-        "secretHint": "留空则保留当前密钥。保存新密钥后，用旧密钥签名的事件会被拒收。",
-        "title": "更改 {account} 的 Webhook",
-        "updated": "本机和服务上的 Webhook 都已更改。"
-      },
-      "webhookLocalOnly": "Webhook 监听器只接受本机连接。要接收事件，请通过隧道或反向代理（例如 cloudflared）将其暴露出去，并通过“更改 Webhook”填入该公网 https 地址。"
+      "switchFailed": "无法更改账号，请重试。"
     },
     "approvals": {
       "accountGone": "已移除的账户",
       "actingAs": "以 {account} 的身份",
       "actions": {
-        "closeIssue": "关闭议题",
-        "closePr": "关闭拉取请求",
-        "commentIssue": "评论议题",
-        "commentPr": "评论拉取请求",
-        "createIssue": "新建议题",
-        "createRelease": "发布版本",
-        "generateChangelog": "生成变更日志",
-        "getCommitStatus": "读取提交状态",
-        "getIssue": "读取议题",
-        "getPullRequest": "读取拉取请求",
-        "labelIssue": "给议题加标签",
-        "listIssueComments": "读取评论",
-        "mergePr": "合并拉取请求",
         "openPr": "创建拉取请求",
-        "pushTag": "推送标签",
-        "replyToReviewComment": "回复评审评论",
+        "closePr": "关闭拉取请求",
+        "mergePr": "合并拉取请求",
         "reviewPr": "评审拉取请求",
         "reviewPrInline": "对拉取请求逐行评审",
-        "runIssueLoop": "处理议题并创建拉取请求",
-        "searchIssues": "搜索议题",
+        "commentPr": "评论拉取请求",
+        "commentIssue": "评论议题",
+        "replyToReviewComment": "回复评审评论",
         "updateComment": "修改评论",
-        "updateIssue": "更新议题"
+        "labelIssue": "给议题加标签",
+        "closeIssue": "关闭议题",
+        "updateIssue": "更新议题",
+        "createIssue": "新建议题",
+        "getIssue": "读取议题",
+        "getPullRequest": "读取拉取请求",
+        "getCommitStatus": "读取提交状态",
+        "listIssueComments": "读取评论",
+        "searchIssues": "搜索议题",
+        "createRelease": "发布版本",
+        "generateChangelog": "生成变更日志",
+        "pushTag": "推送标签",
+        "runIssueLoop": "处理议题并创建拉取请求"
       },
       "approve": "批准",
       "approveTarget": "批准：{action}，{target}",
       "cancel": "取消",
       "cancelTarget": "取消：{action}，{target}",
       "fields": {
-        "assignees": "负责人",
-        "base": "目标分支",
+        "title": "标题",
         "body": "正文",
         "comments": "评论",
-        "commitId": "提交",
-        "commitMessage": "提交说明",
-        "commitTitle": "提交标题",
-        "draft": "草稿",
-        "event": "评审结论",
-        "expectedBaseSha": "预期基准提交",
-        "head": "来源分支",
         "labels": "标签",
-        "limit": "数量上限",
-        "mergeMethod": "合并方式",
+        "assignees": "负责人",
         "milestone": "里程碑",
-        "name": "名称",
-        "prerelease": "预发布",
-        "query": "搜索内容",
-        "reason": "原因",
-        "ref": "引用",
-        "sha": "提交",
         "state": "状态",
         "stateReason": "原因",
+        "reason": "原因",
+        "event": "评审结论",
+        "head": "来源分支",
+        "base": "目标分支",
+        "draft": "草稿",
+        "commitId": "提交",
+        "expectedBaseSha": "预期基准提交",
+        "mergeMethod": "合并方式",
+        "commitTitle": "提交标题",
+        "commitMessage": "提交说明",
         "tag": "标签名",
+        "sha": "提交",
+        "name": "名称",
         "target": "目标提交",
-        "title": "标题"
+        "prerelease": "预发布",
+        "query": "搜索内容",
+        "ref": "引用",
+        "limit": "数量上限"
       },
-      "finished": "最近完成",
       "fullInput": "将要发送的全部内容",
       "heldByOutbound": "已被外发授权暂停：此次写入的收件方未获授权。在这里批准即视为由人批准；取消则在本次请求的剩余部分拒绝该收件方。",
       "noTarget": "未注明目标",
       "originNamed": "{origin}：{name}",
       "origins": {
-        "bot": "来自机器人",
-        "chat": "来自对话",
-        "inbox": "来自收件箱",
         "manual": "由人发起",
+        "chat": "来自对话",
+        "workflow": "来自工作流",
+        "inbox": "来自收件箱",
+        "bot": "来自机器人",
         "plugin": "来自插件",
-        "team": "来自智能体团队",
-        "workflow": "来自工作流"
+        "team": "来自智能体团队"
       },
       "remoteOutcomeLookup": "没有收到服务的回应。再次写入前，Cognia 会先到该服务上查找结果。",
       "remoteOutcomeUnknown": "远端结果未知，请先到服务中核实，再决定是否重试。",
-      "underway": "进行中",
       "waiting": "等你决定",
-      "waitingEmpty": "没有需要你决定的操作。"
+      "waitingEmpty": "没有需要你决定的操作。",
+      "underway": "进行中",
+      "finished": "最近完成"
     },
     "audit": {
       "empty": "还没有记录。连接账号后，这里会记下每次授权和外部操作。",
-      "kinds": {
-        "action": "{action}",
-        "actionApproved": "批准操作：{action}",
-        "actionCancelled": "取消操作：{action}",
-        "actionFenced": "拒绝操作：{action}",
-        "actionQueued": "请求操作：{action}",
-        "credentialsCleared": "清除没有对应账号的凭据",
-        "deliveryRecovered": "请 GitHub 重新投递漏收的事件",
-        "deliveryUnclaimed": "收到的事件没有对应账号",
-        "event": "收到事件：{event}",
-        "tokenAdded": "添加令牌",
-        "tokenRefused": "GitHub 拒绝了令牌",
-        "tokenRemoved": "移除令牌",
-        "tokenRenewed": "更换令牌",
-        "tokenRestored": "令牌恢复可用"
-      },
       "outcome": {
         "allowed": "已允许",
         "denied": "已拒绝",
@@ -29229,259 +29178,39 @@
         "succeeded": "成功"
       },
       "today": "今天",
-      "yesterday": "昨天"
+      "yesterday": "昨天",
+      "kinds": {
+        "tokenAdded": "添加令牌",
+        "tokenRenewed": "更换令牌",
+        "tokenRemoved": "移除令牌",
+        "tokenRefused": "GitHub 拒绝了令牌",
+        "tokenRestored": "令牌恢复可用",
+        "credentialsCleared": "清除没有对应账号的凭据",
+        "deliveryRecovered": "请 GitHub 重新投递漏收的事件",
+        "deliveryUnclaimed": "收到的事件没有对应账号",
+        "event": "收到事件：{event}",
+        "action": "{action}",
+        "actionQueued": "请求操作：{action}",
+        "actionApproved": "批准操作：{action}",
+        "actionCancelled": "取消操作：{action}",
+        "actionFenced": "拒绝操作：{action}"
+      }
     },
-    "board": {
-      "addFirstToken": "添加令牌",
-      "addToken": "为另一个组织添加令牌",
-      "check": "检查",
-      "checkTarget": "检查 {account}",
-      "installationId": "安装 ID {id}",
-      "label": "{account} 的凭据和使用方",
-      "more": "{account} 的更多操作",
-      "pause": "暂停账号",
-      "resume": "恢复账号",
-      "userId": "用户 ID {id}",
-      "waitLeft": "还要等 {time}"
-    },
-    "condition": {
-      "attention": "需要处理",
-      "checking": "正在核实",
-      "noToken": "没有令牌",
-      "ok": "可用",
-      "paused": "已暂停",
-      "removing": "正在移除",
-      "signedOut": "需要重新登录",
-      "tokensRefused": "{count, plural, other {# 份令牌失效}}",
-      "unclear": "还没有核实",
-      "unknown": "还没有检查",
-      "waiting": "等待 GitHub"
-    },
-    "connect": {
-      "addTokenTitle": "给 {account} 添加令牌",
-      "app": "GitHub App",
-      "appHint": "适合组织。用应用的身份操作，还能补收关机期间漏掉的事件。",
-      "authorize": "去授权",
-      "authorizeHint": "接下来会打开 {service} 的授权页面。这里只请求读取，写入以后再单独授权。",
-      "cancel": "取消",
-      "chooseService": "选择要连接的服务",
-      "classicNote": "这是经典令牌，可用于你有权限的全部仓库。",
-      "connecting": "正在连接…",
-      "done": {
-        "connected": "已连接",
-        "covers": "可写范围：{owner} 名下的仓库",
-        "coversAll": "覆盖你有权限的全部仓库",
-        "restored": "已恢复，原来的订阅、Webhook 和 Bot 会继续工作",
-        "tokenAdded": "令牌已加到这个账号下面",
-        "tokenReplaced": "新令牌已换上，旧令牌已从本机删除",
-        "writeLater": "需要时再到账号里授权"
-      },
-      "enterprise": "使用 GitHub Enterprise Server",
-      "enterpriseInvalid": "请填写 https 开头的服务器地址。",
-      "enterprisePlaceholder": "https://github.your-company.com",
-      "enterpriseUrl": "企业服务器地址",
-      "errors": {
-        "blocked": "GitHub 拒绝了这次请求，可能是账号被停用，或组织限制了访问地址。没有保存任何内容。",
-        "failed": "没有连接成功，请重试。",
-        "malformed": "这不是个人访问令牌。请从 GitHub 重新复制，以 github_pat_ 或 ghp_ 开头。",
-        "offline": "连不上 GitHub，还没有核实。令牌仍在输入框里，联网后再试。",
-        "otherPerson": "这份令牌属于 {login}，不是 {account}。没有保存任何内容。要用它，请另外连接一个账号。",
-        "paused": "GitHub 要求等到 {time}。没有保存任何内容，到时再试。",
-        "refused": "GitHub 不认这份令牌，可能已过期或被撤销。没有保存任何内容，请换一份再试。",
-        "unexpected": "GitHub 的回答不完整，无法确认令牌属于谁。没有保存任何内容，请稍后再试。"
-      },
-      "finish": "完成",
-      "method": "连接方式",
-      "newToken": "新令牌",
-      "other": {
-        "accept": "是，用 {login}",
-        "decline": "不，换一份令牌",
-        "question": "这份令牌属于 {login}，而这个账号原来叫“{account}”。让它的订阅、Webhook 和 Bot 以后都用 {login} 的身份吗？"
-      },
-      "owner": "令牌属于谁",
-      "ownerHint": "和创建令牌时选的 Resource owner 一致。写入只会用在这个所有者的仓库。",
-      "personalToken": "个人令牌",
-      "personalTokenHint": "适合个人。以你的身份读取，写入另行授权。",
-      "replaceAnyTitle": "更换令牌",
-      "replaceTitle": "更换 {token} 的令牌",
-      "signInTitle": "重新登录“{account}”",
-      "submit": "核实并连接",
-      "submitOther": "连接",
-      "title": "连接账号",
-      "titleFor": "连接 {service}",
-      "token": "个人令牌",
-      "tokenPlaceholder": "github_pat_… 或 ghp_…",
-      "verifying": "正在向 GitHub 核实…"
-    },
-    "connectAccount": "连接账号",
     "description": "连接外部服务，看清每个账号正在供谁使用。",
-    "empty": {
-      "description": "连接后，插件、Bot 和工作流就能读取你的仓库和日程。令牌只存在本机，插件看不到。",
-      "moreServices": "在插件市场查找更多服务",
-      "noServices": "先安装一个带集成的插件，就能在这里连接它的服务。",
-      "title": "还没有连接任何服务"
+    "limitations": {
+      "recurrenceExceptionEditing": "重复日程中单独改过的场次只能读取，不能在这里编辑。",
+      "nativePushNotifications": "不支持本机提醒和推送通知，提醒设置只会传给服务本身。",
+      "audioSend": "不支持以机器人身份在会议中发言。",
+      "audioReceive": "不支持收听会议的实时声音。"
     },
     "errors": {
-      "ingressSecretRequired": "请填写 Webhook 密钥。账号的第一个订阅需要它来验证事件的真实性。",
-      "installationDiscovery": "无法发现 GitHub App 安装实例。",
       "projectionRequired": "请选择收件箱视图。",
       "publicUrlInvalid": "公网 Webhook 地址必须是公网主机上的 https 地址，不能是 localhost 或内网地址。",
       "resourceDiscovery": "无法发现资源。",
+      "subscriptionSetup": "无法创建订阅。",
       "subscriptionRemoval": "无法移除订阅。",
-      "subscriptionSetup": "无法创建订阅。"
+      "ingressSecretRequired": "请填写 Webhook 密钥。账号的第一个订阅需要它来验证事件的真实性。"
     },
-    "eventPreview": {
-      "blocked": {
-        "accountMissing": "账号已移除，不会再有对象收到它的事件。",
-        "accountPaused": "账号已暂停。它的事件会一直等到账号重新启用。",
-        "pluginMissing": "集成的插件没有运行。事件最多等待 7 天。"
-      },
-      "conversation": "收件箱（{view}）：“{title}”",
-      "description": "选择一个已收到的事件，查看它现在到达时会交给哪些工作流、Bot 和收件箱会话，以及其他对象为什么收不到。这里不会发送任何内容。",
-      "empty": "还没有收到事件。收到之后，可以在这里查看谁会收到它。",
-      "error": "无法判断谁会收到该事件，请稍后重新检查。",
-      "event": "已收到的事件",
-      "loading": "正在检查谁会收到该事件…",
-      "nobody": "没有对象会收到该事件。",
-      "others": "不会收到",
-      "reasons": {
-        "condition": "条件“{condition}”不满足",
-        "conversationCancelled": "它在该会话中的工作已取消",
-        "conversationPaused": "它在该会话中的工作已暂停",
-        "depthExceeded": "该事件经过的 Bot 链路过长",
-        "disabled": "已停用",
-        "disarmed": "触发器已关闭",
-        "installedLater": "安装时间晚于事件到达时间",
-        "missingFields": "事件缺少可显示的会话、标题或正文",
-        "needsSetup": "设置尚未完成",
-        "noInput": "触发器没有可监听的账号",
-        "noSubscription": "没有生效的订阅覆盖该事件",
-        "noView": "有订阅覆盖该事件，但没有投递到收件箱",
-        "notReady": "所属插件尚未启动",
-        "otherAccount": "监听的是另一个账号",
-        "otherEventType": "不监听这类事件",
-        "otherIntegration": "监听的是另一个集成",
-        "otherResource": "监听的是另一个资源",
-        "otherWorkspace": "属于某个工作区，而该事件与那个工作区无关",
-        "paused": "已暂停",
-        "runsElsewhere": "由另一台机器运行",
-        "selfProduced": "该事件由它自己产生",
-        "viewEventType": "该视图不接收这类事件",
-        "viewMissing": "集成已不再提供该视图"
-      },
-      "recipients": "会收到",
-      "refresh": "重新检查",
-      "select": "选择事件",
-      "times": "{name}，{count} 次",
-      "title": "谁会收到事件"
-    },
-    "events": {
-      "missed": "关机期间漏掉的事件",
-      "missedToken": "使用个人令牌时无法补收，GitHub App 可以。",
-      "notConfigured": "还没有配置。添加第一个订阅时会一起设置。",
-      "subscribe": "添加订阅",
-      "subscriptions": "{count, plural, =0 {还没有订阅} other {# 个订阅}}",
-      "title": "接收事件",
-      "unattended": "不用你在场就能写入的仓库",
-      "webhook": "Webhook"
-    },
-    "failedEvents": {
-      "consumers": {
-        "bots": "Bot",
-        "inbox": "收件箱",
-        "issues": "Issue 看板",
-        "lifecycle": "账号状态",
-        "workflow": "工作流"
-      },
-      "description": "这些事件已经收到，但 Cognia 已停止继续投递。重试只会补上缺少的部分，已经收到事件的对象不会再次收到。",
-      "reasons": {
-        "botNotReady": "所属插件尚未启动",
-        "code": "投递失败（{code}）",
-        "failed": "投递失败",
-        "pluginUnavailable": "集成的插件已连续 7 天不可用"
-      },
-      "receivedAt": "{date} 收到",
-      "retry": "重试",
-      "retryOutcome": {
-        "complete": "事件已送达。",
-        "deadletter": "事件未能送达。",
-        "error": "无法重试该事件。",
-        "gone": "该事件已不再保存。",
-        "pending": "尚未全部送达，Cognia 会自动再试。",
-        "waiting": "事件正在等待：账号已暂停，或集成的插件没有运行。"
-      },
-      "retryUntil": "可在 {date} 前重试，之后会被删除。",
-      "targets": {
-        "bots": "Bot“{name}”",
-        "inbox": "收件箱（{name}）",
-        "workflow": "工作流“{name}”"
-      },
-      "title": "未完全送达的事件"
-    },
-    "githubSummary": "读写议题、拉取请求、评审和发布，接收仓库事件。",
-    "justNow": "刚刚",
-    "limitations": {
-      "audioReceive": "不支持收听会议的实时声音。",
-      "audioSend": "不支持以机器人身份在会议中发言。",
-      "nativePushNotifications": "不支持本机提醒和推送通知，提醒设置只会传给服务本身。",
-      "recurrenceExceptionEditing": "重复日程中单独改过的场次只能读取，不能在这里编辑。"
-    },
-    "list": {
-      "back": "全部账号",
-      "label": "账号",
-      "stranded": "{count, plural, other {# 份 GitHub 凭据没有对应账号}}",
-      "tokens": "{count, plural, =0 {没有令牌} other {# 份令牌}}",
-      "unconfirmed": "来自旧版本"
-    },
-    "notice": {
-      "attention": {
-        "body": "服务说这个账号只能部分使用。请重新检查，或到服务中查看它的设置。",
-        "title": "这个账号需要处理"
-      },
-      "checking": {
-        "body": "它来自旧版本，只有手填的名称。令牌只向 GitHub 请求一次，核实完成前暂不使用。",
-        "title": "正在核实这个账号属于哪个 GitHub 用户"
-      },
-      "missingPermissions": "缺少权限：{permissions}",
-      "noToken": {
-        "body": "添加一份令牌后，原来的订阅、Webhook 和 Bot 会继续工作。",
-        "title": "这个账号没有令牌了"
-      },
-      "paused": {
-        "body": "使用它的插件、Bot 和工作流都停下了。已收到的事件会等到恢复后再处理。新事件会被拒收，服务可能不会再次发送。",
-        "title": "这个账号已暂停"
-      },
-      "reconnect": {
-        "body": "服务不再接受这个账号的登录。重新连接后，原来的订阅会继续工作。",
-        "title": "需要重新连接"
-      },
-      "signInAgain": {
-        "action": "重新登录",
-        "body": "GitHub 不认它保存的令牌，可能已过期或被撤销。登录后，原来的订阅、Webhook 和 Bot 会继续工作。",
-        "title": "“{account}”需要重新登录"
-      },
-      "tokenRefused": {
-        "idle": "Cognia 不会再用它发请求。换上新令牌后即可继续使用。",
-        "stopped": "{uses}已停下。Cognia 不会再用它发请求，换上新令牌后自动恢复。",
-        "title": "{token} 的令牌失效了",
-        "titleAll": "经典令牌失效了"
-      },
-      "unclear": {
-        "action": "再核实一次",
-        "body": "GitHub 没有给出明确的回答，所以暂不使用这个账号。",
-        "title": "还不知道这个账号属于谁"
-      },
-      "waiting": {
-        "body": "同一用户的额度由全部令牌共用。在那之前 Cognia 不会用这个账号发请求，到时自动恢复。",
-        "title": "GitHub 要求等到 {time}"
-      }
-    },
-    "risk": {
-      "destructive": "破坏性",
-      "read": "读取",
-      "write": "写入"
-    },
-    "showMore": "显示更多",
     "status": {
       "awaiting_approval": "等待审批",
       "cancelled": "已取消",
@@ -29492,51 +29221,35 @@
       "running": "执行中",
       "succeeded": "成功"
     },
-    "stranded": {
-      "app": "GitHub App 私钥",
-      "checked": "已经核对过本机的全部 Cognia 账户。",
-      "clear": "{count, plural, other {从本机清除 # 份}}",
-      "cleared": "{count, plural, other {已从本机清除 # 份凭据}}",
-      "description": "以前连接失败时留下的，没有账号在用。",
-      "failed": "没有全部清除，请重试。",
-      "keep": "以后再说",
-      "sentenceGap": "",
-      "stillValid": "清除只会删掉本机上的副本。如果不确定，请同时在 GitHub 上撤销。",
-      "title": "没有对应账号的 GitHub 凭据",
-      "token": "个人令牌",
-      "unopened": "还不能清除：{profiles} 可能在用其中的凭据。请先切换到这些 Cognia 账户，各打开一次。"
-    },
     "subscriptions": {
       "account": "账号",
       "add": "添加订阅",
-      "allAccounts": "全部账号",
       "allResources": "全部资源",
       "blocked": {
-        "installationRevoked": "GitHub App 已被移除",
         "installationSuspended": "GitHub App 安装已被暂停",
-        "paused": "已暂停",
-        "repositoryRemoved": "GitHub App 已无法访问此仓库"
+        "installationRevoked": "GitHub App 已被移除",
+        "repositoryRemoved": "GitHub App 已无法访问此仓库",
+        "paused": "已暂停"
       },
       "deadLetterRetention": "失败投递保留 30 天，每个 Webhook 地址最多保留最新的 1,000 条。",
       "deadLetters": {
-        "bodyMissing": "{date} 失败：保存的内容已丢失，只能由服务重新发送。",
-        "expires": "{date} 删除",
-        "failedAt": "{date} 失败，已尝试 {count} 次",
-        "outcome": {
-          "bodyMissing": "该投递保存的内容已丢失，只能由服务重新发送。",
-          "error": "无法重试该投递。",
-          "notFound": "该投递已不再保存。",
-          "queueFull": "队列已满，该投递保留在此处。请等待处理的事件减少后再试。",
-          "requeued": "正在重试该投递。"
-        },
-        "retryTarget": "重新入队 {delivery}",
         "selectAccount": "请先在上方选择账号，再查看它的失败投递。",
         "unavailable": "无法读取失败投递。",
-        "waiting": "{count} 个事件等待处理。"
+        "waiting": "{count} 个事件等待处理。",
+        "failedAt": "{date} 失败，已尝试 {count} 次",
+        "bodyMissing": "{date} 失败：保存的内容已丢失，只能由服务重新发送。",
+        "expires": "{date} 删除",
+        "retryTarget": "重新入队 {delivery}",
+        "outcome": {
+          "requeued": "正在重试该投递。",
+          "notFound": "该投递已不再保存。",
+          "queueFull": "队列已满，该投递保留在此处。请等待处理的事件减少后再试。",
+          "bodyMissing": "该投递保存的内容已丢失，只能由服务重新发送。",
+          "error": "无法重试该投递。"
+        }
       },
       "deliverToInbox": "将事件投递到收件箱",
       "discover": "发现",
-      "empty": "还没有订阅。添加之后，服务上发生的事会送到收件箱、工作流和 Bot。",
       "endpointReused": "此账号已有 Webhook，订阅会使用它的密钥和地址。如需更改，请使用账号上的“更改 Webhook”。",
       "eventLabels": {
         "checkRunCompleted": "检查运行已完成",
@@ -29579,17 +29292,9 @@
         "statusReceived": "提交状态已变更"
       },
       "events": "事件",
-      "eventsLeftOut": "以下事件与当前账号、资源和视图不匹配，不会订阅：{events}",
       "failedDeliveries": "失败投递",
-      "filter": "账号",
-      "finish": "完成配置",
-      "goesToInbox": "所选事件会显示在收件箱的“{view}”中，监听它们的已发布工作流和 Bot 也会运行。",
-      "goesToListeners": "所选事件不会显示在收件箱中，只会运行监听它们的已发布工作流和 Bot。",
       "ingressSecret": "Webhook 密钥（启用 ingress 时必填）",
-      "leaveUnfinished": "保持现状",
       "loadMore": "加载更多",
-      "needsAccount": "先添加账号，再订阅它的事件。",
-      "noEvents": "此账号收不到该视图显示的任何事件。请换一个视图，或不投递到收件箱。",
       "noFailedDeliveries": "没有失败投递。",
       "projection": "收件箱视图",
       "projectionLabels": {
@@ -29601,17 +29306,6 @@
       "publicBaseUrlHint": "转发到本机 Webhook 监听器的 https 地址。GitHub 无法直接访问监听器，只有设置了该地址才会更新 App 的 Webhook。",
       "publicBaseUrlHintPat": "转发到本机 Webhook 监听器的 https 地址。选择了仓库时，Cognia 会自动创建或更新该仓库的 Webhook；令牌需要有管理该仓库 Webhook 的权限。",
       "publicBaseUrlPlaceholder": "https://hooks.example.com",
-      "remote": {
-        "failed": "GitHub 尚未配置：无法更改 App 的 Webhook。请检查账号，然后完成配置。",
-        "manual": "Cognia 不会在该服务上配置 Webhook。如果尚未配置，请在那里填入地址 {url} 和 Webhook 密钥。",
-        "needsPublicUrl": "GitHub 尚未配置：需要一个转发到本机的公网 https 地址。填入地址后再完成配置。",
-        "needsRepository": "个人访问令牌没有 App Webhook。请在 GitHub 上每个仓库的设置中添加 Webhook：Payload URL 填 {url}，Content type 选 application/json，并使用同一个密钥；或者订阅单个仓库，由 Cognia 自动配置。",
-        "pending": "GitHub 没有确认 App 的新 Webhook 地址，Cognia 会自动继续尝试。",
-        "ready": "GitHub App 会把事件发送到本机。",
-        "readyRepository": "{repository} 的 Webhook 会把所选事件发送到本机。",
-        "saved": "订阅已保存在本机。"
-      },
-      "removeTarget": "移除 {resource} 的订阅",
       "repoWebhookErrors": {
         "failed": "GitHub 尚未配置：无法更改 {repository} 的 Webhook。请完成配置以重试，或在仓库设置中手动添加 Webhook。",
         "forbidden": "GitHub 尚未配置：该令牌无权管理 {repository} 的 Webhook。请为令牌授予仓库管理（Webhook）权限后完成配置，或在仓库设置中手动添加 Webhook。",
@@ -29622,105 +29316,444 @@
       "searchResources": "搜索资源",
       "selectAccount": "选择账号",
       "selectProjection": "选择视图",
-      "switch": "{resource} 的订阅",
+      "finish": "完成配置",
+      "leaveUnfinished": "保持现状",
+      "noEvents": "此账号收不到该视图显示的任何事件。请换一个视图，或不投递到收件箱。",
+      "eventsLeftOut": "以下事件与当前账号、资源和视图不匹配，不会订阅：{events}",
+      "goesToInbox": "所选事件会显示在收件箱的“{view}”中，监听它们的已发布工作流和 Bot 也会运行。",
+      "goesToListeners": "所选事件不会显示在收件箱中，只会运行监听它们的已发布工作流和 Bot。",
+      "remote": {
+        "saved": "订阅已保存在本机。",
+        "ready": "GitHub App 会把事件发送到本机。",
+        "readyRepository": "{repository} 的 Webhook 会把所选事件发送到本机。",
+        "manual": "Cognia 不会在该服务上配置 Webhook。如果尚未配置，请在那里填入地址 {url} 和 Webhook 密钥。",
+        "needsPublicUrl": "GitHub 尚未配置：需要一个转发到本机的公网 https 地址。填入地址后再完成配置。",
+        "needsRepository": "个人访问令牌没有 App Webhook。请在 GitHub 上每个仓库的设置中添加 Webhook：Payload URL 填 {url}，Content type 选 application/json，并使用同一个密钥；或者订阅单个仓库，由 Cognia 自动配置。",
+        "pending": "GitHub 没有确认 App 的新 Webhook 地址，Cognia 会自动继续尝试。",
+        "failed": "GitHub 尚未配置：无法更改 App 的 Webhook。请检查账号，然后完成配置。"
+      },
+      "webhooksUnchanged": "订阅已在本机移除，但无法更改 {repositories} 的 Webhook。GitHub 会继续发送这些事件，本机会忽略它们。",
+      "filter": "账号",
+      "allAccounts": "全部账号",
+      "empty": "还没有订阅。添加之后，服务上发生的事会送到收件箱、工作流和 Bot。",
       "toInbox": "送到收件箱的“{view}”，用 {account}",
       "toListeners": "送到工作流和 Bot，用 {account}",
-      "webhooksUnchanged": "订阅已在本机移除，但无法更改 {repositories} 的 Webhook。GitHub 会继续发送这些事件，本机会忽略它们。"
-    },
-    "tabs": {
-      "accounts": "账号",
-      "approvals": "审批与任务",
-      "audit": "记录",
-      "label": "集成的各个部分",
-      "subscriptions": "订阅"
+      "switch": "{resource} 的订阅",
+      "removeTarget": "移除 {resource} 的订阅",
+      "needsAccount": "先添加账号，再订阅它的事件。"
     },
     "title": "集成",
+    "unsupportedWeb": "集成管理需要桌面应用。",
+    "unsupportedWebDescription": "账号、事件订阅、审批与审计记录都在运行它们的 Cognia 桌面应用里。请在那里打开“集成”。",
+    "showMore": "显示更多",
+    "failedEvents": {
+      "title": "未完全送达的事件",
+      "description": "这些事件已经收到，但 Cognia 已停止继续投递。重试只会补上缺少的部分，已经收到事件的对象不会再次收到。",
+      "receivedAt": "{date} 收到",
+      "retryUntil": "可在 {date} 前重试，之后会被删除。",
+      "retry": "重试",
+      "consumers": {
+        "lifecycle": "账号状态",
+        "workflow": "工作流",
+        "bots": "Bot",
+        "issues": "Issue 看板",
+        "inbox": "收件箱"
+      },
+      "targets": {
+        "workflow": "工作流“{name}”",
+        "bots": "Bot“{name}”",
+        "inbox": "收件箱（{name}）"
+      },
+      "reasons": {
+        "botNotReady": "所属插件尚未启动",
+        "pluginUnavailable": "集成的插件已连续 7 天不可用",
+        "failed": "投递失败",
+        "code": "投递失败（{code}）"
+      },
+      "retryOutcome": {
+        "complete": "事件已送达。",
+        "pending": "尚未全部送达，Cognia 会自动再试。",
+        "waiting": "事件正在等待：账号已暂停，或集成的插件没有运行。",
+        "deadletter": "事件未能送达。",
+        "gone": "该事件已不再保存。",
+        "error": "无法重试该事件。"
+      }
+    },
+    "eventPreview": {
+      "title": "谁会收到事件",
+      "description": "选择一个已收到的事件，查看它现在到达时会交给哪些工作流、Bot 和收件箱会话，以及其他对象为什么收不到。这里不会发送任何内容。",
+      "event": "已收到的事件",
+      "select": "选择事件",
+      "empty": "还没有收到事件。收到之后，可以在这里查看谁会收到它。",
+      "refresh": "重新检查",
+      "loading": "正在检查谁会收到该事件…",
+      "error": "无法判断谁会收到该事件，请稍后重新检查。",
+      "blocked": {
+        "accountMissing": "账号已移除，不会再有对象收到它的事件。",
+        "accountPaused": "账号已暂停。它的事件会一直等到账号重新启用。",
+        "pluginMissing": "集成的插件没有运行。事件最多等待 7 天。"
+      },
+      "nobody": "没有对象会收到该事件。",
+      "recipients": "会收到",
+      "others": "不会收到",
+      "times": "{name}，{count} 次",
+      "conversation": "收件箱（{view}）：“{title}”",
+      "reasons": {
+        "otherIntegration": "监听的是另一个集成",
+        "otherAccount": "监听的是另一个账号",
+        "otherEventType": "不监听这类事件",
+        "otherResource": "监听的是另一个资源",
+        "condition": "条件“{condition}”不满足",
+        "runsElsewhere": "由另一台机器运行",
+        "disabled": "已停用",
+        "needsSetup": "设置尚未完成",
+        "paused": "已暂停",
+        "notReady": "所属插件尚未启动",
+        "installedLater": "安装时间晚于事件到达时间",
+        "otherWorkspace": "属于某个工作区，而该事件与那个工作区无关",
+        "disarmed": "触发器已关闭",
+        "noInput": "触发器没有可监听的账号",
+        "selfProduced": "该事件由它自己产生",
+        "depthExceeded": "该事件经过的 Bot 链路过长",
+        "conversationPaused": "它在该会话中的工作已暂停",
+        "conversationCancelled": "它在该会话中的工作已取消",
+        "noSubscription": "没有生效的订阅覆盖该事件",
+        "noView": "有订阅覆盖该事件，但没有投递到收件箱",
+        "viewMissing": "集成已不再提供该视图",
+        "viewEventType": "该视图不接收这类事件",
+        "missingFields": "事件缺少可显示的会话、标题或正文"
+      }
+    },
+    "connectAccount": "连接账号",
+    "tabs": {
+      "label": "集成的各个部分",
+      "accounts": "账号",
+      "subscriptions": "订阅",
+      "approvals": "审批与任务",
+      "audit": "记录"
+    },
+    "list": {
+      "label": "账号",
+      "back": "全部账号",
+      "tokens": "{count, plural, =0 {没有令牌} other {# 份令牌}}",
+      "unconfirmed": "来自旧版本",
+      "stranded": "{count, plural, other {# 份 GitHub 凭据没有对应账号}}"
+    },
+    "condition": {
+      "ok": "可用",
+      "paused": "已暂停",
+      "checking": "正在核实",
+      "unclear": "还没有核实",
+      "tokensRefused": "{count, plural, other {# 份令牌失效}}",
+      "keyRefused": "私钥失效",
+      "signedOut": "需要重新登录",
+      "noToken": "没有令牌",
+      "waiting": "等待 GitHub",
+      "attention": "需要处理",
+      "unknown": "还没有检查",
+      "removing": "正在移除"
+    },
+    "notice": {
+      "tokenRefused": {
+        "title": "{token} 的令牌失效了",
+        "titleAll": "经典令牌失效了",
+        "stopped": "{uses}已停下。Cognia 不会再用它发请求，换上新令牌后自动恢复。",
+        "idle": "Cognia 不会再用它发请求。换上新令牌后即可继续使用。"
+      },
+      "keyRefused": {
+        "title": "App 的私钥失效了",
+        "stopped": "{uses}已停下。Cognia 不会再用这份私钥登录，换上新私钥后自动恢复。",
+        "idle": "Cognia 不会再用这份私钥登录。换上新私钥后即可继续使用。"
+      },
+      "signInAgain": {
+        "title": "“{account}”需要重新登录",
+        "body": "GitHub 不认它保存的令牌，可能已过期或被撤销。登录后，原来的订阅、Webhook 和 Bot 会继续工作。",
+        "bodyApp": "本机没有它的私钥，或者读不出来。重新提供私钥后，原来的订阅、Webhook 和 Bot 会继续工作。",
+        "action": "重新登录"
+      },
+      "checking": {
+        "title": "正在核实这个账号属于哪个 GitHub 用户",
+        "body": "它来自旧版本，只有手填的名称。令牌只向 GitHub 请求一次，核实完成前暂不使用。"
+      },
+      "moving": {
+        "title": "正在迁移这个账号",
+        "body": "它来自旧版本。插件运行后，私钥会移到它的连接里，在那之前暂不使用这个账号。"
+      },
+      "unclear": {
+        "title": "还不知道这个账号属于谁",
+        "body": "GitHub 没有给出明确的回答，所以暂不使用这个账号。",
+        "action": "再核实一次"
+      },
+      "noToken": {
+        "title": "这个账号没有令牌了",
+        "body": "添加一份令牌后，原来的订阅、Webhook 和 Bot 会继续工作。"
+      },
+      "waiting": {
+        "title": "GitHub 要求等到 {time}",
+        "body": "同一用户的额度由全部令牌共用。在那之前 Cognia 不会用这个账号发请求，到时自动恢复。",
+        "bodyApp": "在那之前 Cognia 不会用这个账号发请求，到时自动恢复。"
+      },
+      "paused": {
+        "title": "这个账号已暂停",
+        "body": "使用它的插件、Bot 和工作流都停下了。已收到的事件会等到恢复后再处理。新事件会被拒收，服务可能不会再次发送。"
+      },
+      "attention": {
+        "title": "这个账号需要处理",
+        "body": "服务说这个账号只能部分使用。请重新检查，或到服务中查看它的设置。"
+      },
+      "reconnect": {
+        "title": "需要重新连接",
+        "body": "服务不再接受这个账号的登录。重新连接后，原来的订阅会继续工作。"
+      },
+      "missingPermissions": "缺少权限：{permissions}"
+    },
+    "board": {
+      "label": "{account} 的凭据和使用方",
+      "userId": "用户 ID {id}",
+      "installationId": "安装 ID {id}",
+      "check": "检查",
+      "checkTarget": "检查 {account}",
+      "more": "{account} 的更多操作",
+      "pause": "暂停账号",
+      "resume": "恢复账号",
+      "addToken": "为另一个组织添加令牌",
+      "addFirstToken": "添加令牌",
+      "waitLeft": "还要等 {time}"
+    },
     "token": {
-      "check": "重新检查",
-      "checking": "正在向 GitHub 核实…",
       "everything": "全部仓库",
-      "expired": "{date}已到期",
+      "unstated": "未说明所有者",
+      "tag": {
+        "self": "本人",
+        "owner": "组织",
+        "all": "经典"
+      },
+      "format": {
+        "fineGrained": "细粒度令牌",
+        "classic": "经典令牌",
+        "stored": "个人访问令牌",
+        "app": "GitHub App",
+        "appSummary": "按需向 GitHub 换取，1 小时有效",
+        "connection": "用户授权",
+        "connectionSummary": "自动续期",
+        "credential": "已保存的凭据"
+      },
       "expires": "{date}到期",
       "expiresSoon": "{days, plural, =0 {今天到期} =1 {明天到期} other {# 天后到期}}",
+      "expired": "{date}已到期",
+      "noExpiry": "不过期",
+      "refusedAt": "GitHub 拒绝了它 · {time}",
+      "refused": "服务不再接受它",
+      "keyMissing": "没有可用的私钥",
+      "checking": "正在向 GitHub 核实…",
+      "waitingForCheck": "等待核实",
+      "held": "暂停使用",
       "facts": {
         "checked": "最近核实",
-        "installation": "安装时选定的仓库",
-        "keyStaysHere": "私钥只留在本机，插件看不到。",
-        "lastSync": "最近同步",
-        "scope": "范围",
         "writes": "可写仓库",
         "writesAll": "你有权限的全部仓库",
         "writesOwner": "仅 {owner} 名下",
-        "writesUnstated": "未说明，由 GitHub 逐次决定"
+        "writesUnstated": "未说明，由 GitHub 逐次决定",
+        "lastSync": "最近同步",
+        "appId": "App ID",
+        "scope": "范围",
+        "installation": "安装时选定的仓库",
+        "keyStaysHere": "私钥只留在本机，插件看不到。"
       },
-      "format": {
-        "app": "GitHub App",
-        "appSummary": "按需向 GitHub 换取，1 小时有效",
-        "classic": "经典令牌",
-        "connection": "用户授权",
-        "connectionSummary": "自动续期",
-        "credential": "已保存的凭据",
-        "fineGrained": "细粒度令牌",
-        "stored": "个人访问令牌"
-      },
-      "held": "暂停使用",
-      "noExpiry": "不过期",
       "owner": {
+        "title": "这份令牌属于谁？",
         "hint": "它来自旧版本。说明之后，写入只会用在这个所有者的仓库。",
-        "missing": "请填写组织名，和 GitHub 上令牌的 Resource owner 一致。",
-        "name": "组织名",
+        "self": "我自己",
         "organization": "一个组织",
+        "name": "组织名",
         "placeholder": "组织名，例如 harbor-guild",
         "save": "保存",
-        "self": "我自己",
-        "title": "这份令牌属于谁？"
+        "missing": "请填写组织名，和 GitHub 上令牌的 Resource owner 一致。"
       },
-      "refused": "服务不再接受它",
-      "refusedAt": "GitHub 拒绝了它 · {time}",
-      "removal": {
-        "confirm": "移除令牌",
-        "idle": "没有对象在用它。GitHub 上的令牌不会被撤销。",
-        "keep": "保留",
-        "stops": "移除后，{uses}会停下。GitHub 上的令牌不会被撤销。"
-      },
-      "remove": "移除",
+      "check": "重新检查",
       "replace": "更换令牌",
+      "replaceKey": "更换私钥",
+      "remove": "移除",
+      "removal": {
+        "stops": "移除后，{uses}会停下。GitHub 上的令牌不会被撤销。",
+        "idle": "没有对象在用它。GitHub 上的令牌不会被撤销。",
+        "confirm": "移除令牌",
+        "keep": "保留"
+      },
       "result": {
+        "valid": "{count, plural, =1 {令牌可用} other {# 份令牌都可用}}",
         "accountOk": "账号可用",
+        "refused": "GitHub 拒绝了这份令牌，Cognia 已停止使用它。",
+        "keyRefused": "GitHub 拒绝了这份私钥，Cognia 已停止使用它。",
+        "removed": "令牌已从本机移除",
         "failed": "没有完成，请重试。",
         "offline": "连不上 GitHub，还没有核实。",
         "paused": "GitHub 要求等到 {time}，到时再检查。",
-        "refused": "GitHub 拒绝了这份令牌，Cognia 已停止使用它。",
-        "removed": "令牌已从本机移除",
-        "unclear": "GitHub 没有给出明确的回答，请稍后再检查。",
-        "valid": "{count, plural, =1 {令牌可用} other {# 份令牌都可用}}"
-      },
-      "tag": {
-        "all": "经典",
-        "owner": "组织",
-        "self": "本人"
-      },
-      "unstated": "未说明所有者",
-      "waitingForCheck": "等待核实"
+        "unclear": "GitHub 没有给出明确的回答，请稍后再检查。"
+      }
     },
-    "unsupportedWeb": "集成管理需要桌面应用。",
-    "unsupportedWebDescription": "账号、事件订阅、审批与审计记录都在运行它们的 Cognia 桌面应用里。请在那里打开“集成”。",
     "uses": {
-      "anyRepository": "订阅的全部仓库",
-      "held": "等待恢复",
+      "label": "使用方",
       "kind": {
-        "backup": "数据备份",
+        "plugin": "插件",
         "bot": "Bot",
+        "workflow": "工作流",
         "inbox": "收件箱",
         "issues": "Issue 同步",
-        "plugin": "插件",
-        "workflow": "工作流"
+        "backup": "数据备份"
       },
-      "label": "使用方",
-      "none": "还没有使用方。Bot、工作流或同步开始用它后，会出现在这里。",
       "repositories": "{first} 等 {count} 个仓库",
-      "stopped": "已停下，等待新令牌"
-    }
+      "anyRepository": "订阅的全部仓库",
+      "stopped": "已停下，等你处理",
+      "held": "等待恢复",
+      "none": "还没有使用方。Bot、工作流或同步开始用它后，会出现在这里。"
+    },
+    "access": {
+      "title": "插件可以做什么",
+      "titleFor": "{plugin} 可以做什么",
+      "read": "读取",
+      "write": "写入",
+      "destructive": "不可撤回的操作",
+      "items": "{first} 等 {count} 项",
+      "approved": "{items}，每次仍需审批",
+      "on": "已开通",
+      "granted": "已授权",
+      "off": "未开通",
+      "allowRead": "开通读取",
+      "allowWrite": "授权写入",
+      "allow": "授权",
+      "withdraw": "收回",
+      "withdrawTarget": "收回：{access}",
+      "allowTarget": "授权：{access}",
+      "showAll": "查看全部操作",
+      "unavailable": "{plugin} 没有运行，启动后才能更改授权。",
+      "dialog": {
+        "title": "允许 {plugin} 用 {account} 写入？",
+        "description": "授权之后，每次写入仍会先给你看内容，由你批准。",
+        "write": "{count, plural, other {写入 # 项}}",
+        "destructive": "{count, plural, other {不可撤回的 # 项}}",
+        "confirm": "授权",
+        "cancel": "取消"
+      },
+      "result": {
+        "allowed": "已授权。每次写入仍会先请你批准。",
+        "withdrawn": "已收回授权",
+        "reading": "已开通读取",
+        "failed": "无法更改授权，请重试。"
+      },
+      "separator": "、"
+    },
+    "events": {
+      "title": "接收事件",
+      "webhook": "Webhook",
+      "notConfigured": "还没有配置。添加第一个订阅时会一起设置。",
+      "missed": "关机期间漏掉的事件",
+      "unattended": "不用你在场就能写入的仓库",
+      "subscribe": "添加订阅",
+      "subscriptions": "{count, plural, =0 {还没有订阅} other {# 个订阅}}",
+      "missedToken": "使用个人令牌时无法补收，GitHub App 可以。"
+    },
+    "connect": {
+      "title": "连接账号",
+      "titleFor": "连接 {service}",
+      "addTokenTitle": "给 {account} 添加令牌",
+      "replaceTitle": "更换 {token} 的令牌",
+      "replaceAnyTitle": "更换令牌",
+      "signInTitle": "重新登录“{account}”",
+      "chooseService": "选择要连接的服务",
+      "method": "连接方式",
+      "personalToken": "个人令牌",
+      "personalTokenHint": "适合个人。以你的身份读取，写入另行授权。",
+      "app": "GitHub App",
+      "appHint": "适合组织。用应用的身份操作，还能补收关机期间漏掉的事件。",
+      "token": "个人令牌",
+      "newToken": "新令牌",
+      "tokenPlaceholder": "github_pat_… 或 ghp_…",
+      "classicNote": "这是经典令牌，可用于你有权限的全部仓库。",
+      "owner": "令牌属于谁",
+      "ownerHint": "和创建令牌时选的 Resource owner 一致。写入只会用在这个所有者的仓库。",
+      "enterprise": "使用 GitHub Enterprise Server",
+      "enterpriseUrl": "企业服务器地址",
+      "enterprisePlaceholder": "https://github.your-company.com",
+      "enterpriseInvalid": "请填写 https 开头的服务器地址。",
+      "submit": "核实并连接",
+      "submitOther": "连接",
+      "authorize": "去授权",
+      "authorizeHint": "接下来会打开 {service} 的授权页面。这里只请求读取，写入以后再单独授权。",
+      "verifying": "正在向 GitHub 核实…",
+      "connecting": "正在连接…",
+      "cancel": "取消",
+      "finish": "完成",
+      "other": {
+        "question": "这份令牌属于 {login}，而这个账号原来叫“{account}”。让它的订阅、Webhook 和 Bot 以后都用 {login} 的身份吗？",
+        "accept": "是，用 {login}",
+        "decline": "不，换一份令牌"
+      },
+      "githubApp": {
+        "replaceTitle": "更换 {account} 的私钥",
+        "newKey": "新私钥",
+        "keyHint": "粘贴从 GitHub 下载的整个 .pem 文件。私钥只留在本机。",
+        "errors": {
+          "malformed": "这不是 RSA 私钥。请粘贴整个 .pem 文件，包括 BEGIN 和 END 两行。",
+          "refused": "GitHub 不认这个 App 的这份私钥。可能是 App ID 填错了，或私钥已在 GitHub 上删除。没有保存任何内容。",
+          "clock": "本机时间和 GitHub 相差太多。请校准时间后再试。",
+          "notInstalled": "这个 App 已经不在那里安装了。没有保存任何内容。",
+          "blocked": "GitHub 拒绝了这次请求，可能是 App 被停用，或组织限制了访问地址。没有保存任何内容。",
+          "offline": "连不上 GitHub，还没有核实。私钥仍在输入框里，联网后再试。",
+          "unexpected": "GitHub 没有给出明确的回答。没有保存任何内容，请稍后再试。",
+          "failed": "没有连接成功，请重试。",
+          "noInstallations": "这个 App 还没有安装到任何地方。请先在 GitHub 上安装，再回来查找。"
+        }
+      },
+      "done": {
+        "connected": "已连接",
+        "tokenAdded": "令牌已加到这个账号下面",
+        "tokenReplaced": "新令牌已换上，旧令牌已从本机删除",
+        "keyReplaced": "新私钥已换上，旧私钥已从本机删除",
+        "covers": "可写范围：{owner} 名下的仓库",
+        "coversAll": "覆盖你有权限的全部仓库",
+        "coversInstallation": "覆盖安装时选定的仓库",
+        "writeLater": "需要时再到账号里授权",
+        "restored": "已恢复，原来的订阅、Webhook 和 Bot 会继续工作"
+      },
+      "errors": {
+        "malformed": "这不是个人访问令牌。请从 GitHub 重新复制，以 github_pat_ 或 ghp_ 开头。",
+        "refused": "GitHub 不认这份令牌，可能已过期或被撤销。没有保存任何内容，请换一份再试。",
+        "paused": "GitHub 要求等到 {time}。没有保存任何内容，到时再试。",
+        "blocked": "GitHub 拒绝了这次请求，可能是账号被停用，或组织限制了访问地址。没有保存任何内容。",
+        "offline": "连不上 GitHub，还没有核实。令牌仍在输入框里，联网后再试。",
+        "unexpected": "GitHub 的回答不完整，无法确认令牌属于谁。没有保存任何内容，请稍后再试。",
+        "otherPerson": "这份令牌属于 {login}，不是 {account}。没有保存任何内容。要用它，请另外连接一个账号。",
+        "failed": "没有连接成功，请重试。"
+      }
+    },
+    "stranded": {
+      "title": "没有对应账号的 GitHub 凭据",
+      "description": "以前连接失败时留下的，没有账号在用。",
+      "checked": "已经核对过本机的全部 Cognia 账户。",
+      "unopened": "还不能清除：{profiles} 可能在用其中的凭据。请先切换到这些 Cognia 账户，各打开一次。",
+      "token": "个人令牌",
+      "app": "GitHub App 私钥",
+      "keep": "以后再说",
+      "clear": "{count, plural, other {从本机清除 # 份}}",
+      "stillValid": "清除只会删掉本机上的副本。如果不确定，请同时在 GitHub 上撤销。",
+      "cleared": "{count, plural, other {已从本机清除 # 份凭据}}",
+      "failed": "没有全部清除，请重试。",
+      "sentenceGap": ""
+    },
+    "empty": {
+      "title": "还没有连接任何服务",
+      "description": "连接后，插件、Bot 和工作流就能读取你的仓库和日程。令牌只存在本机，插件看不到。",
+      "noServices": "先安装一个带集成的插件，就能在这里连接它的服务。",
+      "moreServices": "在插件市场查找更多服务"
+    },
+    "risk": {
+      "destructive": "破坏性",
+      "read": "读取",
+      "write": "写入"
+    },
+    "justNow": "刚刚",
+    "githubSummary": "读写议题、拉取请求、评审和发布，接收仓库事件。"
   },
   "issues": {
     "activity": {

@@ -3,18 +3,12 @@
 import { useEffect, useId, useState, type FormEvent } from "react"
 import { useTranslations } from "next-intl"
 
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { NativeSelect } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import { connectIntegrationAccount } from "@/lib/integrations/connect-account"
-import {
-  discoverGithubAppInstallations,
-  type GithubAppInstallationOption,
-} from "@/lib/integrations/github-auth"
 import type { IntegrationAuthStrategy } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
 import type { IntegrationEntry } from "./integration-labels"
@@ -31,7 +25,7 @@ export interface StrategyFormProps {
   onConnected: (account: IntegrationAccountRow) => void
 }
 
-/** Connects through whatever the integration's manifest asks for. */
+/** Connects through whatever the integration's manifest asks for. GitHub has forms of its own. */
 export function StrategyForm({
   id,
   entry,
@@ -45,49 +39,24 @@ export function StrategyForm({
   const fieldId = useId()
   const [values, setValues] = useState<Record<string, string>>({})
   const [label, setLabel] = useState("")
-  const [installations, setInstallations] = useState<GithubAppInstallationOption[]>([])
   const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState<string>()
 
-  const isGithubApp = strategy.providerId === "github-app"
   const schema = strategy.configSchema as
     { properties?: Record<string, Record<string, unknown>>; required?: unknown } | undefined
   const properties = schema?.properties ?? {}
   const required = Array.isArray(schema?.required) ? (schema.required as unknown[]) : []
-  // The App names its own accounts, one for each installation.
-  const fields = Object.entries(properties).filter(
-    ([name]) => name !== "accountLabel" && !(isGithubApp && name === "installationId")
-  )
-  const asksLabel = strategy.type !== "connection" && !isGithubApp
+  const fields = Object.entries(properties).filter(([name]) => name !== "accountLabel")
+  const asksLabel = strategy.type !== "connection"
   const ready =
     fields.every(([name]) => !required.includes(name) || !!values[name]?.trim()) &&
-    (!isGithubApp || !!values.installationId) &&
     (strategy.type !== "app" || confirmed)
 
   useEffect(() => onReadyChange(ready), [ready, onReadyChange])
 
   function change(name: string, value: string) {
-    const next = { ...values, [name]: value }
-    if (isGithubApp) {
-      // The installations belong to the credentials they were found with.
-      delete next.installationId
-      setInstallations([])
-      setConfirmed(false)
-    }
-    setValues(next)
+    setValues({ ...values, [name]: value })
     setError(undefined)
-  }
-
-  async function findInstallations() {
-    onBusyChange(true)
-    setError(undefined)
-    try {
-      setInstallations(await discoverGithubAppInstallations(values))
-    } catch {
-      setError(t("errors.installationDiscovery"))
-    } finally {
-      onBusyChange(false)
-    }
   }
 
   async function submit(event: FormEvent) {
@@ -96,7 +65,6 @@ export function StrategyForm({
     onBusyChange(true)
     setError(undefined)
     try {
-      const installation = installations.find(({ id }) => id === values.installationId)
       onConnected(
         await connectIntegrationAccount({
           pluginId: entry.pluginId,
@@ -111,7 +79,6 @@ export function StrategyForm({
                   properties[name]?.type === "integer" ? Number(value) : value,
                 ])
             ),
-            ...(installation ? { accountLabel: installation.label } : {}),
             ...(asksLabel && label.trim() && properties.accountLabel
               ? { accountLabel: label.trim() }
               : {}),
@@ -198,38 +165,6 @@ export function StrategyForm({
           </div>
         )
       })}
-      {isGithubApp && (
-        <div className="grid gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="justify-self-start"
-            disabled={busy || !values.appId || !values.privateKey}
-            onClick={() => void findInstallations()}
-          >
-            {t("accounts.discoverInstallations")}
-          </Button>
-          {installations.length > 0 && (
-            <NativeSelect
-              aria-label={t("accounts.installation")}
-              wrapperClassName="w-full"
-              disabled={busy}
-              value={values.installationId ?? ""}
-              onChange={({ target }) => {
-                setValues({ ...values, installationId: target.value })
-                setConfirmed(false)
-              }}
-            >
-              <option value="">{t("accounts.selectInstallation")}</option>
-              {installations.map((installation) => (
-                <option key={installation.id} value={installation.id}>
-                  {installation.label}
-                </option>
-              ))}
-            </NativeSelect>
-          )}
-        </div>
-      )}
       {strategy.type === "app" && (
         <Label className="flex cursor-pointer items-center gap-2.5 font-normal">
           <Checkbox

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import type { AccountBoardProps } from "./account-board"
 import { AccountDetail, type AccountDetailProps } from "./account-detail"
 
@@ -81,6 +81,18 @@ it("offers for one token what concerns that token", async () => {
   expect(onConnect).toHaveBeenLastCalledWith({ kind: "add-token", group: person })
   fireEvent.click(screen.getByRole("button", { name: "subscribe" }))
   expect(onSubscribe).toHaveBeenCalled()
+})
+
+it("gives an App a new key, and never a second one", () => {
+  const app = appWith()
+  show({ shown: { group: app, condition: { kind: "ok" } } })
+  mockBoard!.actions!.token(mockBoard!.lanes[0])!.replace()
+  expect(onConnect).toHaveBeenLastCalledWith({
+    kind: "replace-token",
+    group: app,
+    token: app.connection!.keys[0],
+  })
+  expect(mockBoard!.actions!.addToken).toBeUndefined()
 })
 
 it("removes the whole person after asking, or pauses instead", () => {

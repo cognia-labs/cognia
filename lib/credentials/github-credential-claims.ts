@@ -2,9 +2,9 @@
  * Which stored GitHub credentials the local profiles of this computer use.
  *
  * The profiles share one secret store, and one profile cannot look into the
- * database of another. So each writes the names it uses beside them, when it
- * opens and before it stores a new one. Only with a word from every profile
- * can a credential be called a leftover.
+ * database of another. So each writes the names it uses beside them when it
+ * opens. Only with a word from every profile can a credential be called a
+ * leftover. New ones are kept by Host connections and never get a name here.
  */
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
@@ -72,13 +72,4 @@ export async function publishGithubCredentialClaims(
 export async function forgetGithubCredentialClaims(profileId: string): Promise<void> {
   if (githubCredentialsAreShared())
     await createKeyringStore(GITHUB_CREDENTIAL_NAMESPACE).delete(`${CLAIMS_PREFIX}${profileId}`)
-}
-
-/** Adds one name before its credential is stored. */
-export async function claimGithubCredential(store: ClaimStore, name: string): Promise<void> {
-  if (!githubCredentialsAreShared()) return
-  const known = (await readGithubCredentialClaims(store, getActiveAccountId())) ?? [
-    ...(await githubCredentialsInUse()),
-  ]
-  await writeClaims(store, [...known, name])
 }

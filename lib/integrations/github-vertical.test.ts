@@ -2,15 +2,22 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import { createIntegrationAccount, createIntegrationSubscription } from "@/lib/db/integrations"
-import { __resetAuthRegistryForTesting, getSession } from "@/lib/plugin/auth/auth-provider-registry"
-import { registerGithubIntegrationAuthProviders } from "./github-auth"
+import { createIntegrationSubscription } from "@/lib/db/integrations"
+import { __resetAuthRegistryForTesting } from "@/lib/plugin/auth/auth-provider-registry"
+import { registerExternalServicesForPlugin } from "@/lib/plugin/bridge/external-services-bridge"
+import { setGithubAccess } from "./github-access"
+import { connectGithubAppAccount } from "./connect-github-app"
+import { appKey, installGithubHost, scriptedGithubApp } from "./github-test-support"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { publishIntegrationEvent } from "./events"
 import { approveIntegrationActionJob, executeIntegrationAction } from "./action-runner"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
-import { loadBuiltinArtifactExports } from "@/lib/plugin/core/builtin-artifact-fixture"
+import { GITHUB_DOT_COM } from "@/lib/github/host"
+import {
+  builtinArtifactManifest,
+  loadBuiltinArtifactExports,
+} from "@/lib/plugin/core/builtin-artifact-fixture"
 import type {
   IntegrationEventEnvelope,
   PluginIntegrationDef,
@@ -54,37 +61,18 @@ describe("GitHub Marketplace vertical", () => {
   })
 
   it("connects an App, receives an Inbox event, and writes back after approval", async () => {
-    const secrets = new Map<string, string>()
-    const fetchMock = jest.fn(async (input: string | URL | Request, _init?: RequestInit) => {
-      const url = String(input)
-      if (url.endsWith("/access_tokens")) {
-        return new Response(
-          JSON.stringify({
-            token: "installation-token",
-            expires_at: "2026-08-09T02:00:00.000Z",
-          }),
-          { status: 201, headers: { "content-type": "application/json" } }
-        )
-      }
-      return new Response(JSON.stringify({ id: 9001 }), {
-        status: 201,
-        headers: { "content-type": "application/json", "x-github-request-id": "request-1" },
-      })
+    const cognia = scriptedGithubApp({
+      42: { owner: "cognia", permissions: { contents: "write", issues: "write" } },
     })
-    const fetch = fetchMock as unknown as typeof globalThis.fetch
+    cognia.answer = () => ({
+      status: 201,
+      body: { id: 9001 },
+      headers: { "x-github-request-id": "request-1" },
+    })
+    const fetch = cognia.fetch as typeof globalThis.fetch
     const originalFetch = global.fetch
     global.fetch = fetch
-    const disposeAuth = registerGithubIntegrationAuthProviders({
-      store: {
-        save: async (key, value) => void secrets.set(key, value),
-        load: async (key) => secrets.get(key) ?? null,
-        delete: async (key) => void secrets.delete(key),
-      },
-      fetch,
-      now: () => Date.parse("2026-08-09T01:00:00.000Z"),
-      createAppJwt: async () => "app-jwt",
-      listAccountSessionIds: async () => [],
-    })
+    const host = installGithubHost({ fetch })
     const handlerNames = github.githubIntegration.actions.map((action) => action.handler)
     registerIntegrationDefinitions({
       pluginId: github.manifest.id,
@@ -99,33 +87,28 @@ describe("GitHub Marketplace vertical", () => {
       resourceProviders: { github: github.listGithubResources },
       accountStatusProviders: { github: github.checkGithubHealth },
     })
+    registerExternalServicesForPlugin(
+      github.manifest.id,
+      builtinArtifactManifest(github.manifest.id)
+    )
     expect(new Set(handlerNames).size).toBe(handlerNames.length)
     for (const handler of handlerNames) {
       expect(typeof github[handler as keyof typeof github]).toBe("function")
     }
 
     try {
-      const auth = await getSession(
-        "github-app",
-        github.githubIntegration.authStrategies[0].scopes ?? [],
+      const { account } = await connectGithubAppAccount(
         {
-          createIfNone: true,
-          forceNewSession: true,
-          configuration: {
-            appId: 1,
-            installationId: 42,
-            privateKey: "host-private-key",
-            accountLabel: "cognia",
-          },
-        }
+          pluginId: "github-delivery",
+          integrationId: "github",
+          appId: 7,
+          installationId: "42",
+          privateKey: appKey(),
+          host: GITHUB_DOT_COM,
+        },
+        { fetch }
       )
-      const account = await createIntegrationAccount("github-delivery", {
-        integrationId: "github",
-        providerId: "github-app",
-        authSessionId: auth!.id,
-        remoteAccountId: "42",
-        label: "cognia",
-      })
+      cognia.appRequests.length = 0
       await createIntegrationSubscription("github-delivery", {
         integrationId: "github",
         accountId: account.id,
@@ -165,15 +148,21 @@ describe("GitHub Marketplace vertical", () => {
       await expect(executeIntegrationAction("github-delivery", comment)).rejects.toBeInstanceOf(
         PersonalSinkWithheldError
       )
-      expect(fetchMock).not.toHaveBeenCalled()
       expect(await getDb().integrationActionJobs.count()).toBe(0)
 
       const run = await startToolExecutionRun("chat", { localAuthorization: LOCAL_PERSON_RUN })
-      const awaiting = await executeIntegrationAction("github-delivery", comment, {
-        kind: "tool-call",
-        sessionId: "chat",
-        executionRunId: run.id,
-      })
+      const ask = () =>
+        executeIntegrationAction("github-delivery", comment, {
+          kind: "tool-call",
+          sessionId: "chat",
+          executionRunId: run.id,
+        })
+      // Nor may a new account write before a person said so.
+      await expect(ask()).rejects.toThrow()
+      expect([...cognia.appRequests, ...cognia.requests]).toEqual([])
+      await setGithubAccess(account, "write")
+
+      const awaiting = await ask()
       expect(awaiting.status).toBe("awaiting_approval")
       const completed = await approveIntegrationActionJob(awaiting.id)
       if (completed.status !== "succeeded") throw new Error(completed.error)
@@ -181,20 +170,30 @@ describe("GitHub Marketplace vertical", () => {
         status: "succeeded",
         output: { id: 9001 },
       })
-      expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
-        "https://api.github.com/repos/cognia/app/issues/7/comments"
-      )
-      expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST")
-      // One token exchange and one comment.
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      const writeHeaders = new Headers(fetchMock.mock.calls[1]?.[1]?.headers)
-      expect(writeHeaders.get("authorization")).toBe("Bearer installation-token")
-      expect(JSON.stringify(await getDb().integrationAccounts.get(account.id))).not.toContain(
-        "host-private-key"
-      )
+      // One comment, with a token for this repository that can do nothing else.
+      expect(cognia.requests).toEqual([
+        expect.objectContaining({
+          url: "https://api.github.com/repos/cognia/app/issues/7/comments",
+          method: "POST",
+        }),
+      ])
+      expect(cognia.issued).toEqual([
+        expect.objectContaining({
+          token: cognia.requests[0].token,
+          installationId: "42",
+          repositories: ["app"],
+          permissions: expect.objectContaining({ issues: "write" }),
+        }),
+      ])
+      expect(cognia.issued[0].permissions).not.toHaveProperty("contents")
+      const rows = [
+        await getDb().integrationAccounts.toArray(),
+        await getDb().authConnections.toArray(),
+      ]
+      expect(JSON.stringify(rows)).not.toContain("PRIVATE KEY")
     } finally {
       global.fetch = originalFetch
-      disposeAuth()
+      host.dispose()
     }
   })
 })

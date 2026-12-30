@@ -438,7 +438,11 @@ const REVIEWED: Record<string, string[]> = {
   "lib/integrations/account-consumers.ts": ["githubReadAccountsFor"],
   // The Host itself asks GitHub once whose token an earlier version stored,
   // and a person may ask again (ADR-0287). No run and no plugin gets here.
-  "lib/integrations/github-account-upgrade.ts": Array<string>(3).fill("loadStoredGithubToken"),
+  "lib/integrations/github-account-upgrade.ts": [
+    ...Array<string>(3).fill("loadStoredGithubToken"),
+    // Compares an App's key with the one its connection has already.
+    "openConnectionKey",
+  ],
   "hooks/external-services/use-auth-connections.ts": [
     "listGoogleConnections",
     "listLarkConnections",
@@ -447,13 +451,17 @@ const REVIEWED: Record<string, string[]> = {
   // The Bot it runs for, or the person who started it, is admitted there.
   "lib/integrations/github-issue-loop.ts": ["openGithubCredential"],
   // Every request with a connected GitHub user (ADR-0287): the manager admits
-  // the person or the Bot bound to the account; App sessions are the Host's.
+  // the person or the Bot bound to the account. An App's key is nobody's own.
   "lib/integrations/github-request.ts": [
     "getCredentials",
     "getCredentialsForBotBinding",
     "openGithubCredential",
-    "resolveRequestCredential",
   ],
+  // A GitHub App's private key: it belongs to the Host, not to a person, and
+  // the manager still asks for one where a connection is somebody's.
+  "lib/integrations/github-app.ts": Array<string>(3).fill("openConnectionKey"),
+  // The backup's account signs its requests; the caller's authority is passed on.
+  "lib/integrations/github-backup.ts": ["openGithubCredential"],
   // A person checking one stored token again; the manager admits them.
   "lib/integrations/github-connection.ts": ["openConnectionKey"],
   // Clone access for the one account a Bot installation is bound to.
@@ -461,20 +469,12 @@ const REVIEWED: Record<string, string[]> = {
   // Settings is the person's Host UI. VS Code's raw session surface inherits
   // the Host-managed adapter's default refusal; plugin-held legacy sessions
   // remain the phase 5/6 boundary described below.
-  "components/settings/data/github-backup-card.tsx": [
-    "auth-provider-sessions",
-    "getGithubBackupToken",
-  ],
+  "components/settings/data/github-backup-card.tsx": ["getGithubBackupToken"],
   "lib/plugin/vscode-shim/runtime-handlers.ts": ["auth-provider-sessions"],
   "lib/integrations/github-read-credential.ts": ["openGithubCredential", "openGithubCredential"],
-  // PAT/keyring and Drive OAuth reads require invocation admission. Only the
-  // verified Host github-app installation hook stays service.
-  "lib/data/destinations/config.ts": [
-    "auth-provider-sessions",
-    "backup-keyring-user-token",
-    "openGithubCredential",
-    "resolveRequestCredential",
-  ],
+  // The stored backup PAT requires invocation admission; a connected GitHub
+  // account signs through lib/integrations/github-backup.ts.
+  "lib/data/destinations/config.ts": ["backup-keyring-user-token"],
   "lib/data/destinations/builtins.ts": [
     "downloadGoogleDriveSnapshot",
     "getGithubBackupToken",

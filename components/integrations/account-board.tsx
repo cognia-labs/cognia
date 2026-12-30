@@ -24,6 +24,7 @@ import type {
   IntegrationAccountGroup,
   IntegrationAccountLane,
 } from "@/lib/integrations/account-groups"
+import { GITHUB_APP_PROVIDER_ID } from "@/lib/integrations/github-account"
 import { githubHostOfConnection } from "@/lib/integrations/github-connection"
 import { cn } from "@/lib/utils"
 
@@ -88,14 +89,14 @@ export function AccountBoard({
     if (removed && document.activeElement === document.body) addButton.current?.focus()
   }, [lanes])
 
-  const facts = connection
-    ? [
-        new URL(githubHostOfConnection(connection).webBaseUrl).host,
-        t("userId", { id: connection.principalId }),
-      ]
-    : account.providerId === "github-app"
-      ? ["GitHub App", t("installationId", { id: account.remoteAccountId })]
-      : []
+  const facts = [
+    ...(connection ? [new URL(githubHostOfConnection(connection).webBaseUrl).host] : []),
+    ...(account.providerId === GITHUB_APP_PROVIDER_ID
+      ? [t("installationId", { id: account.remoteAccountId })]
+      : connection
+        ? [t("userId", { id: connection.principalId })]
+        : []),
+  ]
 
   return (
     <section

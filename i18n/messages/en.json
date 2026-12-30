@@ -29008,42 +29008,12 @@
     }
   },
   "integrations": {
-    "access": {
-      "allow": "Allow",
-      "allowRead": "Allow reading",
-      "allowTarget": "Allow: {access}",
-      "allowWrite": "Allow writing",
-      "approved": "{items}. Each one still needs approval.",
-      "destructive": "Actions that cannot be undone",
-      "dialog": {
-        "cancel": "Cancel",
-        "confirm": "Allow",
-        "description": "Even then, each write shows you its content first and waits for your approval.",
-        "destructive": "{count, plural, one {Cannot be undone: # action} other {Cannot be undone: # actions}}",
-        "title": "Let {plugin} write as {account}?",
-        "write": "{count, plural, one {Write: # action} other {Write: # actions}}"
-      },
-      "granted": "Allowed",
-      "items": "{first} and {rest, plural, one {# more} other {# more}}",
-      "off": "Off",
-      "on": "On",
-      "read": "Read",
-      "result": {
-        "allowed": "Allowed. Each write still asks for your approval.",
-        "failed": "The permission could not be changed. Try again.",
-        "reading": "Reading is on",
-        "withdrawn": "Withdrawn"
-      },
-      "separator": ", ",
-      "showAll": "Show all actions",
-      "title": "What plugins may do",
-      "titleFor": "What {plugin} may do",
-      "unavailable": "{plugin} is not running. Start it to change what it may do.",
-      "withdraw": "Withdraw",
-      "withdrawTarget": "Withdraw: {access}",
-      "write": "Write"
-    },
     "accounts": {
+      "connectionReasons": {
+        "grantRequired": "Calendar access was not granted or was revoked. Review read access to resume sync.",
+        "revisionChanged": "The connection changed. Review access before resuming sync; the previous cursor was kept.",
+        "unavailable": "The connection is disconnected or its provider is unavailable. Reconnect to resume sync."
+      },
       "configFields": {
         "accountLabel": "Account label",
         "appId": "App ID",
@@ -29052,20 +29022,58 @@
         "privateKey": "Private key",
         "token": "Personal access token"
       },
-      "connectionReasons": {
-        "grantRequired": "Calendar access was not granted or was revoked. Review read access to resume sync.",
-        "revisionChanged": "The connection changed. Review access before resuming sync; the previous cursor was kept.",
-        "unavailable": "The connection is disconnected or its provider is unavailable. Reconnect to resume sync."
-      },
       "dedicatedAppConfirmation": "I confirm this is a dedicated integration app.",
+      "discoverInstallations": "Discover installations",
+      "installation": "Installation",
+      "label": "Account label",
+      "localListener": "Local listener",
+      "selectInstallation": "Select an installation",
+      "statusMessages": {
+        "installationRevoked": "The GitHub App was uninstalled. Install it again, connect it as a new account, then remove this one.",
+        "installationSuspended": "The GitHub App installation is suspended. Check again once it is active on GitHub.",
+        "permissionsMissing": "The GitHub App installation is missing required permissions. Approve them on GitHub, then check again."
+      },
+      "webhookLocalOnly": "The webhook listener only accepts connections from this device. To receive events, expose it through a tunnel or reverse proxy (for example cloudflared) and enter that public https URL with Change webhook.",
+      "removal": {
+        "title": "Remove {account}?",
+        "description": "This cannot be undone. To stop events and actions but keep everything, pause the account instead.",
+        "counting": "Checking what this account still holds…",
+        "events": "{waiting, plural, =0 {No event waits} one {# event waits} other {# events wait}} to be handled, and {deadLetters, plural, =0 {no failed delivery is} one {# failed delivery is} other {# failed deliveries are}} kept for another try.",
+        "eventsUnknown": "The events waiting on this device could not be counted.",
+        "eventsDeleted": "They are deleted with the account.",
+        "eventsShared": "They stay, because another account receives at the same webhook address.",
+        "runningActions": "{count, plural, one {# action is} other {# actions are}} running now. Cognia stops working on {count, plural, one {it} other {them}}, but what already reached the service stays there.",
+        "unstartedActions": "{count, plural, one {# action has} other {# actions have}} not started and will be cancelled.",
+        "unknownWrites": "{count, plural, one {# write has} other {# writes have}} an unknown outcome. {count, plural, one {It stays} other {They stay}} in the list of jobs, so you can check the service.",
+        "webhook": "The webhook at the service is not removed. Delete it there too, or the service keeps sending events here.",
+        "confirm": "Remove account",
+        "pauseInstead": "Pause instead",
+        "cancel": "Cancel",
+        "failed": "The account could not be removed. Try again.",
+        "continuing": "This account is being removed and receives nothing any more. Cognia finishes the remaining steps by itself, also after a restart."
+      },
+      "webhook": {
+        "change": "Change webhook",
+        "title": "Change the webhook of {account}",
+        "description": "The secret and the public address belong to the account. All of its subscriptions use them, and so does any other account that receives at the same address.",
+        "secret": "New webhook secret",
+        "secretHint": "Leave empty to keep the current one. Once a new secret is saved, events signed with the old one are refused.",
+        "publicBaseUrlHint": "Leave empty to keep the current address.",
+        "save": "Save webhook",
+        "cancel": "Cancel",
+        "failed": "The webhook could not be changed. Try again.",
+        "updated": "The webhook was changed here and at the service.",
+        "manual": "The webhook was changed on this device only. Enter the same secret and address where the service sets up its webhook.",
+        "manualAt": "The webhook was changed on this device only. Enter the same secret and the address {url} where the service sets up its webhook.",
+        "failedRepositories": "The webhook was changed on this device, but these repositories still use the previous settings: {repositories}. Change them in the repository settings on GitHub.",
+        "changeTarget": "Change webhook of {account}"
+      },
       "deliveries": {
         "checked": "Missed deliveries last checked: {time}",
         "failed": "The last check of missed deliveries failed. Cognia tries again within 15 minutes.",
         "failedStatus": "The last check of missed deliveries failed: GitHub answered with status {status}. Cognia tries again within 15 minutes.",
         "gaveUp": "{count, plural, one {# event could not be recovered} other {# events could not be recovered}}",
         "gaveUpHint": "Look these up on GitHub, in the App's settings under Advanced.",
-        "none": "No event was missed.",
-        "notChecked": "Not checked yet.",
         "owed": "{count, plural, one {# missed event is being requested from GitHub again} other {# missed events are being requested from GitHub again}}",
         "paused": "GitHub asked Cognia to wait until {time}.",
         "reasons": {
@@ -29075,152 +29083,93 @@
         },
         "unknownEvent": "Unknown event",
         "unread": "Older deliveries are still being checked.",
-        "webhookPending": "GitHub has not confirmed the new webhook settings yet. Cognia keeps trying."
+        "webhookPending": "GitHub has not confirmed the new webhook settings yet. Cognia keeps trying.",
+        "none": "No event was missed.",
+        "notChecked": "Not checked yet."
       },
-      "discoverInstallations": "Discover installations",
-      "installation": "Installation",
-      "label": "Account label",
-      "localListener": "Local listener",
-      "removal": {
-        "cancel": "Cancel",
-        "confirm": "Remove account",
-        "continuing": "This account is being removed and receives nothing any more. Cognia finishes the remaining steps by itself, also after a restart.",
-        "counting": "Checking what this account still holds…",
-        "description": "This cannot be undone. To stop events and actions but keep everything, pause the account instead.",
-        "events": "{waiting, plural, =0 {No event waits} one {# event waits} other {# events wait}} to be handled, and {deadLetters, plural, =0 {no failed delivery is} one {# failed delivery is} other {# failed deliveries are}} kept for another try.",
-        "eventsDeleted": "They are deleted with the account.",
-        "eventsShared": "They stay, because another account receives at the same webhook address.",
-        "eventsUnknown": "The events waiting on this device could not be counted.",
-        "failed": "The account could not be removed. Try again.",
-        "pauseInstead": "Pause instead",
-        "runningActions": "{count, plural, one {# action is} other {# actions are}} running now. Cognia stops working on {count, plural, one {it} other {them}}, but what already reached the service stays there.",
-        "title": "Remove {account}?",
-        "unknownWrites": "{count, plural, one {# write has} other {# writes have}} an unknown outcome. {count, plural, one {It stays} other {They stay}} in the list of jobs, so you can check the service.",
-        "unstartedActions": "{count, plural, one {# action has} other {# actions have}} not started and will be cancelled.",
-        "webhook": "The webhook at the service is not removed. Delete it there too, or the service keeps sending events here."
-      },
-      "selectInstallation": "Select an installation",
-      "statusMessages": {
-        "installationRevoked": "The GitHub App installation was revoked.",
-        "installationSuspended": "The GitHub App installation is suspended.",
-        "permissionsMissing": "The GitHub App installation is missing required permissions."
-      },
-      "switchFailed": "The account could not be changed. Try again.",
-      "webhook": {
-        "cancel": "Cancel",
-        "change": "Change webhook",
-        "changeTarget": "Change webhook of {account}",
-        "description": "The secret and the public address belong to the account. All of its subscriptions use them, and so does any other account that receives at the same address.",
-        "failed": "The webhook could not be changed. Try again.",
-        "failedRepositories": "The webhook was changed on this device, but these repositories still use the previous settings: {repositories}. Change them in the repository settings on GitHub.",
-        "manual": "The webhook was changed on this device only. Enter the same secret and address where the service sets up its webhook.",
-        "manualAt": "The webhook was changed on this device only. Enter the same secret and the address {url} where the service sets up its webhook.",
-        "publicBaseUrlHint": "Leave empty to keep the current address.",
-        "save": "Save webhook",
-        "secret": "New webhook secret",
-        "secretHint": "Leave empty to keep the current one. Once a new secret is saved, events signed with the old one are refused.",
-        "title": "Change the webhook of {account}",
-        "updated": "The webhook was changed here and at the service."
-      },
-      "webhookLocalOnly": "The webhook listener only accepts connections from this device. To receive events, expose it through a tunnel or reverse proxy (for example cloudflared) and enter that public https URL with Change webhook."
+      "switchFailed": "The account could not be changed. Try again."
     },
     "approvals": {
       "accountGone": "a removed account",
       "actingAs": "As {account}",
       "actions": {
-        "closeIssue": "Close issue",
-        "closePr": "Close pull request",
-        "commentIssue": "Comment on issue",
-        "commentPr": "Comment on pull request",
-        "createIssue": "Create issue",
-        "createRelease": "Create release",
-        "generateChangelog": "Generate changelog",
-        "getCommitStatus": "Read commit status",
-        "getIssue": "Read issue",
-        "getPullRequest": "Read pull request",
-        "labelIssue": "Label issue",
-        "listIssueComments": "Read comments",
-        "mergePr": "Merge pull request",
         "openPr": "Open pull request",
-        "pushTag": "Push tag",
-        "replyToReviewComment": "Reply to review comment",
+        "closePr": "Close pull request",
+        "mergePr": "Merge pull request",
         "reviewPr": "Review pull request",
         "reviewPrInline": "Review pull request inline",
-        "runIssueLoop": "Work on issue and open pull request",
-        "searchIssues": "Search issues",
+        "commentPr": "Comment on pull request",
+        "commentIssue": "Comment on issue",
+        "replyToReviewComment": "Reply to review comment",
         "updateComment": "Edit comment",
-        "updateIssue": "Update issue"
+        "labelIssue": "Label issue",
+        "closeIssue": "Close issue",
+        "updateIssue": "Update issue",
+        "createIssue": "Create issue",
+        "getIssue": "Read issue",
+        "getPullRequest": "Read pull request",
+        "getCommitStatus": "Read commit status",
+        "listIssueComments": "Read comments",
+        "searchIssues": "Search issues",
+        "createRelease": "Create release",
+        "generateChangelog": "Generate changelog",
+        "pushTag": "Push tag",
+        "runIssueLoop": "Work on issue and open pull request"
       },
       "approve": "Approve",
       "approveTarget": "Approve: {action}, {target}",
       "cancel": "Cancel",
       "cancelTarget": "Cancel: {action}, {target}",
       "fields": {
-        "assignees": "Assignees",
-        "base": "Into branch",
+        "title": "Title",
         "body": "Text",
         "comments": "Comments",
-        "commitId": "Commit",
-        "commitMessage": "Commit message",
-        "commitTitle": "Commit title",
-        "draft": "Draft",
-        "event": "Verdict",
-        "expectedBaseSha": "Expected base",
-        "head": "From branch",
         "labels": "Labels",
-        "limit": "Limit",
-        "mergeMethod": "Merge method",
+        "assignees": "Assignees",
         "milestone": "Milestone",
-        "name": "Name",
-        "prerelease": "Pre-release",
-        "query": "Search",
-        "reason": "Reason",
-        "ref": "Ref",
-        "sha": "Commit",
         "state": "State",
         "stateReason": "Reason",
+        "reason": "Reason",
+        "event": "Verdict",
+        "head": "From branch",
+        "base": "Into branch",
+        "draft": "Draft",
+        "commitId": "Commit",
+        "expectedBaseSha": "Expected base",
+        "mergeMethod": "Merge method",
+        "commitTitle": "Commit title",
+        "commitMessage": "Commit message",
         "tag": "Tag",
+        "sha": "Commit",
+        "name": "Name",
         "target": "Target",
-        "title": "Title"
+        "prerelease": "Pre-release",
+        "query": "Search",
+        "ref": "Ref",
+        "limit": "Limit"
       },
-      "finished": "Finished",
       "fullInput": "Everything that will be sent",
       "heldByOutbound": "Held by outbound authorization: nothing authorized this write's recipient. Approving it here also counts as a person's approval; cancelling refuses the recipient for the rest of the request.",
       "noTarget": "Target not named",
       "originNamed": "{origin}: {name}",
       "origins": {
-        "bot": "From a Bot",
-        "chat": "From a chat",
-        "inbox": "From the inbox",
         "manual": "Started by a person",
+        "chat": "From a chat",
+        "workflow": "From a workflow",
+        "inbox": "From the inbox",
+        "bot": "From a Bot",
         "plugin": "From a plugin",
-        "team": "From an agent team",
-        "workflow": "From a workflow"
+        "team": "From an agent team"
       },
       "remoteOutcomeLookup": "The service's answer was lost. Cognia looks for the result there before it writes again.",
       "remoteOutcomeUnknown": "Remote outcome unknown. Check the service before trying again.",
-      "underway": "Under way",
       "waiting": "Waiting for you",
-      "waitingEmpty": "Nothing is waiting for your decision."
+      "waitingEmpty": "Nothing is waiting for your decision.",
+      "underway": "Under way",
+      "finished": "Finished"
     },
     "audit": {
       "empty": "Nothing yet. Once an account is connected, every permission and outside action is recorded here.",
-      "kinds": {
-        "action": "{action}",
-        "actionApproved": "Action approved: {action}",
-        "actionCancelled": "Action cancelled: {action}",
-        "actionFenced": "Action denied: {action}",
-        "actionQueued": "Action requested: {action}",
-        "credentialsCleared": "Credentials without an account deleted",
-        "deliveryRecovered": "Asked GitHub to repeat a missed event",
-        "deliveryUnclaimed": "An event arrived for no known account",
-        "event": "Event received: {event}",
-        "tokenAdded": "Token added",
-        "tokenRefused": "GitHub refused a token",
-        "tokenRemoved": "Token removed",
-        "tokenRenewed": "Token replaced",
-        "tokenRestored": "A token works again"
-      },
       "outcome": {
         "allowed": "Allowed",
         "denied": "Denied",
@@ -29229,259 +29178,39 @@
         "succeeded": "Succeeded"
       },
       "today": "Today",
-      "yesterday": "Yesterday"
+      "yesterday": "Yesterday",
+      "kinds": {
+        "tokenAdded": "Token added",
+        "tokenRenewed": "Token replaced",
+        "tokenRemoved": "Token removed",
+        "tokenRefused": "GitHub refused a token",
+        "tokenRestored": "A token works again",
+        "credentialsCleared": "Credentials without an account deleted",
+        "deliveryRecovered": "Asked GitHub to repeat a missed event",
+        "deliveryUnclaimed": "An event arrived for no known account",
+        "event": "Event received: {event}",
+        "action": "{action}",
+        "actionQueued": "Action requested: {action}",
+        "actionApproved": "Action approved: {action}",
+        "actionCancelled": "Action cancelled: {action}",
+        "actionFenced": "Action denied: {action}"
+      }
     },
-    "board": {
-      "addFirstToken": "Add a token",
-      "addToken": "Add a token for another organization",
-      "check": "Check",
-      "checkTarget": "Check {account}",
-      "installationId": "Installation ID {id}",
-      "label": "Credentials of {account} and what uses them",
-      "more": "More actions for {account}",
-      "pause": "Pause account",
-      "resume": "Resume account",
-      "userId": "User ID {id}",
-      "waitLeft": "{time} left"
-    },
-    "condition": {
-      "attention": "Needs attention",
-      "checking": "Being checked",
-      "noToken": "No tokens",
-      "ok": "Ready",
-      "paused": "Paused",
-      "removing": "Being removed",
-      "signedOut": "Sign in again",
-      "tokensRefused": "{count, plural, one {# token refused} other {# tokens refused}}",
-      "unclear": "Not confirmed",
-      "unknown": "Not checked yet",
-      "waiting": "Waiting for GitHub"
-    },
-    "connect": {
-      "addTokenTitle": "Add a token for {account}",
-      "app": "GitHub App",
-      "appHint": "For organizations. Acts as the app, and can catch up on events missed while this device was off.",
-      "authorize": "Authorize",
-      "authorizeHint": "The {service} authorization page opens next. It only asks to read; writing is allowed separately later.",
-      "cancel": "Cancel",
-      "chooseService": "Choose a service",
-      "classicNote": "This is a classic token. It reaches every repository you can.",
-      "connecting": "Connecting…",
-      "done": {
-        "connected": "Connected",
-        "covers": "Can write to repositories of {owner}",
-        "coversAll": "Reaches every repository you can",
-        "restored": "Restored. Its subscriptions, webhook and Bots go on",
-        "tokenAdded": "The token was added to this account",
-        "tokenReplaced": "The new token is in place, and the old one was deleted from this device",
-        "writeLater": "Allow it in the account when you need it"
-      },
-      "enterprise": "Use GitHub Enterprise Server",
-      "enterpriseInvalid": "Enter a server address that starts with https.",
-      "enterprisePlaceholder": "https://github.your-company.com",
-      "enterpriseUrl": "Enterprise server address",
-      "errors": {
-        "blocked": "GitHub refused the request. The user may be suspended, or an organization limits the addresses it accepts. Nothing was saved.",
-        "failed": "The account was not connected. Try again.",
-        "malformed": "This is not a personal access token. Copy it from GitHub again; it starts with github_pat_ or ghp_.",
-        "offline": "GitHub could not be reached, so nothing was checked. The token is still in the field. Try again when you are online.",
-        "otherPerson": "This token belongs to {login}, not {account}. Nothing was saved. To use it, connect another account.",
-        "paused": "GitHub asked to wait until {time}. Nothing was saved. Try again then.",
-        "refused": "GitHub does not accept this token. It may have expired or been revoked. Nothing was saved. Try another one.",
-        "unexpected": "GitHub’s answer did not say who the token belongs to. Nothing was saved. Try again later."
-      },
-      "finish": "Done",
-      "method": "How to connect",
-      "newToken": "New token",
-      "other": {
-        "accept": "Yes, as {login}",
-        "decline": "No, use another token",
-        "question": "This token belongs to {login}, and the account was called “{account}”. Should its subscriptions, webhook and Bots go on as {login}?"
-      },
-      "owner": "Who owns the token",
-      "ownerHint": "The same as the resource owner chosen when it was created. It only writes to that owner’s repositories.",
-      "personalToken": "Personal token",
-      "personalTokenHint": "For yourself. Reads as you; writing is allowed separately.",
-      "replaceAnyTitle": "Replace the token",
-      "replaceTitle": "Replace the token for {token}",
-      "signInTitle": "Sign in to “{account}” again",
-      "submit": "Check and connect",
-      "submitOther": "Connect",
-      "title": "Connect an account",
-      "titleFor": "Connect {service}",
-      "token": "Personal token",
-      "tokenPlaceholder": "github_pat_… or ghp_…",
-      "verifying": "Asking GitHub…"
-    },
-    "connectAccount": "Connect account",
     "description": "Connect outside services and see what works through each account.",
-    "empty": {
-      "description": "Once connected, plugins, Bots and workflows can read your repositories and calendars. Tokens stay on this device; plugins cannot see them.",
-      "moreServices": "Find more services in the plugin marketplace",
-      "noServices": "Install a plugin with an integration first, then connect its service here.",
-      "title": "No service is connected yet"
+    "limitations": {
+      "recurrenceExceptionEditing": "Single occurrences that differ from their recurring event can be read but not edited here.",
+      "nativePushNotifications": "Reminders and push notifications on this device are not supported. Reminder settings are only passed to the service.",
+      "audioSend": "Speaking in a meeting as the bot is not supported.",
+      "audioReceive": "Listening to a meeting as it happens is not supported."
     },
     "errors": {
-      "ingressSecretRequired": "Enter the webhook secret. The account's first subscription needs one to check that events are genuine.",
-      "installationDiscovery": "Couldn't discover GitHub App installations.",
       "projectionRequired": "Select an Inbox view.",
       "publicUrlInvalid": "The public webhook URL must be an https address on a public host, not localhost or a private network.",
       "resourceDiscovery": "Couldn't discover resources.",
+      "subscriptionSetup": "Couldn't create the subscription.",
       "subscriptionRemoval": "Couldn't remove the subscription.",
-      "subscriptionSetup": "Couldn't create the subscription."
+      "ingressSecretRequired": "Enter the webhook secret. The account's first subscription needs one to check that events are genuine."
     },
-    "eventPreview": {
-      "blocked": {
-        "accountMissing": "The account was removed, so nobody gets its events any more.",
-        "accountPaused": "The account is paused. Its events wait until it is enabled again.",
-        "pluginMissing": "The integration's plugin is not running. Events wait up to 7 days for it."
-      },
-      "conversation": "Inbox, {view}: “{title}”",
-      "description": "Pick a received event to see which workflows, Bots and inbox conversations would get it if it arrived now, and why the others would not. Nothing is sent.",
-      "empty": "No event has arrived yet. Once one has, you can check here who gets it.",
-      "error": "Couldn't work out who gets this event. Check again in a moment.",
-      "event": "Received event",
-      "loading": "Checking who gets this event…",
-      "nobody": "Nobody gets this event.",
-      "others": "Does not get it",
-      "reasons": {
-        "condition": "its condition “{condition}” is not met",
-        "conversationCancelled": "its work in this conversation was cancelled",
-        "conversationPaused": "its work in this conversation is paused",
-        "depthExceeded": "the event comes from too long a chain of Bots",
-        "disabled": "it is switched off",
-        "disarmed": "its trigger is switched off",
-        "installedLater": "it was installed after the event arrived",
-        "missingFields": "the event has no thread, title or text to show",
-        "needsSetup": "its setup is not finished",
-        "noInput": "its trigger has no account it can listen on",
-        "noSubscription": "no active subscription covers this event",
-        "noView": "a subscription covers this event but does not deliver to the inbox",
-        "notReady": "its plugin has not started",
-        "otherAccount": "it listens to another account",
-        "otherEventType": "it does not listen for this kind of event",
-        "otherIntegration": "it listens to another integration",
-        "otherResource": "it listens to another resource",
-        "otherWorkspace": "it belongs to a workspace this event is not linked to",
-        "paused": "it is paused",
-        "runsElsewhere": "another machine runs it",
-        "selfProduced": "it caused this event itself",
-        "viewEventType": "this view does not take this kind of event",
-        "viewMissing": "the integration no longer offers this view"
-      },
-      "recipients": "Gets the event",
-      "refresh": "Check again",
-      "select": "Select an event",
-      "times": "{name}, {count} times",
-      "title": "Who gets an event"
-    },
-    "events": {
-      "missed": "Events missed while this device was off",
-      "missedToken": "A personal token cannot catch up on them. A GitHub App can.",
-      "notConfigured": "Not set up. It is configured with the first subscription.",
-      "subscribe": "Add subscription",
-      "subscriptions": "{count, plural, =0 {No subscriptions} one {# subscription} other {# subscriptions}}",
-      "title": "Receiving events",
-      "unattended": "Repositories it may write to without you",
-      "webhook": "Webhook"
-    },
-    "failedEvents": {
-      "consumers": {
-        "bots": "Bots",
-        "inbox": "Inbox",
-        "issues": "Issue board",
-        "lifecycle": "Account status",
-        "workflow": "Workflows"
-      },
-      "description": "These events arrived, but Cognia stopped trying to deliver them. A retry runs only what is missing; what already took the event does not get it again.",
-      "reasons": {
-        "botNotReady": "its plugin has not started",
-        "code": "the delivery failed ({code})",
-        "failed": "the delivery failed",
-        "pluginUnavailable": "the integration's plugin was missing for 7 days"
-      },
-      "receivedAt": "received {date}",
-      "retry": "Retry",
-      "retryOutcome": {
-        "complete": "The event was delivered.",
-        "deadletter": "The event could not be delivered.",
-        "error": "Couldn't retry the event.",
-        "gone": "The event is no longer stored.",
-        "pending": "Not everything was delivered yet. Cognia tries again by itself.",
-        "waiting": "The event waits: its account is paused, or the integration's plugin is not running."
-      },
-      "retryUntil": "Can be retried until {date}. After that it is removed.",
-      "targets": {
-        "bots": "Bot “{name}”",
-        "inbox": "Inbox, {name}",
-        "workflow": "Workflow “{name}”"
-      },
-      "title": "Events that were not fully delivered"
-    },
-    "githubSummary": "Works with issues, pull requests, reviews and releases, and receives repository events.",
-    "justNow": "just now",
-    "limitations": {
-      "audioReceive": "Listening to a meeting as it happens is not supported.",
-      "audioSend": "Speaking in a meeting as the bot is not supported.",
-      "nativePushNotifications": "Reminders and push notifications on this device are not supported. Reminder settings are only passed to the service.",
-      "recurrenceExceptionEditing": "Single occurrences that differ from their recurring event can be read but not edited here."
-    },
-    "list": {
-      "back": "All accounts",
-      "label": "Accounts",
-      "stranded": "{count, plural, one {# GitHub credential has no account} other {# GitHub credentials have no account}}",
-      "tokens": "{count, plural, =0 {No tokens} one {# token} other {# tokens}}",
-      "unconfirmed": "From an earlier version"
-    },
-    "notice": {
-      "attention": {
-        "body": "The service says only part of this account works. Check again, or look at its settings there.",
-        "title": "This account needs attention"
-      },
-      "checking": {
-        "body": "It comes from an earlier version and only has a typed name. Its token is sent to GitHub once, and nothing uses the account until then.",
-        "title": "Checking which GitHub user this account belongs to"
-      },
-      "missingPermissions": "Missing permissions: {permissions}",
-      "noToken": {
-        "body": "Once you add a token, its subscriptions, webhook and Bots go on.",
-        "title": "This account has no tokens left"
-      },
-      "paused": {
-        "body": "Plugins, Bots and workflows that use it have stopped. Events already received wait until you resume. New ones are refused, and the service may not send them again.",
-        "title": "This account is paused"
-      },
-      "reconnect": {
-        "body": "The service no longer accepts this sign-in. Once you connect again, its subscriptions go on.",
-        "title": "Connect again"
-      },
-      "signInAgain": {
-        "action": "Sign in",
-        "body": "GitHub does not accept its stored token, which may have expired or been revoked. After you sign in, its subscriptions, webhook and Bots go on.",
-        "title": "Sign in to “{account}” again"
-      },
-      "tokenRefused": {
-        "idle": "Cognia no longer sends this token. Replace it to go on using it.",
-        "stopped": "{uses} stopped. Cognia no longer sends this token. Work goes on once you replace it.",
-        "title": "The token for {token} was refused",
-        "titleAll": "The classic token was refused"
-      },
-      "unclear": {
-        "action": "Check again",
-        "body": "GitHub gave no clear answer, so nothing uses this account for now.",
-        "title": "It is not known who this account belongs to"
-      },
-      "waiting": {
-        "body": "All tokens of one user share one limit. Cognia sends nothing for this account before then and goes on by itself.",
-        "title": "GitHub asked to wait until {time}"
-      }
-    },
-    "risk": {
-      "destructive": "Destructive",
-      "read": "Read",
-      "write": "Write"
-    },
-    "showMore": "Show more",
     "status": {
       "awaiting_approval": "Awaiting approval",
       "cancelled": "Cancelled",
@@ -29492,51 +29221,35 @@
       "running": "Running",
       "succeeded": "Succeeded"
     },
-    "stranded": {
-      "app": "GitHub App private key",
-      "checked": "Every Cognia profile on this device was checked.",
-      "clear": "{count, plural, one {Delete # from this device} other {Delete # from this device}}",
-      "cleared": "{count, plural, one {# credential was deleted from this device} other {# credentials were deleted from this device}}",
-      "description": "Left behind by sign-ins that failed. No account uses them.",
-      "failed": "Not all of them were deleted. Try again.",
-      "keep": "Not now",
-      "sentenceGap": " ",
-      "stillValid": "This only deletes the copies on this device. If you are unsure, revoke them on GitHub as well.",
-      "title": "GitHub credentials without an account",
-      "token": "Personal token",
-      "unopened": "They cannot be cleared yet: {profiles} may use some of them. Switch to each of these Cognia profiles once first."
-    },
     "subscriptions": {
       "account": "Account",
       "add": "Add subscription",
-      "allAccounts": "All accounts",
       "allResources": "All resources",
       "blocked": {
-        "installationRevoked": "The GitHub App was removed",
         "installationSuspended": "The GitHub App installation is suspended",
-        "paused": "Paused",
-        "repositoryRemoved": "The GitHub App can no longer reach this repository"
+        "installationRevoked": "The GitHub App was removed",
+        "repositoryRemoved": "The GitHub App can no longer reach this repository",
+        "paused": "Paused"
       },
       "deadLetterRetention": "Failed deliveries are kept for 30 days, and at most the newest 1,000 for each webhook address.",
       "deadLetters": {
-        "bodyMissing": "Failed {date}: the stored content is gone. Only the service can send it again.",
-        "expires": "Deleted {date}",
-        "failedAt": "Failed {date} after {count, plural, one {# attempt} other {# attempts}}",
-        "outcome": {
-          "bodyMissing": "The stored content of this delivery is gone. Only the service can send it again.",
-          "error": "The delivery could not be tried again.",
-          "notFound": "This delivery is no longer stored.",
-          "queueFull": "The queue is full, so the delivery stays here. Try again when fewer events wait.",
-          "requeued": "The delivery is being tried again."
-        },
-        "retryTarget": "Requeue {delivery}",
         "selectAccount": "Select an account above to see its failed deliveries.",
         "unavailable": "The failed deliveries could not be read.",
-        "waiting": "{count, plural, one {# event waits} other {# events wait}} to be handled."
+        "waiting": "{count, plural, one {# event waits} other {# events wait}} to be handled.",
+        "failedAt": "Failed {date} after {count, plural, one {# attempt} other {# attempts}}",
+        "bodyMissing": "Failed {date}: the stored content is gone. Only the service can send it again.",
+        "expires": "Deleted {date}",
+        "retryTarget": "Requeue {delivery}",
+        "outcome": {
+          "requeued": "The delivery is being tried again.",
+          "notFound": "This delivery is no longer stored.",
+          "queueFull": "The queue is full, so the delivery stays here. Try again when fewer events wait.",
+          "bodyMissing": "The stored content of this delivery is gone. Only the service can send it again.",
+          "error": "The delivery could not be tried again."
+        }
       },
       "deliverToInbox": "Deliver events to Inbox",
       "discover": "Discover",
-      "empty": "No subscriptions yet. Once you add one, what happens on the service reaches the inbox, workflows and Bots.",
       "endpointReused": "This account already has a webhook, and the subscription uses its secret and address. To change them, use Change webhook on the account.",
       "eventLabels": {
         "checkRunCompleted": "Check run completed",
@@ -29579,17 +29292,9 @@
         "statusReceived": "Commit status changed"
       },
       "events": "Events",
-      "eventsLeftOut": "Not available with this account, resource and view, so left out: {events}",
       "failedDeliveries": "Failed deliveries",
-      "filter": "Account",
-      "finish": "Finish setup",
-      "goesToInbox": "The selected events appear in Inbox under \"{view}\". Published workflows and Bots that listen for them run too.",
-      "goesToListeners": "The selected events do not appear in Inbox. They run the published workflows and Bots that listen for them.",
       "ingressSecret": "Webhook secret (required when ingress is enabled)",
-      "leaveUnfinished": "Leave as it is",
       "loadMore": "Load more",
-      "needsAccount": "Add an account first, then subscribe to its events.",
-      "noEvents": "This account receives none of the events this view shows. Choose another view, or do not deliver to Inbox.",
       "noFailedDeliveries": "No failed deliveries.",
       "projection": "Inbox view",
       "projectionLabels": {
@@ -29601,17 +29306,6 @@
       "publicBaseUrlHint": "The https address that forwards to this device's webhook listener. GitHub cannot reach the listener directly, and the App webhook is only updated when this is set.",
       "publicBaseUrlHintPat": "The https address that forwards to this device's webhook listener. With a repository selected, Cognia creates or updates that repository's webhook for you; the token needs permission to manage its webhooks.",
       "publicBaseUrlPlaceholder": "https://hooks.example.com",
-      "remote": {
-        "failed": "GitHub is not set up: the App's webhook could not be changed. Check the account, then finish the setup.",
-        "manual": "Cognia does not set up the webhook at the service. If you have not done so yet, enter the address {url} and the webhook secret there.",
-        "needsPublicUrl": "GitHub is not set up yet: it needs a public https address that forwards to this device. Enter one, then finish the setup.",
-        "needsRepository": "A personal access token has no App webhook. Add a webhook in each repository's settings on GitHub with the payload URL {url}, content type application/json, and the same secret, or subscribe to one repository and Cognia sets it up.",
-        "pending": "GitHub did not confirm the App's new webhook address. Cognia goes on trying by itself.",
-        "ready": "The GitHub App sends its events to this device.",
-        "readyRepository": "The webhook of {repository} sends the selected events to this device.",
-        "saved": "The subscription is saved on this device."
-      },
-      "removeTarget": "Remove the subscription to {resource}",
       "repoWebhookErrors": {
         "failed": "GitHub is not set up: the webhook of {repository} could not be changed. Finish the setup to try again, or add the webhook in the repository settings.",
         "forbidden": "GitHub is not set up: the token cannot manage the webhooks of {repository}. Grant it repository administration (webhooks) access, then finish the setup, or add the webhook in the repository settings.",
@@ -29622,105 +29316,444 @@
       "searchResources": "Search resources",
       "selectAccount": "Select an account",
       "selectProjection": "Select a view",
-      "switch": "Subscription to {resource}",
+      "finish": "Finish setup",
+      "leaveUnfinished": "Leave as it is",
+      "noEvents": "This account receives none of the events this view shows. Choose another view, or do not deliver to Inbox.",
+      "eventsLeftOut": "Not available with this account, resource and view, so left out: {events}",
+      "goesToInbox": "The selected events appear in Inbox under \"{view}\". Published workflows and Bots that listen for them run too.",
+      "goesToListeners": "The selected events do not appear in Inbox. They run the published workflows and Bots that listen for them.",
+      "remote": {
+        "saved": "The subscription is saved on this device.",
+        "ready": "The GitHub App sends its events to this device.",
+        "readyRepository": "The webhook of {repository} sends the selected events to this device.",
+        "manual": "Cognia does not set up the webhook at the service. If you have not done so yet, enter the address {url} and the webhook secret there.",
+        "needsPublicUrl": "GitHub is not set up yet: it needs a public https address that forwards to this device. Enter one, then finish the setup.",
+        "needsRepository": "A personal access token has no App webhook. Add a webhook in each repository's settings on GitHub with the payload URL {url}, content type application/json, and the same secret, or subscribe to one repository and Cognia sets it up.",
+        "pending": "GitHub did not confirm the App's new webhook address. Cognia goes on trying by itself.",
+        "failed": "GitHub is not set up: the App's webhook could not be changed. Check the account, then finish the setup."
+      },
+      "webhooksUnchanged": "The subscription was removed here, but the webhooks of {repositories} could not be changed. GitHub goes on sending the events, and they are ignored.",
+      "filter": "Account",
+      "allAccounts": "All accounts",
+      "empty": "No subscriptions yet. Once you add one, what happens on the service reaches the inbox, workflows and Bots.",
       "toInbox": "Goes to “{view}” in the inbox, as {account}",
       "toListeners": "Goes to workflows and Bots, as {account}",
-      "webhooksUnchanged": "The subscription was removed here, but the webhooks of {repositories} could not be changed. GitHub goes on sending the events, and they are ignored."
-    },
-    "tabs": {
-      "accounts": "Accounts",
-      "approvals": "Approvals and jobs",
-      "audit": "Log",
-      "label": "Sections of integrations",
-      "subscriptions": "Subscriptions"
+      "switch": "Subscription to {resource}",
+      "removeTarget": "Remove the subscription to {resource}",
+      "needsAccount": "Add an account first, then subscribe to its events."
     },
     "title": "Integrations",
+    "unsupportedWeb": "Integration management requires the desktop app.",
+    "unsupportedWebDescription": "Accounts, event subscriptions, approvals and the audit trail live in the Cognia desktop app, which runs them. Open Integrations there.",
+    "showMore": "Show more",
+    "failedEvents": {
+      "title": "Events that were not fully delivered",
+      "description": "These events arrived, but Cognia stopped trying to deliver them. A retry runs only what is missing; what already took the event does not get it again.",
+      "receivedAt": "received {date}",
+      "retryUntil": "Can be retried until {date}. After that it is removed.",
+      "retry": "Retry",
+      "consumers": {
+        "lifecycle": "Account status",
+        "workflow": "Workflows",
+        "bots": "Bots",
+        "issues": "Issue board",
+        "inbox": "Inbox"
+      },
+      "targets": {
+        "workflow": "Workflow “{name}”",
+        "bots": "Bot “{name}”",
+        "inbox": "Inbox, {name}"
+      },
+      "reasons": {
+        "botNotReady": "its plugin has not started",
+        "pluginUnavailable": "the integration's plugin was missing for 7 days",
+        "failed": "the delivery failed",
+        "code": "the delivery failed ({code})"
+      },
+      "retryOutcome": {
+        "complete": "The event was delivered.",
+        "pending": "Not everything was delivered yet. Cognia tries again by itself.",
+        "waiting": "The event waits: its account is paused, or the integration's plugin is not running.",
+        "deadletter": "The event could not be delivered.",
+        "gone": "The event is no longer stored.",
+        "error": "Couldn't retry the event."
+      }
+    },
+    "eventPreview": {
+      "title": "Who gets an event",
+      "description": "Pick a received event to see which workflows, Bots and inbox conversations would get it if it arrived now, and why the others would not. Nothing is sent.",
+      "event": "Received event",
+      "select": "Select an event",
+      "empty": "No event has arrived yet. Once one has, you can check here who gets it.",
+      "refresh": "Check again",
+      "loading": "Checking who gets this event…",
+      "error": "Couldn't work out who gets this event. Check again in a moment.",
+      "blocked": {
+        "accountMissing": "The account was removed, so nobody gets its events any more.",
+        "accountPaused": "The account is paused. Its events wait until it is enabled again.",
+        "pluginMissing": "The integration's plugin is not running. Events wait up to 7 days for it."
+      },
+      "nobody": "Nobody gets this event.",
+      "recipients": "Gets the event",
+      "others": "Does not get it",
+      "times": "{name}, {count} times",
+      "conversation": "Inbox, {view}: “{title}”",
+      "reasons": {
+        "otherIntegration": "it listens to another integration",
+        "otherAccount": "it listens to another account",
+        "otherEventType": "it does not listen for this kind of event",
+        "otherResource": "it listens to another resource",
+        "condition": "its condition “{condition}” is not met",
+        "runsElsewhere": "another machine runs it",
+        "disabled": "it is switched off",
+        "needsSetup": "its setup is not finished",
+        "paused": "it is paused",
+        "notReady": "its plugin has not started",
+        "installedLater": "it was installed after the event arrived",
+        "otherWorkspace": "it belongs to a workspace this event is not linked to",
+        "disarmed": "its trigger is switched off",
+        "noInput": "its trigger has no account it can listen on",
+        "selfProduced": "it caused this event itself",
+        "depthExceeded": "the event comes from too long a chain of Bots",
+        "conversationPaused": "its work in this conversation is paused",
+        "conversationCancelled": "its work in this conversation was cancelled",
+        "noSubscription": "no active subscription covers this event",
+        "noView": "a subscription covers this event but does not deliver to the inbox",
+        "viewMissing": "the integration no longer offers this view",
+        "viewEventType": "this view does not take this kind of event",
+        "missingFields": "the event has no thread, title or text to show"
+      }
+    },
+    "connectAccount": "Connect account",
+    "tabs": {
+      "label": "Sections of integrations",
+      "accounts": "Accounts",
+      "subscriptions": "Subscriptions",
+      "approvals": "Approvals and jobs",
+      "audit": "Log"
+    },
+    "list": {
+      "label": "Accounts",
+      "back": "All accounts",
+      "tokens": "{count, plural, =0 {No tokens} one {# token} other {# tokens}}",
+      "unconfirmed": "From an earlier version",
+      "stranded": "{count, plural, one {# GitHub credential has no account} other {# GitHub credentials have no account}}"
+    },
+    "condition": {
+      "ok": "Ready",
+      "paused": "Paused",
+      "checking": "Being checked",
+      "unclear": "Not confirmed",
+      "tokensRefused": "{count, plural, one {# token refused} other {# tokens refused}}",
+      "keyRefused": "Private key refused",
+      "signedOut": "Sign in again",
+      "noToken": "No tokens",
+      "waiting": "Waiting for GitHub",
+      "attention": "Needs attention",
+      "unknown": "Not checked yet",
+      "removing": "Being removed"
+    },
+    "notice": {
+      "tokenRefused": {
+        "title": "The token for {token} was refused",
+        "titleAll": "The classic token was refused",
+        "stopped": "{uses} stopped. Cognia no longer sends this token. Work goes on once you replace it.",
+        "idle": "Cognia no longer sends this token. Replace it to go on using it."
+      },
+      "keyRefused": {
+        "title": "The App’s private key was refused",
+        "stopped": "{uses} stopped. Cognia no longer signs in with this key. Work goes on once you replace it.",
+        "idle": "Cognia no longer signs in with this key. Replace it to go on using the App."
+      },
+      "signInAgain": {
+        "title": "Sign in to “{account}” again",
+        "body": "GitHub does not accept its stored token, which may have expired or been revoked. After you sign in, its subscriptions, webhook and Bots go on.",
+        "bodyApp": "Its private key is missing on this device or cannot be read. Once you give the App a key again, its subscriptions, webhook and Bots go on.",
+        "action": "Sign in"
+      },
+      "checking": {
+        "title": "Checking which GitHub user this account belongs to",
+        "body": "It comes from an earlier version and only has a typed name. Its token is sent to GitHub once, and nothing uses the account until then."
+      },
+      "moving": {
+        "title": "This account is being moved",
+        "body": "It comes from an earlier version. Its private key moves to its connection as soon as the plugin runs, and nothing uses the account until then."
+      },
+      "unclear": {
+        "title": "It is not known who this account belongs to",
+        "body": "GitHub gave no clear answer, so nothing uses this account for now.",
+        "action": "Check again"
+      },
+      "noToken": {
+        "title": "This account has no tokens left",
+        "body": "Once you add a token, its subscriptions, webhook and Bots go on."
+      },
+      "waiting": {
+        "title": "GitHub asked to wait until {time}",
+        "body": "All tokens of one user share one limit. Cognia sends nothing for this account before then and goes on by itself.",
+        "bodyApp": "Cognia sends nothing for this account before then and goes on by itself."
+      },
+      "paused": {
+        "title": "This account is paused",
+        "body": "Plugins, Bots and workflows that use it have stopped. Events already received wait until you resume. New ones are refused, and the service may not send them again."
+      },
+      "attention": {
+        "title": "This account needs attention",
+        "body": "The service says only part of this account works. Check again, or look at its settings there."
+      },
+      "reconnect": {
+        "title": "Connect again",
+        "body": "The service no longer accepts this sign-in. Once you connect again, its subscriptions go on."
+      },
+      "missingPermissions": "Missing permissions: {permissions}"
+    },
+    "board": {
+      "label": "Credentials of {account} and what uses them",
+      "userId": "User ID {id}",
+      "installationId": "Installation ID {id}",
+      "check": "Check",
+      "checkTarget": "Check {account}",
+      "more": "More actions for {account}",
+      "pause": "Pause account",
+      "resume": "Resume account",
+      "addToken": "Add a token for another organization",
+      "addFirstToken": "Add a token",
+      "waitLeft": "{time} left"
+    },
     "token": {
-      "check": "Check again",
-      "checking": "Asking GitHub…",
       "everything": "All repositories",
-      "expired": "Expired {date}",
+      "unstated": "Owner not stated",
+      "tag": {
+        "self": "You",
+        "owner": "Organization",
+        "all": "Classic"
+      },
+      "format": {
+        "fineGrained": "Fine-grained token",
+        "classic": "Classic token",
+        "stored": "Personal access token",
+        "app": "GitHub App",
+        "appSummary": "Issued by GitHub when needed, valid for 1 hour",
+        "connection": "Your authorization",
+        "connectionSummary": "Renews by itself",
+        "credential": "Stored credential"
+      },
       "expires": "Expires {date}",
       "expiresSoon": "{days, plural, =0 {Expires today} =1 {Expires tomorrow} other {Expires in # days}}",
+      "expired": "Expired {date}",
+      "noExpiry": "Does not expire",
+      "refusedAt": "Refused by GitHub · {time}",
+      "refused": "The service no longer accepts it",
+      "keyMissing": "No usable private key",
+      "checking": "Asking GitHub…",
+      "waitingForCheck": "Waiting to be checked",
+      "held": "On hold",
       "facts": {
         "checked": "Last checked",
-        "installation": "Repositories chosen in the installation",
-        "keyStaysHere": "The private key stays on this device; plugins cannot see it.",
-        "lastSync": "Last sync",
-        "scope": "Covers",
         "writes": "Can write to",
         "writesAll": "Every repository you can write to",
         "writesOwner": "Repositories of {owner} only",
-        "writesUnstated": "Not stated; GitHub decides each time"
+        "writesUnstated": "Not stated; GitHub decides each time",
+        "lastSync": "Last sync",
+        "appId": "App ID",
+        "scope": "Covers",
+        "installation": "Repositories chosen in the installation",
+        "keyStaysHere": "The private key stays on this device; plugins cannot see it."
       },
-      "format": {
-        "app": "GitHub App",
-        "appSummary": "Issued by GitHub when needed, valid for 1 hour",
-        "classic": "Classic token",
-        "connection": "Your authorization",
-        "connectionSummary": "Renews by itself",
-        "credential": "Stored credential",
-        "fineGrained": "Fine-grained token",
-        "stored": "Personal access token"
-      },
-      "held": "On hold",
-      "noExpiry": "Does not expire",
       "owner": {
+        "title": "Who owns this token?",
         "hint": "It comes from an earlier version. Once you say so, it only writes to that owner’s repositories.",
-        "missing": "Enter the organization name, the same as the token’s resource owner on GitHub.",
-        "name": "Organization name",
+        "self": "Me",
         "organization": "An organization",
+        "name": "Organization name",
         "placeholder": "Organization name, such as harbor-guild",
         "save": "Save",
-        "self": "Me",
-        "title": "Who owns this token?"
+        "missing": "Enter the organization name, the same as the token’s resource owner on GitHub."
       },
-      "refused": "The service no longer accepts it",
-      "refusedAt": "Refused by GitHub · {time}",
-      "removal": {
-        "confirm": "Remove token",
-        "idle": "Nothing uses it. The token is not revoked on GitHub.",
-        "keep": "Keep",
-        "stops": "{uses} will stop once you remove it. The token is not revoked on GitHub."
-      },
-      "remove": "Remove",
+      "check": "Check again",
       "replace": "Replace token",
+      "replaceKey": "Replace private key",
+      "remove": "Remove",
+      "removal": {
+        "stops": "{uses} will stop once you remove it. The token is not revoked on GitHub.",
+        "idle": "Nothing uses it. The token is not revoked on GitHub.",
+        "confirm": "Remove token",
+        "keep": "Keep"
+      },
       "result": {
+        "valid": "{count, plural, =1 {The token works} other {All # tokens work}}",
         "accountOk": "The account works",
+        "refused": "GitHub refused this token. Cognia stopped using it.",
+        "keyRefused": "GitHub refused this private key. Cognia stopped using it.",
+        "removed": "The token was removed from this device",
         "failed": "That did not work. Try again.",
         "offline": "GitHub could not be reached, so nothing was checked.",
         "paused": "GitHub asked to wait until {time}. Check again then.",
-        "refused": "GitHub refused this token. Cognia stopped using it.",
-        "removed": "The token was removed from this device",
-        "unclear": "GitHub gave no clear answer. Check again later.",
-        "valid": "{count, plural, =1 {The token works} other {All # tokens work}}"
-      },
-      "tag": {
-        "all": "Classic",
-        "owner": "Organization",
-        "self": "You"
-      },
-      "unstated": "Owner not stated",
-      "waitingForCheck": "Waiting to be checked"
+        "unclear": "GitHub gave no clear answer. Check again later."
+      }
     },
-    "unsupportedWeb": "Integration management requires the desktop app.",
-    "unsupportedWebDescription": "Accounts, event subscriptions, approvals and the audit trail live in the Cognia desktop app, which runs them. Open Integrations there.",
     "uses": {
-      "anyRepository": "Every subscribed repository",
-      "held": "Waiting to go on",
+      "label": "Used by",
       "kind": {
-        "backup": "Data backup",
+        "plugin": "Plugin",
         "bot": "Bot",
+        "workflow": "Workflow",
         "inbox": "Inbox",
         "issues": "Issue sync",
-        "plugin": "Plugin",
-        "workflow": "Workflow"
+        "backup": "Data backup"
       },
-      "label": "Used by",
-      "none": "Nothing uses it yet. Bots, workflows and syncs appear here once they do.",
       "repositories": "{first} and {rest, plural, one {# more repository} other {# more repositories}}",
-      "stopped": "Stopped until you replace the token"
-    }
+      "anyRepository": "Every subscribed repository",
+      "stopped": "Stopped until you fix it",
+      "held": "Waiting to go on",
+      "none": "Nothing uses it yet. Bots, workflows and syncs appear here once they do."
+    },
+    "access": {
+      "title": "What plugins may do",
+      "titleFor": "What {plugin} may do",
+      "read": "Read",
+      "write": "Write",
+      "destructive": "Actions that cannot be undone",
+      "items": "{first} and {rest, plural, one {# more} other {# more}}",
+      "approved": "{items}. Each one still needs approval.",
+      "on": "On",
+      "granted": "Allowed",
+      "off": "Off",
+      "allowRead": "Allow reading",
+      "allowWrite": "Allow writing",
+      "allow": "Allow",
+      "withdraw": "Withdraw",
+      "withdrawTarget": "Withdraw: {access}",
+      "allowTarget": "Allow: {access}",
+      "showAll": "Show all actions",
+      "unavailable": "{plugin} is not running. Start it to change what it may do.",
+      "dialog": {
+        "title": "Let {plugin} write as {account}?",
+        "description": "Even then, each write shows you its content first and waits for your approval.",
+        "write": "{count, plural, one {Write: # action} other {Write: # actions}}",
+        "destructive": "{count, plural, one {Cannot be undone: # action} other {Cannot be undone: # actions}}",
+        "confirm": "Allow",
+        "cancel": "Cancel"
+      },
+      "result": {
+        "allowed": "Allowed. Each write still asks for your approval.",
+        "withdrawn": "Withdrawn",
+        "reading": "Reading is on",
+        "failed": "The permission could not be changed. Try again."
+      },
+      "separator": ", "
+    },
+    "events": {
+      "title": "Receiving events",
+      "webhook": "Webhook",
+      "notConfigured": "Not set up. It is configured with the first subscription.",
+      "missed": "Events missed while this device was off",
+      "unattended": "Repositories it may write to without you",
+      "subscribe": "Add subscription",
+      "subscriptions": "{count, plural, =0 {No subscriptions} one {# subscription} other {# subscriptions}}",
+      "missedToken": "A personal token cannot catch up on them. A GitHub App can."
+    },
+    "connect": {
+      "title": "Connect an account",
+      "titleFor": "Connect {service}",
+      "addTokenTitle": "Add a token for {account}",
+      "replaceTitle": "Replace the token for {token}",
+      "replaceAnyTitle": "Replace the token",
+      "signInTitle": "Sign in to “{account}” again",
+      "chooseService": "Choose a service",
+      "method": "How to connect",
+      "personalToken": "Personal token",
+      "personalTokenHint": "For yourself. Reads as you; writing is allowed separately.",
+      "app": "GitHub App",
+      "appHint": "For organizations. Acts as the app, and can catch up on events missed while this device was off.",
+      "token": "Personal token",
+      "newToken": "New token",
+      "tokenPlaceholder": "github_pat_… or ghp_…",
+      "classicNote": "This is a classic token. It reaches every repository you can.",
+      "owner": "Who owns the token",
+      "ownerHint": "The same as the resource owner chosen when it was created. It only writes to that owner’s repositories.",
+      "enterprise": "Use GitHub Enterprise Server",
+      "enterpriseUrl": "Enterprise server address",
+      "enterprisePlaceholder": "https://github.your-company.com",
+      "enterpriseInvalid": "Enter a server address that starts with https.",
+      "submit": "Check and connect",
+      "submitOther": "Connect",
+      "authorize": "Authorize",
+      "authorizeHint": "The {service} authorization page opens next. It only asks to read; writing is allowed separately later.",
+      "verifying": "Asking GitHub…",
+      "connecting": "Connecting…",
+      "cancel": "Cancel",
+      "finish": "Done",
+      "other": {
+        "question": "This token belongs to {login}, and the account was called “{account}”. Should its subscriptions, webhook and Bots go on as {login}?",
+        "accept": "Yes, as {login}",
+        "decline": "No, use another token"
+      },
+      "githubApp": {
+        "replaceTitle": "Replace the private key of {account}",
+        "newKey": "New private key",
+        "keyHint": "Paste the whole .pem file that GitHub downloaded. It stays on this device.",
+        "errors": {
+          "malformed": "This is not an RSA private key. Paste the whole .pem file, including its BEGIN and END lines.",
+          "refused": "GitHub does not accept this key for this App. The App ID may be wrong, or the key was deleted on GitHub. Nothing was saved.",
+          "clock": "The clock of this device is too far off for GitHub. Set it and try again.",
+          "notInstalled": "The App is not installed there any more. Nothing was saved.",
+          "blocked": "GitHub refused the request. The App may be suspended, or an organization limits the addresses it accepts. Nothing was saved.",
+          "offline": "GitHub could not be reached, so nothing was checked. The key is still in the field. Try again when you are online.",
+          "unexpected": "GitHub gave no clear answer. Nothing was saved. Try again later.",
+          "failed": "The account was not connected. Try again.",
+          "noInstallations": "The App is not installed anywhere yet. Install it on GitHub first, then look again."
+        }
+      },
+      "done": {
+        "connected": "Connected",
+        "tokenAdded": "The token was added to this account",
+        "tokenReplaced": "The new token is in place, and the old one was deleted from this device",
+        "keyReplaced": "The new private key is in place, and the old one was deleted from this device",
+        "covers": "Can write to repositories of {owner}",
+        "coversAll": "Reaches every repository you can",
+        "coversInstallation": "Reaches the repositories chosen in the installation",
+        "writeLater": "Allow it in the account when you need it",
+        "restored": "Restored. Its subscriptions, webhook and Bots go on"
+      },
+      "errors": {
+        "malformed": "This is not a personal access token. Copy it from GitHub again; it starts with github_pat_ or ghp_.",
+        "refused": "GitHub does not accept this token. It may have expired or been revoked. Nothing was saved. Try another one.",
+        "paused": "GitHub asked to wait until {time}. Nothing was saved. Try again then.",
+        "blocked": "GitHub refused the request. The user may be suspended, or an organization limits the addresses it accepts. Nothing was saved.",
+        "offline": "GitHub could not be reached, so nothing was checked. The token is still in the field. Try again when you are online.",
+        "unexpected": "GitHub’s answer did not say who the token belongs to. Nothing was saved. Try again later.",
+        "otherPerson": "This token belongs to {login}, not {account}. Nothing was saved. To use it, connect another account.",
+        "failed": "The account was not connected. Try again."
+      }
+    },
+    "stranded": {
+      "title": "GitHub credentials without an account",
+      "description": "Left behind by sign-ins that failed. No account uses them.",
+      "checked": "Every Cognia profile on this device was checked.",
+      "unopened": "They cannot be cleared yet: {profiles} may use some of them. Switch to each of these Cognia profiles once first.",
+      "token": "Personal token",
+      "app": "GitHub App private key",
+      "keep": "Not now",
+      "clear": "{count, plural, one {Delete # from this device} other {Delete # from this device}}",
+      "stillValid": "This only deletes the copies on this device. If you are unsure, revoke them on GitHub as well.",
+      "cleared": "{count, plural, one {# credential was deleted from this device} other {# credentials were deleted from this device}}",
+      "failed": "Not all of them were deleted. Try again.",
+      "sentenceGap": " "
+    },
+    "empty": {
+      "title": "No service is connected yet",
+      "description": "Once connected, plugins, Bots and workflows can read your repositories and calendars. Tokens stay on this device; plugins cannot see them.",
+      "noServices": "Install a plugin with an integration first, then connect its service here.",
+      "moreServices": "Find more services in the plugin marketplace"
+    },
+    "risk": {
+      "destructive": "Destructive",
+      "read": "Read",
+      "write": "Write"
+    },
+    "justNow": "just now",
+    "githubSummary": "Works with issues, pull requests, reviews and releases, and receives repository events."
   },
   "issues": {
     "activity": {

@@ -7,7 +7,7 @@ import {
   groupIntegrationAccounts,
   type IntegrationAccountGroup,
 } from "./account-groups"
-import { accountRow, connectionRow, tokenRow } from "./github-test-support"
+import { accountRow, appWith, connectionRow, tokenRow } from "./github-test-support"
 
 const NOW = 1_000_000
 
@@ -117,14 +117,41 @@ describe("accountCondition", () => {
       { kind: "waiting", until: NOW + 1 },
     ],
     ["that wait is over", group([paused(NOW)]), { kind: "checking" }],
+    ["an App works", appWith(), { kind: "ok" }],
+    [
+      "GitHub refused an App's key",
+      appWith({ key: { status: "rejected" } }),
+      { kind: "refused", count: 1 },
+    ],
+    [
+      "GitHub asked an App to wait",
+      appWith({ connection: { pausedUntil: NOW + 1 } }),
+      { kind: "waiting", until: NOW + 1 },
+    ],
     [
       "GitHub refused the token of an account from before",
       group([accountRow("a", { health: "revoked" })]),
       { kind: "refused", count: 1 },
     ],
     [
+      "an App from before has yet to move, whatever was said about it then",
+      group([accountRow("a", { providerId: "github-app", health: "revoked" })]),
+      { kind: "checking" },
+    ],
+    [
+      "an App from before has no key",
+      group([
+        accountRow("a", {
+          providerId: "github-app",
+          health: "revoked",
+          status: { health: "revoked", checkedAt: "", code: "token-refused" },
+        }),
+      ]),
+      { kind: "refused", count: 1 },
+    ],
+    [
       "the App was suspended",
-      group([accountRow("a", { providerId: "github-app", installation: "suspended" })]),
+      appWith({ account: { installation: "suspended" } }),
       { kind: "attention" },
     ],
     [
@@ -231,6 +258,13 @@ describe("accountLanes", () => {
       drawn(group([accountRow("a", { connectionId: "octo", enabled: false })], waiting))
     ).toEqual([["mine off"], ["acme off"]])
   })
+
+  it.each(["suspended", "revoked"] as const)(
+    "holds an App back whose installation is %s",
+    (installation) => {
+      expect(drawn(appWith({ account: { installation } }))).toEqual([["k1 off"]])
+    }
+  )
 
   it("draws one lane for an account without tokens of its own", () => {
     expect(

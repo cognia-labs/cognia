@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { accountRow, personWith, tokenRow } from "@/lib/integrations/github-test-support"
+import { accountRow, appWith, personWith, tokenRow } from "@/lib/integrations/github-test-support"
 import { AccountBoard, type AccountBoardProps } from "./account-board"
 
 const actions = {
@@ -37,6 +37,15 @@ it("says who the account is and shows one card at a time in full", () => {
   fireEvent.click(second)
   expect(first).toHaveAttribute("aria-expanded", "false")
   expect(second).toHaveAttribute("aria-expanded", "true")
+})
+
+it("names an App by its installation", () => {
+  const group = appWith()
+  const [key] = group.connection!.keys
+  show({ group, lanes: [{ id: key.id, key, state: "ok", uses: [] }] })
+  expect(
+    screen.getByRole("region", { name: "Credentials of acme and what uses them" })
+  ).toHaveTextContent(/acmegithub\.comInstallation ID 42Ready/)
 })
 
 it("checks once, keeps the focus meanwhile, and waits when GitHub asked to", () => {

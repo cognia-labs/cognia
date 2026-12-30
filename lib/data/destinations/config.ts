@@ -137,15 +137,15 @@ export function resolveGithubBackupConfig(
   }
 }
 
-/** A connected GitHub user as a backup needs it (ADR-0287). */
+/** A connected GitHub account as a backup needs it (ADR-0287). `repository` is `owner/name`. */
 export interface GithubBackupAccount {
-  /** A token that may write for this owner now, or null until a person adds or renews one. */
-  token: (owner?: string) => Promise<string | null>
+  /** A token that may write there now, or null until a person adds or renews one. */
+  token: (repository: string) => Promise<string | null>
   /**
    * Requests that go out through the account: it picks the token for each one,
    * respects its waits and learns of a refusal.
    */
-  http: (owner: string, http: BackupHttpFn) => BackupHttpFn
+  http: (repository: string, http: BackupHttpFn) => BackupHttpFn
 }
 
 export type OpenGithubBackupAccount = (
@@ -167,61 +167,37 @@ async function githubBackupAccount(
   credential: ResolvedGithubBackupConfig["credential"],
   credentialContext?: PersonalCredentialContext
 ): Promise<GithubBackupAccount | undefined> {
-  return credential.kind === "auth-session" && credential.providerId === "github-pat"
+  return credential.kind === "auth-session"
     ? openGithubAccount?.(credential.sessionId, credentialContext)
     : undefined
 }
 
 /** How requests to GitHub go out. Any credential but an account's is already in the request. */
 export async function githubBackupHttp(
-  config: Pick<ResolvedGithubBackupConfig, "credential" | "owner">,
+  config: Pick<ResolvedGithubBackupConfig, "credential" | "repoFullName">,
   http: BackupHttpFn,
   credentialContext?: PersonalCredentialContext
 ): Promise<BackupHttpFn> {
   const account = await githubBackupAccount(config.credential, credentialContext)
-  return account ? account.http(config.owner, http) : http
+  return account ? account.http(config.repoFullName, http) : http
 }
 
 export async function getGithubBackupToken(
   credential: NonNullable<GithubBackupDestinationSettings["credential"]>,
   credentialContext?: PersonalCredentialContext,
-  /** Whose repository the backup goes to; a connected account may have a token per owner. */
-  owner?: string
+  /** Where the backup goes. A connected account has a token for each place. */
+  repository?: string
 ): Promise<string | null> {
-  const assertPersonal = async () => {
+  if (credential.kind === "keyring") {
     const decision = await admitPersonalCredential(credentialContext, {
       source: "github-user",
       person: LOCAL_PERSON,
     })
     if (!decision.ok) throw new PersonalCredentialRefusedError(decision)
-  }
-  if (credential.kind === "keyring") {
-    await assertPersonal()
     return backupDestinationSecrets().load(GITHUB_TOKEN_KEY)
   }
-  if (credential.providerId === "github-pat")
-    return (await githubBackupAccount(credential, credentialContext))?.token(owner) ?? null
-  // Reuse an existing GitHub App session (ADR-0026 integrations). It mints
-  // short-lived installation tokens through the provider's request-credential hook.
-  const { getProvider } = await import("@/lib/plugin/auth/auth-provider-registry")
-  const provider = getProvider(credential.providerId)
-  if (!provider) return null
-  const service =
-    credential.providerId === "github-app" &&
-    provider.pluginId === null &&
-    Boolean(provider.resolveRequestCredential)
-  if (!service) await assertPersonal()
-  const sessions = await provider.getSessions(undefined, { silent: true })
-  const session = sessions.find((s) => s.id === credential.sessionId)
-  if (!session) return null
-  if (provider.resolveRequestCredential) {
-    const resolved = await provider.resolveRequestCredential(session.id, {
-      connectorAccountId: session.account.id,
-      origin: "https://api.github.com",
-    })
-    return resolved.accessToken
-  }
-  return session.accessToken
+  const account = repository && (await githubBackupAccount(credential, credentialContext))
+  return account ? account.token(repository) : null
 }
 
 export async function setGithubBackupToken(token: string): Promise<void> {
