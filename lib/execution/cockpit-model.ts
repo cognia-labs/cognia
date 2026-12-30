@@ -22,16 +22,16 @@
  *
  * A legacy row carries no `allowedActions`. That is load-bearing, not a gap:
  * the cockpit renders control buttons from `allowedActions`, so a row with no
- * journal behind it offers no button instead of a button that cannot work.
+ * run behind it offers no button instead of a button that cannot work.
  */
 
 import {
   brokerLegRow,
   brokerLegStandIns,
   countExecutionRowsByKind,
-  hasLiveBrokerLeg,
   journalRunRow,
   journalSourceKey,
+  runsShownByLegs,
   supersededTeamRunIds,
   schedulerExecutionRow,
   sortExecutionRowsByRecency,
@@ -175,6 +175,7 @@ export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecution
     rows.push(brokerLegRow(leg, standIns.get(leg.id)))
   }
 
+  const shownByLegs = runsShownByLegs(input.executionRuns ?? [], input.brokerLegs, standIns)
   const supersededTeamRuns = supersededTeamRunIds(input.executionRuns ?? [])
   for (const run of input.executionRuns ?? []) {
     if (!inProject(run.projectId, input.projectId)) continue
@@ -182,7 +183,7 @@ export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecution
     // Same run, written twice under two id conventions. See
     // `supersededTeamRunIds`.
     if (supersededTeamRuns.has(run.id)) continue
-    if (hasLiveBrokerLeg(run, input.brokerLegs)) continue
+    if (shownByLegs.has(run.id)) continue
     rows.push(journalRunRow(run))
   }
 

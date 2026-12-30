@@ -21,6 +21,7 @@ import {
   releaseExecutionRunInterruptClaim,
   releaseExecutionRunRetryClaim,
   getExecutionRun,
+  getExecutionRunEventBySource,
   isCurrentProcessInterruptClaim,
   isOverdueOnlyInterrupt,
   listExecutionRunEvents,
@@ -821,9 +822,7 @@ export async function executeRunControlCommandUnlocked(
   if (!run) return { accepted: false, reason: "run_not_found" }
 
   const sourceEventId = `control:${command.idempotencyKey}`
-  const existing = (await listExecutionRunEvents(command.runId)).find(
-    (event) => event.sourceEventId === sourceEventId
-  )
+  const existing = await getExecutionRunEventBySource(command.runId, sourceEventId)
   if (existing) {
     if (run.kind === "team") {
       const { recordSquadDuplicateControl } = await import("@/lib/squads/squad/squad-telemetry")

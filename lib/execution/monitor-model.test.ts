@@ -16,7 +16,7 @@ import type { UnifiedExecutionRow } from "./monitor-model"
 import type { ExecutionLegSnapshot } from "./types"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TaskExecution } from "@/types/scheduler"
-import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { ExecutionRun, RunControlAction } from "@cognia/plugin-contract/types/execution/run"
 
 const leg = (o: Partial<ExecutionLegSnapshot> = {}): ExecutionLegSnapshot => ({
   id: "leg1",
@@ -234,6 +234,137 @@ describe("buildExecutionMonitorModel", () => {
       rowId: "broker:leg-chat",
       source: "broker",
       cancellable: true,
+    })
+  })
+
+  describe("a live row keeps the controls of the run it stands for (O10)", () => {
+    const snapshot = (allowedActions: RunControlAction[], over: Record<string, unknown> = {}) =>
+      ({ allowedActions, progress: { trustworthy: false }, ...over }) as never
+    const turn = (o: Partial<ExecutionRun> = {}): ExecutionRun => ({
+      id: "run:session-1:1",
+      kind: "agent-turn",
+      sourceId: "run:session-1:1",
+      sessionId: "session-1",
+      title: "Chat run",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 900,
+      updatedAt: 1000,
+      latestSnapshot: snapshot(["stop", "steer", "open_details"]),
+      ...o,
+    })
+    const chat = leg({
+      id: "leg-chat",
+      kind: "chat",
+      label: "Fix the build",
+      sessionId: "session-1",
+    })
+    /** As the chat send asks for it: the lease names the turn's run. */
+    const named = { ...chat, runId: "run:session-1:1" }
+    const model = (brokerLegs: ExecutionLegSnapshot[], executionRuns: ExecutionRun[]) =>
+      buildExecutionMonitorModel({ brokerLegs, executionRuns })
+
+    it("running: shows the conversation's name and the run's id and verbs in one row", () => {
+      const rows = model([named], [turn()])
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        rowId: "broker:leg-chat",
+        source: "broker",
+        label: "Fix the build",
+        kind: "chat",
+        legId: "leg-chat",
+        cancellable: true,
+        runId: "run:session-1:1",
+        allowedActions: ["stop", "steer", "open_details"],
+      })
+    })
+
+    it("read-only: offers no more than the run does", () => {
+      const [row] = model([chat], [turn({ latestSnapshot: snapshot(["open_details"]) })])
+      expect(row).toMatchObject({ runId: "run:session-1:1", allowedActions: ["open_details"] })
+    })
+
+    it("disconnected: the run's own row takes over with the same id and verbs", () => {
+      const [live] = model([named], [turn()])
+      const [after] = model([], [turn()])
+      expect(after).toMatchObject({ source: "journal", cancellable: false })
+      expect([after.runId, after.allowedActions]).toEqual([live.runId, live.allowedActions])
+    })
+
+    it("recovering: a parked turn keeps a row of its own beside the turn running now", () => {
+      const parked = turn({
+        id: "run:session-1:0",
+        sourceId: "run:session-1:0",
+        status: "recovery_required",
+        startedAt: 100,
+        latestSnapshot: snapshot(["resume", "stop"]),
+      })
+      const rows = model([chat], [parked, turn()])
+      expect(rows.map((row) => [row.rowId, row.runId, row.allowedActions])).toEqual([
+        ["broker:leg-chat", "run:session-1:1", ["stop", "steer", "open_details"]],
+        ["journal:run:session-1:0", "run:session-1:0", ["resume", "stop"]],
+      ])
+    })
+
+    it("has neither a run nor verbs when nothing recorded the turn", () => {
+      const [row] = model([chat], [turn({ sessionId: "another" })]).filter(
+        (candidate) => candidate.source === "broker"
+      )
+      expect(row).not.toHaveProperty("runId")
+      expect(row).not.toHaveProperty("allowedActions")
+    })
+
+    it("does not hand a room's turn the controls of the Squad that runs beside it", () => {
+      const squad = turn({
+        id: "execution:team:r1",
+        kind: "team",
+        sourceId: "r1",
+        title: "Ship it",
+        latestSnapshot: snapshot(["pause", "stop"], { teamId: "squad-1" }),
+      })
+      const rows = model(
+        [leg({ id: "leg-room", kind: "team", label: "Room", sessionId: "session-1" })],
+        [squad]
+      )
+      const room = rows.find((row) => row.rowId === "broker:leg-room")
+      expect(room).not.toHaveProperty("allowedActions")
+      expect(rows.find((row) => row.runId === "execution:team:r1")).toMatchObject({
+        source: "journal",
+        teamId: "squad-1",
+        allowedActions: ["pause", "stop"],
+      })
+    })
+
+    it("addresses a run by its own id when the leg names it by the engine's", () => {
+      const plan = turn({
+        id: "execution:plan:p1",
+        kind: "plan",
+        sourceId: "p1",
+        latestSnapshot: snapshot(["stop"]),
+      })
+      const legs = ["a", "b"].map((id) => leg({ id, kind: "workflow-step", runId: "p1" }))
+      const rows = model(legs, [plan])
+      expect(rows).toHaveLength(2)
+      expect(rows.filter((row) => row.allowedActions).map((row) => row.runId)).toEqual([
+        "execution:plan:p1",
+      ])
+    })
+
+    it("does not lend a turn that has no run yet the controls of another turn", () => {
+      const other = turn({ id: "run:elsewhere", sourceId: "run:elsewhere" })
+      const parked = turn({ id: "run:parked", sourceId: "run:parked", status: "recovery_required" })
+      const waiting = { ...named, state: "queued" as const }
+      const rows = model([waiting], [other, parked])
+      expect(rows.map((row) => [row.source, row.runId, Boolean(row.allowedActions)])).toEqual([
+        ["broker", "run:session-1:1", false],
+        ["journal", "run:elsewhere", true],
+        ["journal", "run:parked", true],
+      ])
+    })
+
+    it("keeps saying what asked for the turn", () => {
+      const [row] = model([{ ...named, kind: "pet" }], [turn()])
+      expect(row).toMatchObject({ kind: "pet", allowedActions: ["stop", "steer", "open_details"] })
     })
   })
 
@@ -470,6 +601,7 @@ describe("broker legs that stand in for a journal run", () => {
     const row = brokerLegRow(leg({ id: "exact", kind: "team", runId: attempt.id }), attempt)
     expect(row.kind).toBe(executionRowFilterKind(journalRunRow(attempt)))
     expect(row.parentRunId).toBe("execution:delegation:d1")
+    expect(row).toMatchObject({ source: "broker", runId: attempt.id, sourceId: "candidate" })
     expect(brokerLegRow(leg({ kind: "team" })).kind).toBe("team")
   })
 

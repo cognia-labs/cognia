@@ -2927,6 +2927,7 @@ async function sendChatTurn(
     await acquireChatLease({
       sessionId,
       ...(callOptions?.unattended ? { kind: callOptions.unattended.legKind } : {}),
+      runId: executionRunId,
       projectId: session?.projectId,
       label: session?.title || `#${sessionId.slice(0, 8)}`,
       // The working tree this turn will mutate. Two turns naming the same

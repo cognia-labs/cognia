@@ -1,5 +1,6 @@
 import {
   executionEventForSettledTeamRun,
+  isInterruptExpired,
   isLiveRunStatus,
   isSettledTeamRunStatus,
   type SettledTeamRunStatus,
@@ -32,6 +33,20 @@ describe("isLiveRunStatus", () => {
       "paused",
       "recovery_required",
     ])
+  })
+})
+
+describe("isInterruptExpired", () => {
+  it("expires a question at its deadline", () => {
+    const row = { type: "tool_approval", expiresAt: 100 } as const
+    expect(isInterruptExpired(row, 99)).toBe(false)
+    expect(isInterruptExpired(row, 100)).toBe(true)
+    expect(isInterruptExpired({ ...row, type: "plan_approval" }, 101)).toBe(true)
+  })
+
+  it("never expires what a person is only late with", () => {
+    expect(isInterruptExpired({ type: "human_handoff", expiresAt: 100 }, 1_000)).toBe(false)
+    expect(isInterruptExpired({ type: "delivery_decision", expiresAt: 100 }, 1_000)).toBe(false)
   })
 })
 

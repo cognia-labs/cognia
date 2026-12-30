@@ -35,7 +35,10 @@ jest.mock("@/hooks/agent-runs/use-agent-run-actions", () => ({
 
 jest.mock("./run-detail-pane", () => ({
   RunDetailPane: ({ row }: { row: UnifiedExecutionRow }) => (
-    <div data-testid="detail">{row.rowId}</div>
+    <div data-testid="detail">
+      {row.rowId}
+      <input aria-label="draft" />
+    </div>
   ),
 }))
 
@@ -284,6 +287,20 @@ describe("AgentRunsPanel", () => {
     render(<AgentRunsPanel onSelect={jest.fn()} selectedId="older" />)
 
     expect(screen.getByTestId("detail")).toHaveTextContent("journal:older")
+  })
+
+  /** The row changes from the live turn's to the journal's; the run does not. */
+  it("keeps what was typed when the selected run's live turn ends (O10)", () => {
+    const live = row({ rowId: "broker:leg-1", source: "broker", nativeId: "leg-1" })
+    cockpit = state({ rows: [live], allRows: [live] })
+    const { rerender } = render(<AgentRunsPanel onSelect={jest.fn()} selectedId="run-1" />)
+    expect(screen.getByTestId("detail")).toHaveTextContent("broker:leg-1")
+    fireEvent.change(screen.getByLabelText("draft"), { target: { value: "use pnpm" } })
+
+    cockpit = state()
+    rerender(<AgentRunsPanel onSelect={jest.fn()} selectedId="run-1" />)
+    expect(screen.getByTestId("detail")).toHaveTextContent("journal:run-1")
+    expect(screen.getByLabelText("draft")).toHaveValue("use pnpm")
   })
 
   it("prompts instead of rendering a detail pane when nothing is selected", () => {

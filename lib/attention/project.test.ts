@@ -326,6 +326,19 @@ describe("durable run approvals", () => {
     expect(liveAttentionCount(items)).toBe(0)
   })
 
+  /** A person is late with these, and still the only one who can answer. */
+  it.each(["human_handoff", "delivery_decision"] as const)(
+    "keeps a %s past its due time waiting for its person (O12)",
+    (type) => {
+      const items = projectAttention(
+        { ...base, runInterrupts: [interrupt({ type, expiresAt: 500 })] },
+        1_000
+      )
+      expect(items[0].stale).toBe(false)
+      expect(liveAttentionCount(items)).toBe(1)
+    }
+  )
+
   /**
    * A chat tool approval also parks its run on an interrupt. Both describe the
    * same thing waiting on the same person; only the chat row can answer it

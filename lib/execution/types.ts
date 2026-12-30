@@ -82,7 +82,11 @@ export interface ExecutionLeaseRequest {
    * named by {@link sessionId}: a room member's own.
    */
   memberSessionId?: string
-  /** Workflow run id, when the leg is a workflow step. */
+  /**
+   * The run this leg carries: an execution run's id, or the engine's own id for
+   * the run it belongs to (a plan's, for one of its steps). A surface that shows
+   * the leg reads the run's controls by it.
+   */
   runId?: string
   /** The `dispatch_agent` run this leg carries, which its caller may come to wait for. */
   dispatchRunId?: string

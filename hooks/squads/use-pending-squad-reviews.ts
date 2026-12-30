@@ -15,7 +15,10 @@
  * the ids a surface needs to deep-link to the run.
  */
 
+import { useEffect, useState } from "react"
+
 import { getDb } from "@/lib/db/schema"
+import { isInterruptExpired } from "@/lib/execution/run-status"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
 import type {
   ExecutionRunInterrupt,
@@ -49,11 +52,13 @@ export function squadRunIdFromExecutionRunId(executionRunId: string): string | u
 /** Pure join, exported for tests and for non-React callers. */
 export function projectPendingSquadReviews(
   interrupts: readonly ExecutionRunInterrupt[],
-  teamIdByRunId: ReadonlyMap<string, string>
+  teamIdByRunId: ReadonlyMap<string, string>,
+  now: number = Date.now()
 ): PendingSquadReview[] {
   const out: PendingSquadReview[] = []
   for (const interrupt of interrupts) {
     if (interrupt.status !== "pending" || !interrupt.reviewKind) continue
+    if (isInterruptExpired(interrupt, now)) continue
     const runId = squadRunIdFromExecutionRunId(interrupt.runId)
     if (!runId) continue
     const teamId = teamIdByRunId.get(runId)
@@ -94,8 +99,11 @@ export async function listPendingSquadReviews(): Promise<PendingSquadReview[]> {
 }
 
 const EMPTY: PendingSquadReview[] = []
+/** `setTimeout` holds a signed 32-bit delay; a longer one fires at once. */
+const MAX_DELAY_MS = 2_147_483_647
 
 export function usePendingSquadReviews(): PendingSquadReview[] {
+  const [asOf, setAsOf] = useState(() => Date.now())
   const rows = useClientLiveQuery(
     async () => {
       try {
@@ -106,10 +114,21 @@ export function usePendingSquadReviews(): PendingSquadReview[] {
         return EMPTY
       }
     },
-    [],
+    [asOf],
     EMPTY
   )
   // Only an array is an answer. Anything else (a query still settling, a test
   // double answering another query's shape) reads as "nothing is waiting".
-  return Array.isArray(rows) ? rows : EMPTY
+  const reviews = Array.isArray(rows) ? rows : EMPTY
+  // Only the clock moves when a review runs out, so no query would re-run.
+  useEffect(() => {
+    const now = Date.now()
+    const deadline = Math.min(
+      ...reviews.map((review) => review.expiresAt).filter((expiresAt) => expiresAt > now)
+    )
+    if (!Number.isFinite(deadline)) return
+    const timer = setTimeout(() => setAsOf(Date.now()), Math.min(deadline - now, MAX_DELAY_MS))
+    return () => clearTimeout(timer)
+  }, [reviews, asOf])
+  return reviews
 }

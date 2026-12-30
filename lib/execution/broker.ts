@@ -315,6 +315,14 @@ export class ExecutionBroker {
     return managed.lease
   }
 
+  /** Name the run a leg carries from now on. A continued turn is a new run under the same leg. */
+  nameRun(id: string, runId: string): void {
+    const managed = this.active.get(id)
+    if (!managed || managed.request.runId === runId) return
+    managed.request = { ...managed.request, runId }
+    this.markDirty()
+  }
+
   /** The latest limit named for a provider is the one its lane keeps. */
   private applyProviderLimit(request: ExecutionLeaseRequest): void {
     const limit = normalizeProviderLimit(request.providerLimit)

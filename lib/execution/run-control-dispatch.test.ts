@@ -154,12 +154,51 @@ describe("dispatchRunControl", () => {
     ).resolves.toEqual({ accepted: false, reason: "invalid_command" })
   })
 
-  it("keys each steer by its own sequence so two corrections are two commands", async () => {
-    getExecutionRun.mockResolvedValue(storedRun(["steer"]))
-    await dispatchRunControl(press({ action: "steer", steerMessage: "go", steerSequence: 3 }))
-    expect(executeRunControlCommand.mock.calls[0][0]).toMatchObject({
-      idempotencyKey: "island:run-1:steer:3",
-      steerMessage: "go",
+  describe("steer identity (O09)", () => {
+    const steer = (steerMessage: string, over: Partial<RunControlDispatch> = {}) =>
+      dispatchRunControl(press({ action: "steer", steerMessage, ...over }))
+    const sentKeys = () =>
+      executeRunControlCommand.mock.calls.map(
+        ([command]) => (command as { idempotencyKey: string }).idempotencyKey
+      )
+    beforeEach(() => getExecutionRun.mockResolvedValue(storedRun(["steer"])))
+
+    it("gives every message that was answered a command of its own, same words included", async () => {
+      await steer("go")
+      await steer("go")
+      executeRunControlCommand.mockResolvedValueOnce({
+        accepted: false,
+        reason: "revision_conflict",
+        currentRevision: 5,
+      })
+      await steer("stop at the tests")
+      await steer("stop at the tests")
+      const keys = sentKeys()
+      expect(new Set(keys).size).toBe(4)
+      for (const key of keys) expect(key).toMatch(/^island:run-1:steer:.+/)
+      expect(executeRunControlCommand.mock.calls[0][0]).toMatchObject({ steerMessage: "go" })
+    })
+
+    it("sends a message again under its first command while nobody knows whether it arrived", async () => {
+      executeRunControlCommand.mockRejectedValueOnce(new Error("connection lost"))
+      await expect(steer("focus on tests")).resolves.toEqual({
+        accepted: false,
+        reason: "control_failed",
+      })
+      // Neither another message nor another surface shares or ends that identity.
+      await steer("use pnpm")
+      await steer("focus on tests", { surface: "cockpit" })
+      await steer("focus on tests")
+      await steer("focus on tests")
+      const [lost, other, elsewhere, resent, next] = sentKeys()
+      expect(resent).toBe(lost)
+      expect(new Set([lost, other, elsewhere, next]).size).toBe(4)
+    })
+
+    it("treats a second press while the first is on its way as the same message", async () => {
+      await Promise.all([steer("go"), steer("go")])
+      const [first, second] = sentKeys()
+      expect(second).toBe(first)
     })
   })
 

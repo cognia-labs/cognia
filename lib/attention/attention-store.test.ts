@@ -140,6 +140,30 @@ describe("attention-store", () => {
     expect(getAttentionSnapshot()).toEqual([])
   })
 
+  it("stops counting an approval when its deadline passes, with nothing else changing (O12)", async () => {
+    await getDb().executionRunInterrupts.add({
+      id: "about-to-lapse",
+      runId: "run-lapse",
+      type: "tool_approval",
+      status: "pending",
+      title: "Bash",
+      createdAt: 1,
+      expiresAt: Date.now() + 250,
+    })
+    const unsub = subscribeAttention(jest.fn())
+    try {
+      await waitFor(() =>
+        expect(getAttentionSnapshot()).toEqual([expect.objectContaining({ stale: false })])
+      )
+      await waitFor(() =>
+        expect(getAttentionSnapshot()).toEqual([expect.objectContaining({ stale: true })])
+      )
+    } finally {
+      unsub()
+      await getDb().executionRunInterrupts.delete("about-to-lapse")
+    }
+  })
+
   it("tells runs that ask nothing from runs it could not read, and recovers (N03)", async () => {
     const where = jest.spyOn(getDb().executionRunInterrupts, "where")
     where.mockImplementationOnce(() => {

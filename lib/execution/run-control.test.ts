@@ -214,6 +214,134 @@ describe("execution run controls", () => {
     unregister()
   })
 
+  describe("recognising a command it already took (O14)", () => {
+    const command = (over: Partial<RunControlCommand> = {}): RunControlCommand => ({
+      runId: "run-1",
+      action: "pause",
+      idempotencyKey: "callback-1",
+      expectedRevision: 0,
+      actor: { remoteUserId: "owner" },
+      ...over,
+    })
+    const addProgress = (count: number, afterSeq: number) =>
+      getDb().executionRunEvents.bulkAdd(
+        Array.from({ length: count }, (_, i) => ({
+          id: `progress-${afterSeq + i + 1}`,
+          runId: "run-1",
+          seq: afterSeq + i + 1,
+          ts: 1,
+          type: "step.progress" as const,
+          visibility: "summary" as const,
+          payload: {},
+        }))
+      )
+    async function eventsRead(run: () => Promise<unknown>): Promise<number> {
+      const db = getDb()
+      let read = 0
+      const count = (row: unknown) => {
+        if (row) read += 1
+        return row
+      }
+      db.executionRunEvents.hook("reading", count as never)
+      try {
+        await run()
+      } finally {
+        db.executionRunEvents.hook("reading").unsubscribe(count as never)
+      }
+      return read
+    }
+
+    it("reads one event whether the run holds a hundred or five thousand", async () => {
+      await seed()
+      const handler = jest.fn(async () => ({
+        steerReceiptIds: ["receipt-1"],
+        steerDelivery: {
+          status: "delivered" as const,
+          deliveredCount: 1,
+          queuedCount: 0,
+          totalTargets: 1,
+        },
+      }))
+      const unregister = registerRunControlHandler("agent-turn", handler)
+      try {
+        const first = await executeRunControlCommand(command())
+        await addProgress(100, 1)
+        const replay = () => executeRunControlCommand(command())
+        const afterHundred = await eventsRead(replay)
+        await addProgress(4_900, 101)
+        const afterFiveThousand = await eventsRead(replay)
+
+        expect(afterHundred).toBe(1)
+        expect(afterFiveThousand).toBe(afterHundred)
+        // The same receipt as the first answer, and the source is not asked again.
+        expect(await replay()).toEqual({ ...first, duplicate: true })
+        expect(handler).toHaveBeenCalledTimes(1)
+      } finally {
+        unregister()
+      }
+    })
+
+    it("answers a refused command with the refusal it got", async () => {
+      await seed()
+      const handler = jest.fn(async () => undefined)
+      const unregister = registerRunControlHandler("agent-turn", handler)
+      try {
+        const stale = command({ expectedRevision: 9 })
+        await expect(executeRunControlCommand(stale)).resolves.toMatchObject({
+          accepted: false,
+          reason: "revision_conflict",
+        })
+        // Sent again it is still that command, though its revision would fit now.
+        await expect(
+          executeRunControlCommand({ ...stale, expectedRevision: 1 })
+        ).resolves.toMatchObject({
+          accepted: false,
+          reason: "revision_conflict",
+          duplicate: true,
+        })
+        expect(handler).not.toHaveBeenCalled()
+      } finally {
+        unregister()
+      }
+    })
+
+    it("lets a command sent twice at once reach the source once", async () => {
+      await seed()
+      const handler = jest.fn(async () => undefined)
+      const unregister = registerRunControlHandler("agent-turn", handler)
+      try {
+        const answers = await Promise.all([
+          executeRunControlCommand(command()),
+          executeRunControlCommand(command()),
+        ])
+        expect(answers.map((answer) => [answer.accepted, answer.duplicate ?? false])).toEqual([
+          [true, false],
+          [true, true],
+        ])
+        expect(handler).toHaveBeenCalledTimes(1)
+      } finally {
+        unregister()
+      }
+    })
+
+    it("does not take another run's command for its own", async () => {
+      await seed()
+      const run = (await getDb().executionRuns.get("run-1"))!
+      await createExecutionRun({ ...run, id: "run-2", sourceId: "turn-2" })
+      const handler = jest.fn(async () => undefined)
+      const unregister = registerRunControlHandler("agent-turn", handler)
+      try {
+        await executeRunControlCommand(command())
+        const other = await executeRunControlCommand(command({ runId: "run-2" }))
+        expect(other).toMatchObject({ accepted: true })
+        expect(other).not.toHaveProperty("duplicate")
+        expect(handler).toHaveBeenCalledTimes(2)
+      } finally {
+        unregister()
+      }
+    })
+  })
+
   it("serializes concurrent controls so only one matching revision reaches the source", async () => {
     await seed()
     const handler = jest.fn(async () => Promise.resolve())

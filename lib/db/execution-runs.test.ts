@@ -30,6 +30,7 @@ import {
   createExecutionRunBinding,
   getExecutionRun,
   getExecutionRunBinding,
+  getExecutionRunEventBySource,
   getExecutionRunSnapshot,
   listExecutionRunEvents,
   listExecutionRuns,
@@ -181,6 +182,31 @@ describe("execution run journal", () => {
     await run("t1", "team", "room-handoff:tu-3", 8)
     const listed = await listExecutionRunsBySourcePrefix("delegation", "room-handoff:")
     expect(listed.map((row) => row.id)).toEqual(["d2", "d1"])
+  })
+
+  it("finds the event a source left on a run, on that run only", async () => {
+    const run = (id: string) =>
+      createExecutionRun({
+        id,
+        kind: "agent-turn",
+        sourceId: id,
+        title: id,
+        status: "running",
+        currentRevision: 0,
+        startedAt: 1,
+        updatedAt: 1,
+      })
+    await run("one")
+    await run("two")
+    const written = await runEventJournal.append(
+      "one",
+      semanticRunEvent("control.accepted", { action: "stop" }, { sourceEventId: "control:press" })
+    )
+    // The rows written until now carry this key. Another one would lose them.
+    expect(written.id).toBe("execution-event:one:control:press")
+    expect(await getExecutionRunEventBySource("one", "control:press")).toEqual(written)
+    expect(await getExecutionRunEventBySource("two", "control:press")).toBeUndefined()
+    expect(await getExecutionRunEventBySource("one", "control:other")).toBeUndefined()
   })
 
   it("settles a job once and rolls its journal back with the owner's transaction", async () => {

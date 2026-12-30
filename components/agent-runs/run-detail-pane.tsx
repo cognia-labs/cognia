@@ -618,7 +618,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
           {imOrigin && (
             <InspectRow label={t("detail.imOrigin")} value={<RunImOrigin runId={row.runId} />} />
           )}
-          {row.source !== "journal" && (
+          {row.source !== "journal" && !controlRow.allowedActions && (
             <p className="pt-2 text-xs text-muted-foreground">{t("detail.notJournalled")}</p>
           )}
           <SandboxRunReceipts runId={row.runId} />

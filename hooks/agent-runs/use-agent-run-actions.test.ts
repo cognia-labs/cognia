@@ -333,6 +333,36 @@ describe("useRunControlActions", () => {
     expect(executeRunControlCommand).not.toHaveBeenCalled()
   })
 
+  it("controls the run behind a live turn's row, wherever the row came from (O10)", async () => {
+    getExecutionRun.mockResolvedValue(storedRun())
+    const { result } = renderHook(() => useRunControlActions())
+    const live = row({ rowId: "broker:leg-1", source: "broker", nativeId: "leg-1" })
+    expect(result.current.can(live, "stop")).toBe(true)
+    expect(result.current.can(live, "steer")).toBe(true)
+    expect(result.current.can(live, "pause")).toBe(false)
+
+    await act(() => result.current.dispatch(live, "stop"))
+    expect(executeRunControlCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", action: "stop" }),
+      expect.anything()
+    )
+  })
+
+  it("offers nothing on a live row that stands for no run (O10)", async () => {
+    const { result } = renderHook(() => useRunControlActions())
+    const bare = row({
+      rowId: "broker:leg-1",
+      source: "broker",
+      runId: undefined,
+      allowedActions: undefined,
+    })
+    expect(result.current.can(bare, "stop")).toBe(false)
+    expect(result.current.can({ ...bare, allowedActions: ["stop"] }, "stop")).toBe(false)
+    const outcome = await act(() => result.current.dispatch(bare, "stop"))
+    expect(outcome).toEqual({ accepted: false, reason: "not_controllable" })
+    expect(getExecutionRun).not.toHaveBeenCalled()
+  })
+
   it("dispatches with the FRESH revision, not the one rendered on the row", async () => {
     getExecutionRun.mockResolvedValue(storedRun({ currentRevision: 42 }))
     const { result } = renderHook(() => useRunControlActions())
@@ -505,7 +535,48 @@ describe("useRunControlActions", () => {
     expect(result.current.pendingRowId).toBeNull()
   })
 
-  it("reuses steerSequence when retrying the same steer after control_failed and increments for new steers (F06, T05)", async () => {
+  it("gives a second message its own command after the panel was closed and opened again (O09)", async () => {
+    getExecutionRun.mockResolvedValue(storedRun())
+    const first = renderHook(() => useRunControlActions())
+    await act(() => first.result.current.dispatch(row(), "steer", { steerMessage: "use pnpm" }))
+    first.unmount()
+
+    const second = renderHook(() => useRunControlActions())
+    await act(() => second.result.current.dispatch(row(), "steer", { steerMessage: "use pnpm" }))
+    await act(() => second.result.current.dispatch(row(), "steer", { steerMessage: "skip lint" }))
+
+    const keys = executeRunControlCommand.mock.calls.map(([command]) => command.idempotencyKey)
+    expect(keys).toHaveLength(3)
+    expect(new Set(keys).size).toBe(3)
+  })
+
+  it("resends a message that may have arrived as the same command, from a reopened panel too (O09)", async () => {
+    hostProfile = "mobile-companion"
+    getExecutionRun.mockResolvedValue(storedRun())
+    transportCall.mockReset()
+    transportCall
+      .mockRejectedValueOnce(new Error("socket dropped"))
+      .mockResolvedValue({ accepted: true, currentRevision: 8 })
+    const first = renderHook(() => useRunControlActions())
+    await act(() => first.result.current.dispatch(row(), "steer", { steerMessage: "add a test" }))
+    first.unmount()
+
+    const second = renderHook(() => useRunControlActions())
+    // Another message in between does not cost the first one its identity.
+    await act(() => second.result.current.dispatch(row(), "steer", { steerMessage: "use pnpm" }))
+    await act(() => second.result.current.dispatch(row(), "steer", { steerMessage: "add a test" }))
+    await act(() => second.result.current.dispatch(row(), "steer", { steerMessage: "add a test" }))
+
+    const [lost, other, resent, repeated] = transportCall.mock.calls.map(
+      ([, payload]) => (payload as { idempotencyKey: string }).idempotencyKey
+    )
+    expect(resent).toBe(lost)
+    expect(other).not.toBe(lost)
+    expect(repeated).not.toBe(lost)
+    hostProfile = "desktop"
+  })
+
+  it("keeps the command of a steer that failed in transit and gives the next steer a new one (F06, T05)", async () => {
     hostProfile = "mobile-companion"
     getExecutionRun.mockResolvedValue(storedRun())
     transportCall
@@ -541,12 +612,8 @@ describe("useRunControlActions", () => {
     const keys = transportCall.mock.calls.map(
       ([, payload]) => (payload as { idempotencyKey?: string }).idempotencyKey
     )
-    // Retry after transport failure reused sequence 1; deliberate follow-up got sequence 2!
-    expect(keys).toEqual([
-      "cockpit:run-1:steer:1",
-      "cockpit:run-1:steer:1",
-      "cockpit:run-1:steer:2",
-    ])
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
     hostProfile = "desktop"
   })
 })

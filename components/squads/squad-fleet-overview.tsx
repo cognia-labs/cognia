@@ -29,6 +29,7 @@ import { AgentTeamAvatar } from "@/components/squads/agent-team-avatar"
 import { StatusBadge } from "@/components/status-badge"
 import { ConsoleSection } from "@/components/surface/console-section"
 import { Badge } from "@/components/ui/badge"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useExecutionCockpit } from "@/hooks/agent-runs/use-agent-runs"
 import { usePendingSquadReviews } from "@/hooks/squads/use-pending-squad-reviews"
 import { useSquadFleet, type SquadFleetRow } from "@/hooks/squads/use-squad-fleet"
@@ -63,7 +64,7 @@ export function SquadFleetOverview({ route, className }: SquadFleetOverviewProps
   // not hide a review waiting on someone.
   const fleet = useSquadFleet()
   const reviews = usePendingSquadReviews()
-  const { rows: runs } = useExecutionCockpit({ kind: "team" })
+  const { rows: runs, isLoading: runsLoading } = useExecutionCockpit({ kind: "team" })
 
   const squadsById = useMemo(
     () => new Map(fleet.squads.map((squad) => [squad.id, squad])),
@@ -122,7 +123,9 @@ export function SquadFleetOverview({ route, className }: SquadFleetOverviewProps
             </Link>
           }
         >
-          {recent.length === 0 ? (
+          {recent.length === 0 && runsLoading ? (
+            <Skeleton className="h-8 w-full" data-testid="squad-fleet-overview-runs-loading" />
+          ) : recent.length === 0 ? (
             <p className="text-xs text-muted-foreground" data-testid="squad-fleet-overview-no-runs">
               {t("recentRuns.none")}
             </p>

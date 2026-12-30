@@ -1228,3 +1228,25 @@ describe("ExecutionBroker — admissionBlocker", () => {
     })
   })
 })
+
+describe("nameRun", () => {
+  it("names the run a leg carries, tells its viewers once, and leaves an ended leg alone", async () => {
+    const broker = new ExecutionBroker()
+    const lease = await broker.acquire({ kind: "chat", label: "x", sessionId: "s" })
+    expect(broker.list()[0]).not.toHaveProperty("runId")
+    const changed = jest.fn()
+    const unsubscribe = broker.subscribe(changed)
+
+    broker.nameRun(lease.id, "run:s:1")
+    broker.nameRun(lease.id, "run:s:1")
+    expect(broker.getSnapshot()).toEqual([
+      expect.objectContaining({ id: lease.id, sessionId: "s", runId: "run:s:1" }),
+    ])
+    expect(changed).toHaveBeenCalledTimes(1)
+
+    unsubscribe()
+    lease.release("ok")
+    broker.nameRun(lease.id, "run:s:2")
+    expect(broker.list()).toEqual([])
+  })
+})

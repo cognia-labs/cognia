@@ -177,6 +177,41 @@ describe("buildCockpitRows", () => {
     expect(rows[0].cancellable).toBe(true)
   })
 
+  it("keeps the run's identity and controls on the live row, and its Squad with them (O10)", () => {
+    const squadRun = execRun({ id: "execution:team:r1", kind: "team", sourceId: "r1" })
+    squadRun.latestSnapshot = { ...squadRun.latestSnapshot!, teamId: "squad-1" }
+    const rows = buildCockpitRows({
+      brokerLegs: [leg({ kind: "team", runId: "execution:team:r1" })],
+      executionRuns: [squadRun],
+    })
+    expect(filterCockpitRows(rows, { teamId: "squad-1", kind: "team" })).toEqual([
+      expect.objectContaining({
+        source: "broker",
+        runId: "execution:team:r1",
+        sourceId: "r1",
+        allowedActions: ["stop", "open_details"],
+      }),
+    ])
+  })
+
+  it("lets a live turn stand for its own run only, not for the conversation's earlier ones", () => {
+    const turn = (id: string, status: ExecutionRunStatus, startedAt: number) =>
+      execRun({ id, kind: "agent-turn", sourceId: id, sessionId: "s1", status, startedAt })
+    const rows = buildCockpitRows({
+      brokerLegs: [leg({ sessionId: "s1" })],
+      executionRuns: [
+        turn("now", "running", 2_900),
+        turn("parked", "recovery_required", 2_000),
+        turn("done", "completed", 1_000),
+      ],
+    })
+    expect(rows.map((r) => [r.source, r.runId, r.status])).toEqual([
+      ["broker", "now", "running"],
+      ["journal", "parked", "waiting"],
+      ["journal", "done", "done"],
+    ])
+  })
+
   it("sorts newest-first across sources", () => {
     const rows = buildCockpitRows({
       brokerLegs: [leg({ startedAt: 9_000 })],

@@ -47,6 +47,10 @@ let lastInterruptsRef: readonly unknown[] | null = null
 /** Whether `runInterrupts` is an answer: none of them is not "could not look". */
 export type AttentionReadState = "loading" | "ready" | "failed"
 let interruptsRead: AttentionReadState = "loading"
+/** Fires when the next approval runs out: no input changes then, only the clock. */
+let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+/** `setTimeout` holds a signed 32-bit delay; a longer one fires at once. */
+const MAX_DELAY_MS = 2_147_483_647
 
 function collectApprovalRefs(): Map<string, readonly unknown[]> {
   const refs = new Map<string, readonly unknown[]>()
@@ -90,13 +94,23 @@ function recompute(force = false): void {
   for (const [id, approvals] of approvalRefs) {
     chatSessions[id] = { pendingApprovals: approvals as readonly never[] }
   }
-  const next = projectAttention({
-    chatSessions,
-    gates,
-    fleet,
-    approvalJournal,
-    runInterrupts,
-  })
+  const now = Date.now()
+  const next = projectAttention(
+    {
+      chatSessions,
+      gates,
+      fleet,
+      approvalJournal,
+      runInterrupts,
+    },
+    now
+  )
+  clearTimeout(deadlineTimer)
+  const deadline = Math.min(
+    ...runInterrupts.map((row) => row.expiresAt).filter((expiresAt) => expiresAt > now)
+  )
+  if (Number.isFinite(deadline))
+    deadlineTimer = setTimeout(() => recompute(true), Math.min(deadline - now, MAX_DELAY_MS))
   snapshot = next.length === 0 && snapshot.length === 0 ? snapshot : next
   for (const fn of listeners) fn()
 }
@@ -159,6 +173,7 @@ function detach(): void {
   unsubscribeRunInterrupts = null
   for (const un of unsubscribers) un()
   unsubscribers = []
+  clearTimeout(deadlineTimer)
   snapshot = EMPTY_ITEMS
   lastApprovalRefs = new Map()
   lastGatesRef = null

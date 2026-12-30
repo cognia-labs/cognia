@@ -73,8 +73,9 @@ export interface UnifiedExecutionRow {
   /** True when the panel's cancel affordance should be shown. */
   cancellable: boolean
 
-  // ── Detail fields (journal rows only) ──────────────────────────────────────
-  // Optional because three of the four sources have no journal behind them.
+  // ── Detail fields ──────────────────────────────────────────────────────────
+  // Set on a journal row, and on the row of a broker leg that stands for a run.
+  // Optional because the other sources have no journal behind them.
   // A consumer that needs them must treat `undefined` as "this row is not
   // canonical", never as a zero value — that distinction is what stops the
   // cockpit offering a control button on a row nothing can control.
@@ -190,63 +191,84 @@ function inProject(rowProjectId: string | undefined, filter: string | undefined)
 }
 
 /**
- * True when a live broker leg is already projecting this run.
+ * The live run each broker leg stands for: the leg IS that run, admitted.
  *
- * The broker row stays the live/cancellable projection while the durable
- * journal supplies replay and suppresses matching legacy rows — showing both
- * would double-count one piece of work.
+ * One piece of work is one row. The leg's row is the one that stays, because
+ * only it can say the work is queued or withdraw it, so it takes over what the
+ * run's row would have carried: its place in the tree, its kind, and the verbs
+ * that control it.
  *
- * Two matches, and the difference matters. An explicit id match (`leg.runId`)
- * identifies THIS run and holds whatever its status is. The kind+session match
- * is a heuristic for a leg that has not yet learned its run id, and it is only
- * sound while the run is still live: a session hosts many turns over its life,
- * so applying it to a settled run lets one in-flight leg suppress every
- * finished run that session ever had. The live monitor never noticed because it
- * drops settled runs before asking; the cockpit keeps them on purpose.
- */
-/**
- * Broker legs that name `run` by its own id: the leg IS that run, admitted.
- * While it is live it stands in for the run's row, so it takes the run's
- * place in the tree and the run's kind (a delegated attempt reads as the
- * attempt under its delegation, not as a lease of the kind its turn was
- * admitted under).
+ * A leg that names a run is that run and no other: before a turn's run is
+ * written, the conversation can already hold another turn's, and Stop would
+ * reach that one. A leg that names the engine's own id, or only its
+ * conversation, is matched to one run no other leg speaks for, never to a
+ * parked one, which no leg can be carrying. Every other run keeps its own row
+ * and its own controls.
  */
 export function brokerLegStandIns(
   runs: readonly ExecutionRun[],
   brokerLegs: readonly ExecutionLegSnapshot[]
 ): Map<string, ExecutionRun> {
-  const byId = new Map(runs.map((run) => [run.id, run]))
+  const live = runs
+    .filter((run) => !isTerminalRunStatus(run.status))
+    .sort((left, right) => right.startedAt - left.startedAt)
+  const byId = new Map(live.map((run) => [run.id, run]))
   const standIns = new Map<string, ExecutionRun>()
+  const spokenFor = new Set<string>()
+  const pair = (leg: ExecutionLegSnapshot, run: ExecutionRun | undefined) => {
+    if (!run) return
+    standIns.set(leg.id, run)
+    spokenFor.add(run.id)
+  }
+  for (const leg of brokerLegs) if (leg.runId) pair(leg, byId.get(leg.runId))
   for (const leg of brokerLegs) {
-    const run = leg.runId ? byId.get(leg.runId) : undefined
-    if (run && !isTerminalRunStatus(run.status)) standIns.set(leg.id, run)
+    if (standIns.has(leg.id)) continue
+    pair(
+      leg,
+      live.find(
+        (run) =>
+          !spokenFor.has(run.id) &&
+          (leg.runId
+            ? leg.runId === run.sourceId
+            : run.status !== "recovery_required" &&
+              run.status !== "paused" &&
+              leg.sessionId !== undefined &&
+              leg.sessionId === run.sessionId &&
+              leg.kind === sessionLegKind(run.kind))
+      )
+    )
   }
   return standIns
 }
 
-export function hasLiveBrokerLeg(
-  run: ExecutionRun,
-  brokerLegs: readonly ExecutionLegSnapshot[]
-): boolean {
-  const brokerKind = brokerKindForRun(run)
-  const settled = isTerminalRunStatus(run.status)
-  return brokerLegs.some(
-    (leg) =>
-      leg.runId === run.id ||
-      leg.runId === run.sourceId ||
-      (!settled &&
-        brokerKind !== undefined &&
-        leg.kind === brokerKind &&
-        run.sessionId !== undefined &&
-        leg.sessionId === run.sessionId)
-  )
+/**
+ * The kind of leg that carries a run under its conversation's id. A Squad run
+ * has none: the `team` legs of a conversation are its room's turns, and a
+ * Squad the room handed work to keeps running, and stoppable, beside them.
+ */
+function sessionLegKind(kind: ExecutionRun["kind"]): ExecutionLegSnapshot["kind"] | undefined {
+  if (kind === "agent-turn") return "chat"
+  if (kind === "goal" || kind === "scheduled") return kind
+  return undefined
 }
 
-function brokerKindForRun(run: ExecutionRun): ExecutionLegSnapshot["kind"] | undefined {
-  if (run.kind === "agent-turn") return "chat"
-  if (run.kind === "workflow") return "workflow-step"
-  if (run.kind === "goal" || run.kind === "team" || run.kind === "scheduled") return run.kind
-  return undefined
+/**
+ * Ids of the runs a leg's row already shows: the ones a leg stands for, and a
+ * run a leg names that settled before the leg was released.
+ */
+export function runsShownByLegs(
+  runs: readonly ExecutionRun[],
+  brokerLegs: readonly ExecutionLegSnapshot[],
+  standIns: ReadonlyMap<string, ExecutionRun>
+): Set<string> {
+  const named = new Set(brokerLegs.map((leg) => leg.runId))
+  return new Set([
+    ...[...standIns.values()].map((run) => run.id),
+    ...runs
+      .filter((run) => isTerminalRunStatus(run.status))
+      .filter((run) => named.has(run.id) || named.has(run.sourceId))
+      .map((run) => run.id),
+  ])
 }
 
 /**
@@ -263,17 +285,21 @@ export function brokerLegRow(
   /** The journal run this leg stands in for (`brokerLegStandIns`). */
   standsFor?: ExecutionRun
 ): UnifiedExecutionRow {
+  const run = standsFor && journalRunRow(standsFor)
+  // An agent turn's run does not say what asked for the turn. The leg does.
+  const kind = run && run.kind !== "agent-turn" ? executionRowFilterKind(run) : leg.kind
   return {
+    ...run,
     rowId: `broker:${leg.id}`,
     source: "broker",
     nativeId: leg.id,
-    kind: standsFor ? executionRowFilterKind(journalRunRow(standsFor)) : leg.kind,
-    ...(standsFor?.parentRunId ? { parentRunId: standsFor.parentRunId } : {}),
+    kind,
     label: leg.label,
     status: leg.cancelled ? "cancelled" : leg.state,
     startedAt: leg.startedAt,
     ...(leg.sessionId ? { sessionId: leg.sessionId } : {}),
-    ...(leg.runId ? { runId: leg.runId } : {}),
+    // The run's own id, which is what the control plane and the detail read by.
+    ...(!run && leg.runId ? { runId: leg.runId } : {}),
     ...(leg.taskId ? { taskId: leg.taskId } : {}),
     ...(leg.projectId ? { projectId: leg.projectId } : {}),
     ...(leg.waitingForSlot ? { waitingForSlot: true } : {}),
@@ -407,13 +433,14 @@ export function buildExecutionMonitorModel(input: BuildMonitorModelInput): Unifi
     rows.push(brokerLegRow(leg, standIns.get(leg.id)))
   }
 
+  const shownByLegs = runsShownByLegs(input.executionRuns ?? [], input.brokerLegs, standIns)
   const supersededTeamRuns = supersededTeamRunIds(input.executionRuns ?? [])
   for (const run of input.executionRuns ?? []) {
     if (isTerminalRunStatus(run.status)) continue
     if (!inProject(run.projectId, input.projectId)) continue
     journalSourceKeys.add(journalSourceKey(run))
     if (supersededTeamRuns.has(run.id)) continue
-    if (hasLiveBrokerLeg(run, input.brokerLegs)) continue
+    if (shownByLegs.has(run.id)) continue
     rows.push(journalRunRow(run))
   }
 

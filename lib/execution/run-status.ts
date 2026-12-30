@@ -11,14 +11,17 @@
  * - a Squad run or child is over, parked, or reports which outcome:
  *   `isTerminalTeamStatus`, `isParkedTeamStatus`, `teamRunOutcome`
  *   (`@cognia/agent-orchestration/rules`, which owns `AgentTeamRunStatus`);
- * - this file: live execution runs, and the one mapping from a settled Squad
- *   run to the execution event it writes.
+ * - this file: live execution runs, whether a question a run asks can still be
+ *   answered, and the one mapping from a settled Squad run to the execution
+ *   event it writes.
  */
 
 import { isTerminalTeamStatus, type TerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import type { AgentTeamRunStatus } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import {
+  isOverdueOnlyInterrupt,
   isTerminalRunStatus,
+  type ExecutionRunInterrupt,
   type ExecutionRunStatus,
 } from "@cognia/plugin-contract/types/execution/run"
 
@@ -29,6 +32,18 @@ import {
  */
 export function isLiveRunStatus(status: ExecutionRunStatus): boolean {
   return !isTerminalRunStatus(status)
+}
+
+/**
+ * Whether a pending question can no longer be answered. Its row stays `pending`
+ * until something sweeps it, so everything that lists, counts or decides
+ * questions asks here. What a person is only late with never expires.
+ */
+export function isInterruptExpired(
+  row: Pick<ExecutionRunInterrupt, "type" | "expiresAt">,
+  now: number
+): boolean {
+  return row.expiresAt <= now && !isOverdueOnlyInterrupt(row)
 }
 
 /**

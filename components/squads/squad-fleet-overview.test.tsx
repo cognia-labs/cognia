@@ -26,11 +26,12 @@ jest.mock("@/hooks/squads/use-pending-squad-reviews", () => ({
   usePendingSquadReviews: () => mockReviews,
 }))
 let mockRuns: Array<Record<string, unknown>> = []
+let mockRunsLoading = false
 const cockpitOptions = jest.fn()
 jest.mock("@/hooks/agent-runs/use-agent-runs", () => ({
   useExecutionCockpit: (options: unknown) => {
     cockpitOptions(options)
-    return { rows: mockRuns }
+    return { rows: mockRuns, isLoading: mockRunsLoading }
   },
 }))
 
@@ -68,6 +69,7 @@ beforeEach(() => {
   mockSquads = []
   mockReviews = []
   mockRuns = []
+  mockRunsLoading = false
 })
 
 it("addresses a run in its Squad's Runs tab, or in the cockpit without one", () => {
@@ -155,6 +157,13 @@ describe("recent runs", () => {
   it("says when no Squad has run yet", () => {
     render(<SquadFleetOverview route={route} />)
     expect(screen.getByTestId("squad-fleet-overview-no-runs")).toBeInTheDocument()
+  })
+
+  it("does not say so before the runs are read (O11)", () => {
+    mockRunsLoading = true
+    render(<SquadFleetOverview route={route} />)
+    expect(screen.queryByTestId("squad-fleet-overview-no-runs")).not.toBeInTheDocument()
+    expect(screen.getByTestId("squad-fleet-overview-runs-loading")).toBeInTheDocument()
   })
 })
 

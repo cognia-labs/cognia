@@ -9,6 +9,7 @@ import type { PendingGate } from "@/stores/agent/pending-gates-store"
 import type { PersistedApproval } from "@/stores/agent/approval-journal-store"
 import type { FleetSession, FleetSnapshot } from "@/lib/fleet/types"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
+import { isInterruptExpired } from "@/lib/execution/run-status"
 import { actionReviewRequestIdFromInterrupt } from "@/lib/policy/action-review/projection"
 import type { AttentionItem, AttentionKind } from "./types"
 
@@ -172,7 +173,7 @@ export function projectAttention(
       openedAt: interrupt.createdAt,
       // A pending row past its deadline has not been swept yet. It is not
       // answerable, so it is stale — which also sorts it out of the way.
-      stale: interrupt.expiresAt <= now,
+      stale: isInterruptExpired(interrupt, now),
       runId: interrupt.runId,
       interrupt,
     })

@@ -30,6 +30,7 @@ import {
 } from "./notification-projection-work"
 import { cachedNotificationScopeKey } from "@/lib/notifications/scope"
 import { recordedRunMetadata } from "@/lib/execution/acting-authority"
+import { isInterruptExpired } from "@/lib/execution/run-status"
 import {
   inheritableRunAuthority,
   isOverdueOnlyInterrupt,
@@ -40,9 +41,14 @@ export type AppendRunEventInput = Omit<RunEvent, "id" | "runId" | "seq" | "proje
   id?: string
 }
 
+/** One source event is one row of its run, so its key can be told from the two. */
+function sourceEventKey(runId: string, sourceEventId: string): string {
+  return `execution-event:${runId}:${sourceEventId}`
+}
+
 function eventId(runId: string, input: AppendRunEventInput): string {
   if (input.id) return input.id
-  if (input.sourceEventId) return `execution-event:${runId}:${input.sourceEventId}`
+  if (input.sourceEventId) return sourceEventKey(runId, input.sourceEventId)
   return `execution-event:${crypto.randomUUID()}`
 }
 
@@ -206,7 +212,7 @@ export async function claimExecutionRunInterrupt(
       row.childRunId !== undefined &&
       row.dispatchEpoch !== undefined &&
       (!child || (child.dispatchEpoch ?? 0) !== row.dispatchEpoch)
-    if (stale || (row.expiresAt <= claim.at && !isOverdueOnlyInterrupt(row))) {
+    if (stale || isInterruptExpired(row, claim.at)) {
       await finishInterruptInsideTransaction(db, row, "expired", claim.at)
       return { reason: stale ? ("interrupt_stale" as const) : ("interrupt_expired" as const) }
     }
@@ -385,9 +391,8 @@ export async function finishExecutionRunInterrupt(
         if (
           !options.token &&
           !isWaiterBackedInterrupt(row) &&
-          !isOverdueOnlyInterrupt(row) &&
           resolution !== "expired" &&
-          row.expiresAt <= now
+          isInterruptExpired(row, now)
         ) {
           await finishInterruptInsideTransaction(db, row, "expired", now)
           return false
@@ -714,6 +719,17 @@ export async function listExecutionRunEvents(runId: string): Promise<RunEvent[]>
     .executionRunEvents.where("[runId+seq]")
     .between([runId, 0], [runId, Number.POSITIVE_INFINITY])
     .toArray()
+}
+
+/**
+ * The event `sourceEventId` left on a run, read by key: one row, however long
+ * the run's history is. Not for an event appended with an `id` of its own.
+ */
+export async function getExecutionRunEventBySource(
+  runId: string,
+  sourceEventId: string
+): Promise<RunEvent | undefined> {
+  return getDb().executionRunEvents.get(sourceEventKey(runId, sourceEventId))
 }
 
 export async function listExecutionRunEventsRange(

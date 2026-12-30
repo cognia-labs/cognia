@@ -248,8 +248,6 @@ function HandoffControls({ delegationRunId }: { delegationRunId: string }) {
   const [steer, setSteer] = useState("")
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const steerSequence = useRef(0)
-  const pendingSteerRetry = useRef<{ message: string; seq: number } | null>(null)
   const [failed, setFailed] = useState<"steer" | "stop" | null>(null)
   const [failedDegraded, setFailedDegraded] = useState<string | null>(null)
   const [steerFeedback, setSteerFeedback] = useState<
@@ -267,39 +265,19 @@ function HandoffControls({ delegationRunId }: { delegationRunId: string }) {
     setFailedDegraded(null)
     if (action === "steer") setSteerFeedback(null)
     try {
-      const trimmed = steer.trim()
-      let seq: number | undefined
-      if (action === "steer") {
-        seq =
-          pendingSteerRetry.current?.message === trimmed
-            ? pendingSteerRetry.current.seq
-            : (steerSequence.current += 1)
-      }
       const outcome = await dispatchRunControl({
         runId: delegationRunId,
         action,
         surface: "room-handoff",
         hostProfile,
-        ...(action === "steer" && seq !== undefined
-          ? { steerMessage: trimmed, steerSequence: seq }
-          : {}),
+        ...(action === "steer" ? { steerMessage: steer.trim() } : {}),
       })
       if (!outcome.accepted) {
-        if (
-          action === "steer" &&
-          seq !== undefined &&
-          (outcome.reason === "control_failed" || outcome.reason === "host_consent_required")
-        ) {
-          pendingSteerRetry.current = { message: trimmed, seq }
-        } else if (action === "steer") {
-          pendingSteerRetry.current = null
-        }
         setFailed(action)
         if (action === "steer" && outcome.reason === "steer_degraded" && outcome.degradedReason) {
           setFailedDegraded(outcome.degradedReason)
         }
       } else if (action === "steer") {
-        pendingSteerRetry.current = null
         setSteer("")
         setSteerFeedback(outcome.steerDelivery ?? "unconfirmed")
       }

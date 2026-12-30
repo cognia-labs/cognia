@@ -16,10 +16,10 @@
  * swallowed. A caller that cannot tell `revision_conflict` from `forbidden`
  * from `steer_degraded` has to show the user one generic failure for three
  * problems with three different fixes. This hook only adds what a rendered
- * list needs on top: which row is waiting, and the steer sequence.
+ * list needs on top: which row is waiting.
  */
 
-import { useCallback, useMemo, useRef, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 
 import {
   dispatchRunControl,
@@ -62,7 +62,9 @@ export interface RunControlActions {
    * Answered from the projection's own `allowedActions`, never from the kind:
    * the per-kind rules (steer only where a live input lane exists, retry only
    * on a settled retryable kind that has not already been replaced) live in
-   * `run-reducer.ts`, and a second copy here would drift from them.
+   * `run-reducer.ts`, and a second copy here would drift from them. Nor from
+   * the row's source: a live turn's row comes from the broker, and carries the
+   * verbs of the run it stands for.
    */
   can(row: UnifiedExecutionRow, action: RunControlAction): boolean
   dispatch(
@@ -75,20 +77,9 @@ export interface RunControlActions {
 export function useRunControlActions(): RunControlActions {
   const [pendingRowId, setPendingRowId] = useState<string | null>(null)
   const hostProfile = useHostProfile()
-  /**
-   * Distinguishes two deliberate steers from one double-click.
-   *
-   * Every other action keys on `${runId}:${action}:${revision}`, so a
-   * double-click is correctly answered as a duplicate. A steer must not be: two
-   * corrections typed in a row are two different instructions, and collapsing
-   * them would silently drop the second.
-   */
-  const steerSequence = useRef(0)
-  const pendingSteerRetry = useRef<{ key: string; seq: number } | null>(null)
 
   const can = useCallback((row: UnifiedExecutionRow, action: RunControlAction): boolean => {
-    if (!row.runId || row.source !== "journal") return false
-    return row.allowedActions?.includes(action) ?? false
+    return row.runId !== undefined && (row.allowedActions?.includes(action) ?? false)
   }, [])
 
   const dispatch = useCallback(
@@ -97,40 +88,18 @@ export function useRunControlActions(): RunControlActions {
       action: RunControlAction,
       options: RunControlDispatchOptions = {}
     ): Promise<RunControlOutcome> => {
-      if (!row.runId || row.source !== "journal") {
+      if (!row.runId || !row.allowedActions) {
         return { accepted: false, reason: "not_controllable" }
       }
       setPendingRowId(row.rowId)
       try {
-        let seq: number | undefined
-        const retryKey =
-          action === "steer" ? `${row.runId}:${options.steerMessage ?? ""}` : undefined
-        if (action === "steer" && retryKey) {
-          if (pendingSteerRetry.current?.key === retryKey) {
-            seq = pendingSteerRetry.current.seq
-          } else {
-            seq = steerSequence.current += 1
-          }
-        }
-        const outcome = await dispatchRunControl({
+        return await dispatchRunControl({
           runId: row.runId,
           action,
           surface: "cockpit",
           hostProfile,
           ...options,
-          ...(seq !== undefined ? { steerSequence: seq } : {}),
         })
-        if (action === "steer" && retryKey && seq !== undefined) {
-          if (
-            !outcome.accepted &&
-            (outcome.reason === "control_failed" || outcome.reason === "host_consent_required")
-          ) {
-            pendingSteerRetry.current = { key: retryKey, seq }
-          } else {
-            pendingSteerRetry.current = null
-          }
-        }
-        return outcome
       } finally {
         setPendingRowId((current) => (current === row.rowId ? null : current))
       }

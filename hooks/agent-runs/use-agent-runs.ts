@@ -22,6 +22,9 @@
  * Paging raises a ceiling instead of walking an offset. The list reorders on
  * every journal append, so `offset += 50` would skip rows and repeat others;
  * a growing limit cannot.
+ *
+ * A view about one Squad, all Squads or one Bot also reads that history by
+ * itself: it can lie entirely behind the newest runs of every kind.
  */
 
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react"
@@ -29,7 +32,11 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { getDb } from "@/lib/db/schema"
 import { listAllGoals } from "@/lib/db/goals"
-import { getExecutionRun, listExecutionRuns } from "@/lib/db/execution-runs"
+import {
+  getExecutionRun,
+  listExecutionRuns,
+  listExecutionRunsBySourcePrefix,
+} from "@/lib/db/execution-runs"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getExecutionBroker } from "@/lib/execution/broker"
 import {
@@ -98,8 +105,34 @@ export interface UseExecutionCockpitResult {
 
 const EMPTY_LEGS: ExecutionLegSnapshot[] = []
 
+/** What a view is about, when its runs can be read by kind and source. */
+type HistorySubject = { kind: "team"; teamId?: string } | { kind: "bot"; installationId: string }
+
+function historySubject(options: UseExecutionCockpitOptions): HistorySubject | undefined {
+  if (options.botInstallationId) return { kind: "bot", installationId: options.botInstallationId }
+  if (options.teamId) return { kind: "team", teamId: options.teamId }
+  return options.kind === "team" ? { kind: "team" } : undefined
+}
+
+/** The newest `limit` runs of `subject`, however many other runs came after them. */
+async function listSubjectRuns(subject: HistorySubject, limit: number): Promise<ExecutionRun[]> {
+  // A Squad run's source is the run itself, so its Squad is read off the row.
+  const runs =
+    subject.kind === "bot"
+      ? (await listExecutionRunsBySourcePrefix("bot", subject.installationId)).filter(
+          (run) => run.sourceId === subject.installationId
+        )
+      : (await listExecutionRunsBySourcePrefix("team", "")).filter(
+          (run) => !subject.teamId || run.latestSnapshot?.teamId === subject.teamId
+        )
+  return runs.slice(0, limit)
+}
+
 interface PersistedSources {
   executionRuns: ExecutionRun[]
+  /** The subject's own history, with the subject it was read for. */
+  subjectKey?: string
+  subjectRuns?: ExecutionRun[]
   workflowRuns: WorkflowRunRow[]
   schedulerExecutions: TaskExecution[]
   goals: Goal[]
@@ -131,18 +164,30 @@ export function useExecutionCockpit(
     () => EMPTY_LEGS as never
   )
 
+  const subject = historySubject(options)
+  const subjectKey = subject && JSON.stringify(subject)
+
   const persisted = useLiveQuery<PersistedSources>(async () => {
-    const [executionRuns, workflowRuns, schedulerExecutions, goals, plans, selectedRun] =
-      await Promise.all([
-        listExecutionRuns({ limit }),
-        getDb().workflowRuns.orderBy("startedAt").reverse().limit(limit).toArray(),
-        schedulerDb.getRecentExecutions(limit),
-        listAllGoals(limit),
-        getDb().agentPlans.orderBy("createdAt").reverse().limit(limit).toArray(),
-        resolveSelectedRun(options.selectedId),
-      ])
+    const [
+      executionRuns,
+      subjectRuns,
+      workflowRuns,
+      schedulerExecutions,
+      goals,
+      plans,
+      selectedRun,
+    ] = await Promise.all([
+      listExecutionRuns({ limit }),
+      subject ? listSubjectRuns(subject, limit) : undefined,
+      getDb().workflowRuns.orderBy("startedAt").reverse().limit(limit).toArray(),
+      schedulerDb.getRecentExecutions(limit),
+      listAllGoals(limit),
+      getDb().agentPlans.orderBy("createdAt").reverse().limit(limit).toArray(),
+      resolveSelectedRun(options.selectedId),
+    ])
     return {
       executionRuns,
+      ...(subjectRuns ? { subjectKey, subjectRuns } : {}),
       workflowRuns,
       schedulerExecutions,
       goals,
@@ -150,13 +195,23 @@ export function useExecutionCockpit(
       ...(selectedRun ? { selectedRun } : {}),
       limit,
     }
-  }, [limit, options.selectedId])
+  }, [limit, options.selectedId, subjectKey])
+  // The last answer stays up while the next is read, and it can be another
+  // Squad's: its runs are not this one's, and their absence says nothing.
+  const answered = persisted !== undefined && persisted.subjectKey === subjectKey
 
   const allRows = useMemo(
     () =>
       buildCockpitRows({
         brokerLegs,
-        executionRuns: persisted?.executionRuns ?? [],
+        executionRuns: [
+          ...new Map(
+            [...(persisted?.executionRuns ?? []), ...(persisted?.subjectRuns ?? [])].map((run) => [
+              run.id,
+              run,
+            ])
+          ).values(),
+        ],
         workflowRuns: persisted?.workflowRuns ?? [],
         schedulerExecutions: persisted?.schedulerExecutions ?? [],
         goals: persisted?.goals ?? [],
@@ -198,11 +253,13 @@ export function useExecutionCockpit(
   /**
    * More is offered when ANY source filled its ceiling. Asking only the journal
    * would strand legacy rows: a user whose goals all predate the bridge has a
-   * full `chatGoals` page and an empty journal one.
+   * full `chatGoals` page and an empty journal one. A subject's list holds its
+   * own runs only, so a full page of anything else is nothing more to load.
    */
   const hasMore = useMemo(() => {
-    if (!persisted) return false
-    const { limit: fetchedAt } = persisted
+    if (!persisted || !answered) return false
+    const { limit: fetchedAt, subjectRuns } = persisted
+    if (subjectRuns) return cockpitHasMore(subjectRuns.length, fetchedAt)
     return [
       persisted.executionRuns.length,
       persisted.workflowRuns.length,
@@ -210,7 +267,7 @@ export function useExecutionCockpit(
       persisted.goals.length,
       persisted.plans.length,
     ].some((count) => cockpitHasMore(count, fetchedAt))
-  }, [persisted])
+  }, [persisted, answered])
 
   return {
     rows: facets.rows,
@@ -220,7 +277,7 @@ export function useExecutionCockpit(
     kindTotal: facets.kindTotal,
     kindCounts: facets.kindCounts,
     ...(selectedRow ? { selectedRow } : {}),
-    isLoading: persisted === undefined,
+    isLoading: !answered,
     hasMore,
     loadMore,
   }

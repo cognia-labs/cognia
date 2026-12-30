@@ -14130,7 +14130,9 @@ describe("a turn nobody waits for (the pet speaking first)", () => {
         interactiveChat: false,
       })
     )
-    expect(acquireChatLeaseMock).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "pet" }))
+    expect(acquireChatLeaseMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "pet", runId: expect.stringMatching(/^run:/) })
+    )
     await flush()
   })
 

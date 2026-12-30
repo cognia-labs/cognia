@@ -34,6 +34,7 @@ import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
 
 import { runApprovalOutbound } from "./run-approval-outbound"
 import { executeRunControlCommand, type RunControlResult } from "./run-control"
+import { isInterruptExpired } from "./run-status"
 import {
   RUN_APPROVAL_TYPES,
   announceRunApprovalResolved,
@@ -141,7 +142,7 @@ export async function listRunApprovals(
   const { pageSize, offset } = parseRunApprovalListRequest(payload)
   const pending = await getDb().executionRunInterrupts.where("status").equals("pending").toArray()
   const live = pending
-    .filter((row) => isRunApprovalType(row.type) && row.expiresAt > now)
+    .filter((row) => isRunApprovalType(row.type) && !isInterruptExpired(row, now))
     .sort((a, b) => a.createdAt - b.createdAt)
   const approvals: RunApprovalSummary[] = []
   for (const row of live) {

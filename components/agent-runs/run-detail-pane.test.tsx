@@ -1187,6 +1187,17 @@ describe("RunDetailPane", () => {
     expect(screen.getByText("detail.notJournalled")).toBeInTheDocument()
   })
 
+  it("does not say a live turn's run cannot be controlled when it can (O10)", () => {
+    render(
+      <RunDetailPane
+        row={row({ rowId: "broker:leg-1", source: "broker", nativeId: "leg-1" })}
+        actions={makeActions()}
+      />
+    )
+    expect(screen.queryByText("detail.notJournalled")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /stop/i })).toBeInTheDocument()
+  })
+
   it("shows the run status in the overview", () => {
     render(<RunDetailPane row={row()} actions={makeActions()} />)
     const overview = screen.getByRole("tabpanel")

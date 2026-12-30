@@ -35,13 +35,11 @@
  */
 
 import { getExecutionRun } from "@/lib/db/execution-runs"
+import { captureDispatchTransport } from "@/lib/execution/dispatch-transport"
 import { executeRunControlCommand, type RunControlResult } from "@/lib/execution/run-control"
 import { localConsoleActor, localConsoleOperatorIds } from "@/lib/execution/local-operator"
 import type { HostProfile } from "@/lib/platform/capabilities"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
-import { transport } from "@/lib/tauri/transport-instance"
-import { getActiveRemoteTransport } from "@/lib/tauri/transport-routing"
-import { getCompanionConfigGeneration } from "@/lib/tauri/transport-companion"
 import type {
   DeliveryDecisionAnswer,
   ExecutionRun,
@@ -107,13 +105,6 @@ export interface RunControlDispatch {
   /** Required for `steer`; ignored otherwise. Never journalled. */
   steerMessage?: string
   /**
-   * Distinguishes two deliberate steers from one double-press. Every other
-   * action keys on the run's revision, so a double-press is correctly
-   * answered as a duplicate; a steer must not be, or a second correction
-   * typed in a row would be dropped.
-   */
-  steerSequence?: number
-  /**
    * The typed answer to a Squad review (ADR-0169). Required by the gate for
    * an `approve` of every review kind except plan and capability audit.
    */
@@ -136,26 +127,44 @@ function outcomeFrom(result: RunControlResult): RunControlOutcome {
   }
 }
 
-function captureDispatchTransport(hostProfile: RunControlDispatch["hostProfile"]) {
-  const initialTransport = transport
-  const initialRemote = getActiveRemoteTransport()
-  const configGeneration = getCompanionConfigGeneration()
-  const sameHost = () =>
-    transport === initialTransport &&
-    getActiveRemoteTransport() === initialRemote &&
-    getCompanionConfigGeneration() === configGeneration
-  const remoteHost =
-    hostProfile === "mobile-companion" ||
-    hostProfile === "cloud-companion" ||
-    initialRemote !== null
-  return { initialTransport, initialRemote, sameHost, remoteHost }
-}
+/**
+ * Steers that were sent and may or may not have arrived, by surface, run and
+ * text, each with the id it was sent under.
+ *
+ * Every other action keys on the run's revision, so pressing twice is one
+ * command. Two steers are two instructions even with the same words, unless the
+ * second repeats one nobody has answered yet: the Host may have taken that one
+ * before the connection broke. This lives beside the dispatch and not in the
+ * component that sent it, because a panel that is closed and opened again must
+ * neither reuse the id of a message that was taken nor give a second id to one
+ * that may have been.
+ */
+const unansweredSteers = new Map<string, string>()
+
+/** Refusals that leave open whether the Host took the message, now or the last time. */
+const UNANSWERED_REASONS: ReadonlySet<RunControlOutcomeReason | undefined> = new Set([
+  "control_failed",
+  "host_consent_required",
+  "action_unavailable",
+])
 
 export async function dispatchRunControl(input: RunControlDispatch): Promise<RunControlOutcome> {
+  if (input.action !== "steer") return sendRunControl(input)
+  const submission = JSON.stringify([input.surface, input.runId, input.steerMessage ?? ""])
+  const steerId = unansweredSteers.get(submission) ?? crypto.randomUUID()
+  unansweredSteers.set(submission, steerId)
+  const outcome = await sendRunControl(input, steerId)
+  if (!UNANSWERED_REASONS.has(outcome.reason) && unansweredSteers.get(submission) === steerId)
+    unansweredSteers.delete(submission)
+  return outcome
+}
+
+async function sendRunControl(
+  input: RunControlDispatch,
+  steerId?: string
+): Promise<RunControlOutcome> {
   const { action } = input
-  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
-    input.hostProfile
-  )
+  const { target, sameHost, remoteHost } = captureDispatchTransport(input.hostProfile)
   try {
     const reviewing = action === "approve" || action === "deny"
     if (reviewing && input.reviewedRun && input.reviewedRun.id !== input.runId) {
@@ -178,8 +187,8 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
     const interruptId = reviewing ? (input.interruptId ?? snapshot.pendingInterrupt?.id) : undefined
 
     const idempotencyKey =
-      action === "steer"
-        ? `${input.surface}:${run.id}:steer:${input.steerSequence ?? 0}`
+      steerId !== undefined
+        ? `${input.surface}:${run.id}:steer:${steerId}`
         : input.scopeIdempotencyToInterrupt && interruptId
           ? `${input.surface}:${run.id}:${interruptId}:${action}:${run.currentRevision}`
           : `${input.surface}:${run.id}:${action}:${run.currentRevision}`
@@ -200,7 +209,6 @@ export async function dispatchRunControl(input: RunControlDispatch): Promise<Run
       const { actor: _actor, ...payload } = command
       // This dispatch is the explicit user gesture. Mint only for this command
       // and use it immediately; never pre-grant on render or retry.
-      const target = initialRemote ?? initialTransport
       const lease = await issueHostAdminLease(["execution_run_control"], 120, target)
       if (!sameHost()) return { accepted: false, reason: "control_failed" }
       const remote = (await target.call("execution_run_control", {
@@ -253,13 +261,10 @@ export async function dispatchTaskHandover(
   input: TaskHandoverDispatch
 ): Promise<TaskHandoverOutcome> {
   const { teamId, taskId, teammateId } = input
-  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
-    input.hostProfile
-  )
+  const { target, sameHost, remoteHost } = captureDispatchTransport(input.hostProfile)
   try {
     let result: { ok: boolean; reason?: string } | null
     if (remoteHost) {
-      const target = initialRemote ?? initialTransport
       const lease = await issueHostAdminLease(["team_task_move"], 120, target)
       if (!sameHost()) return { ok: false, reason: "failed" }
       result = (await target.call("team_task_move", {
@@ -315,9 +320,7 @@ const KNOWN_CONTROL_OUTCOME_REASONS: ReadonlySet<RunControlOutcomeReason> = new 
 export async function dispatchInterruptApproval(
   input: InterruptApprovalDispatch
 ): Promise<RunControlOutcome> {
-  const { initialTransport, initialRemote, sameHost, remoteHost } = captureDispatchTransport(
-    input.hostProfile
-  )
+  const { target, sameHost, remoteHost } = captureDispatchTransport(input.hostProfile)
   if (!remoteHost) {
     return dispatchRunControl({
       runId: input.runId,
@@ -330,7 +333,6 @@ export async function dispatchInterruptApproval(
   }
   try {
     if (!sameHost()) return { accepted: false, reason: "control_failed" }
-    const target = initialRemote ?? initialTransport
     const response = (await target.call("execution_run_approval_respond", {
       interruptId: input.interruptId,
       decision: input.action,

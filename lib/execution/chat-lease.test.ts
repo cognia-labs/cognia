@@ -322,6 +322,30 @@ describe("chat-lease", () => {
     expect(broker.countRunning()).toBe(0)
   })
 
+  it("names the run its leg carries, and the next one when the turn goes on (O10)", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "x", runId: "run:s:1" })
+    expect(broker.list()[0]).toMatchObject({ runId: "run:s:1" })
+
+    const seen: (string | undefined)[] = []
+    const unsubscribe = broker.subscribe(() => seen.push(broker.getSnapshot()[0]?.runId))
+    await acquireChatLease({ sessionId: "s", label: "x", runId: "run:s:2" })
+    expect(seen).toEqual(["run:s:2"])
+    expect(broker.list()).toHaveLength(1)
+    // A leg that is asked for again without a run keeps the one it has.
+    await acquireChatLease({ sessionId: "s", label: "x" })
+    expect(broker.list()[0]).toMatchObject({ runId: "run:s:2" })
+    unsubscribe()
+  })
+
+  it("keeps the run's name when the turn moves to another provider (O10)", async () => {
+    const broker = getExecutionBroker()
+    await acquireChatLease({ sessionId: "s", label: "x", providerId: "a", runId: "run:s:1" })
+    await acquireChatLease({ sessionId: "s", label: "x", runId: "run:s:2" })
+    await switchChatLeaseProvider("s", "b", undefined)
+    expect(broker.list()).toEqual([expect.objectContaining({ providerId: "b", runId: "run:s:2" })])
+  })
+
   it("bridges a broker-side cancel to interruptSession", async () => {
     const broker = getExecutionBroker()
     await acquireChatLease({ sessionId: "s", label: "x" })

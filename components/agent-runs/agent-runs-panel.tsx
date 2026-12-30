@@ -316,7 +316,7 @@ export function AgentRunsPanel({
   const detail = (
     <div className="h-full min-w-0 overflow-y-auto px-4" data-testid="agent-runs-detail">
       {selected ? (
-        <RunDetailPane key={selected.rowId} row={selected} actions={actions} />
+        <RunDetailPane key={selected.runId ?? selected.rowId} row={selected} actions={actions} />
       ) : (
         <Empty className="h-full border-none" data-testid="agent-runs-detail-prompt">
           <EmptyHeader>
@@ -356,7 +356,9 @@ export function AgentRunsPanel({
       contentClassName="data-[side=right]:sm:max-w-2xl"
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-4">
-        {selected ? <RunDetailPane key={selected.rowId} row={selected} actions={actions} /> : null}
+        {selected ? (
+          <RunDetailPane key={selected.runId ?? selected.rowId} row={selected} actions={actions} />
+        ) : null}
       </div>
     </ResponsiveDetailSheet>
   )

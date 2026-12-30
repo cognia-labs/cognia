@@ -100,6 +100,8 @@ export interface AcquireChatLeaseParams {
   projectId?: string
   /** Display label for the execution panel — pass the session title. */
   label: string
+  /** The turn's execution run, which the panels control the turn through. */
+  runId?: string
   /**
    * The working tree this turn will mutate. Two turns naming the same slot are
    * serialized by the broker; turns in different trees run in parallel.
@@ -152,11 +154,16 @@ export async function acquireChatLease(
   const stopped = held.get(params.sessionId)
   const stop = stopping.get(params.sessionId)
   if (stopped && stop?.outcome) await waitForStopped(params, stopped, stop, broker)
-  if (held.has(params.sessionId)) return
+  const continued = held.get(params.sessionId)
+  if (continued) {
+    if (params.runId) broker.nameRun(continued.lease.id, params.runId)
+    return
+  }
   const request: ExecutionLeaseRequest = {
     kind: params.kind ?? "chat",
     label: params.label,
     sessionId: params.sessionId,
+    ...(params.runId ? { runId: params.runId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
     ...(params.slotKey ? { slotKey: params.slotKey } : {}),
     ...(params.providerId ? { providerId: params.providerId } : {}),

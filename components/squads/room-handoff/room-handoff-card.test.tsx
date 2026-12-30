@@ -209,7 +209,6 @@ describe("RoomHandoffCard", () => {
       surface: "room-handoff",
       hostProfile: "desktop",
       steerMessage: "Use Python",
-      steerSequence: 1,
     })
     expect(screen.getByTestId("room-handoff-steer-input")).toHaveValue("")
     dispatchRunControl.mockResolvedValueOnce({ accepted: false })
@@ -272,18 +271,17 @@ describe("RoomHandoffCard", () => {
 
     await userEvent.type(input, "Use Rust")
     await userEvent.click(send)
-    // Failed transport keeps text and reuses steerSequence=1 on retry!
+    // A message that may not have arrived stays in the box, to be sent again.
     expect(input).toHaveValue("Use Rust")
     expect(screen.getByRole("alert")).toHaveTextContent(t.controlFailed.steer)
 
     await userEvent.click(send)
-    expect(dispatchRunControl.mock.calls[0]?.[0]).toMatchObject({ steerSequence: 1 })
-    expect(dispatchRunControl.mock.calls[1]?.[0]).toMatchObject({ steerSequence: 1 })
+    expect(dispatchRunControl.mock.calls[1]?.[0]).toEqual(dispatchRunControl.mock.calls[0]?.[0])
     expect(screen.getByTestId("room-handoff-steer-status")).toHaveTextContent(t.steerStatus.queued)
 
     await userEvent.type(input, "Split tasks")
     await userEvent.click(send)
-    expect(dispatchRunControl.mock.calls[2]?.[0]).toMatchObject({ steerSequence: 2 })
+    expect(dispatchRunControl.mock.calls[2]?.[0]).toMatchObject({ steerMessage: "Split tasks" })
     expect(screen.getByTestId("room-handoff-steer-status")).toHaveTextContent(
       t.steerStatus.partial
         .replace("{delivered}", "1")
