@@ -22,6 +22,7 @@ jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 jest.mock("@/lib/desktop/menu-actions", () => ({
   automationKillSwitchAction: jest.fn().mockResolvedValue(undefined),
   clearCacheAction: jest.fn().mockResolvedValue(undefined),
+  documentationAction: jest.fn().mockResolvedValue(undefined),
   goAction: jest.fn(),
   manageConnectorsAction: jest.fn(),
   manageMcpServerAction: jest.fn(),
@@ -31,6 +32,7 @@ jest.mock("@/lib/desktop/menu-actions", () => ({
   joinInviteAction: jest.fn(),
   newWorkflowAction: jest.fn(),
   pluginDevtoolsAction: jest.fn(),
+  quitAction: jest.fn().mockResolvedValue(undefined),
   restartSidecarAction: jest.fn().mockResolvedValue(undefined),
   setLanguageAction: jest.fn().mockResolvedValue(undefined),
   setThemeAction: jest.fn().mockResolvedValue(undefined),
@@ -40,22 +42,39 @@ jest.mock("@/lib/desktop/menu-actions", () => ({
 }))
 const actions = jest.requireMock("@/lib/desktop/menu-actions") as Record<string, jest.Mock>
 
-const openExternal = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/tauri/opener", () => ({ openExternal: (url: string) => openExternal(url) }))
-
 const requestCommandPalette = jest.fn()
 jest.mock("@/lib/shell/command-palette-request", () => ({
   requestCommandPalette: () => requestCommandPalette(),
 }))
 
-const applyZoom = jest.fn(async (n: number) => n)
-jest.mock("@/lib/tauri/webview-zoom", () => ({
-  ...jest.requireActual("@/lib/tauri/webview-zoom"),
-  applyZoom: (n: number) => applyZoom(n),
+const stepZoom = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/desktop/zoom-control", () => ({ stepZoom: (step: string) => stepZoom(step) }))
+
+const focusSessionInItsWorkspace = jest.fn()
+jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/",
+  focusSessionInItsWorkspace: (id: string) => focusSessionInItsWorkspace(id),
 }))
 
-const listSessions = jest.fn()
-jest.mock("@/lib/db/sessions", () => ({ listSessions: () => listSessions() }))
+const listRecentSessions = jest.fn()
+jest.mock("@/lib/chat/recent-sessions", () => ({
+  listRecentSessions: (limit: number) => listRecentSessions(limit),
+}))
+// The query itself, run once per mount: what is asserted is what it asks for and
+// how its rows are shown, not Dexie's change tracking.
+jest.mock("dexie-react-hooks", () => {
+  const { useEffect, useState } = jest.requireActual<typeof import("react")>("react")
+  return {
+    useLiveQuery: (query: () => Promise<unknown>) => {
+      const [rows, setRows] = useState<unknown>(undefined)
+      useEffect(() => {
+        void query().then(setRows)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+      return rows
+    },
+  }
+})
 jest.mock("@/lib/workspace/open-folder", () => ({ openFolderAsWorkspace: jest.fn() }))
 jest.mock("@/lib/terminal/spawn-default", () => ({ spawnDefaultTerminal: jest.fn() }))
 
@@ -93,15 +112,15 @@ const terminal = {
 jest.mock("@/stores/terminal/terminal-store", () => ({
   useTerminalStore: selectorStore(() => terminal),
 }))
+const workspaces = {
+  activeProjectId: null as string | null,
+  projects: [] as Array<{ id: string; name: string }>,
+}
 jest.mock("@/stores/project/project-store", () => ({
-  useProjectStore: selectorStore(() => ({ activeProjectId: null })),
+  useProjectStore: selectorStore(() => workspaces),
 }))
 
-const chat = { activeSessionId: null as string | null, setActiveSession: jest.fn() }
-jest.mock("@/stores/chat/chat-store", () => ({ useChatStore: selectorStore(() => chat) }))
-
 import type { TitleBarWindow } from "@/hooks/desktop/use-title-bar-window"
-import { DOCS_URL } from "@/lib/constants/external-urls"
 import { useAppMenuController, useRecentSessions } from "./use-app-menu-controller"
 
 function makeWindow(overrides: Partial<TitleBarWindow> = {}): TitleBarWindow {
@@ -131,6 +150,9 @@ beforeEach(() => {
   terminal.panelOpen = false
   terminal.activeSessionIdByProject = {}
   terminal.sessions = {}
+  workspaces.activeProjectId = null
+  workspaces.projects = []
+  focusSessionInItsWorkspace.mockResolvedValue(true)
 })
 
 test("File commands delegate to the shared menu actions", () => {
@@ -147,19 +169,21 @@ test("File commands delegate to the shared menu actions", () => {
   expect(actions.newAgentAction).toHaveBeenCalled()
 })
 
-test("Quit and Window → Close both close the window", () => {
+// Closing follows the person's close preference, which may be the tray.
+test("Quit ends the app and Window → Close closes the window", () => {
   const { result, win } = setup()
-  act(() => {
-    result.current.run("quit")
-    result.current.run("close-window")
-  })
-  expect(win.close).toHaveBeenCalledTimes(2)
+  act(() => result.current.run("quit"))
+  expect(actions.quitAction).toHaveBeenCalledTimes(1)
+  expect(win.close).not.toHaveBeenCalled()
+  act(() => result.current.run("close-window"))
+  expect(win.close).toHaveBeenCalledTimes(1)
+  expect(actions.quitAction).toHaveBeenCalledTimes(1)
 })
 
-test("Help → Documentation opens the Cognia docs site", async () => {
+test("Help → Documentation runs the action the native menu runs", () => {
   const { result } = setup()
   act(() => result.current.run("documentation"))
-  await waitFor(() => expect(openExternal).toHaveBeenCalledWith(DOCS_URL))
+  expect(actions.documentationAction).toHaveBeenCalledTimes(1)
 })
 
 test("Help → Keyboard Shortcuts asks the bar to show the reference", () => {
@@ -174,13 +198,14 @@ test("View → Command Palette asks the palette directly", () => {
   expect(requestCommandPalette).toHaveBeenCalled()
 })
 
-test("zoom steps from the persisted level and saves the applied one", async () => {
+test("the zoom items step the one zoom the shortcuts step", () => {
   const { result } = setup()
-  act(() => result.current.run("zoom-in"))
-  await waitFor(() => expect(saveSettings).toHaveBeenCalled())
-  const applied = applyZoom.mock.calls[0][0]
-  expect(applied).toBeGreaterThan(1)
-  expect(saveSettings).toHaveBeenCalledWith({ webviewZoom: applied })
+  act(() => {
+    result.current.run("zoom-in")
+    result.current.run("zoom-out")
+    result.current.run("zoom-reset")
+  })
+  expect(stepZoom.mock.calls).toEqual([["in"], ["out"], ["reset"]])
 })
 
 test("reports checkbox state from the stores", () => {
@@ -219,25 +244,47 @@ test("theme and language choices read and write the preferences", () => {
   expect(actions.setLanguageAction).toHaveBeenCalledWith(saveSettings, "en")
 })
 
-test("opening a recent session activates it on the DM home", () => {
+test("a recent conversation opens in its own workspace and team", async () => {
   const { result } = setup()
   act(() => result.current.openRecentSession("s-1"))
-  expect(chat.setActiveSession).toHaveBeenCalledWith("s-1")
-  expect(ui.setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
-  expect(routerPush).toHaveBeenCalledWith("/")
+  expect(focusSessionInItsWorkspace).toHaveBeenCalledWith("s-1")
+  await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/"))
+  // Whose list it is in is the conversation's to say, not the menu's.
+  expect(ui.setSelectedGuild).not.toHaveBeenCalled()
 })
 
-test("useRecentSessions lists the latest sessions, capped", async () => {
-  listSessions.mockResolvedValue(
-    Array.from({ length: 12 }, (_, i) => ({ id: `s${i}`, title: `Chat ${i}` }))
-  )
+test("a recent conversation whose workspace can not be opened goes nowhere", async () => {
+  focusSessionInItsWorkspace.mockResolvedValue(false)
+  const { result } = setup()
+  await act(async () => result.current.openRecentSession("s-1"))
+  expect(routerPush).not.toHaveBeenCalled()
+})
+
+test("useRecentSessions names the workspace of a conversation from another one", async () => {
+  workspaces.activeProjectId = "here"
+  workspaces.projects = [
+    { id: "here", name: "Here" },
+    { id: "there", name: "There" },
+  ]
+  listRecentSessions.mockResolvedValue([
+    { id: "a", title: "In this one", projectId: "here" },
+    { id: "b", title: "In that one", projectId: "there" },
+    { id: "c", title: "In none" },
+    { id: "d", title: "In one that is gone", projectId: "deleted" },
+  ])
   const { result } = renderHook(() => useRecentSessions(3))
-  await waitFor(() => expect(result.current).toHaveLength(3))
-  expect(result.current[0].id).toBe("s0")
+  await waitFor(() => expect(result.current).toHaveLength(4))
+  expect(listRecentSessions).toHaveBeenCalledWith(3)
+  expect(result.current).toEqual([
+    { id: "a", title: "In this one" },
+    { id: "b", title: "In that one", workspace: "There" },
+    { id: "c", title: "In none" },
+    { id: "d", title: "In one that is gone" },
+  ])
 })
 
 test("useRecentSessions keeps an empty list when loading fails", async () => {
-  listSessions.mockRejectedValue(new Error("db closed"))
+  listRecentSessions.mockRejectedValue(new Error("db closed"))
   const { result } = renderHook(() => useRecentSessions())
   await act(async () => {})
   expect(result.current).toEqual([])

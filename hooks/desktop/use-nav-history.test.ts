@@ -27,6 +27,11 @@ function makeRouter(): AppRouterInstance {
 
 beforeEach(() => {
   resetNavHistory()
+  window.history.replaceState(null, "", "/")
+})
+
+afterEach(() => {
+  delete (window as { navigation?: unknown }).navigation
 })
 
 describe("use-nav-history", () => {
@@ -67,7 +72,7 @@ describe("use-nav-history", () => {
     const router = makeRouter()
     recordNavigation("/a")
     recordNavigation("/b")
-    navigateBack(router) // index → /a, internalNav set
+    navigateBack(router) // on its way to /a
 
     // Simulate the pathname effect firing with the path the arrow navigated to.
     recordNavigation("/a")
@@ -83,12 +88,78 @@ describe("use-nav-history", () => {
     navigateBack(router) // at /b, forward = /c
     expect(getNavHistorySnapshot().canForward).toBe(true)
     // The router push fires the pathname effect for the path we landed on,
-    // which consumes the internal-nav flag.
+    // which is the arrow's own arrival.
     recordNavigation("/b")
 
     // A fresh navigation drops the /c forward entry.
     recordNavigation("/d")
     expect(getNavHistorySnapshot()).toEqual({ canBack: true, canForward: false })
+  })
+
+  // A settings section, a selected task or a filter lives in the query. Coming
+  // back to the bare path showed the page's default instead.
+  it("comes back to the whole location, query and hash included", () => {
+    const router = makeRouter()
+    recordNavigation("/settings?section=about#licences")
+    recordNavigation("/scheduler?taskId=t1")
+    navigateBack(router)
+    expect(router.push).toHaveBeenLastCalledWith("/settings?section=about#licences")
+    navigateForward(router)
+    expect(router.push).toHaveBeenLastCalledWith("/scheduler?taskId=t1")
+  })
+
+  it("keeps the hash the page is on when it is left, which the router never reports", () => {
+    const router = makeRouter()
+    recordNavigation("/a")
+    recordNavigation("/b")
+    window.history.replaceState(null, "", "/b#part")
+    navigateBack(router)
+    recordNavigation("/a")
+    window.history.replaceState(null, "", "/a")
+    navigateForward(router)
+    expect(router.push).toHaveBeenLastCalledWith("/b#part")
+  })
+
+  it("updates the visit when the page rewrites its own query", () => {
+    const router = makeRouter()
+    recordNavigation("/chat", "k1")
+    recordNavigation("/logs", "k2")
+    // `router.replace` keeps the browser's entry.
+    recordNavigation("/logs?level=error", "k2")
+    recordNavigation("/logs?level=warn", "k2")
+    navigateBack(router)
+    expect(router.push).toHaveBeenLastCalledWith("/chat")
+    recordNavigation("/chat", "k3")
+    navigateForward(router)
+    expect(router.push).toHaveBeenLastCalledWith("/logs?level=warn")
+  })
+
+  it("counts a push onto the same path as a visit of its own", () => {
+    const router = makeRouter()
+    recordNavigation("/settings?section=providers", "k1")
+    recordNavigation("/settings?section=about", "k2")
+    navigateBack(router)
+    expect(router.push).toHaveBeenLastCalledWith("/settings?section=providers")
+  })
+
+  it("reads the browser's entry itself where the Navigation API exists", () => {
+    const browser = window as { navigation?: { currentEntry: { key: string } } }
+    browser.navigation = { currentEntry: { key: "k1" } }
+    recordNavigation("/settings?section=providers")
+    browser.navigation = { currentEntry: { key: "k2" } }
+    recordNavigation("/settings?section=about")
+    expect(getNavHistorySnapshot().canBack).toBe(true)
+  })
+
+  // A page may complete the address an arrow took it to (the settings page names
+  // its section). That is still the arrow's visit, not a new branch.
+  it("lets the page an arrow reached finish its own address", () => {
+    const router = makeRouter()
+    recordNavigation("/settings", "k1")
+    recordNavigation("/chat", "k2")
+    navigateBack(router)
+    recordNavigation("/settings?section=general", "k3")
+    expect(getNavHistorySnapshot()).toEqual({ canBack: false, canForward: true })
   })
 
   it("ignores back/forward at the history bounds", () => {

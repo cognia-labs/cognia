@@ -10,13 +10,6 @@ jest.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ setZoom }),
 }))
 
-const logError = jest.fn()
-jest.mock("@cognia/logging", () => ({
-  loggers: {
-    ui: { error: (...args: unknown[]) => logError(...args), info: jest.fn(), warn: jest.fn() },
-  },
-}))
-
 import {
   applyZoom,
   clampZoom,
@@ -24,16 +17,11 @@ import {
   formatZoomPercent,
   MAX_ZOOM,
   MIN_ZOOM,
-  resetZoom,
-  ZOOM_STEP,
-  zoomIn,
-  zoomOut,
 } from "./webview-zoom"
 
 beforeEach(() => {
   isTauriMock.mockReset()
   setZoom.mockReset().mockResolvedValue(undefined)
-  logError.mockReset()
   document.documentElement.style.zoom = ""
 })
 
@@ -67,12 +55,12 @@ describe("applyZoom (Tauri)", () => {
     expect(result).toBe(1.7)
   })
 
-  test("logs an error and still returns next when setZoom rejects", async () => {
+  // Resolving with the level asked for made the menu show, and save, a zoom that
+  // was never on screen.
+  test("rejects when the webview refuses the level", async () => {
     isTauriMock.mockReturnValue(true)
     setZoom.mockRejectedValueOnce(new Error("denied"))
-    const result = await applyZoom(1.5)
-    expect(logError).toHaveBeenCalledWith("webview-zoom setZoom failed", expect.any(Error))
-    expect(result).toBe(1.5)
+    await expect(applyZoom(1.5)).rejects.toThrow("denied")
   })
 })
 
@@ -82,38 +70,6 @@ describe("applyZoom (web fallback)", () => {
     const result = await applyZoom(1.2)
     expect(document.documentElement.style.zoom).toBe("1.2")
     expect(result).toBe(1.2)
-  })
-})
-
-describe("zoom step helpers", () => {
-  test("zoomIn adds one step", async () => {
-    isTauriMock.mockReturnValue(true)
-    const r = await zoomIn(1.0)
-    expect(r).toBe(clampZoom(1.0 + ZOOM_STEP))
-  })
-
-  test("zoomOut subtracts one step", async () => {
-    isTauriMock.mockReturnValue(true)
-    const r = await zoomOut(1.0)
-    expect(r).toBe(clampZoom(1.0 - ZOOM_STEP))
-  })
-
-  test("resetZoom returns DEFAULT_ZOOM", async () => {
-    isTauriMock.mockReturnValue(true)
-    const r = await resetZoom()
-    expect(r).toBe(DEFAULT_ZOOM)
-  })
-
-  test("zoomIn caps at MAX_ZOOM", async () => {
-    isTauriMock.mockReturnValue(true)
-    const r = await zoomIn(MAX_ZOOM)
-    expect(r).toBe(MAX_ZOOM)
-  })
-
-  test("zoomOut caps at MIN_ZOOM", async () => {
-    isTauriMock.mockReturnValue(true)
-    const r = await zoomOut(MIN_ZOOM)
-    expect(r).toBe(MIN_ZOOM)
   })
 })
 

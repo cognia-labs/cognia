@@ -124,9 +124,8 @@ export function SourceControlPanel({ initialChangesetId = null }: SourceControlP
     selectRemoteWorkspace,
     remote,
   } = useGitRepo()
-  // Observe only: `useGitBranchIndicator` is always mounted elsewhere and owns
-  // the native controller. This reads its resolved target for the header chip.
-  const indicator = useGitBranchIndicator({ enabled: false })
+  // The resolved target, for the header chip.
+  const indicator = useGitBranchIndicator()
   const actions = useGitActions(refresh)
   const can = actions.can ?? (() => true)
   const { isDefault: prefsIsDefault } = useSourceControlPrefs()

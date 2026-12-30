@@ -15,12 +15,6 @@ const mockUiState = {
   toggleSidebar: jest.fn(),
 }
 
-// The per-segment checkboxes moved into the shared customizer, which has its
-// own suite (`components/shell/bar-customizer.test.tsx`).
-jest.mock("@/components/shell/shell-layout-dialog", () => ({
-  ShellLayoutDialog: ({ open, surface }: { open: boolean; surface?: string }) =>
-    open ? <div data-testid="shell-layout-dialog" data-surface={surface} /> : null,
-}))
 jest.mock("@/stores/ui/ui-store", () => ({
   useUIStore: (selector: (s: typeof mockUiState) => unknown) => selector(mockUiState),
 }))
@@ -119,14 +113,15 @@ jest.mock("@cognia/logging", () => ({
 }))
 
 const mockSaveSettings = jest.fn().mockResolvedValue(undefined)
-const settingsRef = { webviewZoom: 1.0 as number | undefined }
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) =>
-    selector({
-      settings: { webviewZoom: settingsRef.webviewZoom },
-      save: mockSaveSettings,
+const settingsRef: { webviewZoom?: number; sidebarSide?: "left" | "right" } = { webviewZoom: 1 }
+jest.mock("@/stores/settings", () => {
+  const state = () => ({ settings: { ...settingsRef }, save: mockSaveSettings })
+  return {
+    useSettingsStore: Object.assign((selector: (s: unknown) => unknown) => selector(state()), {
+      getState: state,
     }),
-}))
+  }
+})
 
 const mockApplyZoom = jest.fn(async (n: number) => Math.round(n * 20) / 20)
 jest.mock("@/lib/tauri/webview-zoom", () => {
@@ -136,9 +131,15 @@ jest.mock("@/lib/tauri/webview-zoom", () => {
   return { ...actual, applyZoom: (n: number) => mockApplyZoom(n) }
 })
 
+import { __resetZoomControlForTesting } from "@/lib/desktop/zoom-control"
 import { TitleBarLayoutControls } from "./title-bar-layout-controls"
 
+const onCustomize = jest.fn()
+
 beforeEach(() => {
+  __resetZoomControlForTesting()
+  onCustomize.mockClear()
+  settingsRef.sidebarSide = undefined
   mockUiState.sidebarCollapsed = false
   mockUiState.guildRailCollapsed = false
   mockUiState.statusBarCollapsed = false
@@ -160,7 +161,7 @@ beforeEach(() => {
 
 describe("TitleBarLayoutControls", () => {
   it("matches VS Code with one-click primary sidebar, panel, and secondary sidebar toggles", () => {
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     expect(screen.getByTestId("title-bar-customize-layout")).toBeInTheDocument()
 
     const sidebar = screen.getByTestId("title-bar-toggle-sidebar")
@@ -186,7 +187,7 @@ describe("TitleBarLayoutControls", () => {
   it("marks the secondary-sidebar toggle when an artifact arrived while the dock was dismissed", () => {
     mockArtifactDockState.dockCollapsed = true
     mockArtifactDockState.unreadArtifact = true
-    render(<TitleBarLayoutControls controls={["rightSidebar"]} />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} controls={["rightSidebar"]} />)
     const toggle = screen.getByTestId("title-bar-toggle-right-sidebar")
     expect(screen.getByTestId("title-bar-toggle-right-sidebar-unread")).toBeInTheDocument()
     expect(toggle).toHaveAccessibleName("unreadArtifacts")
@@ -195,7 +196,7 @@ describe("TitleBarLayoutControls", () => {
   it("drops the unread marker once the dock is open", () => {
     mockArtifactDockState.dockCollapsed = false
     mockArtifactDockState.unreadArtifact = true
-    render(<TitleBarLayoutControls controls={["rightSidebar"]} />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} controls={["rightSidebar"]} />)
     expect(screen.queryByTestId("title-bar-toggle-right-sidebar-unread")).toBeNull()
     expect(screen.getByTestId("title-bar-toggle-right-sidebar")).toHaveAccessibleName(
       "toggleRightSidebar"
@@ -203,7 +204,7 @@ describe("TitleBarLayoutControls", () => {
   })
 
   it("can render one independently-customizable title-bar control", () => {
-    render(<TitleBarLayoutControls controls={["panel"]} />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} controls={["panel"]} />)
     expect(screen.getByTestId("title-bar-toggle-panel")).toBeInTheDocument()
     expect(screen.queryByTestId("title-bar-toggle-sidebar")).toBeNull()
     expect(screen.queryByTestId("title-bar-toggle-right-sidebar")).toBeNull()
@@ -211,7 +212,7 @@ describe("TitleBarLayoutControls", () => {
   })
 
   it("renders a Customize Layout dropdown wiring every panel toggle", () => {
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     expect(screen.getByTestId("title-bar-customize-layout")).toBeInTheDocument()
     const items = screen.getAllByRole("menuitemcheckbox")
     // 5 panel toggles. The 8 per-segment checkboxes that used to follow them
@@ -233,7 +234,7 @@ describe("TitleBarLayoutControls", () => {
 
   it("reflects panel visibility as the checkbox checked state", () => {
     mockUiState.guildRailCollapsed = true
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     const railItem = screen.getByText("toggleGuildRail").closest('[role="menuitemcheckbox"]')
     expect(railItem).toHaveAttribute("aria-checked", "false")
     const sidebarItem = screen.getByText("toggleSidebar").closest('[role="menuitemcheckbox"]')
@@ -241,7 +242,7 @@ describe("TitleBarLayoutControls", () => {
   })
 
   it("toggles the rail with no folded hint: the rail is never folded into the sidebar", () => {
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     const railItem = screen.getByTestId("views-toggle-guild-rail")
     expect(railItem).toHaveAttribute("aria-checked", "true")
     expect(screen.queryByTestId("views-guild-rail-folded")).toBeNull()
@@ -250,24 +251,36 @@ describe("TitleBarLayoutControls", () => {
   })
 
   it("no longer lists the per-segment checkboxes", () => {
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     for (const id of ["perf", "usage", "connectivity", "workspace", "accountTop"]) {
       expect(screen.queryByTestId(`title-bar-item-${id}`)).toBeNull()
     }
   })
 
-  it("opens the shared customizer on the top-bar tab", () => {
-    render(<TitleBarLayoutControls />)
-    expect(screen.queryByTestId("shell-layout-dialog")).toBeNull()
+  // The customizer can hide the segment this menu is in; a dialog owned here
+  // went away with it, so the bar owns the dialog.
+  it("asks the bar for the customizer instead of owning it", () => {
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     fireEvent.click(screen.getByTestId("views-customize-bars"))
-    const dialog = screen.getByTestId("shell-layout-dialog")
-    expect(dialog).toBeInTheDocument()
-    // This trigger lives on the title bar, so that is the surface it opens on.
-    expect(dialog).toHaveAttribute("data-surface", "title")
+    expect(onCustomize).toHaveBeenCalledTimes(1)
+  })
+
+  // With the navigation rail on the right the conversation sidebar is there too.
+  it("draws the sidebar toggle on the edge the sidebar is on", () => {
+    const glyph = (testId: string) =>
+      screen.getByTestId(testId).querySelector("svg")!.getAttribute("class")
+    const { unmount } = render(<TitleBarLayoutControls onCustomize={onCustomize} />)
+    expect(glyph("title-bar-toggle-sidebar")).toContain("panel-left")
+    unmount()
+
+    settingsRef.sidebarSide = "right"
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
+    expect(glyph("title-bar-toggle-sidebar")).toContain("panel-right")
+    expect(glyph("title-bar-toggle-sidebar")).not.toBe(glyph("title-bar-toggle-right-sidebar"))
   })
 
   it("reveals the browser panel — relocated from the chat header's globe button", () => {
-    render(<TitleBarLayoutControls />)
+    render(<TitleBarLayoutControls onCustomize={onCustomize} />)
     fireEvent.click(screen.getByTestId("views-open-browser"))
     expect(mockArtifactDockState.openBrowser).toHaveBeenCalled()
   })
@@ -277,56 +290,42 @@ describe("TitleBarLayoutControls", () => {
   // other visible control (no Settings row, no native menu item), so it stays.
   describe("appearance controls", () => {
     it("offers no theme or language choice — those live in the View menu and Settings", () => {
-      render(<TitleBarLayoutControls />)
+      render(<TitleBarLayoutControls onCustomize={onCustomize} />)
       expect(screen.queryByTestId("views-theme-dark")).toBeNull()
       expect(screen.queryByTestId("views-locale-zh")).toBeNull()
       expect(screen.queryByText("appearanceGroup")).toBeNull()
     })
 
-    it("steps and resets the zoom, persisting each result", async () => {
-      render(<TitleBarLayoutControls />)
+    // Items, because a menu only moves focus between its items: three buttons
+    // inside one of them were out of the keyboard's reach.
+    it("steps and resets the zoom from its own menu items", async () => {
+      render(<TitleBarLayoutControls onCustomize={onCustomize} />)
       expect(screen.getByTestId("views-zoom-value")).toHaveTextContent("100%")
+      for (const step of ["in", "out", "reset"]) {
+        expect(screen.getByTestId(`views-zoom-${step}`)).toHaveAttribute("role", "menuitem")
+      }
 
       fireEvent.click(screen.getByTestId("views-zoom-in"))
-      await waitFor(() => expect(mockApplyZoom).toHaveBeenCalledWith(1.1))
-      await waitFor(() => expect(mockSaveSettings).toHaveBeenCalledWith({ webviewZoom: 1.1 }))
+      await waitFor(() => expect(mockApplyZoom).toHaveBeenLastCalledWith(1.1))
+      expect(screen.getByTestId("views-zoom-value")).toHaveTextContent("110%")
 
-      fireEvent.click(screen.getByTestId("views-zoom-out"))
-      await waitFor(() => expect(mockApplyZoom).toHaveBeenCalledWith(0.9))
+      // The next step counts from the last one, saved or not.
+      fireEvent.click(screen.getByTestId("views-zoom-in"))
+      await waitFor(() => expect(mockApplyZoom).toHaveBeenLastCalledWith(1.2))
 
       fireEvent.click(screen.getByTestId("views-zoom-reset"))
-      await waitFor(() => expect(mockApplyZoom).toHaveBeenCalledWith(1))
-    })
-
-    it("logs instead of throwing when the zoom fails to persist", async () => {
-      mockSaveSettings.mockRejectedValueOnce(new Error("nope"))
-      render(<TitleBarLayoutControls />)
-      fireEvent.click(screen.getByTestId("views-zoom-in"))
-      await waitFor(() => expect(mockLogWarn).toHaveBeenCalled())
-    })
-
-    // A rejected promise carrying a bare string must still reach the log with
-    // a readable reason rather than "[object Object]".
-    it("stringifies a non-Error zoom failure", async () => {
-      mockSaveSettings.mockRejectedValueOnce("nope")
-      render(<TitleBarLayoutControls />)
-      fireEvent.click(screen.getByTestId("views-zoom-in"))
-      await waitFor(() =>
-        expect(mockLogWarn).toHaveBeenCalledWith("views zoom persist failed", {
-          error: expect.any(String),
-        })
-      )
+      await waitFor(() => expect(mockApplyZoom).toHaveBeenLastCalledWith(1))
     })
 
     it("clamps a persisted zoom that is out of range", () => {
       settingsRef.webviewZoom = 99
-      render(<TitleBarLayoutControls />)
+      render(<TitleBarLayoutControls onCustomize={onCustomize} />)
       expect(screen.getByTestId("views-zoom-value")).not.toHaveTextContent("9900%")
     })
 
     it("falls back to the default zoom when none is persisted", () => {
       settingsRef.webviewZoom = undefined
-      render(<TitleBarLayoutControls />)
+      render(<TitleBarLayoutControls onCustomize={onCustomize} />)
       expect(screen.getByTestId("views-zoom-value")).toHaveTextContent("100%")
     })
 
@@ -338,10 +337,10 @@ describe("TitleBarLayoutControls", () => {
       const reachedContainer = jest.fn()
       render(
         <div onClick={reachedContainer}>
-          <TitleBarLayoutControls />
+          <TitleBarLayoutControls onCustomize={onCustomize} />
         </div>
       )
-      fireEvent.click(screen.getByText("zoomLabel"))
+      fireEvent.click(screen.getByTestId("views-zoom-in"))
       expect(reachedContainer).not.toHaveBeenCalled()
 
       // The plain browser item does NOT prevent default, so it still bubbles.

@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, within } from "@testing-library/react"
+import { act, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
@@ -20,7 +20,7 @@ jest.mock("@/hooks/shortcuts/use-app-shortcut-label", () => ({
 
 import type { AppMenuController } from "@/hooks/desktop/use-app-menu-controller"
 import { APP_MENUS, type AppMenuSpec } from "@/lib/desktop/app-menu"
-import { TitleBarAppMenu } from "./title-bar-app-menu"
+import { TitleBarAppMenu, TitleBarMenubarRuler } from "./title-bar-app-menu"
 
 function makeController(overrides: Partial<AppMenuController> = {}): AppMenuController {
   return {
@@ -36,7 +36,8 @@ function makeController(overrides: Partial<AppMenuController> = {}): AppMenuCont
 
 /** Radix opens a submenu from the keyboard reliably under jsdom; a click toggles it. */
 async function openSubmenu(user: ReturnType<typeof userEvent.setup>, label: string) {
-  ;(await screen.findByText(label)).focus()
+  const trigger = await screen.findByText(label)
+  act(() => trigger.focus())
   await user.keyboard("{ArrowRight}")
 }
 
@@ -50,16 +51,55 @@ test("the Menubar draws one trigger per menu", () => {
   expect(screen.queryByTestId("title-bar-hamburger")).toBeNull()
 })
 
-test("folded, every menu becomes a labelled section of one dropdown", async () => {
+// Laid out flat, the eight menus were 77 rows and three screens tall.
+test("folded, the hamburger opens one submenu per menu", async () => {
+  const controller = makeController()
   const user = userEvent.setup()
-  render(<TitleBarAppMenu controller={makeController()} folded />)
+  render(<TitleBarAppMenu controller={controller} folded />)
   await user.click(screen.getByTestId("title-bar-hamburger"))
   const content = await screen.findByRole("menu")
-  for (const menu of APP_MENUS) {
-    expect(within(content).getByText(`desktop.menu.${menu.labelKey}`)).toBeInTheDocument()
-  }
-  // The Go destinations render inline, from the Go table.
-  expect(within(content).getByTestId("go-menu-dropdown-go-scheduler")).toBeInTheDocument()
+  expect(within(content).getAllByRole("menuitem")).toHaveLength(APP_MENUS.length)
+
+  await openSubmenu(user, "desktop.menu.go.label")
+  await user.click(await screen.findByTestId("go-menu-dropdown-go-scheduler"))
+  expect(controller.go).toHaveBeenCalledWith("go-scheduler")
+})
+
+// The kits clip what does not fit. The Go menu is 1070px tall, so on a 600px
+// window its last 16 rows could not be reached by wheel or by keyboard.
+test("every menu scrolls inside the window instead of being cut off", async () => {
+  const go = [APP_MENUS.find((m) => m.id === "go")!]
+  const user = userEvent.setup()
+  const { unmount } = render(
+    <TitleBarAppMenu controller={makeController()} folded={false} menus={go} />
+  )
+  await user.click(screen.getByText("desktop.menu.go.label"))
+  const menubarMenu = await screen.findByRole("menu")
+  expect(menubarMenu).toHaveClass(
+    "max-h-(--radix-menubar-content-available-height)",
+    "overflow-y-auto"
+  )
+  unmount()
+
+  render(<TitleBarAppMenu controller={makeController()} folded menus={go} />)
+  await user.click(screen.getByTestId("title-bar-hamburger"))
+  await openSubmenu(user, "desktop.menu.go.label")
+  const submenu = (await screen.findByTestId("go-menu-dropdown-go-scheduler")).closest(
+    "[role='menu']"
+  )
+  expect(submenu).toHaveClass(
+    "max-h-(--radix-dropdown-menu-content-available-height)",
+    "overflow-y-auto"
+  )
+})
+
+test("the ruler carries every trigger's label where nothing can read or find it", () => {
+  render(<TitleBarMenubarRuler ref={null} />)
+  const ruler = screen.getByTestId("title-bar-menubar-ruler")
+  expect([...ruler.children].map((el) => el.getAttribute("data-label"))).toEqual(
+    APP_MENUS.map((menu) => `desktop.menu.${menu.labelKey}`)
+  )
+  expect(ruler).toHaveTextContent("")
 })
 
 test("selecting an item runs its command through the controller", async () => {
@@ -171,7 +211,10 @@ test("theme choices check the current value and select through the controller", 
 test("recent sessions list in File, with an empty-state row", async () => {
   const file = [APP_MENUS.find((m) => m.id === "file")!]
   const controller = makeController({
-    recentSessions: [{ id: "s-1", title: "Refactor the parser" }],
+    recentSessions: [
+      { id: "s-1", title: "Refactor the parser" },
+      { id: "s-2", title: "", workspace: "Side project" },
+    ],
   })
   const user = userEvent.setup()
   const { unmount } = render(
@@ -179,6 +222,9 @@ test("recent sessions list in File, with an empty-state row", async () => {
   )
   await user.click(screen.getByText("desktop.menu.file.label"))
   await openSubmenu(user, "desktop.menu.file.recentSessions")
+  // One from another workspace says so: picking it switches to that one.
+  const untitled = await screen.findByText("desktop.menu.file.recentSessionUntitled")
+  expect(untitled.closest("[role='menuitem']")).toHaveTextContent("Side project")
   await user.click(await screen.findByText("Refactor the parser"))
   expect(controller.openRecentSession).toHaveBeenCalledWith("s-1")
   unmount()

@@ -100,6 +100,14 @@ describe("TitleBarSearchPill", () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
+  // A pill squeezed to its icon still says what it is and which key opens it.
+  it("explains itself on hover at every width", () => {
+    renderPill()
+    const pill = screen.getByTestId("title-bar-search-pill")
+    expect(pill).toHaveAttribute("title", "Search or jump to… (⌘K)")
+    expect(pill).toHaveClass("min-w-0")
+  })
+
   it("renders the keyboard hint", () => {
     renderPill()
     expect(screen.getByText("⌘K")).toBeInTheDocument()

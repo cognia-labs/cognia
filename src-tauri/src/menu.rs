@@ -1,14 +1,22 @@
+use std::collections::HashMap;
+
 use tauri::{
     menu::{
-        AboutMetadataBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+        AboutMetadataBuilder, IsMenuItem, MenuBuilder, MenuItemBuilder, MenuItemKind,
+        PredefinedMenuItem, SubmenuBuilder,
     },
-    App, Emitter, Manager,
+    App, Emitter, Listener, Manager, Runtime,
 };
 
 const TOGGLE_RIGHT_SIDEBAR_MENU_ID: &str = "toggle-right-sidebar";
 const TOGGLE_TERMINAL_MENU_ID: &str = "toggle-terminal";
 /// Handled here. The renderer never hears of it.
 const QUIT_MENU_ID: &str = "quit";
+
+/// The renderer's text for this menu in the app's language, as `{id: label}`
+/// (`lib/desktop/native-menu-labels.ts`). An event rather than a command: there
+/// is nothing to answer, and it only makes sense inside this app.
+const LABELS_EVENT: &str = "native-menu://labels";
 
 // `MENU_IDS` lives in `crate::commands` so the `menu_action_ids` Tauri
 // command can be registered on every platform — see
@@ -93,6 +101,10 @@ fn build_about_metadata() -> tauri::menu::AboutMetadata<'static> {
 ///
 /// On macOS the standard `App` submenu (about, services, hide, quit) is
 /// inserted automatically by the predefined items used here.
+///
+/// The menu is what macOS shows. On Windows it only serves the accelerators and
+/// stays hidden behind the in-window menu. It is built in English and relabelled
+/// once the renderer knows the app's language ([`LABELS_EVENT`]).
 pub fn install(app: &App) -> tauri::Result<()> {
     let handle = app.handle();
 
@@ -124,7 +136,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("open-settings")
         .accelerator("CmdOrCtrl+,")
         .build(handle)?;
-    let open_logs_file = MenuItemBuilder::new("Open Log Panel")
+    let open_logs_file = MenuItemBuilder::new("Open Logs")
         .id("open-logs")
         .accelerator("CmdOrCtrl+Shift+L")
         .build(handle)?;
@@ -134,7 +146,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id(QUIT_MENU_ID)
         .accelerator("CmdOrCtrl+Q")
         .build(handle)?;
-    let file = SubmenuBuilder::new(handle, "File")
+    let file = SubmenuBuilder::with_id(handle, "menu-file", "File")
         .item(&new_chat)
         .item(&join_invite)
         .item(&new_workflow)
@@ -150,14 +162,20 @@ pub fn install(app: &App) -> tauri::Result<()> {
 
     // -------------------- Edit --------------------
     // Predefined items adapt per-platform.
-    let edit = SubmenuBuilder::new(handle, "Edit")
-        .item(&PredefinedMenuItem::undo(handle, None)?)
-        .item(&PredefinedMenuItem::redo(handle, None)?)
+    let undo = PredefinedMenuItem::undo(handle, None)?;
+    let redo = PredefinedMenuItem::redo(handle, None)?;
+    let cut = PredefinedMenuItem::cut(handle, None)?;
+    let copy = PredefinedMenuItem::copy(handle, None)?;
+    let paste = PredefinedMenuItem::paste(handle, None)?;
+    let select_all = PredefinedMenuItem::select_all(handle, None)?;
+    let edit = SubmenuBuilder::with_id(handle, "menu-edit", "Edit")
+        .item(&undo)
+        .item(&redo)
         .separator()
-        .item(&PredefinedMenuItem::cut(handle, None)?)
-        .item(&PredefinedMenuItem::copy(handle, None)?)
-        .item(&PredefinedMenuItem::paste(handle, None)?)
-        .item(&PredefinedMenuItem::select_all(handle, None)?)
+        .item(&cut)
+        .item(&copy)
+        .item(&paste)
+        .item(&select_all)
         .build()?;
 
     // -------------------- View --------------------
@@ -172,7 +190,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("toggle-sidebar")
         .accelerator("CmdOrCtrl+B")
         .build(handle)?;
-    let toggle_guild_rail = MenuItemBuilder::new("Toggle Guild Rail")
+    let toggle_guild_rail = MenuItemBuilder::new("Toggle Navigation Rail")
         .id("toggle-guild-rail")
         .build(handle)?;
     let toggle_status_bar = MenuItemBuilder::new("Toggle Status Bar")
@@ -182,10 +200,10 @@ pub fn install(app: &App) -> tauri::Result<()> {
     // buttons in the in-window title bar. macOS suppresses that menubar, so
     // once those buttons folded into the Views dropdown these were the only two
     // panels with no menu entry at all.
-    let toggle_right_sidebar = MenuItemBuilder::new("Toggle Right Sidebar")
+    let toggle_right_sidebar = MenuItemBuilder::new("Toggle Workbench")
         .id(TOGGLE_RIGHT_SIDEBAR_MENU_ID)
         .build(handle)?;
-    let toggle_terminal = MenuItemBuilder::new("Toggle Terminal")
+    let toggle_terminal = MenuItemBuilder::new("Toggle Terminal Panel")
         .id(TOGGLE_TERMINAL_MENU_ID)
         .build(handle)?;
     let theme_light = MenuItemBuilder::new("Light")
@@ -197,7 +215,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let theme_system = MenuItemBuilder::new("System")
         .id("theme-system")
         .build(handle)?;
-    let theme_submenu = SubmenuBuilder::new(handle, "Theme")
+    let theme_submenu = SubmenuBuilder::with_id(handle, "menu-theme", "Theme")
         .item(&theme_light)
         .item(&theme_dark)
         .item(&theme_system)
@@ -208,7 +226,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let language_zh = MenuItemBuilder::new("简体中文")
         .id("language-zh-cn")
         .build(handle)?;
-    let language_submenu = SubmenuBuilder::new(handle, "Language")
+    let language_submenu = SubmenuBuilder::with_id(handle, "menu-language", "Language")
         .item(&language_en)
         .item(&language_zh)
         .build()?;
@@ -219,11 +237,18 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("reload")
         .accelerator("CmdOrCtrl+R")
         .build(handle)?;
-    let toggle_devtools = MenuItemBuilder::new("Toggle DevTools")
+    // A release build has no inspector to open, so it carries neither the item
+    // nor the chord.
+    #[cfg(debug_assertions)]
+    let toggle_devtools = MenuItemBuilder::new("Toggle Developer Tools")
         .id("toggle-devtools")
         .accelerator("CmdOrCtrl+Alt+I")
         .build(handle)?;
-    let view = SubmenuBuilder::new(handle, "View")
+    // The predefined item does nothing off macOS, where F11 is the renderer's
+    // (`window.fullscreen.toggle`).
+    #[cfg(target_os = "macos")]
+    let fullscreen = PredefinedMenuItem::fullscreen(handle, None)?;
+    let view = SubmenuBuilder::with_id(handle, "menu-view", "View")
         .item(&command_palette)
         .item(&toggle_sidebar)
         .item(&toggle_right_sidebar)
@@ -235,13 +260,15 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .item(&language_submenu)
         .item(&reduce_motion)
         .separator()
-        .item(&reload)
-        .item(&toggle_devtools)
-        .item(&PredefinedMenuItem::fullscreen(handle, None)?)
-        .build()?;
+        .item(&reload);
+    #[cfg(debug_assertions)]
+    let view = view.item(&toggle_devtools);
+    #[cfg(target_os = "macos")]
+    let view = view.item(&fullscreen);
+    let view = view.build()?;
 
     // -------------------- Go --------------------
-    let mut go = SubmenuBuilder::new(handle, "Go");
+    let mut go = SubmenuBuilder::with_id(handle, "menu-go", "Go");
     for (index, section) in GO_MENU_SECTIONS.iter().enumerate() {
         if index > 0 {
             go = go.separator();
@@ -272,7 +299,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     let clear_cache = MenuItemBuilder::new("Clear Cache…")
         .id("clear-cache")
         .build(handle)?;
-    let tools = SubmenuBuilder::new(handle, "Tools")
+    let tools = SubmenuBuilder::with_id(handle, "menu-tools", "Tools")
         .item(&automation_kill)
         .item(&manage_connectors)
         .item(&manage_mcp)
@@ -283,10 +310,13 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .build()?;
 
     // -------------------- Window --------------------
-    let window_menu = SubmenuBuilder::new(handle, "Window")
-        .item(&PredefinedMenuItem::minimize(handle, None)?)
-        .item(&PredefinedMenuItem::maximize(handle, None)?)
-        .item(&PredefinedMenuItem::close_window(handle, None)?)
+    let minimize = PredefinedMenuItem::minimize(handle, None)?;
+    let maximize = PredefinedMenuItem::maximize(handle, None)?;
+    let close_window = PredefinedMenuItem::close_window(handle, None)?;
+    let window_menu = SubmenuBuilder::with_id(handle, "menu-window", "Window")
+        .item(&minimize)
+        .item(&maximize)
+        .item(&close_window)
         .build()?;
 
     // -------------------- Help --------------------
@@ -301,7 +331,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         Some("About Cognia"),
         Some(build_about_metadata()),
     )?;
-    let help = SubmenuBuilder::new(handle, "Help")
+    let help = SubmenuBuilder::with_id(handle, "menu-help", "Help")
         .item(&keyboard_shortcuts)
         .separator()
         .item(&documentation)
@@ -312,7 +342,43 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .items(&[&file, &edit, &view, &go, &tools, &window_menu, &help])
         .build()?;
 
+    // Predefined items get ids of their own making, so they are named here as
+    // the renderer names the same command (`lib/desktop/app-menu.ts`).
+    let predefined: &[(&str, &dyn IsMenuItem<_>)] = &[
+        ("undo", &undo),
+        ("redo", &redo),
+        ("cut", &cut),
+        ("copy", &copy),
+        ("paste", &paste),
+        ("select-all", &select_all),
+        ("minimize", &minimize),
+        ("toggle-maximize", &maximize),
+        ("close-window", &close_window),
+        ("about", &about),
+        #[cfg(target_os = "macos")]
+        ("toggle-fullscreen", &fullscreen),
+    ];
+    let mut items: HashMap<String, MenuItemKind<_>> = predefined
+        .iter()
+        .map(|(id, item)| ((*id).to_string(), item.kind()))
+        .collect();
+    collect_custom_items(menu.items()?, &mut items)?;
+    app.listen(LABELS_EVENT, move |event| {
+        match serde_json::from_str::<HashMap<String, String>>(event.payload()) {
+            Ok(labels) => apply_labels(&items, &labels),
+            Err(error) => log::warn!("menu: unreadable labels: {error}"),
+        }
+    });
+
     app.set_menu(menu)?;
+
+    // On Windows the title bar draws the menus (`title-bar-app-menu.tsx`), and
+    // this one is there for its accelerators, which keep working while it is
+    // hidden. Shown, a frameless window paints it as a second row of menus.
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window("main") {
+        window.hide_menu()?;
+    }
 
     // Route all custom menu items through `menu://<id>` events. Predefined
     // items (cut/copy/paste/etc.) are handled by the OS directly.
@@ -347,6 +413,51 @@ pub fn install(app: &App) -> tauri::Result<()> {
     });
 
     Ok(())
+}
+
+/// Every submenu and custom item under `items`, by its id.
+fn collect_custom_items<R: Runtime>(
+    items: Vec<MenuItemKind<R>>,
+    into: &mut HashMap<String, MenuItemKind<R>>,
+) -> tauri::Result<()> {
+    for item in items {
+        match &item {
+            MenuItemKind::Submenu(submenu) => {
+                collect_custom_items(submenu.items()?, into)?;
+                into.insert(submenu.id().0.clone(), item);
+            }
+            MenuItemKind::MenuItem(custom) => {
+                into.insert(custom.id().0.clone(), item);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Show `labels` on the items they name. An item without a label keeps its text,
+/// which is English until the renderer has loaded.
+fn apply_labels<R: Runtime>(
+    items: &HashMap<String, MenuItemKind<R>>,
+    labels: &HashMap<String, String>,
+) {
+    for (id, label) in labels {
+        let Some(item) = items.get(id).filter(|_| !label.trim().is_empty()) else {
+            continue;
+        };
+        // A single `&` marks a mnemonic.
+        let text = label.replace('&', "&&");
+        let result = match item {
+            MenuItemKind::Submenu(item) => item.set_text(text),
+            MenuItemKind::MenuItem(item) => item.set_text(text),
+            MenuItemKind::Predefined(item) => item.set_text(text),
+            MenuItemKind::Check(item) => item.set_text(text),
+            MenuItemKind::Icon(item) => item.set_text(text),
+        };
+        if let Err(error) = result {
+            log::warn!("menu: could not relabel {id}: {error}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +531,24 @@ mod tests {
             !chain.contains(".accelerator("),
             "the Command Palette item must not bind an accelerator"
         );
+    }
+
+    /// The inspector item, its handler and its id in `MENU_IDS` share one
+    /// condition: this test build has all three, a release build none.
+    #[test]
+    fn the_devtools_item_is_a_debug_build_only() {
+        let source = include_str!("menu.rs");
+        let builders = &source[..source.find("#[cfg(test)]").expect("test module")];
+        let item = builders
+            .find("let toggle_devtools = ")
+            .expect("DevTools item");
+        assert!(builders[..item]
+            .trim_end()
+            .ends_with("#[cfg(debug_assertions)]"));
+        let ids = include_str!("commands.rs");
+        let id = ids.find("\"toggle-devtools\",").expect("DevTools id");
+        assert!(ids[..id].trim_end().ends_with("#[cfg(debug_assertions)]"));
+        assert!(crate::commands::MENU_IDS.contains(&"toggle-devtools"));
     }
 
     #[test]

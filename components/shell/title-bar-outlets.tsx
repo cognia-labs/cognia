@@ -34,8 +34,7 @@
  * - `useTitleBarProjection(zone)` — what a header calls. Returns the outlet to
  *   `createPortal` into, or `null` (draw inline) when there is no bar, no
  *   provider, or no enabling scope. While it returns an element it counts
- *   itself as projecting, which the bar reads to size the outlet (and to fold
- *   the Windows/Linux menubar out of the conversation rail's column). It does
+ *   itself as projecting, which the bar reads to size the outlet. It does
  *   NOT own segment preferences: the bar keeps reading the same configured
  *   controls, with navigation folded only when the window is narrow.
  *

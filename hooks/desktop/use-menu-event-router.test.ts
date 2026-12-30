@@ -166,7 +166,10 @@ async function flush(): Promise<void> {
   await Promise.resolve()
 }
 
+const onShowKeyboardShortcuts = jest.fn()
+
 beforeEach(() => {
+  onShowKeyboardShortcuts.mockReset()
   isTauriMock.mockReturnValue(true)
   subscribers.clear()
   lastUnlistens = []
@@ -179,18 +182,17 @@ beforeEach(() => {
   __resetNativeMenuClaimsForTesting()
 })
 
-test("subscribes to one channel per menu id (minus zoom + reload + fullscreen) plus tray fallback", async () => {
-  renderHook(() => useMenuEventRouter())
+test("subscribes to one channel per menu id, minus zoom, reload and fullscreen", async () => {
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
   const { MENU_ACTION_IDS } = jest.requireMock<{ MENU_ACTION_IDS: string[] }>(
     "@/lib/desktop/menu-actions"
   )
-  // Every mocked id minus 5 skipped (reload, toggle-fullscreen, zoom-in/out/reset)
-  // plus 1 tray fallback => exact count.
-  expect(subscribers.size).toBe(MENU_ACTION_IDS.length - 5 + 1)
-  // Spot-check both kinds of subscription.
+  // Every mocked id minus 5 skipped (reload, toggle-fullscreen, zoom-in/out/reset).
+  expect(subscribers.size).toBe(MENU_ACTION_IDS.length - 5)
   expect(subscribers.has("menu://new-chat")).toBe(true)
-  expect(subscribers.has("tray://open-logs")).toBe(true)
+  // The tray's item is `useTauriEvents`'s; answering it here too opened it twice.
+  expect(subscribers.has("tray://open-logs")).toBe(false)
   // Verify the skipped ids never subscribed.
   for (const skipped of ["reload", "toggle-fullscreen", "zoom-in", "zoom-out", "zoom-reset"]) {
     expect(subscribers.has(`menu://${skipped}`)).toBe(false)
@@ -199,13 +201,13 @@ test("subscribes to one channel per menu id (minus zoom + reload + fullscreen) p
 
 test("is a no-op outside of Tauri", async () => {
   isTauriMock.mockReturnValueOnce(false)
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
   expect(subscribers.size).toBe(0)
 })
 
 test("each menu event routes to the right action helper", async () => {
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
 
   const cases: Array<[MenuActionId, string]> = [
@@ -259,7 +261,7 @@ test("each menu event routes to the right action helper", async () => {
 
 test("every Go-menu id routes through goAction with its own id", async () => {
   const { GO_MENU_IDS } = jest.requireMock<{ GO_MENU_IDS: string[] }>("@/lib/desktop/menu-actions")
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
 
   // Catalog destinations the old hand-listed switch never knew about must
@@ -276,7 +278,7 @@ test("every Go-menu id routes through goAction with its own id", async () => {
 })
 
 test("a fresh keyboard claim from a focused surface replaces the app action once", async () => {
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
 
   const surfaceToggle = jest.fn()
@@ -295,7 +297,7 @@ test("a fresh keyboard claim from a focused surface replaces the app action once
 })
 
 test("a stale keyboard claim falls back to the app action", async () => {
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
 
   const surfaceFocus = jest.fn()
@@ -312,24 +314,15 @@ test("a stale keyboard claim falls back to the app action", async () => {
 })
 
 test("keyboard-shortcuts event invokes the onShowKeyboardShortcuts callback", async () => {
-  const onShow = jest.fn()
-  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts: onShow }))
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
   subscribers.get("menu://keyboard-shortcuts")?.()
   await flush()
-  expect(onShow).toHaveBeenCalled()
-})
-
-test("tray://open-logs falls through to the same handler as menu://open-logs", async () => {
-  renderHook(() => useMenuEventRouter())
-  await flush()
-  subscribers.get("tray://open-logs")?.()
-  await flush()
-  expect(calls.find((c) => c.name === "openLogsAction")).toBeDefined()
+  expect(onShowKeyboardShortcuts).toHaveBeenCalledTimes(1)
 })
 
 test("returns unsubscribers on cleanup", async () => {
-  const { unmount } = renderHook(() => useMenuEventRouter())
+  const { unmount } = renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
   const unlistens = [...lastUnlistens]
   expect(unlistens.length).toBeGreaterThan(0)
@@ -340,7 +333,7 @@ test("returns unsubscribers on cleanup", async () => {
 })
 
 test("logs a warning when a handler throws", async () => {
-  renderHook(() => useMenuEventRouter())
+  renderHook(() => useMenuEventRouter({ onShowKeyboardShortcuts }))
   await flush()
   settingsSave.mockRejectedValueOnce(new Error("disk"))
   subscribers.get("menu://theme-dark")?.()

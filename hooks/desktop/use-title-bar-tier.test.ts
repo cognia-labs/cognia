@@ -40,6 +40,7 @@ afterEach(() => {
 })
 
 test.each([
+  [540, "minimal"],
   [700, "compact"],
   [900, "medium"],
   [1100, "regular"],
@@ -47,6 +48,16 @@ test.each([
 ])("a %ipx window is %s", (width, tier) => {
   installViewport(width)
   expect(renderHook(() => useTitleBarTier()).result.current).toBe(tier)
+})
+
+test("a larger root font makes the same window a narrower tier", () => {
+  installViewport(900)
+  const { result, rerender } = renderHook(({ scale }) => useTitleBarTier(scale), {
+    initialProps: { scale: 1 },
+  })
+  expect(result.current).toBe("medium")
+  rerender({ scale: 1.25 })
+  expect(result.current).toBe("compact")
 })
 
 test("follows the window as it resizes", () => {

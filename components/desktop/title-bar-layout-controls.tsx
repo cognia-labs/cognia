@@ -8,6 +8,10 @@
  * are in the View menu and Settings, and a layout menu is not where anyone
  * looks for them.
  *
+ * The customizer itself is not opened here: these controls are segments the
+ * customizer can hide, and hiding the one that owned the dialog closed it. The
+ * bar owns it and passes `onCustomize`.
+ *
  * The direct cluster deliberately mirrors VS Code's three high-value workbench
  * toggles. Lower-frequency Activity/Guild rail and Status Bar controls remain
  * in the dropdown; the native View menu (`src-tauri/src/menu.rs`) and keyboard
@@ -23,6 +27,7 @@ import {
   MinusIcon,
   PanelBottomIcon,
   PanelLeftIcon,
+  PanelRightDashedIcon,
   PanelRightIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -41,23 +46,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { toggleGuildRailAction, toggleStatusBarAction } from "@/lib/desktop/menu-actions"
-import {
-  applyZoom,
-  clampZoom,
-  DEFAULT_ZOOM,
-  formatZoomPercent,
-  ZOOM_STEP,
-} from "@/lib/tauri/webview-zoom"
+import { stepZoom, useZoomLevel, type ZoomStep } from "@/lib/desktop/zoom-control"
+import { formatZoomPercent } from "@/lib/tauri/webview-zoom"
 import { cn } from "@/lib/utils"
-import { loggers } from "@cognia/logging"
+import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sidebar"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
 import { useUIStore } from "@/stores/ui/ui-store"
-import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { MENU_CONTENT_PERF } from "@/components/shared/menu-kit"
-
-const log = loggers.ui
 
 export type TitleBarLayoutControl = "sidebar" | "panel" | "rightSidebar" | "customize"
 
@@ -111,12 +108,25 @@ function LayoutToggleButton({
   )
 }
 
+const ZOOM_ITEMS: readonly {
+  step: ZoomStep
+  labelKey: "zoomIn" | "zoomOut" | "zoomReset"
+  Icon: typeof PlusIcon
+}[] = [
+  { step: "in", labelKey: "zoomIn", Icon: PlusIcon },
+  { step: "out", labelKey: "zoomOut", Icon: MinusIcon },
+  { step: "reset", labelKey: "zoomReset", Icon: RotateCcwIcon },
+]
+
 export function TitleBarLayoutControls({
   className,
   controls = ALL_LAYOUT_CONTROLS,
+  onCustomize,
 }: {
   className?: string
   controls?: readonly TitleBarLayoutControl[]
+  /** Open the layout customizer. */
+  onCustomize: () => void
 }) {
   const t = useTranslations("desktop.titleBar.layout")
   const visibleControls = new Set(controls)
@@ -129,7 +139,6 @@ export function TitleBarLayoutControls({
   const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
-  const [customizeOpen, setCustomizeOpen] = React.useState(false)
   const rightSidebarCollapsed = useArtifactDockLayoutStore((s) => s.dockCollapsed)
   const toggleRightSidebar = useArtifactDockLayoutStore((s) => s.toggleDock)
   // An artifact arrived while the dock was dismissed. The chat header used to
@@ -143,28 +152,20 @@ export function TitleBarLayoutControls({
 
   // Zoom, relocated from the status bar: set once, then left alone, so it
   // belongs behind a menu rather than in permanent chrome.
-  const persistedZoom = useSettingsStore((s) => s.settings?.webviewZoom)
-  const saveSettings = useSettingsStore((s) => s.save)
-  const zoom = clampZoom(persistedZoom ?? DEFAULT_ZOOM)
+  const zoom = useZoomLevel()
+
+  // The conversation sidebar takes the edge the navigation rail is on; the
+  // workbench always stands right of the conversation. With both on the right
+  // the two need different glyphs to be told apart.
+  const sidebarSide = useSettingsStore((s) => s.settings?.sidebarSide ?? DEFAULT_SIDEBAR_SIDE)
+  const SidebarIcon = sidebarSide === "right" ? PanelRightIcon : PanelLeftIcon
+  const WorkbenchIcon = sidebarSide === "right" ? PanelRightDashedIcon : PanelRightIcon
 
   const sidebarOn = !sidebarCollapsed
   const rightSidebarOn = !rightSidebarCollapsed
   const showArtifactUnread = rightSidebarCollapsed && unreadArtifact
   const guildRailOn = !guildRailCollapsed
   const statusBarOn = !statusBarCollapsed
-
-  const handleZoom = async (kind: "in" | "out" | "reset") => {
-    const target =
-      kind === "reset" ? DEFAULT_ZOOM : kind === "in" ? zoom + ZOOM_STEP : zoom - ZOOM_STEP
-    const next = await applyZoom(target)
-    try {
-      await saveSettings({ webviewZoom: next })
-    } catch (err) {
-      log.warn("views zoom persist failed", {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }
 
   return (
     <div className={cn("flex items-center gap-0.5", className)} data-testid={rootTestId}>
@@ -182,7 +183,7 @@ export function TitleBarLayoutControls({
               active={sidebarOn}
               onClick={toggleSidebar}
             >
-              <PanelLeftIcon className="size-4" aria-hidden />
+              <SidebarIcon className="size-4" aria-hidden />
             </LayoutToggleButton>
           )}
           {visibleControls.has("panel") && (
@@ -203,7 +204,7 @@ export function TitleBarLayoutControls({
               unread={showArtifactUnread}
               onClick={toggleRightSidebar}
             >
-              <PanelRightIcon className="size-4" aria-hidden />
+              <WorkbenchIcon className="size-4" aria-hidden />
             </LayoutToggleButton>
           )}
         </div>
@@ -267,10 +268,7 @@ export function TitleBarLayoutControls({
               own customizer in a different dialect, and a menu is the wrong
               place to drag things into an order. One item opens the editor that
               owns all three surfaces — rail, top bar, bottom bar. */}
-            <DropdownMenuItem
-              onSelect={() => setCustomizeOpen(true)}
-              data-testid="views-customize-bars"
-            >
+            <DropdownMenuItem onSelect={onCustomize} data-testid="views-customize-bars">
               <SlidersHorizontalIcon className="size-4" aria-hidden />
               {t("customizeBars")}
             </DropdownMenuItem>
@@ -281,60 +279,32 @@ export function TitleBarLayoutControls({
               Settings control and no native menu item, so on macOS this row is
               the only place that shows the level. */}
             <DropdownMenuSeparator />
-            {/* `onSelect` is prevented so stepping the zoom doesn't close the menu
-              — adjusting it is inherently repeated. */}
-            <DropdownMenuItem
-              className="justify-between focus:bg-transparent"
-              onSelect={(e) => e.preventDefault()}
-            >
+            <DropdownMenuLabel className="flex items-center justify-between text-xs font-normal text-muted-foreground">
               <span>{t("zoomLabel")}</span>
-              <span className="flex items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  aria-label={t("zoomOut")}
-                  data-testid="views-zoom-out"
-                  onClick={() => void handleZoom("out")}
-                >
-                  <MinusIcon className="size-3" aria-hidden />
-                </Button>
-                <span
-                  className="w-10 text-center text-xs tabular-nums"
-                  data-testid="views-zoom-value"
-                >
-                  {formatZoomPercent(zoom)}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  aria-label={t("zoomIn")}
-                  data-testid="views-zoom-in"
-                  onClick={() => void handleZoom("in")}
-                >
-                  <PlusIcon className="size-3" aria-hidden />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  aria-label={t("zoomReset")}
-                  data-testid="views-zoom-reset"
-                  onClick={() => void handleZoom("reset")}
-                >
-                  <RotateCcwIcon className="size-3" aria-hidden />
-                </Button>
+              <span className="tabular-nums" data-testid="views-zoom-value" aria-live="polite">
+                {formatZoomPercent(zoom)}
               </span>
-            </DropdownMenuItem>
+            </DropdownMenuLabel>
+            {/* Three items rather than three buttons inside one: a menu moves
+              focus between its items and keeps Tab to itself, so buttons nested
+              in an item were out of the keyboard's reach. `onSelect` is
+              prevented so stepping the zoom doesn't close the menu — adjusting
+              it is inherently repeated. */}
+            {ZOOM_ITEMS.map(({ step, labelKey, Icon }) => (
+              <DropdownMenuItem
+                key={step}
+                data-testid={`views-zoom-${step}`}
+                onSelect={(event) => {
+                  event.preventDefault()
+                  void stepZoom(step)
+                }}
+              >
+                <Icon className="size-4" aria-hidden />
+                {t(labelKey)}
+              </DropdownMenuItem>
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
-      )}
-
-      {/* Opens on the top-bar tab because that is the surface this trigger
-          lives on; the rail and bottom bar are one tab away. */}
-      {visibleControls.has("customize") && (
-        <ShellLayoutDialog open={customizeOpen} onOpenChange={setCustomizeOpen} surface="title" />
       )}
     </div>
   )

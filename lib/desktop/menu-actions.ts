@@ -23,9 +23,8 @@ import { toast } from "sonner"
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime"
 
 import { transport } from "@/lib/tauri"
+import { resolveCloseRequest } from "@/lib/tauri/close-behavior"
 import { getDb } from "@/lib/db/schema"
-import { listSessions } from "@/lib/db/sessions"
-import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { requestJoinInvite } from "@/lib/chat/join-invite-request"
 import { loggers } from "@cognia/logging"
 import { desktop as automation } from "@/lib/automation/client"
@@ -33,7 +32,7 @@ import { isMainAppWindow } from "@/lib/platform/window-role"
 import { useUIStore } from "@/stores/ui/ui-store"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
-import type { AppLanguage, AppSettings, ChatSession } from "@cognia/agent-config-types"
+import type { AppLanguage, AppSettings } from "@cognia/agent-config-types"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { navCatalog } from "@/lib/shell/nav-catalog"
 import { GO_MENU_IDS, isGoMenuId, type GoMenuId } from "@/lib/desktop/go-menu"
@@ -143,8 +142,9 @@ export const RENDERER_ONLY_IDS: ReadonlySet<string> = new Set([
 /**
  * Rust-only menu ids — `toggle-devtools` opens the webview inspector, which
  * only the Rust side can reach, so `src-tauri/src/menu.rs` handles it inline
- * and never emits `menu://toggle-devtools`. It sits in Rust's `MENU_IDS` but
- * has no renderer action, and the parity check must not report it as drift.
+ * and never emits `menu://toggle-devtools`. A debug build reports it and a
+ * release one, which has no inspector, does not; either way it has no renderer
+ * action, and the parity check must not report it as drift.
  */
 export const RUST_ONLY_IDS: ReadonlySet<string> = new Set(["toggle-devtools"])
 
@@ -160,25 +160,29 @@ export const RUST_ONLY_IDS: ReadonlySet<string> = new Set(["toggle-devtools"])
  * Rust side: `src-tauri/src/commands.rs:menu_action_ids`.
  */
 export async function verifyMenuActionParity(): Promise<MenuActionParityReport | null> {
+  const rustIds = await nativeMenuIds()
+  if (!rustIds) return null
+  const rustSet = new Set<string>(rustIds)
+  const rendererSet = new Set<string>(MENU_ACTION_IDS)
+  const missingInRust: string[] = []
+  for (const id of rendererSet) {
+    if (RENDERER_ONLY_IDS.has(id)) continue
+    if (!rustSet.has(id)) missingInRust.push(id)
+  }
+  const missingInRenderer: string[] = []
+  for (const id of rustSet) {
+    if (RUST_ONLY_IDS.has(id)) continue
+    if (!rendererSet.has(id)) missingInRenderer.push(id)
+  }
+  return { missingInRust, missingInRenderer }
+}
+
+/** The custom item ids of this build's native menu; `null` where there is none to ask. */
+export async function nativeMenuIds(): Promise<string[] | null> {
   try {
-    const rustIds = await invoke<string[]>("menu_action_ids")
-    if (!Array.isArray(rustIds)) return null
-    const rustSet = new Set<string>(rustIds)
-    const rendererSet = new Set<string>(MENU_ACTION_IDS)
-    const missingInRust: string[] = []
-    for (const id of rendererSet) {
-      if (RENDERER_ONLY_IDS.has(id)) continue
-      if (!rustSet.has(id)) missingInRust.push(id)
-    }
-    const missingInRenderer: string[] = []
-    for (const id of rustSet) {
-      if (RUST_ONLY_IDS.has(id)) continue
-      if (!rendererSet.has(id)) missingInRenderer.push(id)
-    }
-    return { missingInRust, missingInRenderer }
+    const ids = await invoke<string[]>("menu_action_ids")
+    return Array.isArray(ids) ? ids : null
   } catch {
-    // Not in Tauri, or IPC layer unavailable — skip silently. The
-    // tauri-provider hook treats `null` as "no parity check ran".
     return null
   }
 }
@@ -291,11 +295,14 @@ export function openLogsAction(router: AppRouterInstance): void {
   router.push("/logs")
 }
 
+/**
+ * File → Quit: end the app. Not the window's close, which follows the person's
+ * close preference and may ask or only hide the window in the tray.
+ */
 export async function quitAction(): Promise<void> {
   log.info("menu action quit")
   try {
-    const { getCurrentWindow } = await import("@tauri-apps/api/window")
-    await getCurrentWindow().close()
+    await resolveCloseRequest("quit")
   } catch (err) {
     log.warn("menu action quit failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -303,33 +310,9 @@ export async function quitAction(): Promise<void> {
   }
 }
 
-/** Most recent sessions, capped at `limit`. Caller is responsible for routing on click. */
-export async function loadRecentSessions(limit = 8): Promise<ChatSession[]> {
-  try {
-    const all = await listSessions()
-    return filterExposedSessions(all, "main-list").slice(0, limit)
-  } catch (err) {
-    log.warn("menu action loadRecentSessions failed", {
-      error: err instanceof Error ? err.message : String(err),
-    })
-    return []
-  }
-}
-
 // --------------------------------------------------------------------------
 // View menu
 // --------------------------------------------------------------------------
-
-export function dispatchKeyChord(key: string, mods: { ctrl?: boolean; shift?: boolean }): void {
-  if (typeof window === "undefined") return
-  window.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      key,
-      ctrlKey: mods.ctrl ?? false,
-      shiftKey: mods.shift ?? false,
-    })
-  )
-}
 
 export function commandPaletteAction(): void {
   log.info("menu action command-palette")

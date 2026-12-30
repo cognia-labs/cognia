@@ -126,7 +126,12 @@ test("the reference follows the table it is given", () => {
         id: "help",
         labelKey: "help.label",
         items: [
-          { kind: "action", command: "about", labelKey: "help.about", shortcut: { label: "f11" } },
+          {
+            kind: "action",
+            command: "about",
+            labelKey: "help.about",
+            shortcut: { label: "cmdOrCtrlN" },
+          },
         ],
       },
     ]).map((r) => r.labelKey)
@@ -138,4 +143,17 @@ test("offers Join by invitation in File, right after New chat", () => {
   const file = APP_MENUS.find((menu) => menu.id === "file")!
   const commands = file.items.flatMap((item) => ("command" in item ? [item.command] : []))
   expect(commands.indexOf("join-invite")).toBe(commands.indexOf("new-chat") + 1)
+})
+
+// The table prints a chord; what answers it must be in the same build.
+test("full screen prints a shortcut something answers", () => {
+  const view = APP_MENUS.find((m) => m.id === "view")!
+  expect(
+    view.items.find((n) => n.kind === "action" && n.command === "toggle-fullscreen")
+  ).toMatchObject({ shortcut: { app: "window.fullscreen.toggle" } })
+})
+
+test("the developer tools row names the native item it depends on", () => {
+  const row = shortcutReferenceRows().find((r) => r.labelKey === "view.toggleDevtools")
+  expect(row?.nativeItem).toBe("toggle-devtools")
 })

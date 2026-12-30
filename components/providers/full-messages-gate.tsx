@@ -16,6 +16,7 @@ import { PageLoading } from "@/components/ui/loading-states"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { APP_TIMING_MEASURES, startTiming } from "@/lib/perf/app-timing"
 import { Button } from "@/components/ui/button"
+import { CloseLabelProvider } from "@/components/shared/close-label"
 
 export const LocaleReadyContext = createContext(true)
 
@@ -115,7 +116,7 @@ export function FullMessagesGate({
       )}
       {bundle && bundle.scope === scope ? (
         <NextIntlClientProvider locale={bundle.locale} messages={messages} timeZone={timeZone}>
-          {children}
+          <CloseLabelProvider>{children}</CloseLabelProvider>
         </NextIntlClientProvider>
       ) : failure === locale ? null : (
         fallback

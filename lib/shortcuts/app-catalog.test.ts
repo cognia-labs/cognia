@@ -166,3 +166,14 @@ it("assigns the modifier-semicolon chord to side chat", () => {
     labelKey: "settings.shortcuts.catalog.chatSidechatToggle",
   })
 })
+
+// macOS has the native menu's own full-screen item and chord; F11 is its Show
+// Desktop.
+describe("full screen", () => {
+  it("binds F11 in the desktop app everywhere but macOS", () => {
+    expect(getAppShortcutDescriptor("window.fullscreen.toggle")).toMatchObject({
+      defaultChord: "f11",
+      when: "platform.tauri && !platform.macos",
+    })
+  })
+})

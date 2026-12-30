@@ -79,19 +79,14 @@ const SKIP_NATIVE: ReadonlySet<MenuActionId> = new Set<MenuActionId>([
 
 export interface UseMenuEventRouterOptions {
   /**
-   * Read by the router when the user picks "Keyboard Shortcuts…" from the
-   * native Help menu. Optional — the in-app Menubar's onSelect path already
-   * surfaces the dialog through its own state.
+   * Open the keyboard-shortcuts reference: the user picked "Keyboard
+   * Shortcuts…" from the native Help menu. Required, because a router without
+   * it swallows that item.
    */
-  onShowKeyboardShortcuts?: () => void
-  /**
-   * Hook for the always-on-top toggle. The Window-menu surface in the title
-   * bar owns the boolean; the router needs to delegate back to it.
-   */
-  onToggleAlwaysOnTop?: () => Promise<void> | void
+  onShowKeyboardShortcuts: () => void
 }
 
-export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): void {
+export function useMenuEventRouter(options: UseMenuEventRouterOptions): void {
   const router = useRouter()
   const { setTheme } = useTheme()
   const tTools = useTranslations("desktop.menu.tools")
@@ -214,7 +209,7 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
             await clearCacheAction()
             break
           case "keyboard-shortcuts":
-            optionsRef.current.onShowKeyboardShortcuts?.()
+            optionsRef.current.onShowKeyboardShortcuts()
             break
           case "documentation":
             await documentationAction()
@@ -241,22 +236,6 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
     }
 
     const subscribe = async () => {
-      // Tray channels are first-party — keep them wired even though they
-      // duplicate menu://open-logs etc.
-      const tray = (async () => {
-        try {
-          const u = await onTauriEvent<unknown>(TAURI_EVENTS.trayOpenLogs, () => {
-            void handleId("open-logs")
-          })
-          if (cancelled) u()
-          else unlisteners.push(u)
-        } catch (err) {
-          log.warn("menu event-router subscribe trayOpenLogs failed", {
-            error: err instanceof Error ? err.message : String(err),
-          })
-        }
-      })()
-
       const menus = MENU_ACTION_IDS.filter((id) => !SKIP_NATIVE.has(id)).map(async (id) => {
         try {
           const u = await onTauriEvent<unknown>(`${TAURI_EVENTS.menuPrefix}${id}`, () => {
@@ -275,7 +254,7 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
         }
       })
 
-      await Promise.all([tray, ...menus])
+      await Promise.all(menus)
     }
 
     void subscribe()

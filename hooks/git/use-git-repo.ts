@@ -1,9 +1,9 @@
 /**
  * useGitRepo — panel-side binding. Sets the active repo path into the store and
- * triggers an initial load. It does NOT own the fs watcher: the always-mounted
- * StatusBar controller (`useGitBranchIndicator`) is the single watcher owner,
+ * triggers an initial load. It does NOT own the fs watcher: the shell's
+ * always-mounted follower (`useGitRepoFollower`) is the single watcher owner,
  * which avoids an unmount race where closing the panel would stop a watcher the
- * StatusBar still needs. Refresh also runs after every mutation (see
+ * status bar still needs. Refresh also runs after every mutation (see
  * `useGitActions`), so panel freshness never depends on the watcher event.
  */
 

@@ -44,6 +44,26 @@ describe("app-runtime", () => {
     expect(getAppRegistration("a")).toBe(second)
   })
 
+  // The compact shell mounts a palette of its own over the desktop one. When a
+  // wider window took it away the chord was left with nobody behind it.
+  it("gives the shortcut back to the handler underneath when the live one unmounts", () => {
+    const outer = reg("a")
+    registerAppShortcut(outer)
+    const disposeInner = registerAppShortcut(reg("a"))
+    disposeInner()
+    expect(getAppRegistration("a")).toBe(outer)
+    expect(listAppRegistrations()).toEqual([outer])
+  })
+
+  it("a handler unmounted from under the live one does not come back", () => {
+    const disposeOuter = registerAppShortcut(reg("a"))
+    const disposeInner = registerAppShortcut(reg("a"))
+    disposeOuter()
+    disposeInner()
+    expect(getAppRegistration("a")).toBeUndefined()
+    expect(listAppRegistrations()).toEqual([])
+  })
+
   describe("matchingAppShortcuts", () => {
     const accepted: Record<string, string[]> = {
       a: ["ctrl+k"],

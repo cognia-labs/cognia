@@ -13,6 +13,7 @@ import {
   subscribeToPluginI18n,
 } from "@/lib/i18n/plugin-i18n-registry"
 import { resolveFormattingTimeZone } from "@/lib/profile/timezone"
+import { CloseLabelProvider } from "@/components/shared/close-label"
 import { FullMessagesGate, LocaleReadyContext } from "./full-messages-gate"
 
 let cachedInflatedVersion = -1
@@ -75,7 +76,9 @@ export function LocaleGate({ children }: { children: React.ReactNode }) {
   )
   return (
     <NextIntlClientProvider locale={locale} messages={messages} timeZone={timeZone}>
-      <LocaleReadyContext.Provider value={ready}>{children}</LocaleReadyContext.Provider>
+      <LocaleReadyContext.Provider value={ready}>
+        <CloseLabelProvider>{children}</CloseLabelProvider>
+      </LocaleReadyContext.Provider>
     </NextIntlClientProvider>
   )
 }

@@ -2,7 +2,6 @@
  * @jest-environment jsdom
  */
 
-import type { ReactNode } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
@@ -16,13 +15,12 @@ import { GoMenuItems } from "./go-menu-items"
 
 // A plain-DOM kit: the component only decides what is offered and in which
 // order, so the Radix primitives are not what is under test here.
-const TEST_KIT: Pick<MenuKit, "Item" | "Label" | "Separator"> = {
+const TEST_KIT: Pick<MenuKit, "Item" | "Separator"> = {
   Item: ({ children, onSelect, "data-testid": testId }) => (
     <div role="menuitem" data-testid={testId} onClick={() => onSelect?.(new Event("select"))}>
       {children}
     </div>
   ),
-  Label: ({ children }: { children?: ReactNode }) => <div data-testid="kit-label">{children}</div>,
   Separator: () => <hr data-testid="kit-separator" />,
 }
 
@@ -83,14 +81,8 @@ describe("GoMenuItems", () => {
     expect(handlerFor).toHaveBeenCalledTimes(GO_MENU_IDS.length)
   })
 
-  it("leads with the Go label only when asked, and namespaces test ids by surface", () => {
-    renderItems({ surface: "dropdown", withLabel: true })
-    expect(screen.getByTestId("kit-label")).toHaveTextContent("desktop.menu.go.label")
+  it("namespaces test ids by surface", () => {
+    renderItems({ surface: "dropdown" })
     expect(screen.getByTestId("go-menu-dropdown-go-inbox")).toBeInTheDocument()
-  })
-
-  it("omits the label by default", () => {
-    renderItems()
-    expect(screen.queryByTestId("kit-label")).toBeNull()
   })
 })

@@ -18,7 +18,6 @@ describe("lib/tauri/events", () => {
         trayNewChat: "tray://new-chat",
         traySettings: "tray://settings",
         trayOpenLogs: "tray://open-logs",
-        menuOpenLogs: "menu://open-logs",
         menuPrefix: "menu://",
         cliMatches: "cli://matches",
         cliSecondInstance: "cli://second-instance",

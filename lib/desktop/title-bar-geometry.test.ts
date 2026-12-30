@@ -21,6 +21,7 @@ test("reserves nothing while no column header projects", () => {
   expect(computeTitleBarGeometry({ ...base, dockPx: 400 })).toEqual({
     startOutletPx: 0,
     endOutletPx: 0,
+    centrePx: 1600 - 8 - 32 - 200,
   })
 })
 
@@ -93,4 +94,34 @@ test("an unmeasured bar shaves nothing off the columns", () => {
   expect(
     computeTitleBarGeometry({ ...base, barPx: 0, dockPx: 900, projectedEnd: true }).endOutletPx
   ).toBe(700)
+})
+
+// The centre is what the menubar's fold is decided on, so it is the room there
+// really is, before an outlet lends some of its column back.
+test("reports the centre left beside both columns", () => {
+  const { centrePx } = computeTitleBarGeometry({
+    ...base,
+    dockPx: 480,
+    projectedStart: true,
+    projectedEnd: true,
+  })
+  expect(centrePx).toBe(1600 - (56 + 280) - 480)
+  expect(computeTitleBarGeometry({ ...base, barPx: 0 }).centrePx).toBeNull()
+})
+
+test("the branch chip follows chrome that already covers its column", () => {
+  const covered = { ...base, leftChromePx: 420, projectedStart: true }
+  // An empty row is not something to keep room for.
+  expect(computeTitleBarGeometry(covered).startOutletPx).toBe(0)
+  expect(computeTitleBarGeometry({ ...covered, startContentPx: 144 }).startOutletPx).toBe(144)
+})
+
+test("a starved centre does not squeeze the branch chip out", () => {
+  const { startOutletPx } = computeTitleBarGeometry({
+    ...base,
+    barPx: 700,
+    projectedStart: true,
+    startContentPx: 144,
+  })
+  expect(startOutletPx).toBe(144)
 })

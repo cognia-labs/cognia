@@ -9,6 +9,11 @@
  * Chat headers already show the conversation title. Their compact variant
  * retains search and run indicators without repeating that title in a pill.
  *
+ * The full pill takes the room the bar has for it and no more: it shrinks with
+ * its container (`title-bar-command-center`), giving up the key hint first and
+ * the title last, down to the icon. A fixed minimum here pushed it under the
+ * buttons beside it on a small window, and a click on its end hit one of them.
+ *
  * It used to be a private component inside `title-bar.tsx`. It moved out when
  * the bar became customizable — `title-bar-zone.tsx` mounts segments by id, so
  * every segment has to be importable.
@@ -79,12 +84,12 @@ export function TitleBarSearchPill({
       data-compact={compact || undefined}
       aria-label={placeholder}
       aria-keyshortcuts={kbdAria}
-      title={compact ? (kbdHint ? `${placeholder} (${kbdHint})` : placeholder) : undefined}
+      title={kbdHint ? `${placeholder} (${kbdHint})` : placeholder}
       className={cn(
         "group flex items-center gap-2 rounded-md text-xs",
         compact
           ? "h-7 min-w-7 shrink-0 justify-center px-1.5"
-          : "h-6 min-w-[180px] max-w-[480px] flex-1 border border-border bg-background/60 px-2",
+          : "h-6 min-w-0 max-w-[480px] flex-1 overflow-hidden border border-border bg-background/60 px-2",
         "text-muted-foreground transition-colors hover:bg-background hover:text-foreground",
         className
       )}
@@ -99,7 +104,10 @@ export function TitleBarSearchPill({
         <SearchIcon aria-hidden className="size-3 shrink-0" />
       )}
       {!compact && (
-        <span className="truncate font-medium tracking-tight" data-testid="title-bar-title">
+        <span
+          className="hidden min-w-0 truncate font-medium tracking-tight @min-[5rem]/title-search:inline"
+          data-testid="title-bar-title"
+        >
           {title}
         </span>
       )}
@@ -116,7 +124,10 @@ export function TitleBarSearchPill({
       {!compact && kbdHint && (
         <span
           aria-hidden
-          className={cn("hidden text-[10px] opacity-60 sm:inline", !showCount && "ml-auto")}
+          className={cn(
+            "hidden shrink-0 text-[10px] opacity-60 @min-[11rem]/title-search:inline",
+            !showCount && "ml-auto"
+          )}
         >
           {kbdHint}
         </span>

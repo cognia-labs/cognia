@@ -18,14 +18,18 @@ const settingsRef = {
   loaded: true,
   webviewZoom: 1.0 as number | undefined,
 }
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: unknown) => unknown) =>
-    selector({
-      loaded: settingsRef.loaded,
-      settings: { webviewZoom: settingsRef.webviewZoom },
-      save,
+jest.mock("@/stores/settings", () => {
+  const state = () => ({
+    loaded: settingsRef.loaded,
+    settings: { webviewZoom: settingsRef.webviewZoom },
+    save,
+  })
+  return {
+    useSettingsStore: Object.assign((selector: (s: unknown) => unknown) => selector(state()), {
+      getState: state,
     }),
-}))
+  }
+})
 
 const logWarn = jest.fn()
 jest.mock("@cognia/logging", () => ({
@@ -56,6 +60,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
 import { ZoomShortcuts } from "./zoom-shortcuts"
 import { AppShortcutDispatcher } from "@/components/providers/app-shortcut-dispatcher"
 import { DEFAULT_ZOOM, ZOOM_STEP } from "@/lib/tauri/webview-zoom"
+import { __resetZoomControlForTesting } from "@/lib/desktop/zoom-control"
 import { __resetAppRuntimeForTesting } from "@/lib/shortcuts/app-runtime"
 import { __resetAppKeybindingStoreForTesting } from "@/stores/shortcuts/app-keybinding-store"
 import {
@@ -81,6 +86,7 @@ beforeEach(() => {
   logWarn.mockReset()
   settingsRef.loaded = true
   settingsRef.webviewZoom = DEFAULT_ZOOM
+  __resetZoomControlForTesting()
   __resetAppRuntimeForTesting()
   __resetAppKeybindingStoreForTesting()
   __resetContextKeysForTesting()

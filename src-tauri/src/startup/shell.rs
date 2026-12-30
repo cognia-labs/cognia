@@ -81,8 +81,8 @@ pub(crate) fn menu_and_tray(app: &App) {
 /// keeps living in the system tray; `Ask` intercepts the close and asks the
 /// frontend to show the exit-confirmation dialog. Always-on host mode
 /// (ADR-0224) forces `Tray`. The tray menu's "Quit"
-/// always exits cleanly regardless, since it routes through
-/// PredefinedMenuItem.
+/// and the File menu's always exit cleanly regardless, since neither goes
+/// through the window's close.
 #[cfg(desktop)]
 pub(crate) fn main_window(app: &App) {
     use crate::webview_watchdog;

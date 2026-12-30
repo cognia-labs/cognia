@@ -22,6 +22,13 @@ import type { SidebarSide } from "@cognia/plugin-contract/types/shell/sidebar"
  */
 export const TITLE_BAR_MIN_CENTRE_RATIO = 0.5
 
+/**
+ * What the start outlet keeps for the branch chip it carries, at the base font
+ * size, when the chrome ahead of it already covers the conversation rail: the
+ * chip then follows the menus instead of being squeezed out by them.
+ */
+export const START_OUTLET_CONTENT_PX = 144
+
 export interface TitleBarGeometryInput {
   /** The bar's measured width; 0 = not measured yet. */
   barPx: number
@@ -40,11 +47,18 @@ export interface TitleBarGeometryInput {
   dockPx: number
   projectedStart: boolean
   projectedEnd: boolean
+  /** What the start outlet's content needs; 0 when it projects an empty row. */
+  startContentPx?: number
 }
 
 export interface TitleBarGeometry {
   startOutletPx: number
   endOutletPx: number
+  /**
+   * What is left for the centre while both outlets track their columns, before
+   * they give any of it back. `null` = not measured yet.
+   */
+  centrePx: number | null
 }
 
 export function computeTitleBarGeometry(input: TitleBarGeometryInput): TitleBarGeometry {
@@ -59,6 +73,7 @@ export function computeTitleBarGeometry(input: TitleBarGeometryInput): TitleBarG
     dockPx,
     projectedStart,
     projectedEnd,
+    startContentPx = 0,
   } = input
 
   // The nav rail is the outermost column on `sidebarSide`, so the conversation
@@ -71,7 +86,7 @@ export function computeTitleBarGeometry(input: TitleBarGeometryInput): TitleBarG
   const sidebarRightPx = sidebarSide === "right" && !projectedStart ? sidebarPx : 0
 
   const columnStartPx = projectedStart
-    ? Math.max(0, railLeftPx + sidebarPx - paddingLeftPx - leftChromePx)
+    ? Math.max(startContentPx, railLeftPx + sidebarPx - paddingLeftPx - leftChromePx, 0)
     : 0
   const columnEndPx = projectedEnd
     ? Math.max(0, railRightPx + sidebarRightPx + dockPx - rightChromePx)
@@ -84,7 +99,7 @@ export function computeTitleBarGeometry(input: TitleBarGeometryInput): TitleBarG
   // So the centre keeps a floor, and what it borrows comes off the outlets —
   // the end one first (its content is right-aligned against the trailing
   // chrome, so shrinking it only removes empty space), then the start one.
-  if (barPx <= 0) return { startOutletPx: columnStartPx, endOutletPx: columnEndPx }
+  if (barPx <= 0) return { startOutletPx: columnStartPx, endOutletPx: columnEndPx, centrePx: null }
 
   const centreFloorPx = Math.round(barPx * TITLE_BAR_MIN_CENTRE_RATIO)
   const centrePx =
@@ -92,6 +107,10 @@ export function computeTitleBarGeometry(input: TitleBarGeometryInput): TitleBarG
   const deficitPx = Math.max(0, centreFloorPx - centrePx)
   return {
     endOutletPx: Math.max(0, columnEndPx - deficitPx),
-    startOutletPx: Math.max(0, columnStartPx - Math.max(0, deficitPx - columnEndPx)),
+    startOutletPx: Math.max(
+      projectedStart ? startContentPx : 0,
+      columnStartPx - Math.max(0, deficitPx - columnEndPx)
+    ),
+    centrePx,
   }
 }

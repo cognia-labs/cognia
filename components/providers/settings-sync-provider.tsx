@@ -8,7 +8,8 @@ import { isEffectiveSnooze } from "@/lib/appearance/auto-mode"
 import { writeAccountTheme } from "@/lib/appearance/lock-screen-preferences"
 import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
 import type { AppFontScale, AppTheme } from "@cognia/agent-config-types"
-import { applyZoom, DEFAULT_ZOOM } from "@/lib/tauri/webview-zoom"
+import { followSavedZoom } from "@/lib/desktop/zoom-control"
+import { DEFAULT_ZOOM } from "@/lib/tauri/webview-zoom"
 import { getWindowRole } from "@/lib/platform/window-role"
 
 const FONT_SIZE_PX: Record<AppFontScale, number> = {
@@ -116,7 +117,7 @@ export function SettingsSyncProvider({ children }: { children: React.ReactNode }
     // error, so restrict the zoom sync to the main/web context.
     if (ownsWindowTheme && lastZoom.current !== webviewZoom) {
       lastZoom.current = webviewZoom
-      void applyZoom(webviewZoom)
+      void followSavedZoom(webviewZoom)
     }
   }, [
     ready,

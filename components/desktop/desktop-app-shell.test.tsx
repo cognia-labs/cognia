@@ -95,7 +95,16 @@ jest.mock("@/components/onboarding/finish-setup-bar", () => ({
   FinishSetupBar: () => <div data-testid="finish-setup-bar-stub" />,
 }))
 jest.mock("@/components/desktop/title-bar", () => ({
-  TitleBar: () => <div data-testid="title-bar" />,
+  TitleBar: ({ onShowShortcuts }: { onShowShortcuts: () => void }) => (
+    <div data-testid="title-bar" onClick={onShowShortcuts} />
+  ),
+}))
+jest.mock("@/components/desktop/keyboard-shortcuts-dialog", () => ({
+  KeyboardShortcutsDialog: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="keyboard-shortcuts-dialog" /> : null,
+}))
+jest.mock("@/components/source-control/git-repo-follower", () => ({
+  GitRepoFollower: () => <div data-testid="git-repo-follower" />,
 }))
 jest.mock("@/components/shell/use-bar-layout", () => ({
   useBarLayout: () => ({ resolved: { zones: { start: [], center: [], end: [] } } }),
@@ -137,6 +146,10 @@ jest.mock("@/components/shell/guild-rail", () => ({
 jest.mock("@/hooks/desktop/use-menu-event-router", () => ({
   useMenuEventRouter: jest.fn(),
 }))
+const useNativeMenuLabels = jest.fn()
+jest.mock("@/hooks/desktop/use-native-menu-labels", () => ({
+  useNativeMenuLabels: () => useNativeMenuLabels(),
+}))
 jest.mock("@/components/ui/loading-states", () => ({
   PageLoading: ({ variant, allowReload }: { variant?: string; allowReload?: boolean }) => (
     <div data-testid="page-loading" data-variant={variant} data-allow-reload={allowReload} />
@@ -161,13 +174,16 @@ jest.mock("@/stores/settings/settings-store", () => ({
 }))
 
 const toggleSidebarAction = jest.fn()
+const toggleFullscreenAction = jest.fn()
 jest.mock("@/lib/desktop/menu-actions", () => ({
+  toggleFullscreenAction: () => toggleFullscreenAction(),
   toggleSidebarAction: () => toggleSidebarAction(),
 }))
 
 jest.mock("@/lib/desktop/sidebar-edge-transition", () => ({
   runSidebarGesture: jest.fn((apply: () => void) => apply()),
 }))
+import { useMenuEventRouter } from "@/hooks/desktop/use-menu-event-router"
 import { runSidebarGesture as runSidebarTransition } from "@/lib/desktop/sidebar-edge-transition"
 import { runSidebarGesture } from "@/stores/ui/sidebar-gesture"
 import { getAppRegistration, __resetAppRuntimeForTesting } from "@/lib/shortcuts/app-runtime"
@@ -188,6 +204,7 @@ beforeEach(() => {
   uiStateRef.webTitleBarEnabled = false
   settingsStateRef.settings = undefined
   toggleSidebarAction.mockReset()
+  toggleFullscreenAction.mockReset()
   __resetAppRuntimeForTesting()
 })
 
@@ -643,5 +660,78 @@ describe("navigation rail placement", () => {
     renderShell()
     const rail = screen.getByTestId("guild-rail-stub")
     expect(rail.parentElement?.[position]).toBe(rail)
+  })
+})
+
+describe("keyboard shortcuts reference", () => {
+  const renderShell = () => {
+    platformValue = "tauri"
+    render(
+      <DesktopAppShell>
+        <div />
+      </DesktopAppShell>
+    )
+  }
+
+  test("opens from the in-window menu", () => {
+    renderShell()
+    expect(screen.queryByTestId("keyboard-shortcuts-dialog")).toBeNull()
+    fireEvent.click(screen.getByTestId("title-bar"))
+    expect(screen.getByTestId("keyboard-shortcuts-dialog")).toBeInTheDocument()
+  })
+
+  // The native menu's item reached the router and stopped there: nobody had
+  // given it anything to open.
+  test("opens from the native menu", () => {
+    renderShell()
+    const { onShowKeyboardShortcuts } = jest.mocked(useMenuEventRouter).mock.lastCall![0]
+    act(() => onShowKeyboardShortcuts())
+    expect(screen.getByTestId("keyboard-shortcuts-dialog")).toBeInTheDocument()
+  })
+})
+
+test("keeps the native menu in the app's language", () => {
+  platformValue = "tauri"
+  render(
+    <DesktopAppShell>
+      <div />
+    </DesktopAppShell>
+  )
+  expect(useNativeMenuLabels).toHaveBeenCalled()
+})
+
+test("answers the full-screen shortcut the View menu prints", () => {
+  platformValue = "tauri"
+  render(
+    <DesktopAppShell>
+      <div />
+    </DesktopAppShell>
+  )
+  getAppRegistration("window.fullscreen.toggle")?.handler(new KeyboardEvent("keydown"))
+  expect(toggleFullscreenAction).toHaveBeenCalledTimes(1)
+})
+
+// Source Control's repository followed the conversation only while the status
+// bar's branch chip was on screen.
+describe("the Git repository follower", () => {
+  test("runs with the status bar hidden", () => {
+    platformValue = "tauri"
+    uiStateRef.statusBarCollapsed = true
+    render(
+      <DesktopAppShell>
+        <div />
+      </DesktopAppShell>
+    )
+    expect(screen.getByTestId("git-repo-follower")).toBeInTheDocument()
+  })
+
+  test("is not part of the compact shell", () => {
+    jest.mocked(useIsMobile).mockReturnValue(true)
+    render(
+      <DesktopAppShell>
+        <div />
+      </DesktopAppShell>
+    )
+    expect(screen.queryByTestId("git-repo-follower")).toBeNull()
   })
 })

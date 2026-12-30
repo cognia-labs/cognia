@@ -1,8 +1,8 @@
 /**
  * The in-window application menu, as data.
  *
- * The Windows / Linux title bar draws these menus twice — as a Menubar on a
- * wide window and as one long hamburger dropdown on a narrow one — and the
+ * The Windows / Linux title bar draws these menus twice — as a Menubar where it
+ * fits and as one hamburger with a submenu each where it does not — and the
  * keyboard-shortcuts dialog lists their key hints. All three used to be
  * hand-written JSX that had already drifted apart (separators, items, hints).
  * Now `components/desktop/title-bar-app-menu.tsx` renders this one table
@@ -88,7 +88,7 @@ export type AppMenuCommand =
  * accelerator that actually serves the desktop.
  *
  * `label` is a key under `desktop.menu.shortcut.*` for a chord owned by the
- * native menu accelerator or a fixed listener (⌘N, F11, …).
+ * native menu accelerator or a fixed listener (⌘N, …).
  */
 export type AppMenuShortcut = { app: string } | { label: string }
 
@@ -247,7 +247,7 @@ export const APP_MENUS: readonly AppMenuSpec[] = [
         kind: "action",
         command: "toggle-fullscreen",
         labelKey: "view.toggleFullscreen",
-        shortcut: { label: "f11" },
+        shortcut: { app: "window.fullscreen.toggle" },
       },
       SEPARATOR,
       { kind: "action", command: "zoom-in", labelKey: "view.zoomIn", shortcut: { app: "zoom.in" } },
@@ -334,6 +334,11 @@ export interface ShortcutReferenceRow {
   /** Key under `desktop.menu.*`. */
   labelKey: string
   shortcut: AppMenuShortcut
+  /**
+   * The native menu item that answers the chord, for one this build of the app
+   * may not have (`menu_action_ids`). The row is listed only when it does.
+   */
+  nativeItem?: string
 }
 
 /**
@@ -342,7 +347,11 @@ export interface ShortcutReferenceRow {
  */
 const UNLISTED_SHORTCUT_ROWS: readonly ShortcutReferenceRow[] = [
   { labelKey: "view.toggleSidechat", shortcut: { app: "chat.sidechat.toggle" } },
-  { labelKey: "view.toggleDevtools", shortcut: { label: "cmdOrCtrlAltI" } },
+  {
+    labelKey: "view.toggleDevtools",
+    shortcut: { label: "cmdOrCtrlAltI" },
+    nativeItem: "toggle-devtools",
+  },
 ]
 
 /**

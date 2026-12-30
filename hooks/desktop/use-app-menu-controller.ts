@@ -14,7 +14,8 @@
  * the Go destinations, the Tools menu), and keep their title-bar log lines.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useMemo } from "react"
+import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { useRouter } from "next/navigation"
@@ -27,6 +28,7 @@ import type { GoMenuId } from "@/lib/desktop/go-menu"
 import {
   automationKillSwitchAction,
   clearCacheAction,
+  documentationAction,
   goAction,
   manageConnectorsAction,
   manageMcpServerAction,
@@ -36,6 +38,7 @@ import {
   joinInviteAction,
   newWorkflowAction,
   pluginDevtoolsAction,
+  quitAction,
   restartSidecarAction,
   setLanguageAction,
   setThemeAction,
@@ -43,16 +46,14 @@ import {
   toggleReduceMotionAction,
   toggleStatusBarAction,
 } from "@/lib/desktop/menu-actions"
-import { DOCS_URL } from "@/lib/constants/external-urls"
+import { stepZoom } from "@/lib/desktop/zoom-control"
 import { resolveReduceMotion } from "@/lib/appearance/reduced-motion"
-import { filterExposedSessions } from "@/lib/chat/session-exposure"
-import { listSessions } from "@/lib/db/sessions"
+import { CHAT_ROUTE, focusSessionInItsWorkspace } from "@/lib/chat/focus-session"
+import { listRecentSessions } from "@/lib/chat/recent-sessions"
 import { requestCommandPalette } from "@/lib/shell/command-palette-request"
 import { getAppRegistration } from "@/lib/shortcuts/app-runtime"
-import { applyZoom, clampZoom, DEFAULT_ZOOM, ZOOM_STEP } from "@/lib/tauri/webview-zoom"
 import { spawnDefaultTerminal } from "@/lib/terminal/spawn-default"
 import { openFolderAsWorkspace } from "@/lib/workspace/open-folder"
-import { useChatStore } from "@/stores/chat/chat-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useTerminalStore } from "@/stores/terminal/terminal-store"
@@ -60,11 +61,12 @@ import { useUIStore } from "@/stores/ui/ui-store"
 
 const log = loggers.ui
 
-/** A recent conversation, as the File menu and the command-centre caret list it. */
+/** A recent conversation, as the File menu lists it. */
 export interface RecentSessionEntry {
   id: string
   title: string
-  characterId?: string
+  /** Its workspace's name, when that is not the one open now. */
+  workspace?: string
 }
 
 /** Per-command state the renderer reads. */
@@ -85,30 +87,35 @@ export interface AppMenuController {
 }
 
 /**
- * The most recent conversations, refreshed whenever the active one changes so
- * a new conversation is listed the next time the menu opens. Not
- * Tauri-gated: the command-centre caret lists them in the web shell too.
+ * The most recent conversations of every workspace, live: a rename, an archive
+ * or a deletion shows the next time the menu opens, whichever conversation it
+ * was made on. One from another workspace names it, because picking it switches
+ * to that workspace.
  */
 export function useRecentSessions(limit = 8): RecentSessionEntry[] {
-  const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const [recent, setRecent] = useState<RecentSessionEntry[]>([])
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const rows = await listSessions()
-        if (!cancelled) setRecent(filterExposedSessions(rows, "global-search").slice(0, limit))
-      } catch (err) {
+  const sessions = useLiveQuery(
+    () =>
+      listRecentSessions(limit).catch((err: unknown) => {
         log.warn("title-bar load recent-sessions failed", {
           error: err instanceof Error ? err.message : String(err),
         })
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [activeSessionId, limit])
-  return recent
+        return []
+      }),
+    [limit]
+  )
+  const activeProjectId = useProjectStore((s) => s.activeProjectId)
+  const projects = useProjectStore((s) => s.projects)
+  return useMemo(
+    () =>
+      (sessions ?? []).map(({ id, title, projectId }) => {
+        const workspace =
+          projectId && projectId !== activeProjectId
+            ? projects.find((project) => project.id === projectId)?.name
+            : undefined
+        return { id, title, ...(workspace ? { workspace } : {}) }
+      }),
+    [sessions, activeProjectId, projects]
+  )
 }
 
 /** Whether Terminal → AI Shell has a non-serial terminal to act on in this project. */
@@ -142,13 +149,11 @@ export function useAppMenuController({
   const { theme: rawTheme, setTheme } = useTheme()
 
   const toggleSidebar = useUIStore((s) => s.toggleSidebar)
-  const setSelectedGuild = useUIStore((s) => s.setSelectedGuild)
   const openFind = useUIStore((s) => s.openFind)
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed)
   const guildRailCollapsed = useUIStore((s) => s.guildRailCollapsed)
   const statusBarCollapsed = useUIStore((s) => s.statusBarCollapsed)
 
-  const persistedZoom = useSettingsStore((s) => s.settings?.webviewZoom)
   const persistedLanguage = useSettingsStore((s) => s.settings?.language)
   const persistedMotion = useSettingsStore((s) => s.settings?.motion)
   const persistedReduceMotion = useSettingsStore((s) => resolveReduceMotion(s.settings))
@@ -164,16 +169,17 @@ export function useAppMenuController({
   const theme = (rawTheme ?? "system") as "light" | "dark" | "system"
   const language = persistedLanguage ?? "en"
   const reduceMotion = persistedReduceMotion ?? false
-  const zoom = clampZoom(persistedZoom ?? DEFAULT_ZOOM)
 
   const openRecentSession = useCallback(
     (sessionId: string) => {
       log.info("title-bar menu open-recent-session", { sessionId })
-      useChatStore.getState().setActiveSession(sessionId)
-      setSelectedGuild({ kind: "dm" })
-      router.push("/")
+      // Into its own workspace and team; `false` when its workspace can not be
+      // opened, which has been said by then and leaves nothing to go to.
+      void focusSessionInItsWorkspace(sessionId).then((opened) => {
+        if (opened) router.push(CHAT_ROUTE)
+      })
     },
-    [router, setSelectedGuild]
+    [router]
   )
 
   const go = useCallback((id: GoMenuId) => goAction(router, id), [router])
@@ -190,18 +196,6 @@ export function useAppMenuController({
         } catch (err) {
           log.warn("title-bar edit failed", {
             cmd,
-            error: err instanceof Error ? err.message : String(err),
-          })
-        }
-      }
-      const zoomTo = async (kind: "in" | "out" | "reset") => {
-        const target =
-          kind === "reset" ? DEFAULT_ZOOM : kind === "in" ? zoom + ZOOM_STEP : zoom - ZOOM_STEP
-        const next = await applyZoom(target)
-        try {
-          await saveSettings({ webviewZoom: next })
-        } catch (err) {
-          log.warn("title-bar zoom persist failed", {
             error: err instanceof Error ? err.message : String(err),
           })
         }
@@ -257,7 +251,9 @@ export function useAppMenuController({
           router.push("/logs")
           return
         case "quit":
-          void win.close()
+          // The app, not this window: closing follows the person's close
+          // preference and may only hide it in the tray.
+          void quitAction()
           return
         // ---- Edit
         case "undo":
@@ -304,13 +300,13 @@ export function useAppMenuController({
           void win.toggleFullscreen()
           return
         case "zoom-in":
-          void zoomTo("in")
+          void stepZoom("in")
           return
         case "zoom-out":
-          void zoomTo("out")
+          void stepZoom("out")
           return
         case "zoom-reset":
-          void zoomTo("reset")
+          void stepZoom("reset")
           return
         // ---- Tools
         case "automation-kill-switch":
@@ -370,15 +366,7 @@ export function useAppMenuController({
           onShowShortcuts()
           return
         case "documentation":
-          log.info("title-bar menu documentation")
-          void (async () => {
-            try {
-              const { openExternal } = await import("@/lib/tauri/opener")
-              await openExternal(DOCS_URL)
-            } catch (err) {
-              log.error("title-bar documentation failed", err)
-            }
-          })()
+          void documentationAction()
           return
         case "about":
           log.info("title-bar menu about")
@@ -399,7 +387,6 @@ export function useAppMenuController({
       toggleSidebar,
       toggleTerminalPanel,
       win,
-      zoom,
     ]
   )
 

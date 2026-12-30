@@ -6,6 +6,7 @@ import { startupMessages } from "@/i18n/messages"
 import { useAppLocaleState } from "@/hooks/ui/use-app-locale"
 import { useSettingsStore } from "@/stores/settings"
 import { resolveFormattingTimeZone } from "@/lib/profile/timezone"
+import { CloseLabelProvider } from "@/components/shared/close-label"
 import { LocaleReadyContext } from "./full-messages-gate"
 
 export const LIGHTWEIGHT_LOCALE_PREF = "appearance.locale"
@@ -21,7 +22,9 @@ export function LightweightLocaleGate({ children }: { children: React.ReactNode 
   )
   return (
     <NextIntlClientProvider locale={locale} messages={startupMessages[locale]} timeZone={timeZone}>
-      <LocaleReadyContext.Provider value={ready && loaded}>{children}</LocaleReadyContext.Provider>
+      <LocaleReadyContext.Provider value={ready && loaded}>
+        <CloseLabelProvider>{children}</CloseLabelProvider>
+      </LocaleReadyContext.Provider>
     </NextIntlClientProvider>
   )
 }

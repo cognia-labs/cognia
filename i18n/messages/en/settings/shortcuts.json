@@ -66,6 +66,7 @@
     "workbenchQuickSwitch": "Workbench: quick switch panel",
     "sessionSummaryToggle": "Conversation: toggle task summary",
     "workflowCommandPaletteToggle": "Workflow editor: command palette",
+    "windowFullscreenToggle": "Toggle full screen",
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "zoomReset": "Reset zoom",

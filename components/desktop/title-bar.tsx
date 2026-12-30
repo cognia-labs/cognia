@@ -11,30 +11,42 @@ import { useEdgePanelTransition } from "@/hooks/shell/use-edge-panel-transition"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { DEFAULT_SIDEBAR_SIDE } from "@cognia/plugin-contract/types/shell/sidebar"
-import { computeTitleBarGeometry } from "@/lib/desktop/title-bar-geometry"
-import { menubarFolds, navigationFolds } from "@/lib/desktop/title-bar-density"
+import {
+  computeTitleBarGeometry,
+  START_OUTLET_CONTENT_PX,
+  type TitleBarGeometryInput,
+} from "@/lib/desktop/title-bar-geometry"
+import {
+  menubarFolds,
+  navigationFolds,
+  TITLE_BAR_BASE_REM_PX,
+} from "@/lib/desktop/title-bar-density"
 import { cn } from "@/lib/utils"
 import { useSettingsStore } from "@/stores/settings"
 import { MaximizeIcon, MinimizeIcon, MinusIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { usePathname } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { TitleBarZone, type TitleBarItemContext } from "@/components/desktop/title-bar-zone"
-import { TitleBarAppMenu } from "@/components/desktop/title-bar-app-menu"
+import { TitleBarAppMenu, TitleBarMenubarRuler } from "@/components/desktop/title-bar-app-menu"
 import { TitleBarSystemMenu } from "@/components/desktop/title-bar-system-menu"
-import { KeyboardShortcutsDialog } from "@/components/desktop/keyboard-shortcuts-dialog"
+import { NavHistoryRecorder } from "@/components/desktop/nav-history-recorder"
 import { useNativeFullscreen } from "@/components/desktop/window-controls"
 import { ShellLayoutDialog } from "@/components/shell/shell-layout-dialog"
 import { useBarLayout } from "@/components/shell/use-bar-layout"
-import { recordNavigation } from "@/hooks/desktop/use-nav-history"
 import { useTitleBarWindow } from "@/hooks/desktop/use-title-bar-window"
 import { useTitleBarTier } from "@/hooks/desktop/use-title-bar-tier"
+import { useWorkspaceBranchVisible } from "@/hooks/git/use-workspace-branch-visible"
 import { useAppMenuController, useRecentSessions } from "@/hooks/desktop/use-app-menu-controller"
 
-/** Ignore pointer gestures that land on real controls rather than the bare drag region. */
+/** `gap-1` between the leading items and the application menu, at the base font size. */
+const LEFT_CHROME_GAP_PX = 4
+
+/** Whether a pointer event landed on something that has its own use for it. */
 function onControl(target: EventTarget): boolean {
-  return !!(target as HTMLElement).closest("button, [role='menuitem'], [data-radix-menu-content]")
+  return !!(target as HTMLElement).closest(
+    "a, button, input, select, textarea, [contenteditable='true'], [role='button'], [role='tab'], [role='menuitem'], [data-radix-menu-content]"
+  )
 }
 
 /**
@@ -58,28 +70,37 @@ function onControl(target: EventTarget): boolean {
  * - the right-click menu — `title-bar-system-menu.tsx`;
  * - where the projected column headers sit — `lib/desktop/title-bar-geometry.ts`.
  *
- * Right-clicking the drag region opens the system menu; on Windows / Linux
- * double-clicking it toggles maximize.
+ * The whole bar is one drag region (`data-tauri-drag-region="deep"`): Tauri's
+ * script drags the window from anywhere that is not a control and toggles
+ * maximize on a double click, including over the column headers projected into
+ * the outlets. This component must not answer the double click as well — two
+ * toggles leave the window as it was. Right-clicking the same area opens the
+ * system menu.
  */
-export function TitleBar() {
+export function TitleBar({
+  onShowShortcuts,
+}: {
+  /** Open the keyboard-shortcuts reference; the shell owns the dialog. */
+  onShowShortcuts: () => void
+}) {
   const t = useTranslations("desktop.titleBar")
-  const pathname = usePathname()
   const [mounted, setMounted] = useState(false)
   const [systemMenuAt, setSystemMenuAt] = useState<{ x: number; y: number } | null>(null)
   const [customizeOpen, setCustomizeOpen] = useState(false)
-  const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
   const win = useTitleBarWindow()
   const recentSessions = useRecentSessions()
-  const showShortcuts = useCallback(() => setShortcutsOpen(true), [])
-  const menu = useAppMenuController({ window: win, recentSessions, onShowShortcuts: showShortcuts })
+  const menu = useAppMenuController({ window: win, recentSessions, onShowShortcuts })
 
   // Segment order + visibility, per zone. Edited in the customizer, persisted
   // in settings; see `components/shell/use-bar-layout.ts`.
   const { resolved: bar } = useBarLayout("title")
-  // How much of the bar fits — the one input every fold below reads
-  // (`lib/desktop/title-bar-density.ts`).
-  const tier = useTitleBarTier()
+  // How much of the bar fits (`lib/desktop/title-bar-density.ts`). Its contents
+  // are sized in rem, so the widths scale with the root font.
+  const remRef = useRef<HTMLSpanElement | null>(null)
+  const remPx = useElementWidth(remRef)
+  const scale = remPx > 0 ? remPx / TITLE_BAR_BASE_REM_PX : 1
+  const tier = useTitleBarTier(scale)
 
   // ---- Column-header projection (see `components/shell/title-bar-outlets.tsx`)
   //
@@ -132,10 +153,16 @@ export function TitleBar() {
   const sidebarSide = useSettingsStore((s) => s.settings?.sidebarSide ?? DEFAULT_SIDEBAR_SIDE)
   const barRef = useRef<HTMLElement | null>(null)
   const leftChromeRef = useRef<HTMLDivElement | null>(null)
+  const leadingItemsRef = useRef<HTMLDivElement | null>(null)
+  const menubarRulerRef = useRef<HTMLDivElement | null>(null)
   const rightChromeRef = useRef<HTMLDivElement | null>(null)
+  const windowControlsRef = useRef<HTMLDivElement | null>(null)
   const barPx = useElementWidth(barRef)
   const leftChromePx = useElementWidth(leftChromeRef)
-  const rightChromePx = useElementWidth(rightChromeRef)
+  const leadingItemsPx = useElementWidth(leadingItemsRef)
+  const menubarPx = useElementWidth(menubarRulerRef)
+  const rightChromePx = useElementWidth(rightChromeRef) + useElementWidth(windowControlsRef)
+  const branchVisible = useWorkspaceBranchVisible()
   // Beside a projected chat header, navigation folds below the workspace
   // segment's `lg` floor. Chat projection alone never moves it into a menu.
   const navigationFolded = navigationFolds(tier)
@@ -147,11 +174,20 @@ export function TitleBar() {
     setMounted(true)
   }, [])
 
-  // Feed the back/forward history (the title bar is mounted once for the whole
-  // desktop shell, so this observes every route change).
+  // The system menu, from the DOM rather than through a React prop: the column
+  // headers are portalled into this bar, so their events reach React ancestors
+  // elsewhere and never this component. On `window`, which is past React's own
+  // root listener, so a header that opens its own menu has already said so.
   useEffect(() => {
-    recordNavigation(pathname)
-  }, [pathname])
+    const onContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented || !(event.target instanceof Element)) return
+      if (!barRef.current?.contains(event.target) || onControl(event.target)) return
+      event.preventDefault()
+      setSystemMenuAt({ x: event.clientX, y: event.clientY })
+    }
+    window.addEventListener("contextmenu", onContextMenu)
+    return () => window.removeEventListener("contextmenu", onContextMenu)
+  }, [])
 
   // macOS hides the traffic lights in native fullscreen, so the leading
   // reserve below has to go with them — kept, it was an 88px blank in front of
@@ -174,9 +210,9 @@ export function TitleBar() {
   // Room for the overlay traffic lights — none while they are hidden in
   // fullscreen. Must match the header's `pl-22` / `pl-2` below.
   const reserveTrafficLights = isMac && !macFullscreen
-  const { startOutletPx, endOutletPx } = computeTitleBarGeometry({
+  const geometry: TitleBarGeometryInput = {
     barPx,
-    paddingLeftPx: reserveTrafficLights ? 88 : 8,
+    paddingLeftPx: (reserveTrafficLights ? 88 : 8) * scale,
     leftChromePx,
     rightChromePx,
     sidebarSide,
@@ -185,19 +221,24 @@ export function TitleBar() {
     dockPx: dockTargetPx ?? dockPx,
     projectedStart: projected.start,
     projectedEnd: projected.end,
-  })
-  // With the conversation rail's header in the bar the application menu would
-  // sit over that column and push its header off its own rail, so the menus
-  // fold into the hamburger whenever the start zone is projected — the same
-  // fold the bar already does when it is compact.
-  const menubarFolded = menubarFolds(tier, projected.start)
-
-  const onTitleBarContextMenu = (event: React.MouseEvent) => {
-    // Only the bare drag region opens the system menu.
-    if (onControl(event.target)) return
-    event.preventDefault()
-    setSystemMenuAt({ x: event.clientX, y: event.clientY })
+    // The rail header projects an empty row until a repository is bound, and an
+    // empty row needs no room of its own.
+    startContentPx: branchVisible ? START_OUTLET_CONTENT_PX * scale : 0,
   }
+  const { startOutletPx, endOutletPx } = computeTitleBarGeometry(geometry)
+  // Asked of the bar as it would be with the menus drawn in full, so folding
+  // them does not change the answer.
+  const menubarFolded = menubarFolds({
+    tier,
+    scale,
+    centrePx:
+      menubarPx > 0
+        ? computeTitleBarGeometry({
+            ...geometry,
+            leftChromePx: leadingItemsPx + LEFT_CHROME_GAP_PX * scale + menubarPx,
+          }).centrePx
+        : null,
+  })
 
   // Everything the customizable segments need from this component. Rebuilt
   // per render: the zones were already re-rendering with the bar.
@@ -206,21 +247,20 @@ export function TitleBar() {
     separator: t("separator"),
     searchPlaceholder: t("searchPlaceholder"),
     onCommandPalette: () => menu.run("command-palette"),
+    onCustomize: () => setCustomizeOpen(true),
   }
 
   return (
     <>
+      {/* The bar is mounted once for the whole desktop shell, so this sees
+          every route change. */}
+      <NavHistoryRecorder />
       <header
         ref={barRef}
-        data-tauri-drag-region
+        data-tauri-drag-region="deep"
         data-app-chrome
         data-window-controls={windowChrome ? true : undefined}
         data-testid="title-bar"
-        onDoubleClick={(e) => {
-          if (!windowChrome || onControl(e.target)) return
-          void win.toggleMaximize()
-        }}
-        onContextMenu={onTitleBarContextMenu}
         className={cn(
           // Tint, no border — see `guild-rail.tsx`. The tone already reads as
           // "not content"; a border on top of it is a second seam.
@@ -242,139 +282,157 @@ export function TitleBar() {
           reserveTrafficLights ? "pl-22" : "pl-2"
         )}
       >
-        <div ref={leftChromeRef} className="flex items-center gap-1">
-          <TitleBarZone items={bar.zones.start} ctx={itemCtx} tier={tier} region="start" />
-          <PluginExtensionSlot
-            point="toolbar.left"
-            className="flex items-center gap-1 empty:hidden"
-          />
-          {windowChrome && <TitleBarAppMenu controller={menu} folded={menubarFolded} />}
-        </div>
-
-        {/* Conversation-rail header lands here, sized to the rail below. */}
-        <div
-          ref={startOutletRef}
-          data-testid="title-bar-outlet-start"
-          data-title-bar-outlet="start"
-          // `hidden` (the attribute) while nothing projects: an empty outlet is
-          // not a control, and must not read as one to the chrome budget. The
-          // settle keeps it mounted for the width-0 transition instead.
-          hidden={!projected.start && !startSettling}
-          className={cn(
-            "flex h-full min-w-0 shrink-0 items-center overflow-hidden",
-            // Armed while a column gesture has somewhere for this outlet to
-            // slide to, or while the outlet itself is settling out — never at
-            // rest, where a standing transition would lag manual resizes.
-            (startSettling || railTargetPx !== null || sidebarTargetPx !== null) &&
-              `transition-[width] ${SHELL_DOCK_TIMING_CLASS}`
-          )}
-          style={{ width: startOutletPx }}
+        <span
+          ref={remRef}
+          aria-hidden
+          data-testid="title-bar-rem-ruler"
+          className="pointer-events-none invisible absolute h-0 w-4"
         />
+        {windowChrome && <TitleBarMenubarRuler ref={menubarRulerRef} />}
 
-        <div
-          data-tauri-drag-region
-          className="flex flex-1 items-center justify-center gap-1 px-2 min-w-0"
-        >
-          {/* Navigation keeps its leading position on a wide window. It shares
-              the title capture; session actions stay in the fixed right chrome. */}
-          <div
-            ref={centerOutletRef}
-            data-testid="title-bar-outlet-center"
-            data-title-bar-outlet="center"
-            hidden={!projected.center}
-            className="flex h-full min-w-0 flex-1 items-center"
-          >
-            {projected.center && !navigationFolded && (
-              <div className="order-first flex shrink-0 items-center gap-1">
-                <TitleBarZone items={navigationItems} ctx={itemCtx} tier={tier} />
-              </div>
-            )}
-          </div>
-          {!projected.center && <TitleBarZone items={bar.zones.center} ctx={itemCtx} tier={tier} />}
-          <PluginExtensionSlot
-            point="toolbar.center"
-            className="ml-2 flex items-center gap-1 empty:hidden"
-          />
-        </div>
-
-        {/* Artifact-dock header lands here, sized to the dock below. */}
-        <div
-          ref={endOutletRef}
-          data-testid="title-bar-outlet-end"
-          data-title-bar-outlet="end"
-          hidden={!projected.end && !endSettling}
-          className={cn(
-            "flex h-full min-w-0 shrink-0 items-center overflow-hidden",
-            (endSettling ||
-              railTargetPx !== null ||
-              sidebarTargetPx !== null ||
-              dockTargetPx !== null) &&
-              `transition-[width] ${SHELL_DOCK_TIMING_CLASS}`
-          )}
-          style={{ width: endOutletPx }}
-        />
-
-        <div
-          ref={rightChromeRef}
-          data-testid="title-bar-right-chrome"
-          className="flex items-center"
-        >
-          <div
-            ref={sessionActionsOutletRef}
-            data-testid="title-bar-outlet-session-actions"
-            data-title-bar-outlet="sessionActions"
-            hidden={!projected.sessionActions}
-            className="flex h-full shrink-0 items-center"
-          />
-          {projected.center && (
-            <TitleBarZone
-              items={navigationFolded ? bar.zones.center : searchItems}
-              ctx={itemCtx}
-              tier={tier}
-              compact
-            />
-          )}
-          <PluginExtensionSlot
-            point="toolbar.right"
-            className="flex items-center gap-1 px-1 empty:hidden"
-          />
-
-          <TitleBarZone items={bar.zones.end} ctx={itemCtx} tier={tier} region="end" />
-
-          <div
-            ref={actionsOutletRef}
-            data-testid="title-bar-outlet-actions"
-            hidden={!projected.actions}
-            className="flex h-full shrink-0 items-center"
-          />
-
-          {windowChrome ? (
-            <div className="flex items-center">
-              <TitleBarButton onClick={win.minimize} aria-label={t("minimize")}>
-                <MinusIcon className="size-3.5" />
-              </TitleBarButton>
-              <TitleBarButton
-                onClick={win.toggleMaximize}
-                aria-label={win.maximized ? t("restore") : t("maximize")}
-              >
-                {win.maximized ? (
-                  <MinimizeIcon className="size-3.5" />
-                ) : (
-                  <MaximizeIcon className="size-3.5" />
-                )}
-              </TitleBarButton>
-              <TitleBarButton
-                onClick={win.close}
-                aria-label={t("close")}
-                className="hover:bg-destructive hover:text-destructive-foreground"
-              >
-                <XIcon className="size-3.5" />
-              </TitleBarButton>
+        {/* Everything but the window controls. It is the part that gives way:
+            whatever the font size or the plugins ask for, the bar clips here
+            and minimise / maximise / close stay in the window. */}
+        <div className="flex h-full min-w-0 flex-1 items-center overflow-hidden">
+          <div ref={leftChromeRef} className="flex shrink-0 items-center gap-1">
+            <div ref={leadingItemsRef} className="flex items-center gap-1 empty:hidden">
+              <TitleBarZone items={bar.zones.start} ctx={itemCtx} tier={tier} region="start" />
+              <PluginExtensionSlot
+                point="toolbar.left"
+                className="flex items-center gap-1 empty:hidden"
+              />
             </div>
-          ) : (
-            <div data-tauri-drag-region className="w-2" />
-          )}
+            {windowChrome && <TitleBarAppMenu controller={menu} folded={menubarFolded} />}
+          </div>
+
+          {/* Conversation-rail header lands here, sized to the rail below. */}
+          <div
+            ref={startOutletRef}
+            data-testid="title-bar-outlet-start"
+            data-title-bar-outlet="start"
+            // `hidden` (the attribute) while nothing projects: an empty outlet is
+            // not a control, and must not read as one to the chrome budget. The
+            // settle keeps it mounted for the width-0 transition instead.
+            hidden={!projected.start && !startSettling}
+            className={cn(
+              "flex h-full min-w-0 shrink-0 items-center overflow-hidden",
+              // Armed while a column gesture has somewhere for this outlet to
+              // slide to, or while the outlet itself is settling out — never at
+              // rest, where a standing transition would lag manual resizes.
+              (startSettling || railTargetPx !== null || sidebarTargetPx !== null) &&
+                `transition-[width] ${SHELL_DOCK_TIMING_CLASS}`
+            )}
+            style={{ width: startOutletPx }}
+          />
+
+          <div className="flex min-w-0 flex-1 items-center justify-center gap-1 px-2">
+            {/* Navigation keeps its leading position on a wide window. It shares
+              the title capture; session actions stay in the fixed right chrome. */}
+            <div
+              ref={centerOutletRef}
+              data-testid="title-bar-outlet-center"
+              data-title-bar-outlet="center"
+              hidden={!projected.center}
+              className="flex h-full min-w-0 flex-1 items-center"
+            >
+              {projected.center && !navigationFolded && (
+                <div className="order-first flex shrink-0 items-center gap-1">
+                  <TitleBarZone items={navigationItems} ctx={itemCtx} tier={tier} />
+                </div>
+              )}
+            </div>
+            {!projected.center && (
+              <TitleBarZone items={bar.zones.center} ctx={itemCtx} tier={tier} />
+            )}
+            <PluginExtensionSlot
+              point="toolbar.center"
+              className="ml-2 flex items-center gap-1 empty:hidden"
+            />
+          </div>
+
+          {/* Artifact-dock header lands here, sized to the dock below. */}
+          <div
+            ref={endOutletRef}
+            data-testid="title-bar-outlet-end"
+            data-title-bar-outlet="end"
+            hidden={!projected.end && !endSettling}
+            className={cn(
+              "flex h-full min-w-0 shrink-0 items-center overflow-hidden",
+              (endSettling ||
+                railTargetPx !== null ||
+                sidebarTargetPx !== null ||
+                dockTargetPx !== null) &&
+                `transition-[width] ${SHELL_DOCK_TIMING_CLASS}`
+            )}
+            style={{ width: endOutletPx }}
+          />
+
+          <div
+            ref={rightChromeRef}
+            data-testid="title-bar-right-chrome"
+            className="flex shrink-0 items-center"
+          >
+            <div
+              ref={sessionActionsOutletRef}
+              data-testid="title-bar-outlet-session-actions"
+              data-title-bar-outlet="sessionActions"
+              hidden={!projected.sessionActions}
+              className="flex h-full shrink-0 items-center"
+            />
+            {projected.center && (
+              <TitleBarZone
+                items={navigationFolded ? bar.zones.center : searchItems}
+                ctx={itemCtx}
+                tier={tier}
+                compact
+              />
+            )}
+            <PluginExtensionSlot
+              point="toolbar.right"
+              className="flex items-center gap-1 px-1 empty:hidden"
+            />
+
+            <TitleBarZone items={bar.zones.end} ctx={itemCtx} tier={tier} region="end" />
+
+            <div
+              ref={actionsOutletRef}
+              data-testid="title-bar-outlet-actions"
+              hidden={!projected.actions}
+              className="flex h-full shrink-0 items-center"
+            />
+          </div>
         </div>
+
+        {windowChrome ? (
+          <div
+            ref={windowControlsRef}
+            data-testid="title-bar-window-controls"
+            className="flex shrink-0 items-center"
+          >
+            <TitleBarButton onClick={win.minimize} aria-label={t("minimize")}>
+              <MinusIcon className="size-3.5" />
+            </TitleBarButton>
+            <TitleBarButton
+              onClick={win.toggleMaximize}
+              aria-label={win.maximized ? t("restore") : t("maximize")}
+            >
+              {win.maximized ? (
+                <MinimizeIcon className="size-3.5" />
+              ) : (
+                <MaximizeIcon className="size-3.5" />
+              )}
+            </TitleBarButton>
+            <TitleBarButton
+              onClick={win.close}
+              aria-label={t("close")}
+              className="hover:bg-destructive hover:text-destructive-foreground"
+            >
+              <XIcon className="size-3.5" />
+            </TitleBarButton>
+          </div>
+        ) : (
+          <div ref={windowControlsRef} className="w-2 shrink-0" />
+        )}
 
         <TitleBarSystemMenu
           at={systemMenuAt}
@@ -384,7 +442,6 @@ export function TitleBar() {
           onCustomize={() => setCustomizeOpen(true)}
         />
       </header>
-      <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <ShellLayoutDialog open={customizeOpen} onOpenChange={setCustomizeOpen} surface="title" />
     </>
   )

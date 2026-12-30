@@ -1,7 +1,9 @@
 "use client"
 
 import dynamic from "next/dynamic"
+import { usePlatform } from "@/hooks/use-platform"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
+import { usesCompactShell } from "@/lib/shell/compact-shell"
 import { RouteBodyLoading } from "./route-body-loading"
 
 // Platform shells are mutually exclusive at runtime but static imports made
@@ -19,7 +21,13 @@ const DesktopChatWorkspace = dynamic(
     ),
   { ssr: false, loading: () => <RouteBodyLoading /> }
 )
+/**
+ * `/` draws a shell, not only a body: the compact one brings its own navigation
+ * and search. So it asks who owns the frame, as `DesktopAppShell` does, not how
+ * wide the viewport is — a zoomed-in desktop window keeps the title bar and the
+ * rail, and the phone's navigation inside them made two of each.
+ */
 export default function RouteBody() {
-  const compact = useCompactLayout()
-  return compact ? <AppShellMobile /> : <DesktopChatWorkspace />
+  const compactShell = usesCompactShell(usePlatform(), useCompactLayout())
+  return compactShell ? <AppShellMobile /> : <DesktopChatWorkspace />
 }

@@ -12,6 +12,7 @@ const meta = {
   title: "Desktop/TitleBarLayoutControls",
   component: TitleBarLayoutControls,
   parameters: { layout: "centered" },
+  args: { onCustomize: () => {} },
   beforeEach: () => {
     resetStores(useUIStore, useTerminalStore)
   },

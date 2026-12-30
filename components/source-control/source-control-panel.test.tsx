@@ -39,6 +39,7 @@ jest.mock("@/hooks/git/use-git-actions", () => ({
 }))
 jest.mock("@/lib/git/commands", () => ({
   gitInit: jest.fn().mockResolvedValue(undefined),
+  isSourceControlUiAvailable: () => true,
   runGitUserAction: (_command: string, operation: () => Promise<unknown>) => operation(),
 }))
 const openPathAsWorkspace = jest.fn()

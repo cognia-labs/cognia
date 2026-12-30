@@ -40,11 +40,14 @@ jest.mock("@/components/desktop/title-bar-layout-controls", () => ({
   TitleBarLayoutControls: ({
     className,
     controls,
+    onCustomize,
   }: {
     className?: string
     controls?: string[]
+    onCustomize: () => void
   }) => (
     <div
+      onClick={onCustomize}
       data-testid={`seg-${
         controls?.[0] === "sidebar"
           ? "primarySidebarToggle"
@@ -72,15 +75,18 @@ const catalog = getBarCatalog("title", "tauri")
 const pick = (...ids: string[]) => ids.map((id) => catalog.find((c) => c.id === id)!)
 
 const onCommandPalette = jest.fn()
+const onCustomize = jest.fn()
 const ctx: TitleBarItemContext = {
   appName: "Cognia",
   separator: " — ",
   searchPlaceholder: "Search",
   onCommandPalette,
+  onCustomize,
 }
 
 beforeEach(() => {
   onCommandPalette.mockClear()
+  onCustomize.mockClear()
 })
 
 describe("TitleBarZone", () => {
@@ -159,6 +165,42 @@ describe("TitleBarZone", () => {
     expect(screen.queryByTestId("title-bar-navigation-menu")).not.toBeInTheDocument()
     expect(screen.getByTestId("seg-navArrows")).toBeInTheDocument()
     expect(screen.getByTestId("seg-accountTop")).toBeInTheDocument()
+  })
+
+  // At the narrowest tier not even the icon buttons all fit beside the window
+  // controls, and what does not fit used to lie on top of the search field.
+  it("keeps only search and the mark on the bar at the minimal tier", () => {
+    render(
+      <TitleBarZone
+        items={pick("appIcon", "search", "navArrows", "accountTop")}
+        ctx={ctx}
+        tier="minimal"
+      />
+    )
+    expect(screen.getByTestId("title-bar-app-icon")).toBeInTheDocument()
+    expect(screen.getByTestId("seg-search")).toBeInTheDocument()
+    expect(screen.queryByTestId("seg-navArrows")).toBeNull()
+    expect(screen.queryByTestId("seg-accountTop")).toBeNull()
+    fireEvent.click(screen.getByTestId("title-bar-navigation-menu"))
+    expect(screen.getByTestId("seg-navArrows")).toBeInTheDocument()
+    expect(screen.getByTestId("seg-accountTop")).toBeInTheDocument()
+  })
+
+  it("lets search shrink to its icon instead of overlapping its neighbours", () => {
+    render(<TitleBarZone items={pick("search")} ctx={ctx} />)
+    expect(screen.getByTestId("title-bar-command-center")).toHaveClass("min-w-7", "flex-1")
+  })
+
+  it("hands every layout control the bar's customizer", () => {
+    const controls = pick(
+      "primarySidebarToggle",
+      "panelToggle",
+      "secondarySidebarToggle",
+      "layoutControls"
+    )
+    render(<TitleBarZone items={controls} ctx={ctx} />)
+    for (const { id } of controls) fireEvent.click(screen.getByTestId(`seg-${id}`))
+    expect(onCustomize).toHaveBeenCalledTimes(controls.length)
   })
 
   it("renders nothing for an empty zone", () => {

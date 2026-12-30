@@ -34,13 +34,15 @@
 
 import { usePathname, useRouter } from "next/navigation"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { CommandPalette } from "@/components/desktop/command-palette"
 import { GuildRail } from "@/components/shell/guild-rail"
 import { TitleBarOutletsProvider } from "@/components/shell/title-bar-outlets"
 import { WebStatusProvider, WebGlobalStatusPill } from "@/components/shell/web-status"
 import { StatusBar } from "@/components/desktop/status-bar"
+import { KeyboardShortcutsDialog } from "@/components/desktop/keyboard-shortcuts-dialog"
 import { TitleBar } from "@/components/desktop/title-bar"
+import { GitRepoFollower } from "@/components/source-control/git-repo-follower"
 import { FindBar } from "@/components/desktop/find-bar"
 import { FileViewerDialog } from "@/components/file-viewer/file-viewer-dialog"
 import { WorkspaceDialogHost } from "@/components/workspace/workspace-dialog-host"
@@ -55,9 +57,10 @@ import { TerminalDockSurfaceProvider } from "@/components/terminal/terminal-dock
 import { TerminalToggleShortcut } from "@/components/terminal/terminal-toggle-shortcut"
 import { useWorkbenchActivityShortcuts } from "@/hooks/context-workbench/use-workbench-activity-shortcuts"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
-import { toggleSidebarAction } from "@/lib/desktop/menu-actions"
+import { toggleFullscreenAction, toggleSidebarAction } from "@/lib/desktop/menu-actions"
 import { PanelQuickSwitch } from "@/components/context-workbench/panel-quick-switch"
 import { useMenuEventRouter } from "@/hooks/desktop/use-menu-event-router"
+import { useNativeMenuLabels } from "@/hooks/desktop/use-native-menu-labels"
 import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { usePlatform } from "@/hooks/use-platform"
 import { PageLoading } from "@/components/ui/loading-states"
@@ -135,7 +138,18 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
   // even when the in-app Menubar would render in its hamburger form so the
   // OS menu / global shortcuts still work everywhere except bypass routes
   // (where the desktop chrome is suppressed on purpose).
-  useMenuEventRouter()
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const showShortcuts = useCallback(() => setShortcutsOpen(true), [])
+  useMenuEventRouter({ onShowKeyboardShortcuts: showShortcuts })
+  useNativeMenuLabels()
+
+  // F11, which the in-window menu prints beside Toggle Full Screen. Off macOS
+  // the native menu has no full-screen item to carry an accelerator.
+  useAppShortcut("window.fullscreen.toggle", () => void toggleFullscreenAction(), {
+    enabled: !bypass,
+    allowInEditable: true,
+    preventDefault: true,
+  })
 
   // Ctrl+1..7 → the workbench's canonical activities. Mounted here, not per
   // host: the reveal resolves against whichever workbench is in front, so one
@@ -254,13 +268,14 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
           {desktopChrome ? <WindowResizeEdges /> : null}
           {desktopChrome ? <ZoomShortcuts /> : null}
           {desktopChrome ? <TerminalToggleShortcut /> : null}
+          {desktopChrome ? <GitRepoFollower /> : null}
           {desktopChrome ? <PanelQuickSwitch /> : null}
           {/* Unmounted rather than hidden: nothing is projected, persisted, or
             kept warm inside it, and mounting the bar on the web default would
             still register the outlets that pull the column headers off their
             rows. When it is absent the headers draw inline — see
             `title-bar-outlets.tsx`. */}
-          {desktopChrome && titleBarMounted ? <TitleBar /> : null}
+          {desktopChrome && titleBarMounted ? <TitleBar onShowShortcuts={showShortcuts} /> : null}
           {/* Residual notice for a first run the user left early (ADR-0122).
           Mounted here rather than at the body level: this shell is `h-screen`
           and the body it sits in is `overflow:hidden`, so an in-flow bar after
@@ -312,6 +327,11 @@ export function DesktopAppShell({ children }: { children: React.ReactNode }) {
           </TerminalDockMoveProvider>
           {desktopChrome ? <CommandPalette onOpenSettings={handleOpenSettings} /> : null}
           {desktopChrome ? <FindBar /> : null}
+          {/* Help → Keyboard Shortcuts, from the in-window menu and the native
+            one alike. */}
+          {desktopChrome ? (
+            <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+          ) : null}
           {/* Global, like the palette beside it. It used to live inside the terminal
           dock, which renders only while that panel is open — so clicking a file
           reference in chat with the terminal closed wrote to the store and showed

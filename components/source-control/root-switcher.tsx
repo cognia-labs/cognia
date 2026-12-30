@@ -5,7 +5,7 @@
  * Control panel at a specific mounted root. A managed conversation's task
  * copies are listed first, in their own group, with the workspace's own
  * checkouts after them. The always-mounted
- * `useGitBranchIndicator` auto-binds to the active project's PRIMARY root on
+ * `useGitRepoFollower` auto-binds to the active project's PRIMARY root on
  * workspace switch; this switcher overrides that binding to a secondary root
  * without fighting the auto-follow (the follow guard tracks the primary, so a
  * manual pick persists until the workspace itself changes).

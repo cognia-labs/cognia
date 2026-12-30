@@ -17,7 +17,6 @@ export const TAURI_EVENTS = {
    */
   trayOpenLogs: "tray://open-logs",
   /** View menu → Open Log Panel. Same destination, separate channel. */
-  menuOpenLogs: "menu://open-logs",
   menuPrefix: "menu://",
   cliMatches: "cli://matches",
   cliSecondInstance: "cli://second-instance",

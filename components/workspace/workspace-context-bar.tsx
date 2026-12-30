@@ -34,7 +34,7 @@ import { useCallback } from "react"
 
 import { BranchHeader } from "@/components/source-control/branch-header"
 import { useGitActions } from "@/hooks/git/use-git-actions"
-import { isSourceControlUiAvailable } from "@/lib/git/commands"
+import { useWorkspaceBranchVisible } from "@/hooks/git/use-workspace-branch-visible"
 import { loadGitRepo } from "@/lib/git/load"
 import { useGitStore } from "@/stores/git/git-store"
 import { cn } from "@/lib/utils"
@@ -52,17 +52,16 @@ export interface WorkspaceContextBarProps {
 /** The branch chip, or nothing where Source Control cannot run here. */
 function BranchSegment({ layout }: { layout: "bar" | "stacked" }) {
   // Observe only. The fs watcher and the status subscription are owned by the
-  // always-mounted `useGitBranchIndicator` in the status bar, and `useGitRepo`
-  // is not used here on purpose: on a paired client it starts a 5 second poll,
+  // shell's `GitRepoFollower`, and `useGitRepo` is not used here on purpose: on a paired client it starts a 5 second poll,
   // which is a fair price for a page and not for permanent chrome.
-  const available = isSourceControlUiAvailable()
+  const visible = useWorkspaceBranchVisible()
   const rootDir = useGitStore((s) => s.rootDir)
   const status = useGitStore((s) => s.status)
   const branches = useGitStore((s) => s.branches)
   const refresh = useCallback(() => loadGitRepo(rootDir), [rootDir])
   const actions = useGitActions(refresh)
 
-  if (!available || !rootDir || !status) return null
+  if (!visible || !rootDir || !status) return null
 
   return (
     <BranchHeader

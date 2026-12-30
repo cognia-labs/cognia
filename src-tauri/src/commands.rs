@@ -323,6 +323,7 @@ pub const MENU_IDS: &[&str] = &[
     "toggle-status-bar",
     "toggle-terminal",
     "reload",
+    #[cfg(debug_assertions)]
     "toggle-devtools",
     "toggle-reduce-motion",
     "theme-light",

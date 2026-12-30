@@ -175,6 +175,17 @@ export const APP_SHORTCUT_CATALOG: ShortcutDescriptor[] = [
     defaultChord: "ctrl+0",
     when: "platform.tauri",
   },
+  // Off macOS, where the native menu carries no full-screen item: Tauri's
+  // predefined one does nothing on Windows and Linux. macOS keeps the system's
+  // own ⌃⌘F, which that item binds.
+  {
+    id: "window.fullscreen.toggle",
+    scope: "app",
+    labelKey: "settings.shortcuts.catalog.windowFullscreenToggle",
+    category: "app.navigation",
+    defaultChord: "f11",
+    when: "platform.tauri && !platform.macos",
+  },
   {
     id: "chat.search.toggle",
     scope: "app",

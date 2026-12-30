@@ -1,9 +1,6 @@
 "use client"
 
 import { isTauri } from "@/lib/tauri"
-import { loggers } from "@cognia/logging"
-
-const log = loggers.ui
 
 /** Minimum zoom factor (50%). */
 export const MIN_ZOOM = 0.5
@@ -23,21 +20,17 @@ export function clampZoom(level: number): number {
 }
 
 /**
- * Apply a zoom level. Tauri path uses the webview's `setZoom`; web path
- * falls back to CSS `zoom` on `<html>` so dev builds in the browser still
- * show the change.
+ * Apply a zoom level: the webview's `setZoom` in the desktop app, CSS `zoom` on
+ * `<html>` in a browser. Rejects when the webview refuses it, so nobody records
+ * a level that is not on screen. `lib/desktop/zoom-control.ts` is the one
+ * caller; it owns the order of requests.
  */
 export async function applyZoom(level: number): Promise<number> {
   const next = clampZoom(level)
   if (isTauri()) {
-    try {
-      const { getCurrentWebview } = await import("@tauri-apps/api/webview")
-      await getCurrentWebview().setZoom(next)
-      return next
-    } catch (err) {
-      log.error("webview-zoom setZoom failed", err)
-      return next
-    }
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview")
+    await getCurrentWebview().setZoom(next)
+    return next
   }
   if (typeof document !== "undefined") {
     // CSS `zoom` is supported on Chromium-based webviews used by Tauri's
@@ -45,21 +38,6 @@ export async function applyZoom(level: number): Promise<number> {
     document.documentElement.style.zoom = String(next)
   }
   return next
-}
-
-/** Increase zoom by one step, returning the new applied level. */
-export function zoomIn(current: number): Promise<number> {
-  return applyZoom(current + ZOOM_STEP)
-}
-
-/** Decrease zoom by one step, returning the new applied level. */
-export function zoomOut(current: number): Promise<number> {
-  return applyZoom(current - ZOOM_STEP)
-}
-
-/** Reset zoom to {@link DEFAULT_ZOOM}, returning the new applied level. */
-export function resetZoom(): Promise<number> {
-  return applyZoom(DEFAULT_ZOOM)
 }
 
 /** Format a zoom level as a human-readable percentage string ("100%"). */

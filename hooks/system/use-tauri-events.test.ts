@@ -21,7 +21,6 @@ jest.mock("@/lib/tauri", () => ({
     trayNewChat: "tray://new-chat",
     traySettings: "tray://settings",
     trayOpenLogs: "tray://open-logs",
-    menuOpenLogs: "menu://open-logs",
     menuPrefix: "menu://",
     cliMatches: "cli://matches",
     cliSecondInstance: "cli://second-instance",
@@ -41,7 +40,6 @@ const TAURI_EVENTS = {
   trayNewChat: "tray://new-chat",
   traySettings: "tray://settings",
   trayOpenLogs: "tray://open-logs",
-  menuOpenLogs: "menu://open-logs",
   menuPrefix: "menu://",
   cliMatches: "cli://matches",
   cliSecondInstance: "cli://second-instance",
@@ -247,7 +245,7 @@ describe("useTauriEvents", () => {
     expect(onTauriEventMock).not.toHaveBeenCalled()
   })
 
-  it("subscribes to every tray / menu / cli / deep-link channel", async () => {
+  it("subscribes to every tray / cli / deep-link channel, and to no menu item", async () => {
     renderHook(() => useTauriEvents())
     await flushPromises()
     expect(onTauriEventMock).toHaveBeenCalledWith(TAURI_EVENTS.trayNewChat, expect.any(Function))
@@ -259,13 +257,11 @@ describe("useTauriEvents", () => {
       expect.any(Function)
     )
     expect(onTauriEventMock).toHaveBeenCalledWith(TAURI_EVENTS.deepLink, expect.any(Function))
-    expect(listenHandlers[TAURI_EVENTS.menuOpenLogs]).toBeDefined()
-    // menu://open-workspace and menu://new-chat are owned by
-    // use-menu-event-router, NOT here — a second listener would double-fire
-    // (two folder pickers / two sessions) for one menu click.
-    expect(listenHandlers["menu://open-workspace"]).toBeUndefined()
-    expect(listenHandlers["menu://new-chat"]).toBeUndefined()
-    expect(listenHandlers["menu://documentation"]).toBeDefined()
+    // Every menu item is use-menu-event-router's: a second listener here runs
+    // the item twice for one click (two folder pickers, two sessions, two
+    // documentation pages).
+    expect(Object.keys(listenHandlers).filter((name) => name.startsWith("menu://"))).toEqual([])
+    expect(Object.keys(tauriHandlers).filter((name) => name.startsWith("menu://"))).toEqual([])
   })
 
   it("tray New Chat starts a conversation in the DM guild", async () => {
@@ -327,39 +323,11 @@ describe("useTauriEvents", () => {
     expect(requestOpenSettings).not.toHaveBeenCalled()
   })
 
-  it("tray Open Logs and menu Open Logs both navigate to /logs", async () => {
+  it("tray Open Logs navigates to /logs", async () => {
     renderHook(() => useTauriEvents())
     await flushPromises()
     tauriHandlers[TAURI_EVENTS.trayOpenLogs]?.(null)
-    listenHandlers[TAURI_EVENTS.menuOpenLogs]?.({ payload: null })
-    expect(routerPush).toHaveBeenNthCalledWith(1, "/logs")
-    expect(routerPush).toHaveBeenNthCalledWith(2, "/logs")
-  })
-
-  it("does NOT subscribe to menu://new-chat (owned by the menu router)", async () => {
-    renderHook(() => useTauriEvents())
-    await flushPromises()
-    // Subscribing here too would create a second session for one menu click —
-    // the listener was removed in favour of use-menu-event-router → newChatAction.
-    expect(listenHandlers["menu://new-chat"]).toBeUndefined()
-    expect(startNewSessionMock).not.toHaveBeenCalled()
-  })
-
-  it("does NOT subscribe to menu://open-workspace (owned by the menu router)", async () => {
-    renderHook(() => useTauriEvents())
-    await flushPromises()
-    // Subscribing here too would fire a second folder picker for one click —
-    // the listener was intentionally removed in favour of use-menu-event-router.
-    expect(listenHandlers["menu://open-workspace"]).toBeUndefined()
-    expect(openDialogMock).not.toHaveBeenCalled()
-  })
-
-  it("menu Documentation opens the external Tauri URL", async () => {
-    renderHook(() => useTauriEvents())
-    await flushPromises()
-    await listenHandlers["menu://documentation"]?.({ payload: null })
-    await flushPromises()
-    expect(openExternalMock).toHaveBeenCalledWith("https://v2.tauri.app")
+    expect(routerPush.mock.calls).toEqual([["/logs"]])
   })
 
   it("CLI matches/second-instance fire without throwing", async () => {

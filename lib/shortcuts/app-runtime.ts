@@ -27,30 +27,33 @@ export interface AppShortcutRegistration {
 /** Resolves the set of chords currently accepted for a shortcut id (store-aware). */
 export type AcceptedChordResolver = (id: string) => Chord[]
 
-const registrations = new Map<string, AppShortcutRegistration>()
+/** Every mounted handler per id, oldest first. The last one is the live one. */
+const registrations = new Map<string, AppShortcutRegistration[]>()
 
 /**
- * Register a live handler. Later registrations for the same id replace earlier
- * ones (last mount wins). Returns a disposer that removes *this* registration
- * only if it is still the active one — so an unmount cannot clobber a remount.
+ * Register a handler. The latest registration for an id is the live one (last
+ * mount wins); the ones under it stay registered, so when it unmounts the
+ * shortcut goes back to whoever had it. The returned disposer removes *this*
+ * registration wherever it stands, so an unmount cannot clobber a remount.
  */
 export function registerAppShortcut(registration: AppShortcutRegistration): () => void {
-  registrations.set(registration.id, registration)
+  const { id } = registration
+  registrations.set(id, [...(registrations.get(id) ?? []), registration])
   return () => {
-    if (registrations.get(registration.id) === registration) {
-      registrations.delete(registration.id)
-    }
+    const rest = (registrations.get(id) ?? []).filter((entry) => entry !== registration)
+    if (rest.length > 0) registrations.set(id, rest)
+    else registrations.delete(id)
   }
 }
 
 /** The live registration for `id`, if any. */
 export function getAppRegistration(id: string): AppShortcutRegistration | undefined {
-  return registrations.get(id)
+  return registrations.get(id)?.at(-1)
 }
 
-/** All live registrations, in registration order. */
+/** The live registration of every id, in the order the ids were first registered. */
 export function listAppRegistrations(): AppShortcutRegistration[] {
-  return [...registrations.values()]
+  return [...registrations.values()].flatMap((entries) => entries.at(-1) ?? [])
 }
 
 /**
@@ -63,7 +66,7 @@ export function matchingAppShortcuts(
   resolveAcceptedChords: AcceptedChordResolver
 ): AppShortcutRegistration[] {
   const hits: AppShortcutRegistration[] = []
-  for (const registration of registrations.values()) {
+  for (const registration of listAppRegistrations()) {
     if (resolveAcceptedChords(registration.id).includes(normalizedChord)) {
       hits.push(registration)
     }

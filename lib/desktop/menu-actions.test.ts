@@ -23,12 +23,15 @@ jest.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openDialog(...args),
 }))
 
-const winClose = jest.fn().mockResolvedValue(undefined)
+const resolveCloseRequest = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/tauri/close-behavior", () => ({
+  resolveCloseRequest: (...args: unknown[]) => resolveCloseRequest(...args),
+}))
+
 const winIsFullscreen = jest.fn().mockResolvedValue(false)
 const winSetFullscreen = jest.fn().mockResolvedValue(undefined)
 jest.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    close: winClose,
     isFullscreen: winIsFullscreen,
     setFullscreen: winSetFullscreen,
   }),
@@ -92,11 +95,6 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({ openVsxCache: { clear: openVsxClear } }),
 }))
 
-const listSessionsMock = jest.fn()
-jest.mock("@/lib/db/sessions", () => ({
-  listSessions: (...args: unknown[]) => listSessionsMock(...args),
-}))
-
 const logInfo = jest.fn()
 const logWarn = jest.fn()
 const logError = jest.fn()
@@ -137,7 +135,6 @@ import {
   openSettingsAction,
   openLogsAction,
   quitAction,
-  loadRecentSessions,
   commandPaletteAction,
   toggleSidebarAction,
   toggleGuildRailAction,
@@ -166,7 +163,7 @@ beforeEach(() => {
   invokeMock.mockReset()
   openExternal.mockClear().mockResolvedValue(undefined)
   openDialog.mockReset().mockResolvedValue(null)
-  winClose.mockClear().mockResolvedValue(undefined)
+  resolveCloseRequest.mockClear().mockResolvedValue(undefined)
   winIsFullscreen.mockClear().mockResolvedValue(false)
   winSetFullscreen.mockClear().mockResolvedValue(undefined)
   startNewSessionMock.mockClear()
@@ -181,7 +178,6 @@ beforeEach(() => {
   openFolderAsWorkspace.mockReset().mockResolvedValue(null)
   killSwitch.mockClear().mockResolvedValue(undefined)
   openVsxClear.mockClear().mockResolvedValue(undefined)
-  listSessionsMock.mockReset().mockResolvedValue([])
   logInfo.mockReset()
   logWarn.mockReset()
   logError.mockReset()
@@ -353,40 +349,20 @@ test("openLogsAction routes to /logs", () => {
   expect(router.push).toHaveBeenCalledWith("/logs")
 })
 
-test("quitAction closes the active window", async () => {
+// Not `getCurrentWindow().close()`: that asks the close preference, whose answer
+// may be to hide the window in the tray.
+test("quitAction ends the app", async () => {
   await quitAction()
-  expect(winClose).toHaveBeenCalled()
+  expect(resolveCloseRequest).toHaveBeenCalledWith("quit")
 })
 
-test("quitAction warns when the window API throws", async () => {
-  winClose.mockRejectedValueOnce(new Error("denied"))
+test("quitAction warns when the app can not be ended", async () => {
+  resolveCloseRequest.mockRejectedValueOnce(new Error("denied"))
   await quitAction()
   expect(logWarn).toHaveBeenCalledWith(
     "menu action quit failed",
     expect.objectContaining({ error: "denied" })
   )
-})
-
-test("loadRecentSessions caps result count at limit", async () => {
-  listSessionsMock.mockResolvedValueOnce([{ id: "1" }, { id: "2" }, { id: "3" }, { id: "4" }])
-  const result = await loadRecentSessions(2)
-  expect(result.map((s) => s.id)).toEqual(["1", "2"])
-})
-
-test("loadRecentSessions excludes embedded workbench threads", async () => {
-  listSessionsMock.mockResolvedValueOnce([
-    { id: "resource", kind: "resource-workbench", visibility: "embedded" },
-    { id: "ordinary", kind: "direct" },
-  ])
-  const result = await loadRecentSessions(8)
-  expect(result.map((session) => session.id)).toEqual(["ordinary"])
-})
-
-test("loadRecentSessions returns [] when the Dexie call throws", async () => {
-  listSessionsMock.mockRejectedValueOnce(new Error("io"))
-  const result = await loadRecentSessions(5)
-  expect(result).toEqual([])
-  expect(logWarn).toHaveBeenCalled()
 })
 
 test("commandPaletteAction asks the palette through the request seam (no forged keystroke)", () => {

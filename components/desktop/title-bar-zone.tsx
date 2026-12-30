@@ -34,6 +34,7 @@ export interface TitleBarItemContext {
   separator: string
   searchPlaceholder: string
   onCommandPalette: () => void
+  onCustomize: () => void
 }
 
 /**
@@ -46,11 +47,15 @@ const OVERFLOW = {
   end: { labelKey: "titleBar.moreControls", testId: "title-bar-end-overflow-menu" },
 } as const
 
+/** What a zone keeps when it folds: search, and the mark that costs an icon. */
+const ESSENTIAL_ITEMS: ReadonlySet<string> = new Set(["search", "appIcon"])
+
 /**
  * One zone, laid out by the bar's width tier (`lib/desktop/title-bar-density.ts`):
  * a segment whose `minWidth` floor the tier does not reach moves into the
  * zone's "…" menu instead of vanishing. `compact` is the chat view's projected
- * mode — search stays on the bar and everything else in the zone folds.
+ * mode — search stays on the bar and everything else in the zone folds. The
+ * `minimal` tier folds every zone the same way: one "…" button is what fits.
  */
 export function TitleBarZone({
   items,
@@ -67,7 +72,7 @@ export function TitleBarZone({
 }) {
   const t = useTranslations("desktop")
   const stays = (item: BarCatalogItem) =>
-    compact ? item.id === "search" : fitsTier(item.minWidth, tier)
+    compact || tier === "minimal" ? ESSENTIAL_ITEMS.has(item.id) : fitsTier(item.minWidth, tier)
   const visible = items.filter(stays)
   const folded = items.filter((item) => !stays(item))
   const overflow = OVERFLOW[region]
@@ -144,7 +149,10 @@ function TitleBarSegment({
       return (
         <div
           data-testid="title-bar-command-center"
-          className={cn("flex items-center", compact ? "shrink-0" : "min-w-0 max-w-[500px] flex-1")}
+          className={cn(
+            "flex items-center",
+            compact ? "shrink-0" : "@container/title-search min-w-7 max-w-[500px] flex-1"
+          )}
         >
           <TitleBarSearchPill
             compact={compact}
@@ -160,13 +168,19 @@ function TitleBarSegment({
     case "accountTop":
       return <AccountBarButton className="mx-0.5" />
     case "primarySidebarToggle":
-      return <TitleBarLayoutControls controls={["sidebar"]} />
+      return <TitleBarLayoutControls controls={["sidebar"]} onCustomize={ctx.onCustomize} />
     case "panelToggle":
-      return <TitleBarLayoutControls controls={["panel"]} />
+      return <TitleBarLayoutControls controls={["panel"]} onCustomize={ctx.onCustomize} />
     case "secondarySidebarToggle":
-      return <TitleBarLayoutControls controls={["rightSidebar"]} />
+      return <TitleBarLayoutControls controls={["rightSidebar"]} onCustomize={ctx.onCustomize} />
     case "layoutControls":
-      return <TitleBarLayoutControls className="px-1" controls={["customize"]} />
+      return (
+        <TitleBarLayoutControls
+          className="px-1"
+          controls={["customize"]}
+          onCustomize={ctx.onCustomize}
+        />
+      )
     default:
       // Unreachable for catalog ids — `title-bar-zone.test.tsx` pins that every
       // entry in `TITLE_BAR_ITEMS` has a case above.

@@ -12,10 +12,11 @@ jest.mock("next/dynamic", () => {
   return {
     __esModule: true,
     calls,
-    default: (_loader: unknown, options: DynamicOptions) => {
+    default: (loader: unknown, options: DynamicOptions) => {
       calls.push(options)
+      const shell = /AppShellMobile/.test(String(loader)) ? "compact" : "desktop"
       return function PendingShell() {
-        return options.loading ? options.loading() : null
+        return <div data-testid={`pending-${shell}`}>{options.loading?.()}</div>
       }
     },
   }
@@ -34,8 +35,13 @@ jest.mock("@/hooks/ui/use-compact-layout", () => ({
   useCompactLayout: () => mockCompact(),
 }))
 
+const mockPlatform = jest.fn(() => "web")
+jest.mock("@/hooks/use-platform", () => ({ usePlatform: () => mockPlatform() }))
+
 import RouteBody from "./route-body"
 import MobileRouteBody from "./route-body.mobile"
+
+beforeEach(() => mockPlatform.mockReturnValue("web"))
 
 describe("RouteBody", () => {
   it("declares every platform shell client-only with a loading step", () => {
@@ -50,10 +56,22 @@ describe("RouteBody", () => {
   it.each([
     ["desktop", false],
     ["compact", true],
-  ])("shows the workspace loading step while the %s shell downloads", (_name, compact) => {
+  ])("shows the workspace loading step while the %s shell downloads", (shell, compact) => {
     mockCompact.mockReturnValue(compact)
     render(<RouteBody />)
-    expect(screen.getByTestId("route-body-loading")).toBeInTheDocument()
+    expect(screen.getByTestId(`pending-${shell}`)).toContainElement(
+      screen.getByTestId("route-body-loading")
+    )
+  })
+
+  // The desktop app keeps its title bar and rail at any width. The compact shell
+  // inside them made two of each: navigation, sidebar state, search palette.
+  it("keeps the desktop shell in a desktop window however narrow it is", () => {
+    mockPlatform.mockReturnValue("tauri")
+    mockCompact.mockReturnValue(true)
+    render(<RouteBody />)
+    expect(screen.getByTestId("pending-desktop")).toBeInTheDocument()
+    expect(screen.queryByTestId("pending-compact")).toBeNull()
   })
 
   it("shows it for the Capacitor shell too", () => {

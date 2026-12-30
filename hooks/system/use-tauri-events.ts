@@ -127,18 +127,9 @@ export function useTauriEvents(): void {
         navigateToLogs()
       })
 
-      // Menu items — `menu://<id>` for any item not handled natively in Rust.
-      const unlistenMenuOpenLogs = await listen<null>(TAURI_EVENTS.menuOpenLogs, () =>
-        navigateToLogs()
-      )
-      // NOTE: `menu://open-workspace` and `menu://new-chat` are intentionally
-      // NOT handled here. Both are owned solely by `use-menu-event-router` →
-      // `openWorkspaceAction` / `newChatAction`. Subscribing here too would fire
-      // two folder pickers — or create two sessions — for one menu click.
-      const unlistenDocs = await listen<null>("menu://documentation", async () => {
-        const { openExternal } = await import("@/lib/tauri/opener")
-        await openExternal("https://v2.tauri.app")
-      })
+      // No `menu://<id>` here: `use-menu-event-router` owns every menu item. A
+      // second listener runs the item twice — two folder pickers, two
+      // documentation pages — for one click.
 
       // CLI args (first launch + second-instance forwarding)
       const cliMatches = await onTauriEvent<unknown>(TAURI_EVENTS.cliMatches, (payload) => {
@@ -246,8 +237,6 @@ export function useTauriEvents(): void {
         safeUnlisten(trayNewChat)
         safeUnlisten(traySettings)
         safeUnlisten(trayOpenLogs)
-        safeUnlisten(unlistenMenuOpenLogs)
-        safeUnlisten(unlistenDocs)
         safeUnlisten(cliMatches)
         safeUnlisten(cliSecondInstance)
         safeUnlisten(deepLink)
@@ -268,8 +257,6 @@ export function useTauriEvents(): void {
         trayNewChat,
         traySettings,
         trayOpenLogs,
-        unlistenMenuOpenLogs,
-        unlistenDocs,
         cliMatches,
         cliSecondInstance,
         deepLink,

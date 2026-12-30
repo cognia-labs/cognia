@@ -2,6 +2,7 @@ import { act, render, waitFor } from "@testing-library/react"
 import { useSettingsStore } from "@/stores/settings"
 import { SettingsSyncProvider } from "./settings-sync-provider"
 import { applyZoom } from "@/lib/tauri/webview-zoom"
+import { __resetZoomControlForTesting } from "@/lib/desktop/zoom-control"
 import { getWindowRole } from "@/lib/platform/window-role"
 import { readAccountTheme } from "@/lib/appearance/lock-screen-preferences"
 
@@ -17,8 +18,8 @@ jest.mock("next-themes", () => ({
 }))
 
 jest.mock("@/lib/tauri/webview-zoom", () => ({
-  applyZoom: jest.fn().mockResolvedValue(1),
-  DEFAULT_ZOOM: 1,
+  ...jest.requireActual("@/lib/tauri/webview-zoom"),
+  applyZoom: jest.fn(async (level: number) => level),
 }))
 
 jest.mock("@/lib/platform/window-role", () => ({
@@ -45,6 +46,7 @@ function setLoadedSettings(over: Record<string, unknown> = {}): void {
 describe("SettingsSyncProvider", () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    __resetZoomControlForTesting()
     mockAccountId = "acct_alpha"
     window.localStorage.clear()
     getWindowRoleMock.mockReturnValue("main")

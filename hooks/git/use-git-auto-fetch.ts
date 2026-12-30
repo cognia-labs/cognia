@@ -5,8 +5,8 @@
  * quiet `git fetch` so the ahead/behind indicator stays fresh without a manual
  * sync — VSCode's `git.autofetch` parity. Off by default.
  *
- * Mounted app-wide by the StatusBar branch indicator (the always-on fs-watcher
- * owner) so it runs on desktop even when the Source Control panel isn't open.
+ * Mounted app-wide by the shell's `GitRepoFollower` (the fs-watcher owner) so it
+ * runs on desktop even when the Source Control panel isn't open.
  * The fetch is silent: it never toasts, and errors (offline, no remote, auth
  * prompt) are swallowed so a background op can't spam the user. After a
  * successful fetch it refreshes status so ahead/behind reflects the new remote

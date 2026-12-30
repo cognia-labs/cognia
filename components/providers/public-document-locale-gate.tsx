@@ -6,6 +6,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { startupMessages } from "@/i18n/messages"
 import { usePublicDocumentLocale } from "@/hooks/ui/use-public-document-locale"
 import { deviceTimeZone } from "@/lib/profile/timezone"
+import { CloseLabelProvider } from "@/components/shared/close-label"
 import { LocaleReadyContext } from "./full-messages-gate"
 
 const serverTimeZone = () => "UTC"
@@ -29,7 +30,9 @@ export function PublicDocumentLocaleGate({ children }: { children: React.ReactNo
   const timeZone = useSyncExternalStore(NEVER_CHANGES, deviceTimeZone, serverTimeZone)
   return (
     <NextIntlClientProvider locale={locale} messages={startupMessages[locale]} timeZone={timeZone}>
-      <LocaleReadyContext.Provider value={ready}>{children}</LocaleReadyContext.Provider>
+      <LocaleReadyContext.Provider value={ready}>
+        <CloseLabelProvider>{children}</CloseLabelProvider>
+      </LocaleReadyContext.Provider>
     </NextIntlClientProvider>
   )
 }

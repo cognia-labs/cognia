@@ -8,6 +8,7 @@ const mockProviders: Array<{
   timeZone: string
 }> = []
 jest.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => key,
   NextIntlClientProvider: (props: {
     locale: string
     messages: Record<string, unknown>

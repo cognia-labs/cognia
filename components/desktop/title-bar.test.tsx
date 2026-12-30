@@ -261,15 +261,13 @@ const sessionRef = {
   value: undefined as undefined | { id: string; title: string; characterId?: string },
 }
 const characterRef = { value: undefined as undefined | { id: string; name: string } }
-const listSessionsMock = jest.fn().mockResolvedValue([])
-jest.mock("@/lib/db/sessions", () => ({
-  getSession: jest.fn(),
-  listSessions: (...args: unknown[]) => listSessionsMock(...args),
-}))
+const recentSessionsRef = { value: [] as Array<{ id: string; title: string }> }
+jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(), listSessions: jest.fn() }))
 jest.mock("@/lib/db/characters", () => ({ getCharacter: jest.fn() }))
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (factory: () => Promise<unknown> | unknown) => {
     const src = factory.toString()
+    if (src.includes("listRecentSessions")) return recentSessionsRef.value
     if (src.includes("getCharacter")) return characterRef.value
     return sessionRef.value
   },
@@ -279,6 +277,18 @@ const routerPush = jest.fn()
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: routerPush }),
   usePathname: () => "/",
+  useSearchParams: () => new URLSearchParams(),
+}))
+
+const focusSessionInItsWorkspace = jest.fn().mockResolvedValue(true)
+jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/",
+  focusSessionInItsWorkspace: (...args: unknown[]) => focusSessionInItsWorkspace(...args),
+}))
+
+const resolveCloseRequest = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/tauri/close-behavior", () => ({
+  resolveCloseRequest: (...args: unknown[]) => resolveCloseRequest(...args),
 }))
 
 const toggleTerminalPanel = jest.fn()
@@ -334,22 +344,25 @@ jest.mock("@/lib/terminal/spawn-orchestrator", () => ({
   spawnFromDock: (input: { store: unknown }) => spawnFromDockMock(input),
 }))
 
-// matchMedia mock — test toggles `narrowMatches` at will to switch between
-// the wide Menubar layout and the narrow hamburger layout.
-const narrowState = { matches: false, listeners: new Set<() => void>() }
+// matchMedia mock — answers from `viewport.width`, so a test picks the tier the
+// bar is in the way a window does.
+const WIDE_PX = 1600
+/** The minimum window's width: the `compact` tier. */
+const NARROW_PX = 760
+const viewport = { width: WIDE_PX, listeners: new Set<() => void>() }
 beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: (query: string) => {
-      const isNarrow = query.includes("max-width")
+      const maxWidth = /max-width:\s*([\d.]+)px/.exec(query)?.[1]
       return {
-        matches: isNarrow ? narrowState.matches : false,
+        matches: maxWidth !== undefined && viewport.width <= Number(maxWidth),
         media: query,
         onchange: null,
-        addEventListener: (_: string, cb: () => void) => narrowState.listeners.add(cb),
-        removeEventListener: (_: string, cb: () => void) => narrowState.listeners.delete(cb),
-        addListener: (cb: () => void) => narrowState.listeners.add(cb),
-        removeListener: (cb: () => void) => narrowState.listeners.delete(cb),
+        addEventListener: (_: string, cb: () => void) => viewport.listeners.add(cb),
+        removeEventListener: (_: string, cb: () => void) => viewport.listeners.delete(cb),
+        addListener: (cb: () => void) => viewport.listeners.add(cb),
+        removeListener: (cb: () => void) => viewport.listeners.delete(cb),
         dispatchEvent: () => false,
       }
     },
@@ -388,9 +401,27 @@ import {
 import { useShellColumnsStore } from "@/stores/ui/shell-columns-store"
 import { COMMAND_PALETTE_REQUEST_EVENT } from "@/lib/shell/command-palette-request"
 import { GO_MENU_IDS } from "@/lib/desktop/go-menu"
+import { APP_MENUS } from "@/lib/desktop/app-menu"
+import { __resetZoomControlForTesting } from "@/lib/desktop/zoom-control"
+
+const onShowShortcuts = jest.fn()
+
+/** Open the hamburger and one of its menus. */
+async function openFoldedMenu(user: ReturnType<typeof userEvent.setup>, menu: string) {
+  await user.click(await screen.findByTestId("title-bar-hamburger"))
+  // Radix submenus open on ArrowRight from the focused trigger; jsdom pointer
+  // events aren't reliable enough for hover.
+  act(() => screen.getByTestId(`app-menu-section-${menu}`).focus())
+  await user.keyboard("{ArrowRight}")
+}
 
 beforeEach(() => {
   resetNavHistory()
+  __resetZoomControlForTesting()
+  onShowShortcuts.mockReset()
+  focusSessionInItsWorkspace.mockReset().mockResolvedValue(true)
+  resolveCloseRequest.mockReset().mockResolvedValue(undefined)
+  recentSessionsRef.value = []
   toggleTerminalPanel.mockReset()
   setTerminalPanelOpen.mockReset()
   terminalStateRef.panelOpen = false
@@ -430,7 +461,6 @@ beforeEach(() => {
   killSwitch.mockClear().mockResolvedValue(undefined)
   openVsxClear.mockClear().mockResolvedValue(undefined)
   transportCall.mockClear().mockResolvedValue(undefined)
-  listSessionsMock.mockClear().mockResolvedValue([])
   chatStateRef.activeSessionId = null
   chatStateRef.status = "idle"
   sessionRef.value = undefined
@@ -446,7 +476,7 @@ beforeEach(() => {
   barHidden.clear()
   barOrder = null
   openFind.mockClear()
-  narrowState.matches = false
+  viewport.width = WIDE_PX
 })
 
 function setPlatform(platform: "Win32" | "MacIntel") {
@@ -458,7 +488,7 @@ test("outside Tauri it is a plain application bar: no window controls, no menuba
   // project into — but the frameless-window plumbing stays Tauri-only.
   isTauriMock.mockReturnValue(false)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar")).toBeInTheDocument())
   expect(screen.getByTestId("title-bar")).toHaveClass("h-[var(--chrome-h)]")
   expect(screen.queryByLabelText("desktop.titleBar.minimize")).toBeNull()
@@ -471,14 +501,14 @@ test("outside Tauri it is a plain application bar: no window controls, no menuba
 test("uses the shared chrome height, matching the column headers it hosts", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar")).toHaveClass("h-[var(--chrome-h)]"))
 })
 
 test("renders the brand text in Tauri", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByTestId("title-bar-title")).toHaveTextContent("desktop.titleBar.appName")
   )
@@ -488,7 +518,7 @@ test("clicking minimize/maximize/close routes to the Tauri window API and logs",
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByLabelText("desktop.titleBar.minimize")).toBeInTheDocument()
   )
@@ -507,7 +537,7 @@ test("clicking minimize/maximize/close routes to the Tauri window API and logs",
 test("hides menubar and window controls on Mac (system menu owns them)", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("MacIntel")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.queryByLabelText("desktop.titleBar.minimize")).toBeNull())
   expect(screen.queryByLabelText("desktop.titleBar.close")).toBeNull()
   expect(screen.getByTestId("title-bar")).not.toHaveAttribute("data-window-controls")
@@ -517,7 +547,7 @@ test("hides menubar and window controls on Mac (system menu owns them)", async (
 test("reserves room for the macOS traffic lights in a normal window", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("MacIntel")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar")).toHaveClass("pl-22"))
 })
 
@@ -530,7 +560,7 @@ test("drops the traffic-light reserve in macOS native fullscreen and restores it
     return () => {}
   })
   isFullscreen.mockResolvedValue(true)
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   // Hidden buttons, so no blank band in front of the app icon. (The bar is
   // `pl-2` before the platform resolves too, so wait for the probe first.)
   await waitFor(() => expect(isFullscreen).toHaveBeenCalled())
@@ -550,7 +580,7 @@ test("logs a structured warning when Tauri window setup fails", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   isMaximized.mockRejectedValueOnce(new Error("boom"))
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(logWarn).toHaveBeenCalledWith(
       "title-bar window setup failed",
@@ -563,7 +593,7 @@ test("setup-failed warning falls back to String(err) for non-Error", async () =>
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   isMaximized.mockRejectedValueOnce("plain string")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(logWarn).toHaveBeenCalledWith(
       "title-bar window setup failed",
@@ -577,7 +607,7 @@ test("Open Workspace warning falls back to String(err) for non-Error", async () 
   setPlatform("Win32")
   openFolderAsWorkspace.mockRejectedValueOnce("not-an-error")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.openWorkspace"))
@@ -594,7 +624,7 @@ test("renders dynamic title when an active session resolves", async () => {
   setPlatform("Win32")
   chatStateRef.activeSessionId = "s1"
   sessionRef.value = { id: "s1", title: "My chat" }
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByTestId("title-bar-title")).toHaveTextContent(
       "desktop.titleBar.appNamedesktop.titleBar.separatorMy chat"
@@ -608,7 +638,7 @@ test("the title names the conversation, not its character", async () => {
   chatStateRef.activeSessionId = "s1"
   sessionRef.value = { id: "s1", title: "Session", characterId: "c1" }
   characterRef.value = { id: "c1", name: "Pixel" }
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByTestId("title-bar-title")).toHaveTextContent(
       "desktop.titleBar.appNamedesktop.titleBar.separatorSession"
@@ -619,7 +649,7 @@ test("the title names the conversation, not its character", async () => {
 test("Win/Linux menubar renders File / Edit / View / Go / Window / Help triggers", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   expect(screen.getByText("desktop.menu.edit.label")).toBeInTheDocument()
   expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument()
@@ -633,7 +663,7 @@ test("Win/Linux menubar renders File / Edit / View / Go / Window / Help triggers
 test("wide menubar exposes the Terminal menu and no Run menu", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.terminal.label")).toBeInTheDocument())
   expect(screen.queryByText("desktop.menu.run.label")).toBeNull()
 })
@@ -642,7 +672,7 @@ test("Go > Scheduler navigates to /scheduler", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.go.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.go.label"))
   await user.click(await screen.findByTestId("go-menu-menubar-go-scheduler"))
@@ -653,7 +683,7 @@ test("Terminal > New Terminal opens the dock and Toggle flips the panel", async 
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.terminal.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.terminal.label"))
   await user.click(await screen.findByText("desktop.menu.terminal.new"))
@@ -677,7 +707,7 @@ test("Terminal menu dispatches the focused AI Shell registration", async () => {
   const toggle = jest.fn()
   registerAppShortcut({ id: "terminal.aiShell.toggle", handler: toggle })
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.terminal.label"))
   await user.click(
     await screen.findByRole("menuitem", { name: "desktop.menu.terminal.aiShellToggle" })
@@ -692,7 +722,7 @@ test("Terminal menu disables AI Shell for serial devices", async () => {
   terminalStoreState.activeSessionIdByProject = { "": "serial" }
   terminalStoreState.sessions = { serial: { id: "serial", kind: "serial", projectId: null } }
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.terminal.label"))
   expect(
     await screen.findByRole("menuitem", { name: "desktop.menu.terminal.aiShellToggle" })
@@ -702,7 +732,7 @@ test("Terminal menu disables AI Shell for serial devices", async () => {
 test("renders the nav arrows and layout controls", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar-nav-arrows")).toBeInTheDocument())
   expect(screen.getByTestId("title-bar-layout-controls")).toBeInTheDocument()
   expect(screen.getByTestId("title-bar-customize-layout")).toBeInTheDocument()
@@ -713,7 +743,7 @@ test("renders the nav arrows and layout controls", async () => {
 test("mounts the optional quick-actions / account segments when the layout shows them", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar-quick-actions")).toBeInTheDocument())
   expect(screen.getByTestId("account-bar-button")).toBeInTheDocument()
 })
@@ -722,7 +752,7 @@ test("drops the segments the stored layout hides", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   for (const id of ["quickActions", "accountTop"]) barHidden.add(id)
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar-nav-arrows")).toBeInTheDocument())
   expect(screen.queryByTestId("title-bar-quick-actions")).toBeNull()
   expect(screen.queryByTestId("account-bar-button")).toBeNull()
@@ -733,7 +763,7 @@ test("drops the segments the stored layout hides", async () => {
 test("draws no workspace switcher and no caret menu beside the search pill", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   const group = await screen.findByTestId("title-bar-command-center")
   expect(group.children).toHaveLength(1)
   expect(group).toContainElement(screen.getByTestId("title-bar-search-pill"))
@@ -747,7 +777,7 @@ test("File > New Chat routes to the DM chat home without creating a session", as
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.newChat"))
@@ -764,7 +794,7 @@ test("File > Open Workspace creates/activates a workspace via the unified flow",
   setPlatform("Win32")
   openFolderAsWorkspace.mockResolvedValueOnce({ id: "p1" })
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.openWorkspace"))
@@ -778,7 +808,7 @@ test("File > Open Settings routes to /settings", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.openSettings"))
@@ -789,29 +819,31 @@ test("File > Open Logs routes to /logs", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.openLogs"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/logs"))
 })
 
-test("File > Quit closes the window", async () => {
+// Closing the window follows the close preference and may only hide it in the
+// tray; Quit ends the app whatever that preference says.
+test("File > Quit ends the app instead of closing the window", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
-  await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
-  await user.click(screen.getByText("desktop.menu.file.label"))
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await user.click(await screen.findByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.quit"))
-  await waitFor(() => expect(close).toHaveBeenCalled())
+  await waitFor(() => expect(resolveCloseRequest).toHaveBeenCalledWith("quit"))
+  expect(close).not.toHaveBeenCalled()
 })
 
 test("Edit > Find opens the in-app find bar", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.edit.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.edit.label"))
   await user.click(await screen.findByText("desktop.menu.edit.find"))
@@ -823,7 +855,7 @@ test("Edit > Copy delegates to document.execCommand", async () => {
   setPlatform("Win32")
   const exec = jest.spyOn(document, "execCommand").mockReturnValue(true)
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.edit.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.edit.label"))
   await user.click(await screen.findByText("desktop.menu.edit.copy"))
@@ -839,7 +871,7 @@ test("View > Command Palette asks the palette to open", async () => {
   const listener = (e: Event) => seen.push((e as CustomEvent).detail)
   window.addEventListener(COMMAND_PALETTE_REQUEST_EVENT, listener)
   try {
-    render(<TitleBar />)
+    render(<TitleBar onShowShortcuts={onShowShortcuts} />)
     await waitFor(() => expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument())
     await user.click(screen.getByText("desktop.menu.view.label"))
     await user.click(await screen.findByText("desktop.menu.view.commandPalette"))
@@ -853,7 +885,7 @@ test("View > Toggle Sidebar calls toggleSidebar", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.toggleSidebar"))
@@ -865,7 +897,7 @@ test("View > Toggle Fullscreen flips fullscreen state", async () => {
   setPlatform("Win32")
   isFullscreen.mockResolvedValue(false)
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.toggleFullscreen"))
@@ -877,7 +909,7 @@ test("View > Toggle Fullscreen logs an error when the API throws", async () => {
   setPlatform("Win32")
   isFullscreen.mockRejectedValueOnce(new Error("nope"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.toggleFullscreen"))
@@ -890,7 +922,7 @@ test("Go > Twin routes to /twin", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.go.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.go.label"))
   await user.click(await screen.findByText("desktop.guildRail.twin"))
@@ -901,7 +933,7 @@ test("Go > Canvas sets the canvas guild", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.go.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.go.label"))
   await user.click(await screen.findByText("desktop.guildRail.canvas"))
@@ -912,7 +944,7 @@ test("Window > Always on Top toggles state", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.window.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.window.label"))
   await user.click(await screen.findByText("desktop.menu.window.alwaysOnTop"))
@@ -923,7 +955,7 @@ test("Help > Documentation opens the Cognia docs site", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.help.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.help.label"))
   await user.click(await screen.findByText("desktop.menu.help.documentation"))
@@ -935,12 +967,12 @@ test("Help > Documentation logs error when openExternal throws", async () => {
   setPlatform("Win32")
   openExternal.mockRejectedValueOnce(new Error("blocked"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.help.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.help.label"))
   await user.click(await screen.findByText("desktop.menu.help.documentation"))
   await waitFor(() =>
-    expect(logError).toHaveBeenCalledWith("title-bar documentation failed", expect.any(Error))
+    expect(logError).toHaveBeenCalledWith("menu action documentation failed", expect.anything())
   )
 })
 
@@ -948,35 +980,22 @@ test("Help > About routes to settings about section", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.help.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.help.label"))
   await user.click(await screen.findByText("desktop.menu.help.about"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings?section=about"))
 })
 
-test("data-tauri-drag-region is on header and the centered area, NOT on buttons / triggers / pill", async () => {
+// `deep` hands the whole subtree to Tauri's drag script, which leaves controls
+// out by itself. A second attribute further in would carve the bar up again.
+test("the whole bar is one drag region, declared once", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  const { container } = render(<TitleBar />)
-  await waitFor(() =>
-    expect(screen.getByLabelText("desktop.titleBar.minimize")).toBeInTheDocument()
-  )
-  const header = container.querySelector("header")
-  expect(header).toHaveAttribute("data-tauri-drag-region")
-  // Buttons must NOT carry the drag attribute.
-  expect(
-    screen.getByLabelText("desktop.titleBar.minimize").hasAttribute("data-tauri-drag-region")
-  ).toBe(false)
-  // Menu triggers must NOT carry the drag attribute.
-  expect(screen.getByText("desktop.menu.file.label").hasAttribute("data-tauri-drag-region")).toBe(
-    false
-  )
-  // Search pill (clickable button) must NOT carry the drag attribute, otherwise
-  // the click would not register reliably.
-  expect(screen.getByTestId("title-bar-search-pill").hasAttribute("data-tauri-drag-region")).toBe(
-    false
-  )
+  const { container } = render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await screen.findByLabelText("desktop.titleBar.minimize")
+  expect(screen.getByTestId("title-bar")).toHaveAttribute("data-tauri-drag-region", "deep")
+  expect(container.querySelectorAll("[data-tauri-drag-region]")).toHaveLength(1)
 })
 
 test("logs an error when minimize itself rejects", async () => {
@@ -984,7 +1003,7 @@ test("logs an error when minimize itself rejects", async () => {
   setPlatform("Win32")
   minimize.mockRejectedValueOnce(new Error("min-fail"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByLabelText("desktop.titleBar.minimize")).toBeInTheDocument()
   )
@@ -999,7 +1018,7 @@ test("logs an error when toggleMaximize rejects", async () => {
   setPlatform("Win32")
   toggleMaximize.mockRejectedValueOnce(new Error("max-fail"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() =>
     expect(screen.getByLabelText("desktop.titleBar.maximize")).toBeInTheDocument()
   )
@@ -1014,7 +1033,7 @@ test("logs an error when close rejects", async () => {
   setPlatform("Win32")
   close.mockRejectedValueOnce(new Error("close-fail"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByLabelText("desktop.titleBar.close")).toBeInTheDocument())
   await user.click(screen.getByLabelText("desktop.titleBar.close"))
   await waitFor(() =>
@@ -1026,7 +1045,7 @@ test("shows the restore icon (and label) once the window is maximized", async ()
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   isMaximized.mockResolvedValue(true)
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByLabelText("desktop.titleBar.restore")).toBeInTheDocument())
 })
 
@@ -1045,7 +1064,7 @@ test("clicking the search pill asks the palette to open — on every platform, i
     const seen: unknown[] = []
     const listener = (e: Event) => seen.push((e as CustomEvent).detail)
     window.addEventListener(COMMAND_PALETTE_REQUEST_EVENT, listener)
-    const view = render(<TitleBar />)
+    const view = render(<TitleBar onShowShortcuts={onShowShortcuts} />)
     try {
       await waitFor(() => expect(screen.getByTestId("title-bar-search-pill")).toBeInTheDocument())
       await user.click(screen.getByTestId("title-bar-search-pill"))
@@ -1062,32 +1081,28 @@ test("streaming dot replaces the search icon when chat is streaming", async () =
   setPlatform("Win32")
   chatStateRef.activeSessionId = "streaming-session"
   chatStateRef.status = "streaming"
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar-streaming-dot")).toBeInTheDocument())
 })
 
-test("double-clicking the title bar toggles maximize on Win/Linux", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  render(<TitleBar />)
-  await waitFor(() => expect(screen.getByTestId("title-bar")).toBeInTheDocument())
-  fireEvent.doubleClick(screen.getByTestId("title-bar"))
-  await waitFor(() => expect(toggleMaximize).toHaveBeenCalled())
-})
-
-test("double-clicking is a no-op on Mac (system handles it)", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("MacIntel")
-  render(<TitleBar />)
-  await waitFor(() => expect(screen.getByTestId("title-bar")).toBeInTheDocument())
-  fireEvent.doubleClick(screen.getByTestId("title-bar"))
-  expect(toggleMaximize).not.toHaveBeenCalled()
-})
+// Tauri's drag script answers the double click on every platform. A handler here
+// as well toggled twice, and the window stayed as it was.
+test.each(["Win32", "MacIntel"] as const)(
+  "leaves double-clicking the bar to the drag script on %s",
+  async (platform) => {
+    isTauriMock.mockReturnValue(true)
+    setPlatform(platform)
+    render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+    fireEvent.doubleClick(await screen.findByTestId("title-bar"))
+    await act(async () => {})
+    expect(toggleMaximize).not.toHaveBeenCalled()
+  }
+)
 
 test("right-click opens the system menu on Win/Linux", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar")).toBeInTheDocument())
   fireEvent.contextMenu(screen.getByTestId("title-bar"))
   await waitFor(() =>
@@ -1102,7 +1117,7 @@ test("right-click on Mac opens the menu without the window commands", async () =
   // traffic lights instead.
   isTauriMock.mockReturnValue(true)
   setPlatform("MacIntel")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar")).toBeInTheDocument())
   fireEvent.contextMenu(screen.getByTestId("title-bar"))
   await waitFor(() =>
@@ -1115,22 +1130,24 @@ test("right-click on Mac opens the menu without the window commands", async () =
 test("hamburger menu replaces Menubar at narrow widths", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
-  render(<TitleBar />)
+  viewport.width = NARROW_PX
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByTestId("title-bar-hamburger")).toBeInTheDocument())
   expect(screen.queryByText("desktop.menu.file.label")).toBeNull()
 })
 
-test("hamburger menu lists items from every section", async () => {
+test("the hamburger opens onto one submenu per menu", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
+  viewport.width = NARROW_PX
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByTestId("title-bar-hamburger"))
-  // File and Help labels are now MenubarLabel-style headers inside the dropdown.
-  await waitFor(() => expect(screen.getByText("desktop.menu.go.label")).toBeInTheDocument())
-  expect(screen.getByText("desktop.menu.window.label")).toBeInTheDocument()
+  // One row per menu, and nothing else until one is opened: all of it flat was
+  // a list of 77 rows.
+  expect(screen.getAllByRole("menuitem").map((row) => row.textContent)).toEqual(
+    APP_MENUS.map((menu) => `desktop.menu.${menu.labelKey}`)
+  )
 })
 
 // The hamburger is the entire menu on a narrow window, so its items must
@@ -1142,10 +1159,10 @@ test.each([
 ])("hamburger > %s routes to %s", async (label, route) => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
+  viewport.width = NARROW_PX
   const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-hamburger"))
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await openFoldedMenu(user, "tools")
   await user.click(await screen.findByText(label))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith(route))
 })
@@ -1153,10 +1170,10 @@ test.each([
 test("hamburger > Command Palette dispatches the shortcut", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
+  viewport.width = NARROW_PX
   const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-hamburger"))
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await openFoldedMenu(user, "view")
   await user.click(await screen.findByText("desktop.menu.view.commandPalette"))
   await waitFor(() => expect(logInfo).toHaveBeenCalledWith("title-bar menu command-palette"))
 })
@@ -1167,8 +1184,8 @@ test("hamburger > Command Palette dispatches the shortcut", async () => {
 test("a narrow window folds a segment below its floor into its zone's overflow menu", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
-  render(<TitleBar />)
+  viewport.width = NARROW_PX
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await screen.findByTestId("title-bar-nav-arrows")
   expect(screen.queryByTestId("title-bar-quick-actions")).toBeNull()
   fireEvent.click(screen.getByTestId("title-bar-end-overflow-menu"))
@@ -1178,13 +1195,13 @@ test("a narrow window folds a segment below its floor into its zone's overflow m
 test("a viewport crossing the narrow breakpoint swaps the menubar for the hamburger", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = false
-  render(<TitleBar />)
+  viewport.width = WIDE_PX
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   // Drive the matchMedia listener the width hook subscribes to.
   act(() => {
-    narrowState.matches = true
-    narrowState.listeners.forEach((cb) => cb())
+    viewport.width = NARROW_PX
+    viewport.listeners.forEach((cb) => cb())
   })
   await waitFor(() => expect(screen.getByTestId("title-bar-hamburger")).toBeInTheDocument())
 })
@@ -1194,7 +1211,7 @@ test("act-friendly Edit > Undo path", async () => {
   setPlatform("Win32")
   const exec = jest.spyOn(document, "execCommand").mockReturnValue(true)
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.edit.label"))
   await user.click(await screen.findByText("desktop.menu.edit.undo"))
   await waitFor(() => expect(exec).toHaveBeenCalledWith("undo"))
@@ -1208,7 +1225,7 @@ test("Edit menu items log when execCommand throws", async () => {
     throw new Error("nope")
   })
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.edit.label"))
   await user.click(await screen.findByText("desktop.menu.edit.paste"))
   await waitFor(() =>
@@ -1224,7 +1241,7 @@ test("Window > Maximize via menubar toggles maximize", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.window.label"))
   await user.click(await screen.findByText("desktop.menu.window.maximize"))
   await waitFor(() => expect(toggleMaximize).toHaveBeenCalled())
@@ -1236,7 +1253,7 @@ test("View > Reload triggers the reload handler (logs the action)", async () => 
   // window.location.reload is not mockable in JSDOM; verify the handler ran
   // by asserting on the log line emitted right before the reload() call.
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.view.label")).toBeInTheDocument())
   await user.click(screen.getByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.reload"))
@@ -1247,7 +1264,7 @@ test("act-wrap to silence pending-state warnings", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   await act(async () => {
-    render(<TitleBar />)
+    render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   })
 })
 
@@ -1267,7 +1284,7 @@ test.each([
   setPlatform("Win32")
   const exec = jest.spyOn(document, "execCommand").mockReturnValue(true)
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.edit.label"))
   await user.click(await screen.findByText(`desktop.menu.edit.${item}`))
   expect(exec).toHaveBeenCalledWith(cmd)
@@ -1282,7 +1299,7 @@ test.each([
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   // The zoom group lives inside a sub-menu trigger ("Cognia: Zoom"). Hover it
   // to reveal Zoom In / Out / Reset.
@@ -1303,11 +1320,11 @@ test("View > Zoom logs instead of throwing when the new zoom fails to persist", 
   setPlatform("Win32")
   settingsSave.mockRejectedValueOnce(new Error("disk full"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.zoomIn"))
   await waitFor(() =>
-    expect(logWarn).toHaveBeenCalledWith("title-bar zoom persist failed", {
+    expect(logWarn).toHaveBeenCalledWith("zoom persist failed", {
       error: "disk full",
     })
   )
@@ -1321,7 +1338,7 @@ test("a resize event refreshes the maximized state", async () => {
     onResizedCb = cb
     return () => {}
   })
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(onResizedCb).toBeDefined())
   isMaximized.mockResolvedValueOnce(true)
   await act(async () => {
@@ -1343,7 +1360,7 @@ test("a rejecting resize disposer never surfaces as an unhandled rejection", asy
   const unhandled = jest.fn()
   process.on("unhandledRejection", unhandled)
   try {
-    const { unmount } = render(<TitleBar />)
+    const { unmount } = render(<TitleBar onShowShortcuts={onShowShortcuts} />)
     await waitFor(() => expect(onResized).toHaveBeenCalled())
     await act(async () => {})
     expect(() => unmount()).not.toThrow()
@@ -1366,7 +1383,7 @@ test("releases a resize listener whose registration resolves after unmount", asy
         resolveRegistration = resolve
       })
   )
-  const { unmount } = render(<TitleBar />)
+  const { unmount } = render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(onResized).toHaveBeenCalled())
   unmount()
   expect(unlisten).not.toHaveBeenCalled()
@@ -1384,7 +1401,7 @@ test.each([
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.go.label"))
   await user.click(await screen.findByText(`desktop.guildRail.${labelKey}`))
   // dms hits setSelectedGuild + push("/"), the other two just push.
@@ -1399,7 +1416,7 @@ test("Window > Minimize via menubar minimizes the window", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.window.label"))
   await user.click(await screen.findByText("desktop.menu.window.minimize"))
   await waitFor(() => expect(minimize).toHaveBeenCalled())
@@ -1409,7 +1426,7 @@ test("Window > Close via menubar closes the window", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.window.label"))
   await user.click(await screen.findByText("desktop.menu.window.close"))
   await waitFor(() => expect(close).toHaveBeenCalled())
@@ -1423,7 +1440,7 @@ test("Always-on-top ignores missing setAlwaysOnTop API", async () => {
     throw new Error("not supported")
   })
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.window.label"))
   await user.click(await screen.findByText("desktop.menu.window.alwaysOnTop"))
   await waitFor(() =>
@@ -1434,73 +1451,28 @@ test("Always-on-top ignores missing setAlwaysOnTop API", async () => {
   )
 })
 
-test("hamburger menu: every section is reachable", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  narrowState.matches = true
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-hamburger"))
-  // Spot-check items from each section to ensure their JSX onSelect closures
-  // are all instantiated and rendered.
-  expect(await screen.findByText("desktop.menu.file.newChat")).toBeInTheDocument()
-  expect(screen.getByText("desktop.menu.edit.copy")).toBeInTheDocument()
-  expect(screen.getByText("desktop.menu.view.toggleSidebar")).toBeInTheDocument()
-  expect(screen.getByText("desktop.guildRail.canvas")).toBeInTheDocument()
-  expect(screen.getByText("desktop.menu.window.maximize")).toBeInTheDocument()
-  expect(screen.getByText("desktop.menu.help.about")).toBeInTheDocument()
-})
-
-test.each([
-  ["file.newChat"],
-  ["file.openSettings"],
-  ["file.openLogs"],
-  ["file.quit"],
-  ["edit.undo"],
-  ["edit.redo"],
-  ["edit.cut"],
-  ["edit.copy"],
-  ["edit.paste"],
-  ["edit.selectAll"],
-  ["edit.find"],
-  ["view.commandPalette"],
-  ["view.toggleSidebar"],
-  ["view.reload"],
-  ["view.zoomIn"],
-  ["view.zoomOut"],
-  ["view.zoomReset"],
-  ["guildRail.directMessages"],
-  ["guildRail.canvas"],
-  ["guildRail.twin"],
-  ["guildRail.logs"],
-  ["guildRail.settings"],
-  ["window.alwaysOnTop"],
-  ["window.minimize"],
-  ["window.maximize"],
-  ["window.close"],
-  ["help.documentation"],
-  ["help.about"],
-])("hamburger menu > %s is selectable without throwing", async (key) => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  narrowState.matches = true
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-hamburger"))
-  await user.click(
-    await screen.findByText(key.startsWith("guildRail.") ? `desktop.${key}` : `desktop.menu.${key}`)
-  )
-  // Each item's success path differs, so we just assert the closure ran by
-  // checking no error was thrown synchronously.
-  expect(true).toBe(true)
-})
+test.each(APP_MENUS.map((menu) => [menu.id, menu] as const))(
+  "hamburger > %s holds every command its menubar menu holds",
+  async (id, menu) => {
+    isTauriMock.mockReturnValue(true)
+    setPlatform("Win32")
+    viewport.width = NARROW_PX
+    const user = userEvent.setup()
+    render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+    await openFoldedMenu(user, id)
+    for (const node of menu.items) {
+      if (node.kind !== "action" && node.kind !== "toggle") continue
+      expect(await screen.findByTestId(`app-menu-dropdown-${node.command}`)).toBeInTheDocument()
+    }
+  }
+)
 
 test("right-click system menu items each act on the window", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   isMaximized.mockResolvedValue(true)
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByLabelText("desktop.titleBar.restore")).toBeInTheDocument())
   fireEvent.contextMenu(screen.getByTestId("title-bar"))
   await waitFor(() =>
@@ -1516,7 +1488,7 @@ test("right-click system menu Close routes to handleClose", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   fireEvent.contextMenu(screen.getByTestId("title-bar"))
   await waitFor(() =>
     expect(screen.getByTestId("title-bar-system-menu-trigger")).toBeInTheDocument()
@@ -1530,22 +1502,10 @@ test("right-click system menu Close routes to handleClose", async () => {
 test("right-click is suppressed when target is a button or menu trigger", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
   fireEvent.contextMenu(screen.getByText("desktop.menu.file.label"))
   expect(screen.queryByTestId("title-bar-system-menu-trigger")).toBeNull()
-})
-
-test("double-click is suppressed when target is a button or menu trigger", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  render(<TitleBar />)
-  await waitFor(() =>
-    expect(screen.getByLabelText("desktop.titleBar.minimize")).toBeInTheDocument()
-  )
-  toggleMaximize.mockClear()
-  fireEvent.doubleClick(screen.getByLabelText("desktop.titleBar.minimize"))
-  expect(toggleMaximize).not.toHaveBeenCalled()
 })
 
 // ---------------------------------------------------------------------------
@@ -1556,7 +1516,7 @@ test("File > New Workflow signals create + routes to /workflows", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.newWorkflow"))
   expect(requestCreate).toHaveBeenCalledWith("workflow")
@@ -1567,7 +1527,7 @@ test("File > New Squad signals create + routes to the Squads library", async () 
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.newAgentTeam"))
   expect(requestCreate).toHaveBeenCalledWith("agentTeam")
@@ -1578,67 +1538,42 @@ test("File > New Agent opens the agents console's create chooser", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.file.label"))
   await user.click(await screen.findByText("desktop.menu.file.newAgent"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/agents?new=1"))
   expect(requestCreate).not.toHaveBeenCalled()
 })
 
-test("File > Recent Sessions submenu lists loaded sessions and routes on click", async () => {
+async function openRecentSessions(user: ReturnType<typeof userEvent.setup>) {
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await user.click(await screen.findByText("desktop.menu.file.label"))
+  const subTrigger = await screen.findByText("desktop.menu.file.recentSessions")
+  act(() => subTrigger.focus())
+  await user.keyboard("{ArrowRight}")
+}
+
+test("File > Recent Sessions opens a conversation in its own workspace", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  listSessionsMock.mockResolvedValueOnce([
-    { id: "s1", title: "Latest chat", kind: "direct", createdAt: 1, updatedAt: 1 },
-    { id: "s2", title: "Older chat", kind: "direct", createdAt: 1, updatedAt: 0 },
-    {
-      id: "embedded",
-      title: "Canvas assistant",
-      kind: "resource-workbench",
-      visibility: "embedded",
-      createdAt: 1,
-      updatedAt: 2,
-    },
-  ])
+  recentSessionsRef.value = [
+    { id: "s1", title: "Latest chat" },
+    { id: "s2", title: "" },
+  ]
   const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByText("desktop.menu.file.label"))
-  // Radix submenu opens via keyboard ArrowRight on the focused trigger.
-  // jsdom pointer events aren't reliable enough for hover/click.
-  const subTrigger = await screen.findByText("desktop.menu.file.recentSessions")
-  subTrigger.focus()
-  await user.keyboard("{ArrowRight}")
-  expect(screen.queryByText("Canvas assistant")).toBeNull()
-  await user.click(await screen.findByText("Latest chat"))
-  expect(setActiveSession).toHaveBeenCalledWith("s1")
-  expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
+  await openRecentSessions(user)
+  // A conversation that has no title yet is still a row a person can read.
+  expect(await screen.findByText("desktop.menu.file.recentSessionUntitled")).toBeInTheDocument()
+  await user.click(screen.getByText("Latest chat"))
+  expect(focusSessionInItsWorkspace).toHaveBeenCalledWith("s1")
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/"))
 })
 
 test("File > Recent Sessions shows the empty-state row when there are no sessions", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  listSessionsMock.mockResolvedValueOnce([])
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByText("desktop.menu.file.label"))
-  const subTrigger = await screen.findByText("desktop.menu.file.recentSessions")
-  subTrigger.focus()
-  await user.keyboard("{ArrowRight}")
+  await openRecentSessions(userEvent.setup())
   expect(await screen.findByText("desktop.menu.file.recentSessionsEmpty")).toBeInTheDocument()
-})
-
-test("File > Recent Sessions tolerates a listSessions failure", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  listSessionsMock.mockRejectedValueOnce(new Error("disk"))
-  render(<TitleBar />)
-  await waitFor(() =>
-    expect(logWarn).toHaveBeenCalledWith(
-      "title-bar load recent-sessions failed",
-      expect.objectContaining({ error: "disk" })
-    )
-  )
 })
 
 // ---------------------------------------------------------------------------
@@ -1649,7 +1584,7 @@ test("View > Toggle Guild Rail calls toggleGuildRail", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.toggleGuildRail"))
   expect(toggleGuildRail).toHaveBeenCalled()
@@ -1659,7 +1594,7 @@ test("View > Toggle Status Bar calls toggleStatusBar", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.toggleStatusBar"))
   expect(toggleStatusBar).toHaveBeenCalled()
@@ -1669,7 +1604,7 @@ test("View > Theme submenu sets the chosen theme and persists it", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   const themeTrigger = await screen.findByText("desktop.menu.view.theme")
   themeTrigger.focus()
@@ -1686,7 +1621,7 @@ test("View > Language submenu persists the chosen locale", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   const langTrigger = await screen.findByText("desktop.menu.view.language")
   langTrigger.focus()
@@ -1702,7 +1637,7 @@ test("View > Reduce Motion flips the persisted boolean", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   await user.click(await screen.findByText("desktop.menu.view.reduceMotion"))
   await waitFor(() =>
@@ -1737,7 +1672,7 @@ test.each([
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.go.label"))
   await user.click(await screen.findByTestId(`go-menu-menubar-go-${key}`))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith(route))
@@ -1752,7 +1687,7 @@ test("Tools does not repeat the Command Palette", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   expect(await screen.findByText("desktop.menu.tools.manageConnectors")).toBeInTheDocument()
   expect(screen.queryByText("desktop.menu.view.commandPalette")).toBeNull()
@@ -1765,7 +1700,7 @@ test("View > Command Palette prints the chord the palette answers", async () => 
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.view.label"))
   const item = await screen.findByTestId("app-menu-menubar-command-palette")
   expect(item).toHaveTextContent("Ctrl+K")
@@ -1776,7 +1711,7 @@ test("Tools > Automation Kill-Switch invokes the automation client", async () =>
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.automationKillSwitch"))
   await waitFor(() => expect(killSwitch).toHaveBeenCalled())
@@ -1787,7 +1722,7 @@ test("Tools > Automation Kill-Switch logs warning when the call throws", async (
   setPlatform("Win32")
   killSwitch.mockRejectedValueOnce(new Error("denied"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.automationKillSwitch"))
   await waitFor(() =>
@@ -1802,7 +1737,7 @@ test("Tools > Manage Connectors routes to the connections settings tab", async (
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.manageConnectors"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings?section=connections"))
@@ -1812,7 +1747,7 @@ test("Tools > Manage MCP Server routes to external-bridge settings", async () =>
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.manageMcpServer"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings?section=external-bridge"))
@@ -1822,7 +1757,7 @@ test("Tools > Plugin DevTools routes to the plugins settings tab", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.pluginDevtools"))
   await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/settings?section=plugins"))
@@ -1832,7 +1767,7 @@ test("Tools > Restart Sidecar invokes claude_restart_sidecar", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.sidecarRestart"))
   await waitFor(() => expect(transportCall).toHaveBeenCalledWith("claude_restart_sidecar", {}))
@@ -1843,7 +1778,7 @@ test("Tools > Restart Sidecar logs warning when invoke fails", async () => {
   setPlatform("Win32")
   transportCall.mockRejectedValueOnce(new Error("offline"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.sidecarRestart"))
   await waitFor(() =>
@@ -1861,7 +1796,7 @@ test("Tools > Clear Cache wipes the openVsxCache table", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.clearCache"))
   await waitFor(() => expect(openVsxClear).toHaveBeenCalled())
@@ -1872,7 +1807,7 @@ test("Tools > Clear Cache logs warning when the cache wipe rejects", async () =>
   setPlatform("Win32")
   openVsxClear.mockRejectedValueOnce(new Error("io"))
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.tools.label"))
   await user.click(await screen.findByText("desktop.menu.tools.clearCache"))
   await waitFor(() =>
@@ -1883,35 +1818,14 @@ test("Tools > Clear Cache logs warning when the cache wipe rejects", async () =>
   )
 })
 
-// ---------------------------------------------------------------------------
-// Help → Keyboard Shortcuts dialog
-// ---------------------------------------------------------------------------
-
-test("Help > Keyboard Shortcuts opens the shortcuts dialog", async () => {
+test("Help > Keyboard Shortcuts asks the shell for the reference", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.help.label"))
   await user.click(await screen.findByText("desktop.menu.help.keyboardShortcuts"))
-  const dialog = await screen.findByTestId("keyboard-shortcuts-dialog")
-  expect(within(dialog).getByText("desktop.menu.view.toggleSidechat")).toBeInTheDocument()
-  // App shortcuts print their effective chord; native accelerators their label.
-  expect(within(dialog).getByText("Ctrl+;")).toBeInTheDocument()
-  expect(within(dialog).getByText("Ctrl+K")).toBeInTheDocument()
-  expect(within(dialog).getByText("desktop.menu.shortcut.cmdOrCtrlN")).toBeInTheDocument()
-})
-
-test("the shortcuts dialog no longer claims ⌘1–⌘8 for the Go menu", async () => {
-  isTauriMock.mockReturnValue(true)
-  setPlatform("Win32")
-  const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByText("desktop.menu.help.label"))
-  await user.click(await screen.findByText("desktop.menu.help.keyboardShortcuts"))
-  const dialog = await screen.findByTestId("keyboard-shortcuts-dialog")
-  expect(dialog.textContent).not.toMatch(/shortcut\.cmdOrCtrl[1-8]\b/)
-  expect(dialog.textContent).not.toContain("desktop.menu.go.")
+  expect(onShowShortcuts).toHaveBeenCalledTimes(1)
 })
 
 // ---------------------------------------------------------------------------
@@ -1922,7 +1836,7 @@ test("Menubar Go lists every Go-menu destination, in table order, with no shortc
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await user.click(await screen.findByText("desktop.menu.go.label"))
   await screen.findByTestId(`go-menu-menubar-${GO_MENU_IDS[0]}`)
   const rendered = screen
@@ -1937,10 +1851,10 @@ test("Menubar Go lists every Go-menu destination, in table order, with no shortc
 test("hamburger Go lists every Go-menu destination", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  narrowState.matches = true
+  viewport.width = NARROW_PX
   const user = userEvent.setup()
-  render(<TitleBar />)
-  await user.click(await screen.findByTestId("title-bar-hamburger"))
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+  await openFoldedMenu(user, "go")
   await screen.findByTestId(`go-menu-dropdown-${GO_MENU_IDS[0]}`)
   expect(
     screen
@@ -1956,7 +1870,7 @@ test("hamburger Go lists every Go-menu destination", async () => {
 test("wide menubar exposes Tools as a top-level trigger", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("Win32")
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   await waitFor(() => expect(screen.getByText("desktop.menu.tools.label")).toBeInTheDocument())
 })
 
@@ -1971,7 +1885,7 @@ test("stays within the title-bar chrome control budget on macOS", async () => {
   isTauriMock.mockReturnValue(true)
   setPlatform("MacIntel")
   for (const id of DEFAULT_TITLE_BAR_LAYOUT.hidden) barHidden.add(id)
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   const header = await screen.findByTestId("title-bar")
   expect(countControls(header)).toBeLessThanOrEqual(CHROME_BUDGET.titleBar)
 })
@@ -1980,7 +1894,7 @@ test("offers a right-click route into the customizer on macOS too", async () => 
   isTauriMock.mockReturnValue(true)
   setPlatform("MacIntel")
   const user = userEvent.setup()
-  render(<TitleBar />)
+  render(<TitleBar onShowShortcuts={onShowShortcuts} />)
   const header = await screen.findByTestId("title-bar")
   fireEvent.contextMenu(header)
   const customize = await screen.findByTestId("title-bar-customize")
@@ -1994,7 +1908,7 @@ describe("the Win/Linux right-click system menu", () => {
   const openSystemMenu = async () => {
     isTauriMock.mockReturnValue(true)
     setPlatform("Win32")
-    render(<TitleBar />)
+    render(<TitleBar onShowShortcuts={onShowShortcuts} />)
     fireEvent.contextMenu(await screen.findByTestId("title-bar"))
     await waitFor(() =>
       expect(screen.getByTestId("title-bar-system-menu-trigger")).toBeInTheDocument()
@@ -2054,7 +1968,7 @@ function ProjectedHeader({ zone }: { zone: "start" | "center" | "end" | "actions
 function renderProjecting(zones: Array<"start" | "center" | "end" | "actions">) {
   return render(
     <TitleBarOutletsProvider>
-      <TitleBar />
+      <TitleBar onShowShortcuts={onShowShortcuts} />
       <TitleBarProjectionScope enabled>
         {zones.map((zone) => (
           <ProjectedHeader key={zone} zone={zone} />
@@ -2105,7 +2019,7 @@ describe("column-header projection", () => {
     setPlatform("Win32")
     render(
       <TitleBarOutletsProvider>
-        <TitleBar />
+        <TitleBar onShowShortcuts={onShowShortcuts} />
       </TitleBarOutletsProvider>
     )
     const start = await screen.findByTestId("title-bar-outlet-start")
@@ -2134,12 +2048,10 @@ describe("column-header projection", () => {
     // measured nav rail 56 + conversation rail 296, less the bar's own `pl-2`
     // (8) and the (jsdom-zero) width of the chrome ahead of the outlet.
     expect(start).toHaveStyle({ width: "344px" })
-    // The Windows/Linux menubar folds into the hamburger so it cannot sit over
-    // the conversation rail's column.
-    expect(screen.getByTestId("title-bar-hamburger")).toBeInTheDocument()
-    expect(screen.queryByText("desktop.menu.file.label")).toBeNull()
-    // The bar's own segments are constant: projection sizes the outlet and
-    // folds the menubar, it does not delete the search pill.
+    // Projection sizes the outlet; on its own it folds nothing. The menubar
+    // stays, and so do the bar's segments.
+    expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument()
+    expect(screen.queryByTestId("title-bar-hamburger")).toBeNull()
     expect(screen.getByTestId("title-bar-search-pill")).toBeInTheDocument()
   })
 
@@ -2155,7 +2067,7 @@ describe("column-header projection", () => {
   })
 
   test("on a narrow window secondary navigation folds without losing actions", async () => {
-    narrowState.matches = true
+    viewport.width = NARROW_PX
     isTauriMock.mockReturnValue(true)
     setPlatform("Win32")
     renderProjecting(["center"])
@@ -2276,12 +2188,115 @@ describe("column-header projection", () => {
     }
   })
 
+  describe("the application menu, by the room the bar really has", () => {
+    // The widths the bar's parts have in Chinese at a 16px root font.
+    const MENUS = { "title-bar-menubar-ruler": 320, "title-bar-right-chrome": 250 }
+    const controls = { "title-bar-window-controls": 132 }
+
+    beforeEach(() => {
+      isTauriMock.mockReturnValue(true)
+      setPlatform("Win32")
+      act(() => useShellColumnsStore.setState({ widths: { rail: 56, sidebar: 296, dock: 0 } }))
+    })
+
+    test("stays drawn in full on a wide window with a projected rail header", async () => {
+      const restore = stubMeasuredWidths({ "title-bar": 1920, ...MENUS, ...controls })
+      try {
+        renderProjecting(["start"])
+        const start = await screen.findByTestId("title-bar-outlet-start")
+        await waitFor(() => expect(start).toContainElement(screen.getByTestId("projected-start")))
+        expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument()
+        expect(screen.queryByTestId("title-bar-hamburger")).toBeNull()
+      } finally {
+        restore()
+      }
+    })
+
+    test("folds where the full menus would push the search over the buttons", async () => {
+      // 800 - 8 - 324 - 382 leaves the centre 86px, whatever the tier says.
+      const restore = stubMeasuredWidths({ "title-bar": 800, ...MENUS, ...controls })
+      try {
+        renderProjecting([])
+        expect(await screen.findByTestId("title-bar-hamburger")).toBeInTheDocument()
+        expect(screen.queryByText("desktop.menu.file.label")).toBeNull()
+      } finally {
+        restore()
+      }
+    })
+
+    test("folds later in a language with shorter menus", async () => {
+      const width = (menus: number) => ({
+        "title-bar": 1040,
+        ...MENUS,
+        ...controls,
+        "title-bar-menubar-ruler": menus,
+      })
+      let restore = stubMeasuredWidths(width(359))
+      const english = renderProjecting([])
+      expect(await screen.findByTestId("title-bar-hamburger")).toBeInTheDocument()
+      restore()
+      english.unmount()
+      restore = stubMeasuredWidths(width(320))
+      try {
+        renderProjecting([])
+        await waitFor(() => expect(screen.getByText("desktop.menu.file.label")).toBeInTheDocument())
+        expect(screen.queryByTestId("title-bar-hamburger")).toBeNull()
+      } finally {
+        restore()
+      }
+    })
+  })
+
+  test("the window controls are outside the part of the bar that clips", async () => {
+    isTauriMock.mockReturnValue(true)
+    setPlatform("Win32")
+    renderProjecting(["start"])
+    const controls = await screen.findByTestId("title-bar-window-controls")
+    expect(within(controls).getByLabelText("desktop.titleBar.close")).toBeInTheDocument()
+    expect(controls).toHaveClass("shrink-0")
+    expect(controls.parentElement).toBe(screen.getByTestId("title-bar"))
+    expect(screen.getByTestId("title-bar-right-chrome").closest(".overflow-hidden")).not.toBeNull()
+    expect(controls.closest(".overflow-hidden")).toBeNull()
+  })
+
+  test("a right-click on a projected header opens the bar's menu, unless the header has its own", async () => {
+    isTauriMock.mockReturnValue(true)
+    setPlatform("Win32")
+    renderProjecting(["start"])
+    const header = await screen.findByTestId("projected-start")
+    await waitFor(() =>
+      expect(screen.getByTestId("title-bar-outlet-start")).toContainElement(header)
+    )
+    const own = (event: Event) => event.preventDefault()
+    header.addEventListener("contextmenu", own)
+    fireEvent.contextMenu(header)
+    expect(screen.queryByText("desktop.menu.window.minimize")).toBeNull()
+    header.removeEventListener("contextmenu", own)
+    fireEvent.contextMenu(header)
+    expect(await screen.findByText("desktop.menu.window.minimize")).toBeInTheDocument()
+  })
+
+  test("the layout editor outlives the Views segment it was opened from", async () => {
+    isTauriMock.mockReturnValue(true)
+    setPlatform("Win32")
+    const user = userEvent.setup()
+    const view = render(<TitleBar onShowShortcuts={onShowShortcuts} />)
+    fireEvent.contextMenu(await screen.findByTestId("title-bar"))
+    await user.click(await screen.findByTestId("title-bar-customize"))
+    await screen.findByTestId("shell-layout-dialog")
+    expect(screen.getByTestId("title-bar-customize-layout")).toBeInTheDocument()
+    barHidden.add("layoutControls")
+    view.rerender(<TitleBar onShowShortcuts={onShowShortcuts} />)
+    expect(screen.queryByTestId("title-bar-customize-layout")).toBeNull()
+    expect(screen.getByTestId("shell-layout-dialog")).toBeInTheDocument()
+  })
+
   test("without a provider (mobile shell) headers stay inline and the bar is unaffected", async () => {
     isTauriMock.mockReturnValue(true)
     setPlatform("Win32")
     render(
       <>
-        <TitleBar />
+        <TitleBar onShowShortcuts={onShowShortcuts} />
         <TitleBarProjectionScope enabled>
           <ProjectedHeader zone="center" />
         </TitleBarProjectionScope>

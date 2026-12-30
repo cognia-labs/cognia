@@ -3,8 +3,8 @@
 /**
  * The Go menu's destinations, as menu items.
  *
- * Rendered twice by `TitleBar` — into the wide window's Menubar and into the
- * compact window's hamburger dropdown — by handing over the matching
+ * Rendered twice by `TitleBarAppMenu` — into the Menubar and, where that does
+ * not fit, into the hamburger's Go submenu — by handing over the matching
  * primitives (`components/shared/menu-kit.tsx`, the kit pattern
  * `components/chat/session-row-menu-items.tsx` uses). Both read the
  * one table in `lib/desktop/go-menu.ts`, which the native menu
@@ -24,29 +24,21 @@ import { GO_MENU_SECTIONS, type GoMenuId } from "@/lib/desktop/go-menu"
 
 export interface GoMenuItemsProps {
   /** `DROPDOWN_MENU_KIT` or `MENUBAR_MENU_KIT` from `components/shared/menu-kit.tsx`. */
-  kit: Pick<MenuKit, "Item" | "Label" | "Separator">
+  kit: Pick<MenuKit, "Item" | "Separator">
   /** Distinguishes the two renders in test ids (`go-menu-<surface>-<id>`). */
   surface: "menubar" | "dropdown"
   /**
-   * The select handler for one destination — `TitleBar`'s curried
-   * `handleGo(id)`, which dispatches through `goAction`.
+   * The select handler for one destination.
    */
   handlerFor: (id: GoMenuId) => () => void
-  /**
-   * Lead with a "Go" label. The dropdown needs it (it is one long menu of
-   * labelled sections); the Menubar does not (its trigger already says Go).
-   */
-  withLabel?: boolean
 }
 
-export function GoMenuItems({ kit, surface, handlerFor, withLabel = false }: GoMenuItemsProps) {
+export function GoMenuItems({ kit, surface, handlerFor }: GoMenuItemsProps) {
   // Go-menu labels are full keys: a module's live in its own namespace.
   const tRail = useTranslations()
-  const tMenu = useTranslations("desktop.menu")
-  const { Item, Label, Separator } = kit
+  const { Item, Separator } = kit
   return (
     <>
-      {withLabel ? <Label>{tMenu("go.label")}</Label> : null}
       {GO_MENU_SECTIONS.map((section, index) => (
         <Fragment key={section[0]?.id ?? index}>
           {index > 0 ? <Separator /> : null}
