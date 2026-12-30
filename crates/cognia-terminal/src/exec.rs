@@ -15,11 +15,12 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::Duration;
 
+use cognia_exec_sandbox::proc_group::{apply_process_group, kill_process_group};
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Default wall-clock budget for a one-shot exec when the caller omits one.
 const DEFAULT_TIMEOUT_MS: u64 = 120_000;
@@ -43,46 +44,182 @@ pub struct TerminalExecResult {
     pub timed_out: bool,
 }
 
-async fn read_capped<R>(
+pub enum CaptureScope {
+    Terminal,
+    Isolated {
+        capture_bytes: usize,
+        cancel: Option<oneshot::Receiver<()>>,
+    },
+}
+
+struct CaptureGroup(Option<u32>);
+
+impl Drop for CaptureGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            kill_process_group(Some(pid));
+        }
+    }
+}
+
+enum CaptureProcess {
+    Native(Box<tokio::process::Child>, CaptureGroup),
+    #[cfg(windows)]
+    Windows(cognia_exec_sandbox::proc_group::windows_job::WindowsJobChild),
+}
+
+struct CaptureChild {
+    process: CaptureProcess,
+    stdin: Option<ChildStdin>,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+}
+
+impl CaptureChild {
+    fn spawn(mut cmd: Command, isolated: bool, _pipe_stdin: bool) -> Result<Self, String> {
+        #[cfg(windows)]
+        if isolated {
+            return Self::spawn_job(cmd.as_std(), _pipe_stdin);
+        }
+        let mut child = cmd.spawn().map_err(|error| error.to_string())?;
+        let group = CaptureGroup(if isolated { child.id() } else { None });
+        Ok(Self {
+            stdin: child.stdin.take(),
+            stdout: child.stdout.take().ok_or("stdout pipe unavailable")?,
+            stderr: child.stderr.take().ok_or("stderr pipe unavailable")?,
+            process: CaptureProcess::Native(Box::new(child), group),
+        })
+    }
+
+    #[cfg(windows)]
+    fn spawn_job(cmd: &std::process::Command, pipe_stdin: bool) -> Result<Self, String> {
+        use cognia_exec_sandbox::proc_group::windows_job::WindowsJobChild;
+        use std::os::windows::io::OwnedHandle;
+
+        let mut job = WindowsJobChild::spawn_program(
+            &cmd.get_program().to_string_lossy(),
+            &cmd.get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            cmd.get_current_dir(),
+            &cmd.get_envs()
+                .filter_map(|(key, value)| {
+                    Some((
+                        key.to_string_lossy().into_owned(),
+                        value?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect(),
+            pipe_stdin,
+        )?;
+        let stdin = job
+            .stdin
+            .take()
+            .map(|file| ChildStdin::from_std(OwnedHandle::from(file).into()))
+            .transpose()
+            .map_err(|err| err.to_string())?;
+        let stdout = job.stdout.take().ok_or("stdout pipe unavailable")?;
+        let stderr = job.stderr.take().ok_or("stderr pipe unavailable")?;
+        Ok(Self {
+            process: CaptureProcess::Windows(job),
+            stdin,
+            stdout: ChildStdout::from_std(OwnedHandle::from(stdout).into())
+                .map_err(|err| err.to_string())?,
+            stderr: ChildStderr::from_std(OwnedHandle::from(stderr).into())
+                .map_err(|err| err.to_string())?,
+        })
+    }
+}
+
+impl CaptureProcess {
+    async fn wait(&mut self) -> Result<Option<i32>, String> {
+        match self {
+            Self::Native(child, _) => child
+                .wait()
+                .await
+                .map(|status| status.code())
+                .map_err(|err| err.to_string()),
+            #[cfg(windows)]
+            Self::Windows(job) => loop {
+                if let Some(code) = job.wait_slice(Duration::ZERO)? {
+                    return Ok(Some(code));
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            },
+        }
+    }
+
+    async fn finish(self, stopped: bool) -> Result<Option<i32>, String> {
+        match self {
+            Self::Native(mut child, mut group) => {
+                let code = if stopped {
+                    if let Some(pid) = group.0 {
+                        kill_process_group(Some(pid));
+                    }
+                    let _ = child.start_kill();
+                    child.wait().await.map_err(|err| err.to_string())?.code()
+                } else {
+                    None
+                };
+                #[cfg(unix)]
+                cognia_exec_sandbox::proc_group::kill_process_group_and_wait(
+                    group.0,
+                    Duration::from_secs(2),
+                )
+                .await?;
+                group.0 = None;
+                Ok(code)
+            }
+            #[cfg(windows)]
+            Self::Windows(job) => {
+                if !job
+                    .terminate_tree_and_wait_async(Duration::from_secs(2))
+                    .await?
+                {
+                    return Err("Windows job stop is unproven".into());
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+enum CaptureStop {
+    Cancelled,
+    Deadline,
+    OutputLimit,
+    Io(String),
+}
+
+async fn write_stdin(
+    mut writer: impl tokio::io::AsyncWrite + Unpin,
+    data: &[u8],
+) -> std::io::Result<()> {
+    writer.write_all(data).await?;
+    writer.flush().await
+}
+
+async fn read_capped<R: AsyncRead + Unpin>(
     mut reader: R,
     stream: &'static str,
-    limit_reached: mpsc::Sender<()>,
-) -> Result<Vec<u8>, String>
-where
-    R: AsyncRead + Unpin,
-{
-    let mut output = Vec::with_capacity(CAPTURE_OUTPUT_BYTES);
+    output: &mut Vec<u8>,
+    capture_bytes: usize,
+) -> Result<(), CaptureStop> {
     let mut chunk = [0_u8; 8 * 1024];
-
     loop {
         let read = reader
             .read(&mut chunk)
             .await
-            .map_err(|error| format!("read {stream}: {error}"))?;
+            .map_err(|error| CaptureStop::Io(format!("read {stream}: {error}")))?;
         if read == 0 {
-            break;
+            return Ok(());
         }
-
-        let remaining = CAPTURE_OUTPUT_BYTES - output.len();
+        let remaining = capture_bytes - output.len();
         output.extend_from_slice(&chunk[..read.min(remaining)]);
-        if output.len() == CAPTURE_OUTPUT_BYTES {
-            // Stop reading and notify the owner immediately. Dropping this
-            // pipe plus killing the child prevents a producer such as `yes`
-            // from continuing to consume CPU or filling an unbounded buffer.
-            let _ = limit_reached.try_send(());
-            break;
+        if output.len() == capture_bytes {
+            return Err(CaptureStop::OutputLimit);
         }
     }
-
-    Ok(output)
-}
-
-async fn finish_capture(
-    task: JoinHandle<Result<Vec<u8>, String>>,
-    stream: &'static str,
-) -> Result<Vec<u8>, String> {
-    task.await
-        .map_err(|error| format!("capture {stream} task: {error}"))?
 }
 
 /// Wrap a full shell command line in the platform shell so `terminal_exec`
@@ -112,9 +249,8 @@ pub fn shell_wrap(line: &str) -> (String, Vec<String>) {
 /// `cwd` sets the working directory; `env` entries are layered onto the
 /// inherited environment; `timeout_ms` bounds the run (clamped to
 /// [`MAX_TIMEOUT_MS`]); `stdin_data`, when set, is piped into the child's
-/// stdin (then closed). Returns an `Err(String)` only when the child cannot
-/// be spawned at all — a non-zero exit is a successful RPC with `exit_code`
-/// set.
+/// stdin and closed on completion. Spawn and I/O errors fail the request.
+/// A non-zero exit returns the captured streams and `exit_code`.
 pub async fn terminal_exec_inner(
     cwd: Option<String>,
     command: String,
@@ -123,14 +259,77 @@ pub async fn terminal_exec_inner(
     timeout_ms: Option<u64>,
     stdin_data: Option<String>,
 ) -> Result<TerminalExecResult, String> {
+    terminal_exec_with_capture_limit(
+        cwd,
+        command,
+        args,
+        env,
+        timeout_ms,
+        stdin_data,
+        CaptureScope::Terminal,
+    )
+    .await
+    .map(|capture| capture.result)
+}
+
+pub struct CommandCapture {
+    pub result: TerminalExecResult,
+    pub stopped_for_output_limit: bool,
+}
+
+impl CommandCapture {
+    fn timed_out(budget: Duration) -> Self {
+        Self {
+            result: TerminalExecResult {
+                stdout: String::new(),
+                stderr: format!("command timed out after {}ms", budget.as_millis()),
+                exit_code: None,
+                timed_out: true,
+            },
+            stopped_for_output_limit: false,
+        }
+    }
+}
+
+/// Capture up to `capture_bytes` per stream, including any overflow sentinel.
+pub async fn terminal_exec_with_capture_limit(
+    cwd: Option<String>,
+    command: String,
+    args: Vec<String>,
+    env: Option<HashMap<String, String>>,
+    timeout_ms: Option<u64>,
+    stdin_data: Option<String>,
+    scope: CaptureScope,
+) -> Result<CommandCapture, String> {
     if command.trim().is_empty() {
         return Err("terminal_exec.command must not be empty".to_string());
     }
 
     let _perf = cognia_instrument::guard("terminal.exec");
-    let budget = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS);
+    let budget =
+        Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS));
+    let deadline = Instant::now() + budget;
 
     let mut cmd = Command::new(&command);
+    let (capture_bytes, isolated, cancel) = match scope {
+        CaptureScope::Terminal => (CAPTURE_OUTPUT_BYTES, false, None),
+        CaptureScope::Isolated {
+            capture_bytes,
+            cancel,
+        } => {
+            apply_process_group(&mut cmd);
+            (capture_bytes, true, cancel)
+        }
+    };
+    let cancelled = async {
+        match cancel {
+            Some(stop) => {
+                let _ = stop.await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(cancelled);
     cmd.args(&args)
         .stdin(if stdin_data.is_some() {
             Stdio::piped()
@@ -164,100 +363,92 @@ pub async fn terminal_exec_inner(
         .map(Ok)
         .unwrap_or_else(std::env::current_dir)
         .map_err(|reason| format!("terminal workspace cwd: {reason}"))?;
-    if let Some(env) = cognia_core::workspace_env::resolve_workspace_env_async(
+    let workspace_env = cognia_core::workspace_env::resolve_workspace_env_async(
         cognia_core::workspace_env::WorkspaceEnvQuery {
             cwd: workspace_cwd,
             workspace_id: None,
             namespace: cognia_core::workspace_env::HOST_LOOPBACK_NAMESPACE.into(),
         },
-    )
-    .await
-    .map_err(|reason| format!("terminal workspace environment: {reason}"))?
-    {
+    );
+    let env = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err("command cancelled".into()),
+        _ = tokio::time::sleep_until(deadline), if isolated => return Ok(CommandCapture::timed_out(budget)),
+        env = workspace_env => env.map_err(|reason| format!("terminal workspace environment: {reason}"))?,
+    };
+    if let Some(env) = env {
         cmd.envs(env);
     }
-
-    let mut child = cmd.spawn().map_err(|e| format!("spawn '{command}': {e}"))?;
-
-    if let Some(data) = stdin_data {
-        use tokio::io::AsyncWriteExt;
-        if let Some(mut stdin) = child.stdin.take() {
-            // Write-then-drop closes the pipe so line-readers see EOF.
-            if let Err(e) = stdin.write_all(data.as_bytes()).await {
-                return Err(format!("stdin write '{command}': {e}"));
-            }
-        }
+    if isolated && Instant::now() >= deadline {
+        return Ok(CommandCapture::timed_out(budget));
     }
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| format!("exec '{command}': stdout pipe unavailable"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| format!("exec '{command}': stderr pipe unavailable"))?;
-    let (limit_tx, mut limit_rx) = mpsc::channel(1);
-    let stdout_task = tokio::spawn(read_capped(stdout, "stdout", limit_tx.clone()));
-    let stderr_task = tokio::spawn(read_capped(stderr, "stderr", limit_tx.clone()));
-    drop(limit_tx);
-
-    enum ExecutionStop {
-        Exited(std::process::ExitStatus),
-        OutputLimit,
-    }
-
-    let stop = tokio::time::timeout(Duration::from_millis(budget), async {
-        tokio::select! {
-            status = child.wait() => status
-                .map(ExecutionStop::Exited)
-                .map_err(|error| format!("exec '{command}': {error}")),
-            Some(()) = limit_rx.recv() => Ok(ExecutionStop::OutputLimit),
+    let CaptureChild {
+        process: mut child,
+        stdin,
+        stdout,
+        stderr,
+    } = CaptureChild::spawn(cmd, isolated, stdin_data.is_some())
+        .map_err(|e| format!("spawn '{command}': {e}"))?;
+    let mut output = Vec::with_capacity(capture_bytes.min(8 * 1024));
+    let mut errors = Vec::with_capacity(capture_bytes.min(8 * 1024));
+    let input = async {
+        if let (Some(writer), Some(data)) = (stdin, stdin_data) {
+            write_stdin(writer, data.as_bytes())
+                .await
+                .map_err(|e| CaptureStop::Io(format!("stdin write '{command}': {e}")))?;
         }
+        Ok(())
+    };
+    let exchange = async {
+        tokio::try_join!(
+            async {
+                child
+                    .wait()
+                    .await
+                    .map_err(|e| CaptureStop::Io(format!("exec '{command}': {e}")))
+            },
+            input,
+            read_capped(stdout, "stdout", &mut output, capture_bytes),
+            read_capped(stderr, "stderr", &mut errors, capture_bytes),
+        )
+    };
+
+    let deadline = if isolated {
+        deadline
+    } else {
+        Instant::now() + budget
+    };
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut cancelled => Err(CaptureStop::Cancelled),
+        _ = tokio::time::sleep_until(deadline) => Err(CaptureStop::Deadline),
+        result = exchange => result,
+    };
+    let (code, stop) = match outcome {
+        Ok((code, (), (), ())) => (code, None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let stopped_code = child
+        .finish(stop.is_some())
+        .await
+        .map_err(|e| format!("stop '{command}': {e}"))?;
+    let stopped_for_output_limit = match stop {
+        None => false,
+        Some(CaptureStop::OutputLimit) => true,
+        Some(CaptureStop::Io(error)) => return Err(error),
+        Some(CaptureStop::Cancelled) => return Err("command cancelled".into()),
+        Some(CaptureStop::Deadline) => return Ok(CommandCapture::timed_out(budget)),
+    };
+    Ok(CommandCapture {
+        result: TerminalExecResult {
+            stdout: String::from_utf8_lossy(&output).into_owned(),
+            stderr: String::from_utf8_lossy(&errors).into_owned(),
+            exit_code: code.or(stopped_code),
+            timed_out: false,
+        },
+        stopped_for_output_limit,
     })
-    .await;
-
-    match stop {
-        Ok(Ok(stop)) => {
-            let status = match stop {
-                ExecutionStop::Exited(status) => status,
-                ExecutionStop::OutputLimit => {
-                    let _ = child.start_kill();
-                    child
-                        .wait()
-                        .await
-                        .map_err(|error| format!("stop '{command}' after output limit: {error}"))?
-                }
-            };
-            let stdout = finish_capture(stdout_task, "stdout").await?;
-            let stderr = finish_capture(stderr_task, "stderr").await?;
-            Ok(TerminalExecResult {
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                exit_code: status.code(),
-                timed_out: false,
-            })
-        }
-        Ok(Err(error)) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            stdout_task.abort();
-            stderr_task.abort();
-            Err(error)
-        }
-        Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            stdout_task.abort();
-            stderr_task.abort();
-            Ok(TerminalExecResult {
-                stdout: String::new(),
-                stderr: format!("command timed out after {budget}ms"),
-                exit_code: None,
-                timed_out: true,
-            })
-        }
-    }
 }
 
 /// Tauri command wrapper so the desktop shell can drive one-shot exec through
@@ -340,6 +531,60 @@ mod tests {
         } else {
             ("echo".to_string(), vec!["hello".into()])
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_deadline_covers_a_blocked_workspace_provider_without_late_spawn() {
+        const CHILD: &str = "COGNIA_TEST_SCOPED_WORKSPACE_CHILD";
+        const TEST: &str =
+            "exec::tests::scoped_deadline_covers_a_blocked_workspace_provider_without_late_spawn";
+        if std::env::var_os(CHILD).is_some() {
+            std::fs::write("spawned", b"yes").unwrap();
+            return;
+        }
+        let cwd = crate::workspace_env_fixture("blocked");
+        let (entered, started) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let (finished, resolved) = oneshot::channel();
+        *crate::BLOCK_WORKSPACE_ENV.lock().unwrap() = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(4)).unwrap();
+            finished.send(()).unwrap();
+        }));
+        let mut task = tokio::spawn(terminal_exec_with_capture_limit(
+            Some(cwd.path().to_string_lossy().into_owned()),
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            vec!["--exact".into(), TEST.into()],
+            Some(HashMap::from([(CHILD.into(), "1".into())])),
+            Some(100),
+            None,
+            CaptureScope::Isolated {
+                capture_bytes: 1024,
+                cancel: None,
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(2), started)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = tokio::time::timeout(Duration::from_millis(750), &mut task).await;
+        release.send(()).unwrap();
+        resolved.await.unwrap();
+        let capture = match result {
+            Ok(completed) => completed.unwrap().unwrap(),
+            Err(_) => {
+                task.await.unwrap().unwrap();
+                assert!(!cwd.path().join("spawned").exists(), "spawn after deadline");
+                panic!("the workspace provider outlived the caller's budget");
+            }
+        };
+        assert!(capture.result.timed_out);
+        assert_eq!(capture.result.exit_code, None);
+        assert!(!capture.stopped_for_output_limit);
+        assert!(!cwd.path().join("spawned").exists());
     }
 
     #[tokio::test]
@@ -453,6 +698,271 @@ mod tests {
             .expect("exec ok");
         assert!(res.stdout.contains("ping-pong"));
         assert_eq!(res.exit_code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn buffered_stdin_reports_a_closed_pipe_on_the_last_write() {
+        let (writer, reader) = tokio::io::duplex(32);
+        drop(reader);
+        let error = write_stdin(tokio::io::BufWriter::new(writer), b"one write")
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn isolated_capture_rejects_an_early_stdin_close_even_on_exit_zero() {
+        let result = terminal_exec_with_capture_limit(
+            None,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            vec![
+                "--list".into(),
+                "--exact".into(),
+                "exec::tests::runs_a_command_and_captures_stdout".into(),
+            ],
+            None,
+            Some(5_000),
+            Some("x".repeat(1024 * 1024)),
+            CaptureScope::Isolated {
+                capture_bytes: 1024,
+                cancel: None,
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(error) if error.contains("stdin write")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_exchange_reads_while_writing_large_input() {
+        let input = "abc".repeat(200_000);
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            terminal_exec_with_capture_limit(
+                None,
+                "cat".into(),
+                vec![],
+                None,
+                Some(2_000),
+                Some(input.clone()),
+                CaptureScope::Isolated {
+                    capture_bytes: input.len() + 1,
+                    cancel: None,
+                },
+            ),
+        )
+        .await
+        .expect("both pipes must make progress")
+        .expect("capture");
+        assert!(!result.result.timed_out);
+        assert!(!result.stopped_for_output_limit);
+        assert_eq!(result.result.stdout.len(), input.len());
+        assert!(result.result.stdout == input);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_exchange_deadline_covers_blocked_input_and_inherited_output() {
+        for (line, input) in [
+            ("exec sleep 1", Some("a".repeat(1_000_000))),
+            ("sleep 1 & exit 0", None),
+        ] {
+            let (cmd, args) = shell_wrap(line);
+            let result = tokio::time::timeout(
+                Duration::from_millis(750),
+                terminal_exec_inner(None, cmd, args, None, Some(100), input),
+            )
+            .await
+            .expect("the command deadline must include all pipe I/O")
+            .expect("deadline result");
+            assert!(result.timed_out);
+            assert_eq!(result.exit_code, None);
+        }
+    }
+
+    #[test]
+    fn scoped_capture_releases_descendants_after_timeout_or_cancellation() {
+        const SOCKET: &str = "COGNIA_CLI_TEST_SOCKET";
+        const DESCENDANT: &str = "COGNIA_CLI_TEST_DESCENDANT";
+        const TEST: &str =
+            "exec::tests::scoped_capture_releases_descendants_after_timeout_or_cancellation";
+        let executable = std::env::current_exe().unwrap();
+        if let Ok(socket) = std::env::var(SOCKET) {
+            if std::env::var_os(DESCENDANT).is_some() {
+                let _peer = std::net::TcpStream::connect(socket).unwrap();
+                std::thread::sleep(Duration::from_secs(6));
+            } else {
+                let mut child = std::process::Command::new(executable)
+                    .args(["--exact", TEST])
+                    .env(DESCENDANT, "1")
+                    .spawn()
+                    .unwrap();
+                assert!(child.try_wait().unwrap().is_none());
+            }
+            return;
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(2)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for stop in ["deadline", "abort", "cancel"] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let (cancel, cancelled) = oneshot::channel();
+                let job = tokio::spawn(terminal_exec_with_capture_limit(
+                    None,
+                    executable.to_string_lossy().into_owned(),
+                    vec!["--exact".into(), TEST.into()],
+                    Some(HashMap::from([(
+                        SOCKET.into(),
+                        listener.local_addr().unwrap().to_string(),
+                    )])),
+                    Some(if stop == "deadline" { 800 } else { 5_000 }),
+                    None,
+                    CaptureScope::Isolated {
+                        capture_bytes: 1024,
+                        cancel: Some(cancelled),
+                    },
+                ));
+                let (mut peer, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                    .await
+                    .expect("fixture descendant must connect")
+                    .unwrap();
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    match stop {
+                        "abort" => {
+                            job.abort();
+                            assert!(job.await.is_err_and(|err| err.is_cancelled()));
+                        }
+                        "cancel" => {
+                            cancel.send(()).unwrap();
+                            assert_eq!(
+                                job.await.unwrap().err().as_deref(),
+                                Some("command cancelled")
+                            );
+                        }
+                        _ => assert!(job.await.unwrap().unwrap().result.timed_out),
+                    }
+                })
+                .await
+                .expect("pipe readers must not block process termination");
+                assert_descendant_stopped(&mut peer).await;
+            }
+        });
+    }
+
+    async fn assert_descendant_stopped(peer: &mut tokio::net::TcpStream) {
+        let eof = tokio::time::timeout(Duration::from_millis(750), peer.read(&mut [0]))
+            .await
+            .expect("descendant survived the end of the capture");
+        #[cfg(windows)]
+        if matches!(&eof, Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset) {
+            return;
+        }
+        assert_eq!(eof.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn isolated_argv_capture_owns_detached_stdio_children_after_the_leader_exits() {
+        use std::io::{Read, Write};
+        const FIXTURE: &str = "COGNIA_CLI_JOB_TEST";
+        const TEST: &str = "exec::tests::isolated_argv_capture_owns_detached_stdio_children_after_the_leader_exits";
+        let exe = std::env::current_exe().unwrap();
+        let args = ["", "🌻 a b", "x&y|z", "%PATH%", r#"a\"b"#, r"C:\space dir\"];
+        if let Ok(socket) = std::env::var(FIXTURE) {
+            if let Some(address) = socket.strip_prefix("child:") {
+                let mut socket = std::net::TcpStream::connect(address).unwrap();
+                socket.read_exact(&mut [0]).unwrap();
+                std::io::stdout().write_all(b"ready").unwrap();
+                std::io::stdout().flush().unwrap();
+                std::thread::sleep(Duration::from_secs(8));
+                return;
+            }
+            let actual: Vec<_> = std::env::args().collect();
+            assert!(actual.ends_with(&args.map(String::from)));
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input).unwrap();
+            assert_eq!(input, "hello ✨");
+            let mut child = std::process::Command::new(exe)
+                .args(["--exact", TEST, "--nocapture"])
+                .env(FIXTURE, format!("child:{socket}"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut signal = Vec::new();
+            let mut pipe = child.stdout.take().unwrap();
+            while !signal.ends_with(b"ready") {
+                let mut byte = [0];
+                pipe.read_exact(&mut byte).unwrap();
+                signal.push(byte[0]);
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            println!("argv and input received");
+            return;
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let execution = terminal_exec_with_capture_limit(
+            None,
+            exe.to_string_lossy().into_owned(),
+            ["--exact", TEST, "--nocapture"]
+                .into_iter()
+                .chain(args)
+                .map(str::to_owned)
+                .collect(),
+            Some(HashMap::from([(
+                FIXTURE.into(),
+                listener.local_addr().unwrap().to_string(),
+            )])),
+            Some(5_000),
+            Some("hello ✨".to_string()),
+            CaptureScope::Isolated {
+                capture_bytes: 8_192,
+                cancel: None,
+            },
+        );
+        let acknowledge = async {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            peer.write_all(b"!").await.unwrap();
+            peer
+        };
+        let (result, peer) = tokio::join!(
+            execution,
+            tokio::time::timeout(Duration::from_secs(5), acknowledge)
+        );
+        let result = result.unwrap().result;
+        assert_eq!(result.exit_code, Some(0), "{}", result.stderr);
+        assert!(result.stdout.contains("argv and input received"));
+        assert_descendant_stopped(&mut peer.unwrap()).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn custom_capture_detects_a_stop_without_discarding_the_prefix() {
+        let captured = terminal_exec_with_capture_limit(
+            None,
+            "yes".into(),
+            vec!["x".into()],
+            None,
+            Some(5_000),
+            None,
+            CaptureScope::Isolated {
+                capture_bytes: 70_130,
+                cancel: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(captured.stopped_for_output_limit);
+        assert_eq!(captured.result.stdout.len(), 70_130);
+        assert!(!captured.result.timed_out);
     }
 
     #[cfg(unix)]

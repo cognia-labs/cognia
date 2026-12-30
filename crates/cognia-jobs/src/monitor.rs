@@ -32,7 +32,7 @@ use crate::store::JobStore;
 use crate::supervisor::JobSupervisor;
 use crate::types::{
     now_ms, JobError, JobOwner, MonitorCondition, MonitorDelivery, MonitorDeliveryState,
-    MonitorRecord, MonitorStatus, Result,
+    MonitorRecord, MonitorStatus, Result, StopReceipt,
 };
 
 /// Rolling window of job output kept while looking for a pattern. Bounded so a
@@ -126,7 +126,7 @@ impl MonitorRegistry {
                     &record.id,
                     MonitorStatus::Expired,
                     "deadline passed while the host was offline",
-                );
+                )?;
                 continue;
             }
             resumed.push(record.id.clone());
@@ -298,6 +298,15 @@ impl MonitorRegistry {
 
     /// Cancel a waiting monitor. Idempotent; scoped like job kills.
     pub fn cancel(&self, monitor_id: &str, requester: Option<&JobOwner>) -> Result<MonitorRecord> {
+        self.cancel_with_receipt(monitor_id, requester)
+            .map(|receipt| receipt.record)
+    }
+
+    pub(crate) fn cancel_with_receipt(
+        &self,
+        monitor_id: &str,
+        requester: Option<&JobOwner>,
+    ) -> Result<StopReceipt<MonitorRecord>> {
         let record = self
             .store
             .get_monitor(monitor_id)?
@@ -307,10 +316,16 @@ impl MonitorRegistry {
                 return Err(JobError::Forbidden(monitor_id.to_string()));
             }
         }
-        self.settle(monitor_id, MonitorStatus::Cancelled, "cancelled by request");
-        self.store
+        let stop_initiated =
+            self.settle(monitor_id, MonitorStatus::Cancelled, "cancelled by request")?;
+        let record = self
+            .store
             .get_monitor(monitor_id)?
-            .ok_or_else(|| JobError::NotFound(monitor_id.to_string()))
+            .ok_or_else(|| JobError::NotFound(monitor_id.to_string()))?;
+        Ok(StopReceipt {
+            record,
+            stop_initiated,
+        })
     }
 
     pub fn get(&self, monitor_id: &str) -> Result<Option<MonitorRecord>> {
@@ -345,7 +360,7 @@ impl MonitorRegistry {
                 &m.id,
                 MonitorStatus::Fired,
                 &format!("{source} {id} completed"),
-            ) {
+            )? {
                 fired += 1;
             }
         }
@@ -354,20 +369,32 @@ impl MonitorRegistry {
 
     /// Write the terminal verdict, wake waiters, stop the evaluator, and
     /// notify listeners. Returns whether THIS call was the one that settled it.
-    fn settle(&self, monitor_id: &str, status: MonitorStatus, detail: &str) -> bool {
+    fn settle(&self, monitor_id: &str, status: MonitorStatus, detail: &str) -> Result<bool> {
         let won = {
             // Held across the verdict so a blocking wait's count cannot change
             // between the settle and the inline mark.
             let waiters = self.inline_waiters.lock();
             let won = self
                 .store
-                .settle_monitor(monitor_id, status, Some(detail), now_ms())
-                .unwrap_or(false);
+                .settle_monitor(monitor_id, status, Some(detail), now_ms())?;
             if won && waiters.get(monitor_id).is_some_and(|count| *count > 0) {
                 let _ = self.store.mark_monitor_delivered_inline(monitor_id);
             }
             won
         };
+        self.retire_evaluator(monitor_id);
+        if won {
+            if let Ok(Some(record)) = self.store.get_monitor(monitor_id) {
+                let listeners = self.listeners.lock().clone();
+                for listener in listeners {
+                    listener(record.clone());
+                }
+            }
+        }
+        Ok(won)
+    }
+
+    fn retire_evaluator(&self, monitor_id: &str) {
         // Wake blocked callers even when we lost the race, so nobody is left
         // hanging on an already-settled monitor. Signalling `cancel` is what
         // actually STOPS the evaluator task: without it a cancelled shell
@@ -382,15 +409,6 @@ impl MonitorRegistry {
             // signal would be dropped and the task would run forever.
             m.cancel.notify_one();
         }
-        if won {
-            if let Ok(Some(record)) = self.store.get_monitor(monitor_id) {
-                let listeners = self.listeners.lock().clone();
-                for listener in listeners {
-                    listener(record.clone());
-                }
-            }
-        }
-        won
     }
 
     async fn run_evaluator(self: Arc<Self>, record: MonitorRecord, cancel: Arc<Notify>) {
@@ -437,7 +455,10 @@ impl MonitorRegistry {
         };
 
         if let Some((status, detail)) = outcome {
-            self.settle(&id, status, &detail);
+            if let Err(error) = self.settle(&id, status, &detail) {
+                log::error!("Could not save monitor {id} outcome: {error}");
+                self.retire_evaluator(&id);
+            }
         }
     }
 
@@ -966,6 +987,53 @@ mod tests {
             reg.cancel(&mon.id, None).unwrap().status,
             MonitorStatus::Cancelled
         );
+    }
+
+    #[tokio::test]
+    async fn monitor_stop_receipt_distinguishes_the_first_caller() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let mon = reg
+            .register(upstream("stop"), session("s1"), None, None)
+            .unwrap();
+        for first in [true, false] {
+            let receipt =
+                serde_json::to_value(reg.cancel_with_receipt(&mon.id, None).unwrap()).unwrap();
+            assert_eq!(receipt["id"], mon.id);
+            assert_eq!(receipt["status"], "cancelled");
+            assert_eq!(receipt["stopInitiated"], first);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_monitor_stop_keeps_the_evaluator_and_can_be_retried() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let mon = reg
+            .register(upstream("retry"), session("s1"), None, None)
+            .unwrap();
+        reg.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only = ON")
+            .unwrap();
+        let refused = reg.cancel(&mon.id, None);
+        reg.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only = OFF")
+            .unwrap();
+        assert!(refused.is_err());
+        assert!(reg.live.lock().contains_key(&mon.id));
+        assert_eq!(
+            reg.get(&mon.id).unwrap().unwrap().status,
+            MonitorStatus::Waiting
+        );
+        assert_eq!(
+            reg.cancel(&mon.id, None).unwrap().status,
+            MonitorStatus::Cancelled
+        );
+        assert!(!reg.live.lock().contains_key(&mon.id));
     }
 
     #[tokio::test]

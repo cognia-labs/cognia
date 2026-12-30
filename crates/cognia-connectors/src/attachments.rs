@@ -1,6 +1,6 @@
 //! Encrypted on-disk attachment cache for platform connectors.
 //!
-//! Cache location: `<appData>/cognia/connectors/cache/`
+//! Cache location: `<cognia_data_dir>/connectors/cache/scopes/<database digest>/`
 //! Encryption: AES-256-GCM; master key stored in OS keyring
 //!   (service `com.cognia.platforms`, account `attachment-master-key`),
 //!   auto-generated with `rand::fill` on first call.
@@ -41,10 +41,10 @@
 //! # No plaintext at rest
 //!
 //! The `.enc` envelope is the only artifact this module writes. Every consumer
-//! goes through [`read_attachment_base64`]; no decrypted copy is kept on disk.
+//! goes through [`AttachmentCache::read_attachment_base64`]; no decrypted copy is kept on disk.
 
 use std::collections::HashMap;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -116,6 +116,7 @@ pub struct AttachmentRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentEntry {
+    pub cache_scope: String,
     pub cache_key: String,
     pub size_bytes: u64,
     pub created_at: u64,
@@ -149,33 +150,145 @@ pub struct AttachmentCleanupFailure {
 // Public API — fetch / read
 // ---------------------------------------------------------------------------
 
-/// Fetch `source_url`, store it as an encrypted envelope under the cognia
-/// cache dir, and return its [`AttachmentRef`].
-///
-/// A live cache entry short-circuits the network fetch and only refreshes
-/// `lastAccessedAt`. An entry past its `expiresAt` is treated as a miss and
-/// genuinely re-fetched — the TTL is enforced here, not guessed by the caller.
-pub async fn fetch_attachment(
-    adapter_id: String,
-    remote_ref: String,
-    source_url: String,
-    headers: Option<HashMap<String, String>>,
-    ttl_ms: Option<u64>,
-) -> Result<AttachmentRef, String> {
-    let cache_dir = resolve_cache_dir()?;
-    fetch_attachment_into(
-        &cache_dir,
-        &adapter_id,
-        remote_ref,
-        &source_url,
-        headers,
-        MAX_ATTACHMENT_BYTES,
-        ttl_ms,
-    )
-    .await
+pub struct AttachmentCache {
+    directory: PathBuf,
+    scope: String,
 }
 
-/// Implementation of [`fetch_attachment`] with the cache directory and byte
+impl AttachmentCache {
+    pub fn new(data_dir: &Path, scope: String) -> Result<Self, String> {
+        if scope.is_empty() {
+            return Err("cacheScope is required".to_string());
+        }
+        let root = data_dir.join("connectors").join("cache");
+        Ok(Self {
+            directory: cache_partition(&root, &scope),
+            scope,
+        })
+    }
+
+    async fn with_files<T: Send + 'static>(
+        self,
+        action: impl FnOnce(Self) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        tokio::task::spawn_blocking(move || action(self))
+            .await
+            .map_err(|e| format!("attachment cache task failed: {e}"))?
+    }
+
+    /// Fetch `source_url`, store it as an encrypted envelope under the cognia
+    /// cache dir, and return its [`AttachmentRef`].
+    ///
+    /// A live cache entry short-circuits the network fetch and only refreshes
+    /// `lastAccessedAt`. An entry past its `expiresAt` is treated as a miss and
+    /// genuinely re-fetched — the TTL is enforced here, not guessed by the caller.
+    pub async fn fetch_attachment(
+        self,
+        adapter_id: String,
+        remote_ref: String,
+        source_url: String,
+        headers: Option<HashMap<String, String>>,
+        ttl_ms: Option<u64>,
+    ) -> Result<AttachmentRef, String> {
+        fetch_attachment_into(
+            &self.directory,
+            &adapter_id,
+            remote_ref,
+            &source_url,
+            headers,
+            MAX_ATTACHMENT_BYTES,
+            ttl_ms,
+        )
+        .await
+    }
+
+    /// Fetch encrypted Matrix media through the shared bounded downloader, verify
+    /// and decrypt it, then write only plaintext through the existing encrypted
+    /// attachment-cache boundary.
+    pub async fn fetch_matrix_encrypted_attachment(
+        self,
+        req: super::types::MatrixEncryptedMediaFetchRequest,
+    ) -> Result<AttachmentRef, String> {
+        let file = req.file;
+        fetch_attachment_into_with_transform(
+            &self.directory,
+            &req.adapter_id,
+            req.remote_ref,
+            &req.source_url,
+            req.headers,
+            MAX_ATTACHMENT_BYTES,
+            None,
+            move |bytes| super::matrix_crypto::decrypt_attachment_bytes(bytes, file),
+        )
+        .await
+    }
+
+    /// Read a previously cached attachment's plaintext bytes as base64.
+    ///
+    /// Returns `Ok(None)` when the attachment is not cached, has expired, or its
+    /// plaintext exceeds `max_bytes` — the renderer uses the cap to skip inlining
+    /// large media. A successful read refreshes `lastAccessedAt`, which is what
+    /// makes the LRU in [`Self::enforce_cache_budget`] a real LRU.
+    pub async fn read_attachment_base64(
+        self,
+        adapter_id: String,
+        remote_ref: String,
+        max_bytes: u64,
+    ) -> Result<Option<String>, String> {
+        self.with_files(move |cache| {
+            read_attachment_base64_from(&cache.directory, &adapter_id, &remote_ref, max_bytes)
+        })
+        .await
+    }
+
+    pub async fn list_attachments(self) -> Result<Vec<AttachmentEntry>, String> {
+        self.with_files(|cache| list_attachments_in(&cache.directory, &cache.scope))
+            .await
+    }
+
+    /// Delete the given cache keys. Missing files count as deleted — the caller's
+    /// intent (the bytes must be gone) is satisfied either way, which keeps the
+    /// renderer's cleanup ledger from retrying forever on an already-clean entry.
+    pub async fn delete_attachments(
+        self,
+        cache_keys: Vec<String>,
+    ) -> Result<AttachmentCleanupReport, String> {
+        self.with_files(move |cache| Ok(delete_attachments_in(&cache.directory, &cache_keys)))
+            .await
+    }
+
+    /// Delete every entry belonging to `adapter_id`, matched on the adapter hash
+    /// baked into each envelope.
+    pub async fn evict_adapter_attachments(
+        self,
+        adapter_id: String,
+    ) -> Result<AttachmentCleanupReport, String> {
+        self.with_files(move |cache| evict_adapter_attachments_in(&cache.directory, &adapter_id))
+            .await
+    }
+
+    pub async fn delete_expired(self) -> Result<AttachmentCleanupReport, String> {
+        self.enforce_cache_budget(u64::MAX).await
+    }
+
+    /// Enforce a total-bytes ceiling over the cache, evicting genuinely
+    /// least-recently-*used* entries first. Expired entries go first regardless of
+    /// budget. Returns what was removed.
+    ///
+    /// The budget is measured against real decrypted sizes read out of the
+    /// envelopes, so it cannot be defeated by a caller that omitted a size hint.
+    pub async fn enforce_cache_budget(
+        self,
+        max_total_bytes: u64,
+    ) -> Result<AttachmentCleanupReport, String> {
+        self.with_files(move |cache| {
+            enforce_cache_budget_in(&cache.directory, max_total_bytes, now_ms())
+        })
+        .await
+    }
+}
+
+/// Implementation of [`AttachmentCache::fetch_attachment`] with the cache directory and byte
 /// cap injected — tests point this at a tempdir with a tiny cap.
 #[allow(clippy::too_many_arguments)]
 async fn fetch_attachment_into(
@@ -222,24 +335,13 @@ where
     let enc_path = cache_dir.join(format!("{cache_key}.enc"));
     let now = now_ms();
 
-    // Cache hit — only when the entry is readable AND still live. An expired
-    // or corrupt entry is removed so the fetch below rewrites it cleanly.
-    if enc_path.exists() {
-        match read_meta(&enc_path, &cache_key) {
-            Ok(meta)
-                if !meta.is_expired(now)
-                    && (!avatar
-                        || (meta.size_bytes <= max_bytes as u64
-                            && avatar_cached_payload_valid(&enc_path, &cache_key))) =>
-            {
-                let touched = touch_meta(&enc_path, &cache_key, meta, now)?;
-                return Ok(touched.into_ref(remote_ref, true));
-            }
-            // Expired, or unreadable (corrupt / foreign key) — drop it
-            // and fall through to a real fetch.
-            _ => {
-                let _ = std::fs::remove_file(&enc_path);
-            }
+    if let Some(meta) = read_live_meta(&enc_path, &cache_key, now)? {
+        if !avatar
+            || (meta.size_bytes <= max_bytes as u64
+                && avatar_cached_payload_valid(&enc_path, &cache_key)?)
+        {
+            let touched = touch_meta(&enc_path, &cache_key, meta, now)?;
+            return Ok(touched.into_ref(remote_ref, true));
         }
     }
 
@@ -324,43 +426,7 @@ fn validate_wechat_media_response(remote_ref: &str, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
-/// Fetch encrypted Matrix media through the shared bounded downloader, verify
-/// and decrypt it, then write only plaintext through the existing encrypted
-/// attachment-cache boundary.
-pub async fn fetch_matrix_encrypted_attachment(
-    req: super::types::MatrixEncryptedMediaFetchRequest,
-) -> Result<AttachmentRef, String> {
-    let cache_dir = resolve_cache_dir()?;
-    let file = req.file;
-    fetch_attachment_into_with_transform(
-        &cache_dir,
-        &req.adapter_id,
-        req.remote_ref,
-        &req.source_url,
-        req.headers,
-        MAX_ATTACHMENT_BYTES,
-        None,
-        move |bytes| super::matrix_crypto::decrypt_attachment_bytes(bytes, file),
-    )
-    .await
-}
-
-/// Read a previously cached attachment's plaintext bytes as base64.
-///
-/// Returns `Ok(None)` when the attachment is not cached, has expired, or its
-/// plaintext exceeds `max_bytes` — the renderer uses the cap to skip inlining
-/// large media. A successful read refreshes `lastAccessedAt`, which is what
-/// makes the LRU in [`enforce_cache_budget`] a real LRU.
-pub fn read_attachment_base64(
-    adapter_id: &str,
-    remote_ref: &str,
-    max_bytes: u64,
-) -> Result<Option<String>, String> {
-    let cache_dir = resolve_cache_dir()?;
-    read_attachment_base64_from(&cache_dir, adapter_id, remote_ref, max_bytes)
-}
-
-/// Implementation of [`read_attachment_base64`] with the cache directory
+/// Implementation of [`AttachmentCache::read_attachment_base64`] with the cache directory
 /// injected for testability.
 fn read_attachment_base64_from(
     cache_dir: &Path,
@@ -372,22 +438,10 @@ fn read_attachment_base64_from(
 
     let cache_key = compute_cache_key(adapter_id, remote_ref);
     let enc_path = cache_dir.join(format!("{cache_key}.enc"));
-    if !enc_path.exists() {
-        return Ok(None);
-    }
     let now = now_ms();
-    let meta = match read_meta(&enc_path, &cache_key) {
-        Ok(meta) => meta,
-        // Corrupt or foreign entry — drop it rather than serving it.
-        Err(_) => {
-            let _ = std::fs::remove_file(&enc_path);
-            return Ok(None);
-        }
-    };
-    if meta.is_expired(now) {
-        let _ = std::fs::remove_file(&enc_path);
+    let Some(meta) = read_live_meta(&enc_path, &cache_key, now)? else {
         return Ok(None);
-    }
+    };
     // Cheap rejection before decrypting a payload the caller will not inline.
     if meta.size_bytes > max_bytes {
         return Ok(None);
@@ -403,47 +457,56 @@ fn read_attachment_base64_from(
 // Public API — listing, prune, evict, budget
 // ---------------------------------------------------------------------------
 
-/// List every readable envelope in the cache. Unreadable files are skipped
-/// (they are reaped by [`delete_expired`]).
-pub fn list_attachments() -> Result<Vec<AttachmentEntry>, String> {
-    let cache_dir = resolve_cache_dir()?;
-    list_attachments_in(&cache_dir)
-}
-
-fn list_attachments_in(cache_dir: &Path) -> Result<Vec<AttachmentEntry>, String> {
-    let mut out = Vec::new();
-    if !cache_dir.exists() {
-        return Ok(out);
-    }
-    let entries =
-        std::fs::read_dir(cache_dir).map_err(|e| format!("read cache dir failed: {e}"))?;
-    for entry in entries.flatten() {
+fn scan_envelopes(
+    cache_dir: &Path,
+    mut visit: impl FnMut(String, Option<AttachmentMeta>, std::fs::DirEntry) -> Result<(), String>,
+) -> Result<(), String> {
+    let read_error = |e| format!("read cache directory failed: {e}");
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(read_error(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(read_error)?;
+        if !entry.file_type().map_err(read_error)?.is_file() {
+            continue;
+        }
         let path = entry.path();
-        let Some(cache_key) = enc_cache_key(&path) else {
+        let Some(key) = enc_cache_key(&path) else {
             continue;
         };
-        let Ok(meta) = read_meta(&path, &cache_key) else {
-            continue;
+        let meta = match read_meta(&path, &key) {
+            Ok(meta) => Some(meta),
+            Err(EnvelopeReadError::Malformed(_)) => None,
+            Err(EnvelopeReadError::Missing | EnvelopeReadError::Unverified(_)) => continue,
+            Err(error) => return Err(error.to_string()),
         };
-        let disk_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        out.push(AttachmentEntry {
-            cache_key,
-            size_bytes: meta.size_bytes,
-            created_at: meta.created_at,
-            last_accessed_at: meta.last_accessed_at,
-            expires_at: meta.expires_at_opt(),
-            disk_bytes,
-        });
+        visit(key, meta, entry)?;
     }
-    Ok(out)
+    Ok(())
 }
 
-/// Delete the given cache keys. Missing files count as deleted — the caller's
-/// intent (the bytes must be gone) is satisfied either way, which keeps the
-/// renderer's cleanup ledger from retrying forever on an already-clean entry.
-pub fn delete_attachments(cache_keys: Vec<String>) -> Result<AttachmentCleanupReport, String> {
-    let cache_dir = resolve_cache_dir()?;
-    Ok(delete_attachments_in(&cache_dir, &cache_keys))
+fn list_attachments_in(
+    cache_dir: &Path,
+    cache_scope: &str,
+) -> Result<Vec<AttachmentEntry>, String> {
+    let mut out = Vec::new();
+    scan_envelopes(cache_dir, |cache_key, meta, entry| {
+        if let Some(meta) = meta {
+            out.push(AttachmentEntry {
+                cache_scope: cache_scope.to_owned(),
+                cache_key,
+                size_bytes: meta.size_bytes,
+                created_at: meta.created_at,
+                last_accessed_at: meta.last_accessed_at,
+                expires_at: meta.expires_at_opt(),
+                disk_bytes: entry.metadata().map_err(|e| e.to_string())?.len(),
+            });
+        }
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 fn delete_attachments_in(cache_dir: &Path, cache_keys: &[String]) -> AttachmentCleanupReport {
@@ -475,66 +538,19 @@ fn delete_attachments_in(cache_dir: &Path, cache_keys: &[String]) -> AttachmentC
     report
 }
 
-/// Delete every entry belonging to `adapter_id`, matched on the adapter hash
-/// baked into each envelope.
-pub fn evict_adapter_attachments(adapter_id: &str) -> Result<AttachmentCleanupReport, String> {
-    let cache_dir = resolve_cache_dir()?;
-    Ok(evict_adapter_attachments_in(&cache_dir, adapter_id))
-}
-
-fn evict_adapter_attachments_in(cache_dir: &Path, adapter_id: &str) -> AttachmentCleanupReport {
+fn evict_adapter_attachments_in(
+    cache_dir: &Path,
+    adapter_id: &str,
+) -> Result<AttachmentCleanupReport, String> {
     let wanted = sha256_digest(adapter_id.as_bytes());
     let mut keys = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(cache_key) = enc_cache_key(&path) else {
-                continue;
-            };
-            if let Ok(meta) = read_meta(&path, &cache_key) {
-                if meta.adapter_hash == wanted {
-                    keys.push(cache_key);
-                }
-            }
+    scan_envelopes(cache_dir, |key, meta, _| {
+        if meta.is_some_and(|meta| meta.adapter_hash == wanted) {
+            keys.push(key)
         }
-    }
-    delete_attachments_in(cache_dir, &keys)
-}
-
-/// Remove every entry whose `expiresAt` has passed, plus any file that no
-/// longer parses as a current envelope.
-pub fn delete_expired() -> Result<AttachmentCleanupReport, String> {
-    let cache_dir = resolve_cache_dir()?;
-    Ok(delete_expired_in(&cache_dir, now_ms()))
-}
-
-fn delete_expired_in(cache_dir: &Path, now: u64) -> AttachmentCleanupReport {
-    let mut keys = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(cache_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(cache_key) = enc_cache_key(&path) else {
-                continue;
-            };
-            match read_meta(&path, &cache_key) {
-                Ok(meta) if meta.is_expired(now) => keys.push(cache_key),
-                Err(_) => keys.push(cache_key),
-                _ => {}
-            }
-        }
-    }
-    delete_attachments_in(cache_dir, &keys)
-}
-
-/// Enforce a total-bytes ceiling over the cache, evicting genuinely
-/// least-recently-*used* entries first. Expired entries go first regardless of
-/// budget. Returns what was removed.
-///
-/// The budget is measured against real decrypted sizes read out of the
-/// envelopes, so it cannot be defeated by a caller that omitted a size hint.
-pub fn enforce_cache_budget(max_total_bytes: u64) -> Result<AttachmentCleanupReport, String> {
-    let cache_dir = resolve_cache_dir()?;
-    enforce_cache_budget_in(&cache_dir, max_total_bytes, now_ms())
+        Ok(())
+    })?;
+    Ok(delete_attachments_in(cache_dir, &keys))
 }
 
 fn enforce_cache_budget_in(
@@ -542,29 +558,30 @@ fn enforce_cache_budget_in(
     max_total_bytes: u64,
     now: u64,
 ) -> Result<AttachmentCleanupReport, String> {
-    let mut report = delete_expired_in(cache_dir, now);
-
-    let mut entries = list_attachments_in(cache_dir)?;
-    let mut total: u64 = entries.iter().map(|e| e.size_bytes).sum();
-    if total <= max_total_bytes {
-        return Ok(report);
-    }
-
-    // Oldest access first — the entry least recently used is evicted first.
-    entries.sort_by_key(|e| (e.last_accessed_at, e.created_at));
     let mut victims = Vec::new();
-    for entry in entries {
-        if total <= max_total_bytes {
-            break;
+    let mut live = Vec::new();
+    let mut total = 0u64;
+    scan_envelopes(cache_dir, |key, meta, _| {
+        match meta {
+            Some(meta) if !meta.is_expired(now) => {
+                total = total.saturating_add(meta.size_bytes);
+                live.push((key, meta));
+            }
+            _ => victims.push(key),
         }
-        total = total.saturating_sub(entry.size_bytes);
-        victims.push(entry.cache_key);
+        Ok(())
+    })?;
+    if total > max_total_bytes {
+        live.sort_unstable_by_key(|(_, meta)| (meta.last_accessed_at, meta.created_at));
+        for (key, meta) in live {
+            total = total.saturating_sub(meta.size_bytes);
+            victims.push(key);
+            if total <= max_total_bytes {
+                break;
+            }
+        }
     }
-    let evicted = delete_attachments_in(cache_dir, &victims);
-    report.deleted.extend(evicted.deleted);
-    report.freed_bytes = report.freed_bytes.saturating_add(evicted.freed_bytes);
-    report.failed.extend(evicted.failed);
-    Ok(report)
+    Ok(delete_attachments_in(cache_dir, &victims))
 }
 
 // ---------------------------------------------------------------------------
@@ -658,37 +675,78 @@ fn write_envelope(
     out.extend_from_slice(&payload_nonce);
     out.extend_from_slice(&payload_ct);
 
-    let tmp = path.with_extension("enc.tmp");
-    std::fs::write(&tmp, &out).map_err(|e| format!("cache write failed: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cache commit failed: {e}")
-    })
+    let directory = path.parent().ok_or("missing attachment cache directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|e| format!("cache staging failed: {e}"))?;
+    tmp.write_all(&out)
+        .map_err(|e| format!("cache write failed: {e}"))?;
+    tmp.persist(path)
+        .map(|_| ())
+        .map_err(|e| format!("cache commit failed: {}", e.error))
+}
+
+#[derive(Debug, thiserror::Error)]
+enum EnvelopeReadError {
+    #[error("cache entry not found")]
+    Missing,
+    #[error("malformed attachment envelope: {0}")]
+    Malformed(String),
+    #[error("{0}")]
+    Unverified(String),
+    #[error("attachment cache unavailable: {0}")]
+    Unavailable(String),
+}
+
+impl From<std::io::Error> for EnvelopeReadError {
+    fn from(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::NotFound => Self::Missing,
+            std::io::ErrorKind::UnexpectedEof => Self::Malformed(error.to_string()),
+            _ => Self::Unavailable(error.to_string()),
+        }
+    }
+}
+
+fn read_live_meta(path: &Path, key: &str, now: u64) -> Result<Option<AttachmentMeta>, String> {
+    match read_meta(path, key) {
+        Ok(meta) if !meta.is_expired(now) => Ok(Some(meta)),
+        Ok(_) | Err(EnvelopeReadError::Malformed(_)) => match std::fs::remove_file(path) {
+            Ok(()) => Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("remove stale cache file failed: {err}")),
+        },
+        Err(EnvelopeReadError::Missing) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// Read and authenticate only the metadata record — never touches the payload,
 /// so listings and budget sweeps stay cheap on large attachments.
-fn read_meta(path: &Path, cache_key_hex: &str) -> Result<AttachmentMeta, String> {
+fn read_meta(path: &Path, cache_key_hex: &str) -> Result<AttachmentMeta, EnvelopeReadError> {
     let mut header = [0u8; PAYLOAD_OFFSET];
-    read_exact_at(path, 0, &mut header)?;
+    let mut file = std::fs::File::open(path)?;
+    let meta_start = META_OFFSET as usize;
+    file.read_exact(&mut header[..meta_start])?;
     if &header[0..MAGIC.len()] != MAGIC {
-        return Err("not a current attachment envelope".to_string());
-    }
-    if header[MAGIC.len()] != ENVELOPE_VERSION {
-        return Err(format!(
-            "unsupported envelope version {}",
-            header[MAGIC.len()]
+        return Err(EnvelopeReadError::Malformed(
+            "invalid signature".to_string(),
         ));
     }
-    let meta_start = META_OFFSET as usize;
+    if header[MAGIC.len()] != ENVELOPE_VERSION {
+        return Err(EnvelopeReadError::Unverified(format!(
+            "unsupported envelope version {}",
+            header[MAGIC.len()]
+        )));
+    }
+    file.read_exact(&mut header[meta_start..])?;
     let nonce = &header[meta_start..meta_start + NONCE_LEN];
     let ct = &header[meta_start + NONCE_LEN..meta_start + META_REGION_LEN];
     let plain = decrypt_with_aad(nonce, ct, cache_key_hex.as_bytes())?;
-    let meta = AttachmentMeta::decode(&plain)?;
-    // Bind the record to the file it was read from: a renamed / swapped file
-    // fails here even though its own AEAD tag is valid.
+    let meta = AttachmentMeta::decode(&plain).map_err(EnvelopeReadError::Malformed)?;
     if hex::encode(meta.cache_key) != cache_key_hex {
-        return Err("envelope cache key does not match its filename".to_string());
+        return Err(EnvelopeReadError::Unverified(
+            "envelope cache key does not match its filename".to_string(),
+        ));
     }
     Ok(meta)
 }
@@ -701,7 +759,7 @@ fn read_payload(path: &Path, cache_key_hex: &str) -> Result<Vec<u8>, String> {
     }
     let nonce = &data[PAYLOAD_OFFSET..PAYLOAD_OFFSET + NONCE_LEN];
     let ct = &data[PAYLOAD_OFFSET + NONCE_LEN..];
-    decrypt_with_aad(nonce, ct, cache_key_hex.as_bytes())
+    decrypt_with_aad(nonce, ct, cache_key_hex.as_bytes()).map_err(|error| error.to_string())
 }
 
 /// Refresh `lastAccessedAt` by rewriting only the fixed-width metadata region.
@@ -729,18 +787,9 @@ fn touch_meta(
     Ok(meta)
 }
 
-fn read_exact_at(path: &Path, offset: u64, buf: &mut [u8]) -> Result<(), String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("open cache file failed: {e}"))?;
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| format!("seek cache file failed: {e}"))?;
-    file.read_exact(buf)
-        .map_err(|e| format!("attachment envelope is truncated: {e}"))
-}
-
 /// Cache key for a `<64 hex>.enc` path, or `None` for anything else.
 fn enc_cache_key(path: &Path) -> Option<String> {
-    if !path.is_file() || path.extension()? != "enc" {
+    if path.extension()? != "enc" {
         return None;
     }
     let stem = path.file_stem()?.to_str()?.to_string();
@@ -775,10 +824,9 @@ fn now_ms() -> u64 {
 // Crypto helpers
 // ---------------------------------------------------------------------------
 
-fn resolve_cache_dir() -> Result<PathBuf, String> {
-    dirs::data_dir()
-        .map(|d| d.join("cognia").join("connectors").join("cache"))
-        .ok_or_else(|| "cannot resolve app data directory".to_string())
+fn cache_partition(root: &Path, cache_scope: &str) -> PathBuf {
+    root.join("scopes")
+        .join(hex::encode(sha256_digest(cache_scope.as_bytes())))
 }
 
 fn compute_cache_key(adapter_id: &str, remote_ref: &str) -> String {
@@ -855,10 +903,15 @@ fn encrypt_with_aad(data: &[u8], aad: &[u8]) -> Result<([u8; NONCE_LEN], Vec<u8>
     Ok((nonce_bytes, ciphertext))
 }
 
-fn decrypt_with_aad(nonce_bytes: &[u8], ciphertext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = cipher()?;
-    let nonce = Nonce::try_from(nonce_bytes)
-        .map_err(|_| "encrypted record nonce has invalid length".to_string())?;
+fn decrypt_with_aad(
+    nonce_bytes: &[u8],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, EnvelopeReadError> {
+    let cipher = cipher().map_err(EnvelopeReadError::Unavailable)?;
+    let nonce = Nonce::try_from(nonce_bytes).map_err(|_| {
+        EnvelopeReadError::Malformed("encrypted record nonce has invalid length".to_string())
+    })?;
     cipher
         .decrypt(
             &nonce,
@@ -867,7 +920,7 @@ fn decrypt_with_aad(nonce_bytes: &[u8], ciphertext: &[u8], aad: &[u8]) -> Result
                 aad,
             },
         )
-        .map_err(|e| format!("decrypt failed: {e}"))
+        .map_err(|e| EnvelopeReadError::Unverified(format!("decrypt failed: {e}")))
 }
 
 /// Proxy-aware HTTP client for attachment fetches — honours the user's proxy
@@ -903,8 +956,8 @@ fn validate_avatar_bytes(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn avatar_cached_payload_valid(path: &Path, cache_key: &str) -> bool {
-    read_payload(path, cache_key).is_ok_and(|bytes| validate_avatar_bytes(&bytes).is_ok())
+fn avatar_cached_payload_valid(path: &Path, cache_key: &str) -> Result<bool, String> {
+    Ok(validate_avatar_bytes(&read_payload(path, cache_key)?).is_ok())
 }
 
 /// Public pictures may delegate to a checked HTTPS CDN. Telegram embeds the
@@ -1100,7 +1153,8 @@ mod tests {
             assert!(!super::avatar_cached_payload_valid(
                 &dir.path().join(format!("{key}.enc")),
                 &key
-            ));
+            )
+            .unwrap());
         }
         let key = write_test_envelope(
             dir.path(),
@@ -1112,9 +1166,9 @@ mod tests {
             0,
         );
         let path = dir.path().join(format!("{key}.enc"));
-        assert!(super::avatar_cached_payload_valid(&path, &key));
+        assert!(super::avatar_cached_payload_valid(&path, &key).unwrap());
         std::fs::write(&path, b"corrupt").unwrap();
-        assert!(!super::avatar_cached_payload_valid(&path, &key));
+        assert!(super::avatar_cached_payload_valid(&path, &key).is_err());
     }
     #[test]
     fn avatar_content_rejects_error_pages_svg_and_over_budget_bytes() {
@@ -1281,6 +1335,148 @@ mod tests {
     // --- key + envelope primitives -----------------------------------------
 
     #[test]
+    fn sweeps_only_touch_the_selected_database_even_with_identical_attachment_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let a = cache_partition(root.path(), "account-a");
+        let b = cache_partition(root.path(), "../account-b");
+        assert!(b.starts_with(root.path().join("scopes")));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let write =
+            |dir: &Path, bytes: &[u8]| write_test_envelope(dir, "same-id", "ref", bytes, 1, 2, 0);
+        let key = write(&a, b"first");
+        assert_eq!(write(root.path(), b"legacy"), key);
+        assert!(list_attachments_in(&b, "../account-b").unwrap().is_empty());
+        assert!(read_attachment_base64_from(&b, "same-id", "ref", 64)
+            .unwrap()
+            .is_none());
+        assert_eq!(write(&b, b"second"), key);
+        let rows = list_attachments_in(&b, "../account-b").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&rows[0]).unwrap()["cacheScope"],
+            "../account-b"
+        );
+        assert_eq!(
+            delete_attachments_in(&b, std::slice::from_ref(&key)).deleted,
+            [key.clone()]
+        );
+        assert_eq!(write(&b, b"second"), key);
+        assert_eq!(
+            evict_adapter_attachments_in(&b, "same-id").unwrap().deleted,
+            [key.clone()]
+        );
+        assert_eq!(write(&b, b"second"), key);
+        assert_eq!(
+            enforce_cache_budget_in(&b, 0, 3).unwrap().deleted,
+            [key.clone()]
+        );
+        assert_eq!(
+            read_payload(&a.join(format!("{key}.enc")), &key).unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            read_payload(&root.path().join(format!("{key}.enc")), &key).unwrap(),
+            b"legacy"
+        );
+    }
+
+    #[test]
+    fn housekeeping_preserves_future_versions_and_unverifiable_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = write_test_envelope(dir.path(), "a", "future", b"unreadable", 1, 1, 0);
+        let future = dir.path().join(format!("{key}.enc"));
+        let mut bytes = std::fs::read(&future).unwrap();
+        bytes[MAGIC.len()] = ENVELOPE_VERSION + 1;
+        std::fs::write(&future, &bytes).unwrap();
+        let key = write_test_envelope(dir.path(), "a", "unverified", b"keep", 1, 1, 0);
+        let unreadable = dir.path().join(format!("{key}.enc"));
+        let mut other = std::fs::read(&unreadable).unwrap();
+        other[META_OFFSET as usize] ^= 1;
+        std::fs::write(&unreadable, &other).unwrap();
+        let expired = write_test_envelope(dir.path(), "a", "expired", b"gone", 1, 1, 2);
+        let report = enforce_cache_budget_in(dir.path(), 0, 3).unwrap();
+        assert_eq!(report.deleted, [expired]);
+        assert_eq!(std::fs::read(&future).unwrap(), bytes);
+        assert_eq!(std::fs::read(&unreadable).unwrap(), other);
+    }
+
+    #[tokio::test]
+    async fn unknown_envelope_version_is_neither_overwritten_nor_deleted() {
+        init_proxy();
+        let dir = tempfile::tempdir().unwrap();
+        let key = compute_cache_key("test-adapter", "future");
+        let file = dir.path().join(format!("{key}.enc"));
+        let mut bytes = MAGIC.to_vec();
+        bytes.push(ENVELOPE_VERSION + 1);
+        std::fs::write(&file, &bytes).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1u8]))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert!(fetch_into(dir.path(), "future", &server.uri(), None)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(read_attachment_base64_from(dir.path(), "test-adapter", "future", 1).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn unreadable_cache_directory_is_an_error_instead_of_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = compute_cache_key("a", "r");
+        let file = dir.path().join(format!("{key}.enc"));
+        std::fs::create_dir(&file).unwrap();
+        assert!(read_attachment_base64_from(dir.path(), "a", "r", 1).is_err());
+        assert!(file.is_dir());
+    }
+
+    #[tokio::test]
+    async fn attachment_maintenance_respects_the_host_data_directory() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let cache = |root: &Path| AttachmentCache::new(root, "same-account".into()).unwrap();
+        assert!(AttachmentCache::new(first.path(), String::new()).is_err());
+        let first_dir = cache(first.path()).directory;
+        let second_dir = cache(second.path()).directory;
+        std::fs::create_dir_all(&first_dir).unwrap();
+        std::fs::create_dir_all(&second_dir).unwrap();
+        let key = write_test_envelope(&first_dir, "same", "item", b"first", 1, 1, 0);
+        assert!(cache(second.path())
+            .list_attachments()
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            write_test_envelope(&second_dir, "same", "item", b"second", 1, 1, 0),
+            key
+        );
+        assert_eq!(
+            cache(second.path())
+                .enforce_cache_budget(0)
+                .await
+                .unwrap()
+                .deleted,
+            [key.clone()]
+        );
+        let rows = cache(first.path()).list_attachments().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].cache_scope, "same-account");
+        assert_eq!(rows[0].cache_key, key);
+        assert_eq!(
+            cache(first.path())
+                .read_attachment_base64("same".into(), "item".into(), 5)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("Zmlyc3Q=")
+        );
+    }
+
+    #[test]
     fn cache_key_is_stable_hex() {
         let k1 = compute_cache_key("tg-personal", "file/BQACAgIA123");
         let k2 = compute_cache_key("tg-personal", "file/BQACAgIA123");
@@ -1315,6 +1511,33 @@ mod tests {
         assert_eq!(meta.expires_at, 300);
         assert_eq!(meta.adapter_hash, sha256_digest(b"a1"));
         assert_eq!(read_payload(&path, &cache_key).unwrap(), b"hello envelope");
+    }
+
+    #[test]
+    fn concurrent_commits_do_not_replace_another_writers_staging_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = write_test_envelope(dir.path(), "a", "r", b"first", 1, 2, 0);
+        let path = dir.path().join(format!("{key}.enc"));
+        let staging = path.with_extension("enc.tmp");
+        std::fs::write(&staging, b"other writer").unwrap();
+        let meta = read_meta(&path, &key).unwrap();
+        write_envelope(&path, &key, &meta, b"later").unwrap();
+        assert_eq!(std::fs::read(&staging).unwrap(), b"other writer");
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (path, key, meta, barrier) = (&path, &key, &meta, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    write_envelope(path, key, meta, &[i; 5]).unwrap();
+                });
+            }
+        });
+        let stored = read_payload(&path, &key).unwrap();
+        assert!(stored[0] < 8);
+        assert_eq!(stored, [stored[0]; 5]);
+        assert_eq!(std::fs::read(&staging).unwrap(), b"other writer");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -1703,7 +1926,7 @@ mod tests {
         let mine = write_test_envelope(dir.path(), "adapter-a", "r1", b"a", 1, 1, 0);
         let theirs = write_test_envelope(dir.path(), "adapter-b", "r1", b"b", 1, 1, 0);
 
-        let report = evict_adapter_attachments_in(dir.path(), "adapter-a");
+        let report = evict_adapter_attachments_in(dir.path(), "adapter-a").unwrap();
         assert_eq!(report.deleted, vec![mine.clone()]);
         assert!(!dir.path().join(format!("{mine}.enc")).exists());
         assert!(dir.path().join(format!("{theirs}.enc")).exists());
@@ -1719,7 +1942,7 @@ mod tests {
         let corrupt = compute_cache_key("a", "corrupt");
         std::fs::write(dir.path().join(format!("{corrupt}.enc")), b"garbage").unwrap();
 
-        let report = delete_expired_in(dir.path(), now);
+        let report = enforce_cache_budget_in(dir.path(), u64::MAX, now).unwrap();
         assert!(report.deleted.contains(&lapsed));
         assert!(report.deleted.contains(&corrupt));
         assert!(dir.path().join(format!("{live}.enc")).exists());
@@ -1759,7 +1982,7 @@ mod tests {
         std::fs::write(dir.path().join("not-a-cache-key.enc"), b"junk").unwrap();
         std::fs::write(dir.path().join("plain-file"), b"junk").unwrap();
 
-        let entries = list_attachments_in(dir.path()).unwrap();
+        let entries = list_attachments_in(dir.path(), "test").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].size_bytes, 300);
         assert_eq!(entries[0].created_at, 5);

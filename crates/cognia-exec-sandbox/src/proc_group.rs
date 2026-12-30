@@ -161,6 +161,21 @@ pub fn kill_process_group(pid: Option<u32>) {
     }
 }
 
+#[cfg(unix)]
+fn process_group_gone(pid: u32, within_budget: bool) -> std::io::Result<bool> {
+    // SAFETY: signal zero probes only the group we created for this run.
+    if unsafe { libc::killpg(pid as libc::pid_t, 0) } == 0 {
+        return Ok(false);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(true),
+        // Darwin can report EPERM while the last orphan is being reaped.
+        Some(libc::EPERM) if cfg!(target_os = "macos") && within_budget => Ok(false),
+        _ => Err(error),
+    }
+}
+
 /// Stop an owned Unix process group from a blocking context and wait until
 /// `killpg(pid, 0)` reports `ESRCH` or `budget` elapses. Returns `true` when
 /// disappearance of the group was positively confirmed.
@@ -172,12 +187,11 @@ pub fn kill_process_group_and_wait_blocking(pid: Option<u32>, budget: Duration) 
     kill_process_group(Some(pid));
     let deadline = std::time::Instant::now() + budget;
     loop {
-        // SAFETY: signal zero probes only the group we created for this run.
-        if unsafe { libc::killpg(pid as libc::pid_t, 0) } != 0 {
-            return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
+        let within_budget = std::time::Instant::now() < deadline;
+        match process_group_gone(pid, within_budget) {
+            Ok(true) => return true,
+            Ok(false) if within_budget => {}
+            _ => return false,
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -194,19 +208,171 @@ pub async fn kill_process_group_and_wait(pid: Option<u32>, budget: Duration) -> 
     kill_process_group(Some(pid));
     let deadline = tokio::time::Instant::now() + budget;
     loop {
-        // SAFETY: signal zero probes only the group we created for this run.
-        if unsafe { libc::killpg(pid as libc::pid_t, 0) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(());
-            }
-            return Err(format!("process group stop could not be observed: {error}"));
+        let within_budget = tokio::time::Instant::now() < deadline;
+        if process_group_gone(pid, within_budget)
+            .map_err(|error| format!("process group stop could not be observed: {error}"))?
+        {
+            return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
+        if !within_budget {
             return Err(format!("process group {pid} stop is unproven"));
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// What a program name without one of these stands for, in this order: the
+/// extensions tool discovery accepts (`cognia_terminal::path_scan::find_programs`).
+#[cfg(any(windows, test))]
+const WINDOWS_PROGRAM_EXTENSIONS: [&str; 3] = ["exe", "cmd", "bat"];
+
+#[cfg(any(windows, test))]
+fn has_windows_extension(path: &std::path::Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extensions.iter().any(|e| extension.eq_ignore_ascii_case(e)))
+}
+
+/// A script `cmd.exe` interprets. `CreateProcessW` can not start one.
+#[cfg(any(windows, test))]
+fn is_windows_batch_script(path: &std::path::Path) -> bool {
+    has_windows_extension(path, &["cmd", "bat"])
+}
+
+/// The file `path` names, trying the program extensions when it has none.
+#[cfg(any(windows, test))]
+fn windows_program_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !has_windows_extension(path, &WINDOWS_PROGRAM_EXTENSIONS) {
+        for extension in WINDOWS_PROGRAM_EXTENSIONS {
+            // Appended, not replaced: `python3.12` is `python3.12.exe`.
+            let mut file = path.as_os_str().to_owned();
+            file.push(".");
+            file.push(extension);
+            let file = std::path::PathBuf::from(file);
+            if file.is_file() {
+                return Some(file);
+            }
+        }
+    }
+    path.is_file().then(|| path.to_owned())
+}
+
+#[cfg(any(windows, test))]
+fn windows_program_path(
+    program: &str,
+    environment: &BTreeMap<String, String>,
+) -> Result<std::path::PathBuf, String> {
+    use std::path::{Path, PathBuf};
+
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        return Ok(windows_program_file(path).unwrap_or_else(|| path.to_owned()));
+    }
+
+    let mut roots = Vec::new();
+    if let Some((_, value)) = environment
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+    {
+        roots.extend(std::env::split_paths(value));
+    }
+    if let Ok(host) = std::env::current_exe() {
+        roots.extend(host.parent().map(Path::to_owned));
+    }
+    if let Some(root) = std::env::var_os("SystemRoot").map(PathBuf::from) {
+        roots.extend([root.join("System32"), root]);
+    }
+    if let Some(value) = std::env::var_os("PATH") {
+        roots.extend(std::env::split_paths(&value));
+    }
+
+    roots
+        .into_iter()
+        .filter(|root| !root.as_os_str().is_empty())
+        .find_map(|root| windows_program_file(&root.join(path)))
+        .ok_or_else(|| format!("program '{program}' not found"))
+}
+
+/// The `cmd.exe` command line that runs a batch script with exactly `args`.
+///
+/// `cmd.exe` reads its line before the script does, so the quoting a program
+/// parses is not enough: `%NAME%` expands inside quotes, `\"` does not escape a
+/// quote, and a line break ends the command. The rules are the standard
+/// library's for the same job (`make_bat_command_line`), with every argument
+/// quoted: `"` doubled, `%` led by an empty expansion, line breaks refused.
+#[cfg(any(windows, test))]
+fn windows_batch_command_line<'a>(
+    script: &str,
+    args: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
+    if script.is_empty() || script.contains(['\0', '"', '%', '\r', '\n']) {
+        return Err("invalid Windows script name".into());
+    }
+    // `/E:ON` keeps the empty expansion below working, `/V:OFF` keeps `!`
+    // literal and `/D` skips AutoRun hooks. `/C` drops the outer quotes.
+    let mut line = format!(
+        "cmd.exe /E:ON /V:OFF /D /C \"\"{}\"",
+        script.replace('/', "\\")
+    );
+    for arg in args {
+        line.push_str(" \"");
+        let mut slashes = 0;
+        for ch in arg.chars() {
+            match ch {
+                '\0' | '\r' | '\n' => {
+                    return Err("a script argument can not contain a line break or NUL".into())
+                }
+                '\\' => slashes += 1,
+                '"' => {
+                    line.extend(std::iter::repeat_n('\\', slashes));
+                    line.push('"');
+                    slashes = 0;
+                }
+                '%' => {
+                    line.push_str("%%cd:~,");
+                    slashes = 0;
+                }
+                _ => slashes = 0,
+            }
+            line.push(ch);
+        }
+        line.extend(std::iter::repeat_n('\\', slashes));
+        line.push('"');
+    }
+    line.push('"');
+    Ok(line)
+}
+
+#[cfg(any(windows, test))]
+fn windows_program_command_line<'a>(
+    program: &str,
+    args: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
+    if program.is_empty() || program.contains(['\0', '"']) {
+        return Err("invalid Windows executable name".into());
+    }
+    let mut line = format!("\"{program}\"");
+    for arg in args {
+        line.push_str(" \"");
+        let mut slashes = 0;
+        for ch in arg.chars() {
+            match ch {
+                '\0' => return Err("NUL in command argument".into()),
+                '\\' => {
+                    slashes += 1;
+                    continue;
+                }
+                '"' => slashes = slashes * 2 + 1,
+                _ => {}
+            }
+            line.extend(std::iter::repeat_n('\\', slashes));
+            slashes = 0;
+            line.push(ch);
+        }
+        line.extend(std::iter::repeat_n('\\', slashes * 2));
+        line.push('"');
+    }
+    Ok(line)
 }
 
 /// Build the `cmd.exe` command line for a Windows shell script.
@@ -276,6 +442,13 @@ pub mod windows_job {
     };
 
     struct OwnedHandle(HANDLE);
+
+    impl OwnedHandle {
+        fn into_file(self) -> File {
+            let owned = std::mem::ManuallyDrop::new(self);
+            unsafe { File::from_raw_handle(owned.0 .0) }
+        }
+    }
 
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
@@ -373,11 +546,19 @@ pub mod windows_job {
         }
     }
 
-    /// A Windows shell command owned by a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+    /// The system's `cmd.exe`; `None` leaves finding it to `CreateProcessW`.
+    fn command_processor() -> Option<std::path::PathBuf> {
+        std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_file())
+    }
+
+    /// A Windows process owned by a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
     /// Job Object, assigned while suspended before any grandchild can spawn.
     pub struct WindowsJobChild {
         job: Option<OwnedHandle>,
         process: OwnedHandle,
+        pub stdin: Option<File>,
         pub stdout: Option<File>,
         pub stderr: Option<File>,
     }
@@ -389,6 +570,49 @@ pub mod windows_job {
             environment: &BTreeMap<String, String>,
             inherit_environment: bool,
         ) -> Result<Self, String> {
+            Self::spawn(
+                command_processor().as_deref(),
+                &windows_shell_command_line(cmd, inherit_environment),
+                Some(cwd),
+                environment,
+                inherit_environment,
+                false,
+            )
+        }
+
+        pub fn spawn_program(
+            program: &str,
+            args: &[String],
+            cwd: Option<&Path>,
+            environment: &BTreeMap<String, String>,
+            pipe_stdin: bool,
+        ) -> Result<Self, String> {
+            let path = super::windows_program_path(program, environment)?;
+            let args = args.iter().map(String::as_str);
+            if super::is_windows_batch_script(&path) {
+                let line = super::windows_batch_command_line(&path.to_string_lossy(), args)?;
+                let cmd = command_processor();
+                return Self::spawn(cmd.as_deref(), &line, cwd, environment, true, pipe_stdin);
+            }
+            let line = super::windows_program_command_line(program, args)?;
+            Self::spawn(Some(&path), &line, cwd, environment, true, pipe_stdin)
+        }
+
+        fn spawn(
+            app: Option<&Path>,
+            command_line: &str,
+            cwd: Option<&Path>,
+            environment: &BTreeMap<String, String>,
+            inherit_environment: bool,
+            pipe_stdin: bool,
+        ) -> Result<Self, String> {
+            if cwd.is_some_and(|dir| dir.as_os_str().encode_wide().any(|ch| ch == 0))
+                || environment
+                    .iter()
+                    .any(|(key, value)| key.contains(['\0', '=']) || value.contains('\0'))
+            {
+                return Err("invalid Windows working directory or environment".into());
+            }
             let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
                 .map_err(|error| format!("CreateJobObjectW failed: {error}"))?;
             let job = OwnedHandle(job);
@@ -408,17 +632,14 @@ pub mod windows_job {
             let (out_read, out_write) = anonymous_pipe(false)?;
             let (err_read, err_write) = anonymous_pipe(false)?;
             let (stdin_read, stdin_write) = anonymous_pipe(true)?;
-            drop(stdin_write);
+            let stdin = pipe_stdin.then(|| stdin_write.into_file());
 
             let inherited_handles = [stdin_read.0, out_write.0, err_write.0];
             let handle_list = HandleList::new(&inherited_handles)?;
 
-            let comspec = std::env::var_os("ComSpec")
-                .map(std::path::PathBuf::from)
-                .filter(|path| path.is_file());
-            let app_wide = comspec.as_ref().map(|path| wide(&path.to_string_lossy()));
-            let mut cmdline = wide(&windows_shell_command_line(cmd, inherit_environment));
-            let cwd_wide = wide(&cwd.to_string_lossy());
+            let app_wide = app.map(|path| wide(&path.to_string_lossy()));
+            let mut cmdline = wide(command_line);
+            let cwd_wide = cwd.map(|path| wide(&path.to_string_lossy()));
             let pairs = build_windows_env_pairs(
                 std::env::vars_os()
                     .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
@@ -454,12 +675,14 @@ pub mod windows_job {
                         | CREATE_UNICODE_ENVIRONMENT
                         | EXTENDED_STARTUPINFO_PRESENT,
                     Some(env_block.as_ptr().cast()),
-                    PCWSTR(cwd_wide.as_ptr()),
+                    cwd_wide
+                        .as_ref()
+                        .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr())),
                     &si.StartupInfo,
                     &mut pi,
                 )
             }
-            .map_err(|error| format!("spawn shell: {error}"))?;
+            .map_err(|error| format!("spawn process: {error}"))?;
 
             let process = OwnedHandle(pi.hProcess);
             let thread = OwnedHandle(pi.hThread);
@@ -482,16 +705,12 @@ pub mod windows_job {
             drop(err_write);
             drop(stdin_read);
 
-            let stdout = unsafe { File::from_raw_handle(out_read.0 .0) };
-            std::mem::forget(out_read);
-            let stderr = unsafe { File::from_raw_handle(err_read.0 .0) };
-            std::mem::forget(err_read);
-
             Ok(Self {
                 job: Some(job),
                 process,
-                stdout: Some(stdout),
-                stderr: Some(stderr),
+                stdin,
+                stdout: Some(out_read.into_file()),
+                stderr: Some(err_read.into_file()),
             })
         }
 
@@ -517,7 +736,23 @@ pub mod windows_job {
         /// `ActiveProcesses == 0` and the leader handle signals, then close the
         /// Job Object. Returns `true` when full tree termination was confirmed.
         pub fn terminate_tree_and_wait(&mut self, budget: Duration) -> bool {
+            self.request_termination();
+            self.wait_for_termination(Instant::now() + budget)
+        }
+
+        pub async fn terminate_tree_and_wait_async(
+            mut self,
+            budget: Duration,
+        ) -> Result<bool, String> {
+            // The pipe readers can occupy every blocking worker until this job exits.
+            self.request_termination();
             let deadline = Instant::now() + budget;
+            tokio::task::spawn_blocking(move || self.wait_for_termination(deadline))
+                .await
+                .map_err(|error| error.to_string())
+        }
+
+        fn request_termination(&self) {
             if let Some(job) = &self.job {
                 unsafe {
                     let _ = TerminateJobObject(job.0, 1);
@@ -526,7 +761,9 @@ pub mod windows_job {
             unsafe {
                 let _ = TerminateProcess(self.process.0, 1);
             }
+        }
 
+        fn wait_for_termination(&mut self, deadline: Instant) -> bool {
             let mut confirmed = false;
             if let Some(job) = &self.job {
                 loop {
@@ -579,6 +816,118 @@ mod tests {
     fn kill_process_group_none_is_noop() {
         // Must not panic for a process that never started / has no pid.
         kill_process_group(None);
+    }
+
+    #[test]
+    fn windows_program_lookup_uses_explicit_paths_and_child_path_before_the_host() {
+        let child = tempfile::tempdir().unwrap();
+        let pinned = tempfile::tempdir().unwrap();
+        let name = "cognia-cli-job-fixture";
+        let file = format!("{name}.exe");
+        std::fs::write(child.path().join(&file), []).unwrap();
+        std::fs::write(pinned.path().join(&file), []).unwrap();
+        let env = BTreeMap::from([(
+            "Path".to_owned(),
+            child.path().to_string_lossy().into_owned(),
+        )]);
+        assert_eq!(
+            windows_program_path(name, &env).unwrap(),
+            child.path().join(&file)
+        );
+        assert_eq!(
+            windows_program_path(&file, &env).unwrap(),
+            child.path().join(&file)
+        );
+        assert_eq!(
+            windows_program_path(&pinned.path().join(name).to_string_lossy(), &env).unwrap(),
+            pinned.path().join(&file),
+        );
+        assert!(windows_program_path(name, &BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn windows_program_arguments_keep_shell_literals_and_backslashes() {
+        let args = [
+            "",
+            "hello world",
+            "x&y|z",
+            "one%TWO%",
+            r#"a\"b"#,
+            r"C:\space dir\",
+            "🌻",
+        ];
+        let line = windows_program_command_line(r"C:\app dir\tool.exe", args).unwrap();
+        assert_eq!(
+            line,
+            r#""C:\app dir\tool.exe" "" "hello world" "x&y|z" "one%TWO%" "a\\\"b" "C:\space dir\\" "🌻""#
+        );
+        assert!(windows_program_command_line("test.exe", ["truncated\0late"]).is_err());
+        assert!(windows_program_command_line("test\".exe", ["a"]).is_err());
+    }
+
+    /// Discovery reports `.cmd` and `.bat` tools (npm installs its own that way),
+    /// so running one by the same name must find the same file.
+    #[test]
+    fn windows_program_lookup_finds_what_tool_discovery_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([(
+            "PATH".to_owned(),
+            dir.path().to_string_lossy().into_owned(),
+        )]);
+        let at = |file: &str| dir.path().join(file);
+        for file in ["cognia-npm-fixture.cmd", "cognia-npm-fixture"] {
+            std::fs::write(at(file), []).unwrap();
+        }
+        // The extensionless file beside it is a script for another system.
+        assert_eq!(
+            windows_program_path("cognia-npm-fixture", &env).unwrap(),
+            at("cognia-npm-fixture.cmd")
+        );
+        std::fs::write(at("cognia-npm-fixture.exe"), []).unwrap();
+        assert_eq!(
+            windows_program_path("cognia-npm-fixture", &env).unwrap(),
+            at("cognia-npm-fixture.exe")
+        );
+        std::fs::write(at("cognia-py3.12.bat"), []).unwrap();
+        assert_eq!(
+            windows_program_path("cognia-py3.12", &env).unwrap(),
+            at("cognia-py3.12.bat")
+        );
+        assert!(is_windows_batch_script(&at("cognia-py3.12.bat")));
+        assert!(is_windows_batch_script(&at("TOOL.CMD")));
+        assert!(!is_windows_batch_script(&at("cognia-npm-fixture.exe")));
+    }
+
+    #[test]
+    fn windows_batch_command_line_hands_the_script_its_arguments_unread_by_cmd() {
+        let args = [
+            "",
+            "hello world",
+            "x&y|z>out",
+            "%PATH%",
+            r#"say "hi""#,
+            r#"a\"b"#,
+            r"C:\space dir\",
+            "中文 参数",
+        ];
+        let line = windows_batch_command_line("C:/工具 dir/tool.cmd", args).unwrap();
+        assert_eq!(
+            line,
+            concat!(
+                r#"cmd.exe /E:ON /V:OFF /D /C ""C:\工具 dir\tool.cmd" "" "hello world" "x&y|z>out" "#,
+                r#""%%cd:~,%PATH%%cd:~,%" "say ""hi""" "a\\""b" "C:\space dir\\" "中文 参数"""#
+            )
+        );
+    }
+
+    #[test]
+    fn windows_batch_command_line_refuses_what_would_end_the_command_early() {
+        for arg in ["one\ntwo", "one\rtwo", "one\0two"] {
+            assert!(windows_batch_command_line("tool.cmd", [arg]).is_err());
+        }
+        for script in ["", "a\"b.cmd", "%TEMP%.cmd", "a\nb.cmd"] {
+            assert!(windows_batch_command_line(script, []).is_err());
+        }
     }
 
     #[test]
@@ -638,6 +987,10 @@ mod tests {
             Duration::from_secs(2)
         ));
         assert_ne!(unsafe { libc::killpg(pid as libc::pid_t, 0) }, 0);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
         assert!(kill_process_group_and_wait_blocking(None, Duration::ZERO));
     }
 
@@ -656,6 +1009,10 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(unsafe { libc::killpg(pid.unwrap() as libc::pid_t, 0) }, 0);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
         kill_process_group_and_wait(None, Duration::ZERO)
             .await
             .unwrap();

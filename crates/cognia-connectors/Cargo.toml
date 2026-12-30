@@ -56,6 +56,7 @@ url.workspace = true
 serde_urlencoded = "0.7"
 flate2.workspace = true
 dirs.workspace = true
+tempfile.workspace = true
 uuid = { workspace = true, features = ["v4", "v7"] }
 chrono = { workspace = true, features = ["serde"] }
 once_cell.workspace = true
@@ -90,7 +91,6 @@ cognia-net = { path = "../cognia-net", features = ["test-support"] }
 tower = { workspace = true, features = ["util", "limit", "timeout"] }
 # HTTP mock server for http_client / attachments / media_upload tests.
 wiremock.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

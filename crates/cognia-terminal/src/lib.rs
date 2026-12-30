@@ -77,11 +77,19 @@ pub use replay::ReplayBuffer;
 pub use session::{PtySession, SessionOrigin, SpawnRequest, TerminalEvent, TerminalSessionInfo};
 
 #[cfg(test)]
+pub(crate) static BLOCK_WORKSPACE_ENV: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(test)]
 pub(crate) fn workspace_env_fixture(kind: &str) -> tempfile::TempDir {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
         cognia_core::workspace_env::set_workspace_env_provider(std::sync::Arc::new(|query| {
             let path = query.cwd.to_string_lossy();
+            if path.contains("cognia-port-fixture-blocked-") {
+                let block = BLOCK_WORKSPACE_ENV.lock().unwrap().take().unwrap();
+                block();
+            }
             if path.contains("cognia-port-fixture-error-") {
                 return Err("fixture port range exhausted".into());
             }

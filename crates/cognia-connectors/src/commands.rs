@@ -461,74 +461,109 @@ pub async fn connectors_onebot_probe() -> Result<Vec<super::types::OneBotLiveCli
 // Task 24 — attachment cache command
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+fn attachment_cache(
+    app: &AppHandle,
+    scope: String,
+) -> Result<super::attachments::AttachmentCache, String> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("resolve host app data directory: {error}"))?;
+    super::attachments::AttachmentCache::new(&data_dir.join("cognia"), scope)
+}
+
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_attachment_fetch(
+    app: AppHandle,
     adapter_id: String,
     remote_ref: String,
     source_url: String,
     headers: Option<std::collections::HashMap<String, String>>,
     ttl_ms: Option<u64>,
+    cache_scope: String,
 ) -> Result<super::attachments::AttachmentRef, String> {
-    super::attachments::fetch_attachment(adapter_id, remote_ref, source_url, headers, ttl_ms).await
+    attachment_cache(&app, cache_scope)?
+        .fetch_attachment(adapter_id, remote_ref, source_url, headers, ttl_ms)
+        .await
 }
 
 /// List every readable cache envelope. The renderer diffs this against its
 /// `connectorAttachments` rows to find orphaned blobs (files whose row was
 /// dropped) without trusting a client-side size or age.
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn connectors_attachment_list() -> Result<Vec<super::attachments::AttachmentEntry>, String>
-{
-    tokio::task::spawn_blocking(super::attachments::list_attachments)
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn connectors_attachment_list(
+    app: AppHandle,
+    cache_scope: String,
+) -> Result<Vec<super::attachments::AttachmentEntry>, String> {
+    attachment_cache(&app, cache_scope)?
+        .list_attachments()
         .await
-        .map_err(|e| format!("attachment list task failed: {e}"))?
 }
 
 /// Batch-delete cache entries by key. Callers only drop their Dexie row once
 /// the key comes back in `deleted`; anything in `failed` goes to the cleanup
 /// ledger for retry.
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_attachment_delete(
+    app: AppHandle,
     cache_keys: Vec<String>,
+    cache_scope: String,
 ) -> Result<super::attachments::AttachmentCleanupReport, String> {
-    tokio::task::spawn_blocking(move || super::attachments::delete_attachments(cache_keys))
+    attachment_cache(&app, cache_scope)?
+        .delete_attachments(cache_keys)
         .await
-        .map_err(|e| format!("attachment delete task failed: {e}"))?
 }
 
 /// Drop every cached attachment belonging to one adapter instance — used when
 /// an instance is removed so its media does not outlive it.
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_attachment_evict_adapter(
+    app: AppHandle,
     adapter_id: String,
+    cache_scope: String,
 ) -> Result<super::attachments::AttachmentCleanupReport, String> {
-    tokio::task::spawn_blocking(move || super::attachments::evict_adapter_attachments(&adapter_id))
+    attachment_cache(&app, cache_scope)?
+        .evict_adapter_attachments(adapter_id)
         .await
-        .map_err(|e| format!("attachment evict task failed: {e}"))?
 }
 
 /// Reap expired entries and enforce the total-bytes ceiling, evicting the
 /// least recently used entries first. Sizes come from the envelopes, so the
 /// budget holds regardless of what the caller believed a file weighed.
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_attachment_enforce_budget(
+    app: AppHandle,
     max_total_bytes: u64,
+    cache_scope: String,
 ) -> Result<super::attachments::AttachmentCleanupReport, String> {
-    tokio::task::spawn_blocking(move || super::attachments::enforce_cache_budget(max_total_bytes))
+    attachment_cache(&app, cache_scope)?
+        .enforce_cache_budget(max_total_bytes)
         .await
-        .map_err(|e| format!("attachment budget task failed: {e}"))?
 }
 
 /// Read a cached attachment's plaintext as base64 (None when uncached or
 /// larger than `max_bytes`). Renderer-side inlining (e.g. Matrix small-image
 /// vision path) uses this instead of raw filesystem access — the webview's fs
 /// scope does not cover the connector cache dir.
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_attachment_read(
+    app: AppHandle,
     adapter_id: String,
     remote_ref: String,
     max_bytes: u64,
+    cache_scope: String,
 ) -> Result<Option<String>, String> {
-    super::attachments::read_attachment_base64(&adapter_id, &remote_ref, max_bytes)
+    attachment_cache(&app, cache_scope)?
+        .read_attachment_base64(adapter_id, remote_ref, max_bytes)
+        .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -545,11 +580,16 @@ pub async fn connectors_matrix_encrypted_media_upload(
     super::media_upload::upload_matrix_encrypted_media(req).await
 }
 
-#[cfg_attr(feature = "tauri-host", tauri::command)]
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
 pub async fn connectors_matrix_encrypted_media_fetch(
+    app: AppHandle,
     req: super::types::MatrixEncryptedMediaFetchRequest,
+    cache_scope: String,
 ) -> Result<super::attachments::AttachmentRef, String> {
-    super::attachments::fetch_matrix_encrypted_attachment(req).await
+    attachment_cache(&app, cache_scope)?
+        .fetch_matrix_encrypted_attachment(req)
+        .await
 }
 
 /// Discord multipart media upload — fetch each source URL and POST the bytes as

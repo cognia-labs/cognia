@@ -143,6 +143,14 @@ pub struct SpawnJobRequest {
     pub label: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StopReceipt<T> {
+    #[serde(flatten)]
+    pub(crate) record: T,
+    pub(crate) stop_initiated: bool,
+}
+
 /// A job as stored and as returned over every RPC surface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -38,7 +38,7 @@ use crate::pipes::JobPipes;
 use crate::store::JobStore;
 use crate::types::{
     now_ms, JobDelivery, JobError, JobExit, JobOrigin, JobOutputSlice, JobOwner, JobRecord,
-    JobStatus, JobStopCause, Result, SpawnJobRequest,
+    JobStatus, JobStopCause, Result, SpawnJobRequest, StopReceipt,
 };
 
 /// Most settlements one reconciliation query returns.
@@ -1257,6 +1257,16 @@ impl JobSupervisor {
     /// `requester` scopes the permission check: an agent may only kill jobs its
     /// own session owns. `None` means the UI, which may kill anything.
     pub async fn kill(&self, job_id: &str, requester: Option<&JobOwner>) -> Result<JobRecord> {
+        self.kill_with_receipt(job_id, requester)
+            .await
+            .map(|receipt| receipt.record)
+    }
+
+    pub(crate) async fn kill_with_receipt(
+        &self,
+        job_id: &str,
+        requester: Option<&JobOwner>,
+    ) -> Result<StopReceipt<JobRecord>> {
         let record = self
             .store
             .get(job_id)?
@@ -1267,7 +1277,10 @@ impl JobSupervisor {
             }
         }
         if !self.job_is_live(&record) {
-            return Ok(record);
+            return Ok(StopReceipt {
+                record,
+                stop_initiated: false,
+            });
         }
         // A scoped kill is the agent's own (`kill_shell`); an unscoped one is
         // a person's, from the Job Center.
@@ -1284,17 +1297,21 @@ impl JobSupervisor {
         record: &JobRecord,
         require_group_proof: bool,
         cause: JobStopCause,
-    ) -> Result<JobRecord> {
+    ) -> Result<StopReceipt<JobRecord>> {
         let job_id = &record.id;
         let group = self.process_groups.lock().get(job_id).cloned();
         let Some(group) = group else {
             // It ended by itself after the caller looked, and its group was
             // proven empty and retired in the meantime.
             if self.process_group_running(job_id) == Some(false) {
-                return self
+                let record = self
                     .store
                     .get(job_id)?
-                    .ok_or_else(|| JobError::NotFound(job_id.to_string()));
+                    .ok_or_else(|| JobError::NotFound(job_id.to_string()))?;
+                return Ok(StopReceipt {
+                    record,
+                    stop_initiated: false,
+                });
             }
             return Err(JobError::Store(format!(
                 "job {job_id} process identity is unknown"
@@ -1307,20 +1324,21 @@ impl JobSupervisor {
             .as_ref()
             .map(|job| *job.stop.lock())
             .unwrap_or_default();
-        if group.lock().observe().ok().flatten().is_none() {
-            if let Some(job) = &live {
-                job.killed.store(true, Ordering::SeqCst);
-            }
-        }
-        #[cfg(unix)]
-        group.lock().signal(match policy.signal {
-            StopSignal::Terminate => libc::SIGTERM,
-            StopSignal::Interrupt => libc::SIGINT,
-        });
-        #[cfg(not(unix))]
-        {
-            group.lock().signal(9);
-        }
+        let stop_initiated = {
+            let mut group = group.lock();
+            let initiated = group.observe().ok().flatten().is_none()
+                && live
+                    .as_ref()
+                    .is_some_and(|job| !job.killed.swap(true, Ordering::SeqCst));
+            #[cfg(unix)]
+            group.signal(match policy.signal {
+                StopSignal::Terminate => libc::SIGTERM,
+                StopSignal::Interrupt => libc::SIGINT,
+            });
+            #[cfg(not(unix))]
+            group.signal(9);
+            initiated
+        };
         let start = Instant::now();
         let mut escalated = false;
         loop {
@@ -1370,9 +1388,14 @@ impl JobSupervisor {
                 now_ms(),
             )?;
         }
-        self.store
+        let record = self
+            .store
             .get(job_id)?
-            .ok_or_else(|| JobError::NotFound(job_id.to_string()))
+            .ok_or_else(|| JobError::NotFound(job_id.to_string()))?;
+        Ok(StopReceipt {
+            record,
+            stop_initiated,
+        })
     }
 
     /// Stop a persistent process and prove that its group is empty.
@@ -1384,7 +1407,9 @@ impl JobSupervisor {
         if self.process_group_running(job_id) == Some(false) {
             return Ok(record);
         }
-        self.stop_job(&record, true, JobStopCause::Owner).await
+        self.stop_job(&record, true, JobStopCause::Owner)
+            .await
+            .map(|receipt| receipt.record)
     }
 
     /// Whether this host holds the group of `job_id` and can signal it.
@@ -2310,7 +2335,11 @@ mod tests {
         await_settled(&sup, &job.id).await;
         await_reaped(&sup, &job.id).await;
         // The caller saw the group a moment ago, so it asks for a stop.
-        let ended = sup.stop_job(&job, true, JobStopCause::Owner).await.unwrap();
+        let ended = sup
+            .stop_job(&job, true, JobStopCause::Owner)
+            .await
+            .unwrap()
+            .record;
         assert_eq!(
             (ended.status, ended.exit_code),
             (JobStatus::Exited, Some(3))

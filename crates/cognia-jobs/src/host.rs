@@ -251,7 +251,7 @@ async fn dispatch_with_supervisor(
                 ),
             };
             let rec = sup
-                .kill(&id, requester.as_ref())
+                .kill_with_receipt(&id, requester.as_ref())
                 .await
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(rec).map_err(|e| e.to_string())
@@ -433,7 +433,7 @@ async fn dispatch_with_supervisor(
                 ),
             };
             let rec = reg
-                .cancel(&id, requester.as_ref())
+                .cancel_with_receipt(&id, requester.as_ref())
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(rec).map_err(|e| e.to_string())
         }
@@ -508,6 +508,55 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_first_kill_request_can_claim_a_scheduled_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = JobSupervisor::new(
+            Arc::new(JobStore::new_in_memory().unwrap()),
+            dir.path().join("logs"),
+        );
+        let job = dispatch_with_supervisor(
+            &sup,
+            "jobs.spawn",
+            &json!({
+                "command": "sleep 30", "program": "/bin/sleep", "args": ["30"],
+                "cwd": dir.path(), "env": {},
+                "owner": { "kind": "scheduledTask", "taskId": "scheduled-test" }
+            }),
+        )
+        .await
+        .unwrap();
+        let params = json!({ "jobId": job["id"] });
+        let (first, second) = tokio::join!(
+            dispatch_with_supervisor(&sup, "jobs.kill", &params),
+            dispatch_with_supervisor(&sup, "jobs.kill", &params)
+        );
+        let results = [first.unwrap(), second.unwrap()];
+        assert!(results
+            .iter()
+            .all(|rec| rec["id"] == job["id"] && rec["status"] == "killed"));
+        assert_eq!(
+            results
+                .iter()
+                .filter(|rec| rec["stopInitiated"] == true)
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|rec| rec["stopInitiated"] == false)
+                .count(),
+            1
+        );
+        let repeated = dispatch_with_supervisor(&sup, "jobs.kill", &params)
+            .await
+            .unwrap();
+        assert_eq!(repeated["status"], "killed");
+        assert_eq!(repeated["stopInitiated"], false);
     }
 
     #[cfg(unix)]
