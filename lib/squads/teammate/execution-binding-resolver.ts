@@ -5,8 +5,9 @@
 //
 //   managed force-all  >  member  >  run override  >  team default  >  app default
 //
-// Host placement follows the same chain, unless the run pins every teammate
-// to its own Host (`colocate`, a delivery's Squad run, ADR-0264 §5).
+// Host placement follows the same chain, unless a person's retry chose the
+// device (`chosenHostRef`) or the run pins every teammate to its own Host
+// (`colocate`, a delivery's Squad run, ADR-0264 §5).
 //
 // Managed override is EXPLICIT in the trace (never silent), pool mode exposes
 // candidate deployment ids ONLY (the coordinator never sees endpoints or
@@ -50,6 +51,12 @@ export interface ResolveTeammateBindingInput {
    * is unchanged.
    */
   colocate?: boolean
+  /**
+   * The device a person's retry chose (`AgentTeamChildRun.retryHostRef`). It
+   * wins over every other source of a host: the work runs there or waits. A
+   * run that cannot leave its own Host never gets one (`squadRunStaysOnThisHost`).
+   */
+  chosenHostRef?: string
 }
 
 function policyFromBinding(binding: TeammateExecutionBinding): {
@@ -98,9 +105,11 @@ export function resolveTeammateExecutionBinding(
   const colocated = input.colocate === true
   // Host selection is independent of deployment inheritance. Inherit-mode
   // rows are how the UI stores a host-only pin.
-  let executionTarget: TeammateExecutionBinding["executionTarget"] = colocated
-    ? LOCAL_TARGET
-    : undefined
+  let executionTarget: TeammateExecutionBinding["executionTarget"] = input.chosenHostRef
+    ? { mode: "pinned", hostRef: input.chosenHostRef }
+    : colocated
+      ? LOCAL_TARGET
+      : undefined
   for (const [source, binding] of chain) {
     consulted.push(source)
     executionTarget ??= binding?.executionTarget

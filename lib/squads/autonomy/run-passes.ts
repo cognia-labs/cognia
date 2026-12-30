@@ -9,8 +9,9 @@
  * left and no plan change waits for a person.
  */
 
-import type { AgentTeamTask, TeamTaskStatus } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { AgentTeamTask } from "@cognia/plugin-contract/types/agent/agent-team"
 
+import { isUnfinishedTask } from "../squad/task-scope"
 import { synthesizeTeamWorkflow } from "../synthesize-workflow"
 import type { TeamRunContext } from "../team-run-context"
 import {
@@ -31,18 +32,21 @@ export interface SquadPassesDeps extends Pick<
 > {
   teamCtx: Pick<TeamRunContext, "team" | "blockedByCancelledTaskIds">
   desk: SquadPlanDesk
+  /** The leg's own filter (`RunTeamLifecycleDeps.taskFilter`), asked of the live board. */
+  taskFilter?: (task: AgentTeamTask) => boolean
 }
 
-const OVER: ReadonlySet<TeamTaskStatus> = new Set(["completed", "cancelled", "review"])
-
 /** Tasks still to do, and those that never will be: something they need was cancelled. */
-function openWork(tasks: readonly AgentTeamTask[]): {
+function openWork(
+  tasks: readonly AgentTeamTask[],
+  taskFilter: SquadPassesDeps["taskFilter"]
+): {
   open: AgentTeamTask[]
   blocked: Set<string>
 } {
   const cancelled = new Set(tasks.filter((t) => t.status === "cancelled").map((t) => t.id))
   const blocked = new Set<string>()
-  let open = tasks.filter((task) => !OVER.has(task.status))
+  let open = tasks.filter((task) => isUnfinishedTask(task) && (taskFilter?.(task) ?? true))
   for (let before = -1; before !== blocked.size;) {
     before = blocked.size
     for (const task of open)
@@ -81,7 +85,7 @@ async function runPasses(
   for (;;) {
     if (signal.aborted) return ended("cancelled")
     const tasks = desk.tasks()
-    const { open, blocked } = openWork(tasks)
+    const { open, blocked } = openWork(tasks, deps.taskFilter)
     teamCtx.blockedByCancelledTaskIds?.clear()
     for (const id of blocked) teamCtx.blockedByCancelledTaskIds?.add(id)
     if (open.length === 0) {
@@ -117,7 +121,7 @@ async function runPasses(
         lastResult.error ?? undefined
       )
 
-    const left = desk.tasks().filter((task) => openIds.has(task.id) && !OVER.has(task.status))
+    const left = desk.tasks().filter((task) => openIds.has(task.id) && isUnfinishedTask(task))
     if (left.length === open.length && desk.planVersion() === before) {
       // Nothing started and the plan is the same: only a person's answer can
       // change that. Without one to wait for, another pass would do the same.

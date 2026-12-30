@@ -32,6 +32,7 @@ import type {
   AgentTeammate,
   ResolvedCapabilities,
 } from "@cognia/plugin-contract/types/agent/agent-team"
+import { latestChildFor } from "@cognia/agent-orchestration/rules"
 import type { AppSettings, Character } from "@cognia/agent-config-types"
 import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import {
@@ -1300,10 +1301,24 @@ export async function dispatchTeammate(
     })
     teamCtx = { ...teamCtx, parentPermissionCeiling: ceiling }
   }
+  // What this run last did with the task. A re-queued child goes back to the
+  // teammate whose work it is, and the host a person chose for it binds this
+  // dispatch before anything is resolved for the host the binding names.
+  const lastChild = latestChildFor(
+    await (
+      await import("../durable/durable-runtime")
+    )
+      .getDurableTeamCoordinator()
+      .store.listChildren(teamCtx.runId),
+    args.taskId
+  )
+  const chosenHostRef = lastChild?.retryHostRef
+  const preferTeammateId =
+    args.preferTeammateId ?? (lastChild?.status === "queued" ? lastChild.teammateId : undefined)
   const claimOptions: ClaimOptions | undefined = args.requireTeammateId
     ? { requireTeammateId: args.requireTeammateId }
-    : args.preferTeammateId
-      ? { preferTeammateId: args.preferTeammateId }
+    : preferTeammateId
+      ? { preferTeammateId }
       : undefined
   let teammate = teamCtx.pool.claim(args.taskId, claimOptions)
   if (!teammate) {
@@ -1584,6 +1599,7 @@ export async function dispatchTeammate(
       member: teammate.config?.execution ?? migrateTeammateExecutionBinding(teammate.config ?? {}),
       teamDefault: teamCtx.team.config?.defaultExecution,
       ...(teamCtx.colocateTeammates ? { colocate: true } : {}),
+      ...(chosenHostRef ? { chosenHostRef } : {}),
     })
     const executionTarget = binding.executionTarget
     // A saved remote target remains authoritative when rollout is disabled.
@@ -1927,6 +1943,10 @@ export async function dispatchTeammate(
         executorRegistry: "unconfirmed",
       })
     })()
+    // Everything above was resolved for the host the child was bound to when
+    // this dispatch began. A person who chose another one since gets that one.
+    if (durableDispatch?.retryHostRef !== chosenHostRef)
+      throw new Error("The chosen execution host changed while the task was being prepared")
 
     // Keep the scheduler's ownership until durable admission succeeds. A pause
     // or refusal before then must not strand a task under a teammate's id.
@@ -2101,9 +2121,6 @@ export async function dispatchTeammate(
         if (!hasNoLeakingPii(remotePrompt)) {
           throw new Error("Remote AgentTeam prompt still contains PII after redaction")
         }
-        const selectedExecutionTarget = activeDispatch.retryTargetHostRef
-          ? ({ mode: "pinned", hostRef: activeDispatch.retryTargetHostRef } as const)
-          : executionTarget
         // AGT07: declare exact sandbox capabilities required by the team/member
         // policy (`network_policy` in addition to `filesystem`) so network-fenced
         // teams are never dispatched onto workers without network enforcement.
@@ -2128,7 +2145,7 @@ export async function dispatchTeammate(
         try {
           target = selectRemoteWorker(
             remoteRuntime.listWorkers(),
-            selectedExecutionTarget,
+            executionTarget,
             placementRequirements
           )
         } catch (error) {
@@ -2136,8 +2153,8 @@ export async function dispatchTeammate(
           // is gone, and waiting alone never changes that. Ask the host to send
           // a magic packet, then rethrow so the caller's existing wait/retry
           // path runs — the machine cannot boot inside this frame.
-          if (shouldAttemptWake(error) && selectedExecutionTarget.mode === "pinned") {
-            const hostRef = selectedExecutionTarget.hostRef
+          if (shouldAttemptWake(error) && executionTarget.mode === "pinned") {
+            const hostRef = executionTarget.hostRef
             // Imported lazily: the account module reaches into Dexie, and this
             // file is on the import path of pure planning code that must stay
             // loadable without a database.

@@ -9,8 +9,8 @@ import {
  * resumed silently. It parks as `needs_input` with a reason code, and THIS
  * module raises the durable interrupt a person answers:
  *
- *   retry_same_host   re-queue the uncertain children where they ran
- *   retry_host        re-queue them on a named host (safe checkpoint only)
+ *   retry_same_host   re-queue every unfinished child, each on its own host
+ *   retry_host        re-queue them on one named host (safe checkpoint only)
  *   restart_run       start a linked NEW run through the one launch seam and
  *                     stop this one
  *   terminate         stop this one
@@ -36,9 +36,13 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import { getExecutionRun, INTERRUPT_CLAIM_MAX_AGE_MS } from "@/lib/db/execution-runs"
-import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
+import { isUnfinishedChild } from "@cognia/agent-orchestration/replay"
+import { isTerminalTeamStatus, latestChildFor } from "@cognia/agent-orchestration/rules"
 import { parkActiveSquadRun } from "../squad/squad-run-records"
-import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
+import type {
+  AgentTeamChildRun,
+  AgentTeamRunRecord,
+} from "@cognia/plugin-contract/types/agent/agent-team-runtime"
 import type {
   ExecutionRunInterrupt,
   RunControlCommand,
@@ -54,10 +58,11 @@ export const ALL_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
 ]
 export const LEGACY_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = ["restart_run", "terminate"]
 /**
- * A run in a lightweight SSH workspace waits for its one host: retrying means
- * the same host once it answers, never another worker host.
+ * A run whose workspace exists on one Host only (`squadRunStaysOnThisHost`), or
+ * that has nothing left but its integration: retrying means the same host,
+ * never another one.
  */
-export const SSH_WORKSPACE_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
+export const SAME_HOST_RECOVERY_CHOICES: readonly TeamRecoveryChoice[] = [
   "retry_same_host",
   "restart_run",
   "terminate",
@@ -135,7 +140,14 @@ export interface TeamRecoveryDeps {
   }) => Promise<{ started: boolean; executionRunId?: string; reason?: string }>
   listChildren?: (
     runId: string
-  ) => Promise<Array<{ id: string; status: string; hostRef?: string; dispatchEpoch?: number }>>
+  ) => Promise<
+    Array<
+      Pick<
+        AgentTeamChildRun,
+        "id" | "taskId" | "status" | "updatedAt" | "hostRef" | "dispatchEpoch"
+      >
+    >
+  >
   assessReplay?: (runId: string) => Promise<{ safe: boolean; uncertainChildIds: string[] }>
 }
 
@@ -145,6 +157,8 @@ export type TeamRecoveryApplyRefusal =
   | "run_not_found"
   | "choice_not_offered"
   | "cross_host_unsafe"
+  /** The run cannot use the device the retry is bound for (`RetryHostRefusedError`). */
+  | "host_refused"
   | "restart_refused"
   | "control_refused"
   | "stop_unconfirmed"
@@ -250,6 +264,17 @@ export async function isRecoveryUnderWay(runId: string): Promise<boolean> {
 }
 
 /**
+ * Close the run's open recovery question: work went on without its answer, so
+ * the attempts it asks about are no longer the current ones.
+ */
+export async function expireTeamRecoveryInterrupts(runId: string): Promise<void> {
+  const open = (await listRecoveryInterrupts(runId)).filter((row) => row.status === "pending")
+  if (open.length === 0) return
+  const { expireRunInterruptFromSource } = await import("@/lib/execution/run-control")
+  for (const row of open) await expireRunInterruptFromSource(row.runId, row.id)
+}
+
+/**
  * Raise (or find) the recovery interrupt for a parked run.
  *
  * Idempotent: a pending recovery is returned as is. After one was answered a
@@ -270,6 +295,7 @@ export async function ensureTeamRecoveryInterrupt(
 
   // Nothing to re-queue: a Squad that is not ready cannot dispatch children,
   // and a run without its constraints never did. Both restart as a new run or stop.
+  const { squadRunStaysOnThisHost } = await import("./durable-runtime")
   const childless =
     run.recoveryReason === SQUAD_NOT_READY ||
     run.recoveryReason === "missing_execution_constraints" ||
@@ -292,9 +318,9 @@ export async function ensureTeamRecoveryInterrupt(
         : [
             ...(childless
               ? LEGACY_RECOVERY_CHOICES
-              : SSH_WORKSPACE_RECOVERY_REASONS.has(run.recoveryReason ?? "") ||
+              : squadRunStaysOnThisHost(run.executionConstraints) ||
                   INTEGRATION_RECOVERY_REASONS.has(run.recoveryReason ?? "")
-                ? SSH_WORKSPACE_RECOVERY_CHOICES
+                ? SAME_HOST_RECOVERY_CHOICES
                 : ALL_RECOVERY_CHOICES),
           ],
     uncertainChildIds: replay.uncertainChildIds,
@@ -486,23 +512,35 @@ async function applyTeamRecoveryDecisionInner(
     }
   }
 
-  // retry_same_host / retry_host: re-queue the uncertain children, then
-  // resume. A re-queued child counts as safe to the replay check, so the
-  // resume re-enters the lifecycle instead of parking again.
-  const uncertain =
-    (interrupt.subject as Partial<TeamRecoverySubject> | undefined)?.uncertainChildIds ??
-    (await (deps.assessReplay ?? defaultAssessReplay)(runId)).uncertainChildIds
+  // retry_same_host / retry_host: re-queue every unfinished child, then resume.
+  // Not only the uncertain ones: a restart parks the whole run, so a child that
+  // was never in doubt waits too, and a dispatch refuses a waiting child.
+  // Without a named host the coordinator binds each child to the one it ran on
+  // itself: two children of one run may have run on different ones.
+  const children = await (deps.listChildren ?? defaultListChildren)(runId)
+  const unfinished = [...new Set(children.map((child) => child.taskId))]
+    .map((taskId) => latestChildFor(children, taskId)!)
+    .filter(isUnfinishedChild)
   const hostRef =
     choice === "retry_host" && decision?.kind === "team_recovery" ? decision.hostRef : undefined
   const retry = deps.retryChild ?? defaultRetryChild
-  for (const childId of uncertain) {
+  for (const child of unfinished) {
     if (!(await epochsCurrent())) return stale()
     try {
-      await retry(childId, hostRef)
-    } catch {
-      // The coordinator refuses a cross-host move without a safe checkpoint.
-      // Nothing was re-queued for that child, and the run stays parked.
-      return { applied: false, choice, reason: "cross_host_unsafe" }
+      await retry(child.id, hostRef)
+    } catch (error) {
+      // The coordinator refuses a cross-host move without a safe checkpoint,
+      // and a device the run cannot use. Children before this one may already be
+      // re-queued, which takes the run out of its parked state.
+      await parkRecovery(run.recoveryReason ?? "recover_needs_input")
+      return {
+        applied: false,
+        choice,
+        reason:
+          error instanceof Error && error.name === "RetryHostRefusedError"
+            ? "host_refused"
+            : "cross_host_unsafe",
+      }
     }
   }
   if (!(await epochsCurrent())) return stale()

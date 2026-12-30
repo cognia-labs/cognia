@@ -4329,6 +4329,21 @@
         "remoteSession": "Remote session: {value}",
         "resume": "Checkpoint and resume",
         "retryHostLabel": "Compatible retry host",
+        "retryNotStarted": {
+          "missing_execution_constraints": "The retry did not start. The run was saved without its execution settings. Start a new run instead.",
+          "no_compatible_capacity": "The retry is waiting. No compatible worker has room.",
+          "not_started_yet": "The retry is still being prepared and has not started yet.",
+          "nothing_to_retry": "The retry did not start. This child, its task or its run has already ended.",
+          "pinned_host_offline": "The retry is waiting. Its worker is offline. Retry when it is back, or select another host.",
+          "remote_dispatch_disabled": "The retry did not start. Running children on workers is turned off.",
+          "run_busy": "The retry did not start. The Squad is still working, or another decision is being carried out.",
+          "run_ended_first": "The retry did not start. The run stopped before it reached this child.",
+          "run_stays_on_this_host": "The retry did not start. This run stays on this host, so its children cannot move to a worker.",
+          "squad_not_ready": "The retry did not start. The Squad is not ready to run. Check its setup.",
+          "stop_unconfirmed": "The retry did not start. A previous attempt is not proven to have stopped.",
+          "uncertain_side_effect": "The retry did not start. A previous attempt may already have taken effect.",
+          "worker_draining": "The retry is waiting. Its worker is pausing."
+        },
         "retrySameHost": "Retry same host",
         "retrySelectedHost": "Retry selected host",
         "retryStarted": "Child retry started.",
@@ -4355,7 +4370,8 @@
           "stop_unconfirmed": "The stop was not confirmed",
           "uncertain_side_effect": "An earlier attempt may have taken effect",
           "worker_draining": "The worker is pausing. This continues when it is back"
-        }
+        },
+        "workerRequired": "This child waits for a worker. Retry it when the worker is back, or select another host."
       },
       "decisionStatus": {
         "accepted": "Accepted",

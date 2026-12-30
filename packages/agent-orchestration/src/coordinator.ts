@@ -31,7 +31,9 @@ import {
   childStopProof,
   isChildSettled,
   isChildNeverStarted,
+  isUnfinishedChild,
   hasRemoteDispatch,
+  retryHostFor,
   summarizeRunRecovery,
   type RunRecoveryAssessment,
 } from "./replay"
@@ -141,6 +143,8 @@ export interface RegisterDurableChildInput {
   workspacePath?: string
   branch?: string
   fileOwnership?: string[]
+  /** The host an earlier child of this task was bound to (`AgentTeamChildRun.retryHostRef`). */
+  retryHostRef?: string
 }
 
 export interface WorkspaceLeaseRequest {
@@ -265,15 +269,19 @@ export async function assessStoredTaskRecovery(
 /**
  * Store-backed run gate: the task gate for every task the run has children
  * on, folded by `summarizeRunRecovery`. What every resume, re-entry and
- * recovery surface asks before replaying a run.
+ * recovery surface asks before replaying a run. `leftAlone` names tasks a
+ * re-entry will not dispatch, which therefore cannot refuse it.
  */
 export async function assessStoredRunRecovery(
   store: TeamRunStore<unknown>,
   runId: string,
-  now: number
+  now: number,
+  leftAlone: ReadonlySet<string> = new Set()
 ): Promise<RunRecoveryAssessment> {
   const children = await store.listChildren(runId)
-  const taskIds = [...new Set(children.map((child) => child.taskId))]
+  const taskIds = [...new Set(children.map((child) => child.taskId))].filter(
+    (taskId) => !leftAlone.has(taskId)
+  )
   return summarizeRunRecovery(
     await Promise.all(taskIds.map((taskId) => assessStoredTaskRecovery(store, runId, taskId, now)))
   )
@@ -617,6 +625,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
       ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
       ...(input.branch ? { branch: input.branch } : {}),
       ...(input.fileOwnership ? { fileOwnership: input.fileOwnership } : {}),
+      ...(input.retryHostRef ? { retryHostRef: input.retryHostRef } : {}),
       // Registration reserves a child; only executor admission spends an attempt.
       resourceUsage: { ...EMPTY_USAGE, attempts: 0 },
       createdAt: at,
@@ -1054,7 +1063,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
   ): Promise<AgentTeamChildRun> => {
     const child = await store.getChild(childRunId)
     if (!child) throw new Error(`Unknown durable child: ${childRunId}`)
-    if (["completed", "cancelled", "terminated"].includes(child.status)) {
+    if (!isUnfinishedChild(child)) {
       throw new Error(`Durable child ${childRunId} cannot be retried from ${child.status}`)
     }
     const run = await store.getRun(child.runId)
@@ -1065,7 +1074,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
     }
 
     await requireRecoveryAdmission(child)
-    const retryHostRef = requestedHostRef
+    const retryHostRef = retryHostFor(child, requestedHostRef)
     const at = now()
     let retryRefusal: string | undefined
     await store.atomically(async (tx) => {
@@ -1097,7 +1106,8 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
           error: undefined,
           dispatchLeaseId: undefined,
           dispatchLeaseExpiresAt: undefined,
-          waitingReason: retryHostRef ? `retry_host:${retryHostRef}` : undefined,
+          waitingReason: undefined,
+          retryHostRef,
           updatedAt: at,
         }))
       )
@@ -1105,7 +1115,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
       if (
         !(await tx.updateRunIfCurrent(run.id, run, {
           status: "recovering",
-          recoveryReason: retryHostRef ? "operator_retry_host" : "operator_retry_auto",
+          recoveryReason: "operator_retry",
           ...(allEligible ? { stop: undefined } : {}),
           updatedAt: at,
         }))
@@ -1113,6 +1123,7 @@ export function createDurableTeamCoordinator<TConstraints = unknown>(
         throw new Error(`Durable AgentTeam run ${run.id} changed before retry`)
     })
     if (retryRefusal) throw new Error(retryRefusal)
+    pausedRuns.delete(run.id)
     const updated = await store.getChild(childRunId)
     if (!updated) throw new Error(`Durable child disappeared during retry: ${childRunId}`)
     return updated

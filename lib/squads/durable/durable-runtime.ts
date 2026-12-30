@@ -25,7 +25,9 @@ import {
   type TeamRemoteSessions,
   type TeamRunJournal,
 } from "@cognia/agent-orchestration/coordinator"
+import { retryHostFor } from "@cognia/agent-orchestration/replay"
 import type { TeamRunStore } from "@cognia/agent-orchestration/store"
+import { isAgentTeamRemoteDispatchEnabled } from "@/lib/ai/agent/execution/feature-flags"
 import { dexieTeamRunStore, getAgentTeamRun } from "@/lib/db/agent-team-runtime"
 import { createExecutionRun, getExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
@@ -267,6 +269,41 @@ async function isLocalExecutorStopped(
       : sessions.size === 0
 }
 
+/**
+ * Whether every member of a run works on this Host, whatever device a binding
+ * or a person names: a delivery's worktree, a workflow's graph and the desktop
+ * end of a lightweight SSH workspace exist nowhere else.
+ */
+export function squadRunStaysOnThisHost(
+  constraints: AgentTeamExecutionConstraints | undefined
+): boolean {
+  if (!constraints) return false
+  const { colocateTeammates, remoteWorkspace, workflowWorkspace } =
+    constraints as AgentTeamExecutionConstraints & {
+      remoteWorkspace?: unknown
+      workflowWorkspace?: unknown
+    }
+  return Boolean(colocateTeammates || remoteWorkspace || workflowWorkspace)
+}
+
+/**
+ * A retry is bound for a device the run cannot use. Refused before the child is
+ * re-queued: once it is, its dispatch could only wait or fail there.
+ */
+export class RetryHostRefusedError extends Error {
+  constructor(
+    readonly reason: "run_stays_on_this_host" | "remote_dispatch_disabled",
+    hostRef: string
+  ) {
+    super(
+      reason === "run_stays_on_this_host"
+        ? `The run works in a workspace that exists only on this Host, not on ${hostRef}`
+        : `Running Squad tasks on ${hostRef} is turned off`
+    )
+    this.name = "RetryHostRefusedError"
+  }
+}
+
 export function createDurableTeamCoordinator(options: DurableTeamCoordinatorOptions = {}) {
   const coordinator = createCoordinator<AgentTeamExecutionConstraints>({
     store: options.store ?? dexieTeamRunStore,
@@ -291,6 +328,18 @@ export function createDurableTeamCoordinator(options: DurableTeamCoordinatorOpti
     /** Prepare a durable run of an app team (see `durableTeamSpec`). */
     prepareRun: (team: AgentTeam, runId?: string, readOnlyResourceId?: string) =>
       coordinator.prepareRun({ ...durableTeamSpec(team), readOnlyResourceId }, runId),
+    retryChild: async (childRunId: string, hostRef?: string): Promise<AgentTeamChildRun> => {
+      const child = await coordinator.store.getChild(childRunId)
+      const target = child && retryHostFor(child, hostRef)
+      if (target) {
+        const run = await coordinator.store.getRun(child.runId)
+        if (squadRunStaysOnThisHost(run?.executionConstraints))
+          throw new RetryHostRefusedError("run_stays_on_this_host", target)
+        if (!isAgentTeamRemoteDispatchEnabled())
+          throw new RetryHostRefusedError("remote_dispatch_disabled", target)
+      }
+      return coordinator.retryChild(childRunId, hostRef)
+    },
   }
 }
 

@@ -22,6 +22,21 @@
     "remoteSession": "远程会话：{value}",
     "resume": "创建检查点并恢复",
     "retryHostLabel": "兼容的重试主机",
+    "retryNotStarted": {
+      "nothing_to_retry": "重试未开始。该子任务、所属任务或运行已经结束。",
+      "run_busy": "重试未开始。Squad 仍在工作，或另一项决定正在执行。",
+      "squad_not_ready": "重试未开始。Squad 尚未具备运行条件，请检查其配置。",
+      "missing_execution_constraints": "重试未开始。该运行没有保存执行设置，请重新发起运行。",
+      "run_stays_on_this_host": "重试未开始。该运行固定在本机，子任务不能转到 Worker。",
+      "remote_dispatch_disabled": "重试未开始。在 Worker 上运行子任务的功能已关闭。",
+      "stop_unconfirmed": "重试未开始。之前的尝试尚未确认停止。",
+      "uncertain_side_effect": "重试未开始。之前的尝试可能已经生效。",
+      "pinned_host_offline": "重试正在等待。指定的 Worker 已离线，请在它恢复后重试，或选择其他主机。",
+      "no_compatible_capacity": "重试正在等待。没有可用容量的兼容 Worker。",
+      "worker_draining": "重试正在等待。Worker 正在暂停。",
+      "not_started_yet": "重试仍在准备，尚未开始。",
+      "run_ended_first": "重试未开始。运行在到达该子任务之前已停止。"
+    },
     "retrySameHost": "在原主机重试",
     "retrySelectedHost": "在所选主机重试",
     "retryStarted": "子任务重试已开始。",
@@ -48,7 +63,8 @@
       "stop_unconfirmed": "停止尚未确认",
       "uncertain_side_effect": "上一次尝试可能已经生效",
       "worker_draining": "Worker 正在暂停，恢复后会继续"
-    }
+    },
+    "workerRequired": "该子任务正在等待 Worker。可在 Worker 恢复后重试，或选择其他主机。"
   },
   "decisionStatus": {
     "constraint": "约束",

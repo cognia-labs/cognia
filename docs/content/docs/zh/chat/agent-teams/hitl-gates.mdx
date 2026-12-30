@@ -44,8 +44,8 @@ description: 基于 Action Review 契约的小队审批（ADR-0169）。Executio
 
 无法证明可以安全重放的 resume（某个子运行没有检查点、检查点为 `needs_input`、存在未知或不安全的待定副作用）会把运行停在 `needs_input` 并带上原因码，同时提出 `team_recovery`（`lib/squads/durable/team-recovery.ts`）。subject 带 `reason`、`uncertainChildIds`、公共的 `hostRef`（若有）以及 `choices`：
 
-- `retry_same_host` 把不确定的子运行在原主机重新排队并恢复。
-- `retry_host` 把它们排到指定主机。协调器拒绝没有安全检查点的跨主机迁移，运行保持停驻。
+- `retry_same_host` 把每个未完成的子运行排回它自己上次所在的主机并恢复。主机离线的子运行会一直等待，不会改到别处运行。
+- `retry_host` 把它们排到指定主机。协调器拒绝没有安全检查点的跨主机迁移，运行保持停驻。成员共用一个工作区的 Squad，以及使用 SSH 或工作流工作区的运行，不提供该选项。
 - `restart_run` 先经 `startSquadRun` 启动一个关联的替代运行，再停止停驻的运行。
 - `terminate` 停止它。
 

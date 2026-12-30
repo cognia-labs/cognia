@@ -71,6 +71,21 @@ export function hasRemoteDispatch(child: AgentTeamChildRun): boolean {
   )
 }
 
+/**
+ * The host a retry binds a child to. Naming none means the child's own: the one
+ * a person bound it to before, or the worker its last attempt ran on. A child
+ * that last ran on the Host itself has neither, and is placed the way its team
+ * configures it.
+ */
+export function retryHostFor(
+  child: AgentTeamChildRun,
+  requestedHostRef?: string
+): string | undefined {
+  return (
+    requestedHostRef ?? child.retryHostRef ?? (hasRemoteDispatch(child) ? child.hostRef : undefined)
+  )
+}
+
 export function isChildSettled(child: AgentTeamChildRun): boolean {
   const epoch = child.dispatchEpoch ?? 0
   return (
@@ -232,6 +247,12 @@ export function isChildReplaySafe(
 
 /** Terminal minus `failed`: a failed child is resumed with its next attempt. */
 const FINISHED_CHILD_STATUSES = new Set(["completed", "cancelled", "terminated"])
+
+/** Whether a child still has work to carry on: a retry or a resume opens its next attempt. */
+export function isUnfinishedChild(child: Pick<AgentTeamChildRun, "status">): boolean {
+  return !FINISHED_CHILD_STATUSES.has(child.status)
+}
+
 const DISPATCHABLE_RUN_STATUSES = new Set(["running", "queued", "recovering"])
 
 export type DispatchAttemptPlan =
@@ -241,8 +262,6 @@ export type DispatchAttemptPlan =
       child: AgentTeamChildRun
       attempt: number
       previousFailures: number
-      /** Host a previous attempt asked the retry to run on (`retry_host:<ref>`). */
-      retryTargetHostRef?: string
     }
   | { kind: "fresh"; attempt: 1 }
 
@@ -274,17 +293,13 @@ export function planDispatchAttempt(
   ) {
     return { kind: "conflict", reason: "Run is not accepting dispatch" }
   }
-  const resumable = previous && !FINISHED_CHILD_STATUSES.has(previous.status) ? previous : undefined
+  const resumable = previous && isUnfinishedChild(previous) ? previous : undefined
   if (!resumable) return { kind: "fresh", attempt: 1 }
-  const retryTargetHostRef = resumable.waitingReason?.startsWith("retry_host:")
-    ? resumable.waitingReason.slice("retry_host:".length)
-    : undefined
   return {
     kind: "resume",
     child: resumable,
     attempt: resumable.attempt + 1,
     previousFailures: resumable.resourceUsage.failures ?? 0,
-    ...(retryTargetHostRef !== undefined ? { retryTargetHostRef } : {}),
   }
 }
 

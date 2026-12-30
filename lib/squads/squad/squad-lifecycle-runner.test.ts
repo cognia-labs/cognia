@@ -691,6 +691,105 @@ describe("runSquadLifecycle", () => {
     )
   })
 
+  describe("the scheduler event of a finished run (O19)", () => {
+    const end = async (
+      status: "completed" | "failed" | "cancelled",
+      constraints: Record<string, unknown>
+    ) => {
+      useAgentTeamStore.getState().upsertTeam(makeTeam())
+      getAgentTeamRun.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+      getAgentTeamRun.mockResolvedValue({
+        id: "run-1",
+        teamId: "t1",
+        status,
+        executionConstraints: { version: 1, teamConfig: {}, ...constraints },
+      })
+      await runSquadLifecycle(
+        { teamId: "t1", runId: "run-1" },
+        { run: jest.fn(async () => ({ runId: "run-1", status })) }
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    it("is emitted once for a run that succeeded", async () => {
+      await end("completed", { triggeredFrom: { source: "ui" } })
+      expect(emitSchedulerEvent.mock.calls).toEqual([
+        ["agent-team:completed", { teamId: "t1", status: "completed" }, "agent-team"],
+      ])
+    })
+
+    it.each(["failed", "cancelled"] as const)("is not emitted for a %s run", async (status) => {
+      await end(status, { triggeredFrom: { source: "ui" } })
+      expect(emitSchedulerEvent).not.toHaveBeenCalled()
+    })
+
+    it("is left to the scheduler for a run its own Agent Team task waits for", async () => {
+      await end("completed", { triggeredFrom: { source: "schedule" } })
+      expect(emitSchedulerEvent).not.toHaveBeenCalled()
+    })
+
+    it("is emitted for a run an issue wakeup started, which no such task waits for", async () => {
+      await end("completed", { triggeredFrom: { source: "schedule" }, taskScope: ["task-1"] })
+      expect(emitSchedulerEvent).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("the replay gate of a leg that leaves tasks alone (O15)", () => {
+    const parked = (taskId: string, patch: Partial<AgentTeamChildRun>) => ({
+      ...contractChild({ id: `child-${taskId}`, runId: "run-1", taskId, startedAt: 1, ...patch }),
+    })
+    const proven = {
+      status: "needs_input" as const,
+      dispatchEpoch: 1,
+      stop: {
+        state: "confirmed" as const,
+        epoch: 1,
+        requestedAt: 1,
+        proof: { kind: "ack" as const, epoch: 1, at: 2 },
+      },
+    }
+    beforeEach(() => {
+      useAgentTeamStore.getState().upsertTeam(makeTeam())
+      useAgentTeamStore.setState({
+        tasks: { retried: makeTask("retried"), held: makeTask("held") },
+      })
+      getAgentTeamRun.mockResolvedValue({
+        id: "run-1",
+        teamId: "t1",
+        status: "recovering",
+        executionConstraints: { version: 1, teamConfig: {} },
+      })
+      recoveryChildren.mockResolvedValue([
+        parked("retried", proven),
+        parked("held", { status: "needs_input", dispatchEpoch: 1, stop: undefined }),
+      ])
+    })
+    afterEach(() => {
+      recoveryChildren.mockReset().mockResolvedValue([])
+      useAgentTeamStore.setState({ tasks: {} })
+    })
+
+    it("does not refuse the leg for a task it will not dispatch", async () => {
+      const run = jest.fn(async () => ({ runId: "run-1", status: "failed" as const }))
+      await runSquadLifecycle(
+        { teamId: "t1", runId: "run-1", resume: true, taskFilter: (task) => task.id !== "held" },
+        { run }
+      )
+      expect(run).toHaveBeenCalledTimes(1)
+    })
+
+    it("refuses a resume, which would dispatch it", async () => {
+      const run = jest.fn(async () => ({ runId: "run-1", status: "failed" as const }))
+      await expect(
+        runSquadLifecycle(
+          { teamId: "t1", runId: "run-1", resume: true, taskFilter: resumeTaskFilter },
+          { run }
+        )
+      ).resolves.toMatchObject({ reason: "stop_unconfirmed" })
+      expect(run).not.toHaveBeenCalled()
+    })
+  })
+
   it("tells end listeners once the run is settled, and a throwing listener spoils nothing", async () => {
     useAgentTeamStore.getState().upsertTeam(makeTeam())
     const run = jest.fn(async () => ({ runId: "run-1", status: "completed" as const }))

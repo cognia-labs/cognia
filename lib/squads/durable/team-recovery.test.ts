@@ -7,7 +7,7 @@ import {
   ALL_RECOVERY_CHOICES,
   LEGACY_RECOVERY_CHOICES,
   RECOVERY_REASONS,
-  SSH_WORKSPACE_RECOVERY_CHOICES,
+  SAME_HOST_RECOVERY_CHOICES,
   applyTeamRecoveryDecision,
   applyTeamRecoveryFromControl,
   armPendingTeamRecoveries,
@@ -30,7 +30,14 @@ jest.mock("@/lib/native/local-runtime", () => ({
 const RUN = "run_team_rec01"
 const EXECUTION = `execution:team:${RUN}`
 
-async function seedParkedRun(recoveryReason = "uncertain_side_effect") {
+const SSH_WORKSPACE = {
+  remoteWorkspace: { kind: "ssh", profileId: "profile-1", remoteRoot: "/srv/repo" },
+}
+
+async function seedParkedRun(
+  recoveryReason = "uncertain_side_effect",
+  constraints: Record<string, unknown> = {}
+) {
   await createSquadRunRecords({
     runId: RUN,
     teamId: "team-1",
@@ -42,6 +49,7 @@ async function seedParkedRun(recoveryReason = "uncertain_side_effect") {
       origin: "chat",
       triggeredFrom: { source: "ui" },
       requirePlanApprovalFloor: true,
+      ...constraints,
     },
     projectId: "ws-1",
     startedAt: 1_000,
@@ -85,8 +93,8 @@ function harness(over: Partial<TeamRecoveryDeps> = {}) {
     },
     startReplacement: async () => ({ started: true, executionRunId: "execution:team:run_new" }),
     listChildren: async () => [
-      { id: "c1", status: "running", hostRef: "host-a" },
-      { id: "c2", status: "running", hostRef: "host-a" },
+      { id: "c1", taskId: "t1", status: "needs_input", updatedAt: 1, hostRef: "host-a" },
+      { id: "c2", taskId: "t2", status: "needs_input", updatedAt: 1, hostRef: "host-a" },
     ],
     assessReplay: async () => ({ safe: false, uncertainChildIds: ["c1", "c2"] }),
     ...over,
@@ -105,8 +113,8 @@ describe("team recovery", () => {
       let epoch = 4
       const h = harness({
         listChildren: async () => [
-          { id: "c1", status: "needs_input", dispatchEpoch: epoch },
-          { id: "c2", status: "needs_input", dispatchEpoch: 3 },
+          { id: "c1", taskId: "t1", status: "needs_input", updatedAt: 1, dispatchEpoch: epoch },
+          { id: "c2", taskId: "t2", status: "needs_input", updatedAt: 1, dispatchEpoch: 3 },
         ],
       })
       await ensureTeamRecoveryInterrupt(RUN, h.deps)
@@ -180,7 +188,7 @@ describe("team recovery", () => {
     it.each(["ssh_host_unreachable", "ssh_host_unverified", "ssh_workspace_untrusted"])(
       "offers a run waiting for its SSH host (%s) the same host, a restart or a stop",
       async (reason) => {
-        await seedParkedRun(reason)
+        await seedParkedRun(reason, SSH_WORKSPACE)
         const h = harness()
         await ensureTeamRecoveryInterrupt(RUN, h.deps)
         expect(h.armed[0]?.subject).toMatchObject({
@@ -188,9 +196,19 @@ describe("team recovery", () => {
           choices: ["retry_same_host", "restart_run", "terminate"],
           uncertainChildIds: ["c1", "c2"],
         })
-        expect(SSH_WORKSPACE_RECOVERY_CHOICES).not.toContain("retry_host")
+        expect(SAME_HOST_RECOVERY_CHOICES).not.toContain("retry_host")
       }
     )
+
+    it.each([
+      ["a delivery's worktree", { colocateTeammates: true }],
+      ["an SSH folder", SSH_WORKSPACE],
+    ])("never offers another host to a run that works in %s", async (_name, constraints) => {
+      await seedParkedRun("uncertain_side_effect", constraints)
+      const h = harness()
+      await ensureTeamRecoveryInterrupt(RUN, h.deps)
+      expect(h.armed[0]?.subject.choices).toEqual([...SAME_HOST_RECOVERY_CHOICES])
+    })
 
     it.each(["integration_awaiting_approval", "integration_blocked"])(
       "offers a run whose changes are not integrated (%s) another try here",
@@ -276,12 +294,12 @@ describe("team recovery", () => {
     })
 
     it("re-arms a run that parked waiting for its SSH host", async () => {
-      await seedParkedRun("ssh_host_unreachable")
+      await seedParkedRun("ssh_host_unreachable", SSH_WORKSPACE)
       const h = harness()
       expect(await armPendingTeamRecoveries(h.deps)).toEqual({ armed: 1, alreadyPending: 0 })
       expect(h.armed[0]?.subject).toMatchObject({
         reason: "ssh_host_unreachable",
-        choices: [...SSH_WORKSPACE_RECOVERY_CHOICES],
+        choices: [...SAME_HOST_RECOVERY_CHOICES],
       })
     })
 
@@ -294,7 +312,7 @@ describe("team recovery", () => {
 
   describe("applyTeamRecoveryDecision", () => {
     it("never moves a run in an SSH folder to another host, and resumes it on the same one", async () => {
-      await seedParkedRun("ssh_host_unreachable")
+      await seedParkedRun("ssh_host_unreachable", SSH_WORKSPACE)
       const h = harness({
         listChildren: async () => [],
         assessReplay: async () => ({ safe: true, uncertainChildIds: [] }),
@@ -434,6 +452,129 @@ describe("team recovery", () => {
       expect(result).toEqual({ applied: true, choice: "retry_same_host" })
       expect(reenter).toHaveBeenCalledTimes(1)
       expect((await getDb().agentTeamRuns.get(RUN))?.status).toBe("running")
+    })
+
+    describe("children of one run that ran on different hosts", () => {
+      const flag = process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+      beforeEach(() => {
+        process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "true"
+      })
+      afterEach(() => {
+        if (flag === undefined) delete process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+        else process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = flag
+      })
+
+      async function seedRemoteChildren(hosts: Record<string, string>) {
+        const coordinator = createDurableTeamCoordinator()
+        for (const [id, hostRef] of Object.entries(hosts)) {
+          await coordinator.registerChild({
+            runId: RUN,
+            childRunId: id,
+            teammateId: "m1",
+            taskId: `task-${id}`,
+            repositoryId: "repo",
+            access: "read",
+          })
+          await getDb().agentTeamChildRuns.update(id, {
+            status: "needs_input",
+            hostRef,
+            startedAt: 1,
+            dispatchEpoch: 1,
+            remoteDispatchEpoch: 1,
+            stop: {
+              state: "confirmed",
+              epoch: 1,
+              requestedAt: 1,
+              proof: { kind: "ack", epoch: 1, at: 2 },
+            },
+          })
+          await coordinator.checkpoint(id, {
+            replay: "safe",
+            sideEffects: [],
+            trajectorySequence: 0,
+          })
+        }
+        return coordinator
+      }
+      const decide = (choice: "retry_same_host" | "retry_host", hostRef?: string) => {
+        const reenter = jest.fn(async () => undefined)
+        return applyTeamRecoveryDecision(
+          RUN,
+          // Only the first was in doubt when the question was raised; the restart
+          // that raised it parked the other one too.
+          { subject: { choices: ALL_RECOVERY_CHOICES, uncertainChildIds: ["on-a"] } },
+          "approve",
+          { kind: "team_recovery", choice, ...(hostRef ? { hostRef } : {}) } as never,
+          {
+            control: (id, action) =>
+              controlSquadRun({ runId: id }, action, { isLive: () => false, reenter }),
+          }
+        )
+      }
+
+      it("retry_same_host sends each one back to its own", async () => {
+        await seedParkedRun()
+        await seedRemoteChildren({ "on-a": "device:a", "on-b": "device:b" })
+        await expect(decide("retry_same_host")).resolves.toEqual({
+          applied: true,
+          choice: "retry_same_host",
+        })
+        expect(await getDb().agentTeamChildRuns.get("on-a")).toMatchObject({
+          status: "queued",
+          retryHostRef: "device:a",
+        })
+        expect(await getDb().agentTeamChildRuns.get("on-b")).toMatchObject({
+          status: "queued",
+          retryHostRef: "device:b",
+        })
+      })
+
+      it("retry_host sends all of them to the named one", async () => {
+        await seedParkedRun()
+        await seedRemoteChildren({ "on-a": "device:a", "on-b": "device:b" })
+        await expect(decide("retry_host", "device:c")).resolves.toMatchObject({ applied: true })
+        const children = await getDb().agentTeamChildRuns.toArray()
+        expect(children.map((child) => child.retryHostRef)).toEqual(["device:c", "device:c"])
+      })
+
+      it("keeps the run parked when its hosts cannot be used, instead of moving the work here", async () => {
+        process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "false"
+        await seedParkedRun()
+        await seedRemoteChildren({ "on-a": "device:a", "on-b": "device:b" })
+        await expect(decide("retry_same_host")).resolves.toEqual({
+          applied: false,
+          choice: "retry_same_host",
+          reason: "host_refused",
+        })
+        expect(await getDb().agentTeamChildRuns.get("on-a")).toMatchObject({
+          status: "needs_input",
+        })
+        expect(await getDb().agentTeamRuns.get(RUN)).toMatchObject({
+          status: "needs_input",
+          recoveryReason: "uncertain_side_effect",
+        })
+      })
+    })
+
+    it("does not re-queue finished work or a teammate's superseded attempt", async () => {
+      await seedParkedRun()
+      const h = harness({
+        listChildren: async () => [
+          // Acknowledged since the question was raised: nothing left to retry.
+          { id: "c1", taskId: "t1", status: "completed", updatedAt: 5 },
+          { id: "c2-old", taskId: "t2", status: "failed", updatedAt: 1 },
+          { id: "c2", taskId: "t2", status: "needs_input", updatedAt: 2 },
+        ],
+      })
+      const result = await applyTeamRecoveryDecision(
+        RUN,
+        { subject },
+        "approve",
+        { kind: "team_recovery", choice: "retry_same_host" },
+        h.deps
+      )
+      expect(result.applied).toBe(true)
+      expect(h.retried).toEqual([["c2", undefined]])
     })
 
     it.each([false, true])(
@@ -734,7 +875,10 @@ describe("team recovery", () => {
         h.deps
       )
       expect(result).toEqual({ applied: true, choice: "retry_same_host" })
-      expect(h.retried).toEqual([["c1", undefined]])
+      expect(h.retried).toEqual([
+        ["c1", undefined],
+        ["c2", undefined],
+      ])
     })
 
     it("refuses a command whose interrupt is not a recovery", async () => {

@@ -528,6 +528,71 @@ describe("the app's durable AgentTeam coordinator", () => {
     expect((await runtimeDb.getAgentTeamChildRun("child-control"))?.status).toBe("terminated")
   })
 
+  describe("a retry bound for a device", () => {
+    const flag = process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+    beforeEach(() => {
+      process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "true"
+    })
+    afterEach(() => {
+      if (flag === undefined) delete process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+      else process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = flag
+    })
+    const openRun = async (constraints: Record<string, unknown> = {}) => {
+      const coordinator = createDurableTeamCoordinator()
+      await coordinator.prepareRun(team(), "run-device")
+      await registerChild(coordinator, "run-device", "child-device")
+      await runtimeDb.updateAgentTeamRun("run-device", {
+        executionConstraints: {
+          version: 1,
+          origin: "interactive",
+          triggeredFrom: { source: "ui" },
+          requirePlanApprovalFloor: false,
+          teamConfig: {},
+          ...constraints,
+        },
+      })
+      return coordinator
+    }
+
+    it.each([
+      ["a delivery's worktree", { colocateTeammates: true }],
+      ["an SSH folder", { remoteWorkspace: { kind: "ssh", profileId: "p", remoteRoot: "/r" } }],
+      ["a workflow's graph", { workflowWorkspace: { sessionId: "s", squadId: "team-1" } }],
+    ])("is refused, with nothing re-queued, when the run works in %s", async (_name, frozen) => {
+      const coordinator = await openRun(frozen)
+      await expect(coordinator.retryChild("child-device", "device:b")).rejects.toMatchObject({
+        name: "RetryHostRefusedError",
+        reason: "run_stays_on_this_host",
+      })
+      expect(await runtimeDb.getAgentTeamChildRun("child-device")).toMatchObject({
+        status: "running",
+      })
+      await expect(coordinator.retryChild("child-device")).resolves.toMatchObject({
+        status: "queued",
+      })
+    })
+
+    it("is refused while remote dispatch is turned off, also for the device it ran on", async () => {
+      process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "false"
+      const coordinator = await openRun()
+      await expect(coordinator.retryChild("child-device", "device:b")).rejects.toMatchObject({
+        reason: "remote_dispatch_disabled",
+      })
+      await runtimeDb.updateAgentTeamChildRun("child-device", { retryHostRef: "device:a" })
+      await expect(coordinator.retryChild("child-device")).rejects.toMatchObject({
+        reason: "remote_dispatch_disabled",
+      })
+    })
+
+    it("binds the child to it otherwise", async () => {
+      const coordinator = await openRun()
+      await expect(coordinator.retryChild("child-device", "device:b")).resolves.toMatchObject({
+        status: "queued",
+        retryHostRef: "device:b",
+      })
+    })
+  })
+
   it("shares one coordinator whose store the replay checks read", async () => {
     const shared = getDurableTeamCoordinator()
     expect(getDurableTeamCoordinator()).toBe(shared)

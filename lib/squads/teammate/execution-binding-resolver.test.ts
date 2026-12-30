@@ -156,3 +156,32 @@ describe("migrateTeammateExecutionBinding", () => {
     expect(migrateTeammateExecutionBinding({ model: "m" })).toBeUndefined()
   })
 })
+
+describe("a device a person's retry chose", () => {
+  it.each([
+    ["this Host", undefined],
+    ["any worker", { mode: "auto" } as const],
+    ["another worker", { mode: "pinned", hostRef: "device:worker-a" } as const],
+  ])("wins over a binding that names %s", (_name, executionTarget) => {
+    const resolved = resolveTeammateExecutionBinding({
+      member: {
+        mode: "pinned",
+        deploymentRef: "dep-member",
+        ...(executionTarget ? { executionTarget } : {}),
+      },
+      chosenHostRef: "device:worker-b",
+    })
+    expect(resolved.executionTarget).toEqual({ mode: "pinned", hostRef: "device:worker-b" })
+    expect(resolved.policy).toEqual({
+      deploymentRef: "dep-member",
+      executionTarget: { mode: "pinned", hostRef: "device:worker-b" },
+    })
+  })
+
+  it("wins over a run that keeps its teammates together", () => {
+    expect(
+      resolveTeammateExecutionBinding({ colocate: true, chosenHostRef: "device:worker-b" })
+        .executionTarget
+    ).toEqual({ mode: "pinned", hostRef: "device:worker-b" })
+  })
+})

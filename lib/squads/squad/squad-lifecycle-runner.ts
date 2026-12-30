@@ -17,7 +17,7 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
 import { startCollaborationRecorder } from "../run-record/collaboration-recorder"
 import { parkActiveSquadRun } from "./squad-run-records"
-import { isTaskInRunScope } from "./task-scope"
+import { isTaskInRunScope, isUnfinishedTask, tasksLeftWaiting } from "./task-scope"
 import type {
   AgentTeam,
   AgentTeammate,
@@ -153,18 +153,7 @@ function bindSquadStoreWriter(): RunTeamLifecycleDeps["storeWriter"] {
   }
 }
 
-/**
- * Task statuses a resume does NOT re-dispatch: finished and dropped work stays
- * so, and `review` awaits a human verdict on the board.
- */
-const RESUME_SKIP_STATUSES: ReadonlySet<TeamTaskStatus> = new Set([
-  "completed",
-  "cancelled",
-  "review",
-])
-
-export const resumeTaskFilter: NonNullable<RunTeamLifecycleDeps["taskFilter"]> = (task) =>
-  !RESUME_SKIP_STATUSES.has(task.status)
+export const resumeTaskFilter: NonNullable<RunTeamLifecycleDeps["taskFilter"]> = isUnfinishedTask
 
 const SQUAD_NOT_READY_REASON = "squad_not_ready"
 
@@ -515,7 +504,19 @@ export async function runSquadLifecycle(
       import("@cognia/agent-orchestration/coordinator"),
       import("@/lib/db/agent-team-runtime"),
     ])
-    const eligibility = await assessStoredRunRecovery(dexieTeamRunStore, runId, Date.now())
+    // A task this leg leaves alone is not replayed by it, whatever state its
+    // executor is in.
+    const leftWaiting = tasksLeftWaiting(
+      Object.values(useAgentTeamStore.getState().tasks).filter((task) => task.teamId === teamId),
+      input,
+      input.taskFilter
+    )
+    const eligibility = await assessStoredRunRecovery(
+      dexieTeamRunStore,
+      runId,
+      Date.now(),
+      new Set(leftWaiting.map((task) => task.id))
+    )
     if (!eligibility.safe) {
       await parkSquadRecovery(runId, teamId, eligibility.reason ?? "stop_unconfirmed")
       return { runId, status: "failed", reason: eligibility.reason ?? "stop_unconfirmed" }
@@ -825,19 +826,31 @@ async function settleSquadRun(
     ).catch(() => undefined)
   }
   if (!parked) {
-    void emitTeamCompletedSchedulerEvent(teamId, result.status)
+    void emitTeamCompletedSchedulerEvent(teamId, result.status, durableRun?.executionConstraints)
   }
 }
 
 /**
- * Emit an `agent-team:completed` scheduler event when a team run reaches a
- * terminal status, so event-triggered scheduled tasks (and forward chains) can
- * react. Lazy import and best-effort.
+ * Whether a scheduled Agent Team task waits for this run and announces its end
+ * itself (`executors/team-executor.ts`). An issue wakeup starts its Squad from
+ * the schedule too, but its task is no Agent Team task and announces nothing;
+ * it is the one that names the tasks its run is for.
+ */
+function isScheduledTeamTaskRun(constraints: AgentTeamExecutionConstraints | undefined): boolean {
+  return constraints?.triggeredFrom?.source === "schedule" && !constraints.taskScope
+}
+
+/**
+ * Emit an `agent-team:completed` scheduler event when a team run succeeded, so
+ * event-triggered scheduled tasks (and forward chains) can react. Lazy import
+ * and best-effort.
  */
 export async function emitTeamCompletedSchedulerEvent(
   teamId: string,
-  status: string
+  status: string,
+  constraints: AgentTeamExecutionConstraints | undefined
 ): Promise<void> {
+  if (status !== "completed" || isScheduledTeamTaskRun(constraints)) return
   try {
     const { emitSchedulerEvent } = await import("@/lib/scheduler/event-integration")
     await emitSchedulerEvent("agent-team:completed", { teamId, status }, "agent-team")

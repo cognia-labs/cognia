@@ -333,13 +333,17 @@ jest.mock("../durable/durable-dispatch", () => ({
   },
 }))
 
+/** What the run's record holds of earlier dispatches. */
+const listChildrenMock = jest.fn(async (_runId: string): Promise<unknown[]> => [])
 const parkSquadRecoveryMock = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("../squad/squad-lifecycle-runner", () => ({
   parkSquadRecovery: (...args: unknown[]) => parkSquadRecoveryMock(...args),
 }))
 
 jest.mock("../durable/durable-runtime", () => ({
-  getDurableTeamCoordinator: () => ({ durable: true }),
+  getDurableTeamCoordinator: () => ({
+    store: { listChildren: (runId: string) => listChildrenMock(runId) },
+  }),
 }))
 
 const remoteRunMock = jest.fn()
@@ -1729,6 +1733,112 @@ describe("dispatchTeammate — remote durable worker", () => {
     expect(remoteRunMock).not.toHaveBeenCalled()
   })
 
+  describe("a child a person sent to a device", () => {
+    const boundChild = (patch: Record<string, unknown> = {}) => ({
+      id: "child-remote",
+      taskId: "task",
+      teammateId: "tm1",
+      status: "queued",
+      updatedAt: 1,
+      retryHostRef: "device:offline",
+      ...patch,
+    })
+    const durable = (retryHostRef: string | undefined) => {
+      const dispatch = {
+        startLocalExecution: jest.fn(async () => {}),
+        claimRemoteLease: (...args: unknown[]) => claimDispatchLeaseMock(...args),
+        childRunId: "child-remote",
+        retryHostRef,
+        prepareTurnContext: async () => "",
+        run: (operation: () => Promise<unknown>) => operation(),
+        wait: jest.fn(),
+        fail: jest.fn(),
+      }
+      beginDurableDispatchMock.mockResolvedValue(dispatch)
+      return dispatch
+    }
+    const ranNowhereElse = (dispatch: ReturnType<typeof durable>) => {
+      expect(dispatch.startLocalExecution).not.toHaveBeenCalled()
+      expect(executeAgentMock).not.toHaveBeenCalled()
+      expect(runAndCaptureMock).not.toHaveBeenCalled()
+      expect(remoteRunMock).not.toHaveBeenCalled()
+    }
+    beforeEach(() => {
+      process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "true"
+    })
+    afterEach(() => {
+      listChildrenMock.mockReset().mockResolvedValue([])
+    })
+
+    it.each([
+      ["this Host", undefined],
+      ["any worker", { mode: "auto" }],
+      ["another worker", { mode: "pinned", hostRef: "device:other" }],
+    ])("waits for it when it is offline, though the teammate runs on %s", async (_name, target) => {
+      listChildrenMock.mockResolvedValue([boundChild()])
+      const dispatch = durable("device:offline")
+      const { ctx } = makeCtx(
+        makeTeammate({
+          config: target
+            ? { execution: { mode: "inherit", executionTarget: target } as never }
+            : {},
+        })
+      )
+      ;(ctx.team as AgentTeam).projectId = "project1"
+      await expect(dispatchTeammate(ctx, { taskId: "task", prompt: "work" })).rejects.toMatchObject(
+        { name: "RemoteWorkerWaitingError" }
+      )
+      expect(dispatch.wait).toHaveBeenCalledWith("pinned_host_offline", "device:offline")
+      expect(dispatch.fail).not.toHaveBeenCalled()
+      ranNowhereElse(dispatch)
+    })
+
+    it("refuses rather than run here when remote dispatch is turned off", async () => {
+      process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "false"
+      listChildrenMock.mockResolvedValue([boundChild()])
+      const dispatch = durable("device:offline")
+      const { ctx } = makeCtx(makeTeammate())
+      await expect(dispatchTeammate(ctx, { taskId: "task", prompt: "work" })).rejects.toThrow(
+        "translated:remoteDispatchDisabled"
+      )
+      ranNowhereElse(dispatch)
+    })
+
+    it("does not run on the host it was prepared for when another one was chosen meanwhile", async () => {
+      listChildrenMock.mockResolvedValue([])
+      const dispatch = durable("device:offline")
+      const { ctx } = makeCtx(makeTeammate())
+      await expect(dispatchTeammate(ctx, { taskId: "task", prompt: "work" })).rejects.toThrow(
+        "chosen execution host changed"
+      )
+      expect(dispatch.fail).toHaveBeenCalled()
+      ranNowhereElse(dispatch)
+    })
+
+    it("goes back to the teammate whose work it is, unless the task was given to someone", async () => {
+      listChildrenMock.mockResolvedValue([
+        boundChild({ id: "older", teammateId: "tm-older", updatedAt: 0 }),
+        boundChild(),
+        boundChild({ id: "other", taskId: "other-task", teammateId: "tm-other", updatedAt: 9 }),
+      ])
+      durable("device:offline")
+      const { ctx, pool } = makeCtx(makeTeammate())
+      ;(ctx.team as AgentTeam).projectId = "project1"
+      await dispatchTeammate(ctx, { taskId: "task", prompt: "work" }).catch(() => undefined)
+      expect(pool.claim).toHaveBeenLastCalledWith("task", { preferTeammateId: "tm1" })
+      await dispatchTeammate(ctx, {
+        taskId: "task",
+        prompt: "work",
+        preferTeammateId: "tm-assigned",
+      }).catch(() => undefined)
+      expect(pool.claim).toHaveBeenLastCalledWith("task", { preferTeammateId: "tm-assigned" })
+      // A failed attempt may go to anyone, as before.
+      listChildrenMock.mockResolvedValue([boundChild({ status: "failed" })])
+      await dispatchTeammate(ctx, { taskId: "task", prompt: "work" }).catch(() => undefined)
+      expect(pool.claim).toHaveBeenLastCalledWith("task", undefined)
+    })
+  })
+
   it("waits for a compatible worker when inherited permissions require the new contract", async () => {
     process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "true"
     beginDurableDispatchMock.mockResolvedValue({
@@ -1859,7 +1969,6 @@ describe("dispatchTeammate — remote durable worker", () => {
       childRunId: "child-remote",
       dispatchEpoch: 1,
       bindDispatchEpoch: jest.fn(),
-      retryTargetHostRef: undefined,
       capture: jest.fn(),
       attachControl,
       recordRemoteDisposal,

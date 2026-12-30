@@ -18,9 +18,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { useFleetSnapshot } from "@/hooks/fleet/use-fleet-snapshot"
 import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { deriveSquadChildStop, summarizeSquadStop } from "@/lib/squads/squad/squad-stop-status"
-import { retrySquadChild } from "@/lib/squads/durable/retry-squad-child"
+import { retrySquadChild, type SquadRetryRefusal } from "@/lib/squads/durable/retry-squad-child"
 import { getDb } from "@/lib/db/schema"
 import { createDecisionLedger } from "@cognia/agent-orchestration/decision-ledger"
+import { retryHostFor } from "@cognia/agent-orchestration/replay"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import { getDurableTeamCoordinator } from "@/lib/squads/durable/durable-runtime"
 import {
@@ -59,6 +60,15 @@ export interface DurableOperationsProps {
   onOpenBrowser: () => void
 }
 
+/** What a child waits for a person to decide. */
+const RECOVERY_WAITS = ["recovery_required", "stop_unconfirmed", "pause_unconfirmed"]
+/** A child that waits for a worker. A person can retry it, or send it to another one. */
+const WORKER_WAITS: readonly string[] = [
+  "pinned_host_offline",
+  "no_compatible_capacity",
+  "worker_draining",
+] satisfies SquadRetryRefusal[]
+
 /** A waiting child records a code; one this catalogue does not know is shown as is. */
 function waitingReasonLabel(
   t: ReturnType<typeof useTranslations<"agentTeamsWorkspace.operations">>,
@@ -81,6 +91,7 @@ export function DurableOperations({
   const [manualCommands, setManualCommands] = useState<Record<string, string>>({})
   const [manualDiffs, setManualDiffs] = useState<Record<string, string>>({})
   const [retryHosts, setRetryHosts] = useState<Record<string, string>>({})
+  const [retrying, setRetrying] = useState(false)
   const [generatingRetrospective, setGeneratingRetrospective] = useState(false)
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null)
   const { snapshot: fleetSnapshot } = useFleetSnapshot()
@@ -144,6 +155,25 @@ export function DurableOperations({
     } catch (error) {
       if (error instanceof DeliveryReviewStaleError) toast.error(t("delivery.changedSinceReview"))
       else toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const retryChild = async (childRunId: string, hostRef?: string) => {
+    setRetrying(true)
+    try {
+      const outcome = await retrySquadChild(childRunId, hostRef)
+      if (outcome.started) toast.success(t("children.retryStarted"))
+      else {
+        const message = t(`children.retryNotStarted.${outcome.reason}`)
+        const stillQueued =
+          outcome.reason === "not_started_yet" || WORKER_WAITS.includes(outcome.reason)
+        if (stillQueued) toast.info(message)
+        else toast.error(message)
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setRetrying(false)
     }
   }
 
@@ -284,7 +314,11 @@ export function DurableOperations({
         <h3 className="font-semibold">{t("children.title")}</h3>
         {data.children.map((child) => {
           const stop = deriveSquadChildStop(child, now)
-          const retryBlocked = !stop.proof
+          const waitingReason = child.waitingReason ?? ""
+          const waitsForWorker = WORKER_WAITS.includes(waitingReason)
+          // A queued child that never reached an executor has nothing to prove stopped.
+          const retryBlocked = !stop.proof && !(child.status === "queued" && !child.dispatchEpoch)
+          const retryDisabled = retryBlocked || retrying
           return (
             <div key={child.id} className="space-y-2 rounded-md border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -339,11 +373,11 @@ export function DurableOperations({
                   </span>
                 ) : null}
               </div>
-              {["recovery_required", "stop_unconfirmed", "pause_unconfirmed"].includes(
-                child.waitingReason ?? ""
-              ) ? (
+              {waitsForWorker || RECOVERY_WAITS.includes(waitingReason) ? (
                 <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
-                  <p className="text-sm font-medium">{t("children.recoveryRequired")}</p>
+                  <p className="text-sm font-medium">
+                    {t(waitsForWorker ? "children.workerRequired" : "children.recoveryRequired")}
+                  </p>
                   {retryBlocked ? (
                     <p id={`${child.id}-retry-blocked`} className="text-xs">
                       {t("stop.retryBlocked")}
@@ -353,21 +387,16 @@ export function DurableOperations({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={retryBlocked || !child.hostRef}
+                      disabled={retryDisabled}
                       aria-describedby={retryBlocked ? `${child.id}-retry-blocked` : undefined}
-                      onClick={() =>
-                        void invoke(
-                          () => retrySquadChild(child.id, child.hostRef),
-                          t("children.retryStarted")
-                        )
-                      }
+                      onClick={() => void retryChild(child.id)}
                     >
                       {t("children.retrySameHost")}
                     </Button>
                     <NativeSelect
                       size="sm"
                       aria-label={t("children.retryHostLabel")}
-                      disabled={retryBlocked}
+                      disabled={retryDisabled}
                       aria-describedby={retryBlocked ? `${child.id}-retry-blocked` : undefined}
                       value={retryHosts[child.id] ?? ""}
                       onChange={(event) =>
@@ -379,7 +408,7 @@ export function DurableOperations({
                     >
                       <NativeSelectOption value="">{t("children.selectHost")}</NativeSelectOption>
                       {(fleetSnapshot.hosts ?? [])
-                        .filter((host) => host.online && host.hostRef !== child.hostRef)
+                        .filter((host) => host.online && host.hostRef !== retryHostFor(child))
                         .map((host) => (
                           <NativeSelectOption key={host.hostRef} value={host.hostRef}>
                             {host.hostRef}
@@ -389,14 +418,9 @@ export function DurableOperations({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={retryBlocked || !retryHosts[child.id]}
+                      disabled={retryDisabled || !retryHosts[child.id]}
                       aria-describedby={retryBlocked ? `${child.id}-retry-blocked` : undefined}
-                      onClick={() =>
-                        void invoke(
-                          () => retrySquadChild(child.id, retryHosts[child.id]),
-                          t("children.retryStarted")
-                        )
-                      }
+                      onClick={() => void retryChild(child.id, retryHosts[child.id])}
                     >
                       {t("children.retrySelectedHost")}
                     </Button>

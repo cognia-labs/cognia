@@ -112,6 +112,19 @@ it("leaves out what a cancelled task blocks and names it for the run's outcome",
   expect([...deps.teamCtx.blockedByCancelledTaskIds!]).toEqual(["b", "c"])
 })
 
+it("never starts a task the leg leaves alone, nor blames a cancelled one for it", async () => {
+  const { deps, passes } = setup(
+    [task("a"), task("held"), task("b", { dependencies: ["a", "held"] })],
+    { whileRunning: (id, board) => void (id === "a" && board.set("n", task("n"))) }
+  )
+  const alone = new Set(["held", "b"])
+  expect(await runSquadPasses({ ...deps, taskFilter: (row) => !alone.has(row.id) })).toMatchObject({
+    status: "succeeded",
+  })
+  expect(passes).toEqual([["a"], ["n"]])
+  expect([...deps.teamCtx.blockedByCancelledTaskIds!]).toEqual([])
+})
+
 it("waits for a plan change a person has not answered, then runs what it added", async () => {
   const { deps, board, passes, ask, answer } = setup([task("a")])
   ask()

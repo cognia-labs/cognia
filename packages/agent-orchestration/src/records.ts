@@ -166,6 +166,12 @@ export interface AgentTeamChildRun {
   personalVisibilityDigest?: string
   /** Authenticated Companion device identity; never supplied by the worker. */
   hostRef?: string
+  /**
+   * The host a person's retry bound this child to. Every later attempt runs
+   * there or waits for it: a dispatch never clears the choice, only another
+   * retry replaces it.
+   */
+  retryHostRef?: string
   executionFingerprint?: string
   remoteSessionId?: string
   dispatchLeaseId?: string

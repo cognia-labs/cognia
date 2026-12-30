@@ -15,6 +15,7 @@ import {
   type TeamPathPolicy,
 } from "./coordinator"
 import { createMemoryTeamRunStore } from "./memory-store"
+import type { AgentTeamChildRun } from "./records"
 import type { TeamRunStore } from "./store"
 
 /** POSIX path semantics: absolute paths only, `..` resolved, never above `/`. */
@@ -302,6 +303,10 @@ describe("durable AgentTeam coordinator", () => {
       uncertainChildIds: ["legacy-completed"],
       reason: "stop_unconfirmed",
     })
+    const { taskId } = (await store.getChild("legacy-completed"))!
+    await expect(
+      assessStoredRunRecovery(store, "run-admission", 100, new Set([taskId]))
+    ).resolves.toEqual({ safe: true, uncertainChildIds: [] })
   })
 
   it("requires disposal even for completed legacy rows without startup metadata", async () => {
@@ -1476,12 +1481,48 @@ describe("durable AgentTeam coordinator", () => {
     now = 550
     await proveStopped(coordinator, "child-retry")
     const sameHost = await coordinator.retryChild("child-retry", "device:a")
-    expect(sameHost).toMatchObject({ status: "queued", waitingReason: "retry_host:device:a" })
+    expect(sameHost).toMatchObject({ status: "queued", retryHostRef: "device:a" })
+    expect(sameHost.waitingReason).toBeUndefined()
     expect(sameHost.dispatchLeaseId).toBeUndefined()
     expect(sameHost.dispatchLeaseExpiresAt).toBeUndefined()
     const migrated = await coordinator.retryChild("child-retry", "device:b")
-    expect(migrated.waitingReason).toBe("retry_host:device:b")
+    expect(migrated.retryHostRef).toBe("device:b")
     expect((await store.getRun("run-retry"))?.status).toBe("recovering")
+  })
+
+  it("sends each child back to its own host when a retry names none", async () => {
+    const coordinator = make({ now: () => 500 })
+    await coordinator.prepareRun(spec(), "run-same-host")
+    const child = async (id: string, patch: Partial<AgentTeamChildRun>) => {
+      await coordinator.registerChild({
+        runId: "run-same-host",
+        childRunId: id,
+        teammateId: "mate-1",
+        taskId: `task-${id}`,
+        repositoryId: "primary",
+        access: "read",
+      })
+      await store.updateChild(id, { status: "failed", dispatchEpoch: 1, startedAt: 1, ...patch })
+      await proveStopped(coordinator, id)
+    }
+    await child("on-a", { hostRef: "device:a", remoteDispatchEpoch: 1 })
+    await child("on-b", { hostRef: "device:b", remoteDispatchEpoch: 1 })
+    // It once ran on device:a, and here since.
+    await child("here", { hostRef: "device:a", dispatchEpoch: 2, remoteDispatchEpoch: 1 })
+
+    await expect(coordinator.retryChild("on-a")).resolves.toMatchObject({
+      retryHostRef: "device:a",
+    })
+    await expect(coordinator.retryChild("on-b")).resolves.toMatchObject({
+      retryHostRef: "device:b",
+    })
+    expect((await coordinator.retryChild("here")).retryHostRef).toBeUndefined()
+
+    // A host a person chose is the child's own from then on.
+    await coordinator.retryChild("on-a", "device:c")
+    await expect(coordinator.retryChild("on-a")).resolves.toMatchObject({
+      retryHostRef: "device:c",
+    })
   })
 
   it("requeues a remote child from a safe checkpoint without reopening its old session", async () => {

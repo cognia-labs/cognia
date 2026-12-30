@@ -71,7 +71,7 @@ import {
 import { isUltracodeActive, type UltracodeOverride } from "./ultracode/ultracode-trigger"
 import { teamPromptContext } from "./team-prompts"
 import { squadRunReportText } from "./squad/squad-run-report"
-import { isTaskInRunScope } from "./squad/task-scope"
+import { isTaskInRunScope, isUnfinishedTask, tasksLeftWaiting } from "./squad/task-scope"
 import { integratesAtEnd } from "@/lib/stack/team-policy"
 import { getPluginLifecycleHooks } from "@/lib/plugin/messaging/hooks-system"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
@@ -271,6 +271,10 @@ export interface RunTeamLifecycleDeps {
    * depend on them synthesize cleanly (their blackboard results remain
    * readable via `readDependencyResults`). Omitted → all tasks run
    * (unchanged behavior).
+   *
+   * An UNFINISHED task it leaves out waits for a person (`tasksLeftWaiting`).
+   * The filter must then leave out the tasks that depend on it too, and the leg
+   * ends with the run parked on that decision instead of settled.
    */
   taskFilter?: (task: AgentTeamTask) => boolean
   /**
@@ -381,11 +385,36 @@ export async function runTeamLifecycle(
   inflightControllers.set(teamId, { controller: ac, runId, settled })
 
   try {
+    // Read off the live board: a member or a person can change the plan while
+    // the leg runs.
+    const leftWaiting = () =>
+      tasksLeftWaiting(deps.storeReader.getTeamTasks(teamId), { ...deps, runId }, deps.taskFilter)
+    /**
+     * The open status a leg ends its run in while left-out tasks wait for a
+     * person, or `undefined` when the leg's own end is the run's.
+     */
+    const openForLeftWaiting = async (
+      status: RunTeamLifecycleResult["status"]
+    ): Promise<"paused" | "needs_input" | undefined> => {
+      if (status === "cancelled" || ac.signal.aborted || leftWaiting().length === 0) return
+      const [{ parkSquadRecovery }, { assessStoredRunRecovery }, runDb] = await Promise.all([
+        import("./squad/squad-lifecycle-runner"),
+        import("@cognia/agent-orchestration/coordinator"),
+        import("@/lib/db/agent-team-runtime"),
+      ])
+      // A pause that came first keeps the run: its resume works every task.
+      const current = (await runDb.getAgentTeamRun(runId))?.status
+      if (current === "pausing" || current === "paused") return "paused"
+      const { reason } = await assessStoredRunRecovery(runDb.dexieTeamRunStore, runId, Date.now())
+      await parkSquadRecovery(runId, teamId, reason ?? "recover_needs_input")
+      return "needs_input"
+    }
     const finishEarlyExit = async (
       status: "failed" | "cancelled",
       reason: string
     ): Promise<RunTeamLifecycleResult> => {
-      const durableStatus = await settleDurableRunStatus(runId, status, reason).catch(
+      const open = await openForLeftWaiting(status)
+      const durableStatus = await settleDurableRunStatus(runId, open ?? status, reason).catch(
         () => undefined
       )
       if (durableStatus) {
@@ -499,13 +528,11 @@ export async function runTeamLifecycle(
     // Fresh start AND resume both skip terminal/dropped tasks (`cancelled`,
     // `completed`, `review`). Only `completed` tasks count as satisfied
     // upstream dependencies; tasks depending on a `cancelled` task are blocked.
-    const defaultTaskFilter = (t: AgentTeamTask): boolean =>
-      t.status !== "cancelled" && t.status !== "completed" && t.status !== "review"
     const runTasks = allTasks.filter((t) =>
       isTaskInRunScope(t, { runId, taskScope: needsLead ? [] : deps.taskScope })
     )
     const candidateTasks = runTasks.filter((t) =>
-      deps.taskFilter ? deps.taskFilter(t) && t.status !== "cancelled" : defaultTaskFilter(t)
+      deps.taskFilter ? deps.taskFilter(t) && t.status !== "cancelled" : isUnfinishedTask(t)
     )
     const cancelledTaskIds = new Set(
       allTasks.filter((t) => t.status === "cancelled").map((t) => t.id)
@@ -546,6 +573,7 @@ export async function runTeamLifecycle(
       deps.resume === true &&
       !ultracodeActive &&
       tasks.length === 0 &&
+      leftWaiting().length === 0 &&
       blockedByCancelledTaskIds.size === 0 &&
       runTasks.some((t) => t.status === "completed" || t.status === "review")
     if (!ultracodeActive && tasks.length === 0 && !workDone) {
@@ -1704,7 +1732,11 @@ export async function runTeamLifecycle(
         // The members of an autonomous run change its plan themselves, so the
         // lead's checkpoints between waves have nothing to decide (ADR-0278).
         const waveRes = desk
-          ? await runSquadPasses({ ...waveInput, desk })
+          ? await runSquadPasses({
+              ...waveInput,
+              desk,
+              ...(deps.taskFilter ? { taskFilter: deps.taskFilter } : {}),
+            })
           : await runTeamWaves({
               ...waveInput,
               tasks,
@@ -1769,6 +1801,11 @@ export async function runTeamLifecycle(
         finalStatus = "failed"
         finalReason = "Missing workflow Lead report"
       }
+      const waiting = finalStatus === "completed" ? leftWaiting() : []
+      if (waiting.length > 0) {
+        finalStatus = "failed"
+        finalReason = `Tasks wait for a decision: ${waiting.map((t) => t.title).join(", ")}`
+      }
       // The team shows its latest run's report: an Ultracode run's synthesis
       // (its one terminal `pattern.synthesize` step) or a task run's answers,
       // and none when this run produced none, so a run never shows an
@@ -1827,6 +1864,7 @@ export async function runTeamLifecycle(
         const { parkSquadRecovery } = await import("./squad/squad-lifecycle-runner")
         await parkSquadRecovery(runId, teamId, integrationGap.reason)
       }
+      desiredStatus = (await openForLeftWaiting(finalStatus)) ?? desiredStatus
       const teamRunStatus = await settleDurableRunStatus(runId, desiredStatus, finalReason).catch(
         (error) => {
           settlementError = error

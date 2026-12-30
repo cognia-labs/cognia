@@ -977,14 +977,14 @@ async function settleHeldRun(
         run.status !== "needs_input" ||
         !isHeldPublishReason(run.recoveryReason)
       )
-        return false
+        return undefined
       if (outcome === "refused") {
         // A refusal keeps the draft resumable; only stop/cancel ends that turn.
         await updateAgentTeamRun(runId, {
           recoveryReason: STACK_PUBLISH_REFUSED_REASON,
           updatedAt: Date.now(),
         })
-        return false
+        return undefined
       }
       const now = Date.now()
       await updateAgentTeamRun(runId, {
@@ -1004,7 +1004,7 @@ async function settleHeldRun(
           { ts: now, sourceEventId: `agent-team:${runId}:terminal:${outcome}` }
         )
       )
-      return true
+      return run
     }
   )
   if (!settled || outcome === "refused") return
@@ -1013,7 +1013,7 @@ async function settleHeldRun(
     import("../squad/squad-lifecycle-runner"),
   ])
   useAgentTeamStore.getState().setTeamStatus(teamId, outcome)
-  await emitTeamCompletedSchedulerEvent(teamId, outcome)
+  await emitTeamCompletedSchedulerEvent(teamId, outcome, settled.executionConstraints)
 }
 
 export async function prepareAndPublishGithubStack(

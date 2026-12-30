@@ -13,14 +13,21 @@ import {
   planDispatchAttempt,
 } from "@cognia/agent-orchestration/replay"
 import { assessStoredTaskRecovery } from "@cognia/agent-orchestration/coordinator"
-import { isTerminalTeamStatus, rejectedEpochEvent } from "@cognia/agent-orchestration/rules"
+import {
+  isTerminalTeamStatus,
+  latestChildFor,
+  rejectedEpochEvent,
+} from "@cognia/agent-orchestration/rules"
 import {
   addTurnSpend,
   EMPTY_RESOURCE_USAGE,
   recordRunUsage,
   type TurnSpend,
 } from "@cognia/agent-orchestration/usage"
-import type { AgentTeamResourceUsage } from "@cognia/agent-orchestration/records"
+import type {
+  AgentTeamResourceUsage,
+  AgentTeamStopRecord,
+} from "@cognia/agent-orchestration/records"
 import { agentTeamExecutionRunId, reportTeamRunUsage } from "@/lib/execution/agent-team-bridge"
 import { budgetedTokens, listRunModelCalls } from "@/lib/db/run-model-calls"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
@@ -138,7 +145,10 @@ export async function waitForSquadDispatch(
 export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
   const now = input.now ?? Date.now
   let childRunId = id()
-  let retryTargetHostRef: string | undefined
+  let retryHostRef: string | undefined
+  // How the previous attempt was proven stopped. An attempt that ends before it
+  // reaches an executor has nothing else to answer for the child with.
+  let previousStop: AgentTeamStopRecord | undefined
   let attempt = 1
   let previousFailures = 0
   // What earlier attempts of this child used. Each attempt adds to it.
@@ -183,10 +193,23 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
       attempt = plan.attempt
       if (plan.kind === "resume") {
         childRunId = plan.child.id
-        retryTargetHostRef = plan.retryTargetHostRef
+        retryHostRef = plan.child.retryHostRef
         previousFailures = plan.previousFailures
         usedBefore = plan.child.resourceUsage
         dispatchEpoch = plan.child.dispatchEpoch ?? 0
+        // The gate above accepted the previous attempt as stopped, from a
+        // record or, for a local one, from its executor's registry.
+        const stopProof =
+          childStopProof(plan.child, startedAt) ??
+          (dispatchEpoch > 0 && !hasRemoteDispatch(plan.child)
+            ? { kind: "ack" as const, epoch: dispatchEpoch, at: startedAt }
+            : undefined)
+        previousStop = stopProof && {
+          state: "confirmed",
+          epoch: dispatchEpoch,
+          requestedAt: plan.child.stop?.requestedAt ?? startedAt,
+          proof: stopProof,
+        }
         const resumed = await tx.updateChildIfCurrent(childRunId, plan.child, {
           status: "running",
           runtime: input.runtime ?? plan.child.runtime,
@@ -208,6 +231,12 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
         if (!resumed)
           throw new DispatchControlConflictError("Child control changed before dispatch")
       } else {
+        // The host a person chose binds the task's work in this run, whichever
+        // teammate takes it over or revises it.
+        retryHostRef = latestChildFor(
+          await tx.listChildren(input.runId),
+          input.taskId
+        )?.retryHostRef
         await input.coordinator.registerChild(
           {
             runId: input.runId,
@@ -219,6 +248,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
             ...(input.fileOwnership ? { fileOwnership: input.fileOwnership } : {}),
             ...(input.runtime ? { runtime: input.runtime } : {}),
             ...(input.executorRegistry ? { executorRegistry: input.executorRegistry } : {}),
+            ...(retryHostRef ? { retryHostRef } : {}),
           },
           tx
         )
@@ -843,7 +873,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
     },
     startLocalExecution,
     claimRemoteLease,
-    retryTargetHostRef,
+    retryHostRef,
     capture,
     flush,
     signal: persistenceAbort.signal,
@@ -1172,8 +1202,10 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
       await flush()
       const waitingAt = now()
       try {
-        const changed = await store.updateChildIfCurrent(childRunId, await currentChild(), {
+        const child = await currentChild()
+        const changed = await store.updateChildIfCurrent(childRunId, child, {
           status: "queued",
+          ...(!executionStarted && !child.stop && previousStop ? { stop: previousStop } : {}),
           waitingReason,
           ...(hostRef ? { hostRef } : {}),
           error: undefined,
@@ -1435,6 +1467,14 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           replay: replayUnsafe ? "needs_input" : "safe",
           sideEffects: effects,
         })
+        if (!executionStarted && previousStop) {
+          const child = await store.getChild(childRunId)
+          if (ownsDispatchAttempt(child, attempt) && !child.stop)
+            await store.updateChildIfCurrent(childRunId, child, {
+              stop: previousStop,
+              updatedAt: now(),
+            })
+        }
         const eligibility = await assessStoredTaskRecovery(store, input.runId, input.taskId, now())
         const needsInput = !eligibility.eligible
         const latest = await store.getChild(childRunId)

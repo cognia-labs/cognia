@@ -3,11 +3,24 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
+import type { SquadRetryOutcome } from "@/lib/squads/durable/retry-squad-child"
 
 let liveValue: unknown = null
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => liveValue }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
-const retryChildMock = jest.fn<Promise<void>, [string, string?]>(async () => undefined)
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
+}))
+const mockFleetHosts = [
+  { hostRef: "device:a", online: true },
+  { hostRef: "device:b", online: true },
+  { hostRef: "device:c", online: false },
+]
+jest.mock("@/hooks/fleet/use-fleet-snapshot", () => ({
+  useFleetSnapshot: () => ({ snapshot: { hosts: mockFleetHosts } }),
+}))
+const retryChildMock = jest.fn<Promise<SquadRetryOutcome>, [string, string?]>(async () => ({
+  started: true,
+}))
 jest.mock("@/lib/squads/durable/retry-squad-child", () => ({
   retrySquadChild: (childRunId: string, hostRef?: string) => retryChildMock(childRunId, hostRef),
 }))
@@ -89,6 +102,7 @@ describe("DurableOperations", () => {
   beforeEach(() => {
     liveValue = null
     retryChildMock.mockClear()
+    for (const notify of [toast.success, toast.error, toast.info]) jest.mocked(notify).mockClear()
   })
 
   it("shows the durable empty state before a run exists", () => {
@@ -316,7 +330,90 @@ describe("DurableOperations", () => {
     expect(screen.getByText(/device:worker-a/)).toBeInTheDocument()
     expect(screen.getByText(/remote-session-1/)).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: /retry same host/i }))
-    expect(retryChildMock).toHaveBeenCalledWith("child-remote", "device:worker-a")
+    // Naming no host leaves the child on its own.
+    expect(retryChildMock).toHaveBeenCalledWith("child-remote", undefined)
+    expect(toast.success).toHaveBeenCalledWith("Child retry started.")
+  })
+
+  describe("a retry", () => {
+    const parked = {
+      waitingReason: "recovery_required",
+      stop: { ...stop("confirmed"), proof: { kind: "ack", epoch: 3, at: 1 } },
+    }
+    const retrySame = async () => {
+      renderOperations()
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry same host" }))
+    }
+
+    it.each([
+      ["nothing_to_retry", /has already ended/],
+      ["run_busy", /still working/],
+      ["squad_not_ready", /not ready to run/],
+      ["missing_execution_constraints", /without its execution settings/],
+      ["run_stays_on_this_host", /stays on this host/],
+      ["remote_dispatch_disabled", /turned off/],
+      ["stop_unconfirmed", /not proven to have stopped/],
+      ["uncertain_side_effect", /may already have taken effect/],
+      ["run_ended_first", /before it reached this child/],
+    ] as const)("says why it did not start: %s", async (reason, text) => {
+      retryChildMock.mockResolvedValueOnce({ started: false, reason })
+      liveValue = operationsData(parked)
+      await retrySame()
+      expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(text))
+      expect(toast.success).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ["pinned_host_offline", /worker is offline/],
+      ["no_compatible_capacity", /No compatible worker has room/],
+      ["worker_draining", /worker is pausing/],
+      ["not_started_yet", /still being prepared/],
+    ] as const)("says what it still waits for: %s", async (reason, text) => {
+      retryChildMock.mockResolvedValueOnce({ started: false, reason })
+      liveValue = operationsData(parked)
+      await retrySame()
+      expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(text))
+      expect(toast.success).not.toHaveBeenCalled()
+      expect(toast.error).not.toHaveBeenCalled()
+    })
+
+    it("is not offered twice while the first one is being answered", async () => {
+      let answer!: (outcome: SquadRetryOutcome) => void
+      retryChildMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      liveValue = operationsData(parked)
+      await retrySame()
+      expect(screen.getByRole("button", { name: "Retry same host" })).toBeDisabled()
+      expect(toast.success).not.toHaveBeenCalled()
+      await act(async () => answer({ started: true }))
+      expect(screen.getByRole("button", { name: "Retry same host" })).toBeEnabled()
+      expect(toast.success).toHaveBeenCalledWith("Child retry started.")
+    })
+
+    it("lets a person send a child that waits for its worker to another one", async () => {
+      // It last ran on device:c. A person bound it to device:a, which it waits for.
+      liveValue = operationsData({
+        status: "queued",
+        dispatchEpoch: undefined,
+        hostRef: "device:c",
+        retryHostRef: "device:a",
+        waitingReason: "pinned_host_offline",
+      })
+      renderOperations()
+      expect(screen.getByText(/This child waits for a worker/)).toBeInTheDocument()
+      const user = userEvent.setup()
+      await user.click(screen.getByRole("combobox", { name: "Compatible retry host" }))
+      const other = await screen.findByRole("option", { name: "device:b" })
+      expect(screen.queryByRole("option", { name: "device:a" })).not.toBeInTheDocument()
+      await user.click(other)
+      await user.click(screen.getByRole("button", { name: "Retry selected host" }))
+      expect(retryChildMock).toHaveBeenCalledWith("child-1", "device:b")
+    })
+
+    it("on the same host is offered to a child that ran on this one", async () => {
+      liveValue = operationsData({ ...parked, hostRef: undefined, remoteSessionId: undefined })
+      await retrySame()
+      expect(retryChildMock).toHaveBeenCalledWith("child-1", undefined)
+    })
   })
 
   it("renders a child with no stop request without claiming it stopped", () => {

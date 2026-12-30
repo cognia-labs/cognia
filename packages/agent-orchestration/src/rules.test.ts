@@ -6,6 +6,7 @@ import {
   canAdvanceRemoteEvent,
   isParkedTeamStatus,
   isTerminalTeamStatus,
+  latestChildFor,
   matchesControlState,
   nextTrajectoryEvent,
   selectRecoveryCandidates,
@@ -163,5 +164,20 @@ describe("team status vocabulary", () => {
     expect(teamRunOutcome("cancelled")).toBe("cancelled")
     expect(teamRunOutcome("completed")).toBe("completed")
     expect(teamRunOutcome("failed")).toBe("failed")
+  })
+})
+
+describe("latestChildFor", () => {
+  const children = [
+    contractChild({ id: "a-old", taskId: "t1", teammateId: "a", updatedAt: 1 }),
+    contractChild({ id: "a-new", taskId: "t1", teammateId: "a", updatedAt: 2 }),
+    contractChild({ id: "b", taskId: "t1", teammateId: "b", updatedAt: 3 }),
+    contractChild({ id: "other", taskId: "t2", teammateId: "a", updatedAt: 9 }),
+  ]
+
+  it("is the newest one of the named teammate, or of the task", () => {
+    expect(latestChildFor(children, "t1", "a")?.id).toBe("a-new")
+    expect(latestChildFor(children, "t1")?.id).toBe("b")
+    expect(latestChildFor(children, "t3")).toBeUndefined()
   })
 })

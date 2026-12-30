@@ -3128,7 +3128,8 @@ describe("runTeamLifecycle — budget governance, extension & restart preservati
     useAgentTeamStore.setState({
       teams: { [governedTeam.id]: { ...governedTeam, taskIds: tasks.map((t) => t.id) } },
       teammates: Object.fromEntries(members.map((m) => [m.id, m])),
-      tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+      // b3 joins the board while the run is paused.
+      tasks: Object.fromEntries(tasks.slice(0, 2).map((t) => [t.id, t])),
     })
 
     let calls = 0
@@ -3216,10 +3217,7 @@ describe("runTeamLifecycle — budget governance, extension & restart preservati
     })
 
     // Leg 1: execute b1 (90 tokens -> crossing-1), approve +150 tokens, verify b2 ACTUALLY executes, then pause!
-    const firstLeg = runTeamLifecycle(
-      governedTeam.id,
-      makeLiveDeps((t) => t.id !== "b3", true)
-    )
+    const firstLeg = runTeamLifecycle(governedTeam.id, makeLiveDeps(undefined, true))
 
     await answerPendingReview("budget_extension", "approve", { extraTokens: 150 })
     await firstLeg
@@ -3227,7 +3225,7 @@ describe("runTeamLifecycle — budget governance, extension & restart preservati
     expect(await getDb().agentTeamRuns.get(runId)).toMatchObject({ status: "paused" })
     expect(useAgentTeamStore.getState().tasks.b1.status).toBe("completed")
     expect(useAgentTeamStore.getState().tasks.b2.status).toBe("completed")
-    expect(useAgentTeamStore.getState().tasks.b3.status).toBe("pending")
+    useAgentTeamStore.setState((state) => ({ tasks: { ...state.tasks, b3: tasks[2]! } }))
 
     // Unpause via canonical control plane and re-enter on the SAME runId for remaining work (b3):
     const resumeCtrl = await controlSquadRun({ runId }, "resume", {

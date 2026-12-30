@@ -61,6 +61,14 @@ const team = {
 
 describe("durable dispatch bridge", () => {
   const restoreDb = setupDbTestFixture({ seeded: false })
+  const remoteDispatchFlag = process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+  beforeAll(() => {
+    process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = "true"
+  })
+  afterAll(() => {
+    if (remoteDispatchFlag === undefined) delete process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH
+    else process.env.NEXT_PUBLIC_AGENT_TEAM_REMOTE_DISPATCH = remoteDispatchFlag
+  })
   beforeEach(async () => {
     mockLiveSidecarSessions.mockReset().mockResolvedValue(undefined)
     mockLiveExternalProcesses.mockReset().mockResolvedValue(undefined)
@@ -2382,6 +2390,92 @@ describe("durable dispatch bridge", () => {
     expect(await getDb().agentTeamRuns.get("run-waiting")).toMatchObject({
       status: "needs_input",
       recoveryReason: "worker_waiting:pinned_host_offline",
+    })
+  })
+
+  describe("a child bound to a host by a person's retry", () => {
+    // A child whose first attempt ran on host-a, failed, and is proven stopped.
+    const openRemoteFailure = async (runId: string) => {
+      const { coordinator, input, dispatch } = await openDispatch(runId, "read", false)
+      await dispatch
+        .run(
+          async () => {
+            await dispatch.claimRemoteLease({
+              childRunId: dispatch.childRunId,
+              leaseId: "first-lease",
+              hostRef: "host-a",
+              now: Date.now(),
+            })
+            throw new Error("remote failed")
+          },
+          undefined,
+          { deferExecutionStart: true }
+        )
+        .catch(() => undefined)
+      await coordinator.store.updateChild(dispatch.childRunId, {
+        stop: {
+          state: "confirmed",
+          epoch: 1,
+          requestedAt: 1,
+          proof: { kind: "ack", epoch: 1, at: 2 },
+        },
+      })
+      await dispatch.fail(new Error("remote failed"))
+      return { coordinator, input, childRunId: dispatch.childRunId }
+    }
+
+    it("waits for an offline host without losing its place, its host or its stop proof", async () => {
+      const { coordinator, input, childRunId } = await openRemoteFailure("bound-host-waits")
+      await coordinator.retryChild(childRunId)
+      const waiting = await beginDurableDispatch(input)
+      expect(waiting.retryHostRef).toBe("host-a")
+      await waiting.wait("pinned_host_offline", "host-a")
+
+      // Nothing started, so the previous attempt's proof still answers for the child.
+      await expect(coordinator.assessTaskRecovery(input.runId, input.taskId)).resolves.toEqual({
+        eligible: true,
+      })
+      await coordinator.store.updateRun(input.runId, { status: "recovering" })
+      const resumed = await beginDurableDispatch(input)
+      expect(resumed.childRunId).toBe(childRunId)
+      expect(resumed.retryHostRef).toBe("host-a")
+    })
+
+    it("stays recoverable when a retried attempt fails before it reaches an executor", async () => {
+      const { coordinator, input, childRunId } = await openRemoteFailure("bound-host-prepare-fails")
+      await coordinator.retryChild(childRunId, "host-b")
+      const retried = await beginDurableDispatch(input)
+      await retried.fail(new Error("prepare failed"))
+
+      expect(await coordinator.store.getChild(childRunId)).toMatchObject({
+        status: "failed",
+        retryHostRef: "host-b",
+      })
+      await expect(coordinator.assessTaskRecovery(input.runId, input.taskId)).resolves.toEqual({
+        eligible: true,
+      })
+    })
+
+    it("passes the host on to another teammate who takes the task over", async () => {
+      const { coordinator, input, childRunId } = await openRemoteFailure("bound-host-handover")
+      await coordinator.retryChild(childRunId, "host-b")
+      const taken = await beginDurableDispatch({ ...input, teammateId: "other-mate" })
+      expect(taken.childRunId).not.toBe(childRunId)
+      expect(taken.retryHostRef).toBe("host-b")
+      expect(await coordinator.store.getChild(taken.childRunId)).toMatchObject({
+        teammateId: "other-mate",
+        retryHostRef: "host-b",
+      })
+    })
+
+    it("does not undo a stop a person asked for while the attempt waited", async () => {
+      const { coordinator, input, childRunId } = await openRemoteFailure("bound-host-stopped")
+      await coordinator.retryChild(childRunId)
+      const waiting = await beginDurableDispatch(input)
+      const stop = { state: "requested" as const, epoch: 1, requestedAt: 9 }
+      await coordinator.store.updateChild(childRunId, { stop })
+      await waiting.wait("pinned_host_offline", "host-a").catch(() => undefined)
+      expect((await coordinator.store.getChild(childRunId))?.stop).toEqual(stop)
     })
   })
 

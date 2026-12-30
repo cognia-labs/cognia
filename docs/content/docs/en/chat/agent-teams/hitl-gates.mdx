@@ -51,8 +51,8 @@ A review raised on desktop can be answered from a phone, an IM card, the CLI, or
 
 A resume that cannot prove a safe replay (a child with no checkpoint, a `needs_input` checkpoint, an unknown or unsafe pending side effect) parks the run as `needs_input` with a reason code and raises `team_recovery` (`lib/squads/durable/team-recovery.ts`). The subject carries `reason`, `uncertainChildIds`, the common `hostRef` when there is one, and `choices`:
 
-- `retry_same_host` re-queues the uncertain children where they ran and resumes.
-- `retry_host` re-queues them on a named host. The coordinator refuses a cross-host move without a safe checkpoint, and the run stays parked.
+- `retry_same_host` re-queues every unfinished child on its own previous host and resumes. A child whose host is offline waits for it and never runs elsewhere instead.
+- `retry_host` re-queues them on a named host. The coordinator refuses a cross-host move without a safe checkpoint, and the run stays parked. A Squad whose members share one workspace, and a run on an SSH or workflow workspace, does not offer it.
 - `restart_run` launches a linked replacement through `startSquadRun` first, then stops the parked run.
 - `terminate` stops it.
 

@@ -270,11 +270,10 @@ describe("planDispatchAttempt", () => {
     })
   })
 
-  it("resumes an unfinished child under the next attempt, keeping failures and the retry host", () => {
+  it("resumes an unfinished child under the next attempt, keeping its failures", () => {
     const failed = contractChild({
       status: "failed",
       attempt: 2,
-      waitingReason: "retry_host:host-b",
       resourceUsage: { ...contractChild().resourceUsage, failures: 2 },
     })
     expect(planDispatchAttempt(failed, contractRun({ status: "recovering" }))).toEqual({
@@ -282,7 +281,6 @@ describe("planDispatchAttempt", () => {
       child: failed,
       attempt: 3,
       previousFailures: 2,
-      retryTargetHostRef: "host-b",
     })
   })
 

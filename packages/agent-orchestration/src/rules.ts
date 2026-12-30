@@ -139,14 +139,14 @@ export function selectRecoveryCandidates<R extends AgentTeamRunRecord>(runs: rea
     )
 }
 
-/** Newest child of one teammate on one task. */
-export function latestChildFor(
-  children: readonly AgentTeamChildRun[],
-  taskId: string,
-  teammateId: string
-): AgentTeamChildRun | undefined {
+/** Newest child on one task; of one teammate when named. */
+export function latestChildFor<
+  Child extends Pick<AgentTeamChildRun, "taskId" | "updatedAt"> & { teammateId?: string },
+>(children: readonly Child[], taskId: string, teammateId?: string): Child | undefined {
   return children
-    .filter((row) => row.taskId === taskId && row.teammateId === teammateId)
+    .filter(
+      (row) => row.taskId === taskId && (teammateId === undefined || row.teammateId === teammateId)
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)[0]
 }
 
