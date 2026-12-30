@@ -17,6 +17,7 @@
 //! swaps the tree in. Until `finalize` succeeds the previously certified
 //! runtime is still the live one.
 
+use cognia_core::process_probe::{background_command, run_probe};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -728,6 +729,9 @@ pub fn host_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot resolve the app data dir: {error}"))
 }
 
+/// How long `node --version` may take: a version manager's shim can hang.
+const NODE_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The Node version the runtime would boot under.
 ///
 /// The preflight verdict compares this against `NODE_MAJOR_REQUIRED`, so an
@@ -738,9 +742,12 @@ pub fn host_node_version() -> String {
     let Some(node) = crate::command_resolver::resolve_command_path("node") else {
         return String::new();
     };
-    std::process::Command::new(node)
+    let mut command = background_command(node);
+    command
         .arg("--version")
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    run_probe(command, NODE_VERSION_TIMEOUT)
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -1043,7 +1050,7 @@ pub fn verify_runtime_dependencies(dir: &Path) -> Result<(), String> {
 async fn run_launcher_self_check(staging: &Path) -> Result<(), String> {
     let node_bin = crate::command_resolver::resolve_command_path("node")
         .unwrap_or_else(|| PathBuf::from("node"));
-    let mut cmd = tokio::process::Command::new(&node_bin);
+    let mut cmd = tokio::process::Command::from(background_command(&node_bin));
     cmd.arg(staging.join("launcher.mjs"))
         .arg("--self-check")
         .current_dir(staging)
@@ -1287,7 +1294,10 @@ pub async fn stage_install(
     std::fs::create_dir_all(staging.join(DSH_HOME_DIR))
         .map_err(|e| format!("cannot create dsh home: {e}"))?;
 
-    let output = tokio::process::Command::new("npm")
+    // On Windows npm is a `.cmd` file, which only its full path starts.
+    let npm = crate::command_resolver::resolve_command_path("npm")
+        .unwrap_or_else(|| PathBuf::from("npm"));
+    let output = tokio::process::Command::from(background_command(npm))
         .args([
             "install",
             // koffi is a hard dependency of dsh-fs-local but is imported only

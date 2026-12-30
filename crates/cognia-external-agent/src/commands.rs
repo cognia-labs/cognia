@@ -575,8 +575,9 @@ mod tests {
 // node-backend.ts`, `dsh_runtime_*` cases). The renderer passes only what it
 // genuinely owns: the manifest it built, and the live session count.
 
-/// Gather install facts for the shared TypeScript verdict function.
-#[tauri::command]
+/// Gather install facts for the shared TypeScript verdict function. Off the
+/// main thread: it waits for `node --version`.
+#[tauri::command(async)]
 pub fn dsh_runtime_facts(app: AppHandle) -> Result<crate::dsh_runtime::DshRuntimeFacts, String> {
     Ok(crate::dsh_runtime::gather_facts(
         &crate::dsh_runtime::host_data_root(&app)?,

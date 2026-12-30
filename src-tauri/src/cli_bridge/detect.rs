@@ -15,17 +15,22 @@
 //! the package names, and an app opened from the Finder or a desktop menu
 //! inherits a PATH without the folders that package managers install to.
 
+use cognia_core::process_probe::{background_command, run_probe, ProbeError};
 use cognia_terminal::path_scan::{augmented_user_path, find_programs, is_program_name};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long a probe result stays warm before the next call re-spawns.
 const CACHE_TTL: Duration = Duration::from_secs(300);
+/// How long a program may take to print its version.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A program that did not answer in time may only have been slow once.
+const TIMED_OUT_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,12 +49,14 @@ pub struct BinaryDetectionResult {
 
 type CacheKey = (String, String);
 struct CacheEntry {
-    at: Instant,
+    expires_at: Instant,
     result: BinaryDetectionResult,
 }
+/// Locked while the program runs, so callers that ask together start it once.
+type CacheSlot = Arc<Mutex<Option<CacheEntry>>>;
 
-fn cache() -> &'static Mutex<HashMap<CacheKey, CacheEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CacheEntry>>> = OnceLock::new();
+fn cache() -> &'static Mutex<HashMap<CacheKey, CacheSlot>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CacheSlot>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -219,16 +226,28 @@ fn missing(error: impl Into<String>) -> BinaryDetectionResult {
 
 /// Run `<program> <version_arg>` and read the version from its first line. The
 /// program gets the path it was found on: one that a package manager installed
-/// is often a script that looks its interpreter up there.
-fn probe(program: &Path, version_arg: &str, search_path: &str) -> BinaryDetectionResult {
-    let output = match Command::new(program)
+/// is often a script that looks its interpreter up there. The second value is
+/// how long the answer holds.
+fn probe(
+    program: &Path,
+    version_arg: &str,
+    search_path: &str,
+    timeout: Duration,
+) -> (BinaryDetectionResult, Duration) {
+    let mut command = background_command(program);
+    command
         .arg(version_arg)
         .env("PATH", search_path)
-        .output()
-    {
-        Ok(output) => output,
-        Err(error) => return missing(error.to_string()),
-    };
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    match run_probe(command, timeout) {
+        Ok(output) => (read_version(program, output), CACHE_TTL),
+        Err(error @ ProbeError::TimedOut(_)) => (missing(error.to_string()), TIMED_OUT_TTL),
+        Err(error) => (missing(error.to_string()), CACHE_TTL),
+    }
+}
+
+fn read_version(program: &Path, output: std::process::Output) -> BinaryDetectionResult {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first_line = |text: &str| {
         text.lines()
@@ -263,28 +282,20 @@ pub fn detect(name: &str, version_arg: &str) -> BinaryDetectionResult {
         return missing("not the name of a program");
     }
     let key = (name.to_string(), version_arg.to_string());
-    {
-        let guard = cache().lock();
-        if let Some(entry) = guard.get(&key) {
-            if entry.at.elapsed() < CACHE_TTL {
-                return entry.result.clone();
-            }
-        }
+    let slot = Arc::clone(cache().lock().entry(key).or_default());
+    let mut entry = slot.lock();
+    if let Some(cached) = entry.as_ref().filter(|e| Instant::now() < e.expires_at) {
+        return cached.result.clone();
     }
-
     let search_path = search_path();
-    let result = match locate(name, &search_path) {
-        Some(program) => probe(&program, version_arg, &search_path),
-        None => missing("not found"),
+    let (result, ttl) = match locate(name, &search_path) {
+        Some(program) => probe(&program, version_arg, &search_path, PROBE_TIMEOUT),
+        None => (missing("not found"), CACHE_TTL),
     };
-
-    cache().lock().insert(
-        key,
-        CacheEntry {
-            at: Instant::now(),
-            result: result.clone(),
-        },
-    );
+    *entry = Some(CacheEntry {
+        expires_at: Instant::now() + ttl,
+        result: result.clone(),
+    });
     result
 }
 
@@ -294,7 +305,9 @@ pub fn detect(name: &str, version_arg: &str) -> BinaryDetectionResult {
 #[tauri::command]
 pub async fn detect_binary(name: String, version_arg: Option<String>) -> BinaryDetectionResult {
     let arg = version_arg.unwrap_or_else(|| "--version".to_string());
-    detect(&name, &arg)
+    tokio::task::spawn_blocking(move || detect(&name, &arg))
+        .await
+        .unwrap_or_else(|error| missing(format!("detection failed: {error}")))
 }
 
 #[cfg(test)]
@@ -353,10 +366,60 @@ mod tests {
         }
         let path = format!("{}:/usr/bin:/bin", dir.display());
         let tool = locate("demo-tool", &path).expect("found on the given path");
-        let result = probe(&tool, "--version", &path);
+        let (result, _) = probe(&tool, "--version", &path, PROBE_TIMEOUT);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(result.version.as_deref(), Some("1.2.3"), "{result:?}");
         assert_eq!(result.path, Some(tool.to_string_lossy().into_owned()));
+    }
+
+    #[cfg(unix)]
+    fn executable(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_answers_is_ended_and_asked_again_soon() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = executable(dir.path(), "slow-tool", "sleep 30");
+        let started = Instant::now();
+        let (result, ttl) = probe(
+            &tool,
+            "--version",
+            "/usr/bin:/bin",
+            Duration::from_millis(100),
+        );
+        assert!(!result.available);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(ttl < CACHE_TTL);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn callers_that_ask_together_start_the_program_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        let name = "cognia-detect-test-together";
+        let tool = executable(
+            dir.path(),
+            name,
+            &format!("echo run >> '{}'; sleep 0.2; echo 1.0.0", runs.display()),
+        );
+        let var = "COGNIA_COGNIA_DETECT_TEST_TOGETHER_PATH";
+        std::env::set_var(var, &tool);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    assert_eq!(detect(name, "--version").version.as_deref(), Some("1.0.0"));
+                });
+            }
+        });
+        std::env::remove_var(var);
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
     }
 
     #[test]
