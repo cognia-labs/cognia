@@ -47,6 +47,72 @@ describe("loadBundledModelsDevShards", () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
+  it("stops queued shards and fresh manifest loads when their document retires", async () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "window")
+    const owner = Object.assign(new EventTarget(), {
+      requestAnimationFrame: jest.fn(() => 1),
+      cancelAnimationFrame: jest.fn(),
+    })
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: owner,
+    })
+    const fetcher = jest.fn(async (url: string | URL | Request) => {
+      if (!String(url).endsWith("manifest.json")) return response(shard)
+      owner.dispatchEvent(new Event("beforeunload"))
+      return response({
+        schemaVersion: 1,
+        providers: [{ id: "openai", path: "providers/openai.json", checksum }],
+      })
+    })
+    try {
+      const initial = loadBundledModelsDevShards({ fetcher })
+      const concurrent = loadBundledModelsDevShards({ fetcher })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      owner.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }))
+      for (const request of [initial, concurrent, loadBundledModelsDevShards({ fetcher })]) {
+        await expect(request).rejects.toMatchObject({ name: "AbortError" })
+      }
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "window", previous)
+      else Reflect.deleteProperty(globalThis, "window")
+    }
+  })
+
+  it("discards the last shard when a request outlives its document", async () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "window")
+    const owner = new EventTarget()
+    Object.defineProperty(globalThis, "window", { configurable: true, value: owner })
+    let shardSignal: AbortSignal | null | undefined
+    const caller = new AbortController()
+    const fetcher = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith("manifest.json")) {
+        return response({
+          schemaVersion: 1,
+          providers: [{ id: "openai", path: "providers/openai.json", checksum }],
+        })
+      }
+      shardSignal = init?.signal
+      owner.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }))
+      return response(shard)
+    })
+    try {
+      await expect(
+        loadBundledModelsDevShards({ fetcher, signal: caller.signal })
+      ).rejects.toMatchObject({
+        name: "AbortError",
+      })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(shardSignal?.aborted).toBe(true)
+      expect(caller.signal.aborted).toBe(false)
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "window", previous)
+      else Reflect.deleteProperty(globalThis, "window")
+    }
+  })
+
   it("loads every checked-in bundled provider shard", async () => {
     const catalogRoot = resolve(process.cwd(), "public/catalog/models-dev")
     const fetcher = jest.fn(async (url: string | URL | Request) => {

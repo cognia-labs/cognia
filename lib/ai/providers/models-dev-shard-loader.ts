@@ -1,5 +1,8 @@
 import type { ModelsDevApi } from "@cognia/provider-core/providers/models-dev"
 
+import { combineAbortSignals } from "@/lib/connectivity/capacitor-http"
+import { getDocumentNavigation } from "@/lib/runtime/document-navigation"
+
 const DEFAULT_BASE_PATH = "/catalog/models-dev"
 const MAX_MANIFEST_PROVIDERS = 10_000
 
@@ -84,12 +87,19 @@ async function fetchJsonText(
 export async function loadBundledModelsDevShards(
   options: ModelsDevShardLoaderOptions = {}
 ): Promise<ModelsDevApi> {
+  const navigation = getDocumentNavigation()
+  const signal =
+    navigation && options.signal
+      ? combineAbortSignals(options.signal, navigation.signal)
+      : (options.signal ?? navigation?.signal)
+  const pending = navigation?.wait(signal)
+  if (pending) await pending
   const fetcher = options.fetcher ?? fetch
   const basePath = (options.basePath ?? DEFAULT_BASE_PATH).replace(/\/+$/, "")
   const concurrency = Math.max(1, Math.min(options.concurrency ?? 8, 32))
   const manifestResponse = await fetcher(`${basePath}/manifest.json`, {
     cache: "no-cache",
-    signal: options.signal,
+    signal,
   })
   if (!manifestResponse.ok) {
     throw new Error(`models.dev bundled manifest returned HTTP ${manifestResponse.status}`)
@@ -98,12 +108,14 @@ export async function loadBundledModelsDevShards(
   const result: ModelsDevApi = {}
 
   for (let offset = 0; offset < manifest.providers.length; offset += concurrency) {
-    options.signal?.throwIfAborted()
+    const pending = navigation?.wait(signal)
+    if (pending) await pending
+    signal?.throwIfAborted()
     const batch = manifest.providers.slice(offset, offset + concurrency)
     const loaded = await Promise.all(
       batch.map(async (entry) => {
         const shardUrl = `${basePath}/${entry.path}?v=${encodeURIComponent(entry.checksum)}`
-        const content = await fetchJsonText(fetcher, shardUrl, options.signal)
+        const content = await fetchJsonText(fetcher, shardUrl, signal)
         if ((await sha256(content)) !== entry.checksum) {
           throw new Error(`models.dev bundled shard checksum mismatch for "${entry.id}"`)
         }
@@ -123,5 +135,6 @@ export async function loadBundledModelsDevShards(
     for (const [providerId, provider] of loaded) result[providerId] = provider
   }
 
+  signal?.throwIfAborted()
   return result
 }

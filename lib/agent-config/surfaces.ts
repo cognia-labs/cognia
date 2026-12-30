@@ -25,7 +25,11 @@ import {
   parseInstructionFileKey,
 } from "@/lib/prompts/adapters/instruction-files"
 import { getPromptDefinition, loadPromptCatalog } from "@/lib/prompts/catalog"
-import { parseResourceKey, type PromptResourceSummary } from "@/lib/prompts/resources"
+import {
+  parseResourceKey,
+  type OwnerPromptDocument,
+  type PromptResourceSummary,
+} from "@/lib/prompts/resources"
 import { readPromptSlot } from "@/lib/prompts/service"
 import type { PromptTargetRef } from "@/lib/prompts/types"
 import { useSettingsStore } from "@/stores/settings"
@@ -214,7 +218,7 @@ async function readAgentFile(key: string): Promise<AgentConfigSurfaceDocument> {
 export async function readAgentConfigSurface(
   key: string,
   workspaceId: string | null | undefined
-): Promise<AgentConfigSurfaceDocument | undefined> {
+): Promise<(AgentConfigSurfaceDocument & Pick<OwnerPromptDocument, "customKey">) | undefined> {
   const workspace = resolveAgentConfigWorkspace(workspaceId)
   const { source, id } = parseResourceKey(key)
   if (source === "agent-file") return readAgentFile(key)
@@ -231,6 +235,7 @@ export async function readAgentConfigSurface(
     text: document.text,
     ...(document.version ? { version: document.version } : {}),
     ...(document.readOnlyReason ? { readOnlyReason: document.readOnlyReason } : {}),
+    ...(document.customKey ? { customKey: document.customKey } : {}),
     ...(document.baseText !== undefined ? { baseText: document.baseText } : {}),
     ...(skill ? { skill: skillFacts(skill) } : {}),
   }

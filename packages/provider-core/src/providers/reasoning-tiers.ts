@@ -35,6 +35,7 @@ import {
   openAiEffortValuesForModel,
   geminiThinkingLevelsForModel,
   compatibleEffortValuesForModel,
+  nativeDeepSeekEfforts,
 } from "@cognia/provider-types/reasoning-effort-tables"
 
 /**
@@ -206,7 +207,9 @@ export function tiersForSurface(surface: ReasoningSurface): readonly ReasoningTi
 export function reasoningTiersFor(input: ReasoningSurfaceInput): readonly ReasoningTier[] {
   const surface = reasoningSurfaceFor(input)
   if (surface === "generic-effort") {
-    const accepted = compatibleEffortValuesForModel(input.modelId)
+    const accepted =
+      nativeDeepSeekEfforts(input.providerId, input.modelId) ??
+      compatibleEffortValuesForModel(input.modelId)
     if (accepted) return REASONING_TIER_ORDER.filter((tier) => accepted.includes(tier))
   }
   if (surface === "openai-effort") {

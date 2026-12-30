@@ -7,6 +7,7 @@ import {
   openAiEffortValuesForModel,
   claude55CapabilitiesForModel,
   compatibleEffortValuesForModel,
+  nativeDeepSeekEfforts,
   normalizeCompatibleEffort,
   geminiThinkingLevelsForModel,
 } from "./reasoning-effort-tables"
@@ -103,4 +104,19 @@ test("GPT-6 accepted effort values preserve max and reject unsupported minimal",
   )
   assert.equal(openAiEffortValuesForModel("gpt-5.6"), OPENAI_EFFORT_VALUES)
   assert.equal(openAiEffortValuesForModel(), OPENAI_EFFORT_VALUES)
+})
+
+test("only native DeepSeek thinking models expose the provider's supported levels", () => {
+  for (const model of [
+    "deepseek-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-flash",
+    "deepseek-v4-flash-vision-exp",
+    "deepseek-reasoner",
+  ]) {
+    assert.deepEqual(nativeDeepSeekEfforts("deepseek", model), ["low", "high", "max"])
+    assert.equal(nativeDeepSeekEfforts("nano-gpt", model), undefined)
+  }
+  assert.equal(nativeDeepSeekEfforts("deepseek", "deepseek-chat"), undefined)
+  assert.equal(nativeDeepSeekEfforts("deepseek", undefined), undefined)
 })

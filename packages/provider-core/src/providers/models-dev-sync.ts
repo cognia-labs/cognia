@@ -13,8 +13,8 @@
  *  - {@link resolveProviderAdapter} — provider-level adapter (static catalog
  *    wins; models.dev-derived fills the gap; `openai-compatible` last).
  *
- * The bundled snapshot is dynamic-imported only here so the ~MB JSON is
- * code-split out of the main bundle.
+ * The Host supplies a lazy snapshot loader so the catalog stays out of
+ * the main bundle.
  */
 
 import {
@@ -53,16 +53,31 @@ import { bumpProviderCatalogRevision } from "./catalog-revision"
 // In-memory cache (for synchronous UI reads; primed by sync/ensure + the hook)
 // =============================================================================
 
+type CatalogScope = {
+  isActive(): boolean
+  assertActive(): void
+}
+
 let cachedCatalog: ModelsDevCatalogRow | null = null
 let catalogRepository: CatalogRepository | null = null
+let catalogScope: CatalogScope | undefined
+let inFlightSync: Promise<ModelsDevCatalogRow> | null = null
 
 /**
  * Wire the single catalog repository used by the host runtime. Optional for
  * headless package consumers that only need the legacy normalized projection.
  */
-export function setProviderCatalogRepository(repository: CatalogRepository | null): void {
-  if (catalogRepository === repository) return
+export function setProviderCatalogRepository(
+  repository: CatalogRepository | null,
+  scope?: CatalogScope
+): void {
+  if (catalogRepository === repository && catalogScope === scope) return
+  if (catalogScope !== scope) {
+    cachedCatalog = null
+    inFlightSync = null
+  }
   catalogRepository = repository
+  catalogScope = scope
   bumpProviderCatalogRevision()
 }
 
@@ -75,7 +90,7 @@ export function primeModelsDevCatalogCache(row: ModelsDevCatalogRow | null | und
 }
 
 export function getCachedModelsDevCatalog(): ModelsDevCatalogRow | null {
-  return cachedCatalog
+  return catalogScope && !catalogScope.isActive() ? null : cachedCatalog
 }
 
 /** Test-only reset. */
@@ -86,8 +101,6 @@ export function __resetModelsDevCatalogCacheForTesting(): void {
 // =============================================================================
 // Sync / ensure / refresh
 // =============================================================================
-
-let inFlightSync: Promise<ModelsDevCatalogRow> | null = null
 
 /** Guard against upstream truncation replacing a healthy local revision. */
 export const MODELS_DEV_MIN_RETENTION_RATIO = 0.75
@@ -142,12 +155,16 @@ async function checksumApi(api: ModelsDevApi): Promise<string> {
 async function publishUnifiedCatalog(
   api: ModelsDevApi,
   now: number,
+  scope: CatalogScope | undefined,
   options: { skipIfActive?: boolean } = {}
 ): Promise<void> {
-  if (!catalogRepository) return
+  const repository = catalogRepository
+  if (!repository) return
   const checksum = await checksumApi(api)
+  scope?.assertActive()
   if (options.skipIfActive) {
-    const active = await catalogRepository.getActiveRevision()
+    const active = await repository.getActiveRevision()
+    scope?.assertActive()
     if (active?.checksum === checksum) return
   }
   const revisionId = `${now}-${checksum.slice("sha256:".length, "sha256:".length + 12)}`
@@ -158,36 +175,56 @@ async function publishUnifiedCatalog(
     builtInCatalog: getBuiltInProviderCatalog(),
     certifiedProviderIds: BUNDLED_CERTIFIED_PROVIDER_IDS,
   })
-  await catalogRepository.stageRevision(snapshot)
-  await catalogRepository.activateRevision(revisionId)
-  if (cachedCatalog) primeModelsDevCatalogCache({ ...cachedCatalog })
+  await repository.stageRevision(snapshot)
+  scope?.assertActive()
+  await repository.activateRevision(revisionId)
 }
 
 /** Seed Catalog v2 from the bundled shard when no active revision is loaded. */
-export async function ensureUnifiedProviderCatalog(now: number = Date.now()): Promise<void> {
+export async function ensureUnifiedProviderCatalog(
+  now: number = Date.now(),
+  loadSnapshot = loadModelsDevSnapshot
+): Promise<void> {
   if (!catalogRepository || catalogRepository.listProviders().length > 0) return
-  const api = await loadBundledSnapshot()
-  await publishUnifiedCatalog(api, now)
+  const scope = catalogScope
+  const api = await loadSnapshot()
+  await publishUnifiedCatalog(api, now, scope)
+  scope?.assertActive()
+  if (cachedCatalog) primeModelsDevCatalogCache({ ...cachedCatalog })
+}
+
+async function storeCatalog(
+  api: ModelsDevApi,
+  now: number,
+  source: ModelsDevCatalogRow["source"],
+  scope: CatalogScope | undefined
+): Promise<ModelsDevCatalogRow> {
+  scope?.assertActive()
+  const providers = normalizeModelsDevApi(api)
+  if (source === "remote") {
+    const previous = await getModelsDevCatalog()
+    scope?.assertActive()
+    validateRefreshCandidate(providers, previous)
+  }
+  const row = await saveModelsDevCatalog({ providers, fetchedAt: now, source })
+  await publishUnifiedCatalog(api, now, scope, { skipIfActive: source === "bundled" })
+  scope?.assertActive()
+  primeModelsDevCatalogCache(row)
+  return row
 }
 
 /** Fetch the live models.dev catalog, normalize, persist, and prime the cache. */
 export async function syncModelsDevCatalog(now: number = Date.now()): Promise<ModelsDevCatalogRow> {
+  const scope = catalogScope
+  scope?.assertActive()
   // Coalesce concurrent syncs (manual button + stale auto-refresh racing).
   if (inFlightSync) return inFlightSync
-  inFlightSync = (async () => {
-    const api = await fetchModelsDevApi()
-    const providers = normalizeModelsDevApi(api)
-    const previous = await getModelsDevCatalog()
-    validateRefreshCandidate(providers, previous)
-    const row = await saveModelsDevCatalog({ providers, fetchedAt: now, source: "remote" })
-    await publishUnifiedCatalog(api, now)
-    primeModelsDevCatalogCache(row)
-    return row
-  })()
+  const sync = fetchModelsDevApi().then((api) => storeCatalog(api, now, "remote", scope))
+  inFlightSync = sync
   try {
-    return await inFlightSync
+    return await sync
   } finally {
-    inFlightSync = null
+    if (inFlightSync === sync) inFlightSync = null
   }
 }
 
@@ -196,20 +233,17 @@ export async function syncModelsDevCatalog(now: number = Date.now()): Promise<Mo
  * the app is never empty (even offline / before the first network sync).
  */
 export async function ensureModelsDevCatalog(
-  now: number = Date.now()
+  now: number = Date.now(),
+  loadSnapshot = loadModelsDevSnapshot
 ): Promise<ModelsDevCatalogRow> {
+  const scope = catalogScope
   const existing = await getModelsDevCatalog()
+  scope?.assertActive()
   if (existing) {
     primeModelsDevCatalogCache(existing)
     return existing
   }
-  const api = await loadBundledSnapshot()
-  const providers = normalizeModelsDevApi(api)
-  const row = await saveModelsDevCatalog({ providers, fetchedAt: now, source: "bundled" })
-  // On a first run `ensureUnifiedProviderCatalog` has just published this snapshot.
-  await publishUnifiedCatalog(api, now, { skipIfActive: true })
-  primeModelsDevCatalogCache(row)
-  return row
+  return storeCatalog(await loadSnapshot(), now, "bundled", scope)
 }
 
 /**
@@ -219,26 +253,25 @@ export async function ensureModelsDevCatalog(
  */
 export async function refreshModelsDevCatalogIfStale(
   maxAgeMs: number = MODELS_DEV_STALE_MS,
-  now: number = Date.now()
+  now: number = Date.now(),
+  loadSnapshot = loadModelsDevSnapshot
 ): Promise<void> {
+  const scope = catalogScope
   try {
-    await ensureModelsDevCatalog(now)
+    await ensureModelsDevCatalog(now, loadSnapshot)
+    scope?.assertActive()
   } catch {
     // Even seeding failed (e.g. snapshot import error) — nothing else to do.
     return
   }
   try {
     if (await isModelsDevCatalogStale(maxAgeMs, now)) {
+      scope?.assertActive()
       await syncModelsDevCatalog(now)
     }
   } catch {
     // Background refresh failure is non-fatal; keep the cached catalog.
   }
-}
-
-/** Dynamic-import the bundled raw snapshot (code-split out of the main bundle). */
-async function loadBundledSnapshot(): Promise<ModelsDevApi> {
-  return loadModelsDevSnapshot()
 }
 
 // =============================================================================
@@ -304,7 +337,7 @@ export function getCatalogModelsForProvider(providerId: string): ModelsDevCatalo
     }
     if (projected.length > 0) return projected
   }
-  return cachedCatalog?.providers[providerId]?.models ?? []
+  return getCachedModelsDevCatalog()?.providers[providerId]?.models ?? []
 }
 
 /** Metadata for a single (provider, model) from the in-memory cache. */
@@ -315,7 +348,7 @@ export function getCatalogModelMetadata(
   const offering = catalogRepository?.resolveOffering(providerId, modelId)
   const model = offering && catalogRepository?.getModel(offering.modelRef)
   if (offering && model) return projectCatalogModel(providerId, offering, model)
-  return findModelById(cachedCatalog?.providers[providerId]?.models, modelId)
+  return findModelById(getCachedModelsDevCatalog()?.providers[providerId]?.models, modelId)
 }
 
 /** Current metadata and persisted discovery may restrict, but never revive, an ID. */
@@ -351,7 +384,7 @@ export function resolveProviderAdapter(providerId: string): BuiltInProviderAdapt
   if (staticAdapter) return staticAdapter
   const devId = resolveModelsDevProviderId(providerId)
   if (devId) {
-    const entry = cachedCatalog?.providers[providerId]
+    const entry = getCachedModelsDevCatalog()?.providers[providerId]
     if (entry?.npm) return deriveAdapterFromNpm(entry.npm)
     // Fall back to any model-level adapter hint we cached.
     const modelAdapter = entry?.models.find((m) => m.adapter)?.adapter

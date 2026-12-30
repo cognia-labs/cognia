@@ -17,11 +17,12 @@
  * user for each write); this module only performs a write already approved.
  */
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { clearInstructionCache } from "@/lib/agents/instructions/load"
 import { writeWorkspaceFileChecked } from "@/lib/files/workspace-fs"
 import { ownerAdapterFor } from "@/lib/prompts/adapters"
 import { getPromptDefinition, loadPromptCatalog } from "@/lib/prompts/catalog"
-import { parseResourceKey } from "@/lib/prompts/resources"
+import { parseResourceKey, type OwnerPromptDocument } from "@/lib/prompts/resources"
 import { publishPromptBody } from "@/lib/prompts/service"
 import { codeSlotVersion, parseAgentFileKey, parseCodeSlotVersion } from "./surfaces"
 import type { AgentConfigApplyResult, AgentConfigEdit } from "./types"
@@ -58,7 +59,10 @@ async function applyAgentFile(edit: AgentConfigEdit): Promise<AgentConfigApplyRe
 }
 
 async function applyCodeSlot(edit: AgentConfigEdit): Promise<AgentConfigApplyResult> {
+  const scope = captureDatabaseScope()
   await loadPromptCatalog()
+  scope.assertActive()
+  edit.signal?.throwIfAborted()
   const def = getPromptDefinition(parseResourceKey(edit.key).id)
   if (!def) throw new AgentConfigEditError("agent_config_not_found", `unknown prompt: ${edit.key}`)
   if (!edit.version) {
@@ -78,7 +82,11 @@ async function applyCodeSlot(edit: AgentConfigEdit): Promise<AgentConfigApplyRes
   return { key: edit.key, version: codeSlotVersion(target, binding.rev) }
 }
 
-export async function applyAgentConfigEdit(edit: AgentConfigEdit): Promise<AgentConfigApplyResult> {
+export async function applyAgentConfigEdit(
+  edit: AgentConfigEdit,
+  reviewed?: Pick<OwnerPromptDocument, "readOnlyReason" | "customKey">
+): Promise<AgentConfigApplyResult> {
+  edit.signal?.throwIfAborted()
   const { source } = parseResourceKey(edit.key)
   if (source === "agent-file") return applyAgentFile(edit)
   if (source === "code") return applyCodeSlot(edit)
@@ -88,14 +96,20 @@ export async function applyAgentConfigEdit(edit: AgentConfigEdit): Promise<Agent
     throw new AgentConfigEditError("agent_config_not_found", `unknown surface: ${edit.key}`)
   }
   const workspace = resolveAgentConfigWorkspace(edit.workspaceId)
+  const scope = captureDatabaseScope()
   const current = await adapter.read(edit.key, workspace.promptContext)
+  scope.assertActive()
+  edit.signal?.throwIfAborted()
   if (!current) {
     throw new AgentConfigEditError("agent_config_not_found", `surface is gone: ${edit.key}`)
   }
   if (
-    edit.version !== undefined &&
-    current.version !== undefined &&
-    edit.version !== current.version
+    (reviewed &&
+      (reviewed.readOnlyReason !== current.readOnlyReason ||
+        reviewed.customKey !== current.customKey)) ||
+    (edit.expectedText !== undefined && edit.expectedText !== current.text) ||
+    ((edit.version !== undefined || edit.expectedText !== undefined) &&
+      edit.version !== current.version)
   ) {
     throw new AgentConfigEditError(
       "agent_config_stale",
@@ -103,6 +117,7 @@ export async function applyAgentConfigEdit(edit: AgentConfigEdit): Promise<Agent
     )
   }
   if (current.readOnlyReason) {
+    if (edit.requireInPlace) throw new AgentConfigEditError("agent_config_not_editable", edit.key)
     if (!adapter.saveCustom) {
       throw new AgentConfigEditError(
         "agent_config_not_editable",

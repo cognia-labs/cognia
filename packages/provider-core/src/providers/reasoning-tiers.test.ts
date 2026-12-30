@@ -210,3 +210,13 @@ describe("reasoningTiersFor", () => {
     expect(reasoningTiersFor({ providerId: "anthropic", modelId: "claude-haiku-4-5" })).toEqual([])
   })
 })
+
+it("offers only distinct native DeepSeek effort levels and respects an explicit negative capability", () => {
+  for (const modelId of ["deepseek-flash", "deepseek-v4-pro", "deepseek-reasoner"]) {
+    expect(reasoningTiersFor({ providerId: "deepseek", modelId })).toEqual(["low", "high", "max"])
+    expect(reasoningTiersFor({ providerId: "deepseek", modelId, reasoning: false })).toEqual([])
+  }
+  expect(
+    reasoningTiersFor({ providerId: "nano-gpt", modelId: "deepseek-reasoner", reasoning: false })
+  ).toEqual([])
+})

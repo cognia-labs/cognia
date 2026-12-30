@@ -15,6 +15,7 @@
  * session. `refreshCodeSandboxStatus()` re-runs it on demand.
  */
 
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { transport } from "@/lib/tauri"
 import {
   normalizeSandboxNetworkAllowlistProbe,
@@ -50,15 +51,12 @@ interface RawProbeReport {
 
 let cached: Promise<CodeSandboxStatus> | null = null
 
-// The probe is memoised for the process lifetime, which is right for a
-// desktop where the backend cannot appear mid-session. On a Node host the
-// executor is registered during bootstrap, and anything that probes before
-// that (an SDK client asking `sandbox/status` before `tool/register`) would
-// otherwise pin `confined: false` forever and never see the executor arrive.
-// Registration is exactly the event that invalidates the answer.
-subscribeOsSandboxAvailability(() => {
+function invalidate(): void {
   cached = null
-})
+}
+
+subscribeOsSandboxAvailability(invalidate)
+subscribeActiveRemoteTransport(invalidate)
 
 async function probe(): Promise<CodeSandboxStatus> {
   try {
@@ -69,41 +67,41 @@ async function probe(): Promise<CodeSandboxStatus> {
     const hostExecutor = getOsSandboxExec()
     if (hostExecutor) {
       const raw = await hostExecutor.probe()
-      const status = {
+      return {
         ...raw,
         networkAllowlist: normalizeSandboxNetworkAllowlistProbe(raw.networkAllowlist),
       }
-      updateOsSandboxAvailability(status)
-      return status
     }
     const raw = await transport.call<RawProbeReport>("sandbox_health_check")
-    const status = {
+    return {
       confined: raw?.confined === true,
       backend: raw?.backend ?? "",
       detail: raw?.detail ?? "",
       networkAllowlist: normalizeSandboxNetworkAllowlistProbe(raw?.network_allowlist),
     }
-    updateOsSandboxAvailability(status)
-    return status
   } catch (error) {
     // Web and mobile hosts have no such command. An IPC failure is not
     // "probably confined" — it is the fail-closed answer.
-    const status = { ...UNCONFINED, detail: error instanceof Error ? error.message : String(error) }
-    updateOsSandboxAvailability(status)
-    return status
+    return { ...UNCONFINED, detail: error instanceof Error ? error.message : String(error) }
   }
 }
 
 /** Probe once per app session; subsequent calls reuse the in-flight promise. */
 export function codeSandboxStatus(): Promise<CodeSandboxStatus> {
-  cached ??= probe()
-  return cached
+  if (cached) return cached
+  const request = probe().then((status) => {
+    if (cached !== request) return UNCONFINED
+    updateOsSandboxAvailability(status)
+    return status
+  })
+  cached = request
+  return request
 }
 
 /** Re-run the active probe, e.g. after the user installs the backend. */
 export function refreshCodeSandboxStatus(): Promise<CodeSandboxStatus> {
-  cached = probe()
-  return cached
+  invalidate()
+  return codeSandboxStatus()
 }
 
 /** Test seam; also used by the settings surface to reset between hosts. */

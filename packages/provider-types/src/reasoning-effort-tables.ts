@@ -73,6 +73,18 @@ export function geminiThinkingLevelsForModel(modelId?: string): readonly string[
     : undefined
 }
 
+const DEEPSEEK_EFFORTS = ["low", "high", "max"] as const
+
+export function nativeDeepSeekEfforts(
+  providerId?: string,
+  modelId?: string
+): readonly string[] | undefined {
+  if (providerId !== "deepseek") return undefined
+  return /^deepseek-(?:flash|v4-(?:pro|flash(?:-vision-exp)?)|reasoner)$/.test(modelId ?? "")
+    ? DEEPSEEK_EFFORTS
+    : undefined
+}
+
 /** First-party model documentation, verified 2026-10-19:
  * https://docs.x.ai/developers/model-capabilities/text/reasoning
  * https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions/

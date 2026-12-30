@@ -1,3 +1,5 @@
+import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import type { Transport } from "@/lib/tauri/transport-types"
 const mockCall = jest.fn()
 const mockUpdateAvailability = jest.fn()
 jest.mock("@/lib/tauri", () => ({ transport: { call: (...a: unknown[]) => mockCall(...a) } }))
@@ -14,12 +16,32 @@ import {
 } from "./sandbox-status"
 
 beforeEach(() => {
+  setActiveRemoteTransport(null)
   mockCall.mockReset()
   mockUpdateAvailability.mockReset()
   __resetCodeSandboxStatus()
 })
 
 describe("codeSandboxStatus", () => {
+  it("ignores a previous Host's late answer after routing changes", async () => {
+    const first = Promise.withResolvers<{ confined: boolean; backend: string }>()
+    mockCall
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ confined: false, detail: "no backend" })
+    const old = codeSandboxStatus()
+    setActiveRemoteTransport({ call: jest.fn(), subscribe: jest.fn() } as Transport)
+    const current = codeSandboxStatus()
+    first.resolve({ confined: true, backend: "stale" })
+
+    await expect(current).resolves.toMatchObject({ confined: false, detail: "no backend" })
+    await expect(old).resolves.toMatchObject({ confined: false })
+    expect(mockUpdateAvailability).toHaveBeenCalledTimes(1)
+    expect(mockUpdateAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: "no backend" })
+    )
+    expect(codeSandboxStatus()).toBe(current)
+  })
+
   it("uses the ACTIVE confinement probe, not the cheap availability one", async () => {
     mockCall.mockResolvedValue({ confined: true, backend: "linux-bwrap", detail: "ok" })
     await codeSandboxStatus()

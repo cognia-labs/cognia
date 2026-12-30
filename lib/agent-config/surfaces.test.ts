@@ -184,6 +184,17 @@ describe("listAgentConfigSurfaces", () => {
 })
 
 describe("readAgentConfigSurface", () => {
+  it("keeps the custom destination selected by the character owner", async () => {
+    const base = {
+      key: "character:base",
+      text: "Shipped",
+      readOnlyReason: "built-in",
+      customKey: "character:mine",
+    }
+    mockAdapterRead.mockResolvedValueOnce(base)
+    expect(await readAgentConfigSurface(base.key, null)).toEqual(base)
+  })
+
   it("reads an agent file with its hash as the version", async () => {
     mockReadVersioned.mockResolvedValue({ content: "---\nname: r\n---\nbody", sha256: "abc" })
     const key = agentFileKey({ dir: "/repo/.cognia/agents", name: "r.md" })

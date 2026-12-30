@@ -79,6 +79,43 @@ describe("applyAgentConfigEdit", () => {
     ).rejects.toMatchObject({ code: "agent_config_not_found" })
   })
 
+  it.each(["cancel", "changed", "became-readonly"])(
+    "does not mutate an unversioned owner after %s",
+    async (reason) => {
+      const controller = new AbortController()
+      const save = jest.fn(async () => ({ key: "custom-mode:a" }))
+      const saveCustom = jest.fn(async () => "custom-mode:copy")
+      adapters["custom-mode"] = {
+        read: jest.fn(async () => {
+          if (reason === "cancel") controller.abort()
+          return {
+            key: "custom-mode:a",
+            text: reason === "changed" ? "changed" : "before",
+            ...(reason === "became-readonly" ? { readOnlyReason: "plugin" } : {}),
+          }
+        }),
+        save,
+        saveCustom,
+      }
+      await expect(
+        applyAgentConfigEdit({
+          key: "custom-mode:a",
+          expectedText: "before",
+          text: "after",
+          summary: "change",
+          requireInPlace: true,
+          signal: controller.signal,
+        })
+      ).rejects.toMatchObject(
+        reason === "cancel"
+          ? { name: "AbortError" }
+          : { code: reason === "changed" ? "agent_config_stale" : "agent_config_not_editable" }
+      )
+      expect(save).not.toHaveBeenCalled()
+      expect(saveCustom).not.toHaveBeenCalled()
+    }
+  )
+
   it("saves an owner in place against its version", async () => {
     const save = jest.fn(async () => ({ key: "skill:s1", text: "new", version: "v2" }))
     adapters.skill = {
@@ -119,6 +156,27 @@ describe("applyAgentConfigEdit", () => {
       key: "character:copy-1",
     })
     expect(adapters.character.save).not.toHaveBeenCalled()
+  })
+
+  it("rejects a new custom destination even when the base text is unchanged", async () => {
+    const key = "character:b"
+    const saveCustom = jest.fn()
+    adapters.character = {
+      read: jest.fn(async () => ({
+        key,
+        text: "original",
+        readOnlyReason: "built-in",
+        customKey: "character:new",
+      })),
+      saveCustom,
+    }
+    await expect(
+      applyAgentConfigEdit(
+        { key, text: "update", expectedText: "original", summary: "s" },
+        { readOnlyReason: "built-in" }
+      )
+    ).rejects.toMatchObject({ code: "agent_config_stale" })
+    expect(saveCustom).not.toHaveBeenCalled()
   })
 
   it("refuses owners that are only edited on their own screen", async () => {

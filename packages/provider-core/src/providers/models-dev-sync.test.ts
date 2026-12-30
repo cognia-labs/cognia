@@ -15,6 +15,7 @@ import {
   ensureModelsDevCatalog,
   ensureUnifiedProviderCatalog,
   refreshModelsDevCatalogIfStale,
+  getCachedModelsDevCatalog,
   getCatalogModelsForProvider,
   getCatalogModelMetadata,
   resolveProviderAdapter,
@@ -109,6 +110,68 @@ afterEach(() => {
 })
 
 describe("syncModelsDevCatalog", () => {
+  function bindTarget() {
+    let active = true
+    const repository = new InMemoryCatalogRepository()
+    setProviderCatalogRepository(repository, {
+      isActive: () => active,
+      assertActive() {
+        if (!active) throw new Error("catalog target changed")
+      },
+    })
+    return {
+      repository,
+      leave() {
+        active = false
+      },
+    }
+  }
+
+  it("does not publish a bundle that finished loading after a target change", async () => {
+    const first = bindTarget()
+    const seed = ensureUnifiedProviderCatalog(100)
+    first.leave()
+    const second = bindTarget()
+    await expect(seed).rejects.toThrow("catalog target changed")
+    expect(second.repository.listProviders()).toHaveLength(0)
+    await ensureUnifiedProviderCatalog(200)
+    expect(second.repository.listProviders().length).toBeGreaterThan(0)
+  })
+
+  it("keeps in-flight refreshes and their writes with their original target", async () => {
+    mockOk(liveApi)
+    const first = bindTarget()
+    const oldRefresh = syncModelsDevCatalog(100)
+    first.leave()
+    bindTarget()
+    let release!: () => void
+    const payload = new Promise<ModelsDevApi>((resolve) => {
+      release = () => resolve(liveApi)
+    })
+    proxyFetchMock.mockResolvedValueOnce({ ok: true, json: () => payload })
+    const nextRefresh = syncModelsDevCatalog(200)
+    await expect(oldRefresh).rejects.toThrow("catalog target changed")
+    const joined = syncModelsDevCatalog(300)
+    release()
+    await expect(nextRefresh).resolves.toMatchObject({ fetchedAt: 200 })
+    await expect(joined).resolves.toMatchObject({ fetchedAt: 200 })
+    expect(proxyFetchMock).toHaveBeenCalledTimes(2)
+    expect(fakeDb.saveModelsDevCatalog).toHaveBeenCalledTimes(1)
+    expect(storedRow?.fetchedAt).toBe(200)
+  })
+
+  it("does not expose the previous projection before the next target hydrates", async () => {
+    const first = bindTarget()
+    await ensureModelsDevCatalog(100)
+    expect(getCachedModelsDevCatalog()?.providers.anthropic.models).toEqual([
+      expect.objectContaining({ id: "claude-x" }),
+    ])
+    first.leave()
+    bindTarget()
+    expect(getCachedModelsDevCatalog()).toBeNull()
+    expect(getCatalogModelsForProvider("anthropic")).toHaveLength(0)
+  })
+
   it("fetches, normalizes, persists, and primes the cache", async () => {
     mockOk(liveApi)
     const row = await syncModelsDevCatalog(5000)
@@ -182,6 +245,20 @@ describe("ensureModelsDevCatalog", () => {
     const row = await ensureModelsDevCatalog(9999)
     expect(row.source).toBe("remote")
     expect(row.fetchedAt).toBe(2000)
+  })
+
+  it("uses the same scoped snapshot for the unified seed and offline refresh", async () => {
+    const repository = new InMemoryCatalogRepository()
+    setProviderCatalogRepository(repository)
+    const unscoped = jest.fn(async () => liveApi)
+    setModelsDevSnapshotLoader(unscoped)
+    const scoped = jest.fn(async () => bundledSnapshot)
+    await ensureUnifiedProviderCatalog(1000, scoped)
+    await refreshModelsDevCatalogIfStale(1000, 1000, scoped)
+    expect(unscoped).not.toHaveBeenCalled()
+    expect(storedRow?.providers.anthropic.models[0].id).toBe("claude-x")
+    expect(repository.getRevisionState().previous).toBeUndefined()
+    expect(proxyFetchMock).not.toHaveBeenCalled()
   })
 
   it("publishes the bundled snapshot once when both seeds run on a first start", async () => {
