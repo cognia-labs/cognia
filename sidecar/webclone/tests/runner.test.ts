@@ -5,7 +5,9 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { once } from "node:events"
+import { readdirSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
@@ -184,4 +186,129 @@ test("runJob(convert) extracts components from a local bundle fixture", async ()
     rmSync(fixture, { recursive: true, force: true })
     rmSync(out, { recursive: true, force: true })
   }
+})
+
+test("snapshots publish complete new outputs and preserve conflicts, including concurrent claims", async () => {
+  const root = tmp("wc-publish-")
+  const output = join(root, "site")
+  const server = createServer((req, res) => {
+    if (req.url === "/style.css") {
+      res.writeHead(200, { "content-type": "text/css" })
+      res.end("body{display:block}")
+      return
+    }
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(
+      '<html><head><link rel="stylesheet" href="/style.css"></head><body>New page</body></html>'
+    )
+  }).listen(0, "127.0.0.1")
+  try {
+    await once(server, "listening")
+    const address = server.address()
+    assert.ok(address && typeof address !== "string")
+    const url = "http://127.0.0.1:" + address.port + "/"
+    const clone = (dest: string, mode: "bundle" | "single" = "bundle", extractComponents = false) =>
+      runJob({
+        mode: "snapshot",
+        url,
+        options: {
+          mode,
+          output: dest,
+          allowPrivateHosts: true,
+          timeout: 5000,
+          concurrency: 1,
+          maxAssets: 10,
+          retryCount: 0,
+          inline: mode === "single",
+          pretty: false,
+          extractComponents,
+        },
+      })
+    mkdirSync(output)
+    writeFileSync(join(output, "index.html"), "original")
+    writeFileSync(join(output, "snapshot.json"), "original metadata")
+    const conflict = await clone(output)
+    assert.equal(conflict.ok, false)
+    assert.match(conflict.error!.message, /exist|empty/i)
+    assert.equal(readFileSync(join(output, "index.html"), "utf8"), "original")
+    assert.equal(readFileSync(join(output, "snapshot.json"), "utf8"), "original metadata")
+    assert.deepEqual(readdirSync(output).sort(), ["index.html", "snapshot.json"])
+    const file = join(root, "one.html")
+    writeFileSync(file, "keep")
+    assert.equal((await clone(file, "single")).ok, false)
+    assert.equal(readFileSync(file, "utf8"), "keep")
+    const occupied = join(root, "two.html_components")
+    mkdirSync(occupied)
+    writeFileSync(join(occupied, "index.json"), "keep")
+    assert.equal((await clone(join(root, "two.html"), "single", true)).ok, false)
+    assert.equal(readFileSync(join(occupied, "index.json"), "utf8"), "keep")
+    assert.equal(readdirSync(root).includes("two.html"), false)
+    const fresh = join(root, "new")
+    const both = await Promise.all([clone(fresh), clone(fresh)])
+    const success = both.filter((x) => x.ok)
+    assert.equal(success.length, 1, JSON.stringify(both))
+    const result = success[0]!.result!
+    assert.ok(result.assets.some((a: { localPath?: string }) => a.localPath?.startsWith(fresh)))
+    assert.match(readFileSync(join(fresh, "index.html"), "utf8"), /New page/)
+    assert.deepEqual(readdirSync(root).sort(), ["new", "one.html", "site", "two.html_components"])
+  } finally {
+    server.closeAllConnections()
+    server.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("convert never replaces an earlier set of components", async () => {
+  const root = tmp("wc-convert-preserve-")
+  try {
+    const output = join(root, "out")
+    const components = join(output, "components")
+    mkdirSync(components, { recursive: true })
+    writeFileSync(join(components, "index.json"), "original")
+    writeFileSync(join(root, "index.html"), "<body>local</body>")
+    const result = await runJob({
+      mode: "convert",
+      options: {
+        convertLocal: root,
+        output,
+        mode: "bundle",
+        maxAssets: 0,
+        concurrency: 1,
+        timeout: 1000,
+        retryCount: 0,
+        inline: false,
+        pretty: false,
+        extractComponents: true,
+        extractLogic: true,
+      },
+    })
+    assert.equal(result.ok, false)
+    assert.equal(readFileSync(join(components, "index.json"), "utf8"), "original")
+    assert.deepEqual(readdirSync(components), ["index.json"])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("the asset pool drains in-flight writes and stops dequeuing on failure", async () => {
+  const written: string[] = []
+  await assert.rejects(
+    runPool(
+      [
+        async () => {
+          throw new Error("write failed")
+        },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          written.push("started")
+        },
+        async () => {
+          written.push("queued")
+        },
+      ],
+      { concurrency: 2, drainOnError: true }
+    ),
+    /write failed/
+  )
+  assert.deepEqual(written, ["started"])
 })

@@ -926,6 +926,14 @@ test("native-compatible models serialize supported effort without OpenAI summari
     )
   })
   for (const [providerId, modelId, effort, expected] of [
+    ["deepseek", "deepseek-v4-pro", "low", "low"],
+    ["deepseek", "deepseek-v4-pro", "high", "high"],
+    ["deepseek", "deepseek-v4-pro", "max", "max"],
+    ["deepseek", "deepseek-reasoner", "high", "high"],
+    ["deepseek", "deepseek-v4-flash", "xhigh", "high"],
+    ["deepseek", "deepseek-flash", "medium", "low"],
+    ["deepseek", "deepseek-chat", "high", undefined],
+    ["nano-gpt", "deepseek-reasoner", "high", undefined],
     ["xai", "grok-4.7", "max", "xhigh"],
     ["qwen", "qwen3.8-max", "high", "xhigh"],
     ["zai", "glm-5.3", "medium", "high"],
@@ -956,6 +964,24 @@ test("native-compatible models serialize supported effort without OpenAI summari
     assert.equal(body!.reasoning, undefined, modelId)
     assert.deepEqual(reasoning, { effort })
   }
+})
+
+test("DeepSeek keeps the selected option in the namespace of the configured adapter", () => {
+  const settings = { providerId: "deepseek", modelId: "deepseek-v4-pro" }
+  assert.deepEqual(
+    buildReasoningProviderOptions(
+      "openai",
+      undefined,
+      { effort: "max" },
+      { ...settings, apiFlavor: "responses" }
+    ),
+    { openai: { reasoningEffort: "max" } }
+  )
+  assert.deepEqual(
+    buildReasoningProviderOptions("openai", undefined, { effort: "high" }, settings),
+    { deepseek: { reasoningEffort: "high" } }
+  )
+  assert.equal(buildReasoningProviderOptions("openai", undefined, {}, settings), null)
 })
 
 test("buildReasoningProviderOptions(openai): reasoningEffort + reasoningSummary only for a genuine OpenAI endpoint", () => {

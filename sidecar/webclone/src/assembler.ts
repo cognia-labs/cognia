@@ -1,6 +1,6 @@
-import { writeFile, mkdir } from "node:fs/promises"
-import { mkdirSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs"
-import { dirname, join, extname } from "node:path"
+import { writeFile, mkdir, mkdtemp, link, rename, rm, unlink } from "node:fs/promises"
+import { lstatSync, mkdirSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs"
+import { basename, dirname, join, extname, relative, resolve } from "node:path"
 import { type SnapshotOptions, type SnapshotResult, type AssetRef, type Asset } from "./types.js"
 import { parseHtml } from "./parser/html-parser.js"
 import { extractCssAssets } from "./parser/css-parser.js"
@@ -165,13 +165,56 @@ async function writeAssets(assets: Asset[], concurrency: number = 5): Promise<vo
 
   await runPool(
     tasks,
-    { concurrency: Math.max(2, Math.min(concurrency, 10)) },
+    { concurrency: Math.max(2, Math.min(concurrency, 10)), drainOnError: true },
     (_result, _idx, completedCount) => {
       if (completedCount % Math.max(1, Math.floor(total / 10)) === 0 || completedCount === total) {
         process.stdout.write(`  Writing assets: ${completedCount}/${total}\n`)
       }
     }
   )
+}
+
+function requireFreeOutput(target: string, directory: boolean): void {
+  const existing = lstatSync(target, { throwIfNoEntry: false })
+  if (!existing) return
+  if (directory && existing.isDirectory() && readdirSync(target).length === 0) return
+  throw new Error(`Output already exists. Choose a new file or an empty directory for ${target}`)
+}
+
+async function publishOutput<T>(
+  target: string,
+  mode: "bundle" | "single",
+  build: (staged: string) => Promise<T>,
+  withComponents = false
+): Promise<T> {
+  const output = resolve(target)
+  const components = withComponents && mode === "single" ? output + "_components" : undefined
+  requireFreeOutput(output, mode === "bundle")
+  if (components) requireFreeOutput(components, true)
+  await mkdir(dirname(output), { recursive: true })
+  const stage = await mkdtemp(join(dirname(output), ".cognia-webclone-"))
+  const staged = join(stage, basename(output))
+  try {
+    const result = await build(staged)
+    if (mode === "bundle") {
+      await rename(staged, output)
+    } else {
+      await link(staged, output)
+      if (components && existsSync(staged + "_components")) {
+        try {
+          await rename(staged + "_components", components)
+        } catch (error) {
+          const current = lstatSync(output, { throwIfNoEntry: false })
+          const saved = statSync(staged)
+          if (current?.dev === saved.dev && current.ino === saved.ino) await unlink(output)
+          throw error
+        }
+      }
+    }
+    return result
+  } finally {
+    await rm(stage, { recursive: true, force: true })
+  }
 }
 
 /**
@@ -188,7 +231,19 @@ export async function snapshot(
   setSsrfPolicy({ allowPrivateHosts: options.allowPrivateHosts })
   assertFetchTargetAllowed(url, { allowPrivateHosts: options.allowPrivateHosts })
   const httpAdapter = new HttpFetcherAdapter()
-  return snapshotInternal(options, httpAdapter)
+  return publishOutput(
+    options.output,
+    options.mode,
+    async (staged) => {
+      const result = await snapshotInternal({ ...options, output: staged }, httpAdapter)
+      for (const asset of result.assets) {
+        if (asset.localPath)
+          asset.localPath = join(options.output, relative(staged, asset.localPath))
+      }
+      return result
+    },
+    options.extractComponents
+  )
 }
 
 /**
@@ -460,12 +515,9 @@ export async function convertLocalSnapshot(
     ? join(options.output, "components")
     : options.output.replace(/(\.html?)?$/i, "_components")
 
-  const componentOptions = {
-    ...options,
-    output: componentOutputDir,
-  }
-
-  assembleConvert(converted, componentOptions)
+  await publishOutput(componentOutputDir, "bundle", async (output) => {
+    assembleConvert(converted, { ...options, output })
+  })
 
   // Build stats from conversion result
   const componentList = Array.from(converted.components.values())

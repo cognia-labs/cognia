@@ -20,6 +20,8 @@ export interface PoolOptions {
   /** Overall timeout in milliseconds (optional). On timeout, workers stop
    *  starting new tasks and the pool returns whatever results are ready. */
   timeoutMs?: number
+  /** Wait for pending writes before their caller cleans up the output. */
+  drainOnError?: boolean
 }
 
 /**
@@ -48,50 +50,43 @@ export async function runPool<T>(
   const results: T[] = new Array(total)
   let nextIndex = 0
   let completedCount = 0
-  let timedOut = false
+  let stopped = false
 
   const worker = async (): Promise<void> => {
-    while (true) {
-      if (timedOut) break
+    while (!stopped) {
       // Atomically get the next task index
       const idx = nextIndex++
       if (idx >= total) break
       // Stop if over the max task limit (don't waste CPU on continue)
       if (options.maxTasks !== undefined && idx >= options.maxTasks) break
 
-      const result = await tasks[idx]()
-      results[idx] = result
-      completedCount++
-      onTaskComplete?.(result, idx, completedCount)
+      try {
+        const result = await tasks[idx]()
+        results[idx] = result
+        completedCount++
+        onTaskComplete?.(result, idx, completedCount)
+      } catch (error) {
+        stopped = true
+        throw error
+      }
     }
   }
 
   const workers = Array.from({ length: maxConcurrent }, () => worker())
 
-  if (options.timeoutMs && options.timeoutMs > 0) {
-    // Timeout handler: set the flag so workers stop picking new tasks,
-    // then resolve (not reject) so the caller gets partial results.
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeoutGuard = new Promise<void>((resolve) => {
-      timer = setTimeout(() => {
-        timedOut = true
-        resolve()
-      }, options.timeoutMs)
-    })
-    try {
-      await Promise.race([Promise.all(workers), timeoutGuard])
-      // If timeout fired, let in-flight workers settle before returning.
-      if (timedOut) await Promise.all(workers)
-    } catch (error) {
-      // Stop siblings from dequeuing more work after the pool has failed.
-      timedOut = true
-      throw error
-    } finally {
-      // A completed or rejected job must not keep its one-shot runner alive.
-      clearTimeout(timer)
-    }
-  } else {
+  const timer =
+    options.timeoutMs && options.timeoutMs > 0
+      ? setTimeout(() => {
+          stopped = true
+        }, options.timeoutMs)
+      : undefined
+  try {
     await Promise.all(workers)
+  } catch (error) {
+    if (options.drainOnError) await Promise.allSettled(workers)
+    throw error
+  } finally {
+    clearTimeout(timer)
   }
 
   return results

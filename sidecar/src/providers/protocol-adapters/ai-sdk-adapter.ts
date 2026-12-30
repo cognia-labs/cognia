@@ -44,6 +44,7 @@ import {
   geminiThinkingLevelsForModel,
   claude55CapabilitiesForModel,
   compatibleEffortValuesForModel,
+  nativeDeepSeekEfforts,
   normalizeCompatibleEffort,
 } from "@cognia/provider-types/reasoning-effort-tables"
 import type { JSONValue, LanguageModelMiddleware, ProviderMetadata } from "ai"
@@ -124,7 +125,11 @@ export function buildReasoningProviderOptions(
   protocol: string | null,
   baseURL: string | undefined,
   reasoning: ReasoningControls | null | undefined,
-  opts: { providerId?: string | undefined; modelId?: string | undefined } = {}
+  opts: {
+    providerId?: string | undefined
+    modelId?: string | undefined
+    apiFlavor?: string | undefined
+  } = {}
 ): ProviderOptionsMap | null {
   // Gemini 4 requires an explicit level even when the user leaves effort at
   // the model default. Keep this request-local; saved preferences stay unset.
@@ -188,6 +193,18 @@ export function buildReasoningProviderOptions(
       return { google: { thinkingConfig: { thinkingBudget, includeThoughts: true } } }
     }
     case "openai": {
+      const nativeLevels = nativeDeepSeekEfforts(opts.providerId, opts.modelId)
+      if (nativeLevels) {
+        if (!effort || effort === "none") return null
+        const reasoningEffort = nativeLevels.includes(effort)
+          ? effort
+          : effort === "medium" || effort === "minimal"
+            ? "low"
+            : "high"
+        return opts.apiFlavor === "responses"
+          ? { openai: { reasoningEffort } }
+          : { deepseek: { reasoningEffort } }
+      }
       const compatibleLevels = compatibleEffortValuesForModel(opts.modelId)
       if (compatibleLevels) {
         const normalized = effort ? normalizeCompatibleEffort(opts.modelId, effort) : undefined
@@ -754,7 +771,11 @@ export function makeAiSdkAdapter(protocol: string, nativeCall?: SiwcNativeCall):
         modelProtocol === SIWC_PROTOCOL ? "openai" : modelProtocol,
         modelProtocol === SIWC_PROTOCOL ? undefined : creds.baseURL,
         req.reasoning,
-        { providerId: modelProtocol === SIWC_PROTOCOL ? "openai" : providerId, modelId: req.model }
+        {
+          providerId: modelProtocol === SIWC_PROTOCOL ? "openai" : providerId,
+          modelId: req.model,
+          apiFlavor: creds.apiFlavor,
+        }
       )
       // Codex's own Responses-API fields (store:false + encrypted reasoning).
       // Merged after the reasoning block so both land under the `openai` key.
