@@ -21,13 +21,13 @@
 //!   caller binds to `AppHandle::emit`). The TS bridge resolves the workflow
 //!   id and invokes the orchestrator.
 
-use std::collections::BTreeSet;
+use crate::timing::normalize_day_of_week;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, LocalResult, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use cron::Schedule;
+use cron::{Schedule, TimeUnitSpec};
 
 use crate::timing::{Alarm, AlarmDaemonCore, DueEmitter};
 use crate::workflow::types::{FileWatchStatus, TriggerBinding, TriggerEvent};
@@ -50,7 +50,12 @@ impl CronEntry {
     /// Recompute the next fire after `anchor`. Returns `None` if the schedule
     /// has no future fires (e.g., a one-shot expression that has already run).
     fn recompute(&mut self, anchor: DateTime<Utc>) {
-        self.next_fire_at = next_fire_after(&self.schedule, self.timezone, anchor);
+        self.next_fire_at = next_fire_after(
+            &self.schedule,
+            self.timezone,
+            anchor,
+            self.next_fire_at.unwrap_or(anchor),
+        );
     }
 }
 
@@ -82,93 +87,62 @@ fn parse_workflow_schedule(expression: &str) -> Result<Schedule, String> {
             ))
         }
     };
-    Schedule::from_str(&normalized).map_err(|error| format!("invalid cron '{trimmed}': {error}"))
+    let schedule = Schedule::from_str(&normalized)
+        .map_err(|error| format!("invalid cron '{trimmed}': {error}"))?;
+    let possible = schedule.months().iter().any(|month| {
+        schedule
+            .days_of_month()
+            .iter()
+            .any(|day| NaiveDate::from_ymd_opt(2000, month, day).is_some())
+    });
+    if !possible {
+        return Err(format!(
+            "invalid cron '{trimmed}': no matching calendar date"
+        ));
+    }
+    Ok(schedule)
 }
 
-/// Translate standard cron weekday numbering (0/7=Sunday, 1=Monday) to the
-/// Rust cron crate's Quartz numbering (1=Sunday, 2=Monday, ..., 7=Saturday).
-/// Numeric lists/ranges/steps are expanded over the seven-day domain so
-/// expressions such as `1-5`, `1,3,5`, and `*/2` retain their UI semantics.
-fn normalize_day_of_week(field: &str) -> Result<String, String> {
-    if field == "*"
-        || field
-            .chars()
-            .any(|character| character.is_ascii_alphabetic())
-    {
-        return Ok(field.to_string());
-    }
-
-    let mut weekdays = BTreeSet::new();
-    for segment in field.split(',') {
-        let (base, step) = match segment.split_once('/') {
-            Some((base, step)) => {
-                let step = step
-                    .parse::<usize>()
-                    .map_err(|_| format!("invalid cron weekday step '{segment}'"))?;
-                if step == 0 {
-                    return Err(format!("invalid cron weekday step '{segment}'"));
-                }
-                (base, step)
-            }
-            None => (segment, 1),
-        };
-        let values: Vec<u8> = if base == "*" {
-            (0..=6).collect()
-        } else if let Some((start, end)) = base.split_once('-') {
-            let start = parse_standard_weekday(start)?;
-            let end = parse_standard_weekday(end)?;
-            if start > end {
-                return Err(format!("invalid cron weekday range '{base}'"));
-            }
-            (start..=end).collect()
-        } else {
-            vec![parse_standard_weekday(base)?]
-        };
-        for value in values.into_iter().step_by(step) {
-            weekdays.insert(if value == 0 || value == 7 {
-                1
-            } else {
-                value + 1
-            });
-        }
-    }
-    Ok(weekdays
-        .into_iter()
-        .map(|weekday| weekday.to_string())
-        .collect::<Vec<_>>()
-        .join(","))
-}
-
-fn parse_standard_weekday(value: &str) -> Result<u8, String> {
-    let weekday = value
-        .parse::<u8>()
-        .map_err(|_| format!("invalid cron weekday '{value}'"))?;
-    match weekday {
-        0..=7 => Ok(weekday),
-        _ => Err(format!("invalid cron weekday '{value}'")),
-    }
-}
-
-/// The first fire strictly after `anchor`. Inside a repeated (fall-back)
-/// hour the local iterator maps an ambiguous wall time to its earlier
-/// instant, which can already be behind `anchor`; that slot fired, so it is
-/// skipped rather than returned as a fire in the past. A wall time therefore
-/// fires once per day, on its first instant.
+/// A schedule already running before a fall-back keeps its first pass.
+/// A schedule armed during the second pass can still use its remaining slots.
 fn next_fire_after(
     schedule: &Schedule,
     timezone: Option<Tz>,
     anchor: DateTime<Utc>,
+    armed_at: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     match timezone {
-        Some(timezone) => schedule
-            .after(&anchor.with_timezone(&timezone))
-            .map(|next| next.with_timezone(&Utc))
-            .find(|next| *next > anchor),
-        None => schedule
-            .after(&anchor.with_timezone(&Local))
-            .map(|next| next.with_timezone(&Utc))
-            .find(|next| *next > anchor),
+        Some(zone) => next_in_zone(schedule, &zone, anchor, armed_at),
+        None => next_in_zone(schedule, &Local, anchor, armed_at),
     }
+}
+
+fn next_in_zone<Z: TimeZone>(
+    schedule: &Schedule,
+    zone: &Z,
+    anchor: DateTime<Utc>,
+    armed_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    // Iterate local fields on a monotonic calendar. A zoned iterator adds
+    // one real second first, which rewinds its search at 01:59:59.
+    let wall = anchor
+        .with_timezone(zone)
+        .naive_local()
+        .max(armed_at.with_timezone(zone).naive_local());
+    schedule.after(&wall.and_utc()).find_map(|candidate| {
+        let next = match zone.from_local_datetime(&candidate.naive_utc()) {
+            LocalResult::None => return None,
+            LocalResult::Single(next) => next,
+            LocalResult::Ambiguous(first, second) => {
+                if first < armed_at {
+                    second
+                } else {
+                    first
+                }
+            }
+        };
+        (next > anchor).then(|| next.with_timezone(&Utc))
+    })
 }
 
 impl Alarm for CronEntry {
@@ -214,7 +188,13 @@ struct CronDueAdapter {
 }
 
 impl DueEmitter<CronEntry> for CronDueAdapter {
-    fn emit(&self, _id: &str, mut entry: CronEntry, fired_at: DateTime<Utc>) -> Option<CronEntry> {
+    fn emit(
+        &self,
+        _id: &str,
+        _generation: u64,
+        mut entry: CronEntry,
+        fired_at: DateTime<Utc>,
+    ) -> Option<CronEntry> {
         // The occurrence is the slot the schedule named, not the moment this
         // loop got to it. A host that slept through the slot and fires it on
         // wake must report the same instant as one that fired on time, or the
@@ -289,6 +269,9 @@ impl CronDaemon {
             next_fire_at: None,
         };
         entry.recompute(now);
+        if entry.next_fire_at.is_none() {
+            return Err(format!("invalid cron '{cron_expr}': no future occurrence"));
+        }
         self.core.upsert(runtime_key, entry);
         Ok(())
     }
@@ -391,7 +374,7 @@ mod tests {
                 let expected = case["next"].as_array().unwrap();
                 assert_eq!(expected.len(), 3);
                 for expected in expected {
-                    let next = next_fire_after(&schedule, Some(timezone), anchor).unwrap();
+                    let next = next_fire_after(&schedule, Some(timezone), anchor, anchor).unwrap();
                     assert_eq!(
                         next,
                         DateTime::parse_from_rfc3339(expected.as_str().unwrap())
@@ -432,7 +415,7 @@ mod tests {
             );
             if let Ok(schedule) = parsed {
                 let timezone = contract.timezone.parse().unwrap();
-                let next = next_fire_after(&schedule, Some(timezone), anchor).unwrap();
+                let next = next_fire_after(&schedule, Some(timezone), anchor, anchor).unwrap();
                 let expected = DateTime::parse_from_rfc3339(
                     test_case
                         .next_utc
@@ -447,6 +430,32 @@ mod tests {
                     test_case.expression
                 );
             }
+        }
+    }
+
+    #[test]
+    fn late_wake_across_a_repeated_hour_preserves_the_original_pass() {
+        let at = |time: &str| {
+            format!("2026-11-01T{time}Z")
+                .parse::<DateTime<Utc>>()
+                .unwrap()
+        };
+        for (slot, expected) in [
+            ("05:15:00", "07:00:00"),
+            ("05:45:00", "07:00:00"),
+            ("06:15:00", "06:45:00"),
+        ] {
+            let mut entry = CronEntry {
+                trigger_id: "trg".into(),
+                workflow_id: "wf".into(),
+                schedule: parse_workflow_schedule("*/15 * * * *").unwrap(),
+                timezone: Some(chrono_tz::America::New_York),
+                enabled: true,
+                binding: None,
+                next_fire_at: Some(at(slot)),
+            };
+            entry.recompute(at("06:31:00"));
+            assert_eq!(entry.next_fire_at, Some(at(expected)), "{slot}");
         }
     }
 
@@ -472,7 +481,7 @@ mod tests {
             let adapter = CronDueAdapter {
                 inner: Arc::new(recorder.clone()),
             };
-            let rearmed = adapter.emit("wf::trg", entry(), fired_at).unwrap();
+            let rearmed = adapter.emit("wf::trg", 0, entry(), fired_at).unwrap();
             assert!(rearmed.next_fire_at.unwrap() > fired_at);
             let event = recorder.fired.lock()[0].clone();
             assert_eq!(event.payload["firedAt"], fired_at.timestamp_millis());
@@ -506,7 +515,7 @@ mod tests {
                 .unwrap()
                 .with_timezone(&Utc);
             for expected in test_case.next_utc {
-                let next = next_fire_after(&schedule, Some(timezone), anchor).unwrap();
+                let next = next_fire_after(&schedule, Some(timezone), anchor, anchor).unwrap();
                 let expected = DateTime::parse_from_rfc3339(&expected)
                     .unwrap()
                     .with_timezone(&Utc);
@@ -531,6 +540,33 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("invalid cron"));
         assert_eq!(daemon.entry_count(), 0);
+    }
+
+    #[test]
+    fn refuses_an_impossible_calendar_without_arming_it() {
+        let (daemon, _) = daemon_with_recorder();
+        assert!(daemon
+            .upsert(
+                "cron".into(),
+                "wf".into(),
+                "0 0 31 2 *",
+                Some("UTC"),
+                true,
+                None
+            )
+            .is_err());
+        assert_eq!(daemon.entry_count(), 0);
+        daemon
+            .upsert(
+                "cron".into(),
+                "wf".into(),
+                "0 0 29 2 *",
+                Some("UTC"),
+                true,
+                None,
+            )
+            .unwrap();
+        assert!(daemon.next_fire_at().is_some());
     }
 
     #[test]
@@ -680,7 +716,9 @@ mod tests {
             next_fire_at: Some(slot),
         };
 
-        let rearmed = adapter.emit("wf_late\0trg_late", entry, fired_at).unwrap();
+        let rearmed = adapter
+            .emit("wf_late\0trg_late", 0, entry, fired_at)
+            .unwrap();
         let expected_next = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc);

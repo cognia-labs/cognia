@@ -63,11 +63,13 @@ impl DueEmitter<DateTime<Utc>> for SchedulerDueAdapter {
     fn emit(
         &self,
         id: &str,
+        generation: u64,
         armed_for: DateTime<Utc>,
         fired_at: DateTime<Utc>,
     ) -> Option<DateTime<Utc>> {
         self.inner.emit(TaskDueEvent {
             task_id: id.to_string(),
+            generation,
             fired_at_ms: fired_at.timestamp_millis(),
             scheduled_for_ms: armed_for.timestamp_millis(),
         });
@@ -92,14 +94,14 @@ impl AlarmDaemon {
     /// Arm (or re-arm) a task to fire at `fire_at_ms` (epoch ms). Re-arming an
     /// existing id replaces its fire time. A timestamp in the past fires on the
     /// next loop tick (immediately).
-    pub fn arm(&self, task_id: String, fire_at_ms: i64) {
-        let fire_at = DateTime::<Utc>::from_timestamp_millis(fire_at_ms).unwrap_or_else(Utc::now);
-        self.core.upsert(task_id, fire_at);
+    pub fn arm(&self, task_id: String, fire_at_ms: i64) -> Option<u64> {
+        let fire_at = DateTime::<Utc>::from_timestamp_millis(fire_at_ms)?;
+        Some(self.core.upsert(task_id, fire_at))
     }
 
     /// Cancel a previously-armed task. No-op for unknown ids.
-    pub fn disarm(&self, task_id: &str) {
-        self.core.remove(task_id);
+    pub fn disarm(&self, task_id: &str, generation: u64) {
+        self.core.remove_generation(task_id, generation);
     }
 
     #[allow(dead_code)]
@@ -146,20 +148,40 @@ mod tests {
     fn arm_inserts_and_rearm_replaces() {
         let (daemon, _) = daemon_with_recorder();
         let future = (Utc::now() + chrono::Duration::hours(1)).timestamp_millis();
-        daemon.arm("task_1".into(), future);
-        daemon.arm("task_1".into(), future + 1000);
+        daemon.arm("task_1".into(), future).unwrap();
+        daemon.arm("task_1".into(), future + 1000).unwrap();
+        assert!(daemon.arm("task_1".into(), i64::MAX).is_none());
+        assert_eq!(
+            daemon.next_fire_at().unwrap().timestamp_millis(),
+            future + 1000
+        );
         assert_eq!(daemon.entry_count(), 1);
+    }
+
+    #[test]
+    fn delayed_stop_does_not_cancel_a_replacement_even_at_the_same_time() {
+        let (daemon, _) = daemon_with_recorder();
+        let future = (Utc::now() + chrono::Duration::hours(1)).timestamp_millis();
+        for replacement in [future, future + 1_000] {
+            let old = daemon.arm("task".into(), future).unwrap();
+            daemon.arm("task".into(), replacement).unwrap();
+            daemon.disarm("task", old);
+            assert_eq!(
+                daemon.next_fire_at().unwrap().timestamp_millis(),
+                replacement
+            );
+        }
     }
 
     #[test]
     fn disarm_drops_an_entry() {
         let (daemon, _) = daemon_with_recorder();
         let future = (Utc::now() + chrono::Duration::hours(1)).timestamp_millis();
-        daemon.arm("task_1".into(), future);
-        daemon.disarm("task_1");
+        let generation = daemon.arm("task_1".into(), future).unwrap();
+        daemon.disarm("task_1", generation);
         assert_eq!(daemon.entry_count(), 0);
         // Disarming an unknown id is a no-op.
-        daemon.disarm("nope");
+        daemon.disarm("nope", generation);
     }
 
     #[test]
@@ -167,8 +189,8 @@ mod tests {
         let (daemon, _) = daemon_with_recorder();
         let soon = (Utc::now() + chrono::Duration::seconds(30)).timestamp_millis();
         let later = (Utc::now() + chrono::Duration::hours(2)).timestamp_millis();
-        daemon.arm("late".into(), later);
-        daemon.arm("soon".into(), soon);
+        daemon.arm("late".into(), later).unwrap();
+        daemon.arm("soon".into(), soon).unwrap();
         let next = daemon.next_fire_at().expect("expected a future fire");
         assert!((next.timestamp_millis() - soon).abs() < 1000);
     }
@@ -178,7 +200,7 @@ mod tests {
         let (daemon, recorder) = daemon_with_recorder();
         // Arm in the past — should fire on the first tick.
         let past = (Utc::now() - chrono::Duration::seconds(1)).timestamp_millis();
-        daemon.arm("task_1".into(), past);
+        let generation = daemon.arm("task_1".into(), past).unwrap();
 
         // Drive the loop briefly. `timeout` drops the run_loop future when it
         // elapses, so there is NO detached task to block runtime shutdown
@@ -191,6 +213,10 @@ mod tests {
         assert_eq!(fired[0].task_id, "task_1");
         // Fired late, it still reports the instant it was armed for.
         assert_eq!(fired[0].scheduled_for_ms, past);
+        assert_eq!(
+            serde_json::to_value(&fired[0]).unwrap()["generation"],
+            generation
+        );
         assert!(fired[0].fired_at_ms >= past);
         // One-shot: the entry is gone after firing.
         assert_eq!(daemon.entry_count(), 0);
@@ -200,7 +226,7 @@ mod tests {
     async fn run_loop_does_not_fire_future_entries() {
         let (daemon, recorder) = daemon_with_recorder();
         let future = (Utc::now() + chrono::Duration::hours(1)).timestamp_millis();
-        daemon.arm("task_1".into(), future);
+        daemon.arm("task_1".into(), future).unwrap();
 
         let _ = tokio::time::timeout(Duration::from_millis(200), daemon.clone().run_loop()).await;
 

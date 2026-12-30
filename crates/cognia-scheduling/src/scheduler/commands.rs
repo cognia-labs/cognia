@@ -47,10 +47,8 @@ fn scheduler_validate_task_impl(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
-    if input.name.is_empty() {
-        errors.push("Task name is required".to_string());
-    } else if input.name.len() > 255 {
-        errors.push("Task name must be 255 characters or less".to_string());
+    if let Err(message) = crate::scheduler::service::validate_task_name(&input.name) {
+        errors.push(message.into());
     }
 
     match &input.trigger {
@@ -59,7 +57,7 @@ fn scheduler_validate_task_impl(
         {
             errors.push("Cron expression must have exactly 5 fields".to_string());
         }
-        crate::scheduler::SystemTaskTrigger::Interval { seconds } if *seconds < 60 => {
+        crate::scheduler::SystemTaskTrigger::Interval { seconds, .. } if *seconds < 60 => {
             warnings
                 .push("Intervals less than 60 seconds may impact system performance".to_string());
         }
@@ -71,34 +69,23 @@ fn scheduler_validate_task_impl(
         _ => {}
     }
 
-    match &input.action {
-        crate::scheduler::SystemTaskAction::ExecuteScript { language, code, .. } => {
-            if code.is_empty() {
-                errors.push("Script code cannot be empty".to_string());
-            }
-            if language.is_empty() {
-                errors.push("Script language is required".to_string());
-            }
-            warnings.push(
-                "Scripts will be executed with the privileges specified. Review carefully."
-                    .to_string(),
-            );
+    if let Err(error) = input.action.validate_target() {
+        errors.push(error);
+    }
+    if let crate::scheduler::SystemTaskAction::ExecuteScript { language, code, .. } = &input.action
+    {
+        if state.capabilities().check_action(&input.action).is_err() {
+            errors.push(crate::scheduler::types::SCRIPT_UNAVAILABLE.to_string());
         }
-        crate::scheduler::SystemTaskAction::RunCommand { command, .. } => {
-            if command.is_empty() {
-                errors.push("Command cannot be empty".to_string());
-            }
+        if code.is_empty() {
+            errors.push("Script code cannot be empty".to_string());
         }
-        crate::scheduler::SystemTaskAction::LaunchApp { path, .. } => {
-            if path.is_empty() {
-                errors.push("Application path cannot be empty".to_string());
-            }
+        if language.is_empty() {
+            errors.push("Script language is required".to_string());
         }
-        crate::scheduler::SystemTaskAction::OpenUrl { url } => {
-            if let Err(error) = crate::scheduler::validate_open_url(url) {
-                errors.push(error);
-            }
-        }
+        warnings.push(
+            "Scripts will be executed with the privileges specified. Review carefully.".to_string(),
+        );
     }
 
     let temp_task = crate::scheduler::SystemTask {
@@ -117,6 +104,9 @@ fn scheduler_validate_task_impl(
         next_run_at: None,
         last_result: None,
         metadata_state: crate::scheduler::TaskMetadataState::Full,
+        registration_revision: None,
+        registration_identity: None,
+        native_definition: None,
     };
 
     let risk_level = temp_task.calculate_risk_level();
@@ -149,28 +139,32 @@ fn scheduler_validate_task_impl(
 /// Get scheduler capabilities for the current platform
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
-pub fn scheduler_get_capabilities(state: State<'_, SchedulerState>) -> SchedulerCapabilities {
-    state.capabilities()
+pub async fn scheduler_get_capabilities(
+    state: State<'_, SchedulerState>,
+) -> Result<SchedulerCapabilities, CommandError> {
+    Ok(state.platform().await?.capabilities())
 }
 
 /// Check if the system scheduler is available
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
-pub fn scheduler_is_available(state: State<'_, SchedulerState>) -> bool {
-    state.is_available()
+pub async fn scheduler_is_available(
+    state: State<'_, SchedulerState>,
+) -> Result<bool, CommandError> {
+    Ok(state.platform().await?.is_available())
 }
 
 /// Check if running with elevated privileges
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
-pub fn scheduler_is_elevated(state: State<'_, SchedulerState>) -> bool {
-    state.is_elevated()
+pub async fn scheduler_is_elevated(state: State<'_, SchedulerState>) -> Result<bool, CommandError> {
+    Ok(state.platform().await?.is_elevated())
 }
 
 /// Create a new system task
 ///
 /// If confirmation is required (high-risk operations), returns ConfirmationRequired.
-/// Set `confirmed` to true after user confirmation.
+/// The legacy flag carries no approval. Only the pending request ID can confirm a mutation.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn scheduler_create_task(
@@ -178,10 +172,7 @@ pub async fn scheduler_create_task(
     input: CreateSystemTaskInput,
     confirmed: bool,
 ) -> Result<TaskOperationResponse, CommandError> {
-    debug!(
-        "Creating system task: name={}, confirmed={}",
-        input.name, confirmed
-    );
+    debug!("Creating system task");
 
     match state.create_task_with_confirmation(input, confirmed).await {
         Ok(Ok(task)) => {
@@ -190,12 +181,9 @@ pub async fn scheduler_create_task(
                 task: Box::new(task),
             })
         }
-        Ok(Err(confirmation)) => {
-            debug!("Task creation requires confirmation: {:?}", confirmation);
-            Ok(TaskOperationResponse::ConfirmationRequired {
-                confirmation: Box::new(confirmation),
-            })
-        }
+        Ok(Err(confirmation)) => Ok(TaskOperationResponse::ConfirmationRequired {
+            confirmation: Box::new(confirmation),
+        }),
         Err(e) => {
             error!("Failed to create system task: {}", e);
             Ok(TaskOperationResponse::Error {
@@ -213,25 +201,26 @@ pub async fn scheduler_update_task(
     task_id: SystemTaskId,
     input: CreateSystemTaskInput,
     confirmed: bool,
+    expected_revision: Option<String>,
 ) -> Result<TaskOperationResponse, CommandError> {
     debug!(
         "Updating system task: id={}, confirmed={}",
         task_id, confirmed
     );
 
-    match state.update_task(&task_id, input, confirmed).await {
+    match state
+        .update_task_if_current(&task_id, input, expected_revision.as_deref())
+        .await
+    {
         Ok(Ok(task)) => {
             info!("System task updated successfully: {}", task.id);
             Ok(TaskOperationResponse::Success {
                 task: Box::new(task),
             })
         }
-        Ok(Err(confirmation)) => {
-            debug!("Task update requires confirmation: {:?}", confirmation);
-            Ok(TaskOperationResponse::ConfirmationRequired {
-                confirmation: Box::new(confirmation),
-            })
-        }
+        Ok(Err(confirmation)) => Ok(TaskOperationResponse::ConfirmationRequired {
+            confirmation: Box::new(confirmation),
+        }),
         Err(e) => {
             error!("Failed to update system task: {}", e);
             Ok(TaskOperationResponse::Error {
@@ -247,10 +236,14 @@ pub async fn scheduler_update_task(
 pub async fn scheduler_delete_task(
     state: State<'_, SchedulerState>,
     task_id: SystemTaskId,
+    expected_revision: Option<String>,
 ) -> Result<bool, CommandError> {
     debug!("Deleting system task: {}", task_id);
 
-    match state.delete_task(&task_id).await {
+    match state
+        .delete_task_if_current(&task_id, expected_revision.as_deref())
+        .await
+    {
         Ok(deleted) => {
             if deleted {
                 info!("System task deleted: {}", task_id);
@@ -304,10 +297,14 @@ pub async fn scheduler_list_tasks(
 pub async fn scheduler_enable_task(
     state: State<'_, SchedulerState>,
     task_id: SystemTaskId,
+    expected_revision: Option<String>,
 ) -> Result<bool, CommandError> {
     debug!("Enabling system task: {}", task_id);
 
-    match state.enable_task(&task_id).await {
+    match state
+        .enable_task_if_current(&task_id, expected_revision.as_deref())
+        .await
+    {
         Ok(success) => {
             if success {
                 info!("System task enabled: {}", task_id);
@@ -327,10 +324,14 @@ pub async fn scheduler_enable_task(
 pub async fn scheduler_disable_task(
     state: State<'_, SchedulerState>,
     task_id: SystemTaskId,
+    expected_revision: Option<String>,
 ) -> Result<bool, CommandError> {
     debug!("Disabling system task: {}", task_id);
 
-    match state.disable_task(&task_id).await {
+    match state
+        .disable_task_if_current(&task_id, expected_revision.as_deref())
+        .await
+    {
         Ok(success) => {
             if success {
                 info!("System task disabled: {}", task_id);
@@ -350,10 +351,14 @@ pub async fn scheduler_disable_task(
 pub async fn scheduler_run_task_now(
     state: State<'_, SchedulerState>,
     task_id: SystemTaskId,
+    expected_revision: Option<String>,
 ) -> Result<TaskRunResult, CommandError> {
     debug!("Running system task now: {}", task_id);
 
-    match state.run_task_now(&task_id).await {
+    match state
+        .run_task_now_if_current(&task_id, expected_revision.as_deref())
+        .await
+    {
         Ok(result) => {
             info!(
                 "System task run completed: id={}, success={}",
@@ -410,12 +415,12 @@ pub async fn scheduler_confirm_task(
     task_id: Option<SystemTaskId>,
 ) -> Result<Option<SystemTask>, CommandError> {
     let id = resolve_confirmation_target_id(confirmation_id, task_id)?;
-    debug!("Confirming pending task operation: {}", id);
+    debug!("Confirming pending task operation");
 
     match state.confirm_task(&id).await {
         Ok(task) => {
             if task.is_some() {
-                info!("Task operation confirmed: {}", id);
+                info!("Task operation confirmed");
             }
             Ok(task)
         }
@@ -429,39 +434,42 @@ pub async fn scheduler_confirm_task(
 /// Validate a system task input without creating it
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
-pub fn scheduler_validate_task(
+pub async fn scheduler_validate_task(
     state: State<'_, SchedulerState>,
     input: CreateSystemTaskInput,
 ) -> Result<ValidationResult, CommandError> {
+    state.platform().await?;
     Ok(scheduler_validate_task_impl(&state, input))
 }
 
-fn scheduler_arm_task_impl(state: &SchedulerState, input: ArmTaskInput) {
-    match state.alarm() {
-        Some(daemon) => daemon.arm(input.task_id, input.fire_at_ms),
-        None => debug!("scheduler_arm_task: alarm daemon not installed; ignoring"),
-    }
+fn scheduler_arm_task_impl(
+    state: &SchedulerState,
+    input: ArmTaskInput,
+) -> Result<u64, CommandError> {
+    state
+        .alarm()
+        .ok_or_else(|| CommandError::new("unavailable", "Alarm daemon is not installed"))?
+        .arm(input.task_id, input.fire_at_ms)
+        .ok_or_else(|| CommandError::new("invalid_config", "Invalid alarm time"))
 }
 
-fn scheduler_disarm_task_impl(state: &SchedulerState, task_id: &str) {
+fn scheduler_disarm_task_impl(state: &SchedulerState, task_id: &str, generation: u64) {
     if let Some(daemon) = state.alarm() {
-        daemon.disarm(task_id);
+        daemon.disarm(task_id, generation);
     }
 }
 
 /// Arm a task in the in-process alarm daemon to fire at an absolute instant.
 /// The TS scheduler (`lib/scheduler/timing/rust-daemon-driver.ts`) calls this
 /// whenever it (re)schedules a task; the daemon emits `scheduler:task-due` when
-/// the instant elapses. No-op when the alarm daemon is not installed (e.g. the
-/// data dir was unavailable at boot) so the renderer never hard-fails.
+/// the instant elapses. The generation identifies this exact registration.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub fn scheduler_arm_task(
     state: State<'_, SchedulerState>,
     input: ArmTaskInput,
-) -> Result<(), CommandError> {
-    scheduler_arm_task_impl(&state, input);
-    Ok(())
+) -> Result<u64, CommandError> {
+    scheduler_arm_task_impl(&state, input)
 }
 
 /// Cancel a previously-armed task in the alarm daemon. No-op for unknown ids
@@ -471,8 +479,9 @@ pub fn scheduler_arm_task(
 pub fn scheduler_disarm_task(
     state: State<'_, SchedulerState>,
     task_id: String,
+    generation: u64,
 ) -> Result<(), CommandError> {
-    scheduler_disarm_task_impl(&state, &task_id);
+    scheduler_disarm_task_impl(&state, &task_id, generation);
     Ok(())
 }
 
@@ -508,9 +517,13 @@ mod tests {
 
     fn interval_command_input(name: &str, seconds: u64) -> CreateSystemTaskInput {
         CreateSystemTaskInput {
+            enabled: None,
             name: name.to_string(),
             description: Some("desc".to_string()),
-            trigger: SystemTaskTrigger::Interval { seconds },
+            trigger: SystemTaskTrigger::Interval {
+                seconds,
+                start_at: None,
+            },
             action: SystemTaskAction::RunCommand {
                 command: "echo".to_string(),
                 args: vec!["ok".to_string()],
@@ -531,31 +544,32 @@ mod tests {
         state.install_alarm_no_spawn(std::sync::Arc::new(RecordingEmitter::default()));
 
         let fire_at = (Utc::now() + Duration::hours(1)).timestamp_millis();
-        scheduler_arm_task_impl(
+        let generation = scheduler_arm_task_impl(
             &state,
             ArmTaskInput {
                 task_id: "task_1".to_string(),
                 fire_at_ms: fire_at,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(state.alarm().map(|d| d.entry_count()), Some(1));
 
-        scheduler_disarm_task_impl(&state, "task_1");
+        scheduler_disarm_task_impl(&state, "task_1", generation);
         assert_eq!(state.alarm().map(|d| d.entry_count()), Some(0));
     }
 
     #[test]
-    fn arm_is_a_no_op_without_an_installed_daemon() {
+    fn arm_reports_an_unavailable_daemon() {
         let state = SchedulerState::default();
-        // No panic / error when the daemon was never installed (web mode).
-        scheduler_arm_task_impl(
+        assert!(scheduler_arm_task_impl(
             &state,
             ArmTaskInput {
                 task_id: "task_1".to_string(),
                 fire_at_ms: 0,
             },
-        );
-        scheduler_disarm_task_impl(&state, "task_1");
+        )
+        .is_err());
+        scheduler_disarm_task_impl(&state, "task_1", 0);
         assert!(state.alarm().is_none());
     }
 
@@ -578,11 +592,25 @@ mod tests {
     }
 
     #[test]
+    fn t090_name_limit_counts_characters_instead_of_encoded_bytes() {
+        let state = SchedulerState::default();
+        for name in ["日".repeat(255), "📆".repeat(255)] {
+            let result = scheduler_validate_task_impl(&state, interval_command_input(&name, 120));
+            assert!(result.valid, "{:?}", result.errors);
+        }
+        for name in [" ".into(), "日".repeat(256)] {
+            let result = scheduler_validate_task_impl(&state, interval_command_input(&name, 120));
+            assert!(!result.valid);
+        }
+    }
+
+    #[test]
     fn scheduler_validate_task_impl_reports_empty_name_and_command_errors() {
         let state = SchedulerState::default();
         let result = scheduler_validate_task_impl(
             &state,
             CreateSystemTaskInput {
+                enabled: None,
                 name: String::new(),
                 description: None,
                 trigger: SystemTaskTrigger::Cron {
@@ -612,12 +640,30 @@ mod tests {
     }
 
     #[test]
+    fn t090_blank_application_path_is_invalid_in_preview() {
+        let mut input = super::super::tests::interval_command_input("launch");
+        input.action = SystemTaskAction::LaunchApp {
+            path: "   ".into(),
+            args: vec![],
+        };
+        let validation = scheduler_validate_task_impl(&SchedulerState::default(), input);
+        assert!(!validation.valid);
+        assert!(validation
+            .errors
+            .contains(&"Application path cannot be empty".into()));
+    }
+
+    #[test]
     fn scheduler_validate_task_impl_surfaces_open_url_validation_errors() {
         let state = SchedulerState::default();
         let input = |url: &str| CreateSystemTaskInput {
+            enabled: None,
             name: "wake".to_string(),
             description: None,
-            trigger: SystemTaskTrigger::Interval { seconds: 3600 },
+            trigger: SystemTaskTrigger::Interval {
+                seconds: 3600,
+                start_at: None,
+            },
             action: SystemTaskAction::OpenUrl {
                 url: url.to_string(),
             },
@@ -640,9 +686,13 @@ mod tests {
         let result = scheduler_validate_task_impl(
             &state,
             CreateSystemTaskInput {
+                enabled: None,
                 name: "script-task".to_string(),
                 description: Some("script".to_string()),
-                trigger: SystemTaskTrigger::Interval { seconds: 30 },
+                trigger: SystemTaskTrigger::Interval {
+                    seconds: 30,
+                    start_at: None,
+                },
                 action: SystemTaskAction::ExecuteScript {
                     language: "python".to_string(),
                     code: "print('ok')".to_string(),
@@ -658,6 +708,11 @@ mod tests {
             },
         );
 
+        assert!(!result.valid);
+        assert!(result
+            .errors
+            .iter()
+            .any(|message| message == "Native script actions require an app script task"));
         assert!(result.requires_admin);
         assert_eq!(result.risk_level, crate::scheduler::RiskLevel::Critical);
         assert!(result

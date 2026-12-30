@@ -24,6 +24,7 @@ pub struct ArmTaskInput {
 #[serde(rename_all = "camelCase")]
 pub struct TaskDueEvent {
     pub task_id: String,
+    pub generation: u64,
     /// When the loop got to it.
     pub fired_at_ms: i64,
     /// The instant the task was armed for. This is the occurrence: a host
@@ -62,6 +63,16 @@ pub enum SystemTaskStatus {
     Unknown,
 }
 
+impl SystemTaskStatus {
+    pub(super) fn from_enabled(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 /// Completeness of scheduler metadata for a task
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -98,7 +109,11 @@ pub enum SystemTaskTrigger {
         timezone: Option<String>,
     },
     /// Fixed interval in seconds
-    Interval { seconds: u64 },
+    Interval {
+        seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
     /// One-time execution at specific time
     Once {
         /// ISO 8601 datetime string
@@ -153,6 +168,21 @@ impl SystemTriggerKind {
 }
 
 impl SystemTaskTrigger {
+    pub(super) fn preserve_interval_start(&mut self, previous: &Self) {
+        if let (
+            Self::Interval { seconds, start_at },
+            Self::Interval {
+                seconds: old_seconds,
+                start_at: previous,
+            },
+        ) = (self, previous)
+        {
+            if seconds == old_seconds && start_at.is_none() {
+                *start_at = *previous;
+            }
+        }
+    }
+
     pub const fn kind(&self) -> SystemTriggerKind {
         match self {
             Self::Cron { .. } => SystemTriggerKind::Cron,
@@ -300,7 +330,10 @@ mod trigger_kind_tests {
                 expression: "0 9 * * *".to_string(),
                 timezone: None,
             },
-            SystemTaskTrigger::Interval { seconds: 60 },
+            SystemTaskTrigger::Interval {
+                seconds: 60,
+                start_at: None,
+            },
             SystemTaskTrigger::Once {
                 run_at: "2026-07-16T00:00:00Z".to_string(),
             },
@@ -360,6 +393,14 @@ pub struct SystemTask {
     /// Whether metadata is complete for editing
     #[serde(default)]
     pub metadata_state: TaskMetadataState,
+    /// Opaque precondition for operations on the registration shown to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_revision: Option<String>,
+    /// Opaque identity of the native definition, independent of enablement and metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_identity: Option<String>,
+    #[serde(skip)]
+    pub(super) native_definition: Option<[u8; 32]>,
 }
 
 /// Result of a task execution
@@ -384,6 +425,8 @@ pub struct TaskRunResult {
 pub struct CreateSystemTaskInput {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub trigger: SystemTaskTrigger,
     pub action: SystemTaskAction,
@@ -394,7 +437,7 @@ pub struct CreateSystemTaskInput {
 }
 
 /// Confirmation request for sensitive operations
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TaskConfirmationRequest {
     pub confirmation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -408,6 +451,16 @@ pub struct TaskConfirmationRequest {
     pub details: TaskConfirmationDetails,
     pub created_at: String,
     pub expires_at: String,
+}
+
+impl std::fmt::Debug for TaskConfirmationRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaskConfirmationRequest")
+            .field("operation", &self.operation)
+            .field("risk_level", &self.risk_level)
+            .field("requires_admin", &self.requires_admin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Type of operation requiring confirmation
@@ -425,6 +478,8 @@ pub enum TaskOperation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskConfirmationDetails {
     pub task_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promoted_app_task_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -510,10 +565,10 @@ pub struct SchedulerCapabilities {
     pub max_tasks: u32,
 }
 
-/// The action kinds every real backend (launchd / schtasks / systemd) translates.
+/// Action kinds understood by the wire format, including older OS definitions.
 pub const ALL_ACTION_KINDS: &[&str] = &["execute_script", "run_command", "launch_app", "open_url"];
 
-/// Owned copy of `ALL_ACTION_KINDS` for capability reports.
+/// All wire action kinds. Use `native_action_kinds` for OS capability reports.
 pub fn all_action_kinds() -> Vec<String> {
     ALL_ACTION_KINDS
         .iter()
@@ -521,55 +576,87 @@ pub fn all_action_kinds() -> Vec<String> {
         .collect()
 }
 
+pub(super) const SCRIPT_UNAVAILABLE: &str = "Native script actions require an app script task";
+
+pub(super) fn native_action_kinds() -> Vec<String> {
+    ALL_ACTION_KINDS
+        .iter()
+        .filter(|kind| **kind != "execute_script")
+        .map(|kind| kind.to_string())
+        .collect()
+}
+
+impl SystemTaskAction {
+    pub(super) fn validate_target(&self) -> std::result::Result<(), String> {
+        match self {
+            Self::RunCommand { command, .. } if command.trim().is_empty() => {
+                Err("Command cannot be empty".into())
+            }
+            Self::LaunchApp { path, .. } if path.trim().is_empty() => {
+                Err("Application path cannot be empty".into())
+            }
+            Self::OpenUrl { url } => validate_open_url(url),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl SchedulerCapabilities {
+    pub(super) fn check_action(&self, action: &SystemTaskAction) -> super::Result<()> {
+        action
+            .validate_target()
+            .map_err(super::SchedulerError::InvalidConfig)?;
+        if matches!(action, SystemTaskAction::ExecuteScript { .. })
+            && !self
+                .supported_actions
+                .iter()
+                .any(|kind| kind == "execute_script")
+        {
+            return Err(super::SchedulerError::NotAvailable(
+                SCRIPT_UNAVAILABLE.into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl SystemTask {
     /// Generate a unique task ID
     pub fn generate_id() -> SystemTaskId {
-        format!(
-            "cognia-task-{}",
-            uuid::Uuid::new_v4()
-                .to_string()
-                .split('-')
-                .next()
-                .unwrap_or("0000")
-        )
+        format!("cognia-task-{}", uuid::Uuid::new_v4().simple())
     }
 
-    /// Check if this task requires administrator privileges
-    pub fn check_requires_admin(&self) -> bool {
-        // Admin required if:
-        // 1. Run level is Administrator
-        // 2. OnBoot trigger (requires system access)
-        // 3. Command accesses system paths
-        if self.run_level == RunLevel::Administrator {
-            return true;
-        }
-
-        if matches!(self.trigger, SystemTaskTrigger::OnBoot { .. }) {
-            return true;
-        }
-
+    fn executable_path(&self) -> Option<&str> {
         match &self.action {
-            SystemTaskAction::RunCommand { command, .. } => Self::is_privileged_path(command),
-            SystemTaskAction::LaunchApp { path, .. } => Self::is_privileged_path(path),
-            // Opening a URL through the OS handler never needs elevation.
-            SystemTaskAction::OpenUrl { .. } => false,
-            SystemTaskAction::ExecuteScript { use_sandbox, .. } => {
-                // Scripts without sandbox need more scrutiny
-                !use_sandbox
-            }
+            SystemTaskAction::RunCommand { command, .. } => Some(command),
+            SystemTaskAction::LaunchApp { path, .. } => Some(path),
+            _ => None,
         }
+    }
+
+    pub fn check_requires_admin(&self) -> bool {
+        self.run_level == RunLevel::Administrator
     }
 
     /// Calculate risk level for this task
     pub fn calculate_risk_level(&self) -> RiskLevel {
-        let requires_admin = self.check_requires_admin();
+        let sensitive = self.check_requires_admin()
+            || matches!(self.trigger, SystemTaskTrigger::OnBoot { .. })
+            || self.executable_path().is_some_and(Self::is_privileged_path)
+            || matches!(
+                self.action,
+                SystemTaskAction::ExecuteScript {
+                    use_sandbox: false,
+                    ..
+                }
+            );
         let is_script = matches!(self.action, SystemTaskAction::ExecuteScript { .. });
         let is_system_trigger = matches!(
             self.trigger,
             SystemTaskTrigger::OnBoot { .. } | SystemTaskTrigger::OnLogon { .. }
         );
 
-        match (requires_admin, is_script, is_system_trigger) {
+        match (sensitive, is_script, is_system_trigger) {
             (true, true, _) => RiskLevel::Critical,
             (true, false, true) => RiskLevel::Critical,
             (true, false, false) => RiskLevel::High,
@@ -579,21 +666,21 @@ impl SystemTask {
         }
     }
 
-    /// Check if a path requires elevated privileges
     fn is_privileged_path(path: &str) -> bool {
         let path = normalize_privileged_path(path);
-        let windows_roots = [
+        [
             "c:/windows",
             "c:/program files",
             "c:/program files (x86)",
             "c:/programdata",
-        ];
-        let unix_roots = ["/etc", "/usr", "/var", "/opt", "/root"];
-
-        windows_roots
-            .iter()
-            .chain(unix_roots.iter())
-            .any(|root| path_has_root(&path, root))
+            "/etc",
+            "/usr",
+            "/var",
+            "/opt",
+            "/root",
+        ]
+        .iter()
+        .any(|root| path_has_root(&path, root))
     }
 
     /// Generate warnings for confirmation dialog
@@ -631,10 +718,8 @@ impl SystemTask {
             }
         }
 
-        if let SystemTaskAction::RunCommand { command, .. } = &self.action {
-            if Self::is_privileged_path(command) {
-                warnings.push("命令涉及系统目录 / Command involves system directories".to_string());
-            }
+        if self.executable_path().is_some_and(Self::is_privileged_path) {
+            warnings.push("命令涉及系统目录 / Command involves system directories".to_string());
         }
 
         warnings
@@ -689,12 +774,28 @@ mod tests {
     }
 
     #[test]
+    fn t090_validation_requires_an_executable_without_normalizing_its_path() {
+        let action = |path: &str| SystemTaskAction::LaunchApp {
+            path: path.to_owned(),
+            args: vec![],
+        };
+        assert!(action(" \t ").validate_target().is_err());
+        let raw = " /Applications/Example App ";
+        let valid = action(raw);
+        assert!(valid.validate_target().is_ok());
+        assert!(matches!(valid,SystemTaskAction::LaunchApp{path,..} if path==raw));
+    }
+
+    #[test]
     fn open_url_action_never_requires_admin_and_serializes_as_open_url() {
         let task = SystemTask {
             id: "t".to_string(),
             name: "T".to_string(),
             description: None,
-            trigger: SystemTaskTrigger::Interval { seconds: 60 },
+            trigger: SystemTaskTrigger::Interval {
+                seconds: 60,
+                start_at: None,
+            },
             action: SystemTaskAction::OpenUrl {
                 url: "cognia://scheduler/task/1?run=tok".to_string(),
             },
@@ -708,6 +809,9 @@ mod tests {
             next_run_at: None,
             last_result: None,
             metadata_state: TaskMetadataState::Full,
+            registration_revision: None,
+            registration_identity: None,
+            native_definition: None,
         };
         assert!(!task.check_requires_admin());
         let json = serde_json::to_value(&task.action).unwrap();
@@ -726,7 +830,10 @@ mod tests {
             id: "task".to_string(),
             name: "Task".to_string(),
             description: None,
-            trigger: SystemTaskTrigger::Interval { seconds: 60 },
+            trigger: SystemTaskTrigger::Interval {
+                seconds: 60,
+                start_at: None,
+            },
             action: SystemTaskAction::RunCommand {
                 command: command.to_string(),
                 args: vec![],
@@ -743,6 +850,9 @@ mod tests {
             next_run_at: None,
             last_result: None,
             metadata_state: TaskMetadataState::Full,
+            registration_revision: None,
+            registration_identity: None,
+            native_definition: None,
         }
     }
 
@@ -760,14 +870,23 @@ mod tests {
     }
 
     #[test]
-    fn command_tasks_under_windows_system_dir_require_admin_and_high_risk() {
-        let task = command_task("C:/Windows/System32/schtasks.exe");
-
-        assert!(task.check_requires_admin());
-        assert_eq!(task.calculate_risk_level(), RiskLevel::High);
-        assert!(task
-            .generate_warnings()
-            .iter()
-            .any(|warning| warning.contains("system directories")));
+    fn installed_commands_require_review_and_only_explicit_admin_requests_need_elevation() {
+        for path in [
+            "C:/Windows/System32/schtasks.exe",
+            r"C:\Program Files\Cognia\helper.exe",
+            r"C:\ProgramData\Cognia\helper.exe",
+            "/usr/bin/printf",
+        ] {
+            let mut task = command_task(path);
+            assert!(!task.check_requires_admin(), "{path}");
+            assert_eq!(task.calculate_risk_level(), RiskLevel::High);
+            assert!(task
+                .generate_warnings()
+                .iter()
+                .any(|warning| warning.contains("system directories")));
+            task.run_level = RunLevel::Administrator;
+            assert!(task.check_requires_admin());
+            assert_eq!(task.calculate_risk_level(), RiskLevel::High);
+        }
     }
 }

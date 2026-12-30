@@ -15,6 +15,8 @@ pub enum SchedulerError {
 
     TaskAlreadyExists(String),
 
+    TaskChanged,
+
     InvalidConfig(String),
 
     PermissionDenied(String),
@@ -55,6 +57,7 @@ impl fmt::Display for SchedulerError {
                 Self::fmt_detail(f, "Scheduler not available on this platform: ", detail)
             }
             Self::TaskNotFound(detail) => Self::fmt_detail(f, "Task not found: ", detail),
+            Self::TaskChanged => f.write_str("system_task_changed"),
             Self::TaskAlreadyExists(detail) => Self::fmt_detail(f, "Task already exists: ", detail),
             Self::InvalidConfig(detail) => {
                 Self::fmt_detail(f, "Invalid task configuration: ", detail)
@@ -187,6 +190,7 @@ impl From<SchedulerError> for cognia_core::command_error::CommandError {
         let (code, retryable) = match &err {
             E::NotAvailable(_) => ("not_available", false),
             E::TaskNotFound(_) => ("task_not_found", false),
+            E::TaskChanged => ("conflict", false),
             E::TaskAlreadyExists(_) => ("task_already_exists", false),
             E::InvalidConfig(_) => ("invalid_config", false),
             E::PermissionDenied(_) => ("permission_denied", false),
@@ -225,6 +229,11 @@ mod command_error_conv_tests {
         let denied = CommandError::from(SchedulerError::PermissionDenied("nope".into()));
         assert_eq!(denied.code, "permission_denied");
         assert!(!denied.retryable);
+
+        let changed = CommandError::from(SchedulerError::TaskChanged);
+        assert_eq!(changed.code, "conflict");
+        assert_eq!(changed.message, "system_task_changed");
+        assert!(!changed.retryable);
 
         let confirm = CommandError::from(SchedulerError::ConfirmationRequired);
         assert_eq!(confirm.code, "confirmation_required");

@@ -38,6 +38,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 uuid = { workspace = true, features = ["v4", "v7"] }
 parking_lot.workspace = true
 once_cell.workspace = true
@@ -64,8 +65,14 @@ base64.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 dirs.workspace = true
 libc.workspace = true
+plist = "1.10"
+tempfile.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+roxmltree = "0.20"
 
 [dev-dependencies]
+roxmltree = "0.20"
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tempfile.workspace = true
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }

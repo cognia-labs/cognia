@@ -70,7 +70,7 @@ impl Alarm for DateTime<Utc> {
 /// cron daemon's multi-shot behavior, after recomputing its next fire);
 /// returning `None` drops it (the plain alarm daemon's one-shot behavior).
 pub trait DueEmitter<T: Alarm>: Send + Sync + 'static {
-    fn emit(&self, id: &str, entry: T, fired_at: DateTime<Utc>) -> Option<T>;
+    fn emit(&self, id: &str, generation: u64, entry: T, fired_at: DateTime<Utc>) -> Option<T>;
 }
 
 /// One heap node: (fire time, generation, id). `Reverse` turns the std
@@ -201,10 +201,19 @@ impl<T: Alarm, E: DueEmitter<T>> AlarmDaemonCore<T, E> {
     /// soonest fire including this entry. Stamps the entry with a fresh
     /// generation so a fire in flight for the previous version won't overwrite
     /// this one.
-    pub fn upsert(&self, id: String, entry: T) {
+    pub fn upsert(&self, id: String, entry: T) -> u64 {
         let generation = self.gen_counter.fetch_add(1, Ordering::Relaxed);
         self.inner.lock().insert(id, generation, entry);
         self.notify.notify_one();
+        generation
+    }
+
+    pub fn remove_generation(&self, id: &str, generation: u64) {
+        let mut timers = self.inner.lock();
+        if matches!(timers.entries.get(id), Some((current, _)) if *current == generation) {
+            timers.entries.remove(id);
+            self.notify.notify_one();
+        }
     }
 
     /// Remove an entry. No-op for unknown ids. Wakes the loop. The entry's heap
@@ -262,7 +271,7 @@ impl<T: Alarm, E: DueEmitter<T>> AlarmDaemonCore<T, E> {
                 // Fire outside the lock — emit posts an IPC event and must not
                 // hold the map lock. A concurrent upsert()/remove() may land
                 // during this window.
-                let reinsert = self.emitter.emit(&id, entry, now);
+                let reinsert = self.emitter.emit(&id, generation, entry, now);
                 // Apply the re-arm (multi-shot) or drop (one-shot) ONLY if no
                 // concurrent mutation landed during emit: a concurrent upsert
                 // bumped the generation and a remove dropped the id, so in
@@ -314,7 +323,13 @@ mod tests {
     }
 
     impl DueEmitter<TestEntry> for RecordingEmitter {
-        fn emit(&self, id: &str, entry: TestEntry, fired_at: DateTime<Utc>) -> Option<TestEntry> {
+        fn emit(
+            &self,
+            id: &str,
+            _generation: u64,
+            entry: TestEntry,
+            fired_at: DateTime<Utc>,
+        ) -> Option<TestEntry> {
             self.fired.lock().push((id.to_string(), fired_at));
             if self.reinsert {
                 Some(entry)
@@ -347,6 +362,18 @@ mod tests {
             TestEntry(Some(future + chrono::Duration::seconds(1))),
         );
         assert_eq!(core.entry_count(), 1);
+    }
+
+    #[test]
+    fn stale_generation_cannot_remove_a_new_entry() {
+        let (core, _) = core_with_recorder(false);
+        let future = Utc::now() + chrono::Duration::hours(1);
+        let old = core.upsert("a".into(), TestEntry(Some(future)));
+        let current = core.upsert("a".into(), TestEntry(Some(future)));
+        core.remove_generation("a", old);
+        assert_eq!(core.next_fire_at(), Some(future));
+        core.remove_generation("a", current);
+        assert_eq!(core.next_fire_at(), None);
     }
 
     #[test]
@@ -427,7 +454,13 @@ mod tests {
     }
 
     impl DueEmitter<TestEntry> for RaceEmitter {
-        fn emit(&self, id: &str, entry: TestEntry, _fired_at: DateTime<Utc>) -> Option<TestEntry> {
+        fn emit(
+            &self,
+            id: &str,
+            _generation: u64,
+            entry: TestEntry,
+            _fired_at: DateTime<Utc>,
+        ) -> Option<TestEntry> {
             *self.fired.lock() += 1;
             if let Some(core) = self.core.lock().clone() {
                 (self.on_fire)(&core, id);

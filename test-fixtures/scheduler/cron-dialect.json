@@ -45,6 +45,14 @@
       "accepted": false
     }
   ],
+  "systemWeekdays": [
+    { "field": "1/2", "days": [0, 1, 3, 5] },
+    { "field": "1,FRI", "days": [1, 5] },
+    { "field": "1-7/2", "days": [0, 1, 3, 5] },
+    { "field": "*/2", "days": [0, 2, 4, 6] },
+    { "field": "Mon-Fri/2", "days": [1, 3, 5] },
+    { "field": "Thu/2,0", "days": [0, 4, 6] }
+  ],
   "timezoneCases": [
     {
       "name": "spring-forward",
