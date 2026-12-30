@@ -21,6 +21,7 @@ jest.mock("./paired-host-packages", () => ({
 
 import { PluginInstallCancelledError } from "./install-cancellation"
 import { PairedHostUpdater } from "./paired-host-updater"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 const COMMIT = "a".repeat(40)
 const NEXT = { owner: "acme", repo: "store", subdir: "plugins/demo" }
@@ -47,6 +48,55 @@ beforeEach(() => {
   mockLookup.mockResolvedValue(answers([{ version: "2.0.0", ref: NEXT }]))
   mockPreview.mockResolvedValue(preview())
   mockInstall.mockResolvedValue({ pluginId: "demo", version: "2.0.0" })
+})
+
+it.each([{ source: "builtin" }, { source: "marketplace", path: "builtin://demo" }])(
+  "never replaces a bundled row from a GitHub metadata URL (%j)",
+  async (installed) => {
+    mockListPlugins.mockResolvedValue([row(installed)])
+    const report = await updater.checkForUpdatesDetailed(["demo"])
+    expect(report.updates).toEqual([])
+    expect(report.uncheckableIds?.has("demo")).toBe(true)
+    await expect(updater.installUpdate("demo", "2.0.0")).resolves.toMatchObject({ success: false })
+    expect(mockInstall).not.toHaveBeenCalled()
+  }
+)
+
+it("does not carry checked releases into a later activation of the same Host", async () => {
+  await updater.checkForUpdates()
+  await runRuntimeTargetTransition(async () => {})
+  await expect(updater.installUpdate("demo", "2.0.0")).resolves.toMatchObject({ success: false })
+  expect(mockInstall).not.toHaveBeenCalled()
+})
+
+it("drops a lookup completed after a route switch", async () => {
+  mockLookup.mockImplementationOnce(async () => {
+    await runRuntimeTargetTransition(async () => {})
+    return answers([{ version: "2.0.0", ref: NEXT }])
+  })
+  await expect(updater.checkForUpdates()).rejects.toBeInstanceOf(PluginInstallCancelledError)
+  await expect(updater.installUpdate("demo", "2.0.0")).resolves.toMatchObject({ success: false })
+  expect(mockInstall).not.toHaveBeenCalled()
+})
+
+it("does not send a preview to a new Host after it downloads", async () => {
+  await updater.checkForUpdates()
+  mockPreview.mockImplementationOnce(async () => {
+    await runRuntimeTargetTransition(async () => {})
+    return preview()
+  })
+  await expect(updater.installUpdate("demo", "2.0.0")).resolves.toMatchObject({
+    success: false,
+    cancelled: true,
+  })
+  expect(mockInstall).not.toHaveBeenCalled()
+})
+
+it("does not use the prior source to update a reinstalled same-id row", async () => {
+  await updater.checkForUpdates()
+  mockListPlugins.mockResolvedValue([row({ sourceUrl: "https://github.com/vendor/replacement" })])
+  await expect(updater.installUpdate("demo", "2.0.0")).resolves.toMatchObject({ success: false })
+  expect(mockInstall).not.toHaveBeenCalled()
 })
 
 it("reads where the Host installed a plugin from its row, and offers the listed version", async () => {

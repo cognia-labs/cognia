@@ -14,6 +14,23 @@ afterEach(() => {
   document.head.querySelectorAll(`style[${PLUGIN_STYLE_ATTRIBUTE}]`).forEach((n) => n.remove())
 })
 
+it("injects bundled CSS without resolving a desktop file loader or host profile", async () => {
+  jest.doMock("@/lib/platform/detect", () => {
+    throw new Error("standalone browser")
+  })
+  try {
+    await jest.isolateModulesAsync(async () => {
+      const { injectPluginStyles: inject } = await import("./plugin-stylesheet")
+      inject("standalone", ".chip { color: red }")
+      expect(
+        document.querySelector('style[data-plugin-styles="standalone"]')?.textContent
+      ).toContain(".chip")
+    })
+  } finally {
+    jest.dontMock("@/lib/platform/detect")
+  }
+})
+
 describe("splitHoistedAtRules", () => {
   it("keeps ordinary style rules scoped", () => {
     const { hoisted, scoped } = splitHoistedAtRules(".a { color: red } .b { color: blue }")

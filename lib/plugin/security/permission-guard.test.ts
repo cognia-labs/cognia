@@ -19,7 +19,7 @@ import {
 } from "./permission-guard"
 import type { PluginPermission as _PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
 import { activatePluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
-import { getPluginConsentBroker } from "./consent-broker"
+import { getPluginConsentBroker, PluginConsentBroker } from "./consent-broker"
 import { __setPluginSecurityPostureForTesting } from "./security-posture"
 
 beforeEach(() => {
@@ -495,6 +495,61 @@ describe("createGuardedAPI", () => {
 
     expect(guarded.fetchData()).toBe("data")
     expect(() => guarded.writeFile()).toThrow(PermissionError)
+  })
+
+  it("withdraws an open confirmation when the operation is cancelled", async () => {
+    guard.registerPlugin("plugin-a", ["clipboard:write"])
+    guard.setTier("plugin-a", "clipboard:write", "confirm")
+    const broker = new PluginConsentBroker({ emit: () => undefined })
+    const request = jest
+      .spyOn(getPluginConsentBroker(), "request")
+      .mockImplementation(broker.request.bind(broker))
+    const controller = new AbortController()
+    const write = jest.fn(async () => undefined)
+    const guarded = createGuardedAPI(
+      "plugin-a",
+      { write },
+      { write: "clipboard:write" },
+      {
+        getSignal: () => controller.signal,
+      }
+    )
+    try {
+      const pending = guarded.write()
+      expect(broker.pendingCount()).toBe(1)
+      controller.abort()
+      const open = broker.pendingCount()
+      broker.rejectAllPending()
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+      expect(open).toBe(0)
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+      broker.rejectAllPending()
+    }
+  })
+
+  it("does not dispatch a cancelled call after the grant mirror finishes", async () => {
+    guard.registerPlugin("plugin-a", ["clipboard:write"])
+    guard.setTier("plugin-a", "clipboard:write", "confirm")
+    const controller = new AbortController()
+    const write = jest.fn(async () => undefined)
+    const request = jest.spyOn(getPluginConsentBroker(), "request").mockResolvedValue(true)
+    const guarded = createGuardedAPI(
+      "plugin-a",
+      { write },
+      { write: "clipboard:write" },
+      {
+        getSignal: () => controller.signal,
+        onConsentGranted: async () => controller.abort(),
+      }
+    )
+    try {
+      await expect(guarded.write()).rejects.toMatchObject({ name: "AbortError" })
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      request.mockRestore()
+    }
   })
 
   it("uses host action context for consent and waits for an async grant mirror", async () => {

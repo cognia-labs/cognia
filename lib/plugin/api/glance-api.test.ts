@@ -160,6 +160,35 @@ describe("createGlanceAPI", () => {
     expect(glancePluginModules.get(pluginEntryId(PLUGIN, "builds"))).toBeNull()
   })
 
+  it("starts the visible timer once a preconfigured manifest module can receive updates", () => {
+    jest.useFakeTimers()
+    const id = pluginEntryId(PLUGIN, "focus")
+    const api = createGlanceAPI({ pluginId: PLUGIN, capabilities: ["glance"] })
+    let timer: ReturnType<typeof setInterval> | undefined
+    const publish = () => api.update("focus", { summary: String(Date.now()) })
+    try {
+      glancePluginModules.setOnScreen("test", [id])
+      api.onVisibilityChange("focus", (visible) => {
+        clearInterval(timer)
+        if (!visible) return
+        publish()
+        timer = setInterval(publish, 15000)
+      })
+      glancePluginModules.register(PLUGIN, { id: "focus", title: "Focus" })
+      expect(recordSilentFailure).not.toHaveBeenCalled()
+      expect(glancePluginModules.dataOf(id)?.data.summary).toBe(String(Date.now()))
+      jest.advanceTimersByTime(15000)
+      expect(glancePluginModules.dataOf(id)?.data.summary).toBe(String(Date.now()))
+      glancePluginModules.setOnScreen("test", null)
+      const last = glancePluginModules.dataOf(id)
+      jest.advanceTimersByTime(15000)
+      expect(glancePluginModules.dataOf(id)).toBe(last)
+    } finally {
+      clearInterval(timer)
+      jest.useRealTimers()
+    }
+  })
+
   it("reports visibility at once and on change, and isolates a throwing handler", () => {
     const api = createGlanceAPI({ pluginId: PLUGIN, capabilities: ["glance"] })
     api.register({ id: "builds", title: "Builds" })

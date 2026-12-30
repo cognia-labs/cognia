@@ -28,7 +28,7 @@ const setPluginEnabledForHostMock = jest.fn(
     queued: false,
   })
 )
-const mockRows: PluginRow[] = [
+const baseRows: PluginRow[] = [
   {
     id: "a",
     name: "A",
@@ -58,15 +58,29 @@ const mockRows: PluginRow[] = [
     updatedAt: 1,
   },
 ]
+let mockRows: PluginRow[]
+const mockRowSubscribers = new Set<() => void>()
+
+function publishRows(rows: PluginRow[]) {
+  mockRows = rows
+  for (const notify of mockRowSubscribers) notify()
+}
 
 jest.mock("@/hooks/plugins/use-cogsets", () => ({
   ...jest.requireActual("@/hooks/plugins/use-cogsets"),
   usePluginCogsetMembership: () => null,
 }))
 
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => mockRows,
-}))
+jest.mock("dexie-react-hooks", () => {
+  const { useSyncExternalStore } = jest.requireActual<typeof import("react")>("react")
+  const subscribe = (notify: () => void) => {
+    mockRowSubscribers.add(notify)
+    return () => {
+      mockRowSubscribers.delete(notify)
+    }
+  }
+  return { useLiveQuery: () => useSyncExternalStore(subscribe, () => mockRows) }
+})
 
 jest.mock("@/lib/db/plugins", () => ({
   listPlugins: jest.fn(() => Promise.resolve(mockRows)),
@@ -125,6 +139,12 @@ jest.mock("@/lib/plugin/lifecycle/updater", () => ({
 import { PluginBatchActionsBar } from "./plugin-batch-actions-bar"
 import { DEFAULT_PLUGIN_FILTERS, usePluginsStore } from "@/stores/plugins"
 import { COMPACT_ABOVE_TAB_BAR_BOTTOM } from "@/lib/shell/compact-shell"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
+import { setActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  activatePluginRuntimeAccount,
+  blockPluginRuntimeAccount,
+} from "@/lib/plugin/security/account-runtime-gate"
 
 beforeEach(() => {
   setPluginEnabledForHostMock.mockClear()
@@ -135,14 +155,10 @@ beforeEach(() => {
   toastError.mockClear()
   toastWarning.mockClear()
   toastMessage.mockClear()
-  mockRows[0].source = "marketplace"
-  mockRows[0].enabled = true
-  mockRows[1].enabled = true
+  mockRows = baseRows.map((row) => ({ ...row, manifest: { ...row.manifest } }))
   checkForUpdatesMock.mockClear()
   installUpdateMock.mockClear()
   installUpdateMock.mockResolvedValue({ success: true, error: undefined })
-  // Reset the update flag mutated by the batch-update tests.
-  mockRows[0].manifest = { id: "a" }
   usePluginsStore.setState({
     activeSection: "library",
     filters: DEFAULT_PLUGIN_FILTERS,
@@ -153,6 +169,176 @@ beforeEach(() => {
 })
 
 describe("PluginBatchActionsBar", () => {
+  it("does not offer a forced update for a bundled row with a leftover badge", () => {
+    mockRows[0].source = "builtin"
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    render(<PluginBatchActionsBar />)
+    expect(screen.queryByRole("button", { name: /updateAll/ })).not.toBeInTheDocument()
+  })
+  it.each(["disable", "update"])(
+    "continues a %s batch when live rows hide a completed item",
+    async (action) => {
+      const ids = ["a", "b", "c"]
+      const updating = action === "update"
+      mockRows = ids.map((id) => ({
+        ...baseRows[0],
+        id,
+        name: id.toUpperCase(),
+        manifest: { id, updateAvailable: true },
+      }))
+      const panel = usePluginsStore.getState()
+      panel.selectAll(ids)
+      panel.setFilters(updating ? { hasUpdate: true } : { statuses: ["enabled"] })
+      const second = Promise.withResolvers<{ ok: true; queued: false; success: true }>()
+      const receipt = { ok: true, queued: false, success: true } as const
+      const dispatch = updating ? installUpdateMock : setPluginEnabledForHostMock
+      dispatch.mockResolvedValueOnce(receipt).mockReturnValueOnce(second.promise)
+      if (updating)
+        checkForUpdatesMock.mockResolvedValueOnce(
+          ids.map((pluginId) => ({ pluginId, latestVersion: "2.0.0" }))
+        )
+      render(<PluginBatchActionsBar />)
+      fireEvent.click(screen.getByRole("button", { name: updating ? "updateAll:3" : "disableAll" }))
+      await waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2))
+      act(() =>
+        publishRows(
+          mockRows.map((row) =>
+            row.id === "a"
+              ? { ...row, enabled: false, manifest: { id: "a", updateAvailable: false } }
+              : row
+          )
+        )
+      )
+      expect([...usePluginsStore.getState().selection]).toEqual(["b", "c"])
+      const busy = screen
+        .getByRole("button", { name: updating ? "updateAll:2" : "disableAll" })
+        .hasAttribute("disabled")
+      await act(async () => second.resolve(receipt))
+      expect(dispatch.mock.calls.map(([id]) => id)).toEqual(ids)
+      expect(busy).toBe(true)
+      expect(updating ? toastMock : toastSuccess).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("skips an unprocessed hidden row and continues with remaining visible rows", async () => {
+    const ids = ["a", "b", "c"]
+    mockRows = ids.map((id) => ({ ...baseRows[0], id, name: id.toUpperCase(), manifest: { id } }))
+    const panel = usePluginsStore.getState()
+    panel.selectAll(ids)
+    panel.setFilters({ statuses: ["enabled"] })
+    const first = Promise.withResolvers<{ ok: true; queued: false }>()
+    setPluginEnabledForHostMock.mockReturnValueOnce(first.promise)
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByText("disableAll"))
+    act(() =>
+      publishRows(mockRows.map((row) => (row.id === "b" ? { ...row, enabled: false } : row)))
+    )
+    await act(async () => first.resolve({ ok: true, queued: false }))
+    expect(setPluginEnabledForHostMock.mock.calls.map(([id]) => id)).toEqual(["a", "c"])
+    expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('"skipped":1'))
+  })
+
+  it("treats an explicit new selection of the same ids as a different batch", async () => {
+    const first = Promise.withResolvers<{ ok: true; queued: false }>()
+    setPluginEnabledForHostMock.mockReturnValueOnce(first.promise)
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByText("disableAll"))
+    act(() => usePluginsStore.getState().selectAll(["a", "b"]))
+    await act(async () => first.resolve({ ok: true, queued: false }))
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("button", { name: "disableAll" })).toBeEnabled()
+    expect(toastSuccess).not.toHaveBeenCalled()
+  })
+  it.each(["switch", "return", "unmount"])(
+    "stops at the pending toggle after %s",
+    async (change) => {
+      setActiveRuntimeTargetContext("acct_batch", "host-a")
+      usePluginsStore.getState().selectAll(["a", "b"])
+      const pending = Promise.withResolvers<{ ok: boolean; queued: boolean }>()
+      setPluginEnabledForHostMock.mockReturnValueOnce(pending.promise)
+      const view = render(<PluginBatchActionsBar />)
+      fireEvent.click(screen.getByText("disableAll"))
+      expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(1)
+      let replacementEnabled = false
+      if (change === "unmount") view.unmount()
+      else {
+        act(() => {
+          setActiveRuntimeTargetContext("acct_batch", "host-b")
+          if (change === "return") setActiveRuntimeTargetContext("acct_batch", "host-a")
+          usePluginsStore.getState().selectAll(["b"])
+        })
+        replacementEnabled = !screen.getByTestId("plugin-batch-toggle").hasAttribute("disabled")
+      }
+      await act(async () => pending.resolve({ ok: true, queued: false }))
+      expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(1)
+      expect(toastSuccess).not.toHaveBeenCalled()
+      if (change !== "unmount") {
+        expect([...usePluginsStore.getState().selection]).toEqual(["b"])
+        expect(replacementEnabled).toBe(true)
+      }
+    }
+  )
+
+  it("drops an update check completed after a Host transition", async () => {
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    const pending = Promise.withResolvers<{ pluginId: string; latestVersion: string }[]>()
+    checkForUpdatesMock.mockReturnValueOnce(pending.promise)
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
+    await waitFor(() => expect(checkForUpdatesMock).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      pending.resolve([{ pluginId: "a", latestVersion: "2.0.0" }])
+    })
+    expect(installUpdateMock).not.toHaveBeenCalled()
+    expect(toastMock).not.toHaveBeenCalled()
+  })
+
+  it("stops before another install when the first outlives its selection", async () => {
+    const updates = mockRows.map(({ id }) => ({ pluginId: id, latestVersion: "2.0.0" }))
+    for (const row of mockRows) row.manifest = { id: row.id, updateAvailable: true }
+    checkForUpdatesMock.mockResolvedValueOnce(updates)
+    const pending = Promise.withResolvers<{ success: boolean }>()
+    installUpdateMock.mockReturnValueOnce(pending.promise)
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:2" }))
+    await waitFor(() => expect(installUpdateMock).toHaveBeenCalled())
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      pending.resolve({ success: true })
+    })
+    expect(installUpdateMock).toHaveBeenCalledTimes(1)
+    expect(toastMock).not.toHaveBeenCalled()
+  })
+
+  it("only installs checked releases for selected updatable rows", async () => {
+    mockRows[0].manifest = { id: "a", updateAvailable: true }
+    checkForUpdatesMock.mockResolvedValueOnce([
+      { pluginId: "b", latestVersion: "2.0.0" },
+      { pluginId: "a", latestVersion: "2.0.0" },
+    ])
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByRole("button", { name: "updateAll:1" }))
+    await waitFor(() => expect(toastMock).toHaveBeenCalled())
+    expect(installUpdateMock.mock.calls).toEqual([["a", "2.0.0"]])
+  })
+  it("stops toggling after the original account is unlocked again", async () => {
+    setActiveRuntimeTargetContext("acct_batch", "host-a")
+    activatePluginRuntimeAccount("acct_batch")
+    usePluginsStore.getState().selectAll(["a", "b"])
+    const pending = Promise.withResolvers<{ ok: boolean; queued: boolean }>()
+    setPluginEnabledForHostMock.mockReturnValueOnce(pending.promise)
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByText("disableAll"))
+    await act(async () => {
+      blockPluginRuntimeAccount()
+      activatePluginRuntimeAccount("acct_batch")
+      pending.resolve({ ok: true, queued: false })
+    })
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(1)
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(usePluginsStore.getState().selection.size).toBe(0)
+  })
   it("counts and names plugins waiting for services separately", async () => {
     mockRows[0].enabled = false
     setPluginEnabledForHostMock.mockResolvedValueOnce({
@@ -208,6 +394,23 @@ describe("PluginBatchActionsBar", () => {
   it("renders the selected count", () => {
     render(<PluginBatchActionsBar />)
     expect(screen.getByText(/selected:2/)).toBeInTheDocument()
+  })
+
+  it("offers disable-all when the selection consists of running or waiting automatic plugins", async () => {
+    for (const row of mockRows) {
+      row.enabled = false
+      row.lifecycle = {
+        intent: "auto",
+        actual: row.id === "a" ? "active" : "waiting",
+        revision: 3,
+        updatedAt: 4,
+      }
+    }
+    render(<PluginBatchActionsBar />)
+    fireEvent.click(screen.getByText("disableAll"))
+    await waitFor(() => expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(2))
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledWith("a", false)
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledWith("b", false)
   })
 
   it("disable-all toggles every selected row, one at a time", async () => {

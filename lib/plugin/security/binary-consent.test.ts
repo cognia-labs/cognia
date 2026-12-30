@@ -46,6 +46,47 @@ afterEach(() => {
 })
 
 describe("confirmBinarySpawn", () => {
+  it("does not store an approval after the originating CLI call was cancelled", async () => {
+    const { hashBinary, recorded } = setup({ granted: true, remember: true })
+    const controller = new AbortController()
+    hashBinary.mockImplementationOnce(async () => {
+      controller.abort()
+      return SHA
+    })
+    await expect(confirmBinarySpawn({ ...INPUT, signal: controller.signal })).resolves.toEqual({
+      granted: false,
+      remember: false,
+    })
+    expect(recorded).toEqual([])
+  })
+
+  it("keeps cancellation in effect as the approval writer loads", async () => {
+    const controller = new AbortController()
+    const recordBinaryApproval = jest.fn()
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("@/lib/db/approved-binaries", () => {
+        controller.abort()
+        return { recordBinaryApproval }
+      })
+      try {
+        const writer = await import("./binary-consent")
+        writer.configureBinaryConsent({
+          prompt: async () => ({ granted: true, remember: true }),
+          hashBinary: async () => SHA,
+        })
+        await expect(
+          writer.confirmBinarySpawn({ ...INPUT, signal: controller.signal })
+        ).resolves.toEqual({
+          granted: false,
+          remember: false,
+        })
+        expect(recordBinaryApproval).not.toHaveBeenCalled()
+      } finally {
+        jest.dontMock("@/lib/db/approved-binaries")
+      }
+    })
+  })
+
   it("unchecked_consent_stays_session_scoped_and_writes_nothing", async () => {
     // THE regression guard. "Allow once" / "Always allow this session" are both
     // session-scoped: they die on reload. Persisting either into the ledger

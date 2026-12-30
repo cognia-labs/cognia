@@ -83,6 +83,34 @@ it("rejects private imports before creating an executable URL", async () => {
   expect(URL.createObjectURL).not.toHaveBeenCalled()
 })
 
+it("withdraws the pending browser script and its exports on cancellation", async () => {
+  const controller = new AbortController()
+  const ran = jest.fn()
+  window.addEventListener("old-builtin", ran)
+  try {
+    const code = 'window.dispatchEvent(new Event("old-builtin"))'
+    const load = () =>
+      evaluatePluginBundleAsync(code, "/builtin.cjs", { signal: controller.signal })
+    const pending = load()
+    expect(blobs.size).toBe(1)
+    controller.abort()
+    await expect(pending).rejects.toBe(controller.signal.reason)
+    await expect(load()).rejects.toBe(controller.signal.reason)
+    expect(ran).not.toHaveBeenCalled()
+    expect(blobs.size).toBe(0)
+    expect(document.querySelectorAll('script[src^="blob:"]')).toHaveLength(0)
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(
+      Object.getOwnPropertyNames(globalThis).filter((key) =>
+        key.startsWith("__cogniaPluginEvaluation_")
+      )
+    ).toEqual([])
+  } finally {
+    window.removeEventListener("old-builtin", ran)
+  }
+})
+
 it("cleans up a blocked or stalled script after its deadline", async () => {
   jest.useFakeTimers()
   append.mockImplementation((node) => node)

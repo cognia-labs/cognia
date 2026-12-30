@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -17,6 +17,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox"
 import { usePluginUninstall } from "@/hooks/plugins/use-plugin-uninstall"
 import { CogsetInUseError, listPluginsOnlyIn, removeCogset } from "@/lib/plugin/cogset/actions"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
 export interface CogsetDeleteDialogProps {
@@ -30,39 +31,54 @@ export interface CogsetDeleteDialogProps {
  * Delete a cogset. Deleting never uninstalls on its own: the plugins that only
  * this cogset used are listed, unchecked, for the user to opt into removing.
  */
-export function CogsetDeleteDialog({
+export function CogsetDeleteDialog(props: CogsetDeleteDialogProps) {
+  if (!props.cogset) return null
+  return <DeleteSession key={props.cogset.id} {...props} cogset={props.cogset} />
+}
+
+function DeleteSession({
   cogset,
   onOpenChange,
   displayName,
   pluginName,
-}: CogsetDeleteDialogProps) {
+}: CogsetDeleteDialogProps & { cogset: CogsetRow }) {
   const t = useTranslations("plugins.cogsets.delete")
   const uninstall = usePluginUninstall()
   const [orphans, setOrphans] = useState<string[]>([])
   const [chosen, setChosen] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  const active = useRef<AbortSignal | null>(null)
+  const close = useEffectEvent(() => onOpenChange(false))
 
-  useEffect(() => {
-    let cancelled = false
-    if (!cogset) return
+  useLayoutEffect(() => {
+    const owner = capturePluginRuntimeOwner()
+    if (owner.signal.aborted) {
+      close()
+      return
+    }
+    active.current = owner.signal
+    owner.signal.addEventListener("abort", close, { once: true })
     void listPluginsOnlyIn(cogset.id).then((ids) => {
-      if (cancelled) return
+      if (owner.signal.aborted || active.current !== owner.signal) return
       setOrphans(ids)
-      setChosen(new Set())
     })
     return () => {
-      cancelled = true
+      active.current = null
+      owner.dispose()
     }
-  }, [cogset])
+  }, [cogset.id])
 
-  const name = cogset ? displayName(cogset) : ""
+  const name = displayName(cogset)
 
   const confirm = async () => {
-    if (!cogset) return
+    const signal = active.current
+    if (!signal || signal.aborted) return
+    const current = () => active.current === signal && !signal.aborted
     setBusy(true)
     try {
       await removeCogset(cogset.id)
     } catch (error) {
+      if (!current()) return
       toast.error(t("failed", { name }), {
         description:
           error instanceof CogsetInUseError
@@ -75,15 +91,17 @@ export function CogsetDeleteDialog({
       return
     }
     for (const pluginId of chosen) {
+      if (!current()) return
       await uninstall({ pluginId, name: pluginName(pluginId) })
     }
+    if (!current()) return
     toast.success(t("deleted", { name }))
     setBusy(false)
     onOpenChange(false)
   }
 
   return (
-    <AlertDialog open={cogset !== null} onOpenChange={onOpenChange}>
+    <AlertDialog open onOpenChange={onOpenChange}>
       <AlertDialogContent data-testid="cogset-delete-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle>{t("title", { name })}</AlertDialogTitle>

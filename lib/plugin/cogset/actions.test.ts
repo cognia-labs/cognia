@@ -28,6 +28,7 @@ jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: () => projectState },
 }))
 
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createCogset, getCogset, getCogsetState, updateCogsetState } from "@/lib/db/plugin-cogsets"
 import { upsertPlugin } from "@/lib/db/plugins"
@@ -188,14 +189,83 @@ describe("always-on", () => {
     expect((await getCogset(applied.id))!.members).toEqual([{ pluginId: "core" }])
   })
 
+  it.each(["active", "waiting"])(
+    "preserves a live auto plugin (%s) across always-on changes",
+    async (actual) => {
+      await plugin("core", false, {
+        lifecycle: { intent: "auto", actual, revision: 1, updatedAt: 1 },
+      })
+      const applied = await createCogset({
+        name: "A",
+        members: [{ pluginId: "core" }],
+        source: manual,
+      })
+      await updateCogsetState({ appliedCogsetId: applied.id })
+      await setPluginAlwaysOn("core", true)
+      expect(setPluginEnabledForHost).not.toHaveBeenCalled()
+      expect((await getCogset(applied.id))?.members).toEqual([])
+      await setPluginAlwaysOn("core", false)
+      expect((await getCogset(applied.id))?.members).toEqual([{ pluginId: "core" }])
+    }
+  )
+
+  it("does not write the old selection to the next account when enable completes late", async () => {
+    await plugin("core", false)
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    setPluginEnabledForHost.mockImplementationOnce(async () => {
+      entered.resolve()
+      await finish.promise
+      return { ok: true, queued: false }
+    })
+    const pending = setPluginAlwaysOn("core", true)
+    await entered.promise
+    try {
+      activateAccountDatabase("acct_next")
+      finish.resolve()
+      await expect(pending).rejects.toMatchObject({ code: "database_scope_changed" })
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+    expect((await getCogsetState()).alwaysOn).toEqual([])
+  })
+
+  it("updates always-on ownership and the applied members atomically", async () => {
+    await plugin("core", true)
+    const applied = await createCogset({
+      name: "A",
+      members: [{ pluginId: "core" }],
+      source: manual,
+    })
+    await updateCogsetState({ appliedCogsetId: applied.id })
+    const failed = jest
+      .spyOn(getDb().pluginCogsets, "put")
+      .mockRejectedValueOnce(new Error("could not update members"))
+    try {
+      await expect(setPluginAlwaysOn("core", true)).rejects.toThrow("could not update members")
+      expect((await getCogsetState()).alwaysOn).toEqual([])
+      expect((await getCogset(applied.id))?.members).toEqual([{ pluginId: "core" }])
+    } finally {
+      failed.mockRestore()
+    }
+  })
+
   it("surfaces a failed enable", async () => {
     await plugin("core", false)
+    const applied = await createCogset({
+      name: "A",
+      members: [{ pluginId: "core" }],
+      source: manual,
+    })
+    await updateCogsetState({ appliedCogsetId: applied.id })
     setPluginEnabledForHost.mockResolvedValueOnce({
       ok: false,
       queued: false,
       error: "nope",
     } as never)
     await expect(setPluginAlwaysOn("core", true)).rejects.toThrow("nope")
+    expect((await getCogsetState()).alwaysOn).toEqual([])
+    expect((await getCogset(applied.id))?.members).toEqual([{ pluginId: "core" }])
   })
 })
 

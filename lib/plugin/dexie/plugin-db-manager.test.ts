@@ -60,6 +60,26 @@ describe("plugin-db-manager", () => {
       })
       expect(db2.verno).toBe(2)
       expect(await db2.table("sre-agent:incidents").get("i1")).toEqual({ id: "i1", status: "open" })
+      await db2
+        .table("sre-agent:incidents")
+        .add({ id: "i2", sessionId: "s", status: "open", updatedAt: 2 })
+      const db3 = await ensurePluginDbSchema(mainDb, "sre-agent", {
+        tables: [
+          {
+            name: "incidents",
+            schema:
+              "&id, status, updatedAt, sessionId, [sessionId+status+updatedAt+id], [status+updatedAt+id]",
+          },
+        ],
+      })
+      expect(await db3.table("sre-agent:incidents").count()).toBe(2)
+      expect(
+        await db3
+          .table("sre-agent:incidents")
+          .where("[sessionId+status+updatedAt+id]")
+          .equals(["s", "open", 2, "i2"])
+          .primaryKeys()
+      ).toEqual(["i2"])
       expect(mainCloseSpy).not.toHaveBeenCalled()
       expect(mainDb.verno).toBe(1)
 

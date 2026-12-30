@@ -3,7 +3,7 @@
  */
 
 import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
-import { create } from "zustand"
+import { create, type StateCreator } from "zustand"
 import { persist } from "zustand/middleware"
 import {
   createAccountScopedPersistLifecycle,
@@ -157,7 +157,10 @@ interface PluginState extends PluginStoreState {
   discoverPluginsBatch: (items: DiscoverPluginBatchItem[]) => void
   installPlugin: (pluginId: string) => Promise<void>
   loadPlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
-  enablePlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
+  enablePlugin: (
+    pluginId: string,
+    options?: PluginLifecycleActionOptions & { prepareOnly?: boolean }
+  ) => Promise<void>
   disablePlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
   unloadPlugin: (pluginId: string, options?: PluginLifecycleActionOptions) => Promise<void>
   uninstallPlugin: (pluginId: string, options?: PluginUninstallOptions) => Promise<void>
@@ -578,7 +581,30 @@ function buildDiscoveredPluginEntry(args: {
   }
 }
 
-export const usePluginStore = create<PluginState>()(
+function notifyPluginObserver(channel: string, notify: () => unknown) {
+  const report = (error: unknown) =>
+    log.error(
+      `Plugin observer failed (${channel})`,
+      error instanceof Error ? error : new Error(String(error))
+    )
+  try {
+    const result = notify()
+    if (result !== undefined) void Promise.resolve(result).catch(report)
+  } catch (error) {
+    report(error)
+  }
+}
+
+function createPluginStore<P>(initialize: StateCreator<PluginState, [], [["zustand/persist", P]]>) {
+  return create<PluginState>()<[["zustand/persist", P]]>((set, get, api) => {
+    const subscribe = api.subscribe
+    api.subscribe = (listener) =>
+      subscribe((state, previous) => notifyPluginObserver("state", () => listener(state, previous)))
+    return initialize(set, get, api)
+  })
+}
+
+export const usePluginStore = createPluginStore(
   persist(
     (set, get) => ({
       ...initialState,
@@ -791,19 +817,7 @@ export const usePluginStore = create<PluginState>()(
             }
           }
 
-          set((state) => ({
-            plugins: {
-              ...state.plugins,
-              [pluginId]: {
-                ...state.plugins[pluginId],
-                status: "enabled",
-                enabledAt: new Date(),
-                lastUsedAt: Date.now(),
-              },
-            },
-          }))
-
-          get().emitEvent({ type: "plugin:enabled", pluginId })
+          if (!options?.prepareOnly) get().setPluginStatus(pluginId, "enabled")
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error)
           set((state) => ({
@@ -976,16 +990,18 @@ export const usePluginStore = create<PluginState>()(
       setPluginStatus: (pluginId, status) => {
         const current = get().plugins[pluginId]
         if (!current || current.status === status) return
-        set((state) => {
-          const plugin = state.plugins[pluginId]
-          if (!plugin || plugin.status === status) return state
-          return {
-            plugins: {
-              ...state.plugins,
-              [pluginId]: { ...plugin, status },
+        const activated = current.status === "enabling" && status === "enabled"
+        set((state) => ({
+          plugins: {
+            ...state.plugins,
+            [pluginId]: {
+              ...current,
+              status,
+              ...(activated && { enabledAt: new Date(), lastUsedAt: Date.now() }),
             },
-          }
-        })
+          },
+        }))
+        if (activated) get().emitEvent({ type: "plugin:enabled", pluginId })
       },
 
       setPluginError: (pluginId, error) => {
@@ -1032,9 +1048,7 @@ export const usePluginStore = create<PluginState>()(
           const plugin = state.plugins[pluginId]
           if (!plugin) return state
 
-          const isSuccessfulSnapshot =
-            snapshot.lastFailureAt === undefined ||
-            snapshot.lastSuccessfulAt === snapshot.lastVerifiedAt
+          const isSuccessfulSnapshot = snapshot.lastFailureAt !== snapshot.lastVerifiedAt
 
           const nextPlugin: Plugin = {
             ...plugin,
@@ -1370,17 +1384,10 @@ export const usePluginStore = create<PluginState>()(
       emitEvent: (event) => {
         const listeners = get().eventListeners
 
-        // Emit to specific type listeners
-        const typeListeners = listeners.get(event.type)
-        if (typeListeners) {
-          typeListeners.forEach((listener) => listener(event))
-        }
-
-        // Emit to wildcard listeners
-        const wildcardListeners = listeners.get("*")
-        if (wildcardListeners) {
-          wildcardListeners.forEach((listener) => listener(event))
-        }
+        const deliver = (listener: (event: PluginSystemEvent) => void) =>
+          notifyPluginObserver(event.type, () => listener(event))
+        listeners.get(event.type)?.forEach(deliver)
+        listeners.get("*")?.forEach(deliver)
       },
 
       // =====================================================================

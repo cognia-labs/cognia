@@ -4,17 +4,27 @@
  */
 
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 
-import type { PluginUpdaterClient } from "./paired-host-updater"
+import { throwIfInstallCancelled } from "./install-cancellation"
+import type { PairedHostUpdater, PluginUpdaterClient } from "./paired-host-updater"
 
-let paired: PluginUpdaterClient | null = null
+let paired: PairedHostUpdater | null = null
 
 export async function loadPluginUpdaterClient(): Promise<PluginUpdaterClient> {
-  if (!isMirroredPluginClient()) return (await import("./updater")).getPluginUpdater()
-  // One instance: an install needs what the check before it found.
-  if (!paired) {
+  const owner = capturePluginRuntimeOwner()
+  try {
+    throwIfInstallCancelled(owner.signal)
+    if (!isMirroredPluginClient()) {
+      const { getPluginUpdater } = await import("./updater")
+      throwIfInstallCancelled(owner.signal)
+      return getPluginUpdater()
+    }
     const { PairedHostUpdater } = await import("./paired-host-updater")
-    paired ??= new PairedHostUpdater()
+    throwIfInstallCancelled(owner.signal)
+    if (!paired || paired.stale) paired = new PairedHostUpdater()
+    return paired
+  } finally {
+    owner.dispose()
   }
-  return paired
 }

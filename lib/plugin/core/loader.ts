@@ -196,6 +196,7 @@ export interface PluginLoaderOptions {
    * {@link fetchAndVerifyBrowserBuiltinAsset} is unchanged either way.
    */
   builtinAssetFetcher?: typeof fetch
+  builtinLifetime?: { signal: AbortSignal; wait(): Promise<void> | undefined }
   /** Host-neutral native lifecycle transport used by Node-target plugins. */
   nodeHostInvoker?: PluginJsHostInvoker
   /** Event subscription of the same host; lets idle Node plugins sleep. */
@@ -223,6 +224,7 @@ export class PluginLoader {
   private readonly teardownTimeoutMs: number
   private readonly frontendImporter?: PluginLoaderOptions["frontendImporter"]
   private readonly builtinAssetFetcher?: typeof fetch
+  private readonly builtinLifetime?: PluginLoaderOptions["builtinLifetime"]
   private readonly nodeHostInvoker?: PluginJsHostInvoker
   private readonly nodeHostSubscriber?: PluginJsHostSubscriber
 
@@ -230,6 +232,7 @@ export class PluginLoader {
     this.teardownTimeoutMs = options.teardownTimeoutMs ?? DEFAULT_TEARDOWN_TIMEOUT_MS
     this.frontendImporter = options.frontendImporter
     this.builtinAssetFetcher = options.builtinAssetFetcher
+    this.builtinLifetime = options.builtinLifetime
     this.nodeHostInvoker = options.nodeHostInvoker
     this.nodeHostSubscriber = options.nodeHostSubscriber
   }
@@ -237,7 +240,8 @@ export class PluginLoader {
   /**
    * Load a plugin module
    */
-  async load(plugin: Plugin): Promise<PluginDefinition> {
+  async load(plugin: Plugin, signal?: AbortSignal): Promise<PluginDefinition> {
+    signal?.throwIfAborted()
     const pluginId = plugin.manifest.id
 
     // Return cached if already loaded
@@ -251,7 +255,7 @@ export class PluginLoader {
     }
 
     // Create loading promise
-    const loadPromise = this.loadModule(plugin)
+    const loadPromise = this.loadModule(plugin, signal)
     this.loadingPromises.set(pluginId, loadPromise)
 
     try {
@@ -265,16 +269,16 @@ export class PluginLoader {
   /**
    * Load a plugin module based on type
    */
-  private async loadModule(plugin: Plugin): Promise<PluginDefinition> {
+  private async loadModule(plugin: Plugin, signal?: AbortSignal): Promise<PluginDefinition> {
     const { manifest, path } = plugin
 
     switch (manifest.type) {
       case "frontend":
-        return this.loadFrontendModule(manifest, path)
+        return this.loadFrontendModule(manifest, path, signal)
       case "python":
         return this.loadPythonModule(manifest)
       case "hybrid":
-        return this.loadHybridModule(manifest, path)
+        return this.loadHybridModule(manifest, path, signal)
       case "wasm":
         return this.loadWasmModule(manifest, path)
       case "vscode-extension":
@@ -327,7 +331,8 @@ export class PluginLoader {
    */
   private async loadFrontendModule(
     manifest: PluginManifest,
-    pluginPath: string
+    pluginPath: string,
+    signal?: AbortSignal
   ): Promise<PluginDefinition> {
     if (!manifest.main) {
       throw new Error(`Frontend plugin ${manifest.id} missing 'main' entry point`)
@@ -345,8 +350,10 @@ export class PluginLoader {
         const moduleExports = await this.evaluateBuiltinEntry(
           manifest.id,
           pluginPath,
-          builtinEntryAsset(builtinRegistryEntry.asset, manifest, selectRuntimeEntry(manifest)!)
+          builtinEntryAsset(builtinRegistryEntry.asset, manifest, selectRuntimeEntry(manifest)!),
+          signal
         )
+        signal?.throwIfAborted()
         const definition = this.extractDefinition(moduleExports, manifest)
         this.loadedModules.set(manifest.id, {
           definition,
@@ -359,7 +366,9 @@ export class PluginLoader {
           "@cognia/plugin-sdk/api/effort-surface",
           "@cognia/plugin-sdk/api/i18n",
         ])
+        signal?.throwIfAborted()
         const definition = await builtinRegistryEntry.load()
+        signal?.throwIfAborted()
         this.loadedModules.set(manifest.id, {
           definition,
           // Prefer the entry's full export namespace when provided (built-ins
@@ -397,6 +406,7 @@ export class PluginLoader {
 
       return definition
     } catch (error) {
+      signal?.throwIfAborted()
       throw new Error(`Failed to load frontend plugin ${manifest.id}: ${error}`)
     }
   }
@@ -508,12 +518,13 @@ export class PluginLoader {
    */
   private async loadHybridModule(
     manifest: PluginManifest,
-    pluginPath: string
+    pluginPath: string,
+    signal?: AbortSignal
   ): Promise<PluginDefinition> {
     // Load frontend part if exists
     let frontendDefinition: PluginDefinition | null = null
     if (manifest.main) {
-      frontendDefinition = await this.loadFrontendModule(manifest, pluginPath)
+      frontendDefinition = await this.loadFrontendModule(manifest, pluginPath, signal)
     }
 
     // Load Python part
@@ -638,9 +649,10 @@ export class PluginLoader {
   private evaluatePluginCode(
     code: string,
     originalPath: string,
-    loadChunk?: PluginChunkLoader
+    loadChunk?: PluginChunkLoader,
+    signal?: AbortSignal
   ): Promise<Record<string, unknown>> {
-    return evaluatePluginBundleAsync(code, originalPath, loadChunk ? { loadChunk } : undefined)
+    return evaluatePluginBundleAsync(code, originalPath, { loadChunk, signal })
   }
 
   private createPluginChunkLoader(pluginId: string, pluginRoot: string): PluginChunkLoader {
@@ -669,14 +681,20 @@ export class PluginLoader {
   private async evaluateBuiltinEntry(
     pluginId: string,
     pluginRoot: string,
-    asset: BrowserBuiltinAsset
+    asset: BrowserBuiltinAsset,
+    signal?: AbortSignal
   ): Promise<unknown> {
-    const code = await fetchAndVerifyBrowserBuiltinAsset(asset, this.builtinAssetFetcher)
+    const fetcher: typeof fetch | undefined = signal
+      ? (input, init) => (this.builtinAssetFetcher ?? fetch)(input, { ...init, signal })
+      : this.builtinAssetFetcher
+    const code = await fetchAndVerifyBrowserBuiltinAsset(asset, fetcher)
+    signal?.throwIfAborted()
     await primeSharedModules([...asset.sharedModules, ...sharedModulesReferencedBy(code)])
     return this.evaluatePluginCode(
       code,
       asset.url,
-      this.createPluginChunkLoader(pluginId, pluginRoot)
+      this.createPluginChunkLoader(pluginId, pluginRoot),
+      signal
     )
   }
 
@@ -694,19 +712,24 @@ export class PluginLoader {
       return loaded.exports
     }
     if (pluginRoot.startsWith("builtin://")) {
+      const active = this.builtinLifetime?.wait()
+      if (active) await active
+      const signal = this.builtinLifetime?.signal
+      signal?.throwIfAborted()
       const entry = normalizePluginRelativePath(relativeEntry)
       const builtin = getBrowserBuiltinRegistryEntry(pluginId)
       if (!builtin) throw new Error(`Unknown browser builtin plugin: ${pluginId}`)
       if (isRunningEntry(builtin.manifest, entry)) {
         const restoredExports = this.loadedModules.get(pluginId)?.exports
         if (restoredExports) return restoredExports
-        await this.loadFrontendModule(builtin.manifest, pluginRoot)
+        await this.loadFrontendModule(builtin.manifest, pluginRoot, signal)
         return this.loadedModules.get(pluginId)!.exports
       }
       return this.evaluateBuiltinEntry(
         pluginId,
         pluginRoot,
-        builtinEntryAsset(builtin.asset, builtin.manifest, entry)
+        builtinEntryAsset(builtin.asset, builtin.manifest, entry),
+        signal
       )
     }
     if (!isTauri()) {

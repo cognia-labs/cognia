@@ -1,11 +1,8 @@
-import { resolveEvalSettings } from "@/lib/ai/eval/settings"
+import { ALL_SCORER_IDS } from "@cognia/eval-core/scorers/catalog"
+import { EVAL_K_RANGE, resolveEvalSettings } from "@/lib/ai/eval/settings"
 import { runCalibration as runCalibrationService } from "@/lib/ai/eval/calibration/runner"
-import { loadOrCreateEvalArtifactKey } from "@/lib/ai/eval/artifact-crypto"
 import { EvalProjectService } from "@/lib/ai/eval/project-service"
-import { SCORING_VERSION } from "@cognia/eval-core"
-import { loadEvalAppSettings, loadEvalRuntimeContext } from "@/lib/ai/eval/runtime-context"
-import { deterministicScorers } from "@cognia/eval-core"
-import { APP_VERSION } from "@/lib/app-version"
+import { loadEvalAppSettings } from "@/lib/ai/eval/runtime-context"
 import type { TargetSpec } from "@cognia/eval-core/domain/run-config"
 import { capturePluginAccountGuard } from "../security/account-runtime-gate"
 import { openWorkspaceRoots } from "./workspace-api"
@@ -38,39 +35,11 @@ async function withEvalService<T>(
 // Resolve execution before changing durable state. Loading the chunk can fail
 // or take long enough for the caller to cancel or switch accounts.
 async function loadProjectExecution(signal?: AbortSignal) {
-  const assertAccount = capturePluginAccountGuard()
-  const assertCurrent = () => {
-    assertAccount()
-    if (signal?.aborted) throw new DOMException("eval_project_v2 aborted", "AbortError")
-  }
-  const { createBrowserEvalOrchestrator } = await import("@/lib/ai/eval/browser-execution")
+  const assertCurrent = capturePluginAccountGuard()
+  const { getEvalExecutionRuntime } = await import("@/lib/ai/eval/execution-runtime")
   assertCurrent()
-  const runtime = await loadEvalRuntimeContext()
-  if (!runtime) throw new Error("eval_project_v2: an unlocked account and settings are required")
-  return { ...runtime, createBrowserEvalOrchestrator, assertCurrent }
-}
-
-async function launchOrchestratorWithSignal(
-  service: EvalProjectService,
-  experimentId: string,
-  runtime: Awaited<ReturnType<typeof loadProjectExecution>>,
-  signal?: AbortSignal
-): Promise<void> {
-  const runPromise = runtime
-    .createBrowserEvalOrchestrator({
-      appSettings: runtime.settings,
-      artifactKey: await loadOrCreateEvalArtifactKey(runtime.localAccountId),
-    })
-    .run(experimentId)
-  if (!signal) {
-    void runPromise
-    return
-  }
-  const onAbort = () => {
-    void service.cancel(experimentId).catch(() => undefined)
-  }
-  signal.addEventListener("abort", onAbort, { once: true })
-  void runPromise.finally(() => signal.removeEventListener("abort", onAbort))
+  signal?.throwIfAborted()
+  return getEvalExecutionRuntime()
 }
 
 async function buildTarget(args: PluginRunDatasetArgs): Promise<TargetSpec> {
@@ -104,11 +73,28 @@ async function buildTarget(args: PluginRunDatasetArgs): Promise<TargetSpec> {
   }
 }
 
-export function createEvalAPI(): PluginEvalAPI {
+export function createEvalAPI(pluginId: string): PluginEvalAPI {
   return {
     listDatasets: () => withEvalService((service) => service.listDatasetSummaries()),
     getRun: (runId) => withEvalService((service) => service.getRunDetail(runId)),
-    runDataset: async (args) => {
+    runDataset: async (input) => {
+      const args = {
+        ...input,
+        scorerIds: input.scorerIds?.slice(),
+        capabilities: input.capabilities?.slice(),
+      }
+      const unknown = args.scorerIds?.filter((id) => !ALL_SCORER_IDS.includes(id))
+      if (unknown?.length) {
+        throw new Error(`eval_run_dataset: unknown scorerIds: ${unknown.join(", ")}`)
+      }
+      if (
+        args.k !== undefined &&
+        (!Number.isInteger(args.k) || args.k < EVAL_K_RANGE.min || args.k > EVAL_K_RANGE.max)
+      ) {
+        throw new Error(
+          `eval_run_dataset: k must be an integer in ${EVAL_K_RANGE.min}–${EVAL_K_RANGE.max}`
+        )
+      }
       if (!args.datasetId) throw new Error("eval_run_dataset: datasetId is required")
       if (args.signal?.aborted) {
         throw new DOMException("eval_run_dataset aborted", "AbortError")
@@ -129,7 +115,7 @@ export function createEvalAPI(): PluginEvalAPI {
         config: {
           targets: [target],
           scorerIds: args.scorerIds ?? defaults.defaultScorerIds,
-          k: typeof args.k === "number" && args.k >= 1 ? Math.floor(args.k) : defaults.defaultK,
+          k: args.k ?? defaults.defaultK,
           ...(args.split || args.capabilities?.length
             ? {
                 subset: {
@@ -140,12 +126,40 @@ export function createEvalAPI(): PluginEvalAPI {
             : {}),
         },
         appSettings,
+        reviewPlan: async (plan) => {
+          assertCurrent()
+          if (!plan.scorerIds.length) throw new Error("eval_run_dataset: no available scorer")
+          if (args.k !== undefined && args.scorerIds?.length === plan.scorerIds.length) return
+          const { getPluginConsentBroker } = await import("../security/consent-broker")
+          assertCurrent()
+          const allowed = await getPluginConsentBroker().request(
+            { pluginId, permission: "tests:run" },
+            {
+              signal: args.signal,
+              preview: {
+                kind: "evaluation",
+                ...plan,
+                datasetId: args.datasetId,
+                target: target.label,
+              },
+            }
+          )
+          assertCurrent()
+          args.signal?.throwIfAborted()
+          if (!allowed) throw new Error("eval_run_dataset: evaluation plan declined")
+        },
       })
       const report = result.reports[0]
       if (!report) throw new Error("eval_run_dataset: produced no report")
       return {
         runIds: result.reports.map((row) => row.runId),
         targetLabel: report.targetLabel,
+        status: report.status,
+        k: report.config?.k ?? report.k,
+        scorerIds: report.config?.scorerIds,
+        caseCount: report.caseCount,
+        graded: report.gradedCaseCount,
+        ungraded: report.ungradedCaseCount,
         passAt1: report.passAt1,
         passHatK: report.passHatK,
         totalCostUsd: report.totalCostUsd,
@@ -179,7 +193,8 @@ export function createEvalAPI(): PluginEvalAPI {
         metrics: row.metrics,
       }
     },
-    runProject: async (args) => {
+    runProject: async (input) => {
+      const args = { ...input }
       if (args.signal?.aborted) {
         throw new DOMException("eval_project_v2 aborted", "AbortError")
       }
@@ -193,21 +208,20 @@ export function createEvalAPI(): PluginEvalAPI {
         const runtime = await loadProjectExecution(args.signal)
         const verified = await service.verifiedPreflight(args.projectId)
         if (!verified.result.ok) return verified
-        runtime.assertCurrent()
-        const experiment = await service.start(args.projectId, {
-          appVersion: APP_VERSION,
-          scorerVersions: Object.fromEntries(
-            deterministicScorers().map((scorer) => [scorer.id, String(SCORING_VERSION)])
-          ),
-          randomSeed: crypto.getRandomValues(new Uint32Array(1))[0],
-          environmentCompatibility: verified.environmentCompatibility,
+        const experimentId = await runtime.start(args.projectId, {
+          executionProtocol: null,
+          signal: args.signal,
+          verified,
         })
-        await launchOrchestratorWithSignal(service, experiment.id, runtime, args.signal)
-        return { experimentId: experiment.id, state: experiment.state }
+        const { state } = await runtime.status(experimentId)
+        return { experimentId, state }
       }
       if (!args.experimentId) throw new Error("eval_project_v2: experimentId is required")
       if (args.action === "pause") await service.pause(args.experimentId)
-      if (args.action === "cancel") await service.cancel(args.experimentId)
+      if (args.action === "cancel") {
+        const runtime = await loadProjectExecution(args.signal)
+        await runtime.cancel(args.experimentId)
+      }
       if (args.action === "extend-budget") {
         if (typeof args.budgetCap !== "number") {
           throw new Error("eval_project_v2: budgetCap is required for extend-budget")
@@ -216,9 +230,7 @@ export function createEvalAPI(): PluginEvalAPI {
       }
       if (args.action === "resume") {
         const runtime = await loadProjectExecution(args.signal)
-        runtime.assertCurrent()
-        await service.resume(args.experimentId)
-        await launchOrchestratorWithSignal(service, args.experimentId, runtime, args.signal)
+        await runtime.resume(args.experimentId, args.signal)
       }
       return args.action === "report"
         ? service.report(args.experimentId)

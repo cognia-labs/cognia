@@ -5,7 +5,7 @@
 // Reads from the lazy-loaded updater singleton so this dialog can mount
 // inside a panel that doesn't always need the updater module.
 
-import { useEffect, useRef, useState } from "react"
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { DownloadIcon, RefreshCcwIcon } from "lucide-react"
 import { Surface } from "@/components/surface/surface"
@@ -22,6 +22,7 @@ import { Progress } from "@/components/ui/progress"
 import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 import { describePrograms, type UnmetProgram } from "@/lib/plugin/cli-tools/binary-status"
 import type {
   ApprovedUpdateScopeReview,
@@ -36,17 +37,16 @@ type UpdaterClient = Pick<
   "checkForUpdatesDetailed" | "installUpdate" | "cancelUpdate" | "onProgress"
 >
 
-let cachedClient: UpdaterClient | null = null
+let clientOverride: UpdaterClient | null = null
 
 async function loadUpdaterClient(): Promise<UpdaterClient> {
-  if (cachedClient) return cachedClient
+  if (clientOverride) return clientOverride
   const { loadPluginUpdaterClient } = await import("@/lib/plugin/lifecycle/updater-client")
-  cachedClient = await loadPluginUpdaterClient()
-  return cachedClient
+  return loadPluginUpdaterClient()
 }
 
 export function __resetPluginUpdateClientForTests(client: UpdaterClient | null) {
-  cachedClient = client
+  clientOverride = client
 }
 
 interface Props {
@@ -92,35 +92,52 @@ function UpdateSession({
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [pendingReviews, setPendingReviews] = useState<Record<string, UpdateScopeReview>>({})
   const [checkError, setCheckError] = useState<string | null>(null)
-  const active = useRef(false)
+  const active = useRef<UpdaterClient | null>(null)
   const refreshing = !report && !checkError
+  const close = useEffectEvent(onClose)
 
-  useEffect(() => {
-    active.current = true
-    let cancelled = false
+  useLayoutEffect(() => {
+    const owner = capturePluginRuntimeOwner()
+    if (owner.signal.aborted) {
+      close()
+      return
+    }
+    let mounted = true
     let unsubscribe: (() => void) | undefined
+    const stop = () => {
+      mounted = false
+      active.current = null
+      unsubscribe?.()
+      unsubscribe = undefined
+      owner.dispose()
+    }
+    owner.signal.addEventListener(
+      "abort",
+      () => {
+        stop()
+        close()
+      },
+      { once: true }
+    )
     void (async () => {
       try {
         const client = await loadUpdaterClient()
-        if (cancelled) return
+        if (!mounted) return
         const result = await client.checkForUpdatesDetailed(pluginId ? [pluginId] : undefined)
-        if (cancelled) return
+        if (!mounted) return
+        active.current = client
         setReport(result)
         setUpdates(result.updates.filter((update) => !pluginId || update.pluginId === pluginId))
         unsubscribe = client.onProgress((p) =>
           setProgress((prev) => ({ ...prev, [p.pluginId]: p.progress }))
         )
       } catch (error) {
-        if (!cancelled) {
+        if (mounted) {
           setCheckError(error instanceof Error ? error.message : String(error))
         }
       }
     })()
-    return () => {
-      active.current = false
-      cancelled = true
-      unsubscribe?.()
-    }
+    return stop
   }, [pluginId])
 
   /** Resolves to false when the user cancelled, which also ends an "Install all". */
@@ -128,6 +145,8 @@ function UpdateSession({
     info: UpdateInfo,
     approvedScopeReview?: ApprovedUpdateScopeReview
   ): Promise<boolean> => {
+    const client = active.current
+    if (!client) return false
     setBusyId(info.pluginId)
     setCancelling(false)
     setErrors((prev) => {
@@ -143,8 +162,6 @@ function UpdateSession({
       })
     }
     try {
-      const client = await loadUpdaterClient()
-      if (!active.current) return false
       const result = approvedScopeReview
         ? await client.installUpdate(info.pluginId, info.latestVersion, { approvedScopeReview })
         : await client.installUpdate(info.pluginId, info.latestVersion)
@@ -192,9 +209,10 @@ function UpdateSession({
     return true
   }
 
-  const cancelInstall = async (id: string) => {
+  const cancelInstall = (id: string) => {
+    if (!active.current) return
     setCancelling(true)
-    ;(await loadUpdaterClient()).cancelUpdate(id)
+    active.current.cancelUpdate(id)
   }
 
   const installAll = async () => {

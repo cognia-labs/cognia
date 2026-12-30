@@ -45,6 +45,11 @@ import { TimeoutError } from "@cognia/primitives"
 import { SandboxRuntimeError } from "@cognia/plugin-sdk/api/sandbox"
 
 import { ensureBootCapability, getBootProfile } from "@/lib/boot/capabilities"
+import {
+  capturePluginRuntimeOwner,
+  getPluginRuntimeAccountId,
+} from "@/lib/plugin/security/account-runtime-gate"
+import { unlessAborted } from "@/lib/utils/abort"
 import { breakerKey, getOrCreateBreaker } from "@/lib/plugin/resilience/breaker-registry"
 import { resolveResilienceConfig } from "@/lib/plugin/resilience/config"
 import { CircuitOpenError, runResilient } from "@/lib/plugin/resilience/run-resilient"
@@ -172,7 +177,7 @@ export interface InvokePluginToolDeps {
           reason?: string
         }) => Promise<boolean>
       },
-      options?: { reason?: string; context?: string }
+      options?: { reason?: string; context?: string; signal?: AbortSignal }
     ) => Promise<boolean>
   }
   getBroker: () => {
@@ -365,28 +370,47 @@ export async function invokePluginTool(
   args: Record<string, unknown>,
   options: InvokePluginToolOptions = {}
 ): Promise<InvokePluginToolResult> {
-  // Bind before lazy activation/interceptors too: plugin registration must not
-  // turn a tool's auth read into an outside-run owner read.
-  return withPluginExecutionContext(pluginId, options, () =>
-    invokeBoundPluginTool(pluginId, toolName, args, options)
-  )
+  if (options.signal?.aborted) throw abortedError(pluginId, toolName, options.signal.reason)
+  const owner = capturePluginRuntimeOwner({
+    requireTarget: typeof window !== "undefined" || getBootProfile() === "main",
+  })
+  try {
+    owner.signal.throwIfAborted()
+    // Bind before lazy activation/interceptors too: plugin registration must not
+    // turn a tool's auth read into an outside-run owner read.
+    const result = await withPluginExecutionContext(pluginId, options, () =>
+      invokeBoundPluginTool(pluginId, toolName, args, options, owner.signal)
+    )
+    owner.signal.throwIfAborted()
+    return result
+  } catch (error) {
+    if (owner.signal.aborted || options.signal?.aborted) {
+      throw abortedError(pluginId, toolName, owner.signal.reason ?? options.signal?.reason)
+    }
+    throw error
+  } finally {
+    owner.dispose()
+  }
 }
 
 async function invokeBoundPluginTool(
   pluginId: string,
   toolName: string,
   args: Record<string, unknown>,
-  options: InvokePluginToolOptions
+  options: InvokePluginToolOptions,
+  owner: AbortSignal
 ): Promise<InvokePluginToolResult> {
-  if (options.signal?.aborted) {
-    throw abortedError(pluginId, toolName, options.signal.reason)
-  }
-
-  if (getBootProfile() === "main") {
-    await ensureBootCapability("plugin-runtime")
+  const signal = options.signal ? AbortSignal.any([owner, options.signal]) : owner
+  const waitsForRuntime =
+    getBootProfile() === "main" ||
+    (typeof window !== "undefined" && getPluginRuntimeAccountId() !== null)
+  // A plugin's activation can itself call a tool before the shared startup completes.
+  if (waitsForRuntime && !options.callerPluginId) {
+    await unlessAborted(ensureBootCapability("plugin-runtime"), signal)
   }
 
   const deps = depsOverride ?? (await defaultDeps())
+  signal.throwIfAborted()
   // Before activation and consent: both can outlast a project switch.
   const invocationRoot = captureInvocationRoot(options)
 
@@ -427,6 +451,7 @@ async function invokeBoundPluginTool(
       targetPluginId: pluginId,
       initiatorPluginId: options.callerPluginId,
     })
+    signal.throwIfAborted()
     plugin = manager.getPlugin(pluginId) ?? plugin
   }
   if (plugin.status !== "enabled") {
@@ -481,7 +506,7 @@ async function invokeBoundPluginTool(
       operationId,
       credentialContext: options,
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
+      signal,
       invariantFields: ["pluginId", "toolName"],
     }
   )
@@ -571,6 +596,7 @@ async function invokeBoundPluginTool(
       if (callerTier === "silent") continue
       const allowed = await guard.checkWithConsent(options.callerPluginId, permission, broker, {
         reason: options.reason,
+        signal,
         context: `invokeDependencyTool:${pluginId}/${toolName}`,
       })
       if (!allowed) {
@@ -597,6 +623,7 @@ async function invokeBoundPluginTool(
     if (tier === "silent") continue
     const allowed = await guard.checkWithConsent(pluginId, permission, broker, {
       reason: options.reason,
+      signal,
       context: `invokePluginTool:${toolName}`,
     })
     if (!allowed) {
@@ -609,9 +636,7 @@ async function invokeBoundPluginTool(
     }
   }
 
-  if (options.signal?.aborted) {
-    throw abortedError(pluginId, toolName, options.signal.reason)
-  }
+  signal.throwIfAborted()
 
   // A session id makes the runtime registry authoritative. Do not trust a
   // caller-carried ref here: it may name a retired generation (or the host
@@ -634,7 +659,7 @@ async function invokeBoundPluginTool(
     messageId: options.messageId,
     ...(options.reportProgress ? { reportProgress: options.reportProgress } : {}),
     sandboxRuntimeRef,
-    signal: options.signal,
+    signal,
     ...(options.project ? { project: options.project } : {}),
   })
 
@@ -699,8 +724,9 @@ async function invokeBoundPluginTool(
                           `plugin ${pluginId} is no longer enabled`
                         )
                       }
-                      const invoke = () =>
-                        tool.execute(finalArgs, {
+                      const invoke = () => {
+                        attemptSignal.throwIfAborted()
+                        return tool.execute(finalArgs, {
                           ...bound,
                           config: resolvePluginRuntimeConfig(
                             pluginId,
@@ -709,6 +735,7 @@ async function invokeBoundPluginTool(
                           ),
                           signal: attemptSignal,
                         })
+                      }
                       if (!workspace) return invoke()
                       return import("@/lib/plugin/api/workflow-author-api").then(
                         ({ withRemoteWorkflowEditor }) =>
@@ -756,7 +783,7 @@ async function invokeBoundPluginTool(
               retryable: cfg.retryable,
               breaker,
               label: `${pluginId}/${toolName}`,
-              signal: options.signal,
+              signal,
             }
           )
         },
@@ -764,16 +791,15 @@ async function invokeBoundPluginTool(
           operationId,
           credentialContext: options,
           ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-          ...(options.signal ? { signal: options.signal } : {}),
+          signal,
         }
       )
     )
+    owner.throwIfAborted()
     recordToolExecution(pluginId, toolName, startedAt)
     return { result, pluginId, toolName }
   } catch (err) {
-    if (options.signal?.aborted) {
-      throw abortedError(pluginId, toolName, err)
-    }
+    if (signal.aborted) throw err
     const failure = executionFailure(err, pluginId, toolName)
     recordToolExecution(pluginId, toolName, startedAt, failure.code)
     throw failure

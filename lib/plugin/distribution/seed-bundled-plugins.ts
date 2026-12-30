@@ -35,10 +35,11 @@
  */
 
 import { loggers } from "@cognia/logging"
-import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 
 import { compareVersions } from "../package/dependency-resolver"
 import { getInstallOrigin } from "@/lib/db/plugin-install-origins"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import stagedCatalog from "./bundled-plugins.generated.json"
 
@@ -48,6 +49,7 @@ const log = loggers.plugin.child("bundled-plugin-seed")
 export const STAGED_PLUGIN_ROOT = "resources/plugins"
 /** localStorage key holding `{ [directory]: seededVersion }`. */
 export const SEED_MARKER_KEY = "cognia.bundledPluginSeed"
+const PENDING_INSTALL_KEY = SEED_MARKER_KEY + ".pending"
 
 export interface StagedPluginFile {
   path: string
@@ -69,11 +71,25 @@ export interface SeedBundledPluginsDeps {
   /** Absolute path of a directory inside the bundle's resource directory. */
   resolveResource: (relative: string) => Promise<string>
   /** `plugin_install_from_directory`, an atomic replace plus host registration. */
-  installFromDirectory: (sourceDir: string, entry: StagedPluginEntry) => Promise<void>
-  readInstalled?: (pluginId: string) => Promise<{ version: string; origin?: string } | undefined>
+  installFromDirectory: (
+    sourceDir: string,
+    entry: StagedPluginEntry,
+    expectedInstalledVersion?: string
+  ) => Promise<{ pluginId: string }>
+  assertOwner?: () => void
+  ensureOrigin?: (
+    entry: StagedPluginEntry,
+    mode: "installed" | "recorded" | "resuming"
+  ) => Promise<void>
+  readInstalled?: (
+    pluginId: string,
+    candidateVersion: string
+  ) => Promise<{ version: string; origin?: string; bundled?: boolean } | undefined>
   isRemoved?: (pluginId: string) => boolean
   readMarker: () => Record<string, string>
   writeMarker: (next: Record<string, string>) => void
+  readPending?: () => Record<string, string>
+  writePending?: (next: Record<string, string>) => void
   /** Defaults to the generated catalog. Overridden only by tests. */
   catalog?: StagedPluginCatalog
 }
@@ -92,11 +108,9 @@ export interface SeedOutcome {
  * private window and a cleared profile both surface here, and neither is a
  * reason to refuse to boot the plugin runtime.
  */
-export function readSeedMarker(
-  storage: Storage | undefined = globalThis.localStorage
-): Record<string, string> {
+export function readSeedMarker(storage?: Storage, key = SEED_MARKER_KEY): Record<string, string> {
   try {
-    const raw = storage?.getItem(SEED_MARKER_KEY)
+    const raw = (storage ?? globalThis.localStorage)?.getItem(key)
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
@@ -112,10 +126,13 @@ export function readSeedMarker(
 
 export function writeSeedMarker(
   next: Record<string, string>,
-  storage: Storage | undefined = globalThis.localStorage
+  storage?: Storage,
+  key = SEED_MARKER_KEY
 ): void {
   try {
-    storage?.setItem(SEED_MARKER_KEY, JSON.stringify(next))
+    const store = storage ?? globalThis.localStorage
+    if (Object.keys(next).length === 0) store?.removeItem(key)
+    else store?.setItem(key, JSON.stringify(next))
   } catch {
     // A marker we cannot persist means we re-seed next launch. That is a
     // wasted copy of a few hundred kilobytes, not a correctness problem, so
@@ -140,26 +157,51 @@ export async function seedBundledPlugins(deps: SeedBundledPluginsDeps): Promise<
 
   const marker = deps.readMarker()
   const next = { ...marker }
+  const pending = { ...deps.readPending?.() }
+  const clearPending = (pluginId: string) => {
+    if (!Object.hasOwn(pending, pluginId)) return
+    delete pending[pluginId]
+    deps.writePending?.({ ...pending })
+  }
+  const markInstalled = (directory: string, version: string) => {
+    next[directory] = version
+    deps.writeMarker({ ...next })
+  }
 
   for (const [directory, entry] of Object.entries(catalog.entries)) {
-    if (
-      deps.isRemoved?.(entry.id) ||
-      (marker[directory] && compareVersions(marker[directory], entry.version) >= 0)
-    ) {
-      outcome.upToDate.push(directory)
-      continue
-    }
+    const pendingVersion = pending[entry.id]
+    const resuming = pendingVersion === entry.version
     try {
+      const recorded = marker[directory]
+      const removed = deps.isRemoved?.(entry.id)
+      if (removed || (recorded && compareVersions(recorded, entry.version) >= 0)) {
+        if (!removed && recorded === entry.version)
+          await deps.ensureOrigin?.(entry, resuming ? "resuming" : "recorded")
+        outcome.upToDate.push(directory)
+        continue
+      }
+      const installed = await deps.readInstalled?.(entry.id, entry.version)
       if (deps.readInstalled) {
-        const installed = await deps.readInstalled(entry.id)
+        if (
+          resuming &&
+          deps.ensureOrigin &&
+          installed?.version === entry.version &&
+          (!installed.origin || installed.origin === "builtin")
+        ) {
+          await deps.ensureOrigin(entry, "resuming")
+          markInstalled(directory, entry.version)
+          outcome.upToDate.push(directory)
+          continue
+        }
         // A missing previously seeded package records user intent even when
         // the app was downgraded/upgraded or the runtime tombstone predates us.
         const removed = !installed && Boolean(marker[directory])
         const independentlyInstalled =
           installed &&
-          (installed.origin
-            ? installed.origin !== "builtin"
-            : installed.version !== marker[directory])
+          (!installed.bundled ||
+            (installed.origin
+              ? installed.origin !== "builtin"
+              : installed.version !== recorded && installed.version !== pendingVersion))
         if (
           removed ||
           independentlyInstalled ||
@@ -170,19 +212,42 @@ export async function seedBundledPlugins(deps: SeedBundledPluginsDeps): Promise<
         }
       }
       const sourceDir = await deps.resolveResource(`${STAGED_PLUGIN_ROOT}/${directory}`)
-      await deps.installFromDirectory(sourceDir, entry)
+      if (deps.isRemoved?.(entry.id)) {
+        outcome.upToDate.push(directory)
+        continue
+      }
+      deps.assertOwner?.()
+      // Preserve a verified earlier copy before reusing its pending slot for this upgrade.
+      if (
+        installed &&
+        installed.version === pendingVersion &&
+        (!recorded || compareVersions(recorded, pendingVersion) < 0)
+      ) {
+        markInstalled(directory, pendingVersion)
+      }
+      pending[entry.id] = entry.version
+      deps.writePending?.({ ...pending })
+      const receipt = await deps.installFromDirectory(sourceDir, entry, installed?.version)
+      if (receipt.pluginId !== entry.id) {
+        clearPending(entry.id)
+        throw new Error(`bundled ${entry.id} installed as "${receipt.pluginId}"`)
+      }
       // Recorded only after the install returns. A marker written first would
       // turn one failed copy into a plugin that never appears again.
-      next[directory] = entry.version
+      markInstalled(directory, entry.version)
+      await deps.ensureOrigin?.(entry, "installed")
       outcome.seeded.push(directory)
       log.info("seeded bundled plugin", { id: entry.id, version: entry.version })
     } catch (error) {
       outcome.failed[directory] = error instanceof Error ? error.message : String(error)
       log.warn("bundled plugin seed failed", { id: entry.id, error })
+    } finally {
+      // A lost IPC reply can follow a completed copy. Reconcile the package
+      // inventory on the next boot before deciding whether to copy it again.
+      if (!Object.hasOwn(outcome.failed, directory)) clearPending(entry.id)
     }
   }
 
-  if (outcome.seeded.length > 0) deps.writeMarker(next)
   return outcome
 }
 
@@ -191,7 +256,13 @@ export async function seedBundledPlugins(deps: SeedBundledPluginsDeps): Promise<
  * is testable without Tauri, and kept thin so there is little here that the
  * tests do not reach.
  */
-export async function seedBundledPluginsOnHost(): Promise<SeedOutcome> {
+export async function seedBundledPluginsOnHost(currentOwner?: () => boolean): Promise<SeedOutcome> {
+  const scope = captureDatabaseScope()
+  const assertOwner = () => {
+    scope.assertActive()
+    if (currentOwner && !currentOwner())
+      throw new DOMException("Bundled plugin owner changed", "AbortError")
+  }
   const [{ resolveResource }, { invoke }] = await Promise.all([
     import("@tauri-apps/api/path"),
     import("@tauri-apps/api/core"),
@@ -214,31 +285,55 @@ export async function seedBundledPluginsOnHost(): Promise<SeedOutcome> {
   }
   return seedBundledPlugins({
     isRemoved: (id) => Boolean(usePluginStore.getState().removedPlugins[id]),
-    readInstalled: async (id) => {
+    readInstalled: async (id, candidateVersion) => {
+      assertOwner()
       const entry = installed.find((item) => item.manifest.id === id)
       if (!entry) return undefined
       const origin = await getInstallOrigin(id)
-      return { version: entry.manifest.version, origin: origin?.origin.kind }
+      const version = entry.manifest.version
+      const kind =
+        origin?.origin.kind === "builtin" && origin.version !== version
+          ? undefined
+          : origin?.origin.kind
+      const bundled =
+        (!kind || kind === "builtin") &&
+        compareVersions(version, candidateVersion) < 0 &&
+        (await invoke<boolean>("plugin_verify_installed_inventory", { pluginId: id })) === true
+      return { version, origin: kind, bundled }
     },
     resolveResource: (relative) => resolveResource(relative),
-    installFromDirectory: async (sourceDir, entry) => {
-      const receipt = await invoke<{ pluginId: string }>("plugin_install_from_directory", {
+    assertOwner,
+    installFromDirectory: (sourceDir, entry, expectedInstalledVersion) =>
+      invoke<{ pluginId: string }>("plugin_install_from_directory", {
         sourceDir,
         expectedPluginId: entry.id,
         expectedFiles: entry.files,
-      })
-      if (receipt.pluginId !== entry.id) {
-        throw new Error(`bundled ${entry.id} installed as "${receipt.pluginId}"`)
+        ...(expectedInstalledVersion ? { expectedInstalledVersion } : {}),
+      }),
+    ensureOrigin: async (entry, mode) => {
+      if (mode !== "installed") {
+        assertOwner()
+        const current = installed.find((item) => item.manifest.id === entry.id)
+        if (current?.manifest.version !== entry.version) return
+        const prior = await getInstallOrigin(entry.id)
+        if (prior && prior.origin.kind !== "builtin") return
+        if (mode === "recorded" && prior?.version === entry.version) return
+        const matches = await invoke<boolean>("plugin_verify_installed_inventory", {
+          pluginId: entry.id,
+          expectedFiles: entry.files,
+        })
+        if (matches !== true) throw new Error(`Bundled inventory mismatch for ${entry.id}`)
+        if (prior?.version === entry.version) return
       }
-      // Ships with the installer, so it exports as a reference, never as a
-      // copy of its files (ADR-0209).
-      await recordInstallOrigin({
-        pluginId: entry.id,
-        version: entry.version,
-        origin: { kind: "builtin" },
-      })
+      assertOwner()
+      await recordInstallOrigin(
+        { pluginId: entry.id, version: entry.version, origin: { kind: "builtin" } },
+        { requireWrite: true, isMirror: () => false }
+      )
     },
     readMarker: () => readSeedMarker(),
     writeMarker: (nextMarker) => writeSeedMarker(nextMarker),
+    readPending: () => readSeedMarker(undefined, PENDING_INSTALL_KEY),
+    writePending: (attempts) => writeSeedMarker(attempts, undefined, PENDING_INSTALL_KEY),
   })
 }

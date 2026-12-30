@@ -15,7 +15,7 @@
 //   - whether Pi agents can load it in hosted sessions, which tools it adds,
 //     and whether it takes over the session's tool surface.
 
-import { useCallback, useState } from "react"
+import { useCallback, useLayoutEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
   AlertTriangleIcon,
@@ -59,6 +59,7 @@ import { piPackageErrorKey } from "@/lib/plugin/pi-packages/error-keys"
 import type { PiPackagePrepareState } from "@/lib/plugin/pi-packages/resolve"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import type { PiPackageScope } from "@/lib/pi-packages/types"
+import { PiRemoveConfirmation } from "./pi-installed-list"
 
 const PREPARE_STATUS_KEYS: Record<PiPackagePrepareState, string> = {
   "not-required": "notRequired",
@@ -68,10 +69,17 @@ const PREPARE_STATUS_KEYS: Record<PiPackagePrepareState, string> = {
   unknown: "unknown",
 }
 
+type PackageAction = { kind: "prepare" } | { kind: "install" | "remove"; scope: PiPackageScope }
+
 interface PendingPrepare {
   plan: PiPackagePreparePlan
   thenInstall: boolean
   resolve: (approved: boolean) => void
+}
+
+interface PackageOperation {
+  entry: ContributedPiPackageView["entry"]
+  prompt?: PendingPrepare
 }
 
 export interface ContributedPiPackageListProps {
@@ -79,17 +87,42 @@ export interface ContributedPiPackageListProps {
   pluginId?: string
   /** The shared Pi snapshot (CLI availability, both scopes, workspace). */
   pi: UsePiPackagesResult
+  busySpec?: string | null
+  runExclusive?: (key: string, execute: () => Promise<void>) => Promise<void>
 }
 
-export function ContributedPiPackageList({ pluginId, pi }: ContributedPiPackageListProps) {
+export function ContributedPiPackageList({
+  pluginId,
+  pi,
+  busySpec = null,
+  runExclusive,
+}: ContributedPiPackageListProps) {
   const t = useTranslations("plugins.piPackages")
   const tAll = useTranslations()
   const { packages, loading, refresh } = useContributedPiPackages(pluginId)
   const [busy, setBusy] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingPrepare | null>(null)
 
-  const cli = pi.snapshot?.cli ?? { available: false }
-  const cwd = pi.snapshot?.projectCwd ?? null
+  const snapshot = pi.loading ? null : pi.snapshot
+  const active = useRef<PackageOperation | null>(null)
+
+  const cancelActive = useCallback(() => {
+    const operation = active.current
+    if (!operation) return
+    active.current = null
+    operation.prompt?.resolve(false)
+    setPending(null)
+    setBusy(null)
+  }, [])
+
+  useLayoutEffect(() => cancelActive, [snapshot, pluginId, pi.relocatedAgentDir, cancelActive])
+  useLayoutEffect(() => {
+    const request = active.current?.entry
+    if (!request) return
+    const entry = packages.find((view) => view.entry.ref === request.ref)?.entry
+    if (!entry || entry.def !== request.def || entry.installRoot !== request.installRoot)
+      cancelActive()
+  }, [packages, cancelActive])
 
   /**
    * The localized reason for a failure code. The runtime's English sentence
@@ -113,63 +146,53 @@ export function ContributedPiPackageList({ pluginId, pi }: ContributedPiPackageL
     [t]
   )
 
-  /** Ask the user, through the dialog, to approve the exact prepare command. */
-  const confirmPrepare = useCallback(
-    (plan: PiPackagePreparePlan, thenInstall: boolean) =>
-      new Promise<boolean>((resolve) => {
-        setPending({ plan, thenInstall, resolve })
-      }),
-    []
-  )
-
-  const settlePending = useCallback(
-    (approved: boolean) => {
-      pending?.resolve(approved)
-      setPending(null)
-    },
-    [pending]
-  )
-
-  async function install(view: ContributedPiPackageView, scope: PiPackageScope): Promise<void> {
-    const name = displayName(view)
-    setBusy(`${view.entry.ref}:install:${scope}`)
-    try {
-      const outcome = await installPiPackage(view.entry.ref, scope, { cwd, cli })
-      if (outcome.code === "needs-prepare") {
-        // Offer the prepare step, then continue the install the user asked for.
-        setBusy(null)
-        await prepare(view, scope)
-        return
-      }
-      if (outcome.ok) {
-        toast.success(
-          outcome.degradedReason
-            ? t("install.successDegradedToast", { name, scope: scopeLabel(scope) })
-            : t("install.successToast", { name, scope: scopeLabel(scope) })
-        )
-        await pi.reload()
-      } else {
-        toast.error(t("install.failureToast", { name, message: describeError(outcome.code) }), {
-          description: failureDetails(outcome.output, outcome.error),
-        })
-      }
-    } finally {
-      setBusy(null)
-    }
+  if (packages.length === 0) return null
+  if (!snapshot) {
+    if (!pluginId) return null
+    if (pi.loading) return <p role="status">{t("loading")}</p>
+    return (
+      <Alert>
+        <AlertDescription>{tAll("plugins.agentPackages.center.status.failed")}</AlertDescription>
+        <Button type="button" variant="outline" size="sm" onClick={() => void pi.reload()}>
+          {tAll("plugins.agentPackages.actions.reload")}
+        </Button>
+      </Alert>
+    )
   }
 
-  async function prepare(
-    view: ContributedPiPackageView,
-    thenInstall?: PiPackageScope
-  ): Promise<void> {
+  const settlePending = (approved: boolean) => {
+    if (!pending || active.current?.prompt !== pending) return
+    active.current.prompt = undefined
+    pending.resolve(approved)
+    setPending(null)
+  }
+
+  const execute = async (view: ContributedPiPackageView, action: PackageAction) => {
+    if (active.current) return
+    const operation: PackageOperation = { entry: view.entry }
+    active.current = operation
+    const current = () => active.current === operation
+    const { ref } = view.entry
     const name = displayName(view)
-    setBusy(`${view.entry.ref}:prepare`)
-    try {
-      const outcome = await preparePiPackage(view.entry.ref, {
-        confirm: (plan) => confirmPrepare(plan, Boolean(thenInstall)),
+    const context = {
+      cwd: snapshot.projectCwd,
+      cli: snapshot.cli,
+      ...(pi.relocatedAgentDir ? { agentDir: pi.relocatedAgentDir } : {}),
+    }
+
+    const prepare = async () => {
+      setBusy(`${ref}:prepare`)
+      const outcome = await preparePiPackage(ref, {
+        confirm: (plan) =>
+          new Promise<boolean>((resolve) => {
+            if (!current()) return resolve(false)
+            const prompt = { plan, thenInstall: action.kind === "install", resolve }
+            operation.prompt = prompt
+            setPending(prompt)
+          }),
       })
+      if (!current() || outcome.code === "declined") return false
       refresh()
-      if (outcome.code === "declined") return
       if (!outcome.ok) {
         const plan = outcome.plan
         toast.error(
@@ -184,44 +207,64 @@ export function ContributedPiPackageList({ pluginId, pi }: ContributedPiPackageL
           }),
           { description: failureDetails(outcome.output, outcome.error) }
         )
-        return
+        return false
       }
       toast.success(t("prepare.successToast", { name }))
-      if (thenInstall) {
-        setBusy(null)
-        await install(view, thenInstall)
-      }
-    } finally {
-      setBusy(null)
+      return true
     }
-  }
 
-  async function remove(view: ContributedPiPackageView, scope: PiPackageScope): Promise<void> {
-    const name = displayName(view)
-    setBusy(`${view.entry.ref}:remove:${scope}`)
     try {
-      const outcome = await removePiPackage(view.entry.ref, scope, { cwd, cli })
+      if (action.kind === "prepare") {
+        await prepare()
+        return
+      }
+      const { kind, scope } = action
+      const step = `${ref}:${kind}:${scope}`
+      setBusy(step)
+      let outcome = await (kind === "install" ? installPiPackage : removePiPackage)(
+        ref,
+        scope,
+        context
+      )
+      if (!current()) return
+      if (kind === "install" && outcome.code === "needs-prepare") {
+        if (!(await prepare()) || !current()) return
+        setBusy(step)
+        outcome = await installPiPackage(ref, scope, context)
+        if (!current()) return
+      }
       if (outcome.ok) {
-        toast.success(t("install.removeSuccessToast", { name, scope: scopeLabel(scope) }))
+        const key =
+          kind === "remove"
+            ? "install.removeSuccessToast"
+            : outcome.degradedReason
+              ? "install.successDegradedToast"
+              : "install.successToast"
+        toast.success(t(key, { name, scope: scopeLabel(scope) }))
         await pi.reload()
       } else {
         toast.error(
-          t("install.removeFailureToast", { name, message: describeError(outcome.code) }),
-          {
-            description: failureDetails(outcome.output, outcome.error),
-          }
+          t(kind === "remove" ? "install.removeFailureToast" : "install.failureToast", {
+            name,
+            message: describeError(outcome.code),
+          }),
+          { description: failureDetails(outcome.output, outcome.error) }
         )
       }
     } finally {
-      setBusy(null)
+      if (current()) {
+        active.current = null
+        setBusy(null)
+      }
     }
   }
 
-  if (packages.length === 0) return null
+  const run = (view: ContributedPiPackageView, action: PackageAction) =>
+    runExclusive ? runExclusive(view.entry.ref, () => execute(view, action)) : execute(view, action)
 
   return (
     <div className="space-y-2" data-testid="contributed-pi-packages">
-      {!pi.loading && !cli.available && (
+      {!snapshot.cli.available && (
         <Alert data-testid="contributed-pi-packages-degraded">
           <TerminalIcon className="size-4" />
           <AlertDescription className="text-xs">{t("install.degraded")}</AlertDescription>
@@ -245,12 +288,12 @@ export function ContributedPiPackageList({ pluginId, pi }: ContributedPiPackageL
             }
             showPlugin={!pluginId}
             loading={loading}
-            pi={pi}
-            busy={busy}
+            snapshot={snapshot}
+            busy={busy ?? busySpec}
             describeError={describeError}
-            onPrepare={() => void prepare(view)}
-            onInstall={(scope) => void install(view, scope)}
-            onRemove={(scope) => void remove(view, scope)}
+            onPrepare={() => void run(view, { kind: "prepare" })}
+            onInstall={(scope) => void run(view, { kind: "install", scope })}
+            onRemove={(scope) => void run(view, { kind: "remove", scope })}
           />
         ))}
       </ul>
@@ -326,7 +369,7 @@ interface RowProps {
   description: string
   showPlugin: boolean
   loading: boolean
-  pi: UsePiPackagesResult
+  snapshot: NonNullable<UsePiPackagesResult["snapshot"]>
   busy: string | null
   describeError: (code: string | undefined, params?: Record<string, string | number>) => string
   onPrepare: () => void
@@ -340,7 +383,7 @@ function ContributedPiPackageRow({
   description,
   showPlugin,
   loading,
-  pi,
+  snapshot,
   busy,
   describeError,
   onPrepare,
@@ -352,11 +395,10 @@ function ContributedPiPackageRow({
   const { entry, resolved, error } = view
   const def = entry.def
   const testId = `contributed-pi-package-${entry.ref.replace(/[^a-z0-9-]/gi, "-")}`
-  const installState =
-    resolved && pi.snapshot
-      ? piPackageInstallStateFromSnapshot(resolved.packageDir, pi.snapshot)
-      : null
-  const piVersion = pi.snapshot?.cli.version
+  const installState = resolved
+    ? piPackageInstallStateFromSnapshot(resolved.packageDir, snapshot)
+    : null
+  const piVersion = snapshot.cli.version
   const versionUnmet =
     Boolean(def.minPiVersion && piVersion) &&
     !satisfiesMinVersion(piVersion ?? null, def.minPiVersion)
@@ -446,6 +488,26 @@ function ContributedPiPackageRow({
               {(["user", "project"] as const).map((scope) => {
                 const installed = scope === "user" ? installState?.user : installState?.project
                 const unavailable = scope === "project" && installState?.project === null
+                const actionButton = (
+                  <Button
+                    type="button"
+                    variant={installed ? "ghost" : "outline"}
+                    size="sm"
+                    className="h-7 text-xs"
+                    disabled={anyBusy || unavailable}
+                    title={unavailable ? t("install.noWorkspace") : undefined}
+                    onClick={installed ? undefined : () => onInstall(scope)}
+                    data-testid={`${testId}-${installed ? "remove" : "install"}-${scope}`}
+                  >
+                    {rowBusy &&
+                    (busy === `${entry.ref}:install:${scope}` ||
+                      busy === `${entry.ref}:remove:${scope}`)
+                      ? t("install.working")
+                      : installed
+                        ? t("install.remove")
+                        : t("install.install")}
+                  </Button>
+                )
                 return (
                   <div key={scope} className="flex items-center gap-1">
                     <Badge variant="secondary" className="text-[10px]">
@@ -455,24 +517,20 @@ function ContributedPiPackageRow({
                         status: installed ? t("install.installed") : t("install.notInstalled"),
                       })}
                     </Badge>
-                    <Button
-                      type="button"
-                      variant={installed ? "ghost" : "outline"}
-                      size="sm"
-                      className="h-7 text-xs"
-                      disabled={anyBusy || pi.loading || unavailable}
-                      title={unavailable ? t("install.noWorkspace") : undefined}
-                      onClick={() => (installed ? onRemove(scope) : onInstall(scope))}
-                      data-testid={`${testId}-${installed ? "remove" : "install"}-${scope}`}
-                    >
-                      {rowBusy &&
-                      (busy === `${entry.ref}:install:${scope}` ||
-                        busy === `${entry.ref}:remove:${scope}`)
-                        ? t("install.working")
-                        : installed
-                          ? t("install.remove")
-                          : t("install.install")}
-                    </Button>
+                    {installed ? (
+                      <PiRemoveConfirmation
+                        key={resolved.packageDir}
+                        name={name}
+                        spec={resolved.packageDir}
+                        scope={scope}
+                        snapshot={snapshot}
+                        onConfirm={() => onRemove(scope)}
+                      >
+                        {actionButton}
+                      </PiRemoveConfirmation>
+                    ) : (
+                      actionButton
+                    )}
                   </div>
                 )
               })}

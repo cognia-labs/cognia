@@ -43,7 +43,7 @@ export interface CogsetFollowerDeps {
 }
 
 export interface CogsetFollower {
-  stop: () => void
+  stop: () => Promise<void>
   /** Re-evaluate now; resolves when that evaluation (and any activation) is done. */
   evaluate: () => Promise<void>
 }
@@ -57,6 +57,7 @@ export function startCogsetFollower(deps: CogsetFollowerDeps): CogsetFollower {
   async function evaluateOnce(): Promise<void> {
     if (stopped) return
     const state = await deps.getState()
+    if (stopped) return
     const effective = await resolveEffectiveCogset(
       {
         sessionOverrideId: deps.getSessionOverride(),
@@ -65,6 +66,7 @@ export function startCogsetFollower(deps: CogsetFollowerDeps): CogsetFollower {
       },
       deps.cogsetExists
     )
+    if (stopped) return
     const target = effective?.cogsetId
     if (!target || target === state.appliedCogsetId || target === deps.activationTarget()) {
       waitingForRuns = false
@@ -85,6 +87,7 @@ export function startCogsetFollower(deps: CogsetFollowerDeps): CogsetFollower {
   }
 
   function evaluate(): Promise<void> {
+    if (stopped) return chain
     const next = chain.then(evaluateOnce)
     chain = next.catch((error) => {
       loggers.plugin.warn("cogset follower evaluation failed", {
@@ -94,44 +97,57 @@ export function startCogsetFollower(deps: CogsetFollowerDeps): CogsetFollower {
     return chain
   }
 
-  const unsubscribers = [
-    deps.subscribeSession(() => void evaluate()),
-    deps.subscribeWorkspace(() => {
-      const { workspaceId } = deps.getWorkspace()
-      if (workspaceId !== lastWorkspaceId) {
-        lastWorkspaceId = workspaceId
-        deps.clearSessionOverride()
-      }
-      void evaluate()
-    }),
-    deps.subscribeState(() => void evaluate()),
-    deps.subscribeRuns(() => {
-      // Only a deferred switch cares that runs settled.
-      if (waitingForRuns && !deps.runsInFlight()) void evaluate()
-    }),
-  ]
+  const unsubscribers: Array<() => void> = []
+  function stop() {
+    stopped = true
+    for (const off of unsubscribers.splice(0)) off()
+    return chain
+  }
+  try {
+    unsubscribers.push(deps.subscribeSession(() => void evaluate()))
+    unsubscribers.push(
+      deps.subscribeWorkspace(() => {
+        const { workspaceId } = deps.getWorkspace()
+        if (workspaceId !== lastWorkspaceId) {
+          lastWorkspaceId = workspaceId
+          deps.clearSessionOverride()
+        }
+        void evaluate()
+      })
+    )
+    unsubscribers.push(deps.subscribeState(() => void evaluate()))
+    unsubscribers.push(
+      deps.subscribeRuns(() => {
+        // Only a deferred switch cares that runs settled.
+        if (waitingForRuns && !deps.runsInFlight()) void evaluate()
+      })
+    )
+  } catch (error) {
+    void stop()
+    throw error
+  }
 
   void evaluate()
 
   return {
-    stop: () => {
-      stopped = true
-      for (const off of unsubscribers) off()
-    },
+    stop,
     evaluate,
   }
 }
 
 /** The production wiring. Call only on a host that owns its plugin runtime. */
-export async function startDefaultCogsetFollower(): Promise<CogsetFollower> {
+export async function startDefaultCogsetFollower(
+  assertCurrent?: () => void
+): Promise<CogsetFollower> {
   const [
-    { liveQuery },
+    { default: Dexie },
     { getDb },
     cogsets,
     { useCogsetSessionStore },
     { useProjectStore },
     { getExecutionBroker },
     reconcile,
+    { setActiveCogsetFollower },
   ] = await Promise.all([
     import("dexie"),
     import("@/lib/db/schema"),
@@ -140,8 +156,9 @@ export async function startDefaultCogsetFollower(): Promise<CogsetFollower> {
     import("@/stores/project/project-store"),
     import("@/lib/execution/broker"),
     import("./reconcile"),
+    import("./follower-registry"),
   ])
-  const { setActiveCogsetFollower } = await import("./follower-registry")
+  assertCurrent?.()
   const broker = getExecutionBroker()
   const workspace = () => {
     const { activeProjectId, projects } = useProjectStore.getState()
@@ -168,7 +185,7 @@ export async function startDefaultCogsetFollower(): Promise<CogsetFollower> {
     getState: cogsets.getCogsetState,
     subscribeState: (listener) => {
       let first = true
-      const subscription = liveQuery(() => getDb().pluginCogsetState.toArray()).subscribe({
+      const subscription = Dexie.liveQuery(() => getDb().pluginCogsetState.toArray()).subscribe({
         next: () => {
           // The initial emission is the state `startCogsetFollower` already read.
           if (first) {
@@ -192,12 +209,12 @@ export async function startDefaultCogsetFollower(): Promise<CogsetFollower> {
     activationTarget: reconcile.cogsetActivationTarget,
     now: Date.now,
   })
-  setActiveCogsetFollower(follower)
+  const unregister = setActiveCogsetFollower(follower)
   return {
     evaluate: follower.evaluate,
     stop: () => {
-      follower.stop()
-      setActiveCogsetFollower(null)
+      unregister()
+      return follower.stop()
     },
   }
 }

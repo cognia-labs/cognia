@@ -167,6 +167,22 @@ describe("acquireCogniaContextPanelApiSource", () => {
 })
 
 describe("acquireCogniaWebviewApiSource", () => {
+  it("posts only changed fields and retains the optimistic local snapshot", () => {
+    const postMessage = jest.fn()
+    const frame = { parent: { postMessage }, addEventListener: jest.fn() }
+    const api = new Function(
+      "window",
+      acquireCogniaWebviewApiSource() + ";return window.acquireCogniaWebviewApi()"
+    )(frame)
+    api.setState({ probe: "id" })
+    api.patchState({ badge: 1 })
+    expect(postMessage).toHaveBeenLastCalledWith(
+      { __cogniaWebview: "patch-state", state: { badge: 1 } },
+      "*"
+    )
+    expect(api.getState()).toEqual({ probe: "id", badge: 1 })
+  })
+
   it("emits a once-guarded postMessage/getState/setState shim", () => {
     const src = acquireCogniaWebviewApiSource()
     expect(src).toContain("can only be called once")

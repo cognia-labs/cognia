@@ -19,10 +19,10 @@ import {
 } from "@/lib/bot/installation-access"
 import { projectBotInstallationSnapshot } from "@/lib/bot/installation-snapshot"
 import { resolveOwnedBotAuthority } from "@/lib/bot/policy/run-authority"
-import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import {
   botCorrelationKey,
+  botDeliveryRange,
   dismissBotDelivery,
   isTerminalBotDelivery,
 } from "@/lib/db/bot-event-deliveries"
@@ -186,10 +186,8 @@ export function createBotsAPI(
     },
     async cancelResource(runId, input) {
       const { installation } = await own(runId)
-      const rows = await getDb()
-        .botEventDeliveries.where("installationId")
-        .equals(installation.id)
-        .toArray()
+      const range = await botDeliveryRange(getDb(), installation.id, input)
+      const rows = await range.toArray()
       // The id `listDeliveries` returns is the canonical event id; the record
       // id `enqueue` was given becomes `bev_bot_<id>`. Either names the event
       // to keep, so a read's output can be handed straight back.
@@ -199,6 +197,7 @@ export function createBotsAPI(
       const affected = rows.filter((row) => {
         const resource = row.envelope.resource
         return (
+          !row.syncedFromHost &&
           row.runId !== runId &&
           !isTerminalBotDelivery(row.status) &&
           resource?.id === input.resourceId &&
@@ -379,17 +378,22 @@ export function createBotsAPI(
       // An indexed read, not `listBotDeliveries`: that helper slices to its
       // `limit` BEFORE any caller-side filter could apply, which would drop
       // matching deliveries ranked behind non-matching ones.
-      const rows = await getDb()
-        .botEventDeliveries.where("[installationId+receivedAt]")
-        .between([installation.id, Dexie.minKey], [installation.id, Dexie.maxKey], true, true)
+      const range = await botDeliveryRange(getDb(), installation.id, query)
+      const rows = await range
         .reverse()
         .filter((row) => {
           if (row.syncedFromHost) return false
           if (query?.resourceId && row.envelope.resource?.id !== query.resourceId) return false
+          if (
+            query?.resourceIdPrefix &&
+            !row.envelope.resource?.id.startsWith(query.resourceIdPrefix)
+          )
+            return false
           if (query?.triggerId && row.triggerId !== query.triggerId) return false
           if (query?.status && !query.status.includes(row.status)) return false
           return true
         })
+        .offset(Math.max(0, Math.trunc(query?.offset ?? 0)))
         .limit(limit)
         .toArray()
       return rows.map((row): BotDeliverySummary => ({

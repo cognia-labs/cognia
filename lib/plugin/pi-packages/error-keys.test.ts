@@ -10,6 +10,10 @@ describe("PI_PACKAGE_ERROR_KEYS", () => {
     }
   })
 
+  it("explains output-limit stops separately from ordinary exit failures", () => {
+    expect(piPackageErrorKey("output-limit", "executionFailed")).toBe("outputLimit")
+  })
+
   it("falls back for unknown or missing codes", () => {
     expect(piPackageErrorKey("pi-version", "x")).toBe("piVersion")
     expect(piPackageErrorKey("brand-new-code", "resolutionFailed")).toBe("resolutionFailed")

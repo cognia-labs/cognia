@@ -1,4 +1,8 @@
-import { localizedPluginDescription, localizedPluginName } from "./manifest-text"
+import {
+  localizedManifestText,
+  localizedPluginDescription,
+  localizedPluginName,
+} from "./manifest-text"
 
 const manifest = {
   name: "Clipboard History",
@@ -14,6 +18,15 @@ const manifest = {
 }
 
 describe("localized manifest text", () => {
+  it("resolves contribution keys from the manifest metadata alone", () => {
+    const key = "commands.skill.description"
+    const metadata = { i18n: { locales: { en: { [key]: "Skills" }, "zh-CN": { [key]: "技能" } } } }
+    expect(localizedManifestText(metadata, key, "zh-CN")).toBe("技能")
+    expect(localizedManifestText(metadata, key, "ja")).toBe("Skills")
+    expect(localizedManifestText(metadata, "commands.missing", "zh-CN")).toBeUndefined()
+    expect(localizedManifestText({}, key, "zh-CN")).toBeUndefined()
+  })
+
   it("reads the user's locale from the manifest bundle, with no registry involved", () => {
     expect(localizedPluginName(manifest, "zh-CN")).toBe("剪贴板历史")
   })

@@ -54,6 +54,7 @@ import {
   type AgentTurnOperationCompletion,
 } from "@/lib/db/shared-run-journal"
 import { getDb } from "@/lib/db/schema"
+import { memoryRevocationTables } from "@/lib/db/memory-governance"
 import { sidecarEngineOfOptions, withInvalidatedTranscript } from "@/lib/chat/engine-session"
 import {
   acknowledgeTranscriptRuntime,
@@ -512,6 +513,13 @@ export async function runPluginAgentTurn(
       let unregisterController: (() => void) | undefined
       let cleanupSignalForwarders: (() => void) | undefined
       const turnDb = getDb()
+      const transcriptTables = [
+        turnDb.messages,
+        turnDb.messageMediaRefs,
+        turnDb.sessions,
+        turnDb.sharedRunJournals,
+        ...memoryRevocationTables(turnDb),
+      ]
       let consumedGeneration = session?.engineSession?.generation
       let consumedInvalidation = session?.engineSession?.invalidated
       // Set only when the engine actually receives this turn. Middleware may
@@ -572,42 +580,35 @@ export async function runPluginAgentTurn(
           ],
         })
         let retry = false
-        await turnDb.transaction(
-          "rw",
-          turnDb.messages,
-          turnDb.messageMediaRefs,
-          turnDb.sessions,
-          turnDb.sharedRunJournals,
-          async () => {
-            const operation = completionId
-              ? (await turnDb.sharedRunJournals.get(completionId))?.agentTurnOperation
-              : undefined
-            const previousUser = operationId ? await turnDb.messages.get(userMessageId) : undefined
-            if (operation?.deleted || (operation && !(await userRowIntact())))
-              throw cancelForChangedUserRow("before retry")
-            if (previousUser) {
-              if (
-                previousUser.sessionId !== sessionId ||
-                previousUser.role !== "user" ||
-                JSON.stringify(previousUser.parts) !==
-                  JSON.stringify([{ type: "text", text: prompt }])
-              )
-                throw new PluginAgentTurnError("runPluginAgentTurn: operation prompt changed")
-              retry = true
-            } else await commitMessageDelta(sessionId, preparedUser)
-            if (completionId && operationId && !operation)
-              await turnDb.sharedRunJournals.add({
-                id: completionId,
-                agentTurnOperation: {
-                  version: 1,
-                  operationId,
-                  requestFingerprint,
-                  sessionId,
-                  userMessageId,
-                },
-              })
-          }
-        )
+        await turnDb.transaction("rw", transcriptTables, async () => {
+          const operation = completionId
+            ? (await turnDb.sharedRunJournals.get(completionId))?.agentTurnOperation
+            : undefined
+          const previousUser = operationId ? await turnDb.messages.get(userMessageId) : undefined
+          if (operation?.deleted || (operation && !(await userRowIntact())))
+            throw cancelForChangedUserRow("before retry")
+          if (previousUser) {
+            if (
+              previousUser.sessionId !== sessionId ||
+              previousUser.role !== "user" ||
+              JSON.stringify(previousUser.parts) !==
+                JSON.stringify([{ type: "text", text: prompt }])
+            )
+              throw new PluginAgentTurnError("runPluginAgentTurn: operation prompt changed")
+            retry = true
+          } else await commitMessageDelta(sessionId, preparedUser)
+          if (completionId && operationId && !operation)
+            await turnDb.sharedRunJournals.add({
+              id: completionId,
+              agentTurnOperation: {
+                version: 1,
+                operationId,
+                requestFingerprint,
+                sessionId,
+                userMessageId,
+              },
+            })
+        })
         if (retry) {
           // A failed attempt may retain its prompt inside either engine. Rebuild
           // from durable history, excluding the one logical user row below.
@@ -988,85 +989,77 @@ export async function runPluginAgentTurn(
           const prepared = await prepareMessageDelta(sessionId, { upserts: transcript })
           if (getDb() !== turnDb)
             throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
-          await turnDb.transaction(
-            "rw",
-            turnDb.sessions,
-            turnDb.messages,
-            turnDb.messageMediaRefs,
-            turnDb.sharedRunJournals,
-            async () => {
-              // Middleware can answer without dispatch, so beforeSend may never run.
-              if (!(await userRowIntact())) throw cancelForChangedUserRow("before reply")
-              const current = await turnDb.sessions.get(sessionId)
-              if (!current || current.engineSession?.generation !== consumedGeneration)
-                throw new PluginAgentTurnError(
-                  "runPluginAgentTurn: transcript changed; captured result discarded"
-                )
-              await commitMessageDelta(sessionId, prepared)
-              if (completionId && operationId) {
-                const replyMessageIds = transcript.map((message) => message.id)
-                const transcriptDigest = operationTranscriptDigest(
-                  await turnDb.messages.bulkGet([userMessageId, ...replyMessageIds]),
-                  sessionId
-                )
-                const approvalRunId = permissions?.runId() ?? null
-                const completion: AgentTurnOperationCompletion = {
-                  version: 1,
-                  operationId,
-                  requestFingerprint,
-                  sessionId,
-                  userMessageId,
-                  replyMessageIds,
-                  ...(transcriptDigest ? { transcriptDigest } : {}),
-                  executionRunId: entry?.id,
-                  approvalRunId:
-                    approvalRunId && approvalRunId !== entry?.id ? approvalRunId : null,
-                  ...(booking
-                    ? {
-                        usageBooking: {
-                          booking: { ...booking },
-                          costAuthority: turnCostAuthority(sendOptions),
-                          sendOptions: {
-                            model: sendOptions.model,
-                            provider: sendOptions.provider,
-                            turnId: sendOptions.turnId,
-                          },
-                          usage: usageTracker?.resolve(result.usage),
+          await turnDb.transaction("rw", transcriptTables, async () => {
+            // Middleware can answer without dispatch, so beforeSend may never run.
+            if (!(await userRowIntact())) throw cancelForChangedUserRow("before reply")
+            const current = await turnDb.sessions.get(sessionId)
+            if (!current || current.engineSession?.generation !== consumedGeneration)
+              throw new PluginAgentTurnError(
+                "runPluginAgentTurn: transcript changed; captured result discarded"
+              )
+            await commitMessageDelta(sessionId, prepared)
+            if (completionId && operationId) {
+              const replyMessageIds = transcript.map((message) => message.id)
+              const transcriptDigest = operationTranscriptDigest(
+                await turnDb.messages.bulkGet([userMessageId, ...replyMessageIds]),
+                sessionId
+              )
+              const approvalRunId = permissions?.runId() ?? null
+              const completion: AgentTurnOperationCompletion = {
+                version: 1,
+                operationId,
+                requestFingerprint,
+                sessionId,
+                userMessageId,
+                replyMessageIds,
+                ...(transcriptDigest ? { transcriptDigest } : {}),
+                executionRunId: entry?.id,
+                approvalRunId: approvalRunId && approvalRunId !== entry?.id ? approvalRunId : null,
+                ...(booking
+                  ? {
+                      usageBooking: {
+                        booking: { ...booking },
+                        costAuthority: turnCostAuthority(sendOptions),
+                        sendOptions: {
+                          model: sendOptions.model,
+                          provider: sendOptions.provider,
+                          turnId: sendOptions.turnId,
                         },
-                      }
-                    : {}),
-                  result: {
-                    sessionId,
-                    text: result.text,
-                    ...(result.messageId ? { messageId: result.messageId } : {}),
-                    status: permissions?.needsApproval() ? "needs_approval" : "completed",
-                    ...(permissions?.needsApproval()
-                      ? { needsApproval: [...permissions.denials] }
-                      : {}),
-                  },
-                }
-                await turnDb.sharedRunJournals.put({
-                  id: completionId,
-                  agentTurnOperation: completion,
-                })
-              }
-              const resumeId = engineHistoryStale
-                ? undefined
-                : (result.sdkSessionId ?? latestResumeId)
-              if (resumeId)
-                await sessionsDb.recordSidecarConversation(
+                        usage: usageTracker?.resolve(result.usage),
+                      },
+                    }
+                  : {}),
+                result: {
                   sessionId,
-                  sidecarEngineOfOptions(sendOptions),
-                  resumeId
-                )
-              await stampSessionLastMessage(sessionId, {
-                parts: lastAssistant.parts,
-                createdAt: createdAt + transcript.length - 1,
+                  text: result.text,
+                  ...(result.messageId ? { messageId: result.messageId } : {}),
+                  status: permissions?.needsApproval() ? "needs_approval" : "completed",
+                  ...(permissions?.needsApproval()
+                    ? { needsApproval: [...permissions.denials] }
+                    : {}),
+                },
+              }
+              await turnDb.sharedRunJournals.put({
+                id: completionId,
+                agentTurnOperation: completion,
               })
-              if (!engineHistoryStale && consumedInvalidation)
-                await acknowledgeTranscriptRuntime(sessionId, consumedInvalidation)
             }
-          )
+            const resumeId = engineHistoryStale
+              ? undefined
+              : (result.sdkSessionId ?? latestResumeId)
+            if (resumeId)
+              await sessionsDb.recordSidecarConversation(
+                sessionId,
+                sidecarEngineOfOptions(sendOptions),
+                resumeId
+              )
+            await stampSessionLastMessage(sessionId, {
+              parts: lastAssistant.parts,
+              createdAt: createdAt + transcript.length - 1,
+            })
+            if (!engineHistoryStale && consumedInvalidation)
+              await acknowledgeTranscriptRuntime(sessionId, consumedInvalidation)
+          })
         }
         if (engineHistoryStale) {
           // The opaque engine history either still contains the raw response or,

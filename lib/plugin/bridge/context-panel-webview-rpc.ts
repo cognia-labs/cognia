@@ -22,7 +22,10 @@ import {
   isContextPanelWebviewInbound,
   type ContextPanelWebviewRequest,
 } from "@/lib/plugin/bridge/context-panel-webview-protocol"
-import { onWebviewMessage, postMessageToWebview } from "@/lib/plugin/registries/webview-registry"
+import {
+  onWebviewFrameMessage,
+  postMessageToWebview,
+} from "@/lib/plugin/registries/webview-registry"
 import { loggers } from "@/lib/plugin/core/logger"
 import type {
   ContextPanelMode,
@@ -142,31 +145,25 @@ export function attachContextPanelWebviewRpc(
     }
   }
 
-  const detachInbound = onWebviewMessage(fullId, (message) => {
+  const detachInbound = onWebviewFrameMessage(fullId, (message, reply) => {
     const data = message.data
-    if (!isContextPanelWebviewInbound(data)) return
+    if (!reply || !isContextPanelWebviewInbound(data)) return
     if (data.kind === "ready") {
       // Snapshot both pushed events so the frame never misses state that
       // changed before its listener attached.
-      pushEvent("activeContext", api.getActiveContext())
-      pushEvent("workbenchState", api.getWorkbenchState())
+      reply(contextPanelWebviewEvent("activeContext", api.getActiveContext()))
+      reply(contextPanelWebviewEvent("workbenchState", api.getWorkbenchState()))
       return
     }
     try {
       const result = handleRequest(data)
-      postMessageToWebview(
-        fullId,
-        contextPanelWebviewResponse(data.id, { ok: true, result: result ?? null })
-      )
+      reply(contextPanelWebviewResponse(data.id, { ok: true, result: result ?? null }))
     } catch (error) {
       const messageText = error instanceof Error ? error.message : String(error)
       loggers.manager.warn(
         `[context-panel-webview-rpc] ${fullId} ${data.method} failed: ${messageText}`
       )
-      postMessageToWebview(
-        fullId,
-        contextPanelWebviewResponse(data.id, { ok: false, error: messageText })
-      )
+      reply(contextPanelWebviewResponse(data.id, { ok: false, error: messageText }))
     }
   })
 

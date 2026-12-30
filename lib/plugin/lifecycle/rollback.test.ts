@@ -198,7 +198,7 @@ describe("PluginRollbackManager", () => {
     })
     mockRestore.mockImplementation(async () => {
       expect(storeState.plugins["plugin-a"].status).toBe("installed")
-      expect(mockManager.unloadPlugin).toHaveBeenCalledWith("plugin-a")
+      expect(mockManager.unloadPlugin).toHaveBeenCalledWith("plugin-a", { temporary: true })
       return { success: true, requiresRestart: false }
     })
     const result = await manager.restoreBackup("selected")
@@ -412,7 +412,9 @@ describe("PluginRollbackManager", () => {
         await expect(
           runtime.withPluginPackageMutation("plugin-a", async () => "queue usable")
         ).resolves.toBe("queue usable")
-        expect(internals.disablePluginInner).toHaveBeenCalledWith("plugin-a", "service-draining")
+        expect(internals.disablePluginInner).toHaveBeenCalledWith("plugin-a", "service-draining", {
+          temporary: true,
+        })
       } finally {
         clearTimeout(timer)
       }
@@ -485,7 +487,7 @@ describe("PluginRollbackManager", () => {
 
       expect(result.success).toBe(true)
       expect(mockManager.enablePlugin).toHaveBeenCalledWith("plugin-a", "rollback")
-      expect(mockManager.unloadPlugin).toHaveBeenCalledWith("plugin-a")
+      expect(mockManager.unloadPlugin).toHaveBeenCalledWith("plugin-a", { temporary: true })
       expect(mockInvoke).not.toHaveBeenCalled()
     })
 

@@ -36,7 +36,8 @@ import { createPluginSystemLogger } from "../core/logger"
 import { nanoid } from "nanoid"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
-import { filterExposedSessions } from "@/lib/chat/session-exposure"
+import { filterExposedSessions, isSessionExposed } from "@/lib/chat/session-exposure"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { startSeededSession } from "./session-seed"
 
 /**
@@ -94,7 +95,7 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
       return session
     },
 
-    startSeededSession,
+    startSeededSession: (input) => startSeededSession(input, pluginId),
 
     updateSession: async (id: string, updates) => {
       const store = useSessionStore.getState()
@@ -116,8 +117,13 @@ export function createSessionAPI(pluginId: string): PluginSessionAPI {
     },
 
     switchSession: async (id: string) => {
-      const store = useSessionStore.getState()
-      store.setActiveSession(id)
+      const scope = captureDatabaseScope()
+      const session = await getDb().sessions.get(id)
+      scope.assertActive()
+      if (!session || !isSessionExposed(session, "plugin-enumeration")) {
+        throw new DOMException("Session is no longer available", "NotFoundError")
+      }
+      useSessionStore.getState().setActiveSession(id)
       logger.info(`Switched to session: ${id}`)
     },
 

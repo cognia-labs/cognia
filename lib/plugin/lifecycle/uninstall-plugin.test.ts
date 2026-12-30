@@ -21,6 +21,7 @@ jest.mock("@/lib/plugin/bridge/scheduled-task-bridge", () => ({
 }))
 jest.mock("@/lib/db/plugins", () => ({
   deletePlugin: jest.fn(async () => {}),
+  getPlugin: jest.fn(),
 }))
 const mockScope = { assertActive: jest.fn() }
 jest.mock("@/lib/db/schema", () => ({
@@ -40,7 +41,7 @@ jest.mock("@/lib/plugin/security/audit-log-store", () => ({
   deletePluginAuditLog: jest.fn(async () => 0),
 }))
 
-import { deletePlugin } from "@/lib/db/plugins"
+import { deletePlugin, getPlugin } from "@/lib/db/plugins"
 import { getDb } from "@/lib/db/schema"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
 import { purgePluginStoredValues } from "@/lib/plugin/api/storage-api"
@@ -51,6 +52,8 @@ import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 
 import { uninstallPluginForHost } from "./uninstall-plugin"
+import { PluginInstallCancelledError } from "./install-cancellation"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 const uninstallPlugin = jest.fn(async (_id: string, _opts?: { purgeData?: boolean }) => {})
 const purgeUnregisteredPlugin = jest.fn(async (_id: string) => {})
@@ -76,6 +79,45 @@ beforeEach(() => {
 })
 
 describe("uninstallPluginForHost", () => {
+  it.each([{ source: "builtin" }, { source: "marketplace", path: "builtin://p1" }])(
+    "refuses to remove bundled data before discovery (%j)",
+    async (installed) => {
+      setRuntime([])
+      const removeUnregisteredPackage = jest.fn(async () => {})
+      jest
+        .mocked(getPlugin)
+        .mockResolvedValueOnce({ id: "p1", ...installed } as NonNullable<
+          Awaited<ReturnType<typeof getPlugin>>
+        >)
+      await expect(
+        uninstallPluginForHost("p1", { cascade: true, removeUnregisteredPackage })
+      ).rejects.toThrow(/Built-in/)
+      expect(removeUnregisteredPackage).not.toHaveBeenCalled()
+      expect(purgeUnregisteredPlugin).not.toHaveBeenCalled()
+      expect(unregisterScheduledTasksForPlugin).not.toHaveBeenCalled()
+      expect(deletePlugin).not.toHaveBeenCalled()
+    }
+  )
+  it("keeps a delayed import from forwarding the old confirmation to a new Host", async () => {
+    jest.mocked(isMirroredPluginClient).mockReturnValue(true)
+    const pending = uninstallPluginForHost("p1", { cascade: true })
+    await runRuntimeTargetTransition(async () => {})
+    await expect(pending).rejects.toBeInstanceOf(PluginInstallCancelledError)
+    expect(mockUninstallOnHost).not.toHaveBeenCalled()
+  })
+
+  it("does not drop tables or schedules after the active route changes during a purge", async () => {
+    setRuntime([])
+    purgeUnregisteredPlugin.mockImplementationOnce(async () => {
+      await runRuntimeTargetTransition(async () => {})
+    })
+    await expect(uninstallPluginForHost("p1", { cascade: true })).rejects.toBeInstanceOf(
+      PluginInstallCancelledError
+    )
+    expect(mockRemoveTables).not.toHaveBeenCalled()
+    expect(unregisterScheduledTasksForPlugin).not.toHaveBeenCalled()
+    expect(deletePlugin).not.toHaveBeenCalled()
+  })
   it("finishes interrupted CLI cleanup after restart when the package is already absent", async () => {
     setRuntime([])
     const scanPlugins = jest.fn(async () => [])

@@ -5,7 +5,13 @@ import {
   PluginManager,
 } from "@/lib/plugin/core/manager"
 import { teardownPluginAccountRuntime } from "./account-isolation"
-import { clearPluginRuntimeAccount } from "./account-runtime-gate"
+import {
+  activatePluginRuntimeAccount,
+  clearPluginRuntimeAccount,
+  getPluginRuntimeAccountId,
+} from "./account-runtime-gate"
+import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
+import { markBootCapabilityReady, isBootCapabilityReady } from "@/lib/boot/capabilities"
 import {
   mountProcessApprovalHost,
   requestProcessApproval,
@@ -52,6 +58,17 @@ it("B02: cancels pending permission prompts before unloading runtimes", async ()
   }
 })
 
+it("withdraws plugin readiness before settling an account lock", async () => {
+  markBootCapabilityReady("plugin-runtime")
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(true)
+  const settleBoot = jest.fn(async () => {
+    expect(isBootCapabilityReady("plugin-runtime")).toBe(false)
+  })
+  await teardownPluginAccountRuntime("acct_a", { settleBoot, runtimePluginIds: () => [] })
+  expect(settleBoot).toHaveBeenCalledTimes(1)
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(false)
+})
+
 it("closes the process dialog and forgets the account's processes", async () => {
   const unmount = mountProcessApprovalHost()
   noteProcessRecord(processRecord())
@@ -96,7 +113,7 @@ it("blocks first, unloads all runtimes, and clears every permission cache", asyn
     clearConsent: () => calls.push("consent"),
     clearPermissionGuard: () => calls.push("guard"),
     clearApiPermissions: () => calls.push("api"),
-    disposeManager: () => calls.push("dispose"),
+    disposeManager: () => void calls.push("dispose"),
     clearAccount: () => calls.push("clear-account"),
   })
 
@@ -127,11 +144,38 @@ it("clears authority but rejects the switch when any runtime survives", async ()
       clearConsent: () => cleared.push("consent"),
       clearPermissionGuard: () => cleared.push("guard"),
       clearApiPermissions: () => cleared.push("api"),
-      disposeManager: () => cleared.push("dispose"),
+      disposeManager: () => void cleared.push("dispose"),
       clearAccount: () => cleared.push("account"),
     })
   ).rejects.toThrow("still running")
   expect(cleared).toEqual(["consent", "guard", "api", "dispose", "account"])
+})
+
+it("waits for the retiring manager to finish database writes before clearing the account", async () => {
+  let finish!: () => void
+  let started!: () => void
+  const writing = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const draining = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  const clearAccount = jest.fn()
+  const teardown = teardownPluginAccountRuntime("acct_a", {
+    block: jest.fn(),
+    settleBoot: jest.fn(),
+    runtimePluginIds: () => [],
+    disposeManager: () => {
+      started()
+      return writing
+    },
+    clearAccount,
+  })
+  await draining
+  expect(clearAccount).not.toHaveBeenCalled()
+  finish()
+  await teardown
+  expect(clearAccount).toHaveBeenCalledTimes(1)
 })
 
 it("clears account authority even when the manager cannot yet be disposed", async () => {
@@ -200,5 +244,94 @@ it("N10: a lock during plugin boot settles the boot, then disposes so the same a
     initialize.mockRestore()
     cancelBoot.mockRestore()
     __resetPluginManagerForTesting()
+  }
+})
+
+it("settles activations started after boot before unloading the old target", async () => {
+  const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockResolvedValue(undefined)
+  const resume = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  try {
+    const owner = await initializePluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+    const internal = owner as unknown as { enablePluginInner: () => Promise<void> }
+    jest.spyOn(internal, "enablePluginInner").mockImplementation(async () => {
+      started.resolve()
+      await resume.promise
+    })
+    const enable = owner.enablePlugin("late")
+    await started.promise
+    const inspect = jest.fn(() => [])
+    const shutdown = teardownPluginAccountRuntime("acct", {
+      block: jest.fn(),
+      runtimePluginIds: inspect,
+      clearAccount: jest.fn(),
+    })
+    const observed = shutdown.then(
+      () => true,
+      (error) => error
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(inspect).not.toHaveBeenCalled()
+    resume.resolve()
+    await enable
+    expect(await observed).toBe(true)
+    expect(inspect).toHaveBeenCalledTimes(1)
+  } finally {
+    resume.resolve()
+    initialize.mockRestore()
+    __resetPluginManagerForTesting()
+  }
+})
+
+it.each(["browser", "mobile"] as const)(
+  "releases the %s owner on a target change and leaves the profile unlocked",
+  async (runtimeProfile) => {
+    const initialize = jest
+      .spyOn(PluginManager.prototype, "initialize")
+      .mockResolvedValue(undefined)
+    activatePluginRuntimeAccount("acct_a")
+    const config = { pluginDirectory: "", runtimeProfile }
+    try {
+      const owner = await initializePluginManager(config)
+      markBootCapabilityReady("plugin-runtime")
+      await stopRuntimeTargetSubscriptions()
+      expect(getPluginRuntimeAccountId()).toBe("acct_a")
+      expect(() => getPluginManager()).toThrow(/not initialized/)
+      expect(isBootCapabilityReady("plugin-runtime")).toBe(false)
+      await expect(initializePluginManager(config)).resolves.not.toBe(owner)
+    } finally {
+      initialize.mockRestore()
+      __resetPluginManagerForTesting()
+      clearPluginRuntimeAccount()
+    }
+  }
+)
+
+it("does not unlock a profile locked while a target bootstrap drains", async () => {
+  let finish!: () => void
+  const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+  )
+  const cancel = jest.spyOn(PluginManager.prototype, "cancelBoot").mockImplementation(() => {
+    clearPluginRuntimeAccount()
+    finish()
+  })
+  activatePluginRuntimeAccount("acct_a")
+  try {
+    const boot = initializePluginManager({ pluginDirectory: "", runtimeProfile: "mobile" })
+    await stopRuntimeTargetSubscriptions()
+    expect(cancel).toHaveBeenCalled()
+    await boot
+    expect(getPluginRuntimeAccountId()).toBeNull()
+    expect(() => getPluginManager()).toThrow(/not initialized/)
+  } finally {
+    finish()
+    initialize.mockRestore()
+    cancel.mockRestore()
+    __resetPluginManagerForTesting()
+    clearPluginRuntimeAccount()
   }
 })

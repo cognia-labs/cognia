@@ -7,6 +7,7 @@
 import { createContext, useContext, useDeferredValue, useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale } from "next-intl"
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { listPlugins } from "@/lib/db/plugins"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { pluginExposesConfig } from "@/lib/plugin/core/plugin-config-detect"
@@ -110,19 +111,7 @@ export function usePlugins(): PluginsView {
   return shared ?? standalone!
 }
 
-/**
- * Whether the user has this plugin enabled.
- *
- * `row.enabled` is what an enable / disable writes (`setPluginEnabledForHost`
- * and the batch bar), and what the status pill, the nav badge and the
- * totals already report. `row.status` cannot answer it: the manager writes
- * that column at discovery / install ("discovered", "installed") and keeps
- * the live runtime status in its own store, so an enabled plugin's row still
- * reads "installed". Every "Enabled" count and filter goes through here.
- */
-export function isPluginRowEnabled(row: Pick<PluginRow, "enabled">): boolean {
-  return row.enabled
-}
+export const isPluginRowEnabled = isPluginSwitchOn
 
 /**
  * Whether the plugin last failed. A failed activation is recorded on the
@@ -141,7 +130,7 @@ export function isPluginRowErrored(row: Pick<PluginRow, "status" | "lifecycle">)
  * (a required service with no active provider): the lifecycle's `waiting`.
  */
 export function isPluginRowWaiting(row: Pick<PluginRow, "enabled" | "lifecycle">): boolean {
-  return row.enabled && row.lifecycle?.actual === "waiting"
+  return isPluginSwitchOn(row) && row.lifecycle?.actual === "waiting"
 }
 
 /**

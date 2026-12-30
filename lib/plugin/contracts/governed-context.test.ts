@@ -5,6 +5,7 @@ import {
   pluginHostHasScreen,
   withGovernedPluginContext,
 } from "./governed-context"
+import { stopPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
 import { detectPlatform, isCliHost } from "@/lib/platform/detect"
 
 jest.mock("@/lib/platform/detect", () => ({
@@ -109,6 +110,26 @@ describe("withGovernedPluginContext", () => {
 
     expect(context[namespace][method]()).toBe("called")
     expect(implementation).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not publish a completed call into the next account's audit stream", async () => {
+    let finish!: (result: string[]) => void
+    const delayed = new Promise<string[]>((resolve) => {
+      finish = resolve
+    })
+    const make = (id: string) =>
+      withGovernedPluginContext(
+        { session: { listSessions: () => delayed } },
+        { pluginId: id, hasPermission: () => true }
+      )
+    const first = make("previous").session.listSessions()
+    await stopPluginTelemetry()
+    const current = make("current")
+    finish(["item"])
+    await expect(first).resolves.toEqual(["item"])
+    expect(audit).not.toHaveBeenCalled()
+    await current.session.listSessions()
+    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "current" }))
   })
 
   it("preserves results and audits metadata for nested catalog methods", async () => {

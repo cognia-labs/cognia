@@ -27,7 +27,8 @@ jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: (...a: unknown[]) => toastError(...a) },
 }))
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 import { CogsetInUseError } from "@/lib/plugin/cogset/actions"
 import type { CogsetRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
@@ -46,6 +47,29 @@ const cogset: CogsetRow = {
 beforeEach(() => jest.clearAllMocks())
 
 describe("CogsetDeleteDialog", () => {
+  it.each(["transition", "unmount"])("stops removing chosen plugins after %s", async (change) => {
+    const pending = Promise.withResolvers<boolean>()
+    const onOpenChange = jest.fn()
+    listPluginsOnlyIn.mockResolvedValueOnce(["a", "b"])
+    uninstall.mockReturnValueOnce(pending.promise)
+    const view = render(
+      <CogsetDeleteDialog
+        cogset={cogset}
+        onOpenChange={onOpenChange}
+        displayName={(c) => c.name}
+        pluginName={(id) => id}
+      />
+    )
+    fireEvent.click(await screen.findByLabelText("a"))
+    fireEvent.click(screen.getByLabelText("b"))
+    fireEvent.click(screen.getByTestId("cogset-delete-confirm"))
+    await waitFor(() => expect(uninstall).toHaveBeenCalledTimes(1))
+    if (change === "unmount") view.unmount()
+    else await act(async () => runRuntimeTargetTransition(async () => {}))
+    await act(async () => pending.resolve(true))
+    expect(uninstall).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).toHaveBeenCalledTimes(change === "unmount" ? 0 : 1)
+  })
   it("deletes and uninstalls only the plugins the user ticked", async () => {
     const onOpenChange = jest.fn()
     render(

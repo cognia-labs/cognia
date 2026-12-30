@@ -1,5 +1,9 @@
 import type { CogsetRow, CogsetStateRow } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { createCogset } from "@/lib/db/plugin-cogsets"
+import { upsertPlugin } from "@/lib/db/plugins"
+import { togglePluginEnabled } from "@/lib/plugin/core/toggle-plugin-enabled"
 import type { InstalledPluginView } from "./plan"
 import {
   activateCogset,
@@ -442,5 +446,54 @@ describe("activateCogset", () => {
       "Cogset missing does not exist"
     )
     await expect(activateCogset("ok", { deps: w.deps })).resolves.toMatchObject({ cogsetId: "ok" })
+  })
+})
+
+jest.mock("@/lib/plugin/core/toggle-plugin-enabled", () => ({
+  togglePluginEnabled: jest.fn(async () => ({ ok: true })),
+}))
+jest.mock("@/lib/plugin/core/apply-plugin-config", () => ({ applyPluginConfig: jest.fn() }))
+jest.mock("@/lib/plugin/core/runtime-compatibility", () => ({
+  collectPluginRuntimeProfileDiagnostics: () => [],
+}))
+jest.mock("@/lib/plugin/character-pack/platform-availability", () => ({
+  currentRuntimeProfile: () => "desktop",
+}))
+
+describe("host switch projection", () => {
+  const fixture = createDbTestFixture({ seeded: false })
+  beforeAll(fixture.initialize)
+  afterAll(fixture.dispose)
+  it("turns off live automatic plugins outside the selection and keeps matching automatic ownership", async () => {
+    for (const [id, intent, actual] of [
+      ["inside", "auto", "active"],
+      ["outside", "auto", "active"],
+      ["waiting", "auto", "waiting"],
+      ["disabled", "disabled", "inactive"],
+      ["wake", "auto", "inactive"],
+    ] as const) {
+      await upsertPlugin({
+        id,
+        name: id,
+        version: "1.0.0",
+        type: "frontend",
+        source: "local",
+        path: "/" + id,
+        manifest: { id },
+        enabled: false,
+        lifecycle: { intent, actual, revision: 1, updatedAt: 1 },
+      })
+    }
+    const desired = await createCogset({
+      name: "Next",
+      members: [{ pluginId: "inside" }, { pluginId: "wake" }],
+      source: { kind: "manual" },
+    })
+    const { plan } = await activateCogset(desired.id)
+    expect(plan.enable).toEqual(["wake"])
+    expect(plan.disable.sort()).toEqual(["outside", "waiting"])
+    expect(togglePluginEnabled).toHaveBeenCalledTimes(3)
+    expect(togglePluginEnabled).not.toHaveBeenCalledWith("inside", true, "cogset")
+    expect(togglePluginEnabled).toHaveBeenCalledWith("waiting", false, "cogset")
   })
 })

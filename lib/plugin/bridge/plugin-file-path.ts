@@ -6,6 +6,7 @@
  */
 
 import { getPluginPathViolations, resolvePluginPath } from "@/lib/plugin/core/plugin-path"
+import { stagedBuiltinAssetUrl } from "@/lib/plugin/core/browser-builtin-assets"
 import { readTextFile } from "@/lib/file/file-operations"
 import { isTauri } from "@/lib/platform/detect"
 import productProfile from "@/lib/plugin/distribution/product-profile.json"
@@ -52,7 +53,7 @@ export function publicBuiltinAssetUrl(pluginId: string, relative: string): strin
     .join("/")
   const encodedPluginId = encodeURIComponent(pluginId)
   return hasBuiltInResourceRoot(pluginId)
-    ? `/_cognia/builtin-plugins/${encodedPluginId}/resources/${encodedPath}`
+    ? stagedBuiltinAssetUrl(`/_cognia/builtin-plugins/${encodedPluginId}/resources/${encodedPath}`)
     : `/plugins/${encodedPluginId}/${encodedPath}`
 }
 

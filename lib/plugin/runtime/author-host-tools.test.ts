@@ -187,6 +187,7 @@ describe("web_clone", () => {
   })
 
   it.each([
+    ["the open workspace itself as the output", { output: "/repo/." }],
     ["an output outside the workspace", { output: "/Users/u/.zshrc" }],
     ["an output that walks out with ..", { output: "/repo/../etc/x" }],
     ["a relative output", { output: "snap" }],

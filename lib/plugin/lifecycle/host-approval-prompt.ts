@@ -1,7 +1,7 @@
 /**
  * Asking the person at this device to have it approved on its Host.
  *
- * A Host mints the admin lease a package change needs at once for its owner's
+ * A Host mints an admin lease for the requested operation on its owner's
  * device, and otherwise waits until someone who administers it approves the
  * request by its code (ADR-0153). The change is held here meanwhile;
  * `PluginHostApprovalDialog` shows the code and answers.
@@ -25,9 +25,16 @@ const listeners = new Set<Listener>()
 /** The first is on screen; the rest wait for it. */
 const pending: Pending[] = []
 
+function presenter() {
+  return listeners.values().next().value
+}
+
 function notify(): void {
-  const question = pending[0]?.question ?? null
-  for (const listener of listeners) listener(question)
+  presenter()?.(pending[0]?.question ?? null)
+}
+
+function cancelPending(): void {
+  for (const entry of [...pending]) entry.settle("cancel")
 }
 
 /** Whether a dialog is mounted to show the question. */
@@ -50,28 +57,54 @@ export function askForHostApproval(
       resolve(answer)
       notify()
     }
-    const entry: Pending = { question, settle }
+    const entry: Pending = { question: { ...question }, settle }
     pending.push(entry)
     signal?.addEventListener("abort", cancel, { once: true })
     notify()
   })
 }
 
+export async function authorizeWithHostPrompt(
+  scope: { authorize(): Promise<void> },
+  checkTarget: () => void,
+  signal?: AbortSignal
+): Promise<boolean> {
+  for (;;) {
+    checkTarget()
+    try {
+      await scope.authorize()
+      return true
+    } catch (error) {
+      const { HostConsentRequiredError } = await import("@/lib/tauri/admin-lease")
+      checkTarget()
+      if (!(error instanceof HostConsentRequiredError) || !canAskForHostApproval()) throw error
+      if ((await askForHostApproval({ code: error.consentCode }, signal)) === "cancel") return false
+    }
+  }
+}
+
 /** Answer the question on screen. */
-export function answerHostApproval(answer: HostApprovalAnswer): void {
-  pending[0]?.settle(answer)
+export function answerHostApproval(
+  answer: HostApprovalAnswer,
+  question = pending[0]?.question
+): void {
+  const current = pending[0]
+  if (current && current.question === question) current.settle(answer)
 }
 
 export function subscribeHostApproval(listener: Listener): () => void {
   listeners.add(listener)
-  listener(pending[0]?.question ?? null)
+  listener(presenter() === listener ? (pending[0]?.question ?? null) : null)
   return () => {
+    const presenting = presenter() === listener
     listeners.delete(listener)
+    if (!listeners.size) cancelPending()
+    else if (presenting) notify()
   }
 }
 
 /** @internal */
 export function __resetHostApprovalForTests(): void {
-  for (const entry of [...pending]) entry.settle("cancel")
+  cancelPending()
   listeners.clear()
 }

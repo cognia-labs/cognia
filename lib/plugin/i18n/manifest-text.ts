@@ -15,8 +15,8 @@ type ManifestText = Pick<
   "name" | "description" | "nameKey" | "descriptionKey" | "i18n"
 >
 
-function lookup(
-  manifest: ManifestText,
+export function localizedManifestText(
+  manifest: Pick<PluginManifest, "i18n">,
   key: string | undefined,
   locale: string
 ): string | undefined {
@@ -29,10 +29,10 @@ function lookup(
 
 /** The plugin's display name for `locale`. */
 export function localizedPluginName(manifest: ManifestText, locale: string): string {
-  return lookup(manifest, manifest.nameKey, locale) ?? manifest.name
+  return localizedManifestText(manifest, manifest.nameKey, locale) ?? manifest.name
 }
 
 /** The plugin's description for `locale`. */
 export function localizedPluginDescription(manifest: ManifestText, locale: string): string {
-  return lookup(manifest, manifest.descriptionKey, locale) ?? manifest.description
+  return localizedManifestText(manifest, manifest.descriptionKey, locale) ?? manifest.description
 }

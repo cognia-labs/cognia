@@ -14,6 +14,7 @@ jest.mock("@/components/plugins/cogpacks/use-cogpack-import", () => ({
 }))
 
 jest.mock("next-intl", () => ({
+  useLocale: () => "en",
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
 }))

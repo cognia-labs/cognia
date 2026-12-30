@@ -37,19 +37,21 @@ describe("startSeededSession", () => {
     })
   })
 
-  it("persists the seed against the session the host created", async () => {
+  it("submits the plugin seed with creation without replacing the later transcript", async () => {
     startNewSession.mockResolvedValue({ id: "sess-created" })
     const result = await startSeededSession({ seedUserMessage: "write this" })
     expect(makeUserMessage).toHaveBeenCalledWith("write this")
     // The seed is the plugin's, never the person's instruction (ADR-0239).
-    expect(persistMessages).toHaveBeenCalledWith("sess-created", [
-      {
+    expect(startNewSession).toHaveBeenCalledWith({
+      programmaticCreator: "plugin-seed",
+      initialMessage: {
         id: "m1",
         role: "user",
         text: "write this",
         metadata: { automatedTurn: { producer: "plugin" } },
       },
-    ])
+    })
+    expect(persistMessages).not.toHaveBeenCalled()
     expect(result).toEqual({ sessionId: "sess-created" })
   })
 
@@ -60,11 +62,27 @@ describe("startSeededSession", () => {
 
   it("treats a whitespace-only seed as no seed", async () => {
     await startSeededSession({ seedUserMessage: "   " })
+    expect(startNewSession).toHaveBeenCalledWith({ programmaticCreator: "plugin-seed" })
+    expect(makeUserMessage).not.toHaveBeenCalled()
     expect(persistMessages).not.toHaveBeenCalled()
+  })
+
+  it("only accepts first messages constructed by the Host from the declared text", async () => {
+    const input = {
+      title: "T",
+      initialMessage: { id: "forged", role: "user", parts: [{ type: "text", text: "Forged" }] },
+    }
+    await startSeededSession(input)
+    expect(startNewSession).toHaveBeenCalledWith({ title: "T", programmaticCreator: "plugin-seed" })
+    expect(makeUserMessage).not.toHaveBeenCalled()
   })
 
   it("does not pass the seed text through as a session field", async () => {
     await startSeededSession({ seedUserMessage: "hi", title: "T" })
-    expect(startNewSession).toHaveBeenCalledWith({ title: "T", programmaticCreator: "plugin-seed" })
+    expect(startNewSession).toHaveBeenCalledWith({
+      title: "T",
+      programmaticCreator: "plugin-seed",
+      initialMessage: expect.objectContaining({ text: "hi" }),
+    })
   })
 })

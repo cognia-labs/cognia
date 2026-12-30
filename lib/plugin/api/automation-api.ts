@@ -400,7 +400,10 @@ export function createAutomationAPI(
       appActivity(
         "perform_action",
         origin,
-        (ctx) => runtime.desktop.performAction(appOnly(request), ctx, origin?.signal),
+        (ctx) => {
+          origin?.signal?.throwIfAborted()
+          return runtime.desktop.performAction(appOnly(request), ctx, origin?.signal)
+        },
         request.target?.kind === "element"
           ? request.target.handle.sessionId
           : request.target?.kind === "pixel"

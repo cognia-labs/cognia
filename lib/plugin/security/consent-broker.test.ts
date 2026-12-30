@@ -24,6 +24,53 @@ describe("PluginConsentBroker", () => {
     broker.clearAllSessionGrants()
   })
 
+  it("always reviews a concrete plan and releases it on cancellation", async () => {
+    const request = { pluginId: "p", permission: "tests:run" as const }
+    const permission = broker.request(request)
+    broker.respond(captured[0].requestId, { allow: true, persist: true })
+    await permission
+    const preview = {
+      kind: "evaluation" as const,
+      datasetId: "d",
+      target: "m",
+      caseCount: 2,
+      k: 10,
+      scorerIds: ["exact-match"],
+    }
+    const controller = new AbortController()
+    const result = broker.request(request, { preview, signal: controller.signal })
+    expect(captured).toHaveLength(2)
+    const id = captured[1].requestId
+    expect(broker.getPreview(id)).toEqual(preview)
+    expect(JSON.stringify(captured)).not.toContain("exact-match")
+    controller.abort()
+    await expect(result).resolves.toBe(false)
+    expect(broker.getPreview(id)).toBeUndefined()
+    expect(broker.respond(id, { allow: true, persist: true })).toBe(false)
+  })
+
+  it("withdraws a plugin binary prompt without accepting a later grant", async () => {
+    const controller = new AbortController()
+    const subject = {
+      pluginId: "files",
+      permission: "cli:execute" as const,
+      binary: { path: "/plugins/files/bin/view", relPath: "bin/view" },
+    }
+    const prompt = broker.requestBinary(subject, { signal: controller.signal })
+    const id = captured[0].requestId
+    expect(broker.isPending(id)).toBe(true)
+    controller.abort()
+    expect(broker.isPending(id)).toBe(false)
+    expect(broker.respond(id, { allow: true, persist: true, remember: true })).toBe(false)
+    await expect(prompt).resolves.toEqual({ granted: false, remember: false })
+    expect(broker.hasSessionGrant("files", "cli:execute")).toBe(false)
+    await expect(broker.requestBinary(subject, { signal: controller.signal })).resolves.toEqual({
+      granted: false,
+      remember: false,
+    })
+    expect(captured).toHaveLength(1)
+  })
+
   it("emits a consent-request event on first call", async () => {
     const promise = broker.request({ pluginId: "p1", permission: "shell:execute" })
     expect(captured).toHaveLength(1)

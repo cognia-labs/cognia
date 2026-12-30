@@ -30,11 +30,9 @@ import { usePluginsUrlSync } from "@/hooks/plugins/use-plugins-url-sync"
 import { useTranslations } from "next-intl"
 import { PlugIcon } from "lucide-react"
 import { useBreakpoint } from "@/hooks/ui"
-import { isTauri } from "@/lib/tauri"
 
 import { PLUGIN_RAIL_WIDTH } from "./plugin-rail-width"
-import { pluginNavItem } from "./plugin-nav-config"
-import type { PluginNavSection } from "@/stores/plugins"
+import { isPluginSectionSupported } from "./plugin-nav-config"
 
 // Dialog hosts — all driven by store targets, mounted once at the panel root.
 import { PluginBatchActionsBar } from "./plugin-batch-actions-bar"
@@ -61,19 +59,12 @@ import {
   useVisiblePluginSection,
 } from "./plugin-section-pane"
 
-/**
- * The rule the nav rail disables Agent packages by: a `desktop` section is not
- * selectable off the Tauri shell, so a `?section=agent-packages` link on the
- * web build must not select it either (it used to land on a section the rail
- * shows as disabled). Module-level so the predicate is stable.
- */
-function isDesktopSectionAllowed(section: PluginNavSection): boolean {
-  return isTauri() || pluginNavItem(section).featureFlag !== "desktop"
+export function PluginPanel() {
+  usePluginsUrlSync({ isSectionAllowed: isPluginSectionSupported })
+  return <PluginPanelView />
 }
 
-export function PluginPanel() {
-  usePluginsUrlSync({ isSectionAllowed: isDesktopSectionAllowed })
-
+export function PluginPanelView() {
   const updateDialog = usePluginsStore((s) => s.updateDialog)
   const openUpdateDialog = usePluginsStore((s) => s.openUpdateDialog)
   const closeUpdateDialog = usePluginsStore((s) => s.closeUpdateDialog)
@@ -142,8 +133,6 @@ function NewShellLayout({ onCheckUpdates, onSyncRegistry, syncing }: NewShellLay
   const detailSheetOpen = usePluginsStore((s) => s.detailOpen)
   const setDetailSheetOpen = usePluginsStore((s) => s.setDetailOpen)
   const closeDetail = usePluginsStore((s) => s.closeDetail)
-  // The selection outlives this page; the sheet over it does not.
-  useEffect(() => () => setDetailSheetOpen(false), [setDetailSheetOpen])
   // Inline pane (>= lg) vs overlay sheet (tablet). The inline pane closes
   // from its own header button; the sheet from its corner button, which the
   // pane keeps clear (it used to sit on the plugin's name). The sheet covers

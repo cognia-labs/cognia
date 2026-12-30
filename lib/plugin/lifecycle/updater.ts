@@ -58,6 +58,8 @@ import { compareVersions } from "../package/dependency-resolver"
 import { loggers } from "../core/logger"
 import { getPluginBackupManager } from "./backup"
 import { getPluginManager } from "../core/manager"
+import { capturePluginRuntimeOwner } from "../security/account-runtime-gate"
+import { PluginInstallCancelledError, throwIfInstallCancelled } from "./install-cancellation"
 import {
   addApprovedWasmPreopens,
   getGrantedPreopens,
@@ -65,13 +67,21 @@ import {
 } from "../security/wasm-grant"
 import { getDb } from "@/lib/db/schema"
 import { getInstallOrigin, getInstallOrigins } from "@/lib/db/plugin-install-origins"
-import { updatePlugin } from "@/lib/db/plugins"
+import { getPlugin, updatePlugin } from "@/lib/db/plugins"
 import { baselinePluginMigrationVersion, getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
-import { assertPluginDataVersion } from "@/lib/plugin/dexie/migration-runner"
+import {
+  assertPluginDataVersion,
+  PluginDataVersionError,
+} from "@/lib/plugin/dexie/migration-runner"
 import { restoreDataTakenSince } from "@/lib/plugin/dexie/data-rollback"
 import { codeServerClient, type CodeServerProxyArtifact } from "@/lib/codeserver/client"
 import { stageManagedIdeProxy } from "../ide/proxy-manager"
-import { recordInstallOrigin, resolvePluginOrigin } from "../origin/install-origin"
+import {
+  isBuiltinPlugin,
+  recordInstallOrigin,
+  resolvePluginOrigin,
+  type PluginInstallLocation,
+} from "../origin/install-origin"
 import {
   isPluginRuntimeStopped,
   quiesceRuntime,
@@ -207,6 +217,7 @@ type ProgressHandler = (progress: UpdateProgress) => void
 interface InstalledPluginRef {
   id: string
   version: string
+  builtin?: true
   /** `manifest.type` — `"vscode-extension"` routes to Open VSX. */
   type?: string
   /** Recorded `manifest.vscodeExtension.targetPlatform`. */
@@ -235,11 +246,16 @@ const REGISTRY_CHECK_CONCURRENCY = 4
  * `vscodeExtension` block from scratch, so an extension cannot self-declare the
  * platform its updates are checked against.
  */
-function toInstalledRef(id: string, manifest: PluginManifest): InstalledPluginRef {
+function toInstalledRef(
+  id: string,
+  manifest: PluginManifest,
+  location: PluginInstallLocation
+): InstalledPluginRef {
   const targetPlatform = manifest.vscodeExtension?.targetPlatform
   return {
     id,
     version: manifest.version,
+    ...(isBuiltinPlugin(location) ? { builtin: true as const } : {}),
     ...(manifest.type ? { type: manifest.type } : {}),
     ...(typeof targetPlatform === "string" ? { targetPlatform } : {}),
   }
@@ -335,6 +351,24 @@ export class PluginUpdater {
   private checkInterval: ReturnType<typeof setInterval> | null = null
   private isChecking = false
   private checkQueue: Promise<unknown> = Promise.resolve()
+  private activation?: ReturnType<typeof capturePluginRuntimeOwner>
+
+  private currentOwner(): AbortSignal {
+    if (this.activation && !this.activation.signal.aborted) return this.activation.signal
+    const owner = capturePluginRuntimeOwner()
+    this.activation = owner
+    owner.signal.addEventListener(
+      "abort",
+      () => {
+        owner.dispose()
+        this.pendingUpdates.clear()
+        this.updateHistory = []
+        this.checkQueue = Promise.resolve()
+      },
+      { once: true }
+    )
+    return owner.signal
+  }
 
   private resolveCogsetPins: () => Promise<Map<string, CogsetPin>>
   private resolveInstallOrigin: ResolveInstallOrigin
@@ -377,12 +411,17 @@ export class PluginUpdater {
    * an empty array mid-flight (M03).
    */
   async checkForUpdatesDetailed(pluginIds?: string[]): Promise<UpdateCheckReport> {
-    const run = this.checkQueue.then(() => this.runCheckForUpdatesDetailed(pluginIds))
+    const owner = this.currentOwner()
+    const run = this.checkQueue.then(() => this.runCheckForUpdatesDetailed(owner, pluginIds))
     this.checkQueue = run.catch(() => undefined)
     return run
   }
 
-  private async runCheckForUpdatesDetailed(pluginIds?: string[]): Promise<UpdateCheckReport> {
+  private async runCheckForUpdatesDetailed(
+    owner: AbortSignal,
+    pluginIds?: string[]
+  ): Promise<UpdateCheckReport> {
+    throwIfInstallCancelled(owner)
     this.isChecking = true
     const updates: UpdateInfo[] = []
     const checkedIds = new Set<string>()
@@ -392,14 +431,15 @@ export class PluginUpdater {
       const installedPlugins = pluginIds
         ? await this.getPluginVersions(pluginIds)
         : await this.getAllInstalledPlugins()
+      throwIfInstallCancelled(owner)
       const allowPrerelease = this.autoUpdateConfig?.allowPrerelease ?? false
 
       // Partition before any lookup. A VS Code extension id must never reach
       // the cognia registry, and no plugin may be checked against a source it
       // was not installed from — see the module doc.
       const routed = await this.routeByInstallOrigin(installedPlugins)
+      throwIfInstallCancelled(owner)
       for (const id of routed.uncheckableIds) {
-        this.pendingUpdates.delete(id)
         checkedIds.add(id)
       }
       for (const id of routed.failedOriginIds) {
@@ -411,6 +451,7 @@ export class PluginUpdater {
         this.checkOpenVsxUpdates(routed.openVsx, allowPrerelease),
         this.checkGithubUpdates(routed.github, allowPrerelease),
       ])
+      throwIfInstallCancelled(owner)
 
       for (const id of [...cognia.checkedIds, ...openVsx.checkedIds, ...github.checkedIds]) {
         checkedIds.add(id)
@@ -419,6 +460,8 @@ export class PluginUpdater {
         failedIds.add(id)
       }
       updates.push(...cognia.updates, ...openVsx.updates, ...github.updates)
+      for (const id of checkedIds) this.pendingUpdates.delete(id)
+      for (const update of updates) this.pendingUpdates.set(update.pluginId, update)
 
       for (const id of pluginIds ?? []) {
         if (!checkedIds.has(id)) failedIds.add(id)
@@ -436,7 +479,7 @@ export class PluginUpdater {
   }
 
   /** Split installed plugins by the source they may be updated from. */
-  private async routeByInstallOrigin(plugins: InstalledPluginRef[]): Promise<{
+  private async routeByInstallOrigin(installedPlugins: InstalledPluginRef[]): Promise<{
     registry: InstalledPluginRef[]
     openVsx: InstalledPluginRef[]
     github: GithubInstalledRef[]
@@ -449,6 +492,11 @@ export class PluginUpdater {
     const github: GithubInstalledRef[] = []
     const uncheckableIds = new Set<string>()
     const failedOriginIds = new Set<string>()
+    const plugins: InstalledPluginRef[] = []
+    for (const plugin of installedPlugins) {
+      if (plugin.builtin) uncheckableIds.add(plugin.id)
+      else plugins.push(plugin)
+    }
     let origins: (PluginInstallOrigin | undefined)[] | undefined
     if (plugins.length && this.resolveInstallOrigin === resolveRecordedInstallOrigin) {
       try {
@@ -517,7 +565,6 @@ export class PluginUpdater {
           const latestInfo = await marketplace.getPlugin(id, { strict: true })
           if (!latestInfo) {
             missingIds.add(id)
-            this.pendingUpdates.delete(id)
             checkedIds.add(id)
             return null
           }
@@ -528,7 +575,6 @@ export class PluginUpdater {
               .filter((candidate) => valid(candidate.version) && !prerelease(candidate.version))
               .sort((a, b) => compareVersions(b.version, a.version))[0]
             if (!stable) {
-              this.pendingUpdates.delete(id)
               checkedIds.add(id)
               return null
             }
@@ -546,10 +592,7 @@ export class PluginUpdater {
               breaking: this.isMajorUpdate(version, latestVersion),
             }
 
-            this.pendingUpdates.set(id, updateInfo)
             return updateInfo
-          } else {
-            this.pendingUpdates.delete(id)
           }
         } catch (error) {
           loggers.manager.warn(`[Updater] Failed to check ${id}:`, error)
@@ -610,7 +653,6 @@ export class PluginUpdater {
           const newer = latestVersion && this.isNewerVersion(ref.version, latestVersion)
           checkedIds.add(ref.id)
           if (!latestVersion || !newer) {
-            this.pendingUpdates.delete(ref.id)
             return null
           }
 
@@ -620,7 +662,6 @@ export class PluginUpdater {
             latestVersion,
             breaking: this.isMajorUpdate(ref.version, latestVersion),
           }
-          this.pendingUpdates.set(ref.id, updateInfo)
           return updateInfo
         } catch (error) {
           loggers.manager.warn(`[Updater] Failed to check ${ref.id} against Open VSX:`, error)
@@ -670,7 +711,6 @@ export class PluginUpdater {
       const verdict = judgeGithubReleases(version, answers.get(id)!, allowPrerelease)
       if (verdict.kind === "update") {
         const updateInfo = githubUpdateInfo(id, version, verdict.release.version)
-        this.pendingUpdates.set(id, updateInfo)
         updates.push(updateInfo)
         checkedIds.add(id)
         continue
@@ -680,7 +720,6 @@ export class PluginUpdater {
         failedIds.add(id)
         continue
       }
-      this.pendingUpdates.delete(id)
       checkedIds.add(id)
       if (verdict.kind === "unlisted") uncheckableIds.add(id)
     }
@@ -760,6 +799,16 @@ export class PluginUpdater {
   // ===========================================================================
 
   async update(pluginId: string, options: PluginUpdateOptions = {}): Promise<UpdateResult> {
+    const owner = this.currentOwner()
+    if (owner.aborted)
+      return {
+        success: false,
+        pluginId,
+        cancelled: true,
+        previousVersion: "",
+        newVersion: options.version ?? "",
+        duration: 0,
+      }
     if (this.activeUpdates.has(pluginId)) {
       return {
         success: false,
@@ -773,7 +822,12 @@ export class PluginUpdater {
     const controller = new AbortController()
     this.activeUpdates.set(pluginId, controller)
     try {
-      return await this.applyUpdate(pluginId, options, controller.signal)
+      return await this.applyUpdate(
+        pluginId,
+        options,
+        AbortSignal.any([controller.signal, owner]),
+        owner
+      )
     } finally {
       this.activeUpdates.delete(pluginId)
     }
@@ -782,7 +836,8 @@ export class PluginUpdater {
   private async applyUpdate(
     pluginId: string,
     options: PluginUpdateOptions,
-    signal: AbortSignal
+    signal: AbortSignal,
+    owner: AbortSignal
   ): Promise<UpdateResult> {
     const startTime = Date.now()
     const marketplace = getPluginMarketplace()
@@ -827,7 +882,10 @@ export class PluginUpdater {
     // is updated from its own source, never switched to a same-id package.
     let origin: PluginInstallOrigin | undefined
     try {
-      origin = await this.resolveInstallOrigin(pluginId)
+      const installed = usePluginStore.getState().plugins[pluginId] ?? (await getPlugin(pluginId))
+      origin = isBuiltinPlugin(installed)
+        ? { kind: "builtin" }
+        : await this.resolveInstallOrigin(pluginId)
     } catch (error) {
       loggers.manager.warn(`[Updater] Install origin of ${pluginId} is unreadable:`, error)
     }
@@ -961,6 +1019,7 @@ export class PluginUpdater {
       }
       const staged = stagedUpdate
       await manager.withPluginPackageMutation(pluginId, async () => {
+        signal.throwIfAborted()
         if (!(await this.isRuntimeStopped(manager, pluginId))) {
           restartRequired = true
           throw new Error(
@@ -974,7 +1033,7 @@ export class PluginUpdater {
         await marketplace.commitStagedPluginUpdate(staged)
       })
 
-      await this.refreshRuntimePlugins()
+      await this.refreshRuntimePlugins(owner)
 
       // Step 5: Verify the package projection before live activation.
       if (this.config.verifyAfterUpdate) {
@@ -997,8 +1056,10 @@ export class PluginUpdater {
       // handshake; the code-server host first attempts a hot activation,
       // restarts only the extension host if necessary, and restores the old
       // proxy on failure.
+      owner.throwIfAborted()
       if (stagedProxy && (resumeState === "enabled" || resumeState === "suspended")) {
         await codeServerClient.activateProxy(stagedProxy)
+        owner.throwIfAborted()
       }
       // Persist newly approved WASM preopens before restoring/activating so
       // normal load, restart and recovery share the same approved scope.
@@ -1013,33 +1074,27 @@ export class PluginUpdater {
           : approvedReview.details.wasmPreopens
         if (preopensToGrant.length > 0) {
           priorWasmPreopens = await getGrantedPreopens(pluginId)
+          owner.throwIfAborted()
           await addApprovedWasmPreopens(pluginId, preopensToGrant, "user")
+          owner.throwIfAborted()
         }
       }
       await restoreRuntimeState(manager, pluginId, resumeState, "transactional-update")
+      owner.throwIfAborted()
       await marketplace.finalizeStagedPluginUpdate(stagedUpdate)
+      owner.throwIfAborted()
       getPluginBackupManager().completeUpdateRecovery(backupId)
 
       // The origin describes the bytes now installed. Left at the previous
       // version, a cogpack export would no longer recognise this install as
       // the registry release and would embed it instead (ADR-0209).
       await this.recordOrigin({ pluginId, version: targetVersion, origin: release.origin })
-      if (release.details) {
+      if (release.details && !owner.aborted) {
         // Descriptive source metadata is not part of the update.
         await updatePlugin(pluginId, release.details).catch((error) =>
           loggers.manager.warn(`[Updater] Source details of ${pluginId} were not saved:`, error)
         )
       }
-
-      // Complete
-      this.emitProgress({
-        pluginId,
-        stage: "complete",
-        progress: 100,
-        message: "Update complete!",
-      })
-
-      this.pendingUpdates.delete(pluginId)
 
       const result: UpdateResult = {
         success: true,
@@ -1051,7 +1106,16 @@ export class PluginUpdater {
         ...(await missingProgramsOf(staged.manifest)),
       }
 
-      this.updateHistory.push(result)
+      if (!owner.aborted) {
+        this.pendingUpdates.delete(pluginId)
+        this.updateHistory.push(result)
+        this.emitProgress({
+          pluginId,
+          stage: "complete",
+          progress: 100,
+          message: "Update complete!",
+        })
+      }
       return result
     } catch (error) {
       const originalError = error instanceof Error ? error.message : String(error)
@@ -1070,6 +1134,18 @@ export class PluginUpdater {
         await marketplace.discardStagedPluginUpdate(stagedUpdate).catch((discardError) => {
           errorMessage = `${errorMessage}; discard staged update: ${String(discardError)}`
         })
+      }
+      if (owner.aborted) {
+        return {
+          success: false,
+          pluginId,
+          previousVersion: currentVersion,
+          newVersion: targetVersion,
+          duration: Date.now() - startTime,
+          error: errorMessage,
+          requiresRestart: quiesced || requiresRestart,
+          ...(packageMutationStarted ? {} : { cancelled: true }),
+        }
       }
       if (!packageMutationStarted && quiesced && !requiresRestart && lifecycleManager) {
         // The package never changed, so the plugin that was running is still
@@ -1094,42 +1170,60 @@ export class PluginUpdater {
           const liveStatus = usePluginStore.getState().plugins[pluginId]?.status
           if (liveStatus === "enabled" || liveStatus === "suspended") {
             await manager
-              .disablePlugin(pluginId, "transactional-update-rollback")
+              .disablePlugin(pluginId, "transactional-update-rollback", { temporary: true })
               .catch((rollbackError) =>
                 failures.push(`disable updated runtime: ${String(rollbackError)}`)
               )
+            owner.throwIfAborted()
           }
           await manager
-            .unloadPlugin(pluginId)
+            .unloadPlugin(pluginId, { temporary: true })
             .catch((rollbackError) =>
               failures.push(`unload updated runtime: ${String(rollbackError)}`)
             )
           const restored = await manager.withPluginPackageMutation(pluginId, async () => {
+            owner.throwIfAborted()
             if (!(await this.isRuntimeStopped(manager, pluginId))) {
               requiresRestart = true
               throw new Error(
                 `Pending restore from backup ${backupId} for ${pluginId}; a restart is required, then retry rollback or cleanup`
               )
             }
-            // Backup restoration owns journal cleanup and retains the durable
-            // obligation until both package and host state have been restored.
-            return getPluginBackupManager().restore(backupId!, manager)
+            owner.throwIfAborted()
+            return getPluginBackupManager().restore(backupId!, manager, undefined, {
+              keepPending: true,
+            })
           })
           if (!restored.success) {
             failures.push(restored.error || "host backup restore failed")
           } else {
             packageRestored = true
-            await this.refreshRuntimePlugins()
+            await this.refreshRuntimePlugins(owner)
             try {
               // The update may have migrated the data before it failed; its
               // snapshot puts it back where the restored package can read it.
-              await restoreDataTakenSince(() => getDb(), pluginId, currentVersion, startTime)
+              await restoreDataTakenSince(
+                () => {
+                  owner.throwIfAborted()
+                  return getDb()
+                },
+                pluginId,
+                currentVersion,
+                startTime
+              )
+              owner.throwIfAborted()
+              const meta = await getPluginDexieMeta(pluginId)
+              owner.throwIfAborted()
               assertPluginDataVersion(
                 pluginId,
                 Number.parseInt(currentVersion.split(".")[0], 10),
-                (await getPluginDexieMeta(pluginId))?.appliedMigrationVersion
+                meta?.appliedMigrationVersion
               )
             } catch (versionError) {
+              owner.throwIfAborted()
+              if (versionError instanceof PluginDataVersionError) {
+                getPluginBackupManager().completeUpdateRecovery(backupId)
+              }
               const message =
                 versionError instanceof Error ? versionError.message : String(versionError)
               usePluginStore.setState((state) => ({
@@ -1140,6 +1234,7 @@ export class PluginUpdater {
               }))
               throw versionError
             }
+            getPluginBackupManager().completeUpdateRecovery(backupId)
             // Once teardown began, never resurrect the old runtime object
             // graph. The package is restored, while desired intent remains in
             // the lifecycle record for an explicit retry/restart.
@@ -1158,7 +1253,7 @@ export class PluginUpdater {
             failures.push(String(rollbackError))
           }
         }
-        if (priorWasmPreopens !== undefined) {
+        if (!owner.aborted && priorWasmPreopens !== undefined) {
           try {
             await replaceApprovedWasmPreopens(pluginId, priorWasmPreopens, "user")
             priorWasmPreopens = undefined
@@ -1177,21 +1272,13 @@ export class PluginUpdater {
       }
       // Also restore newly persisted preopens if activation failed without a
       // package backup (e.g. `backup: false`).
-      if (priorWasmPreopens !== undefined) {
+      if (!owner.aborted && priorWasmPreopens !== undefined) {
         try {
           await replaceApprovedWasmPreopens(pluginId, priorWasmPreopens, "user")
         } catch (preopenRestoreError) {
           errorMessage = `${errorMessage}; restore WASM preopens: ${String(preopenRestoreError)}`
         }
       }
-
-      this.emitProgress({
-        pluginId,
-        stage: "error",
-        progress: 0,
-        message: "Update failed",
-        error: errorMessage,
-      })
 
       const result: UpdateResult = {
         success: false,
@@ -1200,19 +1287,28 @@ export class PluginUpdater {
         newVersion: targetVersion,
         duration: Date.now() - startTime,
         error: errorMessage,
-        requiresRestart,
+        requiresRestart: requiresRestart || owner.aborted,
         ...(signal.aborted && error === signal.reason ? { cancelled: true as const } : {}),
         ...(error instanceof PluginUpdateScopeReviewError ? { reviewRequired: error.review } : {}),
         ...(rollback ? { rollback } : {}),
       }
 
-      this.updateHistory.push(result)
+      if (!owner.aborted) {
+        this.updateHistory.push(result)
+        this.emitProgress({
+          pluginId,
+          stage: "error",
+          progress: 0,
+          message: "Update failed",
+          error: errorMessage,
+        })
+      }
       return result
     } finally {
       if (backupId) {
         const backups = getPluginBackupManager()
         backups.endUpdateRecoveryAttempt(backupId)
-        if (lifecycleManager && backups.getPendingUpdateRestore(pluginId)) {
+        if (!owner.aborted && lifecycleManager && backups.getPendingUpdateRestore(pluginId)) {
           await lifecycleManager.getPluginLifecycleState(pluginId).catch((recoveryError) => {
             loggers.manager.error("[Updater] Failed to publish pending restore", recoveryError)
           })
@@ -1292,10 +1388,12 @@ export class PluginUpdater {
   }
 
   async updateAll(options: { skipBreaking?: boolean } = {}): Promise<UpdateResult[]> {
+    const owner = this.currentOwner()
     const results: UpdateResult[] = []
     const pending = Array.from(this.pendingUpdates.values())
 
     for (const update of pending) {
+      if (owner.aborted) break
       if (options.skipBreaking && update.breaking) {
         loggers.manager.info(`[Updater] Skipping breaking update for ${update.pluginId}`)
         continue
@@ -1358,9 +1456,19 @@ export class PluginUpdater {
 
   /** One auto-update pass: what the interval runs. Public for tests. */
   async runAutoUpdateOnce(): Promise<void> {
-    if (!this.autoUpdateConfig) return
+    const config = this.autoUpdateConfig
+    if (!config) return
+    const owner = this.currentOwner()
+    const current = () => !owner.aborted && this.autoUpdateConfig === config
 
-    const updates = await this.checkForUpdates()
+    let updates: UpdateInfo[]
+    try {
+      updates = await this.checkForUpdates()
+    } catch (error) {
+      if (error instanceof PluginInstallCancelledError) return
+      throw error
+    }
+    if (!current()) return
     let pins: Map<string, CogsetPin>
     try {
       pins = await this.resolveCogsetPins()
@@ -1369,8 +1477,9 @@ export class PluginUpdater {
       // for the user rather than guess.
       pins = new Map(updates.map((u) => [u.pluginId, UNKNOWN_PIN]))
     }
+    if (!current()) return
     const filteredUpdates = updates
-      .filter((u) => !this.autoUpdateConfig!.excludePlugins.includes(u.pluginId))
+      .filter((u) => !config.excludePlugins.includes(u.pluginId))
       .map((u) => {
         const pin = pins.get(u.pluginId)
         return pin && pin.pinnedVersion !== u.latestVersion ? { ...u, pinnedByCogset: pin } : u
@@ -1378,7 +1487,7 @@ export class PluginUpdater {
 
     if (filteredUpdates.length === 0) return
 
-    if (this.autoUpdateConfig.notifyOnly) {
+    if (config.notifyOnly) {
       // "Notify only" is the cadence the Policy tab presents as the default,
       // and for a long time it notified nobody: this event had no listener
       // anywhere in the repo. `components/plugins/plugin-update-toaster.tsx`
@@ -1391,7 +1500,7 @@ export class PluginUpdater {
       return
     }
 
-    if (this.autoUpdateConfig.autoInstall) {
+    if (config.autoInstall) {
       // A cogset pin is a request not to move this plugin (ADR-0209), and an
       // unsigned package needs the user's say. Both are offered instead.
       const isHeld = (u: UpdateInfo) => Boolean(u.pinnedByCogset || u.unsigned)
@@ -1399,6 +1508,7 @@ export class PluginUpdater {
       for (const update of filteredUpdates) {
         if (!update.breaking && !isHeld(update)) {
           await this.update(update.pluginId)
+          if (!current()) return
         }
       }
       if (held.length > 0) {
@@ -1460,7 +1570,7 @@ export class PluginUpdater {
     for (const id of pluginIds) {
       const plugin = plugins[id]
       if (plugin?.manifest.version) {
-        result.push(toInstalledRef(id, plugin.manifest))
+        result.push(toInstalledRef(id, plugin.manifest, plugin))
       } else {
         missingIds.push(id)
       }
@@ -1470,17 +1580,20 @@ export class PluginUpdater {
     // `usePluginStore` so registry sync checks every installed row consistently (M03).
     if (missingIds.length > 0) {
       try {
-        const { getPlugin } = await import("@/lib/db/plugins")
         for (const id of missingIds) {
           const row = await getPlugin(id)
           if (row?.version) {
             result.push(
-              toInstalledRef(id, {
-                ...(row.manifest as unknown as PluginManifest),
-                id: row.id,
-                version: row.version,
-                type: row.type as PluginManifest["type"],
-              })
+              toInstalledRef(
+                id,
+                {
+                  ...(row.manifest as unknown as PluginManifest),
+                  id: row.id,
+                  version: row.version,
+                  type: row.type as PluginManifest["type"],
+                },
+                row
+              )
             )
           }
         }
@@ -1509,7 +1622,7 @@ export class PluginUpdater {
 
     return Object.values(usePluginStore.getState().plugins)
       .filter((plugin) => installedStatuses.has(plugin.status))
-      .map((plugin) => toInstalledRef(plugin.manifest.id, plugin.manifest))
+      .map((plugin) => toInstalledRef(plugin.manifest.id, plugin.manifest, plugin))
   }
 
   private getPluginVersion(pluginId: string): string | null {
@@ -1522,10 +1635,13 @@ export class PluginUpdater {
     return usePluginStore.getState().plugins[pluginId]?.manifest.type === "vscode-extension"
   }
 
-  private async refreshRuntimePlugins(): Promise<void> {
+  private async refreshRuntimePlugins(owner: AbortSignal): Promise<void> {
+    owner.throwIfAborted()
     const manager = getPluginManager()
     await manager.scanPlugins()
+    owner.throwIfAborted()
     await manager.syncRuntimeState()
+    owner.throwIfAborted()
   }
 
   // ===========================================================================
@@ -1548,6 +1664,8 @@ export class PluginUpdater {
   // ===========================================================================
 
   dispose(): void {
+    this.activation?.dispose()
+    this.activation = undefined
     this.stopAutoUpdate()
     for (const id of this.activeUpdates.keys()) this.cancelUpdate(id)
     this.progressHandlers.clear()

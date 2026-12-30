@@ -38,6 +38,47 @@ const baseOpts = (breaker: FakeBreaker) => ({
 })
 
 describe("runResilient", () => {
+  it("keeps suspended time outside attempts and their breaker budget", async () => {
+    jest.useFakeTimers()
+    const breaker = fakeBreaker()
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    const owner = new AbortController()
+    let active = first.promise
+    const opts = {
+      ...baseOpts(breaker),
+      signal: owner.signal,
+      waitUntilActive: () => active,
+    }
+    const load = jest.fn(async () => {
+      active = second.promise
+      throw new TypeError("interrupted")
+    })
+    const work = runResilient(load, opts)
+    const result = work.then(
+      () => null,
+      (error: unknown) => error
+    )
+    try {
+      await jest.advanceTimersByTimeAsync(90_000)
+      expect(load).not.toHaveBeenCalled()
+      first.resolve()
+      await jest.advanceTimersByTimeAsync(90_000)
+      expect(load).toHaveBeenCalledTimes(1)
+      owner.abort()
+      second.resolve()
+      expect(await result).toBe(owner.signal.reason)
+      expect(opts.sleep).not.toHaveBeenCalled()
+      expect(breaker.recordFailure).not.toHaveBeenCalled()
+      expect(breaker.recordSuccess).not.toHaveBeenCalled()
+    } finally {
+      first.resolve()
+      second.resolve()
+      await result
+      jest.useRealTimers()
+    }
+  })
+
   it("returns the value on first success and records success", async () => {
     const breaker = fakeBreaker()
     const fn = jest.fn(async () => "ok")

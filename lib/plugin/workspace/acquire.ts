@@ -43,6 +43,11 @@ import {
   gitRemotes,
 } from "@/lib/git/commands"
 import { transport } from "@/lib/tauri"
+import { withNamedLock } from "@/lib/locks/named-lock"
+import {
+  getRuntimeTargetContextRevision,
+  getRuntimeTargetScopeKey,
+} from "@/lib/runtime/runtime-target-context"
 import { gitTargetFromPluginCache } from "@/lib/git/target"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { isHeadlessHost } from "@/lib/platform/detect"
@@ -65,7 +70,65 @@ export class WorkspaceAcquireError extends Error {
   }
 }
 
+type Remote = NonNullable<PluginWorkspaceHandle["remote"]>
+
+interface Checkout {
+  root: string
+  headRef?: string
+  remote: Remote
+  segments: string[]
+  leases: Set<string>
+}
+
+interface CheckoutOwner {
+  pluginId: string
+  repositories: Map<string, Map<string, Checkout>>
+}
+
+const owners = new Map<string, CheckoutOwner>()
+
+export function workspaceCheckoutOwner(pluginId: string): CheckoutOwner {
+  let owner = owners.get(pluginId)
+  if (!owner) {
+    owner = { pluginId, repositories: new Map() }
+    owners.set(pluginId, owner)
+  }
+  return owner
+}
+
+export function forgetWorkspaceCheckouts(pluginId: string): void {
+  owners.delete(pluginId)
+}
+
+function checkoutKey(owner: CheckoutOwner, remote: Remote): string {
+  // The Rust and headless cache resolvers both fold path segments to lowercase.
+  return JSON.stringify([
+    owner.pluginId,
+    getRuntimeTargetScopeKey(),
+    remote.host.toLowerCase(),
+    remote.owner.toLowerCase(),
+    remote.repo.toLowerCase(),
+  ])
+}
+
+function claim(checkout: Checkout): PluginWorkspaceHandle {
+  const id = crypto.randomUUID()
+  checkout.leases.add(id)
+  return {
+    id,
+    root: checkout.root,
+    origin: "clone",
+    ephemeral: true,
+    remote: { ...checkout.remote },
+    ...(checkout.headRef && { headRef: checkout.headRef }),
+  }
+}
+
+const checkoutLock = { mode: "in-process", waitMs: 120_000 } as const
+
 export interface AcquireDeps {
+  checkoutOwner?: CheckoutOwner
+  assertRemoteAccess?: () => void
   /** Host-owned snapshot of the installed manifest; never copied from the call spec. */
   allowedCloneHosts?: readonly string[]
   /** Plugin API authorization, before any cache access or network operation. */
@@ -180,6 +243,7 @@ export async function acquireWorkspace(
   spec: WorkspaceAcquireSpec,
   deps: AcquireDeps
 ): Promise<PluginWorkspaceHandle> {
+  const routing = getRuntimeTargetContextRevision()
   const roots = await deps.openRoots()
   const resolved = resolveSpec(spec, roots)
 
@@ -213,32 +277,70 @@ export async function acquireWorkspace(
   resolved.allowedHosts = customHost ? [resolved.spec.host] : undefined
   if (resolved.spec.ref && !customHost && !deps.checkoutRef)
     throw new WorkspaceAcquireError("This runtime cannot checkout the requested ref")
-  await deps.authorizeRemote?.(resolved.spec)
-  const destination = await deps.repoCacheDir(repoCacheSegments(resolved.spec))
-  // Existing enterprise caches may contain partial-clone or credential config.
-  // Recreate them through the isolated, full-clone host path; ambient fetch is
-  // never safe here, even when the saved remote URL matches.
-  if (customHost) await deps.removeRepoCache(repoCacheSegments(resolved.spec))
-  // The cache directory was only ever a clone *destination*: every acquisition
-  // re-cloned the repository from scratch, so a plugin that scans a repo paid a
-  // full network clone every time it ran. Reuse it when it already holds this
-  // repository, refreshing rather than refetching everything.
-  const root =
-    (customHost ? null : await reuseCachedClone(destination, resolved, deps)) ??
-    (await cloneFresh(destination, resolved, deps))
-  return {
-    root,
-    origin: "clone",
-    remote: {
-      host: resolved.spec.host,
-      owner: resolved.spec.owner,
-      repo: resolved.spec.repo,
-      url: resolved.spec.url,
-      ...(resolved.spec.ref ? { ref: resolved.spec.ref } : {}),
+  const owner = deps.checkoutOwner ?? workspaceCheckoutOwner("")
+  const remote = resolved.spec
+  const key = checkoutKey(owner, remote)
+  await deps.authorizeRemote?.(remote)
+  return withNamedLock(
+    `plugin-checkout:${key}`,
+    async () => {
+      const assertActive = () => {
+        if (owners.get(owner.pluginId) !== owner || routing !== getRuntimeTargetContextRevision())
+          throw new WorkspaceAcquireError("Workspace checkout context changed")
+        deps.assertRemoteAccess?.()
+      }
+      assertActive()
+
+      const live = owner.repositories.get(key) ?? new Map<string, Checkout>()
+      if (!customHost) {
+        for (const current of live.values()) {
+          if (current.remote.url === remote.url && current.remote.ref === remote.ref)
+            return claim(current)
+        }
+      }
+
+      // Moving HEAD or recreating an enterprise clone must never mutate a live reader's root.
+      const separate = live.size > 0
+      const segments = separate ? [".checkouts", crypto.randomUUID()] : repoCacheSegments(remote)
+      const destination = await deps.repoCacheDir(segments)
+      assertActive()
+      if (live.has(destination))
+        throw new WorkspaceAcquireError("A separate checkout is unavailable")
+      if (customHost && !separate) await deps.removeRepoCache(segments)
+      const cached =
+        !customHost && !separate
+          ? await reuseCachedClone(destination, resolved, deps, assertActive)
+          : null
+      assertActive()
+      const root = cached ?? (await cloneFresh(destination, resolved, deps))
+      try {
+        assertActive()
+        if (!cached && !customHost && remote.ref) await deps.checkoutRef!(root, remote.ref)
+        const checkout: Checkout = {
+          root,
+          segments,
+          leases: new Set(),
+          remote: {
+            host: remote.host,
+            owner: remote.owner,
+            repo: remote.repo,
+            url: remote.url,
+            ...(remote.ref ? { ref: remote.ref } : {}),
+          },
+          ...(await headRefFields(root, deps)),
+        }
+        assertActive()
+        live.set(root, checkout)
+        owner.repositories.set(key, live)
+        return claim(checkout)
+      } catch (error) {
+        if (!cached && routing === getRuntimeTargetContextRevision())
+          await deps.removeRepoCache(segments)
+        throw error
+      }
     },
-    ephemeral: true,
-    ...(await headRefFields(root, deps)),
-  }
+    checkoutLock
+  )
 }
 
 /**
@@ -259,7 +361,8 @@ export async function acquireWorkspace(
 async function reuseCachedClone(
   destination: string,
   resolved: Extract<ResolvedSpec, { kind: "remote" }>,
-  deps: AcquireDeps
+  deps: AcquireDeps,
+  assertActive: () => void
 ): Promise<string | null> {
   const { remotesOf, fetchAll } = deps
   if (!remotesOf || !fetchAll) return null
@@ -268,6 +371,7 @@ async function reuseCachedClone(
     const cachedHead = await headOf(destination).catch(() => null)
     if (!cachedHead) return null
     const remotes = await remotesOf(destination)
+    assertActive()
     if (!cacheIsReusable(cachedHead, remotes, resolved.spec.url)) {
       // Occupied by something else; clear it so the clone below can proceed.
       await deps.removeRepoCache(repoCacheSegments(resolved.spec))
@@ -275,6 +379,7 @@ async function reuseCachedClone(
     }
     await fetchAll(destination)
     if (resolved.spec.ref && deps.checkoutRef) {
+      assertActive()
       await deps.checkoutRef(destination, resolved.spec.ref)
     }
     return destination
@@ -296,7 +401,6 @@ async function cloneFresh(
   if (!root) {
     throw new WorkspaceAcquireError("cloning is unavailable in this runtime (no git bridge)")
   }
-  if (resolved.spec.ref && !isolatedCheckout) await deps.checkoutRef!(root, resolved.spec.ref)
   return root
 }
 
@@ -324,10 +428,35 @@ async function defaultHeadOf(root: string): Promise<string | null> {
  */
 export async function releaseWorkspace(
   handle: PluginWorkspaceHandle,
-  deps: Pick<AcquireDeps, "removeRepoCache">
+  deps: Pick<AcquireDeps, "removeRepoCache" | "checkoutOwner">,
+  onLastRelease?: (root: string) => void
 ): Promise<boolean> {
-  if (!handle.ephemeral || !handle.remote) return false
-  return deps.removeRepoCache([handle.remote.host, handle.remote.owner, handle.remote.repo])
+  const { id, root, remote } = handle
+  if (handle.origin !== "clone" || !handle.ephemeral || !id || !remote) return false
+  const owner = deps.checkoutOwner ?? workspaceCheckoutOwner("")
+  const key = checkoutKey(owner, remote)
+  return withNamedLock(
+    `plugin-checkout:${key}`,
+    async () => {
+      if (owners.get(owner.pluginId) !== owner || checkoutKey(owner, remote) !== key) return false
+      const live = owner.repositories.get(key)
+      const checkout = live?.get(root)
+      if (
+        !live ||
+        !checkout ||
+        checkout.remote.url !== remote.url ||
+        checkout.remote.ref !== remote.ref ||
+        !checkout.leases.delete(id)
+      )
+        return false
+      if (checkout.leases.size) return false
+      live.delete(root)
+      if (!live.size) owner.repositories.delete(key)
+      onLastRelease?.(root)
+      return deps.removeRepoCache(checkout.segments)
+    },
+    checkoutLock
+  )
 }
 
 /** Enumerate a handle's files, honouring `.gitignore`. */

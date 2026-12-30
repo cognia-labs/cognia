@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { getPluginApiMethodContract } from "./interface-catalog"
+import { definePersistentProcess } from "@cognia/plugin-sdk"
+import { validatePersistentProcesses } from "@cognia/plugin-contract/lib/plugin/core/persistent-process-validation"
+import { evaluatePluginApiCall, getPluginApiMethodContract } from "./interface-catalog"
 import { REPO_ROOT } from "./contract-path-audit"
 import { PLUGIN_CAPABILITY_CONTRACTS, getPluginCapabilityContract } from "./plugin-capabilities"
 import { OVERLAY_REGISTRY_CAPABILITY_KEYS } from "./capability-bridge-map"
@@ -124,9 +126,11 @@ describe("reverse SDK parity (W6.8)", () => {
     "define-workspace-backend.ts",
   ])
 
-  // Imperative registrations have a catalog method without a manifest capability.
+  // The API catalog also owns helpers for surfaces without a named PluginCapability.
+  const processStart = "persistentProcesses.start"
   const methodHelpers = [
     ["remoteDesktop.registerProvider", "define-remote-desktop-provider.ts"],
+    [processStart, "define-persistent-process.ts"],
   ] as const
 
   it.each(methodHelpers)("binds %s to its public SDK export", (id, file) => {
@@ -135,6 +139,36 @@ describe("reverse SDK parity (W6.8)", () => {
     const symbol = kebabToCamel(file.slice(0, -3))
     expect(readFileSync(join(sdk, "define", file), "utf8")).toContain(symbol)
     expect(readFileSync(join(sdk, "index.ts"), "utf8")).toContain(symbol)
+  })
+
+  it("keeps the SDK process declaration and its desktop start method under the same permission", () => {
+    const declaration = definePersistentProcess({
+      id: "preview",
+      label: "Preview",
+      scope: "workspace",
+      program: { kind: "workspace", relPaths: ["bin/preview"] },
+      argv: [],
+      ready: { kind: "alive", afterMs: 500 },
+    })
+    const check = (permissions: string[]) => {
+      const errors: string[] = []
+      validatePersistentProcesses(
+        { permissions, persistentProcesses: [declaration] },
+        (_field, code) => errors.push(code)
+      )
+      const { allowed } = evaluatePluginApiCall({
+        methodId: processStart,
+        runtime: "frontend",
+        platform: "desktop",
+        hasPermission: (permission) => permissions.includes(permission),
+      })
+      return { errors, allowed }
+    }
+    expect(check(["process:persistent"])).toEqual({ errors: [], allowed: true })
+    expect(check(["process:spawn"])).toEqual({
+      errors: ["manifest.persistentProcesses.permission.missing"],
+      allowed: false,
+    })
   })
 
   it("every define-* helper is bound by a capability or catalog method", () => {

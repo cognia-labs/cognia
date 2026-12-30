@@ -21,8 +21,10 @@ jest.mock("@/lib/db/plugins", () => ({
 }))
 
 import {
+  buildLocalizedMap,
   buildView,
   countLibrarySubFilters,
+  countPluginFilterFacets,
   isPluginRowErrored,
   pluginRowMatchesStatus,
   usePlugins,
@@ -324,9 +326,6 @@ describe("localized names", () => {
 })
 
 describe("status meaning: enabled / disabled / error", () => {
-  // The manager writes `row.status` at discovery and keeps the live status in
-  // its own store; enabling writes `enabled` and the lifecycle. These rows
-  // reproduce that shape: status and enabled disagree on purpose.
   const lifecycle = (actual: "active" | "error" | "dirty" | "inactive") => ({
     intent: "enabled" as const,
     actual,
@@ -338,22 +337,66 @@ describe("status meaning: enabled / disabled / error", () => {
     row({ name: "off", status: "enabled", enabled: false }),
     row({ name: "failed", status: "installed", enabled: true, lifecycle: lifecycle("error") }),
     row({ name: "stuck", status: "installed", enabled: false, lifecycle: lifecycle("dirty") }),
+    row({
+      name: "stopped",
+      status: "enabled",
+      enabled: true,
+      lifecycle: { ...lifecycle("dirty"), intent: "disabled" },
+    }),
     row({ name: "legacy", status: "error", enabled: false }),
   ]
 
-  it("'enabled' follows row.enabled, not row.status", () => {
+  it("uses lifecycle intent before the legacy enabled flag, including failed activations", () => {
     const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["enabled"] })
-    expect(view.filtered.map((r) => r.name).sort()).toEqual(["failed", "on"])
+    expect(view.filtered.map((r) => r.name).sort()).toEqual(["failed", "on", "stuck"])
   })
 
   it("'disabled' is the complement of 'enabled'", () => {
     const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["disabled"] })
-    expect(view.filtered.map((r) => r.name).sort()).toEqual(["legacy", "off", "stuck"])
+    expect(view.filtered.map((r) => r.name).sort()).toEqual(["legacy", "off", "stopped"])
+  })
+
+  it("counts automatic service waits as enabled and removes them when switched off", () => {
+    const waiting = row({
+      name: "Waiting",
+      status: "discovered",
+      enabled: false,
+      lifecycle: { intent: "auto", actual: "waiting", revision: 2, updatedAt: 1 },
+    })
+    const off = row({
+      name: "Off",
+      status: "discovered",
+      enabled: false,
+      lifecycle: { intent: "disabled", actual: "inactive", revision: 3, updatedAt: 2 },
+    })
+    mockRows = [waiting, off]
+    const { result, rerender } = renderHook(() => usePlugins())
+    expect(result.current.totals.enabled).toBe(1)
+    expect(countLibrarySubFilters(result.current.all).enabled).toBe(1)
+    expect(
+      countPluginFilterFacets(mockRows, DEFAULT_PLUGIN_FILTERS, buildLocalizedMap(mockRows))
+        .statuses
+    ).toMatchObject({ enabled: 1, waiting: 1, disabled: 1 })
+
+    for (const status of ["enabled", "disabled", "waiting"]) {
+      act(() => usePluginsStore.getState().setFilters({ statuses: [status] }))
+      expect(result.current.filtered).toEqual([status === "disabled" ? off : waiting])
+    }
+
+    mockRows = [{ ...waiting, lifecycle: off.lifecycle }, off]
+    rerender()
+    expect(result.current.filtered).toEqual([])
+    expect(result.current.totals.enabled).toBe(0)
   })
 
   it("'error' covers a lifecycle error, a dirty teardown and a legacy error status", () => {
     const view = buildView(fixture(), { ...DEFAULT_PLUGIN_FILTERS, statuses: ["error"] })
-    expect(view.filtered.map((r) => r.name).sort()).toEqual(["failed", "legacy", "stuck"])
+    expect(view.filtered.map((r) => r.name).sort()).toEqual([
+      "failed",
+      "legacy",
+      "stopped",
+      "stuck",
+    ])
   })
 
   it("totals, quick-filter counts and the filter agree", () => {

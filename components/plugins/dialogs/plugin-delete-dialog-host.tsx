@@ -14,7 +14,7 @@
 import { usePluginUninstall } from "@/hooks/plugins/use-plugin-uninstall"
 import { usePluginsStore } from "@/stores/plugins"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-import { useMemo, useSyncExternalStore } from "react"
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react"
 import {
   hasAuthProviderOwnership,
   subscribeAuthProviders,
@@ -24,17 +24,26 @@ import { PluginDeleteDialog } from "./plugin-delete-dialog"
 
 export function PluginDeleteDialogHost() {
   const target = usePluginsStore((s) => s.deleteTarget)
+  const revision = usePluginsStore((s) => s.deleteRevision)
   if (!target) return null
-  return <PluginDeleteDialogHostOpen target={target} />
+  return <PluginDeleteDialogHostOpen key={revision} target={target} revision={revision} />
 }
 
 function PluginDeleteDialogHostOpen({
   target,
+  revision,
 }: {
   target: NonNullable<ReturnType<typeof usePluginsStore.getState>["deleteTarget"]>
+  revision: number
 }) {
-  const setDeleteTarget = usePluginsStore((s) => s.setDeleteTarget)
-  const advanceDeleteQueue = usePluginsStore((s) => s.advanceDeleteQueue)
+  const pending = useRef(false)
+  useLayoutEffect(
+    () => () => {
+      const panel = usePluginsStore.getState()
+      if (pending.current && panel.deleteRevision === revision) panel.setDeleteTarget(null)
+    },
+    [revision]
+  )
   const uninstall = usePluginUninstall()
   const declaresAuth = usePluginStore((s) => {
     const manifest = s.plugins[target.pluginId]?.manifest
@@ -79,18 +88,13 @@ function PluginDeleteDialogHostOpen({
     () => false
   )
 
-  // Reads the queue at call time rather than from a render-time snapshot: the
-  // answer can land after the queue changed (a batch bar dismissal clears it).
   const advance = () => {
-    if (usePluginsStore.getState().deleteQueue.length > 0) advanceDeleteQueue()
-    else setDeleteTarget(null)
+    const panel = usePluginsStore.getState()
+    if (panel.deleteRevision === revision) panel.advanceDeleteQueue()
   }
 
   return (
     <PluginDeleteDialog
-      // Remounted per target so the cascade box and pending state start fresh
-      // for each plugin a batch walks through.
-      key={target.pluginId}
       open={true}
       pluginName={target.name}
       providesAuth={declaresAuth || ownsAuth}
@@ -99,9 +103,12 @@ function PluginDeleteDialogHostOpen({
       libraryExportCount={impact.libraryExportCount}
       onCancel={advance}
       onConfirm={async ({ cascade }) => {
+        if (usePluginsStore.getState().deleteRevision !== revision) return
         // Failure is reported by the hook's toast; the queue still moves on so
         // one plugin that refuses to uninstall doesn't strand the rest.
+        pending.current = true
         await uninstall(target, { cascade })
+        pending.current = false
         advance()
       }}
     />

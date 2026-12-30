@@ -40,6 +40,8 @@ import type {
   PluginCliToolDef,
   PluginPermission,
 } from "@cognia/plugin-contract/types/plugin/index"
+import { nanoid } from "nanoid"
+import { recordSilentFailure } from "@/lib/plugin/contracts/diagnostics-store"
 import type { AutomationAuditLogRow } from "@/lib/db/schema"
 import type { BinaryDetectionResult } from "@/lib/cli-bridge/detect-cli"
 import type { BinaryConsentOutcome } from "@/lib/plugin/security/binary-consent"
@@ -58,12 +60,14 @@ import { resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
 const CLI_EXECUTE: PluginPermission = "cli:execute"
 
 /** Wire shape of the `plugin_cli_exec` Tauri command result. */
-interface CliExecWireResult {
+export interface CliExecWireResult {
   stdout: string
   stderr: string
   exitCode: number | null
   timedOut: boolean
   truncated: boolean
+  stdoutTruncated?: boolean
+  stoppedForOutputLimit?: boolean
 }
 
 /** What a cliTool returns to the agent. */
@@ -81,6 +85,7 @@ export class CliToolExecutionError extends Error {
       | "binary-untrusted"
       | "template"
       | "timeout"
+      | "output-limit"
       | "exit-code"
       | "execution-failed",
     message: string
@@ -99,10 +104,13 @@ export interface ExecuteCliToolContext {
   invocationId?: string
   /** Aborts when the call is cancelled or this attempt timed out. */
   signal?: AbortSignal
+  activationSignal?: AbortSignal
 }
 
 export interface CliToolDeps {
+  isDatabaseActive: () => boolean
   checkPermission: (pluginId: string, reason: string) => Promise<boolean>
+  canDispatch: (pluginId: string) => boolean
   /**
    * Prompt the user to approve one plugin-shipped binary.
    *
@@ -124,7 +132,9 @@ export interface CliToolDeps {
     binaryPath: string
     pluginPath: string
   }) => Promise<CliBinaryEvaluation>
-  invokeExec: (request: Record<string, unknown>) => Promise<CliExecWireResult>
+  invokeExec: (
+    request: Record<string, unknown> & { pluginId: string }
+  ) => Promise<CliExecWireResult>
   appendAudit: (row: AutomationAuditLogRow) => Promise<void>
   getWorkspaceRoot: (invocationId: string | undefined) => Promise<string | undefined>
   now: () => number
@@ -137,7 +147,7 @@ export function __setCliToolDepsForTesting(deps: CliToolDeps | null): void {
   depsOverride = deps
 }
 
-async function defaultDeps(): Promise<CliToolDeps> {
+async function defaultDeps(signal?: AbortSignal): Promise<CliToolDeps> {
   const [
     { getPermissionGuard },
     { getPluginConsentBroker },
@@ -145,7 +155,7 @@ async function defaultDeps(): Promise<CliToolDeps> {
     { detectCli, satisfiesMinVersion },
     { evaluateCliBinary },
     { invoke },
-    { getDb },
+    { getDb, captureDatabaseScope },
   ] = await Promise.all([
     import("@/lib/plugin/security/permission-guard"),
     import("@/lib/plugin/security/consent-broker"),
@@ -155,12 +165,33 @@ async function defaultDeps(): Promise<CliToolDeps> {
     import("@tauri-apps/api/core"),
     import("@/lib/db/schema"),
   ])
+  const scope = captureDatabaseScope()
+  const guard = getPermissionGuard()
+  let confirmed = false
   return {
-    checkPermission: (pluginId, reason) =>
-      getPermissionGuard().checkWithConsent(pluginId, CLI_EXECUTE, getPluginConsentBroker(), {
-        reason,
-        context: "executeCliTool",
-      }),
+    isDatabaseActive: scope.isActive,
+    checkPermission: async (pluginId, reason) => {
+      if (guard.isRevoked(pluginId, CLI_EXECUTE)) return false
+      const tier = guard.getTier(pluginId, CLI_EXECUTE)
+      const allowed = await guard.checkWithConsent(
+        pluginId,
+        CLI_EXECUTE,
+        getPluginConsentBroker(),
+        {
+          reason,
+          context: "executeCliTool",
+          signal,
+        }
+      )
+      confirmed = allowed && tier === "confirm"
+      return allowed
+    },
+    canDispatch: (pluginId) => {
+      const tier = guard.getTier(pluginId, CLI_EXECUTE)
+      if (tier === "forbid" || guard.isRevoked(pluginId, CLI_EXECUTE)) return false
+      if (tier === "confirm") return confirmed
+      return guard.getPluginPermissions(pluginId).includes(CLI_EXECUTE)
+    },
     requestBinaryConsent: (pluginId, reason, binary) =>
       confirmBinarySpawn({
         pluginId,
@@ -168,13 +199,39 @@ async function defaultDeps(): Promise<CliToolDeps> {
         binaryPath: binary.path,
         relPath: binary.relPath,
         reason,
+        signal,
       }),
     detect: detectCli,
     satisfiesMin: satisfiesMinVersion,
     evaluatePluginDirBinary: evaluateCliBinary,
-    invokeExec: (request) => invoke<CliExecWireResult>("plugin_cli_exec", { request }),
+    invokeExec: async (request) => {
+      const { pluginId } = request
+      const callId = nanoid()
+      const cancel = () => {
+        void invoke("plugin_cli_exec", { request: { cancel: { pluginId, callId } } }).catch(
+          (error) =>
+            recordSilentFailure(
+              pluginId,
+              {
+                site: "cli.cancel",
+                message: "The Host could not acknowledge CLI cancellation",
+                expected: false,
+              },
+              error
+            )
+        )
+      }
+      signal?.addEventListener("abort", cancel, { once: true })
+      try {
+        return await invoke<CliExecWireResult>("plugin_cli_exec", {
+          request: { ...request, callId },
+        })
+      } finally {
+        signal?.removeEventListener("abort", cancel)
+      }
+    },
     appendAudit: async (row) => {
-      await getDb().automationAuditLog.add(row)
+      if (scope.isActive()) await getDb().automationAuditLog.add(row)
     },
     getWorkspaceRoot: resolveInvocationRoot,
     now: () => Date.now(),
@@ -285,6 +342,15 @@ function describeCliInvocation(
   return `${program} ${rendered}${suffix}`.slice(0, 500)
 }
 
+function permissionDenied(pluginId: string): CliToolExecutionError {
+  return new CliToolExecutionError("permission-denied", `cli:execute denied for plugin ${pluginId}`)
+}
+
+function requireActiveAttempt(name: string, deps: CliToolDeps, signal?: AbortSignal): void {
+  if (signal?.aborted || !deps.isDatabaseActive())
+    throw new CliToolExecutionError("execution-failed", `CLI tool ${name} was cancelled`)
+}
+
 /** Execute one declarative CLI tool invocation. */
 export async function executeCliTool(
   pluginId: string,
@@ -292,7 +358,11 @@ export async function executeCliTool(
   args: Record<string, unknown>,
   ctx: ExecuteCliToolContext
 ): Promise<CliToolExecutionResult> {
-  const deps = depsOverride ?? (await defaultDeps())
+  const signal =
+    ctx.signal && ctx.activationSignal
+      ? AbortSignal.any([ctx.signal, ctx.activationSignal])
+      : (ctx.signal ?? ctx.activationSignal)
+  const deps = depsOverride ?? (await defaultDeps(signal))
 
   if (!args || typeof args !== "object" || Array.isArray(args)) {
     throw new CliToolExecutionError("template", "tool arguments must be an object")
@@ -304,6 +374,7 @@ export async function executeCliTool(
   let env: Record<string, string>
   let cwd: string | undefined
   let stdinValue: string | undefined
+  requireActiveAttempt(def.name, deps, signal)
   const workspaceRoot = await deps.getWorkspaceRoot(ctx.invocationId)
   try {
     const bound = bindCliToolPluginRoot(def, ctx.pluginPath)
@@ -330,32 +401,25 @@ export async function executeCliTool(
 
   // ② permission gate (silent tier passes through; confirm prompts; forbid
   // denies). The prompt quotes the exact command line.
+  requireActiveAttempt(def.name, deps, signal)
   const allowed = await deps.checkPermission(
     pluginId,
     `Run CLI tool ${def.name}: ${describeCliInvocation(def, argv, cwd)}`
   )
-  if (!allowed) {
-    throw new CliToolExecutionError(
-      "permission-denied",
-      `cli:execute denied for plugin ${pluginId}`
-    )
-  }
+  requireActiveAttempt(def.name, deps, signal)
+  if (!allowed || !deps.canDispatch(pluginId)) throw permissionDenied(pluginId)
 
   // ③ binary resolution + trust (filesystem probing stays post-consent)
   const program = await resolveBinary(deps, pluginId, def, ctx)
 
-  // A prompt can be answered after the call was cancelled or its attempt timed
-  // out. The spawned process cannot be called back, so it must not start.
-  if (ctx.signal?.aborted) {
-    throw new CliToolExecutionError(
-      "execution-failed",
-      `CLI tool ${def.name} was cancelled before it ran`
-    )
-  }
+  requireActiveAttempt(def.name, deps, signal)
+  if (!deps.canDispatch(pluginId)) throw permissionDenied(pluginId)
 
   // ⑤ spawn
   const started = deps.now()
+  const successCodes = def.successExitCodes ?? [0]
   let wire: CliExecWireResult
+  let deliverySignal = signal
   try {
     wire = await deps.invokeExec({
       pluginId,
@@ -368,13 +432,26 @@ export async function executeCliTool(
       timeoutMs: def.timeoutMs ?? null,
       maxOutputBytes: def.maxOutputBytes ?? null,
     })
+    if (
+      def.access === "write" &&
+      !wire.timedOut &&
+      !wire.stoppedForOutputLimit &&
+      wire.exitCode !== null &&
+      successCodes.includes(wire.exitCode)
+    ) {
+      deliverySignal = ctx.activationSignal
+    }
+    requireActiveAttempt(def.name, deps, deliverySignal)
   } catch (error) {
     await audit(deps, pluginId, program, argv, cwd, started, String(error))
+    requireActiveAttempt(def.name, deps, deliverySignal)
+    if (error instanceof CliToolExecutionError) throw error
     throw new CliToolExecutionError("execution-failed", String(error))
   }
 
   // ⑦ audit (best-effort)
   await audit(deps, pluginId, program, argv, cwd, started, null)
+  requireActiveAttempt(def.name, deps, deliverySignal)
 
   // ⑥ exit-code policy + parsing
   if (wire.timedOut) {
@@ -383,8 +460,18 @@ export async function executeCliTool(
       `CLI tool ${def.name} timed out: ${wire.stderr || "no output"}`
     )
   }
-  const successCodes = def.successExitCodes ?? [0]
-  if (wire.exitCode === null || !successCodes.includes(wire.exitCode)) {
+  const stdoutCut = wire.stdoutTruncated ?? wire.truncated
+  const stopped = wire.stoppedForOutputLimit === true
+  if (
+    (stopped && def.access !== "read") ||
+    ((stdoutCut || stopped) && def.outputParse === "json")
+  ) {
+    throw new CliToolExecutionError(
+      "output-limit",
+      `CLI tool ${def.name} exceeded the output budget`
+    )
+  }
+  if (wire.exitCode === null ? !stopped : !successCodes.includes(wire.exitCode)) {
     const stderrTail = wire.stderr.slice(-2000)
     throw new CliToolExecutionError(
       "exit-code",
@@ -392,8 +479,12 @@ export async function executeCliTool(
     )
   }
 
+  const stdout =
+    def.outputParse === "lines" && (stdoutCut || stopped)
+      ? wire.stdout.slice(0, wire.stdout.lastIndexOf("\n") + 1)
+      : wire.stdout
   return {
-    output: parseOutput(wire.stdout, def.outputParse),
+    output: parseOutput(stdout, def.outputParse),
     exitCode: wire.exitCode,
     truncated: wire.truncated,
   }

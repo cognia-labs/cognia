@@ -33,10 +33,7 @@ import {
 } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 
 import { usePluginErrorMessage } from "./use-plugin-error-message"
-import {
-  evaluatePluginEnableGate,
-  useEffectivePluginRuntimeProfile,
-} from "./use-plugin-enable-gate"
+import { usePluginEnableGates } from "./use-plugin-enable-gate"
 import { pluginDetailHref, pluginEnableFailureToastId } from "./plugin-links"
 import { localizePluginText } from "./use-localized-plugin-text"
 
@@ -52,7 +49,7 @@ export function usePluginEnableAction(): (
   const t = useTranslations("plugins.lifecycleFeedback")
   const describe = usePluginErrorMessage()
   const router = useRouter()
-  const profile = useEffectivePluginRuntimeProfile()
+  const { evaluate } = usePluginEnableGates()
   const locale = useLocale()
 
   return useCallback(
@@ -61,9 +58,10 @@ export function usePluginEnableAction(): (
       const name = localizePluginText(plugin, locale).name
       // The Switch and menu item are already disabled for a blocked plugin;
       // this catches a caller that forgot to consult the gate.
-      if (next && evaluatePluginEnableGate(plugin.manifest, profile).blocked) {
+      const gate = next ? evaluate(plugin.manifest) : null
+      if (gate?.blocked) {
         toast.error(t("enableFailed", { name }), {
-          description: t("enableBlocked"),
+          description: gate.explanation,
         })
         return null
       }
@@ -108,6 +106,6 @@ export function usePluginEnableAction(): (
       }
       return result
     },
-    [t, describe, router, profile, locale]
+    [t, describe, router, evaluate, locale]
   )
 }

@@ -30,9 +30,15 @@ function renderDialog(options: Options = {}) {
   render(
     <NextIntlClientProvider locale="en" messages={messages}>
       <PiInstallDialog
-        request={{ spec: options.spec ?? "npm:pi-memory@0.4.2", scope: options.scope ?? "user" }}
+        items={[
+          {
+            spec: options.spec ?? "npm:pi-memory@0.4.2",
+            scope: options.scope ?? "user",
+            plan: options.plan ?? CLI_PLAN,
+          },
+        ]}
         installed={options.installed ?? []}
-        plan={options.plan ?? CLI_PLAN}
+        userPath="/home/u/.pi/agent/settings.json"
         projectPath={options.projectPath ?? "/repo/.pi/settings.json"}
         busy={options.busy ?? false}
         onConfirm={onConfirm}
@@ -48,9 +54,9 @@ describe("PiInstallDialog", () => {
     render(
       <NextIntlClientProvider locale="en" messages={messages}>
         <PiInstallDialog
-          request={null}
+          items={[]}
           installed={[]}
-          plan={null}
+          userPath={null}
           projectPath={null}
           busy={false}
           onConfirm={jest.fn()}
@@ -76,6 +82,20 @@ describe("PiInstallDialog", () => {
     const notice = screen.getByTestId("pi-install-degraded")
     expect(notice).toHaveTextContent(/does not download anything/i)
     expect(screen.queryByText(/^pi install/)).not.toBeInTheDocument()
+  })
+
+  it("keeps long commands and repository warnings readable at narrow widths", () => {
+    const dir = "/checkout/" + "directory".repeat(11)
+    const command = `pi --agent-dir '${dir}/Pi Work' install npm:pi-memory@0.4.2 -l`
+    renderDialog({
+      scope: "project",
+      plan: { strategy: "pi-cli", command },
+      projectPath: `${dir}/.pi/settings.json`,
+    })
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(`${dir}/.pi/settings.json`)
+    expect(screen.getByText(command)).toHaveClass("wrap-anywhere", "whitespace-pre-wrap")
+    expect(screen.getByRole("alert")).toHaveClass("wrap-anywhere")
   })
 
   it("reports the budget this package adds", () => {
@@ -142,9 +162,28 @@ describe("PiInstallDialog", () => {
     expect(onCancel).toHaveBeenCalled()
   })
 
+  it("makes the settings target explicit before confirming a fallback", () => {
+    renderDialog({ plan: FALLBACK_PLAN })
+    expect(screen.getByRole("button", { name: "Save to settings" })).toBeEnabled()
+    expect(screen.getByRole("dialog")).toHaveTextContent("/home/u/.pi/agent/settings.json")
+  })
+
+  it("does not let Escape dismiss an in-flight mutation", async () => {
+    const { onCancel } = renderDialog({ busy: true })
+    await userEvent.keyboard("{Escape}")
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument()
+  })
+
   it("locks both buttons while the mutation runs", () => {
     renderDialog({ busy: true })
     expect(screen.getByTestId("pi-install-confirm")).toBeDisabled()
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled()
+  })
+
+  it("describes a settings write as saving throughout the operation", () => {
+    renderDialog({ busy: true, plan: FALLBACK_PLAN })
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled()
+    expect(screen.queryByText("Installing…")).not.toBeInTheDocument()
   })
 })

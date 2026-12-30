@@ -6,6 +6,7 @@ import type { PiPackagesSnapshot } from "@/lib/pi-packages/host"
 import { usePiPackages } from "./use-pi-packages"
 
 jest.mock("@/lib/pi-packages/host", () => ({
+  invalidatePiCliCache: jest.fn(),
   loadPiPackages: jest.fn(),
   runPiMutation: jest.fn(),
   setPiPackageEnabled: jest.fn(),
@@ -20,6 +21,7 @@ let mockProjects: Array<{ id: string; roots: Array<{ path: string; primary?: boo
 let mockActiveProjectId: string | null = null
 
 const host = jest.requireMock("@/lib/pi-packages/host") as {
+  invalidatePiCliCache: jest.Mock
   loadPiPackages: jest.Mock
   runPiMutation: jest.Mock
   setPiPackageEnabled: jest.Mock
@@ -51,6 +53,71 @@ describe("usePiPackages", () => {
     expect(result.current.loading).toBe(true)
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.snapshot).not.toBeNull()
+  })
+
+  it("withdraws the old plan and installed packages during a reload", async () => {
+    host.loadPiPackages.mockResolvedValueOnce(
+      snapshot({
+        user: { packages: ["npm:a"], unparseable: false, missing: false, warnings: [] },
+        userBaseDir: "/custom/profile",
+      })
+    )
+    const { result } = renderHook(() => usePiPackages())
+    await waitFor(() => expect(result.current.resolved).toHaveLength(1))
+    const reload = Promise.withResolvers<PiPackagesSnapshot>()
+    host.loadPiPackages.mockReturnValueOnce(reload.promise)
+    await act(async () => result.current.reload())
+    expect(host.invalidatePiCliCache).toHaveBeenCalledTimes(1)
+    expect(result.current.loading).toBe(true)
+    expect(result.current.snapshot).toBeNull()
+    expect(result.current.resolved).toEqual([])
+    expect(result.current.relocatedAgentDir).toBeUndefined()
+    await act(async () => reload.resolve(snapshot({ cli: { available: false } })))
+    expect(result.current.loading).toBe(false)
+    expect(result.current.snapshot?.cli.available).toBe(false)
+    const request = { kind: "install", spec: "npm:b", scope: "user" } as const
+    await act(async () => result.current.mutate(request))
+    expect(host.runPiMutation).toHaveBeenCalledWith(request, {
+      cwd: null,
+      cli: { available: false },
+    })
+  })
+
+  it("waits for a fresh read when returning to the first workspace before the second loads", async () => {
+    mockProjects = ["a", "b"].map((id) => ({ id, roots: [{ path: "/" + id, primary: true }] }))
+    mockActiveProjectId = "a"
+    const second = Promise.withResolvers<PiPackagesSnapshot>()
+    const returned = Promise.withResolvers<PiPackagesSnapshot>()
+    host.loadPiPackages
+      .mockResolvedValueOnce(snapshot({ projectCwd: "/a" }))
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(returned.promise)
+    const { result, rerender } = renderHook(() => usePiPackages())
+    await waitFor(() => expect(result.current.snapshot?.projectCwd).toBe("/a"))
+    mockActiveProjectId = "b"
+    rerender()
+    expect(result.current.loading).toBe(true)
+    mockActiveProjectId = "a"
+    rerender()
+    expect(result.current.loading).toBe(true)
+    expect(result.current.snapshot).toBeNull()
+    await act(async () => second.resolve(snapshot({ projectCwd: "/b" })))
+    expect(result.current.snapshot).toBeNull()
+    const current = snapshot({ projectCwd: "/a", cli: { available: false } })
+    await act(async () => returned.resolve(current))
+    expect(result.current.snapshot).toBe(current)
+    expect(host.runPiMutation).not.toHaveBeenCalled()
+  })
+
+  it("never treats an unread CLI as an instruction to edit settings", async () => {
+    const read = Promise.withResolvers<PiPackagesSnapshot>()
+    host.loadPiPackages.mockReturnValueOnce(read.promise)
+    const { result } = renderHook(() => usePiPackages())
+    await expect(
+      result.current.mutate({ kind: "install", scope: "user", spec: "npm:a" })
+    ).rejects.toThrow(/snapshot/i)
+    expect(host.runPiMutation).not.toHaveBeenCalled()
+    await act(async () => read.resolve(snapshot()))
   })
 
   it("passes no cwd when no workspace is active", async () => {
@@ -167,6 +234,31 @@ describe("usePiPackages", () => {
       await result.current.mutate({ kind: "install", spec: "npm:a", scope: "user" })
     })
     expect(host.loadPiPackages).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves loading on a failed settings read and can retry the same workspace", async () => {
+    host.loadPiPackages.mockRejectedValueOnce(new Error("settings read interrupted"))
+    const { result } = renderHook(() => usePiPackages())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.snapshot).toBeNull()
+    expect(host.loadPiPackages).toHaveBeenCalledTimes(1)
+    await act(async () => result.current.reload())
+    await waitFor(() => expect(result.current.snapshot).toEqual(snapshot()))
+    expect(host.loadPiPackages).toHaveBeenCalledTimes(2)
+  })
+
+  it("allows a preset to refresh once after its sequential changes", async () => {
+    const { result } = renderHook(() => usePiPackages())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => {
+      for (const spec of ["npm:a", "npm:b"]) {
+        await result.current.mutate({ kind: "install", spec, scope: "user" }, { reload: false })
+      }
+    })
+    expect(host.runPiMutation).toHaveBeenCalledTimes(2)
+    expect(host.loadPiPackages).toHaveBeenCalledTimes(1)
+    await act(async () => result.current.reload())
+    await waitFor(() => expect(host.loadPiPackages).toHaveBeenCalledTimes(2))
   })
 
   it("does not reload after a failed mutation", async () => {

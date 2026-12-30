@@ -1,5 +1,6 @@
 import { WorkspaceFileConflictError } from "@/lib/files/workspace-fs"
 import { sha256String } from "@/lib/utils/hash"
+import { applyPiMutationToList, setPiPackageAutoload } from "./mutate"
 import {
   extractPiPackages,
   projectSettingsPath,
@@ -7,6 +8,7 @@ import {
   readUserPiPackages,
   updateProjectPiPackages,
   updateUserPiPackages,
+  type PiPackagesChange,
   type PiSettingsIoDeps,
 } from "./settings-io"
 import type { PiPackageSource } from "./types"
@@ -164,6 +166,66 @@ describe("readProjectPiPackages", () => {
 })
 
 const add = (spec: string) => (packages: readonly PiPackageSource[]) => [...packages, spec]
+
+describe.each(["user", "project"] as const)("%s package edits", (scope) => {
+  function settings(parsed: unknown) {
+    const raw = JSON.stringify(parsed)
+    const io = deps({
+      readAgentConfig: async () => ({ exists: true, parsed, raw }),
+      readTextFile: async () => raw,
+    })
+    const update = (change: PiPackagesChange) =>
+      scope === "user"
+        ? updateUserPiPackages(change, io)
+        : updateProjectPiPackages("/repo", change, io)
+    return { io, update, raw }
+  }
+
+  it("preserves fields on untouched, re-pinned and toggled packages", async () => {
+    const first = { source: "npm:a", customField: { keep: true } }
+    const second = { source: "npm:b@1", themes: ["dark"], channel: "nightly" }
+    const third = { source: "npm:c", autoload: false, customField: "retain" }
+    const { io, update, raw } = settings({ theme: "ocean", packages: [first, second, third] })
+    await update((packages) => {
+      const pinned = applyPiMutationToList(packages, { kind: "install", spec: "npm:b@2", scope })
+      return setPiPackageAutoload(pinned, "npm:c", true)
+    })
+    const expected = {
+      theme: "ocean",
+      packages: [
+        first,
+        { ...second, source: "npm:b@2" },
+        { source: "npm:c", customField: "retain" },
+      ],
+    }
+    if (scope === "user") {
+      expect(io.writeAgentConfig).toHaveBeenCalledWith("pi", expected, raw)
+    } else {
+      expect(io.writeProjectSettings).toHaveBeenCalledWith(
+        "/repo",
+        `${JSON.stringify(expected, null, 2)}\n`,
+        { expectedSha256: await sha256String(raw) }
+      )
+    }
+  })
+
+  it.each([
+    { invalid: "array root", parsed: [] },
+    { invalid: "null root", parsed: null },
+    { invalid: "string list", parsed: { packages: "npm:a" } },
+    { invalid: "null list", parsed: { packages: null } },
+    { invalid: "missing source", parsed: { packages: ["npm:a", { path: "other" }] } },
+    { invalid: "filter", parsed: { packages: [{ source: "npm:a", skills: [1] }] } },
+    { invalid: "autoload", parsed: { packages: [{ source: "npm:a", autoload: "false" }] } },
+  ])("leaves incompatible settings intact ($invalid)", async ({ parsed }) => {
+    const { io, update } = settings(parsed)
+    const change = jest.fn(add("npm:b"))
+    await expect(update(change)).rejects.toThrow(/refusing to overwrite/)
+    expect(change).not.toHaveBeenCalled()
+    expect(io.writeAgentConfig).not.toHaveBeenCalled()
+    expect(io.writeProjectSettings).not.toHaveBeenCalled()
+  })
+})
 
 describe("updateUserPiPackages", () => {
   it("changes only packages, over exactly the content it read", async () => {

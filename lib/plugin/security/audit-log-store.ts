@@ -26,6 +26,7 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import {
   PLUGIN_AUDIT_LOG_RETENTION_DAYS,
   PLUGIN_AUDIT_READ_CHUNK,
@@ -349,6 +350,10 @@ export function startPluginAuditLogPersistence(
   if (stopActive) return stopActive
   const active = getPluginAuditLogWriter()
   guard.setAuditSink((entry) => active.enqueue(entry))
+  const unregister = registerPendingAccountWriteFlusher(async () => {
+    const outcome = await active.flush()
+    if (outcome.pending) throw new Error(outcome.error ?? "Plugin audit rows remain pending.")
+  })
   const flushNow = () => void active.flush()
   const onVisibility = () => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") flushNow()
@@ -359,6 +364,7 @@ export function startPluginAuditLogPersistence(
   if (hasWindow) window.addEventListener("pagehide", flushNow)
   if (hasDocument) document.addEventListener("visibilitychange", onVisibility)
   stopActive = () => {
+    unregister()
     guard.setAuditSink(null)
     if (hasWindow) window.removeEventListener("pagehide", flushNow)
     if (hasDocument) document.removeEventListener("visibilitychange", onVisibility)

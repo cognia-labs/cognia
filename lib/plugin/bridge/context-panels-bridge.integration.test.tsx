@@ -29,7 +29,6 @@ import { registerWebviewsForPlugin } from "@/lib/plugin/bridge/plugin-webview-br
 import {
   __resetWebviewsForTesting,
   attachWebviewPoster,
-  dispatchWebviewMessage,
 } from "@/lib/plugin/registries/webview-registry"
 import type { ContextResource } from "@cognia/plugin-contract/types/context-workbench"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
@@ -267,32 +266,36 @@ describe("declarative webview-backed panels, manifest to iframe", () => {
     await act(async () => {
       await registerWebviewsForPlugin(manifest, "/plugins/webview-notes")
     })
-    renderWorkbench()
-
-    const outbound: unknown[] = []
-    const detach = attachWebviewPoster(FULL_WEBVIEW_ID, (data) => {
-      outbound.push(data)
-      return true
-    })
-
+    const { container } = renderWorkbench()
+    const iframe = container.querySelector<HTMLIFrameElement>(
+      `iframe[data-plugin-webview="${FULL_WEBVIEW_ID}"]`
+    )
+    const frame = iframe?.contentWindow as Window
+    const reply = jest.spyOn(frame, "postMessage")
+    const otherFrame = jest.fn(() => true)
+    const detach = attachWebviewPoster(FULL_WEBVIEW_ID, otherFrame)
     act(() => {
-      dispatchWebviewMessage(FULL_WEBVIEW_ID, {
-        data: {
-          channel: CONTEXT_PANEL_WEBVIEW_CHANNEL,
-          kind: "request",
-          id: 1,
-          method: "setBadge",
-          params: ["notes", 4],
-        },
-      })
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame,
+          data: {
+            __cogniaWebview: "post",
+            data: {
+              channel: CONTEXT_PANEL_WEBVIEW_CHANNEL,
+              kind: "request",
+              id: 1,
+              method: "setBadge",
+              params: ["notes", 4],
+            },
+          },
+        })
+      )
     })
 
     expect(contextPanelRegistry.get(`${WV_PLUGIN_ID}:notes`)?.getBadge?.(sessionResource)).toBe(4)
-    expect(outbound).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "response", id: 1, ok: true, result: true }),
-      ])
-    )
+    const response = expect.objectContaining({ kind: "response", id: 1, ok: true, result: true })
+    expect(reply).toHaveBeenCalledWith({ __cogniaWebview: "host", data: response }, "*", [])
+    expect(otherFrame).not.toHaveBeenCalledWith(response)
     detach()
   })
 

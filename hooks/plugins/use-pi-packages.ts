@@ -51,7 +51,7 @@ export interface UsePiPackagesResult {
    * arrives, so that flag is what a caller should render against.
    */
   reload: () => Promise<void>
-  mutate: (request: PiMutationRequest) => Promise<PiMutationOutcome>
+  mutate: (request: PiMutationRequest, options?: { reload: boolean }) => Promise<PiMutationOutcome>
   setEnabled: (
     spec: string,
     scope: PiPackageScope,
@@ -62,41 +62,33 @@ export interface UsePiPackagesResult {
 export function usePiPackages(): UsePiPackagesResult {
   const cwd = useWorkspaceRoot()
 
-  /**
-   * One state cell holding the snapshot *and* what it was loaded for. `loading`
-   * is then derived rather than stored, which is what keeps the effect free of a
-   * synchronous `setState(true)` on every cwd change — that pattern causes a
-   * cascading render and is what `react-hooks/set-state-in-effect` flags.
-   *
-   * `nonce` is bumped by `reload()`, giving the effect an explicit refetch
-   * trigger without a second source of truth for "am I loading".
-   */
-  const [loaded, setLoaded] = useState<{
+  // Each read owns its snapshot. Returning to the same folder after a switch
+  // starts a fresh read even if the intervening workspace never finished.
+  const [read, setRead] = useState<{
     cwd: string | null
-    nonce: number
-    snapshot: PiPackagesSnapshot
-  } | null>(null)
-  const [nonce, setNonce] = useState(0)
-
-  const loading = loaded === null || loaded.cwd !== cwd || loaded.nonce !== nonce
-  const snapshot = loaded?.snapshot ?? null
+    snapshot?: PiPackagesSnapshot | null
+  }>({ cwd })
+  if (read.cwd !== cwd) setRead({ cwd })
+  const loading = read.snapshot === undefined
+  const snapshot = read.snapshot ?? null
 
   const reload = useCallback(async () => {
-    if (typeof invalidatePiCliCache === "function") {
-      invalidatePiCliCache()
-    }
-    setNonce((current) => current + 1)
+    invalidatePiCliCache()
+    setRead((current) => ({ cwd: current.cwd }))
   }, [])
 
   useEffect(() => {
+    if (read.snapshot !== undefined) return
     let cancelled = false
-    void loadPiPackages(cwd).then((next) => {
-      if (!cancelled) setLoaded({ cwd, nonce, snapshot: next })
-    })
+    const finish = (next: PiPackagesSnapshot | null) => {
+      if (cancelled) return
+      setRead((current) => (current === read ? { ...read, snapshot: next } : current))
+    }
+    void loadPiPackages(read.cwd).then(finish, () => finish(null))
     return () => {
       cancelled = true
     }
-  }, [cwd, nonce])
+  }, [read])
 
   const resolved = useMemo(() => {
     if (!snapshot) return []
@@ -126,16 +118,17 @@ export function usePiPackages(): UsePiPackagesResult {
   }, [snapshot])
 
   const mutate = useCallback(
-    async (request: PiMutationRequest) => {
+    async (request: PiMutationRequest, { reload: refresh } = { reload: true }) => {
+      if (!snapshot) throw new Error("Pi package mutations require a loaded workspace snapshot")
       const outcome = await runPiMutation(request, {
-        cwd,
-        cli: snapshot?.cli ?? { available: false },
+        cwd: snapshot.projectCwd,
+        cli: snapshot.cli,
         ...(relocatedAgentDir ? { agentDir: relocatedAgentDir } : {}),
       })
-      if (outcome.ok) await reload()
+      if (outcome.ok && refresh) await reload()
       return outcome
     },
-    [cwd, snapshot?.cli, relocatedAgentDir, reload]
+    [snapshot, relocatedAgentDir, reload]
   )
 
   const setEnabled = useCallback(

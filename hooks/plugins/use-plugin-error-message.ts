@@ -34,6 +34,7 @@ export type PluginErrorCode =
   | "incompatible"
   | "signature"
   | "invalidManifest"
+  | "hostChanged"
   | "hostNoHost"
   | "hostOffline"
   | "hostTooOld"
@@ -75,6 +76,10 @@ const PATTERNS: ReadonlyArray<{
     test: /^Cannot enable plugin "[^"]+": unmet required dependencies — (.+)$/,
     values: (m) => ({ dependencies: m[1] ?? "" }),
   },
+  {
+    code: "hostChanged",
+    test: /^(?:Plugin runtime target|Plugin runtime account|Host-state database scope) changed$/,
+  },
   { code: "pythonDisabled", test: /the Python runtime is disabled in this profile/ },
   {
     // `PythonDependenciesNotReadyError`; its module owns the pattern. ICU
@@ -93,7 +98,7 @@ const PATTERNS: ReadonlyArray<{
   },
   { code: "frontendTrust", test: /runs un-sandboxed JavaScript in the renderer/ },
   { code: "vscodeTrust", test: /no Open VSX signature vouches for it/ },
-  { code: "notFound", test: /^Plugin not found: / },
+  { code: "notFound", test: /^(?:Plugin not found: |plugin_not_installed$)/ },
   { code: "managerNotReady", test: /^Plugin manager not initialized/ },
   {
     code: "incompatible",

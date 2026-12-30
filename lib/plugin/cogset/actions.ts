@@ -20,6 +20,8 @@ import {
   updateCogsetState,
 } from "@/lib/db/plugin-cogsets"
 import { getPlugin, listPlugins } from "@/lib/db/plugins"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import {
   isMirroredPluginClient,
@@ -150,27 +152,34 @@ export async function setWorkspaceCogset(
  */
 export async function setPluginAlwaysOn(pluginId: string, on: boolean): Promise<void> {
   requireHost()
-  const state = await getCogsetState()
-  const applied = state.appliedCogsetId ? await getCogset(state.appliedCogsetId) : undefined
-  if (on) {
-    await updateCogsetState({ alwaysOn: [...state.alwaysOn, pluginId] })
-    if (applied?.members.some((member) => member.pluginId === pluginId)) {
-      await updateCogset(applied.id, {
-        members: applied.members.filter((member) => member.pluginId !== pluginId),
-      })
-    }
-    const row = await getPlugin(pluginId)
-    if (row && !row.enabled) {
-      const result = await setPluginEnabledForHost(pluginId, true, COGSET_TOGGLE_REASON)
-      if (!result.ok) throw new Error(result.error ?? `Could not enable ${pluginId}`)
-    }
-    return
-  }
-  await updateCogsetState({ alwaysOn: state.alwaysOn.filter((id) => id !== pluginId) })
+  const scope = captureDatabaseScope()
   const row = await getPlugin(pluginId)
-  if (applied && row?.enabled && !applied.members.some((member) => member.pluginId === pluginId)) {
-    await updateCogset(applied.id, { members: [...applied.members, { pluginId }] })
+  scope.assertActive()
+  const running = row && isPluginSwitchOn(row)
+  if (on && row && !running) {
+    const result = await setPluginEnabledForHost(pluginId, true, COGSET_TOGGLE_REASON)
+    if (!result.ok) throw new Error(result.error ?? `Could not enable ${pluginId}`)
+    scope.assertActive()
   }
+
+  const db = getDb()
+  await db.transaction("rw", [db.pluginCogsetState, db.pluginCogsets], async () => {
+    const state = await getCogsetState()
+    const applied = state.appliedCogsetId ? await getCogset(state.appliedCogsetId) : undefined
+    const alwaysOn = on
+      ? [...state.alwaysOn, pluginId]
+      : state.alwaysOn.filter((id) => id !== pluginId)
+    await updateCogsetState({ alwaysOn })
+    if (!applied) return
+    const member = applied.members.some((entry) => entry.pluginId === pluginId)
+    if (on && member) {
+      await updateCogset(applied.id, {
+        members: applied.members.filter((entry) => entry.pluginId !== pluginId),
+      })
+    } else if (!on && running && !member) {
+      await updateCogset(applied.id, { members: [...applied.members, { pluginId }] })
+    }
+  })
 }
 
 /** Create a cogset from chosen plugins (the editor, a marketplace preset). */

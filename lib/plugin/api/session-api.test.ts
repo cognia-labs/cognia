@@ -8,6 +8,17 @@ jest.mock("@/lib/execution/personal-marks", () => {
 
 import { messageRepository } from "./message-repository"
 import { createSessionAPI } from "./session-api"
+import { startSeededSession } from "./session-seed"
+
+jest.mock("./session-seed", () => ({
+  startSeededSession: jest.fn(async () => ({ sessionId: "seeded" })),
+}))
+const mockSessionRead = jest.fn()
+const mockAssertScope = jest.fn()
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ sessions: { get: mockSessionRead } }),
+  captureDatabaseScope: () => ({ assertActive: mockAssertScope }),
+}))
 import { createSession } from "@/lib/db/sessions"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { resetPluginConsentBroker } from "@/lib/plugin/security/consent-broker"
@@ -175,6 +186,13 @@ describe("Session API", () => {
   })
 
   describe("createSessionAPI", () => {
+    it("binds pending seed retries to the calling plugin even if it supplies a forged owner", async () => {
+      const api = createSessionAPI(testPluginId)
+      const input = { seedUserMessage: "first", seedPluginId: "other" }
+      await expect(api.startSeededSession(input)).resolves.toEqual({ sessionId: "seeded" })
+      expect(startSeededSession).toHaveBeenCalledWith(input, testPluginId)
+    })
+
     it("should create an API object with all expected methods", () => {
       const api = createSessionAPI(testPluginId)
 
@@ -334,8 +352,32 @@ describe("Session API", () => {
   })
 
   describe("switchSession", () => {
+    it.each([undefined, { id: "writer", kind: "subagent" }])(
+      "keeps the current chat when a Writer receipt cannot resolve to an exposed session (%j)",
+      async (row) => {
+        const api = createSessionAPI(testPluginId)
+        mockActiveSessionId = "current"
+        mockSessions.push({ id: "writer" } as Session)
+        mockSessionRead.mockResolvedValueOnce(row)
+        await expect(api.switchSession("writer")).rejects.toMatchObject({ name: "NotFoundError" })
+        expect(mockActiveSessionId).toBe("current")
+      }
+    )
+
+    it("leaves the new target alone when the target changes during a Writer lookup", async () => {
+      const api = createSessionAPI(testPluginId)
+      mockActiveSessionId = "other"
+      mockSessionRead.mockResolvedValueOnce({ id: "writer", kind: "direct" })
+      mockAssertScope.mockImplementationOnce(() => {
+        throw new Error("scope changed")
+      })
+      await expect(api.switchSession("writer")).rejects.toThrow("scope changed")
+      expect(mockActiveSessionId).toBe("other")
+    })
+
     it("should switch to a session", async () => {
       const api = createSessionAPI(testPluginId)
+      mockSessionRead.mockResolvedValueOnce({ id: "sess-to-switch", kind: "direct" })
       await api.switchSession("sess-to-switch")
 
       expect(mockActiveSessionId).toBe("sess-to-switch")

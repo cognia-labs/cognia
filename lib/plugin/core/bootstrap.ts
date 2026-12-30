@@ -1,8 +1,33 @@
 import { APP_VERSION } from "@/lib/app-version"
 import { WINDOW_LABELS } from "@/lib/native/utils"
+import { ensureBootCapability, getBootProfile } from "@/lib/boot/capabilities"
+import {
+  capturePluginRuntimeOwner,
+  getPluginRuntimeAccountId,
+} from "@/lib/plugin/security/account-runtime-gate"
+import { unlessAborted } from "@/lib/utils/abort"
 import type { PluginRuntimeProfile } from "@cognia/plugin-contract/types/plugin/index"
 
 import type { PluginManagerConfig } from "./manager"
+
+export async function ensurePluginRuntimeReady(options?: {
+  requestBeforeUnlock?: boolean
+}): Promise<void> {
+  if (typeof window === "undefined") return
+  const owner = capturePluginRuntimeOwner()
+  try {
+    owner.signal.throwIfAborted()
+    if (
+      !getPluginRuntimeAccountId() &&
+      !(options?.requestBeforeUnlock && getBootProfile() === "main")
+    )
+      return
+    await unlessAborted(ensureBootCapability("plugin-runtime"), owner.signal)
+    owner.signal.throwIfAborted()
+  } finally {
+    owner.dispose()
+  }
+}
 
 /**
  * Which runtime profile a shell boots the plugin manager as.

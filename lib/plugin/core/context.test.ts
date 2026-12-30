@@ -74,6 +74,7 @@ import { __resetBackgroundAgentManagerForTesting } from "@/lib/ai/agent/backgrou
 import { nodeCatalogEntry, __resetPluginCatalogForTesting } from "@/lib/workflow/nodes/catalog"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
+import { SchedulerError } from "@/lib/scheduler/errors"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import {
   __resetCharacterPacksForTesting,
@@ -206,6 +207,7 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
 // Mock the logger so it routes to console for test assertions
 jest.mock("./logger", () => ({
   loggers: {
+    ipc: { warn: jest.fn() },
     manager: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
     registry: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
   },
@@ -236,8 +238,15 @@ jest.mock("@/lib/native/utils", () => ({
   isTauri: jest.fn(() => false),
 }))
 
+let mockHomeEpoch = 0
+const mockHomeActive = jest.fn(() => true)
 jest.mock("@/lib/scheduler/scheduler-db", () => ({
   schedulerDb: {
+    pinned() {
+      const epoch = mockHomeEpoch
+      return { ...this, isActive: () => epoch === mockHomeEpoch && mockHomeActive() }
+    },
+    readTaskHistory: jest.fn((read: () => Promise<unknown>) => read()),
     getTask: jest.fn(),
     getFilteredTasks: jest.fn().mockResolvedValue([]),
     getExecution: jest.fn(),
@@ -266,11 +275,14 @@ jest.mock("@/lib/scheduler/write-authority", () => ({
   assertTaskWriteAllowed: (request: unknown) => mockAssertTaskWriteAllowed(request),
 }))
 
-const mockIsPluginTaskExecutionActive = jest.fn((_id: string) => false)
-const mockCancelPluginTaskExecution = jest.fn((_id: string) => false)
+const mockCancelPluginTaskExecution = jest.fn(
+  (_id: string, _owner?: { taskId: string; pluginId: string; runRevision?: string | null }) => false
+)
 jest.mock("@/lib/scheduler/executors/plugin-executor", () => ({
-  isPluginTaskExecutionActive: (id: string) => mockIsPluginTaskExecutionActive(id),
-  cancelPluginTaskExecution: (id: string) => mockCancelPluginTaskExecution(id),
+  cancelPluginTaskExecution: (
+    id: string,
+    owner?: { taskId: string; pluginId: string; runRevision?: string | null }
+  ) => mockCancelPluginTaskExecution(id, owner),
 }))
 
 // Sonner toast — `ui.showToast` routes here.
@@ -896,13 +908,14 @@ describe("createPluginContext", () => {
       resumeTask: jest.fn(),
       runTaskNow: jest.fn(),
       cancelExecution: jest.fn(),
-      getQueuedStartTaskId: jest.fn(),
+      getQueuedStartTarget: jest.fn(),
       fireEventTasks: jest.fn(),
     }
 
     beforeEach(() => {
       jest.clearAllMocks()
       mockGetTaskScheduler.mockReturnValue(engine as never)
+      engine.getQueuedStartTarget.mockReturnValue(undefined)
       mockSchedulerDb.getTask.mockResolvedValue(null)
       mockSchedulerDb.getExecution.mockResolvedValue(null)
       mockSchedulerDb.getTaskExecutions.mockResolvedValue([])
@@ -910,6 +923,7 @@ describe("createPluginContext", () => {
       mockAssertTaskWriteAllowed.mockResolvedValue(undefined)
       engine.createTask.mockImplementation(async (input: Partial<ScheduledTask>) =>
         pluginTask({
+          status: input.status ?? "active",
           name: input.name,
           trigger: input.trigger,
           payload: input.payload,
@@ -925,6 +939,192 @@ describe("createPluginContext", () => {
         manifest: { ...mockManifest, capabilities: ["tools", "scheduler"] },
       })
     const api = () => createPluginContext(schedulerPlugin(), mockManager).scheduler
+
+    it.each(["new", "same"])(
+      "T120 keeps a replacement scheduler handler when the previous registration is disposed (%s callback)",
+      async (callback) => {
+        const { getPluginTaskHandler } =
+          await import("@/lib/plugin/scheduler/scheduler-plugin-executor")
+        const scheduler = api()
+        const original = jest.fn(async () => ({ success: true }))
+        const replacement =
+          callback === "same" ? original : jest.fn(async () => ({ success: true }))
+        const dispose = scheduler.registerHandler("heartbeat", original)
+        const remove = scheduler.registerHandler("heartbeat", replacement)
+        const current = getPluginTaskHandler("test-plugin:heartbeat")
+        try {
+          expect(current).toBeDefined()
+          await dispose()
+          expect(getPluginTaskHandler("test-plugin:heartbeat")).toBe(current)
+          expect(scheduler.getHandlers()).toEqual(["heartbeat"])
+        } finally {
+          await remove()
+        }
+        expect(getPluginTaskHandler("test-plugin:heartbeat")).toBeUndefined()
+        expect(scheduler.getHandlers()).toEqual([])
+      }
+    )
+
+    const expectedTask = {
+      expectedCreatedAt: "2026-07-16T00:00:00.000Z",
+      expectedUpdatedAt: "2026-07-16T00:00:00.000Z",
+      expectedDefinitionRevision: null,
+    }
+
+    it("T006 keeps plugin creation on the account that requested authorization", async () => {
+      mockAssertTaskWriteAllowed.mockImplementationOnce(async () => {
+        mockHomeEpoch++
+      })
+      await expect(
+        api().createTask({ name: "n", trigger: { type: "interval", seconds: 60 }, handler: "h" })
+      ).rejects.toThrow(/account changed/)
+      expect(engine.createTask).not.toHaveBeenCalled()
+    })
+
+    it("T005 does not send an event to an account selected during the lazy load", async () => {
+      const dispatch = api().emitEvent("sync:done")
+      mockHomeEpoch++
+      await expect(dispatch).rejects.toThrow(/account changed/)
+      expect(engine.fireEventTasks).not.toHaveBeenCalled()
+    })
+
+    it("T006 never starts an immediate interval in another account after creation", async () => {
+      engine.createTask.mockImplementationOnce(async () => {
+        mockHomeEpoch++
+        return pluginTask()
+      })
+      engine.runTaskNow.mockResolvedValue(null)
+      await api().createTask({
+        name: "n",
+        trigger: { type: "interval", seconds: 60, startImmediately: true },
+        handler: "h",
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(engine.runTaskNow).not.toHaveBeenCalled()
+    })
+
+    it.each(["updateTask", "deleteTask", "pauseTask", "resumeTask", "runTaskNow"] as const)(
+      "T033 refuses %s after switching accounts while checking ownership",
+      async (action) => {
+        mockSchedulerDb.getTask.mockImplementationOnce(async () => {
+          mockHomeEpoch++
+          return pluginTask()
+        })
+        engine.runTaskNow.mockResolvedValue(execution())
+        const scheduler = api()
+        const submitted =
+          action === "updateTask"
+            ? scheduler.updateTask("plugin-task-1", { name: "edit" })
+            : scheduler[action]("plugin-task-1")
+        await expect(submitted).rejects.toThrow(/account changed/)
+        expect(engine[action]).not.toHaveBeenCalled()
+      }
+    )
+
+    it("T033 binds updates, controls and manual starts to the reviewed incarnation", async () => {
+      const task = pluginTask({
+        definitionRevision: "owned",
+        nextRunAt: new Date("2026-07-17T00:00:00.000Z"),
+      })
+      const target = { ...expectedTask, expectedDefinitionRevision: "owned" }
+      mockSchedulerDb.getTask.mockResolvedValue(task)
+      engine.runTaskNow.mockResolvedValue(execution())
+      engine.updateTask.mockResolvedValue(task)
+      const scheduler = api()
+      await scheduler.pauseTask(task.id)
+      await scheduler.resumeTask(task.id)
+      await scheduler.deleteTask(task.id)
+      await scheduler.updateTask(task.id, { name: "edit" })
+      await scheduler.runTaskNow(task.id)
+      expect(engine.pauseTask).toHaveBeenCalledWith(task.id, target)
+      expect(engine.resumeTask).toHaveBeenCalledWith(task.id, target)
+      expect(engine.deleteTask).toHaveBeenCalledWith(task.id, target)
+      expect(engine.updateTask).toHaveBeenCalledWith(
+        task.id,
+        { name: "edit" },
+        { ...target, source: "plugin" }
+      )
+      expect(engine.runTaskNow).toHaveBeenCalledWith(
+        task.id,
+        expect.objectContaining({ ...target, expectedNextRunAt: task.nextRunAt!.toISOString() })
+      )
+    })
+
+    it.each([
+      "getTask",
+      "listTasks",
+      "getExecution",
+      "getExecutions",
+      "getLatestExecution",
+      "getStatistics",
+    ] as const)("T005 reads ownership and %s history in one account snapshot", async (method) => {
+      const task = pluginTask({ lastRunAt: new Date() })
+      mockSchedulerDb.getFilteredTasks.mockResolvedValue([task])
+      mockSchedulerDb.getTask.mockResolvedValue(task)
+      mockSchedulerDb.getExecution.mockResolvedValue(execution())
+      mockSchedulerDb.getTaskExecutions.mockResolvedValue([execution()])
+      const scheduler = api()
+      if (method === "listTasks") await scheduler.listTasks()
+      else await scheduler[method](method === "getExecution" ? "exec-1" : task.id)
+      expect(mockSchedulerDb.readTaskHistory).toHaveBeenCalledTimes(1)
+    })
+
+    it("T005 keeps a plugin's history snapshot through concurrent same-ID replacement", async () => {
+      const { default: Dexie } = await import("dexie")
+      const { createDbTestFixture } = await import("@/lib/db/test-fixture")
+      const fixture = createDbTestFixture({ seeded: false })
+      await fixture.initialize()
+      const { schedulerDb: database } = jest.requireActual<
+        typeof import("@/lib/scheduler/scheduler-db")
+      >("@/lib/scheduler/scheduler-db")
+      const home = database.pinned()
+      const useHome = jest.spyOn(mockSchedulerDb, "pinned").mockReturnValue(home)
+      let replacement: Promise<void> | undefined
+      try {
+        const task = pluginTask({ lastRunAt: new Date("2026-07-16T01:00:00.000Z") })
+        await home.createTask(task)
+        await home.createExecution(execution({ id: "owned", duration: 35 }))
+        const scheduler = api()
+        await expect(scheduler.getLatestExecution(task.id)).resolves.toMatchObject({ id: "owned" })
+        await expect(scheduler.getExecution("owned")).resolves.toMatchObject({ id: "owned" })
+        await expect(scheduler.getStatistics(task.id)).resolves.toMatchObject({
+          averageDurationMs: 35,
+        })
+        await expect(scheduler.listTasks()).resolves.toMatchObject([{ id: task.id }])
+        const readTask = home.getTask.bind(home)
+        jest.spyOn(home, "getTask").mockImplementationOnce(async (id) => {
+          const prior = await readTask(id)
+          replacement = Dexie.ignoreTransaction(async () => {
+            await home.deleteTask(id)
+            await home.createTask(pluginTask({ payload: { pluginId: "other", handler: "h" } }))
+            await home.createExecution(execution({ id: "foreign" }))
+          })
+          return prior
+        })
+        await expect(scheduler.getExecutions(task.id)).resolves.toMatchObject([{ id: "owned" }])
+        await replacement
+        await expect(home.getExecution("foreign")).resolves.toMatchObject({ taskId: task.id })
+        await expect(scheduler.getExecutions(task.id)).resolves.toEqual([])
+        await expect(scheduler.getExecution("foreign")).resolves.toBeNull()
+      } finally {
+        useHome.mockRestore()
+        try {
+          await replacement
+        } finally {
+          await fixture.dispose()
+        }
+      }
+    })
+
+    it("T005 discards a history reply after leaving its account", async () => {
+      mockSchedulerDb.getTask.mockResolvedValueOnce(pluginTask())
+      mockSchedulerDb.getTaskExecutions.mockImplementationOnce(async () => {
+        mockHomeEpoch++
+        return [execution()]
+      })
+      await expect(api().getLatestExecution("plugin-task-1")).rejects.toThrow(/account changed/)
+    })
 
     function execution(overrides: Partial<TaskExecution> = {}): TaskExecution {
       return {
@@ -951,6 +1151,28 @@ describe("createPluginContext", () => {
     })
 
     describe("createTask", () => {
+      it("records a dynamic schedule for rollback when arming and undo both fail", async () => {
+        const recordCreatedSchedule = jest.fn()
+        const ctx = createPluginContext(schedulerPlugin(), {
+          ...mockManager,
+          recordCreatedSchedule,
+        } as unknown as PluginManager)
+        const failure = SchedulerError.taskSavedNotScheduled(
+          "saved",
+          "tick",
+          new Error("arm failed")
+        )
+        engine.createTask.mockRejectedValueOnce(failure)
+        await expect(
+          ctx.scheduler.createTask({
+            name: "tick",
+            handler: "tick",
+            trigger: { type: "interval", seconds: 60 },
+          })
+        ).rejects.toBe(failure)
+        expect(recordCreatedSchedule).toHaveBeenCalledWith("test-plugin", "saved")
+      })
+
       it("creates through the live engine, attributed to the plugin and past the write gate", async () => {
         engine.createTask.mockResolvedValueOnce(
           pluginTask({
@@ -1105,22 +1327,21 @@ describe("createPluginContext", () => {
         ).rejects.toThrow(/jitterSeconds only applies/)
       })
 
-      it("starts the first run of a startImmediately interval and reports the flag back", async () => {
-        engine.runTaskNow.mockResolvedValue(null)
+      it("requests the immediate first slot through creation and reports the flag back", async () => {
         const created = await api().createTask({
           name: "n",
           handler: "h",
           trigger: { type: "interval", seconds: 60, startImmediately: true },
         })
-        await Promise.resolve()
-        await Promise.resolve()
-
-        expect(engine.createTask.mock.calls[0][0].payload).toEqual(
-          expect.objectContaining({ startImmediately: true })
+        expect(engine.createTask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: "active",
+            type: "plugin",
+            trigger: { type: "interval", intervalMs: 60_000 },
+            payload: expect.objectContaining({ startImmediately: true }),
+          })
         )
-        expect(engine.runTaskNow).toHaveBeenCalledWith("plugin-task-1", {
-          triggerSource: "schedule",
-        })
+        expect(engine.runTaskNow).not.toHaveBeenCalled()
         expect(created.trigger).toEqual({ type: "interval", seconds: 60, startImmediately: true })
       })
 
@@ -1132,7 +1353,10 @@ describe("createPluginContext", () => {
           trigger: { type: "interval", seconds: 60, startImmediately: true },
           enabled: false,
         })
-        expect(engine.pauseTask).toHaveBeenCalledWith("plugin-task-1")
+        expect(engine.createTask).toHaveBeenCalledWith(
+          expect.objectContaining({ status: "paused" })
+        )
+        expect(engine.pauseTask).not.toHaveBeenCalled()
         expect(engine.runTaskNow).not.toHaveBeenCalled()
         expect(created.status).toBe("paused")
       })
@@ -1384,12 +1608,16 @@ describe("createPluginContext", () => {
           endAt: null,
         })
 
-        expect(engine.updateTask).toHaveBeenCalledWith("plugin-task-1", {
-          trigger: { type: "cron", cronExpression: "*/5 * * * *", jitterMs: 2_000 },
-          payload: expect.objectContaining({ startImmediately: false }),
-          config: { maxRuns: 4 },
-          endAt: null,
-        })
+        expect(engine.updateTask).toHaveBeenCalledWith(
+          "plugin-task-1",
+          {
+            trigger: { type: "cron", cronExpression: "*/5 * * * *", jitterMs: 2_000 },
+            payload: expect.objectContaining({ startImmediately: false }),
+            config: { maxRuns: 4 },
+            endAt: null,
+          },
+          { ...expectedTask, source: "plugin" }
+        )
       })
 
       it("jitters against the stored trigger type when the trigger is not replaced", async () => {
@@ -1409,7 +1637,7 @@ describe("createPluginContext", () => {
 
       await expect(api().pauseTask("plugin-task-1")).resolves.toBe(true)
 
-      expect(engine.pauseTask).toHaveBeenCalledWith("plugin-task-1")
+      expect(engine.pauseTask).toHaveBeenCalledWith("plugin-task-1", expectedTask)
     })
 
     it("resumes and deletes owned tasks through the engine", async () => {
@@ -1420,7 +1648,7 @@ describe("createPluginContext", () => {
 
       await expect(scheduler.resumeTask("plugin-task-1")).resolves.toBe(true)
       await expect(scheduler.deleteTask("plugin-task-1")).resolves.toBe(true)
-      expect(engine.deleteTask).toHaveBeenCalledWith("plugin-task-1")
+      expect(engine.deleteTask).toHaveBeenCalledWith("plugin-task-1", expectedTask)
     })
 
     describe("runTaskNow", () => {
@@ -1440,6 +1668,8 @@ describe("createPluginContext", () => {
 
         await expect(api().runTaskNow("plugin-task-1", { b: 2 })).resolves.toBe("real-exec")
         expect(engine.runTaskNow).toHaveBeenCalledWith("plugin-task-1", {
+          ...expectedTask,
+          expectedNextRunAt: null,
           triggerSource: "run-now",
           payload: { args: { a: 1, b: 2 } },
           onAccepted: expect.any(Function),
@@ -1477,11 +1707,40 @@ describe("createPluginContext", () => {
         mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
         engine.cancelExecution.mockResolvedValue({ cancelled: true })
         await expect(api().cancelExecution("exec-1")).resolves.toBe(true)
-        expect(engine.cancelExecution).toHaveBeenCalledWith("exec-1")
+        expect(engine.cancelExecution).toHaveBeenCalledWith("exec-1", "plugin-task-1", null)
         // No hand-written "cancelled" over a run that was still going.
         expect(mockSchedulerDb.updateExecution).not.toHaveBeenCalled()
       })
 
+      it.each(["task-mismatch", "already-settled", "not-found"])(
+        "T108 cannot fall back to another plugin run after %s",
+        async (reason) => {
+          mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
+          engine.cancelExecution.mockResolvedValue({ cancelled: false, reason })
+          mockCancelPluginTaskExecution.mockReturnValue(true)
+          try {
+            await expect(api().cancelExecution("exec-1")).resolves.toBe(false)
+            expect(mockCancelPluginTaskExecution).not.toHaveBeenCalled()
+          } finally {
+            mockCancelPluginTaskExecution.mockReturnValue(false)
+          }
+        }
+      )
+
+      it("T108 does not cancel across an account switch during the lookup", async () => {
+        mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
+        mockSchedulerDb.getTask.mockImplementationOnce(async () => {
+          mockHomeActive.mockReturnValue(false)
+          return pluginTask()
+        })
+        engine.cancelExecution.mockResolvedValue({ cancelled: true })
+        try {
+          await expect(api().cancelExecution("exec-1")).resolves.toBe(false)
+          expect(engine.cancelExecution).not.toHaveBeenCalled()
+        } finally {
+          mockHomeActive.mockReturnValue(true)
+        }
+      })
       it("counts a request handed to the owning context as cancelled", async () => {
         mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
         engine.cancelExecution.mockResolvedValue({ cancelled: false, reason: "requested" })
@@ -1489,18 +1748,23 @@ describe("createPluginContext", () => {
       })
 
       it("falls back to the plugin executor for a run only it still holds", async () => {
-        mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
+        mockSchedulerDb.getExecution.mockResolvedValue(
+          execution({ status: "running", runRevision: "live" })
+        )
         engine.cancelExecution.mockResolvedValue({ cancelled: false, reason: "not-owned-here" })
-        mockIsPluginTaskExecutionActive.mockReturnValueOnce(true)
         mockCancelPluginTaskExecution.mockReturnValueOnce(true)
         await expect(api().cancelExecution("exec-1")).resolves.toBe(true)
-        expect(mockCancelPluginTaskExecution).toHaveBeenCalledWith("exec-1")
+        expect(engine.cancelExecution).toHaveBeenCalledWith("exec-1", "plugin-task-1", "live")
+        expect(mockCancelPluginTaskExecution).toHaveBeenCalledWith("exec-1", {
+          taskId: "plugin-task-1",
+          pluginId: "test-plugin",
+          runRevision: "live",
+        })
       })
 
       it("answers false for a run nobody can reach", async () => {
         mockSchedulerDb.getExecution.mockResolvedValue(execution({ status: "running" }))
         engine.cancelExecution.mockResolvedValue({ cancelled: false, reason: "not-owned-here" })
-        mockIsPluginTaskExecutionActive.mockReturnValueOnce(false)
         await expect(api().cancelExecution("exec-1")).resolves.toBe(false)
       })
 
@@ -1511,10 +1775,13 @@ describe("createPluginContext", () => {
       })
 
       it("reaches a buffered start, whose owner is read from the engine's queue", async () => {
-        engine.getQueuedStartTaskId.mockReturnValue("plugin-task-1")
+        engine.getQueuedStartTarget.mockReturnValue({
+          taskId: "plugin-task-1",
+          runRevision: "queued-run",
+        })
         engine.cancelExecution.mockResolvedValue({ cancelled: true })
         await expect(api().cancelExecution("queued")).resolves.toBe(true)
-        expect(engine.cancelExecution).toHaveBeenCalledWith("queued")
+        expect(engine.cancelExecution).toHaveBeenCalledWith("queued", "plugin-task-1", "queued-run")
       })
     })
 
@@ -1574,6 +1841,36 @@ describe("createPluginContext", () => {
 
         dispose()
         expect(mockUnsubscribeExecutions).toHaveBeenCalledTimes(1)
+      })
+
+      it("reports an async listener failure without losing subsequent executions", async () => {
+        const { recordSilentFailure } = jest.requireMock("../contracts/diagnostics-store") as {
+          recordSilentFailure: jest.Mock
+        }
+        const error = new Error("execution observer rejected")
+        const listener = jest.fn()
+        const dispose = api().onExecution(listener)
+        try {
+          await flush()
+          const publish = mockSubscribeToTaskExecutions.mock.calls[0][0]
+          const rejected = Promise.reject(error)
+          listener.mockReturnValueOnce(rejected)
+          const dispatched = publish({
+            task: pluginTask(),
+            execution: execution({ status: "running" }),
+          })
+          publish({ task: pluginTask(), execution: execution({ status: "completed" }) })
+          expect(listener).toHaveBeenCalledTimes(2)
+          await expect(rejected).rejects.toBe(error)
+          await dispatched
+          expect(recordSilentFailure).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ site: "scheduler.onExecution" }),
+            error
+          )
+        } finally {
+          dispose()
+        }
       })
 
       it("never subscribes when disposed before the engine loaded", async () => {
@@ -2124,6 +2421,17 @@ describe("createPluginContext", () => {
       const context = createPluginContext(createMockPlugin(), mockManager)
       context.settings.set("theme", "dark")
       expect(context.settings.get<string>("theme")).toBe("dark")
+    })
+
+    it("uses the same account-scoped preference key as data management", async () => {
+      const { pluginSettingsStorageKey } = await import("../api/storage-api")
+      const { getActiveAccountId } = await import("@/lib/accounts/active-account-id")
+      const context = createPluginContext(createMockPlugin(), mockManager)
+      context.settings.set("theme", "dark")
+      const key = pluginSettingsStorageKey(getActiveAccountId(), "test-plugin")
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ theme: "dark" })
+      localStorage.removeItem(key)
+      expect(context.settings.get("theme")).toBeUndefined()
     })
 
     it("persists across a fresh context instance (reload simulation)", () => {
@@ -3099,6 +3407,71 @@ describe("createPluginContext", () => {
   })
 
   describe("browser runtime adapters", () => {
+    it.each([false, true])(
+      "cancels clipboard operations while consent is pending (gateway=%s)",
+      async (gateway) => {
+        mockIsTauri.mockReturnValue(gateway)
+        const guard = getPermissionGuard()
+        guard.setTier("test-plugin", "clipboard:write", "confirm")
+        const { clipboard } = createPluginContext(createMockPlugin(), mockManager)
+        const controller = new AbortController()
+        const options = { signal: controller.signal }
+        const approval = Promise.withResolvers<boolean>()
+        const consent = jest
+          .spyOn(getPluginConsentBroker(), "request")
+          .mockReturnValue(approval.promise)
+        const write = jest.fn()
+        const writeText = jest.fn()
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: { write, writeText },
+        })
+        const previous = globalThis.ClipboardItem
+        globalThis.ClipboardItem = Object.assign(jest.fn(), { supports: () => true })
+        try {
+          const operations = [
+            clipboard.writeImage(Uint8Array.of(1), "png", options),
+            clipboard.writeText("pending", options),
+            clipboard.clear(options),
+          ]
+          expect(consent).toHaveBeenCalledTimes(3)
+          controller.abort()
+          approval.resolve(true)
+          const results = await Promise.allSettled(operations)
+          expect(write).not.toHaveBeenCalled()
+          expect(writeText).not.toHaveBeenCalled()
+          expect(invoke).not.toHaveBeenCalledWith("plugin_api_invoke", expect.anything())
+          for (const result of results)
+            expect(result).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+          for (const [, delivery] of consent.mock.calls)
+            expect(delivery?.signal).toBe(options.signal)
+        } finally {
+          consent.mockRestore()
+          globalThis.ClipboardItem = previous
+        }
+      }
+    )
+
+    it("distinguishes an empty browser clipboard from missing APIs and denied reads", async () => {
+      const { clipboard } = createPluginContext(createMockPlugin(), mockManager)
+      const readText = jest.fn().mockResolvedValue("")
+      const read = jest.fn().mockResolvedValue([])
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText, read },
+      })
+      await expect(clipboard.hasText()).resolves.toBe(false)
+      await expect(clipboard.hasImage()).resolves.toBe(false)
+      const denied = new DOMException("Permission denied", "NotAllowedError")
+      readText.mockRejectedValueOnce(denied)
+      read.mockRejectedValueOnce(denied)
+      await expect(clipboard.hasText()).rejects.toBe(denied)
+      await expect(clipboard.hasImage()).rejects.toBe(denied)
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {} })
+      await expect(clipboard.hasText()).rejects.toMatchObject({ code: "NOT_SUPPORTED" })
+      await expect(clipboard.hasImage()).rejects.toMatchObject({ code: "NOT_SUPPORTED" })
+    })
+
     it("uses browser clipboard APIs when tauri is unavailable", async () => {
       const plugin = createMockPlugin()
       const context = createPluginContext(plugin, mockManager)
@@ -4086,6 +4459,91 @@ describe("agent imperative API", () => {
         },
       })
 
+    it("reports browser handoff with just the suggested name and propagates a failed save", async () => {
+      const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
+      const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      const oldCreate = URL.createObjectURL
+      const oldRevoke = URL.revokeObjectURL
+      URL.createObjectURL = jest.fn(() => "blob:test")
+      URL.revokeObjectURL = jest.fn()
+      const download = () =>
+        ctx.network.download("https://api.example.com/report", "reports/report.csv")
+      try {
+        fetchMock.mockResolvedValueOnce(new Response("data"))
+        await expect(download()).resolves.toMatchObject({
+          path: "report.csv",
+          size: 4,
+          confirmation: "handed-off",
+        })
+        expect(click).toHaveBeenCalledTimes(1)
+        URL.createObjectURL = jest.fn(() => {
+          throw new Error("save failed")
+        })
+        await expect(download()).rejects.toThrow("save failed")
+        expect(click).toHaveBeenCalledTimes(1)
+      } finally {
+        click.mockRestore()
+        URL.createObjectURL = oldCreate
+        URL.revokeObjectURL = oldRevoke
+      }
+    })
+
+    it("cancels downloads before dispatch or before handing the received body to the browser", async () => {
+      const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
+      const controller = new AbortController()
+      const download = () =>
+        ctx.network.download("https://api.example.com/download", "file.txt", {
+          signal: controller.signal,
+        })
+      const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      fetchMock.mockImplementationOnce(async () => {
+        controller.abort()
+        return new Response("payload")
+      })
+      try {
+        await expect(download()).rejects.toMatchObject({ name: "AbortError" })
+        expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal)
+        await expect(download()).rejects.toMatchObject({ name: "AbortError" })
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(click).not.toHaveBeenCalled()
+      } finally {
+        click.mockRestore()
+      }
+    })
+
+    it("cancels a download at scope disposal before late body delivery to the browser", async () => {
+      const scope = new PluginDisposableScope(PLUGIN_ID, 9)
+      const ctx = createFullPluginContext(pluginWithEgress(["api.example.com"]), {
+        ...mockManager,
+        getPluginDisposableScope: () => scope,
+      } as unknown as PluginManager)
+      const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+      const oldCreate = URL.createObjectURL
+      const oldRevoke = URL.revokeObjectURL
+      URL.createObjectURL = jest.fn(() => "blob:request")
+      URL.revokeObjectURL = jest.fn()
+      const caller = new AbortController()
+      fetchMock.mockImplementationOnce(async () => {
+        await scope.dispose()
+        return new Response("payload")
+      })
+      try {
+        await expect(
+          ctx.network.download("https://api.example.com/report", "file.csv", {
+            signal: caller.signal,
+          })
+        ).rejects.toMatchObject({ name: "AbortError" })
+        expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+        expect(caller.signal.aborted).toBe(false)
+        expect(click).not.toHaveBeenCalled()
+        expect(URL.createObjectURL).not.toHaveBeenCalled()
+      } finally {
+        click.mockRestore()
+        URL.createObjectURL = oldCreate
+        URL.revokeObjectURL = oldRevoke
+      }
+    })
+
     it("follows an allowlist edit on the next request, without a new context", async () => {
       const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
       try {
@@ -4444,6 +4902,89 @@ describe("agent imperative API", () => {
         "<EMAIL_001>"
       )
     })
+
+    it("stops a Host download when its plugin instance is disposed", async () => {
+      mockIsTauri.mockReturnValue(true)
+      const scope = new PluginDisposableScope(PLUGIN_ID, 12)
+      const started = Promise.withResolvers<string>()
+      const finished = Promise.withResolvers<unknown>()
+      const invokeMock = invoke as jest.Mock
+      invokeMock.mockImplementation(
+        async (
+          _command: string,
+          { request }: { request?: { api: string; payload: { callId: string } } }
+        ) => {
+          if (request?.api === "network:download") {
+            started.resolve(request.payload.callId)
+            return finished.promise
+          }
+          return { success: true }
+        }
+      )
+      const ctx = createFullPluginContext(pluginWithEgress(["api.example.com"]), {
+        ...mockManager,
+        getPluginDisposableScope: () => scope,
+      } as unknown as PluginManager)
+      const result = ctx.network.download("https://api.example.com/report", "report.txt")
+      const callId = await started.promise
+      await scope.dispose()
+      finished.resolve({
+        success: false,
+        error: { code: "CANCELLED", message: "Download cancelled" },
+      })
+      await expect(result).rejects.toMatchObject({ name: "AbortError" })
+      expect(
+        invokeMock.mock.calls
+          .filter(([, args]) => args?.request?.api === "network:cancelDownload")
+          .map(([, args]) => args.request.payload)
+      ).toEqual([{ callId }])
+    })
+
+    it.each([false, true])(
+      "sends cancellation to the active Host and honors its final write receipt (committed=%s)",
+      async (committed) => {
+        mockIsTauri.mockReturnValue(true)
+        const controller = new AbortController()
+        const started = Promise.withResolvers<string>()
+        const finished = Promise.withResolvers<unknown>()
+        const invokeMock = invoke as jest.Mock
+        invokeMock.mockImplementation(
+          async (
+            _command: string,
+            { request }: { request?: { api: string; payload: { callId: string } } }
+          ) => {
+            if (request?.api === "network:download") {
+              started.resolve(request.payload.callId)
+              return finished.promise
+            }
+            return { success: true }
+          }
+        )
+        const ctx = createPluginContext(pluginWithEgress(["api.example.com"]), mockManager)
+        const result = ctx.network.download("https://api.example.com/file", "file", {
+          signal: controller.signal,
+        })
+        const id = await started.promise
+        controller.abort()
+        const receipt = { path: "file (1)", size: 10, confirmation: "written" }
+        finished.resolve(
+          committed
+            ? { success: true, data: receipt }
+            : { success: false, error: { code: "CANCELLED", message: "Download cancelled" } }
+        )
+        if (committed) await expect(result).resolves.toEqual(receipt)
+        else await expect(result).rejects.toMatchObject({ name: "AbortError" })
+        expect(id).toEqual(expect.any(String))
+        const cancels = invokeMock.mock.calls.filter(
+          ([, args]) => args?.request?.api === "network:cancelDownload"
+        )
+        expect(cancels).toHaveLength(1)
+        expect(cancels[0][1].request).toMatchObject({
+          pluginId: "test-plugin",
+          payload: { callId: id },
+        })
+      }
+    )
 
     it.each([false, true])(
       "resolves download headers with a prefix (gateway=%s)",

@@ -394,6 +394,7 @@ it("atomically removes all default-store bindings when a connection becomes term
     await getDb().integrationEvents.put({
       schemaVersion: 1,
       id: "derived-event",
+      eventId: "event",
       pluginId: "consumer",
       integrationId: "items",
       accountId: account.id,

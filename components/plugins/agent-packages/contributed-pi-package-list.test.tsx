@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
@@ -111,11 +111,24 @@ function pi(
 }
 
 function renderList(piResult: UsePiPackagesResult, pluginId?: string) {
-  return render(
+  const list = (result: UsePiPackagesResult) => (
     <NextIntlClientProvider locale="en" messages={messages}>
-      <ContributedPiPackageList pi={piResult} pluginId={pluginId} />
+      <ContributedPiPackageList pi={result} pluginId={pluginId} />
     </NextIntlClientProvider>
   )
+  const rendered = render(list(piResult))
+  return { ...rendered, update: (result: UsePiPackagesResult) => rendered.rerender(list(result)) }
+}
+
+const preparePlan = {
+  ref: REF,
+  pluginId: "latex-workbench",
+  packageId: "latex",
+  program: "npm",
+  args: ["ci"],
+  cwd: DIR,
+  timeoutMs: 300_000,
+  commandLine: "npm ci",
 }
 
 beforeEach(() => {
@@ -153,6 +166,144 @@ describe("ContributedPiPackageList", () => {
   it("hides the plugin badge when narrowed to one plugin", () => {
     renderList(pi(), "latex-workbench")
     expect(screen.queryByText("From Pi LaTeX Workbench")).not.toBeInTheDocument()
+  })
+
+  it("offers retry in plugin detail on a failed read and waits for real CLI availability", async () => {
+    const user = userEvent.setup()
+    const failed = { ...pi(), snapshot: null }
+    const { update } = renderList(failed, "latex-workbench")
+    expect(screen.queryAllByRole("button", { name: "Install" })).toHaveLength(0)
+    expect(screen.queryByText(/Pi isn't reachable/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Reload" }))
+    expect(failed.reload).toHaveBeenCalledTimes(1)
+    update({ ...failed, loading: true })
+    expect(screen.getByText("Checking package status…")).toBeVisible()
+    expect(screen.queryByRole("button", { name: /prepare/i })).not.toBeInTheDocument()
+    expect(mockInstall).not.toHaveBeenCalled()
+    update(pi({ cli: false }))
+    expect(screen.getByText(/Pi isn't reachable/)).toBeVisible()
+    expect(screen.getAllByRole("button", { name: "Install" })[0]).toBeEnabled()
+  })
+
+  it.each(["workspace", "reload", "unmount", "unregister", "replacement"])(
+    "declines a pending prepare prompt on %s",
+    async (change) => {
+      const user = userEvent.setup()
+      const answer = jest.fn()
+      mockPrepare.mockImplementationOnce(async (_ref, { confirm }) => {
+        const approved = await confirm(preparePlan)
+        answer(approved)
+        return approved ? { ok: true } : { ok: false, code: "declined" }
+      })
+      const current = pi()
+      const { update, unmount } = renderList(current)
+      await user.click(screen.getByRole("button", { name: "Run prepare again" }))
+      expect(await screen.findByRole("alertdialog")).toBeVisible()
+      update({ ...current })
+      expect(answer).not.toHaveBeenCalled()
+      if (change === "unmount") unmount()
+      else if (change === "unregister") {
+        mockViews = []
+        update(current)
+      } else if (change === "replacement") {
+        mockViews = [view({}, { ...DEF, prepare: { program: "pnpm", args: ["install"] } })]
+        update(current)
+      } else if (change === "reload") update({ ...current, loading: true, snapshot: null })
+      else update(pi({ cwd: "/other" }))
+      await act(async () => {})
+      expect(answer).toHaveBeenCalledWith(false)
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(mockInstall).not.toHaveBeenCalled()
+      expect(toastMock.success).not.toHaveBeenCalled()
+      if (change === "workspace") {
+        expect(screen.getByRole("button", { name: "Run prepare again" })).toBeEnabled()
+      }
+    }
+  )
+
+  it("retains the same pending request when an unrelated registry update recomputes rows", async () => {
+    const user = userEvent.setup()
+    const answer = jest.fn()
+    mockPrepare.mockImplementationOnce(async (_ref, { confirm }) => {
+      const approved = await confirm(preparePlan)
+      answer(approved)
+      return approved ? { ok: true } : { ok: false, code: "declined" }
+    })
+    const current = pi()
+    const { update } = renderList(current)
+    await user.click(screen.getByRole("button", { name: "Run prepare again" }))
+    expect(await screen.findByRole("alertdialog")).toBeVisible()
+    mockViews = [view()]
+    update(current)
+    await user.click(screen.getByRole("button", { name: "Run" }))
+    expect(answer).toHaveBeenCalledWith(true)
+    expect(mockPrepare).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not open a late prepare prompt after its workspace read has been replaced", async () => {
+    const user = userEvent.setup()
+    const planned = Promise.withResolvers<void>()
+    const answer = jest.fn()
+    mockPrepare.mockImplementationOnce(async (_ref, { confirm }) => {
+      await planned.promise
+      answer(await confirm(preparePlan))
+      return { ok: false, code: "declined" }
+    })
+    const { update } = renderList(pi())
+    await user.click(screen.getByRole("button", { name: "Run prepare again" }))
+    update(pi())
+    await act(async () => planned.resolve())
+    expect(answer).toHaveBeenCalledWith(false)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  })
+
+  it.each(["workspace", "unmount"])(
+    "skips the follow-up install after %s while the approved preparation finishes",
+    async (change) => {
+      const user = userEvent.setup()
+      const finished = Promise.withResolvers<void>()
+      mockInstall
+        .mockResolvedValueOnce({ ok: false, code: "needs-prepare" })
+        .mockResolvedValueOnce({ ok: true })
+      mockPrepare.mockImplementationOnce(async (_ref, { confirm }) => {
+        if (!(await confirm(preparePlan))) return { ok: false, code: "declined" }
+        await finished.promise
+        return { ok: true }
+      })
+      const current = pi()
+      const { update, unmount } = renderList(current)
+      await user.click(screen.getAllByRole("button", { name: "Install" })[1]!)
+      expect(mockInstall).toHaveBeenCalledWith(
+        REF,
+        "project",
+        expect.objectContaining({ cwd: "/work" })
+      )
+      await user.click(await screen.findByRole("button", { name: "Run" }))
+      if (change === "unmount") unmount()
+      else update(pi({ cwd: "/other" }))
+      await act(async () => finished.resolve())
+      expect(mockInstall).toHaveBeenCalledTimes(1)
+      expect(current.reload).not.toHaveBeenCalled()
+      expect(toastMock.success).not.toHaveBeenCalled()
+    }
+  )
+
+  it("stops after one approved preparation if the package still needs preparation", async () => {
+    const user = userEvent.setup()
+    mockInstall.mockResolvedValue({ ok: false, code: "needs-prepare" })
+    mockPrepare.mockImplementation(async (_ref, { confirm }) => ({
+      ok: await confirm(preparePlan),
+    }))
+    renderList(pi())
+    await user.click(screen.getAllByRole("button", { name: "Install" })[0]!)
+    await user.click(await screen.findByRole("button", { name: "Run" }))
+    expect(mockInstall).toHaveBeenCalledTimes(2)
+    expect(mockPrepare).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(toastMock.error).toHaveBeenCalledWith(
+      expect.stringContaining("Run the prepare step first."),
+      expect.anything()
+    )
   })
 
   it("flags an unmet minPiVersion and the degraded settings-edit path", () => {
@@ -199,6 +350,27 @@ describe("ContributedPiPackageList", () => {
     expect(toastMock.success).toHaveBeenCalledWith("Installed LaTeX workbench (User)")
   })
 
+  it.each(["install", "remove"])("uses the relocated Pi profile for %s", async (kind) => {
+    const user = userEvent.setup()
+    const current = pi({ user: kind === "remove" ? [DIR] : [], version: "1.10.0" })
+    const agentDir = "/work/relocated Pi profile"
+    const mutate = kind === "remove" ? mockRemove : mockInstall
+    mutate.mockResolvedValueOnce({ ok: true })
+    renderList({ ...current, relocatedAgentDir: agentDir }, "latex-workbench")
+    const name = kind === "remove" ? "Remove" : "Install"
+    await user.click(screen.getAllByRole("button", { name })[0]!)
+    if (kind === "remove") {
+      expect(mutate).not.toHaveBeenCalled()
+      await user.click(screen.getByRole("button", { name: "Remove" }))
+    }
+    expect(mutate).toHaveBeenCalledWith(REF, "user", {
+      cwd: "/work",
+      cli: { available: true, version: "1.10.0" },
+      agentDir,
+    })
+    expect(current.reload).toHaveBeenCalledTimes(1)
+  })
+
   it("says when the install only recorded intent", async () => {
     const user = userEvent.setup()
     mockInstall.mockResolvedValue({ ok: true, degradedReason: "pi-unavailable" })
@@ -216,6 +388,12 @@ describe("ContributedPiPackageList", () => {
     mockRemove.mockResolvedValue({ ok: false, code: "execution-failed", error: "exit 1" })
     renderList(pi({ user: [DIR] }))
     await user.click(screen.getByTestId(`${TEST_ID}-remove-user`))
+    expect(mockRemove).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("alertdialog", { name: "Remove LaTeX workbench?" })
+    expect(dialog).toHaveTextContent("User")
+    expect(dialog).toHaveTextContent(DIR)
+    expect(dialog).toHaveTextContent("/home/me/.pi/agent/settings.json")
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }))
     await waitFor(() =>
       expect(toastMock.error).toHaveBeenCalledWith(
         "Couldn't remove LaTeX workbench: The operation failed.",
@@ -223,6 +401,26 @@ describe("ContributedPiPackageList", () => {
       )
     )
     expect(mockRemove).toHaveBeenCalledWith(REF, "user", expect.anything())
+  })
+
+  it("drops a filtered project removal after cancellation or switching workspaces", async () => {
+    const user = userEvent.setup()
+    mockRemove.mockResolvedValue({ ok: true })
+    const current = pi()
+    current.snapshot!.project.packages = [{ source: DIR, extensions: ["./one.ts"] }]
+    const { update } = renderList(current, "latex-workbench")
+    await user.click(screen.getByRole("button", { name: "Remove" }))
+    const review = screen.getByRole("alertdialog")
+    expect(review).toHaveTextContent("/work/.pi/settings.json")
+    expect(review).toHaveTextContent("./one.ts")
+    await user.click(within(review).getByRole("button", { name: "Cancel" }))
+    expect(mockRemove).not.toHaveBeenCalled()
+    await user.click(screen.getByRole("button", { name: "Remove" }))
+    const changed = pi({ cwd: "/other" })
+    changed.snapshot!.project.packages = [DIR]
+    update(changed)
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(mockRemove).not.toHaveBeenCalled()
   })
 
   it("labels each scope through one localized message", () => {
@@ -315,6 +513,30 @@ describe("ContributedPiPackageList", () => {
     await waitFor(() => expect(mockPrepare).toHaveBeenCalled())
     expect(toastMock.success).not.toHaveBeenCalled()
     expect(toastMock.error).not.toHaveBeenCalled()
+  })
+
+  it("explains an output limit stop and does not resume the pending install", async () => {
+    const user = userEvent.setup()
+    mockViews = [view({ prepareState: "missing" })]
+    mockInstall.mockResolvedValueOnce({ ok: false, code: "needs-prepare", prepareState: "missing" })
+    mockPrepare.mockResolvedValueOnce({
+      ok: false,
+      code: "output-limit",
+      plan: { program: "npm" },
+      output: "partial",
+    })
+    renderList(pi())
+    await user.click(screen.getByTestId(`${TEST_ID}-install-user`))
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "The prepare step (npm) stopped because its output exceeded the limit."
+        ),
+        { description: "partial" }
+      )
+    )
+    expect(mockInstall).toHaveBeenCalledTimes(1)
+    expect(toastMock.success).not.toHaveBeenCalled()
   })
 
   it("offers prepare when install needs it, then finishes the install", async () => {

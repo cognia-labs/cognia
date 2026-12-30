@@ -18,7 +18,6 @@
  */
 
 import { loggers } from "@cognia/logging"
-import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 
 const stylesLogger = loggers.plugin.child("styles")
 
@@ -339,6 +338,7 @@ export async function loadPluginStyles({
   readFile = readPluginStylesFile,
 }: LoadPluginStylesOptions): Promise<boolean> {
   if (!stylesEntry) return false
+  const { isCliHost, isHeadlessHost } = await import("@/lib/platform/detect")
   // Neither has a page to style.
   if (isHeadlessHost() || isCliHost()) return false
   if (pluginRoot.startsWith("builtin://")) {

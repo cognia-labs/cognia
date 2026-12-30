@@ -1564,7 +1564,13 @@ describe("handlePluginToolExec — Skill / SlashCommand built-ins", () => {
         attemptId: "slash-attempt",
       })
     )
-    expect(dispatch).toHaveBeenCalledWith("/status", { sessionId: "sess-Z" })
+    expect(dispatch).toHaveBeenCalledWith("/status", {
+      sessionId: "sess-Z",
+      signal: expect.any(AbortSignal),
+    })
+    const context = dispatch.mock.calls[0][1]
+    expect(context.signal.aborted).toBe(false)
+    expect(hostCommandExecution(context)).toBeUndefined()
     expect(response.result).toBe("ran")
     expect(response.error).toBeUndefined()
   })

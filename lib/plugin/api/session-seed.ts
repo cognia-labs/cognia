@@ -23,6 +23,7 @@
  */
 
 import type { UIMessage } from "ai"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { automatedTurnMetadata } from "@cognia/agent-config-types/automated-turn"
 import type {
   PluginSeededSessionInput,
@@ -35,23 +36,32 @@ export type {
 } from "@cognia/plugin-sdk/api/agent-turn"
 
 export async function startSeededSession(
-  input: PluginSeededSessionInput & { activate?: boolean } = {}
+  input: PluginSeededSessionInput & { activate?: boolean } = {},
+  seedPluginId?: string
 ): Promise<PluginSeededSessionResult> {
-  const { seedUserMessage, ...seed } = input
+  const scope = captureDatabaseScope()
+  const { title, characterId, projectId, workingDir, activate, seedUserMessage } = input
   const { startNewSession } = await import("@/lib/chat/start-session")
-  const session = await startNewSession({ ...seed, programmaticCreator: "plugin-seed" })
-
+  let initialMessage: UIMessage | undefined
   if (seedUserMessage?.trim()) {
-    const [{ persistMessages }, { makeUserMessage }] = await Promise.all([
-      import("@/lib/db/messages"),
-      import("@/lib/chat/sdk-message-adapter"),
-    ])
-    // A plugin seeded it, not the person (ADR-0239).
-    const seeded = makeUserMessage(seedUserMessage) as UIMessage
-    await persistMessages(session.id, [
-      { ...seeded, metadata: { ...(seeded.metadata ?? {}), ...automatedTurnMetadata("plugin") } },
-    ])
+    const { makeUserMessage } = await import("@/lib/chat/sdk-message-adapter")
+    const seeded = makeUserMessage(seedUserMessage)
+    initialMessage = {
+      ...seeded,
+      metadata: { ...(seeded.metadata ?? {}), ...automatedTurnMetadata("plugin") },
+    }
   }
 
+  scope.assertActive()
+  const session = await startNewSession({
+    title,
+    characterId,
+    projectId,
+    workingDir,
+    activate,
+    programmaticCreator: "plugin-seed",
+    seedPluginId,
+    ...(initialMessage && { initialMessage }),
+  })
   return { sessionId: session.id }
 }

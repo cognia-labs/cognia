@@ -1,3 +1,6 @@
+const mockReady = jest.fn(async () => {})
+jest.mock("./bootstrap", () => ({ ensurePluginRuntimeReady: () => mockReady() }))
+
 const mockSetPluginIntent = jest.fn(async () => undefined)
 
 jest.mock("@cognia/logging", () => ({
@@ -16,6 +19,25 @@ beforeEach(() => {
   // queued `mockImplementationOnce` from a previous test would survive it and
   // leak into the next one.
   mockSetPluginIntent.mockReset().mockResolvedValue(undefined)
+})
+
+it("waits for the local runtime and refuses a target change before dispatch", async () => {
+  let release!: () => void
+  mockReady.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      release = resolve
+    })
+  )
+  const pending = togglePluginEnabled("p", false)
+  expect(mockSetPluginIntent).not.toHaveBeenCalled()
+  release()
+  await expect(pending).resolves.toEqual({ ok: true })
+  mockReady.mockRejectedValueOnce(new Error("Target changed"))
+  await expect(togglePluginEnabled("p", true)).resolves.toEqual({
+    ok: false,
+    error: "Target changed",
+  })
+  expect(mockSetPluginIntent).toHaveBeenCalledTimes(1)
 })
 
 describe("enable", () => {

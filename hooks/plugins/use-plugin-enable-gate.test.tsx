@@ -2,7 +2,12 @@
  * @jest-environment jsdom
  */
 
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
+
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 
 jest.mock("@/lib/plugin/core/set-plugin-enabled-for-host", () => ({
   isMirroredPluginClient: jest.fn(() => false),
@@ -78,11 +83,68 @@ describe("evaluatePluginEnableGate", () => {
 })
 
 describe("usePluginEnableGate", () => {
+  it("translates a declared reason and an auth requirement derived by the runtime", () => {
+    const reason = "confidential-exchange-unavailable"
+    const { result, rerender } = renderHook(
+      (manifest: Record<string, unknown>) => usePluginEnableGate({ manifest }),
+      {
+        initialProps: {
+          id: "feishu-calendar",
+          runtimeCompatibility: { browser: { availability: "blocked", reason } },
+        } as Record<string, unknown>,
+      }
+    )
+    expect(result.current.authorReason).toBe("Confidential exchange requires a trusted Host.")
+    rerender({
+      id: "auth-declared",
+      runtimeCompatibility: { browser: { availability: "supported" } },
+      authProviders: [{ id: "example", label: "Example", methods: ["oauth-confidential"] }],
+    })
+    expect(result.current.blocked).toBe(true)
+    expect(result.current.authorReason).toBe("Confidential exchange requires a trusted Host.")
+  })
+
   it("gives a localized reason when blocked on this host", () => {
     const { result } = renderHook(() => usePluginEnableGate({ manifest: desktopOnly }))
     expect(result.current.blocked).toBe(true)
     expect(result.current.runsOnHost).toBe(false)
     expect(result.current.reason).toContain("browser runtime")
+    expect(result.current.authorReason).toBe("Needs the native shell")
+  })
+
+  it("updates the explanation when a mounted client pairs, changes Host, then unpairs", () => {
+    const manifest = { ...desktopOnly, type: "frontend" }
+    const { result } = renderHook(() => usePluginEnableGate({ manifest }))
+    expect(result.current.explanation).toBe("Needs the native shell")
+    try {
+      act(() => {
+        jest.mocked(isMirroredPluginClient).mockReturnValue(true)
+        setActiveRuntimeTargetContext("locale-user", "desktop")
+      })
+      expect(result.current.profile).toBe("tauri")
+      expect(result.current.blocked).toBe(false)
+      expect(result.current.explanation).toBeNull()
+
+      act(() => {
+        setActiveRuntimeTargetContext("locale-user", "server")
+        setRuntimeSnapshot({
+          target: { id: "server", kind: "companion", platform: "web" } as never,
+          vaultState: "unlocked",
+          connectionState: "online",
+          host: { compatible: true, operations: [], platform: "headless" },
+        })
+      })
+      expect(result.current.profile).toBe("headless")
+      expect(result.current.explanation).toContain("server Host")
+      expect(result.current.explanation).toContain("Needs the native shell")
+    } finally {
+      act(() => {
+        jest.mocked(isMirroredPluginClient).mockReturnValue(false)
+        clearActiveRuntimeTargetContext()
+      })
+    }
+    expect(result.current.profile).toBe("browser")
+    expect(result.current.explanation).toBe("Needs the native shell")
   })
 
   it("judges a mirrored client against its server Host's profile", () => {

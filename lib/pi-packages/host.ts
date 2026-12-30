@@ -45,7 +45,7 @@ const CLI_TIMEOUT_SECS = 180
 const VERSION_TIMEOUT_SECS = 15
 const CLI_CACHE_TTL_MS = 60_000
 
-let cachedCliAvailability: { result: PiCliAvailability; expiresAt: number } | null = null
+let cachedCliAvailability: { result: Promise<PiCliAvailability>; expiresAt: number } | null = null
 
 /** Clear the cached `detectPiCli()` probe so the next read re-probes `pi --version`. */
 export function invalidatePiCliCache(): void {
@@ -97,30 +97,30 @@ function normalizePathForCompare(value: string): string {
  * that the pane is specifically designed to cope with.
  */
 export async function detectPiCli(deps?: Partial<PiHostDeps>): Promise<PiCliAvailability> {
-  const useCache = deps === undefined
-  if (useCache && cachedCliAvailability && cachedCliAvailability.expiresAt > Date.now()) {
-    return cachedCliAvailability.result
-  }
   const resolved = { ...defaultDeps(), ...deps }
   if (!resolved.isDesktop()) return { available: false }
-  let outcome: PiCliAvailability
+  if (deps) return probePiCli(resolved)
+  if (cachedCliAvailability && cachedCliAvailability.expiresAt > Date.now()) {
+    return cachedCliAvailability.result
+  }
+  const entry = { result: probePiCli(resolved), expiresAt: Infinity }
+  cachedCliAvailability = entry
+  const result = await entry.result
+  entry.expiresAt = Date.now() + CLI_CACHE_TTL_MS
+  return result
+}
+
+async function probePiCli(resolved: PiHostDeps): Promise<PiCliAvailability> {
   try {
     const result = await resolved.exec("pi --version", ".", VERSION_TIMEOUT_SECS)
-    if (result.exitCode !== 0) {
-      outcome = { available: false }
-    } else {
-      // Pi prints a bare semver; tolerate a `pi 0.84.1` prefix either way.
-      const version = /\d+\.\d+\.\d+[\w.-]*/.exec(result.stdout)?.[0]
-      outcome = { available: true, version }
-    }
+    if (result.exitCode !== 0) return { available: false }
+    // Pi prints a bare semver; tolerate a `pi 0.84.1` prefix either way.
+    const version = /\d+\.\d+\.\d+[\w.-]*/.exec(result.stdout)?.[0]
+    return { available: true, version }
   } catch (error) {
     log.debug("pi cli probe failed", { error: String(error) })
-    outcome = { available: false }
+    return { available: false }
   }
-  if (useCache) {
-    cachedCliAvailability = { result: outcome, expiresAt: Date.now() + CLI_CACHE_TTL_MS }
-  }
-  return outcome
 }
 
 /** Both scopes, read separately. Never a merged view — see `resolve.ts`. */

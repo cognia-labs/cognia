@@ -330,6 +330,48 @@ describe("PluginLoader", () => {
       )
     })
 
+    it.each(["frontend", "hybrid"] as const)(
+      "drops a cancelled %s builtin after binding without evaluating or caching it",
+      async (type) => {
+        const entry = getBrowserBuiltinRegistryEntry("cognia-office")!
+        const plugin: Plugin = {
+          manifest: { ...entry.manifest, type },
+          path: entry.path,
+          source: "builtin",
+          status: "installed",
+          config: {},
+        }
+        const controller = new AbortController()
+        const reason = new DOMException("Document retired", "AbortError")
+        const prime = jest
+          .spyOn(sharedModules, "primeSharedModules")
+          .mockImplementationOnce(async () => {
+            controller.abort(reason)
+          })
+        const code = "module.exports = { activate() {} }"
+        const source = jest.fn().mockResolvedValue({})
+        const target = new PluginLoader({ builtinAssetFetcher: source })
+        builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset.mockImplementationOnce(
+          async (asset, fetcher) => {
+            await fetcher(asset.url)
+            return code
+          }
+        )
+        try {
+          const load = target.load(plugin, controller.signal)
+          await expect(load).rejects.toBe(reason)
+          expect(source).toHaveBeenCalledWith(entry.asset!.url, { signal: controller.signal })
+          expect(target.getModuleExports(plugin.manifest.id)).toBeUndefined()
+          builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset.mockResolvedValueOnce(code)
+          await expect(target.load(plugin)).resolves.toHaveProperty("activate")
+          expect(target.getModuleExports(plugin.manifest.id)).toHaveProperty("activate")
+        } finally {
+          prime.mockRestore()
+          target.clear()
+        }
+      }
+    )
+
     it("routes the builtin asset through an injected host fetcher", async () => {
       const entry = getBrowserBuiltinRegistryEntry("cognia-office")!
       const builtinAssetFetcher = jest.fn() as unknown as typeof fetch
@@ -1431,6 +1473,12 @@ describe("PluginLoader", () => {
 
     it("loads SHA-256-verified dynamic chunks via require.__cogniaImportChunk, caches them, and rejects traversal", async () => {
       const manifest = createMockManifest("chunked-plugin")
+      const owner = new AbortController()
+      const initial = new AbortController()
+      const active = Promise.withResolvers<void>()
+      const loader = new PluginLoader({
+        builtinLifetime: { signal: owner.signal, wait: () => active.promise },
+      })
       const registry = jest
         .spyOn(builtinRegistry, "getBrowserBuiltinRegistryEntry")
         .mockReturnValue({
@@ -1458,18 +1506,26 @@ describe("PluginLoader", () => {
         )
         .mockResolvedValueOnce(`module.exports = { parse: () => "parsed-ok" }`)
       try {
-        await loader.load({
-          manifest,
-          path: "builtin://chunked-plugin",
-          status: "installed",
-          source: "builtin",
-          config: {},
-        })
+        await loader.load(
+          {
+            manifest,
+            path: "builtin://chunked-plugin",
+            status: "installed",
+            source: "builtin",
+            config: {},
+          },
+          initial.signal
+        )
+        initial.abort()
         const exports = loader.getModuleExports("chunked-plugin") as {
           loadHeavy: () => Promise<{ parse: () => string; default: { parse: () => string } }>
           loadBad: (p: string) => Promise<unknown>
         }
-        const first = await exports.loadHeavy()
+        const pending = exports.loadHeavy()
+        await Promise.resolve()
+        expect(builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset).toHaveBeenCalledTimes(1)
+        active.resolve()
+        const first = await pending
         const second = await exports.loadHeavy()
         expect(first.parse()).toBe("parsed-ok")
         expect(first.default.parse()).toBe("parsed-ok")
@@ -1483,6 +1539,16 @@ describe("PluginLoader", () => {
         await expect(exports.loadBad("dist/index.js")).rejects.toThrow(
           "Invalid lazy plugin chunk path"
         )
+
+        owner.abort()
+        await expect(
+          loader.importEntry(
+            "builtin://chunked-plugin/dist/chunks/heavy.abc123.cjs",
+            manifest.id,
+            "builtin://chunked-plugin"
+          )
+        ).rejects.toBe(owner.signal.reason)
+        expect(builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset).toHaveBeenCalledTimes(2)
 
         await loader.unload("chunked-plugin")
         expect(

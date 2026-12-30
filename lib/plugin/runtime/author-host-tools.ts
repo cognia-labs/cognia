@@ -64,12 +64,17 @@ function parseWebCloneJob(args: Record<string, unknown>): PluginWebCloneInput["j
   }
 }
 
-function isUnderRoot(path: string, root: string): boolean {
-  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "")
+function isUnderRoot(path: string, root: string, allowRoot: boolean): boolean {
+  const norm = (p: string) =>
+    p
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((part, i) => i === 0 || (part !== "" && part !== "."))
+      .join("/")
   const target = norm(path)
   const base = norm(root)
   if (!base || target.split("/").some((segment) => segment === "..")) return false
-  return target === base || target.startsWith(`${base}/`)
+  return (allowRoot && target === base) || target.startsWith(`${base}/`)
 }
 
 /**
@@ -89,7 +94,7 @@ function clampWebCloneJob(
   for (const key of ["output", "convertLocal"] as const) {
     const value = options[key]
     if (value === undefined && key === "convertLocal") continue
-    if (typeof value !== "string" || !isUnderRoot(value, workspaceRoot)) {
+    if (typeof value !== "string" || !isUnderRoot(value, workspaceRoot, key === "convertLocal")) {
       return `web_clone ${key} must be an absolute path inside the workspace (${workspaceRoot}).`
     }
   }

@@ -287,6 +287,29 @@ describe("createAutomationAPI", () => {
       )
     })
 
+    it("cancels between resolving the desktop binding and dispatch", async () => {
+      const controller = new AbortController()
+      const api = createAutomationAPI(PLUGIN, {
+        desktop,
+        focusedSessionId: () => "chat",
+        getComputerUseSettings: () => undefined,
+        sandbox: {
+          activeRefForSession: () => "remote",
+          decorateComputerUseContext: async (_ref: string, context: unknown) => {
+            controller.abort()
+            return context
+          },
+        },
+      } as never)
+      await expect(
+        api.performAction({ kind: "click" } as never, {
+          sessionId: "chat",
+          signal: controller.signal,
+        })
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(desktop.performAction).not.toHaveBeenCalled()
+    })
+
     it("places the call on the send's own runtime ref, not the session's current binding", async () => {
       const activeRefForSession = jest.fn(() => "rebound-later")
       const decorateComputerUseContext = jest.fn(async (_ref, context) => context)

@@ -88,8 +88,10 @@ import {
   revertPluginAmbientEffects,
 } from "@/lib/appearance/ambient-effect-registry"
 import { pluginImageMimeType } from "@/lib/plugin/core/plugin-asset-resolver"
+import type { ScheduleActivation, SuspendedSchedules } from "@/lib/plugin/core/lifecycle-state"
 import {
   registerScheduledTasksForPlugin,
+  commitScheduledTasksForPlugin,
   unregisterScheduledTasksForPlugin,
 } from "@/lib/plugin/bridge/scheduled-task-bridge"
 import {
@@ -180,6 +182,10 @@ export interface ModuleBridgeContext {
   hasPermission: (permission: string) => boolean
   /** Host-owned tool registration used by semantic provider projections. */
   registerAgentTool: (tool: PluginTool) => () => void
+  onScheduleCreated?: (taskId: string) => void
+  scheduleActivation?: ScheduleActivation
+  onSchedulesSuspended?: (snapshot: SuspendedSchedules) => Promise<void>
+  suspendedSchedules?: SuspendedSchedules
 }
 
 export interface ModuleBridgeCapabilityDescriptor {
@@ -195,6 +201,7 @@ export interface ModuleBridgeCapabilityDescriptor {
   needsScreen: boolean
   /** Register every contribution for the plugin. Throws are caught by the loop. */
   register: (ctx: ModuleBridgeContext) => Promise<void>
+  commit?: (pluginId: string, activation: ScheduleActivation) => Promise<void>
   /**
    * Idempotently drop every contribution the named plugin made. May be async
    * (e.g. the scheduler bridge deletes persisted Dexie rows); the manager
@@ -705,11 +712,23 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     key: "scheduler",
     needsScreen: false,
     manifestField: "scheduledTasks",
+    commit: (pluginId, activation) => commitScheduledTasksForPlugin(pluginId, { activation }),
     register: async (ctx) => {
-      await registerScheduledTasksForPlugin(ctx.manifest)
+      const { errors } = await registerScheduledTasksForPlugin(ctx.manifest, {
+        activation: ctx.scheduleActivation,
+        onCreated: ctx.onScheduleCreated,
+        onSuspend: ctx.onSchedulesSuspended,
+        resume: ctx.suspendedSchedules,
+      })
+      if (errors.length) throw new Error(errors.map((error) => error.message).join(", "))
     },
-    unregister: async (pluginId) => {
-      await unregisterScheduledTasksForPlugin(pluginId)
+    unregister: async (
+      pluginId,
+      onlyTaskIds?: ReadonlySet<string>,
+      onSuspend?: (snapshot: SuspendedSchedules) => Promise<void>,
+      activation?: ScheduleActivation
+    ) => {
+      await unregisterScheduledTasksForPlugin(pluginId, { onlyTaskIds, onSuspend, activation })
     },
   },
   view: {

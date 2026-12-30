@@ -451,6 +451,11 @@ describe("idempotency-aware retry (W6.3)", () => {
     expect(mockTransportCall).toHaveBeenCalledTimes(1)
   })
 
+  it("can retry cancellation but never a file-producing transfer", () => {
+    expect(isIdempotentPluginApi("network:download")).toBe(false)
+    expect(isIdempotentPluginApi("network:cancelDownload")).toBe(true)
+  })
+
   it("retries a wire op the catalog declares idempotent", async () => {
     // `window:getSize` is a handle operation, not a `ctx.*` method — it only
     // has a contract because `wireOps` declares the transport's own vocabulary.

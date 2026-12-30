@@ -76,16 +76,18 @@ import type { CanonicalExtensionPoint } from "@/lib/plugin/contracts/plugin-poin
 
 const mockLoadManager = jest.fn()
 const mockActivate = jest.fn()
+const mockReleaseSlot = jest.fn()
+const mockRetainSlot = jest.fn(() => mockReleaseSlot)
 jest.mock("@/lib/plugin/core/manager", () => {
   mockLoadManager()
-  const manager = { handleActivationEvent: mockActivate }
+  const manager = { handleActivationEvent: mockActivate, retainActivationViews: mockRetainSlot }
   return { getPluginManager: () => manager }
 })
 
 it("keeps slots light until plugin boot and activates each point once after readiness", async () => {
   __resetBootCapabilitiesForTesting("main")
   try {
-    render(
+    const view = render(
       <>
         <PluginExtensionSlot point="chat.input.above" />
         <PluginExtensionSlot point="chat.input.above" />
@@ -100,9 +102,40 @@ it("keeps slots light until plugin boot and activates each point once after read
     await act(async () => markBootCapabilityReady("plugin-runtime"))
     await waitFor(() => expect(mockActivate).toHaveBeenCalledWith("onView:chat.input.above"))
     expect(mockActivate).toHaveBeenCalledTimes(1)
+    expect(mockRetainSlot).toHaveBeenCalledTimes(2)
+    view.unmount()
+    expect(mockReleaseSlot).toHaveBeenCalledTimes(2)
   } finally {
     act(() => __resetBootCapabilitiesForTesting("eager"))
   }
+})
+
+it("rebinds both mounted slots once per settled runtime even if the same Host returns", async () => {
+  const { runRuntimeTargetTransition } = await import("@/lib/runtime/runtime-target-lifecycle")
+  __resetBootCapabilitiesForTesting("main")
+  mockActivate.mockClear()
+  mockRetainSlot.mockClear()
+  mockReleaseSlot.mockClear()
+  markBootCapabilityReady("plugin-runtime")
+  const page = render(
+    <>
+      <PluginExtensionSlot point="chat.input.below" />
+      <PluginExtensionSlot point="chat.input.below" />
+    </>
+  )
+  try {
+    await waitFor(() => expect(mockActivate).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+    })
+    await waitFor(() => expect(mockActivate).toHaveBeenCalledTimes(2))
+    expect(mockRetainSlot).toHaveBeenCalledTimes(4)
+    expect(mockReleaseSlot).toHaveBeenCalledTimes(2)
+  } finally {
+    page.unmount()
+    __resetBootCapabilitiesForTesting("eager")
+  }
+  expect(mockReleaseSlot).toHaveBeenCalledTimes(4)
 })
 
 beforeEach(() => {

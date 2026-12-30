@@ -19,7 +19,7 @@
 // it got, and the outcome is ONE summary toast (applied / queued / failed, with
 // the failed plugin names) instead of silence or N separate toasts.
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { localizePluginText } from "@/hooks/plugins/use-localized-plugin-text"
 import { toast } from "sonner"
@@ -33,15 +33,16 @@ import {
   useEffectivePluginRuntimeProfile,
 } from "@/hooks/plugins/use-plugin-enable-gate"
 import { pluginUninstallBlockReason } from "@/hooks/plugins/use-plugin-uninstall"
-import { usePlugins } from "@/hooks/plugins/use-plugins"
+import { isPluginRowEnabled, usePlugins } from "@/hooks/plugins/use-plugins"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
+import { isBuiltinPlugin } from "@/lib/plugin/origin/install-origin"
 import { describePrograms } from "@/lib/plugin/cli-tools/binary-status"
 import { cn } from "@/lib/utils"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { usePluginsStore } from "@/stores/plugins"
 
 function hasUpdate(row: PluginRow): boolean {
-  return !!(row.manifest as { updateAvailable?: boolean })?.updateAvailable
+  return !isBuiltinPlugin(row) && !!(row.manifest as { updateAvailable?: boolean })?.updateAvailable
 }
 
 export interface PluginBatchActionsBarProps {
@@ -67,6 +68,7 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
   const tUpdate = useTranslations("plugins.update")
   const tLifecycle = useTranslations("plugins.lifecycleFeedback")
   const selection = usePluginsStore((s) => s.selection)
+  const selectionRevision = usePluginsStore((s) => s.selectionRevision)
   const clearSelection = usePluginsStore((s) => s.clearSelection)
   const enqueueDeleteTargets = usePluginsStore((s) => s.enqueueDeleteTargets)
   const clearDeleteQueue = usePluginsStore((s) => s.clearDeleteQueue)
@@ -74,17 +76,26 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
   const onLibrary = usePluginsStore((s) => s.activeSection === "library")
   const { filtered, loading } = usePlugins()
   const profile = useEffectivePluginRuntimeProfile()
-  const [updating, setUpdating] = useState(false)
-  const [toggling, setToggling] = useState<{ done: number; total: number } | null>(null)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const [pending, setPending] = useState<{
+    selectionRevision: number
+    toggle?: { done: number; total: number }
+  } | null>(null)
 
   // Drop selections the filter has hidden. Not while the rows are still
   // loading: an empty `filtered` then means "not known yet", not "nothing
   // visible", and pruning against it would wipe a selection restored from a
   // deep link or carried across a remount.
   useEffect(() => {
-    if (loading) return
+    if (loading || usePluginsStore.getState().selection !== selection) return
     pruneSelection(filtered.map((row) => row.id))
-  }, [filtered, loading, pruneSelection])
+  }, [filtered, loading, pruneSelection, selection])
 
   // Derived as well as pruned: the effect runs after the render that changed
   // the filter, and a click in between must still not reach a hidden row.
@@ -95,38 +106,58 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
 
   if (!onLibrary || targets.length === 0) return null
 
-  const allEnabled = targets.every((r) => r.enabled)
+  const allEnabled = targets.every(isPluginRowEnabled)
   const updatable = targets.filter(hasUpdate)
-  const busy = toggling !== null || updating
+  const busy = pending?.selectionRevision === selectionRevision
+  const toggling = busy ? pending.toggle : undefined
+  const updating = busy && !toggling
+  const ownsSelection = () => {
+    const panel = usePluginsStore.getState()
+    return (
+      mounted.current &&
+      panel.selectionRevision === selectionRevision &&
+      panel.activeSection === "library"
+    )
+  }
+  const finish = () => {
+    if (mounted.current)
+      setPending((current) => (current?.selectionRevision === selectionRevision ? null : current))
+  }
 
   const handleToggleAll = async () => {
+    if (!ownsSelection()) return
     const next = !allEnabled
     // A plugin this host cannot run is skipped rather than started into a
     // certain failure (the same gate the single-row toggle applies).
     const runnable = next
       ? targets.filter((row) => !evaluatePluginEnableGate(row.manifest, profile).blocked)
       : targets
-    const skipped = targets.length - runnable.length
+    let skipped = targets.length - runnable.length
     let applied = 0
     let queued = 0
     const failed: string[] = []
     const waiting: string[] = []
-    setToggling({ done: 0, total: runnable.length })
+    setPending({ selectionRevision, toggle: { done: 0, total: runnable.length } })
     try {
       // Sequential rather than Promise.all: each toggle runs a real
       // activation, and `withLifecycleLock` would serialize them anyway —
       // firing them all at once just queues N long operations behind one lock
       // while the UI shows nothing about which is in flight.
       for (const [index, target] of runnable.entries()) {
+        if (!usePluginsStore.getState().selection.has(target.id)) {
+          skipped++
+          continue
+        }
         const result = await setPluginEnabledForHost(target.id, next, "batch")
+        if (!ownsSelection()) return
         if (!result.ok) failed.push(target.name)
         else if (result.queued) queued++
         else if (next && result.waitingForService) waiting.push(target.name)
         else applied++
-        setToggling({ done: index + 1, total: runnable.length })
+        setPending({ selectionRevision, toggle: { done: index + 1, total: runnable.length } })
       }
     } finally {
-      setToggling(null)
+      finish()
     }
     const summary = t("toggleResult", {
       applied,
@@ -157,14 +188,18 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
   // the same updater singleton the single-plugin update dialog drives, so the
   // install path can't drift. Failures are aggregated into one toast.
   const handleUpdateAll = async () => {
-    if (updatable.length === 0) return
-    setUpdating(true)
+    if (updatable.length === 0 || !ownsSelection()) return
+    const requested = new Set(updatable.map((row) => row.id))
+    setPending({ selectionRevision })
     try {
       const { loadPluginUpdaterClient } = await import("@/lib/plugin/lifecycle/updater-client")
+      if (!ownsSelection()) return
       const updater = await loadPluginUpdaterClient()
-      const { updates, failedIds, missingIds } = await updater.checkForUpdatesDetailed(
-        updatable.map((r) => r.id)
-      )
+      if (!ownsSelection()) return
+      const { updates, failedIds, missingIds } = await updater.checkForUpdatesDetailed([
+        ...requested,
+      ])
+      if (!ownsSelection()) return
       if (failedIds.size)
         toast.error(tUpdate("checkFailed", { plugins: [...failedIds].join(", ") }))
       if (missingIds.size)
@@ -175,43 +210,44 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
       const reviewRequiredPlugins: string[] = []
       const errors: string[] = []
       const restarts: string[] = []
-      await Promise.all(
-        updates.map(async (u) => {
-          try {
-            const result = await updater.installUpdate(u.pluginId, u.latestVersion)
-            if (result.success) {
-              ok++
-              if (result.requiresRestart) restarts.push(u.pluginId)
-              if (result.missingPrograms) {
-                toast.warning(
-                  tUpdate("programsMissing", {
-                    name: u.pluginId,
-                    programs: describePrograms(result.missingPrograms, locale),
-                  })
-                )
-              }
-            } else if (result.reviewRequired) {
-              reviewRequiredPlugins.push(u.pluginId)
-            } else {
-              failed++
-              if (result.error) errors.push(u.pluginId + " · " + result.error)
-              if (result.rollback)
-                errors.push(
-                  tUpdate(result.rollback.succeeded ? "restored" : "recoveryRequired", {
-                    name: u.pluginId,
-                  })
-                )
-              if (result.requiresRestart)
-                errors.push(tUpdate("restartRequired", { name: u.pluginId }))
+      for (const u of updates) {
+        if (!requested.delete(u.pluginId) || !usePluginsStore.getState().selection.has(u.pluginId))
+          continue
+        if (!ownsSelection()) return
+        try {
+          const result = await updater.installUpdate(u.pluginId, u.latestVersion)
+          if (!ownsSelection() || result.cancelled) return
+          if (result.success) {
+            ok++
+            if (result.requiresRestart) restarts.push(u.pluginId)
+            if (result.missingPrograms) {
+              toast.warning(
+                tUpdate("programsMissing", {
+                  name: u.pluginId,
+                  programs: describePrograms(result.missingPrograms, locale),
+                })
+              )
             }
-          } catch (error) {
+          } else if (result.reviewRequired) {
+            reviewRequiredPlugins.push(u.pluginId)
+          } else {
             failed++
-            errors.push(
-              u.pluginId + " · " + (error instanceof Error ? error.message : String(error))
-            )
+            if (result.error) errors.push(u.pluginId + " · " + result.error)
+            if (result.rollback)
+              errors.push(
+                tUpdate(result.rollback.succeeded ? "restored" : "recoveryRequired", {
+                  name: u.pluginId,
+                })
+              )
+            if (result.requiresRestart)
+              errors.push(tUpdate("restartRequired", { name: u.pluginId }))
           }
-        })
-      )
+        } catch (error) {
+          if (!ownsSelection()) return
+          failed++
+          errors.push(u.pluginId + " · " + (error instanceof Error ? error.message : String(error)))
+        }
+      }
       if (restarts.length) toast.warning(tUpdate("restartRequired", { name: restarts.join(", ") }))
       if (reviewRequiredPlugins.length > 0) {
         toast.warning(
@@ -227,15 +263,17 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
         else toast(summary)
       }
     } catch (error) {
+      if (!ownsSelection()) return
       toast.error(tUpdate("checkFailed", { plugins: updatable.map((row) => row.id).join(", ") }), {
         description: error instanceof Error ? error.message : String(error),
       })
     } finally {
-      setUpdating(false)
+      finish()
     }
   }
 
   const handleUninstallAll = () => {
+    if (!ownsSelection()) return
     // Built-ins cannot be uninstalled, nor any row while a paired Host cannot
     // be asked; queueing them would walk the user through confirms that could
     // only fail.
@@ -255,6 +293,7 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
   }
 
   const handleClearSelection = () => {
+    if (!ownsSelection()) return
     clearDeleteQueue()
     clearSelection()
   }

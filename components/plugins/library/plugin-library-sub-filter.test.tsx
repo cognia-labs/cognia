@@ -9,10 +9,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-// `row.status` is what the manager wrote at discovery ("installed"), not the
-// runtime state, so the fixture deliberately disagrees with `enabled` to pin
-// which field the counts read.
-const mockRows: PluginRow[] = [
+const fixtureRows: PluginRow[] = [
   makePlugin({ id: "a", status: "installed", enabled: true }),
   makePlugin({ id: "b", status: "installed", enabled: true, manifest: { updateAvailable: true } }),
   makePlugin({
@@ -33,22 +30,10 @@ const mockRows: PluginRow[] = [
   }),
 ]
 
+let mockRows = fixtureRows
+
 jest.mock("@/hooks/plugins", () => ({
-  usePlugins: () => ({
-    all: mockRows,
-    filtered: mockRows,
-    countsBySource: {},
-    countsByCapability: {},
-    countsByStatus: {},
-    totals: {
-      total: mockRows.length,
-      enabled: 2,
-      errored: 1,
-      loading: 0,
-      updateAvailable: 1,
-    },
-    loading: false,
-  }),
+  usePlugins: () => ({ all: mockRows }),
 }))
 
 import { usePluginsStore } from "@/stores/plugins"
@@ -73,6 +58,7 @@ function makePlugin(overrides: Partial<PluginRow> = {}): PluginRow {
 }
 
 beforeEach(() => {
+  mockRows = fixtureRows
   usePluginsStore.setState({
     librarySubFilter: "all",
     filters: {
@@ -99,8 +85,29 @@ describe("useLibrarySubFilterSegments", () => {
   it("attaches the live count to every segment", () => {
     const { result } = renderHook(() => useLibrarySubFilterSegments())
     const counts = Object.fromEntries(result.current.items.map((s) => [s.value, s.count]))
-    // Fixture: 2 with `enabled`, 1 with updateAvailable, 1 exposing config
-    // (the property-less schema does not count), 1 with a lifecycle error.
+    expect(counts).toEqual({ all: 5, enabled: 3, updates: 1, configurable: 1, errored: 1 })
+  })
+
+  it("keeps the error count when the user turns off the failed plugin", () => {
+    const rows = mockRows.map((row) =>
+      row.id === "d"
+        ? {
+            ...row,
+            enabled: true,
+            lifecycle: {
+              intent: "disabled" as const,
+              actual: "error" as const,
+              revision: 2,
+              updatedAt: 1,
+            },
+          }
+        : row
+    )
+    const { result, rerender } = renderHook(() => useLibrarySubFilterSegments())
+    expect(result.current.items.find((item) => item.value === "enabled")?.count).toBe(3)
+    mockRows = rows
+    rerender()
+    const counts = Object.fromEntries(result.current.items.map((item) => [item.value, item.count]))
     expect(counts).toEqual({ all: 5, enabled: 2, updates: 1, configurable: 1, errored: 1 })
   })
 

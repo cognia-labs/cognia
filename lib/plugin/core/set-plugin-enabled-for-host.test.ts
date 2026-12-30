@@ -29,14 +29,20 @@ const mockToggle = togglePluginEnabled as jest.Mock
 const mockIsCapacitor = isCapacitor as jest.Mock
 const mockHasWebCompanionTarget = hasWebCompanionTarget as jest.Mock
 const mockRecordAnalytic = recordPluginAnalytic as jest.Mock
+import { claimNext, markSent, recordFailure } from "@/lib/db/mobile-outbound-queue"
+import { isPluginSwitchOn } from "./lifecycle-state"
 import { mirrorViolations } from "@/lib/plugin/lifecycle/contract"
 import { settleMirroredPluginToggle } from "./mirrored-toggle-receipt"
 import { __resetDbForTesting, activateAccountDatabase, getDb } from "@/lib/db/schema"
 import {
   clearActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
+  LOCAL_HOST_TARGET_ID,
   getActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 const scope = { accountId: "acct_plugin_toggle", targetId: "host-a" }
 
@@ -80,6 +86,23 @@ describe("isMirroredPluginClient", () => {
     expect(isMirroredPluginClient()).toBe(true)
   })
 
+  it.each([UNNAMED_PHONE_TARGET_ID, LOCAL_HOST_TARGET_ID])(
+    "keeps a standalone mobile switch local for %s",
+    async (targetId) => {
+      mockIsCapacitor.mockReturnValue(true)
+      setActiveRuntimeTargetContext(scope.accountId, targetId)
+      expect(isMirroredPluginClient()).toBe(false)
+      await expect(setPluginEnabledForHost("p1", false)).resolves.toMatchObject({
+        ok: true,
+        queued: false,
+      })
+      expect(mockToggle).toHaveBeenCalledWith("p1", false, "manual")
+      setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
+      expect(isMirroredPluginClient()).toBe(true)
+      expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    }
+  )
+
   it("is true for a browser paired to a cognia-server", () => {
     mockHasWebCompanionTarget.mockReturnValue(true)
     expect(isMirroredPluginClient()).toBe(true)
@@ -87,6 +110,44 @@ describe("isMirroredPluginClient", () => {
 })
 
 describe("setPluginEnabledForHost", () => {
+  it.each([true, false])(
+    "does not send a toggle to a retiring runtime (paired=%s)",
+    async (paired) => {
+      mockIsCapacitor.mockReturnValue(paired)
+      await runRuntimeTargetTransition(async () => {
+        await expect(setPluginEnabledForHost("p1", true)).resolves.toEqual({
+          ok: false,
+          queued: false,
+          error: "Plugin runtime target changed",
+        })
+      })
+      expect(mockToggle).not.toHaveBeenCalled()
+      expect(mockRecordAnalytic).not.toHaveBeenCalled()
+      expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+      expect(await getDb().plugins.get("p1")).toMatchObject({ enabled: false, updatedAt: 1 })
+    }
+  )
+
+  it("rolls back an outbound toggle if the same Host rebinds during insertion", async () => {
+    mockIsCapacitor.mockReturnValue(true)
+    const db = getDb()
+    const put = db.mobileOutboundQueue.put.bind(db.mobileOutboundQueue)
+    jest.spyOn(db.mobileOutboundQueue, "put").mockImplementationOnce((row) =>
+      put(row).then(async (id) => {
+        await runRuntimeTargetTransition(async () => {})
+        return id
+      })
+    )
+    await expect(setPluginEnabledForHost("p1", true)).resolves.toEqual({
+      ok: false,
+      queued: false,
+      error: "Plugin runtime target changed",
+    })
+    expect(await db.mobileOutboundQueue.count()).toBe(0)
+    expect(await db.plugins.get("p1")).toMatchObject({ enabled: false, updatedAt: 1 })
+    expect(mockRecordAnalytic).not.toHaveBeenCalled()
+  })
+
   it("drives the local manager when this host owns the runtime", async () => {
     const result = await setPluginEnabledForHost("p1", true)
     expect(mockToggle).toHaveBeenCalledWith("p1", true, "manual")
@@ -111,6 +172,63 @@ describe("setPluginEnabledForHost", () => {
     })
   })
 
+  it("applies the last mirrored switch after retrying an older request, without blocking a peer", async () => {
+    mockIsCapacitor.mockReturnValue(true)
+    const db = getDb()
+    const initial = (await db.plugins.get("p1"))!
+    await db.plugins.add({ ...initial, id: "p2" })
+    const target = getActiveRuntimeTargetContext()!
+    const now = Date.now()
+    jest.spyOn(Date, "now").mockReturnValue(now)
+    await expect(setPluginEnabledForHost("p1", false)).resolves.toMatchObject({ ok: true })
+    const off = (await claimNext(now, target))!
+    expect(off).toMatchObject({ payload: { id: "p1", enabled: false }, clientSeq: 1 })
+    await recordFailure({
+      id: off.id,
+      nowMs: now,
+      error: { code: "network", message: "offline" },
+      forceRetryable: true,
+      random: () => 1,
+    })
+    await expect(setPluginEnabledForHost("p1", true)).resolves.toMatchObject({ ok: true })
+    await expect(setPluginEnabledForHost("p2", true)).resolves.toMatchObject({ ok: true })
+    const peer = (await claimNext(now, target))!
+    expect(peer).toMatchObject({ payload: { id: "p2", enabled: true }, clientSeq: 1 })
+    expect(peer.channel).not.toBe(off.channel)
+    await markSent(peer.id)
+    expect(await claimNext(now, target)).toBeNull()
+    const later = now + 150_000
+    const retry = (await claimNext(later, target))!
+    expect(retry).toMatchObject({ id: off.id, idempotencyKey: off.idempotencyKey, attempts: 1 })
+    expect(await claimNext(later, target)).toBeNull()
+    await markSent(retry.id)
+    const last = (await claimNext(later, target))!
+    expect(last).toMatchObject({
+      payload: { id: "p1", enabled: true },
+      channel: off.channel,
+      clientSeq: 2,
+    })
+    expect(last.payload.enabled).toBe((await db.plugins.get("p1"))!.enabled)
+    await markSent(last.id)
+    expect(await claimNext(later, target)).toBeNull()
+  })
+
+  it("serializes overlapping mirror writes even when their timestamps coincide", async () => {
+    mockHasWebCompanionTarget.mockReturnValue(true)
+    jest.spyOn(Date, "now").mockReturnValue(123)
+    const results = await Promise.all(
+      [true, false, true].map((next) => setPluginEnabledForHost("p1", next))
+    )
+    expect(results.every((result) => result.ok && result.queued)).toBe(true)
+    const jobs = (await getDb().mobileOutboundQueue.toArray()).sort(
+      (a, b) => a.clientSeq! - b.clientSeq!
+    )
+    expect(jobs.map((row) => row.clientSeq)).toEqual([1, 2, 3])
+    expect(jobs.map((row) => row.payload.enabled)).toEqual([true, false, true])
+    expect(new Set(jobs.map((row) => row.channel)).size).toBe(1)
+    expect(await getDb().plugins.get("p1")).toMatchObject({ enabled: true })
+  })
+
   it("writes the mirror row and queues the host command on a companion", async () => {
     mockIsCapacitor.mockReturnValue(true)
     const result = await setPluginEnabledForHost("p1", true)
@@ -128,6 +246,41 @@ describe("setPluginEnabledForHost", () => {
     expect(mockToggle).not.toHaveBeenCalled()
   })
 
+  it.each(["active", "waiting"] as const)(
+    "queues off and back on for an automatic %s plugin without claiming a Host transition",
+    async (actual) => {
+      mockIsCapacitor.mockReturnValue(true)
+      const db = getDb()
+      const lifecycle = { intent: "auto", actual, revision: 6, updatedAt: 44 } as const
+      await db.plugins.update("p1", { lifecycle })
+      expect(isPluginSwitchOn((await db.plugins.get("p1")) ?? {})).toBe(true)
+      for (const enabled of [false, true]) {
+        await expect(setPluginEnabledForHost("p1", enabled)).resolves.toEqual({
+          ok: true,
+          queued: true,
+        })
+        const row = await db.plugins.get("p1")
+        expect(isPluginSwitchOn(row ?? {})).toBe(enabled)
+        expect(row?.lifecycle).toEqual({ ...lifecycle, intent: enabled ? "enabled" : "disabled" })
+      }
+      expect(await db.mobileOutboundQueue.count()).toBe(2)
+    }
+  )
+
+  it.each(["missing", "wrong target"])(
+    "skips the queue and counter for a %s mirror",
+    async (failure) => {
+      mockIsCapacitor.mockReturnValue(true)
+      const db = getDb()
+      if (failure === "missing") await db.plugins.delete("p1")
+      else setActiveRuntimeTargetContext(scope.accountId, "host-b")
+      await expect(setPluginEnabledForHost("p1", true)).resolves.toMatchObject({ ok: false })
+      expect(await db.mobileOutboundQueue.count()).toBe(0)
+      expect((await db.plugins.get("p1"))?.enabled).toBe(failure === "missing" ? undefined : false)
+      expect(mockRecordAnalytic).not.toHaveBeenCalled()
+    }
+  )
+
   it("labels the queued job machine-readably rather than with UI copy", async () => {
     mockHasWebCompanionTarget.mockReturnValue(true)
     await setPluginEnabledForHost("p1", false)
@@ -141,7 +294,7 @@ describe("setPluginEnabledForHost", () => {
     jest.spyOn(getDb().mobileOutboundQueue, "put").mockRejectedValueOnce(new Error("queue full"))
     await expect(setPluginEnabledForHost("p1", true)).resolves.toEqual({
       ok: false,
-      queued: true,
+      queued: false,
       error: "queue full",
     })
   })
@@ -169,7 +322,7 @@ describe("setPluginEnabledForHost", () => {
       const jobs = await db.mobileOutboundQueue.toArray()
 
       expect({ result, jobs }).toEqual({
-        result: { ok: false, queued: true, error: expect.any(String) },
+        result: { ok: false, queued: false, error: expect.any(String) },
         jobs: [],
       })
       expect(await db.plugins.get("p1")).toMatchObject({ enabled: false, updatedAt: 1 })
@@ -227,7 +380,7 @@ describe("setPluginEnabledForHost", () => {
 
       await expect(setPluginEnabledForHost("p1", next)).resolves.toEqual({
         ok: false,
-        queued: true,
+        queued: false,
         error: "queue full",
       })
       expect(await db.plugins.get("p1")).toMatchObject({ enabled: !next, updatedAt: 1 })
@@ -247,7 +400,7 @@ describe("setPluginEnabledForHost", () => {
 
     await expect(setPluginEnabledForHost("p1", true)).resolves.toEqual({
       ok: false,
-      queued: true,
+      queued: false,
       error: "enqueue failed after insertion",
     })
     expect(await db.plugins.get("p1")).toMatchObject({ enabled: false, updatedAt: 1 })

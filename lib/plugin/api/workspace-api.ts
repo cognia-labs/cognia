@@ -55,6 +55,8 @@ import {
   acquireWorkspace,
   changedSince,
   defaultAcquireDeps,
+  forgetWorkspaceCheckouts,
+  workspaceCheckoutOwner,
   readHandleFile,
   releaseWorkspace,
   walkHandle,
@@ -108,6 +110,8 @@ export function createWorkspaceAPI(
   manifest: Pick<PluginManifest, "permissions" | "workspaceCloneHosts"> = {}
 ): PluginWorkspaceAPI {
   const logger = createPluginSystemLogger(pluginId)
+  let checkouts: ReturnType<typeof workspaceCheckoutOwner> | undefined
+  const checkoutOwner = () => (checkouts ??= workspaceCheckoutOwner(pluginId))
   const declaredPermissions = new Set(manifest.permissions ?? [])
   const allowedCloneHosts = Object.freeze(validateWorkspaceCloneHosts(manifest.workspaceCloneHosts))
   const requirePermissions = (...permissions: PluginPermission[]) => {
@@ -174,6 +178,8 @@ export function createWorkspaceAPI(
           }
           const handle = await acquireWorkspace(spec, {
             ...defaultAcquireDeps(pluginId, openWorkspaceRoots),
+            checkoutOwner: checkoutOwner(),
+            assertRemoteAccess: () => requirePermissions("git:write"),
             allowedCloneHosts,
             authorizeRemote: async (remote) => {
               if (!declaredPermissions.has("git:write"))
@@ -230,12 +236,12 @@ export function createWorkspaceAPI(
         await assertOwnedBotWorkspace(pluginId, handle)
         throw new Error("Bot workspaces are retained with their run for approval and recovery")
       }
-      const released = await releaseWorkspace(
+      if (!checkouts) return false
+      return releaseWorkspace(
         handle,
-        defaultAcquireDeps(pluginId, openWorkspaceRoots)
+        { ...defaultAcquireDeps(pluginId, openWorkspaceRoots), checkoutOwner: checkouts },
+        (root) => forgetIssuedRoot(pluginId, root)
       )
-      if (released) forgetIssuedRoot(pluginId, handle.root)
-      return released
     },
   }
 }
@@ -272,6 +278,7 @@ export async function openWorkspaceRoots(options?: {
  * Called by the plugin manager on disable / unload. Safe to call multiple times.
  */
 export function clearWorkspaceBackendsForPluginContext(pluginId: string): void {
+  forgetWorkspaceCheckouts(pluginId)
   forgetIssuedRoots(pluginId)
   const owned = ownedByPlugin.get(pluginId)
   if (!owned) return

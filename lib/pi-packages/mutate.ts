@@ -20,8 +20,11 @@
  * two paths are equivalent.
  */
 
+import { shellQuote } from "@/lib/utils/command-arguments"
 import { parsePiSource, piPackageIdentity } from "./identity"
 import { piPackageSourceString, type PiPackageScope, type PiPackageSource } from "./types"
+
+export { shellQuote }
 
 export type PiMutationKind = "install" | "remove" | "update"
 
@@ -111,20 +114,6 @@ export function planPiMutation(
       return { strategy: "pi-cli", command: `${pi} update --extension ${spec}${approveFlag}` }
     }
   }
-}
-
-/**
- * Quote a spec for the shell. Pi specs are npm/git/path strings, but they can
- * contain `@`, `/` and (for local paths) spaces, and this string is handed to
- * a shell. On Windows (`cmd /C`), single quotes are literal characters, so
- * double-quoting is used instead.
- */
-export function shellQuote(value: string, osFamily?: string): string {
-  if (/^[A-Za-z0-9@._:/-]+$/.test(value)) return value
-  if (osFamily === "windows") {
-    return `"${value.replace(/"/g, '\\"')}"`
-  }
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 /**

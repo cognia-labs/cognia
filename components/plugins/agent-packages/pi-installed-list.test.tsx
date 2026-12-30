@@ -34,6 +34,13 @@ function renderList(
       <TooltipProvider>
         <PiInstalledList
           resolved={resolvePiPackages(user, project, BASE)}
+          snapshot={{
+            user: { packages: [...user], unparseable: false, missing: false, warnings: [] },
+            project: { packages: [...project], unparseable: false, missing: false, warnings: [] },
+            projectCwd: "/repo",
+            userBaseDir: BASE.user,
+            cli: { available: true },
+          }}
           busySpec={busySpec}
           {...handlers}
         />
@@ -103,10 +110,44 @@ describe("PiInstalledList", () => {
     expect(handlers.onToggle).toHaveBeenCalledWith("npm:pi-memory@0.4.2", "user", false)
   })
 
-  it("passes the spec and scope through when removing", async () => {
-    const handlers = renderList([], ["npm:pi-memory@0.4.2"])
+  it("removes a filtered project entry only after reviewing the exact declaration and target", async () => {
+    const handlers = renderList([], [{ source: "npm:pi-memory@0.4.2", skills: ["./one"] }])
     await userEvent.click(screen.getByRole("button", { name: /remove/i }))
+    expect(handlers.onRemove).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("alertdialog", { name: "Remove pi-memory?" })
+    expect(dialog).toHaveTextContent("npm:pi-memory@0.4.2")
+    expect(dialog).toHaveTextContent("Project")
+    expect(dialog).toHaveTextContent("/repo/.pi/settings.json")
+    expect(dialog).toHaveTextContent("skills")
+    expect(dialog).toHaveTextContent("./one")
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }))
     expect(handlers.onRemove).toHaveBeenCalledWith("npm:pi-memory@0.4.2", "project")
+    expect(handlers.onRemove).toHaveBeenCalledTimes(1)
+  })
+
+  it("wraps long declarations without widening the removal controls", async () => {
+    const name = "component".repeat(11)
+    const version = "1.0.0-" + "candidate".repeat(11)
+    const source = `npm:${name}@${version}`
+    const handlers = renderList([], [{ source, skills: ["directory".repeat(11)] }])
+    expect(screen.getByText(name)).toHaveClass("wrap-anywhere")
+    expect(screen.getByText(version)).toHaveClass("wrap-anywhere")
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }))
+    const dialog = screen.getByRole("alertdialog")
+    expect(dialog).toHaveTextContent(source)
+    expect(dialog).toHaveTextContent("directory".repeat(11))
+    expect(dialog).toHaveClass("grid-cols-1", "wrap-anywhere")
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(handlers.onRemove).not.toHaveBeenCalled()
+  })
+
+  it("allows cancelling a removal without changing the settings", async () => {
+    const handlers = renderList(["npm:pi-memory@0.4.2"])
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("/home/u/.pi/agent/settings.json")
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(handlers.onRemove).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
   })
 
   it("only offers configure for packages that have reviewed defaults", () => {
@@ -125,10 +166,15 @@ describe("PiInstalledList", () => {
     expect(screen.getByRole("button", { name: /remove/i })).toBeDisabled()
   })
 
-  it("leaves other rows enabled while one is mutating", () => {
-    renderList(["npm:pi-memory@0.4.2", "npm:pi-atelier@0.8.1"], [], "npm:pi-memory@0.4.2")
-    const switches = screen.getAllByRole("switch")
-    expect(switches[0]).toBeDisabled()
-    expect(switches[1]).toBeEnabled()
+  it("serializes all rows that write to the same settings file", () => {
+    renderList(
+      ["npm:pi-memory@0.4.2", "npm:@narumitw/pi-statusline@0.49.6"],
+      [],
+      "npm:pi-memory@0.4.2"
+    )
+    for (const toggle of screen.getAllByRole("switch")) expect(toggle).toBeDisabled()
+    for (const remove of screen.getAllByRole("button", { name: "Remove" }))
+      expect(remove).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Configure" })).toBeDisabled()
   })
 })

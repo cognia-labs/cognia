@@ -410,6 +410,135 @@ describe("clearPluginTables", () => {
     }
   })
 
+  it("does not start a derived purge on a target selected while the registry loaded", async () => {
+    const newTarget = makeMainDb()
+    let active = mainDb
+    const purge = clearPluginTables(() => active, "switch-before-derived")
+    active = newTarget
+    await expect(purge).rejects.toMatchObject({
+      name: "DatabaseScopeChangedError",
+      expectedDatabase: mainDb.name,
+    })
+    expect(purgeDerivedData).not.toHaveBeenCalledWith({
+      kind: "plugin-data",
+      pluginId: "switch-before-derived",
+    })
+    newTarget.close()
+  })
+
+  it.each([false, true])(
+    "binds derived data and plugin rows to the target confirmed before waiting for the lock (switch %s)",
+    async (change) => {
+      const other = makeMainDb()
+      const pluginId = "lock-switch"
+      createdPlugins.push(pluginId)
+      let active = mainDb
+      const counts = () =>
+        Promise.all(
+          [mainDb, other].map((db) =>
+            getPluginDbSync(db.name, pluginId).table("lock-switch:items").count()
+          )
+        )
+      try {
+        for (const db of [mainDb, other]) {
+          await applyPluginTables(db, pluginId, { tables: [{ name: "items", schema: "&id" }] })
+          await getPluginDbSync(db.name, pluginId).table("lock-switch:items").add({ id: db.name })
+        }
+        const request = jest.fn(async (_name: string, callback: () => Promise<string[]>) => {
+          if (change) active = other
+          return callback()
+        })
+        Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
+        const reset = clearPluginTables(() => active, pluginId)
+        if (change) {
+          await expect(reset).rejects.toMatchObject({ name: "DatabaseScopeChangedError" })
+          expect(purgeDerivedData).not.toHaveBeenCalled()
+          expect(await counts()).toEqual([1, 1])
+        } else {
+          await expect(reset).resolves.toEqual(["lock-switch:items"])
+          expect(purgeDerivedData).toHaveBeenCalledTimes(1)
+          expect(await counts()).toEqual([0, 1])
+        }
+        expect(request).toHaveBeenCalledWith(
+          `cognia-plugin-db:${pluginDatabaseName(mainDb.name, pluginId)}`,
+          expect.any(Function)
+        )
+      } finally {
+        await cleanupMainAndPlugins(other, [pluginId])
+      }
+    }
+  )
+
+  it.each(["metadata", "deleting"])(
+    "keeps the registered transaction intact when the scope changes during %s",
+    async (stage) => {
+      const pluginId = "registered-switch"
+      createdPlugins.push(pluginId)
+      await applyPluginTables(mainDb, pluginId, { tables: [{ name: "items", schema: "&id" }] }, 2)
+      const dedicated = getPluginDbSync(mainDb.name, pluginId)
+      const rows = dedicated.table("registered-switch:items")
+      await rows.add({ id: "saved" })
+      const other = makeMainDb()
+      let active = mainDb
+      if (stage === "metadata") {
+        dedicated.table("pluginDexieMeta").hook("reading", (value) => {
+          active = other
+          return value
+        })
+      } else {
+        rows.hook("deleting", () => {
+          active = other
+        })
+      }
+      try {
+        await expect(clearPluginTables(() => active, pluginId)).rejects.toMatchObject({
+          name: "DatabaseScopeChangedError",
+        })
+        expect(await rows.count()).toBe(1)
+        expect(await dedicated.table("pluginDexieMeta").get(pluginId)).toMatchObject({
+          appliedMigrationVersion: 2,
+        })
+        expect(await mainDb.table("pluginDexieMeta").get(pluginId)).toMatchObject({
+          appliedMigrationVersion: 2,
+        })
+      } finally {
+        other.close()
+      }
+    }
+  )
+
+  it("keeps the legacy snapshot and directory when the target changes during snapshot lookup", async () => {
+    const pluginId = "snapshot-switch"
+    const other = makeMainDb()
+    let active = mainDb
+    await mainDb.table("pluginDexieMeta").add({ pluginId, appliedMigrationVersion: 2 })
+    const { snapshots } = pluginDataSnapshotStores(mainDb)
+    await snapshots.put({
+      id: "capture",
+      pluginId,
+      kind: "skipped",
+      reason: "insufficient-space",
+      createdAt: 10,
+      dataVersion: 1,
+      migratedTo: 2,
+    })
+    snapshots.hook("reading", (value) => {
+      active = other
+      return value
+    })
+    try {
+      await expect(clearPluginTables(() => active, pluginId)).rejects.toMatchObject({
+        name: "DatabaseScopeChangedError",
+      })
+      expect(await snapshots.count()).toBe(1)
+      expect(await mainDb.table("pluginDexieMeta").get(pluginId)).toMatchObject({
+        appliedMigrationVersion: 2,
+      })
+    } finally {
+      other.close()
+    }
+  })
+
   it("leaves another target alone when the active one changes during the purge", async () => {
     const targetA = makeMainDb()
     const targetB = makeMainDb()
@@ -437,6 +566,25 @@ describe("clearPluginTables", () => {
     } finally {
       await cleanupMainAndPlugins(targetA, ["switch-plugin"])
       await cleanupMainAndPlugins(targetB, ["switch-plugin"])
+    }
+  })
+
+  it("rolls back the directory update if the target changes before it commits", async () => {
+    const pluginId = "metadata-switch"
+    const other = makeMainDb()
+    let active = mainDb
+    const directory = mainDb.table("pluginDexieMeta")
+    await directory.add({ pluginId, appliedMigrationVersion: 2 })
+    directory.hook("updating", () => {
+      active = other
+    })
+    try {
+      await expect(clearPluginTables(() => active, pluginId)).rejects.toMatchObject({
+        name: "DatabaseScopeChangedError",
+      })
+      expect(await directory.get(pluginId)).toMatchObject({ appliedMigrationVersion: 2 })
+    } finally {
+      other.close()
     }
   })
 

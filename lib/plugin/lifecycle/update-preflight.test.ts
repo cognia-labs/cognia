@@ -37,3 +37,35 @@ it("refuses a schema that drops tables without a migration for it", () => {
   )
   expect(() => reviewUpdateManifest(undefined, manifest())).toThrow("manifest is unavailable")
 })
+
+describe("incident list indexes", () => {
+  const withSchema = (schema: string) =>
+    manifest({ version: "1.1.0", dexie: { tables: [{ name: "incidents", schema }] } })
+  const current = manifest({
+    dexie: { tables: [{ name: "incidents", schema: "&id, status, updatedAt, sessionId" }] },
+  })
+
+  it("allows additive non-unique indexes on an existing store without a data migration", () => {
+    expect(
+      reviewUpdateManifest(
+        current,
+        withSchema(
+          "&id,status,updatedAt,sessionId,[sessionId+status+updatedAt+id],[status+updatedAt+id]"
+        )
+      )
+    ).toBeNull()
+    expect(
+      reviewUpdateManifest(current, withSchema("&id,sessionId,status,updatedAt,kind"))
+    ).toBeNull()
+  })
+
+  it.each([
+    "++id, status, updatedAt, sessionId",
+    "&id, status, updatedAt",
+    "&id, status, updatedAt, sessionId, &newKey",
+    "&id, &status, updatedAt, sessionId",
+    "&id, status, updatedAt, sessionId, *status",
+  ])("requires a migration for a replacement or uniqueness constraint in %s", (schema) => {
+    expect(() => reviewUpdateManifest(current, withSchema(schema))).toThrow("require a new major")
+  })
+})

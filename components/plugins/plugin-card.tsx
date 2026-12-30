@@ -15,6 +15,7 @@
 // <button> full of block <div>s, which is invalid HTML (a button may hold only
 // phrasing content) and made the badges part of the button's accessible name.
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { memo, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
@@ -91,7 +92,7 @@ export const PluginCard = memo(function PluginCard({
         // when descriptions vary in length.
         "group relative flex h-full flex-col gap-2 p-3 transition-colors hover:border-primary/40",
         selected && "border-primary",
-        !plugin.enabled && "opacity-70",
+        !isPluginSwitchOn(plugin) && "opacity-70",
         errored && "border-destructive bg-destructive/5"
       )}
       data-plugin-id={plugin.id}

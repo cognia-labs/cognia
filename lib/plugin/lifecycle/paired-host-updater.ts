@@ -12,7 +12,8 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { getPlugin, listPlugins } from "@/lib/db/plugins"
-import { githubInstallOrigin } from "@/lib/plugin/origin/install-origin"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
+import { githubInstallOrigin, isBuiltinPlugin } from "@/lib/plugin/origin/install-origin"
 import { fetchGithubPluginPreview, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import {
   assertListedRelease,
@@ -36,7 +37,7 @@ export type PluginUpdaterClient = Pick<
 
 /** Where the Host installed `row` from, when that was a commit of a GitHub repository. */
 function githubOriginOf(row: PluginRow): GithubInstallOrigin | null {
-  if (!row.sourceUrl) return null
+  if (isBuiltinPlugin(row) || !row.sourceUrl) return null
   try {
     const { owner, repo, ref, subdir } = parseGithubPluginRef(row.sourceUrl)
     return githubInstallOrigin({ repo: `${owner}/${repo}`, gitRef: ref, subdir })
@@ -46,17 +47,36 @@ function githubOriginOf(row: PluginRow): GithubInstallOrigin | null {
 }
 
 export class PairedHostUpdater implements PluginUpdaterClient {
-  private readonly found = new Map<string, GithubRelease>()
+  private readonly found = new Map<
+    string,
+    {
+      release: GithubRelease
+      version: string
+      sourceUrl: PluginRow["sourceUrl"]
+    }
+  >()
   private readonly active = new Map<string, AbortController>()
   private readonly handlers = new Set<(progress: UpdateProgress) => void>()
+  private readonly owner = capturePluginRuntimeOwner({ requireTarget: true })
+
+  constructor() {
+    this.owner.signal.addEventListener("abort", this.owner.dispose, { once: true })
+  }
+
+  get stale() {
+    return this.owner.signal.aborted
+  }
 
   async checkForUpdates(pluginIds?: string[]): Promise<UpdateInfo[]> {
     return (await this.checkForUpdatesDetailed(pluginIds)).updates
   }
 
   async checkForUpdatesDetailed(pluginIds?: string[]): Promise<UpdateCheckReport> {
+    throwIfInstallCancelled(this.owner.signal)
     const wanted = pluginIds && new Set(pluginIds)
     const rows = (await listPlugins()).filter((row) => !wanted || wanted.has(row.id))
+    throwIfInstallCancelled(this.owner.signal)
+    const checked = new Map(rows.map((row) => [row.id, row]))
     const plugins = rows.flatMap((row) => {
       const origin = githubOriginOf(row)
       return origin ? [{ id: row.id, version: row.version, origin }] : []
@@ -66,11 +86,14 @@ export class PairedHostUpdater implements PluginUpdaterClient {
     const report = {
       updates: [] as UpdateInfo[],
       checkedIds: new Set(uncheckableIds),
-      failedIds: new Set((pluginIds ?? []).filter((id) => !rows.some((row) => row.id === id))),
+      failedIds: new Set((pluginIds ?? []).filter((id) => !checked.has(id))),
       missingIds: new Set<string>(),
       uncheckableIds,
     }
     const answers = await lookupGithubReleases(plugins)
+    throwIfInstallCancelled(this.owner.signal)
+    if (wanted) for (const id of wanted) this.found.delete(id)
+    else this.found.clear()
     for (const { id, version } of plugins) {
       const verdict = judgeGithubReleases(version, answers.get(id)!, false)
       if (verdict.kind === "failed") {
@@ -79,11 +102,14 @@ export class PairedHostUpdater implements PluginUpdaterClient {
       }
       report.checkedIds.add(id)
       if (verdict.kind === "update") {
-        this.found.set(id, verdict.release)
+        this.found.set(id, {
+          release: verdict.release,
+          version,
+          sourceUrl: checked.get(id)?.sourceUrl,
+        })
         report.updates.push(githubUpdateInfo(id, version, verdict.release.version))
         continue
       }
-      this.found.delete(id)
       if (verdict.kind === "unlisted") report.uncheckableIds.add(id)
     }
     return report
@@ -95,28 +121,38 @@ export class PairedHostUpdater implements PluginUpdaterClient {
     options: Parameters<PluginUpdater["installUpdate"]>[2] = {}
   ): Promise<UpdateResult> {
     const startedAt = Date.now()
-    const release = this.found.get(pluginId)
-    const row = await getPlugin(pluginId)
+    const checked = this.found.get(pluginId)
+    const row = this.stale ? undefined : await getPlugin(pluginId)
     const answer = (result: Partial<UpdateResult> & { success: boolean }): UpdateResult => ({
       pluginId,
       previousVersion: row?.version ?? "",
-      newVersion: version ?? release?.version ?? "",
+      newVersion: version ?? checked?.release.version ?? "",
       duration: Date.now() - startedAt,
       ...result,
     })
+    if (this.stale) return answer({ success: false, cancelled: true })
     if (this.active.has(pluginId)) {
       return answer({ success: false, error: `An update is already in progress for ${pluginId}` })
     }
-    if (!row || !release || (version && release.version !== version)) {
+    if (
+      !row ||
+      isBuiltinPlugin(row) ||
+      !checked ||
+      row.version !== checked.version ||
+      row.sourceUrl !== checked.sourceUrl ||
+      (version && checked.release.version !== version)
+    ) {
       return answer({ success: false, error: "No pending update found" })
     }
 
+    const { release } = checked
     const controller = new AbortController()
     this.active.set(pluginId, controller)
     const { signal } = controller
     try {
       this.emit(pluginId, "downloading", 20)
       const preview = await fetchGithubPluginPreview(release.ref)
+      throwIfInstallCancelled(this.owner.signal)
       throwIfInstallCancelled(signal)
       assertListedRelease(pluginId, release, preview.manifest)
       reviewUpdateManifest(
@@ -125,9 +161,10 @@ export class PairedHostUpdater implements PluginUpdaterClient {
         options?.approvedScopeReview
       )
       this.emit(pluginId, "installing", 50)
+      throwIfInstallCancelled(this.owner.signal)
       const installed = await installGithubPluginOnHost(preview, { signal })
-      this.found.delete(pluginId)
-      this.emit(pluginId, "complete", 100)
+      if (this.found.get(pluginId) === checked) this.found.delete(pluginId)
+      if (!this.stale) this.emit(pluginId, "complete", 100)
       return answer({ success: true, newVersion: installed.version })
     } catch (error) {
       if (error instanceof PluginUpdateScopeReviewError) {

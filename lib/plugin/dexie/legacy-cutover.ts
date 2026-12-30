@@ -144,14 +144,31 @@ function readNativeBatch(
   })
 }
 
-function clearNativeStores(idb: IDBDatabase, names: readonly string[]): Promise<void> {
+function clearNativeStores(
+  idb: IDBDatabase,
+  names: readonly string[],
+  assertCurrent?: () => void
+): Promise<void> {
   if (names.length === 0) return Promise.resolve()
   return new Promise((resolve, reject) => {
     const tx = idb.transaction([...names], "readwrite")
-    for (const name of names) tx.objectStore(name).clear()
+    const requests = names.map((name) => tx.objectStore(name).clear())
+    let scopeError: unknown
+    if (assertCurrent) {
+      // The final request can still abort the transaction. oncomplete is too late.
+      requests[requests.length - 1].onsuccess = () => {
+        try {
+          assertCurrent()
+        } catch (error) {
+          scopeError = error
+          tx.abort()
+        }
+      }
+    }
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error ?? new Error(`Clearing ${names.join(", ")} failed`))
-    tx.onabort = () => reject(tx.error ?? new Error(`Clearing ${names.join(", ")} was aborted`))
+    tx.onabort = () =>
+      reject(scopeError ?? tx.error ?? new Error(`Clearing ${names.join(", ")} was aborted`))
   })
 }
 
@@ -190,23 +207,32 @@ async function discardPartialCopy(pluginDb: Dexie, pluginId: string): Promise<vo
  */
 export async function clearLegacyPluginDataInMainDb(
   mainDb: Dexie,
-  pluginId: string
+  pluginId: string,
+  assertCurrent?: () => void
 ): Promise<string[]> {
-  if (!mainDb.isOpen()) await mainDb.open()
+  assertCurrent?.()
+  if (!mainDb.isOpen()) {
+    await mainDb.open()
+    assertCurrent?.()
+  }
   const legacyNames = legacyStoreNamesOf(mainDb, pluginId)
   if (legacyNames.length > 0) {
-    await clearNativeStores(mainDb.backendDB(), legacyNames)
+    await clearNativeStores(mainDb.backendDB(), legacyNames, assertCurrent)
   }
 
   const declared = new Set(mainDb.tables.map((t) => t.name))
   if (declared.has("pluginDataSnapshots") && declared.has("pluginDataSnapshotRows")) {
-    const records = await listPluginDataSnapshots(mainDb, pluginId)
-    if (records.length > 0) {
-      await deletePluginDataSnapshotRecords(
-        mainDb,
-        records.map((r) => r.id)
-      )
-    }
+    await mainDb.transaction("rw", ["pluginDataSnapshots", "pluginDataSnapshotRows"], async () => {
+      const records = await listPluginDataSnapshots(mainDb, pluginId)
+      assertCurrent?.()
+      if (records.length > 0) {
+        await deletePluginDataSnapshotRecords(
+          mainDb,
+          records.map((r) => r.id)
+        )
+        assertCurrent?.()
+      }
+    })
   }
   return legacyNames
 }

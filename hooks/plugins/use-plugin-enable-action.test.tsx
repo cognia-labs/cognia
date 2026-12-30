@@ -20,7 +20,14 @@ jest.mock("sonner", () => ({
 }))
 
 import { toast } from "sonner"
-import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
+import {
+  isMirroredPluginClient,
+  setPluginEnabledForHost,
+} from "@/lib/plugin/core/set-plugin-enabled-for-host"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 
 import { pluginEnableFailureToastId } from "./plugin-links"
 import { usePluginEnableAction } from "./use-plugin-enable-action"
@@ -75,6 +82,42 @@ describe("usePluginEnableAction", () => {
     expect(opts.description).toBe("It's no longer installed.")
     opts.action.onClick()
     expect(push).toHaveBeenCalledWith("/plugins?plugin=web")
+  })
+
+  it("explains a missing mirror row while keeping the original deduplication key", async () => {
+    const result = { ok: false, queued: true, error: "plugin_not_installed" }
+    setEnabled.mockResolvedValueOnce(result)
+    await expect(run(true)).resolves.toEqual(result)
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't enable Web Tools",
+      expect.objectContaining({
+        id: pluginEnableFailureToastId("web", result.error),
+        description: "It's no longer installed.",
+      })
+    )
+    expect(toast.message).not.toHaveBeenCalled()
+  })
+
+  it("names the connected server and retains the English author explanation", async () => {
+    jest.mocked(isMirroredPluginClient).mockReturnValue(true)
+    setRuntimeSnapshot({
+      target: { id: "paired", kind: "companion", platform: "web" } as never,
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: [], platform: "headless" },
+    })
+    try {
+      const reason = "PDF.js processing and preview require a browser Worker and UI shell."
+      const manifest = { runtimeCompatibility: { headless: { availability: "blocked", reason } } }
+      expect(await run(true, { ...plugin, manifest })).toBeNull()
+      const [, options] = jest.mocked(toast.error).mock.calls[0]
+      expect(options?.description).toContain("server Host")
+      expect(options?.description).toContain(reason)
+      expect(setEnabled).not.toHaveBeenCalled()
+    } finally {
+      jest.mocked(isMirroredPluginClient).mockReturnValue(false)
+      __resetRuntimeSnapshotForTesting()
+    }
   })
 
   it("refuses to enable a plugin this host cannot run", async () => {

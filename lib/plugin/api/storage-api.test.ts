@@ -41,6 +41,8 @@ import {
   createStorageAPI,
   purgePluginStoredValues,
   getAllPluginStorageUsage,
+  inspectPluginBrowserData,
+  pluginSettingsStorageKey,
   purgePluginAccountData,
 } from "./storage-api"
 import {
@@ -142,6 +144,30 @@ describe("PluginStorageAPI", () => {
   })
 
   describe("browser storage failures", () => {
+    it.each(["get", "getOrDefault", "getSecure"] as const)(
+      "rejects temporary failures in %s without losing data",
+      async (method) => {
+        const api = createStorageAPI("test-plugin")
+        const secure = method === "getSecure"
+        const error = new Error("read unavailable")
+        await (secure ? api.setSecure("history", [1, 2]) : api.set("history", [1, 2]))
+        const read = () =>
+          method === "getOrDefault" ? api.getOrDefault("history", []) : api[method]("history")
+        jest.spyOn(localStorageMock, "getItem").mockImplementationOnce(() => {
+          throw error
+        })
+        await expect(read()).rejects.toBe(error)
+        await expect(read()).resolves.toEqual([1, 2])
+      }
+    )
+
+    it("rejects invalid JSON on both paths instead of fabricating an empty record", async () => {
+      const api = createStorageAPI("test-plugin")
+      jest.spyOn(localStorageMock, "getItem").mockReturnValueOnce("{").mockReturnValueOnce("{")
+      await expect(api.get("history")).rejects.toBeInstanceOf(SyntaxError)
+      await expect(api.getSecure("history")).rejects.toBeInstanceOf(SyntaxError)
+    })
+
     it.each([
       new DOMException("Browser storage is full", "QuotaExceededError"),
       new DOMException("Browser storage is blocked", "SecurityError"),
@@ -398,6 +424,65 @@ describe("PluginStorageAPI", () => {
     })
   })
 
+  describe("browser data inventory", () => {
+    it("lists only this account's entries and preference footprint without their contents", async () => {
+      const api = createStorageAPI("cognia-glance-example")
+      await api.set("focus-state", { task: "private goal" })
+      await api.setSecure("token", { value: "sensitive" })
+      const settingsKey = "cognia-plugin-settings:acct_storage_a:cognia-glance-example"
+      localStorage.setItem(settingsKey, '{"theme":"blue"}')
+      localStorage.setItem(
+        "cognia-plugin-settings:acct_storage_b:cognia-glance-example",
+        '{"theme":"red"}'
+      )
+      localStorage.setItem(
+        "cognia-plugin-settings:acct_storage_a:child:cognia-glance-example",
+        '{"theme":"yellow"}'
+      )
+      localStorage.setItem("cognia:plugin:storage:cognia-glance-example:old", "42")
+      await createStorageAPI("another").set("x", 42)
+      activatePluginRuntimeAccount("acct_storage_b")
+      await api.set("other", "personal")
+      activatePluginRuntimeAccount("acct_storage_a")
+      const [data] = inspectPluginBrowserData("cognia-glance-example")
+      expect(data).toEqual({
+        pluginId: "cognia-glance-example",
+        bytes: await api.getUsage(),
+        settingsBytes: 2 * (settingsKey.length + '{"theme":"blue"}'.length),
+        entries: expect.arrayContaining([
+          { key: "focus-state", bytes: expect.any(Number), encrypted: false },
+          { key: "token", bytes: expect.any(Number), encrypted: true },
+        ]),
+      })
+      expect(data.entries).toHaveLength(2)
+      expect(
+        inspectPluginBrowserData()
+          .map((row) => row.pluginId)
+          .sort()
+      ).toEqual(["another", "cognia-glance-example"])
+      expect(pluginSettingsStorageKey("acct_storage_a", "cognia-glance-example")).toBe(settingsKey)
+      expect(JSON.stringify(data)).not.toMatch(/private goal|sensitive|theme|blue/)
+      clearPluginRuntimeAccount()
+      expect(() => inspectPluginBrowserData()).toThrow()
+    })
+    it("never reads other plugins' values in single-plugin mode", async () => {
+      await createStorageAPI("other").set("other", "private")
+      await createStorageAPI("chosen").set("state", 43)
+      const reader = jest.spyOn(localStorageMock, "getItem")
+      expect(inspectPluginBrowserData("chosen")).toHaveLength(1)
+      expect(reader.mock.calls.some(([key]) => key.includes(":other:"))).toBe(false)
+    })
+    it("does not lose quota usage when entry removal failed", async () => {
+      const api = createStorageAPI("failed-removal")
+      await api.set("state", "x".repeat(2_000_000))
+      jest.spyOn(localStorageMock, "removeItem").mockImplementationOnce(() => {
+        throw new Error("write failed")
+      })
+      await expect(api.remove("state")).rejects.toThrow("write failed")
+      await expect(api.set("more", "x".repeat(1_000_000))).rejects.toThrow("limit exceeded")
+    })
+  })
+
   describe("getAllPluginStorageUsage", () => {
     it("should return usage per plugin", async () => {
       const api1 = createStorageAPI("plugin-x")
@@ -408,6 +493,12 @@ describe("PluginStorageAPI", () => {
       const usage = getAllPluginStorageUsage()
       expect(usage["plugin-x"]).toBeGreaterThan(0)
       expect(usage["plugin-y"]).toBeGreaterThan(0)
+    })
+
+    it("still accounts for encoded legacy ids without treating them as preference owners", async () => {
+      const api = createStorageAPI("old:alias")
+      await api.set("a", true)
+      expect(getAllPluginStorageUsage()["old:alias"]).toBe(await api.getUsage())
     })
 
     it("should return empty object when no plugins have storage", () => {
@@ -460,11 +551,13 @@ describe("PluginStorageAPI", () => {
       expect(await api.getSecure("complex")).toEqual(data)
     })
 
-    it("should return undefined when getSecure is called on a non-encrypted key", async () => {
+    it("rejects an occupied plaintext key without exposing or overwriting its value", async () => {
       const api = createStorageAPI("secure-plugin")
       await api.set("plain", "not-encrypted")
-      const result = await api.getSecure("plain")
-      expect(result).toBeUndefined()
+      await expect(api.getSecure("plain")).rejects.toThrow(/encrypted/)
+      expect(await api.get("plain")).toBe("not-encrypted")
+      await api.set("legacy", null)
+      await expect(api.getSecure("legacy")).rejects.toThrow(/encrypted/)
     })
   })
 

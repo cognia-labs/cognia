@@ -10,8 +10,48 @@
  * live, taken before teardown, and one way to return to it.
  */
 
+import {
+  invalidateBootCapability,
+  isBootCapabilityReady,
+  markBootCapabilityReady,
+  subscribeBootCapabilities,
+} from "@/lib/boot/capabilities"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
+import type { ScheduledTask } from "@/types/scheduler"
+import { detectPlatform, isCliHost } from "@/lib/platform/detect"
 import type { PluginGraphOperationOptions } from "@/lib/plugin/core/lifecycle-coordinator"
 import type { PluginStatus } from "@cognia/plugin-contract/types/plugin/index"
+
+let managedHeadless = false
+
+export function setHeadlessPluginRuntimeReady(ready: boolean): void {
+  managedHeadless = true
+  if (ready) markBootCapabilityReady("plugin-runtime")
+  else invalidateBootCapability("plugin-runtime")
+}
+
+export function isPluginRuntimeStarting(): boolean {
+  if (isBootCapabilityReady("plugin-runtime")) return false
+  if (managedHeadless) return true
+  const platform = detectPlatform()
+  return (
+    platform === "tauri" ||
+    (platform !== "headless" &&
+      typeof window !== "undefined" &&
+      window.__cogniaPluginRuntimeReady === false &&
+      !isCliHost())
+  )
+}
+
+export function subscribePluginRuntimeReady(listener: () => void): () => void {
+  let ready = isBootCapabilityReady("plugin-runtime")
+  return subscribeBootCapabilities(() => {
+    const next = isBootCapabilityReady("plugin-runtime")
+    if (next === ready) return
+    ready = next
+    if (ready) listener()
+  })
+}
 
 /** What was live before teardown, in the terms the lifecycle can restore. */
 export type RuntimeResumeState = "enabled" | "suspended" | "loaded" | "stopped"
@@ -37,6 +77,89 @@ export function runtimeResumeStateOf(
   }
 }
 
+export interface RuntimeStopOptions extends PluginGraphOperationOptions {
+  temporary?: boolean
+}
+
+export type PluginTaskWake = Pick<
+  ScheduledTask,
+  "id" | "createdAt" | "definitionRevision" | "promotion" | "nextRunAt"
+>
+
+type DetachedRuntime = {
+  scope: Pick<DatabaseScopeSnapshot, "isActive">
+  hadSchedules: boolean
+  skillAttachments: ReadonlyMap<string, ReadonlySet<string>>
+  deferredTasks: Map<string, PluginTaskWake | undefined>
+  release: AbortController
+}
+
+const detachedRuntimes = new Map<string, DetachedRuntime>()
+
+function detachedRuntime(pluginId: string) {
+  const entry = detachedRuntimes.get(pluginId)
+  if (!entry || entry.scope.isActive()) return entry
+  detachedRuntimes.delete(pluginId)
+  entry.release.abort()
+}
+
+export function detachPluginRuntimeWork(
+  pluginId: string,
+  scope: DetachedRuntime["scope"],
+  hadSchedules: boolean,
+  skillAttachments: DetachedRuntime["skillAttachments"] = new Map()
+): void {
+  const previous = detachedRuntime(pluginId)
+  detachedRuntimes.set(pluginId, {
+    scope,
+    hadSchedules: hadSchedules || !!previous?.hadSchedules,
+    skillAttachments: previous?.skillAttachments ?? skillAttachments,
+    deferredTasks: previous?.deferredTasks ?? new Map(),
+    release: previous?.release ?? new AbortController(),
+  })
+}
+
+export function detachedSkillAttachments(pluginId: string) {
+  return detachedRuntime(pluginId)?.skillAttachments
+}
+
+export function isPluginRuntimeDetached(pluginId: string): boolean {
+  return !!detachedRuntime(pluginId)
+}
+
+export function waitForPluginReattachment(
+  pluginId: string,
+  signal: AbortSignal
+): Promise<void> | undefined {
+  const runtime = detachedRuntime(pluginId)
+  if (!runtime) return
+  const released = AbortSignal.any([signal, runtime.release.signal])
+  return new Promise<void>((resolve) => {
+    if (released.aborted) resolve()
+    else released.addEventListener("abort", () => resolve(), { once: true })
+  })
+}
+
+export function hasDetachedPluginSchedules(pluginId: string): boolean {
+  return !!detachedRuntime(pluginId)?.hadSchedules
+}
+
+export function deferPluginTask(pluginId: string, taskId: string, wake?: PluginTaskWake): boolean {
+  const runtime = detachedRuntime(pluginId)
+  if (!runtime) return false
+  runtime.deferredTasks.set(taskId, wake ?? runtime.deferredTasks.get(taskId))
+  return true
+}
+
+export function releasePluginRuntimeWork(
+  pluginId: string
+): ReadonlyMap<string, PluginTaskWake | undefined> | undefined {
+  const runtime = detachedRuntime(pluginId)
+  detachedRuntimes.delete(pluginId)
+  runtime?.release.abort()
+  return runtime?.deferredTasks
+}
+
 /** The lifecycle methods these helpers drive; `PluginManager` satisfies it. */
 export interface RuntimeStateOwner {
   statusOf?(pluginId: string): string | undefined
@@ -46,18 +169,14 @@ export interface RuntimeStateOwner {
     reason?: string,
     options?: PluginGraphOperationOptions
   ): Promise<void>
-  disablePlugin(
-    pluginId: string,
-    reason?: string,
-    options?: PluginGraphOperationOptions
-  ): Promise<void>
+  disablePlugin(pluginId: string, reason?: string, options?: RuntimeStopOptions): Promise<void>
   suspendPlugin(
     pluginId: string,
     reason?: string,
     options?: PluginGraphOperationOptions
   ): Promise<void>
   loadPlugin(pluginId: string): Promise<void>
-  unloadPlugin(pluginId: string, options?: PluginGraphOperationOptions): Promise<void>
+  unloadPlugin(pluginId: string, options?: RuntimeStopOptions): Promise<void>
 }
 
 /** Stop whatever `state` says is running, so the package can be replaced. */
@@ -68,8 +187,9 @@ export async function quiesceRuntime(
   reason: string
 ): Promise<void> {
   if (state === "stopped") return
-  if (state === "enabled" || state === "suspended") await owner.disablePlugin(pluginId, reason)
-  await owner.unloadPlugin(pluginId)
+  if (state === "enabled" || state === "suspended")
+    await owner.disablePlugin(pluginId, reason, { temporary: true })
+  await owner.unloadPlugin(pluginId, { temporary: true })
 }
 
 /** Bring a stopped plugin back to `state`, through the normal lifecycle. */

@@ -335,6 +335,10 @@ export function acquireCogniaWebviewApiSource(): string {
             lastState = state;
             window.parent.postMessage({ __cogniaWebview: "set-state", state: state }, "*");
           },
+          patchState: function (fields) {
+            lastState = { ...lastState, ...fields };
+            window.parent.postMessage({ __cogniaWebview: "patch-state", state: fields }, "*");
+          },
           onDidChangeState: function (fn) {
             stateListeners.push(fn);
             return function () {

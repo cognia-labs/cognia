@@ -197,10 +197,12 @@ function asOperation(
   return {
     statusOf: (pluginId) => owner.statusOf(pluginId),
     enablePlugin: (pluginId, reason) => owner.enablePlugin(pluginId, reason, ...held(pluginId)),
-    disablePlugin: (pluginId, reason) => owner.disablePlugin(pluginId, reason, ...held(pluginId)),
+    disablePlugin: (pluginId, reason, options) =>
+      owner.disablePlugin(pluginId, reason, { ...options, ...held(pluginId)[0] }),
     suspendPlugin: (pluginId, reason) => owner.suspendPlugin(pluginId, reason, ...held(pluginId)),
     loadPlugin: (pluginId) => owner.loadPlugin(pluginId),
-    unloadPlugin: (pluginId) => owner.unloadPlugin(pluginId, ...held(pluginId)),
+    unloadPlugin: (pluginId, options) =>
+      owner.unloadPlugin(pluginId, { ...options, ...held(pluginId)[0] }),
   }
 }
 
@@ -234,8 +236,8 @@ async function leaveStopped(
   let message = messageOf(error)
   if (started) {
     try {
-      await operation.disablePlugin(pluginId, `${reason}-failed`)
-      await operation.unloadPlugin(pluginId)
+      await operation.disablePlugin(pluginId, `${reason}-failed`, { temporary: true })
+      await operation.unloadPlugin(pluginId, { temporary: true })
     } catch (stopError) {
       message = `${message}; stopping it also failed: ${messageOf(stopError)}`
     }
@@ -290,7 +292,8 @@ export async function replacePluginPackages<T>(
         inFlightQuiesce = prior
         await quiesceRuntime(operation, prior.pluginId, prior.running, request.reason)
         // A disabled plugin is inactive but still loaded from the old tree.
-        if (prior.status === "disabled") await operation.unloadPlugin(prior.pluginId)
+        if (prior.status === "disabled")
+          await operation.unloadPlugin(prior.pluginId, { temporary: true })
         stoppedPriors.push(prior)
         inFlightQuiesce = null
       }

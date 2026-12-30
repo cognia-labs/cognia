@@ -151,7 +151,17 @@ export interface IssueWritePreview {
 }
 
 /** An object describes one act. Its answer never covers a later one. */
-type ConsentPreview = string | IssueWritePreview
+type ConsentPreview =
+  | string
+  | {
+      kind: "evaluation"
+      datasetId: string
+      target: string
+      caseCount: number
+      k: number
+      scorerIds: string[]
+    }
+  | IssueWritePreview
 
 interface ConsentDeliveryOptions {
   preview?: ConsentPreview
@@ -208,9 +218,10 @@ export class PluginConsentBroker {
    * this contract exists to prevent.
    */
   async requestBinary(
-    req: PluginConsentRequest & { binary: BinaryConsentSubject }
+    req: PluginConsentRequest & { binary: BinaryConsentSubject },
+    options?: Pick<ConsentDeliveryOptions, "signal">
   ): Promise<BinaryConsentOutcome> {
-    return this.ask(req)
+    return this.ask(req, options)
   }
 
   private async ask(

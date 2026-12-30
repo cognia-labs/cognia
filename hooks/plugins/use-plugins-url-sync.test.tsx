@@ -34,6 +34,7 @@ beforeEach(() => {
     devtoolsView: "session",
     detailSubTab: "configure",
     detailPluginId: null,
+    detailOpen: false,
   })
 })
 
@@ -43,6 +44,123 @@ function sync(query: string, options?: Parameters<typeof usePluginsUrlSync>[0]) 
 }
 
 describe("usePluginsUrlSync", () => {
+  it("keeps a user selection across message reloads and resyncs on a new link", () => {
+    const { rerender } = sync("section=library&sub=enabled")
+    const state = usePluginsStore.getState()
+    expect(state.activeSection).toBe("library")
+    state.setActiveSection("governance")
+    state.setLibrarySubFilter("updates")
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "governance",
+      librarySubFilter: "updates",
+    })
+
+    search = new URLSearchParams(search)
+    rerender()
+    expect(usePluginsStore.getState().activeSection).toBe("governance")
+    search.set("section", "discover")
+    rerender()
+    expect(usePluginsStore.getState().activeSection).toBe("discover")
+  })
+
+  it("does not reopen a dismissed detail while URL cleanup is pending", () => {
+    const { rerender } = sync("plugin=web-tools&subtab=data")
+    usePluginsStore.getState().closeDetail()
+    search = new URLSearchParams(search)
+    rerender()
+    expect(usePluginsStore.getState().detailPluginId).toBeNull()
+    expect(replace).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not replay a consumed link when the router commits its cleanup", () => {
+    const { rerender } = sync("section=library&sub=enabled&plugin=web-tools")
+    const panel = usePluginsStore.getState()
+    panel.closeDetail()
+    panel.setActiveSection("governance")
+    panel.setLibrarySubFilter("updates")
+    const cleaned = new URL(replace.mock.calls[0][0], "https://example.org").searchParams
+    search = cleaned
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "governance",
+      librarySubFilter: "updates",
+      detailPluginId: null,
+    })
+
+    search = new URLSearchParams("section=discover")
+    rerender()
+    search = cleaned
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "library",
+      librarySubFilter: "enabled",
+    })
+  })
+
+  it("keeps the latest detail through URL cleanup and dismisses it on Back to Discover", () => {
+    const { rerender } = sync("section=discover")
+    search = new URLSearchParams("plugin=web-tools&subtab=configure")
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      detailPluginId: "web-tools",
+      detailSubTab: "configure",
+      detailOpen: true,
+    })
+    search = new URLSearchParams("section=library&plugin=wiki&subtab=data")
+    rerender()
+    search = new URL(replace.mock.calls[1][0], "https://example.org").searchParams
+    rerender()
+    const selected = { detailPluginId: "wiki", detailSubTab: "data" }
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "library",
+      ...selected,
+      detailOpen: true,
+    })
+    search = new URLSearchParams("section=discover")
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "discover",
+      ...selected,
+      detailOpen: false,
+    })
+  })
+
+  it("keeps the plugin in the Library after cleaning up a conflicting section", () => {
+    const { rerender } = sync("section=governance&plugin=web-tools&subtab=data&source=search")
+    expect(replace).toHaveBeenCalledWith("/plugins?section=library&source=search", {
+      scroll: false,
+    })
+    search = new URL(replace.mock.calls[0][0], "https://example.org").searchParams
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "library",
+      detailPluginId: "web-tools",
+      detailSubTab: "data",
+    })
+  })
+
+  it("normalizes the legacy tab before consuming a plugin link", () => {
+    const { rerender } = sync("tab=configure&plugin=web-tools")
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(usePluginsStore.getState()).toMatchObject({
+      detailPluginId: "web-tools",
+      detailSubTab: "configure",
+      librarySubFilter: "configurable",
+    })
+    search = new URL(replace.mock.calls[0][0], "https://example.org").searchParams
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      detailPluginId: "web-tools",
+      detailSubTab: "configure",
+      librarySubFilter: "configurable",
+    })
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(replace).toHaveBeenLastCalledWith("/plugins?section=library&sub=configurable", {
+      scroll: false,
+    })
+  })
+
   it("opens the named plugin on the Library and strips the one-shot param", () => {
     sync("plugin=web-tools&sub=enabled")
     const state = usePluginsStore.getState()
@@ -90,6 +208,29 @@ describe("usePluginsUrlSync", () => {
     )
   })
 
+  it("opens the requested plugin once when the developer view is unavailable", () => {
+    const { rerender } = sync("section=devtools&dev=diagnostics&plugin=web-tools&sub=enabled")
+    expect(toast.message).toHaveBeenCalledTimes(1)
+    const panel = usePluginsStore.getState()
+    expect(panel).toMatchObject({
+      activeSection: "library",
+      devtoolsView: "session",
+      detailPluginId: "web-tools",
+      librarySubFilter: "enabled",
+    })
+    panel.closeDetail()
+    panel.setActiveSection("governance")
+    search = new URL(replace.mock.calls[0][0], "https://example.org").searchParams
+    rerender()
+    expect(usePluginsStore.getState()).toMatchObject({
+      activeSection: "governance",
+      devtoolsView: "session",
+      detailPluginId: null,
+    })
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(toast.message).toHaveBeenCalledTimes(1)
+  })
+
   it("redirects devtools to the Library when Developer Mode is off", () => {
     sync("section=devtools")
     expect(usePluginsStore.getState().activeSection).toBe("library")
@@ -112,8 +253,32 @@ describe("usePluginsUrlSync", () => {
     expect(replace).not.toHaveBeenCalled()
   })
 
-  it("does not switch the devtools view when Developer Mode turns the link away", () => {
-    sync("section=devtools&dev=diagnostics")
+  it.each([
+    "dev=diagnostics",
+    "tab=installed&dev=diagnostics",
+    "section=library&dev=diagnostics",
+    "section=devtools&plugin=web-tools&dev=diagnostics",
+  ])("ignores the hidden developer view in %s", (query) => {
+    ;(useDeveloperMode as jest.Mock).mockReturnValue(true)
+    sync(query)
     expect(usePluginsStore.getState().devtoolsView).toBe("session")
+  })
+
+  it("drops hidden dev params from a legacy link when Developer Mode is off", () => {
+    sync("tab=installed&dev=diagnostics")
+    expect(usePluginsStore.getState().devtoolsView).toBe("session")
+    expect(replace).toHaveBeenCalledWith("/plugins?section=library", { scroll: false })
+  })
+
+  it("does not switch the devtools view when Developer Mode turns the link away", () => {
+    const { rerender } = sync("section=devtools&dev=diagnostics")
+    expect(usePluginsStore.getState().devtoolsView).toBe("session")
+    usePluginsStore.getState().setActiveSection("governance")
+    search = new URL(replace.mock.calls[0][0], "https://example.org").searchParams
+    rerender()
+    expect(usePluginsStore.getState().devtoolsView).toBe("session")
+    expect(usePluginsStore.getState().activeSection).toBe("governance")
+    expect(search.has("dev")).toBe(false)
+    expect(toast.message).toHaveBeenCalledTimes(1)
   })
 })

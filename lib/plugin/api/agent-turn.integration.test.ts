@@ -742,6 +742,51 @@ it("drops a captured reply and resume id when history is cleared before final pe
   expect((await getSession(clearedSession))?.engineSession?.nativeId).not.toBe("obsolete-runtime")
 })
 
+it("revokes a previous reply citation in the same transaction as its replacement", async () => {
+  jest.mocked(resolveSendOptions).mockResolvedValue({ cwd: "/repo" })
+  let text = "first version"
+  const messageId = "versioned-reply"
+  jest.mocked(runAndCaptureAssistantReply).mockImplementation(async (_id, _prompt, _opts, cap) => {
+    await cap?.beforeSend?.()
+    return { text, messageId, a2uiSurfaces: {}, a2uiSurfaceOrder: [] }
+  })
+  const { sessionId } = await runPluginAgentTurn(request, topic("revision"))
+  const { createMemoryEvidence } = await import("@/lib/db/memory-governance")
+  const citation = await createMemoryEvidence({
+    sessionId,
+    messageId,
+    kind: "message",
+    sourceId: messageId,
+    contaminationState: "clean",
+    reviewed: false,
+  })
+  text = "second version"
+  const options = { ...topic("revision"), operationId: "replace-versioned-reply" }
+  const db = getDb()
+  const prior = await db.messages.get(messageId)
+  const failReceipt = jest
+    .spyOn(db.sharedRunJournals, "put")
+    .mockRejectedValueOnce(new Error("receipt write failed"))
+  try {
+    await expect(runPluginAgentTurn(request, options)).rejects.toThrow("receipt write failed")
+    expect(failReceipt).toHaveBeenCalledTimes(1)
+    expect(await db.messages.get(messageId)).toEqual(prior)
+    expect(await db.memoryEvidence.get(citation.id)).toEqual(citation)
+  } finally {
+    failReceipt.mockRestore()
+  }
+
+  await runPluginAgentTurn(request, options)
+  const receipt = (await db.sharedRunJournals.toArray()).find(
+    (row) => row.agentTurnOperation?.operationId === options.operationId
+  )
+  expect(receipt?.agentTurnOperation?.replyMessageIds).toContain(messageId)
+  expect((await getDb().messages.get(messageId))?.parts).toContainEqual(
+    expect.objectContaining({ type: "text", text })
+  )
+  expect((await getDb().memoryEvidence.get(citation.id))?.validationState).toBe("revoked")
+})
+
 it("fences the final transaction when a clear wins after capture has completed", async () => {
   const { clearMessages } = await import("@/lib/db/messages")
   jest.mocked(resolveSendOptions).mockResolvedValue({ cwd: "/repo" })
@@ -751,7 +796,11 @@ it("fences the final transaction when a clear wins after capture has completed",
   let sessionId = ""
   const intercept = jest.spyOn(db, "transaction")
   intercept.mockImplementation((async (...args: unknown[]) => {
-    if (captured && args.includes(db.messages) && args.includes(db.messageMediaRefs)) {
+    const tables = args.slice(1, -1).flat()
+    if (captured && tables.includes(db.messages) && tables.includes(db.messageMediaRefs)) {
+      expect(tables).toEqual(
+        expect.arrayContaining([db.memoryEvidence, db.memories, db.memoryAuditEvents])
+      )
       intercept.mockRestore()
       // Simulate a clear already queued for the database before the final
       // reply transaction can begin. The engine promise has resolved.

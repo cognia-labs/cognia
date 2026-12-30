@@ -3,6 +3,7 @@
  */
 
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
 jest.mock("next-intl", () => ({
@@ -13,6 +14,7 @@ jest.mock("next-intl", () => ({
 const mockRows: PluginRow[] = []
 
 jest.mock("@/hooks/plugins/use-cogsets", () => ({ usePluginCogsetMembership: () => null }))
+jest.mock("./cogsets/always-on-menu-item", () => ({ AlwaysOnMenuItem: () => null }))
 
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockRows,
@@ -90,5 +92,32 @@ describe("PluginPanelGrid", () => {
     render(<PluginPanelGrid />)
     expect(screen.getByText("Beta")).toBeInTheDocument()
     expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
+  })
+
+  it("can turn off an automatic plugin from the waiting cards", async () => {
+    const user = userEvent.setup()
+    mockRows.push({
+      id: "a",
+      name: "Alpha",
+      version: "1.0.0",
+      status: "discovered",
+      source: "builtin",
+      type: "frontend",
+      enabled: false,
+      lifecycle: { intent: "auto", actual: "waiting", revision: 2, updatedAt: 1 },
+      capabilities: ["tools"],
+      path: "/",
+      manifest: { id: "a", runtimeCompatibility: { browser: { availability: "supported" } } },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    usePluginsStore.setState({ filters: { ...DEFAULT_PLUGIN_FILTERS, statuses: ["waiting"] } })
+    render(<PluginPanelGrid />)
+    const status = screen.getByText("waiting")
+    expect(status.closest("[data-plugin-id]")).not.toHaveClass("opacity-70")
+    await user.click(screen.getByRole("button", { name: "actionsMenuAria" }))
+    await user.click(await screen.findByRole("menuitem", { name: "disable" }))
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledTimes(1)
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledWith("a", false)
   })
 })

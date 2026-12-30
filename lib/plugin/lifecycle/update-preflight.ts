@@ -37,6 +37,22 @@ export class PluginUpdateScopeReviewError extends Error {
   }
 }
 
+function preservesTable(current: string, next: string | undefined): boolean {
+  if (next === undefined) return false
+  if (current === next) return true
+  const [primary, ...indexes] = current.split(",").map((spec) => spec.trim())
+  const [nextPrimary, ...nextIndexes] = next.split(",").map((spec) => spec.trim())
+  if (primary !== nextPrimary) return false
+  const names = new Set<string>()
+  for (const index of nextIndexes) {
+    const name = index.replace(/[&*\s]/g, "")
+    if (!name || names.has(name)) return false
+    names.add(name)
+    if (!indexes.includes(index) && (index.includes("&") || index.includes("++"))) return false
+  }
+  return indexes.every((index) => nextIndexes.includes(index))
+}
+
 /**
  * Throws {@link PluginUpdateScopeReviewError} until the user approved exactly
  * what `next` widens; returns that review, or null when it widens nothing.
@@ -74,7 +90,7 @@ export function reviewUpdateManifest(
   )
   const nextTables = new Map((next.dexie?.tables || []).map((table) => [table.name, table.schema]))
   const destructiveSchemaChange = [...currentTables].some(
-    ([name, schema]) => nextTables.get(name) !== schema
+    ([name, schema]) => !preservesTable(schema, nextTables.get(name))
   )
   if (!destructiveSchemaChange) return matchedReview
 

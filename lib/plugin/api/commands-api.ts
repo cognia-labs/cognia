@@ -34,6 +34,7 @@ import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"
 import {
   dispatchSlashCommand,
+  slashCommandRecursionKey,
   listSlashCommands as listRegistrySlashCommands,
   registerSlashCommand as registerRegistrySlashCommand,
   unregisterSlashCommand as unregisterRegistrySlashCommand,
@@ -231,27 +232,26 @@ export function createCommandsAPI(
       if (!normalized) {
         throw new Error("commands.executeCommand requires a non-empty command id")
       }
-      const currentDepth = context
-        ? (depthByContext.get(context as object) ?? 0)
-        : (depthByPlugin.get(pluginId) ?? 0)
+      const key = slashCommandRecursionKey(context)
+      const currentDepth = key ? (depthByContext.get(key) ?? 0) : (depthByPlugin.get(pluginId) ?? 0)
       if (currentDepth >= MAX_COMMAND_EXECUTION_DEPTH) {
         throw new Error(
           `commands.executeCommand exceeded maximum recursion depth (${MAX_COMMAND_EXECUTION_DEPTH})`
         )
       }
       const line = args ? `/${normalized} ${args}` : `/${normalized}`
-      if (context) {
-        depthByContext.set(context as object, currentDepth + 1)
+      if (key) {
+        depthByContext.set(key, currentDepth + 1)
       } else {
         depthByPlugin.set(pluginId, currentDepth + 1)
       }
       try {
-        return await dispatchSlashCommand(line, context)
+        return await dispatchSlashCommand(line, context, undefined, { initiatorPluginId: pluginId })
       } finally {
-        if (context) {
-          const next = (depthByContext.get(context as object) ?? 1) - 1
-          if (next <= 0) depthByContext.delete(context as object)
-          else depthByContext.set(context as object, next)
+        if (key) {
+          const next = (depthByContext.get(key) ?? 1) - 1
+          if (next <= 0) depthByContext.delete(key)
+          else depthByContext.set(key, next)
         } else {
           const next = (depthByPlugin.get(pluginId) ?? 1) - 1
           if (next <= 0) depthByPlugin.delete(pluginId)

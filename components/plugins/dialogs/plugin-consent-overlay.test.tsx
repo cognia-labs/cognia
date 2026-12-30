@@ -72,6 +72,50 @@ describe("PluginConsentOverlay", () => {
     expect(screen.getByText(/No reason supplied/i)).toBeInTheDocument()
   })
 
+  it("keeps a change preview local to the pending prompt", async () => {
+    const user = userEvent.setup()
+    renderOverlay()
+    const broker = getPluginConsentBroker()
+    const event = jest.fn()
+    window.addEventListener(PLUGIN_CONSENT_REQUEST_EVENT, event, { once: true })
+    const promise = broker.request(
+      { pluginId: "p1", permission: "agent-config:write", reason: "move from A to B" },
+      { preview: "-1 original\n+1 updated" }
+    )
+    const detail = event.mock.calls[0][0].detail
+    expect(JSON.stringify(detail)).not.toContain("original")
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("-1 original +1 updated")
+    await user.click(screen.getByRole("button", { name: /Allow once/i }))
+    await expect(promise).resolves.toBe(true)
+    expect(broker.getPreview(detail.requestId)).toBeUndefined()
+  })
+
+  it("displays the actual number of evaluations and only offers one-time approval", async () => {
+    const user = userEvent.setup()
+    renderOverlay()
+    const broker = getPluginConsentBroker()
+    const promise = broker.request(
+      { pluginId: "p1", permission: "tests:run" },
+      {
+        preview: {
+          kind: "evaluation",
+          datasetId: "ds",
+          target: "m",
+          caseCount: 3,
+          k: 10,
+          scorerIds: ["exact-match"],
+        },
+      }
+    )
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("3 × 10 = 30")
+    expect(dialog).toHaveTextContent("exact-match")
+    expect(screen.queryByRole("button", { name: /always allow/i })).toBeNull()
+    await user.click(screen.getByRole("button", { name: /allow once/i }))
+    await expect(promise).resolves.toBe(true)
+    expect(broker.hasSessionGrant("p1", "tests:run")).toBe(false)
+  })
+
   it("Allow once dismisses the prompt and resolves the broker as true", async () => {
     const user = userEvent.setup()
     renderOverlay()

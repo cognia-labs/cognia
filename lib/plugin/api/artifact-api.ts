@@ -5,9 +5,15 @@
  */
 
 import { markPluginSynchronousCallback } from "@/lib/plugin/core/invocation-identity"
-import { selectActiveArtifactId, useArtifactStore } from "@/stores/artifact/artifact-store"
+import {
+  restoredArtifactMetadata,
+  selectActiveArtifactId,
+  useArtifactStore,
+} from "@/stores/artifact/artifact-store"
+import { sameValue } from "@/lib/utils/stable-json"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
+import { useProjectStore } from "@/stores/project/project-store"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveArtifactToolProjectId } from "@/lib/artifacts/agent-tools"
 import {
@@ -63,6 +69,33 @@ const ArtifactPreview = dynamic(() =>
  */
 export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
   const logger = createPluginSystemLogger(pluginId)
+  function stageRevision(artifact: Artifact, patch: Partial<Artifact>, changeDescription?: string) {
+    if (useSettingsStore.getState().settings?.artifacts?.reviewBeforeApply === false) return
+    const store = useArtifactStore.getState()
+    if (store.pendingReviews?.[artifact.id])
+      throw new Error("Resolve the pending artifact review before proposing another revision")
+    if (patch.content === undefined || patch.content === artifact.content) {
+      if (
+        (patch.title !== undefined && patch.title !== artifact.title) ||
+        (patch.metadata &&
+          !sameValue(
+            restoredArtifactMetadata(patch.metadata, artifact.metadata),
+            artifact.metadata
+          ))
+      ) {
+        throw new Error("Title and metadata changes need a content revision for review")
+      }
+      return artifact
+    }
+    const proposal = store.proposeArtifactUpdate(artifact.id, patch.content, {
+      proposedTitle: patch.title,
+      proposedMetadata: patch.metadata,
+      changeDescription,
+    })
+    if (!proposal) throw new Error("The proposed revision could not be staged for review")
+    return { ...artifact, staged: "review" as const }
+  }
+
   const api: PluginArtifactAPI = {
     getActiveArtifact: (): Artifact | null => {
       const store = useArtifactStore.getState()
@@ -146,22 +179,6 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       ) {
         throw new Error("artifact update requires title, content, or metadata")
       }
-      if (
-        updates.agentAuthored &&
-        updates.content !== undefined &&
-        updates.content !== artifact.content &&
-        useSettingsStore.getState().settings?.artifacts?.reviewBeforeApply !== false
-      ) {
-        if (store.pendingReviews?.[id])
-          throw new Error("Resolve the pending artifact review before proposing another revision")
-        const proposal = store.proposeArtifactUpdate(id, updates.content, {
-          proposedTitle: updates.title,
-          changeDescription: updates.changeDescription,
-        })
-        if (!proposal) throw new Error("The proposed revision could not be staged for review")
-        return { ...artifact, staged: "review" }
-      }
-      store.saveArtifactVersion(id, updates.changeDescription)
       const patch: Partial<Artifact> = {}
       if (updates.title !== undefined) patch.title = updates.title
       if (updates.content !== undefined) patch.content = updates.content
@@ -172,6 +189,11 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
           plugin: artifact.metadata?.plugin,
         }
       }
+      if (updates.agentAuthored) {
+        const staged = stageRevision(artifact, patch, updates.changeDescription)
+        if (staged) return staged
+      }
+      store.saveArtifactVersion(id, updates.changeDescription)
       store.updateArtifact(id, patch)
       logger.info(`Updated artifact: ${id}`)
       return (
@@ -201,7 +223,19 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       return store.getArtifactVersions(id)
     },
 
-    restoreVersion: (id, versionId, expectedVersion) => {
+    loadVersions: async (id) => {
+      const scope = captureDatabaseScope()
+      assertOwnedArtifact(pluginId, useArtifactStore.getState().artifacts[id], id)
+      const { loadArtifactVersions } = await import("@/lib/artifacts/dexie-bridge")
+      scope.assertActive()
+      await loadArtifactVersions(id)
+      scope.assertActive()
+      const store = useArtifactStore.getState()
+      assertOwnedArtifact(pluginId, store.artifacts[id], id)
+      return store.getArtifactVersions(id)
+    },
+
+    restoreVersion: (id, versionId, expectedVersion, options) => {
       const store = useArtifactStore.getState()
       const artifact = store.artifacts[id]
       assertOwnedArtifact(pluginId, artifact, id)
@@ -210,8 +244,18 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
           `artifact version conflict for ${id}: expected ${expectedVersion}, current ${artifact.version}`
         )
       }
+      const version = store.getArtifactVersions(id).find((item) => item.id === versionId)
+      if (!version) throw new Error(`Unknown version ${versionId} of artifact ${id}`)
+      if (options?.agentAuthored) {
+        const staged = stageRevision(artifact, {
+          title: version.title,
+          content: version.content,
+          metadata: { ...version.metadata, plugin: artifact.metadata?.plugin },
+        })
+        if (staged) return staged
+      }
       store.restoreArtifactVersion(id, versionId)
-      return store.artifacts[id] ?? { ...artifact, version: artifact.version + 1 }
+      return useArtifactStore.getState().artifacts[id]!
     },
 
     listArtifacts: (filter?: ArtifactFilter): Artifact[] => {
@@ -250,6 +294,11 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
     },
 
     openArtifact: (id: string) => {
+      const target = useArtifactStore.getState().artifacts[id]
+      const project = useProjectStore.getState().activeProjectId
+      const session = useChatStore.getState().activeSessionId
+      if (target?.projectId && project && target.projectId !== project) return
+      if (target?.sessionId && session && target.sessionId !== session) return
       const artifact = revealArtifactInWorkspace(id)
       if (artifact) {
         logger.info(`Opened artifact: ${id}`)
@@ -313,6 +362,7 @@ export function createArtifactAPI(pluginId: string): PluginArtifactAPI {
       updateArtifact: "artifact:write",
       deleteArtifact: "artifact:write",
       listVersions: "artifact:read",
+      loadVersions: "artifact:read",
       restoreVersion: "artifact:write",
       listArtifacts: "artifact:read",
       openArtifact: "artifact:write",

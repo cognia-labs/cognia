@@ -4,6 +4,7 @@
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import type { UpdateResult } from "@/lib/plugin/lifecycle/updater"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
@@ -48,6 +49,35 @@ function makeClient(
 }
 
 describe("PluginUpdateDialog", () => {
+  it("revokes Install all when the route changes during the first install", async () => {
+    const client = makeClient(
+      ["first", "next"].map((pluginId) => ({
+        pluginId,
+        currentVersion: "1.0.0",
+        latestVersion: "2.0.0",
+      }))
+    )
+    const pending = Promise.withResolvers<UpdateResult>()
+    client.installUpdate.mockReturnValueOnce(pending.promise)
+    __resetPluginUpdateClientForTests(client)
+    const close = jest.fn()
+    render(<PluginUpdateDialog open onClose={close} />)
+    await waitFor(() => expect(screen.getByRole("button", { name: "installAll" })).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: "installAll" }))
+    await waitFor(() => expect(client.installUpdate).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      pending.resolve({
+        success: true,
+        pluginId: "first",
+        previousVersion: "1.0.0",
+        newVersion: "2.0.0",
+        duration: 1,
+      })
+    })
+    expect(client.installUpdate).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
   it("drops the previous target immediately and keeps installation disabled after a failed check", async () => {
     const client = makeClient([
       { pluginId: "first", currentVersion: "1.0.0", latestVersion: "2.0.0" },

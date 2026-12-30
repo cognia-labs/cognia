@@ -20,12 +20,13 @@
 // `getTaskScheduler()` (Dexie) when no scheduler is injected. The descriptor
 // table can't inject one, so stub the module here.
 jest.mock("@/lib/scheduler/task-scheduler", () => ({
-  getTaskScheduler: () => ({
+  getTaskScheduler: jest.fn(() => ({
     getAllTasks: async () => [],
+    setPluginScheduleRegistration: async () => {},
     createTask: async (input: unknown) => ({ ...(input as object), id: "stub" }),
     deleteTask: async () => true,
     pauseTask: async () => true,
-  }),
+  })),
 }))
 
 import {
@@ -77,6 +78,145 @@ function makeCtx(manifest: PluginManifest): ModuleBridgeContext {
 }
 
 describe("contributions a Host without a screen leaves unloaded", () => {
+  it("retries only unfinished manifest writes after the scheduler bridge registered", async () => {
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const { captureDatabaseScope } = await import("@/lib/db/schema")
+    const ctx = makeCtx(
+      makeManifest({
+        scheduledTasks: [
+          {
+            name: "new",
+            handler: "run",
+            trigger: { type: "interval", seconds: 60 },
+          },
+        ],
+      })
+    )
+    ctx.scheduleActivation = {
+      databaseName: captureDatabaseScope().databaseName,
+      created: [],
+      undo: [],
+      suspended: [],
+    }
+    ctx.onScheduleCreated = (id) => ctx.scheduleActivation!.created.push(id)
+    const row = (id: string) => ({
+      id,
+      name: id,
+      type: "plugin",
+      status: "active",
+      definitionRevision: id,
+      updatedAt: new Date(1),
+      payload: { pluginId: ctx.pluginId, handler: "run", manifestTaskId: id },
+    })
+    const before = row("old")
+    const created = row("new")
+    const resumeTask = jest.fn(async () => true)
+    const deleteTask = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("retry deletion"))
+      .mockResolvedValue(true)
+    const scheduler = {
+      getAllTasks: jest.fn().mockResolvedValueOnce([before]).mockResolvedValue([before, created]),
+      setPluginScheduleRegistration: jest.fn(async () => {}),
+      createTask: async () => created,
+      pauseTask: async (_id: string, options: { onPaused: (revision: string) => void }) => {
+        options.onPaused("paused-by-activation")
+        return true
+      },
+      resumeTask,
+      deleteTask,
+    } as unknown as ReturnType<typeof getTaskScheduler>
+    jest
+      .mocked(getTaskScheduler)
+      .mockReturnValueOnce(scheduler)
+      .mockReturnValueOnce(scheduler)
+      .mockReturnValueOnce(scheduler)
+    const bridge = MODULE_BRIDGE_CAPABILITIES.scheduler
+    await bridge.register(ctx)
+    const registrationId = ctx.scheduleActivation.registrationId
+    expect(registrationId).toEqual(expect.any(String))
+    expect(scheduler.setPluginScheduleRegistration).toHaveBeenCalledWith(registrationId, [created])
+    const cleanup = () =>
+      bridge.unregister(ctx.pluginId, undefined, undefined, ctx.scheduleActivation)
+    await expect(cleanup()).rejects.toThrow("retry deletion")
+    expect(scheduler.setPluginScheduleRegistration).not.toHaveBeenCalledWith(
+      registrationId,
+      expect.objectContaining({ rollback: expect.any(Array) })
+    )
+    expect(ctx.scheduleActivation.created).toEqual([])
+    expect(ctx.scheduleActivation.undo).toMatchObject([{ kind: "delete", id: "new" }])
+    await cleanup()
+    expect(scheduler.setPluginScheduleRegistration).toHaveBeenCalledWith(
+      registrationId,
+      expect.objectContaining({ rollback: ["old", "new"] })
+    )
+    expect(ctx.scheduleActivation.undo).toEqual([])
+    expect(resumeTask).toHaveBeenCalledTimes(1)
+    expect(resumeTask).toHaveBeenCalledWith(
+      "old",
+      expect.objectContaining({
+        expectedDefinitionRevision: "paused-by-activation",
+      })
+    )
+    expect(deleteTask).toHaveBeenCalledTimes(2)
+    expect(deleteTask).toHaveBeenLastCalledWith("new", {
+      expectedDefinitionRevision: "new",
+      expectedUpdatedAt: created.updatedAt.toISOString(),
+    })
+  })
+
+  it("reports rejected scheduler definitions to the plugin manager", async () => {
+    const task = {
+      name: "once",
+      handler: "run",
+      trigger: { type: "interval" as const, seconds: 60 },
+    }
+    const ctx = makeCtx(makeManifest({ scheduledTasks: [task, task] }))
+    await expect(MODULE_BRIDGE_CAPABILITIES.scheduler.register(ctx)).rejects.toThrow(/duplicate/i)
+  })
+
+  it("forwards the revised suspension snapshot after a failed scheduler restart", async () => {
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const tasks = ["first", "second"].map((name) => ({
+      name,
+      handler: "run",
+      trigger: { type: "interval" as const, seconds: 60 },
+    }))
+    const ctx = makeCtx(makeManifest({ scheduledTasks: tasks }))
+    ctx.suspendedSchedules = tasks.map(({ name }) => [name, "before"])
+    ctx.onSchedulesSuspended = jest.fn()
+    const rows = tasks.map(({ name }) => ({
+      id: name,
+      name,
+      type: "plugin",
+      payload: { pluginId: ctx.pluginId, manifestTaskId: name, handler: "run" },
+      trigger: { type: "interval", intervalMs: 60000 },
+      status: "paused",
+      updatedAt: new Date(),
+      definitionRevision: "before",
+    }))
+    jest.mocked(getTaskScheduler).mockReturnValueOnce({
+      getAllTasks: async () => rows,
+      setPluginScheduleRegistration: async () => {},
+      resumeTask: async (
+        id: string,
+        options: {
+          onResumed: (stamp: import("@/lib/scheduler/lifecycle-plan").TaskPrecondition) => void
+        }
+      ) => {
+        if (id === "second") return false
+        options.onResumed({
+          expectedUpdatedAt: new Date().toISOString(),
+          expectedDefinitionRevision: "resumed",
+        })
+        return true
+      },
+      updateTask: async () => ({ ...rows[0], definitionRevision: "after" }),
+    } as unknown as ReturnType<typeof getTaskScheduler>)
+    await expect(MODULE_BRIDGE_CAPABILITIES.scheduler.register(ctx)).rejects.toThrow(/resume/i)
+    expect(ctx.onSchedulesSuspended).toHaveBeenCalledWith([["first", "after"]])
+  })
+
   it("are the ones only a screen shows", () => {
     const descriptors: ModuleBridgeCapabilityDescriptor[] = Object.values(
       MODULE_BRIDGE_CAPABILITIES

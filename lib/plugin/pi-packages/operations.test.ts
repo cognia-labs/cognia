@@ -1,4 +1,4 @@
-import type { PiPackagesSnapshot } from "@/lib/pi-packages/host"
+import { runPiMutation, type PiPackagesSnapshot } from "@/lib/pi-packages/host"
 import type { PluginPiPackageDef } from "@cognia/plugin-contract/types/plugin/plugin-pi-package"
 import type { ContributedPiPackage } from "./registry"
 import {
@@ -193,6 +193,42 @@ describe("preparePiPackage", () => {
     expect(deps.exec).not.toHaveBeenCalled()
   })
 
+  it.each([0, null])(
+    "reports a stop at the output limit even if a marker exists (exit %s)",
+    async (exitCode) => {
+      const deps = makeDeps(entry(), { markers: [true] })
+      deps.exec.mockResolvedValueOnce({
+        stdout: "partial log",
+        stderr: "",
+        exitCode,
+        timedOut: false,
+        truncated: true,
+        stoppedForOutputLimit: true,
+      })
+      const outcome = await preparePiPackage(REF, { confirm: async () => true, deps })
+      expect(outcome).toMatchObject({ ok: false, code: "output-limit", output: "partial log" })
+      expect(deps.audit).toHaveBeenCalledTimes(1)
+      expect(deps.audit).toHaveBeenCalledWith(expect.objectContaining({ error: outcome.error }))
+      expect(deps.findSymlink).not.toHaveBeenCalled()
+    }
+  )
+
+  it("accepts a completed run when an older Host only truncated the transcript", async () => {
+    const deps = makeDeps(entry())
+    deps.exec.mockResolvedValueOnce({
+      stdout: "truncated",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      truncated: true,
+    })
+    expect(await preparePiPackage(REF, { confirm: async () => true, deps })).toMatchObject({
+      ok: true,
+      output: "truncated",
+    })
+    expect(deps.audit).toHaveBeenCalledWith(expect.objectContaining({ error: null }))
+  })
+
   it("maps timeout, non-zero exit and spawn failure", async () => {
     const timedOut = makeDeps(entry())
     timedOut.exec.mockResolvedValueOnce({
@@ -218,6 +254,10 @@ describe("preparePiPackage", () => {
     expect(exitOutcome.code).toBe("exit-code")
     expect(exitOutcome.exitCode).toBe(1)
     expect(exitOutcome.output).toBe("ERR")
+    expect(timedOut.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.stringContaining("timed out") })
+    )
+    expect(failed.audit).toHaveBeenCalledWith(expect.objectContaining({ error: exitOutcome.error }))
 
     const thrown = makeDeps(entry())
     thrown.exec.mockRejectedValueOnce(new Error("spawn ENOENT"))
@@ -255,6 +295,9 @@ describe("preparePiPackage", () => {
     expect((await preparePiPackage(REF, { confirm: async () => true, deps })).code).toBe(
       "marker-missing"
     )
+    expect(deps.audit).toHaveBeenCalledWith(
+      expect.objectContaining({ error: expect.stringContaining("did not create") })
+    )
   })
 
   it("surfaces typed resolution failures and a missing prepare step", async () => {
@@ -279,6 +322,34 @@ describe("preparePiPackage", () => {
 
 describe("installPiPackage / removePiPackage", () => {
   const context = { cwd: "/work/thesis", cli: { available: true, version: "0.85.1" } }
+
+  it.each([
+    ["install", installPiPackage],
+    ["remove", removePiPackage],
+  ] as const)("uses the selected Pi profile to %s contributed packages", async (kind, mutate) => {
+    const deps = makeDeps(entry(), { markers: [true] })
+    const exec = jest.fn(async () => ({
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+    }))
+    deps.runMutation = (request, profile) => runPiMutation(request, profile, { exec })
+    const outcome = await mutate(
+      REF,
+      "user",
+      { cwd: null, cli: { available: true, version: "1.7.0" }, agentDir: "/custom/pi agent" },
+      deps
+    )
+    expect(outcome.ok).toBe(true)
+    expect(exec).toHaveBeenCalledWith(
+      `pi --agent-dir '/custom/pi agent' ${kind} ${PKG_DIR}`,
+      ".",
+      expect.any(Number)
+    )
+  })
 
   it("installs with the absolute package directory as the spec", async () => {
     const deps = makeDeps(entry(), { markers: [true] })

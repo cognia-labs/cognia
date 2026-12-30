@@ -36,7 +36,6 @@ import type {
   CreateScheduledTaskInput,
   ScheduledTask,
   ScheduledTaskCreator,
-  ScheduledTaskType,
   SchedulerPermissionPolicy,
   TaskExecution,
   UpdateScheduledTaskInput,
@@ -58,42 +57,53 @@ export type {
   PluginUserSchedulerAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/scheduler-tasks"
 
+import { activeDatabaseEpoch } from "@/lib/db/schema"
+import { getRuntimeTargetContextRevision } from "@/lib/runtime/runtime-target-context"
+import {
+  schedulerManagementIdentity,
+  describeSchedulerTargetHost,
+} from "@/lib/scheduler/scheduler-host-target"
+import { taskActionTarget, taskOccurrenceTarget } from "@/lib/scheduler/task-revision"
+import type { SchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { isHeadlessHost } from "@/lib/platform/detect"
 
-async function store() {
+type SchedulerWriter = Pick<
+  ReturnType<typeof import("@/stores/scheduler/scheduler-store").useSchedulerStore.getState>,
+  | "createTask"
+  | "updateTask"
+  | "deleteTask"
+  | "pauseTask"
+  | "resumeTask"
+  | "runTaskNow"
+  | "cancelExecution"
+>
+
+async function store(source: SchedulerDataSource): Promise<SchedulerWriter> {
   if (isHeadlessHost()) {
-    const source = await dataSource()
     return {
-      tasks: [] as ScheduledTask[],
-      loadTasks: async () => source.listTasks(),
-      createTask: (input: CreateScheduledTaskInput) => source.createTask(input),
-      updateTask: (taskId: string, input: UpdateScheduledTaskInput) =>
-        source.updateTask(taskId, input),
-      deleteTask: (taskId: string) => source.deleteTask(taskId),
-      pauseTask: (taskId: string) => source.pauseTask(taskId),
-      resumeTask: (taskId: string) => source.resumeTask(taskId),
-      runTaskNow: (
-        taskId: string,
-        options?: { triggerSource?: import("@/types/scheduler").TaskExecutionTriggerSource }
-      ) => source.runTaskNow(taskId, options),
-      cancelExecution: (executionId: string) => source.cancelExecution(executionId),
+      createTask: (input, beforeDispatch) => source.createTask(input, beforeDispatch),
+      updateTask: (taskId, input, options) => source.updateTask(taskId, input, undefined, options),
+      deleteTask: (taskId, beforeDispatch, target, mode) =>
+        source.deleteTask(taskId, undefined, beforeDispatch, target, mode),
+      pauseTask: (taskId, target) => source.pauseTask(taskId, undefined, target),
+      resumeTask: (taskId, target) => source.resumeTask(taskId, undefined, target),
+      runTaskNow: (taskId, options, beforeDispatch) =>
+        source.runTaskNow(taskId, options, beforeDispatch),
+      cancelExecution: (executionId, expectedTaskId, _local, revision) =>
+        source.cancelExecution(executionId, expectedTaskId, revision),
     }
   }
   const { useSchedulerStore } = await import("@/stores/scheduler/scheduler-store")
   return useSchedulerStore.getState()
 }
 
-async function dataSource() {
-  const { getSchedulerDataSource } = await import("@/lib/scheduler/scheduler-data-source")
-  return getSchedulerDataSource()
-}
-
 export function createUserSchedulerAPI(pluginId: string): PluginUserSchedulerAPI {
   return {
-    getPolicy: getSchedulerPermissionPolicy,
+    bindTarget: async () => (await writeTarget()).token,
+    getPolicy: (target) => readTarget(target, getSchedulerPermissionPolicy),
     listTasks: listUserScheduledTasks,
     getTask: getUserScheduledTask,
-    createTask: (input) => createUserScheduledTask(pluginId, input),
+    createTask: (input, options) => createUserScheduledTask(pluginId, input, options),
     updateTask: (taskId, input, options) =>
       updateUserScheduledTask(pluginId, taskId, input, options),
     deleteTask: (taskId, options) => deleteUserScheduledTask(pluginId, taskId, options),
@@ -151,6 +161,79 @@ function resolveCreator(pluginId: string, creator: unknown): ScheduledTaskCreato
   }
 }
 
+let currentTarget:
+  | {
+      source: SchedulerDataSource
+      key: string
+      token: string
+    }
+  | undefined
+
+async function readTarget<T>(
+  expected: string | undefined,
+  read: (source: SchedulerDataSource) => Promise<T>
+): Promise<T> {
+  const target = await writeTarget(expected)
+  target.assertCurrent()
+  const value = await read(target.source)
+  target.assertCurrent()
+  return value
+}
+
+function scheduleIdentity() {
+  return JSON.stringify([
+    activeDatabaseEpoch(),
+    getRuntimeTargetContextRevision(),
+    schedulerManagementIdentity(),
+  ])
+}
+
+async function writeTarget(expected?: string) {
+  const identity = scheduleIdentity()
+  const { getSchedulerDataSource } = await import("@/lib/scheduler/scheduler-data-source")
+  if (identity !== scheduleIdentity()) throw new Error("Scheduler host changed before loading")
+  const source = getSchedulerDataSource()
+  const host = source.host
+  const key = identity + ":" + host
+  if (currentTarget?.source !== source || currentTarget.key !== key) {
+    currentTarget = { source, key, token: globalThis.crypto.randomUUID() }
+  }
+  const { token } = currentTarget
+  const assertCurrent = (signal?: AbortSignal) => {
+    signal?.throwIfAborted()
+    if (
+      (expected !== undefined && expected !== token) ||
+      currentTarget?.token !== token ||
+      identity !== scheduleIdentity() ||
+      getSchedulerDataSource() !== source ||
+      source.host !== host
+    )
+      throw new Error("Scheduler host changed before the write")
+  }
+  assertCurrent()
+  return {
+    token,
+    source,
+    assertCurrent,
+    async authorize(request: import("@/lib/scheduler/write-authority").TaskWriteRequest) {
+      assertCurrent()
+      const { assertTaskWriteAllowed } = await import("@/lib/scheduler/write-authority")
+      const descriptor = host === "remote" ? await describeSchedulerTargetHost("paired") : undefined
+      assertCurrent()
+      await assertTaskWriteAllowed(descriptor ? { ...request, host: descriptor } : request)
+    },
+    async dispatch<T>(
+      signal: AbortSignal | undefined,
+      invoke: (state: SchedulerWriter, beforeDispatch: () => void) => Promise<T>
+    ) {
+      const state = await store(source)
+      const beforeDispatch = () => assertCurrent(signal)
+      beforeDispatch()
+      return invoke(state, beforeDispatch)
+    },
+  }
+}
+
 /**
  * Pass the gate for a write to an EXISTING task, or throw its refusal.
  *
@@ -161,20 +244,27 @@ function resolveCreator(pluginId: string, creator: unknown): ScheduledTaskCreato
  * cannot run is refused, and a type on the confirmation list is refused
  * because this caller cannot ask the user.
  */
-async function assertMutationAllowed(
+async function mutationTarget(
   pluginId: string,
-  taskType: ScheduledTaskType,
-  options: PluginSchedulerWriteOptions | undefined
-): Promise<void> {
+  taskId: string,
+  options?: PluginSchedulerWriteOptions,
+  boundTarget?: Awaited<ReturnType<typeof writeTarget>>
+) {
   const actor = resolveActor(options?.actor)
-  const { assertTaskWriteAllowed } = await import("@/lib/scheduler/write-authority")
-  await assertTaskWriteAllowed({
-    taskType,
+  if (typeof taskId !== "string" || taskId.length === 0) return null
+  const target = boundTarget ?? (await writeTarget(options?.target))
+  target.assertCurrent(options?.signal)
+  const task = await target.source.getTask(taskId)
+  target.assertCurrent(options?.signal)
+  if (!task) return null
+  await target.authorize({
+    taskType: task.type,
     source: actor.source,
     operation: "mutate",
     pluginId,
     ...(actor.sessionId ? { sessionId: actor.sessionId } : {}),
   })
+  return { ...target, task, actor: actor.source }
 }
 
 /**
@@ -216,51 +306,23 @@ export async function getSchedulerPermissionPolicy(): Promise<SchedulerPermissio
   return loadSchedulerPolicy()
 }
 
-/**
- * Every scheduled task the user owns, after making sure the store has loaded.
- * Reading `tasks` without the load is how a fresh renderer reports an empty
- * schedule and lets a caller blow past `maxTasksPerSource`.
- */
-export async function listUserScheduledTasks(): Promise<ScheduledTask[]> {
-  if (isHeadlessHost()) {
-    return (await dataSource()).listTasks()
-  }
-  const state = await store()
-  await state.loadTasks().catch(() => undefined)
-  return (await store()).tasks
+/** Read the bound schedule independently of the renderer's current filters. */
+export async function listUserScheduledTasks(target?: string): Promise<ScheduledTask[]> {
+  return readTarget(target, (source) => source.listTasks())
 }
 
 /** One task, from whichever schedule the app is bound to. Null when it does not exist. */
-export async function getUserScheduledTask(taskId: string): Promise<ScheduledTask | null> {
+export async function getUserScheduledTask(
+  taskId: string,
+  target?: string
+): Promise<ScheduledTask | null> {
   if (typeof taskId !== "string" || taskId.length === 0) return null
-  return (await dataSource()).getTask(taskId)
+  return readTarget(target, (source) => source.getTask(taskId))
 }
 
-/** The most recent rows a paired host's run list can return; its RPC caps there. */
-const REMOTE_RUN_LOOKUP_LIMIT = 200
-
-/**
- * One execution row by id.
- *
- * This device's schedule answers from its database. A paired host has no
- * lookup by run id, only its recent-runs list, so a run is looked for among
- * the newest {@link REMOTE_RUN_LOOKUP_LIMIT}. One that is older cannot be told
- * apart from one that does not exist, and saying "not found" for it would be a
- * guess: that case throws and names `listExecutions(taskId)` instead.
- */
 export async function getUserTaskExecution(executionId: string): Promise<TaskExecution | null> {
   if (typeof executionId !== "string" || executionId.length === 0) return null
-  const source = await dataSource()
-  if (source.host === "local") {
-    const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
-    return schedulerDb.getExecution(executionId)
-  }
-  const recent = await source.getRecentExecutions(REMOTE_RUN_LOOKUP_LIMIT)
-  const found = recent.find((execution) => execution.id === executionId)
-  if (found) return found
-  throw new Error(
-    `Run ${executionId} is not among the paired host's ${REMOTE_RUN_LOOKUP_LIMIT} most recent runs, and the paired host offers no lookup by run id. Page through the task's runs with listExecutions(taskId) instead.`
-  )
+  return readTarget(undefined, (source) => source.getExecution(executionId))
 }
 
 /** A task's runs, newest first, one page at a time. */
@@ -275,7 +337,14 @@ export async function listUserTaskExecutions(
   }
   const before =
     page.before !== undefined ? reviveDate(page.before, "before").toISOString() : undefined
-  return (await dataSource()).getTaskExecutions(taskId, limit, before)
+  if (page.beforeId !== undefined) {
+    if (!before || typeof page.beforeId !== "string" || !page.beforeId)
+      throw new Error("beforeId requires before and a nonempty execution id")
+    return readTarget(undefined, (source) =>
+      source.getTaskExecutions(taskId, limit, before, undefined, page.beforeId)
+    )
+  }
+  return readTarget(undefined, (source) => source.getTaskExecutions(taskId, limit, before))
 }
 
 /**
@@ -291,25 +360,23 @@ export async function getUserUpcomingRuns(
   if (!Number.isInteger(count) || count < 1 || count > 100) {
     throw new Error("count must be an integer from 1 to 100")
   }
-  const source = await dataSource()
-  const tasks =
-    taskId !== undefined
-      ? [await source.getTask(taskId)].filter((task): task is ScheduledTask => task !== null)
-      : await source.listTasks({ statuses: ["active"] })
-  const { projectTriggerFireTimes } = await import("@/lib/scheduler/upcoming-occurrences")
-  const from = new Date()
-  const runs: PluginUpcomingRun[] = []
-  for (const task of tasks) {
-    if (task.status !== "active") continue
-    for (const at of projectTriggerFireTimes(task.trigger, count, {
-      from,
-      nextRunAt: task.nextRunAt,
-    })) {
-      runs.push({ taskId: task.id, taskName: task.name, taskType: task.type, at })
+  return readTarget(undefined, async (source) => {
+    const tasks =
+      taskId !== undefined
+        ? [await source.getTask(taskId)].filter((task): task is ScheduledTask => task !== null)
+        : await source.listTasks({ statuses: ["active"] })
+    const { projectTaskFireTimes } = await import("@/lib/scheduler/upcoming-occurrences")
+    const from = new Date()
+    const runs: PluginUpcomingRun[] = []
+    for (const task of tasks) {
+      if (task.status !== "active") continue
+      for (const at of projectTaskFireTimes(task, count, from)) {
+        runs.push({ taskId: task.id, taskName: task.name, taskType: task.type, at })
+      }
     }
-  }
-  runs.sort((a, b) => a.at.getTime() - b.at.getTime() || a.taskId.localeCompare(b.taskId))
-  return runs.slice(0, count)
+    runs.sort((a, b) => a.at.getTime() - b.at.getTime() || a.taskId.localeCompare(b.taskId))
+    return runs.slice(0, count)
+  })
 }
 
 // =============================================================================
@@ -336,23 +403,29 @@ export async function getUserUpcomingRuns(
  */
 export async function createUserScheduledTask(
   pluginId: string,
-  input: CreateScheduledTaskInput
+  input: CreateScheduledTaskInput,
+  options?: { signal?: AbortSignal; target?: string }
 ): Promise<ScheduledTask | null> {
   if (!isRecord(input as unknown)) throw new Error("createTask needs an input object")
   const createdBy = resolveCreator(pluginId, input.createdBy)
-  const { assertTaskWriteAllowed } = await import("@/lib/scheduler/write-authority")
-  await assertTaskWriteAllowed({
+  const target = await writeTarget(options?.target)
+  await target.authorize({
     taskType: input.type,
     source: createdBy.kind as "plugin" | "agent",
     sessionId: createdBy.sessionId,
     pluginId,
   })
-  return (await store()).createTask({
-    ...input,
-    trigger: isRecord(input.trigger) ? reviveTriggerDates(input.trigger) : input.trigger,
-    ...(input.endAt !== undefined ? { endAt: reviveDate(input.endAt, "endAt") } : {}),
-    createdBy,
-  })
+  return target.dispatch(options?.signal, (state, beforeDispatch) =>
+    state.createTask(
+      {
+        ...input,
+        trigger: isRecord(input.trigger) ? reviveTriggerDates(input.trigger) : input.trigger,
+        ...(input.endAt !== undefined ? { endAt: reviveDate(input.endAt, "endAt") } : {}),
+        createdBy,
+      },
+      beforeDispatch
+    )
+  )
 }
 
 /**
@@ -365,18 +438,22 @@ export async function updateUserScheduledTask(
   input: UpdateScheduledTaskInput,
   options?: PluginSchedulerWriteOptions
 ): Promise<ScheduledTask | null> {
-  resolveActor(options?.actor)
   if (!isRecord(input as unknown)) throw new Error("updateTask needs an input object")
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return null
-  await assertMutationAllowed(pluginId, task.type, options)
-  return (await store()).updateTask(taskId, {
-    ...input,
-    ...(isRecord(input.trigger) ? { trigger: reviveTriggerDates(input.trigger) } : {}),
-    ...(input.endAt !== undefined && input.endAt !== null
-      ? { endAt: reviveDate(input.endAt, "endAt") }
-      : {}),
-  })
+  const target = await mutationTarget(pluginId, taskId, options)
+  if (!target) return null
+  return target.dispatch(options?.signal, (state) =>
+    state.updateTask(
+      taskId,
+      {
+        ...input,
+        ...(isRecord(input.trigger) ? { trigger: reviveTriggerDates(input.trigger) } : {}),
+        ...(input.endAt !== undefined && input.endAt !== null
+          ? { endAt: reviveDate(input.endAt, "endAt") }
+          : {}),
+      },
+      { ...taskActionTarget(target.task), source: target.actor }
+    )
+  )
 }
 
 /** Delete a task. False when no task with that id exists; throws when the policy refuses. */
@@ -385,11 +462,11 @@ export async function deleteUserScheduledTask(
   taskId: string,
   options?: PluginSchedulerWriteOptions
 ): Promise<boolean> {
-  resolveActor(options?.actor)
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return false
-  await assertMutationAllowed(pluginId, task.type, options)
-  return (await store()).deleteTask(taskId)
+  const target = await mutationTarget(pluginId, taskId, options)
+  if (!target) return false
+  return target.dispatch(options?.signal, (state, beforeDispatch) =>
+    state.deleteTask(taskId, beforeDispatch, taskActionTarget(target.task), "unattended")
+  )
 }
 
 /** Pause a task. False when it does not exist or could not be paused; throws when refused. */
@@ -398,11 +475,11 @@ export async function pauseUserScheduledTask(
   taskId: string,
   options?: PluginSchedulerWriteOptions
 ): Promise<boolean> {
-  resolveActor(options?.actor)
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return false
-  await assertMutationAllowed(pluginId, task.type, options)
-  return (await store()).pauseTask(taskId)
+  const target = await mutationTarget(pluginId, taskId, options)
+  if (!target) return false
+  return target.dispatch(options?.signal, (state) =>
+    state.pauseTask(taskId, taskActionTarget(target.task))
+  )
 }
 
 /** Resume a paused task. False when it does not exist or was not paused; throws when refused. */
@@ -411,11 +488,11 @@ export async function resumeUserScheduledTask(
   taskId: string,
   options?: PluginSchedulerWriteOptions
 ): Promise<boolean> {
-  resolveActor(options?.actor)
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return false
-  await assertMutationAllowed(pluginId, task.type, options)
-  return (await store()).resumeTask(taskId)
+  const target = await mutationTarget(pluginId, taskId, options)
+  if (!target) return false
+  return target.dispatch(options?.signal, (state) =>
+    state.resumeTask(taskId, taskActionTarget(target.task))
+  )
 }
 
 /**
@@ -430,14 +507,19 @@ export async function runUserScheduledTaskNow(
   options: PluginSchedulerRunOptions = {}
 ): Promise<TaskExecution | null> {
   const source = pluginExecutionContext(pluginId) ?? {}
-  resolveActor(options.actor)
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return null
-  await assertMutationAllowed(pluginId, task.type, options)
-  return runPersonalEgressOperation(source, async () =>
-    (await store()).runTaskNow(taskId, {
-      triggerSource: options.triggerSource ?? "run-now",
-    })
+  const target = await mutationTarget(pluginId, taskId, options)
+  if (!target) return null
+  return runPersonalEgressOperation(source, () =>
+    target.dispatch(options.signal, (state, beforeDispatch) =>
+      state.runTaskNow(
+        taskId,
+        {
+          triggerSource: options.triggerSource ?? "run-now",
+          target: taskOccurrenceTarget(target.task),
+        },
+        beforeDispatch
+      )
+    )
   )
 }
 
@@ -456,18 +538,26 @@ export async function cancelUserTaskExecution(
   options?: PluginSchedulerWriteOptions
 ): Promise<CancelExecutionOutcome> {
   resolveActor(options?.actor)
-  const execution = await getUserTaskExecution(executionId)
-  let taskId = execution?.taskId
-  if (!taskId && (await dataSource()).host === "local") {
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    taskId = getTaskScheduler().getQueuedStartTaskId(executionId)
-  }
-  if (!taskId) return { cancelled: false, reason: "not-found" }
+  if (typeof executionId !== "string" || !executionId)
+    return { cancelled: false, reason: "not-found" }
+  const target = await writeTarget(options?.target)
+  target.assertCurrent(options?.signal)
+  const execution = await target.source.getExecution(executionId)
+  target.assertCurrent(options?.signal)
   if (execution && execution.status !== "running" && execution.status !== "pending") {
     return { cancelled: false, reason: "already-settled", status: execution.status }
   }
-  const task = await getUserScheduledTask(taskId)
-  if (!task) return { cancelled: false, reason: "not-found" }
-  await assertMutationAllowed(pluginId, task.type, options)
-  return (await store()).cancelExecution(executionId)
+  let start: Pick<TaskExecution, "taskId" | "runRevision"> | undefined = execution ?? undefined
+  if (!start && target.source.host === "local") {
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    target.assertCurrent(options?.signal)
+    start = getTaskScheduler().getQueuedStartTarget(executionId)
+  }
+  if (!start) return { cancelled: false, reason: "not-found" }
+  const { taskId, runRevision } = start
+  if (!(await mutationTarget(pluginId, taskId, options, target)))
+    return { cancelled: false, reason: "not-found" }
+  return target.dispatch(options?.signal, (state) =>
+    state.cancelExecution(executionId, taskId, undefined, runRevision ?? null)
+  )
 }

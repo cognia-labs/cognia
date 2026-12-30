@@ -6,13 +6,15 @@
  * row at all, and the toasts and panel state around an uninstall.
  */
 
-import { useCallback } from "react"
+import { useCallback, useLayoutEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { isBuiltinPlugin } from "@/lib/plugin/origin/install-origin"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
 import {
   pluginPackageRoute,
@@ -34,9 +36,9 @@ export type PluginUninstallBlockReason = "builtin" | PluginPackageBlock
  * client asks its Host, so what stops it is that Host's connection or answer.
  */
 export function pluginUninstallBlockReason(
-  row: Pick<PluginRow, "source"> | null | undefined
+  row: (Pick<PluginRow, "source"> & Partial<Pick<PluginRow, "path">>) | null | undefined
 ): PluginUninstallBlockReason | null {
-  if (row?.source === "builtin") return "builtin"
+  if (isBuiltinPlugin(row)) return "builtin"
   if (!isMirroredPluginClient()) return null
   const route = pluginPackageRoute("uninstall")
   return route.kind === "blocked" ? route.reason : null
@@ -59,14 +61,24 @@ export function usePluginUninstall(): (
   const t = useTranslations("plugins.lifecycleFeedback")
   const describe = usePluginErrorMessage()
   const router = useRouter()
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   return useCallback(
     async (target, options = {}) => {
+      const owner = capturePluginRuntimeOwner()
+      const current = () => mounted.current && !owner.signal.aborted
       try {
+        if (!current()) return false
         await uninstallPluginForHost(target.pluginId, options)
       } catch (error) {
         // Called off while the Host waited for approval: nothing failed.
-        if (error instanceof PluginInstallCancelledError) return false
+        if (!current() || error instanceof PluginInstallCancelledError) return false
         toast.error(t("uninstallFailed", { name: target.name }), {
           description: describe(error),
           action: {
@@ -75,7 +87,10 @@ export function usePluginUninstall(): (
           },
         })
         return false
+      } finally {
+        owner.dispose()
       }
+      if (!current()) return true
       const panel = usePluginsStore.getState()
       if (panel.detailPluginId === target.pluginId) panel.closeDetail()
       if (panel.selection.has(target.pluginId)) panel.toggleSelection(target.pluginId)

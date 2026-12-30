@@ -13,6 +13,7 @@
 // theirs the same way. The one reader is `lib/chat/conversation-channel.ts`,
 // so neither the kernel nor another module imports a channel's code.
 
+import type { ScheduledDeliveryAttempt } from "@/lib/db/scheduled-delivery"
 import type { ImHostCapabilityId } from "@/lib/db/connector-types"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { OutboundAuthorization } from "@/lib/policy/action-review/plan-delivery"
@@ -256,8 +257,10 @@ export interface ConversationChannel {
    * Never throws; the outcome says what happened.
    */
   deliverNotification(input: {
+    schedulerDelivery?: ScheduledDeliveryAttempt
     record: NotificationRecord
     conversationKey: string
+    signal?: AbortSignal
   }): Promise<ConversationNotificationOutcome>
   /**
    * Whether a platform requester is the person this Host belongs to: the

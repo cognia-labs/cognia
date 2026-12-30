@@ -39,6 +39,7 @@ import type {
   PluginTool,
 } from "@cognia/plugin-contract/types/plugin/index"
 
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 import { resolveInvocationRoot } from "./invocation-root"
 import { __resetRegistryForTesting } from "@/lib/plugin/resilience/breaker-registry"
 import {
@@ -349,6 +350,84 @@ describe("invokePluginTool", () => {
     mockGetBootProfile.mockReturnValue("eager")
   })
 
+  it("declines a main renderer dispatch after its Host has been removed", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const account = await import("@/lib/plugin/security/account-runtime-gate")
+      account.activatePluginRuntimeAccount("acct_test")
+      mockGetBootProfile.mockReturnValue("main")
+      const runtime = await import("./invoke-plugin-tool")
+      const deps = makeDeps()
+      runtime.__setInvokePluginToolDepsForTesting(deps)
+      const lookup = jest.spyOn(deps, "getManager")
+      await expect(runtime.invokePluginTool("plug-a", "demo_tool", {})).rejects.toMatchObject({
+        code: "aborted",
+      })
+      expect(mockEnsureBootCapability).not.toHaveBeenCalled()
+      expect(lookup).not.toHaveBeenCalled()
+    })
+  })
+
+  it("waits for eager renderer startup before dispatching the first external tool", async () => {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: {} })
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const account = await import("@/lib/plugin/security/account-runtime-gate")
+        const route = await import("@/lib/runtime/runtime-target-context")
+        account.activatePluginRuntimeAccount("acct_first")
+        route.setActiveRuntimeTargetContext("acct_first", "host")
+        const runtime = await import("./invoke-plugin-tool")
+        const deps = makeDeps()
+        const lookup = jest.spyOn(deps, "getManager")
+        runtime.__setInvokePluginToolDepsForTesting(deps)
+        const startup = Promise.withResolvers<void>()
+        mockEnsureBootCapability.mockReturnValueOnce(startup.promise)
+        const request = runtime.invokePluginTool("plug-a", "demo_tool", {})
+        const before = mockEnsureBootCapability.mock.calls.slice()
+        const accessed = lookup.mock.calls.length
+        startup.resolve()
+        await expect(request).resolves.toMatchObject({ result: { ok: true } })
+        expect(before).toEqual([["plugin-runtime"]])
+        expect(accessed).toBe(0)
+      })
+    } finally {
+      mockEnsureBootCapability.mockReset().mockResolvedValue(undefined)
+      Reflect.deleteProperty(globalThis, "window")
+    }
+  })
+
+  it("allows a plugin to call an already bound tool during its own startup", async () => {
+    mockGetBootProfile.mockReturnValue("main")
+    __setInvokePluginToolDepsForTesting(makeDeps())
+    await expect(
+      invokePluginTool("plug-a", "demo_tool", {}, { callerPluginId: "plug-a" })
+    ).resolves.toMatchObject({ result: { ok: true } })
+    expect(mockEnsureBootCapability).not.toHaveBeenCalled()
+  })
+
+  it("revokes execution on a lock and unlock even if the route stays identical", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const account = await import("@/lib/plugin/security/account-runtime-gate")
+      const route = await import("@/lib/runtime/runtime-target-context")
+      account.activatePluginRuntimeAccount("acct_first")
+      route.setActiveRuntimeTargetContext("acct_first", "host")
+      const runtime = await import("./invoke-plugin-tool")
+      const entered = Promise.withResolvers<AbortSignal>()
+      const finish = Promise.withResolvers<string>()
+      const execute = jest.fn(async (_args, context) => {
+        entered.resolve(context.signal)
+        return finish.promise
+      })
+      runtime.__setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+      const attempt = runtime.invokePluginTool("plug-a", "demo_tool", {})
+      const owner = await entered.promise
+      account.blockPluginRuntimeAccount()
+      account.activatePluginRuntimeAccount("acct_first")
+      finish.resolve("stale")
+      await expect(attempt).rejects.toMatchObject({ code: "aborted" })
+      expect(owner.aborted).toBe(true)
+    })
+  })
+
   it("waits for the plugin runtime before executing in the main profile", async () => {
     mockGetBootProfile.mockReturnValue("main")
     __setInvokePluginToolDepsForTesting(makeDeps())
@@ -356,6 +435,110 @@ describe("invokePluginTool", () => {
     await invokePluginTool("plug-a", "demo_tool", {})
 
     expect(mockEnsureBootCapability).toHaveBeenCalledWith("plugin-runtime")
+  })
+
+  it.each(["caller", "host"])(
+    "releases a %s cancellation while shared startup is pending",
+    async (source) => {
+      const startup = Promise.withResolvers<void>()
+      mockGetBootProfile.mockReturnValue("main")
+      mockEnsureBootCapability.mockReturnValueOnce(startup.promise)
+      const deps = makeDeps()
+      const resolveManager = jest.spyOn(deps, "getManager")
+      __setInvokePluginToolDepsForTesting(deps)
+      const caller = new AbortController()
+      const attempt = invokePluginTool("plug-a", "demo_tool", {}, { signal: caller.signal })
+      const settled = expectInvocationError(attempt, "aborted").then(() => "aborted")
+      if (source === "caller") caller.abort()
+      else await runRuntimeTargetTransition(async () => {})
+      const beforeStartup = await Promise.race([
+        settled,
+        new Promise((resolve) => setTimeout(() => resolve("waiting"), 0)),
+      ])
+      startup.resolve()
+      await settled
+      expect(beforeStartup).toBe("aborted")
+      expect(resolveManager).not.toHaveBeenCalled()
+    }
+  )
+
+  it("preserves a confirmed write receipt after late caller cancellation", async () => {
+    const caller = new AbortController()
+    const receipt = { path: "report.pdf", bytes: 37 }
+    const execute = jest.fn(async () => {
+      caller.abort()
+      return receipt
+    })
+    __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+    await expect(
+      invokePluginTool("plug-a", "demo_tool", {}, { signal: caller.signal })
+    ).resolves.toMatchObject({ result: receipt })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not admit a tool while a target is being released", async () => {
+    const tool = makeTool()
+    const deps = makeDeps({ tools: [tool] })
+    __setInvokePluginToolDepsForTesting(deps)
+    await runRuntimeTargetTransition(async () => {
+      await expectInvocationError(invokePluginTool("plug-a", "demo_tool", {}), "aborted")
+    })
+    expect(tool.execute).not.toHaveBeenCalled()
+    expect(deps.toolUseRefreshes).toEqual([])
+  })
+
+  it("never loads the new manager for a call whose boot crossed a rebind", async () => {
+    mockGetBootProfile.mockReturnValue("main")
+    mockEnsureBootCapability.mockImplementationOnce(() =>
+      runRuntimeTargetTransition(async () => {})
+    )
+    const deps = makeDeps()
+    const resolve = jest.spyOn(deps, "getManager")
+    __setInvokePluginToolDepsForTesting(deps)
+    await expectInvocationError(invokePluginTool("plug-a", "demo_tool", {}), "aborted")
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it("withdraws pending consent when leaving a target even if the same Host comes back", async () => {
+    const tool = makeTool()
+    const deps = makeDeps({
+      plugins: { "plug-a": { status: "enabled", permissions: ["shell:execute"] } },
+      tools: [tool],
+      tiers: { "shell:execute": "confirm" },
+    })
+    const guard = deps.getGuard()
+    const consent = jest.spyOn(guard, "checkWithConsent").mockImplementation(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      return true
+    })
+    deps.getGuard = () => guard
+    __setInvokePluginToolDepsForTesting(deps)
+    await expectInvocationError(invokePluginTool("plug-a", "demo_tool", {}), "aborted")
+    expect(consent.mock.calls[0][3]).toMatchObject({
+      signal: expect.objectContaining({ aborted: true }),
+    })
+    expect(tool.execute).not.toHaveBeenCalled()
+  })
+
+  it("cancels a running tool at the beginning of a same-target rebind", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    const entered = Promise.withResolvers<AbortSignal>()
+    const finish = Promise.withResolvers<string>()
+    const execute = jest.fn(async (_args, context) => {
+      entered.resolve(context.signal)
+      return finish.promise
+    })
+    __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+    const attempt = invokePluginTool("plug-a", "demo_tool", {})
+    const signal = await entered.promise
+    let interrupted = false
+    await runRuntimeTargetTransition(async () => {
+      interrupted = signal.aborted
+    })
+    finish.resolve("stale")
+    await expectInvocationError(attempt, "aborted")
+    expect(interrupted).toBe(true)
+    expect(recordPluginTelemetry).not.toHaveBeenCalled()
   })
 
   it("executes the tool and returns the result with identity echo", async () => {

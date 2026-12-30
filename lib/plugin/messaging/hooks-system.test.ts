@@ -44,8 +44,12 @@ import type {
   PostChatReceiveResult,
 } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 
-jest.mock("@/lib/plugin/telemetry/recorder", () => ({ recordPluginTelemetry: jest.fn() }))
-import { recordPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
+jest.mock("@/lib/plugin/telemetry/recorder", () => ({
+  ...jest.requireActual("@/lib/plugin/telemetry/recorder"),
+  recordPluginTelemetry: jest.fn(),
+}))
+import { bumpAccountEpoch } from "@/lib/accounts/switch-barrier"
+import { recordPluginTelemetry, stopPluginTelemetry } from "@/lib/plugin/telemetry/recorder"
 
 // Mock the plugin store
 jest.mock("@/stores/plugin-runtime", () => ({
@@ -1946,6 +1950,143 @@ describe("PluginLifecycleHooks.dispatchOnCommand", () => {
     ])
   })
 
+  it("does not dispatch a retained palette command after its owner was disabled", async () => {
+    const owner = jest.fn(() => true)
+    const fallback = jest.fn(() => true)
+    seedPlugins({
+      plugins: {
+        owner: { status: "disabled", hooks: { onCommand: owner } },
+        fallback: { status: "enabled", hooks: { onCommand: fallback } },
+      },
+    })
+    try {
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", [], undefined, "owner")
+      ).resolves.toBeNull()
+      expect(owner).not.toHaveBeenCalled()
+      expect(fallback).not.toHaveBeenCalled()
+    } finally {
+      seedPlugins({ plugins: {} })
+    }
+  })
+
+  it("skips a handler disabled while the owner was considering a command", async () => {
+    const onCommand = jest.fn(() => true)
+    const fallback = { status: "enabled", hooks: { onCommand } }
+    seedPlugins({
+      plugins: {
+        owner: {
+          status: "enabled",
+          hooks: {
+            onCommand: async () => {
+              fallback.status = "disabled"
+              return false
+            },
+          },
+        },
+        fallback,
+      },
+    })
+    try {
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", [], undefined, "owner")
+      ).resolves.toBeNull()
+      expect(onCommand).not.toHaveBeenCalled()
+    } finally {
+      seedPlugins({ plugins: {} })
+    }
+  })
+
+  it("stops a pending fallback when lock leaves registrations alive under an install lease", async () => {
+    const fallback = jest.fn(() => true)
+    lifecycleHooks.registerHooks("fallback", { onCommand: fallback })
+    lifecycleHooks.registerHooks("owner", {
+      onCommand: async () => {
+        bumpAccountEpoch()
+        await stopPluginTelemetry()
+        return false
+      },
+    })
+    await expect(
+      lifecycleHooks.dispatchOnCommand("run", [], undefined, "owner")
+    ).resolves.toBeNull()
+    expect(fallback).not.toHaveBeenCalled()
+  })
+
+  it.each(["account", "reinstall"])(
+    "never forwards a deferred decline to a replacement handler (%s)",
+    async (change) => {
+      jest.mocked(recordPluginTelemetry).mockClear()
+      let finish!: () => void
+      let enter!: () => void
+      const waiting = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const started = new Promise<void>((resolve) => {
+        enter = resolve
+      })
+      const oldHandler = jest.fn(() => true)
+      const newHandler = jest.fn(() => true)
+      lifecycleHooks.registerHooks("fallback", { onCommand: oldHandler })
+      lifecycleHooks.registerHooks("owner", {
+        onCommand: async () => {
+          enter()
+          await waiting
+          return false
+        },
+      })
+      const request = lifecycleHooks.dispatchOnCommand("run", ["old"], undefined, "owner")
+      await started
+      lifecycleHooks.unregisterHooks("fallback")
+      if (change === "account") {
+        lifecycleHooks.unregisterHooks("owner")
+        await stopPluginTelemetry()
+        lifecycleHooks.registerHooks("owner", { onCommand: () => false })
+      }
+      lifecycleHooks.registerHooks("fallback", { onCommand: newHandler })
+      finish()
+      await expect(request).resolves.toBeNull()
+      expect(oldHandler).not.toHaveBeenCalled()
+      expect(newHandler).not.toHaveBeenCalled()
+      expect(recordPluginTelemetry).not.toHaveBeenCalled()
+
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", ["new"], undefined, "owner")
+      ).resolves.toEqual({ handled: true })
+      expect(newHandler).toHaveBeenCalledTimes(1)
+      expect(recordPluginTelemetry).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("keeps late manifest commands out of the next telemetry session", async () => {
+    jest.mocked(recordPluginTelemetry).mockClear()
+    let finish!: () => void
+    let enter!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    lifecycleHooks.registerHooks("owner", {
+      onCommand: async () => {
+        enter()
+        await waiting
+        return true
+      },
+    })
+    const first = lifecycleHooks.invokePluginCommand("owner", "first", [])
+    await started
+    lifecycleHooks.unregisterHooks("owner")
+    await stopPluginTelemetry()
+    lifecycleHooks.registerHooks("owner", { onCommand: () => true })
+    finish()
+    await expect(first).resolves.toEqual({ handled: true })
+    expect(recordPluginTelemetry).not.toHaveBeenCalled()
+    await lifecycleHooks.invokePluginCommand("owner", "second", [])
+    expect(recordPluginTelemetry).toHaveBeenCalledWith(expect.objectContaining({ name: "second" }))
+  })
+
   it("does not report a cancelled command to telemetry", async () => {
     jest.mocked(recordPluginTelemetry).mockClear()
     const controller = new AbortController()
@@ -2024,6 +2165,24 @@ describe("PluginLifecycleHooks.dispatchOnCommand", () => {
   describe("owner first", () => {
     beforeEach(() => __resetSlashCommandsForTesting())
     afterEach(() => __resetSlashCommandsForTesting())
+
+    it("routes identical manifest command names to the selected owner and propagates its failure", async () => {
+      const other = jest.fn(() => ({ handled: true, message: "other" }))
+      const action = jest.fn(async () => ({ handled: true, message: "selected" }))
+      lifecycleHooks.registerHooks("other", { onCommand: other })
+      lifecycleHooks.registerHooks("selected", { onCommand: action })
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", [], undefined, "not-registered")
+      ).resolves.toBeNull()
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", [], undefined, "selected")
+      ).resolves.toMatchObject({ message: "selected" })
+      action.mockRejectedValueOnce(new Error("save failed"))
+      await expect(
+        lifecycleHooks.dispatchOnCommand("run", [], undefined, "selected")
+      ).rejects.toThrow("save failed")
+      expect(other).not.toHaveBeenCalled()
+    })
 
     it("asks the plugin named by a namespaced id before anyone else", async () => {
       const greedy = jest.fn(() => ({ handled: true, message: "stolen" }))

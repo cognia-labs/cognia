@@ -272,6 +272,46 @@ describe("legacy-cutover (zero-reopen lazy migration from CogniaDB)", () => {
     }
   })
 
+  it("checks the original scope after opening the database and before clearing a native store", async () => {
+    const mainDb = new Dexie(uniqueMainDb("scope"))
+    mainDb.version(1).stores({ "switch:items": "&id" })
+    await mainDb.open()
+    await mainDb.table("switch:items").put({ id: "saved" })
+    mainDb.close()
+    let active = true
+    try {
+      const pending = clearLegacyPluginDataInMainDb(mainDb, "switch", () => {
+        if (!active) throw new Error("scope changed")
+      })
+      active = false
+      await expect(pending).rejects.toThrow("scope changed")
+      expect(await mainDb.table("switch:items").count()).toBe(1)
+    } finally {
+      await mainDb.delete()
+    }
+  })
+
+  it("rolls back a native legacy clear queued behind another transaction after a target switch", async () => {
+    const mainDb = new Dexie(uniqueMainDb("queued"))
+    mainDb.version(1).stores({ "switch:items": "&id" })
+    await mainDb.open()
+    await mainDb.table("switch:items").put({ id: "saved" })
+    let active = true
+    try {
+      const prior = mainDb.backendDB().transaction("switch:items", "readwrite")
+      prior.objectStore("switch:items").count().onsuccess = () => {
+        active = false
+      }
+      const pending = clearLegacyPluginDataInMainDb(mainDb, "switch", () => {
+        if (!active) throw new Error("scope changed")
+      })
+      await expect(pending).rejects.toThrow("scope changed")
+      expect(await mainDb.table("switch:items").count()).toBe(1)
+    } finally {
+      await mainDb.delete()
+    }
+  })
+
   it("clears untouched legacy stores and snapshots in mainDb without reopening mainDb", async () => {
     const mainName = `clear-legacy-${Math.random().toString(36).slice(2)}`
     const pluginId = "sre-agent"

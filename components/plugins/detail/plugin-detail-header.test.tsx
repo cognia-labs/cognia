@@ -151,6 +151,18 @@ describe("PluginDetailHeader", () => {
     )
   })
 
+  it("offers a single action to stop an automatic activation", () => {
+    const plugin = makePlugin({
+      enabled: false,
+      lifecycle: { intent: "auto", actual: "active", updatedAt: 1, revision: 1 },
+    })
+    render(<PluginDetailHeader plugin={plugin} />)
+    const control = screen.getByTestId("plugin-detail-enable-toggle")
+    expect(control).toBeChecked()
+    fireEvent.click(control)
+    expect(setPluginEnabledForHostMock).toHaveBeenCalledWith(plugin.id, false)
+  })
+
   it("flipping the enable toggle routes through the plugin manager, not a bare Dexie write", () => {
     // The toggle used to call `setPluginEnabled` directly, which flipped the
     // stored flag without ever running activate() — the plugin read as enabled

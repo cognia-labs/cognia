@@ -51,8 +51,13 @@ let browserEvaluationSequence = 0
 export async function evaluatePluginBundleAsync(
   code: string,
   originalPath: string,
-  { timeoutMs = 15_000, loadChunk }: { timeoutMs?: number; loadChunk?: PluginChunkLoader } = {}
+  {
+    timeoutMs = 15_000,
+    loadChunk,
+    signal,
+  }: { timeoutMs?: number; loadChunk?: PluginChunkLoader; signal?: AbortSignal } = {}
 ): Promise<Record<string, unknown>> {
+  signal?.throwIfAborted()
   assertNoHostPrivateImports(code, originalPath)
   if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
     return evaluatePluginBundle(code, originalPath, loadChunk)
@@ -72,13 +77,15 @@ export async function evaluatePluginBundleAsync(
       script.onerror = null
       script.remove()
       window.removeEventListener("error", onError)
+      signal?.removeEventListener("abort", onAbort)
       if (url) URL.revokeObjectURL(url)
     }
     const finish = (error?: unknown) => {
       if (settled) return
       settled = true
       cleanup()
-      if (error !== undefined) {
+      if (signal?.aborted) reject(signal.reason)
+      else if (error !== undefined) {
         reject(
           new PluginEvaluationError(
             `Failed to evaluate plugin code from ${originalPath}: ${error}`,
@@ -87,6 +94,7 @@ export async function evaluatePluginBundleAsync(
         )
       } else resolve(pluginModule.exports)
     }
+    const onAbort = () => finish()
     const onError = (event: ErrorEvent) => {
       if (url && event.filename === url) {
         event.preventDefault()
@@ -113,6 +121,7 @@ export async function evaluatePluginBundleAsync(
         if (!settled) finish(new Error("Plugin script loaded without completing evaluation"))
       }
       window.addEventListener("error", onError)
+      signal?.addEventListener("abort", onAbort, { once: true })
       timer = setTimeout(
         () => finish(new Error(`Plugin script evaluation timed out after ${timeoutMs}ms`)),
         timeoutMs

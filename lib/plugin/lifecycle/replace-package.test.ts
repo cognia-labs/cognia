@@ -78,6 +78,12 @@ describe("replacePluginPackage", () => {
         register: () => register(o)("demo"),
         reason: "test",
       })
+      if (before === "enabled" || before === "suspended") {
+        expect(o.disablePlugin).toHaveBeenCalledWith("demo", "test", { temporary: true })
+      }
+      if (before !== "installed") {
+        expect(o.unloadPlugin).toHaveBeenCalledWith("demo", { temporary: true })
+      }
       expect(o.status.demo).toBe(after)
       expect(outcome.result).toBe("v2")
     }

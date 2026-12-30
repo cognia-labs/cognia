@@ -61,6 +61,7 @@ export function PiCatalogList({
   onApplyPreset,
 }: PiCatalogListProps) {
   const t = useTranslations("plugins.agentPackages")
+  const busy = applyingPreset !== null || busySpec !== null
   const [query, setQuery] = useState("")
   const [customSpec, setCustomSpec] = useState("")
 
@@ -101,7 +102,7 @@ export function PiCatalogList({
                   type="button"
                   size="sm"
                   variant={complete ? "ghost" : "outline"}
-                  disabled={complete || applyingPreset !== null}
+                  disabled={complete || busy}
                   onClick={() => onApplyPreset(preset, missing)}
                   data-testid={`pi-preset-apply-${preset}`}
                 >
@@ -150,7 +151,7 @@ export function PiCatalogList({
               type="button"
               size="sm"
               variant="outline"
-              disabled={customSpec.trim() === "" || busySpec !== null}
+              disabled={customSpec.trim() === "" || busy}
               onClick={() => {
                 onInstall(customSpec.trim())
                 setCustomSpec("")
@@ -238,7 +239,7 @@ export function PiCatalogList({
                     type="button"
                     size="sm"
                     variant={installed ? "ghost" : "outline"}
-                    disabled={installed || busySpec !== null}
+                    disabled={installed || busy}
                     onClick={() => onInstall(entry.spec)}
                     data-testid={`pi-catalog-install-${entry.id}`}
                   >

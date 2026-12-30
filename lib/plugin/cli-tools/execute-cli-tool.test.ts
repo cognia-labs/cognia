@@ -24,6 +24,8 @@ function makeDeps(overrides: Partial<CliToolDeps> = {}) {
   const invocations: Array<Record<string, unknown>> = []
   const permissionReasons: string[] = []
   const deps: CliToolDeps = {
+    isDatabaseActive: () => true,
+    canDispatch: () => true,
     checkPermission: jest.fn(async (_pluginId: string, reason: string) => {
       permissionReasons.push(reason)
       return true
@@ -211,6 +213,57 @@ describe("executeCliTool", () => {
     expect(invocations).toHaveLength(0)
   })
 
+  it("drops a receipt if the activation ends during audit", async () => {
+    const activation = new AbortController()
+    const { deps } = makeDeps({ appendAudit: async () => activation.abort() })
+    __setCliToolDepsForTesting(deps)
+    await expect(
+      executeCliTool(
+        "p",
+        { ...TOOL, access: "write" },
+        { pattern: "archived" },
+        { ...CTX, activationSignal: activation.signal }
+      )
+    ).rejects.toMatchObject({ code: "execution-failed" })
+  })
+
+  it.each([
+    { access: "read" as const, exitCode: 0 },
+    { access: "write" as const, exitCode: 2 },
+  ])(
+    "cancels $access with exit $exitCode without a write receipt",
+    async ({ access, exitCode }) => {
+      const caller = new AbortController()
+      const { deps } = makeDeps({
+        invokeExec: async () => {
+          caller.abort()
+          return { stdout: "late", stderr: "", exitCode, timedOut: false, truncated: false }
+        },
+      })
+      __setCliToolDepsForTesting(deps)
+      await expect(
+        executeCliTool(
+          "p",
+          { ...TOOL, access },
+          { pattern: "x" },
+          { ...CTX, signal: caller.signal }
+        )
+      ).rejects.toMatchObject({ code: "execution-failed" })
+    }
+  )
+
+  it("stops before workspace resolution, permission or binary detection on a cancelled call", async () => {
+    const { deps } = makeDeps({ getWorkspaceRoot: jest.fn(async () => "C:/work/repo") })
+    __setCliToolDepsForTesting(deps)
+    await expect(
+      executeCliTool("p", TOOL, { pattern: "x" }, { ...CTX, signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ code: "execution-failed" })
+    expect(deps.getWorkspaceRoot).not.toHaveBeenCalled()
+    expect(deps.checkPermission).not.toHaveBeenCalled()
+    expect(deps.detect).not.toHaveBeenCalled()
+    expect(deps.invokeExec).not.toHaveBeenCalled()
+  })
+
   it("does not spawn when the call was cancelled while the prompt was open", async () => {
     const controller = new AbortController()
     const { deps, invocations, audits } = makeDeps({
@@ -223,6 +276,7 @@ describe("executeCliTool", () => {
     await expect(
       executeCliTool("p", TOOL, { pattern: "x" }, { ...CTX, signal: controller.signal })
     ).rejects.toMatchObject({ code: "execution-failed" })
+    expect(deps.detect).not.toHaveBeenCalled()
     expect(invocations).toHaveLength(0)
     expect(audits).toHaveLength(0)
   })
@@ -402,6 +456,76 @@ describe("executeCliTool", () => {
     const result = await executeCliTool("p", TOOL, { pattern: "x" }, CTX)
     expect(result.output).toEqual([])
     expect(result.exitCode).toBe(1)
+  })
+
+  it.each([0, null])(
+    "returns only complete lines when capture stops at the byte budget (exit %s)",
+    async (exitCode) => {
+      const event = JSON.stringify({ type: "match", data: "x".repeat(70_000) })
+      const { deps } = makeDeps({
+        invokeExec: jest.fn(async () => ({
+          stdout: event + '\n{"type":"ma',
+          stderr: "",
+          exitCode,
+          timedOut: false,
+          truncated: true,
+          stdoutTruncated: true,
+          stoppedForOutputLimit: exitCode === null,
+        })),
+      })
+      __setCliToolDepsForTesting(deps)
+      const result = await executeCliTool(
+        "p",
+        { ...TOOL, access: "read", maxOutputBytes: 500_000 },
+        { pattern: "x" },
+        CTX
+      )
+      expect(result).toMatchObject({ truncated: true, exitCode })
+      expect(result.output).toHaveLength(1)
+      expect((result.output as string[])[0]).toBe(event)
+    }
+  )
+
+  it("retains unterminated complete stdout if only stderr was truncated", async () => {
+    const { deps } = makeDeps({
+      invokeExec: jest.fn(async () => ({
+        stdout: "complete",
+        stderr: "...",
+        exitCode: 0,
+        timedOut: false,
+        truncated: true,
+        stdoutTruncated: false,
+      })),
+    })
+    __setCliToolDepsForTesting(deps)
+    const result = await executeCliTool("p", TOOL, { pattern: "x" }, CTX)
+    expect(result.output).toEqual(["complete"])
+  })
+
+  it.each([
+    ["write", "lines"],
+    ["read", "json"],
+  ])("reports an explicit budget failure for %s %s", async (access, outputParse) => {
+    const { deps } = makeDeps({
+      invokeExec: jest.fn(async () => ({
+        stdout: '{"type":"ma',
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        truncated: true,
+        stdoutTruncated: true,
+        stoppedForOutputLimit: true,
+      })),
+    })
+    __setCliToolDepsForTesting(deps)
+    await expect(
+      executeCliTool(
+        "p",
+        { ...TOOL, access, outputParse } as PluginCliToolDef,
+        { pattern: "x" },
+        CTX
+      )
+    ).rejects.toMatchObject({ code: "output-limit" })
   })
 
   it("maps timeouts and spawn failures; failures still audit", async () => {

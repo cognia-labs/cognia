@@ -7,7 +7,7 @@
 // dialog through `onOpenChange(false)`), so a hand-rolled dialog mock would
 // pass while the real one double-advanced.
 
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 jest.mock("@/hooks/plugins/use-plugin-uninstall", () => ({
@@ -16,6 +16,7 @@ jest.mock("@/hooks/plugins/use-plugin-uninstall", () => ({
 
 import { usePluginUninstall } from "@/hooks/plugins/use-plugin-uninstall"
 import { usePluginsStore } from "@/stores/plugins"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 import { PluginDeleteDialogHost } from "./plugin-delete-dialog-host"
 import {
@@ -40,6 +41,65 @@ function queue(...ids: string[]) {
 }
 
 describe("PluginDeleteDialogHost", () => {
+  it("leaves a fresh confirmation alone when the caller resubmits the same target object", async () => {
+    const user = userEvent.setup()
+    const pending = Promise.withResolvers<boolean>()
+    uninstallMock.mockReturnValueOnce(pending.promise)
+    const target = { pluginId: "p1", name: "Plugin p1" }
+    const panel = usePluginsStore.getState()
+    panel.setDeleteTarget(target)
+    render(<PluginDeleteDialogHost />)
+    await user.click(screen.getByRole("button", { name: "Uninstall" }))
+    expect(uninstallMock).toHaveBeenCalledTimes(1)
+    act(() => panel.setDeleteTarget(target))
+    await act(async () => pending.resolve(true))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Plugin p1")
+    expect(screen.getByRole("button", { name: "Uninstall" })).toBeEnabled()
+  })
+
+  it("dismisses the old confirmation and its remaining queue when switching Hosts", async () => {
+    queue("p1", "p2")
+    render(<PluginDeleteDialogHost />)
+    expect(screen.getByRole("alertdialog")).toBeVisible()
+    await act(async () => runRuntimeTargetTransition(async () => {}))
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(usePluginsStore.getState().deleteQueue).toEqual([])
+    expect(uninstallMock).not.toHaveBeenCalled()
+  })
+
+  it("does not carry the purge choice or advance a replacement queue with the same id", async () => {
+    const user = userEvent.setup()
+    const pending = Promise.withResolvers<boolean>()
+    uninstallMock.mockReturnValueOnce(pending.promise)
+    queue("p1", "p2")
+    render(<PluginDeleteDialogHost />)
+    await user.click(screen.getByRole("checkbox"))
+    await user.click(screen.getByRole("button", { name: "Uninstall" }))
+    expect(uninstallMock).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      queue("p1", "p3")
+    })
+    expect(screen.getByRole("checkbox")).not.toBeChecked()
+    await act(async () => pending.resolve(true))
+    expect(usePluginsStore.getState().deleteTarget?.pluginId).toEqual("p1")
+    expect(usePluginsStore.getState().deleteQueue.map((t) => t.pluginId)).toEqual(["p3"])
+  })
+
+  it("does not advance any remaining confirmations after the dialog Host unmounts", async () => {
+    const user = userEvent.setup()
+    const pending = Promise.withResolvers<boolean>()
+    uninstallMock.mockReturnValueOnce(pending.promise)
+    queue("p1", "p2")
+    const view = render(<PluginDeleteDialogHost />)
+    await user.click(screen.getByRole("button", { name: "Uninstall" }))
+    expect(uninstallMock).toHaveBeenCalledTimes(1)
+    view.unmount()
+    await act(async () => pending.resolve(true))
+    expect(usePluginsStore.getState().deleteTarget).toBeNull()
+    expect(usePluginsStore.getState().deleteQueue).toEqual([])
+  })
+
   it("uses provider copy for a disabled imperative provider with persisted ownership", () => {
     let owners: string | null = null
     setAuthProviderOwnershipStore({

@@ -2,6 +2,7 @@
 
 import {
   clearPluginApiAuditEvents,
+  getRecentPluginApiAuditEvents,
   recordPluginApiAudit,
 } from "@/lib/plugin/contracts/interface-catalog"
 import type { PluginTelemetryDelta } from "@/lib/db/plugin-telemetry"
@@ -303,6 +304,62 @@ describe("apiAuditToTelemetry", () => {
 })
 
 describe("singleton lifecycle", () => {
+  it("joins the account flush before the cipher is locked", async () => {
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    startPluginTelemetry()
+    recordPluginTelemetry({
+      pluginId: "before-lock",
+      channel: "tool",
+      name: "tool",
+      ok: true,
+      durationMs: 1,
+    })
+    await flushPendingAccountWrites()
+    expect(mergePluginTelemetryDeltas).toHaveBeenCalledTimes(1)
+    expect(getPluginTelemetryRecorder().pendingAll()).toEqual([])
+    await stopPluginTelemetry()
+    expect(flushPendingAccountWrites()).toBeUndefined()
+  })
+
+  it("retires failed rollups without retrying in the next account", async () => {
+    startPluginTelemetry()
+    const first = getPluginTelemetryRecorder()
+    first.record({ pluginId: "old", channel: "tool", name: "run", durationMs: 1, ok: true })
+    jest.mocked(mergePluginTelemetryDeltas).mockRejectedValueOnce(new Error("storage full"))
+    await stopPluginTelemetry()
+    startPluginTelemetry()
+    const second = getPluginTelemetryRecorder()
+    expect(second).not.toBe(first)
+    first.record({ pluginId: "late", channel: "tool", name: "run", durationMs: 1, ok: true })
+    expect(first.pendingAll()).toEqual([])
+    expect(second.pendingAll()).toEqual([])
+    second.record({ pluginId: "new", channel: "tool", name: "run", durationMs: 2, ok: true })
+    await jest.advanceTimersByTimeAsync(TELEMETRY_FLUSH_DELAY_MS * 2)
+    expect(mergePluginTelemetryDeltas).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(mergePluginTelemetryDeltas).mock.calls[1][0]).toEqual([
+      expect.objectContaining({ pluginId: "new" }),
+    ])
+  })
+
+  it("awaits the startup prune before handing the database to the next target", async () => {
+    let release!: (rows: number) => void
+    jest.mocked(prunePluginTelemetry).mockReturnValueOnce(
+      new Promise<number>((resolve) => {
+        release = resolve
+      })
+    )
+    startPluginTelemetry()
+    await jest.advanceTimersByTimeAsync(TELEMETRY_FLUSH_DELAY_MS)
+    expect(prunePluginTelemetry).toHaveBeenCalledTimes(1)
+    const stopped = jest.fn()
+    const closing = stopPluginTelemetry().then(stopped)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(stopped).not.toHaveBeenCalled()
+    release(0)
+    await closing
+    expect(stopped).toHaveBeenCalledTimes(1)
+  })
+
   it("collects API audit events once started, flushes on page hide, and stops", async () => {
     startPluginTelemetry()
     expect(startPluginTelemetry()).toBe(startPluginTelemetry())
@@ -333,6 +390,7 @@ describe("singleton lifecycle", () => {
     recordPluginTelemetry({ pluginId: "p", channel: "tool", name: "run", durationMs: 1, ok: true })
     await stopPluginTelemetry()
     expect(mergePluginTelemetryDeltas).toHaveBeenCalledTimes(3)
+    expect(getRecentPluginApiAuditEvents()).toEqual([])
     recordPluginApiAudit({
       pluginId: "p",
       methodId: "storage.get",

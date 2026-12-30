@@ -1,4 +1,5 @@
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
+import { getPluginTelemetryGeneration } from "@/lib/plugin/telemetry/recorder"
 import { detectPlatform, isCliHost } from "@/lib/platform/detect"
 import {
   evaluatePluginApiCall,
@@ -167,6 +168,7 @@ export function withGovernedPluginContext<T extends object>(
   context: T,
   options: GovernedPluginContextOptions
 ): T {
+  const generation = getPluginTelemetryGeneration()
   const nested = new WeakMap<object, object>()
 
   const wrap = <TValue extends object>(value: TValue, path: string): TValue =>
@@ -206,7 +208,7 @@ export function withGovernedPluginContext<T extends object>(
           })
           let finished = false
           const finish = (outcome: "allowed" | "denied" | "error", errorCode?: string) => {
-            if (finished) return
+            if (finished || generation !== getPluginTelemetryGeneration()) return
             finished = true
             const finishedAt = globalThis.performance?.now() ?? Date.now()
             recordPluginApiAudit({

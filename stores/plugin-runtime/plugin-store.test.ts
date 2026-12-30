@@ -324,6 +324,57 @@ describe("independent plugin identity", () => {
   } as import("@cognia/plugin-contract/types/plugin/index").PluginManifest
   beforeEach(() => usePluginStore.getState().reset())
 
+  it("reports a rejected observer and keeps delivering the activation", async () => {
+    const { loggers } = await import("@cognia/logging")
+    const log = jest.spyOn(loggers.plugin, "error").mockImplementation(() => {})
+    const failure = new Error("delayed observation")
+    const rejected = Promise.reject(failure)
+    const store = usePluginStore.getState()
+    const next = jest.fn()
+    const remove = store.addEventListener("plugin:enabled", () => rejected)
+    const removeNext = store.addEventListener("*", next)
+    try {
+      const event = { type: "plugin:enabled", pluginId: manifest.id } as const
+      store.emitEvent(event)
+      expect(next).toHaveBeenCalledWith(event)
+      await expect(rejected).rejects.toBe(failure)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("plugin:enabled"), failure)
+    } finally {
+      remove()
+      removeNext()
+      log.mockRestore()
+    }
+  })
+
+  it("keeps the last good version when activation fails in the same millisecond", () => {
+    const store = usePluginStore.getState()
+    store.discoverPlugin(manifest, "builtin", "builtin://independent-demo")
+    const at = "2026-12-28T01:02:03.000Z"
+    const good = {
+      pluginId: manifest.id,
+      source: "builtin",
+      status: "loaded",
+      verificationStage: "activation",
+      lastVerifiedAction: "load",
+      lastVerifiedAt: at,
+      lastSuccessfulAt: at,
+      resolvedVersion: "1.0.0",
+      diagnostics: [],
+    } as const
+    store.setPluginVerificationSnapshot(manifest.id, { ...good, diagnostics: [] })
+    store.setPluginVerificationSnapshot(manifest.id, {
+      ...good,
+      diagnostics: [],
+      status: "error",
+      lastVerifiedAction: "enable",
+      lastFailureAt: at,
+      resolvedVersion: "2.0.0",
+    })
+    const current = usePluginStore.getState().plugins[manifest.id]
+    expect(current.lastKnownGoodVerification).toEqual(good)
+    expect(current.verificationSnapshot?.lastFailureAt).toBe(at)
+  })
+
   it("keeps an independently installed version when the bundled fallback is rediscovered", () => {
     const store = usePluginStore.getState()
     store.discoverPlugin({ ...manifest, version: "2.0.0" }, "local", "/plugins/independent-demo")

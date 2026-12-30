@@ -27,6 +27,8 @@ export class CircuitOpenError extends Error {
 }
 
 export interface RunResilientOptions {
+  /** Pause before dispatch or failure accounting without spending an attempt's timeout. */
+  waitUntilActive?: (signal?: AbortSignal) => Promise<void> | undefined
   /** Per-attempt wall-clock budget (ms). */
   timeoutMs: number
   /** Extra attempts after the first. Ignored (forced 0) when `retryable` is false. */
@@ -57,7 +59,7 @@ export interface RunResilientOptions {
 
 function makeAbortError(signal?: AbortSignal): Error {
   const reason = signal?.reason
-  if (reason instanceof Error) return reason
+  if (reason instanceof Error || reason instanceof DOMException) return reason
   return new DOMException("The operation was aborted.", "AbortError")
 }
 
@@ -98,15 +100,15 @@ export async function runResilient<T>(
 ): Promise<T> {
   if (opts.signal?.aborted) throw makeAbortError(opts.signal)
 
-  // Checked once, before any attempt — an open breaker rejects fast.
-  if (!opts.breaker.canPass()) throw new CircuitOpenError(opts.label)
-
   const sleep = opts.sleep ?? defaultSleep
   const extraRetries = opts.retryable ? Math.max(0, opts.maxRetries) : 0
 
   let lastError: unknown
   for (let attempt = 0; attempt <= extraRetries; attempt++) {
+    const pending = opts.waitUntilActive?.(opts.signal)
+    if (pending) await pending
     if (opts.signal?.aborted) throw makeAbortError(opts.signal)
+    if (attempt === 0 && !opts.breaker.canPass()) throw new CircuitOpenError(opts.label)
     opts.onAttempt?.(attempt + 1)
 
     const attemptSignal = buildAttemptSignal(opts.signal, opts.timeoutMs)
@@ -120,6 +122,11 @@ export async function runResilient<T>(
       opts.breaker.recordSuccess()
       return result
     } catch (err) {
+      const pending = opts.waitUntilActive?.(opts.signal)
+      if (pending) {
+        await pending
+        if (opts.signal?.aborted) throw makeAbortError(opts.signal)
+      }
       lastError = err
       let kind = classifyResilienceError(err)
       // A timeout-driven abort (our own signal) surfaces as AbortError but is

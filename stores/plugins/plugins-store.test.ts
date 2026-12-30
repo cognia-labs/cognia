@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, renderHook } from "@testing-library/react"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 import {
   usePluginsStore,
   DEFAULT_PLUGIN_FILTERS,
@@ -10,6 +11,44 @@ import {
   type ConflictSummary,
 } from "./plugins-store"
 import * as barrel from "./"
+
+it("cannot keep or create pending plugin actions while the target is moving", async () => {
+  const panel = usePluginsStore.getState()
+  const target = { pluginId: "first", name: "First" }
+  panel.setSelectionMode(true)
+  panel.selectAll(["first"])
+  panel.enqueueDeleteTargets([target, { pluginId: "second", name: "Second" }])
+  panel.openUpdateDialog("first")
+  await runRuntimeTargetTransition(async () => {
+    panel.setSelectionMode(true)
+    panel.toggleSelection("second")
+    panel.selectAll(["second"])
+    panel.enqueueDeleteTargets([target])
+    panel.setDeleteTarget(target)
+    panel.openUpdateDialog("first")
+    expect(usePluginsStore.getState()).toMatchObject({
+      selectionMode: false,
+      selection: new Set(),
+      deleteTarget: null,
+      deleteQueue: [],
+      updateDialog: null,
+    })
+  })
+  panel.selectAll(["second"])
+  expect([...usePluginsStore.getState().selection]).toEqual(["second"])
+  panel.clearSelection()
+})
+
+it("replaces the remaining batch when a single confirmation takes its place", () => {
+  const panel = usePluginsStore.getState()
+  panel.enqueueDeleteTargets([
+    { pluginId: "first", name: "First" },
+    { pluginId: "second", name: "Second" },
+  ])
+  panel.setDeleteTarget({ pluginId: "third", name: "Third" })
+  expect(usePluginsStore.getState().deleteQueue).toEqual([])
+  panel.setDeleteTarget(null)
+})
 
 it("barrel re-exports usePluginsStore", () => {
   expect(barrel.usePluginsStore).toBe(usePluginsStore)
@@ -60,6 +99,7 @@ const RESET = {
   filters: DEFAULT_PLUGIN_FILTERS,
   selection: new Set<string>(),
   detailPluginId: null,
+  detailOpen: false,
   filterSheetOpen: false,
   importStaging: null,
   deleteTarget: null,
@@ -122,6 +162,23 @@ describe("usePluginsStore", () => {
       act(() => result.current.setActiveSection("discover"))
       expect(result.current.activeSection).toBe("discover")
       expect(result.current.filters).toEqual(DEFAULT_PLUGIN_FILTERS)
+    })
+
+    it("retains the selection without reopening its overlay after changing sections", () => {
+      const { result } = renderHook(() => usePluginsStore())
+      act(() => result.current.openConfigure("plugin_a"))
+      expect(result.current.detailOpen).toBe(true)
+      act(() => result.current.setActiveSection("discover"))
+      expect(result.current).toMatchObject({
+        activeSection: "discover",
+        detailOpen: false,
+        detailPluginId: "plugin_a",
+        detailSubTab: "configure",
+      })
+      act(() => result.current.setActiveSection("library"))
+      expect(result.current.detailOpen).toBe(false)
+      act(() => result.current.openDetail("plugin_a"))
+      expect(result.current.detailOpen).toBe(true)
     })
 
     it("setGovernanceView switches across the four aggregate views", () => {
@@ -507,6 +564,8 @@ describe("usePluginsStore", () => {
         act(() => {
           usePluginsStore.getState().setQuery("git")
           usePluginsStore.getState().toggleSelection("p1")
+          usePluginsStore.getState().setDeleteTarget({ pluginId: "p1", name: "Plugin" })
+          usePluginsStore.getState().openUpdateDialog("p1")
           usePluginsStore.getState().openDetail("p1")
         })
         const afterOpen = usePluginsStore.getState()

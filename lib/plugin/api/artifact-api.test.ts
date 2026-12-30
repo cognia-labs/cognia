@@ -634,7 +634,7 @@ describe("Artifact API", () => {
     it("should open an artifact and reveal the artifact panel", () => {
       mockArtifacts["artifact-to-open"] = {
         id: "artifact-to-open",
-        sessionId: "session-1",
+        sessionId: "s1",
         title: "Open Me",
         content: "artifact content",
         type: "code",

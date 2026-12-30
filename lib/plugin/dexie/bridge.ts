@@ -413,16 +413,18 @@ export async function clearPluginTables(
   const confirmedName = resolveDb(dbSource).name
   // Sync and other Host-derived data can exist without any plugin-owned tables.
   const { purgeDerivedData } = await import("@/lib/external-services/derived-data-registry")
-  const report = await purgeDerivedData({ kind: "plugin-data", pluginId })
-  if (report.failed.length) throw new Error("Plugin derived data purge failed")
-
-  const mainDb = resolveDb(dbSource)
-  if (mainDb.name !== confirmedName) {
-    throw new DatabaseScopeChangedError(confirmedName, mainDb.name)
+  const confirmedDb = () => {
+    const db = resolveDb(dbSource)
+    if (db.name !== confirmedName) throw new DatabaseScopeChangedError(confirmedName, db.name)
+    return db
   }
-  const pluginDbName = pluginDatabaseName(mainDb.name, pluginId)
-
+  const pluginDbName = pluginDatabaseName(confirmedName, pluginId)
   return runPluginDbExclusive(pluginDbName, async () => {
+    confirmedDb()
+    const report = await purgeDerivedData({ kind: "plugin-data", pluginId })
+    const mainDb = confirmedDb()
+    if (report.failed.length) throw new Error("Plugin derived data purge failed")
+
     const cleared = new Set<string>()
     const dedicated = await openExistingPluginDb(mainDb.name, pluginId)
 
@@ -442,6 +444,7 @@ export async function clearPluginTables(
         "rw",
         [metaTable, snapshots, chunks, ...live.map((name) => dedicated.table(name))],
         async () => {
+          confirmedDb()
           await Promise.all(live.map((name) => dedicated.table(name).clear()))
           if (meta) {
             await metaTable.put({
@@ -456,6 +459,7 @@ export async function clearPluginTables(
             dedicated,
             records.map((record) => record.id)
           )
+          confirmedDb()
         }
       )
       for (const name of live) cleared.add(name)
@@ -463,16 +467,16 @@ export async function clearPluginTables(
 
     // Clear any untouched pre-cutover legacy stores & snapshots in mainDb
     // without reopening mainDb, preventing resurrection on next activation.
-    const legacyCleared = await clearLegacyPluginDataInMainDb(mainDb, pluginId)
+    const legacyCleared = await clearLegacyPluginDataInMainDb(mainDb, pluginId, confirmedDb)
     for (const name of legacyCleared) cleared.add(name)
 
     if (mainDb.tables.some((t) => t.name === "pluginDexieMeta")) {
-      const dirMeta = await mainDb.table("pluginDexieMeta").get(pluginId)
-      if (dirMeta) {
-        await mainDb.table("pluginDexieMeta").update(pluginId, {
-          appliedMigrationVersion: 0,
-        })
-      }
+      const directory = mainDb.table("pluginDexieMeta")
+      await mainDb.transaction("rw", directory, async () => {
+        confirmedDb()
+        await directory.update(pluginId, { appliedMigrationVersion: 0 })
+        confirmedDb()
+      })
     }
 
     return [...cleared]

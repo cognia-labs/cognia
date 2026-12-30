@@ -31,7 +31,7 @@ export function PluginHostApprovalDialog() {
 
   if (!question) return null
   return (
-    <Dialog open onOpenChange={(open) => !open && answerHostApproval("cancel")}>
+    <Dialog open onOpenChange={(open) => !open && answerHostApproval("cancel", question)}>
       <DialogContent data-testid="plugin-host-approval">
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
@@ -43,11 +43,11 @@ export function PluginHostApprovalDialog() {
           </code>
         ) : null}
         <DialogFooter>
-          <Button variant="outline" onClick={() => answerHostApproval("cancel")}>
+          <Button variant="outline" onClick={() => answerHostApproval("cancel", question)}>
             {t("cancel")}
           </Button>
           <Button
-            onClick={() => answerHostApproval("retry")}
+            onClick={() => answerHostApproval("retry", question)}
             data-testid="plugin-host-approval-continue"
           >
             {t("continue")}

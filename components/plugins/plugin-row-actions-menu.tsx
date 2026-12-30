@@ -25,6 +25,7 @@
 //   - Rollback: offered only when `usePluginRollbackAvailable` says a backup of
 //     another version exists on the desktop shell AND the caller wired it.
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { useLocalizedPluginText } from "@/hooks/plugins/use-localized-plugin-text"
@@ -118,7 +119,7 @@ export function PluginRowActionsMenu({
   const uninstallBlocked = pluginUninstallBlockReason(plugin)
   // Disabling stays possible for an incompatible plugin: turning OFF a plugin
   // that cannot run is always safe and is how a user clears a stale "enabled".
-  const enableBlocked = !plugin.enabled && gate.blocked
+  const enableBlocked = !isPluginSwitchOn(plugin) && gate.blocked
   const inDetail = context === "detail"
   const canConfigure = pluginHasConfigureSurface(plugin)
   const canReviewPermissions = pluginHasReviewablePermissions(plugin)
@@ -169,7 +170,7 @@ export function PluginRowActionsMenu({
           >
             <PowerIcon className="mt-0.5 mr-2 size-3.5 shrink-0" />
             <MenuItemLabel
-              label={plugin.enabled ? t("disable") : t("enable")}
+              label={isPluginSwitchOn(plugin) ? t("disable") : t("enable")}
               detail={
                 enableBlocked
                   ? gate.reason

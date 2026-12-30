@@ -24,6 +24,7 @@
  * Activations are serialized: a second request waits for the first.
  */
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import type {
   CogsetAppliedState,
@@ -122,7 +123,7 @@ async function defaultDeps(): Promise<CogsetReconcileDeps> {
       (await plugins.listPlugins()).map((row) => ({
         id: row.id,
         version: row.version,
-        enabled: row.enabled,
+        enabled: isPluginSwitchOn(row),
         manifest: row.manifest,
         config: row.config,
       })),

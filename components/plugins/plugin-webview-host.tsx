@@ -15,6 +15,7 @@ import {
   attachWebviewPoster,
   dispatchWebviewMessage,
   getWebviewState,
+  patchWebviewState,
   setWebviewState,
 } from "@/lib/plugin/registries/webview-registry"
 
@@ -60,7 +61,10 @@ export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props
     }
 
     // plugin → iframe: install a poster the registry can call.
-    const detachPoster = attachWebviewPoster(fullId, postToFrame)
+    const restoreState = (state: unknown) => {
+      iframe.contentWindow?.postMessage({ __cogniaWebview: "restore-state", state }, "*")
+    }
+    const detachPoster = attachWebviewPoster(fullId, postToFrame, restoreState)
     onFrameReadyRef.current?.(postToFrame)
 
     // iframe → plugin: forward only messages from THIS iframe's window.
@@ -73,13 +77,15 @@ export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props
       } | null
       if (!payload) return
       if (payload.__cogniaWebview === "post") {
-        dispatchWebviewMessage(fullId, { data: payload.data })
+        dispatchWebviewMessage(fullId, { data: payload.data }, postToFrame)
         return
       }
       // The frame is destroyed whenever its panel unmounts, so `setState` must
       // land host-side to mean anything — this used to be silently dropped.
       if (payload.__cogniaWebview === "set-state") {
         setWebviewState(fullId, payload.state)
+      } else if (payload.__cogniaWebview === "patch-state") {
+        patchWebviewState(fullId, payload.state)
       }
     }
     window.addEventListener("message", onMessage)
@@ -89,8 +95,7 @@ export function PluginWebviewHost({ fullId, srcDoc, title, onFrameReady }: Props
     // run by then, while posting from this effect could race document parsing.
     const onLoad = () => {
       const state = getWebviewState(fullId)
-      if (state === undefined) return
-      iframe.contentWindow?.postMessage({ __cogniaWebview: "restore-state", state }, "*")
+      if (state !== undefined) restoreState(state)
     }
     iframe.addEventListener("load", onLoad)
 

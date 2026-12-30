@@ -21,6 +21,16 @@ describe("Scheduler Plugin Executor", () => {
   })
 
   describe("registerPluginTaskHandler", () => {
+    it("keeps the current registration when the same callback was registered twice", () => {
+      const handler = jest.fn().mockResolvedValue({ success: true })
+      const dispose = registerPluginTaskHandler("test-plugin:beat", handler)
+      const remove = registerPluginTaskHandler("test-plugin:beat", handler)
+      dispose()
+      expect(getPluginTaskHandler("test-plugin:beat")).toBe(handler)
+      remove()
+      expect(getPluginTaskHandler("test-plugin:beat")).toBeUndefined()
+    })
+
     it("should register a handler", () => {
       const handler = jest.fn().mockResolvedValue({ success: true })
 

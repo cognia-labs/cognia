@@ -284,7 +284,7 @@ export class PluginRollbackManager {
       quiesced = true
       await quiesceRuntime(lifecycle, pluginId, resumeState, "rollback")
       // A disabled plugin is still loaded; nothing runs, but its module goes.
-      if (resumeState === "stopped") await lifecycle.unloadPlugin(pluginId)
+      if (resumeState === "stopped") await lifecycle.unloadPlugin(pluginId, { temporary: true })
       signal?.throwIfAborted()
 
       // Step 2: Create backup if configured. The runtime is stopped by now:

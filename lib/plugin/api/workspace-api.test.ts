@@ -13,6 +13,8 @@ jest.mock("./workspace-root", () => ({ getActiveWorkspaceRoot: jest.fn(() => "/w
 import type { E2BBackend, WorkspaceHandle } from "@/lib/github/workspace"
 import { defaultAcquireDeps, type AcquireDeps } from "../workspace/acquire"
 import { issuedRoots } from "../workspace/issued-roots"
+import { routePythonHostRequest } from "../python/host-request-router"
+import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 import { getPermissionGuard, resetPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker, resetPluginConsentBroker } from "../security/consent-broker"
 
@@ -209,6 +211,7 @@ describe("workspace clone authorization", () => {
   })
 
   afterEach(() => {
+    clearWorkspaceBackendsForPluginContext("p")
     jest.restoreAllMocks()
     resetPermissionGuard()
     resetPluginConsentBroker()
@@ -226,6 +229,108 @@ describe("workspace clone authorization", () => {
     await expect(createWorkspaceAPI("p").acquire(spec)).rejects.toThrow(/declare.*git:write/)
     expect(consent).not.toHaveBeenCalled()
     expect(dependencies.repoCacheDir).not.toHaveBeenCalled()
+  })
+
+  it("preserves clone IDs through Python dispatch, enforces consent and retains a root until the last lease ends", async () => {
+    const pluginId = "repowiki-fixture"
+    const api = createWorkspaceAPI(pluginId, manifest)
+    const call = (method: string, params: unknown) =>
+      routePythonHostRequest(
+        { pluginId, generation: "gen-1", requestId: 1, method: `workspace.${method}`, params },
+        { getContext: () => ({ workspace: api }) as PluginContext }
+      )
+    expect(await call("acquire", { kind: "auto", input: "/workspace/a" })).toMatchObject({
+      ok: true,
+      result: { root: "/workspace/a", ephemeral: false },
+    })
+    const spec = { kind: "auto", input: "o/r" }
+    getPermissionGuard().grant(pluginId, "git:write")
+    consent.mockResolvedValueOnce(false)
+    expect(await call("acquire", spec)).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/consent/i),
+    })
+    expect(dependencies.clone).not.toHaveBeenCalled()
+    const first = await call("acquire", spec)
+    const second = await call("acquire", spec)
+    if (!first.ok || !second.ok) throw Error("Expected clone handles")
+    expect(first.result).toMatchObject({ id: expect.any(String), root: "/cache" })
+    expect(second.result).toMatchObject({ id: expect.any(String), root: "/cache" })
+    expect(consent).toHaveBeenCalledTimes(3)
+    expect(dependencies.clone).toHaveBeenCalledTimes(1)
+    const other = createWorkspaceAPI("another-fixture", manifest)
+    expect(await other.release(first.result as Awaited<ReturnType<typeof api.acquire>>)).toBe(false)
+    expect(await call("release", first.result)).toEqual({ ok: true, result: false })
+    expect(await call("release", first.result)).toEqual({ ok: true, result: false })
+    expect(issuedRoots(pluginId)).toEqual(["/cache"])
+    expect(dependencies.removeRepoCache).not.toHaveBeenCalled()
+    jest.mocked(dependencies.removeRepoCache).mockResolvedValueOnce(false)
+    expect(await call("release", second.result)).toEqual({ ok: true, result: false })
+    expect(dependencies.removeRepoCache).toHaveBeenCalledTimes(1)
+    expect(issuedRoots(pluginId)).toEqual([])
+  })
+
+  it("does not allow a retired plugin context to remove a later activation's checkout", async () => {
+    const pluginId = "reloaded-checkout"
+    getPermissionGuard().grant(pluginId, "git:write")
+    const spec = { kind: "auto", input: "o/r" } as const
+    const oldAPI = createWorkspaceAPI(pluginId, manifest)
+    const unusedAPI = createWorkspaceAPI(pluginId, manifest)
+    const stale = await oldAPI.acquire(spec)
+    clearWorkspaceBackendsForPluginContext(pluginId)
+    const current = createWorkspaceAPI(pluginId, manifest)
+    const live = await current.acquire(spec)
+    expect(await oldAPI.release(stale)).toBe(false)
+    expect(await current.release(stale)).toBe(false)
+    expect(await oldAPI.release(live)).toBe(false)
+    expect(await unusedAPI.release(live)).toBe(false)
+    expect(dependencies.removeRepoCache).not.toHaveBeenCalled()
+    expect(issuedRoots(pluginId)).toEqual(["/cache"])
+    expect(await current.release(live)).toBe(true)
+  })
+
+  it("retiring an activation during clone discards its late checkout without issuing a root", async () => {
+    const pluginId = "late-owner"
+    getPermissionGuard().grant(pluginId, "git:write")
+    const api = createWorkspaceAPI(pluginId, manifest)
+    jest.mocked(dependencies.clone).mockImplementationOnce(async () => {
+      clearWorkspaceBackendsForPluginContext(pluginId)
+      return "/cache"
+    })
+    await expect(api.acquire({ kind: "auto", input: "o/r" })).rejects.toThrow(/context changed/i)
+    expect(dependencies.removeRepoCache).toHaveBeenCalledTimes(1)
+    expect(issuedRoots(pluginId)).toEqual([])
+  })
+
+  it("honors a revoked grant while an authorized acquisition is waiting for a checkout", async () => {
+    const pluginId = "waiting-owner"
+    getPermissionGuard().grant(pluginId, "git:write")
+    const api = createWorkspaceAPI(pluginId, manifest)
+    const spec = { kind: "auto", input: "o/r" } as const
+    const first = await api.acquire(spec)
+    let finish!: () => void
+    let began!: () => void
+    const waiting = new Promise<void>((r) => {
+      finish = r
+    })
+    const entered = new Promise<void>((r) => {
+      began = r
+    })
+    jest.mocked(dependencies.removeRepoCache).mockImplementationOnce(async () => {
+      began()
+      await waiting
+      return true
+    })
+    const removing = api.release(first)
+    await entered
+    const acquiring = api.acquire(spec)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(consent).toHaveBeenCalledTimes(2)
+    getPermissionGuard().revoke(pluginId, "git:write")
+    finish()
+    await removing
+    await expect(acquiring).rejects.toThrow("git:write")
+    expect(dependencies.clone).toHaveBeenCalledTimes(1)
   })
 
   it("requires clone-specific consent even at the silent permission tier", async () => {

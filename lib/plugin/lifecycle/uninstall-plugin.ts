@@ -33,15 +33,18 @@
  *   is undone by the next launch's discovery. Disabling is the real action.
  */
 
-import { deletePlugin } from "@/lib/db/plugins"
+import { deletePlugin, getPlugin } from "@/lib/db/plugins"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { unregisterScheduledTasksForPlugin } from "@/lib/plugin/bridge/scheduled-task-bridge"
 import { purgePluginStoredValues } from "@/lib/plugin/api/storage-api"
 import { getPluginManager } from "@/lib/plugin/core/manager"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { isBuiltinPlugin } from "@/lib/plugin/origin/install-origin"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
 import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
+import { throwIfInstallCancelled } from "./install-cancellation"
 
 export interface UninstallPluginOptions {
   /** Also drop the plugin's tables, `ctx.storage` values, permissions, analytics, telemetry and audit rows. */
@@ -67,29 +70,52 @@ export async function uninstallPluginForHost(
   pluginId: string,
   options: UninstallPluginOptions = {}
 ): Promise<void> {
+  const owner = capturePluginRuntimeOwner()
+  try {
+    throwIfInstallCancelled(owner.signal)
+    await uninstallForOwner(pluginId, options, owner.signal)
+  } finally {
+    owner.dispose()
+  }
+}
+
+async function uninstallForOwner(
+  pluginId: string,
+  options: UninstallPluginOptions,
+  signal: AbortSignal
+) {
   const cascade = options.cascade === true
   if (isMirroredPluginClient()) {
     const { uninstallPluginOnHost } = await import("./paired-host-packages")
+    throwIfInstallCancelled(signal)
     await uninstallPluginOnHost(pluginId, cascade)
     return
   }
   // Removing the package can take a while. What is deleted after it belongs to
   // the database the user confirmed on, never to one activated meanwhile.
   const scope = captureDatabaseScope()
+  const assertActive = () => {
+    throwIfInstallCancelled(signal)
+    scope.assertActive()
+  }
 
   // A row with no runtime record (an imported draft that was never installed,
   // or a row left behind by an older build) has nothing for the manager to
   // tear down, and `uninstallPlugin` would reject it as "not found".
   if (options.fromCli && !usePluginStore.getState().plugins[pluginId]) {
     await getPluginManager().scanPlugins()
+    assertActive()
   }
   const plugin = usePluginStore.getState().plugins[pluginId]
+  const installed = plugin ?? (await getPlugin(pluginId))
+  assertActive()
+  if (isBuiltinPlugin(installed)) throw new Error("Built-in plugins cannot be uninstalled")
   if (plugin) {
-    if (plugin.source === "builtin") throw new Error("Built-in plugins cannot be uninstalled")
     await getPluginManager().uninstallPlugin(pluginId, { purgeData: cascade })
   } else if (options.removeUnregisteredPackage) {
     await options.removeUnregisteredPackage()
   }
+  assertActive()
   if (options.fromCli && getPluginManager().hasUnresolvedActivationResources(pluginId)) {
     throw new Error("Plugin cleanup is incomplete. Restart the app and retry uninstall.")
   }
@@ -98,20 +124,21 @@ export async function uninstallPluginForHost(
       "Installed plugin could not be discovered. Repair the package before uninstall."
     )
   }
-  scope.assertActive()
   if (!plugin && cascade) {
     // An earlier uninstall kept the native data, or was interrupted before
     // Dexie finished.
     await getPluginManager().purgeUnregisteredPlugin(pluginId)
     const { removePluginTables } = await import("@/lib/plugin/dexie/bridge")
+    assertActive()
     await removePluginTables(() => getDb(), pluginId, "purge")
+    assertActive()
   }
 
   await unregisterScheduledTasksForPlugin(pluginId)
-  scope.assertActive()
+  assertActive()
   await deletePlugin(pluginId)
   if (cascade) {
-    scope.assertActive()
+    assertActive()
     const db = getDb()
     await Promise.all([
       db.pluginPermissions.where("pluginId").equals(pluginId).delete(),

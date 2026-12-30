@@ -139,9 +139,13 @@ export function PluginConsentOverlay() {
   const remaining = queue.length - 1
   const secondsLeft = Math.max(0, Math.ceil((current.expiresAt - now) / 1000))
   const preview = broker.getPreview(current.requestId)
+  const evaluation =
+    typeof preview === "object" && preview.kind === "evaluation" ? preview : undefined
   const write =
     typeof preview === "object" && preview.kind === "issue-write" ? preview : undefined
-  const reasonText = current.reason?.trim() || t("fields.defaultReason")
+  const reasonText = evaluation
+    ? t("fields.evaluation", { dataset: evaluation.datasetId, target: evaluation.target })
+    : current.reason?.trim() || t("fields.defaultReason")
   // Off unless the user ticked the box on *this* prompt.
   const remember = rememberFor?.requestId === current.requestId && rememberFor.value
   const permissionDescription = describePermission(current.permission)
@@ -248,6 +252,26 @@ export function PluginConsentOverlay() {
               )}
             </DecisionKeyValueList>
           </DecisionSurfaceBox>
+          {evaluation && (
+            <section className="space-y-1 text-xs break-words">
+              <p>
+                {t("fields.evaluationSize", {
+                  cases: evaluation.caseCount,
+                  k: evaluation.k,
+                  total: evaluation.caseCount * evaluation.k,
+                })}
+              </p>
+              <p>{t("fields.evaluationScorers", { scorers: evaluation.scorerIds.join(", ") })}</p>
+            </section>
+          )}
+          {typeof preview === "string" && preview && (
+            <section className="space-y-1">
+              <h4 className="text-xs font-medium">{t("fields.changes")}</h4>
+              <pre className="rounded-lg bg-muted/70 p-2 text-xs break-all whitespace-pre-wrap">
+                {preview}
+              </pre>
+            </section>
+          )}
           {write && <PluginIssueWritePreview write={write} />}
 
           {/* Binary prompts only: the durable, hash-pinned approval. Off by
@@ -291,7 +315,7 @@ export function PluginConsentOverlay() {
           >
             {t("actions.reject")}
           </Button>
-          {!write && (
+          {!evaluation && !write && (
             <Button
               size="sm"
               variant="outline"

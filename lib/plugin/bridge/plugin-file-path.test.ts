@@ -26,6 +26,40 @@ import {
 } from "./plugin-file-path"
 
 describe("plugin-file-path", () => {
+  it("maps shared mobile icons and clones without changing unaffected or desktop resource URLs", () => {
+    const previous = process.env
+    const id = "cognia-material-icon-theme"
+    const files = {
+      [id + "/resources/icons/dtx.clone.svg"]: id + "/resources/icons/doctex.clone.svg",
+    }
+    const aliases = JSON.stringify({ icons: [id], files })
+    try {
+      for (const platform of ["mobile", "web"]) {
+        process.env = {
+          ...previous,
+          NEXT_PUBLIC_PLATFORM: platform,
+          NEXT_PUBLIC_BUILTIN_RESOURCE_ALIASES: aliases,
+        }
+        jest.isolateModules(() => {
+          const { publicBuiltinAssetUrl: asset } =
+            jest.requireActual<typeof import("./plugin-file-path")>("./plugin-file-path")
+          const base = "/_cognia/builtin-plugins/" + id + "/resources/"
+          expect(asset(id, "./assets/icon.png")).toBe(
+            platform === "mobile"
+              ? "/_cognia/plugin-icons/" + id + "/assets/icon.png"
+              : base + "assets/icon.png"
+          )
+          expect(asset(id, "icons/dtx.clone.svg")).toBe(
+            base + (platform === "mobile" ? "icons/doctex.clone.svg" : "icons/dtx.clone.svg")
+          )
+          expect(asset(id, "assets/space here.png")).toBe(base + "assets/space%20here.png")
+        })
+      }
+    } finally {
+      process.env = previous
+    }
+  })
+
   it("uses package resources for builtin screenshots and rejects foreign or encoded escaping paths", () => {
     const id = "cognia-azur-lane-theme"
     expect(publicBuiltinScreenshotUrl(id, `/plugins/${id}/assets/one.png`)).toBe(

@@ -26,6 +26,7 @@ export const PI_PACKAGE_ERROR_KEYS: Readonly<Record<string, string>> = {
   declined: "declined",
   "binary-missing": "binaryMissing",
   timeout: "timeout",
+  "output-limit": "outputLimit",
   "exit-code": "exitCode",
   "marker-missing": "markerMissing",
   "needs-prepare": "needsPrepare",

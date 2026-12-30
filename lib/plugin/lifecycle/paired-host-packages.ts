@@ -22,20 +22,24 @@ import { loggers } from "@cognia/logging"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import {
+  capturePluginRuntimeOwner,
+  getPluginRuntimeAccountRevision,
+} from "@/lib/plugin/security/account-runtime-gate"
+import {
   resolveUserActionAvailability,
   type OperationAvailability,
   type RuntimeSnapshot,
 } from "@/lib/runtime/operation-availability"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { getSettledRuntimeTargetRevision } from "@/lib/runtime/runtime-target-lifecycle"
 import { transport } from "@/lib/tauri"
-import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import {
   createInteractiveApprovalScope,
   InteractiveApprovalRequiredError,
 } from "@/lib/tauri/interactive-approval"
 
-import { askForHostApproval, canAskForHostApproval } from "./host-approval-prompt"
+import { authorizeWithHostPrompt } from "./host-approval-prompt"
 import { PluginInstallCancelledError, throwIfInstallCancelled } from "./install-cancellation"
 
 /** An update is an install of the newer commit. */
@@ -131,7 +135,11 @@ const scopes = new Map<PairedPackageCommand, { key: string; scope: ApprovalScope
 const approvals = new Map<ApprovalScope, Promise<void>>()
 
 function scopeFor(command: PairedPackageCommand): ApprovalScope {
-  const key = getRuntimeTargetScopeKey()
+  const key = JSON.stringify([
+    getRuntimeTargetScopeKey(),
+    getSettledRuntimeTargetRevision(),
+    getPluginRuntimeAccountRevision(),
+  ])
   const held = scopes.get(command)
   if (held?.key === key) return held.scope
   const scope = createInteractiveApprovalScope([command])
@@ -151,19 +159,12 @@ async function requestApproval(
   scope: ApprovalScope,
   signal: AbortSignal | undefined
 ): Promise<void> {
-  for (;;) {
-    throwIfInstallCancelled(signal)
-    try {
-      await scope.authorize()
-      return
-    } catch (error) {
-      // With no dialog to show the code in, the Host's own sentence carries it.
-      if (!(error instanceof HostConsentRequiredError) || !canAskForHostApproval()) throw error
-      if ((await askForHostApproval({ code: error.consentCode }, signal)) === "cancel") {
-        throw new PluginInstallCancelledError()
-      }
-    }
-  }
+  const approved = await authorizeWithHostPrompt(
+    scope,
+    () => throwIfInstallCancelled(signal),
+    signal
+  )
+  if (!approved) throw new PluginInstallCancelledError()
 }
 
 function codeOf(error: unknown): string | null {
@@ -177,8 +178,9 @@ function codeOf(error: unknown): string | null {
 async function callHost<T>(
   command: PairedPackageCommand,
   args: Record<string, unknown>,
-  signal?: AbortSignal
+  signal: AbortSignal
 ): Promise<T> {
+  throwIfInstallCancelled(signal)
   const route = routeOf(command, getRuntimeSnapshot())
   if (route.kind !== "host") {
     throw new PairedHostPackageError(route.kind === "blocked" ? route.reason : "noHost")
@@ -189,28 +191,35 @@ async function callHost<T>(
       return await scope.call<T>(command, args)
     } catch (error) {
       const code = codeOf(error)
-      // The client moved to another Host since this scope was made.
       if (error instanceof InteractiveApprovalRequiredError && code === "approval_target_changed") {
-        scopes.delete(command)
+        throwIfInstallCancelled(signal)
+        if (scopes.get(command)?.scope === scope) scopes.delete(command)
       } else if (code !== "interactive_approval_required") {
         throw error
       }
       // Refused before it ran, so asking again repeats nothing.
       if (approved) throw error
+      throwIfInstallCancelled(signal)
       await authorize(scopeFor(command), signal)
+      throwIfInstallCancelled(signal)
     }
   }
 }
 
 /** Read the Host's `plugins` rows again. A failure leaves them to the next sync. */
-async function pullPlugins(): Promise<void> {
+async function finishHostChange(
+  owner: ReturnType<typeof capturePluginRuntimeOwner>
+): Promise<void> {
   try {
+    if (owner.signal.aborted) return
     const { runSyncDown } = await import("@/lib/sync/companion-sync")
-    await runSyncDown({ only: ["plugins"] })
+    if (!owner.signal.aborted) await runSyncDown({ only: ["plugins"] })
   } catch (error) {
     loggers.plugin.warn("[paired-host] could not read the Host's plugins after a change", {
       error: error instanceof Error ? error.message : String(error),
     })
+  } finally {
+    owner.dispose()
   }
 }
 
@@ -247,7 +256,9 @@ export async function installGithubPluginOnHost(
       : {}),
     ...(options.trustFrontend ? { trustFrontend: true } : {}),
   }
+  const change = capturePluginRuntimeOwner()
   const cancel = () => {
+    if (change.signal.aborted) return
     void scopeFor("plugin_install_from_github")
       .call("plugin_install_from_github", {
         repo: request.repo,
@@ -261,7 +272,7 @@ export async function installGithubPluginOnHost(
     const answer = await callHost<{ manifest?: { id?: unknown; version?: unknown } }>(
       "plugin_install_from_github",
       { ...request, execution: { id } },
-      signal
+      signal ? AbortSignal.any([signal, change.signal]) : change.signal
     )
     const installed = answer?.manifest
     if (installed?.id !== reviewed.manifest.id || typeof installed.version !== "string") {
@@ -278,16 +289,21 @@ export async function installGithubPluginOnHost(
   } finally {
     signal?.removeEventListener("abort", cancel)
     // Also after a failure: the Host may keep a package it could not start.
-    await pullPlugins()
+    await finishHostChange(change)
   }
 }
 
 /** Have the Host uninstall `pluginId`, with what it stored when `purgeData`. */
 export async function uninstallPluginOnHost(pluginId: string, purgeData: boolean): Promise<void> {
+  const owner = capturePluginRuntimeOwner()
   try {
-    await callHost("plugin_uninstall", { pluginId, ...(purgeData ? { purgeData } : {}) })
+    await callHost(
+      "plugin_uninstall",
+      { pluginId, ...(purgeData ? { purgeData } : {}) },
+      owner.signal
+    )
   } finally {
-    await pullPlugins()
+    await finishHostChange(owner)
   }
 }
 
@@ -304,14 +320,19 @@ export async function readFrontendTrustOnHost(pluginId: string): Promise<boolean
  * also stops the plugin there. Resolves with what the Host now holds.
  */
 export async function setFrontendTrustOnHost(pluginId: string, trusted: boolean): Promise<boolean> {
+  const owner = capturePluginRuntimeOwner()
   try {
-    const answer = await callHost<{ trusted: boolean }>("plugin_frontend_trust_set", {
-      pluginId,
-      trusted,
-    })
+    const answer = await callHost<{ trusted: boolean }>(
+      "plugin_frontend_trust_set",
+      {
+        pluginId,
+        trusted,
+      },
+      owner.signal
+    )
     return answer.trusted
   } finally {
-    await pullPlugins()
+    await finishHostChange(owner)
   }
 }
 

@@ -2,6 +2,12 @@
  * PluginManager Tests
  */
 
+const mockMeasurePlugin = jest.fn()
+jest.mock("@/lib/perf/perf-marker", () => ({
+  ...jest.requireActual("@/lib/perf/perf-marker"),
+  measureRange: (...args: unknown[]) => mockMeasurePlugin(...args),
+}))
+
 const mockActivationTriggerStop = jest.fn()
 const mockActivationTriggerInstall = jest.fn<() => void, unknown[]>(() => mockActivationTriggerStop)
 jest.mock("@/lib/plugin/vscode-shim/activation-triggers", () => ({
@@ -220,6 +226,7 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
 // Telemetry and the persisted audit log write to the account database; the
 // manager only starts and stops them.
 jest.mock("@/lib/plugin/telemetry/recorder", () => ({
+  getPluginTelemetryGeneration: () => 0,
   startPluginTelemetry: jest.fn(),
   stopPluginTelemetry: jest.fn(async () => undefined),
   recordPluginTelemetry: jest.fn(),
@@ -288,6 +295,11 @@ jest.mock("@/lib/plugin/dexie/data-rollback", () => ({
 // The Dexie-backed plugin row CRUD has no IndexedDB in this unit env; stub it so
 // the install/update lifecycle tracking (getPlugin/updatePlugin) is observable
 // without a real database.
+jest.mock("./mirrored-client", () => ({
+  ...jest.requireActual("./mirrored-client"),
+  isMirroredPluginClient: jest.fn(jest.requireActual("./mirrored-client").isMirroredPluginClient),
+}))
+
 jest.mock("@/lib/db/plugins", () => ({
   listPlugins: jest.fn(async () => []),
   getPlugin: jest.fn(async () => undefined),
@@ -1449,6 +1461,119 @@ describe("PluginManager", () => {
       expect(drafts.map((entry: { id: string }) => entry.id)).not.toContain(first.manifest.id)
       expect(drafts.map((entry: { id: string }) => entry.id)).not.toContain(second.manifest.id)
     })
+
+    it.each(["browser", "mobile"] as const)(
+      "keeps the %s viewer runtime separate from the paired Host catalog",
+      async (runtimeProfile) => {
+        const ownership = await import("./mirrored-client")
+        const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+        const { listPlugins } = jest.requireMock("@/lib/db/plugins")
+        const { getBrowserBuiltinRegistry } = await import("./browser-builtin-registry")
+        const [first, second] = getBrowserBuiltinRegistry()
+        const pluginId = first.manifest.id
+        const persisted = new InMemoryPluginLifecycleStateAdapter()
+        await persisted.write(pluginId, 0, { intent: "enabled", actual: "active" })
+        const disabledId = second.manifest.id
+        await persisted.write(disabledId, 0, { intent: "disabled" })
+        listPlugins.mockResolvedValueOnce([
+          { id: pluginId, enabled: true, lifecycle: await persisted.read(pluginId) },
+          { id: disabledId, enabled: false, lifecycle: await persisted.read(disabledId) },
+        ])
+        const store = {
+          plugins: {},
+          initialize: jest.fn(),
+          discoverPlugin: jest.fn(),
+          installPlugin: jest.fn(),
+        }
+        mockGetState.mockReturnValue(store)
+        const manager = new PluginManager({
+          runtimeProfile,
+          pluginDirectory: "",
+          lifecycleStateAdapter: persisted,
+          builtinAssetFetcher,
+        })
+        try {
+          await manager.initialize()
+          expect(store.discoverPlugin).toHaveBeenCalled()
+          expect(upsertPlugins).not.toHaveBeenCalled()
+          expect(await manager.getPluginLifecycleState(pluginId)).toMatchObject({
+            intent: "auto",
+            actual: "inactive",
+          })
+          expect(await manager.getPluginLifecycleState(disabledId)).toMatchObject({
+            intent: "disabled",
+            actual: "inactive",
+          })
+          const internals = manager as unknown as {
+            fireInstallOrUpdateHooks(id: string, version: string): Promise<void>
+            setActualState(id: string, actual: "active"): Promise<unknown>
+          }
+          await internals.setActualState(pluginId, "active")
+          await internals.fireInstallOrUpdateHooks(pluginId, "2.0.0")
+          expect(getPlugin).not.toHaveBeenCalled()
+          expect(updatePlugin).not.toHaveBeenCalled()
+          expect(await persisted.read(pluginId)).toMatchObject({
+            revision: 1,
+            intent: "enabled",
+            actual: "active",
+          })
+          await expect(manager.setPluginIntent(pluginId, "disabled")).rejects.toThrow(/mirror/i)
+          await ownership.publishMirroredPluginRows(
+            [{ id: disabledId, status: "enabled", enabled: true }],
+            [pluginId],
+            () => {}
+          )
+          expect(await manager.getPluginLifecycleState(pluginId)).toMatchObject({
+            intent: "disabled",
+          })
+          expect(await manager.getPluginLifecycleState(disabledId)).toMatchObject({
+            intent: "auto",
+          })
+          expect(await persisted.read(pluginId)).toMatchObject({ revision: 1, intent: "enabled" })
+          manager.dispose()
+          await ownership.publishMirroredPluginRows([], [disabledId], () => {})
+          expect(await manager.getPluginLifecycleState(disabledId)).toMatchObject({
+            intent: "auto",
+          })
+          expect(setPluginEnabled).not.toHaveBeenCalled()
+        } finally {
+          manager.dispose()
+          mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+          listPlugins.mockReset().mockResolvedValue([])
+        }
+      }
+    )
+
+    it.each(["active", "activating", "stopping"] as const)(
+      "retires an unowned %s record before the first onView activation",
+      async (actual) => {
+        const plugin = {
+          manifest: { ...createManifest("lazy"), activationEvents: ["onView:remote-desktop"] },
+          status: "installed",
+          source: "builtin",
+          path: "/lazy",
+          config: {},
+        } as Plugin
+        mockGetState.mockReturnValue({ plugins: { lazy: plugin }, initialize: jest.fn() })
+        const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+        await lifecycleStateAdapter.write("lazy", 0, { intent: "auto", actual })
+        const manager = new PluginManager({
+          pluginDirectory: "",
+          runtimeProfile: "browser",
+          lifecycleStateAdapter,
+        })
+        jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+        try {
+          await manager.initialize()
+          expect(await manager.getPluginLifecycleState("lazy")).toMatchObject({
+            intent: "auto",
+            actual: "inactive",
+          })
+        } finally {
+          manager.dispose()
+        }
+      }
+    )
 
     it("persists every discovered built-in to the Dexie plugins table with source 'builtin'", async () => {
       const store: {
@@ -3034,6 +3159,91 @@ describe("PluginManager", () => {
   })
 
   describe("scanPlugins", () => {
+    it.each(["repowiki", "cognia-laya-guard"] as const)(
+      "discovers the verified desktop package %s on restart and respects removal",
+      async (directory) => {
+        const catalog = jest.requireActual(
+          "@/lib/plugin/distribution/bundled-plugins.generated.json"
+        )
+        const entry = catalog.entries[directory]
+        const manifest = {
+          ...createManifest(entry.id),
+          version: entry.version,
+          type: "python",
+          main: undefined,
+          pythonMain: "main.py",
+          capabilities: ["python"],
+        } as PluginManifest
+        const path = `/plugins/${entry.id}`
+        const removedPlugins: Record<string, boolean> = {}
+        const store = {
+          plugins: {} as Record<string, Plugin>,
+          removedPlugins,
+          setPluginError: jest.fn(),
+          setPluginStatus: jest.fn(),
+          discoverPlugin: jest.fn(
+            (manifest: PluginManifest, source: Plugin["source"], path: string) => {
+              store.plugins[manifest.id] = {
+                manifest,
+                source,
+                path,
+                status: "installed",
+                config: {},
+              }
+            }
+          ),
+          installPlugin: jest.fn(async () => undefined),
+        }
+        mockGetState.mockReturnValue(store)
+        const origin = jest.requireMock("@/lib/db/plugin-install-origins").getInstallOrigin
+        origin.mockResolvedValue({
+          pluginId: entry.id,
+          version: entry.version,
+          origin: { kind: "builtin" },
+        })
+        mockVerifier.getConfig.mockReturnValue({ requireSignatures: true, allowUntrusted: false })
+        mockVerifier.verify.mockResolvedValue({ valid: false })
+        let valid = true
+        mockInvoke.mockImplementation(async (command: string) => {
+          if (command === "plugin_scan_directory")
+            return [{ manifest, path, source: "local", installRootKind: "installed" }]
+          if (command === "plugin_verify_installed_inventory") return valid
+          throw new Error(command)
+        })
+        const manager = new PluginManager({ pluginDirectory: "/plugins", runtimeProfile: "tauri" })
+        const scan = async () =>
+          (await manager.scanPlugins()).filter((row) => row.manifest.id === entry.id)
+        try {
+          expect(await scan()).toMatchObject([{ path, source: "builtin" }])
+          expect(await scan()).toHaveLength(1)
+          expect(mockInvoke).toHaveBeenCalledWith("plugin_verify_installed_inventory", {
+            pluginId: entry.id,
+            expectedFiles: entry.files,
+          })
+          expect(store.plugins[entry.id].status).toBe("installed")
+          valid = false
+          expect(await scan()).toEqual([])
+          await expect(manager.loadPlugin(entry.id)).rejects.toThrow(/verification/i)
+          valid = true
+          removedPlugins[entry.id] = true
+          expect(await scan()).toEqual([])
+          mockVerifier.getConfig.mockReturnValue({ requireSignatures: false, allowUntrusted: true })
+          expect(await scan()).toEqual([])
+          mockVerifier.getConfig.mockReturnValue({ requireSignatures: true, allowUntrusted: false })
+          delete removedPlugins[entry.id]
+          origin.mockResolvedValue({
+            pluginId: entry.id,
+            version: entry.version,
+            origin: { kind: "local" },
+          })
+          expect(await scan()).toEqual([])
+        } finally {
+          manager.dispose()
+          mockVerifier.getConfig.mockReturnValue({ requireSignatures: false, allowUntrusted: true })
+        }
+      }
+    )
+
     it.each([false, true])(
       "keeps one canonical builtin UI for its seeded runtime companion (strict signatures: %s)",
       async (strict) => {
@@ -3066,9 +3276,12 @@ describe("PluginManager", () => {
           allowUntrusted: !strict,
         })
         mockVerifier.verify.mockResolvedValue({ valid: false })
-        mockInvoke.mockResolvedValueOnce([
-          { manifest: entry.manifest, path: "/plugins/cognia-office", source: "local" },
-        ])
+        mockInvoke.mockImplementation(async (command: string) => {
+          if (command === "plugin_scan_directory")
+            return [{ manifest: entry.manifest, path: "/plugins/cognia-office", source: "local" }]
+          if (command === "plugin_verify_installed_inventory") return true
+          throw new Error(command)
+        })
         const manager = new PluginManager({ pluginDirectory: "/plugins", runtimeProfile: "tauri" })
         const discovered = await manager.scanPlugins()
         expect(store.plugins[entry.manifest.id]).toMatchObject({
@@ -3082,12 +3295,18 @@ describe("PluginManager", () => {
           store.discoverPlugin.mock.calls.filter(([manifest]) => manifest.id === entry.manifest.id)
         ).toHaveLength(1)
         expect(mockVerifier.verify).not.toHaveBeenCalledWith("/plugins/cognia-office")
+        expect(mockInvoke).toHaveBeenCalledWith("plugin_verify_installed_inventory", {
+          pluginId: entry.manifest.id,
+          expectedFiles: jest.requireActual(
+            "@/lib/plugin/distribution/bundled-plugins.generated.json"
+          ).entries["cognia-office"].files,
+        })
         expect(mockInvoke).toHaveBeenCalledWith("plugin_scan_directory", { directory: "/plugins" })
         mockVerifier.getConfig.mockReturnValue({ requireSignatures: false, allowUntrusted: true })
       }
     )
 
-    it.each(["origin", "version", "path", "runtime"])(
+    it.each(["origin", "version", "path", "runtime", "inventory"])(
       "does not exempt an unrelated local install with a matching builtin id (%s mismatch)",
       async (mismatch) => {
         const { getBrowserBuiltinRegistryEntry } = await import("./browser-builtin-registry")
@@ -3122,7 +3341,12 @@ describe("PluginManager", () => {
         })
         mockVerifier.getConfig.mockReturnValue({ requireSignatures: true, allowUntrusted: false })
         mockVerifier.verify.mockResolvedValue({ valid: false })
-        mockInvoke.mockResolvedValueOnce([{ manifest, path: diskPath, source: "local" }])
+        mockInvoke.mockImplementation(async (command: string) => {
+          if (command === "plugin_scan_directory")
+            return [{ manifest, path: diskPath, source: "local" }]
+          if (command === "plugin_verify_installed_inventory") return mismatch !== "inventory"
+          throw new Error(command)
+        })
         await new PluginManager({
           pluginDirectory: "/plugins",
           runtimeProfile: "tauri",
@@ -4178,11 +4402,474 @@ describe("PluginManager", () => {
       return store
     }
 
+    it.each(["store", "discovery"] as const)(
+      "does not subscribe a retired browser boot after pending %s work",
+      async (phase) => {
+        const ownership = await import("./mirrored-client")
+        const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+        const store = installedStore([])
+        const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+        const pending = Promise.withResolvers<void>()
+        const reached = Promise.withResolvers<void>()
+        const pause = () => {
+          reached.resolve()
+          return pending.promise
+        }
+        Object.assign(store, { initialize: phase === "store" ? pause : jest.fn() })
+        const scan = jest.spyOn(manager, "scanPlugins").mockImplementation(async () => {
+          if (phase === "discovery") await pause()
+          return []
+        })
+        const boot = manager.initialize()
+        try {
+          await reached.promise
+          manager.cancelBoot()
+          pending.resolve()
+          await boot
+          const checkOwner = jest.fn()
+          await ownership.publishMirroredPluginRows([], [], checkOwner)
+          expect(checkOwner).not.toHaveBeenCalled()
+          expect(scan).toHaveBeenCalledTimes(phase === "store" ? 0 : 1)
+          expect(manager.isInitialized()).toBe(false)
+        } finally {
+          pending.resolve()
+          mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+          await manager.dispose()
+        }
+      }
+    )
+
+    it("withdraws a mirrored activation before calling the loaded module", async () => {
+      const ownership = await import("./mirrored-client")
+      const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+      const id = "late-provider"
+      const store = installedStore([{ id, source: "builtin" }])
+      const plugin = store.plugins[id]!
+      plugin.manifest.activationEvents = ["onView:remote-desktop"]
+      Object.assign(store, {
+        initialize: jest.fn(),
+        setPluginStatus: jest.fn(),
+        unloadPlugin: jest.fn(async () => {
+          plugin.status = "installed"
+        }),
+      })
+      const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+      jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+      const start = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const activate = jest.fn()
+      const loader = (manager as unknown as { loader: { load: jest.Mock } }).loader
+      loader.load = jest.fn(async () => {
+        start.resolve()
+        await resume.promise
+        return { manifest: plugin.manifest, activate }
+      })
+      try {
+        await manager.initialize()
+        const view = manager.handleActivationEvent("onView:remote-desktop")
+        await Promise.race([
+          start.promise,
+          view.then(() => {
+            throw new Error("View did not request the module")
+          }),
+        ])
+        const changed = ownership.publishMirroredPluginRows(
+          [{ id, enabled: false, status: "disabled" }],
+          [],
+          () => {}
+        )
+        await new Promise((resolve) => setImmediate(resolve))
+        resume.resolve()
+        await Promise.all([view, changed])
+        expect(activate).not.toHaveBeenCalled()
+        expect(store.enablePlugin).not.toHaveBeenCalled()
+        expect(await manager.getPluginLifecycleState(id)).toMatchObject({
+          intent: "disabled",
+          actual: "inactive",
+        })
+        expect(manager.hasActiveActivationLease(id)).toBe(false)
+        expect(store.setPluginError).not.toHaveBeenCalledWith(id, expect.any(String))
+      } finally {
+        resume.resolve()
+        mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+        if (manager.hasActiveActivationLease(id)) await manager.unloadPlugin(id)
+        manager.dispose()
+      }
+    })
+
+    it.each([true, false])(
+      "routes a cold command by the latest mirrored intent while catalog sampling is blocked (enabled=%s)",
+      async (enabled) => {
+        const ownership = await import("./mirrored-client")
+        const { listRoutablePluginCommands } = await import("@/lib/slash-commands/registry")
+        const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+        const { listPlugins } = jest.requireMock("@/lib/db/plugins")
+        const id = "paired-lazy"
+        const slow = "other-lazy"
+        const store = installedStore([
+          { id, source: "builtin" },
+          { id: slow, source: "builtin" },
+        ])
+        Object.assign(store, { initialize: jest.fn() })
+        store.plugins[id]!.manifest.activationEvents = ["onCommand:skill"]
+        store.plugins[id]!.manifest.commands = [{ id: "skill", name: "/skill" }]
+        store.plugins[slow]!.manifest.activationEvents = ["onCommand:other"]
+        const row = (on: boolean) => ({
+          id,
+          enabled: on,
+          status: on ? ("enabled" as const) : ("disabled" as const),
+        })
+        listPlugins.mockResolvedValueOnce([row(!enabled)])
+        const scan = jest.spyOn(PluginManager.prototype, "scanPlugins").mockResolvedValue([])
+        const sampled = Promise.withResolvers<void>()
+        const resume = Promise.withResolvers<void>()
+        const ready = initializePluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+        const manager = getPluginManager()
+        const read = manager.getPluginLifecycleState.bind(manager)
+        const enable = jest.spyOn(manager, "enablePlugin")
+        jest
+          .spyOn(manager, "getPluginLifecycleState")
+          .mockImplementation(async (pluginId, options) => {
+            const value = await read(pluginId, options)
+            if (pluginId === id) sampled.resolve()
+            if (pluginId === slow) await resume.promise
+            return value
+          })
+        try {
+          await Promise.race([sampled.promise, ready])
+          await ownership.publishMirroredPluginRows([row(enabled)], [], () => {})
+          resume.resolve()
+          await ready
+          expect((await read(id)).intent).toBe(enabled ? "auto" : "disabled")
+          expect(listRoutablePluginCommands().map((command) => command.id)).toEqual(
+            enabled ? [`${id}.skill`] : []
+          )
+          expect(enable).not.toHaveBeenCalled()
+        } finally {
+          resume.resolve()
+          await ready
+          manager.dispose()
+          __resetPluginManagerForTesting()
+          scan.mockRestore()
+          mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+        }
+      }
+    )
+
+    it.each(["tombstone", "rebuild"] as const)(
+      "retains a confirmed %s across mirrored manager restart until the same ID returns",
+      async (cause) => {
+        const ownership = await import("./mirrored-client")
+        const { listRoutablePluginCommands } = await import("@/lib/slash-commands/registry")
+        const { syncPlugins } = await import("@/lib/sync/handlers/plugins")
+        const { getDb } = await import("@/lib/db/schema")
+        const db = getDb()
+        const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+        const { listPlugins } = jest.requireMock("@/lib/db/plugins")
+        listPlugins.mockImplementation(jest.requireActual("@/lib/db/plugins").listPlugins)
+        const id = "cognia-anthropic-skills"
+        const row = { id, name: "Starter skills", enabled: true, status: "enabled", updatedAt: 5 }
+        const store = installedStore([{ id, source: "builtin" }])
+        Object.assign(store, { initialize: jest.fn() })
+        store.plugins[id]!.manifest.activationEvents = ["onCommand:skill"]
+        store.plugins[id]!.manifest.commands = [{ id: "skill", name: "/skill" }]
+        const scan = jest.spyOn(PluginManager.prototype, "scanPlugins").mockResolvedValue([])
+        const boot = () =>
+          initializePluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+        const available = () =>
+          listRoutablePluginCommands().some((command) => command.pluginId === id)
+        const sync = async (present: boolean) => {
+          const transport = {
+            call: jest.fn().mockResolvedValue({
+              rows: present ? [row] : [],
+              deleted_ids: !present && cause === "tombstone" ? [id] : [],
+              next_since: 9,
+            }),
+            subscribe: jest.fn(),
+          }
+          const cursor =
+            !present && cause === "rebuild"
+              ? { since: 0, rebuild: new Set<string>() }
+              : { since: 0 }
+          expect(await syncPlugins(transport, cursor)).toMatchObject({ ok: true })
+        }
+        let manager = await boot()
+        try {
+          expect(available()).toBe(true)
+          await sync(true)
+          await sync(false)
+          expect(available()).toBe(false)
+          expect(await db.plugins.get(id)).toBeUndefined()
+          manager.dispose()
+          __resetPluginManagerForTesting()
+          manager = await boot()
+          expect((await manager.getPluginLifecycleState(id)).intent).toBe("disabled")
+          expect(available()).toBe(false)
+          await sync(true)
+          expect(available()).toBe(true)
+          manager.dispose()
+          __resetPluginManagerForTesting()
+          manager = await boot()
+          expect((await manager.getPluginLifecycleState(id)).intent).toBe("auto")
+          expect(available()).toBe(true)
+        } finally {
+          manager.dispose()
+          __resetPluginManagerForTesting()
+          scan.mockRestore()
+          await db.plugins.delete(id)
+          await db.hostSyncCursors.delete(["", "plugins"])
+          listPlugins.mockReset().mockResolvedValue([])
+          mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+        }
+      }
+    )
+
+    it("activates a mirrored startup plugin enabled after the startup intent snapshot", async () => {
+      const ownership = await import("./mirrored-client")
+      const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+      const { listPlugins } = jest.requireMock("@/lib/db/plugins")
+      const id = "paired-startup"
+      const slow = "other-startup"
+      const store = installedStore([
+        { id, source: "builtin" },
+        { id: slow, source: "builtin" },
+      ])
+      Object.assign(store, { initialize: jest.fn() })
+      store.plugins[id]!.manifest.activationEvents = ["startup"]
+      store.plugins[slow]!.manifest.activationEvents = ["startup"]
+      store.plugins[slow]!.status = "loaded"
+      listPlugins.mockResolvedValueOnce([{ id, enabled: false, status: "disabled" }])
+      const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+      jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+      const activating = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const enable = jest.spyOn(manager, "enablePlugin").mockImplementation(async (pluginId) => {
+        if (pluginId === slow) {
+          activating.resolve()
+          await resume.promise
+        }
+        store.plugins[pluginId]!.status = "enabled"
+      })
+      const publish = () =>
+        ownership.publishMirroredPluginRows(
+          [{ id, enabled: true, status: "enabled" }],
+          [],
+          () => {}
+        )
+      try {
+        const ready = manager.initialize()
+        await Promise.race([activating.promise, ready])
+        expect(enable).toHaveBeenCalledWith(slow, "activation:startup")
+        expect(enable).not.toHaveBeenCalledWith(id, expect.anything())
+        await publish()
+        resume.resolve()
+        await ready
+        await publish()
+        expect(enable.mock.calls.filter(([pluginId]) => pluginId === id)).toEqual([
+          [id, "activation:startup"],
+        ])
+        expect(store.plugins[id]!.status).toBe("enabled")
+      } finally {
+        resume.resolve()
+        mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+        manager.dispose()
+      }
+    })
+
+    it("replays only views still mounted when the paired Host enables a plugin", async () => {
+      const ownership = await import("./mirrored-client")
+      const mirror = jest.mocked(ownership.isMirroredPluginClient).mockReturnValue(true)
+      const id = "viewer"
+      const store = installedStore([{ id, source: "builtin" }])
+      Object.assign(store, { initialize: jest.fn() })
+      store.plugins[id]!.manifest.activationEvents = ["onView:remote-desktop"]
+      const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+      jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+      const publish = (enabled: boolean) =>
+        ownership.publishMirroredPluginRows(
+          [{ id, enabled, status: enabled ? "enabled" : "disabled" }],
+          [],
+          () => {}
+        )
+      const enable = jest.spyOn(manager, "enablePlugin").mockResolvedValue(undefined)
+      try {
+        await manager.initialize()
+        await publish(false)
+        const a = manager.retainActivationViews("onView:remote-desktop")
+        const b = manager.retainActivationViews("onView:remote-desktop")
+        a()
+        await publish(true)
+        await publish(true)
+        expect(enable).toHaveBeenCalledTimes(1)
+        expect(enable).toHaveBeenCalledWith(id, "activation:onView:remote-desktop")
+        b()
+        await publish(false)
+        await publish(true)
+        expect(enable).toHaveBeenCalledTimes(1)
+      } finally {
+        mirror.mockImplementation(jest.requireActual("./mirrored-client").isMirroredPluginClient)
+        manager.dispose()
+      }
+    })
+
+    it("orders teardown with every active consumer before its providers", () => {
+      const store = installedStore(
+        ["document", "office", "slides", "work", "lazy"].map((id) => ({ id, source: "builtin" }))
+      )
+      for (const plugin of Object.values(store.plugins)) {
+        if (plugin.manifest.id !== "lazy") plugin.status = "enabled"
+      }
+      store.plugins["work"]!.manifest.dependencies = { document: "*", office: "*", slides: "*" }
+      store.plugins["office"]!.manifest.dependencies = { document: "*" }
+      const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "browser" })
+      const order = manager.runtimePluginIds()
+      expect(order).toEqual(["work", "office", "document", "slides"])
+      manager.dispose()
+    })
+
     const port = (value: StartupDecision) => ({
       decision: value,
       mark: jest.fn(async (_mark: ActivationMark) => {}),
       finish: jest.fn(async (_bootId: string) => true),
     })
+
+    it("does not restart idle work when retired while reporting startup readiness", async () => {
+      const store = installedStore([])
+      Object.assign(store, { initialize: jest.fn() })
+      const admission = port(decision())
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        startupAdmission: admission,
+      })
+      jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+      const startSweep = jest.spyOn(manager, "startIdleSweep")
+      admission.finish.mockImplementationOnce(async () => {
+        manager.cancelBoot()
+        return true
+      })
+      try {
+        await manager.initialize()
+        expect(admission.finish).toHaveBeenCalledWith("boot-1")
+        expect(startSweep).not.toHaveBeenCalled()
+        expect(manager.isInitialized()).toBe(false)
+      } finally {
+        await manager.dispose()
+      }
+    })
+
+    it.each([
+      "retired",
+      "cancelled",
+      "restored",
+      "account closed",
+      "interrupted",
+      "view retired",
+      "view restored",
+    ] as const)(
+      "holds browser boot loads during navigation until the page is %s",
+      async (outcome) => {
+        const id = "navigating-plugin"
+        const lazy = outcome.startsWith("view ")
+        const store = installedStore([{ id, source: "builtin" }])
+        store.plugins[id]!.manifest.activationEvents = lazy
+          ? ["onView:remote-desktop"]
+          : ["startup"]
+        Object.assign(store, {
+          initialize: jest.fn(),
+          disablePlugin: jest.fn(async () => {
+            store.plugins[id]!.status = "disabled"
+          }),
+          unloadPlugin: jest.fn(async () => {
+            store.plugins[id]!.status = "installed"
+          }),
+          setPluginStatus: (key: string, status: Plugin["status"]) => {
+            store.plugins[key]!.status = status
+          },
+        })
+        const admission = port(decision())
+        const manager = new PluginManager({
+          pluginDirectory: "",
+          runtimeProfile: "browser",
+          startupAdmission: admission,
+        })
+        jest.spyOn(manager, "scanPlugins").mockResolvedValue([])
+        const loader = (manager as unknown as { loader: import("./loader").PluginLoader }).loader
+        const load = jest.spyOn(loader, "load").mockImplementation(async ({ manifest }) => ({
+          manifest,
+          activate: jest.fn(),
+        }))
+        const previous = Object.getOwnPropertyDescriptor(globalThis, "window")
+        const events = Object.assign(new EventTarget(), {
+          requestAnimationFrame: jest.fn((_frame: FrameRequestCallback) => 1),
+          cancelAnimationFrame: jest.fn(),
+        })
+        const started = Promise.withResolvers<void>()
+        const leave = () => {
+          events.dispatchEvent(new Event("beforeunload"))
+          started.resolve()
+        }
+        if (outcome === "interrupted") {
+          load.mockImplementationOnce(async () => {
+            leave()
+            throw new TypeError("Load failed")
+          })
+        } else {
+          admission.mark.mockImplementationOnce(async () => leave())
+        }
+        Object.defineProperty(globalThis, "window", { configurable: true, value: events })
+        const boot = manager.initialize().then(async () => {
+          if (lazy) await manager.handleActivationEvent("onView:remote-desktop")
+        })
+        try {
+          await Promise.race([started.promise, boot])
+          await new Promise((resolve) => setImmediate(resolve))
+          expect(admission.mark).toHaveBeenCalledWith(expect.objectContaining({ phase: "started" }))
+          const firstAttempt = outcome === "interrupted" ? 1 : 0
+          expect(load).toHaveBeenCalledTimes(firstAttempt)
+          if (outcome === "interrupted") expect(load.mock.calls[0]![1]?.aborted).toBe(false)
+          if (outcome === "cancelled") {
+            events.requestAnimationFrame.mock.calls[0]![0](1)
+          } else if (outcome === "account closed") {
+            manager.cancelBoot()
+          } else {
+            const persisted = outcome.endsWith("restored")
+            events.dispatchEvent(Object.assign(new Event("pagehide"), { persisted }))
+            if (persisted) {
+              await new Promise((resolve) => setImmediate(resolve))
+              expect(load).not.toHaveBeenCalled()
+              events.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }))
+            }
+          }
+          await boot
+          const resumed = outcome === "cancelled" || outcome.endsWith("restored")
+          expect(load).toHaveBeenCalledTimes(resumed ? 1 : firstAttempt)
+          if (outcome === "interrupted") expect(load.mock.calls[0]![1]?.aborted).toBe(true)
+          expect(manager.isInitialized()).toBe(resumed)
+          expect(store.plugins[id]!.status).toBe(resumed ? "enabled" : "installed")
+          expect(store.setPluginError.mock.calls).toEqual(
+            resumed
+              ? [
+                  [id, null],
+                  [id, null],
+                ]
+              : []
+          )
+          expect(admission.mark).toHaveBeenCalledWith(
+            expect.objectContaining({ phase: "finished" })
+          )
+        } finally {
+          manager.cancelBoot()
+          if (previous) Object.defineProperty(globalThis, "window", previous)
+          else Reflect.deleteProperty(globalThis, "window")
+          await boot
+          for (const key of manager.runtimePluginIds()) {
+            await manager.unloadPlugin(key, { temporary: true })
+          }
+          await manager.dispose()
+        }
+      }
+    )
 
     it("never loads a plugin the boot holds, whether enabled or loaded directly", async () => {
       installedStore([
@@ -4220,6 +4907,28 @@ describe("PluginManager", () => {
       expect(manager.startupVerdict({ manifest: { id: "other" }, source: "builtin" })).toEqual({
         admitted: true,
         isolate: false,
+      })
+    })
+
+    it("keeps a remote enable for the next boot when safe boot holds the plugin", async () => {
+      const id = "user-plugin"
+      installedStore([{ id, source: "marketplace" }])
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write(id, 0, { intent: "disabled" })
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        lifecycleStateAdapter,
+        startupAdmission: port(
+          decision({ mode: "safe", skipUserPlugins: true, skipUserPluginsReason: "safeBoot" })
+        ),
+      })
+      await expect(manager.setPluginIntent(id, "enabled", "remote-toggle")).rejects.toBeInstanceOf(
+        PluginStartupHeldError
+      )
+      expect(await lifecycleStateAdapter.read(id)).toMatchObject({
+        intent: "enabled",
+        actual: "inactive",
       })
     })
 
@@ -5564,6 +6273,133 @@ describe("PluginManager", () => {
   })
 
   describe("handleActivationEvent", () => {
+    it.each(["p.run", "p.run#alias:launch", "launch"])(
+      "resolves %s to its declared command trigger only for the addressed owner",
+      async (token) => {
+        const plugin = (id: string): Plugin => ({
+          manifest: {
+            ...createManifest(id),
+            activationEvents: ["onCommand:run"],
+            commands: [{ id: "run", name: "/go", aliases: [" Launch "] }],
+          },
+          status: "installed",
+          source: "dev",
+          path: "/plugins/" + id,
+          config: {},
+        })
+        mockGetState.mockReturnValue({ plugins: { p: plugin("p"), q: plugin("q") } })
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        const enable = jest.spyOn(manager, "enablePlugin").mockResolvedValue(undefined)
+        await manager.handleActivationEvent(`onCommand:${token}`, { targetPluginId: "p" })
+        expect(enable.mock.calls.map(([id]) => id)).toEqual(["p"])
+      }
+    )
+
+    it("binds localized descriptions for a cold command and its alias without loading the plugin", async () => {
+      const id = "cognia-anthropic-skills"
+      const key = "commands.skill.description"
+      const plugin: Plugin = {
+        manifest: {
+          ...createManifest(id),
+          commands: [
+            {
+              id: "skill",
+              name: "/skill",
+              description: "Literal",
+              descriptionKey: key,
+              aliases: ["intro"],
+            },
+          ],
+          activationEvents: ["onCommand:skill"],
+          i18n: { locales: { en: { [key]: "Starter skills" }, "zh-CN": { [key]: "入门技能" } } },
+        },
+        status: "installed",
+        source: "dev",
+        path: "/plugins/skills",
+        config: {},
+      }
+      mockGetState.mockReturnValue({ plugins: { [id]: plugin } })
+      const { getPluginSlashCommands } = await import("@/lib/slash-commands/plugin-commands")
+      const { describePluginCommand } = await import("@/hooks/chat/use-plugin-slash-commands")
+      const { getPluginI18nBundle } = await import("@/lib/i18n/plugin-i18n-registry")
+      const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockResolvedValue()
+      try {
+        const manager = await initializePluginManager({ pluginDirectory: "/plugins" })
+        const enable = jest.spyOn(manager, "enablePlugin")
+        await (manager as unknown as { restorePluginStates(): Promise<void> }).restorePluginStates()
+        const describe = (locale: string) =>
+          getPluginSlashCommands((def) => describePluginCommand(def, locale)).map(
+            ({ name, description }) => [name, description]
+          )
+        expect(describe("zh-CN")).toEqual([
+          ["skill", "入门技能"],
+          ["intro", "入门技能"],
+        ])
+        expect(describe("ja")).toEqual([
+          ["skill", "Starter skills"],
+          ["intro", "Starter skills"],
+        ])
+        expect(enable).not.toHaveBeenCalled()
+        expect(getPluginI18nBundle(id)).toBeUndefined()
+        expect(plugin.status).toBe("installed")
+      } finally {
+        initialize.mockRestore()
+        __resetPluginManagerForTesting()
+      }
+    })
+
+    it("removes a never-activated slash command when its plugin leaves the catalog", async () => {
+      const plugins: Record<string, Plugin> = {
+        p: {
+          manifest: {
+            ...createManifest("p"),
+            commands: [{ id: "run", name: "/go" }],
+            activationEvents: ["onCommand:run"],
+          },
+          status: "installed",
+          source: "dev",
+          path: "/plugins/p",
+          config: {},
+        },
+      }
+      mockGetState.mockReturnValue({ plugins })
+      const { listRoutablePluginCommands } = await import("@/lib/slash-commands/registry")
+      const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockResolvedValue()
+      try {
+        const manager = await initializePluginManager({ pluginDirectory: "/plugins" })
+        await (manager as unknown as { restorePluginStates(): Promise<void> }).restorePluginStates()
+        expect(listRoutablePluginCommands().map((command) => command.id)).toEqual(["p.run"])
+        delete plugins.p
+        await manager.getPluginLifecycleSnapshot("p")
+        expect(listRoutablePluginCommands()).toEqual([])
+      } finally {
+        initialize.mockRestore()
+        __resetPluginManagerForTesting()
+      }
+    })
+
+    it("does not wake a disabled command owner by its alias or full id", async () => {
+      const plugin: Plugin = {
+        manifest: {
+          ...createManifest("p"),
+          commands: [{ id: "run", name: "/go", aliases: ["launch"] }],
+          activationEvents: ["onCommand:run"],
+        },
+        status: "installed",
+        source: "dev",
+        path: "/plugins/p",
+        config: {},
+      }
+      mockGetState.mockReturnValue({ plugins: { p: plugin } })
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write("p", 0, { intent: "disabled" })
+      const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+      const enable = jest.spyOn(manager, "enablePlugin").mockResolvedValue(undefined)
+      await manager.handleActivationEvent("onCommand:p.run", { targetPluginId: "p" })
+      await manager.handleActivationEvent("onCommand:launch", { targetPluginId: "p" })
+      expect(enable).not.toHaveBeenCalled()
+    })
+
     // Fixtures use source "dev" (inherently trusted): these frontend-type
     // plugins would otherwise be skipped by the frontend trust boundary
     // before reaching the event-matching behavior under test.
@@ -6515,6 +7351,86 @@ describe("PluginManager", () => {
     })
   })
 
+  it("resumes only available accounts when enabling a plugin with integrations but no services", async () => {
+    const id = "integrations-only"
+    const plugin: Plugin = {
+      manifest: {
+        ...createManifest(id),
+        integrations: [
+          {
+            id: "items",
+            label: "Items",
+            authStrategies: [],
+            resourceKinds: [],
+            eventTypes: [],
+            actions: [],
+          },
+        ],
+      },
+      status: "loaded",
+      source: "builtin",
+      path: "/plugins/integrations-only",
+      config: {},
+    }
+    const store = {
+      plugins: { [id]: plugin },
+      enablePlugin: jest.fn(async () => {
+        plugin.status = "enabled"
+      }),
+    }
+    mockGetState.mockReturnValue(store)
+    const manager = new PluginManager({ pluginDirectory: "/plugins" })
+    ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set(id, {})
+    ;(
+      manager as unknown as { loader: { isLoaded: (pluginId: string) => boolean } }
+    ).loader.isLoaded = () => true
+    const { getDb } = await import("@/lib/db/schema")
+    const { registerExternalServicesForPlugin, unregisterExternalServicesForPlugin } =
+      await import("@/lib/plugin/bridge/external-services-bridge")
+    const { reprojectIntegrationAccountsForPlugin } = await import("@/lib/db/integrations")
+    const { suspendPluginServiceConnections, updateServiceConnectionStatus } =
+      await import("@/lib/db/external-services")
+    const db = getDb()
+    const connectionId = (account: string) => `integration:${id}-${account}:items:integration`
+    try {
+      for (const account of ["enabled", "manual", "disabled"]) {
+        await db.integrationAccounts.put({
+          id: `${id}-${account}`,
+          pluginId: id,
+          integrationId: "items",
+          providerId: "vendor",
+          authSessionId: "unused",
+          remoteAccountId: account,
+          label: account,
+          enabled: account !== "disabled",
+          health: "unknown",
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        })
+      }
+      registerExternalServicesForPlugin(id, plugin.manifest)
+      await reprojectIntegrationAccountsForPlugin(id)
+      await updateServiceConnectionStatus(connectionId("manual"), "suspended")
+      unregisterExternalServicesForPlugin(id)
+      await suspendPluginServiceConnections(id)
+      await manager.enablePlugin(id)
+      expect(await db.serviceConnections.get(connectionId("enabled"))).toMatchObject({
+        status: "connected",
+      })
+      expect(await db.serviceConnections.get(connectionId("manual"))).toMatchObject({
+        status: "suspended",
+        suspendedBy: "user",
+      })
+      expect(await db.serviceConnections.get(connectionId("disabled"))).toMatchObject({
+        status: "suspended",
+      })
+    } finally {
+      unregisterExternalServicesForPlugin(id)
+      await db.serviceConnections.where("pluginId").equals(id).delete()
+      await db.integrationAccounts.where("pluginId").equals(id).delete()
+    }
+  })
+
   describe("managed IDE proxy on activation", () => {
     const proIdePlugin = (source: Plugin["source"]): Plugin => ({
       manifest: {
@@ -6624,7 +7540,7 @@ describe("PluginManager", () => {
   })
 
   describe("cliTools contributions", () => {
-    const createCliPlugin = (): Plugin => ({
+    const createCliPlugin = (access: "read" | "write" = "read"): Plugin => ({
       manifest: {
         ...createManifest("ripgrep-tools"),
         capabilities: ["cli-tools"],
@@ -6641,7 +7557,7 @@ describe("PluginManager", () => {
             cwd: { kind: "workspace" },
             confinedPathParams: ["path"],
             timeoutMs: 60_000,
-            access: "read",
+            access,
           },
         ],
       } as Plugin["manifest"],
@@ -6657,6 +7573,9 @@ describe("PluginManager", () => {
         enablePlugin: jest.fn(async (pluginId: string) => {
           const plugin = store.plugins[pluginId]
           store.plugins[pluginId] = { ...plugin, status: "enabled" }
+        }),
+        disablePlugin: jest.fn(async (pluginId: string) => {
+          store.plugins[pluginId] = { ...store.plugins[pluginId], status: "disabled" }
         }),
         registerPluginTool: jest.fn(),
       }
@@ -6701,8 +7620,11 @@ describe("PluginManager", () => {
         truncated: false,
       }))
       const getWorkspaceRoot = jest.fn(async (_invocationId: string | undefined) => "C:/work/repo")
+      const checkPermission = jest.fn(async () => true)
       __setCliToolDepsForTesting({
-        checkPermission: jest.fn(async () => true),
+        isDatabaseActive: () => true,
+        canDispatch: () => true,
+        checkPermission,
         requestBinaryConsent: jest.fn(async () => true),
         detect: jest.fn(async () => ({
           available: true,
@@ -6737,6 +7659,86 @@ describe("PluginManager", () => {
             args: ["needle"],
           })
         )
+
+        const entered = Promise.withResolvers<void>()
+        const answer = Promise.withResolvers<boolean>()
+        checkPermission.mockImplementationOnce(async () => {
+          entered.resolve()
+          return answer.promise
+        })
+        const pending = registered.execute(
+          { pattern: "retiring" },
+          { signal: new AbortController().signal }
+        )
+        await entered.promise
+        await manager.disablePlugin("ripgrep-tools")
+        store.plugins["ripgrep-tools"] = createCliPlugin("write")
+        ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set(
+          "ripgrep-tools",
+          {}
+        )
+        await manager.enablePlugin("ripgrep-tools")
+        answer.resolve(true)
+        await expect(pending).rejects.toMatchObject({ code: "execution-failed" })
+        await expect(registered.execute({ pattern: "stale" }, {})).rejects.toMatchObject({
+          code: "execution-failed",
+        })
+        expect(checkPermission).toHaveBeenCalledTimes(2)
+        expect(invokeExec).toHaveBeenCalledTimes(1)
+        const next = (store.registerPluginTool as jest.Mock).mock.calls[1][1] as typeof registered
+        await expect(next.execute({ pattern: "fresh" }, {})).resolves.toMatchObject({
+          output: "hit",
+        })
+        expect(invokeExec).toHaveBeenCalledTimes(2)
+        const receipt = {
+          stdout: "saved",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+          truncated: false,
+        }
+        const caller = new AbortController()
+        invokeExec.mockImplementationOnce(async () => {
+          caller.abort()
+          return receipt
+        })
+        await expect(
+          next.execute({ pattern: "write" }, { signal: caller.signal })
+        ).resolves.toMatchObject({ output: "saved", exitCode: 0 })
+        await expect(
+          next.execute({ pattern: "before" }, { signal: caller.signal })
+        ).rejects.toMatchObject({ code: "execution-failed" })
+        expect(invokeExec).toHaveBeenCalledTimes(3)
+        invokeExec.mockImplementationOnce(async () => {
+          await manager.disablePlugin("ripgrep-tools")
+          return receipt
+        })
+        await expect(
+          next.execute({ pattern: "retired" }, { signal: new AbortController().signal })
+        ).rejects.toMatchObject({ code: "execution-failed" })
+        expect(invokeExec).toHaveBeenCalledTimes(4)
+
+        store.plugins["ripgrep-tools"] = createCliPlugin("write")
+        ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set(
+          "ripgrep-tools",
+          {}
+        )
+        await manager.enablePlugin("ripgrep-tools")
+        const last = (store.registerPluginTool as jest.Mock).mock.calls[2][1] as typeof registered
+        const { runRuntimeTargetTransition } =
+          await import("@/lib/runtime/runtime-target-lifecycle")
+        invokeExec.mockImplementationOnce(async () => {
+          await runRuntimeTargetTransition(async () => undefined)
+          return receipt
+        })
+        await expect(last.execute({ pattern: "old-target" }, {})).rejects.toMatchObject({
+          code: "execution-failed",
+        })
+        await expect(last.execute({ pattern: "after-transition" }, {})).rejects.toMatchObject({
+          code: "execution-failed",
+        })
+        expect(invokeExec).toHaveBeenCalledTimes(5)
+        await manager.disablePlugin("ripgrep-tools")
       } finally {
         __setCliToolDepsForTesting(null)
       }
@@ -6794,6 +7796,8 @@ describe("PluginManager", () => {
         reason: "No recorded user approval for this binary.",
       }))
       __setCliToolDepsForTesting({
+        isDatabaseActive: () => true,
+        canDispatch: () => true,
         checkPermission: jest.fn(async () => true),
         requestBinaryConsent: jest.fn(async () => true),
         detect: jest.fn(async () => ({
@@ -6933,7 +7937,10 @@ describe("PluginManager", () => {
 
       await manager.enablePlugin("cmd-plugin")
 
-      expect(store.enablePlugin).toHaveBeenCalledWith("cmd-plugin", { viaManager: false })
+      expect(store.enablePlugin).toHaveBeenCalledWith("cmd-plugin", {
+        viaManager: false,
+        prepareOnly: true,
+      })
       expect(store.registerPluginCommand).toHaveBeenCalledWith(
         "cmd-plugin",
         expect.objectContaining({ id: "cmd-plugin.cmd-plugin.run" })
@@ -6989,9 +7996,16 @@ describe("PluginManager", () => {
         message: "## Findings\n\n1. [source](https://x)",
         payload: { citations: 1 },
       }))
+      const other = jest.fn(() => ({ handled: true, message: "wrong owner" }))
+      getPluginLifecycleHooks().registerHooks("cmd", { onCommand: other })
       getPluginLifecycleHooks().registerHooks("cmd-plugin", { onCommand })
 
       await manager.enablePlugin("cmd-plugin")
+      expect(mockMeasurePlugin).toHaveBeenCalledWith(
+        "plugin:activate:cmd-plugin",
+        expect.any(Number),
+        expect.any(Number)
+      )
       const registration = mockRegisterSlashCommand.mock.calls
         .map(([def]) => def)
         .find((def) => def.id === "cmd-plugin.cmd-plugin.run")
@@ -7005,6 +8019,13 @@ describe("PluginManager", () => {
         signal: controller.signal,
         reportProgress,
       })
+      expect(other).not.toHaveBeenCalled()
+      const command = store.registerPluginCommand.mock.calls[0][1]
+      await command.execute()
+      expect(other).not.toHaveBeenCalled()
+      expect(
+        mockMeasurePlugin.mock.calls.filter(([name]) => name === "plugin:first-command:cmd-plugin")
+      ).toHaveLength(1)
       expect(onCommand).toHaveBeenCalledWith("cmd-plugin.run", ["deep", "dive", "second", "line"], {
         // The body as typed survives for commands whose argument is text.
         rawArgs: "deep  dive\nsecond line",
@@ -7218,6 +8239,1041 @@ describe("PluginManager", () => {
     afterEach(() => {
       __resetPluginWallpapersForTesting()
       __resetThemePackRegistryForTesting()
+    })
+
+    function schedulingFixture(runtimeServices = false, owner?: PluginManager) {
+      const plugin: Plugin = {
+        ...createWallpaperPlugin(),
+        manifest: {
+          ...createManifest("mb-plugin"),
+          capabilities: ["scheduler"],
+          scheduledTasks: [
+            {
+              name: "Heartbeat",
+              handler: "beat",
+              trigger: { type: "interval", seconds: 86400 },
+              defaultEnabled: false,
+            },
+          ],
+        },
+      }
+      const store = {
+        plugins: { "mb-plugin": plugin },
+        loadPlugin: jest.fn(async () => {
+          plugin.status = "loaded"
+        }),
+        enablePlugin: jest.fn(async () => {
+          plugin.status = "enabled"
+        }),
+        disablePlugin: jest.fn(async () => {
+          plugin.status = "disabled"
+        }),
+        setPluginError: jest.fn(),
+        setPluginStatus: jest.fn((_id: string, status: Plugin["status"]) => {
+          plugin.status = status
+        }),
+      }
+      mockGetState.mockReturnValue(store)
+      const manager =
+        owner ??
+        new PluginManager({
+          pluginDirectory: "/plugins",
+          lifecycleFeatures: { runtimeServices },
+        })
+      ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set("mb-plugin", {})
+      ;(manager as unknown as { loader: { isLoaded: () => boolean } }).loader.isLoaded = () => true
+      return { manager, plugin, store }
+    }
+
+    function allowSchedulerPluginReload(manager: PluginManager, plugin: Plugin) {
+      const loader = (manager as unknown as { loader: { load: jest.Mock } }).loader
+      loader.load = jest.fn(async () => ({ manifest: plugin.manifest, activate: jest.fn() }))
+      ;(readPolicy as jest.Mock).mockReturnValue({
+        ...DEFAULT_POLICY,
+        trustedFrontendPlugins: [plugin.manifest.id],
+      })
+    }
+
+    it.each([
+      ["reload", undefined],
+      ["suspend", undefined],
+      ["disable", undefined],
+      ["suspend", "disable"],
+      ["suspend", "uninstall"],
+      ["unload", "disable"],
+      ["unload", "uninstall"],
+    ] as const)(
+      "keeps saved contributions through %s and retires them on explicit %s",
+      async (reason, terminal) => {
+        const { manager, plugin, store } = schedulingFixture()
+        const id = plugin.manifest.id
+        const { getTemplateRuntime } = await import("@/lib/templates/runtime")
+        const { releasePluginRuntimeWork } = await import("@/lib/plugin/lifecycle/runtime-state")
+        Object.assign(store, {
+          unloadPlugin: jest.fn(async () => {
+            plugin.status = "installed"
+          }),
+          uninstallPlugin: jest.fn(),
+        })
+        const characters =
+          jest.requireActual<typeof import("@/lib/db/characters")>("@/lib/db/characters")
+        const { getDb } = await import("@/lib/db/schema")
+        const { recordPluginSkillUsage, getPluginSkillUsage, deletePluginSkillUsageByPlugin } =
+          await import("@/lib/db/plugin-skill-usage")
+        plugin.manifest.skills = [
+          {
+            id: "manual-review",
+            name: "Review",
+            description: "Review a change",
+            source: { kind: "inline", markdown: "# Review" },
+          },
+        ]
+        delete plugin.manifest.scheduledTasks
+        plugin.manifest.capabilities = []
+        const character = await characters.createCharacter({
+          name: "Independent reviewer",
+          systemPrompt: "Review changes",
+          pluginSkillIds: ["manual-review", "second-skill"],
+        })
+        const save = jest.mocked((await import("@/lib/db/characters")).updateCharacter)
+        save.mockImplementation(characters.updateCharacter)
+        const tombstone = jest.spyOn(getTemplateRuntime().service, "tombstoneCatalogSource")
+        try {
+          await recordPluginSkillUsage(
+            ["manual-review"],
+            new Map([["manual-review", plugin.manifest.id]])
+          )
+          await manager.enablePlugin(plugin.manifest.id)
+          if (reason === "suspend") await manager.suspendPlugin(id)
+          else if (reason === "unload") await manager.unloadPlugin(id, { temporary: true })
+          else await manager.disablePlugin(id, reason, { temporary: reason === "reload" })
+          if (reason !== "disable") {
+            expect((await characters.resolveCharacterById(character.id))?.pluginSkillIds).toEqual([
+              "manual-review",
+              "second-skill",
+            ])
+            expect(await getPluginSkillUsage("manual-review")).toMatchObject({ usageCount: 1 })
+            expect(tombstone).not.toHaveBeenCalled()
+          }
+          if (terminal === "disable") await manager.disablePlugin(id)
+          if (terminal === "uninstall") await manager.uninstallPlugin(id)
+          if (reason === "disable" || terminal) {
+            expect((await characters.resolveCharacterById(character.id))?.pluginSkillIds).toEqual([
+              "second-skill",
+            ])
+            expect(await getPluginSkillUsage("manual-review")).toBeUndefined()
+            expect(tombstone).toHaveBeenCalledWith(`plugin:${id}`)
+          }
+        } finally {
+          tombstone.mockRestore()
+          releasePluginRuntimeWork(id)
+          save.mockReset()
+          await getDb().characters.delete(character.id)
+          await deletePluginSkillUsageByPlugin(plugin.manifest.id)
+        }
+      }
+    )
+
+    it.each(["reject", "enable", "resume", "reload", "update"] as const)(
+      "attaches only eligible skills after activation commits (%s)",
+      async (action) => {
+        const { manager, plugin, store } = schedulingFixture()
+        const id = plugin.manifest.id
+        allowSchedulerPluginReload(manager, plugin)
+        const characters =
+          jest.requireActual<typeof import("@/lib/db/characters")>("@/lib/db/characters")
+        const { getDb } = await import("@/lib/db/schema")
+        const { releasePluginRuntimeWork } = await import("@/lib/plugin/lifecycle/runtime-state")
+        const { resolveCharacterById, updateCharacter } = await import("@/lib/db/characters")
+        const character = await characters.createCharacter({
+          name: "Opted in reviewer",
+          systemPrompt: "Review changes",
+          pluginSkillIds: ["independent"],
+        })
+        const skill = {
+          id: "review",
+          name: "Review",
+          description: "Review a change",
+          source: { kind: "inline" as const, markdown: "# Review" },
+          attachToCharacterIds: [character.id],
+        }
+        plugin.manifest.skills = [
+          skill,
+          { ...skill, id: "explicit", invocationPolicy: "explicit" },
+          { ...skill, id: "global", scope: "global" },
+          { ...skill, id: "team", scope: "team" },
+        ]
+        if (action === "resume" || action === "reload") plugin.manifest.skills = [skill]
+        delete plugin.manifest.scheduledTasks
+        plugin.manifest.capabilities = []
+        jest.mocked(resolveCharacterById).mockImplementation(characters.resolveCharacterById)
+        jest.mocked(updateCharacter).mockImplementation(characters.updateCharacter)
+        const hook = jest.spyOn(getPluginLifecycleHooks(), "dispatchOnEnable")
+        const selected = async () =>
+          (await characters.resolveCharacterById(character.id))?.pluginSkillIds
+        try {
+          if (action === "reject") {
+            hook.mockRejectedValueOnce(new Error("enable hook rejected"))
+            await expect(manager.enablePlugin(id)).rejects.toThrow("enable hook rejected")
+            expect(await selected()).toEqual(["independent"])
+            return
+          }
+          await manager.enablePlugin(id)
+          expect(await selected()).toEqual(["independent", "review"])
+          if (action === "enable") return
+          await characters.updateCharacter(character.id, { pluginSkillIds: ["independent"] })
+          if (action === "resume") {
+            await manager.suspendPlugin(id)
+            await manager.resumePlugin(id)
+          } else if (action === "update") {
+            const { quiesceRuntime, restoreRuntimeState } =
+              await import("@/lib/plugin/lifecycle/runtime-state")
+            Object.assign(store, {
+              unloadPlugin: async () => {
+                plugin.status = "installed"
+              },
+            })
+            await quiesceRuntime(manager, id, "enabled", "transactional-update")
+            plugin.manifest = {
+              ...plugin.manifest,
+              version: "2.0.0",
+              skills: [skill, { ...skill, id: "explicit" }, { ...skill, id: "new" }],
+            }
+            await restoreRuntimeState(manager, id, "enabled", "transactional-update")
+            expect(await selected()).toEqual(["independent", "explicit", "new"])
+            return
+          } else {
+            await manager.disablePlugin(id, "reload", { temporary: true })
+            await manager.enablePlugin(id)
+          }
+          expect(plugin.status).toBe("enabled")
+          expect(await selected()).toEqual(["independent"])
+        } finally {
+          hook.mockRestore()
+          if (plugin.status === "enabled") await manager.disablePlugin(id)
+          releasePluginRuntimeWork(id)
+          jest.mocked(resolveCharacterById).mockReset()
+          jest.mocked(updateCharacter).mockReset()
+          await getDb().characters.delete(character.id)
+        }
+      }
+    )
+
+    it.each(["reload", "replacement", "service", "scheduler restart"] as const)(
+      "keeps the durable schedule across %s quiescence",
+      async (operation) => {
+        const { manager, plugin, store } = schedulingFixture()
+        Object.assign(store, {
+          unloadPlugin: jest.fn(async () => {
+            plugin.status = "installed"
+          }),
+        })
+        const { quiesceRuntime } = await import("@/lib/plugin/lifecycle/runtime-state")
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { scheduledTaskRegistrationId } =
+          await import("@/lib/plugin/scheduler/scheduled-task-registry")
+        const { cancelIntegrationActionJobsByPlugin } = jest.requireMock("@/lib/db/integrations")
+        const scheduler = getTaskScheduler()
+        const id = plugin.manifest.id
+        try {
+          await scheduler.initialize()
+          await manager.enablePlugin(id)
+          const [task] = await scheduler.getAllTasks("plugin")
+          await scheduler.resumeTask(task.id)
+          const before = await scheduler.getTask(task.id)
+          expect(before?.status).toBe("active")
+          jest.mocked(cancelIntegrationActionJobsByPlugin).mockClear()
+          if (operation === "reload") {
+            const enable = jest.spyOn(manager, "enablePlugin").mockResolvedValueOnce(undefined)
+            await manager.reloadPlugin(id)
+            expect(enable).toHaveBeenCalledWith(id, "hot-reload")
+          } else if (operation === "service") {
+            await (
+              manager as unknown as { parkServiceConsumer(id: string): Promise<void> }
+            ).parkServiceConsumer(id)
+          } else {
+            await quiesceRuntime(manager, id, "enabled", "test-swap")
+          }
+          expect(scheduledTaskRegistrationId(id)).toBeUndefined()
+          expect(await scheduler.getTask(task.id)).toEqual(before)
+          expect(cancelIntegrationActionJobsByPlugin).not.toHaveBeenCalled()
+          expect(manager.hasActiveActivationLease(id)).toBe(false)
+          if (operation === "scheduler restart") {
+            stopTaskScheduler()
+            await getTaskScheduler().initialize()
+            expect(getTaskScheduler()).not.toBe(scheduler)
+          }
+          const clock = getTaskScheduler() as unknown as {
+            lifecycleVersion: number
+            handleTaskDue(id: string, slot: number, version: number): Promise<void>
+          }
+          await clock.handleTaskDue(task.id, before!.nextRunAt!.getTime(), clock.lifecycleVersion)
+          expect(await getTaskScheduler().getTask(task.id)).toEqual(before)
+        } finally {
+          const { releasePluginRuntimeWork } = await import("@/lib/plugin/lifecycle/runtime-state")
+          releasePluginRuntimeWork(id)
+          for (const task of await getTaskScheduler().getAllTasks("plugin")) {
+            if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+              await getTaskScheduler().deleteTask(task.id)
+          }
+          stopTaskScheduler()
+        }
+      }
+    )
+
+    it.each([
+      ["disable", "installed"],
+      ["disable", "loaded"],
+      ["disable", "error"],
+      ["disable", "disabled"],
+      ["uninstall", "installed"],
+      ["uninstall", "suspended"],
+    ] as const)("retires schedules on explicit %s of a %s plugin", async (action, status) => {
+      const { manager, plugin, store } = schedulingFixture()
+      const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      const { cancelIntegrationActionJobsByPlugin } = jest.requireMock("@/lib/db/integrations")
+      const scheduler = getTaskScheduler()
+      const id = plugin.manifest.id
+      const uninstallPlugin = jest.fn()
+      Object.assign(store, {
+        unloadPlugin: jest.fn(async () => {
+          plugin.status = "installed"
+        }),
+        uninstallPlugin,
+      })
+      try {
+        await manager.enablePlugin(id)
+        const [task] = await scheduler.getAllTasks("plugin")
+        await scheduler.resumeTask(task.id)
+        if (status === "suspended") {
+          await manager.suspendPlugin(id)
+        } else if (status === "disabled" || status === "error") {
+          await manager.disablePlugin(id, "package", { temporary: true })
+          if (status === "error") {
+            await store.loadPlugin()
+            const hook = jest
+              .spyOn(getPluginLifecycleHooks(), "dispatchOnEnable")
+              .mockRejectedValueOnce(new Error("rejected package"))
+            try {
+              await expect(manager.enablePlugin(id)).rejects.toThrow("rejected package")
+            } finally {
+              hook.mockRestore()
+            }
+          }
+        } else {
+          await manager.unloadPlugin(id, { temporary: true })
+          if (status === "loaded") await store.loadPlugin()
+        }
+        const { isPluginRuntimeDetached } = await import("@/lib/plugin/lifecycle/runtime-state")
+        expect(isPluginRuntimeDetached(id)).toBe(true)
+        expect(plugin.status).toBe(status)
+        expect(await scheduler.getTask(task.id)).not.toBeNull()
+        jest.mocked(cancelIntegrationActionJobsByPlugin).mockClear()
+        if (action === "uninstall") {
+          await manager.uninstallPlugin(id)
+          expect(uninstallPlugin).toHaveBeenCalled()
+        } else {
+          await manager.disablePlugin(id)
+          expect(cancelIntegrationActionJobsByPlugin).toHaveBeenCalledWith(id)
+        }
+        expect(isPluginRuntimeDetached(id)).toBe(false)
+        expect(await scheduler.getTask(task.id)).toBeNull()
+      } finally {
+        for (const task of await scheduler.getAllTasks("plugin")) {
+          if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+            await scheduler.deleteTask(task.id)
+        }
+        stopTaskScheduler()
+      }
+    })
+
+    it("restores the original schedule after overlapping marketplace reviews", async () => {
+      const { manager, plugin } = schedulingFixture()
+      allowSchedulerPluginReload(manager, plugin)
+      const id = plugin.manifest.id
+      const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+      const { isPluginRuntimeDetached, releasePluginRuntimeWork } =
+        await import("@/lib/plugin/lifecycle/runtime-state")
+      const scheduler = getTaskScheduler()
+      try {
+        await manager.setPluginIntent(id, "enabled")
+        const [beat] = await scheduler.getAllTasks("plugin")
+        await scheduler.resumeTask(beat.id)
+        const before = await scheduler.getTask(beat.id)
+        const runId = `review-${beat.id}`
+        await schedulerDb.createExecution({
+          id: runId,
+          taskId: beat.id,
+          taskName: beat.name,
+          taskType: "plugin",
+          status: "completed",
+          retryAttempt: 0,
+          startedAt: new Date(),
+          completedAt: new Date(),
+          logs: [],
+        })
+        const first = await manager.acquirePluginInstallPause(id)
+        const last = await manager.acquirePluginInstallPause(id)
+        await first.restore()
+        expect(isPluginRuntimeDetached(id)).toBe(true)
+        expect(await scheduler.getTask(beat.id)).toEqual(before)
+        await last.restore()
+        expect(plugin.status).toBe("enabled")
+        expect(isPluginRuntimeDetached(id)).toBe(false)
+        expect(await scheduler.getTask(beat.id)).toEqual(before)
+        expect(await schedulerDb.getExecution(runId)).toMatchObject({ taskId: beat.id })
+      } finally {
+        await manager.disablePlugin(id)
+        releasePluginRuntimeWork(id)
+        stopTaskScheduler()
+      }
+    })
+
+    it.each(["restore", "commit"] as const)(
+      "preserves a waiting plugin's schedule during marketplace review (%s)",
+      async (decision) => {
+        const id = "mb-plugin"
+        const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+        await lifecycleStateAdapter.write(id, 0, { intent: "enabled", actual: "waiting" })
+        const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+        const { plugin } = schedulingFixture(false, manager)
+        plugin.status = "installed"
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const scheduler = getTaskScheduler()
+        const task = await scheduler.createTask({
+          name: "Heartbeat",
+          type: "plugin",
+          trigger: { type: "interval", intervalMs: 60000 },
+          payload: { pluginId: id, handler: "beat", manifestTaskId: "heartbeat" },
+          createdBy: { kind: "plugin", pluginId: id },
+        })
+        const lease = await manager.acquirePluginInstallPause(id, { deferred: true })
+        try {
+          await lease.pause()
+          expect(await scheduler.getTask(task.id)).toEqual(task)
+          await lease[decision]()
+          expect(await scheduler.getTask(task.id)).toEqual(decision === "restore" ? task : null)
+          expect(await lifecycleStateAdapter.read(id)).toMatchObject(
+            decision === "restore"
+              ? { intent: "enabled", actual: "waiting" }
+              : { intent: "disabled", actual: "inactive" }
+          )
+        } finally {
+          await lease.restore()
+          await scheduler.deleteTask(task.id)
+          stopTaskScheduler()
+        }
+      }
+    )
+
+    it("does not retire a schedule when temporary unload has to retry cleanup", async () => {
+      const { manager, plugin, store } = schedulingFixture()
+      const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      const id = plugin.manifest.id
+      const scheduler = getTaskScheduler()
+      Object.assign(store, {
+        unloadPlugin: jest.fn().mockRejectedValue(new Error("store stopped")),
+      })
+      try {
+        await manager.enablePlugin(id)
+        const [task] = await scheduler.getAllTasks("plugin")
+        await scheduler.resumeTask(task.id)
+        await expect(manager.unloadPlugin(id, { temporary: true })).rejects.toThrow("store stopped")
+        expect(await scheduler.getTask(task.id)).toMatchObject({ status: "active" })
+      } finally {
+        for (const task of await scheduler.getAllTasks("plugin")) {
+          if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+            await scheduler.deleteTask(task.id)
+        }
+        stopTaskScheduler()
+      }
+    })
+
+    const reentryCases = [
+      "resumed",
+      "manual pause",
+      "suspended",
+      "scheduler removed",
+      "scheduler removed while away",
+    ] as const
+    it.each(reentryCases)(
+      "keeps account data through runtime teardown and re-entry (%s)",
+      async (state) => {
+        const { teardownPluginAccountRuntime } =
+          await import("@/lib/plugin/security/account-isolation")
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+        const { scheduledTaskRegistrationId } =
+          await import("@/lib/plugin/scheduler/scheduled-task-registry")
+        const { getTemplateRuntime } = await import("@/lib/templates/runtime")
+        const { cancelIntegrationActionJobsByPlugin } = jest.requireMock("@/lib/db/integrations")
+        const { usePluginStore: runtime } = await import("@/stores/plugin-runtime/plugin-store")
+        const initialize = jest
+          .spyOn(PluginManager.prototype, "initialize")
+          .mockResolvedValue(undefined)
+        const tombstone = jest.spyOn(getTemplateRuntime().service, "tombstoneCatalogSource")
+        const config = { pluginDirectory: "/plugins" }
+        let scheduler = getTaskScheduler()
+        const removed = state === "scheduler removed" || state === "scheduler removed while away"
+        const id = "mb-plugin"
+        try {
+          const owner = await initializePluginManager(config)
+          const { plugin } = schedulingFixture(false, owner)
+          runtime.setState({ plugins: { [id]: plugin } })
+          mockGetState.mockImplementation(runtime.getState)
+          await owner.enablePlugin(id)
+          const [beat] = await scheduler.getAllTasks("plugin")
+          expect(beat.status).toBe("paused")
+          await scheduler.resumeTask(beat.id)
+          if (state === "manual pause") await scheduler.pauseTask(beat.id)
+          if (state === "suspended") await owner.suspendPlugin(id)
+          else expect(scheduledTaskRegistrationId(id)).toBeDefined()
+          const prior = await scheduler.getTask(beat.id)
+          const manual = await scheduler.createTask({
+            name: "Manual task",
+            type: "plugin",
+            trigger: { type: "interval", intervalMs: 60000 },
+            payload: { pluginId: id, handler: "manual" },
+            createdBy: { kind: "plugin", pluginId: id },
+          })
+          const runId = `history-${beat.id}`
+          await schedulerDb.createExecution({
+            id: runId,
+            taskId: beat.id,
+            taskName: beat.name,
+            taskType: "plugin",
+            status: "completed",
+            retryAttempt: 0,
+            startedAt: new Date(),
+            completedAt: new Date(),
+            logs: [],
+          })
+          tombstone.mockClear()
+          jest.mocked(cancelIntegrationActionJobsByPlugin).mockClear()
+          await teardownPluginAccountRuntime("account-a", {
+            block: jest.fn(),
+            rejectPendingConsent: jest.fn(),
+            clearConsent: jest.fn(),
+            clearPermissionGuard: jest.fn(),
+            clearAccount: jest.fn(),
+          })
+          expect(runtime.getState().plugins[id].status).toBe("installed")
+          expect(scheduledTaskRegistrationId(id)).toBeUndefined()
+          expect(await scheduler.getTask(beat.id)).toEqual(prior)
+          expect(await scheduler.getTask(manual.id)).toMatchObject({ status: "active" })
+          expect(await schedulerDb.getExecution(runId)).toMatchObject({ taskId: beat.id })
+          expect(cancelIntegrationActionJobsByPlugin).not.toHaveBeenCalled()
+          expect(tombstone).not.toHaveBeenCalled()
+          if (state === "scheduler removed while away") {
+            const { activateAccountDatabase, clearAccountDatabaseSelection } =
+              await import("@/lib/db/schema")
+            stopTaskScheduler()
+            activateAccountDatabase("account-b")
+            clearAccountDatabaseSelection()
+            scheduler = getTaskScheduler()
+            await scheduler.initialize()
+          }
+          const next = await initializePluginManager(config)
+          expect(next).not.toBe(owner)
+          const fresh = schedulingFixture(false, next)
+          if (removed) {
+            fresh.plugin.manifest.capabilities = []
+            delete fresh.plugin.manifest.scheduledTasks
+          }
+          runtime.setState({ plugins: { [id]: fresh.plugin } })
+          mockGetState.mockImplementation(runtime.getState)
+          await next.enablePlugin(id)
+          expect(await scheduler.getTask(beat.id)).toMatchObject({
+            status: state === "manual pause" || removed ? "paused" : "active",
+          })
+          expect(await scheduler.getAllTasks("plugin")).toHaveLength(2)
+          expect(await scheduler.getTask(manual.id)).toMatchObject({
+            status: removed ? "paused" : "active",
+          })
+          expect(await schedulerDb.getExecution(runId)).toMatchObject({ taskId: beat.id })
+          await next.disablePlugin(id)
+          expect(await scheduler.getAllTasks("plugin")).toHaveLength(0)
+          expect(await schedulerDb.getExecution(runId)).toBeNull()
+          expect(cancelIntegrationActionJobsByPlugin).toHaveBeenCalledWith(id)
+          expect(tombstone).toHaveBeenCalledWith(`plugin:${id}`)
+        } finally {
+          initialize.mockRestore()
+          tombstone.mockRestore()
+          __resetPluginManagerForTesting()
+          for (const task of await scheduler.getAllTasks("plugin")) {
+            if (task.createdBy?.kind === "plugin" && task.createdBy.pluginId === id)
+              await scheduler.deleteTask(task.id)
+          }
+          stopTaskScheduler()
+          runtime.getState().reset()
+          mockGetState.mockReset()
+        }
+      }
+    )
+
+    it("T120 commits manifest ownership after activation succeeds", async () => {
+      const { manager, plugin } = schedulingFixture()
+      const { getDb } = await import("@/lib/db/schema")
+      const { stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      try {
+        await manager.enablePlugin(plugin.manifest.id)
+        const row = (await getDb().scheduledTasks.toArray()).find(
+          (task) => task.name === "Heartbeat"
+        )
+        expect(row?.pluginRegistration).toStrictEqual({ id: expect.any(String) })
+      } finally {
+        await manager.disablePlugin(plugin.manifest.id)
+        stopTaskScheduler()
+      }
+    })
+
+    it.each(["immediate", "restart", "stats", "rename"])(
+      "reverts the resumed definition after a failed enable hook (%s)",
+      async (mode) => {
+        const { manager, plugin } = schedulingFixture()
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { taskPrecondition } = await import("@/lib/scheduler/lifecycle-plan")
+        const scheduler = getTaskScheduler()
+        const id = plugin.manifest.id
+        const task = await scheduler.createTask({
+          name: "Prior heartbeat",
+          type: "plugin",
+          trigger: { type: "interval", intervalMs: 60000 },
+          payload: {
+            pluginId: id,
+            handler: "previous",
+            manifestTaskId: "Heartbeat",
+            args: { instructions: "retained only in scheduler" },
+          },
+          createdBy: { kind: "plugin", pluginId: id },
+        })
+        const update = jest.spyOn(scheduler, "updateTask")
+        const hook = jest
+          .spyOn(getPluginLifecycleHooks(), "dispatchOnEnable")
+          .mockImplementation(async () => {
+            expect(await scheduler.getTask(task.id)).toMatchObject({
+              status: "active",
+              trigger: { intervalMs: 86400000 },
+              payload: { handler: "beat" },
+            })
+            if (mode === "restart") update.mockRejectedValue(new Error("storage interrupted"))
+            if (mode === "stats") {
+              const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+              await schedulerDb.mutateTask(task.id, () => ({ runCount: 1, lastRunAt: new Date() }))
+            }
+            if (mode === "rename") {
+              await scheduler.updateTask(task.id, { name: "Manual name" }, { source: "user" })
+            }
+            throw new Error("late activation failure")
+          })
+        try {
+          expect(
+            await scheduler.pauseTask(task.id, {
+              ...taskPrecondition(task),
+              suspendForPlugin: true,
+            })
+          ).toBe(true)
+          await expect(manager.enablePlugin(id)).rejects.toThrow("late activation failure")
+          let owner = manager
+          if (mode === "restart") {
+            const state = await manager.getPluginLifecycleState(id)
+            expect(state).toMatchObject({
+              actual: "dirty",
+              dirty: { scheduleCleanup: { undo: [{ kind: "edit", id: task.id }] } },
+            })
+            expect(JSON.stringify(state.dirty)).not.toContain("retained only in scheduler")
+            const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+            await lifecycleStateAdapter.write(id, 0, {
+              actual: "dirty",
+              dirty: { ...structuredClone(state.dirty!), hostEpoch: "previous-host" },
+            })
+            update.mockRestore()
+            owner = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+            await expect(owner.recoverPluginRuntime(id)).resolves.toBe(true)
+            expect((await owner.getPluginLifecycleState(id)).dirty).toBeUndefined()
+          }
+          const [restored] = await scheduler.getAllTasks("plugin", {
+            includePluginSuspension: true,
+          })
+          expect(restored).toMatchObject({
+            id: task.id,
+            name: mode === "rename" ? "Manual name" : "Prior heartbeat",
+            runCount: mode === "stats" ? 1 : 0,
+            status: "paused",
+            trigger: { intervalMs: 60000 },
+            payload: { handler: "previous", args: { instructions: "retained only in scheduler" } },
+            pluginSuspension: restored.definitionRevision,
+          })
+          expect((await owner.getPluginLifecycleState(id)).suspendedSchedules).toEqual([
+            [task.id, restored.definitionRevision],
+          ])
+        } finally {
+          update.mockRestore()
+          hook.mockRestore()
+          await scheduler.deleteTask(task.id)
+          stopTaskScheduler()
+        }
+      }
+    )
+
+    it.each(["plugin:enabled", "*", "state"])(
+      "keeps the committed schedule when a %s observer throws",
+      async (channel) => {
+        const { manager, plugin } = schedulingFixture()
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { usePluginStore: runtime } = await import("@/stores/plugin-runtime/plugin-store")
+        const id = plugin.manifest.id
+        runtime.setState({ plugins: { [id]: plugin } })
+        mockGetState.mockImplementation(runtime.getState)
+        const fail = jest.fn(() => {
+          throw new Error("notification failed")
+        })
+        const remove =
+          channel === "state"
+            ? runtime.subscribe((state, previous) => {
+                if (
+                  state.plugins[id]?.status === "enabled" &&
+                  previous.plugins[id]?.status !== "enabled"
+                )
+                  fail()
+              })
+            : runtime.getState().addEventListener(channel, (event) => {
+                if (event.type === "plugin:enabled") fail()
+              })
+        const published = jest.fn()
+        const removeLater = runtime.getState().addEventListener("*", (event) => {
+          if (event.type === "plugin:enabled") published()
+        })
+        try {
+          await expect(manager.enablePlugin(id)).resolves.toBeUndefined()
+          expect(fail).toHaveBeenCalledTimes(1)
+          expect(published).toHaveBeenCalledTimes(1)
+          expect(runtime.getState().plugins[id]).toMatchObject({
+            status: "enabled",
+            lastKnownGoodVerification: { lastVerifiedAction: "enable" },
+          })
+          const rows = await getTaskScheduler().getAllTasks("plugin", {
+            includePluginRegistration: true,
+          })
+          expect(rows).toHaveLength(1)
+          expect(rows[0]).toHaveProperty("pluginRegistration", { id: expect.any(String) })
+        } finally {
+          remove()
+          removeLater()
+          for (const row of await getTaskScheduler().getAllTasks("plugin")) {
+            if (row.createdBy?.kind === "plugin" && row.createdBy.pluginId === id)
+              await getTaskScheduler().deleteTask(row.id)
+          }
+          stopTaskScheduler()
+          runtime.getState().reset()
+          mockGetState.mockReset()
+        }
+      }
+    )
+
+    it.each(["enable", "resume"] as const)(
+      "does not publish a successful %s when the scheduler cannot commit",
+      async (action) => {
+        const { manager, plugin } = schedulingFixture(true)
+        const { getTaskScheduler, stopTaskScheduler } =
+          await import("@/lib/scheduler/task-scheduler")
+        const { usePluginStore: runtime } = await import("@/stores/plugin-runtime/plugin-store")
+        const id = plugin.manifest.id
+        plugin.manifest.scheduledTasks![0].defaultEnabled = true
+        const loader = (manager as unknown as { loader: { load: jest.Mock } }).loader
+        loader.load = jest.fn(async () => ({ manifest: plugin.manifest, activate: jest.fn() }))
+        ;(readPolicy as jest.Mock).mockReturnValue({
+          ...DEFAULT_POLICY,
+          trustedFrontendPlugins: [id],
+        })
+        runtime.setState({ plugins: { [id]: plugin } })
+        mockGetState.mockImplementation(runtime.getState)
+        const scheduler = getTaskScheduler()
+        const commit = jest.spyOn(MODULE_BRIDGE_CAPABILITIES.scheduler, "commit")
+        const emit = jest.spyOn(getMessageBus(), "emitFromSystem")
+        const published = jest.fn()
+        const remove = runtime.getState().addEventListener("plugin:enabled", published)
+        const statuses: Plugin["status"][] = []
+        const unsubscribe = runtime.subscribe((state, prior) => {
+          const status = state.plugins[id]?.status
+          if (status && status !== prior.plugins[id]?.status) statuses.push(status)
+        })
+        try {
+          if (action === "resume") {
+            await manager.enablePlugin(id)
+            expect(published).toHaveBeenCalledTimes(1)
+            await manager.suspendPlugin(id)
+          }
+          statuses.length = 0
+          published.mockClear()
+          emit.mockClear()
+          mockInvoke.mockClear()
+          commit.mockRejectedValueOnce(new Error("schedule commit rejected"))
+          const activate = action === "enable" ? manager.enablePlugin(id) : manager.resumePlugin(id)
+          await expect(activate).rejects.toThrow("schedule commit rejected")
+          const current = runtime.getState().plugins[id]
+          expect(statuses).not.toContain("enabled")
+          expect(published).not.toHaveBeenCalled()
+          expect(emit).not.toHaveBeenCalledWith(SystemEvents.PLUGIN_ENABLED, { pluginId: id })
+          expect(mockInvoke).not.toHaveBeenCalledWith("plugin_set_status", {
+            pluginId: id,
+            status: "enabled",
+          })
+          expect(current.lastKnownGoodVerification?.lastVerifiedAction).not.toBe(action)
+          expect(current.verificationSnapshot).toMatchObject({
+            status: "error",
+            lastVerifiedAction: action,
+            verificationStage: "activation",
+            lastFailureAt: expect.any(String),
+          })
+          const rows = await scheduler.getAllTasks("plugin", { includePluginSuspension: true })
+          if (action === "enable") expect(rows).toHaveLength(0)
+          else {
+            expect(rows).toHaveLength(1)
+            expect(rows[0]).toMatchObject({
+              status: "paused",
+              pluginSuspension: rows[0].definitionRevision,
+            })
+          }
+        } finally {
+          commit.mockRestore()
+          emit.mockRestore()
+          remove()
+          unsubscribe()
+          for (const row of await scheduler.getAllTasks("plugin")) {
+            if (row.createdBy?.kind === "plugin" && row.createdBy.pluginId === id)
+              await scheduler.deleteTask(row.id)
+          }
+          stopTaskScheduler()
+          runtime.getState().reset()
+          mockGetState.mockReset()
+        }
+      }
+    )
+
+    it("restores suspension and records a failed cleanup when resume cannot publish services", async () => {
+      const { manager, plugin } = schedulingFixture(true)
+      const { getTaskScheduler, stopTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      const scheduler = getTaskScheduler()
+      const id = plugin.manifest.id
+      plugin.manifest.scheduledTasks![0].defaultEnabled = true
+      const runtime = manager as unknown as {
+        loader: { load: jest.Mock }
+        publishPluginServices: (plugin: Plugin) => Promise<void>
+      }
+      runtime.loader.load = jest.fn(async () => ({
+        manifest: plugin.manifest,
+        activate: jest.fn(),
+      }))
+      ;(readPolicy as jest.Mock).mockReturnValue({
+        ...DEFAULT_POLICY,
+        trustedFrontendPlugins: [id],
+      })
+      const publish = jest.spyOn(runtime, "publishPluginServices")
+      const update = jest.spyOn(scheduler, "updateTask")
+      try {
+        await manager.enablePlugin(id)
+        await manager.suspendPlugin(id)
+        const [suspended] = await scheduler.getAllTasks("plugin")
+        expect(suspended.status).toBe("paused")
+        publish.mockImplementationOnce(async () => {
+          expect((await scheduler.getTask(suspended.id))?.status).toBe("active")
+          update.mockRejectedValue(new Error("rollback failed"))
+          throw new Error("publication failed")
+        })
+        await expect(manager.resumePlugin(id)).rejects.toThrow("publication failed")
+        expect(await manager.getPluginLifecycleState(id)).toMatchObject({
+          actual: "dirty",
+          dirty: { scheduleCleanup: { undo: [{ id: suspended.id }] } },
+        })
+        update.mockRestore()
+        await expect(manager.recoverPluginRuntime(id)).resolves.toBe(true)
+        const restored = await scheduler.getTask(suspended.id)
+        expect(restored?.status).toBe("paused")
+        expect((await manager.getPluginLifecycleState(id)).suspendedSchedules).toEqual([
+          [suspended.id, restored?.definitionRevision],
+        ])
+      } finally {
+        update.mockRestore()
+        publish.mockRestore()
+        for (const row of await scheduler.getAllTasks("plugin")) {
+          if (row.createdBy?.kind === "plugin" && row.createdBy.pluginId === id) {
+            await scheduler.deleteTask(row.id)
+          }
+        }
+        stopTaskScheduler()
+      }
+    })
+
+    it("carries manifest task preferences across suspend and clears them on explicit disable", async () => {
+      const { manager, plugin } = schedulingFixture()
+      const loader = (manager as unknown as { loader: { load: jest.Mock } }).loader
+      loader.load = jest.fn(async () => ({ manifest: plugin.manifest, activate: jest.fn() }))
+      ;(readPolicy as jest.Mock).mockReturnValue({
+        ...DEFAULT_POLICY,
+        trustedFrontendPlugins: ["mb-plugin"],
+      })
+      const descriptor = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const register = jest.spyOn(descriptor, "register").mockResolvedValue(undefined)
+      const unregister = jest
+        .spyOn(descriptor, "unregister")
+        .mockImplementation(async (_id, _only, suspend) => {
+          await suspend?.([["beat", "2026-12-27T14:00:00.000Z"]])
+        })
+      try {
+        await manager.enablePlugin("mb-plugin")
+        await manager.suspendPlugin("mb-plugin")
+        expect((await manager.getPluginLifecycleState("mb-plugin")).suspendedSchedules).toEqual([
+          ["beat", "2026-12-27T14:00:00.000Z"],
+        ])
+        await manager.resumePlugin("mb-plugin")
+        expect(register).toHaveBeenLastCalledWith(
+          expect.objectContaining({ suspendedSchedules: [["beat", "2026-12-27T14:00:00.000Z"]] })
+        )
+        await manager.suspendPlugin("mb-plugin")
+        await manager.disablePlugin("mb-plugin")
+        expect(unregister).toHaveBeenLastCalledWith("mb-plugin", undefined)
+        expect(
+          (await manager.getPluginLifecycleState("mb-plugin")).suspendedSchedules
+        ).toBeUndefined()
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
+    })
+
+    it("retains re-paused schedule revisions after a failed activation", async () => {
+      const { manager } = schedulingFixture()
+      const descriptor = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const register = jest.spyOn(descriptor, "register").mockImplementation(async (ctx) => {
+        await ctx.onSchedulesSuspended?.([["beat", "after"]])
+        throw new Error("schedule activation failed")
+      })
+      const unregister = jest.spyOn(descriptor, "unregister").mockResolvedValue(undefined)
+      try {
+        await expect(manager.enablePlugin("mb-plugin")).rejects.toThrow(
+          /schedule activation failed/
+        )
+        expect((await manager.getPluginLifecycleState("mb-plugin")).suspendedSchedules).toEqual([
+          ["beat", "after"],
+        ])
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
+    })
+
+    it("reports a failed schedule suspension and retains its cleanup intent", async () => {
+      const { manager } = schedulingFixture()
+      const descriptor = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const register = jest.spyOn(descriptor, "register").mockResolvedValue(undefined)
+      const unregister = jest
+        .spyOn(descriptor, "unregister")
+        .mockRejectedValueOnce(new Error("pause failed"))
+        .mockResolvedValue(undefined)
+      try {
+        await manager.enablePlugin("mb-plugin")
+        await expect(manager.suspendPlugin("mb-plugin")).rejects.toThrow("pause failed")
+        expect(await manager.getPluginLifecycleState("mb-plugin")).toMatchObject({
+          actual: "dirty",
+          dirty: { scheduleCleanup: "suspend" },
+        })
+        await expect(manager.recoverPluginRuntime("mb-plugin")).resolves.toBe(true)
+        expect(unregister).toHaveBeenLastCalledWith("mb-plugin", undefined, expect.any(Function))
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
+    })
+
+    it("rejects enable when the scheduled task could not be saved", async () => {
+      const { manager, plugin } = schedulingFixture()
+      const descriptor = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const register = jest
+        .spyOn(descriptor, "register")
+        .mockRejectedValue(new Error("save failed"))
+      const unregister = jest.spyOn(descriptor, "unregister").mockResolvedValue(undefined)
+      try {
+        await expect(manager.enablePlugin("mb-plugin")).rejects.toThrow("save failed")
+        expect(plugin.status).toBe("error")
+        expect(await manager.getPluginLifecycleState("mb-plugin")).toMatchObject({
+          actual: "error",
+        })
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
+    })
+
+    it("reports failed schedule cleanup and retries it on the next disable", async () => {
+      const { manager, store } = schedulingFixture()
+      const descriptor = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const register = jest.spyOn(descriptor, "register").mockResolvedValue(undefined)
+      const unregister = jest
+        .spyOn(descriptor, "unregister")
+        .mockRejectedValueOnce(new Error("delete failed"))
+        .mockResolvedValue(undefined)
+      try {
+        await manager.enablePlugin("mb-plugin")
+        await expect(manager.disablePlugin("mb-plugin")).rejects.toThrow("delete failed")
+        expect(store.disablePlugin).toHaveBeenCalled()
+        expect(await manager.getPluginLifecycleState("mb-plugin")).toMatchObject({
+          actual: "dirty",
+        })
+        await manager.disablePlugin("mb-plugin")
+        expect(unregister).toHaveBeenCalledTimes(2)
+        expect(await manager.getPluginLifecycleState("mb-plugin")).toMatchObject({
+          actual: "inactive",
+        })
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
+    })
+
+    it.each(["empty", "omitted"])(
+      "reconciles an %s manifest for a scheduling plugin",
+      async (shape) => {
+        const { manager, plugin } = schedulingFixture()
+        if (shape === "empty") plugin.manifest.scheduledTasks = []
+        else delete plugin.manifest.scheduledTasks
+        const register = jest
+          .spyOn(MODULE_BRIDGE_CAPABILITIES.scheduler, "register")
+          .mockResolvedValue(undefined)
+        try {
+          await manager.enablePlugin("mb-plugin")
+          expect(register).toHaveBeenCalledTimes(1)
+        } finally {
+          register.mockRestore()
+        }
+      }
+    )
+
+    it("does not query scheduled tasks when a plugin has no scheduling capability", async () => {
+      const { manager, plugin } = schedulingFixture()
+      plugin.manifest.capabilities = []
+      delete plugin.manifest.scheduledTasks
+      const register = jest
+        .spyOn(MODULE_BRIDGE_CAPABILITIES.scheduler, "register")
+        .mockResolvedValue(undefined)
+      const unregister = jest
+        .spyOn(MODULE_BRIDGE_CAPABILITIES.scheduler, "unregister")
+        .mockResolvedValue(undefined)
+      try {
+        await manager.enablePlugin("mb-plugin")
+        await manager.disablePlugin("mb-plugin")
+        expect(register).not.toHaveBeenCalled()
+        expect(unregister).not.toHaveBeenCalled()
+      } finally {
+        register.mockRestore()
+        unregister.mockRestore()
+      }
     })
 
     it("registers module-bridge contributions on enable", async () => {
@@ -7740,6 +9796,54 @@ describe("PluginManager", () => {
       }
     )
 
+    it.each([{ target: "all" as const }, { target: ["from-activation"] }])(
+      "retries durable schedule cleanup after a Host restart for %j",
+      async ({ target: scheduleCleanup }) => {
+        const pluginId = "dirty-schedules"
+        mockGetState.mockReturnValue({
+          plugins: {
+            [pluginId]: { manifest: createManifest(pluginId), status: "error", config: {} },
+          },
+        })
+        const lifecycleState = new InMemoryPluginLifecycleStateAdapter()
+        await lifecycleState.write(pluginId, 0, {
+          intent: "disabled",
+          actual: "dirty",
+          dirty: {
+            runtime: "frontend",
+            reason: "unconfirmed",
+            at: 1,
+            message: "delete failed",
+            hostEpoch: "previous-host-epoch",
+            scheduleCleanup,
+          },
+        })
+        const manager = new PluginManager({
+          pluginDirectory: "/plugins",
+          lifecycleStateAdapter: lifecycleState,
+        })
+        const remove = jest
+          .spyOn(MODULE_BRIDGE_CAPABILITIES.scheduler, "unregister")
+          .mockRejectedValueOnce(new Error("Scheduler unavailable"))
+          .mockResolvedValue(undefined)
+        try {
+          await expect(manager.recoverPluginRuntime(pluginId)).resolves.toBe(false)
+          expect((await lifecycleState.read(pluginId)).dirty?.scheduleCleanup).toEqual(
+            scheduleCleanup
+          )
+          await expect(manager.recoverPluginRuntime(pluginId)).resolves.toBe(true)
+          expect(remove).toHaveBeenCalledTimes(2)
+          expect(remove).toHaveBeenLastCalledWith(
+            pluginId,
+            scheduleCleanup === "all" ? undefined : new Set(scheduleCleanup)
+          )
+          expect((await lifecycleState.read(pluginId)).actual).toBe("inactive")
+        } finally {
+          remove.mockRestore()
+        }
+      }
+    )
+
     it("recovers persisted dirty generations before startup restoration", async () => {
       const plugin = {
         manifest: createManifest("dirty-startup"),
@@ -7784,6 +9888,13 @@ describe("PluginManager", () => {
       await manager.initialize()
 
       expect(restore).toHaveBeenCalledTimes(1)
+      for (const phase of ["plugin:scan", "plugin:restore", "plugin:initialize"]) {
+        expect(mockMeasurePlugin).toHaveBeenCalledWith(
+          phase,
+          expect.any(Number),
+          expect.any(Number)
+        )
+      }
       // Telemetry and the persisted audit log start with the manager and stop with it.
       expect(startPluginTelemetry).toHaveBeenCalled()
       expect(startPluginAuditLogPersistence).toHaveBeenCalled()
@@ -10602,6 +12713,60 @@ describe("PluginManager", () => {
       }
     )
 
+    it.each(["enable", "resume"] as const)(
+      "retires %s during contribution registration without publishing the provider",
+      async (operation) => {
+        const id = "retiring-provider"
+        const plugin = createServicePlugin(id, {
+          providesServices: { demo: "1.0.0" },
+          runtimeCompatibility: { browser: { availability: "supported" } },
+        })
+        if (operation === "resume") plugin.status = "suspended"
+        const store = createServiceStore([plugin])
+        mockGetState.mockReturnValue(store)
+        const manager = new PluginManager({
+          pluginDirectory: "",
+          runtimeProfile: "browser",
+          lifecycleFeatures: { runtimeServices: true },
+          serviceRegistry: new PluginServiceRegistry(),
+        })
+        const internals = manager as unknown as {
+          loader: import("./loader").PluginLoader
+          registerPluginContributions(id: string): Promise<void>
+          finishScheduleActivation(id: string): Promise<void>
+        }
+        jest.spyOn(internals.loader, "load").mockResolvedValue({
+          manifest: plugin.manifest,
+          activate: jest.fn(),
+        })
+        store.enablePlugin.mockResolvedValue(undefined)
+        Object.assign(store, { unloadPlugin: jest.fn() })
+        const states: string[] = []
+        const off = manager.subscribePluginServices((services) => {
+          for (const service of services) {
+            if (service.providerPluginId === id) states.push(service.status)
+          }
+        })
+        const schedule = jest.spyOn(internals, "finishScheduleActivation")
+        jest.spyOn(internals, "registerPluginContributions").mockImplementationOnce(async () => {
+          manager.cancelBoot()
+        })
+        try {
+          if (operation === "enable") await manager.enablePlugin(id)
+          else await manager.resumePlugin(id)
+          expect(internals.registerPluginContributions).toHaveBeenCalledWith(id)
+          expect(states).toContain("starting")
+          expect(states).not.toContain("available")
+          expect(schedule).not.toHaveBeenCalled()
+          expect(store.setPluginStatus).not.toHaveBeenCalledWith(id, "enabled")
+        } finally {
+          off()
+          await manager.unloadPlugin(id, { temporary: true })
+          await manager.dispose()
+        }
+      }
+    )
+
     it("respects lazy and loaded-only consumers through service loss and restoration", async () => {
       const { manager, store, internals } = waitingFixture([
         createServicePlugin("provider", { providesServices: { demo: "1.0.0" } }),
@@ -12353,6 +14518,42 @@ describe("PluginManager", () => {
       expect(typeof initializePluginManager).toBe("function")
     })
 
+    it("keeps a replacement manager behind both retiring writers", async () => {
+      const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockResolvedValue()
+      let releaseAudit!: () => void
+      let releaseTelemetry!: () => void
+      jest.mocked(stopPluginAuditLogPersistence).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          releaseAudit = resolve
+        })
+      )
+      jest.mocked(stopPluginTelemetry).mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          releaseTelemetry = resolve
+        })
+      )
+      try {
+        const initial = await initializePluginManager({ pluginDirectory: "/old" })
+        const pending = disposePluginManager()
+        const secondStop = disposePluginManager()
+        const boot = initializePluginManager({ pluginDirectory: "/new" })
+        expect(initialize).toHaveBeenCalledTimes(1)
+        expect(secondStop).toBe(pending)
+        releaseAudit()
+        await Promise.resolve()
+        expect(initialize).toHaveBeenCalledTimes(1)
+        releaseTelemetry()
+        await pending
+        await expect(boot).resolves.not.toBe(initial)
+        expect(initialize).toHaveBeenCalledTimes(2)
+      } finally {
+        releaseAudit()
+        releaseTelemetry()
+        initialize.mockRestore()
+        __resetPluginManagerForTesting()
+      }
+    })
+
     it("keeps concurrent initialization single-flight", async () => {
       let release!: () => void
       const gate = new Promise<void>((resolve) => {
@@ -12605,6 +14806,65 @@ describe("PluginManager", () => {
       expect(store.plugins.provider.status).toBe("enabled")
     })
 
+    it.each(["auto", "disabled"] as const)(
+      "keeps %s after an incompatible manual activation",
+      async (intent) => {
+        const store = {
+          plugins: {
+            e2b: mkPlugin("e2b", {
+              runtimeCompatibility: { browser: { availability: "blocked" } },
+            }),
+          },
+        }
+        mockGetState.mockReturnValue(store)
+        const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+        await lifecycleStateAdapter.write("e2b", 0, { intent, actual: "inactive" })
+        const persist = setPluginEnabled as jest.MockedFunction<typeof setPluginEnabled>
+        persist.mockClear()
+        const manager = new PluginManager({
+          pluginDirectory: "",
+          runtimeProfile: "browser",
+          lifecycleStateAdapter,
+        })
+        await expect(manager.setPluginIntent("e2b", "enabled")).rejects.toThrow(/incompatible/i)
+        expect(await manager.getPluginLifecycleState("e2b")).toMatchObject({
+          intent,
+          actual: "inactive",
+        })
+        expect(persist).not.toHaveBeenCalled()
+        manager.dispose()
+        const restart = new PluginManager({
+          pluginDirectory: "",
+          runtimeProfile: "browser",
+          lifecycleStateAdapter,
+        })
+        expect(await restart.getPluginLifecycleState("e2b")).toMatchObject({ intent })
+        restart.dispose()
+      }
+    )
+
+    it("does not undo a newer owner decision when an old preflight refuses", async () => {
+      const store = { plugins: { provider: mkPlugin("provider", {}, "enabled") } }
+      mockGetState.mockReturnValue(store)
+      const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
+      await lifecycleStateAdapter.write("provider", 0, { intent: "enabled", actual: "active" })
+      const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
+      const refusal = new Error("refused")
+      jest.spyOn(manager, "disablePlugin").mockImplementation(async () => {
+        const pending = await lifecycleStateAdapter.read("provider")
+        await lifecycleStateAdapter.write("provider", pending.revision, { intent: "auto" })
+        throw refusal
+      })
+      jest.mocked(setPluginEnabled).mockClear()
+      await expect(manager.setPluginIntent("provider", "disabled")).rejects.toBe(refusal)
+      expect(await lifecycleStateAdapter.read("provider")).toMatchObject({
+        intent: "auto",
+        revision: 3,
+      })
+      expect(setPluginEnabled).not.toHaveBeenCalled()
+      manager.dispose()
+    })
+
     it("puts the intent and Dexie flag back when a disable is refused for an active dependent (N08)", async () => {
       const store = {
         plugins: {
@@ -12616,10 +14876,8 @@ describe("PluginManager", () => {
       const lifecycleStateAdapter = new InMemoryPluginLifecycleStateAdapter()
       await lifecycleStateAdapter.write("provider", 0, { intent: "enabled", actual: "active" })
       await lifecycleStateAdapter.write("consumer", 0, { intent: "enabled", actual: "active" })
-      const mockGetPluginRow = getPlugin as jest.MockedFunction<typeof getPlugin>
-      const mockSetEnabled = setPluginEnabled as jest.MockedFunction<typeof setPluginEnabled>
-      mockGetPluginRow.mockResolvedValueOnce({ id: "provider", enabled: true } as never)
-      mockSetEnabled.mockClear()
+      const writes = jest.spyOn(lifecycleStateAdapter, "write")
+      jest.mocked(setPluginEnabled).mockClear()
       const manager = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
 
       await expect(manager.setPluginIntent("provider", "disabled")).rejects.toBeInstanceOf(
@@ -12629,10 +14887,13 @@ describe("PluginManager", () => {
       // Nothing stopped, so nothing durable says it did: the next boot (a new
       // manager over the same state) restores the provider instead of skipping it.
       expect(store.plugins.provider.status).toBe("enabled")
-      expect(mockSetEnabled.mock.calls).toEqual([
-        ["provider", false],
-        ["provider", true],
+      expect(
+        writes.mock.calls.map(([id, revision, patch]) => [id, revision, patch.intent])
+      ).toEqual([
+        ["provider", 1, "disabled"],
+        ["provider", 2, "enabled"],
       ])
+      expect(setPluginEnabled).not.toHaveBeenCalled()
       const restarted = new PluginManager({ pluginDirectory: "/plugins", lifecycleStateAdapter })
       await expect(restarted.getPluginLifecycleState("provider")).resolves.toMatchObject({
         intent: "enabled",
@@ -12989,6 +15250,67 @@ describe("PluginManager", () => {
       expect(release).not.toHaveBeenCalledWith("p")
     })
 
+    it("does not publish a suspended plugin if account teardown cancels its resume", async () => {
+      const id = "retired-resume"
+      const plugin = mkPlugin(
+        id,
+        "suspended",
+        { idleSuspend: true, runtimeCompatibility: { browser: { availability: "supported" } } },
+        { source: "builtin" }
+      )
+      const store = {
+        plugins: { [id]: plugin },
+        setPluginStatus: jest.fn((_id: string, status: Plugin["status"]) => {
+          plugin.status = status
+        }),
+        setPluginError: jest.fn(),
+        setPluginVerificationSnapshot: jest.fn(),
+        disablePlugin: jest.fn(),
+        unloadPlugin: jest.fn(),
+      }
+      mockGetState.mockReturnValue(store)
+      const manager = new PluginManager({
+        pluginDirectory: "",
+        runtimeProfile: "browser",
+        lifecycleFeatures: { runtimeServices: true },
+      })
+      const runtime = manager as unknown as {
+        loader: import("./loader").PluginLoader
+        registerPluginContributions(id: string): Promise<void>
+        notifyServiceConsumers(id: string): Promise<void>
+      }
+      const started = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      jest.spyOn(runtime.loader, "load").mockImplementation(async (_plugin, signal) => {
+        started.resolve()
+        await release.promise
+        signal!.throwIfAborted()
+        return { manifest: plugin.manifest, activate: jest.fn() }
+      })
+      const register = jest.spyOn(runtime, "registerPluginContributions")
+      const notify = jest.spyOn(runtime, "notifyServiceConsumers")
+      const resume = jest.spyOn(getPluginLifecycleHooks(), "dispatchOnResume")
+      try {
+        const pending = manager.resumePlugin(id)
+        await Promise.race([pending, started.promise])
+        manager.cancelBoot()
+        release.resolve()
+        await pending
+        expect(runtime.loader.load).toHaveBeenCalledTimes(1)
+        expect(plugin.status).toBe("suspended")
+        expect(store.setPluginError).not.toHaveBeenCalled()
+        expect(store.setPluginVerificationSnapshot).not.toHaveBeenCalled()
+        expect(register).not.toHaveBeenCalled()
+        expect(resume).not.toHaveBeenCalled()
+        expect(notify).not.toHaveBeenCalled()
+      } finally {
+        release.resolve()
+        resume.mockRestore()
+        await manager.unloadPlugin(id, { temporary: true })
+        await manager.dispose()
+      }
+    })
+
     it("resumePlugin reloads, re-registers, and fires onResume", async () => {
       const store: {
         plugins: Record<string, Plugin>
@@ -13053,6 +15375,51 @@ describe("PluginManager", () => {
       expect(suspendSpy).toHaveBeenCalledTimes(1)
       expect(suspendSpy).toHaveBeenCalledWith("idle", "idle")
       suspendSpy.mockRestore()
+    })
+
+    it("keeps startup, connector and scheduler plugins running despite idle opt-in", async () => {
+      const now = 2_000_000_000_000
+      const alwaysOn: Partial<PluginManifest>[] = [
+        { activateOnStartup: true },
+        { activationEvents: ["startup"] },
+        { activationEvents: ["onStartup"] },
+        { capabilities: ["scheduler"] },
+        { capabilities: ["connectors"] },
+        {
+          scheduledTasks: [
+            { name: "Pulse", handler: "pulse", trigger: { type: "interval", seconds: 3600 } },
+          ],
+        },
+        {
+          connectors: [
+            { type: "chat", factory: "chat", configSchema: {}, transportModes: ["polling"] },
+          ],
+        },
+      ]
+      const plugins = Object.fromEntries(
+        alwaysOn.map((manifest, i) => {
+          const id = `always-on-${i}`
+          return [
+            id,
+            mkPlugin(id, "enabled", { idleSuspend: true, ...manifest }, { lastUsedAt: 0 }),
+          ]
+        })
+      )
+      mockGetState.mockReturnValue({ plugins })
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      const suspend = jest.spyOn(manager, "suspendPlugin").mockResolvedValue(undefined)
+      jest.useFakeTimers()
+      try {
+        expect(await manager.suspendIdlePlugins(now)).toEqual([])
+        expect(suspend).not.toHaveBeenCalled()
+        const timers = jest.getTimerCount()
+        manager.startIdleSweep()
+        expect(jest.getTimerCount()).toBe(timers)
+      } finally {
+        manager.stopIdleSweep()
+        suspend.mockRestore()
+        jest.useRealTimers()
+      }
     })
 
     it("startIdleSweep starts a timer only when a plugin opts in; stopIdleSweep clears it", () => {
@@ -13274,6 +15641,50 @@ describe("PluginManager", () => {
         expect(plugins.p.status).toBe("enabled")
       }
     )
+
+    it("drains both account writers even when an install lease prevents disposal", async () => {
+      const { teardownPluginAccountRuntime } =
+        await import("@/lib/plugin/security/account-isolation")
+      __resetPluginManagerForTesting()
+      mockGetState.mockReturnValue({ plugins: { p: mkPlugin("p", "enabled") } })
+      const initialize = jest.spyOn(PluginManager.prototype, "initialize").mockResolvedValue()
+      const events: string[] = []
+      const owner = await initializePluginManager({
+        pluginDirectory: "/plugins",
+        lifecycleStateAdapter: new InMemoryPluginLifecycleStateAdapter(),
+      })
+      const lease = await owner.acquirePluginInstallPause("p", { deferred: true })
+      const pauseWrite = (key: string) => async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+        events.push(key)
+      }
+      jest.mocked(stopPluginTelemetry).mockImplementationOnce(pauseWrite("telemetry"))
+      jest.mocked(stopPluginAuditLogPersistence).mockImplementationOnce(pauseWrite("audit"))
+      try {
+        await expect(
+          teardownPluginAccountRuntime("acct_a", {
+            block: jest.fn(),
+            rejectPendingConsent: jest.fn(),
+            rejectPendingPermissions: jest.fn(),
+            settleBoot: jest.fn(),
+            runtimePluginIds: () => [],
+            clearConsent: jest.fn(),
+            clearPermissionGuard: jest.fn(),
+            clearApiPermissions: jest.fn(),
+            clearAccount: () => events.push("locked"),
+          })
+        ).rejects.toThrow("plugins still own runtime resources: p")
+        expect(events.slice(0, 2).sort()).toEqual(["audit", "telemetry"])
+        expect(events[2]).toBe("locked")
+        expect(getPluginManager()).toBe(owner)
+      } finally {
+        await lease.restore()
+        await disposePluginManager()
+        initialize.mockRestore()
+        __resetPluginManagerForTesting()
+      }
+    })
 
     it("refuses disposal while a deferred marketplace decision is held", async () => {
       mockGetState.mockReturnValue({ plugins: { p: mkPlugin("p", "enabled") } })

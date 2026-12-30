@@ -45,6 +45,15 @@ describe("install origins", () => {
       recordedAt: 1,
     }
     expect(resolvePluginOrigin({ path: "/plugins/x" }, record)).toEqual(record.origin)
+    expect(resolvePluginOrigin({ source: "builtin", path: "/resources/x" }, record)).toEqual({
+      kind: "builtin",
+    })
+    expect(resolvePluginOrigin({ source: "marketplace", path: "builtin://x" }, record)).toEqual({
+      kind: "builtin",
+    })
+    expect(resolvePluginOrigin({ source: "marketplace", path: "/plugins/x" }, record)).toEqual(
+      record.origin
+    )
     expect(resolvePluginOrigin({ path: "/plugins/x" }, undefined)).toBeUndefined()
   })
 
@@ -91,6 +100,18 @@ describe("install origins", () => {
       kind: "builtin",
       error: "disk full",
     })
+  })
+
+  it("reports the original write error to a caller that tracks a pending origin", async () => {
+    const refusal = new Error("database unavailable")
+    jest.mocked(putInstallOrigin).mockRejectedValueOnce(refusal)
+    await expect(
+      recordInstallOrigin(
+        { pluginId: "bundled", version: "1.0.0", origin: { kind: "builtin" } },
+        { requireWrite: true }
+      )
+    ).rejects.toBe(refusal)
+    expect(putInstallOrigin).toHaveBeenCalledTimes(1)
   })
 
   it("pins a GitHub install only to a full commit", () => {

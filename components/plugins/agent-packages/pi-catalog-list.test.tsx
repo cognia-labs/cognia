@@ -17,15 +17,18 @@ interface Handlers {
   onApplyPreset: jest.Mock
 }
 
-function renderCatalog(installed: readonly PiPackageSource[] = []): Handlers {
+function renderCatalog(
+  installed: readonly PiPackageSource[] = [],
+  busy: { applyingPreset?: "starter"; busySpec?: string } = {}
+): Handlers {
   const handlers: Handlers = { onInstall: jest.fn(), onApplyPreset: jest.fn() }
   render(
     <NextIntlClientProvider locale="en" messages={messages}>
       <TooltipProvider>
         <PiCatalogList
           resolved={resolvePiPackages(installed, [])}
-          busySpec={null}
-          applyingPreset={null}
+          busySpec={busy.busySpec ?? null}
+          applyingPreset={busy.applyingPreset ?? null}
           {...handlers}
         />
       </TooltipProvider>
@@ -116,14 +119,25 @@ describe("PiCatalogList", () => {
 
   it("reports how many packages a preset would add", () => {
     renderCatalog()
-    expect(screen.getByTestId("pi-preset-apply-starter")).toHaveTextContent("Installs 2 packages")
+    expect(screen.getByTestId("pi-preset-apply-starter")).toHaveTextContent("Review 2 packages")
+  })
+
+  it("does not start another package action while a preset or package is being applied", () => {
+    renderCatalog([], { applyingPreset: "starter" })
+    expect(screen.getByTestId("pi-catalog-install-pi-memory")).toBeDisabled()
+    expect(screen.getByTestId("pi-preset-apply-balanced")).toBeDisabled()
+  })
+
+  it("does not start a preset during a single package mutation", () => {
+    renderCatalog([], { busySpec: "npm:pi-memory" })
+    expect(screen.getByTestId("pi-preset-apply-starter")).toBeDisabled()
   })
 
   it("marks a fully-satisfied preset as done and disables it", () => {
     renderCatalog(["npm:@aliou/pi-guardrails@0.17.0", "npm:@narumitw/pi-statusline@0.49.6"])
     const button = screen.getByTestId("pi-preset-apply-starter")
     expect(button).toBeDisabled()
-    expect(button).toHaveTextContent(/already installed|Everything in this stack/i)
+    expect(button).toHaveTextContent("All packages in this stack are configured.")
   })
 
   /** Presets add; they never remove. The handler only ever receives the gap. */

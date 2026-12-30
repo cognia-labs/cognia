@@ -356,7 +356,11 @@ describe("runQuickAction", () => {
       await expect(
         runQuickAction(getQuickAction("plug-a:x")!, selectionInvocation)
       ).resolves.toEqual({ kind: "text", text: "summary" })
-      expect(handler).toHaveBeenCalledWith("static-arg", { quickAction: selectionInvocation })
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(handler).toHaveBeenCalledWith("static-arg", {
+        quickAction: selectionInvocation,
+        signal: expect.any(AbortSignal),
+      })
     } finally {
       unregisterSlashCommand("qa-selection")
     }

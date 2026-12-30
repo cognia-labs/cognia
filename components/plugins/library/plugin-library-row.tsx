@@ -42,6 +42,7 @@
 //      until the user selects (`selectable`), and a long press on a row is a
 //      shortcut into that mode (`onLongPress`).
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { memo, useEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { CircleAlertIcon, TriangleAlertIcon } from "lucide-react"
@@ -147,7 +148,7 @@ export const PluginLibraryRow = memo(function PluginLibraryRow({
         // Active = the detail target. A tone step marks it, the same one the
         // scheduler and bots lists use, rather than a drawn accent bar.
         active && "bg-muted",
-        !plugin.enabled && "opacity-70",
+        !isPluginSwitchOn(plugin) && "opacity-70",
         // Errored keeps its own tint (and the warning glyph in the row) so it
         // stays distinct from disabled/loading without drawing an edge.
         errored && (active ? "bg-destructive/12" : "bg-destructive/[0.07]")

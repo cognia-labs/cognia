@@ -42,7 +42,7 @@ export interface CogsetWriteThroughDeps {
 }
 
 export interface CogsetWriteThrough {
-  stop: () => void
+  stop: () => Promise<void>
   /** Resolves once every change observed so far has been written. */
   settled: () => Promise<void>
 }
@@ -98,34 +98,43 @@ export function startCogsetWriteThrough(deps: CogsetWriteThroughDeps): CogsetWri
   }
 
   const offIntent = deps.subscribeIntent((change) => enqueue(() => onIntent(change)))
-  const offConfig = deps.subscribeConfig((pluginId, config) => {
-    // Read the flag now: by the time the queued work runs the activation may
-    // have finished, and its own config writes would then look manual.
-    if (deps.isReconciling()) return
-    enqueue(() => onConfig(pluginId, config))
-  })
+  let offConfig: () => void
+  try {
+    offConfig = deps.subscribeConfig((pluginId, config) => {
+      // Read the flag now: by the time the queued work runs the activation may
+      // have finished, and its own config writes would then look manual.
+      if (deps.isReconciling()) return
+      enqueue(() => onConfig(pluginId, config))
+    })
+  } catch (error) {
+    offIntent()
+    throw error
+  }
 
   return {
     stop: () => {
       offIntent()
       offConfig()
+      return chain
     },
-    settled: async () => {
-      await chain
-    },
+    settled: () => chain,
   }
 }
 
 /** The production wiring. */
-export async function startDefaultCogsetWriteThrough(): Promise<CogsetWriteThrough> {
-  const [intentEvents, configApi, cogsets, plugins, reconcile] = await Promise.all([
-    import("@/lib/plugin/core/plugin-intent-events"),
-    import("@/lib/plugin/api/config-api"),
-    import("@/lib/db/plugin-cogsets"),
-    import("@/lib/db/plugins"),
-    import("./reconcile"),
-  ])
-  const { setActiveCogsetWriteThrough } = await import("./follower-registry")
+export async function startDefaultCogsetWriteThrough(
+  assertCurrent?: () => void
+): Promise<CogsetWriteThrough> {
+  const [intentEvents, configApi, cogsets, plugins, reconcile, { setActiveCogsetWriteThrough }] =
+    await Promise.all([
+      import("@/lib/plugin/core/plugin-intent-events"),
+      import("@/lib/plugin/api/config-api"),
+      import("@/lib/db/plugin-cogsets"),
+      import("@/lib/db/plugins"),
+      import("./reconcile"),
+      import("./follower-registry"),
+    ])
+  assertCurrent?.()
   const writeThrough = startCogsetWriteThrough({
     subscribeIntent: intentEvents.subscribePluginIntentChanges,
     subscribeConfig: configApi.subscribeAnyPluginConfigChange,
@@ -136,12 +145,9 @@ export async function startDefaultCogsetWriteThrough(): Promise<CogsetWriteThrou
     getPluginManifest: async (pluginId) => (await plugins.getPlugin(pluginId))?.manifest,
     isReconciling: reconcile.isCogsetReconciling,
   })
-  setActiveCogsetWriteThrough(writeThrough)
+  const unregister = setActiveCogsetWriteThrough(writeThrough)
   return {
     settled: writeThrough.settled,
-    stop: () => {
-      writeThrough.stop()
-      setActiveCogsetWriteThrough(null)
-    },
+    stop: () => writeThrough.stop().finally(unregister),
   }
 }

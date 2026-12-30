@@ -789,13 +789,16 @@ export class PermissionGuard {
     pluginId: string,
     permission: PluginPermission,
     broker: {
-      request: (req: {
-        pluginId: string
-        permission: PluginPermission
-        reason?: string
-      }) => Promise<boolean>
+      request: (
+        req: {
+          pluginId: string
+          permission: PluginPermission
+          reason?: string
+        },
+        delivery?: { signal?: AbortSignal }
+      ) => Promise<boolean>
     },
-    options: { reason?: string; context?: string } = {}
+    options: { reason?: string; context?: string; signal?: AbortSignal } = {}
   ): Promise<boolean> {
     const tier = this.getTier(pluginId, permission)
     if (tier === "forbid") {
@@ -808,7 +811,10 @@ export class PermissionGuard {
     // tier === "confirm" — defer to the broker. Audit the request so
     // the plugin author + user can see what's being asked.
     this.audit(pluginId, permission, "request", false, options.context)
-    const allowed = await broker.request({ pluginId, permission, reason: options.reason })
+    const request = { pluginId, permission, reason: options.reason }
+    const allowed = options.signal
+      ? await broker.request(request, { signal: options.signal })
+      : await broker.request(request)
     this.audit(pluginId, permission, allowed ? "grant" : "deny", allowed, options.context)
     return allowed
   }
@@ -1304,6 +1310,7 @@ export function createGuardedAPI<T extends object>(
   api: T,
   permissionMap: Partial<Record<keyof T, PluginPermission | PluginPermission[]>>,
   options: {
+    getSignal?: (method: keyof T, args: unknown[]) => AbortSignal | undefined
     /** Host-sanitized action context for consent and permission audit entries. */
     context?: string
     /** Async methods that can send arbitrary run content outside the Host. */
@@ -1377,6 +1384,8 @@ export function createGuardedAPI<T extends object>(
       }
 
       return (...args: unknown[]) => {
+        const signal = options.getSignal?.(prop as keyof T, args)
+        if (signal?.aborted) return Promise.reject(signal.reason)
         const source = egressMethods.has(prop as keyof T) ? egressContext() : undefined
         const call = () =>
           source
@@ -1421,7 +1430,9 @@ export function createGuardedAPI<T extends object>(
             const allowed = await guard.checkWithConsent(pluginId, permission, broker, {
               reason: context,
               context,
+              signal,
             })
+            signal?.throwIfAborted()
             if (!allowed) {
               throw new PermissionError(
                 `Consent denied for permission "${permission}"`,
@@ -1440,6 +1451,7 @@ export function createGuardedAPI<T extends object>(
               }
             }
           }
+          signal?.throwIfAborted()
           for (const permission of permissions) guard.require(pluginId, permission, context)
           return call()
         })()

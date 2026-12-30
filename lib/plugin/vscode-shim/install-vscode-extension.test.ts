@@ -422,6 +422,7 @@ describe("commit transaction (PL03, PL04, PL05)", () => {
     const draft = upsertPluginMock.mock.calls[0]![0]
     expect(draft).not.toHaveProperty("status")
     expect(draft).not.toHaveProperty("enabled")
+    expect(mockManager.unloadPlugin).toHaveBeenCalledWith("cognia.hello", { temporary: true })
     expect(mockManager.reservePluginRuntimeGraph).toHaveBeenCalledWith("cognia.hello")
     expect(mockManager.releasePluginRuntimeGraph).toHaveBeenCalled()
   })

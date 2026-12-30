@@ -7,6 +7,7 @@
 // own copies of those three branches, which no render could reach; they were
 // removed rather than left to drift from the list's real ones.
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { useCallback } from "react"
 import { useLocale } from "next-intl"
 import type { PluginRow } from "@/lib/db/plugin-types"
@@ -34,7 +35,7 @@ export function PluginPanelGrid() {
   // failed (and why), instead of the result being dropped.
   const enablePlugin = usePluginEnableAction()
   const handleToggleEnabled = useCallback(
-    (plugin: PluginRow) => void enablePlugin(plugin, !plugin.enabled),
+    (plugin: PluginRow) => void enablePlugin(plugin, !isPluginSwitchOn(plugin)),
     [enablePlugin]
   )
   const handleUninstall = useCallback(

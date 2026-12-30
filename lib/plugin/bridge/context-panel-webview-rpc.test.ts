@@ -57,6 +57,52 @@ describe("attachContextPanelWebviewRpc", () => {
     contextPanelRegistry.unregisterPlugin("demo")
   })
 
+  it.each([true, false])(
+    "scopes overlapping numeric IDs and broadcasts events (forward: %s)",
+    (forward) => {
+      const release = attachContextPanelWebviewRpc("demo", "inspector", {
+        hasPermission: () => true,
+      })
+      const first = jest.fn(() => true)
+      const second = jest.fn(() => true)
+      const offFirst = attachWebviewPoster(FULL_ID, first)
+      const offSecond = attachWebviewPoster(FULL_ID, second)
+      const send = (method: string, reply: () => boolean) =>
+        dispatchWebviewMessage(
+          FULL_ID,
+          {
+            data: {
+              channel: CONTEXT_PANEL_WEBVIEW_CHANNEL,
+              kind: "request",
+              id: 1,
+              method,
+              params: [],
+            },
+          },
+          reply
+        )
+      const calls = [() => send("getActiveContext", first), () => send("unknown", second)]
+      for (const call of forward ? calls : calls.reverse()) call()
+      expect(first.mock.calls).toEqual([
+        [expect.objectContaining({ id: 1, ok: true, result: null })],
+      ])
+      expect(second.mock.calls).toEqual([[expect.objectContaining({ id: 1, ok: false })]])
+      expect(responses()).toEqual([])
+      const clear = setActiveContextForHost("scope-a", sessionResource)
+      for (const poster of [first, second])
+        expect(poster).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: "event", event: "activeContext" })
+        )
+      offFirst()
+      first.mockClear()
+      send("getActiveContext", second)
+      clear()
+      expect(first).not.toHaveBeenCalled()
+      offSecond()
+      release()
+    }
+  )
+
   it("answers requests with response envelopes", () => {
     const release = attachContextPanelWebviewRpc("demo", "inspector", {
       hasPermission: () => true,

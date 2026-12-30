@@ -22,6 +22,7 @@
 
 import { loggers } from "@cognia/logging"
 
+import { ensurePluginRuntimeReady } from "./bootstrap"
 import { getPluginManager } from "./manager"
 
 export interface TogglePluginResult {
@@ -46,8 +47,9 @@ export async function togglePluginEnabled(
   next: boolean,
   reason = "manual"
 ): Promise<TogglePluginResult> {
-  const manager = getPluginManager()
   try {
+    await ensurePluginRuntimeReady()
+    const manager = getPluginManager()
     await manager.setPluginIntent(pluginId, next ? "enabled" : "disabled", reason)
     if (next) {
       const lifecycle = await manager.getPluginLifecycleState?.(pluginId)

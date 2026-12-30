@@ -138,6 +138,23 @@ describe("PluginRowActionsMenu", () => {
     expect(await screen.findByText("enable")).toBeInTheDocument()
   })
 
+  it("offers disable for an automatically active plugin", async () => {
+    const cb = callbacks()
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    render(
+      <PluginRowActionsMenu
+        plugin={{
+          ...baseRow,
+          enabled: false,
+          lifecycle: { intent: "auto", actual: "active", revision: 1, updatedAt: 1 },
+        }}
+        {...cb}
+      />
+    )
+    await user.click(screen.getByLabelText("actionsMenuAria:Test Plugin"))
+    expect(await screen.findByText("disable")).toBeInTheDocument()
+  })
+
   it("hides the Rollback item when onRollback is omitted", async () => {
     const cb = callbacks()
     const user = userEvent.setup({ pointerEventsCheck: 0 })

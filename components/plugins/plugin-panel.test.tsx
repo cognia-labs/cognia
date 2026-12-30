@@ -64,6 +64,11 @@ const baseRow: PluginRow = {
 }
 
 const mockRows: PluginRow[] = [baseRow]
+const removableRow: PluginRow = {
+  ...baseRow,
+  source: "marketplace",
+  path: "/plugins/plugin_x",
+}
 
 jest.mock("@/hooks/plugins/use-cogsets", () => ({
   ...jest.requireActual("@/hooks/plugins/use-cogsets"),
@@ -465,7 +470,23 @@ describe("PluginPanel (3-pane shell)", () => {
     expect(screen.getAllByText(/title/).length).toBeGreaterThan(0)
   })
 
+  it("keeps all bundled data when a stale confirmation asks for a cascade uninstall", async () => {
+    usePluginsStore.getState().setDeleteTarget({ pluginId: "plugin_x", name: "Test Plugin" })
+    render(<PluginPanel />, { wrapper: TooltipProvider })
+    fireEvent.click(screen.getByRole("checkbox", { name: /cascade/i }))
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(unregisterScheduledTasksForPlugin).not.toHaveBeenCalled()
+    expect(deletePlugin).not.toHaveBeenCalled()
+    expect(deletePermissionsMock).not.toHaveBeenCalled()
+    expect(deleteAnalyticsMock).not.toHaveBeenCalled()
+    expect(mockDeleteTelemetry).not.toHaveBeenCalled()
+    expect(mockDeleteAuditLog).not.toHaveBeenCalled()
+    expect(mockRemovePluginTables).not.toHaveBeenCalled()
+  })
+
   it("removes real scheduler tasks before a direct uninstall", async () => {
+    mockRows[0] = removableRow
     usePluginsStore.setState({
       deleteTarget: { pluginId: "plugin_x", name: "Test Plugin" },
     })
@@ -550,6 +571,7 @@ describe("PluginPanel (3-pane shell)", () => {
   })
 
   it("cascade uninstall also drops the plugin's permissions, analytics, telemetry and audit rows", async () => {
+    mockRows[0] = removableRow
     usePluginsStore.setState({
       deleteTarget: { pluginId: "plugin_x", name: "Test Plugin" },
     })
@@ -566,6 +588,7 @@ describe("PluginPanel (3-pane shell)", () => {
   })
 
   it("plain uninstall leaves permissions, analytics, telemetry and audit rows in place", async () => {
+    mockRows[0] = removableRow
     usePluginsStore.setState({
       deleteTarget: { pluginId: "plugin_x", name: "Test Plugin" },
     })

@@ -285,7 +285,7 @@ export async function commitVscodeExtension(
     try {
       await quiesceRuntime(manager, id, resume, "vscode-install")
       // A disabled extension is inactive but still loaded from the old files.
-      if (replaced.entry?.status === "disabled") await manager.unloadPlugin(id)
+      if (replaced.entry?.status === "disabled") await manager.unloadPlugin(id, { temporary: true })
       if (replaced.entry) {
         const backup = await (await loadBackupManager()).createBackup(id, { reason: "pre-update" })
         if (!backup.success || !backup.backup) {
@@ -425,7 +425,8 @@ async function revertCommit(
   const reservation = manager.reservePluginRuntimeGraph(id)
   try {
     await quiesceRuntime(manager, id, current, "vscode-install-revert")
-    if (usePluginStore.getState().plugins[id]?.status === "disabled") await manager.unloadPlugin(id)
+    if (usePluginStore.getState().plugins[id]?.status === "disabled")
+      await manager.unloadPlugin(id, { temporary: true })
     const failures = await manager.withPluginPackageMutation(id, () =>
       undoPackage(manager, id, installPath, replaced)
     )

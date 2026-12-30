@@ -71,8 +71,12 @@ describe("setSecure / getSecure with per-install key", () => {
     await api.setSecure("token", "profile-secret")
     const ciphertext = await api.get("token")
     activatePluginRuntimeAccount("acct_secure_b")
-    await api.set("token", ciphertext)
     await expect(api.getSecure("token")).resolves.toBeUndefined()
+    await api.set("token", ciphertext)
+    await expect(api.getSecure("token")).rejects.toMatchObject({ name: "OperationError" })
+    await expect(api.get("token")).resolves.toBe(ciphertext)
+    activatePluginRuntimeAccount("acct_secure_a")
+    await expect(api.getSecure("token")).resolves.toBe("profile-secret")
   })
 
   it("B24: serializes setSecure with remove, clear and ordinary set", async () => {

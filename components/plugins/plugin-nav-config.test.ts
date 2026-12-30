@@ -5,11 +5,18 @@ import {
   PLUGIN_GOVERNANCE_VIEWS,
   PLUGIN_DEVTOOLS_VIEWS,
   isFootNavEntry,
+  isPluginSectionSupported,
   pluginNavItem,
   visiblePluginSections,
 } from "./plugin-nav-config"
 
 describe("plugin-nav-config", () => {
+  it("accepts the same deep links as the enabled sections on web", () => {
+    for (const item of visiblePluginSections({ devtoolsEnabled: true, isDesktop: false })) {
+      expect(isPluginSectionSupported(item.section)).toBe(!item.disabled)
+    }
+  })
+
   it("exposes the 5 top-level nav sections in order", () => {
     expect(PLUGIN_NAV_SECTIONS.map((item) => item.section)).toEqual([
       "library",

@@ -9,6 +9,7 @@ function setup(options: {
   state?: Partial<CogsetStateRow>
   members?: CogsetRow["members"]
   reconciling?: boolean
+  configure?: (deps: CogsetWriteThroughDeps) => void
 }) {
   let intentListener: ((change: PluginIntentChange) => void) | undefined
   let configListener: ((pluginId: string, config: Record<string, unknown>) => void) | undefined
@@ -49,6 +50,7 @@ function setup(options: {
     }),
     isReconciling: () => !!options.reconciling,
   }
+  options.configure?.(deps)
   const handle = startCogsetWriteThrough(deps)
   return {
     handle,
@@ -109,6 +111,50 @@ describe("cogset write-through", () => {
     t.config("gh", { org: "from-activation" })
     await t.handle.settled()
     expect(t.cogset().members).toEqual([{ pluginId: "gh" }])
+  })
+
+  it("drains writes already observed before releasing the database", async () => {
+    const gate = Promise.withResolvers<void>()
+    let database = "original"
+    const owners: string[] = []
+    const t = setup({
+      configure: (deps) => {
+        const write = deps.updateCogset
+        deps.updateCogset = async (id, patch) => {
+          await gate.promise
+          owners.push(database)
+          return write(id, patch)
+        }
+      },
+    })
+    t.intent({ pluginId: "one", intent: "enabled", reason: "manual" })
+    t.intent({ pluginId: "two", intent: "enabled", reason: "manual" })
+    const released = Promise.resolve(t.handle.stop()).then(() => {
+      database = "replacement"
+    })
+    expect(t.listening()).toBe(false)
+    t.intent({ pluginId: "late", intent: "enabled", reason: "manual" })
+    await Promise.resolve()
+    gate.resolve()
+    await released
+    await t.handle.settled()
+    expect(owners).toEqual(["original", "original"])
+    expect(t.cogset().members).toEqual([{ pluginId: "one" }, { pluginId: "two" }])
+  })
+
+  it("removes the intent listener if the config listener cannot be installed", () => {
+    const off = jest.fn()
+    expect(() =>
+      setup({
+        configure: (deps) => {
+          deps.subscribeIntent = () => off
+          deps.subscribeConfig = () => {
+            throw new Error("config unavailable")
+          }
+        },
+      })
+    ).toThrow("config unavailable")
+    expect(off).toHaveBeenCalledTimes(1)
   })
 
   it("does nothing without an applied cogset, and stops listening", async () => {

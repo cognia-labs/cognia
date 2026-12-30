@@ -21,6 +21,7 @@ import {
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react"
+import { isTauri } from "@/lib/platform/detect"
 import type {
   PluginDevtoolsView,
   PluginGovernanceView,
@@ -171,4 +172,8 @@ export function pluginNavItem(section: PluginNavSection): PluginNavItem {
   const item = PLUGIN_NAV_SECTIONS.find((entry) => entry.section === section)
   if (!item) throw new Error(`unknown plugin nav section: ${section}`)
   return item
+}
+
+export function isPluginSectionSupported(section: PluginNavSection): boolean {
+  return isTauri() || pluginNavItem(section).featureFlag !== "desktop"
 }

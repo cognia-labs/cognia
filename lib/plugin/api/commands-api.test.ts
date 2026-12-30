@@ -6,6 +6,11 @@
  * does: namespaced, first-wins across plugins, and gone when the plugin is.
  */
 
+const mockActivate = jest.fn()
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({ handleActivationEvent: mockActivate }),
+}))
+
 const loadCustom = jest.fn(async () => [] as unknown[])
 const saveCustom = jest.fn(async () => "/Users/me/.claude/commands/x.md")
 const deleteCustom = jest.fn(async () => undefined)
@@ -32,11 +37,27 @@ import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
 import {
   __resetSlashCommandsForTesting,
+  bindLazySlashCommands,
   dispatchSlashCommand,
   getSlashCommand,
   listSlashCommands,
   registerSlashCommand,
 } from "@/lib/slash-commands/registry"
+
+import {
+  activatePluginRuntimeAccount,
+  clearPluginRuntimeAccount,
+} from "@/lib/plugin/security/account-runtime-gate"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import {
+  __resetBootCapabilitiesForTesting,
+  getBootDiagnosticsSnapshot,
+  markBootCapabilityReady,
+} from "@/lib/boot/capabilities"
+import { manifestSlashCommands } from "@/lib/slash-commands/manifest"
 
 const PLUGIN = "acme.tools"
 
@@ -58,12 +79,19 @@ function apiFor(permissions: string[], tracker = trackerFor()) {
 }
 
 beforeEach(() => {
+  activatePluginRuntimeAccount("acct_probe")
+  setActiveRuntimeTargetContext("acct_probe", "host-a")
   resetPermissionGuard()
   __resetSlashCommandsForTesting()
   loadCustom.mockReset().mockResolvedValue([])
   saveCustom.mockReset().mockResolvedValue("/Users/me/.claude/commands/x.md")
   deleteCustom.mockReset().mockResolvedValue(undefined)
   activeRoot.mockReset().mockReturnValue("/repo")
+})
+
+afterEach(() => {
+  clearActiveRuntimeTargetContext()
+  clearPluginRuntimeAccount()
 })
 
 describe("registerSlashCommand", () => {
@@ -343,4 +371,59 @@ describe("ctx.commands.executeCommand (G03)", () => {
     const callerApi = createCommandsAPI("caller-no-ipc", { track: (fn) => fn })
     await expect(callerApi.executeCommand("provider.greet")).rejects.toThrow(/ipc:call/)
   })
+
+  it.each([undefined, { sessionId: "session" }])(
+    "keeps the recursion ceiling when a plugin forwards context %j",
+    async (context) => {
+      const permissions = ["commands:read", "commands:write", "ipc:call"] as const
+      initializePluginPermissions(PLUGIN, [...permissions])
+      const { api } = apiFor([...permissions])
+      let count = 0
+      api.registerSlashCommand({
+        id: "recursive",
+        handler: async (_args, context) => {
+          count++
+          if (count > 8) return {}
+          return (await api.executeCommand(PLUGIN + ".recursive", "", context)) ?? {}
+        },
+      })
+      await expect(api.executeCommand(PLUGIN + ".recursive", "", context)).rejects.toThrow(
+        /maximum recursion depth/
+      )
+      expect(count).toBe(8)
+    }
+  )
+
+  it.each(["main", "eager"] as const)(
+    "activates an internal command before %s startup settles",
+    async (profile) => {
+      __resetBootCapabilitiesForTesting(profile)
+      initializePluginPermissions(PLUGIN, ["commands:read", "ipc:call"])
+      const { api } = apiFor(["commands:read", "ipc:call"])
+      const [entry] = manifestSlashCommands("cognia-anthropic-skills", {
+        id: "skill",
+        name: "/skill",
+      })
+      bindLazySlashCommands(() => [{ ...entry, activationId: "skill" }])
+      mockActivate.mockImplementationOnce(async () => {
+        registerSlashCommand({ ...entry, handler: () => ({ message: "ready" }) })
+      })
+      const context = { sessionId: "s1", initiatorPluginId: "forged" }
+      const request = api.executeCommand("/skill", "", context)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(getBootDiagnosticsSnapshot().pending).not.toContain("plugin-runtime")
+        expect(mockActivate).toHaveBeenCalledWith("onCommand:skill", {
+          targetPluginId: entry.pluginId,
+          initiatorPluginId: PLUGIN,
+        })
+        await expect(request).resolves.toEqual({ message: "ready" })
+      } finally {
+        markBootCapabilityReady("plugin-runtime")
+        await request
+        mockActivate.mockReset()
+        __resetBootCapabilitiesForTesting("eager")
+      }
+    }
+  )
 })

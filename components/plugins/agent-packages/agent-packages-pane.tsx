@@ -12,7 +12,7 @@
 //     downloads; editing `settings.json` only records intent. The dialog says so
 //     rather than presenting the two as equivalent.
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
@@ -22,7 +22,6 @@ import { toast } from "sonner"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { usePiPackages } from "@/hooks/plugins"
 import { useWorkspaceRoot } from "@/hooks/plugins/use-workspace-root"
@@ -36,12 +35,16 @@ import type { PiCatalogEntry, PiStackPresetId } from "@/lib/pi-packages/catalog"
 import { piConfigPath } from "@/lib/pi-packages/config-templates"
 import { PI_INSTALL_PARAM, readPiInstallParam } from "@/lib/pi-packages/deep-link"
 import { detectOsFamily } from "@/lib/platform/os"
-import { planPiMutation, type PiMutationPlan } from "@/lib/pi-packages/mutate"
-import { piPackageShortName, type PiPackageScope } from "@/lib/pi-packages/types"
+import { planPiMutation } from "@/lib/pi-packages/mutate"
+import {
+  isPiPackageAutoloaded,
+  piPackageShortName,
+  type PiPackageScope,
+} from "@/lib/pi-packages/types"
 import { useContributedPiPackageEntries } from "@/hooks/plugins/use-contributed-pi-packages"
 import { ContributedPiPackageList } from "./contributed-pi-package-list"
 import { PiCatalogList } from "./pi-catalog-list"
-import { PiInstallDialog, type PiInstallRequest } from "./pi-install-dialog"
+import { PiInstallDialog, type PiInstallRequest, type PiInstallItem } from "./pi-install-dialog"
 import { PiInstalledList } from "./pi-installed-list"
 import { PiPackageConfigEditor } from "./pi-package-config-editor"
 
@@ -62,6 +65,16 @@ const PluginConversionDialog = dynamic(
   { ssr: false }
 )
 
+type InstallGate = {
+  workspaceRoot: string | null
+  link: string | null
+  pending: PiInstallRequest | { preset: PiStackPresetId; missing: PiCatalogEntry[] } | null
+}
+
+function installGate(link: string | null, workspaceRoot: string | null): InstallGate {
+  return { workspaceRoot, link, pending: link ? { spec: link, scope: "user" } : null }
+}
+
 export function AgentPackagesPane() {
   const t = useTranslations("plugins.agentPackages")
   const tPlugin = useTranslations("plugins.piPackages")
@@ -76,144 +89,152 @@ export function AgentPackagesPane() {
   const showPi = host === "all" || host === "pi"
   const contributedPackages = useContributedPiPackageEntries()
 
-  const [manualPending, setManualPending] = useState<PiInstallRequest | null>(null)
-  const [dismissedSpec, setDismissedSpec] = useState<string | null>(null)
-  const [busySpec, setBusySpec] = useState<string | null>(null)
-  const [applyingPreset, setApplyingPreset] = useState<PiStackPresetId | null>(null)
+  const [operation, setOperation] = useState<{ key: string; review?: InstallGate } | null>(null)
+  const running = useRef(false)
+  const runExclusive = useCallback(
+    async (key: string, execute: () => Promise<void>, review?: InstallGate) => {
+      if (running.current) return
+      running.current = true
+      setOperation({ key, review })
+      try {
+        await execute()
+      } finally {
+        running.current = false
+        setOperation(null)
+      }
+    },
+    []
+  )
+  const busySpec = operation?.key ?? null
+  const applying = operation?.review?.pending
   const [configSpec, setConfigSpec] = useState<string | null>(null)
 
-  // ⌘K's `install` action and the external-agent settings entry both land here
-  // with `?piInstall=<spec>`. The deep link *chooses* a package; it never
-  // installs one — what it opens is the same pre-install gate as any other
-  // route in.
-  //
-  // The staged request is derived from the URL rather than copied into state by
-  // an effect: a synchronous `setState` inside an effect causes a cascading
-  // render, and this is the case that makes the derivation easy anyway.
-  // `dismissedSpec` covers the frame between closing the dialog and the URL
-  // actually losing the param, so it cannot flicker back open.
+  // A link stages a package for consent. Only the current request can close
+  // its dialog, even when a later navigation chooses the same package.
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
   const requestedInstall = readPiInstallParam(searchParams)
-
-  // Memoized because the URL branch builds a fresh object every render, which
-  // would otherwise invalidate every downstream memo and callback on each one.
-  const pending: PiInstallRequest | null = useMemo(
-    () =>
-      manualPending ??
-      (requestedInstall && requestedInstall !== dismissedSpec
-        ? { spec: requestedInstall, scope: "user" as const }
-        : null),
-    [manualPending, requestedInstall, dismissedSpec]
-  )
-
-  /** Close the gate and strip the param, so a reload does not reopen it. */
+  const [gate, setGate] = useState(() => installGate(requestedInstall, workspaceRoot))
+  if (gate.link !== requestedInstall || gate.workspaceRoot !== workspaceRoot)
+    setGate(installGate(requestedInstall, workspaceRoot))
   const closePending = useCallback(() => {
-    setManualPending(null)
-    if (!requestedInstall) return
-    setDismissedSpec(requestedInstall)
+    setGate((current) => (current === gate ? { ...gate, pending: null } : current))
+  }, [gate])
+
+  const clearInstallParam = useEffectEvent(() => {
     const next = new URLSearchParams(searchParams?.toString() ?? "")
     next.delete(PI_INSTALL_PARAM)
     const query = next.toString()
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
-  }, [requestedInstall, searchParams, router, pathname])
+  })
+  useEffect(() => {
+    if (gate.link && !gate.pending) clearInstallParam()
+  }, [gate])
 
-  const installedSpecs = useMemo(() => pi.resolved.map((entry) => entry.pkg), [pi.resolved])
+  const installedSpecs = useMemo(
+    () => pi.resolved.filter((entry) => isPiPackageAutoloaded(entry.pkg)).map((entry) => entry.pkg),
+    [pi.resolved]
+  )
 
-  const plan: PiMutationPlan | null = useMemo(() => {
-    if (!pending) return null
-    return planPiMutation(
-      { kind: "install", spec: pending.spec, scope: pending.scope },
-      pi.snapshot?.cli ?? { available: false },
-      detectOsFamily(),
-      pi.relocatedAgentDir ? { agentDir: pi.relocatedAgentDir } : undefined
-    )
-  }, [pending, pi.snapshot?.cli, pi.relocatedAgentDir])
+  const pending = gate.pending
+  const items = useMemo<PiInstallItem[]>(() => {
+    const snapshot = pi.snapshot
+    if (!pending || pi.loading || !snapshot) return []
+    const requests =
+      "preset" in pending
+        ? pending.missing.map(({ spec }) => ({ spec, scope: "user" as const }))
+        : [pending]
+    const os = detectOsFamily()
+    return requests.map((request) => ({
+      ...request,
+      plan: planPiMutation(
+        { kind: "install", ...request },
+        snapshot.cli,
+        os,
+        pi.relocatedAgentDir ? { agentDir: pi.relocatedAgentDir } : undefined
+      ),
+    }))
+  }, [pending, pi.loading, pi.snapshot, pi.relocatedAgentDir])
+
+  // Each Pi mutation rewrites the same settings file. Finish the selected
+  // operations in order, then refresh the package view once.
+  const applyPreset = useCallback(async () => {
+    let ok = 0
+    const settingsOnly = items[0].plan.strategy === "settings-edit"
+    try {
+      for (const { spec, scope } of items) {
+        const outcome = await pi.mutate({ kind: "install", spec, scope }, { reload: false })
+        if (outcome.ok) ok += 1
+      }
+      if (ok === items.length) {
+        toast.success(
+          settingsOnly
+            ? t("presets.recordedToast", { count: ok })
+            : t("presets.appliedToast", { count: ok })
+        )
+      } else {
+        const counts = { ok, total: items.length, failed: items.length - ok }
+        toast.error(
+          settingsOnly
+            ? t("presets.recordedPartialToast", counts)
+            : t("presets.partialToast", counts)
+        )
+      }
+    } finally {
+      closePending()
+      if (ok > 0) await pi.reload()
+    }
+  }, [items, pi, t, closePending])
 
   const confirmInstall = useCallback(async () => {
     if (!pending) return
-    setBusySpec(pending.spec)
+    if ("preset" in pending) return applyPreset()
     const name = piPackageShortName(pending.spec)
     try {
-      const outcome = await pi.mutate({
-        kind: "install",
-        spec: pending.spec,
-        scope: pending.scope,
-      })
-      if (outcome.ok) toast.success(t("install.successToast", { name }))
-      // A failure with no message used to read "Could not install x: ".
-      else if (outcome.error?.trim())
+      const outcome = await pi.mutate({ kind: "install", ...pending })
+      if (outcome.ok) {
+        toast.success(
+          outcome.plan.strategy === "settings-edit"
+            ? tPlugin("install.successDegradedToast", {
+                name,
+                scope:
+                  pending.scope === "user"
+                    ? tPlugin("install.scopeUser")
+                    : tPlugin("install.scopeProject"),
+              })
+            : t("install.successToast", { name })
+        )
+      } else if (outcome.plan.strategy === "settings-edit") {
+        toast.error(t("install.recordFailureToast", { name }), {
+          description: outcome.error?.trim() || undefined,
+        })
+      } else if (outcome.error?.trim()) {
         toast.error(t("install.failureToast", { name, message: outcome.error }))
-      else toast.error(t("install.failureToastNoReason", { name }))
+      } else toast.error(t("install.failureToastNoReason", { name }))
     } finally {
-      setBusySpec(null)
       closePending()
     }
-  }, [pending, pi, t, closePending])
+  }, [pending, pi, t, tPlugin, applyPreset, closePending])
 
   const remove = useCallback(
     async (spec: string, scope: PiPackageScope) => {
-      setBusySpec(spec)
       const name = piPackageShortName(spec)
-      try {
-        const outcome = await pi.mutate({ kind: "remove", spec, scope })
-        if (outcome.ok) toast.success(t("install.removeSuccessToast", { name }))
-        else if (outcome.error?.trim())
-          toast.error(t("install.removeFailureToast", { name, message: outcome.error }))
-        else toast.error(t("install.removeFailureToastNoReason", { name }))
-      } finally {
-        setBusySpec(null)
-      }
+      const outcome = await pi.mutate({ kind: "remove", spec, scope })
+      if (outcome.ok) toast.success(t("install.removeSuccessToast", { name }))
+      else if (outcome.error?.trim())
+        toast.error(t("install.removeFailureToast", { name, message: outcome.error }))
+      else toast.error(t("install.removeFailureToastNoReason", { name }))
     },
     [pi, t]
   )
 
   const toggle = useCallback(
     async (spec: string, scope: PiPackageScope, enabled: boolean) => {
-      setBusySpec(spec)
-      try {
-        const result = await pi.setEnabled(spec, scope, enabled)
-        if (!result.ok) toast.error(result.error ?? "")
-      } finally {
-        setBusySpec(null)
-      }
+      const result = await pi.setEnabled(spec, scope, enabled)
+      if (!result.ok) toast.error(result.error ?? "")
     },
     [pi]
-  )
-
-  /**
-   * Applying a preset installs sequentially, not in parallel: each `pi install`
-   * rewrites the same `settings.json`, so concurrent runs would race and lose
-   * entries. A partial result is reported as partial rather than as success.
-   */
-  const applyPreset = useCallback(
-    async (preset: PiStackPresetId, missing: PiCatalogEntry[]) => {
-      setApplyingPreset(preset)
-      let ok = 0
-      try {
-        for (const entry of missing) {
-          const outcome = await pi.mutate({
-            kind: "install",
-            spec: entry.spec,
-            scope: "user",
-          })
-          if (outcome.ok) ok += 1
-        }
-      } finally {
-        setApplyingPreset(null)
-      }
-      if (ok === missing.length) toast.success(t("presets.appliedToast", { count: ok }))
-      else
-        toast.error(
-          t("presets.partialToast", {
-            ok,
-            total: missing.length,
-            failed: missing.length - ok,
-          })
-        )
-    },
-    [pi, t]
   )
 
   // Read through a local first: an optional-chained expression inside the memo
@@ -241,11 +262,13 @@ export function AgentPackagesPane() {
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => {
-              hosts.reload()
-              void pi.reload()
-            }}
-            disabled={pi.loading}
+            onClick={() =>
+              void runExclusive("reload", async () => {
+                hosts.reload()
+                await pi.reload()
+              })
+            }
+            disabled={pi.loading || operation !== null}
           >
             <RefreshCwIcon className="size-3.5" />
             {t("actions.reload")}
@@ -261,26 +284,30 @@ export function AgentPackagesPane() {
           <p className="text-muted-foreground text-xs">{t("loading")}</p>
         )}
 
-        {showPi && (
+        {showPi && !pi.loading && !pi.snapshot && (
+          <Alert variant="destructive">
+            <AlertTriangleIcon className="size-4" />
+            <AlertDescription>{t("center.status.failed")}</AlertDescription>
+          </Alert>
+        )}
+        {showPi && pi.snapshot && !pi.loading && (
           <>
-            {pi.snapshot?.cli.available ? (
+            {pi.snapshot.cli.available ? (
               <Badge variant="outline" className="gap-1 font-mono text-[11px]">
                 <TerminalIcon className="size-3" />
                 {t("cli.detected", { version: pi.snapshot.cli.version ?? "" })}
               </Badge>
             ) : (
-              !pi.loading && (
-                <Alert data-testid="pi-cli-missing">
-                  <TerminalIcon className="size-4" />
-                  <AlertDescription>
-                    <span className="font-medium">{t("cli.missingTitle")}</span>{" "}
-                    {t("cli.missingBody")}
-                  </AlertDescription>
-                </Alert>
-              )
+              <Alert data-testid="pi-cli-missing">
+                <TerminalIcon className="size-4" />
+                <AlertDescription>
+                  <span className="font-medium">{t("cli.missingTitle")}</span>{" "}
+                  {t("cli.missingBody")}
+                </AlertDescription>
+              </Alert>
             )}
 
-            {!pi.loading && pi.piMissing && (
+            {pi.piMissing && (
               <Alert data-testid="pi-missing">
                 <AlertTriangleIcon className="size-4" />
                 <AlertDescription>
@@ -322,57 +349,51 @@ export function AgentPackagesPane() {
               </Alert>
             )}
 
-            {!pi.snapshot?.projectCwd && !pi.loading && (
+            {!pi.snapshot.projectCwd && (
               <p className="text-muted-foreground text-xs">{t("scope.noWorkspace")}</p>
             )}
 
-            {!pi.loading && (
-              <>
-                <PiContextBudget budget={pi.budget} />
-                <PiOverlapGraph conflicts={pi.overlaps} />
-                <PiInstalledList
-                  resolved={pi.resolved}
-                  busySpec={busySpec}
-                  onToggle={(spec, scope, enabled) => void toggle(spec, scope, enabled)}
-                  onRemove={(spec, scope) => void remove(spec, scope)}
-                  onConfigure={setConfigSpec}
-                />
-                {contributedPackages.length > 0 && (
-                  <section className="space-y-2" data-testid="pi-contributed-group">
-                    <div>
-                      <h3 className="text-xs font-semibold">{tPlugin("paneGroupTitle")}</h3>
-                      <p className="text-muted-foreground text-xs">
-                        {tPlugin("paneGroupDescription")}
-                      </p>
-                    </div>
-                    <ContributedPiPackageList pi={pi} />
-                  </section>
-                )}
-                <PiCatalogList
-                  resolved={pi.resolved}
-                  busySpec={busySpec}
-                  applyingPreset={applyingPreset}
-                  onInstall={(spec) => setManualPending({ spec, scope: "user" })}
-                  onApplyPreset={(preset, missing) => void applyPreset(preset, missing)}
-                />
-              </>
+            <PiContextBudget budget={pi.budget} />
+            <PiOverlapGraph conflicts={pi.overlaps} />
+            <PiInstalledList
+              resolved={pi.resolved}
+              snapshot={pi.snapshot}
+              busySpec={busySpec}
+              onToggle={(spec, scope, enabled) =>
+                void runExclusive(spec, () => toggle(spec, scope, enabled))
+              }
+              onRemove={(spec, scope) => void runExclusive(spec, () => remove(spec, scope))}
+              onConfigure={setConfigSpec}
+            />
+            {contributedPackages.length > 0 && (
+              <section className="space-y-2" data-testid="pi-contributed-group">
+                <div>
+                  <h3 className="text-xs font-semibold">{tPlugin("paneGroupTitle")}</h3>
+                  <p className="text-muted-foreground text-xs">{tPlugin("paneGroupDescription")}</p>
+                </div>
+                <ContributedPiPackageList pi={pi} busySpec={busySpec} runExclusive={runExclusive} />
+              </section>
             )}
-
-            {!pi.loading && pi.resolved.length === 0 && pi.snapshot === null && (
-              <Card className="p-4">
-                <p className="text-muted-foreground text-xs">{t("desktopOnly")}</p>
-              </Card>
-            )}
+            <PiCatalogList
+              resolved={pi.resolved}
+              busySpec={busySpec}
+              applyingPreset={applying && "preset" in applying ? applying.preset : null}
+              onInstall={(spec) => setGate({ ...gate, pending: { spec, scope: "user" } })}
+              onApplyPreset={(preset, missing) =>
+                setGate({ ...gate, pending: { preset, missing } })
+              }
+            />
           </>
         )}
 
         <PiInstallDialog
-          request={pending}
+          items={operation && operation.review !== gate ? [] : items}
+          preset={pending && "preset" in pending ? pending.preset : undefined}
           installed={installedSpecs}
-          plan={plan}
           projectPath={pi.projectPath}
-          busy={busySpec !== null}
-          onConfirm={() => void confirmInstall()}
+          userPath={userBaseDir ? `${userBaseDir}/settings.json` : null}
+          busy={operation !== null}
+          onConfirm={() => void runExclusive(items[0].spec, confirmInstall, gate)}
           onCancel={closePending}
         />
 

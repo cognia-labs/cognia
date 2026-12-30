@@ -11,12 +11,15 @@ jest.mock("@/lib/files/workspace-fs", () => ({
 import {
   WorkspaceAcquireError,
   defaultAcquireDeps,
+  forgetWorkspaceCheckouts,
   acquireWorkspace,
   cacheIsReusable,
   isInsideOpenRoot,
   releaseWorkspace,
   type AcquireDeps,
 } from "./acquire"
+
+afterEach(() => forgetWorkspaceCheckouts(""))
 
 function deps(overrides: Partial<AcquireDeps> = {}): AcquireDeps {
   return {
@@ -517,4 +520,136 @@ it("S2 rechecks plugin provenance at the final Git fetch callback", async () => 
       code: "personal-egress-denied",
     })
   })
+})
+
+describe("shared clone ownership", () => {
+  const request = { kind: "auto", input: "team/lease" } as const
+
+  it("coalesces concurrent acquisitions but returns distinct, serializable release identities", async () => {
+    const removeRepoCache = jest.fn(async () => true)
+    const clone = jest.fn(async (_url: string, destination: string) => destination)
+    const d = deps({ clone, removeRepoCache })
+    const [left, right] = await Promise.all([
+      acquireWorkspace(request, d),
+      acquireWorkspace(request, d),
+    ])
+    expect(left.root).toBe(right.root)
+    expect(left.id).toEqual(expect.any(String))
+    expect(right.id).not.toBe(left.id)
+    expect(clone).toHaveBeenCalledTimes(1)
+    const old = JSON.parse(JSON.stringify(left))
+    expect(await Promise.all([releaseWorkspace(old, d), releaseWorkspace(left, d)])).toEqual([
+      false,
+      false,
+    ])
+    expect(removeRepoCache).not.toHaveBeenCalled()
+    expect(await releaseWorkspace(right, d)).toBe(true)
+    expect(removeRepoCache).toHaveBeenCalledTimes(1)
+    const replacement = await acquireWorkspace(request, d)
+    expect(await releaseWorkspace(old, d)).toBe(false)
+    expect(removeRepoCache).toHaveBeenCalledTimes(1)
+    expect(await releaseWorkspace(replacement, d)).toBe(true)
+  })
+
+  it("does not derive deletion authority or a destination from a caller-supplied path", async () => {
+    const removeRepoCache = jest.fn(async () => true)
+    const d = deps({ removeRepoCache })
+    const live = await acquireWorkspace({ kind: "auto", input: "team/owned" }, d)
+    const remote = { ...live.remote! }
+    for (const altered of [
+      { ...live, id: undefined },
+      { ...live, origin: "local-path" as const },
+      { ...live, root: "/workspace/a" },
+      { ...live, remote: { ...remote, repo: "different" } },
+      { ...live, remote: { ...remote, ref: "other" } },
+    ])
+      expect(await releaseWorkspace(altered, d)).toBe(false)
+    expect(removeRepoCache).not.toHaveBeenCalled()
+    expect(await releaseWorkspace(live, d)).toBe(true)
+    expect(removeRepoCache).toHaveBeenCalledWith(["github.com", "team", "owned"])
+  })
+
+  it("isolates simultaneous refs and never switches or removes the live checkout", async () => {
+    const checkoutRef = jest.fn(async () => {})
+    const removeRepoCache = jest.fn(async () => true)
+    const d = deps({ checkoutRef, removeRepoCache })
+    const left = await acquireWorkspace({ kind: "auto", input: "team/branches#main" }, d)
+    const right = await acquireWorkspace({ kind: "auto", input: "team/branches#v2" }, d)
+    expect(right.root).not.toBe(left.root)
+    expect(right.root.startsWith(left.root + "/")).toBe(false)
+    expect(checkoutRef.mock.calls).toEqual([
+      [left.root, "main"],
+      [right.root, "v2"],
+    ])
+    expect(removeRepoCache).not.toHaveBeenCalled()
+    await releaseWorkspace(right, d)
+    expect(removeRepoCache).toHaveBeenCalledWith(right.root.split("/repos/")[1].split("/"))
+    await releaseWorkspace(left, d)
+    expect(removeRepoCache).toHaveBeenLastCalledWith(["github.com", "team", "branches"])
+  })
+
+  it("isolates fresh enterprise clones without clearing a live owner's directory", async () => {
+    const removeRepoCache = jest.fn(async () => true)
+    const d = deps({ allowedCloneHosts: ["git.example.com"], removeRepoCache })
+    const spec = { kind: "auto", input: "git.example.com/team/shared" } as const
+    const one = await acquireWorkspace(spec, d)
+    removeRepoCache.mockClear()
+    const two = await acquireWorkspace(spec, d)
+    expect(one.root).not.toBe(two.root)
+    expect(removeRepoCache).not.toHaveBeenCalledWith(["git.example.com", "team", "shared"])
+    await releaseWorkspace(one, d)
+    await releaseWorkspace(two, d)
+  })
+
+  it("keeps reacquisition behind a pending final deletion and does not replay an old release", async () => {
+    let finish!: () => void
+    let entered!: () => void
+    const wait = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const clone = jest.fn(async (_url: string, destination: string) => destination)
+    const d = deps({
+      clone,
+      removeRepoCache: async () => {
+        entered()
+        await wait
+        return true
+      },
+    })
+    const spec = { kind: "auto", input: "team/delayed" } as const
+    const first = await acquireWorkspace(spec, d)
+    const removing = releaseWorkspace(first, d)
+    await started
+    const next = acquireWorkspace(spec, d)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const observed = clone.mock.calls.length
+    finish()
+    await removing
+    const second = await next
+    expect(observed).toBe(1)
+    expect(second.id).not.toBe(first.id)
+    expect(await releaseWorkspace(first, d)).toBe(false)
+    expect(await releaseWorkspace(second, d)).toBe(true)
+  })
+})
+
+it("reclaims an unclaimed checkout after a failed ref selection without touching another reader", async () => {
+  const removeRepoCache = jest.fn(async () => true)
+  const d = deps({
+    checkoutRef: async (_root, ref) => {
+      if (ref === "missing") throw Error("bad ref")
+    },
+    removeRepoCache,
+  })
+  const live = await acquireWorkspace({ kind: "auto", input: "team/retry#main" }, d)
+  await expect(acquireWorkspace({ kind: "auto", input: "team/retry#missing" }, d)).rejects.toThrow(
+    "bad ref"
+  )
+  expect(removeRepoCache).toHaveBeenCalledTimes(1)
+  expect(removeRepoCache).not.toHaveBeenCalledWith(["github.com", "team", "retry"])
+  await releaseWorkspace(live, d)
+  expect(removeRepoCache).toHaveBeenLastCalledWith(["github.com", "team", "retry"])
 })

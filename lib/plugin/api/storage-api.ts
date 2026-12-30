@@ -17,6 +17,7 @@ import {
   putPluginStorageValue,
 } from "@/lib/db/plugin-storage"
 import { isHeadlessHost } from "@/lib/platform/detect"
+import { isValidPluginId } from "@cognia/plugin-contract/lib/plugin/core/basic-validation"
 import { createPluginSystemLogger } from "../core/logger"
 import { deriveInstallKey, encrypt, decrypt } from "./crypto-helpers"
 import {
@@ -59,7 +60,7 @@ const ACCOUNT_STORAGE_PREFIX = "cognia:plugin:account-storage:"
 const mutations = new Map<string, Promise<void>>()
 const purgeRevisions = new Map<string, number>()
 
-class PluginStorageAccountError extends Error {
+export class PluginStorageAccountError extends Error {
   constructor() {
     super("Plugin storage requires the same active runtime account.")
   }
@@ -173,9 +174,9 @@ function writeBrowserValue(scope: BrowserStorageScope, key: string, serialized: 
 function removeBrowserValue(scope: BrowserStorageScope, key: string): void {
   const storageKey = scope.prefix + key
   const usage = knownUsage.get(scope.prefix)
-  if (usage !== undefined)
-    knownUsage.set(scope.prefix, usage - entrySize(storageKey, localStorage.getItem(storageKey)))
+  const bytes = usage === undefined ? 0 : entrySize(storageKey, localStorage.getItem(storageKey))
   localStorage.removeItem(storageKey)
+  if (usage !== undefined) knownUsage.set(scope.prefix, usage - bytes)
 }
 
 function mutateBrowserStorage<T>(scope: BrowserStorageScope, fn: () => T | Promise<T>): Promise<T> {
@@ -210,21 +211,10 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
 
   return {
     async get<T = unknown>(key: string): Promise<T | undefined> {
-      const scope = durable ? undefined : browserScope(pluginId)
-      try {
-        const raw = durable
-          ? ((await getPluginStorageValue(pluginId, key)) ?? null)
-          : readBrowserValue(scope!, key)
-        if (raw === null) return undefined
-        return JSON.parse(raw) as T
-      } catch (error) {
-        if (durable || error instanceof PluginStorageAccountError) throw error
-        logger.warn(`Failed to read plugin storage key "${key}"; returning undefined.`, {
-          key,
-          error: error instanceof Error ? error.message : String(error),
-        })
-        return undefined
-      }
+      const raw = durable
+        ? await getPluginStorageValue(pluginId, key)
+        : readBrowserValue(browserScope(pluginId), key)
+      return raw == null ? undefined : (JSON.parse(raw) as T)
     },
 
     async getOrDefault<T = unknown>(key: string, defaultValue: T): Promise<T> {
@@ -253,10 +243,7 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
 
     async remove(key: string): Promise<void> {
       if (durable) return deletePluginStorageValue(pluginId, key)
-      const scope = browserScope(pluginId)
-      await mutateBrowserStorage(scope, () => {
-        removeBrowserValue(scope, key)
-      })
+      await removeBrowserStorageEntry(pluginId, key)
     },
 
     async has(key: string): Promise<boolean> {
@@ -309,28 +296,20 @@ export function createStorageAPI(pluginId: string): PluginStorageAPI {
 
     async getSecure<T = unknown>(key: string): Promise<T | undefined> {
       const scope = durable ? undefined : browserScope(pluginId)
-      try {
-        const read = async (): Promise<T | undefined> => {
-          const raw = scope
-            ? (JSON.parse(readBrowserValue(scope, key) ?? "null") as string | null)
-            : await this.get<string>(key)
-          if (raw === null) return undefined
-          if (raw === undefined) return undefined
-          if (typeof raw !== "string" || !raw.startsWith(ENCRYPTED_PREFIX)) {
-            logger.warn(`Storage key '${key}' is not encrypted, returning undefined`)
-            return undefined
-          }
-
-          const cryptoKey = await deriveInstallKey(pluginId, scope?.localAccountId ?? undefined)
-          const decrypted = await decrypt(raw.slice(ENCRYPTED_PREFIX.length), cryptoKey)
-          return JSON.parse(decrypted) as T
+      const read = async (): Promise<T | undefined> => {
+        const value = scope
+          ? readBrowserValue(scope, key)
+          : await getPluginStorageValue(pluginId, key)
+        if (value == null) return undefined
+        const raw: unknown = JSON.parse(value)
+        if (typeof raw !== "string" || !raw.startsWith(ENCRYPTED_PREFIX)) {
+          throw new TypeError("Expected an encrypted plugin storage value")
         }
-        return scope ? await mutateBrowserStorage(scope, read) : await read()
-      } catch (err) {
-        if (err instanceof PluginStorageAccountError) throw err
-        logger.error(`Failed to read secure storage key: ${key}`, err)
-        return undefined
+        const cryptoKey = await deriveInstallKey(pluginId, scope?.localAccountId ?? undefined)
+        const decrypted = await decrypt(raw.slice(ENCRYPTED_PREFIX.length), cryptoKey)
+        return JSON.parse(decrypted) as T
       }
+      return scope ? mutateBrowserStorage(scope, read) : read()
     },
 
     async isEncrypted(key: string): Promise<boolean> {
@@ -365,29 +344,79 @@ export function purgePluginAccountData(localAccountId: string): void {
   }
 }
 
-/**
- * Get storage usage across all plugins
- */
-export function getAllPluginStorageUsage(): Record<string, number> {
+export function removeBrowserStorageEntry(
+  pluginId: string,
+  key: string,
+  beforeDelete?: () => void
+): Promise<void> {
+  const scope = browserScope(pluginId)
+  return mutateBrowserStorage(scope, () => {
+    beforeDelete?.()
+    removeBrowserValue(scope, key)
+  })
+}
+
+export function pluginSettingsStorageKey(accountId: string, pluginId: string): string {
+  return `cognia-plugin-settings:${accountId}:${pluginId}`
+}
+
+export interface PluginBrowserData {
+  pluginId: string
+  bytes: number
+  settingsBytes: number
+  entries: Array<{ key: string; bytes: number; encrypted: boolean }>
+}
+
+function scanBrowserData(mode: "inventory" | "usage", onlyPlugin?: string): PluginBrowserData[] {
   if (!pluginRuntimeAccountAvailable()) throw new PluginStorageAccountError()
-  const localAccountId = getPluginRuntimeAccountId()
-  const prefix = localAccountId === null ? STORAGE_PREFIX : accountStoragePrefix(localAccountId)
-  const usage: Record<string, number> = {}
-  for (let i = 0; i < localStorage.length; i++) {
-    const k = localStorage.key(i)
-    if (k && k.startsWith(prefix)) {
-      const remainder = k.slice(prefix.length)
-      const colonIndex = remainder.indexOf(":")
-      if (colonIndex > 0) {
-        const pluginId =
-          localAccountId === null
-            ? remainder.slice(0, colonIndex)
-            : decodeURIComponent(remainder.slice(0, colonIndex))
-        const v = localStorage.getItem(k)
-        const bytes = (k.length + (v?.length || 0)) * 2
-        usage[pluginId] = (usage[pluginId] || 0) + bytes
-      }
+  const accountId = getPluginRuntimeAccountId()
+  const storagePrefix = accountId === null ? STORAGE_PREFIX : accountStoragePrefix(accountId)
+  const settingsPrefix =
+    accountId === null || mode === "usage" ? null : pluginSettingsStorageKey(accountId, "")
+  const rows = new Map<string, PluginBrowserData>()
+  function rowFor(pluginId: string): PluginBrowserData {
+    let row = rows.get(pluginId)
+    if (!row) {
+      row = { pluginId, bytes: 0, settingsBytes: 0, entries: [] }
+      rows.set(pluginId, row)
     }
+    return row
   }
-  return usage
+  for (let i = 0; i < localStorage.length; i++) {
+    const name = localStorage.key(i)
+    if (!name) continue
+    if (settingsPrefix && name.startsWith(settingsPrefix)) {
+      const id = name.slice(settingsPrefix.length)
+      if ((!onlyPlugin || id === onlyPlugin) && isValidPluginId(id))
+        rowFor(id).settingsBytes = entrySize(name, localStorage.getItem(name))
+      continue
+    }
+    if (!name.startsWith(storagePrefix)) continue
+    const end = name.indexOf(":", storagePrefix.length)
+    if (end <= storagePrefix.length) continue
+    const id = name.slice(storagePrefix.length, end)
+    if (onlyPlugin && id !== onlyPlugin) continue
+    if (mode === "inventory" && !isValidPluginId(id)) continue
+    const value = localStorage.getItem(name)
+    if (value === null) continue
+    const row = rowFor(accountId === null ? id : decodeURIComponent(id))
+    const bytes = entrySize(name, value)
+    row.bytes += bytes
+    if (mode === "inventory")
+      row.entries.push({
+        key: name.slice(end + 1),
+        bytes,
+        encrypted: value.startsWith(`"${ENCRYPTED_PREFIX}`),
+      })
+  }
+  return Array.from(rows.values())
+}
+
+/** One pass over the open account's browser storage. No values enter the UI. */
+export function inspectPluginBrowserData(onlyPlugin?: string): PluginBrowserData[] {
+  return scanBrowserData("inventory", onlyPlugin)
+}
+
+export function getAllPluginStorageUsage(): Record<string, number> {
+  return Object.fromEntries(scanBrowserData("usage").map((row) => [row.pluginId, row.bytes]))
 }

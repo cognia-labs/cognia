@@ -28,6 +28,15 @@ import {
 /** Pseudo-path prefix every browser built-in carries. */
 export const BUILTIN_PLUGIN_PATH_PREFIX = "builtin://"
 
+export interface PluginInstallLocation {
+  source?: string
+  path?: string
+}
+
+export function isBuiltinPlugin(row: PluginInstallLocation | null | undefined): boolean {
+  return row?.source === "builtin" || row?.path?.startsWith(BUILTIN_PLUGIN_PATH_PREFIX) === true
+}
+
 /** A full 40-hex commit id. Anything shorter, or a ref name, is not a pin. */
 export function isFullCommitSha(value: string | undefined | null): value is string {
   return typeof value === "string" && /^[0-9a-f]{40}$/i.test(value)
@@ -40,16 +49,16 @@ export function isReproducibleOrigin(
 }
 
 /**
- * The origin an installed plugin exports with. A browser built-in is
- * recognized by its path, because discovery re-creates it on every launch
- * and nothing installs it; everything else reads the recorded origin.
+ * The current installation's source or browser pseudo-path identifies a
+ * built-in. Discovery recreates it even if an earlier install left a record.
+ * Other installations use their recorded origin.
  * `undefined` means unknown, which exports as embedded.
  */
 export function resolvePluginOrigin(
-  row: { path?: string },
+  row: PluginInstallLocation,
   record: PluginInstallOriginRecord | undefined
 ): PluginInstallOrigin | undefined {
-  if (row.path?.startsWith(BUILTIN_PLUGIN_PATH_PREFIX)) return { kind: "builtin" }
+  if (isBuiltinPlugin(row)) return { kind: "builtin" }
   return record?.origin
 }
 
@@ -67,6 +76,8 @@ export interface RecordInstallOriginDeps {
   isMirror?: () => boolean
   /** Hands the record to the host on a mirrored client. */
   forward?: (record: PluginInstallOriginRecord) => Promise<void>
+  /** The bundled installer tracks a committed copy separately and retries its origin. */
+  requireWrite?: boolean
 }
 
 async function forwardToHost(record: PluginInstallOriginRecord): Promise<void> {
@@ -74,7 +85,7 @@ async function forwardToHost(record: PluginInstallOriginRecord): Promise<void> {
   await queueInstallOriginRecord(record)
 }
 
-/** Record where `pluginId` came from. Never throws. */
+/** Recording stays best effort unless the caller owns a retryable write. */
 export async function recordInstallOrigin(
   input: RecordInstallOriginInput,
   deps: RecordInstallOriginDeps = {}
@@ -92,6 +103,7 @@ export async function recordInstallOrigin(
     if ((deps.isMirror ?? isMirroredPluginClient)()) await (deps.forward ?? forwardToHost)(record)
     else await (deps.put ?? putInstallOrigin)(record)
   } catch (error) {
+    if (deps.requireWrite) throw error
     loggers.plugin.warn(`[plugin:${input.pluginId}] failed to record install origin`, {
       kind: input.origin.kind,
       error: error instanceof Error ? error.message : String(error),

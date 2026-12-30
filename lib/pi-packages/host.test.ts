@@ -1,5 +1,11 @@
-import type { ShellResult } from "@/lib/shell/exec"
-import { detectPiCli, loadPiPackages, runPiMutation, setPiPackageEnabled } from "./host"
+import { executeShell, type ShellResult } from "@/lib/shell/exec"
+import {
+  detectPiCli,
+  invalidatePiCliCache,
+  loadPiPackages,
+  runPiMutation,
+  setPiPackageEnabled,
+} from "./host"
 import type { PiHostDeps } from "./host"
 import type { PiPackagesChange, PiPackagesRead } from "./settings-io"
 import type { PiPackageSource } from "./types"
@@ -47,7 +53,48 @@ function scopeFile(packages: PiPackageSource[]) {
   }
 }
 
+jest.mock("@/lib/tauri", () => ({ isTauri: () => true }))
+jest.mock("@/lib/shell/exec", () => ({ executeShell: jest.fn() }))
+
 describe("detectPiCli", () => {
+  const probe = jest.mocked(executeShell)
+  afterEach(() => {
+    invalidatePiCliCache()
+    probe.mockReset()
+    jest.useRealTimers()
+  })
+
+  it("shares a pending CLI probe between panes and expires it after completion", async () => {
+    jest.useFakeTimers()
+    const slow = Promise.withResolvers<ShellResult>()
+    probe.mockReturnValueOnce(slow.promise).mockResolvedValue(shell({ stdout: "1.11.0" }))
+    const first = detectPiCli()
+    jest.advanceTimersByTime(5000)
+    const second = detectPiCli()
+    slow.resolve(shell({ stdout: "1.10.0" }))
+    expect(await Promise.all([first, second])).toEqual([
+      { available: true, version: "1.10.0" },
+      { available: true, version: "1.10.0" },
+    ])
+    jest.advanceTimersByTime(59_999)
+    expect((await detectPiCli()).version).toBe("1.10.0")
+    jest.advanceTimersByTime(1)
+    expect((await detectPiCli()).version).toBe("1.11.0")
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps an invalidated slow probe from overwriting a manual refresh", async () => {
+    const slow = Promise.withResolvers<ShellResult>()
+    probe.mockReturnValueOnce(slow.promise).mockResolvedValueOnce(shell({ stdout: "1.10.0" }))
+    const old = detectPiCli()
+    invalidatePiCliCache()
+    expect((await detectPiCli()).version).toBe("1.10.0")
+    slow.resolve(shell({ exitCode: 127 }))
+    expect((await old).available).toBe(false)
+    expect(await detectPiCli()).toEqual({ available: true, version: "1.10.0" })
+    expect(probe).toHaveBeenCalledTimes(2)
+  })
+
   it("reports the version parsed out of `pi --version`", async () => {
     const result = await detectPiCli(deps({ exec: async () => shell({ stdout: "0.84.1\n" }) }))
     expect(result).toEqual({ available: true, version: "0.84.1" })

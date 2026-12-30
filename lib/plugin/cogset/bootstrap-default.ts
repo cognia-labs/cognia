@@ -10,6 +10,8 @@
  * noise.
  */
 
+import type { PluginRow } from "@/lib/db/plugin-types"
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { stripSecretConfig } from "@/lib/plugin/core/config-secrets"
 import type {
   CogsetMember,
@@ -30,12 +32,7 @@ export interface BootstrapDefaultCogsetDeps {
     source: CogsetRow["source"]
   }) => Promise<CogsetRow>
   listInstalled: () => Promise<
-    Array<{
-      id: string
-      enabled: boolean
-      manifest: Record<string, unknown>
-      config?: Record<string, unknown>
-    }>
+    Array<Pick<PluginRow, "id" | "enabled" | "lifecycle" | "manifest" | "config">>
   >
   now: () => number
 }
@@ -51,7 +48,7 @@ export async function ensureDefaultCogset(deps: BootstrapDefaultCogsetDeps): Pro
   }
   const alwaysOn = new Set(state.alwaysOn)
   const members: CogsetMember[] = (await deps.listInstalled())
-    .filter((plugin) => plugin.enabled && !alwaysOn.has(plugin.id))
+    .filter((plugin) => isPluginSwitchOn(plugin) && !alwaysOn.has(plugin.id))
     .map((plugin) => {
       const config = stripSecretConfig(plugin.config, plugin.manifest)
       return Object.keys(config).length > 0
@@ -73,17 +70,24 @@ export async function ensureDefaultCogset(deps: BootstrapDefaultCogsetDeps): Pro
 }
 
 /** The production wiring. */
-export async function ensureDefaultCogsetOnHost(): Promise<boolean> {
-  const [cogsets, plugins] = await Promise.all([
+export async function ensureDefaultCogsetOnHost(assertCurrent?: () => void): Promise<boolean> {
+  const [cogsets, plugins, { getDb }] = await Promise.all([
     import("@/lib/db/plugin-cogsets"),
     import("@/lib/db/plugins"),
+    import("@/lib/db/schema"),
   ])
-  return ensureDefaultCogset({
-    getState: cogsets.getCogsetState,
-    updateState: (patch) => cogsets.updateCogsetState(patch),
-    listCogsets: cogsets.listCogsets,
-    createCogset: (draft) => cogsets.createCogset(draft),
-    listInstalled: plugins.listPlugins,
-    now: Date.now,
+  assertCurrent?.()
+  const db = getDb()
+  return db.transaction("rw", [db.pluginCogsets, db.pluginCogsetState, db.plugins], async () => {
+    const created = await ensureDefaultCogset({
+      getState: cogsets.getCogsetState,
+      updateState: (patch) => cogsets.updateCogsetState(patch),
+      listCogsets: cogsets.listCogsets,
+      createCogset: (draft) => cogsets.createCogset(draft),
+      listInstalled: plugins.listPlugins,
+      now: Date.now,
+    })
+    assertCurrent?.()
+    return created
   })
 }

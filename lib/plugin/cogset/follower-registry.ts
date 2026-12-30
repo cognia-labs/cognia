@@ -12,8 +12,11 @@ export interface CogsetFollowerHandle {
 
 let active: CogsetFollowerHandle | null = null
 
-export function setActiveCogsetFollower(follower: CogsetFollowerHandle | null): void {
+export function setActiveCogsetFollower(follower: CogsetFollowerHandle | null): () => void {
   active = follower
+  return () => {
+    if (active === follower) active = null
+  }
 }
 
 export function getActiveCogsetFollower(): CogsetFollowerHandle | null {
@@ -28,8 +31,13 @@ export interface CogsetWriteThroughHandle {
 let activeWriteThrough: CogsetWriteThroughHandle | null = null
 
 /** Activation waits on this before it rewrites the outgoing cogset. */
-export function setActiveCogsetWriteThrough(writeThrough: CogsetWriteThroughHandle | null): void {
+export function setActiveCogsetWriteThrough(
+  writeThrough: CogsetWriteThroughHandle | null
+): () => void {
   activeWriteThrough = writeThrough
+  return () => {
+    if (activeWriteThrough === writeThrough) activeWriteThrough = null
+  }
 }
 
 export function getActiveCogsetWriteThrough(): CogsetWriteThroughHandle | null {

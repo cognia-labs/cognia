@@ -193,6 +193,7 @@ import {
   createTemplatesAPI,
 } from "../api"
 import { createCommandsAPI } from "../api/commands-api"
+import { pluginSettingsStorageKey } from "../api/storage-api"
 import { createNodeRuntimeAPI } from "../api/node-runtime-api"
 import { createEditorAPI } from "../api/editor-api"
 import { createMessagePartAPI } from "../api/message-part-api"
@@ -320,9 +321,12 @@ interface PluginContextOptions {
 export function createPluginContext(
   plugin: Plugin,
   manager: PluginManager,
-  options?: PluginContextOptions
+  options?: PluginContextOptions,
+  lifetime?: AbortSignal
 ): PluginBaseContext {
   const pluginId = plugin.manifest.id
+  const signalForCall = (signal?: AbortSignal) =>
+    lifetime && signal ? AbortSignal.any([lifetime, signal]) : (lifetime ?? signal)
   beginPluginEgressInstance(pluginId)
 
   const baseContext: PluginBaseContext = {
@@ -340,11 +344,9 @@ export function createPluginContext(
     ui: createUIAPI(pluginId, plugin.manifest.allowedExternalSchemes),
     a2ui: buildModulePluginNamespace("a2ui", pluginId, modulePluginApiHostOf(manager)),
     agent: createAgentAPI(pluginId, manager),
-    settings: guardNativeApi(pluginId, createSettingsAPI(pluginId), SETTINGS_GUARD_MAP, undefined, [
-      "get",
-      "set",
-      "onChange",
-    ]),
+    settings: guardNativeApi(pluginId, createSettingsAPI(pluginId), SETTINGS_GUARD_MAP, {
+      consentExempt: ["get", "set", "onChange"],
+    }),
     python:
       plugin.manifest.type !== "frontend"
         ? guardNativeApi(pluginId, createPythonAPI(pluginId, manager), PYTHON_GUARD_MAP)
@@ -354,22 +356,29 @@ export function createPluginContext(
       createNetworkAPI(
         pluginId,
         () => effectivePluginNetworkAccess(pluginId, plugin.manifest.networkAccess),
-        plugin.source === "builtin"
+        plugin.source === "builtin",
+        signalForCall
       ),
-      NETWORK_GUARD_MAP
+      NETWORK_GUARD_MAP,
+      {
+        getSignal: (method, args) => {
+          const index = method === "get" || method === "delete" || method === "fetch" ? 1 : 2
+          return signalForCall((args[index] as NetworkRequestOptions | undefined)?.signal)
+        },
+      }
     ),
-    fs: guardNativeApi(pluginId, createFileSystemAPI(pluginId), FS_GUARD_MAP, [
-      "getDataDir",
-      "getCacheDir",
-      "getTempDir",
-    ]),
-    clipboard: guardNativeApi(pluginId, createClipboardAPI(pluginId), CLIPBOARD_GUARD_MAP),
+    fs: guardNativeApi(pluginId, createFileSystemAPI(pluginId), FS_GUARD_MAP, {
+      unguarded: ["getDataDir", "getCacheDir", "getTempDir"],
+    }),
+    clipboard: guardNativeApi(pluginId, createClipboardAPI(pluginId), CLIPBOARD_GUARD_MAP, {
+      getSignal: (_, args) =>
+        signalForCall((args.at(-1) as { signal?: AbortSignal } | undefined)?.signal),
+    }),
     shell: guardNativeApi(
       pluginId,
       createShellAPI(pluginId, options?.shellSpawn === true),
       SHELL_GUARD_MAP,
-      undefined,
-      ["spawn"]
+      { consentExempt: ["spawn"] }
     ),
     // `start` asks with its own dialog, so no call needs the generic prompt.
     persistentProcesses: guardNativeApi(
@@ -380,8 +389,11 @@ export function createPluginContext(
         path: plugin.path,
       }),
       PERSISTENT_PROCESSES_GUARD_MAP,
-      undefined,
-      Object.keys(PERSISTENT_PROCESSES_GUARD_MAP) as Array<keyof PluginPersistentProcessesAPI>
+      {
+        consentExempt: Object.keys(PERSISTENT_PROCESSES_GUARD_MAP) as Array<
+          keyof PluginPersistentProcessesAPI
+        >,
+      }
     ),
     // The user has already picked every target in the Host's dialog, so a call
     // needs no prompt. `list` and `request` cover all three permissions and
@@ -390,8 +402,10 @@ export function createPluginContext(
       pluginId,
       createEndpointsAPI({ id: pluginId, manifest: plugin.manifest }),
       ENDPOINTS_GUARD_MAP,
-      ["list", "request"],
-      Object.keys(ENDPOINTS_GUARD_MAP) as Array<keyof PluginEndpointsAPI>
+      {
+        unguarded: ["list", "request"],
+        consentExempt: Object.keys(ENDPOINTS_GUARD_MAP) as Array<keyof PluginEndpointsAPI>,
+      }
     ),
     db: guardNativeApi(pluginId, createDatabaseAPI(pluginId), DB_GUARD_MAP),
     shortcuts: createShortcutsAPI(pluginId),
@@ -413,17 +427,15 @@ export function createPluginContext(
         ? (dispose, label) => manager.getPluginDisposableScope(pluginId).track(dispose, label)
         : undefined,
     }),
-    window: guardNativeApi(
-      pluginId,
-      createWindowAPI(pluginId, manager),
-      WINDOW_GUARD_MAP,
-      undefined,
-      ["getMain", "getAll", "focus"]
+    window: guardNativeApi(pluginId, createWindowAPI(pluginId, manager), WINDOW_GUARD_MAP, {
+      consentExempt: ["getMain", "getAll", "focus"],
+    }),
+    secrets: guardNativeApi(pluginId, createSecretsAPI(pluginId), SECRETS_GUARD_MAP, {
+      unguarded: ["onDidChange"],
+    }),
+    scheduler: createSchedulerAPI(pluginId, plugin.manifest.capabilities ?? [], (taskId) =>
+      manager.recordCreatedSchedule?.(pluginId, taskId)
     ),
-    secrets: guardNativeApi(pluginId, createSecretsAPI(pluginId), SECRETS_GUARD_MAP, [
-      "onDidChange",
-    ]),
-    scheduler: createSchedulerAPI(pluginId, plugin.manifest.capabilities ?? []),
     workflow: createWorkflowAPI(pluginId),
     dexie: plugin.manifest.dexie
       ? createDexieAPI(() => getActivePluginDbSync(pluginId), pluginId)
@@ -450,8 +462,11 @@ export function createFullPluginContext(
 ): PluginContext {
   const pluginId = plugin.manifest.id
 
-  // Get the base context (with optional debug mode)
-  const baseContext = createPluginContext(plugin, manager, options)
+  // Resolved before the feature APIs are built, not after: `ctx.commands`
+  // registers into a process-global registry and needs the plugin's own
+  // lifecycle ledger to hand its disposers to.
+  const scope = manager.getPluginDisposableScope?.(pluginId) ?? new PluginDisposableScope(pluginId)
+  const baseContext = createPluginContext(plugin, manager, options, scope.signal)
 
   const permissionsAPI = createPermissionAPI(
     pluginId,
@@ -459,10 +474,6 @@ export function createFullPluginContext(
     plugin.manifest.optionalPermissions || []
   )
   const templateRuntime = getTemplateRuntime()
-  // Resolved before the feature APIs are built, not after: `ctx.commands`
-  // registers into a process-global registry and needs the plugin's own
-  // lifecycle ledger to hand its disposers to.
-  const scope = manager.getPluginDisposableScope?.(pluginId) ?? new PluginDisposableScope(pluginId)
   let lifecycleDisposerSequence = 0
 
   // Deferred reference populated after wrapping so library/service methods see the final guarded context.
@@ -926,7 +937,7 @@ export function createFullPluginContext(
     sandbox: createSandboxAPI(pluginId),
     recorder: createRecorderAPI(pluginId),
     securityScans: createSecurityScansAPI(pluginId),
-    eval: createEvalAPI(),
+    eval: createEvalAPI(pluginId),
     userScheduler: createUserSchedulerAPI(pluginId),
     companion: createCompanionAPI(pluginId),
     pet: createPetAPI({
@@ -1812,7 +1823,7 @@ const headlessPluginSettingsFallback = new Map<string, Record<string, unknown>>(
  * scoped per active account and gated by `settings:read` / `settings:write`.
  */
 function createSettingsAPI(pluginId: string): PluginSettingsAPI {
-  const settingsKey = () => `cognia-plugin-settings:${getActiveAccountId()}:${pluginId}`
+  const settingsKey = () => pluginSettingsStorageKey(getActiveAccountId(), pluginId)
   const listeners = new Map<string, Set<(value: unknown) => void>>()
 
   const readAll = (): Record<string, unknown> => {
@@ -2077,12 +2088,14 @@ function guardNativeApi<T extends object>(
   pluginId: string,
   api: T,
   permissionMap: Partial<Record<keyof T, PluginPermission | PluginPermission[]>>,
-  unguarded?: ReadonlyArray<keyof T>,
-  consentExempt?: ReadonlyArray<keyof T>
+  options: {
+    unguarded?: ReadonlyArray<keyof T>
+    consentExempt?: ReadonlyArray<keyof T>
+    getSignal?: (method: keyof T, args: unknown[]) => AbortSignal | undefined
+  } = {}
 ): T {
   return createGuardedAPI(pluginId, api, permissionMap, {
-    unguarded,
-    consentExempt,
+    ...options,
     onConsentGranted: (permission) => persistHostConsentGrant(pluginId, permission),
   })
 }
@@ -2219,7 +2232,8 @@ function createNetworkAPI(
   pluginId: string,
   /** Read per request: the person may edit the allowlist while the plugin runs. */
   readNetworkAccess: () => PluginManifest["networkAccess"],
-  isBuiltin = false
+  isBuiltin: boolean,
+  signalForCall: (signal?: AbortSignal) => AbortSignal | undefined
 ): PluginNetworkAPI {
   const rateLimiter = getPluginRateLimiter()
   const secrets = createSecretsAPI(pluginId)
@@ -2230,6 +2244,7 @@ function createNetworkAPI(
     options?: NetworkRequestOptions,
     fileContentPolicy?: UploadOptions["fileContentPolicy"]
   ) => {
+    const signal = signalForCall(options?.signal)
     const literals = new Set<string>()
     const networkAccess = readNetworkAccess()
     const egress = sanitizePluginNetworkEgress(
@@ -2285,6 +2300,7 @@ function createNetworkAPI(
     }
     const target = new URL(egress.url)
     const guardedSecrets = createGuardedAPI(pluginId, secrets, SECRETS_GUARD_MAP, {
+      getSignal: () => signal,
       context: `Network credential for ${method} ${target.origin}${target.pathname}`,
       // Keep the existing confirm-tier consent and ledger mirror, but give the
       // user the sanitized network destination rather than an opaque get call.
@@ -2295,7 +2311,7 @@ function createNetworkAPI(
       },
     })
     const resolved = await resolveNetworkCredentials(egress, (key) => guardedSecrets.get(key))
-    return { ...resolved, personalContext: egressContext() }
+    return { ...resolved, signal, personalContext: egressContext() }
   }
   const auditEgress = (
     url: string,
@@ -2355,6 +2371,7 @@ function createNetworkAPI(
     const egress = await prepareEgress(url, method, options)
     const requestOptions = {
       ...options,
+      signal: egress.signal,
       method,
       headers: egress.headers,
       body: egress.body,
@@ -2473,12 +2490,15 @@ function createNetworkAPI(
     ): Promise<DownloadResult> => {
       rateLimiter.check(pluginId, "network:download")
       const egress = await prepareEgress(url, "GET", options)
+      const { signal } = egress
       return runPersonalEgressOperation(egress.personalContext, () =>
         egress.dispatch(async () => {
+          if (signal?.aborted) throw createAbortError(signal)
           if (!isPluginGatewayAvailable()) {
             const response = await fetch(egress.url, {
               ...PLUGIN_BROWSER_REQUEST,
               headers: egress.headers,
+              ...(signal && { signal }),
             })
             if (!response.ok) {
               await response.body?.cancel().catch(() => {})
@@ -2496,27 +2516,53 @@ function createNetworkAPI(
             const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], {
               type: contentType,
             })
-            const filename = destPath.split("/").pop() || "download.bin"
-            await saveExport({
+            const filename = destPath.split(/[\\/]/).pop() || "download.bin"
+            const outcome = await saveExport({
               filename,
-              mimeType: contentType || "application/octet-stream",
+              mimeType: contentType,
               data: blob,
+              shouldContinue: () => !signal?.aborted,
             })
+            if (outcome.kind === "error") throw new Error(outcome.message)
+            if (outcome.kind === "cancelled") throw createAbortError(signal)
 
             return {
-              path: destPath,
+              path: outcome.filename,
+              confirmation: outcome.confirmation ?? "written",
               size: blob.size,
               contentType: blob.type || undefined,
             }
           }
 
-          // The host writes the bounded body to the plugin's data sandbox; `onProgress`
-          // can't cross the IPC boundary, so only the static request shape is sent.
-          return invokePluginApi<DownloadResult>(pluginId, "network:download", {
-            url: egress.url,
-            destPath,
-            headers: egress.headers,
-          })
+          const callId = nanoid()
+          const cancel = () => {
+            void invokePluginApi(pluginId, "network:cancelDownload", { callId }).catch((error) =>
+              recordSilentFailure(
+                pluginId,
+                {
+                  site: "network.cancelDownload",
+                  message: "The Host could not acknowledge download cancellation",
+                  expected: false,
+                },
+                error
+              )
+            )
+          }
+          signal?.addEventListener("abort", cancel, { once: true })
+          try {
+            return await invokePluginApi<DownloadResult>(pluginId, "network:download", {
+              callId,
+              url: egress.url,
+              destPath,
+              headers: egress.headers,
+            })
+          } catch (error) {
+            if (error instanceof PluginGatewayError && error.code === "CANCELLED")
+              throw createAbortError(signal)
+            throw error
+          } finally {
+            signal?.removeEventListener("abort", cancel)
+          }
         })
       )
     },
@@ -2530,8 +2576,9 @@ function createNetworkAPI(
       const fileContentPolicy = options?.fileContentPolicy ?? "block"
       const egress = await prepareEgress(url, "POST", options, fileContentPolicy)
       return runPersonalEgressOperation(egress.personalContext, () =>
-        egress.dispatch(() =>
-          invokePluginApi<NetworkResponse<unknown>>(pluginId, "network:upload", {
+        egress.dispatch(() => {
+          egress.signal?.throwIfAborted()
+          return invokePluginApi<NetworkResponse<unknown>>(pluginId, "network:upload", {
             url: egress.url,
             filePath,
             headers: egress.headers,
@@ -2541,7 +2588,7 @@ function createNetworkAPI(
             fileContentPolicy,
             dataClassification: options?.dataClassification,
           })
-        )
+        })
       )
     },
   }
@@ -2731,20 +2778,35 @@ function createFileSystemAPI(pluginId: string): PluginFileSystemAPI {
 
 function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
   const rateLimiter = getPluginRateLimiter()
+  const readBrowserText = async () => {
+    if (!navigator.clipboard?.readText) {
+      throw new PluginGatewayError({
+        code: "NOT_SUPPORTED",
+        message: "Browser clipboard text read is unavailable in this environment.",
+        requestId: `browser-clipboard-read-${_pluginId}`,
+        api: "clipboard:readText",
+        pluginId: _pluginId,
+      })
+    }
+    return navigator.clipboard.readText()
+  }
+  const readBrowserItems = async () => {
+    if (!navigator.clipboard?.read) {
+      throw new PluginGatewayError({
+        code: "NOT_SUPPORTED",
+        message: "Browser clipboard image read is unavailable in this environment.",
+        requestId: `browser-clipboard-read-image-${_pluginId}`,
+        api: "clipboard:readImage",
+        pluginId: _pluginId,
+      })
+    }
+    return navigator.clipboard.read()
+  }
   return {
     readText: () => {
       rateLimiter.check(_pluginId, "clipboard:read")
       if (!isPluginGatewayAvailable()) {
-        if (!navigator.clipboard?.readText) {
-          throw new PluginGatewayError({
-            code: "NOT_SUPPORTED",
-            message: "Browser clipboard text read is unavailable in this environment.",
-            requestId: `browser-clipboard-read-${_pluginId}`,
-            api: "clipboard:readText",
-            pluginId: _pluginId,
-          })
-        }
-        return navigator.clipboard.readText()
+        return readBrowserText()
       }
       return invokePluginApi<string>(_pluginId, "clipboard:readText", {})
     },
@@ -2767,16 +2829,7 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
     readImage: async () => {
       rateLimiter.check(_pluginId, "clipboard:read")
       if (!isPluginGatewayAvailable()) {
-        if (!navigator.clipboard?.read) {
-          throw new PluginGatewayError({
-            code: "NOT_SUPPORTED",
-            message: "Browser clipboard image read is unavailable in this environment.",
-            requestId: `browser-clipboard-read-image-${_pluginId}`,
-            api: "clipboard:readImage",
-            pluginId: _pluginId,
-          })
-        }
-        const items = await navigator.clipboard.read()
+        const items = await readBrowserItems()
         for (const item of items) {
           const imageType = item.types.find((t) => t.startsWith("image/"))
           if (imageType) {
@@ -2815,29 +2868,16 @@ function createClipboardAPI(_pluginId: string): PluginClipboardAPI {
         format,
       })
     },
-    hasText: () => {
+    hasText: async () => {
       rateLimiter.check(_pluginId, "clipboard:read")
-      if (!isPluginGatewayAvailable()) {
-        if (!navigator.clipboard?.readText) {
-          return Promise.resolve(false)
-        }
-        return navigator.clipboard
-          .readText()
-          .then((value) => value.length > 0)
-          .catch(() => false)
-      }
+      if (!isPluginGatewayAvailable()) return (await readBrowserText()).length > 0
       return invokePluginApi<boolean>(_pluginId, "clipboard:hasText", {})
     },
     hasImage: async () => {
       rateLimiter.check(_pluginId, "clipboard:read")
       if (!isPluginGatewayAvailable()) {
-        if (!navigator.clipboard?.read) return false
-        try {
-          const items = await navigator.clipboard.read()
-          return items.some((item) => item.types.some((t) => t.startsWith("image/")))
-        } catch {
-          return false
-        }
+        const items = await readBrowserItems()
+        return items.some((item) => item.types.some((type) => type.startsWith("image/")))
       }
       return invokePluginApi<boolean>(_pluginId, "clipboard:hasImage", {})
     },
@@ -3365,7 +3405,6 @@ import type {
   PluginTaskExecutionStatus,
   PluginTaskResult,
   PluginTaskRetryConfig,
-  PluginTaskStatistics,
   PluginTaskStatus,
   PluginTaskTrigger,
 } from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
@@ -3375,10 +3414,17 @@ import {
 } from "@cognia/plugin-contract/types/plugin/plugin-scheduler"
 import {
   registerPluginTaskHandler,
-  unregisterPluginTaskHandler,
   getPluginTaskHandler,
 } from "../scheduler/scheduler-plugin-executor"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { withLocalScheduler } from "@/lib/scheduler/local-scheduler"
+import { requestRunReceipt } from "@/lib/scheduler/run-snapshot"
+import {
+  taskActionTarget,
+  taskOccurrenceTarget,
+  sameTaskDefinition,
+} from "@/lib/scheduler/task-revision"
+import { createTrackedPluginTask } from "../bridge/scheduled-task-bridge"
 import type {
   ScheduledTask,
   TaskExecution,
@@ -3886,11 +3932,6 @@ function executionPhase(execution: TaskExecution): PluginTaskExecutionPhase | nu
   }
 }
 
-async function loadTaskScheduler() {
-  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-  return getTaskScheduler()
-}
-
 const SCHEDULER_SYNC_METHODS = new Set([
   "registerHandler",
   "unregisterHandler",
@@ -3919,25 +3960,54 @@ function deniedSchedulerAPI(pluginId: string): PluginSchedulerAPI {
 
 function createSchedulerAPI(
   pluginId: string,
-  capabilities: readonly PluginCapability[]
+  capabilities: readonly PluginCapability[],
+  onCreated: (taskId: string) => void
 ): PluginSchedulerAPI {
   if (!capabilities.includes("scheduler")) {
     return deniedSchedulerAPI(pluginId)
   }
   // Local handler registry for this plugin
-  const handlers = new Map<string, PluginTaskHandler>()
+  const handlers = new Map<string, () => void>()
 
   /** The task, when it exists and is this plugin's own; null otherwise. */
-  const loadOwnedTask = async (taskId: string): Promise<ScheduledTask | null> => {
+  const loadOwnedTask = async (
+    taskId: string,
+    home: typeof schedulerDb
+  ): Promise<ScheduledTask | null> => {
     if (typeof taskId !== "string" || taskId.length === 0) return null
-    const task = await schedulerDb.getTask(taskId)
+    const task = await home.getTask(taskId)
     return task && isPluginTaskOwnedBy(task, pluginId) ? task : null
   }
 
+  const readHistory = async <T>(
+    read: (home: typeof schedulerDb) => Promise<T>,
+    home = schedulerDb.pinned()
+  ): Promise<T> => {
+    const result = await home.readTaskHistory(() => read(home))
+    if (!home.isActive()) throw new Error("The scheduler account changed")
+    return result
+  }
+
+  const controlTask = async (
+    taskId: string,
+    operation: "deleteTask" | "pauseTask" | "resumeTask"
+  ): Promise<boolean> => {
+    const home = schedulerDb.pinned()
+    const task = await loadOwnedTask(taskId, home)
+    if (!task) return false
+    return withLocalScheduler(
+      (scheduler) => scheduler[operation](taskId, taskActionTarget(task)),
+      home
+    )
+  }
+
   /** The most recent settled run's result, for `lastResult`. */
-  const loadLastResult = async (task: ScheduledTask): Promise<PluginTaskResult | undefined> => {
+  const loadLastResult = async (
+    task: ScheduledTask,
+    home: typeof schedulerDb
+  ): Promise<PluginTaskResult | undefined> => {
     if (!task.lastRunAt) return undefined
-    const recent = await schedulerDb.getTaskExecutions(task.id, LAST_RESULT_LOOKBACK)
+    const recent = await home.getTaskExecutions(task.id, LAST_RESULT_LOOKBACK)
     for (const execution of recent) {
       const result = mapExecutionResult(execution)
       if (result) return result
@@ -3945,29 +4015,11 @@ function createSchedulerAPI(
     return undefined
   }
 
-  const describeTask = async (task: ScheduledTask): Promise<PluginScheduledTask> =>
-    mapToPluginTask(task, pluginId, await loadLastResult(task))
-
-  /**
-   * Fire the first run of a `startImmediately` interval task. It is the
-   * schedule's own first slot, so it is recorded as `schedule`, and its
-   * completion re-measures the next slot from this run like any interval run.
-   */
-  const startFirstRun = (taskId: string): void => {
-    void loadTaskScheduler()
-      .then((scheduler) => scheduler.runTaskNow(taskId, { triggerSource: "schedule" }))
-      .catch((error: unknown) =>
-        recordSilentFailure(
-          pluginId,
-          {
-            site: "scheduler.createTask.startImmediately",
-            message: `Failed to start the first run of task ${taskId}`,
-            expected: false,
-          },
-          error
-        )
-      )
-  }
+  const describeTask = async (
+    task: ScheduledTask,
+    home: typeof schedulerDb
+  ): Promise<PluginScheduledTask> =>
+    mapToPluginTask(task, pluginId, await loadLastResult(task, home))
 
   return {
     // Task Management
@@ -3993,58 +4045,62 @@ function createSchedulerAPI(
       // applies the host check and the per-source quota, and it refuses when
       // the user put `plugin` on the confirmation list, because this API has
       // no way to ask them.
+      const home = schedulerDb.pinned()
       const { assertTaskWriteAllowed } = await import("@/lib/scheduler/write-authority")
       await assertTaskWriteAllowed({ taskType: "plugin", source: "plugin", pluginId })
 
-      const scheduler = await loadTaskScheduler()
-      const task = await scheduler.createTask({
-        name,
-        description: input.description,
-        type: "plugin",
-        trigger,
-        payload: {
-          pluginId,
-          handler,
-          args: input.handlerArgs ?? {},
-          ...(input.metadata ? { metadata: input.metadata } : {}),
-          ...(startsImmediately(input.trigger) ? { startImmediately: true } : {}),
-        },
-        config: {
-          timeout: 300_000,
-          maxRetries: 0,
-          retryDelay: 60_000,
-          runMissedOnStartup: false,
-          maxMissedRuns: 0,
-          allowConcurrent: false,
-          ...config,
-        },
-        notification: {
-          onStart: false,
-          onComplete: false,
-          onError: true,
-          onProgress: false,
-          channels: ["toast"],
-        },
-        // Recorded so the per-source quota counts this row and the ownership
-        // check can read the owner off it, not only off the payload.
-        createdBy: { kind: "plugin", pluginId },
-        tags: input.tags,
-        ...(endAt ? { endAt } : {}),
-      })
-
-      if (input.enabled === false) {
-        await scheduler.pauseTask(task.id)
-        return mapToPluginTask({ ...task, status: "paused" }, pluginId)
-      }
-      if (startsImmediately(input.trigger)) startFirstRun(task.id)
-      return mapToPluginTask(task, pluginId)
+      return withLocalScheduler(async (scheduler) => {
+        const task = await createTrackedPluginTask(
+          scheduler,
+          {
+            name,
+            description: input.description,
+            type: "plugin",
+            status: input.enabled === false ? "paused" : "active",
+            trigger,
+            payload: {
+              pluginId,
+              handler,
+              args: input.handlerArgs ?? {},
+              ...(input.metadata ? { metadata: input.metadata } : {}),
+              ...(startsImmediately(input.trigger) ? { startImmediately: true } : {}),
+            },
+            config: {
+              timeout: 300_000,
+              maxRetries: 0,
+              retryDelay: 60_000,
+              runMissedOnStartup: false,
+              maxMissedRuns: 0,
+              allowConcurrent: false,
+              ...config,
+            },
+            notification: {
+              onStart: false,
+              onComplete: false,
+              onError: true,
+              onProgress: false,
+              channels: ["toast"],
+            },
+            // Recorded so the per-source quota counts this row and the ownership
+            // check can read the owner off it, not only off the payload.
+            createdBy: { kind: "plugin", pluginId },
+            tags: input.tags,
+            ...(endAt ? { endAt } : {}),
+          },
+          (id) => {
+            if (home.isActive()) onCreated(id)
+          }
+        )
+        return mapToPluginTask(task, pluginId)
+      }, home)
     },
 
     updateTask: async (
       taskId: string,
       input: UpdatePluginTaskInput
     ): Promise<PluginScheduledTask | null> => {
-      const existingTask = await loadOwnedTask(taskId)
+      const home = schedulerDb.pinned()
+      const existingTask = await loadOwnedTask(taskId, home)
       if (!existingTask) return null
       if (!isPlainRecord(input as unknown))
         throw schedulerInputError("updateTask needs an input object")
@@ -4094,80 +4150,82 @@ function createSchedulerAPI(
         update.endAt = input.endAt === null ? null : requireDate(input.endAt, "endAt")
       }
 
-      const scheduler = await loadTaskScheduler()
-      const updatedTask = await scheduler.updateTask(taskId, update)
+      const updatedTask = await withLocalScheduler(
+        (scheduler) =>
+          scheduler.updateTask(taskId, update, {
+            ...taskActionTarget(existingTask),
+            source: "plugin",
+          }),
+        home
+      )
       if (!updatedTask) return null
-      return describeTask(updatedTask)
+      return readHistory(async (db) => {
+        const current = await loadOwnedTask(taskId, db)
+        return current && sameTaskDefinition(current, updatedTask)
+          ? describeTask(current, db)
+          : null
+      }, home)
     },
 
-    deleteTask: async (taskId: string): Promise<boolean> => {
-      if (!(await loadOwnedTask(taskId))) return false
-      const scheduler = await loadTaskScheduler()
-      return scheduler.deleteTask(taskId)
-    },
+    deleteTask: (taskId) => controlTask(taskId, "deleteTask"),
 
-    getTask: async (taskId: string): Promise<PluginScheduledTask | null> => {
-      const task = await loadOwnedTask(taskId)
-      return task ? describeTask(task) : null
-    },
+    getTask: (taskId) =>
+      readHistory(async (home) => {
+        const task = await loadOwnedTask(taskId, home)
+        return task ? describeTask(task, home) : null
+      }),
 
-    listTasks: async (filter?: PluginTaskFilter): Promise<PluginScheduledTask[]> => {
-      const statuses = filter?.status
-        ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status])
-        : undefined
-      const offset =
-        filter?.offset !== undefined
-          ? requireNumber(filter.offset, "filter.offset", { min: 0, integer: true })
-          : 0
-      const limit =
-        filter?.limit !== undefined
-          ? requireNumber(filter.limit, "filter.limit", { min: 0, integer: true })
+    listTasks: (filter?: PluginTaskFilter) =>
+      readHistory(async (home) => {
+        const statuses = filter?.status
+          ? new Set(Array.isArray(filter.status) ? filter.status : [filter.status])
           : undefined
+        const offset =
+          filter?.offset !== undefined
+            ? requireNumber(filter.offset, "filter.offset", { min: 0, integer: true })
+            : 0
+        const limit =
+          filter?.limit !== undefined
+            ? requireNumber(filter.limit, "filter.limit", { min: 0, integer: true })
+            : undefined
 
-      // No status pre-filter at the database: the plugin statuses are DERIVED
-      // (`error`, `completed` and `expired` are not stored values), so the
-      // filter runs on the mapped status below. Filtering the stored column
-      // instead is how a request for `error` tasks used to return every task.
-      const rows = await schedulerDb.getFilteredTasks({
-        types: ["plugin"],
-        tags: filter?.tags,
-        search: filter?.name,
-      })
+        // No status pre-filter at the database: the plugin statuses are DERIVED
+        // (`error`, `completed` and `expired` are not stored values), so the
+        // filter runs on the mapped status below. Filtering the stored column
+        // instead is how a request for `error` tasks used to return every task.
+        const rows = await home.getFilteredTasks({
+          types: ["plugin"],
+          tags: filter?.tags,
+          search: filter?.name,
+        })
 
-      const matching = rows.filter((task) => {
-        if (!isPluginTaskOwnedBy(task, pluginId)) return false
-        if (statuses && !statuses.has(derivePluginTaskStatus(task))) return false
-        if (
-          filter?.handler !== undefined &&
-          (task.payload as PluginTaskRowPayload | undefined)?.handler !== filter.handler
-        ) {
-          return false
-        }
-        if (filter?.hasErrors !== undefined && taskHasErrors(task) !== filter.hasErrors) {
-          return false
-        }
-        return true
-      })
+        const matching = rows.filter((task) => {
+          if (!isPluginTaskOwnedBy(task, pluginId)) return false
+          if (statuses && !statuses.has(derivePluginTaskStatus(task))) return false
+          if (
+            filter?.handler !== undefined &&
+            (task.payload as PluginTaskRowPayload | undefined)?.handler !== filter.handler
+          ) {
+            return false
+          }
+          if (filter?.hasErrors !== undefined && taskHasErrors(task) !== filter.hasErrors) {
+            return false
+          }
+          return true
+        })
 
-      const page = matching.slice(offset, limit !== undefined ? offset + limit : undefined)
-      return Promise.all(page.map(describeTask))
-    },
+        const page = matching.slice(offset, limit !== undefined ? offset + limit : undefined)
+        return Promise.all(page.map((task) => describeTask(task, home)))
+      }),
 
     // Task Control
-    pauseTask: async (taskId: string): Promise<boolean> => {
-      if (!(await loadOwnedTask(taskId))) return false
-      const scheduler = await loadTaskScheduler()
-      return scheduler.pauseTask(taskId)
-    },
+    pauseTask: (taskId) => controlTask(taskId, "pauseTask"),
 
-    resumeTask: async (taskId: string): Promise<boolean> => {
-      if (!(await loadOwnedTask(taskId))) return false
-      const scheduler = await loadTaskScheduler()
-      return scheduler.resumeTask(taskId)
-    },
+    resumeTask: (taskId) => controlTask(taskId, "resumeTask"),
 
     runTaskNow: async (taskId: string, args?: Record<string, unknown>): Promise<string> => {
-      const task = await loadOwnedTask(taskId)
+      const home = schedulerDb.pinned()
+      const task = await loadOwnedTask(taskId, home)
       if (!task) throw new Error(`Task not found: ${taskId}`)
       if (args !== undefined && !isPlainRecord(args)) {
         throw schedulerInputError("runTaskNow args must be an object")
@@ -4180,40 +4238,29 @@ function createSchedulerAPI(
       const existingArgs = isPlainRecord((task.payload as PluginTaskRowPayload)?.args)
         ? ((task.payload as PluginTaskRowPayload).args as Record<string, unknown>)
         : {}
-      const scheduler = await loadTaskScheduler()
-      const execution = await new Promise<TaskExecution | null>((resolve, reject) => {
-        let answered = false
-        const answer = (row: TaskExecution | null) => {
-          if (answered) return
-          answered = true
-          resolve(row)
-        }
-        scheduler
-          .runTaskNow(taskId, {
-            triggerSource: "run-now",
-            ...(args ? { payload: { args: { ...existingArgs, ...args } } } : {}),
-            // A running start answers here, long before the handler is done.
-            // A skipped or buffered start answers when the call returns, which
-            // for those is immediately.
-            onAccepted: answer,
-          })
-          .then(answer, (error: unknown) => {
-            if (!answered) {
-              answered = true
-              reject(error)
-              return
-            }
-            recordSilentFailure(
-              pluginId,
-              {
-                site: "scheduler.runTaskNow",
-                message: `Run of task ${taskId} failed after it started`,
-                expected: false,
-              },
-              error
-            )
-          })
-      })
+      const execution = await withLocalScheduler(
+        (scheduler) =>
+          requestRunReceipt(
+            (onAccepted) =>
+              scheduler.runTaskNow(taskId, {
+                ...taskOccurrenceTarget(task),
+                triggerSource: "run-now",
+                ...(args ? { payload: { args: { ...existingArgs, ...args } } } : {}),
+                onAccepted,
+              }),
+            (error) =>
+              recordSilentFailure(
+                pluginId,
+                {
+                  site: "scheduler.runTaskNow",
+                  message: `Run of task ${taskId} failed after it started`,
+                  expected: false,
+                },
+                error
+              )
+          ),
+        home
+      )
       if (!execution) {
         throw new Error(`Task ${taskId} could not be started: the scheduler no longer has it`)
       }
@@ -4222,30 +4269,30 @@ function createSchedulerAPI(
 
     cancelExecution: async (executionId: string): Promise<boolean> => {
       if (typeof executionId !== "string" || executionId.length === 0) return false
-      const scheduler = await loadTaskScheduler()
-      // A start the overlap policy buffered has no row yet, only a queue entry
-      // in the engine; its owner is read from there.
-      const execution = await schedulerDb.getExecution(executionId)
-      const taskId = execution?.taskId ?? scheduler.getQueuedStartTaskId(executionId)
-      if (!taskId || !(await loadOwnedTask(taskId))) return false
-      if (execution && execution.status !== "running" && execution.status !== "pending") {
-        return false
-      }
+      const home = schedulerDb.pinned()
+      return withLocalScheduler(async (scheduler) => {
+        const target = await home.readTaskHistory(async () => {
+          const execution = await home.getExecution(executionId, { includePendingStarts: true })
+          if (execution && execution.status !== "running" && execution.status !== "pending") {
+            return null
+          }
+          const start = execution ?? scheduler.getQueuedStartTarget(executionId)
+          return start && (await loadOwnedTask(start.taskId, home)) ? start : null
+        })
+        if (!target || !home.isActive()) return false
+        const { taskId } = target
+        const runRevision = target.runRevision ?? null
+        const outcome = await scheduler.cancelExecution(executionId, taskId, runRevision)
+        if (outcome.cancelled || outcome.reason === "requested") return true
+        if (outcome.reason !== "not-owned-here") return false
 
-      // The engine's cancel is the real one: it aborts the run's controller, so
-      // the run settles `cancelled` through its own `finally`, frees its slot
-      // and drains the queue. This used to write "cancelled" over the row and
-      // return true while the handler ran on to completion.
-      const outcome = await scheduler.cancelExecution(executionId)
-      if (outcome.cancelled || outcome.reason === "requested") return true
-
-      // A run the engine has no controller for but the plugin executor still
-      // holds (a run started by a scheduler instance that has since been
-      // replaced) can still be stopped at the handler.
-      const { isPluginTaskExecutionActive, cancelPluginTaskExecution } =
-        await import("@/lib/scheduler/executors/plugin-executor")
-      if (isPluginTaskExecutionActive(executionId)) return cancelPluginTaskExecution(executionId)
-      return false
+        const { cancelPluginTaskExecution } =
+          await import("@/lib/scheduler/executors/plugin-executor")
+        return (
+          home.isActive() &&
+          cancelPluginTaskExecution(executionId, { taskId, pluginId, runRevision })
+        )
+      }, home)
     },
 
     emitEvent: async (eventType: string, payload?: Record<string, unknown>): Promise<number> => {
@@ -4253,64 +4300,69 @@ function createSchedulerAPI(
       if (payload !== undefined && !isPlainRecord(payload)) {
         throw schedulerInputError("emitEvent payload must be an object")
       }
-      const scheduler = await loadTaskScheduler()
-      return scheduler.fireEventTasks(type, `plugin:${pluginId}`, payload, {
-        filter: (task) => isPluginTaskOwnedBy(task, pluginId),
-      })
+      return withLocalScheduler((scheduler) =>
+        scheduler.fireEventTasks(type, `plugin:${pluginId}`, payload, {
+          filter: (task) => isPluginTaskOwnedBy(task, pluginId),
+        })
+      )
     },
 
     // Execution History
-    getExecutions: async (taskId: string, limit: number = 50): Promise<PluginTaskExecution[]> => {
-      if (!(await loadOwnedTask(taskId))) return []
-      const pageSize = requireNumber(limit, "limit", { min: 1, integer: true })
-      const executions = await schedulerDb.getTaskExecutions(taskId, pageSize)
-      return executions.map((e) => mapToPluginExecution(e, pluginId))
-    },
+    getExecutions: (taskId, limit = 50) =>
+      readHistory(async (home) => {
+        if (!(await loadOwnedTask(taskId, home))) return []
+        const pageSize = requireNumber(limit, "limit", { min: 1, integer: true })
+        const executions = await home.getTaskExecutions(taskId, pageSize)
+        return executions.map((e) => mapToPluginExecution(e, pluginId))
+      }),
 
-    getExecution: async (executionId: string): Promise<PluginTaskExecution | null> => {
-      if (typeof executionId !== "string" || executionId.length === 0) return null
-      const execution = await schedulerDb.getExecution(executionId)
-      if (!execution) return null
-      if (!(await loadOwnedTask(execution.taskId))) return null
-      return mapToPluginExecution(execution, pluginId)
-    },
+    getExecution: (executionId) =>
+      readHistory(async (home) => {
+        if (typeof executionId !== "string" || executionId.length === 0) return null
+        const execution = await home.getExecution(executionId)
+        if (!execution) return null
+        if (!(await loadOwnedTask(execution.taskId, home))) return null
+        return mapToPluginExecution(execution, pluginId)
+      }),
 
-    getLatestExecution: async (taskId: string): Promise<PluginTaskExecution | null> => {
-      if (!(await loadOwnedTask(taskId))) return null
-      const executions = await schedulerDb.getTaskExecutions(taskId, 1)
-      return executions.length > 0 ? mapToPluginExecution(executions[0], pluginId) : null
-    },
+    getLatestExecution: (taskId) =>
+      readHistory(async (home) => {
+        if (!(await loadOwnedTask(taskId, home))) return null
+        const executions = await home.getTaskExecutions(taskId, 1)
+        return executions.length > 0 ? mapToPluginExecution(executions[0], pluginId) : null
+      }),
 
-    getStatistics: async (taskId: string): Promise<PluginTaskStatistics | null> => {
-      const task = await loadOwnedTask(taskId)
-      if (!task) return null
-      const settled = task.successCount + task.failureCount
-      // Duration is not kept on the task row, so it is averaged over recent
-      // runs. Rows that never ran (skipped, buffered) have no meaningful
-      // duration and are left out.
-      const recent = await schedulerDb.getTaskExecutions(taskId, STATISTICS_DURATION_WINDOW)
-      const durations = recent
-        .filter(
-          (execution) =>
-            (execution.status === "completed" || execution.status === "failed") &&
-            typeof execution.duration === "number"
-        )
-        .map((execution) => execution.duration as number)
-      return {
-        runCount: task.runCount,
-        successCount: task.successCount,
-        failureCount: task.failureCount,
-        successRate: settled > 0 ? task.successCount / settled : null,
-        averageDurationMs:
-          durations.length > 0
-            ? durations.reduce((sum, value) => sum + value, 0) / durations.length
-            : null,
-        consecutiveFailures: task.consecutiveFailures ?? 0,
-        lastRunAt: task.lastRunAt ?? null,
-        nextRunAt: task.nextRunAt ?? null,
-        lastError: task.lastError ?? null,
-      }
-    },
+    getStatistics: (taskId) =>
+      readHistory(async (home) => {
+        const task = await loadOwnedTask(taskId, home)
+        if (!task) return null
+        const settled = task.successCount + task.failureCount
+        // Duration is not kept on the task row, so it is averaged over recent
+        // runs. Rows that never ran (skipped, buffered) have no meaningful
+        // duration and are left out.
+        const recent = await home.getTaskExecutions(taskId, STATISTICS_DURATION_WINDOW)
+        const durations = recent
+          .filter(
+            (execution) =>
+              (execution.status === "completed" || execution.status === "failed") &&
+              typeof execution.duration === "number"
+          )
+          .map((execution) => execution.duration as number)
+        return {
+          runCount: task.runCount,
+          successCount: task.successCount,
+          failureCount: task.failureCount,
+          successRate: settled > 0 ? task.successCount / settled : null,
+          averageDurationMs:
+            durations.length > 0
+              ? durations.reduce((sum, value) => sum + value, 0) / durations.length
+              : null,
+          consecutiveFailures: task.consecutiveFailures ?? 0,
+          lastRunAt: task.lastRunAt ?? null,
+          nextRunAt: task.nextRunAt ?? null,
+          lastError: task.lastError ?? null,
+        }
+      }),
 
     onExecution: (listener: (event: PluginTaskExecutionEvent) => void): (() => void) => {
       if (typeof listener !== "function") {
@@ -4324,13 +4376,13 @@ function createSchedulerAPI(
       void import("@/lib/scheduler/task-scheduler")
         .then(({ subscribeToTaskExecutions }) => {
           if (disposed) return
-          unsubscribe = subscribeToTaskExecutions(({ task, execution }) => {
+          unsubscribe = subscribeToTaskExecutions(async ({ task, execution }) => {
             if (!isPluginTaskOwnedBy(task, pluginId)) return
             const phase = executionPhase(execution)
             if (!phase) return
             const payload = task.payload as PluginTaskRowPayload | undefined
             try {
-              listener({
+              await listener({
                 phase,
                 taskId: task.id,
                 taskName: task.name,
@@ -4342,7 +4394,7 @@ function createSchedulerAPI(
                 pluginId,
                 {
                   site: "scheduler.onExecution",
-                  message: "An execution listener threw",
+                  message: "An execution listener failed",
                   expected: false,
                 },
                 error
@@ -4395,25 +4447,22 @@ function createSchedulerAPI(
 
     // Handler Registration
     registerHandler: (name: string, handler: PluginTaskHandler): (() => void) => {
-      const fullName = `${pluginId}:${name}`
-      handlers.set(name, handler)
-      registerPluginTaskHandler(fullName, handler)
-
-      return () => {
-        handlers.delete(name)
-        unregisterPluginTaskHandler(fullName)
+      const unregister = registerPluginTaskHandler(`${pluginId}:${name}`, handler)
+      const dispose = () => {
+        if (handlers.get(name) === dispose) handlers.delete(name)
+        unregister()
       }
+      handlers.set(name, dispose)
+      return dispose
     },
 
     unregisterHandler: (name: string): void => {
-      const fullName = `${pluginId}:${name}`
-      handlers.delete(name)
-      unregisterPluginTaskHandler(fullName)
+      handlers.get(name)?.()
     },
 
     hasHandler: (name: string): boolean => {
       const fullName = `${pluginId}:${name}`
-      return handlers.has(name) || !!getPluginTaskHandler(fullName)
+      return !!getPluginTaskHandler(fullName)
     },
 
     getHandlers: (): string[] => Array.from(handlers.keys()),

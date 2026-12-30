@@ -36,6 +36,11 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
+import {
+  canCapturePluginRuntimeOwner,
+  subscribePluginRuntimeAccount,
+} from "@/lib/plugin/security/account-runtime-gate"
+import { subscribeRuntimeTargetTransitions } from "@/lib/runtime/runtime-target-lifecycle"
 import type { PluginTelemetryRange } from "@/lib/plugin/telemetry/query"
 
 // `agent-packages` is the Pi package manager (ADR-0119). It is a section of
@@ -250,6 +255,8 @@ interface PluginsStoreState {
   filters: PluginFilters
   /** Set of selected plugin ids for batch operations. */
   selection: Set<string>
+  /** User selection changes and owner switches end a batch. Filtering out completed rows does not. */
+  selectionRevision: number
   /**
    * Whether row checkboxes are showing on a touch layout. The phone list
    * hides them until the user asks to select (toolbar "Select" or a long
@@ -273,6 +280,7 @@ interface PluginsStoreState {
   importStaging: PluginImportStaging | null
   /** When non-null, show the delete confirmation. */
   deleteTarget: { pluginId: string; name: string } | null
+  deleteRevision: number
   /**
    * FIFO of pending deletes from a batch-uninstall. The dialog host pops the
    * head into `deleteTarget` on every cancel/confirm so the user walks the
@@ -404,9 +412,13 @@ function applyLibrarySubFilterToFilters(
   }
 }
 
+function canStartPluginAction() {
+  return canCapturePluginRuntimeOwner({ requireTarget: true })
+}
+
 export const usePluginsStore = create<PluginsStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       activeSection: "library",
       librarySubFilter: "all",
       governanceView: "permissions",
@@ -417,6 +429,7 @@ export const usePluginsStore = create<PluginsStoreState>()(
       listViewMode: "list",
       filters: DEFAULT_PLUGIN_FILTERS,
       selection: new Set<string>(),
+      selectionRevision: 0,
       selectionMode: false,
       detailPluginId: null,
       detailOpen: false,
@@ -425,13 +438,14 @@ export const usePluginsStore = create<PluginsStoreState>()(
       filterSheetOpen: false,
       importStaging: null,
       deleteTarget: null,
+      deleteRevision: 0,
       deleteQueue: [],
       permissionReviewTarget: null,
       conflictDialogTarget: null,
       rollbackTarget: null,
       updateDialog: null,
 
-      setActiveSection: (section) => set({ activeSection: section }),
+      setActiveSection: (section) => set({ activeSection: section, detailOpen: false }),
       setLibrarySubFilter: (sub) =>
         set((s) => ({
           librarySubFilter: sub,
@@ -455,13 +469,20 @@ export const usePluginsStore = create<PluginsStoreState>()(
       setQuery: (query) => set((s) => ({ filters: { ...s.filters, query } })),
       toggleSelection: (id) =>
         set((s) => {
+          if (!canStartPluginAction()) return s
           const next = new Set(s.selection)
           if (next.has(id)) next.delete(id)
           else next.add(id)
-          return { selection: next }
+          return { selection: next, selectionRevision: s.selectionRevision + 1 }
         }),
-      selectAll: (ids) => set({ selection: new Set(ids) }),
-      clearSelection: () => set((s) => (s.selection.size === 0 ? s : { selection: new Set() })),
+      selectAll: (ids) =>
+        set((s) =>
+          canStartPluginAction()
+            ? { selection: new Set(ids), selectionRevision: s.selectionRevision + 1 }
+            : s
+        ),
+      clearSelection: () =>
+        set((s) => ({ selection: new Set(), selectionRevision: s.selectionRevision + 1 })),
       pruneSelection: (visibleIds) =>
         set((s) => {
           if (s.selection.size === 0) return s
@@ -471,11 +492,12 @@ export const usePluginsStore = create<PluginsStoreState>()(
         }),
       setSelectionMode: (on) =>
         set((s) => {
-          if (on) return s.selectionMode ? s : { selectionMode: true }
+          if (on) return s.selectionMode || !canStartPluginAction() ? s : { selectionMode: true }
           if (!s.selectionMode && s.selection.size === 0) return s
           return {
             selectionMode: false,
             selection: s.selection.size === 0 ? s.selection : new Set<string>(),
+            selectionRevision: s.selectionRevision + 1,
           }
         }),
       openDetail: (pluginId) =>
@@ -498,25 +520,25 @@ export const usePluginsStore = create<PluginsStoreState>()(
           activeSection: "library",
         }),
       setImportStaging: (staging) => set({ importStaging: staging }),
-      setDeleteTarget: (target) => set({ deleteTarget: target }),
+      setDeleteTarget: (target) => get().enqueueDeleteTargets(target ? [target] : []),
       enqueueDeleteTargets: (targets) =>
-        set(() => {
-          if (targets.length === 0) return { deleteTarget: null, deleteQueue: [] }
-          const [head, ...rest] = targets
-          return { deleteTarget: head, deleteQueue: rest }
-        }),
-      advanceDeleteQueue: () =>
         set((s) => {
-          if (s.deleteQueue.length === 0) return { deleteTarget: null, deleteQueue: [] }
-          const [next, ...rest] = s.deleteQueue
-          return { deleteTarget: next, deleteQueue: rest }
+          if (targets.length > 0 && !canStartPluginAction()) return s
+          const [head, ...rest] = targets
+          return {
+            deleteTarget: head ?? null,
+            deleteQueue: rest,
+            deleteRevision: s.deleteRevision + 1,
+          }
         }),
+      advanceDeleteQueue: () => get().enqueueDeleteTargets(get().deleteQueue),
       clearDeleteQueue: () => set({ deleteQueue: [] }),
       openPermissionReview: (pluginId) => set({ permissionReviewTarget: { pluginId } }),
       closePermissionReview: () => set({ permissionReviewTarget: null }),
       setConflictDialogTarget: (target) => set({ conflictDialogTarget: target }),
       setRollbackTarget: (pluginId) => set({ rollbackTarget: pluginId }),
-      openUpdateDialog: (pluginId) => set({ updateDialog: { pluginId: pluginId ?? null } }),
+      openUpdateDialog: (pluginId) =>
+        set((s) => (canStartPluginAction() ? { updateDialog: { pluginId: pluginId ?? null } } : s)),
       closeUpdateDialog: () => set({ updateDialog: null }),
     }),
     {
@@ -529,3 +551,19 @@ export const usePluginsStore = create<PluginsStoreState>()(
     }
   )
 )
+
+function discardPendingPluginActions() {
+  const panel = usePluginsStore.getState()
+  usePluginsStore.setState({
+    selection: new Set(),
+    selectionRevision: panel.selectionRevision + 1,
+    selectionMode: false,
+    deleteTarget: null,
+    deleteRevision: panel.deleteRevision + 1,
+    deleteQueue: [],
+    updateDialog: null,
+  })
+}
+
+subscribeRuntimeTargetTransitions(discardPendingPluginActions)
+subscribePluginRuntimeAccount(discardPendingPluginActions)

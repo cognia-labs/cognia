@@ -1,15 +1,22 @@
 import { clearAllPluginApiPermissions } from "@/lib/plugin/api/permission-api"
 import { activeDatabaseName } from "@/lib/db/schema"
+import { invalidateBootCapability } from "@/lib/boot/capabilities"
 import { closeAllPluginDbsForMain } from "@/lib/plugin/dexie/plugin-db-manager"
 import {
   disposePluginManager,
   getPluginManager,
   settlePluginManagerBoot,
+  pluginRuntimeUnloadOrder,
 } from "@/lib/plugin/core/manager"
 import { getPluginConsentBroker, resetPluginConsentBroker } from "./consent-broker"
 import { resetPermissionGuard } from "./permission-guard"
-import { blockPluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
-import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
+import {
+  activatePluginRuntimeAccount,
+  blockPluginRuntimeAccount,
+  clearPluginRuntimeAccount,
+  getPluginRuntimeAccountId,
+  getPluginRuntimeAccountRevision,
+} from "./account-runtime-gate"
 import { clearPermissionRequests } from "./permission-requests"
 import { declineProcessApprovals } from "@/lib/plugin/persistent-processes/approval"
 import { clearProcessUses } from "@/lib/plugin/persistent-processes/conversations"
@@ -28,8 +35,30 @@ interface PluginAccountTeardownDependencies {
   clearConsent: () => void
   clearPermissionGuard: () => void
   clearApiPermissions: () => void
-  disposeManager: () => void
+  disposeManager: () => void | Promise<void>
   clearAccount: () => void
+}
+
+function clearTargetState(): void {
+  clearProcessUses()
+  clearPersistentProcesses()
+  resetDiscovery()
+  forgetDiscoveryLeases()
+}
+
+export async function teardownPluginTargetRuntime(localAccountId: string): Promise<void> {
+  const unlocked = getPluginRuntimeAccountId() === localAccountId
+  let blockedRevision = 0
+  await teardownPluginAccountRuntime(localAccountId, {
+    block: () => {
+      blockPluginRuntimeAccount(localAccountId)
+      blockedRevision = getPluginRuntimeAccountRevision()
+    },
+    clearAccount: clearTargetState,
+  })
+  if (unlocked && blockedRevision === getPluginRuntimeAccountRevision()) {
+    activatePluginRuntimeAccount(localAccountId)
+  }
 }
 
 function defaultDependencies(): PluginAccountTeardownDependencies {
@@ -42,20 +71,14 @@ function defaultDependencies(): PluginAccountTeardownDependencies {
       declineEndpointRequests()
     },
     settleBoot: settlePluginManagerBoot,
-    runtimePluginIds: () =>
-      Object.values(usePluginStore.getState().plugins)
-        .filter((plugin) => !["discovered", "installed"].includes(plugin.status))
-        .map((plugin) => plugin.manifest.id),
-    unload: async (pluginId) => getPluginManager().unloadPlugin(pluginId),
+    runtimePluginIds: pluginRuntimeUnloadOrder,
+    unload: (pluginId) => getPluginManager().unloadPlugin(pluginId, { temporary: true }),
     clearConsent: resetPluginConsentBroker,
     clearPermissionGuard: resetPermissionGuard,
     clearApiPermissions: clearAllPluginApiPermissions,
-    disposeManager: disposePluginManager,
+    disposeManager: () => disposePluginManager({ closingAccount: true }),
     clearAccount: () => {
-      clearProcessUses()
-      clearPersistentProcesses()
-      resetDiscovery()
-      forgetDiscoveryLeases()
+      clearTargetState()
       clearPluginRuntimeAccount()
     },
   }
@@ -77,6 +100,8 @@ export async function teardownPluginAccountRuntime(
 ): Promise<void> {
   const deps = { ...defaultDependencies(), ...overrides }
   deps.block(localAccountId)
+  invalidateBootCapability("plugin-runtime")
+  if (typeof window !== "undefined") window.__cogniaPluginRuntimeReady = false
   deps.rejectPendingPermissions()
   deps.rejectPendingConsent()
   const failures: unknown[] = []
@@ -99,7 +124,7 @@ export async function teardownPluginAccountRuntime(
     closeAllPluginDbsForMain(activeDatabaseName())
   }
   try {
-    deps.disposeManager()
+    await deps.disposeManager()
   } catch (error) {
     failures.push(error)
   }

@@ -25,7 +25,9 @@
  */
 
 import { loggers } from "@cognia/logging"
+import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import {
+  clearPluginApiAuditEvents,
   subscribePluginApiAudit,
   type PluginApiAuditEvent,
 } from "@/lib/plugin/contracts/interface-catalog"
@@ -109,12 +111,13 @@ export class PluginTelemetryRecorder {
   private discardedInFlight: Set<string> | null = null
   private lastPruneAt = 0
   private failureStreak = 0
+  private disposed = false
 
   constructor(private readonly deps: PluginTelemetryRecorderDeps = defaultDeps) {}
 
   /** Fold one finished call into the pending deltas and schedule a flush. Never throws. */
   record(event: PluginTelemetryEvent): void {
-    if (!event.pluginId || !event.name) return
+    if (this.disposed || !event.pluginId || !event.name) return
     const durationMs = normalizeDurationMs(event.durationMs)
     const at = event.at ?? this.deps.now()
     const latencyBuckets = emptyLatencyBuckets()
@@ -201,9 +204,11 @@ export class PluginTelemetryRecorder {
     }
   }
 
-  /** Cancel the scheduled flush without writing (tests, teardown after a final flush). */
+  /** Retired counters must not retry into a different account database. */
   dispose(): void {
+    this.disposed = true
     this.clearTimer()
+    this.pending.clear()
   }
 
   private async write(batch: PluginTelemetryDelta[]): Promise<void> {
@@ -299,7 +304,14 @@ export function apiAuditToTelemetry(event: PluginApiAuditEvent): PluginTelemetry
 }
 
 let recorder: PluginTelemetryRecorder | null = null
+let startupPrune: Promise<void> | undefined
 let stopActive: (() => void) | null = null
+let generation = 0
+
+/** Work started before retirement cannot publish to the next runtime. */
+export function getPluginTelemetryGeneration(): number {
+  return generation
+}
 
 export function getPluginTelemetryRecorder(): PluginTelemetryRecorder {
   recorder ??= new PluginTelemetryRecorder()
@@ -326,6 +338,7 @@ export function recordPluginTelemetry(event: PluginTelemetryEvent): void {
 export function startPluginTelemetry(): () => void {
   if (stopActive) return stopActive
   const active = getPluginTelemetryRecorder()
+  const unregister = registerPendingAccountWriteFlusher(() => active.flush())
   const unsubscribeAudit = subscribePluginApiAudit((event) => {
     active.record(apiAuditToTelemetry(event))
   })
@@ -355,9 +368,12 @@ export function startPluginTelemetry(): () => void {
   if (hasWindow) window.addEventListener("pagehide", flushNow)
   if (hasDocument) document.addEventListener("visibilitychange", onVisibility)
   // One prune shortly after start, off the boot path; later ones ride flushes.
-  const pruneTimer = setTimeout(() => void active.pruneIfDue(), TELEMETRY_FLUSH_DELAY_MS)
+  const pruneTimer = setTimeout(() => {
+    startupPrune = active.pruneIfDue()
+  }, TELEMETRY_FLUSH_DELAY_MS)
   unrefTimer(pruneTimer)
   stopActive = () => {
+    unregister()
     unsubscribeAudit()
     unobserveCommands()
     clearTimeout(pruneTimer)
@@ -370,8 +386,21 @@ export function startPluginTelemetry(): () => void {
 
 /** Stop collecting API calls and write what is pending. Safe when not started. */
 export async function stopPluginTelemetry(): Promise<void> {
+  generation++
   stopActive?.()
-  if (recorder) await recorder.flush()
+  clearPluginApiAuditEvents()
+  const retiring = recorder
+  const pruning = startupPrune
+  recorder = null
+  startupPrune = undefined
+  if (!retiring) return
+  await Promise.all([retiring.flush(), pruning])
+  if (retiring.pendingSize) {
+    loggers.plugin.warn("Plugin telemetry stopped with unwritten rollups", {
+      rows: retiring.pendingSize,
+    })
+  }
+  retiring.dispose()
 }
 
 /**
@@ -389,4 +418,5 @@ export function __resetPluginTelemetryForTesting(): void {
   stopActive?.()
   recorder?.dispose()
   recorder = null
+  startupPrune = undefined
 }

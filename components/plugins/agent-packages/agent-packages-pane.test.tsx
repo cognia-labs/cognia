@@ -20,6 +20,13 @@ import {
 import { AgentPackagesPane } from "./agent-packages-pane"
 
 jest.mock("@/hooks/plugins", () => ({ usePiPackages: () => mockResult }))
+const mockContributionInstall = jest.fn()
+const mockContributionPrepare = jest.fn()
+jest.mock("@/lib/plugin/pi-packages/operations", () => ({
+  ...jest.requireActual("@/lib/plugin/pi-packages/operations"),
+  installPiPackage: (...args: unknown[]) => mockContributionInstall(...args),
+  preparePiPackage: (...args: unknown[]) => mockContributionPrepare(...args),
+}))
 
 // The global next/navigation mock returns empty params; override it so the
 // deep-link path (`?piInstall=<spec>`) can be exercised.
@@ -52,7 +59,10 @@ jest.mock("@/lib/canvas/monaco-loader", () => ({ configureMonacoLoader: jest.fn(
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 const toastMock = jest.requireMock("sonner").toast as { success: jest.Mock; error: jest.Mock }
 
-jest.mock("@/hooks/plugins/use-workspace-root", () => ({ useWorkspaceRoot: () => "/repo" }))
+let mockWorkspaceRoot: string | null = "/repo"
+jest.mock("@/hooks/plugins/use-workspace-root", () => ({
+  useWorkspaceRoot: () => mockWorkspaceRoot,
+}))
 const mockCopy = jest.fn(async (_text: string) => undefined)
 jest.mock("@/lib/tauri/clipboard", () => ({ writeClipboardText: (text: string) => mockCopy(text) }))
 const mockInventory = jest.fn()
@@ -102,9 +112,10 @@ async function setup(options: Options = {}) {
     userBaseDir: "/home/u/.pi/agent",
   }
 
+  mockWorkspaceRoot = snapshot.projectCwd
   mockResult = {
     loading: options.loading ?? false,
-    snapshot,
+    snapshot: options.loading ? null : snapshot,
     resolved,
     budget: computePiContextBudget(specs),
     overlaps: detectPiOverlaps(specs),
@@ -117,20 +128,25 @@ async function setup(options: Options = {}) {
     setEnabled: setEnabled as unknown as UsePiPackagesResult["setEnabled"],
   }
 
-  await act(async () => {
-    render(
-      <NextIntlClientProvider locale="en" messages={messages}>
-        <TooltipProvider>
-          <AgentPackagesPane />
-        </TooltipProvider>
-      </NextIntlClientProvider>
-    )
-  })
-  return { mutate, setEnabled }
+  const pane = () => (
+    <NextIntlClientProvider locale="en" messages={messages}>
+      <TooltipProvider>
+        <AgentPackagesPane />
+      </TooltipProvider>
+    </NextIntlClientProvider>
+  )
+  const { rerender, unmount } = await act(async () => render(pane()))
+  const navigate = (query: string) => {
+    mockSearchParams = new URLSearchParams(query)
+    rerender(pane())
+  }
+  return { mutate, setEnabled, navigate, unmount, snapshot }
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockContributionInstall.mockReset()
+  mockContributionPrepare.mockReset()
   mockInventory.mockResolvedValue({ ok: false, reason: "desktop-required" })
   mockSearchParams = new URLSearchParams()
 })
@@ -286,7 +302,7 @@ describe("AgentPackagesPane", () => {
         scope: "user",
       })
     )
-    expect(toastMock.success).toHaveBeenCalled()
+    expect(toastMock.success).toHaveBeenCalledWith("Installed pi-memory")
   })
 
   it("does not mutate when the dialog is cancelled", async () => {
@@ -324,6 +340,10 @@ describe("AgentPackagesPane", () => {
   it("removes a package through the hook", async () => {
     const { mutate } = await setup({ user: ["npm:pi-memory@0.4.2"] })
     await userEvent.click(screen.getByRole("button", { name: /remove/i }))
+    expect(mutate).not.toHaveBeenCalled()
+    const review = screen.getByRole("alertdialog")
+    expect(review).toHaveTextContent("/home/u/.pi/agent/settings.json")
+    await userEvent.click(within(review).getByRole("button", { name: "Remove" }))
     await waitFor(() =>
       expect(mutate).toHaveBeenCalledWith({
         kind: "remove",
@@ -333,12 +353,240 @@ describe("AgentPackagesPane", () => {
     )
   })
 
+  it("discards a project removal when the workspace changes", async () => {
+    const { mutate, navigate, snapshot } = await setup({ project: ["npm:pi-memory@0.4.2"] })
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("/repo/.pi/settings.json")
+    mockWorkspaceRoot = "/elsewhere"
+    mockResult = { ...mockResult, snapshot: { ...snapshot, projectCwd: mockWorkspaceRoot } }
+    navigate("")
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it("reports a failed settings write with its details and no installation claim", async () => {
+    const mutate = jest.fn(async () => ({
+      ok: false,
+      plan: { strategy: "settings-edit" },
+      error: "read-only file",
+    }))
+    mockSearchParams = new URLSearchParams("piInstall=npm%3Api-memory%400.4.2")
+    await setup({ cliAvailable: false, mutate })
+    await userEvent.click(screen.getByRole("button", { name: "Save to settings" }))
+    expect(toastMock.error).toHaveBeenCalledWith("Could not save pi-memory to Pi settings.", {
+      description: "read-only file",
+    })
+  })
+
+  it("excludes inert packages from overlap warnings without adding them back to a preset", async () => {
+    await setup({
+      user: [
+        { source: "npm:@gotgenes/pi-permission-system@25.0.0", autoload: false },
+        { source: "npm:@narumitw/pi-statusline@0.51.10", autoload: false },
+      ],
+    })
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("npm:@aliou/pi-guardrails@0.24.1")
+    expect(dialog).not.toHaveTextContent("pi-statusline")
+    expect(dialog).not.toHaveTextContent("This overlaps something you already have.")
+  })
+
+  it.each(["installed", "contributed", "reload"])(
+    "serializes pane actions while a %s request is pending",
+    async (owner) => {
+      registerContributedPiPackage(
+        { id: "latex", name: "LaTeX workbench", path: "pi" },
+        { pluginId: "latex-workbench", installRoot: "/p/latex-workbench" }
+      )
+      const finished = Promise.withResolvers<void>()
+      const setEnabled = jest.fn(async () => {
+        await finished.promise
+        return { ok: true }
+      })
+      mockContributionInstall.mockImplementation(async () => {
+        await finished.promise
+        return { ok: true }
+      })
+      const { mutate } = await setup({
+        user: ["npm:pi-memory@0.4.2", "npm:pi-atelier@0.8.1"],
+        setEnabled,
+      })
+      const contributed = within(screen.getByTestId("pi-contributed-group"))
+      const install = (await contributed.findAllByRole("button", { name: "Install" }))[0]!
+      const [first, second] = screen.getAllByRole("switch")
+      const remove = screen.getAllByRole("button", { name: "Remove" })[0]!
+      const reload = screen.getByRole("button", { name: "Reload" })
+      const preset = screen.getByTestId("pi-preset-apply-starter")
+      if (owner === "reload") {
+        jest.mocked(mockResult.reload).mockReturnValueOnce(finished.promise)
+        await userEvent.click(reload)
+      } else await userEvent.click(owner === "installed" ? first! : install)
+      try {
+        expect(second).toBeDisabled()
+        expect(remove).toBeDisabled()
+        expect(install).toBeDisabled()
+        expect(reload).toBeDisabled()
+        expect(preset).toBeDisabled()
+        await userEvent.click(second!)
+        await userEvent.click(install)
+        expect(setEnabled).toHaveBeenCalledTimes(owner === "installed" ? 1 : 0)
+        expect(mockContributionInstall).toHaveBeenCalledTimes(owner === "contributed" ? 1 : 0)
+        expect(mutate).not.toHaveBeenCalled()
+      } finally {
+        await act(async () => finished.resolve())
+      }
+      expect(second).toBeEnabled()
+      expect(reload).toBeEnabled()
+      expect(preset).toBeEnabled()
+      expect(install).toBeEnabled()
+    }
+  )
+
   it("toggles a package to inert through the hook", async () => {
     const { setEnabled } = await setup({ user: ["npm:pi-memory@0.4.2"] })
     await userEvent.click(screen.getByRole("switch"))
     await waitFor(() =>
       expect(setEnabled).toHaveBeenCalledWith("npm:pi-memory@0.4.2", "user", false)
     )
+  })
+
+  it("releases the rest of the pane as soon as a contributed prepare prompt is declined", async () => {
+    registerContributedPiPackage(
+      {
+        id: "latex",
+        name: "LaTeX workbench",
+        path: "pi",
+        prepare: { program: "npm", args: ["ci"] },
+      },
+      { pluginId: "latex-workbench", installRoot: "/p/latex-workbench" }
+    )
+    const decision = jest.fn()
+    mockContributionPrepare.mockImplementationOnce(async (_ref, { confirm }) => {
+      const approved = await confirm({
+        pluginId: "latex-workbench",
+        commandLine: "npm ci",
+        cwd: "/p/latex-workbench/pi",
+        timeoutMs: 300000,
+      })
+      decision(approved)
+      return { ok: false, code: "declined" }
+    })
+    const { setEnabled } = await setup({ user: ["npm:pi-memory@0.4.2"] })
+    const toggle = screen.getByRole("switch")
+    const reload = screen.getByRole("button", { name: "Reload" })
+    await userEvent.click(await screen.findByRole("button", { name: "Prepare" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(toggle).toBeDisabled()
+    expect(reload).toBeDisabled()
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    expect(decision).toHaveBeenCalledTimes(1)
+    expect(decision).toHaveBeenCalledWith(false)
+    expect(mockContributionInstall).not.toHaveBeenCalled()
+    expect(toggle).toBeEnabled()
+    expect(reload).toBeEnabled()
+    await userEvent.click(toggle)
+    expect(setEnabled).toHaveBeenCalledTimes(1)
+  })
+
+  it("retains ownership while a preset writes its second entry and reloads", async () => {
+    const second = Promise.withResolvers<void>()
+    const reloaded = Promise.withResolvers<void>()
+    const mutate = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockImplementationOnce(async () => {
+        await second.promise
+        return { ok: true }
+      })
+    await setup({ mutate, user: ["npm:pi-memory@0.4.2"] })
+    jest.mocked(mockResult.reload).mockReturnValueOnce(reloaded.promise)
+    const toggle = screen.getByRole("switch")
+    const reload = screen.getByRole("button", { name: "Reload" })
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    await userEvent.click(screen.getByRole("button", { name: "Install" }))
+    expect(mutate).toHaveBeenCalledTimes(2)
+    expect(toggle).toBeDisabled()
+    expect(reload).toBeDisabled()
+    await act(async () => second.resolve())
+    expect(mockResult.reload).toHaveBeenCalledTimes(1)
+    expect(toggle).toBeDisabled()
+    expect(reload).toBeDisabled()
+    await act(async () => reloaded.resolve())
+    expect(toggle).toBeEnabled()
+    expect(reload).toBeEnabled()
+  })
+
+  it("drops a manual preset when its workspace changes during review", async () => {
+    const { mutate, snapshot, navigate } = await setup()
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    expect(screen.getByRole("dialog")).toBeVisible()
+    mockWorkspaceRoot = "/another-repo"
+    mockResult = { ...mockResult, snapshot: { ...snapshot, projectCwd: mockWorkspaceRoot } }
+    navigate("")
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it("keeps a failed read distinct from a missing CLI and allows retrying the active link", async () => {
+    const link = "section=agent-packages&piInstall=npm%3Api-a"
+    mockSearchParams = new URLSearchParams(link)
+    const { mutate, snapshot, navigate } = await setup({ loading: true })
+    mockResult = { ...mockResult, loading: false }
+    navigate(link)
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not read packages")
+    expect(screen.queryByTestId("pi-cli-missing")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("pi-stack-presets")).not.toBeInTheDocument()
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(routerReplace).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: "Reload" }))
+    expect(mockResult.reload).toHaveBeenCalledTimes(1)
+    mockResult = { ...mockResult, snapshot }
+    navigate(link)
+    expect(screen.getByRole("dialog")).toHaveTextContent("npm:pi-a")
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it("shows every planned command and can cancel a preset without starting any operation", async () => {
+    const { mutate } = await setup()
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    expect(mutate).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("npm:@aliou/pi-guardrails@0.24.1")
+    expect(dialog).toHaveTextContent("npm:@narumitw/pi-statusline@0.51.10")
+    expect(within(dialog).getAllByText(/pi install/)).toHaveLength(2)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    expect(mutate).not.toHaveBeenCalled()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("explains the settings-only preset and refreshes its snapshot just once", async () => {
+    const mutate = jest.fn(async () => ({ ok: true, plan: { strategy: "settings-edit" } }))
+    await setup({ cliAvailable: false, mutate })
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    expect(mutate).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("/home/u/.pi/agent/settings.json")
+    expect(dialog).toHaveTextContent(/does not download anything/)
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save to settings" }))
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2))
+    expect(mockResult.reload).toHaveBeenCalledTimes(1)
+    expect(toastMock.success).toHaveBeenCalledWith(expect.stringMatching(/Recorded 2 packages/))
+  })
+
+  it("reports partial settings-only results without claiming an install", async () => {
+    const mutate = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: false, plan: { strategy: "settings-edit" } })
+      .mockResolvedValueOnce({ ok: true, plan: { strategy: "settings-edit" } })
+    await setup({ cliAvailable: false, mutate })
+    await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    await userEvent.click(screen.getByRole("button", { name: "Save to settings" }))
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(expect.stringMatching(/Recorded 1 of 2/))
+    )
+    expect(toastMock.success).not.toHaveBeenCalled()
+    expect(mockResult.reload).toHaveBeenCalledTimes(1)
   })
 
   /**
@@ -355,6 +603,8 @@ describe("AgentPackagesPane", () => {
     })
     await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    expect(mutate).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: "Install" }))
     await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2))
     for (let i = 0; i < order.length; i += 2) {
       expect(order[i].replace("start:", "")).toBe(order[i + 1].replace("end:", ""))
@@ -370,6 +620,8 @@ describe("AgentPackagesPane", () => {
     })
     await setup({ mutate })
     await userEvent.click(screen.getByTestId("pi-preset-apply-starter"))
+    expect(mutate).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole("button", { name: "Install" }))
     await waitFor(() => expect(toastMock.error).toHaveBeenCalled())
     expect(toastMock.success).not.toHaveBeenCalled()
   })
@@ -394,6 +646,56 @@ describe("AgentPackagesPane", () => {
     expect(screen.queryByTestId("pi-install-dialog")).not.toBeInTheDocument()
   })
 
+  it("keeps a cold install link staged until Pi has reported its CLI", async () => {
+    const link = "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
+    mockSearchParams = new URLSearchParams(link)
+    const { navigate, mutate, snapshot } = await setup({ loading: true })
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(routerReplace).not.toHaveBeenCalled()
+    mockResult = { ...mockResult, snapshot, loading: false }
+    navigate(link)
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent(/pi install/)
+    expect(dialog).not.toHaveTextContent(/does not download anything/i)
+    expect(mutate).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole("button", { name: "Install" }))
+    expect(mutate).toHaveBeenCalledWith({
+      kind: "install",
+      scope: "user",
+      spec: "npm:pi-memory@0.4.2",
+    })
+  })
+
+  it("waits for the new workspace before offering a settings-only install for a newer link", async () => {
+    mockSearchParams = new URLSearchParams("section=agent-packages&piInstall=npm%3Api-a")
+    const mutate = jest.fn(async () => ({ ok: true, plan: { strategy: "settings-edit" } }))
+    const { navigate, snapshot } = await setup({ mutate })
+    expect(screen.getByRole("dialog")).toHaveTextContent(/pi install/)
+    mockWorkspaceRoot = "/second"
+    mockResult = { ...mockResult, loading: true }
+    const link = "section=agent-packages&piInstall=npm%3Api-b"
+    navigate(link)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(routerReplace).not.toHaveBeenCalled()
+    mockResult = {
+      ...mockResult,
+      loading: false,
+      snapshot: { ...snapshot, projectCwd: mockWorkspaceRoot, cli: { available: false } },
+    }
+    navigate(link)
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("npm:pi-b")
+    expect(dialog).toHaveTextContent(/does not download anything/i)
+    expect(dialog).not.toHaveTextContent(/pi install/)
+    expect(mutate).not.toHaveBeenCalled()
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save to settings" }))
+    expect(mutate).toHaveBeenCalledTimes(1)
+    expect(mutate).toHaveBeenCalledWith({ kind: "install", scope: "user", spec: "npm:pi-b" })
+    expect(toastMock.success).toHaveBeenCalledWith(
+      expect.stringContaining("Recorded pi-b in Pi's settings (User)")
+    )
+  })
+
   /** Otherwise a reload, or Back into this route, reopens what was dismissed. */
   it("strips the param and closes when the staged install is cancelled", async () => {
     mockSearchParams = new URLSearchParams(
@@ -413,6 +715,74 @@ describe("AgentPackagesPane", () => {
     expect(routerReplace).toHaveBeenCalledWith("/plugins", { scroll: false })
     expect(screen.queryByTestId("pi-install-dialog")).not.toBeInTheDocument()
   })
+
+  it("reopens the same install link after the dismissed URL has been cleaned", async () => {
+    const link = "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
+    mockSearchParams = new URLSearchParams(link)
+    const { mutate, navigate } = await setup()
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    navigate(link)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    navigate("section=agent-packages")
+    navigate(link)
+    expect(screen.getByRole("dialog")).toHaveTextContent("npm:pi-memory@0.4.2")
+    expect(mutate).not.toHaveBeenCalled()
+    expect(routerReplace).toHaveBeenCalledTimes(1)
+  })
+
+  it("preserves other query changes when the active request finishes", async () => {
+    const link = "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
+    mockSearchParams = new URLSearchParams(link)
+    const install = Promise.withResolvers<{ ok: true; plan: { strategy: "pi-cli" } }>()
+    const { mutate, navigate } = await setup({ mutate: jest.fn(() => install.promise) })
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Install" })
+    )
+    navigate(`${link}&q=other`)
+    expect(routerReplace).not.toHaveBeenCalled()
+    await act(async () => install.resolve({ ok: true, plan: { strategy: "pi-cli" } }))
+    expect(mutate).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(routerReplace).toHaveBeenCalledTimes(1)
+    expect(routerReplace).toHaveBeenCalledWith("/plugins?section=agent-packages&q=other", {
+      scroll: false,
+    })
+  })
+
+  it.each(["new package", "same package again", "departure"])(
+    "leaves a later navigation alone when an install finishes after %s",
+    async (destination) => {
+      const link = "section=agent-packages&piInstall=npm%3Api-memory%400.4.2"
+      mockSearchParams = new URLSearchParams(link)
+      const install = Promise.withResolvers<{ ok: true; plan: { strategy: "pi-cli" } }>()
+      const { mutate, navigate, unmount } = await setup({ mutate: jest.fn(() => install.promise) })
+      await userEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Install" })
+      )
+      expect(mutate).toHaveBeenCalledWith({
+        kind: "install",
+        spec: "npm:pi-memory@0.4.2",
+        scope: "user",
+      })
+      if (destination === "departure") unmount()
+      else if (destination === "same package again") {
+        navigate("section=agent-packages")
+        navigate(link)
+      } else navigate("section=agent-packages&piInstall=npm%3Api-other")
+
+      await act(async () => install.resolve({ ok: true, plan: { strategy: "pi-cli" } }))
+      expect(toastMock.success).toHaveBeenCalledTimes(1)
+      expect(mutate).toHaveBeenCalledTimes(1)
+      expect(routerReplace).not.toHaveBeenCalled()
+      if (destination !== "departure") {
+        const dialog = screen.getByRole("dialog")
+        expect(dialog).toHaveTextContent(
+          destination === "new package" ? "npm:pi-other" : "npm:pi-memory@0.4.2"
+        )
+        expect(within(dialog).getByRole("button", { name: "Install" })).toBeEnabled()
+      }
+    }
+  )
 
   it("opens the config editor for a package with reviewed defaults", async () => {
     await setup({ user: ["npm:@narumitw/pi-statusline@0.49.6"] })

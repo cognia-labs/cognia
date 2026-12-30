@@ -46,8 +46,11 @@ jest.mock("@/lib/tauri", () => ({
 }))
 let mockTarget = "host-a"
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
+  ...jest.requireActual("@/lib/runtime/runtime-target-context"),
   getRuntimeTargetScopeKey: () => mockTarget,
 }))
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
+import { InteractiveApprovalRequiredError } from "@/lib/tauri/interactive-approval"
 
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import {
@@ -162,6 +165,24 @@ it("judges plugins against the Host's own runtime", () => {
 })
 
 describe("installGithubPluginOnHost", () => {
+  it("reports an accepted package without pulling rows or issuing cancellation on another Host", async () => {
+    const controller = new AbortController()
+    mockCall.mockImplementationOnce(async () => {
+      await runRuntimeTargetTransition(async () => {
+        mockTarget = "host-b"
+      })
+      controller.abort()
+      return { manifest: { id: "demo", version: "2.0.0" } }
+    })
+    await expect(
+      installGithubPluginOnHost(reviewed, { signal: controller.signal })
+    ).resolves.toEqual({
+      pluginId: "demo",
+      version: "2.0.0",
+    })
+    expect(mockCall).toHaveBeenCalledTimes(1)
+    expect(mockSync).not.toHaveBeenCalled()
+  })
   it("asks for exactly the reviewed commit under a lease, then reads the rows back", async () => {
     await expect(installGithubPluginOnHost(reviewed)).resolves.toEqual({
       pluginId: "demo",
@@ -277,6 +298,45 @@ describe("installGithubPluginOnHost", () => {
 })
 
 describe("uninstallPluginOnHost", () => {
+  it("does not repeat an uninstall on the Host reached during approval", async () => {
+    mockAuthorize.mockImplementationOnce(async () => {
+      await runRuntimeTargetTransition(async () => {
+        mockTarget = "host-b"
+      })
+    })
+    await expect(uninstallPluginOnHost("demo", true)).rejects.toBeInstanceOf(
+      PluginInstallCancelledError
+    )
+    expect(mockCall).not.toHaveBeenCalled()
+    expect(mockSync).not.toHaveBeenCalled()
+  })
+
+  it("does not reopen a rejected approval after leaving and returning to the same Host", async () => {
+    mockLeased = true
+    mockCall.mockImplementationOnce(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      throw Object.assign(new InteractiveApprovalRequiredError(), {
+        code: "approval_target_changed",
+      })
+    })
+    await expect(uninstallPluginOnHost("demo", true)).rejects.toBeInstanceOf(
+      PluginInstallCancelledError
+    )
+    expect(mockAuthorize).not.toHaveBeenCalled()
+    expect(mockCall).toHaveBeenCalledTimes(1)
+    expect(mockSync).not.toHaveBeenCalled()
+  })
+
+  it("can refresh an expired approval on an unchanged Host", async () => {
+    mockLeased = true
+    mockCall.mockRejectedValueOnce(
+      Object.assign(new InteractiveApprovalRequiredError(), { code: "approval_target_changed" })
+    )
+    await uninstallPluginOnHost("demo", false)
+    expect(mockAuthorize).toHaveBeenCalledTimes(1)
+    expect(mockCall).toHaveBeenCalledTimes(2)
+  })
+
   it("keeps what the plugin stored unless asked to delete it", async () => {
     await uninstallPluginOnHost("demo", false)
     await uninstallPluginOnHost("demo", true)

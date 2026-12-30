@@ -23,6 +23,7 @@ import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-canc
 import { pluginPackageRoute } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { uninstallPluginForHost } from "@/lib/plugin/lifecycle/uninstall-plugin"
 import { usePluginsStore } from "@/stores/plugins"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 import { pluginUninstallBlockReason, usePluginUninstall } from "./use-plugin-uninstall"
 
@@ -32,9 +33,28 @@ beforeEach(() => {
   usePluginsStore.setState({ detailPluginId: null, selection: new Set() })
 })
 
+it("keeps the new Host's same-id detail and selection intact when the old uninstall returns", async () => {
+  const pending = Promise.withResolvers<void>()
+  jest.mocked(uninstallPluginForHost).mockReturnValueOnce(pending.promise)
+  const { result } = renderHook(() => usePluginUninstall())
+  const receipt = result.current({ pluginId: "p1", name: "Web Tools" })
+  await act(async () => {
+    await runRuntimeTargetTransition(async () => {})
+    usePluginsStore.setState({ detailPluginId: "p1", selection: new Set(["p1"]) })
+    pending.resolve()
+    await receipt
+  })
+  expect(usePluginsStore.getState().detailPluginId).toBe("p1")
+  expect([...usePluginsStore.getState().selection]).toEqual(["p1"])
+  expect(toast.success).not.toHaveBeenCalled()
+})
+
 describe("pluginUninstallBlockReason", () => {
   it("blocks built-ins everywhere and asks nothing else of this host", () => {
     expect(pluginUninstallBlockReason({ source: "marketplace" })).toBeNull()
+    expect(pluginUninstallBlockReason({ source: "marketplace", path: "builtin://x" })).toBe(
+      "builtin"
+    )
     expect(pluginUninstallBlockReason({ source: "builtin" })).toBe("builtin")
     expect(pluginPackageRoute).not.toHaveBeenCalled()
   })

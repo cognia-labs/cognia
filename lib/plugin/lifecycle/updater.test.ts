@@ -7,6 +7,7 @@
 import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { runPluginMigrations } from "@/lib/plugin/dexie/migration-runner"
+import { getPluginDexieMeta } from "@/lib/plugin/dexie/meta"
 import { deleteDedicatedPluginDb } from "@/lib/plugin/dexie/plugin-db-manager"
 import { invoke } from "@tauri-apps/api/core"
 
@@ -16,6 +17,8 @@ import {
   getPluginUpdater,
   resetPluginUpdater,
 } from "./updater"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
+import { PluginInstallCancelledError } from "./install-cancellation"
 import type { PluginInstallOrigin } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
   contractViolations,
@@ -372,6 +375,47 @@ describe("PluginUpdater", () => {
   })
 
   describe("Update Checking", () => {
+    it("does not publish a registry response from a previous target activation", async () => {
+      cogniaGetPlugin.mockImplementationOnce(async () => {
+        await runRuntimeTargetTransition(async () => {})
+        return { latestVersion: "1.1.0" }
+      })
+      await expect(updater.checkForUpdates(["plugin-a"])).rejects.toBeInstanceOf(
+        PluginInstallCancelledError
+      )
+      expect(updater.getPendingUpdates()).toEqual([])
+    })
+
+    it("forgets old pending releases before a new target can apply them", async () => {
+      cogniaGetPlugin.mockResolvedValueOnce({ latestVersion: "1.1.0" })
+      await updater.checkForUpdates(["plugin-a"])
+      expect(updater.getPendingUpdates()).toHaveLength(1)
+      await runRuntimeTargetTransition(async () => {})
+      expect(updater.getPendingUpdates()).toEqual([])
+      expect(await updater.updateAll()).toEqual([])
+      expect(stagePluginUpdate).not.toHaveBeenCalled()
+    })
+
+    it("stops automatic installs if the owner changes while resolving pins", async () => {
+      const updater = makeUpdater({
+        resolveCogsetPins: async () => {
+          await runRuntimeTargetTransition(async () => {})
+          return new Map()
+        },
+      })
+      updater.configureAutoUpdate({
+        enabled: false,
+        checkInterval: 3600000,
+        autoInstall: true,
+        notifyOnly: false,
+        excludePlugins: [],
+        allowPrerelease: false,
+      })
+      cogniaGetPlugin.mockResolvedValueOnce({ latestVersion: "1.1.0" })
+      const install = jest.spyOn(updater, "update")
+      await updater.runAutoUpdateOnce()
+      expect(install).not.toHaveBeenCalled()
+    })
     const configurePrerelease = (allowPrerelease: boolean) => {
       updater.configureAutoUpdate({
         enabled: false,
@@ -810,6 +854,98 @@ describe("PluginUpdater", () => {
   })
 
   describe("Update Installation", () => {
+    it.each([
+      ["builtin", "/bundled/plugin-a"],
+      ["marketplace", "builtin://plugin-a"],
+    ] as const)(
+      "does not force a release over an unregistered bundled row (%s, %s)",
+      async (source, path) => {
+        const db = getDb()
+        mockGetStoreState.mockReturnValue({ plugins: {} } as never)
+        const origin = jest.fn(testInstallOrigin)
+        const updater = makeUpdater({ resolveInstallOrigin: origin })
+        await db.plugins.put({
+          id: "plugin-a",
+          source,
+          path,
+          type: "frontend",
+          version: "1.0.0",
+          status: "installed",
+          name: "A",
+          enabled: false,
+          capabilities: [],
+          manifest: { id: "plugin-a", version: "1.0.0" },
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        try {
+          const result = await updater.installUpdate("plugin-a", "2.0.0")
+          expect(stagePluginUpdate).not.toHaveBeenCalled()
+          expect(origin).not.toHaveBeenCalled()
+          expect(result).toMatchObject({ success: false, error: expect.stringMatching(/builtin/i) })
+          const report = await updater.checkForUpdatesDetailed(["plugin-a"])
+          expect(report.uncheckableIds?.has("plugin-a")).toBe(true)
+          expect(origin).not.toHaveBeenCalled()
+        } finally {
+          await db.plugins.delete("plugin-a")
+        }
+      }
+    )
+
+    it.each(["native restore", "rollback scan", "failed refresh"])(
+      "keeps the rollback marker and migration snapshot when interrupted during %s",
+      async (point) => {
+        const db = getDb()
+        const item = mockGetStoreState().plugins["plugin-a"]
+        const previous = item.manifest
+        item.status = "enabled"
+        commitStagedPluginUpdate.mockImplementationOnce(async () => {
+          item.manifest = { ...previous, version: "2.0.0" }
+        })
+        managerModule.__enablePluginSpy.mockImplementationOnce(async () => {
+          await db
+            .table("pluginDexieMeta")
+            .put({ pluginId: "plugin-a", tableNames: [], appliedMigrationVersion: 1 })
+          await runPluginMigrations(db, "plugin-a", 2, [], {})
+          throw new Error("failed activation")
+        })
+        backupModule.__restoreBackupSpy.mockImplementationOnce(
+          async (id: string, _manager, _snapshot, options) => {
+            item.manifest = previous
+            if (!options?.keepPending) backupModule.__completeRecoverySpy(id)
+            if (point === "native restore") await runRuntimeTargetTransition(async () => {})
+            return { success: true }
+          }
+        )
+        if (point !== "native restore") {
+          managerModule.__scanPluginsSpy
+            .mockResolvedValueOnce([])
+            .mockImplementationOnce(async () => {
+              if (point === "failed refresh") throw new Error("refresh failed")
+              await runRuntimeTargetTransition(async () => {})
+              return []
+            })
+        }
+        try {
+          const result = await updater.installUpdate("plugin-a", "2.0.0")
+          expect(result).toMatchObject({
+            success: false,
+            rollback: { attempted: true, succeeded: false },
+          })
+          expect(backupModule.__restoreBackupSpy).toHaveBeenCalledTimes(1)
+          expect(backupModule.__completeRecoverySpy).not.toHaveBeenCalled()
+          expect(backupModule.__endRecoveryAttemptSpy).toHaveBeenCalledTimes(1)
+          expect((await getPluginDexieMeta("plugin-a"))?.appliedMigrationVersion).toBe(2)
+          expect(
+            await db.pluginDataSnapshots.where("pluginId").equals("plugin-a").count()
+          ).toBeGreaterThan(0)
+        } finally {
+          await db.pluginDexieMeta.delete("plugin-a")
+          await db.pluginDataSnapshots.where("pluginId").equals("plugin-a").delete()
+          await deleteDedicatedPluginDb(db.name, "plugin-a")
+        }
+      }
+    )
     it.each(["domain-only", "literal-credentials"])(
       "requires review for %s authority widening with unchanged request rules",
       async (kind) => {
@@ -842,6 +978,54 @@ describe("PluginUpdater", () => {
         expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
       }
     )
+    it("never stages a registry package over an installed builtin with a stale origin", async () => {
+      Object.assign(mockGetStoreState().plugins["plugin-a"], { source: "builtin" })
+      const origin = jest.fn(testInstallOrigin)
+      const updater = makeUpdater({ resolveInstallOrigin: origin })
+      const report = await updater.checkForUpdatesDetailed(["plugin-a"])
+      expect(report.uncheckableIds?.has("plugin-a")).toBe(true)
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({ success: false })
+      expect(stagePluginUpdate).not.toHaveBeenCalled()
+      expect(origin).not.toHaveBeenCalled()
+    })
+
+    it("retains recovery without running a committed package in a replacement account", async () => {
+      commitStagedPluginUpdate.mockImplementationOnce(async () => {
+        mockGetStoreState().plugins["plugin-a"].manifest.version = "2.0.0"
+        await runRuntimeTargetTransition(async () => {})
+      })
+      const result = await updater.installUpdate("plugin-a", "2.0.0")
+      expect(result).toMatchObject({ success: false, requiresRestart: true })
+      expect(result.cancelled).not.toBe(true)
+      expect(backupModule.__beginRecoverySpy).toHaveBeenCalledTimes(1)
+      expect(backupModule.__completeRecoverySpy).not.toHaveBeenCalled()
+      expect(backupModule.__endRecoveryAttemptSpy).toHaveBeenCalledTimes(1)
+      expect(backupModule.__restoreBackupSpy).not.toHaveBeenCalled()
+      expect(managerModule.__scanPluginsSpy).not.toHaveBeenCalled()
+      expect(finalizeStagedPluginUpdate).not.toHaveBeenCalled()
+      expect(recordOriginSpy).not.toHaveBeenCalled()
+      expect(updater.getUpdateHistory()).toEqual([])
+    })
+    it("discards a staged update when its original target activation ends", async () => {
+      stagePluginUpdate.mockImplementationOnce(async () => {
+        await runRuntimeTargetTransition(async () => {})
+        return {
+          transactionId: "stale-stage",
+          pluginId: "plugin-a",
+          version: "2.0.0",
+          stagedPath: "/staged",
+          manifest: { ...mockGetStoreState().plugins["plugin-a"].manifest, version: "2.0.0" },
+        }
+      })
+      expect(await updater.installUpdate("plugin-a", "2.0.0")).toMatchObject({
+        success: false,
+        cancelled: true,
+      })
+      expect(discardStagedPluginUpdate).toHaveBeenCalledTimes(1)
+      expect(commitStagedPluginUpdate).not.toHaveBeenCalled()
+      expect(backupModule.__beginRecoverySpy).not.toHaveBeenCalled()
+    })
+
     it("cancels a staged update before commit and discards its staged files", async () => {
       stagePluginUpdate.mockImplementationOnce(async () => {
         updater.cancelUpdate("plugin-a")
@@ -1326,9 +1510,10 @@ describe("PluginUpdater", () => {
       expect(result.success).toBe(true)
       expect(managerModule.__disablePluginSpy).toHaveBeenCalledWith(
         "plugin-a",
-        "transactional-update"
+        "transactional-update",
+        { temporary: true }
       )
-      expect(managerModule.__unloadPluginSpy).toHaveBeenCalledWith("plugin-a")
+      expect(managerModule.__unloadPluginSpy).toHaveBeenCalledWith("plugin-a", { temporary: true })
       expect(managerModule.__enablePluginSpy).toHaveBeenCalledWith(
         "plugin-a",
         "transactional-update"
@@ -1482,6 +1667,7 @@ describe("PluginUpdater", () => {
         })
         // The snapshot the migration took brought the data back to v1.
         expect((await db.table("pluginDexieMeta").get("plugin-a")).appliedMigrationVersion).toBe(1)
+        expect(backupModule.__completeRecoverySpy).toHaveBeenCalledWith("plugin-a-before-update")
         expect(await db.pluginDataSnapshots.where("pluginId").equals("plugin-a").count()).toBe(0)
         expect(state.plugins["plugin-a"].status).not.toBe("error")
       } finally {
@@ -1536,6 +1722,7 @@ describe("PluginUpdater", () => {
           },
         })
         // The bare message, so the plugin error classifier can localize it.
+        expect(backupModule.__completeRecoverySpy).toHaveBeenCalledWith("plugin-a-before-update")
         expect(state.plugins["plugin-a"]).toMatchObject({
           status: "error",
           error: expect.stringMatching(/^Plugin "plugin-a" data was migrated to v2;/),
@@ -1703,7 +1890,9 @@ describe("PluginUpdater", () => {
       })
       expect(backupModule.__restoreBackupSpy).toHaveBeenCalledWith(
         "plugin-a-before-update",
-        expect.objectContaining({ withPluginPackageMutation: expect.any(Function) })
+        expect.objectContaining({ withPluginPackageMutation: expect.any(Function) }),
+        undefined,
+        { keepPending: true }
       )
       // Native journal/backup ordering is covered by backup.test.ts; the
       // updater retains the durable obligation until restoration succeeds.

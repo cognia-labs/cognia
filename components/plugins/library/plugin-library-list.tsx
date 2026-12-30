@@ -29,6 +29,7 @@
 // rollback handlers are wired here so PluginLibraryRow stays presentation-
 // only; this matches the wiring already done by `plugin-panel-grid.tsx`.
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { useCallback, useRef, type KeyboardEvent } from "react"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useLocale, useTranslations } from "next-intl"
@@ -93,8 +94,6 @@ export function PluginLibraryList() {
   const setLibrarySubFilter = usePluginsStore((s) => s.setLibrarySubFilter)
   const breakpoint = useBreakpoint()
   const phone = breakpoint === "mobile"
-  // The facets live in the nav rail only at desktop width.
-  const categoriesInline = breakpoint !== "desktop"
   const selectable = !phone || selectionMode
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -106,7 +105,7 @@ export function PluginLibraryList() {
   // failed (and why), instead of the result being dropped.
   const enablePlugin = usePluginEnableAction()
   const handleToggleEnabled = useCallback(
-    (plugin: PluginRow) => void enablePlugin(plugin, !plugin.enabled),
+    (plugin: PluginRow) => void enablePlugin(plugin, !isPluginSwitchOn(plugin)),
     [enablePlugin]
   )
   // In phone selection mode a tap on a row toggles it, which is what every
@@ -218,7 +217,7 @@ export function PluginLibraryList() {
         </label>
       ) : (
         <>
-          {categoriesInline ? <PluginCategorySheet /> : null}
+          {phone ? <PluginCategorySheet /> : null}
           <span className="text-xs text-muted-foreground" data-testid="plugin-library-count">
             {t("pluginCount", { count: filtered.length })}
           </span>
@@ -241,7 +240,7 @@ export function PluginLibraryList() {
           )}
           {selectionMode ? t("selectionDone") : t("selectionStart")}
         </Button>
-      ) : categoriesInline && selectable ? (
+      ) : breakpoint === "tablet" ? (
         <div className="ml-auto">
           <PluginCategorySheet />
         </div>

@@ -20,14 +20,21 @@ const log = loggers.scheduler
  * Registry of plugin task handlers
  * Key format: `${pluginId}:${handlerName}`
  */
-const pluginTaskHandlers = new Map<string, PluginTaskHandler>()
+const pluginTaskHandlers = new Map<string, { handler: PluginTaskHandler }>()
 
 /**
  * Register a plugin task handler
  */
-export function registerPluginTaskHandler(fullName: string, handler: PluginTaskHandler): void {
-  pluginTaskHandlers.set(fullName, handler)
+export function registerPluginTaskHandler(
+  fullName: string,
+  handler: PluginTaskHandler
+): () => void {
+  const registration = { handler }
+  pluginTaskHandlers.set(fullName, registration)
   log.info(`Registered plugin task handler: ${fullName}`)
+  return () => {
+    if (pluginTaskHandlers.get(fullName) === registration) unregisterPluginTaskHandler(fullName)
+  }
 }
 
 /**
@@ -42,7 +49,7 @@ export function unregisterPluginTaskHandler(fullName: string): void {
  * Get a plugin task handler by full name
  */
 export function getPluginTaskHandler(fullName: string): PluginTaskHandler | undefined {
-  return pluginTaskHandlers.get(fullName)
+  return pluginTaskHandlers.get(fullName)?.handler
 }
 
 /**

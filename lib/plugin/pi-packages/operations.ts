@@ -29,8 +29,9 @@ import {
   type PiMutationOutcome,
   type PiPackagesSnapshot,
 } from "@/lib/pi-packages/host"
-import type { PiCliAvailability, PiMutationPlan } from "@/lib/pi-packages/mutate"
+import type { PiMutationPlan } from "@/lib/pi-packages/mutate"
 import { piPackageSourceString, type PiPackageScope } from "@/lib/pi-packages/types"
+import type { CliExecWireResult } from "@/lib/plugin/cli-tools/execute-cli-tool"
 import { isTauri } from "@/lib/tauri"
 import {
   clampPiPackagePrepareTimeout,
@@ -44,15 +45,6 @@ import {
   type PiPackageResolveDeps,
   type ResolvedContributedPiPackage,
 } from "./resolve"
-
-/** Wire shape of the `plugin_cli_exec` Tauri command result. */
-interface CliExecWireResult {
-  stdout: string
-  stderr: string
-  exitCode: number | null
-  timedOut: boolean
-  truncated: boolean
-}
 
 /** Exactly what a prepare run will execute — what the consent prompt shows. */
 export interface PiPackagePreparePlan {
@@ -77,6 +69,7 @@ export type PiPackageOperationErrorCode =
   | "declined"
   | "binary-missing"
   | "timeout"
+  | "output-limit"
   | "exit-code"
   | "marker-missing"
   | "execution-failed"
@@ -278,12 +271,23 @@ export async function preparePiPackage(
   }
 
   const started = deps.now()
+  const outcome = await runPrepareCommand(deps, plan, probe.path, resolved.def.prepare?.marker)
+  await audit(deps, plan, probe.path, started, outcome.error ?? null)
+  return outcome
+}
+
+async function runPrepareCommand(
+  deps: PiPackageOperationDeps,
+  plan: PiPackagePreparePlan,
+  program: string,
+  marker?: string
+): Promise<PiPackagePrepareOutcome> {
   let wire: CliExecWireResult
   try {
     wire = await deps.invokeExec({
       pluginId: plan.pluginId,
       toolName: `pi-package-prepare:${plan.packageId}`,
-      program: probe.path,
+      program,
       args: plan.args,
       cwd: plan.cwd,
       env: {},
@@ -292,10 +296,8 @@ export async function preparePiPackage(
       maxOutputBytes: null,
     })
   } catch (error) {
-    await audit(deps, plan, probe.path, started, String(error))
     return { ok: false, plan, code: "execution-failed", error: String(error) }
   }
-  await audit(deps, plan, probe.path, started, null)
 
   const output = [wire.stdout, wire.stderr].filter((part) => part.trim()).join("\n")
   if (wire.timedOut) {
@@ -305,6 +307,15 @@ export async function preparePiPackage(
       output,
       code: "timeout",
       error: `\`${plan.commandLine}\` timed out after ${Math.round(plan.timeoutMs / 1000)}s.`,
+    }
+  }
+  if (wire.stoppedForOutputLimit) {
+    return {
+      ok: false,
+      plan,
+      output,
+      code: "output-limit",
+      error: `\`${plan.commandLine}\` stopped because its output exceeded the limit.`,
     }
   }
   if (wire.exitCode !== 0) {
@@ -335,10 +346,10 @@ export async function preparePiPackage(
     }
   }
 
-  if (resolved.def.prepare?.marker) {
+  if (marker) {
     let state: PiPackagePrepareState
     try {
-      const recheck = await resolveContributedPiPackage(ref, { deps: deps.resolveDeps })
+      const recheck = await resolveContributedPiPackage(plan.ref, { deps: deps.resolveDeps })
       state = recheck.prepareState
     } catch (error) {
       return { ok: false, plan, output, ...failure(error) }
@@ -349,7 +360,7 @@ export async function preparePiPackage(
         plan,
         output,
         code: "marker-missing",
-        error: `\`${plan.commandLine}\` succeeded but did not create ${resolved.def.prepare.marker}.`,
+        error: `\`${plan.commandLine}\` succeeded but did not create ${marker}.`,
       }
     }
   }
@@ -406,7 +417,7 @@ function fromMutation(outcome: PiMutationOutcome): PiPackageMutationOutcome {
 export async function installPiPackage(
   ref: string,
   scope: PiPackageScope,
-  context: { cwd: string | null; cli: PiCliAvailability },
+  context: Parameters<typeof runPiMutation>[1],
   deps?: Partial<PiPackageOperationDeps>
 ): Promise<PiPackageMutationOutcome> {
   const resolvedDeps = withDeps(deps)
@@ -437,7 +448,7 @@ export async function installPiPackage(
 export async function removePiPackage(
   ref: string,
   scope: PiPackageScope,
-  context: { cwd: string | null; cli: PiCliAvailability },
+  context: Parameters<typeof runPiMutation>[1],
   deps?: Partial<PiPackageOperationDeps>
 ): Promise<PiPackageMutationOutcome> {
   const resolvedDeps = withDeps(deps)

@@ -274,6 +274,99 @@ it("cancels obsolete resource runs and approval while preserving the current rev
   expect((await getDb().executionRuns.get("current"))?.status).toBe("waiting")
 })
 
+it("keeps resource lookups consistent across put, bulkPut, update, and mirror transitions", async () => {
+  const api = createBotsAPI("p", () => true)
+  const db = getDb()
+  const table = db.botEventDeliveries
+  const base = await enqueueBotDelivery({
+    envelope: buildBotEventEnvelope({
+      source: "bot",
+      sourceRecordId: "initial",
+      installationId: "install",
+      triggerId: "work",
+      type: "review",
+      payload: {},
+      occurredAt: 1,
+    }),
+  })
+  const resource = (id: string) => ({ kind: "comment", id })
+  const list = async (id: string) =>
+    (await api.listDeliveries("run", { resourceId: id })).map((row) => row.id)
+  const first = { ...base, envelope: { ...base.envelope, resource: resource("a:1") } }
+  expect(await list("a:1")).toEqual([])
+  await table.put(first)
+  expect(await list("a:1")).toEqual([base.id])
+  const stale = (await table.get(base.id))!
+  await table.bulkPut([{ ...stale, envelope: { ...base.envelope, resource: resource("b:2") } }])
+  expect(await list("b:2")).toEqual([base.id])
+  expect(await list("a:1")).toEqual([])
+  await table.update(base.id, { "envelope.resource": resource("flat") })
+  expect(await list("flat")).toEqual([base.id])
+  expect((await table.get(base.id))?.resourceGroupKey).toBeUndefined()
+  await table.update(base.id, { syncedFromHost: true })
+  expect((await table.get(base.id))?.resourceKey).toBeUndefined()
+  expect(await list("flat")).toEqual([])
+  await table.put(first)
+  expect(await list("a:1")).toEqual([base.id])
+  await table.put(base)
+  expect((await table.get(base.id))?.resourceKey).toBeUndefined()
+})
+
+it("uses a resource range for list and cancellation, excluding mirrors and other installations", async () => {
+  const api = createBotsAPI("p", () => true)
+  const table = getDb().botEventDeliveries
+  const base = await enqueueBotDelivery({
+    envelope: buildBotEventEnvelope({
+      source: "bot",
+      sourceRecordId: "initial",
+      installationId: "install",
+      triggerId: "work",
+      type: "review",
+      payload: {},
+      occurredAt: 1,
+    }),
+  })
+  const row = (id: string, resourceId: string, receivedAt: number) => ({
+    ...base,
+    id,
+    dedupKey: id,
+    eventId: id,
+    receivedAt,
+    envelope: { ...base.envelope, resource: { kind: "comment", id: resourceId } },
+  })
+  await table.bulkPut([
+    ...Array.from({ length: 250 }, (_, i) => row("unrelated-" + i, "other/" + i, i + 40)),
+    row("one", "thread:z", 4),
+    row("two", "thread:a", 8),
+    row("three", "thread:b", 8),
+    { ...row("mirror", "thread:z", 18), syncedFromHost: true as const },
+    { ...row("another", "thread:z", 20), installationId: "elsewhere" },
+  ])
+  const query = jest.spyOn(table, "where")
+  const index = "[installationId+resourceKey+receivedAt]"
+  try {
+    expect(
+      (await api.listDeliveries("run", { resourceId: "thread:z", limit: 1 })).map((r) => r.id)
+    ).toEqual(["one"])
+    expect(query).toHaveBeenCalledWith(index)
+    query.mockClear()
+    const prefix = { resourceIdPrefix: "thread:", limit: 2 }
+    expect((await api.listDeliveries("run", prefix)).map((r) => r.id)).toEqual(["two", "three"])
+    expect((await api.listDeliveries("run", { ...prefix, offset: 2 })).map((r) => r.id)).toEqual([
+      "one",
+    ])
+    expect(query).toHaveBeenCalledWith("[installationId+resourceGroupKey+receivedAt]")
+    query.mockClear()
+    expect(await api.cancelResource("run", { resourceId: "thread:z" })).toBe(1)
+    expect(query).toHaveBeenCalledWith(index)
+    expect((await table.get("one"))?.status).toBe("dismissed")
+    expect((await table.get("mirror"))?.status).toBe("pending")
+    expect((await table.get("another"))?.status).toBe("pending")
+  } finally {
+    query.mockRestore()
+  }
+})
+
 it("keeps the event named by the id listDeliveries returned, and only its own repository's PR (B28)", async () => {
   const api = createBotsAPI("p", () => true)
   for (const [record, scope] of [
@@ -814,6 +907,15 @@ describe("plane read/write", () => {
     expect(await api.listDeliveries("run", { limit: 2 })).toHaveLength(2)
     expect(await api.listDeliveries("run", { limit: 999 })).toHaveLength(3)
     expect(await api.listDeliveries("run", { limit: 0 })).toHaveLength(1)
+    const thread = { resourceIdPrefix: "r-1", limit: 1 }
+    expect((await api.listDeliveries("run", thread)).map((row) => row.eventId)).toEqual([
+      "bev_integration_c",
+    ])
+    expect(
+      (await api.listDeliveries("run", { ...thread, offset: 1 })).map((row) => row.eventId)
+    ).toEqual(["bev_integration_a"])
+    expect(await api.listDeliveries("run", { ...thread, offset: 2 })).toEqual([])
+    expect(await api.listDeliveries("run", { ...thread, resourceId: "r-2" })).toEqual([])
   })
 
   it("getRunResult returns own results and null for foreign or missing runs", async () => {

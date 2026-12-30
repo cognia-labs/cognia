@@ -17,8 +17,11 @@
  * Host's profile there and says where the plugin actually runs.
  */
 
-import { useSyncExternalStore } from "react"
-import { useTranslations } from "next-intl"
+import { useCallback, useSyncExternalStore } from "react"
+import { subscribeRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import { useLocale, useTranslations } from "next-intl"
+
+import { isRuntimeSupportReason } from "@/lib/external-services/runtime-support"
 
 import {
   collectPluginRuntimeProfileDiagnostics,
@@ -36,22 +39,24 @@ import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 
 import { usePluginRuntimeProfile } from "./use-plugin-runtime-profile"
 
-const NEVER_CHANGES = () => () => {}
-
 /** True on a client whose plugin rows mirror a Host's. */
 export function useMirroredPluginClient(): boolean {
-  return useSyncExternalStore(NEVER_CHANGES, isMirroredPluginClient, () => false)
+  return useSyncExternalStore(subscribeRuntimeTargetContext, isMirroredPluginClient, () => false)
 }
 
 /**
  * The profile a plugin's toggle is actually judged against: the paired Host's
  * on a mirrored client, this host's own everywhere else.
  */
-export function useEffectivePluginRuntimeProfile(): PluginRuntimeProfile {
+function usePluginTarget() {
   const own = usePluginRuntimeProfile()
-  const mirrored = useMirroredPluginClient()
+  const runsOnHost = useMirroredPluginClient()
   const snapshot = useRuntimeSnapshot()
-  return mirrored ? pairedHostRuntimeProfile(snapshot) : own
+  return { runsOnHost, profile: runsOnHost ? pairedHostRuntimeProfile(snapshot) : own }
+}
+
+export function useEffectivePluginRuntimeProfile(): PluginRuntimeProfile {
+  return usePluginTarget().profile
 }
 
 export interface PluginEnableGateEvaluation {
@@ -90,22 +95,45 @@ export function evaluatePluginEnableGate(
 export interface PluginEnableGate extends PluginEnableGateEvaluation {
   /** Localized one-line reason when `blocked`, otherwise null. */
   reason: string | null
+  explanation: string | null
   /** The toggle is queued to the paired Host, which runs the plugin. */
   runsOnHost: boolean
   profile: PluginRuntimeProfile
 }
 
+export function usePluginEnableGates() {
+  const t = useTranslations("plugins.compatibility")
+  const tSupport = useTranslations("plugins.auth.runtimeSupport.reasons")
+  const locale = useLocale()
+  const { profile, runsOnHost } = usePluginTarget()
+  const evaluate = useCallback(
+    (manifest: Parameters<typeof evaluatePluginEnableGate>[0]): PluginEnableGate => {
+      const evaluation = evaluatePluginEnableGate(manifest, profile)
+      const reason = evaluation.blocked
+        ? runsOnHost
+          ? t(`blockedOnHost.${profile === "headless" ? "headless" : "tauri"}`)
+          : t("blockedTooltip", { host: t(`host.${profile}` as never) })
+        : null
+      const cause = evaluation.diagnostic?.reason
+      const authorReason = isRuntimeSupportReason(cause)
+        ? tSupport(cause)
+        : locale === "en"
+          ? evaluation.authorReason
+          : null
+      const explanation = !reason
+        ? null
+        : runsOnHost && authorReason
+          ? `${reason} ${authorReason}`
+          : (authorReason ?? reason)
+      return { ...evaluation, authorReason, reason, explanation, runsOnHost, profile }
+    },
+    [locale, profile, runsOnHost, t, tSupport]
+  )
+  return { evaluate, runsOnHost }
+}
+
 export function usePluginEnableGate(
   row: { manifest?: PluginManifest | Record<string, unknown> } | null | undefined
 ): PluginEnableGate {
-  const t = useTranslations("plugins.compatibility")
-  const profile = useEffectivePluginRuntimeProfile()
-  const runsOnHost = useMirroredPluginClient()
-  const evaluation = evaluatePluginEnableGate(row?.manifest, profile)
-  const reason = evaluation.blocked
-    ? runsOnHost
-      ? t(`blockedOnHost.${profile === "headless" ? "headless" : "tauri"}`)
-      : t("blockedTooltip", { host: t(`host.${profile}` as never) })
-    : null
-  return { ...evaluation, reason, runsOnHost, profile }
+  return usePluginEnableGates().evaluate(row?.manifest)
 }

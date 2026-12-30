@@ -16,7 +16,8 @@ import {
   withHostCommandExecution,
   withPluginExecutionContext,
 } from "./invocation-identity"
-import type { SlashCommandContext } from "@/lib/slash-commands/registry"
+import type { LazySlashCommand, SlashCommandContext } from "@/lib/slash-commands/registry"
+import { commandNames, manifestSlashCommands } from "@/lib/slash-commands/manifest"
 import { getPluginLastUsedAt, usePluginStore } from "@/stores/plugin-runtime"
 import { recordPythonInterpreterReport } from "@/stores/plugin-runtime/python-interpreter-report-store"
 import {
@@ -41,9 +42,15 @@ import {
   throwIfInstallCancelled,
 } from "../lifecycle/install-cancellation"
 import {
+  detachedSkillAttachments,
+  detachPluginRuntimeWork,
+  hasDetachedPluginSchedules,
+  isPluginRuntimeDetached,
+  releasePluginRuntimeWork,
   restoreRuntimeState,
   runtimeResumeStateOf,
   type RuntimeResumeState,
+  type RuntimeStopOptions,
 } from "../lifecycle/runtime-state"
 import stagedPluginCatalog from "@/lib/plugin/distribution/bundled-plugins.generated.json"
 import type {
@@ -56,6 +63,7 @@ import type {
   PluginContext,
   PluginHooks,
   PluginCommand,
+  PluginCommandContext,
   PluginPermission,
   PluginActivationEvent,
   PluginManifestCommandDef,
@@ -74,6 +82,7 @@ import type {
   PluginChildLifecycleAPI,
   PluginOptionalServiceListener,
 } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 import { PluginLoader, type PluginLoaderOptions } from "@/lib/plugin/core/loader"
 import type { PluginRealmContext } from "./realm"
 import { PluginLibraryModules } from "@/lib/plugin/library/modules"
@@ -190,6 +199,7 @@ import {
 } from "@/lib/plugin/resilience/breaker-registry"
 import { isRetryableLoadError, LOAD_RESILIENCE } from "@/lib/plugin/resilience/config"
 import { runResilient } from "@/lib/plugin/resilience/run-resilient"
+import { getDocumentNavigation } from "@/lib/runtime/document-navigation"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
 import {
   recordActivationFailure,
@@ -209,7 +219,6 @@ import {
   getPlugin,
   deletePlugin,
   listPlugins,
-  setPluginEnabled,
   setPluginConfig,
   getPythonHostSettings,
   setPythonHostSettings,
@@ -393,6 +402,10 @@ import {
 } from "@/lib/plugin/api/templates-api"
 import { getTemplateRuntime } from "@/lib/templates/runtime"
 import {
+  scheduledTaskRegistrationId,
+  unregisterScheduledTaskDefsByPlugin,
+} from "@/lib/plugin/scheduler/scheduled-task-registry"
+import {
   dispatchPluginError,
   PLUGIN_ENABLE_FAILED_EVENT,
   type PluginEnableFailedEventDetail,
@@ -406,13 +419,27 @@ import {
   type AdmissionVerdict,
   type StartupAdmissionPort,
 } from "./startup-admission"
-import { isMirroredPluginClient } from "./mirrored-client"
+import {
+  isMirroredPluginClient,
+  subscribeMirroredPluginRows,
+  type MirroredPluginRow,
+} from "./mirrored-client"
+import { registerRuntimeTargetCleanup } from "@/lib/runtime/runtime-target-lifecycle"
+import {
+  capturePluginRuntimeOwner,
+  getPluginRuntimeAccountId,
+} from "@/lib/plugin/security/account-runtime-gate"
+import { invalidateBootCapability } from "@/lib/boot/capabilities"
 import {
   InMemoryPluginLifecycleStateAdapter,
   PluginLifecycleRevisionError,
   createPersistentPluginLifecycleStateAdapter,
+  deriveLegacyPluginIntent,
   type PluginActualState,
   type PluginDirtyDiagnostic,
+  type ScheduleActivation,
+  type ScheduleCleanup,
+  type SuspendedSchedules,
   type PluginIntent,
   type PluginLifecyclePatch,
   type PluginLifecycleRecord,
@@ -533,6 +560,21 @@ export interface PluginManagerConfig {
 
 /** Default concurrency for layered startup restore. */
 const DEFAULT_MAX_LOAD_CONCURRENCY = 4
+
+function skillAttachments(skills: readonly PluginSkillDef[] = []) {
+  const attachments = new Map<string, Set<string>>()
+  for (const def of skills) {
+    if (def.invocationPolicy === "explicit" || def.scope === "global" || def.scope === "team")
+      continue
+    for (const id of def.attachToCharacterIds ?? []) {
+      const selected = attachments.get(id) ?? new Set<string>()
+      selected.add(def.id)
+      attachments.set(id, selected)
+    }
+  }
+  return attachments
+}
+
 type LedgerStatus = "installed" | "loaded" | "enabled" | "disabled" | "error"
 
 /** What the Host's status ledger (`plugin_list`) says while a plugin needs a restart. */
@@ -936,6 +978,8 @@ export const CONNECTOR_HOOK_PERMISSIONS = {
 // =============================================================================
 
 interface PluginManagerRuntime {
+  unregisterTarget?: () => void
+  retiring?: Promise<void>
   instance: PluginManager | null
   initialization: Promise<PluginManager> | null
   sequence: number
@@ -992,6 +1036,7 @@ export function createPluginManager(config: PluginManagerConfig): PluginManager 
 
 export async function initializePluginManager(config: PluginManagerConfig): Promise<PluginManager> {
   const runtime = getPluginManagerRuntime()
+  if (runtime.retiring) await runtime.retiring
   if (runtime.teardownRequested) {
     // An earlier teardown could not dispose the manager. Nothing else retries
     // it, and a same-account unlock never tears down again, so try it here: a
@@ -999,9 +1044,7 @@ export async function initializePluginManager(config: PluginManagerConfig): Prom
     // now, and one that still holds them keeps this boot refused.
     if (!runtime.initialization) {
       try {
-        runtime.instance?.dispose()
-        runtime.instance = null
-        runtime.teardownRequested = false
+        await disposePluginManager()
       } catch {
         // Fall through to the refusal below.
       }
@@ -1021,6 +1064,22 @@ export async function initializePluginManager(config: PluginManagerConfig): Prom
 
   const manager = runtime.instance ?? createPluginManager(config)
   runtime.instance = manager
+  if (
+    !runtime.unregisterTarget &&
+    (config.runtimeProfile === "mobile" || config.runtimeProfile === "browser")
+  ) {
+    const accountId = getPluginRuntimeAccountId()
+    if (accountId) {
+      runtime.unregisterTarget = registerRuntimeTargetCleanup(async () => {
+        if (runtime.instance !== manager) return
+        invalidateBootCapability("plugin-runtime")
+        if (typeof window !== "undefined") window.__cogniaPluginRuntimeReady = false
+        const { teardownPluginTargetRuntime } =
+          await import("@/lib/plugin/security/account-isolation")
+        if (runtime.instance === manager) await teardownPluginTargetRuntime(accountId)
+      })
+    }
+  }
   const initialization = manager.initialize().then(() => manager)
   runtime.initialization = initialization
   try {
@@ -1046,8 +1105,11 @@ export function __resetPluginManagerForTesting(): void {
   }
   const runtime = getPluginManagerRuntime()
   runtime.instance?.stopIdleSweep()
+  runtime.unregisterTarget?.()
+  runtime.unregisterTarget = undefined
   runtime.instance = null
   runtime.initialization = null
+  runtime.retiring = undefined
   runtime.teardownRequested = false
 }
 
@@ -1062,13 +1124,15 @@ export function __resetPluginManagerForTesting(): void {
  */
 export async function settlePluginManagerBoot(): Promise<void> {
   const runtime = getPluginManagerRuntime()
-  const boot = runtime.initialization
-  if (!boot) return
-  runtime.instance?.cancelBoot()
-  await boot.then(
-    () => undefined,
-    () => undefined
-  )
+  const owner = runtime.instance
+  if (!owner) return
+  owner.cancelBoot()
+  if (runtime.initialization) await Promise.allSettled([runtime.initialization])
+  await owner.settleActivations()
+}
+
+export function pluginRuntimeUnloadOrder(): string[] {
+  return getPluginManagerRuntime().instance?.runtimePluginIds() ?? []
 }
 
 /**
@@ -1076,15 +1140,38 @@ export async function settlePluginManagerBoot(): Promise<void> {
  * reachable if cleanup is incomplete, and refuse a new boot until disposal
  * succeeds. Fast Refresh reuses the browser runtime instead of disposing it.
  */
-export function disposePluginManager(): void {
+export function disposePluginManager({ closingAccount = false } = {}): Promise<void> {
   const runtime = getPluginManagerRuntime()
+  if (runtime.retiring) return runtime.retiring
   runtime.teardownRequested = true
-  if (runtime.initialization) {
-    throw new PluginManagerTeardownError("initialization is still running")
+  let writes: Promise<void>
+  try {
+    if (runtime.initialization) {
+      throw new PluginManagerTeardownError("initialization is still running")
+    }
+    writes =
+      runtime.instance?.dispose() ?? (closingAccount ? retirePluginObservers() : Promise.resolve())
+    runtime.unregisterTarget?.()
+    runtime.unregisterTarget = undefined
+    runtime.instance = null
+    runtime.teardownRequested = false
+  } catch (error) {
+    if (!closingAccount) throw error
+    // Lock still revokes this database even if a lease prevents manager disposal.
+    writes = retirePluginObservers().then(() => {
+      throw error
+    })
   }
-  runtime.instance?.dispose()
-  runtime.instance = null
-  runtime.teardownRequested = false
+  const retiring = writes.finally(() => {
+    if (runtime.retiring === retiring) runtime.retiring = undefined
+  })
+  runtime.retiring = retiring
+  return retiring
+}
+
+async function retirePluginObservers(): Promise<void> {
+  stopPluginApiSpanBridge()
+  await Promise.all([stopPluginTelemetry(), stopPluginAuditLogPersistence()])
 }
 
 /**
@@ -1123,6 +1210,15 @@ export class PluginManager {
     importLibraryEntry: (provider, entry) => this.loader.importLibraryEntry(provider, entry),
     getProviderContext: (providerId) => this.contexts.get(providerId),
   })
+  private readonly activationSchedules = new Map<
+    string,
+    { scope: ReturnType<typeof captureDatabaseScope>; plan: ScheduleActivation }
+  >()
+  private savedScheduleOwners?: {
+    scope: ReturnType<typeof captureDatabaseScope>
+    ids: Promise<Set<string>>
+  }
+  private readonly pendingScheduleCleanup = new Map<string, ScheduleCleanup>()
   private disposableScopes: Map<string, PluginDisposableScope> = new Map()
   private readonly runtimeCleanupFailures = new Map<
     string,
@@ -1131,6 +1227,8 @@ export class PluginManager {
   private readonly activationLeases = new Map<string, PluginActivationLease>()
   private readonly pythonRuntimeGenerations = new Map<string, string>()
   private readonly pendingPythonEvents = new Map<string, PythonPluginEvent[]>()
+  private readonly mirroredCatalog: boolean
+  private stopMirror?: () => void
   private readonly lifecycleState: PluginLifecycleStateAdapter
   private readonly lifecycleCoordinator: PluginLifecycleCoordinator
   private readonly managerId: string
@@ -1150,8 +1248,13 @@ export class PluginManager {
     string,
     Map<string, Set<OptionalServiceSubscription>>
   >()
+  private readonly firstCommands = new Set<string>()
   private registeredSlashCommandsByPlugin: Map<string, string[]> = new Map()
+  private readonly activationIntents = new Map<string, PluginIntent>()
+  private slashCatalog?: { changed(): void; dispose(): void }
   private activationCompletions = new Map<string, Promise<void>>()
+  private readonly mountedViews = new Map<`onView:${string}`, number>()
+  private readonly withdrawing = new Set<string>()
   // The post-install config rollback hook has no transaction snapshot. Retain
   // only confirmed fresh installs so it never releases a replacement's owner.
   private freshInstallRollbacks = new Set<string>()
@@ -1225,8 +1328,12 @@ export class PluginManager {
   private vscodeActivationTriggersStop?: () => void
   private vscodeWebviewRestorationStop?: () => void
   private disposed = false
-  /** Set when the account is torn down mid-boot: start no further plugins. */
-  private bootCancelled = false
+  private readonly bootController = new AbortController()
+  private pageNavigation?: ReturnType<typeof getDocumentNavigation>
+  private readonly retireDocument = () => this.cancelBoot()
+  private get bootCancelled(): boolean {
+    return this.bootController.signal.aborted
+  }
   private startupScope: PluginManagerConfig["startupScope"]
   private compatibilityMode: "warn" | "block"
   private pluginPointGovernanceMode: PluginPointGovernanceMode
@@ -1259,19 +1366,27 @@ export class PluginManager {
       (process.env.NODE_ENV === "test"
         ? new PluginLifecycleCoordinator()
         : pluginLifecycleCoordinator)
-    this.lifecycleState =
-      config.lifecycleStateAdapter ??
-      (process.env.NODE_ENV === "test"
-        ? new InMemoryPluginLifecycleStateAdapter()
-        : createPersistentPluginLifecycleStateAdapter({
-            readRow: getPlugin,
-            readAllRows: listPlugins,
-            writeLifecycle: (pluginId, lifecycle) => updatePlugin(pluginId, { lifecycle }),
-            compareAndWriteLifecycle: compareAndSetPluginLifecycle,
-          }))
+    this.mirroredCatalog =
+      (config.runtimeProfile === "mobile" || config.runtimeProfile === "browser") &&
+      isMirroredPluginClient()
+    this.lifecycleState = this.mirroredCatalog
+      ? new InMemoryPluginLifecycleStateAdapter()
+      : (config.lifecycleStateAdapter ??
+        (process.env.NODE_ENV === "test"
+          ? new InMemoryPluginLifecycleStateAdapter()
+          : createPersistentPluginLifecycleStateAdapter({
+              readRow: getPlugin,
+              readAllRows: listPlugins,
+              writeLifecycle: (pluginId, lifecycle) => updatePlugin(pluginId, { lifecycle }),
+              compareAndWriteLifecycle: compareAndSetPluginLifecycle,
+            })))
     this.loader = new PluginLoader({
       frontendImporter: config.frontendImporter,
       builtinAssetFetcher: config.builtinAssetFetcher,
+      builtinLifetime: {
+        signal: this.bootController.signal,
+        wait: () => this.pageNavigation?.wait(this.bootController.signal),
+      },
       nodeHostInvoker: config.nodeHostInvoker,
       nodeHostSubscriber: config.nodeHostSubscriber,
     })
@@ -1442,6 +1557,67 @@ export class PluginManager {
     for (const event of pending) {
       if (event.generation === generation) appendPythonEvent(event)
     }
+  }
+
+  private beginScheduleActivation(pluginId: string): void {
+    const scope = captureDatabaseScope()
+    this.activationSchedules.set(pluginId, {
+      scope,
+      plan: { databaseName: scope.databaseName, created: [], undo: [], suspended: [] },
+    })
+  }
+
+  private async finishScheduleActivation(pluginId: string): Promise<void> {
+    const activation = this.activationSchedules.get(pluginId)
+    if (!activation) return
+    activation.scope.assertActive()
+    const { suspendedSchedules } = await this.getPluginLifecycleState(pluginId)
+    activation.scope.assertActive()
+    if (suspendedSchedules) {
+      await this.updatePluginLifecycleState(pluginId, { suspendedSchedules: undefined })
+    }
+    activation.scope.assertActive()
+    if (activation.plan.registrationId) {
+      await MODULE_BRIDGE_CAPABILITIES.scheduler.commit(pluginId, activation.plan)
+      activation.scope.assertActive()
+    }
+    this.activationSchedules.delete(pluginId)
+  }
+
+  recordCreatedSchedule(pluginId: string, taskId: string): void {
+    this.activationSchedules.get(pluginId)?.plan.created.push(taskId)
+  }
+
+  private async recordSuspendedSchedules(
+    pluginId: string,
+    paused: SuspendedSchedules
+  ): Promise<void> {
+    const previous = (await this.getPluginLifecycleState(pluginId)).suspendedSchedules
+    const suspendedSchedules = Array.from(new Map([...(previous ?? []), ...paused]))
+    await this.updatePluginLifecycleState(pluginId, { suspendedSchedules })
+  }
+
+  private trackScheduleCleanup(
+    pluginId: string,
+    target: ScheduleCleanup,
+    scope = captureDatabaseScope()
+  ): void {
+    this.getPluginDisposableScope(pluginId).track(async () => {
+      if (typeof target === "object" && !Array.isArray(target)) target = structuredClone(target)
+      this.pendingScheduleCleanup.set(pluginId, target)
+      scope.assertActive()
+      const scheduler = MODULE_BRIDGE_CAPABILITIES.scheduler
+      const onSuspend = (paused: SuspendedSchedules) =>
+        this.recordSuspendedSchedules(pluginId, paused)
+      if (target === "suspend") {
+        await scheduler.unregister(pluginId, undefined, onSuspend)
+      } else if (typeof target === "object" && !Array.isArray(target)) {
+        await scheduler.unregister(pluginId, undefined, onSuspend, target)
+      } else {
+        await scheduler.unregister(pluginId, target === "all" ? undefined : new Set(target))
+      }
+      this.pendingScheduleCleanup.delete(pluginId)
+    }, "scheduler.rows")
   }
 
   getPluginDisposableScope(pluginId: string): PluginDisposableScope {
@@ -1766,6 +1942,24 @@ export class PluginManager {
     ).find((cycle) => cycle.includes(pluginId))
   }
 
+  private async commitPluginActivation(
+    plugin: Plugin,
+    operation: "enable" | "resume"
+  ): Promise<boolean> {
+    const { id } = plugin.manifest
+    if (this.activationWithdrawn(id)) return false
+    if (this.runtimeServicesEnabled()) {
+      await this.publishPluginServices(plugin)
+      if (this.activationWithdrawn(id)) return false
+    }
+
+    if (operation === "enable") advancePluginActivationProgress(id, "commit")
+    await this.finishScheduleActivation(id)
+    if (this.activationWithdrawn(id)) return false
+    usePluginStore.getState().setPluginStatus?.(id, "enabled")
+    return true
+  }
+
   private async publishPluginServices(plugin: Plugin): Promise<void> {
     if (!Object.keys(plugin.manifest.providesServices ?? {}).length) return
     const generation = this.activationLeases.get(plugin.manifest.id)?.generation
@@ -1842,8 +2036,8 @@ export class PluginManager {
       if (lifecycle.intent === "disabled") return
       const status = usePluginStore.getState().plugins[pluginId]?.status
       if (status !== "enabled" && status !== "loaded") return
-      if (status === "loaded") await this.unloadPluginInner(pluginId)
-      else await this.disablePluginInner(pluginId, "service-draining")
+      if (status === "loaded") await this.unloadPluginInner(pluginId, { temporary: true })
+      else await this.disablePluginInner(pluginId, "service-draining", { temporary: true })
       const stopped = await this.getPluginLifecycleState(pluginId)
       if (stopped.actual === "dirty") throw new PluginDirtyRuntimeError(pluginId)
       await this.setActualState(pluginId, "waiting", { lastError: undefined })
@@ -1891,7 +2085,9 @@ export class PluginManager {
       if (lifecycle.intent === "disabled" || lifecycle.actual !== "active") continue
       await this.withLifecycleLock(consumerId, () =>
         this.keepPersistentProcesses(consumerId, async () => {
-          await this.disablePluginInner(consumerId, "optional-service-draining")
+          await this.disablePluginInner(consumerId, "optional-service-draining", {
+            temporary: true,
+          })
           await this.enablePluginInner(consumerId, "optional-service-changed")
         })
       )
@@ -1917,7 +2113,9 @@ export class PluginManager {
         if (lifecycle.intent === "disabled" || lifecycle.actual !== "active") continue
         await this.withLifecycleLock(consumerId, () =>
           this.keepPersistentProcesses(consumerId, async () => {
-            await this.disablePluginInner(consumerId, "optional-service-available")
+            await this.disablePluginInner(consumerId, "optional-service-available", {
+              temporary: true,
+            })
             await this.enablePluginInner(consumerId, "optional-service-changed")
           })
         )
@@ -2179,9 +2377,9 @@ export class PluginManager {
       const shouldReactivate = plugin.status === "enabled" || plugin.status === "suspended"
       await this.keepPersistentProcesses(pluginId, async () => {
         if (shouldReactivate) {
-          await this.disablePlugin(pluginId, `${reason}-quiesce`)
+          await this.disablePlugin(pluginId, `${reason}-quiesce`, { temporary: true })
         }
-        await this.unloadPlugin(pluginId)
+        await this.unloadPlugin(pluginId, { temporary: true })
         if (shouldReactivate && (await this.lifecycleState.read(pluginId)).intent !== "disabled") {
           await this.enablePlugin(pluginId, reason)
         }
@@ -2194,6 +2392,13 @@ export class PluginManager {
   private publishLifecycleSnapshot(pluginId: string, lifecycle: PluginLifecycleRecord): void {
     const plugin = usePluginStore.getState().plugins[pluginId]
     const manifest = plugin?.manifest
+    if (manifest) {
+      const previous = this.activationIntents.get(pluginId)
+      this.activationIntents.set(pluginId, lifecycle.intent)
+      if (previous !== lifecycle.intent || manifest.commands?.length) this.slashCatalog?.changed()
+    } else if (this.activationIntents.delete(pluginId)) {
+      this.slashCatalog?.changed()
+    }
     const lease = this.activationLeases.get(pluginId)
     const generation = lifecycle.generation ?? lease?.generation ?? 0
     const scope = this.disposableScopes.get(pluginId)
@@ -2241,10 +2446,14 @@ export class PluginManager {
 
   private async updatePluginLifecycleState(
     pluginId: string,
-    patch: PluginLifecyclePatch
+    patch: PluginLifecyclePatch,
+    expectedRevision?: number
   ): Promise<PluginLifecycleRecord> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = await this.lifecycleState.read(pluginId)
+      if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+        throw new PluginLifecycleRevisionError(pluginId)
+      }
       const settled =
         current.restartRequired && (patch.actual === "active" || patch.intent === "disabled")
       try {
@@ -2266,7 +2475,12 @@ export class PluginManager {
         this.publishLifecycleSnapshot(pluginId, updated)
         return updated
       } catch (error) {
-        if (!(error instanceof PluginLifecycleRevisionError) || attempt === 2) throw error
+        if (
+          expectedRevision !== undefined ||
+          !(error instanceof PluginLifecycleRevisionError) ||
+          attempt === 2
+        )
+          throw error
       }
     }
     throw new PluginLifecycleRevisionError(pluginId)
@@ -2315,6 +2529,7 @@ export class PluginManager {
       hostEpoch: PLUGIN_HOST_EPOCH,
       ...(runtimeGeneration ? { runtimeGeneration } : {}),
       labels,
+      scheduleCleanup: this.pendingScheduleCleanup.get(pluginId),
     }
   }
 
@@ -2445,39 +2660,36 @@ export class PluginManager {
     reason = "manual",
     options: { reconcile?: boolean; emitChange?: boolean } = {}
   ): Promise<void> {
+    if (this.mirroredCatalog) throw new Error("Plugin intent belongs to the mirrored Host")
     return this.lifecycleCoordinator.withIntentTransition(this.managerId, pluginId, async () => {
-      const previousIntent = (await this.lifecycleState.read(pluginId)).intent
+      const previous = await this.lifecycleState.read(pluginId)
       const statusBefore = usePluginStore.getState().plugins[pluginId]?.status
-      // The Dexie row is a projection; an unreadable one is simply not restored.
-      const enabledRowBefore =
-        intent === "disabled"
-          ? (
-              await Promise.resolve()
-                .then(() => getPlugin(pluginId))
-                .catch(() => undefined)
-            )?.enabled
-          : undefined
-      await this.updatePluginLifecycleState(pluginId, { intent })
+      const proposed = await this.updatePluginLifecycleState(
+        pluginId,
+        { intent },
+        previous.revision
+      )
       this.lifecycleCoordinator.invalidateIntentPause(pluginId)
       try {
         await this.reconcilePluginIntent(pluginId, intent, reason, options)
       } catch (error) {
-        // A disable refused before teardown (a dependent still needs the
-        // plugin, or a service consumer could not stop) leaves the runtime
-        // exactly as it was. The durable intent and the Dexie flag go back
-        // too, so the next boot restores what is running now instead of
-        // skipping a plugin that was never stopped. A teardown that began and
-        // failed has moved the runtime (status `error`), and the disable
-        // decision stands.
+        // A startup hold defers this plugin's intent to the next boot (ADR-0260).
+        // Other preflight refusals restore the previous choice. Once teardown or
+        // activation fails in progress, keep its failure state and the new intent.
         if (
-          intent === "disabled" &&
-          previousIntent !== "disabled" &&
-          statusBefore !== undefined &&
+          intent !== "auto" &&
+          !(error instanceof PluginStartupHeldError && error.pluginId === pluginId) &&
+          previous.intent !== intent &&
           usePluginStore.getState().plugins[pluginId]?.status === statusBefore
         ) {
-          await this.updatePluginLifecycleState(pluginId, { intent: previousIntent })
-          if (enabledRowBefore !== undefined) {
-            await setPluginEnabled(pluginId, enabledRowBefore).catch(() => undefined)
+          try {
+            await this.updatePluginLifecycleState(
+              pluginId,
+              { intent: previous.intent, restartRequired: previous.restartRequired },
+              proposed.revision
+            )
+          } catch (rollbackError) {
+            if (!(rollbackError instanceof PluginLifecycleRevisionError)) throw rollbackError
           }
         }
         throw error
@@ -2491,7 +2703,6 @@ export class PluginManager {
     reason: string,
     options: { reconcile?: boolean; emitChange?: boolean }
   ): Promise<void> {
-    await setPluginEnabled(pluginId, intent === "enabled").catch(() => undefined)
     // A graph restore first restores durable intent, then reinstates each
     // runtime in dependency order (including auto and suspended consumers).
     if (options.reconcile !== false) {
@@ -2527,25 +2738,19 @@ export class PluginManager {
         },
         pause: async () => {
           await this.updatePluginLifecycleState(pluginId, { intent: "disabled" })
-          await this.reconcilePluginIntent(pluginId, "disabled", "marketplace-review", {
-            emitChange: false,
-          })
+          await this.disablePlugin(pluginId, "marketplace-review", { temporary: true })
         },
         restore: async (snapshot) => {
           await this.updatePluginLifecycleState(pluginId, { intent: snapshot.intent })
-          await this.reconcilePluginIntent(pluginId, snapshot.intent, "marketplace-restore", {
-            reconcile: false,
-            emitChange: false,
-          })
           if (snapshot.resume) {
             await this.enablePlugin(pluginId, "marketplace-restore")
             if (snapshot.suspended) await this.suspendPlugin(pluginId, "marketplace-restore")
           }
         },
-        commit: () => {
-          // The coordinator owns the completed disabled write and serializes
-          // publication with newer intent decisions. Keep publication free of
-          // storage I/O so a later replacement cannot fail after earlier events.
+        commit: async () => {
+          // The coordinator still owns this pause. Finish retiring the old
+          // contributions before publishing the replacement to intent listeners.
+          await this.disablePlugin(pluginId, "marketplace-replacement")
           emitPluginIntentChange({
             pluginId,
             intent: "disabled",
@@ -2562,7 +2767,7 @@ export class PluginManager {
     const pending = backups.getPendingUpdateRestore(pluginId)
     if (pending) {
       // Lifecycle work must finish outside the package mutation callback.
-      await this.unloadPlugin(pluginId)
+      await this.unloadPlugin(pluginId, { temporary: true })
       if (!(await this.withLifecycleLock(pluginId, () => this.recoverPluginRuntimeInner(pluginId))))
         return false
       const restored = await this.withPluginPackageMutation(pluginId, async () => {
@@ -2658,6 +2863,11 @@ export class PluginManager {
       const lifecycle = await this.lifecycleState.read(pluginId)
       if (lifecycle.actual !== "dirty") return true
 
+      const scheduleCleanup = lifecycle.dirty?.scheduleCleanup
+      if (scheduleCleanup && !this.disposableScopes.has(pluginId)) {
+        this.trackScheduleCleanup(pluginId, scheduleCleanup)
+      }
+
       // A different host epoch retires host-scoped resources after the
       // registries rebuild. Isolated runtimes (node/python/wasm/vscode) can
       // genuinely outlive the realm, so they bypass this shortcut and require
@@ -2666,7 +2876,8 @@ export class PluginManager {
         lifecycle.dirty &&
         isHostScopedRuntime(lifecycle.dirty.runtime) &&
         lifecycle.dirty.hostEpoch &&
-        lifecycle.dirty.hostEpoch !== PLUGIN_HOST_EPOCH
+        lifecycle.dirty.hostEpoch !== PLUGIN_HOST_EPOCH &&
+        !scheduleCleanup
       ) {
         this.disposableScopes.delete(pluginId)
         this.loader.clearDirtyTeardown(pluginId)
@@ -2770,6 +2981,7 @@ export class PluginManager {
               ? { runtimeGeneration: lifecycle.dirty.runtimeGeneration }
               : {}),
             labels: scope?.getUnresolvedLabels(),
+            scheduleCleanup: this.pendingScheduleCleanup.get(pluginId),
           },
         })
         return false
@@ -2985,13 +3197,19 @@ export class PluginManager {
 
   async initialize(): Promise<void> {
     if (this.disposed) throw new PluginManagerTeardownError("the manager has been disposed")
-    if (this.initialized) return
+    if (this.initialized || this.bootCancelled) return
 
+    if (this.runtimeProfile === "mobile" || this.runtimeProfile === "browser") {
+      this.pageNavigation ??= getDocumentNavigation()
+      if (this.pageNavigation?.signal.aborted) return this.cancelBoot()
+      this.pageNavigation?.signal.addEventListener("abort", this.retireDocument, { once: true })
+    }
     const initStart = typeof performance !== "undefined" ? performance.now() : 0
     try {
       const store = usePluginStore.getState()
 
       await store.initialize(this.config.pluginDirectory)
+      if (this.bootCancelled) return
 
       // A running plugin follows the person's override edits (allowlist,
       // tool switches) without a reload.
@@ -3016,7 +3234,9 @@ export class PluginManager {
       // interpreter/uv probing does not serialize ahead of scanning JS built-ins.
       const pythonInitPromise = this.config.enablePython ? this.initializePythonRuntime() : null
 
+      const scanStart = globalThis.performance?.now()
       await this.scanPlugins()
+      if (scanStart !== undefined) measureRange("plugin:scan", scanStart, performance.now())
 
       if (pythonInitPromise) {
         await pythonInitPromise
@@ -3025,7 +3245,23 @@ export class PluginManager {
       // Batch-preload persisted lifecycle records in one IndexedDB scan so the
       // dirty-recovery sweep and restore pass hit memory instead of ~120
       // individual IDB reads.
-      await this.lifecycleState.preload?.()
+      if (this.mirroredCatalog) {
+        this.stopMirror?.()
+        const { readMirroredPluginSnapshot } = await import("@/lib/sync/handlers/plugins")
+        if (this.bootCancelled) return
+        const initial = readMirroredPluginSnapshot().then(({ rows, removed, assertCurrent }) =>
+          this.applyMirroredRows(rows, removed, assertCurrent)
+        )
+        let pending = initial
+        this.stopMirror = subscribeMirroredPluginRows((rows, removed, assertCurrent) => {
+          const apply = () => this.applyMirroredRows(rows, removed, assertCurrent)
+          pending = pending.then(apply, apply)
+          return pending
+        })
+        await initial
+      } else {
+        await this.lifecycleState.preload?.()
+      }
 
       // Sync persisted runtime status from backend when available.
       await this.syncRuntimeState()
@@ -3034,8 +3270,15 @@ export class PluginManager {
       // previous generation no longer owns effects. This must happen before
       // restore/startup activation, otherwise a persisted dirty row becomes a
       // permanent activation block with no production recovery caller.
+      const previousRuns = new Map<string, number>()
       for (const pluginId of Object.keys(usePluginStore.getState().plugins)) {
         const lifecycle = await this.lifecycleState.read(pluginId)
+        if (
+          lifecycle.actual === "active" ||
+          lifecycle.actual === "activating" ||
+          lifecycle.actual === "stopping"
+        )
+          previousRuns.set(pluginId, lifecycle.revision)
         if (lifecycle.actual === "waiting") this.waitingPlugins.add(pluginId)
         if (lifecycle.actual !== "dirty") continue
         if (getPluginBackupManager().getPendingUpdateRestore(pluginId)) continue
@@ -3051,13 +3294,27 @@ export class PluginManager {
       // enable/load — no boot-time CogniaDB close→reopen is needed.
 
       // Restore plugin runtime state from persisted config and activation rules.
+      const restoreStart = globalThis.performance?.now()
       await this.restorePluginStates()
+      if (restoreStart !== undefined)
+        measureRange("plugin:restore", restoreStart, performance.now())
 
       // Trigger startup lazy activation, unless the account is being torn down.
       if (!this.bootCancelled) await this.handleActivationEvent("startup")
+      for (const [pluginId, revision] of previousRuns) {
+        const plugin = usePluginStore.getState().plugins[pluginId]
+        if (
+          (plugin?.status === "installed" || plugin?.status === "disabled") &&
+          (await this.lifecycleState.read(pluginId)).revision === revision
+        ) {
+          await this.setActualState(pluginId, "inactive")
+        }
+      }
 
+      if (this.bootCancelled) return
       // ADR-0260: the boot's ready point for its one-shot skips.
       await this.finishStartupBoot()
+      if (this.bootCancelled) return
 
       // Begin the idle sweep if any enabled plugin opted into idle-suspension.
       this.startIdleSweep()
@@ -3088,7 +3345,7 @@ export class PluginManager {
           )
         }
       }
-      this.initialized = true
+      this.initialized = !this.bootCancelled
     } finally {
       if (typeof performance !== "undefined") {
         measureRange("plugin:initialize", initStart, performance.now())
@@ -3397,7 +3654,9 @@ export class PluginManager {
       // what still counts is running code, not that it is meant to run.
       const held = this.lifecycleCoordinator.holdsProvider(dependentId, reservations)
       if (
-        (!held && (lifecycle.intent === "enabled" || lifecycle.actual === "waiting")) ||
+        (!this.bootCancelled &&
+          !held &&
+          (lifecycle.intent === "enabled" || lifecycle.actual === "waiting")) ||
         liveActualStates.has(lifecycle.actual) ||
         ["loading", "loaded", "enabling", "enabled", "disabling", "suspended"].includes(
           dependent.status
@@ -3453,22 +3712,179 @@ export class PluginManager {
     }
   }
 
+  private lazySlashCommands(intents: ReadonlyMap<string, PluginIntent>): LazySlashCommand[] {
+    const plugins = Object.values(usePluginStore.getState().plugins)
+    const byId = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]))
+    const commands: LazySlashCommand[] = []
+    for (const plugin of plugins) {
+      const { manifest, status } = plugin
+      if (
+        !manifest.commands?.length ||
+        !["installed", "suspended", "loading", "loaded", "enabling", "enabled"].includes(status) ||
+        !this.startupVerdict(plugin).admitted ||
+        this.isAutomaticActivationBlocked(plugin, byId, intents)
+      )
+        continue
+      const events = this.commandActivationEvents(manifest.activationEvents ?? [])
+      for (const command of manifest.commands) {
+        const definitions = manifestSlashCommands(manifest.id, command)
+        const activationId =
+          status === "suspended"
+            ? command.id
+            : commandNames(command.id, definitions).find((name) =>
+                events.some((pattern) => this.matchesActivation(pattern, name))
+              )
+        if (activationId) {
+          for (const definition of definitions) {
+            commands.push({ ...definition, activationId, i18n: manifest.i18n })
+          }
+        }
+      }
+    }
+    return commands
+  }
+
+  private async applyMirroredRows(
+    rows: readonly MirroredPluginRow[],
+    removed: readonly string[],
+    assertCurrent: () => void
+  ): Promise<void> {
+    const disabled = new Map(
+      rows.map(
+        (row) =>
+          [row.id, (row.lifecycle?.intent ?? deriveLegacyPluginIntent(row)) === "disabled"] as const
+      )
+    )
+    for (const id of removed) disabled.set(id, true)
+    const stops = this.consumersFirst([...disabled].filter(([, off]) => off).map(([id]) => id))
+    const starts: string[] = []
+    assertCurrent()
+    if (this.disposed || this.bootCancelled) return
+    for (const id of stops) this.withdrawing.add(id)
+    try {
+      for (const [id, off] of disabled) {
+        assertCurrent()
+        if (this.bootCancelled) return
+        const intent = off ? "disabled" : "auto"
+        const previous = await this.lifecycleState.read(id)
+        assertCurrent()
+        if (previous.intent !== intent) {
+          await this.updatePluginLifecycleState(id, { intent })
+          // The initial mirror starts at auto. A live re-enable can arrive
+          // after startup has already sampled this plugin's disabled intent.
+          if (!off) starts.push(id)
+        }
+      }
+      for (const id of stops) {
+        assertCurrent()
+        if (this.bootCancelled) return
+        if (this.ownsPluginRuntime(id)) await this.unloadPlugin(id)
+      }
+    } finally {
+      this.withdrawing.clear()
+    }
+    if (!starts.length) return
+    const affected = this.consumersFirst(starts).reverse()
+    for (const id of affected) {
+      assertCurrent()
+      if (this.bootCancelled) return
+      const plugin = this.getPlugin(id)
+      if (!plugin) continue
+      if (this.isInStartupScope(plugin) && this.shouldActivateOnStartup(plugin.manifest)) {
+        await this.handleActivationEvent("startup", { targetPluginId: id })
+      }
+      for (const event of this.mountedViews.keys()) {
+        if (this.shouldActivateForEvent(plugin.manifest, event)) {
+          await this.handleActivationEvent(event, { targetPluginId: id })
+        }
+      }
+    }
+  }
+
+  private consumersFirst(roots: string[]): string[] {
+    const plugins = usePluginStore.getState().plugins
+    const consumers = new Map<string, string[]>()
+    for (const { manifest } of Object.values(plugins)) {
+      for (const provider of Object.keys(manifest.dependencies ?? {})) {
+        const group = consumers.get(provider) ?? []
+        group.push(manifest.id)
+        consumers.set(provider, group)
+      }
+    }
+    const visited = new Set<string>()
+    const order: string[] = []
+    const visit = (id: string) => {
+      if (visited.has(id)) return
+      visited.add(id)
+      for (const consumer of consumers.get(id) ?? []) visit(consumer)
+      order.push(id)
+    }
+    for (const id of roots) visit(id)
+    return order
+  }
+
+  private ownsPluginRuntime(id: string): boolean {
+    const plugin = this.getPlugin(id)
+    return (
+      !!plugin &&
+      (!["installed", "discovered"].includes(plugin.status) ||
+        this.waitingPlugins.has(id) ||
+        this.activationLeases.has(id) ||
+        this.enableInFlight.has(id) ||
+        this.activationCompletions.has(id) ||
+        this.lifecycleQueues.has(id))
+    )
+  }
+
+  runtimePluginIds(): string[] {
+    const ids = Object.keys(usePluginStore.getState().plugins)
+    return this.consumersFirst(ids).filter((id) => this.ownsPluginRuntime(id))
+  }
+
+  retainActivationViews(...views: `onView:${string}`[]): () => void {
+    for (const view of views) this.mountedViews.set(view, (this.mountedViews.get(view) ?? 0) + 1)
+    return () => {
+      for (const view of views) {
+        const count = this.mountedViews.get(view)!
+        if (count > 1) this.mountedViews.set(view, count - 1)
+        else this.mountedViews.delete(view)
+      }
+    }
+  }
+
+  private activationWithdrawn(id: string): boolean {
+    return this.bootCancelled || this.disposed || this.withdrawing.has(id)
+  }
+
+  async settleActivations(): Promise<void> {
+    await Promise.allSettled([
+      ...this.activationCompletions.values(),
+      ...this.enableInFlight.values(),
+      ...this.lifecycleQueues.values(),
+      ...this.reloadQueue.values(),
+    ])
+  }
+
   private async restorePluginStates(): Promise<void> {
     const store = usePluginStore.getState()
     const plugins = Object.values(store.plugins)
     const pluginsById = new Map(plugins.map((plugin) => [plugin.manifest.id, plugin]))
-    const intents = new Map(
-      await Promise.all(
-        plugins.map(
-          async (plugin) =>
-            [
-              plugin.manifest.id,
-              (await this.getPluginLifecycleState(plugin.manifest.id)).intent,
-            ] as const
-        )
-      )
+    const intents = this.activationIntents
+    intents.clear()
+    await Promise.all(
+      plugins.map(async ({ manifest: { id } }) => {
+        const { intent } = await this.getPluginLifecycleState(id)
+        // A lifecycle update published during this read already owns the newer intent.
+        if (!intents.has(id)) intents.set(id, intent)
+      })
     )
 
+    if (getPluginManagerRuntime().instance === this) {
+      const { bindLazySlashCommands } = await import("@/lib/slash-commands/registry")
+      if (getPluginManagerRuntime().instance !== this || this.bootCancelled) return
+      this.slashCatalog?.dispose()
+      this.slashCatalog = bindLazySlashCommands(() => this.lazySlashCommands(intents))
+    }
     const candidateIds = new Set(
       plugins
         .filter(
@@ -3603,24 +4019,48 @@ export class PluginManager {
       manifest.nodeRuntime.entry !== runtime.entry
     )
       return false
+    return (await this.bundledInstallation(manifest, diskPath)) === "verified"
+  }
+
+  private async bundledInstallation(
+    manifest: PluginManifest,
+    diskPath: string
+  ): Promise<"verified" | "blocked" | "unmanaged"> {
     const shipped = Object.values(stagedPluginCatalog.entries).find(
       (entry) => entry.id === manifest.id
     )
-    if (!shipped || shipped.version !== manifest.version) return false
+    if (!shipped || shipped.version !== manifest.version) return "unmanaged"
     const normalize = (value: string) => value.replaceAll("\\", "/").replace(/\/+$/, "")
     if (
       !this.config.pluginDirectory ||
       normalize(diskPath) !== `${normalize(this.config.pluginDirectory)}/${manifest.id}`
     )
-      return false
+      return "unmanaged"
     try {
       const { getInstallOrigin } = await import("@/lib/db/plugin-install-origins")
       const origin = await getInstallOrigin(manifest.id)
-      return origin?.origin.kind === "builtin" && origin.version === shipped.version
+      if (origin?.origin.kind !== "builtin" || origin.version !== shipped.version)
+        return "unmanaged"
     } catch {
       // Without installer provenance this remains an ordinary local discovery.
-      return false
+      return "unmanaged"
     }
+    if (usePluginStore.getState().removedPlugins?.[manifest.id]) return "blocked"
+    try {
+      const owned = await invoke<boolean>("plugin_verify_installed_inventory", {
+        pluginId: manifest.id,
+        expectedFiles: shipped.files,
+      })
+      return owned === true ? "verified" : "unmanaged"
+    } catch (error) {
+      loggers.manager.warn(`Bundled inventory check failed for ${manifest.id}`, error)
+      return "blocked"
+    }
+  }
+
+  private async bundledPythonStatus(manifest: PluginManifest, diskPath: string) {
+    if (manifest.type !== "python" || this.runtimeProfile !== "tauri") return "unmanaged"
+    return this.bundledInstallation(manifest, diskPath)
   }
 
   async scanPlugins(): Promise<DiscoveredPlugin[]> {
@@ -3678,7 +4118,9 @@ export class PluginManager {
           validation.diagnostics || []
         )
 
-        if (!(await this.verifyPluginSignature(path, manifest.id))) {
+        const bundled = await this.bundledPythonStatus(manifest, path)
+        if (bundled === "blocked") continue
+        if (bundled === "unmanaged" && !(await this.verifyPluginSignature(path, manifest.id))) {
           loggers.manager.warn(`Signature verification failed for plugin ${manifest.id}`)
           continue
         }
@@ -3687,7 +4129,7 @@ export class PluginManager {
         const projection = this.buildDiscoveryProjection(
           manifest,
           path,
-          entry.source || "local",
+          bundled === "verified" ? "builtin" : entry.source || "local",
           [...capabilityContractDiagnostics, ...compatibility.diagnostics],
           this.collectObservedSources(existing),
           entry.installRootKind
@@ -3804,7 +4246,7 @@ export class PluginManager {
   private async persistDiscoveredPluginRows(
     entries: ReadonlyArray<{ manifest: PluginManifest; source: PluginSource; path: string }>
   ): Promise<void> {
-    if (entries.length === 0) return
+    if (this.mirroredCatalog || entries.length === 0) return
     const drafts: PluginDraft[] = entries.map((entry) =>
       this.buildDiscoveredPluginDraft(entry.manifest, entry.source, entry.path)
     )
@@ -4735,8 +5177,8 @@ export class PluginManager {
         // rollback still restores that clean old runtime before resuming users.
         runtimeQuiesced = true
         if (resumeState === "enabled" || resumeState === "suspended")
-          await this.disablePlugin(pluginId, "transactional-install")
-        await this.unloadPlugin(pluginId)
+          await this.disablePlugin(pluginId, "transactional-install", { temporary: true })
+        await this.unloadPlugin(pluginId, { temporary: true })
       }
       if (this.hasUnresolvedActivationResources(pluginId)) {
         throw new Error(
@@ -4796,8 +5238,10 @@ export class PluginManager {
           ) {
             try {
               if (current.status === "enabled" || current.status === "suspended")
-                await this.disablePlugin(pluginId, "transactional-install-rollback")
-              await this.unloadPlugin(pluginId)
+                await this.disablePlugin(pluginId, "transactional-install-rollback", {
+                  temporary: true,
+                })
+              await this.unloadPlugin(pluginId, { temporary: true })
               if (this.hasUnresolvedActivationResources(pluginId)) {
                 throw new Error("Plugin runtime cleanup was not confirmed")
               }
@@ -5037,6 +5481,7 @@ export class PluginManager {
   }
 
   private async loadPluginInner(pluginId: string): Promise<void> {
+    if (this.activationWithdrawn(pluginId)) return
     this.syncHostServices()
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
@@ -5092,6 +5537,9 @@ export class PluginManager {
     let activationBracket: ActivationBracket | undefined
     try {
       const lease = this.ensureActivationLease(pluginId)
+      if (plugin.manifest.capabilities?.includes("scheduler")) {
+        this.beginScheduleActivation(pluginId)
+      }
       activationGeneration = lease.generation
       await this.setActualState(pluginId, "activating", { generation: lease.generation })
       if (this.runtimeServicesEnabled()) {
@@ -5130,12 +5578,8 @@ export class PluginManager {
         )
       }
 
-      // Built-in plugins are statically bundled into the renderer (path
-      // `builtin://<id>`, no on-disk signature.json) and trusted by
-      // construction. The scan path (`scanBrowserBuiltins`) never verifies
-      // them, so the enable path must exempt them too — otherwise the
-      // default-on `requireSignatures` policy rejects every built-in with
-      // "Signature required but not found".
+      // Python packages live on disk. Recheck the shipped inventory on load,
+      // even when discovery has already recorded a built-in install.
       //
       // A VS Code extension is vouched for by its Open VSX signature (the
       // host's receipt) or by the user's trust, never by the plugin
@@ -5143,8 +5587,10 @@ export class PluginManager {
       if (plugin.manifest.type === "vscode-extension") {
         await this.requireVscodeExtensionTrust(plugin)
       } else if (
-        plugin.source !== "builtin" &&
-        !(await this.verifyPluginSignature(plugin.path, pluginId))
+        plugin.manifest.type === "python" && plugin.source === "builtin"
+          ? (await this.bundledPythonStatus(plugin.manifest, plugin.path)) !== "verified"
+          : plugin.source !== "builtin" &&
+            !(await this.verifyPluginSignature(plugin.path, pluginId))
       ) {
         throw new Error(`Signature verification failed for plugin ${pluginId}`)
       }
@@ -5204,7 +5650,7 @@ export class PluginManager {
         if (seeded !== plugin.config) {
           plugin.config = seeded
           store.setPluginConfig?.(pluginId, seeded)
-          void setPluginConfig(pluginId, seeded)
+          if (!this.mirroredCatalog) void setPluginConfig(pluginId, seeded)
         }
       } catch (error) {
         loggers.manager.warn(`[plugin:${pluginId}] config default seeding failed (ignored):`, error)
@@ -5229,7 +5675,9 @@ export class PluginManager {
         version: plugin.manifest.version,
       })
       recordLoadAttempt(pluginId)
-      const definition = await runResilient(() => this.loader.load(plugin), {
+      const definition = await runResilient((signal) => this.loader.load(plugin, signal), {
+        signal: this.bootController.signal,
+        waitUntilActive: this.pageNavigation?.wait,
         timeoutMs: LOAD_RESILIENCE.timeoutMs,
         maxRetries: LOAD_RESILIENCE.maxRetries,
         retryable: true,
@@ -5241,6 +5689,10 @@ export class PluginManager {
           if (attempt > 1) recordLoadRetry(pluginId)
         },
       })
+      if (this.activationWithdrawn(pluginId)) {
+        await activationBracket?.finish()
+        return
+      }
       recordLoadSuccess(pluginId, Date.now())
       if (plugin.manifest.type === "wasm") {
         // The WASM host tags each guest log line with its own load token; the
@@ -5275,7 +5727,7 @@ export class PluginManager {
         meta?.appliedMigrationVersion
       )
       if (plugin.manifest.dexie) {
-        if (meta && meta.appliedMigrationVersion === undefined) {
+        if (!this.mirroredCatalog && meta && meta.appliedMigrationVersion === undefined) {
           const previous = await getPlugin(pluginId)
           if (previous?.lastActivatedVersion) {
             await baselinePluginMigrationVersion(
@@ -5378,7 +5830,7 @@ export class PluginManager {
       // otherwise wedge this plugin's lifecycle queue and any dependent
       // lazy activation forever.
       let hooks: PluginHooks | undefined
-      if (typeof definition.activate === "function") {
+      if (typeof definition.activate === "function" && !this.activationWithdrawn(pluginId)) {
         const execution = pluginExecutionContext(pluginId)
         const activate = async () => definition.activate!(context)
         const activation = this.getPluginDisposableScope(pluginId).trackPendingWork(
@@ -5393,6 +5845,7 @@ export class PluginManager {
           )) || undefined
       }
       await activationBracket?.finish()
+      if (this.activationWithdrawn(pluginId)) return
 
       // Register hooks + semantic interceptors (ADR-0189).
       //
@@ -5460,6 +5913,7 @@ export class PluginManager {
       })
     } catch (error) {
       await activationBracket?.finish()
+      if (this.bootCancelled && error === this.bootController.signal.reason) return
       if (this.runtimeServicesEnabled()) {
         this.serviceRegistry.removeProvider(pluginId, activationGeneration)
       }
@@ -5505,6 +5959,7 @@ export class PluginManager {
     // Dedupe concurrent enables of the same plugin onto one in-flight promise.
     // An operation that holds providers does not join: the other attempt is
     // refused by that very hold. It queues on the lifecycle lock instead.
+    if (this.activationWithdrawn(pluginId)) return
     const inflight = this.enableInFlight.get(pluginId)
     if (inflight && !options.reservations?.length) return inflight
     // W6.4: the enable also serializes against disable/unload/uninstall.
@@ -5517,12 +5972,21 @@ export class PluginManager {
     // stayed `running` at the failing phase for the UI to read. A `finally` on
     // the inner try would fire BEFORE the rethrow and invert that ordering.
     const run = this.withLifecycleLock(pluginId, async () => {
+      const start =
+        usePluginStore.getState().plugins[pluginId]?.status === "enabled"
+          ? undefined
+          : globalThis.performance?.now()
       try {
+        if (this.activationWithdrawn(pluginId)) return
         this.waitingForLoad.delete(pluginId)
         return await this.enablePluginInner(pluginId, reason, options)
       } catch (error) {
         failPluginActivationProgress(pluginId, error)
         throw error
+      } finally {
+        if (this.activationWithdrawn(pluginId)) cancelPluginActivationProgress(pluginId, "unload")
+        if (start !== undefined)
+          measureRange(`plugin:activate:${pluginId}`, start, performance.now())
       }
     })
     this.enableInFlight.set(pluginId, run)
@@ -5531,6 +5995,7 @@ export class PluginManager {
     } finally {
       if (this.enableInFlight.get(pluginId) === run) this.enableInFlight.delete(pluginId)
     }
+    if (this.activationWithdrawn(pluginId)) return
     if (this.runtimeServicesEnabled()) {
       await this.notifyServiceConsumers(pluginId, { reservations: options.reservations })
     }
@@ -5763,17 +6228,21 @@ export class PluginManager {
       // while this plugin was loading. The provider-side reservation sees our
       // activating state, so one side deterministically wins without a
       // multi-plugin lock.
+      if (this.activationWithdrawn(pluginId)) return
       this.assertDependencyProvidersAccepting(plugin, options)
 
-      await store.enablePlugin(pluginId, { viaManager: false })
+      await store.enablePlugin(pluginId, { viaManager: false, prepareOnly: true })
 
       // Phase 5/7 — contributions.
+      if (this.activationWithdrawn(pluginId)) return
       advancePluginActivationProgress(pluginId, "contributions")
       await this.registerPluginContributions(pluginId)
-      if (plugin.manifest.services?.length) {
+      if (this.activationWithdrawn(pluginId)) return
+      if (plugin.manifest.services?.length || plugin.manifest.integrations?.length) {
         const { reconcilePluginExternalServiceConnections } =
           await import("@/lib/external-services/lifecycle")
         await reconcilePluginExternalServiceConnections(pluginId, plugin.manifest)
+        if (this.activationWithdrawn(pluginId)) return
       }
 
       // Phase 6/7 — hooks.
@@ -5783,12 +6252,12 @@ export class PluginManager {
       // plugin reports enable failure rather than silently half-enabling.
       await this.hooksManager.dispatchOnEnable(pluginId)
 
-      if (this.runtimeServicesEnabled()) {
-        await this.publishPluginServices(plugin)
-      }
-
       // Phase 7/7 — commit.
-      advancePluginActivationProgress(pluginId, "commit")
+      if (!(await this.commitPluginActivation(plugin, "enable"))) return
+      if (plugin.manifest.skills?.length) {
+        await this.attachPluginSkillsToCharacters(pluginId, plugin.manifest.skills)
+      }
+      await this.releaseRuntimeWork(pluginId)
       // Clear any stale resilience breakers from a prior lifecycle so the
       // freshly-enabled plugin starts with closed circuits.
       resetPluginBreakers(pluginId)
@@ -5796,9 +6265,7 @@ export class PluginManager {
       this.emitLifecycleEvent(SystemEvents.PLUGIN_ENABLED, pluginId)
       // Start the idle sweep if this plugin opted in and the sweep isn't running
       // yet (covers plugins enabled after initialize()). Idempotent.
-      if (plugin.manifest.idleSuspend === true) {
-        this.startIdleSweep()
-      }
+      if (this.allowsIdleSuspension(plugin.manifest)) this.startIdleSweep()
       this.recordPluginVerification(pluginId, {
         status: "enabled",
         action: "enable",
@@ -5817,7 +6284,7 @@ export class PluginManager {
       // never registered. Without this, a failed activation leaks skill /
       // tool / preset / character-attachment state into the next enable.
       try {
-        await this.unregisterPluginContributions(pluginId)
+        await this.unregisterPluginContributions(pluginId, "rollback")
         const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
         await suspendPluginExternalServices(pluginId)
       } catch (rollbackError) {
@@ -5908,7 +6375,9 @@ export class PluginManager {
    * Only disable does this: activation re-registers contributions and must not
    * drop a durable queue, and uninstall deletes the plugin's jobs outright.
    */
-  private async cancelIntegrationJobsOnDisable(pluginId: string): Promise<void> {
+  private async disablePluginIntegrations(pluginId: string): Promise<void> {
+    const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
+    await suspendPluginExternalServices(pluginId)
     try {
       const { cancelIntegrationActionJobsByPlugin } = await import("@/lib/db/integrations")
       await cancelIntegrationActionJobsByPlugin(pluginId)
@@ -5917,10 +6386,105 @@ export class PluginManager {
     }
   }
 
+  private hasPluginSchedules(plugin: Plugin): boolean {
+    const { id, scheduledTasks, capabilities } = plugin.manifest
+    return (
+      scheduledTasks !== undefined ||
+      !!capabilities?.includes("scheduler") ||
+      !!scheduledTaskRegistrationId(id) ||
+      hasDetachedPluginSchedules(id)
+    )
+  }
+
+  private async hasSavedPluginSchedules(pluginId: string): Promise<boolean> {
+    if (typeof indexedDB === "undefined") return false
+    // A package can drop scheduling while this account is closed. Share the
+    // indexed read across activations, never across database epochs.
+    if (!this.savedScheduleOwners?.scope.isActive()) {
+      const scope = captureDatabaseScope()
+      const ids = import("@/lib/scheduler/scheduler-db").then(async ({ schedulerDb }) => {
+        const db = schedulerDb.pinned(scope.databaseName, scope.databaseEpoch)
+        const owners = new Set<string>()
+        for (const task of await db.getTasksByType("plugin")) {
+          const id = task.payload?.pluginId
+          if (
+            typeof id === "string" &&
+            (!task.createdBy ||
+              (task.createdBy.kind === "plugin" && task.createdBy.pluginId === id))
+          )
+            owners.add(id)
+        }
+        return owners
+      })
+      this.savedScheduleOwners = { scope, ids }
+    }
+    const snapshot = this.savedScheduleOwners
+    try {
+      const owners = await snapshot.ids
+      snapshot.scope.assertActive()
+      return owners.has(pluginId)
+    } catch (error) {
+      if (this.savedScheduleOwners === snapshot) this.savedScheduleOwners = undefined
+      throw error
+    }
+  }
+
+  private detachRuntimeWork(plugin: Plugin): void {
+    detachPluginRuntimeWork(
+      plugin.manifest.id,
+      captureDatabaseScope(),
+      this.hasPluginSchedules(plugin),
+      skillAttachments(
+        plugin.status === "enabled" || plugin.status === "suspended"
+          ? plugin.manifest.skills
+          : undefined
+      )
+    )
+  }
+
+  private async releaseRuntimeWork(pluginId: string): Promise<void> {
+    if (!hasDetachedPluginSchedules(pluginId)) {
+      releasePluginRuntimeWork(pluginId)
+      return
+    }
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const tasks = releasePluginRuntimeWork(pluginId)
+    if (tasks) await getTaskScheduler().releasePluginTasks(pluginId, tasks)
+  }
+
+  private async retireDetachedContributions(plugin: Plugin): Promise<void> {
+    if (
+      this.hasPluginSchedules(plugin) ||
+      (await this.hasSavedPluginSchedules(plugin.manifest.id))
+    ) {
+      await MODULE_BRIDGE_CAPABILITIES.scheduler.unregister(plugin.manifest.id, undefined)
+    }
+    await this.retireSavedContributions(plugin)
+  }
+
+  private async retireSavedContributions(plugin: Plugin): Promise<void> {
+    const { id: pluginId, skills } = plugin.manifest
+    try {
+      await getTemplateRuntime().service.tombstoneCatalogSource(`plugin:${pluginId}`)
+    } catch (error) {
+      loggers.manager.warn(
+        `[plugin:${pluginId}] failed to persist template source tombstones during teardown:`,
+        error
+      )
+    }
+    if (skills?.length) await this.detachPluginSkillsFromCharacters(skills)
+    try {
+      const { deletePluginSkillUsageByPlugin } = await import("@/lib/db/plugin-skill-usage")
+      await deletePluginSkillUsageByPlugin(pluginId)
+    } catch (err) {
+      loggers.manager.warn(`[plugin:${pluginId}] failed to purge skill usage rows:`, err)
+    }
+  }
+
   async disablePlugin(
     pluginId: string,
     reason: string = "manual",
-    options: PluginGraphOperationOptions = {}
+    options: RuntimeStopOptions = {}
   ): Promise<void> {
     try {
       await this.withLifecycleLock(pluginId, () =>
@@ -5934,7 +6498,7 @@ export class PluginManager {
   private async disablePluginInner(
     pluginId: string,
     reason: string = "manual",
-    options: PluginGraphOperationOptions = {}
+    options: RuntimeStopOptions = {}
   ): Promise<void> {
     // A terminal op queued behind a failed or superseded enable leaves an
     // entry `running` forever otherwise. `withLifecycleLock` serializes these
@@ -5950,20 +6514,55 @@ export class PluginManager {
     if (plugin.status === "suspended") {
       const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
       if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
-      const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
-      await suspendPluginExternalServices(pluginId)
-      await this.cancelIntegrationJobsOnDisable(pluginId)
+      if (options.temporary) this.detachRuntimeWork(plugin)
       await this.releasePersistentProcesses(plugin.manifest)
+      if (!options.temporary) {
+        await this.disablePluginIntegrations(pluginId)
+        await this.retireDetachedContributions(plugin)
+        await this.releaseRuntimeWork(pluginId)
+      }
       store.setPluginStatus?.(pluginId, "disabled")
       await this.syncBackendStatus(pluginId, "disabled")
-      await this.setActualState(pluginId, "inactive", { dirty: undefined, lastError: undefined })
+      await this.setActualState(pluginId, "inactive", {
+        dirty: undefined,
+        lastError: undefined,
+        ...(!options.temporary && { suspendedSchedules: undefined }),
+      })
       this.releaseActivationLease(pluginId)
       return
     }
 
     if (plugin.status !== "enabled") {
-      if ((await this.getPluginLifecycleState(pluginId)).actual === "waiting") {
+      const lifecycle = await this.getPluginLifecycleState(pluginId)
+      if (options.temporary && lifecycle.actual === "waiting") return
+      if (lifecycle.actual === "dirty" && lifecycle.dirty?.scheduleCleanup) {
+        if (!(await this.recoverPluginRuntimeInner(pluginId))) {
+          throw new PluginDirtyRuntimeError(pluginId)
+        }
+        store.setPluginStatus?.(pluginId, "disabled")
+      }
+      if (
+        !options.temporary &&
+        (isPluginRuntimeDetached(pluginId) ||
+          plugin.status === "installed" ||
+          plugin.status === "loaded" ||
+          lifecycle.actual === "waiting")
+      ) {
+        const blockedBy = await this.getRuntimeBlockingDependentIds(pluginId, options)
+        if (blockedBy.length > 0) throw new PluginDependencyInUseError(pluginId, blockedBy)
+        await this.disablePluginIntegrations(pluginId)
+        await this.retireDetachedContributions(plugin)
+        await this.releaseRuntimeWork(pluginId)
+        if (lifecycle.suspendedSchedules) {
+          await this.updatePluginLifecycleState(pluginId, { suspendedSchedules: undefined })
+        }
+      }
+      if (lifecycle.actual === "waiting" || lifecycle.actual === "error") {
         await this.setActualState(pluginId, "inactive", { lastError: undefined })
+        if (plugin.status === "error") {
+          store.setPluginError(pluginId, null)
+          store.setPluginStatus?.(pluginId, "disabled")
+        }
       }
       return
     }
@@ -5982,6 +6581,7 @@ export class PluginManager {
 
       try {
         await this.setActualState(pluginId, "stopping")
+        if (options.temporary) this.detachRuntimeWork(plugin)
         // Notify the plugin it is about to be disabled BEFORE we tear anything
         // down, so its handler can still flush state through its live APIs. A
         // throw must not abort the teardown — log it and continue (the plugin
@@ -5999,11 +6599,11 @@ export class PluginManager {
           )
         }
 
-        // Unregister contributions after runtime deactivation.
-        await this.unregisterPluginContributions(pluginId)
-        const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
-        await suspendPluginExternalServices(pluginId)
-        await this.cancelIntegrationJobsOnDisable(pluginId)
+        const scheduleFailure = await this.unregisterPluginContributions(
+          pluginId,
+          options.temporary ? "detach" : "disable"
+        )
+        if (!options.temporary) await this.disablePluginIntegrations(pluginId)
 
         // Drop plugin-provided i18n bundles so the merged messages object no
         // longer surfaces `plugin.<id>.*` keys after disable.
@@ -6024,6 +6624,8 @@ export class PluginManager {
         // from a clean (closed) state rather than inheriting a tripped breaker.
         resetPluginBreakers(pluginId)
         await this.syncBackendStatus(pluginId, "disabled")
+        if (scheduleFailure) throw scheduleFailure.error
+        if (!options.temporary) await this.releaseRuntimeWork(pluginId)
         this.emitLifecycleEvent(SystemEvents.PLUGIN_DISABLED, pluginId)
         this.recordPluginVerification(pluginId, {
           status: "disabled",
@@ -6076,7 +6678,7 @@ export class PluginManager {
     }
   }
 
-  async unloadPlugin(pluginId: string, options: PluginGraphOperationOptions = {}): Promise<void> {
+  async unloadPlugin(pluginId: string, options: RuntimeStopOptions = {}): Promise<void> {
     // A terminal op queued behind a failed or superseded enable leaves an
     // entry `running` forever otherwise. `withLifecycleLock` serializes these
     // against enable, so this never races a live advance.
@@ -6090,7 +6692,7 @@ export class PluginManager {
 
   private async unloadPluginInner(
     pluginId: string,
-    options: PluginGraphOperationOptions = {}
+    options: RuntimeStopOptions = {}
   ): Promise<void> {
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
@@ -6116,10 +6718,14 @@ export class PluginManager {
           // Inner variant — we already hold this plugin's lifecycle lock (W6.4).
           await this.disablePluginInner(pluginId, "unload", options)
         } else {
+          if (options.temporary) this.detachRuntimeWork(plugin)
           await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).finally(() =>
             this.releasePersistentProcesses(plugin.manifest)
           )
-          await this.unregisterPluginContributions(pluginId)
+          await this.unregisterPluginContributions(
+            pluginId,
+            options.temporary ? "detach" : "retire"
+          )
         }
 
         // A loaded provider reserved its services without ever running
@@ -6163,6 +6769,7 @@ export class PluginManager {
           successful: true,
         })
         await this.settleStoppedRuntime(pluginId, "Unload cleanup was not confirmed")
+        if (!options.temporary) await this.releaseRuntimeWork(pluginId)
       } catch (error) {
         const lifecycle = await this.getPluginLifecycleState(pluginId)
         if (store.plugins[pluginId]?.status === "enabled" && lifecycle.actual === "active") {
@@ -6173,7 +6780,10 @@ export class PluginManager {
         }
         const message = error instanceof Error ? error.message : String(error)
         await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).catch(() => undefined)
-        await this.unregisterPluginContributions(pluginId).catch(() => undefined)
+        await this.unregisterPluginContributions(
+          pluginId,
+          options.temporary ? "detach" : "retire"
+        ).catch(() => undefined)
         this.contexts.delete(pluginId)
         this.unregisterPluginHooks(pluginId)
         store.setPluginError(pluginId, message)
@@ -6265,6 +6875,8 @@ export class PluginManager {
         if (["loaded", "enabled", "disabled"].includes(plugin.status)) {
           // Inner variant — we already hold this plugin's lifecycle lock (W6.4).
           await this.unloadPluginInner(pluginId)
+        } else {
+          await this.retireDetachedContributions(plugin)
         }
 
         // Before its files go: a process may run from them.
@@ -6342,6 +6954,7 @@ export class PluginManager {
         writeFrontendTrust(pluginId, false)
         await forgetPermissionDecisions(pluginId)
         getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
+        this.firstCommands.delete(pluginId)
         this.registeredSlashCommandsByPlugin.delete(pluginId)
         this.activationCompletions.delete(pluginId)
         forgetPythonReadiness(pluginId)
@@ -6352,6 +6965,7 @@ export class PluginManager {
           successful: true,
         })
         await this.settleStoppedRuntime(pluginId, "Uninstall cleanup was not confirmed")
+        await this.releaseRuntimeWork(pluginId)
       } catch (error) {
         const lifecycle = await this.getPluginLifecycleState(pluginId)
         if (store.plugins[pluginId]?.status === "enabled" && lifecycle.actual === "active") {
@@ -6457,6 +7071,7 @@ export class PluginManager {
    * Never throws — a misbehaving handler must not fail the load.
    */
   private async fireInstallOrUpdateHooks(pluginId: string, currentVersion: string): Promise<void> {
+    if (this.mirroredCatalog) return
     try {
       const row = await getPlugin(pluginId)
       if (!row) return
@@ -6526,13 +7141,14 @@ export class PluginManager {
       if (this.runtimeServicesEnabled()) {
         await this.quiesceServiceConsumers(pluginId)
       }
+      this.detachRuntimeWork(plugin)
       // Fire while hooks are still registered, before any teardown.
       await this.safeDispatchLifecycleHook(pluginId, "onSuspend")
       // Deactivate plugin runtime BEFORE unregistering host contributions
       // (matching `disablePluginInner`) so deactivate() still sees its context
       // and disposers run cleanly before registry teardown.
       await this.deactivatePluginRuntime(pluginId, { unloadModule: true })
-      await this.unregisterPluginContributions(pluginId)
+      const scheduleFailure = await this.unregisterPluginContributions(pluginId, "suspend")
       if (this.runtimeServicesEnabled()) {
         this.serviceRegistry.removeProvider(
           pluginId,
@@ -6544,6 +7160,8 @@ export class PluginManager {
       store.setPluginStatus?.(pluginId, "suspended")
       // The backend ledger has no "suspended" state — treat it as inactive.
       await this.syncBackendStatus(pluginId, "disabled")
+      await this.settleStoppedRuntime(pluginId, "Suspend cleanup was not confirmed")
+      if (scheduleFailure) throw scheduleFailure.error
       this.recordPluginVerification(pluginId, {
         status: "suspended",
         action: "suspend",
@@ -6551,10 +7169,6 @@ export class PluginManager {
         successful: true,
         metadata: { reason },
       })
-      // Same verdict as disable: a disposer or runtime that did not confirm
-      // its teardown leaves the plugin dirty, and `loadPluginInner` refuses
-      // to resume it over resources that may still be live.
-      await this.settleStoppedRuntime(pluginId, "Suspend cleanup was not confirmed")
       loggers.manager.debug(`[plugin:${pluginId}] suspended (${reason})`)
     } catch (error) {
       store.setPluginError(pluginId, String(error))
@@ -6576,6 +7190,7 @@ export class PluginManager {
     // loading the module. Under the lock the second call sees `enabled` and
     // no-ops.
     await this.withLifecycleLock(pluginId, () => this.resumePluginInner(pluginId, reason))
+    if (this.activationWithdrawn(pluginId)) return
     if (this.runtimeServicesEnabled()) {
       await this.notifyServiceConsumers(pluginId)
     }
@@ -6589,14 +7204,14 @@ export class PluginManager {
     }
     const lifecycle = await this.lifecycleState.read(pluginId)
     if (lifecycle.intent === "disabled") return
+    const start = globalThis.performance?.now()
     try {
       await this.loadPluginInner(pluginId)
-      if ((await this.lifecycleState.read(pluginId)).actual === "waiting") return
+      const { actual } = await this.lifecycleState.read(pluginId)
+      if (actual === "waiting" || this.activationWithdrawn(pluginId)) return
       await this.registerPluginContributions(pluginId)
-      if (this.runtimeServicesEnabled()) {
-        await this.publishPluginServices(plugin)
-      }
-      store.setPluginStatus?.(pluginId, "enabled")
+      if (!(await this.commitPluginActivation(plugin, "resume"))) return
+      await this.releaseRuntimeWork(pluginId)
       await this.syncBackendStatus(pluginId, "enabled")
       await this.safeDispatchLifecycleHook(pluginId, "onResume")
       this.recordPluginVerification(pluginId, {
@@ -6608,15 +7223,51 @@ export class PluginManager {
       })
       loggers.manager.debug(`[plugin:${pluginId}] resumed (${reason})`)
     } catch (error) {
-      try {
-        await this.unregisterPluginContributions(pluginId)
-      } catch {
-        /* idempotent rollback */
+      if (this.activationSchedules.has(pluginId)) {
+        if (this.runtimeServicesEnabled()) {
+          this.serviceRegistry.removeProvider(
+            pluginId,
+            this.activationLeases.get(pluginId)?.generation
+          )
+        }
+        await this.cleanupFailedActivation(pluginId, error)
+        store.setPluginStatus?.(pluginId, "error")
+      } else {
+        await this.unregisterPluginContributions(pluginId, "rollback").catch((cleanupError) => {
+          loggers.manager.warn(`[plugin:${pluginId}] resume rollback failed`, cleanupError)
+        })
       }
       store.setPluginError(pluginId, String(error))
+      this.recordPluginVerification(pluginId, {
+        status: "error",
+        action: "resume",
+        stage: "activation",
+        successful: false,
+        diagnostics: [
+          {
+            code: "plugin.resume.failed",
+            severity: "error",
+            message: error instanceof Error ? error.message : String(error),
+          },
+        ],
+        metadata: { reason },
+      })
       loggers.manager.error(`[plugin:${pluginId}] resume failed (${reason})`, error)
       throw error
+    } finally {
+      if (start !== undefined) measureRange(`plugin:resume:${pluginId}`, start, performance.now())
     }
+  }
+
+  private allowsIdleSuspension(manifest: PluginManifest): boolean {
+    return (
+      manifest.idleSuspend === true &&
+      !this.parseActivationSpec(manifest).startup &&
+      !manifest.scheduledTasks?.length &&
+      !manifest.connectors?.length &&
+      !manifest.capabilities?.includes("scheduler") &&
+      !manifest.capabilities?.includes("connectors")
+    )
   }
 
   /**
@@ -6630,7 +7281,7 @@ export class PluginManager {
     const suspended: string[] = []
     for (const plugin of Object.values(store.plugins)) {
       if (plugin.status !== "enabled") continue
-      if (plugin.manifest.idleSuspend !== true) continue
+      if (!this.allowsIdleSuspension(plugin.manifest)) continue
       const id = plugin.manifest.id
       // A suspended plugin has no panel, and its process would have no face.
       if (hasLivePersistentProcess(id)) continue
@@ -6661,8 +7312,8 @@ export class PluginManager {
    */
   startIdleSweep(): void {
     if (this.idleSweepTimer) return
-    const anyOptIn = Object.values(usePluginStore.getState().plugins).some(
-      (p) => p.manifest.idleSuspend === true
+    const anyOptIn = Object.values(usePluginStore.getState().plugins).some((plugin) =>
+      this.allowsIdleSuspension(plugin.manifest)
     )
     if (!anyOptIn || typeof setInterval !== "function") return
     this.idleSweepTimer = setInterval(() => {
@@ -6699,7 +7350,7 @@ export class PluginManager {
   }
 
   /** Release the manager only after its lifecycle queues and plugin leases are empty. */
-  dispose(): void {
+  dispose(): Promise<void> {
     const outstanding = new Set([
       ...this.activationLeases.keys(),
       ...this.lifecycleQueues.keys(),
@@ -6710,7 +7361,9 @@ export class PluginManager {
         `plugins still own runtime resources: ${[...outstanding].join(", ")}`
       )
     }
-    this.stopIdleSweep()
+    this.cancelBoot()
+    this.slashCatalog?.dispose()
+    this.slashCatalog = undefined
     this.hostServicesStop?.()
     this.hostServicesStop = undefined
     for (const registration of this.hostServiceRegistrations.values()) registration.dispose()
@@ -6728,11 +7381,9 @@ export class PluginManager {
     this.userOverridesUnsubscribe = null
     this.securityPostureUnsubscribe?.()
     this.securityPostureUnsubscribe = null
-    stopPluginApiSpanBridge()
-    void stopPluginTelemetry()
-    void stopPluginAuditLogPersistence()
     this.initialized = false
     this.disposed = true
+    return retirePluginObservers()
   }
 
   /**
@@ -7235,6 +7886,13 @@ export class PluginManager {
     }
   }
 
+  private commandActivationEvents(events: readonly PluginActivationEvent[]): string[] {
+    return events
+      .filter((event) => typeof event === "string" && event.startsWith("onCommand:"))
+      .map((event) => event.slice("onCommand:".length))
+      .filter(Boolean)
+  }
+
   private parseActivationSpec(manifest: PluginManifest): ParsedActivationSpec {
     const cached = this.activationSpecCache.get(manifest)
     if (cached) return cached
@@ -7247,10 +7905,7 @@ export class PluginManager {
       manifest.activateOnStartup || rawEvents.includes("startup") || rawEvents.includes("onStartup")
     )
 
-    const commandEvents = rawEvents
-      .filter((event) => event.startsWith("onCommand:"))
-      .map((event) => event.slice("onCommand:".length))
-      .filter(Boolean)
+    const commandEvents = this.commandActivationEvents(rawEvents)
 
     const toolEvents = rawEvents
       .filter((event) => event.startsWith("onTool:") || event.startsWith("onAgentTool:"))
@@ -7360,13 +8015,17 @@ export class PluginManager {
    * A VS Code extension the user enabled still starts only when its activation
    * events say so, as in VS Code: at launch for `startup`, otherwise on the
    * event (`lib/plugin/vscode-shim/activation-triggers.ts` fires the ones the
-   * editor and the workspace produce). Other plugins the user enabled start at
-   * launch, and so do extensions installed before their events were planned
-   * that way (no `vscodeExtension.activationPlanned`).
+   * editor and the workspace produce). View-only contributions also wait
+   * for their surface. Other explicit enables restore at launch.
    */
   private startsOnItsEvents(manifest: PluginManifest): boolean {
+    if (manifest.type === "vscode-extension")
+      return manifest.vscodeExtension?.activationPlanned === true
+    const events = manifest.activationEvents
     return (
-      manifest.type === "vscode-extension" && manifest.vscodeExtension?.activationPlanned === true
+      !manifest.activateOnStartup &&
+      !!events?.length &&
+      events.every((event) => event.startsWith("onView:"))
     )
   }
 
@@ -7447,7 +8106,15 @@ export class PluginManager {
 
     if (event.startsWith("onCommand:")) {
       const command = event.slice("onCommand:".length)
-      return spec.commandEvents.some((pattern) => this.matchesActivation(pattern, command))
+      const matches = (name: string) =>
+        spec.commandEvents.some((pattern) => this.matchesActivation(pattern, name))
+      if (matches(command)) return true
+      return (
+        manifest.commands?.some((def) => {
+          const names = commandNames(def.id, manifestSlashCommands(manifest.id, def))
+          return names.includes(command) && names.some(matches)
+        }) ?? false
+      )
     }
 
     if (event.startsWith("onTool:")) {
@@ -7524,6 +8191,7 @@ export class PluginManager {
     options?: { initiatorPluginId?: string; targetPluginId?: string; hostCommandContext?: object }
   ): Promise<void> {
     const store = usePluginStore.getState()
+    if (this.disposed || this.bootCancelled) return
     const initiator = options?.initiatorPluginId
       ? store.plugins[options.initiatorPluginId]
       : undefined
@@ -7558,14 +8226,8 @@ export class PluginManager {
       }
       if (event.startsWith("onCommand:")) {
         const commandId = event.slice("onCommand:".length)
-        return plugin.manifest.commands?.some(
-          (command) =>
-            commandId === `${id}.${command.id}` ||
-            commandId === command.id ||
-            command.aliases?.some((alias) => {
-              const token = alias.trim().toLowerCase()
-              return commandId === token || commandId === `${id}.${command.id}#alias:${token}`
-            })
+        return plugin.manifest.commands?.some((command) =>
+          commandNames(command.id, manifestSlashCommands(id, command)).includes(commandId)
         )
       }
       return plugin.status === "suspended"
@@ -7593,6 +8255,7 @@ export class PluginManager {
 
     const activateCandidate = async (plugin: Plugin) => {
       const pluginId = plugin.manifest.id
+      if (this.activationWithdrawn(pluginId)) return
       // ADR-0260: a held plugin must never reach the breaker or error surfaces.
       if (!this.startupVerdict(plugin).admitted) return
       if (this.isAutomaticActivationBlocked(plugin, pluginsById, intents)) return
@@ -7623,7 +8286,6 @@ export class PluginManager {
         return
       }
 
-      const activationStart = typeof performance !== "undefined" ? performance.now() : 0
       let complete!: () => void
       const completion = new Promise<void>((resolve) => {
         complete = resolve
@@ -7676,9 +8338,6 @@ export class PluginManager {
         )
         loggers.manager.warn(`[plugin:${pluginId}] activation failed for event "${event}":`, error)
       } finally {
-        if (typeof performance !== "undefined") {
-          measureRange(`plugin:activate:${pluginId}`, activationStart, performance.now())
-        }
         if (this.activationCompletions.get(pluginId) === completion)
           this.activationCompletions.delete(pluginId)
         complete()
@@ -7985,6 +8644,22 @@ export class PluginManager {
     }
   }
 
+  private async dispatchManifestCommand(
+    pluginId: string,
+    command: string,
+    args: string[],
+    context?: PluginCommandContext
+  ) {
+    const start = this.firstCommands.has(pluginId) ? undefined : globalThis.performance?.now()
+    this.firstCommands.add(pluginId)
+    try {
+      return await this.hooksManager.dispatchOnCommand(command, args, context, pluginId)
+    } finally {
+      if (start !== undefined)
+        measureRange(`plugin:first-command:${pluginId}`, start, performance.now())
+    }
+  }
+
   private toRuntimePluginCommand(
     pluginId: string,
     manifestCommand: PluginManifestCommandDef
@@ -7999,7 +8674,7 @@ export class PluginManager {
         // Palette invocation has no chat session to answer into, so a
         // structured result's `message` has nowhere to go here; the slash path
         // below is the surface that renders it.
-        await this.hooksManager.dispatchOnCommand(manifestCommand.id, [])
+        await this.dispatchManifestCommand(pluginId, manifestCommand.id, [])
       },
     }
   }
@@ -8009,10 +8684,6 @@ export class PluginManager {
     manifestCommand: PluginManifestCommandDef,
     namespacedId: string
   ): Promise<void> {
-    // The slash-command registry keys by full id (pluginId.commandId in our
-    // scheme); aliases are registered as separate ids that share a handler.
-    // We only track the canonical id in `registeredSlashCommandsByPlugin` —
-    // aliases hang off it via the alias suffix below.
     const commandName = manifestCommand.id.toLowerCase()
     const registrationList = this.registeredSlashCommandsByPlugin.get(pluginId) || []
 
@@ -8026,14 +8697,6 @@ export class PluginManager {
         this.registeredSlashCommandsByPlugin.set(pluginId, registrationList)
         return
       }
-
-      const requestedAliases = Array.from(
-        new Set(
-          (manifestCommand.aliases || [])
-            .map((alias) => alias.trim().toLowerCase())
-            .filter((alias) => alias.length > 0 && alias !== commandName)
-        )
-      )
 
       const handler = async (args: string, ctx?: SlashCommandContext) => {
         // Refresh the idle-suspend clock on command invocation (mirrors the
@@ -8056,7 +8719,7 @@ export class PluginManager {
           ...(ctx?.quickAction ? { quickAction: ctx.quickAction } : {}),
         }
         const dispatch = () =>
-          this.hooksManager.dispatchOnCommand(manifestCommand.id, argv, invocation)
+          this.dispatchManifestCommand(pluginId, manifestCommand.id, argv, invocation)
         const execution = hostCommandExecution(ctx) ?? pluginExecutionContext(pluginId)
         const result = execution
           ? await withHostCommandExecution(invocation, execution, dispatch)
@@ -8071,46 +8734,15 @@ export class PluginManager {
         }
       }
 
-      registerSlashCommand({
-        id: namespacedId,
-        name: manifestCommand.name,
-        description: manifestCommand.description || manifestCommand.name,
-        ...(manifestCommand.descriptionKey
-          ? { descriptionKey: manifestCommand.descriptionKey }
-          : {}),
-        source: "plugin",
-        pluginId,
-        handler,
-      })
-      registrationList.push(namespacedId)
-
-      for (const alias of requestedAliases) {
-        const aliasId = `${namespacedId}#alias:${alias}`
-        if (getSlashCommand(aliasId)) {
+      for (const command of manifestSlashCommands(pluginId, manifestCommand)) {
+        if (command.id !== namespacedId && getSlashCommand(command.id)) {
           loggers.manager.warn(
-            `[plugin:${pluginId}] slash alias conflict "${alias}" - keeping existing registration`
+            `[plugin:${pluginId}] slash alias conflict "${command.name}" - keeping existing registration`
           )
           continue
         }
-        registerSlashCommand({
-          id: aliasId,
-          // The `name` is the token the user types (see
-          // `lib/slash-commands/plugin-commands.ts:slashCommandToken`), so it
-          // must be the bare alias. It previously read
-          // `"<Name> (alias: <alias>)"`, which contains spaces and therefore
-          // fell back to the `…#alias:<alias>` id — an untypeable string. The
-          // alias feature was dead as shipped. The id keeps the `#alias:`
-          // suffix purely for registry bookkeeping (dedup + unregister).
-          name: alias,
-          description: manifestCommand.description || manifestCommand.name,
-          ...(manifestCommand.descriptionKey
-            ? { descriptionKey: manifestCommand.descriptionKey }
-            : {}),
-          source: "plugin",
-          pluginId,
-          handler,
-        })
-        registrationList.push(aliasId)
+        registerSlashCommand({ ...command, handler })
+        registrationList.push(command.id)
       }
 
       this.registeredSlashCommandsByPlugin.set(pluginId, registrationList)
@@ -8255,8 +8887,23 @@ export class PluginManager {
     // awaited loop. Field-gated; per-descriptor try/catch keeps one bad
     // bridge from blocking the rest (each bridge also isolates per-entry
     // failures internally). This is the wiring these bridges always lacked.
+    if (
+      !this.activationSchedules.has(pluginId) &&
+      (this.hasPluginSchedules(plugin) || (await this.hasSavedPluginSchedules(pluginId)))
+    ) {
+      this.beginScheduleActivation(pluginId)
+    }
+    const scheduleActivation = this.activationSchedules.get(pluginId)
+    scheduleActivation?.scope.assertActive()
     const moduleBridgeCtx = {
       pluginId,
+      scheduleActivation: scheduleActivation?.plan,
+      onScheduleCreated: (id: string) => this.recordCreatedSchedule(pluginId, id),
+      onSchedulesSuspended: (paused: SuspendedSchedules) =>
+        this.recordSuspendedSchedules(pluginId, paused),
+      suspendedSchedules: plugin.manifest.scheduledTasks?.length
+        ? (await this.getPluginLifecycleState(pluginId)).suspendedSchedules
+        : undefined,
       manifest: plugin.manifest,
       installRoot: plugin.path ?? "",
       importer: async (entry: string) =>
@@ -8299,10 +8946,14 @@ export class PluginManager {
       const descriptor = MODULE_BRIDGE_CAPABILITIES[cap]
       const entries = plugin.manifest[descriptor.manifestField] as
         ReadonlyArray<unknown> | undefined
-      if (!entries?.length || (descriptor.needsScreen && !pluginHostHasScreen())) continue
+      const reconcileSchedules = cap === "scheduler" && !!scheduleActivation
+      if (!entries?.length && !reconcileSchedules) continue
+      if (descriptor.needsScreen && !pluginHostHasScreen()) continue
       try {
+        if (reconcileSchedules) scheduleActivation?.scope.assertActive()
         await descriptor.register(moduleBridgeCtx)
       } catch (err) {
+        if (cap === "scheduler") throw err
         loggers.manager.warn(`[plugin:${pluginId}] failed to register ${cap} bridge:`, err)
       }
     }
@@ -8457,6 +9108,10 @@ export class PluginManager {
     // sidecar dispatch paths pick them up, and the disable-side
     // `plugin.tools` cleanup loop unregisters them for free.
     if (plugin.manifest.cliTools?.length) {
+      const scope = this.getPluginDisposableScope(pluginId)
+      const owner = capturePluginRuntimeOwner()
+      scope.track(owner.dispose, "cli.owner")
+      const activationSignal = AbortSignal.any([scope.signal, owner.signal])
       const requiresBinaries = plugin.manifest.requires?.binaries ?? []
       // NOTE: `manifest.author.publicKey` is deliberately NOT forwarded — see
       // the LSP registration above. Same self-assertion flaw, same fix: the
@@ -8482,21 +9137,13 @@ export class PluginManager {
               requiresBinaries,
               invocationId: context.invocationId,
               signal: context.signal,
+              activationSignal,
             })
           },
         }
         this.registry.registerTool(pluginId, cliTool)
         store.registerPluginTool(pluginId, cliTool)
       }
-    }
-
-    // Skills carry an additional post-enable hook: attach skill ids
-    // to opted-in characters' `pluginSkillIds`. The map's
-    // `registerEntry` only handles the registry write; this hook
-    // mirrors the disable-side `detachPluginSkillsFromCharacters`
-    // call. Idempotent on duplicate enables.
-    if (plugin.manifest.skills?.length) {
-      await this.attachPluginSkillsToCharacters(pluginId, plugin.manifest.skills)
     }
   }
 
@@ -8508,23 +9155,14 @@ export class PluginManager {
    */
   private async attachPluginSkillsToCharacters(
     pluginId: string,
-    skills: ReadonlyArray<
-      import("@cognia/plugin-contract/types/plugin/plugin-skill").PluginSkillDef
-    >
+    skills: readonly PluginSkillDef[]
   ): Promise<void> {
     const { resolveCharacterById, updateCharacter } = await import("@/lib/db/characters")
-    // Build a per-character bag of skill ids to add. Done in two passes so
-    // a character mentioned by N skills incurs only one update.
-    const toAdd = new Map<string, string[]>()
-    for (const def of skills) {
-      const targets = def.attachToCharacterIds ?? []
-      for (const characterId of targets) {
-        const bag = toAdd.get(characterId) ?? []
-        bag.push(def.id)
-        toAdd.set(characterId, bag)
-      }
-    }
-    for (const [characterId, skillIds] of toAdd) {
+    // Replaying an old declaration would undo a user's manual removal.
+    const previous = detachedSkillAttachments(pluginId)
+    for (const [characterId, skillIds] of skillAttachments(skills)) {
+      for (const id of previous?.get(characterId) ?? []) skillIds.delete(id)
+      if (!skillIds.size) continue
       try {
         const row = await resolveCharacterById(characterId)
         if (!row) {
@@ -8534,8 +9172,10 @@ export class PluginManager {
           continue
         }
         const existing = new Set(row.pluginSkillIds ?? [])
+        const before = existing.size
         for (const id of skillIds) existing.add(id)
-        await updateCharacter(characterId, { pluginSkillIds: [...existing] })
+        if (existing.size !== before)
+          await updateCharacter(characterId, { pluginSkillIds: [...existing] })
       } catch (err) {
         loggers.manager.warn(
           `[plugin:${pluginId}] failed to attach skill(s) to character ${characterId}:`,
@@ -8592,7 +9232,10 @@ export class PluginManager {
     return this.loader.importEntry(entry, pluginId, plugin.path)
   }
 
-  private async unregisterPluginContributions(pluginId: string): Promise<void> {
+  private async unregisterPluginContributions(
+    pluginId: string,
+    reason: "rollback" | "disable" | "retire" | "suspend" | "detach" = "retire"
+  ): Promise<{ error: unknown } | undefined> {
     if (!this.ownsCurrentGeneration(pluginId)) {
       loggers.manager.warn(
         `[plugin:${pluginId}] ignored stale-generation cleanup from ${this.managerId}`
@@ -8602,9 +9245,29 @@ export class PluginManager {
     const store = usePluginStore.getState()
     const plugin = store.plugins[pluginId]
 
+    const activationTasks = this.activationSchedules.get(pluginId)
+    this.activationSchedules.delete(pluginId)
+    if (reason === "detach") {
+      unregisterScheduledTaskDefsByPlugin(pluginId)
+    } else if (
+      (activationTasks || (plugin && this.hasPluginSchedules(plugin))) &&
+      !this.disposableScopes.get(pluginId)?.signal.aborted
+    ) {
+      this.trackScheduleCleanup(
+        pluginId,
+        reason === "rollback"
+          ? (activationTasks?.plan ?? [])
+          : reason === "suspend"
+            ? "suspend"
+            : "all",
+        activationTasks?.scope
+      )
+    }
+    let scheduleFailure: { error: unknown } | undefined
     const scope = this.disposableScopes.get(pluginId)
     if (scope) {
       const report = await scope.dispose()
+      scheduleFailure = report.failures.find((failure) => failure.label === "scheduler.rows")
       if (!scope.hasUnresolvedResources()) {
         this.disposableScopes.delete(pluginId)
       }
@@ -8660,15 +9323,8 @@ export class PluginManager {
         )
       }
     }
+    if (reason === "disable" || reason === "retire") await this.retireSavedContributions(plugin)
     const templateRuntime = getTemplateRuntime()
-    try {
-      await templateRuntime.service.tombstoneCatalogSource(`plugin:${pluginId}`)
-    } catch (error) {
-      loggers.manager.warn(
-        `[plugin:${pluginId}] failed to persist template source tombstones during teardown:`,
-        error
-      )
-    }
     clearTemplatesForPluginContext(pluginId, templateRuntime.catalog)
     // Drop the `manifest.styles` sheet injected by registerPluginContributions.
     // Unconditional: cheaper than reading the manifest back, and a disabled
@@ -8691,7 +9347,7 @@ export class PluginManager {
     // `clearMessagePartRenderersForPlugin`, so this is behaviour-identical),
     // plus the 6 bridges whose disable cleanup was never wired before.
     for (const cap of MODULE_BRIDGE_CAPABILITY_KEYS) {
-      await MODULE_BRIDGE_CAPABILITIES[cap].unregister(pluginId)
+      if (cap !== "scheduler") await MODULE_BRIDGE_CAPABILITIES[cap].unregister(pluginId)
     }
     // The service catalog is host-owned and must disappear with the plugin;
     // provider-native persistent connections are suspended separately.
@@ -8848,12 +9504,6 @@ export class PluginManager {
         loggers.manager.warn(`[plugin:${pluginId}] LSP unregister failed:`, err)
       }
     }
-    // Remove this plugin's skill ids from every character's
-    // `pluginSkillIds` before the overlay is dropped so a re-enable
-    // re-attaches cleanly.
-    if (plugin.manifest.skills?.length) {
-      await this.detachPluginSkillsFromCharacters(plugin.manifest.skills)
-    }
     // Skill bulk-drop happens after the per-character detach hook so
     // a re-enable starts from a fully clean slate (PR-D ordering).
     unregisterSkillsByPlugin(pluginId)
@@ -8869,14 +9519,6 @@ export class PluginManager {
       })
     } catch (err) {
       loggers.manager.warn(`[plugin:${pluginId}] capability-audit refresh failed:`, err)
-    }
-    // Bulk-drop telemetry rows for this plugin's skills so usage counters
-    // don't outlive the plugin.
-    try {
-      const { deletePluginSkillUsageByPlugin } = await import("@/lib/db/plugin-skill-usage")
-      await deletePluginSkillUsageByPlugin(pluginId)
-    } catch (err) {
-      loggers.manager.warn(`[plugin:${pluginId}] failed to purge skill usage rows:`, err)
     }
     // External-agent presets get dropped via the
     // OVERLAY_REGISTRY_CAPABILITIES loop above (PR-D).
@@ -8976,12 +9618,14 @@ export class PluginManager {
     }
 
     this.registry.unregisterAll(pluginId)
+    if (reason === "disable" || reason === "suspend") return scheduleFailure
+    if (scheduleFailure) throw scheduleFailure.error
   }
 
   private async cleanupFailedActivation(pluginId: string, cause: unknown): Promise<void> {
     let cleanupError: unknown
     try {
-      await this.unregisterPluginContributions(pluginId)
+      await this.unregisterPluginContributions(pluginId, "rollback")
     } catch (error) {
       cleanupError = error
     }
@@ -9657,7 +10301,12 @@ export class PluginManager {
    * by {@link settlePluginManagerBoot} when the account is torn down mid-boot.
    */
   cancelBoot(): void {
-    this.bootCancelled = true
+    this.pageNavigation?.signal.removeEventListener("abort", this.retireDocument)
+    this.initialized = false
+    this.bootController.abort()
+    this.stopIdleSweep()
+    this.stopMirror?.()
+    this.stopMirror = undefined
   }
 
   getPluginPointGovernanceMode(): PluginPointGovernanceMode {

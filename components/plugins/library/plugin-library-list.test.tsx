@@ -3,6 +3,7 @@
  */
 
 import { render, screen, fireEvent } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { PluginRow } from "@/lib/db/plugin-types"
 
 jest.mock("next-intl", () => ({
@@ -48,6 +49,7 @@ jest.mock("../dialogs/plugin-category-sheet", () => ({
 }))
 
 import { usePluginsStore } from "@/stores/plugins"
+import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { PluginLibraryList } from "./plugin-library-list"
 
 function makePlugin(id: string): PluginRow {
@@ -119,6 +121,29 @@ describe("PluginLibraryList", () => {
     expect(screen.getByTestId("plugin-library-row-a")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-library-row-b")).toBeInTheDocument()
     expect(screen.getByTestId("plugin-library-row-c")).toBeInTheDocument()
+  })
+
+  it("can turn off an automatic plugin from a row waiting for a service", async () => {
+    const user = userEvent.setup()
+    const waiting: PluginRow = {
+      ...makePlugin("Alpha"),
+      source: "builtin",
+      status: "discovered",
+      enabled: false,
+      manifest: { id: "Alpha", runtimeCompatibility: { browser: { availability: "supported" } } },
+      lifecycle: { intent: "auto", actual: "waiting", revision: 2, updatedAt: 1 },
+    }
+    mockState.filtered = [waiting]
+    mockState.all = [waiting]
+    mockState.totals = { ...mockState.totals, total: 1, enabled: 1 }
+    render(<PluginLibraryList />)
+    const item = screen.getByRole("listitem")
+    expect(item).toHaveTextContent("waiting")
+    expect(item).not.toHaveClass("opacity-70")
+    await user.click(screen.getByRole("button", { name: "actionsMenuAria:Alpha" }))
+    await user.click(await screen.findByRole("menuitem", { name: "disable" }))
+    expect(setPluginEnabledForHost).toHaveBeenCalledTimes(1)
+    expect(setPluginEnabledForHost).toHaveBeenCalledWith("Alpha", false, "manual")
   })
 
   it("delegates to PluginPanelGrid when listViewMode is card", () => {
@@ -204,6 +229,22 @@ describe("head bar and selection by layout", () => {
     mockBreakpoint = "tablet"
     render(<PluginLibraryList />)
     expect(screen.getByTestId("categories-trigger")).toBeInTheDocument()
+  })
+
+  it("tablet: keeps one Categories trigger when filters hide every installed plugin", () => {
+    mockBreakpoint = "tablet"
+    mockState.all = mockState.filtered
+    mockState.filtered = []
+    usePluginsStore.getState().setLibrarySubFilter("updates")
+    const { rerender } = render(<PluginLibraryList />)
+    expect(screen.getAllByTestId("categories-trigger")).toHaveLength(1)
+    expect(screen.queryByTestId("plugin-library-select-all")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "clearFilters" }))
+    expect(usePluginsStore.getState().librarySubFilter).toBe("all")
+    mockState.filtered = mockState.all
+    rerender(<PluginLibraryList />)
+    expect(screen.getAllByTestId("categories-trigger")).toHaveLength(1)
+    expect(screen.getByTestId("plugin-library-select-all")).toBeInTheDocument()
   })
 
   it("phone: no checkboxes until Select, a count and Categories in their place", () => {

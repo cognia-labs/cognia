@@ -28,11 +28,14 @@
 
 import type { AgentReadResult } from "@/lib/native/agent-config"
 import type { WorkspaceFileWritePrecondition } from "@/lib/files/workspace-fs"
+import { isRecord } from "@/lib/utils/guards"
 import { sha256String } from "@/lib/utils/hash"
 import type { PiPackageSource } from "./types"
 
 /** The only key this module ever reads out of Pi's settings file. */
 const PACKAGES_KEY = "packages"
+const FILTER_KEYS = ["extensions", "skills", "prompts", "themes"] as const
+const PACKAGE_FIELDS = new Set(["source", "autoload", ...FILTER_KEYS])
 
 /** Pi's project settings file, relative to the project directory. */
 const PROJECT_SETTINGS = ".pi/settings.json"
@@ -102,6 +105,20 @@ const EMPTY_READ: PiPackagesRead = {
   warnings: [],
 }
 
+function isFilter(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === "string")
+}
+
+function isPackageSource(entry: unknown): entry is PiPackageSource {
+  return (
+    typeof entry === "string" ||
+    (isRecord(entry) &&
+      typeof entry.source === "string" &&
+      (entry.autoload === undefined || typeof entry.autoload === "boolean") &&
+      FILTER_KEYS.every((key) => entry[key] === undefined || isFilter(entry[key])))
+  )
+}
+
 /**
  * Pull `packages` out of an already-parsed settings object, validating each
  * entry against Pi's `PackageSource` shape. Pure — this is the allowlist.
@@ -111,10 +128,8 @@ export function extractPiPackages(parsed: unknown): {
   warnings: string[]
 } {
   const warnings: string[] = []
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { packages: [], warnings }
-  }
-  const raw = (parsed as Record<string, unknown>)[PACKAGES_KEY]
+  if (!isRecord(parsed)) return { packages: [], warnings }
+  const raw = parsed[PACKAGES_KEY]
   if (raw === undefined) return { packages: [], warnings }
   if (!Array.isArray(raw)) {
     warnings.push("`packages` is not an array — ignoring it.")
@@ -127,26 +142,14 @@ export function extractPiPackages(parsed: unknown): {
       packages.push(entry)
       continue
     }
-    if (
-      entry &&
-      typeof entry === "object" &&
-      typeof (entry as { source?: unknown }).source === "string"
-    ) {
-      // Copy only the six fields Pi declares. An unknown field is preserved
-      // nowhere, so a round-trip cannot resurrect something Pi stopped
-      // supporting — but it is reported so the user is not surprised.
-      const source = entry as Record<string, unknown>
-      const known: PiPackageSource = { source: source.source as string }
-      if (typeof source.autoload === "boolean") known.autoload = source.autoload
-      for (const key of ["extensions", "skills", "prompts", "themes"] as const) {
-        const value = source[key]
-        if (Array.isArray(value) && value.every((v) => typeof v === "string")) {
-          known[key] = value as string[]
-        }
+    if (isRecord(entry) && typeof entry.source === "string") {
+      const known: PiPackageSource = { source: entry.source }
+      if (typeof entry.autoload === "boolean") known.autoload = entry.autoload
+      for (const key of FILTER_KEYS) {
+        const value = entry[key]
+        if (isFilter(value)) known[key] = value
       }
-      const extra = Object.keys(source).filter(
-        (k) => !["source", "autoload", "extensions", "skills", "prompts", "themes"].includes(k)
-      )
+      const extra = Object.keys(entry).filter((key) => !PACKAGE_FIELDS.has(key))
       if (extra.length > 0) {
         warnings.push(`Entry "${known.source}" has fields Pi does not define: ${extra.join(", ")}.`)
       }
@@ -219,19 +222,24 @@ export interface WritePiPackagesResult {
 /** The new `packages` list for the one just read. Throws to write nothing. */
 export type PiPackagesChange = (packages: readonly PiPackageSource[]) => readonly PiPackageSource[]
 
-function unparseableError(path: string): Error {
+function unparseableError(path: string, reason = "could not be parsed"): Error {
   return new Error(
-    `${path} exists but could not be parsed — refusing to overwrite it. ` +
+    `${path} exists but ${reason} — refusing to overwrite it. ` +
       "Fix the file by hand, then retry."
   )
 }
 
-function withPackages(parsed: unknown, change: PiPackagesChange): Record<string, unknown> {
-  const base =
-    parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  return { ...base, [PACKAGES_KEY]: [...change(extractPiPackages(base).packages)] }
+function withPackages(
+  path: string,
+  parsed: unknown,
+  change: PiPackagesChange
+): Record<string, unknown> {
+  if (!isRecord(parsed)) throw unparseableError(path, "is not a settings object")
+  const packages = parsed[PACKAGES_KEY]
+  if (packages !== undefined && (!Array.isArray(packages) || !packages.every(isPackageSource))) {
+    throw unparseableError(path, "has an invalid packages list")
+  }
+  return { ...parsed, [PACKAGES_KEY]: change(packages ?? []) }
 }
 
 /**
@@ -246,7 +254,7 @@ export async function updateUserPiPackages(
   const resolved = deps ?? (await defaultDeps())
   const current = await resolved.readAgentConfig("pi")
   if (isUnparseable(current)) throw unparseableError("Pi's settings.json")
-  const next = withPackages(current.parsed, change)
+  const next = withPackages("Pi's settings.json", current.exists ? current.parsed : {}, change)
   return current.exists
     ? resolved.writeAgentConfig("pi", next, current.raw)
     : resolved.writeAgentConfig("pi", next, undefined, { expectAbsent: true })
@@ -263,7 +271,7 @@ export async function updateProjectPiPackages(
 ): Promise<WritePiPackagesResult> {
   const resolved = deps ?? (await defaultDeps())
   const path = projectSettingsPath(cwd)
-  let parsed: unknown = null
+  let parsed: unknown = {}
   let precondition: WorkspaceFileWritePrecondition = { expectAbsent: true }
   if (await resolved.exists(path)) {
     const text = await resolved.readTextFile(path)
@@ -274,7 +282,7 @@ export async function updateProjectPiPackages(
     }
     precondition = { expectedSha256: await sha256String(text) }
   }
-  const next = withPackages(parsed, change)
+  const next = withPackages(path, parsed, change)
   await resolved.writeProjectSettings(cwd, `${JSON.stringify(next, null, 2)}\n`, precondition)
   return { path }
 }

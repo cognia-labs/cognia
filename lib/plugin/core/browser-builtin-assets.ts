@@ -19,6 +19,23 @@
  */
 import type { BrowserBuiltinAsset } from "./browser-builtin-registry"
 
+const BUILTIN_ROOT = "/_cognia/builtin-plugins/"
+const aliases: { icons?: string[]; files?: Record<string, string> } =
+  process.env.NEXT_PUBLIC_PLATFORM === "mobile"
+    ? JSON.parse(process.env.NEXT_PUBLIC_BUILTIN_RESOURCE_ALIASES ?? "{}")
+    : {}
+
+export function stagedBuiltinAssetUrl(url: string): string {
+  if (!url.startsWith(BUILTIN_ROOT)) return url
+  const key = url.slice(BUILTIN_ROOT.length)
+  const shared = aliases.files?.[key]
+  if (shared) return BUILTIN_ROOT + shared
+  const icon = /^([^/]+)\/resources\/assets\/icon\.png$/.exec(key)
+  if (icon && aliases.icons?.includes(icon[1]))
+    return `/_cognia/plugin-icons/${icon[1]}/assets/icon.png`
+  return url
+}
+
 function bytesToHex(bytes: ArrayBuffer): string {
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
@@ -28,7 +45,7 @@ export async function fetchAndVerifyBrowserBuiltinAsset(
   fetcher: typeof fetch = fetch,
   subtle: Pick<SubtleCrypto, "digest"> | undefined = globalThis.crypto?.subtle
 ): Promise<string> {
-  const response = await fetcher(asset.url)
+  const response = await fetcher(stagedBuiltinAssetUrl(asset.url))
   if (!response.ok) {
     throw new Error(
       `Failed to fetch browser builtin plugin asset: ${response.status} ${response.statusText}`

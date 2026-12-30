@@ -14,6 +14,36 @@ import {
 afterEach(() => __resetWebviewsForTesting())
 
 describe("PluginWebviewHost", () => {
+  it("merges separate frame patches and restores peers and a newly mounted frame", () => {
+    const mount = () => render(<PluginWebviewHost fullId="p:dash" srcDoc="x" />)
+    const first = mount(),
+      second = mount()
+    const a = first.container.querySelector("iframe")!.contentWindow!
+    const b = second.container.querySelector("iframe")!.contentWindow!
+    const postA = jest.spyOn(a, "postMessage")
+    const postB = jest.spyOn(b, "postMessage")
+    const patch = (source: Window, state: object) =>
+      window.dispatchEvent(
+        new MessageEvent("message", { source, data: { __cogniaWebview: "patch-state", state } })
+      )
+    patch(a, { handle: "id" })
+    patch(b, { badge: 1 })
+    const state = { handle: "id", badge: 1 }
+    expect(getWebviewState("p:dash")).toEqual(state)
+    for (const post of [postA, postB])
+      expect(post).toHaveBeenCalledWith({ __cogniaWebview: "restore-state", state }, "*")
+    first.unmount()
+    const third = mount()
+    const frame = third.container.querySelector("iframe")!
+    const postC = jest.spyOn(frame.contentWindow!, "postMessage")
+    fireEvent.load(frame)
+    expect(postC).toHaveBeenCalledWith({ __cogniaWebview: "restore-state", state }, "*")
+    postA.mockClear()
+    patch(b, { handle: null })
+    expect(postA).not.toHaveBeenCalled()
+    expect(getWebviewState("p:dash")).toEqual({ badge: 1, handle: null })
+  })
+
   it("renders a sandboxed iframe WITHOUT allow-same-origin", () => {
     const { container } = render(
       <PluginWebviewHost fullId="p:dash" srcDoc="<h1>Hi</h1>" title="Dash" />

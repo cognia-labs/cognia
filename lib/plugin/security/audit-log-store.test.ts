@@ -307,6 +307,20 @@ describe("persistence through the guard", () => {
     expect(guard.getAuditLog()).toHaveLength(3)
   })
 
+  it("persists pending audit rows in the pre-lock write phase, before cipher revocation", async () => {
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    const guard = createPermissionGuard()
+    startPluginAuditLogPersistence(guard)
+    guard.registerPlugin("before-lock", ["clipboard:read"])
+    guard.check("before-lock", "clipboard:read")
+    await flushPendingAccountWrites()
+    expect(appendPluginAuditRows).toHaveBeenCalledWith([
+      expect.objectContaining({ pluginId: "before-lock", allowed: true }),
+    ])
+    await stopPluginAuditLogPersistence()
+    expect(flushPendingAccountWrites()).toBeUndefined()
+  })
+
   it("never retries a stopped runtime's entries into the log of the next one", async () => {
     const guard = createPermissionGuard()
     startPluginAuditLogPersistence(guard)

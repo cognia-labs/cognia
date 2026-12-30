@@ -3,6 +3,7 @@ jest.mock("next-intl", () => {
   const messages = {
     plugins: { auth: jest.requireActual("@/i18n/messages/en/plugins/auth.json") },
     settings: {
+      sandbox: jest.requireActual("@/i18n/messages/en/settings/sandbox.json"),
       externalServices: jest.requireActual("@/i18n/messages/en/settings/externalServices.json"),
     },
   }
@@ -32,8 +33,21 @@ import { NextIntlClientProvider } from "next-intl"
 import auth from "@/i18n/messages/en/plugins/auth.json"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { PluginRuntimeSupportSection } from "./plugin-runtime-support-section"
+let mockProfile = "tauri"
+let mockGateway = "tauri"
+const mockAvailability = jest.fn()
+const mockRefresh = jest.fn()
 jest.mock("@/hooks/plugins/use-external-service-runtime-profile", () => ({
-  useExternalServiceRuntimeProfile: () => ({ local: "tauri", gateway: "tauri" }),
+  useExternalServiceRuntimeProfile: () => ({ local: mockProfile, gateway: mockGateway }),
+}))
+jest.mock("@/lib/plugin/character-pack/platform-availability", () => ({
+  currentRuntimeProfile: () => mockProfile,
+}))
+jest.mock("@/hooks/sandbox/use-sandbox-runtime-availability", () => ({
+  useSandboxRuntimeAvailability: () => mockAvailability(),
+}))
+jest.mock("@/lib/ai/code-mode/sandbox-status", () => ({
+  refreshCodeSandboxStatus: () => mockRefresh(),
 }))
 it("lists every declared provider and method, including dormant device-code on desktop", async () => {
   render(
@@ -54,4 +68,33 @@ it("lists every declared provider and method, including dormant device-code on d
   expect(screen.getAllByRole("listitem")).toHaveLength(3)
   expect(screen.getByText(/Device code.*Not available yet.*Unavailable/)).toBeVisible()
   expect(screen.getByText("Use another sign-in method")).toBeVisible()
+})
+
+describe("sandboxed tools readiness", () => {
+  const manifest = { id: "cognia-sandboxed-tools" } as PluginManifest
+
+  it.each<[string, string, RegExp]>([
+    ["browser", "browser", /plain browser/i],
+    ["browser", "tauri", /paired Host/i],
+    ["mobile", "tauri", /unavailable on mobile/i],
+  ])("explains the limits of a %s client with a %s gateway", (profile, gateway, reason) => {
+    mockProfile = profile
+    mockGateway = gateway
+    render(<PluginRuntimeSupportSection manifest={manifest} />)
+    expect(screen.getByRole("status")).toHaveTextContent(reason)
+    expect(mockAvailability).not.toHaveBeenCalled()
+  })
+
+  it("shows active probe results and offers an explicit retry on a local Host", async () => {
+    mockProfile = mockGateway = "tauri"
+    mockAvailability.mockReturnValue({ os: { available: false, reason: "probe-failed" } })
+    const view = render(<PluginRuntimeSupportSection manifest={manifest} />)
+    expect(screen.getByRole("status")).toHaveTextContent(/check failed/i)
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }))
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+
+    mockAvailability.mockReturnValue({ os: { available: true, backend: "linux-bwrap" } })
+    view.rerender(<PluginRuntimeSupportSection manifest={manifest} />)
+    expect(screen.getByRole("status")).toHaveTextContent(/verified.*linux-bwrap/i)
+  })
 })

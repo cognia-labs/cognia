@@ -46,6 +46,7 @@ export interface ConfirmBinarySpawnInput {
   relPath: string
   /** Policy reason that triggered the prompt. */
   reason?: string
+  signal?: AbortSignal
 }
 
 interface BinaryConsentDeps {
@@ -54,26 +55,32 @@ interface BinaryConsentDeps {
     permission: PluginPermission
     reason?: string
     binary: { path: string; relPath: string }
+    signal?: AbortSignal
   }) => Promise<BinaryConsentOutcome>
   hashBinary: (binaryPath: string) => Promise<string | null>
-  recordApproval: (input: {
-    pluginId: string
-    binaryPath: string
-    sha256: string
-  }) => Promise<unknown>
+  recordApproval: (
+    input: {
+      pluginId: string
+      binaryPath: string
+      sha256: string
+    },
+    signal?: AbortSignal
+  ) => Promise<unknown>
 }
 
 const defaultDeps = (): BinaryConsentDeps => ({
-  prompt: async (input) => {
+  prompt: async ({ signal, ...input }) => {
     const { getPluginConsentBroker } = await import("./consent-broker")
-    return getPluginConsentBroker().requestBinary(input)
+    const broker = getPluginConsentBroker()
+    return signal ? broker.requestBinary(input, { signal }) : broker.requestBinary(input)
   },
   hashBinary: async (binaryPath) => {
     const { hashBinaryFile } = await import("./binary-hash")
     return hashBinaryFile(binaryPath)
   },
-  recordApproval: async (input) => {
+  recordApproval: async (input, signal) => {
     const { recordBinaryApproval } = await import("@/lib/db/approved-binaries")
+    signal?.throwIfAborted()
     return recordBinaryApproval(input)
   },
 })
@@ -107,7 +114,9 @@ export async function confirmBinarySpawn(
     permission: input.permission,
     reason: input.reason,
     binary: { path: input.binaryPath, relPath: input.relPath },
+    signal: input.signal,
   })
+  if (input.signal?.aborted) return { granted: false, remember: false }
 
   // Session-scoped answers stop here — this is the branch that keeps a
   // one-off "yes" from silently becoming a permanent one.
@@ -116,15 +125,20 @@ export async function confirmBinarySpawn(
   }
 
   const sha256 = await deps.hashBinary(input.binaryPath)
+  if (input.signal?.aborted) return { granted: false, remember: false }
   if (!sha256) return { granted: true, remember: false }
 
   try {
-    await deps.recordApproval({
-      pluginId: input.pluginId,
-      binaryPath: input.binaryPath,
-      sha256,
-    })
+    await deps.recordApproval(
+      {
+        pluginId: input.pluginId,
+        binaryPath: input.binaryPath,
+        sha256,
+      },
+      input.signal
+    )
   } catch {
+    if (input.signal?.aborted) return { granted: false, remember: false }
     // A failed write must not block the spawn the user just approved; the
     // grant simply stays session-scoped and they will be asked again.
     return { granted: true, remember: false }

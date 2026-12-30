@@ -31,6 +31,7 @@
 // drawer before a single tab was visible. A summary line keeps the signal (the
 // count and its severity colour) and gives the space back.
 
+import { isPluginSwitchOn } from "@/lib/plugin/core/lifecycle-state"
 import { useId, useState } from "react"
 import Link from "next/link"
 import { useTranslations } from "next-intl"
@@ -94,7 +95,7 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
   const enablePlugin = usePluginEnableAction()
   // Turning OFF an incompatible plugin stays possible: it is always safe and
   // is how a user clears a stale "enabled" left from another host.
-  const enableBlocked = !plugin.enabled && gate.blocked
+  const enableBlocked = !isPluginSwitchOn(plugin) && gate.blocked
   const openConfigure = usePluginsStore((s) => s.openConfigure)
   const openPermissionReview = usePluginsStore((s) => s.openPermissionReview)
   const setDeleteTarget = usePluginsStore((s) => s.setDeleteTarget)
@@ -267,16 +268,19 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
         >
           <Switch
             id={switchId}
-            checked={plugin.enabled}
+            checked={isPluginSwitchOn(plugin)}
             disabled={enableBlocked}
             onCheckedChange={(next) => void enablePlugin(plugin, next)}
             aria-describedby={enableBlocked ? `plugin-enable-blocked-${plugin.id}` : undefined}
             data-testid="plugin-detail-enable-toggle"
           />
           <span
-            className={cn("truncate", plugin.enabled ? "font-medium" : "text-muted-foreground")}
+            className={cn(
+              "truncate",
+              isPluginSwitchOn(plugin) ? "font-medium" : "text-muted-foreground"
+            )}
           >
-            {plugin.enabled ? t("enabledLabel") : t("disabledLabel")}
+            {isPluginSwitchOn(plugin) ? t("enabledLabel") : t("disabledLabel")}
           </span>
         </label>
 
@@ -313,7 +317,7 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
             onOpen={() => undefined}
             onConfigure={openConfigure}
             onReviewPermissions={openPermissionReview}
-            onToggleEnabled={(row) => void enablePlugin(row, !row.enabled)}
+            onToggleEnabled={(row) => void enablePlugin(row, !isPluginSwitchOn(row))}
             onUninstall={(row) => setDeleteTarget({ pluginId: row.id, name: displayName })}
             onRollback={setRollbackTarget}
             triggerClassName="size-7 shrink-0 pointer-coarse:size-10"

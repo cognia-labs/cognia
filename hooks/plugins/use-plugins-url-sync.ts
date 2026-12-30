@@ -25,7 +25,7 @@
  * it, so this stays a no-op for ordinary navigation inside the page.
  */
 
-import { useEffect } from "react"
+import { useEffect, useEffectEvent, useRef } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -102,137 +102,85 @@ export interface UsePluginsUrlSyncOptions {
   isSectionAllowed?: (section: PluginNavSection) => boolean
 }
 
-function withParams(
-  pathname: string,
-  current: URLSearchParams,
-  edit: (next: URLSearchParams) => void
-): string {
-  const next = new URLSearchParams(current.toString())
-  edit(next)
-  const query = next.toString()
-  return query ? `${pathname}?${query}` : pathname
-}
-
-export function usePluginsUrlSync(options: UsePluginsUrlSyncOptions = {}): void {
-  const { isSectionAllowed } = options
+export function usePluginsUrlSync({ isSectionAllowed }: UsePluginsUrlSyncOptions = {}): void {
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname() ?? "/plugins"
   const developerMode = useDeveloperMode()
   const tPage = useTranslations("plugins")
+  const query = searchParams?.toString() ?? ""
+  const tab = searchParams?.get("tab")
+  const legacy = tab && Object.hasOwn(PLUGINS_TAB_REDIRECT, tab) ? PLUGINS_TAB_REDIRECT[tab] : null
+  const requested = legacy?.section ?? (searchParams?.get("section") as PluginNavSection | null)
+  const section =
+    requested && VALID_SECTIONS.has(requested) && (isSectionAllowed?.(requested) ?? true)
+      ? requested
+      : null
+  const devtoolsDisabled = requested === "devtools" && !developerMode
 
-  const setActiveSection = usePluginsStore((s) => s.setActiveSection)
-  const setLibrarySubFilter = usePluginsStore((s) => s.setLibrarySubFilter)
-  const setGovernanceView = usePluginsStore((s) => s.setGovernanceView)
-  const setDevtoolsView = usePluginsStore((s) => s.setDevtoolsView)
-  const setDetailSubTab = usePluginsStore((s) => s.setDetailSubTab)
-  const openDetail = usePluginsStore((s) => s.openDetail)
+  // The workspace outlives each layout. Its selection survives leaving the page.
+  useEffect(() => () => usePluginsStore.getState().setDetailOpen(false), [])
 
-  const tabParam = searchParams?.get("tab") ?? null
-  const sectionParam = searchParams?.get("section") ?? null
-  const subParam = searchParams?.get("sub") ?? null
-  const govParam = searchParams?.get("gov") ?? null
-  const devParam = searchParams?.get("dev") ?? null
-  const subtabParam = searchParams?.get("subtab") ?? null
-  const pluginParam = searchParams?.get("plugin")?.trim() || null
+  const cleanupUrl = useRef<string | null>(null)
+  const replace = useEffectEvent((path: string, params: URLSearchParams) => {
+    const next = params.toString()
+    const href = next ? `${path}?${next}` : path
+    router.replace(href, { scroll: false })
+    return href
+  })
 
-  // Legacy `?tab=` → canonical params, then strip `tab`. The effect below
-  // picks up the rewritten URL.
-  useEffect(() => {
-    if (!tabParam) return
-    const mapped = PLUGINS_TAB_REDIRECT[tabParam]
-    if (!mapped) return
-    const current = new URLSearchParams(searchParams?.toString() ?? "")
-    router.replace(
-      withParams(pathname, current, (next) => {
-        next.delete("tab")
-        next.set("section", mapped.section)
-        if (mapped.sub) next.set("sub", mapped.sub)
-        if (mapped.gov) next.set("gov", mapped.gov)
-        if (mapped.subtab) next.set("subtab", mapped.subtab)
-      }),
-      { scroll: false }
-    )
-    // Keyed on the param alone: the rewrite changes `searchParams`, and
-    // re-running on that would be a no-op anyway once `tab` is gone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabParam])
+  const notifyDevtoolsDisabled = useEffectEvent(() => {
+    toast.message(tPage("devtoolsDisabled.title"), {
+      description: tPage("devtoolsDisabled.description"),
+      action: {
+        label: tPage("devtoolsDisabled.openSettings"),
+        onClick: () => router.push("/settings?section=plugins"),
+      },
+    })
+  })
 
   useEffect(() => {
-    const current = new URLSearchParams(searchParams?.toString() ?? "")
+    const cleaned = cleanupUrl.current
+    cleanupUrl.current = null
+    if (cleaned === (query ? `${pathname}?${query}` : pathname)) return
 
-    if (sectionParam === "devtools" && !developerMode) {
-      setActiveSection("library")
-      router.replace(
-        withParams(pathname, current, (next) => next.set("section", "library")),
-        { scroll: false }
-      )
-      toast.message(tPage("devtoolsDisabled.title"), {
-        description: tPage("devtoolsDisabled.description"),
-        action: {
-          label: tPage("devtoolsDisabled.openSettings"),
-          onClick: () => router.push("/settings?section=plugins"),
-        },
-      })
-      return
+    const params = new URLSearchParams(query)
+    if (legacy) {
+      params.delete("tab")
+      params.set("section", legacy.section)
+      if (legacy.sub) params.set("sub", legacy.sub)
+      if (legacy.gov) params.set("gov", legacy.gov)
+      if (legacy.subtab) params.set("subtab", legacy.subtab)
     }
-
-    // A plugin link always lands on the Library, which is where the detail
-    // pane lives; an explicit `?section=` in the same URL is overridden.
-    if (pluginParam) {
-      setActiveSection("library")
-    } else if (
-      sectionParam !== null &&
-      VALID_SECTIONS.has(sectionParam) &&
-      (isSectionAllowed?.(sectionParam as PluginNavSection) ?? true)
-    ) {
-      setActiveSection(sectionParam as PluginNavSection)
-    }
-    if (subParam !== null && VALID_LIBRARY_SUB.has(subParam)) {
-      setLibrarySubFilter(subParam as PluginLibrarySubFilter)
-    }
-    if (govParam !== null && VALID_GOVERNANCE.has(govParam)) {
-      setGovernanceView(govParam as PluginGovernanceView)
-    }
-    if (devParam !== null && VALID_DEVTOOLS.has(devParam)) {
-      setDevtoolsView(devParam as PluginDevtoolsView)
-    }
-    if (subtabParam !== null && VALID_DETAIL_SUBTAB.has(subtabParam)) {
-      setDetailSubTab(subtabParam as PluginDetailSubTab)
-    } else if (pluginParam) {
-      // A bare plugin link opens on the reading-first overview rather than on
-      // whichever section the user last left expanded for another plugin.
-      setDetailSubTab("overview")
+    if (devtoolsDisabled) {
+      params.set("section", "library")
+      notifyDevtoolsDisabled()
     }
 
-    if (pluginParam) {
-      openDetail(pluginParam)
-      router.replace(
-        withParams(pathname, current, (next) => {
-          next.delete("plugin")
-          next.delete("subtab")
-        }),
-        { scroll: false }
-      )
+    const panel = usePluginsStore.getState()
+    const plugin = params.get("plugin")?.trim()
+    const destination = plugin || devtoolsDisabled ? "library" : section
+    if (destination !== "devtools") params.delete("dev")
+    const sub = params.get("sub")
+    const gov = params.get("gov")
+    const dev = params.get("dev")
+    const subtab = params.get("subtab")
+    if (destination) panel.setActiveSection(destination)
+    if (sub && VALID_LIBRARY_SUB.has(sub)) panel.setLibrarySubFilter(sub as PluginLibrarySubFilter)
+    if (gov && VALID_GOVERNANCE.has(gov)) panel.setGovernanceView(gov as PluginGovernanceView)
+    if (dev && VALID_DEVTOOLS.has(dev)) panel.setDevtoolsView(dev as PluginDevtoolsView)
+    if (subtab && VALID_DETAIL_SUBTAB.has(subtab)) {
+      panel.setDetailSubTab(subtab as PluginDetailSubTab)
+    } else if (plugin) {
+      panel.setDetailSubTab("overview")
     }
-  }, [
-    sectionParam,
-    subParam,
-    govParam,
-    devParam,
-    subtabParam,
-    pluginParam,
-    developerMode,
-    isSectionAllowed,
-    pathname,
-    router,
-    searchParams,
-    setActiveSection,
-    setDetailSubTab,
-    setGovernanceView,
-    setDevtoolsView,
-    setLibrarySubFilter,
-    openDetail,
-    tPage,
-  ])
+
+    if (plugin) {
+      panel.openDetail(plugin)
+      params.delete("plugin")
+      params.delete("subtab")
+      if (params.has("section")) params.set("section", "library")
+    }
+    if (legacy || devtoolsDisabled || plugin) cleanupUrl.current = replace(pathname, params)
+  }, [pathname, query, legacy, section, devtoolsDisabled])
 }
