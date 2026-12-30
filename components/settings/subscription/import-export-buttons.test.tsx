@@ -46,7 +46,16 @@ const applyMocks = {
   setActiveAccount: jest.fn(async (..._args: unknown[]) => undefined),
 }
 
+class AccountChanged extends Error {}
+let unlocked = "local_a"
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: { getState: () => ({ unlockedAccountId: unlocked }) },
+}))
 jest.mock("@/lib/subscription/core/transport", () => ({
+  isSubscriptionAccountChanged: (error: unknown) => error instanceof AccountChanged,
+  assertSubscriptionOwner: ({ owner }: { owner: string }) => {
+    if (owner !== unlocked) throw new AccountChanged()
+  },
   getActiveAccount: jest.fn(async () => ({ activeAccountId: null })),
   getProviderPreset: jest.fn(async () => null),
   listAccounts: jest.fn(async () => []),
@@ -84,6 +93,7 @@ beforeAll(() => setDesktop(true))
 afterAll(() => setDesktop(false))
 
 beforeEach(() => {
+  unlocked = "local_a"
   decryptMock.mockReset()
   encryptMock.mockReset()
   buildPackageMock.mockReset()
@@ -179,6 +189,42 @@ describe("ImportExportButtons import flow", () => {
     await waitFor(() => {
       expect(applyMocks.saveAccount).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it("does not import into an account switched to after the preview, and asks for the file again", async () => {
+    decryptMock.mockResolvedValueOnce({
+      manifest: { exportedAt: 0, schemaVersion: 2 },
+      vaults: { anthropic: { schemaVersion: 4, accounts: [{ id: "a1" }], presets: [] } },
+    })
+    render(<ImportExportButtons />)
+    openImportDialog()
+    await selectFile()
+    fireEvent.click(screen.getByText("preview.unlock"))
+    await screen.findByText("preview.apply")
+
+    unlocked = "local_b"
+    fireEvent.click(screen.getByText("preview.apply"))
+    expect(await screen.findByText("importAccountChanged")).toBeInTheDocument()
+    expect(applyMocks.saveAccount).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("import-preview")).not.toBeInTheDocument()
+    expect(screen.getByText("preview.unlock")).toBeEnabled()
+  })
+
+  it("saves no file when the account changes during an export", async () => {
+    encryptMock.mockResolvedValue({})
+    const listAccounts = jest.requireMock("@/lib/subscription/core/transport")
+      .listAccounts as jest.Mock
+    listAccounts.mockImplementationOnce(async () => {
+      unlocked = "local_b"
+      return []
+    })
+    render(<ImportExportButtons />)
+    fireEvent.click(screen.getByText("exportButton"))
+    fireEvent.change(screen.getByLabelText("passphraseField"), { target: { value: "pw" } })
+    fireEvent.change(screen.getByLabelText("passphraseConfirmField"), { target: { value: "pw" } })
+    fireEvent.click(screen.getAllByText("exportButton").at(-1)!)
+    expect(await screen.findByText("exportAccountChanged")).toBeInTheDocument()
+    expect(encryptMock).not.toHaveBeenCalled()
   })
 
   it("surfaces a passphrase error and stays in idle on wrong passphrase", async () => {

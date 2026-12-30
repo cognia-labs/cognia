@@ -29,6 +29,7 @@ import { isTauri } from "@/lib/tauri"
 
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { SubscriptionPassphraseError } from "@/lib/subscription/core/encrypted-package"
+import { isSubscriptionAccountChanged } from "@/lib/subscription/core/transport"
 import {
   getSubscriptionSyncPassphrase,
   hasSubscriptionSyncPassphrase,
@@ -242,6 +243,8 @@ function RestoreDialog({ open, onClose }: { open: boolean; onClose: () => void }
       setMode("idle")
       if (e instanceof SubscriptionPassphraseError) {
         setError(t("passphraseWrong"))
+      } else if (isSubscriptionAccountChanged(e)) {
+        setError(t("restoreAccountChanged"))
       } else {
         setError(t("restoreFailed", { error: e instanceof Error ? e.message : String(e) }))
       }
@@ -257,6 +260,13 @@ function RestoreDialog({ open, onClose }: { open: boolean; onClose: () => void }
       reset()
       onClose()
     } catch (e) {
+      if (isSubscriptionAccountChanged(e)) {
+        // This preview can never be applied again, so ask for a new one.
+        setPreview(null)
+        setMode("idle")
+        setError(t("restoreAccountChanged"))
+        return
+      }
       setMode("preview")
       setError(t("restoreFailed", { error: e instanceof Error ? e.message : String(e) }))
     }

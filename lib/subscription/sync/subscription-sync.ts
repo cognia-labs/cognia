@@ -28,8 +28,10 @@ import {
 } from "@/lib/subscription/core/encrypted-package"
 import {
   applyVaults,
+  captureVaultOwner,
   snapshotVaults,
   snapshotCustomSubscriptionProviders,
+  type VaultOwner,
 } from "@/lib/subscription/core/vault-snapshot"
 import { makeWebDavClient } from "@/lib/webdav/config"
 
@@ -88,6 +90,7 @@ export async function runSubscriptionSyncNow(
   if (!pass) return { ok: false, error: "A sync passphrase is required." }
   // Everything below belongs to the account the upload was started in.
   const scope = captureDatabaseScope()
+  const owner = captureVaultOwner()
 
   // requireEnabled false: the subscription toggle is independent of the
   // data-backup toggle; only the connection fields gate here.
@@ -103,13 +106,13 @@ export async function runSubscriptionSyncNow(
   try {
     scope.assertActive()
     onProgress("building")
-    const vaults = await snapshotVaults()
+    const vaults = await snapshotVaults(owner)
     device = await getDeviceMetadata()
     const body = buildSubscriptionPackage(
       vaults,
       Date.now(),
       device ?? undefined,
-      await snapshotCustomSubscriptionProviders()
+      await snapshotCustomSubscriptionProviders(owner)
     )
     onProgress("encrypting")
     const envelope = await encryptSubscriptionPackage(body, pass)
@@ -261,6 +264,8 @@ export async function maybeAutoUploadSubscription(
 
 export interface SubscriptionRestorePreview {
   body: SubscriptionPackageBody
+  /** The account that opened the preview, and the only one it can be applied to. */
+  owner: VaultOwner
 }
 
 /**
@@ -274,22 +279,23 @@ export async function restoreSubscriptionFromWebDav(
 ): Promise<SubscriptionRestorePreview> {
   if (!passphrase) throw new Error("A sync passphrase is required.")
   const scope = captureDatabaseScope()
+  const owner = captureVaultOwner()
   const made = await makeWebDavClient({ requireEnabled: false })
   if (!made) throw new Error("WebDAV connection is not configured.")
   const { client, config } = made
   const json = await client.getFile(`${config.remoteDir}/${SUBSCRIPTION_LATEST_POINTER}`)
   const envelope = JSON.parse(json) as SubscriptionEncryptedEnvelope
   const body = await decryptSubscriptionPackage(envelope, passphrase)
-  scope.assertActive()
+  owner.assertActive()
   // Decryption proved the passphrase — cache + optionally persist it.
   setSubscriptionSyncPassphrase(passphrase, scope)
   await persistSubscriptionSyncPassphrase(passphrase, scope)
-  return { body }
+  return { body, owner }
 }
 
 /** Commit a previewed restore into the keyring. */
 export async function applySubscriptionRestore(
   preview: SubscriptionRestorePreview
 ): Promise<{ accountCount: number }> {
-  return applyVaults(preview.body.vaults, preview.body.customProviders)
+  return applyVaults(preview.body.vaults, preview.body.customProviders, preview.owner)
 }

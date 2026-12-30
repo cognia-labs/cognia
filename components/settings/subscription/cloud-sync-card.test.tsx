@@ -36,6 +36,11 @@ jest.mock("@/lib/subscription/sync/subscription-sync", () => ({
   applySubscriptionRestore: (...a: unknown[]) => applySubscriptionRestoreMock(...a),
 }))
 
+class AccountChanged extends Error {}
+jest.mock("@/lib/subscription/core/transport", () => ({
+  isSubscriptionAccountChanged: (error: unknown) => error instanceof AccountChanged,
+}))
+
 jest.mock("@/lib/subscription/sync/passphrase-cache", () => ({
   getSubscriptionSyncPassphrase: () => null,
   hasSubscriptionSyncPassphrase: () => false,
@@ -157,6 +162,32 @@ describe("CloudSyncCard", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /^restore$/i }))
     await waitFor(() => expect(applySubscriptionRestoreMock).toHaveBeenCalled())
+  })
+
+  it("drops a preview whose account is no longer the unlocked one", async () => {
+    restoreSubscriptionFromWebDavMock.mockResolvedValue({
+      body: {
+        manifest: {
+          version: "subscription-v1",
+          createdAtIso: "2026-06-07T00:00:00.000Z",
+          providers: [],
+          accountCount: { anthropic: 0, codex: 0, opencode: 0 },
+        },
+        vaults: { opencode: { schemaVersion: 4, accounts: [{ id: "a" }], presets: [] } },
+      },
+    })
+    applySubscriptionRestoreMock.mockRejectedValue(new AccountChanged())
+    render(<CloudSyncCard />)
+    await userEvent.click(await screen.findByRole("button", { name: /restore/i }))
+    const passInput = await screen.findByLabelText(/sync passphrase/i, {
+      selector: "#subscription-restore-passphrase",
+    })
+    await userEvent.type(passInput, "pw")
+    await userEvent.click(screen.getByRole("button", { name: /unlock/i }))
+    await screen.findByTestId("subscription-restore-preview")
+    await userEvent.click(screen.getByRole("button", { name: /^restore$/i }))
+    expect(await screen.findByText(/the restore stopped/)).toBeInTheDocument()
+    expect(screen.queryByTestId("subscription-restore-preview")).not.toBeInTheDocument()
   })
 
   it("surfaces restore errors inline", async () => {

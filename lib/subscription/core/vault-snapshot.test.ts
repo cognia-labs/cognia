@@ -10,9 +10,12 @@ jest.mock("@/lib/subscription/core/transport", () => ({
   setActiveAccount: jest.fn(),
   setDefaultPreset: jest.fn(),
 }))
+jest.mock("@/stores/account/account-store", () => ({ useAccountStore: { getState: jest.fn() } }))
 
 import { applyVaults, snapshotVaults, snapshotCustomSubscriptionProviders } from "./vault-snapshot"
 import type { ProviderVault } from "@cognia/plugin-contract/types/subscription/index"
+
+const OWNER = { owner: "local_a", assertActive: () => {} }
 
 const transportMocks = jest.requireMock("@/lib/subscription/core/transport") as Record<
   string,
@@ -49,7 +52,7 @@ beforeEach(() => {
 
 describe("snapshotVaults", () => {
   it("omits providers with nothing to record", async () => {
-    expect(await snapshotVaults()).toEqual({})
+    expect(await snapshotVaults(OWNER)).toEqual({})
   })
 
   it("captures full accounts + presets + active pointer", async () => {
@@ -67,7 +70,7 @@ describe("snapshotVaults", () => {
       p === "opencode" ? { id: "p1", label: "Relay", baseUrl: "https://r.example" } : null
     )
 
-    const got = await snapshotVaults()
+    const got = await snapshotVaults(OWNER)
     expect(Object.keys(got)).toEqual(["opencode"])
     expect(got.opencode).toMatchObject({
       schemaVersion: 4,
@@ -81,7 +84,7 @@ describe("snapshotVaults", () => {
     transportMocks.listPresets.mockImplementation(async (p: string) =>
       p === "codex" ? [{ id: "p2", label: "Azure", baseUrl: "https://az.example" }] : []
     )
-    const got = await snapshotVaults()
+    const got = await snapshotVaults(OWNER)
     expect(got.codex).toMatchObject({ accounts: [], presets: [{ id: "p2" }] })
   })
 })
@@ -95,12 +98,16 @@ describe("applyVaults", () => {
       presets: [{ id: "p1", label: "Relay", baseUrl: "https://r.example" }],
       defaultPresetId: "p1",
     }
-    const { accountCount } = await applyVaults({ opencode: vault })
+    const { accountCount } = await applyVaults({ opencode: vault }, undefined, OWNER)
     expect(accountCount).toBe(2)
     expect(transportMocks.saveAccount).toHaveBeenCalledTimes(2)
-    expect(transportMocks.saveProviderPreset).toHaveBeenCalledWith("opencode", vault.presets[0])
-    expect(transportMocks.setDefaultPreset).toHaveBeenCalledWith("opencode", "p1")
-    expect(transportMocks.setActiveAccount).toHaveBeenCalledWith("opencode", "a2")
+    expect(transportMocks.saveProviderPreset).toHaveBeenCalledWith(
+      "opencode",
+      vault.presets[0],
+      OWNER
+    )
+    expect(transportMocks.setDefaultPreset).toHaveBeenCalledWith("opencode", "p1", OWNER)
+    expect(transportMocks.setActiveAccount).toHaveBeenCalledWith("opencode", "a2", OWNER)
   })
 })
 
@@ -153,11 +160,11 @@ describe("custom provider backup metadata", () => {
         subscription: {},
       },
     ]
-    const metadata = await snapshotCustomSubscriptionProviders()
+    const metadata = await snapshotCustomSubscriptionProviders(OWNER)
     expect(metadata).toEqual([definition])
     expect(JSON.stringify(metadata)).not.toContain("settings-secret")
     customProviders = []
-    await applyVaults({}, metadata)
+    await applyVaults({}, metadata, OWNER)
     expect(upsertCustomProvider).toHaveBeenCalledWith(
       expect.objectContaining({
         id: definition.id,
@@ -176,8 +183,8 @@ describe("custom provider backup metadata", () => {
         { id: "reasoner", contextLength: 8192, supportsVision: false, supportsReasoning: true },
       ],
     }
-    await applyVaults({}, [rich])
-    const restored = await snapshotCustomSubscriptionProviders()
+    await applyVaults({}, [rich], OWNER)
+    const restored = await snapshotCustomSubscriptionProviders(OWNER)
     expect(restored).toEqual([rich])
     expect(upsertCustomProvider.mock.calls[0][0]).toMatchObject({
       customModels: ["reasoner"],
@@ -191,9 +198,11 @@ describe("custom provider backup metadata", () => {
     { ...definition, apiKey: "secret" },
   ])("refuses unsafe metadata before restoring accounts: %p", async (invalid) => {
     await expect(
-      applyVaults({ opencode: { schemaVersion: 4, accounts: [account("a1")], presets: [] } }, [
-        invalid,
-      ])
+      applyVaults(
+        { opencode: { schemaVersion: 4, accounts: [account("a1")], presets: [] } },
+        [invalid],
+        OWNER
+      )
     ).rejects.toThrow()
     expect(transportMocks.saveAccount).not.toHaveBeenCalled()
     expect(upsertCustomProvider).not.toHaveBeenCalled()
@@ -207,7 +216,7 @@ describe("custom provider backup metadata", () => {
         subscription: {},
       },
     ]
-    await expect(applyVaults({}, [definition])).rejects.toThrow("conflicts")
+    await expect(applyVaults({}, [definition], OWNER)).rejects.toThrow("conflicts")
     expect(upsertCustomProvider).not.toHaveBeenCalled()
   })
   it("merges a matching custom id into the row as it is when the save runs", async () => {
@@ -221,7 +230,7 @@ describe("custom provider backup metadata", () => {
     }
     customProviders = [onScreen]
     savedRow = { ...onScreen, enabled: false, apiKey: "fake-new", defaultModel: "chosen" }
-    await applyVaults({}, [definition])
+    await applyVaults({}, [definition], OWNER)
     expect(upsertCustomProvider).not.toHaveBeenCalled()
     expect(savedRow).toMatchObject({
       enabled: false,
@@ -231,12 +240,12 @@ describe("custom provider backup metadata", () => {
     })
 
     savedRow = { ...onScreen, baseURL: "https://moved.example/v1" }
-    await expect(applyVaults({}, [definition])).rejects.toThrow("conflicts")
+    await expect(applyVaults({}, [definition], OWNER)).rejects.toThrow("conflicts")
     expect(savedRow).toMatchObject({ baseURL: "https://moved.example/v1", apiKey: "fake-old" })
 
     // Removed meanwhile: a restore does not bring half a row back.
     savedRow = undefined
-    await applyVaults({}, [definition])
+    await applyVaults({}, [definition], OWNER)
     expect(savedRow).toBeUndefined()
   })
 })

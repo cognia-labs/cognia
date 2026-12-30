@@ -17,6 +17,10 @@ jest.mock("@/lib/device/device-identity", () => ({
 const snapshotVaultsMock = jest.fn()
 const applyVaultsMock = jest.fn()
 jest.mock("@/lib/subscription/core/vault-snapshot", () => ({
+  captureVaultOwner: () => {
+    const { captureDatabaseScope } = jest.requireActual("@/lib/db/schema")
+    return { owner: "local_a", assertActive: captureDatabaseScope().assertActive }
+  },
   snapshotVaults: (...a: unknown[]) => snapshotVaultsMock(...a),
   snapshotCustomSubscriptionProviders: async () => [],
   applyVaults: (...a: unknown[]) => applyVaultsMock(...a),
@@ -286,7 +290,12 @@ describe("restoreSubscriptionFromWebDav", () => {
 
     applyVaultsMock.mockResolvedValue({ accountCount: 3 })
     expect(await applySubscriptionRestore(preview)).toEqual({ accountCount: 3 })
-    expect(applyVaultsMock).toHaveBeenCalledWith(preview.body.vaults, preview.body.customProviders)
+    // Applied to the account that opened the preview, not to whoever is unlocked by then.
+    expect(applyVaultsMock).toHaveBeenCalledWith(
+      preview.body.vaults,
+      preview.body.customProviders,
+      preview.owner
+    )
   })
 
   it("throws on a wrong passphrase", async () => {

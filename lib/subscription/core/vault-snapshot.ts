@@ -17,7 +17,9 @@ import type {
   PluginSubscriptionProviderDefinition,
   PluginSubscriptionProviderSingleDefinition,
 } from "@cognia/plugin-contract/types/subscription/provider-definition"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import {
+  assertSubscriptionOwner,
   getAccount,
   getActiveAccount,
   getProviderPreset,
@@ -28,7 +30,10 @@ import {
   saveProviderPreset,
   setActiveAccount,
   setDefaultPreset,
+  SubscriptionAccountChangedError,
+  type SubscriptionWriteOptions,
 } from "@/lib/subscription/core/transport"
+import { useAccountStore } from "@/stores/account/account-store"
 import type {
   Account,
   ProviderId,
@@ -36,19 +41,45 @@ import type {
 } from "@cognia/plugin-contract/types/subscription/index"
 
 /**
+ * The local account one backup or restore belongs to, from its first read to
+ * its last write. Both take many vault calls, and following whichever account
+ * is unlocked at each of them would mix two accounts in one file, or write one
+ * file into two accounts.
+ */
+export interface VaultOwner extends SubscriptionWriteOptions {
+  /** Throws `SubscriptionAccountChangedError` after any switch, including one switched back. */
+  assertActive(): void
+}
+
+export function captureVaultOwner(): VaultOwner {
+  const { unlockedAccountId: owner } = useAccountStore.getState()
+  // Custom providers live in settings, which follow the selected database.
+  const scope = captureDatabaseScope()
+  return {
+    owner,
+    assertActive() {
+      assertSubscriptionOwner({ owner })
+      if (!scope.isActive()) throw new SubscriptionAccountChangedError()
+    },
+  }
+}
+
+/**
  * Snapshot every provider's vault (full credential bytes + presets + active
  * pointer). Providers with nothing to record are omitted.
  */
-export async function snapshotVaults(): Promise<Partial<Record<ProviderId, ProviderVault>>> {
+export async function snapshotVaults(
+  owner: VaultOwner
+): Promise<Partial<Record<ProviderId, ProviderVault>>> {
   const result: Partial<Record<ProviderId, ProviderVault>> = {}
-  for (const provider of await listSubscriptionProviderIds()) {
-    const summaries = await listAccounts(provider)
+  for (const provider of await listSubscriptionProviderIds(false, owner)) {
+    const summaries = await listAccounts(provider, owner)
     // `getProviderPreset` returns the resolved default preset, so its id is the
     // vault's `defaultPresetId`.
     const [activeSnapshot, presets, defaultPreset] = await Promise.all([
-      getActiveAccount(provider),
-      listPresets(provider),
-      getProviderPreset(provider),
+      getActiveAccount(provider, owner),
+      listPresets(provider, owner),
+      getProviderPreset(provider, owner),
     ])
     if (summaries.length === 0) {
       // Still record the empty vault when there's an active pointer / presets.
@@ -65,7 +96,7 @@ export async function snapshotVaults(): Promise<Partial<Record<ProviderId, Provi
     }
     const fullAccounts: Account[] = []
     for (const summary of summaries) {
-      const account = await getAccount(provider, summary.id)
+      const account = await getAccount(provider, summary.id, owner)
       if (account) fullAccounts.push(account)
     }
     result[provider] = {
@@ -76,46 +107,53 @@ export async function snapshotVaults(): Promise<Partial<Record<ProviderId, Provi
       defaultPresetId: defaultPreset?.id,
     }
   }
+  owner.assertActive()
   return result
 }
 
 /**
  * Write snapshotted vaults back into the keyring, one account / preset at a
  * time (upserts — existing accounts with the same id are replaced, others are
- * left alone). Returns the number of accounts written.
+ * left alone). Returns the number of accounts written. A switch part-way stops
+ * it: what `owner` already received stays, and no other account is written.
  */
 export async function applyVaults(
   vaults: Partial<Record<ProviderId, ProviderVault>>,
-  customProviders?: PluginSubscriptionProviderDefinition[]
+  customProviders: PluginSubscriptionProviderDefinition[] | undefined,
+  owner: VaultOwner
 ): Promise<{ accountCount: number }> {
-  if (customProviders !== undefined) await restoreCustomSubscriptionProviders(customProviders)
+  owner.assertActive()
+  if (customProviders !== undefined) {
+    await restoreCustomSubscriptionProviders(customProviders, owner)
+  }
   let accountCount = 0
   for (const provider of Object.keys(vaults) as ProviderId[]) {
     const vault = vaults[provider]
     if (!vault) continue
     for (const account of vault.accounts) {
-      await saveAccount(provider, account)
+      await saveAccount(provider, account, owner)
       accountCount += 1
     }
     // Preset library + default pointer.
     for (const preset of vault.presets ?? []) {
-      await saveProviderPreset(provider, preset)
+      await saveProviderPreset(provider, preset, owner)
     }
     if (vault.defaultPresetId !== undefined) {
-      await setDefaultPreset(provider, vault.defaultPresetId ?? null)
+      await setDefaultPreset(provider, vault.defaultPresetId ?? null, owner)
     }
     if (vault.activeAccountId !== undefined) {
-      await setActiveAccount(provider, vault.activeAccountId ?? null)
+      await setActiveAccount(provider, vault.activeAccountId ?? null, owner)
     }
   }
   return { accountCount }
 }
 
 /** Export only user-owned setup fields, never plugin registrations or provider API keys. */
-export async function snapshotCustomSubscriptionProviders(): Promise<
-  PluginSubscriptionProviderDefinition[]
-> {
+export async function snapshotCustomSubscriptionProviders(
+  owner: VaultOwner
+): Promise<PluginSubscriptionProviderDefinition[]> {
   const { useSettingsStore } = await import("@/stores/settings/settings-store")
+  owner.assertActive()
   return listSubscriptionProviders(useSettingsStore.getState().settings?.customProviders)
     .filter((definition) => definition.source === "custom")
     .map((definition) => ({
@@ -139,10 +177,12 @@ export async function snapshotCustomSubscriptionProviders(): Promise<
 }
 
 async function restoreCustomSubscriptionProviders(
-  definitions: PluginSubscriptionProviderDefinition[]
+  definitions: PluginSubscriptionProviderDefinition[],
+  owner: VaultOwner
 ): Promise<void> {
   if (!Array.isArray(definitions)) throw new Error("Invalid custom subscription provider metadata")
   const { useSettingsStore } = await import("@/stores/settings/settings-store")
+  owner.assertActive()
   const existing = useSettingsStore.getState().settings?.customProviders ?? []
   const seen = new Set<string>()
   const singles: PluginSubscriptionProviderSingleDefinition[] = []
@@ -167,6 +207,7 @@ async function restoreCustomSubscriptionProviders(
   }
   const { upsertCustomProvider, updateCustomProvider } = useSettingsStore.getState()
   for (const definition of singles) {
+    owner.assertActive()
     const models = definition.models.map((model) => (typeof model === "string" ? model : model.id))
     const restored = {
       name: definition.name,

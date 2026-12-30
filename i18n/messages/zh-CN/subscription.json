@@ -291,6 +291,7 @@
         "encrypting": "加密中…",
         "uploading": "上传中…"
       },
+      "restoreAccountChanged": "已解锁的 Cognia 账户发生了切换，恢复已停止。切换后的账户没有被写入任何内容。请切换回去后重新恢复。",
       "restoreAccountCount": "{count} 个账户",
       "restoreApply": "恢复",
       "restoreButton": "恢复…",
@@ -316,6 +317,7 @@
       "confirmImport": "导入",
       "description": "把订阅凭证仓导出为加密文件，方便在另一台机器上恢复。",
       "downloading": "正在准备下载…",
+      "exportAccountChanged": "导出过程中已解锁的 Cognia 账户发生了切换，因此没有保存文件。请在要备份的账户中重试。",
       "exportButton": "导出…",
       "exportDialogBody": "请设置加密口令。文件采用 AES-GCM（PBKDF2-SHA256，600 000 轮）加密，口令是保护 token 的唯一一道防线。",
       "exportDialogTitle": "导出订阅凭证仓",
@@ -323,6 +325,7 @@
       "exportSuccess": "已保存加密备份。",
       "fileField": "备份文件",
       "fileFieldHint": "拖入 `.cogniabak` 文件，或点击选择。",
+      "importAccountChanged": "已解锁的 Cognia 账户发生了切换，导入已停止。切换后的账户没有被写入任何内容。请切换回去后重新导入该文件。",
       "importButton": "导入…",
       "importDialogBody": "选择加密备份文件，并输入创建时使用的口令。",
       "importDialogTitle": "导入订阅凭证仓",

@@ -36,10 +36,13 @@ import {
   type SubscriptionEncryptedEnvelope,
   type SubscriptionPackageBody,
 } from "@/lib/subscription/core/encrypted-package"
+import { isSubscriptionAccountChanged } from "@/lib/subscription/core/transport"
 import {
   applyVaults,
+  captureVaultOwner,
   snapshotVaults,
   snapshotCustomSubscriptionProviders,
+  type VaultOwner,
 } from "@/lib/subscription/core/vault-snapshot"
 import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
 import { ALL_PROVIDER_IDS } from "@cognia/plugin-contract/types/subscription/index"
@@ -137,12 +140,13 @@ function ExportDialog({ open, onClose }: { open: boolean; onClose: () => void })
     }
     setMode("exporting")
     try {
-      const vaults = await snapshotVaults()
+      const owner = captureVaultOwner()
+      const vaults = await snapshotVaults(owner)
       const body = buildSubscriptionPackage(
         vaults,
         Date.now(),
         undefined,
-        await snapshotCustomSubscriptionProviders()
+        await snapshotCustomSubscriptionProviders(owner)
       )
       const envelope = await encryptSubscriptionPackage(body, pass)
       finishProgress()
@@ -155,7 +159,11 @@ function ExportDialog({ open, onClose }: { open: boolean; onClose: () => void })
       onClose()
     } catch (e) {
       setMode("idle")
-      setError(t("exportFailed", { error: e instanceof Error ? e.message : String(e) }))
+      setError(
+        isSubscriptionAccountChanged(e)
+          ? t("exportAccountChanged")
+          : t("exportFailed", { error: e instanceof Error ? e.message : String(e) })
+      )
     }
   }
 
@@ -234,7 +242,11 @@ function ImportDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] = useState<ImportMode>("idle")
   const [error, setError] = useState<string | null>(null)
-  const [decrypted, setDecrypted] = useState<SubscriptionPackageBody | null>(null)
+  // Applied only to the account that unlocked the file.
+  const [decrypted, setDecrypted] = useState<{
+    body: SubscriptionPackageBody
+    owner: VaultOwner
+  } | null>(null)
   const [decryptProgress, finishDecryptProgress] = useFauxProgress(mode === "decrypting")
 
   const reset = () => {
@@ -253,15 +265,19 @@ function ImportDialog({ open, onClose }: { open: boolean; onClose: () => void })
     }
     setMode("decrypting")
     try {
+      const owner = captureVaultOwner()
       const json = JSON.parse(await file.text()) as SubscriptionEncryptedEnvelope
       const body = await decryptSubscriptionPackage(json, pass)
+      owner.assertActive()
       finishDecryptProgress()
-      setDecrypted(body)
+      setDecrypted({ body, owner })
       setMode("preview")
     } catch (e) {
       setMode("idle")
       if (e instanceof SubscriptionPassphraseError) {
         setError(t("passphraseWrong"))
+      } else if (isSubscriptionAccountChanged(e)) {
+        setError(t("importAccountChanged"))
       } else {
         setError(t("importFailed", { error: e instanceof Error ? e.message : String(e) }))
       }
@@ -272,11 +288,22 @@ function ImportDialog({ open, onClose }: { open: boolean; onClose: () => void })
     if (!decrypted) return
     setMode("applying")
     try {
-      const { accountCount } = await applyVaults(decrypted.vaults, decrypted.customProviders)
+      const { accountCount } = await applyVaults(
+        decrypted.body.vaults,
+        decrypted.body.customProviders,
+        decrypted.owner
+      )
       toast.success(t("importSuccess", { count: accountCount }))
       reset()
       onClose()
     } catch (e) {
+      if (isSubscriptionAccountChanged(e)) {
+        // This preview can never be applied again, so ask for the file anew.
+        setDecrypted(null)
+        setMode("idle")
+        setError(t("importAccountChanged"))
+        return
+      }
       setMode("preview")
       setError(t("importFailed", { error: e instanceof Error ? e.message : String(e) }))
     }
@@ -303,7 +330,7 @@ function ImportDialog({ open, onClose }: { open: boolean; onClose: () => void })
         </DialogHeader>
 
         {mode === "preview" && decrypted ? (
-          <ImportPreview body={decrypted} />
+          <ImportPreview body={decrypted.body} />
         ) : (
           <div className="space-y-3">
             <div className="space-y-1">

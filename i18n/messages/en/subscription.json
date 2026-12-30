@@ -291,6 +291,7 @@
         "encrypting": "Encrypting…",
         "uploading": "Uploading…"
       },
+      "restoreAccountChanged": "The unlocked Cognia account changed, so the restore stopped. Nothing was written to the account you switched to. Switch back and restore again.",
       "restoreAccountCount": "{count} account(s)",
       "restoreApply": "Restore",
       "restoreButton": "Restore…",
@@ -316,6 +317,7 @@
       "confirmImport": "Import",
       "description": "Export your subscription vaults as an encrypted file so you can restore them on another machine.",
       "downloading": "Preparing download…",
+      "exportAccountChanged": "The unlocked Cognia account changed during the export, so no file was saved. Try again in the account you want to back up.",
       "exportButton": "Export…",
       "exportDialogBody": "Pick a passphrase. The file is encrypted with AES-GCM using PBKDF2-SHA256 (600 000 iterations) so the passphrase is the only thing standing between this backup and your tokens.",
       "exportDialogTitle": "Export subscription vaults",
@@ -323,6 +325,7 @@
       "exportSuccess": "Saved encrypted backup.",
       "fileField": "Backup file",
       "fileFieldHint": "Drop a `.cogniabak` file here or click to choose.",
+      "importAccountChanged": "The unlocked Cognia account changed, so the import stopped. Nothing was written to the account you switched to. Switch back and import the file again.",
       "importButton": "Import…",
       "importDialogBody": "Pick an encrypted backup file and enter the passphrase used when it was created.",
       "importDialogTitle": "Import subscription vaults",
