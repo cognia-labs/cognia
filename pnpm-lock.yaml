@@ -61,6 +61,7 @@ patchedDependencies:
   '@sinonjs/fake-timers@15.4.0': 989a2bbf216c35c0a239565777e46732670f0ee40c085e03622285b8f541e78e
   capacitor-secure-storage-plugin@0.13.0: dcd4a27beeced601e4d2ba0d191e67bb32cf90f4ea534e871936461316011a6f
   capacitor-zeroconf@4.0.0: dbd964283925c2c43e48d6cfcd77864f990874b602d48c25b88d1b154d1c3fc0
+  saxes@6.0.0: 305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569
 
 importers:
 
@@ -958,6 +959,9 @@ importers:
       prettier:
         specifier: ^3.9.9
         version: 3.9.10
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569)
       shadcn:
         specifier: ^4.21.4
         version: 4.23.0(supports-color@8.1.1)
@@ -25742,7 +25746,7 @@ snapshots:
       nwsapi: 2.2.28
       parse5: 7.3.0
       rrweb-cssom: 0.8.0
-      saxes: 6.0.0
+      saxes: 6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569)
       symbol-tree: 3.2.4
       tough-cookie: 5.1.2
       w3c-xmlserializer: 5.0.0
@@ -28503,7 +28507,7 @@ snapshots:
     dependencies:
       xmlchars: 2.2.0
 
-  saxes@6.0.0:
+  saxes@6.0.0(patch_hash=305ee88bf95f845ab9862d440605eaa5f76346cbeb8457efb8bfff3ed86e3569):
     dependencies:
       xmlchars: 2.2.0
 

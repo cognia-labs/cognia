@@ -432,6 +432,7 @@ const projectCommon: Config = {
     "<rootDir>/.cache/",
     // Installed plugin resource copies contain the same package names as their source.
     "<rootDir>/cli/dist/",
+    "<rootDir>/cli/\\.cache/",
     "<rootDir>/dist/plugins/",
     "<rootDir>/src-tauri/resources/plugins/",
     "<rootDir>/src-tauri/resources/browser-runtime/",

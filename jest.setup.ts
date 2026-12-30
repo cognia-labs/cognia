@@ -392,17 +392,17 @@ jest.mock("next-intl", () => {
     return out
   }
 
-  const makeTranslator = (namespace?: string) => {
+  const makeTranslator = (namespace?: string, bundle = messages, locale = "en") => {
     const root = namespace
-      ? (resolvePath(messages, namespace) as Record<string, unknown> | undefined)
-      : (messages as Record<string, unknown>)
+      ? (resolvePath(bundle, namespace) as Record<string, unknown> | undefined)
+      : bundle
     // The full dotted key (namespace-qualified) used to consult the plugin
     // overlay, which stores keys under their absolute `plugin.<id>.…` path.
     const fullKey = (key: string) => (namespace ? `${namespace}.${key}` : key)
     const t = (key: string, values?: Record<string, unknown>) => {
       let resolved = resolvePath(root, key)
       if (typeof resolved !== "string") {
-        const overlay = pluginI18n.lookupPluginMessage("en", fullKey(key))
+        const overlay = pluginI18n.lookupPluginMessage(locale, fullKey(key))
         if (typeof overlay === "string") resolved = overlay
       }
       const template = typeof resolved === "string" ? resolved : key
@@ -412,7 +412,7 @@ jest.mock("next-intl", () => {
     ;(t as unknown as { markup: typeof t }).markup = t
     ;(t as unknown as { has: (k: string) => boolean }).has = (k: string) =>
       typeof resolvePath(root, k) === "string" ||
-      typeof pluginI18n.lookupPluginMessage("en", fullKey(k)) === "string"
+      typeof pluginI18n.lookupPluginMessage(locale, fullKey(k)) === "string"
     // `t.raw(key)` returns the un-interpolated value at the path (objects /
     // arrays included) — used for things like the chat thinking-tips array.
     ;(t as unknown as { raw: (k: string) => unknown }).raw = (k: string) => resolvePath(root, k)
@@ -420,6 +420,11 @@ jest.mock("next-intl", () => {
   }
 
   return {
+    createTranslator: (options: {
+      namespace?: string
+      messages: Record<string, unknown>
+      locale: string
+    }) => makeTranslator(options.namespace, options.messages, options.locale),
     useTranslations: (namespace?: string) => makeTranslator(namespace),
     getTranslations: async (namespace?: string) => makeTranslator(namespace),
     useLocale: () => "en",
