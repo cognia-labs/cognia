@@ -476,8 +476,11 @@ async function admitTurn(
       const { commitMessageDelta } = await import("@/lib/db/messages")
       await commitMessageDelta(id, { upserts: [message] })
     })
-  const { makeUserMessage } = await import("@/lib/chat/sdk-message-adapter")
-  const userMessage = makeUserMessage(prompt, messageId)
+  const [{ makeUserMessage }, { withoutForeignTurnsContext }] = await Promise.all([
+    import("@/lib/chat/sdk-message-adapter"),
+    import("@/lib/chat/turn-route/history"),
+  ])
+  const userMessage = makeUserMessage(await withoutForeignTurnsContext(prompt), messageId)
 
   const submissionId = pairedTurnSubmissionId(runId)
   const now = deps.now?.() ?? Date.now()

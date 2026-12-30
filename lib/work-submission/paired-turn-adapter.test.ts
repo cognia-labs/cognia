@@ -200,6 +200,23 @@ describe("admitPairedChatTurn", () => {
     expect(heartbeat).toHaveBeenCalledWith("work:paired:request-1")
   }, 30_000)
 
+  it("keeps the person's words alone where the device hands over another agent's turns", async () => {
+    const { buildHandoffContext } = await import("@/lib/chat/handoff-context")
+    const { prefixForeignTurnsContext } = await import("@/lib/chat/turn-route/history")
+    const { text } = buildHandoffContext([
+      { id: "a1", role: "assistant", parts: [{ type: "text", text: "said elsewhere" }] },
+    ])
+    const prompt = prefixForeignTurnsContext("and now?", text)
+
+    await expect(admitPairedChatTurn(request({ prompt }), deps())).resolves.toMatchObject({
+      admitted: true,
+    })
+
+    expect((await getDb().messages.get("user-message-1"))?.parts).toEqual([
+      expect.objectContaining({ type: "text", text: "and now?" }),
+    ])
+  }, 30_000)
+
   it("never freezes the turn's options: no execution context is stored", async () => {
     await admitPairedChatTurn(
       request({ options: { providerCredentials: { apiKey: "browser-provider-key" } } }),

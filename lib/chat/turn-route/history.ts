@@ -133,9 +133,11 @@ export function withForeignTurnsContext(context: string, request: string): strin
   return context ? `${foreignTurnsHeader(context)}\n${request}` : request
 }
 
+const REQUEST_LABEL = "\n\nCurrent user request:"
+
 /** The handoff and the label, with nothing after them yet. */
 function foreignTurnsHeader(context: string): string {
-  return `${context}\n\nCurrent user request:`
+  return `${context}${REQUEST_LABEL}`
 }
 
 /**
@@ -159,13 +161,39 @@ export function prefixForeignTurnsContext(
 ): SendContent {
   if (!context) return content
   if (typeof content === "string") return withForeignTurnsContext(context, content)
-  if (attachmentCount > 0) return [{ type: "text", text: foreignTurnsHeader(context) }, ...content]
   const index = content.findIndex((block) => block.type === "text")
-  if (index < 0) return [{ type: "text", text: context }, ...content]
+  if (attachmentCount > 0 || index < 0)
+    return [{ type: "text", text: foreignTurnsHeader(context) }, ...content]
   const block = content[index] as { type: "text"; text: string }
   const next = [...content]
   next[index] = { ...block, text: withForeignTurnsContext(context, block.text) }
   return next
+}
+
+/**
+ * What the person sent, out of content {@link prefixForeignTurnsContext} put a
+ * handoff in front of. A Host is sent one turn's content and keeps it as the
+ * question, which must not show the person another agent's transcript.
+ */
+export async function withoutForeignTurnsContext(content: SendContent): Promise<SendContent> {
+  const { HANDOFF_NOTICE } = await import("@/lib/chat/handoff-context")
+  const asked = (text: string) => {
+    if (!text.startsWith(HANDOFF_NOTICE)) return text
+    // The last one: an earlier question may be stored with a handoff of its own.
+    const label = text.lastIndexOf(REQUEST_LABEL)
+    return label < 0 ? text : text.slice(label + REQUEST_LABEL.length).replace(/^\n/, "")
+  }
+  if (typeof content === "string") return asked(content)
+  const index = content.findIndex((block) => block.type === "text")
+  if (index < 0) return content
+  const block = content[index] as { type: "text"; text: string }
+  const text = asked(block.text)
+  if (text === block.text) return content
+  return [
+    ...content.slice(0, index),
+    ...(text ? [{ ...block, text }] : []),
+    ...content.slice(index + 1),
+  ]
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   prefixForeignTurnsContext,
   unseenForeignTurns,
   withForeignTurnsContext,
+  withoutForeignTurnsContext,
 } from "./history"
 
 function user(id: string): UIMessage {
@@ -170,7 +171,7 @@ describe("withForeignTurnsContext / prefixForeignTurnsContext", () => {
       source: { type: "base64", media_type: "image/png", data: "A" },
     } as const
     expect(prefixForeignTurnsContext([image] as SendContent, "CTX")).toEqual([
-      { type: "text", text: "CTX" },
+      { type: "text", text: "CTX\n\nCurrent user request:" },
       image,
     ])
     const content = [image] as SendContent
@@ -189,11 +190,38 @@ describe("withForeignTurnsContext / prefixForeignTurnsContext", () => {
   })
 })
 
+describe("withoutForeignTurnsContext", () => {
+  const image = {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "A" },
+  } as const
+  const file = { type: "text" as const, text: "Q3 revenue grew 12%." }
+  const handed = "NOTICE\n\nUSER [u1]:\nCurrent user request:\nold\n\nCurrent user request:\nolder"
+
+  it.each<[string, SendContent, number]>([
+    ["a sentence", "do it", 0],
+    ["a sentence with an image", [image, { type: "text", text: "look" }] as SendContent, 0],
+    ["an image alone", [image] as SendContent, 0],
+    ["a file and a sentence", [file, { type: "text", text: "what drove it?" }], 1],
+  ])("gives back %s as it was sent", async (_what, sent, files) => {
+    const content = prefixForeignTurnsContext(sent, handed, files)
+    expect(content).not.toEqual(sent)
+    expect(await withoutForeignTurnsContext(content)).toEqual(sent)
+    expect(await withoutForeignTurnsContext(sent)).toEqual(sent)
+  })
+
+  it("leaves a sentence of its own that only looks like the label", async () => {
+    const typed = "Fix this:\n\nCurrent user request:\nnone"
+    expect(await withoutForeignTurnsContext(typed)).toBe(typed)
+  })
+})
+
 const handoff = {
   build: jest.fn(),
   prepare: jest.fn(),
 }
 jest.mock("@/lib/chat/handoff-context", () => ({
+  HANDOFF_NOTICE: "NOTICE",
   buildHandoffContext: (...args: unknown[]) => handoff.build(...args),
   prepareHandoffContext: (...args: unknown[]) => handoff.prepare(...args),
 }))
