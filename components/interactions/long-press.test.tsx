@@ -4,6 +4,7 @@
 import "./test-pointer-polyfill"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { act } from "react"
+import { createPortal } from "react-dom"
 
 import { LongPress } from "./long-press"
 
@@ -23,6 +24,38 @@ describe("<LongPress />", () => {
       jest.advanceTimersByTime(500)
     })
     expect(onLongPress).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps a sheet rendered through a portal independent of the row gesture", () => {
+    const onLongPress = jest.fn()
+    const onSheetClick = jest.fn()
+    const onRowClick = jest.fn()
+    render(
+      <LongPress onLongPress={onLongPress} silent>
+        <button onClick={onRowClick}>Open skill</button>
+        {createPortal(<button onClick={onSheetClick}>Edit skill</button>, document.body)}
+      </LongPress>
+    )
+    const row = screen.getByRole("button", { name: "Open skill" })
+    const edit = screen.getByRole("button", { name: "Edit skill" })
+    fireEvent.pointerDown(edit, { pointerType: "touch" })
+    act(() => {
+      jest.advanceTimersByTime(500)
+    })
+    fireEvent.pointerUp(edit)
+    expect(onLongPress).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(row, { pointerType: "touch" })
+    act(() => {
+      jest.advanceTimersByTime(500)
+    })
+    fireEvent.pointerUp(row)
+    expect(onLongPress).toHaveBeenCalledTimes(1)
+    expect(fireEvent.contextMenu(edit)).toBe(true)
+    fireEvent.click(edit)
+    expect(onSheetClick).toHaveBeenCalledTimes(1)
+    fireEvent.click(row)
+    expect(onRowClick).not.toHaveBeenCalled()
   })
 
   it("does not fire if pointer is released before delay", () => {

@@ -3,18 +3,34 @@
  */
 
 import { act, renderHook } from "@testing-library/react"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 
 import { describePluginCommand, usePluginSlashCommands } from "./use-plugin-slash-commands"
-import { __resetPluginI18nForTesting, registerPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 import {
+  __resetPluginI18nForTesting,
+  registerPluginI18n,
+  unregisterPluginI18n,
+  getPluginI18nBundle,
+} from "@/lib/i18n/plugin-i18n-registry"
+import {
+  bindLazySlashCommands,
   registerSlashCommand,
   unregisterSlashCommand,
   __resetSlashCommandsForTesting,
 } from "@/lib/slash-commands/registry"
 
+let mockLocale = "en"
+jest.mock("next-intl", () => ({ useLocale: () => mockLocale }))
+
+const mockActivate = jest.fn()
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({ handleActivationEvent: mockActivate }),
+}))
+
 afterEach(() => {
   __resetSlashCommandsForTesting()
   __resetPluginI18nForTesting()
+  mockLocale = "en"
 })
 
 describe("usePluginSlashCommands", () => {
@@ -35,6 +51,81 @@ describe("usePluginSlashCommands", () => {
     expect(result.current).toEqual([
       expect.objectContaining({ name: "Run", scope: "plugin", description: "Run it" }),
     ])
+  })
+
+  it("uses live locale metadata before activation, then honors the active translation", () => {
+    const descriptionKey = "commands.skill.description"
+    const entry = {
+      id: "starter.skill",
+      name: "/skill",
+      pluginId: "starter",
+      source: "plugin" as const,
+      description: "Declared",
+      descriptionKey,
+      activationId: "skill",
+    }
+    const i18n = {
+      locales: { en: { [descriptionKey]: "English" }, "zh-CN": { [descriptionKey]: "入门技能" } },
+    }
+    const read = jest.fn(() => [{ ...entry, i18n }])
+    const catalog = bindLazySlashCommands(read)
+    mockLocale = "zh-CN"
+    const { result, rerender } = renderHook(() => usePluginSlashCommands())
+    const label = () => result.current[0].description
+    expect(label()).toBe("入门技能")
+    expect(getPluginI18nBundle("starter")).toBeUndefined()
+    mockLocale = "ja"
+    rerender()
+    expect(label()).toBe("English")
+    mockLocale = "zh-CN"
+    rerender()
+    expect(label()).toBe("入门技能")
+    expect(read).toHaveBeenCalledTimes(1)
+    act(() => {
+      registerSlashCommand({ ...entry, handler: () => ({}) })
+      registerPluginI18n({
+        pluginId: "starter",
+        messages: { "zh-CN": { ["plugin.starter." + descriptionKey]: "已启用" } },
+      })
+    })
+    expect(label()).toBe("已启用")
+    act(() => {
+      unregisterPluginI18n("starter")
+    })
+    expect(label()).toBe("入门技能")
+    act(() => {
+      unregisterSlashCommand(entry.id)
+      read.mockReturnValueOnce([{ ...entry, descriptionKey: "missing", i18n }])
+      catalog.changed()
+    })
+    expect(label()).toBe("Declared")
+    expect(mockActivate).not.toHaveBeenCalled()
+  })
+
+  it("keeps the same short token when the other owner activates first", () => {
+    const commands = ["a", "b"].map((pluginId) => ({
+      id: `${pluginId}.run`,
+      pluginId,
+      source: "plugin" as const,
+      name: "launch",
+      activationId: "run",
+    }))
+    const binding = bindLazySlashCommands(() => commands)
+    const { result } = renderHook(() => usePluginSlashCommands())
+    const tokens = () => result.current.map((entry) => [entry.name, entry.commandId])
+    expect(tokens()).toEqual([
+      ["launch", "a.run"],
+      ["b.run", "b.run"],
+    ])
+    act(() => {
+      registerSlashCommand({ ...commands[1], handler: () => ({}) })
+    })
+    expect(tokens()).toEqual([
+      ["launch", "a.run"],
+      ["b.run", "b.run"],
+    ])
+    act(() => binding.dispose())
+    expect(tokens()).toEqual([["launch", "b.run"]])
   })
 
   it("re-renders when a plugin command is added / removed", () => {
@@ -84,6 +175,37 @@ function pendingCommand() {
 }
 
 describe("usePluginSlashCommandExecution", () => {
+  it("returns false when activation provided no handler, and true after a silent handler registers", async () => {
+    const entry = {
+      id: "p.run",
+      name: "run",
+      pluginId: "p",
+      source: "plugin" as const,
+      activationId: "run",
+    }
+    bindLazySlashCommands(() => [entry])
+    const { result } = renderHook(() => ({
+      commands: usePluginSlashCommands(),
+      ...usePluginSlashCommandExecution(null),
+    }))
+    const command = result.current.commands[0]
+    const context = { ...executionContext(), activeSessionId: null }
+    await act(async () => {
+      expect(await result.current.run(command, context)).toBe(false)
+    })
+    expect(mockActivate).toHaveBeenCalledWith("onCommand:run", { targetPluginId: "p" })
+    expect(result.current.progress).toBeNull()
+    const handler = jest.fn(() => ({}))
+    act(() => {
+      registerSlashCommand({ ...entry, handler })
+    })
+    await act(async () => {
+      expect(await result.current.run(command, context)).toBe(true)
+    })
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(context.pushSystemMessage).not.toHaveBeenCalled()
+  })
+
   it("reports progress, clamps values, ignores invalid updates, and completes", async () => {
     const { result } = renderHook(() => usePluginSlashCommandExecution("s1"))
     const pending = pendingCommand()
@@ -109,6 +231,27 @@ describe("usePluginSlashCommandExecution", () => {
     })
     expect(result.current.progress).toBeNull()
     act(() => pending.context.reportProgress!(0.9))
+    expect(result.current.progress).toBeNull()
+  })
+
+  it("invalidates progress and the running plugin immediately on a host transition", async () => {
+    const { result } = renderHook(() => usePluginSlashCommandExecution("s1"))
+    const pending = pendingCommand()
+    const context = executionContext()
+    let run!: Promise<boolean>
+    await act(async () => {
+      run = result.current.run(pending.command, context)
+    })
+    await act(async () => {
+      await runRuntimeTargetTransition(async () => {})
+    })
+    expect(pending.context.signal?.aborted).toBe(true)
+    expect(result.current.progress).toBeNull()
+    await expect(run).resolves.toBe(false)
+    pending.context.pushSystemMessage("stale")
+    pending.context.reportProgress?.(1, "stale")
+    pending.finish()
+    expect(context.pushSystemMessage).not.toHaveBeenCalled()
     expect(result.current.progress).toBeNull()
   })
 

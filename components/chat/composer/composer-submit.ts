@@ -30,7 +30,8 @@ import {
   type FollowUpChoice,
   type FollowUpIntent,
 } from "@/lib/chat/follow-up-intent"
-import { expandFoldedLinks, type FoldedLinks } from "@/lib/chat/link-fold"
+import { expandFoldedLinks, isFoldedLink, type FoldedLinks } from "@/lib/chat/link-fold"
+import { isHttpUrlToken } from "@/lib/chat/link-token"
 import {
   isMemoryTargetAvailable,
   memoryFilesUnavailableKey,
@@ -53,6 +54,12 @@ import {
 import { recordChatTemplateUse } from "@/lib/db/chat-templates"
 import { parseRemoteDocumentProvenance } from "@/lib/docs-providers/document-provenance"
 import { expandPastes, findPastePlaceholders } from "@/lib/paste-collapse"
+import { ensurePluginRuntimeReady } from "@/lib/plugin/core/bootstrap"
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
+import {
+  getPluginSlashCommands,
+  indexPluginSlashCommands,
+} from "@/lib/slash-commands/plugin-commands"
 import {
   applyTemplate,
   type SlashCommand,
@@ -249,7 +256,7 @@ export async function runComposerSubmit(
     sessionId,
     currentDraftRef,
     memoryFilesAccess,
-    commandMap,
+    commandMap: renderedCommands,
     foldedLinks,
     setFoldedLinks,
     segments,
@@ -284,7 +291,7 @@ export async function runComposerSubmit(
   const asideCommand = !literalPrediction && text.trim().match(/^\/(btw|side)(?:\s+([\s\S]*))?$/)
   if (asideCommand) {
     if (localActionInFlightRef.current) return false
-    const command = commandMap.get(asideCommand[1])
+    const command = renderedCommands.get(asideCommand[1])
     if (!command) return false
     localActionInFlightRef.current = true
     const owningDraft = currentDraftRef.current
@@ -644,12 +651,31 @@ export async function runComposerSubmit(
   // out has the values baked in and nothing marking which words they were.
   const templateRun = isIsolated ? undefined : templateRunFromBinding(effectiveBinding, text)
 
-  clearInputOptimistically()
+  const links = {
+    isLinkToken: (token: string) => isHttpUrlToken(token) || isFoldedLink(linkMap, token),
+  }
+  // The rendered map may predate plugin registration. Use the same grammar
+  // as the picker to distinguish possible commands from slashes in prose.
+  const candidates =
+    !isIsolated &&
+    !literalPrediction &&
+    !props.session?.platformBinding &&
+    paramRendered.text.includes("/")
+      ? parseSegments(paramRendered.text, () => true, links).flatMap((segment) =>
+          segment.kind === "command" ? [segment.name] : []
+        )
+      : []
+  const unresolved = candidates.some((name) => !renderedCommands.has(name))
+  const pluginOwner =
+    unresolved || candidates.some((name) => renderedCommands.get(name)?.scope === "plugin")
+      ? capturePluginRuntimeOwner()
+      : undefined
 
   // What is still unsent if this submit fails from here on: the whole input,
   // until a first line or an action command does its work (see below).
   let unsent = text
   try {
+    clearInputOptimistically()
     // Let any in-flight staging extraction land first, so the send reuses it
     // instead of re-parsing the same document. Resolves synchronously when
     // nothing is pending, which is the overwhelmingly common case.
@@ -744,6 +770,8 @@ export async function runComposerSubmit(
       return ok !== false
     }
 
+    pluginOwner?.signal.throwIfAborted()
+
     // ── `!shell` / `#memory` first-line modes ────────────────────────────
     // Decided from the ORIGINAL input, never from the post-command outgoing
     // text: `/clear\n!ls` must NOT shell out just because stripping `/clear`
@@ -799,6 +827,19 @@ export async function runComposerSubmit(
       const originalNewline = text.indexOf("\n")
       unsentText = originalNewline === -1 ? "" : text.slice(originalNewline + 1)
       unsent = unsentText
+      pluginOwner?.signal.throwIfAborted()
+    }
+
+    let commandMap = renderedCommands
+    if (unresolved) {
+      await ensurePluginRuntimeReady({ requestBeforeUnlock: true })
+      pluginOwner?.signal.throwIfAborted()
+      const plugins = indexPluginSlashCommands(
+        getPluginSlashCommands(),
+        props.session?.kind === "resource-workbench"
+      )
+      // A command that was visible on submit keeps the exact handler selected.
+      commandMap = new Map([...plugins, ...renderedCommands])
     }
 
     // Multi-command: `segments` is the live memo over the whole input; when a
@@ -811,8 +852,8 @@ export async function runComposerSubmit(
     // moment a parameter was replaced — re-parse then too, not just after a
     // first-line mode consumed a line.
     const pipelineSegments =
-      isIsolated || modeRan || paramRendered.changed
-        ? parseSegments(pipelineText, (name) => commandMap.has(name))
+      unresolved || modeRan || paramRendered.changed
+        ? parseSegments(pipelineText, (name) => commandMap.has(name), links)
         : segments
     const hasCommand = pipelineSegments.some((s) => s.kind === "command")
     if (hasCommand) {
@@ -850,6 +891,7 @@ export async function runComposerSubmit(
         await runSegments(pipelineSegments, {
           commandMap,
           runAction: async (command, args) => {
+            if (pluginOwner?.signal.aborted) return false
             return props.onCommand(command, args, stagedForCommand(), {
               insertIntoDraft: (value) => {
                 if (currentDraftRef.current.sessionId !== sessionId) return false
@@ -867,14 +909,14 @@ export async function runComposerSubmit(
       // unsubstituted input when it parses into the same commands; a
       // parameter value that changed the command lines falls back to the
       // substituted text, which loses the tokens but never repeats an action.
-      const original = parseSegments(unsentText, (name) => commandMap.has(name))
+      const original = parseSegments(unsentText, (name) => commandMap.has(name), links)
       const commandNames = (list: readonly InputSegment[]) =>
         list.flatMap((segment) => (segment.kind === "command" ? [segment.name] : []))
       unsent =
         commandNames(original).join("\n") === commandNames(pipelineSegments).join("\n")
           ? withoutCompletedActions(unsentText, original, completedActions)
           : withoutCompletedActions(pipelineText, pipelineSegments, completedActions)
-      if (cancelled) {
+      if (cancelled || pluginOwner?.signal.aborted) {
         restoreInputAfterFailure(unsent)
         return false
       }
@@ -962,6 +1004,7 @@ export async function runComposerSubmit(
     loggers.chat.error("composer send failed", err)
     return false
   } finally {
+    pluginOwner?.dispose()
     // Always release the guard. On a successful send the store has already
     // flipped to "streaming" (so the button stays in stop state); on a
     // rejected/aborted send it returns to the idle send state so the user can

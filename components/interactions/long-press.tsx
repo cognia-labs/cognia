@@ -50,6 +50,10 @@ export interface LongPressProps {
   children: React.ReactNode
 }
 
+function targetsRow(event: React.SyntheticEvent): boolean {
+  return event.nativeEvent.composedPath().includes(event.currentTarget)
+}
+
 export function LongPress({
   onLongPress,
   delayMs = LONG_PRESS_DELAY_MS,
@@ -80,6 +84,7 @@ export function LongPress({
   useEffect(() => () => cancel(), [cancel])
 
   const start = (e: React.PointerEvent<HTMLElement>) => {
+    if (!targetsRow(e)) return
     cancel()
     consumedRef.current = false
     // A secondary mouse button opens the context menu on its own; timing it as
@@ -98,7 +103,8 @@ export function LongPress({
   }
 
   const swallowIfConsumed = (e: React.SyntheticEvent) => {
-    if (!consumedRef.current) return
+    if (!consumedRef.current || !targetsRow(e)) return
+    if (e.type === "click") consumedRef.current = false
     e.preventDefault()
     e.stopPropagation()
   }
@@ -120,18 +126,13 @@ export function LongPress({
       onPointerMove={move}
       onPointerCancel={cancel}
       onPointerLeave={cancel}
-      onClickCapture={(e) => {
-        if (!consumedRef.current) return
-        consumedRef.current = false
-        e.preventDefault()
-        e.stopPropagation()
-      }}
+      onClickCapture={swallowIfConsumed}
       // Android raises `contextmenu` for a held touch at about the same moment
       // the timer fires; iOS raises its callout. Either one on top of the
       // menu `onLongPress` just opened is a second, competing menu.
       onContextMenuCapture={swallowIfConsumed}
-      onKeyDownCapture={() => {
-        consumedRef.current = false
+      onKeyDownCapture={(e) => {
+        if (targetsRow(e)) consumedRef.current = false
       }}
       data-long-press-active="true"
     >

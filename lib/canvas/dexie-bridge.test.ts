@@ -45,6 +45,7 @@ const fakeTable = () => {
 
 let canvasDocumentsTable = fakeTable()
 let canvasVersionsTable = fakeTable()
+let canvasCommentsTable = fakeTable()
 let contextCommentsTable = fakeTable()
 let canvasSessionsTable = fakeTable()
 
@@ -52,6 +53,7 @@ const fakeDb = {
   name: "cognia-db",
   canvasDocuments: canvasDocumentsTable,
   canvasVersions: canvasVersionsTable,
+  canvasComments: canvasCommentsTable,
   contextComments: contextCommentsTable,
   canvasSessions: canvasSessionsTable,
   transaction: jest.fn(async (..._args: unknown[]) => {
@@ -60,9 +62,11 @@ const fakeDb = {
   }),
 }
 
+let selectedDb = fakeDb
 jest.mock("@/lib/db/schema", () => ({
   __esModule: true,
-  getDb: () => fakeDb,
+  activeDatabaseName: () => selectedDb.name,
+  getDb: () => selectedDb,
 }))
 
 // Build minimal subscribe-able store mocks. Each `getState()` returns the
@@ -79,8 +83,9 @@ function makeFakeStore<T>(initial: T) {
   }
   return {
     getState: () => state,
-    setState: (updater: T | ((prev: T) => T)) => {
-      state = typeof updater === "function" ? (updater as (prev: T) => T)(state) : updater
+    setState: (updater: Partial<T> | ((prev: T) => Partial<T>)) => {
+      const patch = typeof updater === "function" ? updater(state) : updater
+      state = { ...state, ...patch }
       for (const fn of subs) fn(state)
     },
     subscribe,
@@ -135,13 +140,16 @@ jest.mock("@cognia/logging", () => ({
 
 beforeEach(() => {
   jest.resetModules()
+  selectedDb = fakeDb
   // Recreate fresh tables for each test.
   canvasDocumentsTable = fakeTable()
   canvasVersionsTable = fakeTable()
+  canvasCommentsTable = fakeTable()
   contextCommentsTable = fakeTable()
   canvasSessionsTable = fakeTable()
   fakeDb.canvasDocuments = canvasDocumentsTable
   fakeDb.canvasVersions = canvasVersionsTable
+  fakeDb.canvasComments = canvasCommentsTable
   fakeDb.contextComments = contextCommentsTable
   fakeDb.canvasSessions = canvasSessionsTable
   fakeDb.name = "cognia-db"
@@ -160,6 +168,45 @@ beforeEach(() => {
 const DOCUMENT_SYNC_WAIT_MS = 700
 
 describe("startCanvasDexieBridge", () => {
+  it("never publishes documents or comments read for a released target", async () => {
+    canvasDocumentsTable.records.push({
+      id: "old-doc",
+      sessionId: "s",
+      title: "private",
+      content: "old",
+      type: "code",
+      language: "ts",
+      createdAt: 1,
+      updatedAt: 2,
+    })
+    contextCommentsTable.records.push({
+      id: "old-comment",
+      resourceKind: "canvas-document",
+      resourceId: "old-doc",
+      anchor: {
+        kind: "text-range",
+        start: 0,
+        end: 0,
+        lineRange: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 },
+      },
+      authorId: "author",
+      authorName: "Owner",
+      content: "old",
+      reactions: [],
+      createdAt: 100,
+    })
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const stop = startCanvasDexieBridge()
+    expect(canvasDocumentsTable.toArray).toHaveBeenCalledTimes(1)
+    stop()
+    fakeDb.name = "next-target"
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(artifactStore.getState().canvasDocuments).toEqual({})
+    expect(commentStore.getState().comments).toEqual({})
+  })
+
   it("starts subscriptions, hydrates, and returns a disposer", async () => {
     const { startCanvasDexieBridge } = await import("./dexie-bridge")
     const dispose = startCanvasDexieBridge()
@@ -377,6 +424,7 @@ describe("startCanvasDexieBridge", () => {
     await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
 
     expect(canvasDocumentsTable.bulkPut).not.toHaveBeenCalled()
+    expect(fakeDb.transaction).not.toHaveBeenCalled()
     dispose()
   })
 
@@ -466,11 +514,16 @@ describe("startCanvasDexieBridge", () => {
     await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
 
     // Drop the doc; the bridge should issue a delete.
+    canvasCommentsTable.records.push(
+      { id: "comment", documentId: "to-remove" },
+      { id: "other", documentId: "preserved" }
+    )
     artifactStore.setState({ canvasDocuments: {} })
     await new Promise((r) => setTimeout(r, DOCUMENT_SYNC_WAIT_MS))
     // The where().equals().delete() chain on canvasVersions / Comments / Sessions
     // is invoked, plus `canvasDocuments.delete("to-remove")`.
     expect(canvasDocumentsTable.delete).toHaveBeenCalledWith("to-remove")
+    expect(canvasCommentsTable.records).toEqual([{ id: "other", documentId: "preserved" }])
     dispose()
   })
 
@@ -855,6 +908,343 @@ describe("the open proposal rides with its document", () => {
     expect("pendingReview" in (row ?? {})).toBe(false)
     dispose()
   })
+})
+
+describe("Canvas edits across Host switches", () => {
+  const document = (id: string, content = id) => ({
+    id,
+    sessionId: "s",
+    title: id,
+    content,
+    language: "md",
+    type: "text",
+    createdAt: new Date(1),
+    updatedAt: new Date(2),
+  })
+  const version = (id: string) => ({ id, title: id, content: id, createdAt: new Date(3) })
+  const comment = (id: string, content = id) => ({
+    id,
+    documentId: "a",
+    content,
+    createdAt: new Date(4),
+  })
+  function otherHost() {
+    return {
+      ...fakeDb,
+      name: "other-host",
+      canvasDocuments: fakeTable(),
+      canvasVersions: fakeTable(),
+      canvasComments: fakeTable(),
+      contextComments: fakeTable(),
+      canvasSessions: fakeTable(),
+      transaction: jest.fn(async (...args: unknown[]) => {
+        await (args.at(-1) as () => Promise<void>)()
+      }),
+    }
+  }
+  function switchTo(db: typeof fakeDb, stop: () => void) {
+    const changed = selectedDb !== db
+    selectedDb = db
+    // Database listeners may clear the comment cache before the provider
+    // receives its own notification and detaches the previous writer.
+    if (changed) commentStore.setState({ comments: {} })
+    stop()
+    artifactStore.setState({ canvasDocuments: {}, pendingReviews: {} })
+    commentStore.setState({ comments: {} })
+  }
+
+  it.each(["flush", "switch"])(
+    "keeps lazily loaded history when another document is already queued (%s)",
+    async (mode) => {
+      const { startCanvasDexieBridge, loadCanvasDocumentVersions } = await import("./dexie-bridge")
+      const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+      for (const id of ["a", "b"]) {
+        canvasDocumentsTable.records.push({ ...document(id), createdAt: 1, updatedAt: 2 })
+      }
+      canvasVersionsTable.records.push({ ...version("v"), documentId: "b", createdAt: 3 })
+      let stop = startCanvasDexieBridge()
+      await flushPendingAccountWrites()
+      const docs = artifactStore.getState().canvasDocuments
+      artifactStore.setState({
+        canvasDocuments: { ...docs, a: { ...docs.a, content: "edited" } },
+      })
+      expect((await loadCanvasDocumentVersions("b")).map((v) => v.id)).toEqual(["v"])
+      if (mode === "switch") {
+        const other = otherHost()
+        switchTo(other, stop)
+        const stopOther = startCanvasDexieBridge()
+        await flushPendingAccountWrites()
+        expect(other.transaction).not.toHaveBeenCalled()
+        switchTo(fakeDb, stopOther)
+        stop = startCanvasDexieBridge()
+      }
+      await flushPendingAccountWrites()
+      expect(canvasDocumentsTable.records.find((row) => row.id === "a")?.content).toBe("edited")
+      expect(canvasVersionsTable.records.map((row) => row.id)).toEqual(["v"])
+      expect((await loadCanvasDocumentVersions("b")).map((v) => v.id)).toEqual(["v"])
+      stop()
+    }
+  )
+
+  it("keeps post-failure edits for their Host when DatabaseClosedError interrupted the first read", async () => {
+    const { startCanvasDexieBridge } = await import("./dexie-bridge")
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    canvasDocumentsTable.records.push({ ...document("survivor"), createdAt: 1, updatedAt: 2 })
+    canvasDocumentsTable.toArray.mockRejectedValueOnce(new Error("DatabaseClosedError"))
+    const stop = startCanvasDexieBridge()
+    await expect(flushPendingAccountWrites()).rejects.toThrow("DatabaseClosedError")
+    artifactStore.setState({ canvasDocuments: { a: document("a", "edited after failure") } })
+    commentStore.setState({ comments: { a: [comment("a-comment")] } })
+    await expect(flushPendingAccountWrites()).rejects.toThrow("DatabaseClosedError")
+    expect(fakeDb.transaction).not.toHaveBeenCalled()
+    const other = otherHost()
+    switchTo(other, stop)
+    const stopOther = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().canvasDocuments).toEqual({})
+    expect(commentStore.getState().comments).toEqual({})
+    expect(other.transaction).not.toHaveBeenCalled()
+    switchTo(fakeDb, stopOther)
+    const stopAgain = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    expect(canvasDocumentsTable.records.map((row) => row.id).sort()).toEqual(["a", "survivor"])
+    expect(artifactStore.getState().canvasDocuments.a?.content).toBe("edited after failure")
+    expect(contextCommentsTable.records).toMatchObject([{ id: "a-comment" }])
+    expect(other.transaction).not.toHaveBeenCalled()
+    stopAgain()
+  })
+
+  it("replays only failed edits and deletions for their own Host, including reviews, versions and comments", async () => {
+    const { startCanvasDexieBridge, loadCanvasDocumentVersions } = await import("./dexie-bridge")
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    const untouched = document("untouched")
+    const reviewed = document("reviewed")
+    const unchangedComment = comment("untouched")
+    const proposal = { id: "r", createdAt: new Date(5) }
+    artifactStore.setState({
+      canvasDocuments: {
+        a: { ...document("a"), versions: [version("pruned"), version("kept")] },
+        removed: document("removed"),
+        untouched,
+        reviewed,
+      },
+      pendingReviews: { reviewed: proposal },
+    })
+    commentStore.setState({
+      comments: { a: [comment("edit"), comment("removed"), unchangedComment] },
+    })
+    const stop = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    const transaction = fakeDb.transaction.getMockImplementation()!
+    fakeDb.transaction.mockRejectedValue(new Error("quota"))
+    artifactStore.setState({
+      canvasDocuments: {
+        a: { ...document("a", "latest"), versions: [version("kept"), version("added")] },
+        added: document("added"),
+        untouched,
+        reviewed,
+      },
+      pendingReviews: { a: proposal },
+    })
+    commentStore.setState({
+      comments: { a: [comment("edit", "latest"), unchangedComment, comment("added")] },
+    })
+    await expect(flushPendingAccountWrites()).rejects.toThrow()
+
+    const other = otherHost()
+    switchTo(other, stop)
+    const stopOther = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().canvasDocuments).toEqual({})
+    expect(commentStore.getState().comments).toEqual({})
+    expect(other.transaction).not.toHaveBeenCalled()
+
+    fakeDb.transaction.mockImplementation(transaction)
+    canvasDocumentsTable.records.find((row) => row.id === "untouched")!.content = "external"
+    canvasDocumentsTable.records.find((row) => row.id === "reviewed")!.content =
+      "updated during review"
+    contextCommentsTable.records.find((row) => row.id === "untouched")!.content = "external"
+    canvasVersionsTable.records.push({ ...version("external"), documentId: "a", createdAt: 6 })
+    switchTo(fakeDb, stopOther)
+    const stopAgain = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    const state = artifactStore.getState()
+    expect(state.canvasDocuments.a.content).toBe("latest")
+    expect(state.canvasDocuments.untouched.content).toBe("external")
+    expect(state.canvasDocuments.reviewed.content).toBe("updated during review")
+    expect(state.pendingReviews).toEqual({ a: proposal })
+    expect(canvasDocumentsTable.records.map((row) => row.id).sort()).toEqual([
+      "a",
+      "added",
+      "reviewed",
+      "untouched",
+    ])
+    expect(canvasDocumentsTable.records.find((row) => row.id === "reviewed")).not.toHaveProperty(
+      "pendingReview"
+    )
+    expect(canvasDocumentsTable.records.find((row) => row.id === "a")?.pendingReview).toEqual(
+      proposal
+    )
+    expect((await loadCanvasDocumentVersions("a")).map((row) => row.id).sort()).toEqual([
+      "added",
+      "external",
+      "kept",
+    ])
+    expect(canvasVersionsTable.records.map((row) => row.id).sort()).toEqual([
+      "added",
+      "external",
+      "kept",
+    ])
+    expect(contextCommentsTable.records.map((row) => row.content).sort()).toEqual([
+      "added",
+      "external",
+      "latest",
+    ])
+    expect(commentStore.getState().comments.a).toHaveLength(3)
+    expect(other.transaction).not.toHaveBeenCalled()
+    switchTo(fakeDb, stopAgain)
+    canvasDocumentsTable.records.find((row) => row.id === "a")!.content = "after retry"
+    const stopLast = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().canvasDocuments.a.content).toBe("after retry")
+    stopLast()
+  })
+
+  it("keeps a pruned version out of lazy history when the first replay also fails", async () => {
+    const { startCanvasDexieBridge, loadCanvasDocumentVersions } = await import("./dexie-bridge")
+    const { flushPendingAccountWrites } = await import("@/lib/accounts/pending-write-flush")
+    artifactStore.setState({
+      canvasDocuments: { a: { ...document("a"), versions: [version("old"), version("keep")] } },
+    })
+    const stop = startCanvasDexieBridge()
+    await flushPendingAccountWrites()
+    const transaction = fakeDb.transaction.getMockImplementation()!
+    fakeDb.transaction.mockRejectedValue(new Error("quota"))
+    artifactStore.setState({
+      canvasDocuments: { a: { ...document("a"), versions: [version("keep")] } },
+    })
+    await expect(flushPendingAccountWrites()).rejects.toThrow("quota")
+    switchTo(otherHost(), stop)
+    selectedDb = fakeDb
+    const stopAgain = startCanvasDexieBridge()
+    await expect(flushPendingAccountWrites()).rejects.toThrow("quota")
+    expect((await loadCanvasDocumentVersions("a")).map((row) => row.id)).toEqual(["keep"])
+    fakeDb.transaction.mockImplementation(transaction)
+    await flushPendingAccountWrites()
+    expect(canvasVersionsTable.records.map((row) => row.id)).toEqual(["keep"])
+    stopAgain()
+  })
+
+  it("keeps edits made while a timed-out hydration is detached without retaining unedited rows", async () => {
+    jest.useFakeTimers()
+    try {
+      const { startCanvasDexieBridge } = await import("./dexie-bridge")
+      const { flushPendingAccountWrites, ACCOUNT_WRITE_FLUSH_TIMEOUT_MS } =
+        await import("@/lib/accounts/pending-write-flush")
+      let release!: () => void
+      canvasDocumentsTable.toArray.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve([])
+          })
+      )
+      artifactStore.setState({ canvasDocuments: { a: document("a"), old: document("old") } })
+      const stop = startCanvasDexieBridge()
+      artifactStore.setState({
+        canvasDocuments: {
+          ...artifactStore.getState().canvasDocuments,
+          a: document("a", "during load"),
+        },
+      })
+      commentStore.setState({ comments: { a: [comment("during load")] } })
+      const timeout = expect(flushPendingAccountWrites()).rejects.toThrow("timed out")
+      await jest.advanceTimersByTimeAsync(ACCOUNT_WRITE_FLUSH_TIMEOUT_MS)
+      await timeout
+      switchTo(otherHost(), stop)
+      release()
+      selectedDb = fakeDb
+      canvasDocumentsTable.records.push({
+        ...document("old", "remote"),
+        createdAt: 1,
+        updatedAt: 2,
+      })
+      const stopAgain = startCanvasDexieBridge()
+      await flushPendingAccountWrites()
+      expect(artifactStore.getState().canvasDocuments).toMatchObject({
+        a: { content: "during load" },
+        old: { content: "remote" },
+      })
+      expect(contextCommentsTable.records).toMatchObject([{ id: "during load" }])
+      stopAgain()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it.each(["commit", "failure"])(
+    "preserves newer edits across a timed-out write and late %s",
+    async (outcome) => {
+      jest.useFakeTimers()
+      try {
+        const { startCanvasDexieBridge } = await import("./dexie-bridge")
+        const { flushPendingAccountWrites, ACCOUNT_WRITE_FLUSH_TIMEOUT_MS } =
+          await import("@/lib/accounts/pending-write-flush")
+        const stop = startCanvasDexieBridge()
+        await flushPendingAccountWrites()
+        let release!: () => void
+        const blocked = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+          await blocked
+          if (outcome === "failure") throw new Error("late failure")
+          await (args.at(-1) as () => Promise<void>)()
+        })
+        artifactStore.setState({
+          canvasDocuments: { a: document("a", "first"), transient: document("transient") },
+        })
+        const timeout = expect(flushPendingAccountWrites()).rejects.toThrow("timed out")
+        await jest.advanceTimersByTimeAsync(ACCOUNT_WRITE_FLUSH_TIMEOUT_MS)
+        await timeout
+        artifactStore.setState({
+          canvasDocuments: {
+            a: document("a", "after timeout"),
+            shared: { ...document("shared"), versions: [version("first edit")] },
+          },
+        })
+        const other = otherHost()
+        switchTo(other, stop)
+        const stopOther = startCanvasDexieBridge()
+        await flushPendingAccountWrites()
+        expect(other.transaction).not.toHaveBeenCalled()
+        switchTo(fakeDb, stopOther)
+        const stopAgain = startCanvasDexieBridge()
+        artifactStore.setState({
+          canvasDocuments: {
+            shared: { ...document("shared", "during restart"), versions: [version("later edit")] },
+          },
+        })
+        release()
+        await flushPendingAccountWrites()
+        expect(artifactStore.getState().canvasDocuments).toMatchObject({
+          a: { content: "after timeout" },
+          shared: { content: "during restart" },
+        })
+        expect(canvasDocumentsTable.records.map((row) => row.content).sort()).toEqual([
+          "after timeout",
+          "during restart",
+        ])
+        expect(canvasVersionsTable.records.map((row) => row.id).sort()).toEqual([
+          "first edit",
+          "later edit",
+        ])
+        expect(other.transaction).not.toHaveBeenCalled()
+        stopAgain()
+      } finally {
+        jest.useRealTimers()
+      }
+    }
+  )
 })
 
 describe("canvas bridge hardening", () => {

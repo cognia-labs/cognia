@@ -53,6 +53,32 @@ describe("conversationLastActivityAt", () => {
 })
 
 describe("selectAutoArchiveCandidates", () => {
+  it("protects every lifecycle owner of an active attached descendant, including hidden rows", () => {
+    const attached = (parentSessionId: string, status: "running" | "completed") => ({
+      parentSessionId,
+      attachedChild: {
+        parentSessionId,
+        lifecycleOwnerSessionId: parentSessionId,
+        status,
+        createdAt: 1,
+        workspace: "shared" as const,
+        context: { mode: "none" as const },
+      },
+    })
+    const rows = [
+      row("parent"),
+      row("middle", attached("parent", "completed")),
+      row("leaf", { ...attached("middle", "running"), kind: "subagent" }),
+      row("idle"),
+    ]
+    expect(selectAutoArchiveCandidates(rows, base)).toEqual(["idle"])
+    rows[2] = row("leaf", attached("middle", "completed"))
+    expect(selectAutoArchiveCandidates(rows, { ...base, openIds: new Set(["leaf"]) })).toEqual([
+      "idle",
+    ])
+    expect(selectAutoArchiveCandidates(rows, base)).toEqual(["parent", "middle", "leaf", "idle"])
+  })
+
   it("selects listed conversations idle for longer than the threshold", () => {
     const ids = selectAutoArchiveCandidates(
       [

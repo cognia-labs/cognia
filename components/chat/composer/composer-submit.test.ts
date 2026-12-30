@@ -1,5 +1,27 @@
 /** @jest-environment jsdom */
-import type { SlashCommand } from "@/lib/slash-commands/builtin"
+import { BUILTIN_SLASH_COMMANDS, type SlashCommand } from "@/lib/slash-commands/builtin"
+import { act, renderHook, waitFor } from "@testing-library/react"
+import { usePluginSlashCommandExecution } from "@/hooks/chat/use-plugin-slash-commands"
+import { runComposerSlashCommand } from "./composer-turn-handlers"
+import {
+  __resetBootCapabilitiesForTesting,
+  getBootDiagnosticsSnapshot,
+  markBootCapabilityReady,
+  markBootCapabilityFailed,
+} from "@/lib/boot/capabilities"
+import {
+  __resetSlashCommandsForTesting,
+  bindLazySlashCommands,
+  registerSlashCommand,
+} from "@/lib/slash-commands/registry"
+import {
+  activatePluginRuntimeAccount,
+  clearPluginRuntimeAccount,
+} from "@/lib/plugin/security/account-runtime-gate"
+import {
+  setActiveRuntimeTargetContext,
+  clearActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 import { parseSegments } from "@/lib/slash-commands/parse-segments"
 import {
   selectComposerCitedRefs,
@@ -14,6 +36,12 @@ import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import type { MessageReplyTo } from "@cognia/agent-config-types"
 
 import { runComposerSubmit } from "./composer-submit"
+
+const mockActivate = jest.fn()
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({ handleActivationEvent: mockActivate }),
+}))
+jest.mock("@/lib/telemetry/events/track-event", () => ({ trackEvent: jest.fn() }))
 
 const toast = { error: jest.fn(), info: jest.fn() }
 jest.mock("sonner", () => ({
@@ -394,5 +422,202 @@ it("defers an isolated prompt and its images instead of dropping them when submi
     prompt: "Urgent check",
     images,
     waitForEmpty: true,
+  })
+})
+
+describe.each(["main", "eager"] as const)("cold plugin submit in %s", (profile) => {
+  beforeEach(() => {
+    __resetBootCapabilitiesForTesting(profile)
+    activatePluginRuntimeAccount("acct_composer")
+    setActiveRuntimeTargetContext("acct_composer", "host-a")
+  })
+
+  afterEach(() => {
+    __resetSlashCommandsForTesting()
+    clearActiveRuntimeTargetContext()
+    clearPluginRuntimeAccount()
+    __resetBootCapabilitiesForTesting("eager")
+  })
+
+  function registerResearch() {
+    const handler = jest.fn(() => ({ message: "done" }))
+    registerSlashCommand({
+      id: "cognia-deep-research.research",
+      name: "/research",
+      source: "plugin",
+      pluginId: "cognia-deep-research",
+      handler,
+    })
+    return handler
+  }
+
+  function submit(text: string, extra: Partial<Ctx> = {}) {
+    const pushSystemMessage = jest.fn()
+    const { ctx, value } = context(text, { segments: parseSegments(text, () => false), ...extra })
+    const { result } = renderHook(() => usePluginSlashCommandExecution("s1"))
+    ctx.props.onCommand = jest.fn((command: SlashCommand, args: string) =>
+      runComposerSlashCommand(
+        {
+          session: null,
+          status: "idle",
+          onStartNewSession: jest.fn(),
+          onOpenSettings: jest.fn(),
+          tCommands: ctx.tCommands,
+          isMobileShell: false,
+          setPermissionMode: jest.fn(),
+          pushSystemMessage,
+          runPluginCommand: (plugin, context) => act(() => result.current.run(plugin, context)),
+        },
+        command,
+        args
+      )
+    )
+    const done = runComposerSubmit(ctx)
+    return { ctx, value, done, pushSystemMessage }
+  }
+
+  it.each(["research", "cognia-deep-research.research"])(
+    "waits for the first /%s before routing chat",
+    async (token) => {
+      const { ctx, done, pushSystemMessage } = submit(`/${token} topic`)
+      await waitFor(() => expect(getBootDiagnosticsSnapshot().pending).toContain("plugin-runtime"))
+      expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+      const handler = registerResearch()
+      markBootCapabilityReady("plugin-runtime")
+      await expect(done).resolves.toBe(true)
+      expect(handler).toHaveBeenCalledWith("topic", expect.anything())
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(pushSystemMessage).toHaveBeenCalledWith("done")
+      expect(ctx.commandMap.has(token)).toBe(false)
+      expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  it("keeps folded URLs as context beside a late plugin command", async () => {
+    const { ctx, done } = submit("docs /research", {
+      foldedLinks: { docs: "https://docs.example/guide" },
+    })
+    const handler = registerResearch()
+    markBootCapabilityReady("plugin-runtime")
+    await expect(done).resolves.toBe(true)
+    expect(handler).toHaveBeenCalledWith("", expect.anything())
+    expect(jest.mocked(ctx.props.onSubmit).mock.calls[0][0]).toBe("https://docs.example/guide")
+  })
+
+  it.each(["missing", "rejected"])(
+    "restores an unhandled draft when activation is %s and skips the rest of the batch",
+    async (failure) => {
+      const text = "/skill topic\n/research next\nremaining"
+      const { ctx, value, done } = submit(text)
+      const research = registerResearch()
+      bindLazySlashCommands(() => [
+        { id: "p.skill", pluginId: "p", name: "/skill", source: "plugin", activationId: "skill" },
+      ])
+      if (failure === "rejected") mockActivate.mockRejectedValueOnce(new Error("unavailable"))
+      markBootCapabilityReady("plugin-runtime")
+      await expect(done).resolves.toBe(false)
+      expect(mockActivate).toHaveBeenCalledWith("onCommand:skill", { targetPluginId: "p" })
+      expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+      expect(research).not.toHaveBeenCalled()
+      expect(value()).toBe(text)
+    }
+  )
+
+  it("counts a silent response as handled", async () => {
+    const { ctx, value, done } = submit("/quiet")
+    registerSlashCommand({
+      id: "p.quiet",
+      pluginId: "p",
+      name: "/quiet",
+      source: "plugin",
+      handler: () => ({}),
+    })
+    markBootCapabilityReady("plugin-runtime")
+    await expect(done).resolves.toBe(true)
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(value()).toBe("")
+  })
+
+  it("restores the draft when the cold registration fails", async () => {
+    const { ctx, done, value } = submit("/research topic")
+    await waitFor(() => expect(getBootDiagnosticsSnapshot().pending).toContain("plugin-runtime"))
+    markBootCapabilityFailed("plugin-runtime", new Error("boot failed"))
+    await expect(done).resolves.toBe(false)
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(ctx.props.onCommand).not.toHaveBeenCalled()
+    expect(value()).toBe("/research topic")
+  })
+
+  it("does not reroute a pending submit into a replacement host", async () => {
+    const { ctx, done } = submit("/research topic")
+    setActiveRuntimeTargetContext("acct_composer", "host-b")
+    setActiveRuntimeTargetContext("acct_composer", "host-a")
+    const handler = registerResearch()
+    markBootCapabilityReady("plugin-runtime")
+    await expect(done).resolves.toBe(false)
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(ctx.props.onCommand).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("stops a mixed batch before its shell step if the Host changes while staging", async () => {
+    const { ctx, done, value } = submit("!echo example\n/research topic")
+    setActiveRuntimeTargetContext("acct_composer", "host-b")
+    setActiveRuntimeTargetContext("acct_composer", "host-a")
+    markBootCapabilityReady("plugin-runtime")
+    await expect(done).resolves.toBe(false)
+    expect(ctx.props.onSubmitShell).not.toHaveBeenCalled()
+    expect(ctx.props.onCommand).not.toHaveBeenCalled()
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(value()).toBe("!echo example\n/research topic")
+  })
+
+  it("does not execute the rest of a registered batch on a changed Host", async () => {
+    const text = "/first\n/research topic\nremaining text"
+    const commandMap = new Map<string, SlashCommand>([
+      ["first", { name: "first", description: "First", scope: "builtin", handler: jest.fn() }],
+      [
+        "research",
+        { name: "research", description: "Research", scope: "plugin", handler: jest.fn() },
+      ],
+    ])
+    const onCommand = jest.fn(async () => {
+      setActiveRuntimeTargetContext("acct_composer", "host-b")
+      setActiveRuntimeTargetContext("acct_composer", "host-a")
+      return true
+    })
+    const { ctx, value } = context(
+      text,
+      { commandMap, segments: parseSegments(text, (name) => commandMap.has(name)) },
+      { onCommand }
+    )
+    await expect(runComposerSubmit(ctx)).resolves.toBe(false)
+    expect(onCommand).toHaveBeenCalledTimes(1)
+    expect(ctx.props.onSubmit).not.toHaveBeenCalled()
+    expect(value()).toBe("/research topic\nremaining text")
+  })
+
+  it("preserves unknown slash text after successful registration", async () => {
+    const { ctx, done } = submit("/unrecognized example")
+    registerResearch()
+    markBootCapabilityReady("plugin-runtime")
+    await expect(done).resolves.toBe(true)
+    expect(ctx.props.onSubmit).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(ctx.props.onSubmit).mock.calls[0][0]).toBe("/unrecognized example")
+    expect(ctx.props.onCommand).not.toHaveBeenCalled()
+  })
+
+  it("keeps ordinary prose, URLs and native commands independent of plugin readiness", async () => {
+    const { ctx, done } = submit("See /research at https://docs.example/path")
+    await expect(done).resolves.toBe(true)
+    expect(ctx.props.onSubmit).toHaveBeenCalledTimes(1)
+    const line = "/model"
+    const native = context(line, {
+      segments: parseSegments(line, () => true),
+      commandMap: new Map(BUILTIN_SLASH_COMMANDS.map((command) => [command.name, command])),
+    })
+    await expect(runComposerSubmit(native.ctx)).resolves.toBe(true)
+    expect(native.ctx.props.onCommand).toHaveBeenCalledTimes(1)
+    expect(getBootDiagnosticsSnapshot().pending).not.toContain("plugin-runtime")
   })
 })

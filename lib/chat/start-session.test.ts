@@ -1,6 +1,9 @@
 import { startNewSession } from "./start-session"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getSession } from "@/lib/db/sessions"
+import { deleteSession, getSession } from "@/lib/db/sessions"
+import { getDb } from "@/lib/db/schema"
+import { commitMessageDelta, listMessages } from "@/lib/db/messages"
+import { startSeededSession } from "@/lib/plugin/api/session-seed"
 import { createCharacter } from "@/lib/db/characters"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -80,6 +83,63 @@ beforeEach(async () => {
 afterAll(dbFixture.dispose)
 
 describe("startNewSession", () => {
+  it("includes the plugin seed before activation and preserves replies appended on session.created", async () => {
+    const snapshots: Promise<unknown>[] = []
+    const stop = useChatStore.subscribe((state, previous) => {
+      if (state.activeSessionId && state.activeSessionId !== previous.activeSessionId)
+        snapshots.push(listMessages(state.activeSessionId))
+    })
+    let reply: Promise<void> | undefined
+    emitMock.mockImplementationOnce((_topic, payload) => {
+      const { sessionId } = payload as { sessionId: string }
+      reply = commitMessageDelta(sessionId, {
+        upserts: [{ id: "person", role: "user", parts: [{ type: "text", text: "My own text" }] }],
+      })
+    })
+    try {
+      const { sessionId } = await startSeededSession({
+        title: "Writer",
+        seedUserMessage: "Plugin topic",
+      })
+      await reply
+      expect(snapshots).toHaveLength(1)
+      await expect(snapshots[0]).resolves.toMatchObject([
+        {
+          metadata: { automatedTurn: { producer: "plugin" } },
+          parts: [{ type: "text", text: "Plugin topic" }],
+        },
+      ])
+      const rows = await listMessages(sessionId)
+      expect(rows).toHaveLength(2)
+      expect(rows).toContainEqual(expect.objectContaining({ id: "person" }))
+      expect((await getSession(sessionId))?.transcriptRevision).toBe(2)
+    } finally {
+      stop()
+    }
+  })
+
+  it("does not expose or provision a half-created chat when a seed write fails", async () => {
+    const db = getDb()
+    const before = await db.sessions.count()
+    useUIStore.setState({ pendingConversationReveal: null })
+    const fail = () => {
+      throw new Error("cannot save first message")
+    }
+    db.messages.hook("creating", fail)
+    try {
+      await expect(
+        startSeededSession({ title: "Writer", seedUserMessage: "Plugin topic" })
+      ).rejects.toThrow("cannot save first message")
+      expect(await db.sessions.count()).toBe(before)
+      expect(useChatStore.getState().activeSessionId).toBeNull()
+      expect(useUIStore.getState().pendingConversationReveal).toBeNull()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect(mockCreateOnHost).not.toHaveBeenCalled()
+    } finally {
+      db.messages.hook("creating").unsubscribe(fail)
+    }
+  })
+
   it("persists a programmatic caller's creator marker", async () => {
     const session = await startNewSession({
       title: "Machine-started",
@@ -133,6 +193,92 @@ describe("startNewSession", () => {
       { hostOrigin: "background-service" }
     )
   })
+
+  it("retries an unqueued seeded chat in place after outbox exhaustion, keeping edits and later work", async () => {
+    const db = getDb()
+    const before = await db.sessions.count()
+    const seed = { title: "Writer", seedUserMessage: "Plugin topic" }
+    const full = new Error("host_state_outbox_full")
+    mockCreateOnHost.mockImplementationOnce(async (value, options) => {
+      const { id } = value as { id: string }
+      const [first] = await listMessages(id)
+      await commitMessageDelta(id, {
+        upserts: [{ ...first, parts: [{ type: "text", text: "Edited seed" }] }],
+      })
+      ;(options as { onOutboxFull?: () => void }).onOutboxFull?.()
+      throw full
+    })
+    await expect(startSeededSession(seed)).rejects.toBe(full)
+    const failedId = (mockCreateOnHost.mock.calls[0][0] as { id: string }).id
+    expect(await db.sessions.get(failedId)).toBeDefined()
+    expect(await listMessages(failedId)).toMatchObject([{ parts: [{ text: "Edited seed" }] }])
+    expect(emitMock).not.toHaveBeenCalled()
+    expect(useChatStore.getState().activeSessionId).toBeNull()
+    await commitMessageDelta(failedId, {
+      upserts: [
+        {
+          id: "person",
+          role: "user",
+          parts: [{ type: "text", text: "Additional content" }],
+        },
+      ],
+    })
+    const { sessionId } = await startSeededSession(seed)
+    expect(sessionId).toBe(failedId)
+    expect(mockCreateOnHost).toHaveBeenCalledTimes(2)
+    expect(mockCreateOnHost.mock.calls[1][0]).toMatchObject({ id: failedId })
+    expect(await db.sessions.count()).toBe(before + 1)
+    const messages = await listMessages(sessionId)
+    expect(messages).toHaveLength(2)
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ parts: [{ type: "text", text: "Edited seed" }] }),
+        expect.objectContaining({ id: "person" }),
+      ])
+    )
+    expect(useChatStore.getState().activeSessionId).toBe(sessionId)
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    const next = await startSeededSession(seed)
+    expect(next.sessionId).not.toBe(failedId)
+  })
+
+  it("separates outbox retries by request and project, and respects deletion", async () => {
+    const full = new Error("host_state_outbox_full")
+    const seed = { title: "Writer", projectId: "p1", seedUserMessage: "Plugin topic" }
+    mockCreateOnHost.mockImplementationOnce(async (_value, options) => {
+      ;(options as { onOutboxFull?: () => void }).onOutboxFull?.()
+      throw full
+    })
+    await expect(startSeededSession(seed)).rejects.toBe(full)
+    const { id } = mockCreateOnHost.mock.calls[0][0] as { id: string }
+    expect((await startSeededSession(seed, "other-plugin")).sessionId).not.toBe(id)
+    expect((await startSeededSession({ ...seed, projectId: "p2" })).sessionId).not.toBe(id)
+    expect((await startSeededSession({ ...seed, seedUserMessage: "Other" })).sessionId).not.toBe(id)
+    await deleteSession(id)
+    expect((await startSeededSession(seed)).sessionId).not.toBe(id)
+    expect(await getSession(id)).toBeUndefined()
+  })
+
+  it.each(["host_state_outbox_full", "settlement unknown"])(
+    "keeps user changes made while awaiting a seeded Host submission on %s",
+    async (reason) => {
+      const failure = new Error(reason)
+      mockCreateOnHost.mockImplementationOnce(async (value) => {
+        await commitMessageDelta((value as { id: string }).id, {
+          upserts: [
+            { id: "person", role: "user", parts: [{ type: "text", text: "Additional content" }] },
+          ],
+        })
+        throw failure
+      })
+      await expect(startSeededSession({ seedUserMessage: "Plugin topic" })).rejects.toBe(failure)
+      const { id } = mockCreateOnHost.mock.calls[0][0] as { id: string }
+      expect(await getSession(id)).toBeDefined()
+      const messages = await listMessages(id)
+      expect(messages).toHaveLength(2)
+      expect(messages).toContainEqual(expect.objectContaining({ id: "person" }))
+    }
+  )
 
   it("lets a failure that is not the Host's answer propagate untouched", async () => {
     mockCreateOnHost.mockRejectedValue(new Error("host_state_outbox_full"))
@@ -882,6 +1028,45 @@ describe("startNewSession", () => {
       expect(session.executionContext?.execution?.roots?.[0]?.aliasPath).toBe(
         "/home/u/Projects/Cognia"
       )
+    })
+
+    it("moves a seeded message with the freshly provisioned workspace", async () => {
+      const project = provisioned()
+      const { sessionId } = await startSeededSession({
+        title: "Writer",
+        seedUserMessage: "Plugin topic",
+        activate: false,
+      })
+      const rows = await getDb().messages.where("sessionId").equals(sessionId).toArray()
+      expect(rows).toMatchObject([{ projectId: project.id }])
+      expect((await getSession(sessionId))?.projectId).toBe(project.id)
+      expect(useChatStore.getState().activeSessionId).not.toBe(sessionId)
+      expect(emitMock).toHaveBeenCalledWith(SystemEvents.SESSION_CREATED, { sessionId })
+    })
+
+    it("retries outbox failures under the workspace assigned during creation", async () => {
+      const project = provisioned()
+      useProjectStore.setState({ activeProjectId: null })
+      const seed = { title: "Writer", seedUserMessage: "Plugin topic" }
+      const full = new Error("host_state_outbox_full")
+      mockCreateOnHost.mockImplementationOnce(async (_value, options) => {
+        ;(options as { onOutboxFull: () => void }).onOutboxFull()
+        throw full
+      })
+      await expect(startSeededSession(seed)).rejects.toBe(full)
+      const { id } = mockCreateOnHost.mock.calls[0][0] as { id: string }
+      useProjectStore.setState({ activeProjectId: project.id, projects: [project] })
+      const { HostSessionRefusedError } = jest.requireActual("@/lib/chat/host-session-create")
+      mockCreateOnHost.mockRejectedValueOnce(
+        new HostSessionRefusedError("host_state_project_not_found")
+      )
+      await expect(startSeededSession(seed)).rejects.toMatchObject({
+        code: "host_state_project_not_found",
+      })
+      expect(mockCreateOnHost.mock.calls[1][0]).toMatchObject({ id })
+      expect(await getSession(id)).toBeDefined()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect((await startSeededSession(seed)).sessionId).toBe(id)
     })
 
     it("re-attributes the conversation to the workspace it will run in", async () => {

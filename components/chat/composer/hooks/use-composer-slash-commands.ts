@@ -3,6 +3,7 @@
 import type { ComposerInnerProps } from "../../composer"
 import { usePluginSlashCommands } from "@/hooks/chat/use-plugin-slash-commands"
 import { BUILTIN_SLASH_COMMANDS, type SlashCommand } from "@/lib/slash-commands/builtin"
+import { indexPluginSlashCommands } from "@/lib/slash-commands/plugin-commands"
 import { mergeSlashCommands } from "@/lib/slash-commands/merge"
 import { useCallback, useMemo } from "react"
 
@@ -39,15 +40,17 @@ export function useComposerSlashCommands(input: ComposerSlashCommandsInput) {
   // Name → command map for submit-time multi-command dispatch. Built from the
   // UNFILTERED list (includes `hiddenFromPicker` commands) so a typed command
   // still resolves even when it's not shown in the picker.
-  const commandMap = useMemo(
-    () =>
-      new Map(
-        [...BUILTIN_SLASH_COMMANDS, ...customCommands, ...pluginCommands]
-          .filter((command) => !isAside || !["btw", "side"].includes(command.name))
-          .map((c) => [c.name, c])
-      ),
-    [customCommands, pluginCommands, isAside]
-  )
+  const commandMap = useMemo(() => {
+    const commands = new Map<string, SlashCommand>()
+    for (const command of [...BUILTIN_SLASH_COMMANDS, ...customCommands]) {
+      if (isAside && ["btw", "side"].includes(command.name)) continue
+      commands.set(command.name, command)
+    }
+    for (const [name, command] of indexPluginSlashCommands(pluginCommands, isAside)) {
+      commands.set(name, command)
+    }
+    return commands
+  }, [customCommands, pluginCommands, isAside])
   // Name → provenance for the chip overlay's pill tint. A callback (not the
   // map) so the overlay never holds the command objects, only the answer.
   const commandScope = useCallback((name: string) => commandMap.get(name)?.scope, [commandMap])

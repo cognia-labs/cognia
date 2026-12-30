@@ -31,7 +31,8 @@ import { loggers } from "@cognia/logging"
 import { inFlightSessionIds } from "@/lib/chat/aggregate-run-state"
 import { setSessionsArchived } from "@/lib/chat/session-archive-writes"
 import { getSettings } from "@/lib/db/settings"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { listSessions } from "@/lib/db/sessions"
 import { hostOwnsSessionState } from "@/lib/db/mobile-outbound-queue"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
@@ -39,7 +40,11 @@ import { getTaskScheduler, registerTaskExecutor } from "@/lib/scheduler/task-sch
 import { EXECUTION_TERMINAL_STATUSES } from "@cognia/plugin-contract/types/execution/run"
 import type { CreateScheduledTaskInput, ScheduledTaskType } from "@/types/scheduler"
 
-import { resolveAutoArchiveAfterDays, selectAutoArchiveCandidates } from "./auto-archive"
+import {
+  resolveAutoArchiveAfterDays,
+  selectAutoArchiveCandidates,
+  type AutoArchiveClaim,
+} from "./auto-archive"
 
 const log = loggers.scheduler
 
@@ -81,7 +86,7 @@ export interface ConversationAutoArchiveDependencies {
   hostOwnsSessions: () => boolean
   listSessions: () => Promise<ChatSession[]>
   liveState: () => Promise<ConversationLiveState>
-  archive: (ids: readonly string[]) => Promise<void>
+  archive: (ids: readonly string[], claim: AutoArchiveClaim) => Promise<number>
 }
 
 /** HostState turn states that mean the host is working on the conversation. */
@@ -156,7 +161,7 @@ const DEFAULT_DEPENDENCIES: ConversationAutoArchiveDependencies = {
   hostOwnsSessions: () => hostOwnsSessionState(getRuntimeSnapshot()),
   listSessions,
   liveState: readLiveState,
-  archive: (ids) => setSessionsArchived(ids, true),
+  archive: (ids, claim) => setSessionsArchived(ids, true, claim),
 }
 
 /** One sweep. Throws when the archive write fails, so the run is recorded as failed. */
@@ -164,7 +169,10 @@ export async function runConversationAutoArchive(
   dependencies: Partial<ConversationAutoArchiveDependencies> = {}
 ): Promise<ConversationAutoArchiveOutcome> {
   const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies }
+  const scope = captureDatabaseScope()
+  const target = getRuntimeTargetScopeKey()
   const afterDays = resolveAutoArchiveAfterDays((await deps.getSettings()).conversationArchive)
+  scope.assertActive()
   if (afterDays === null) return { scanned: 0, archived: 0, skipped: "off" }
   if (deps.hostOwnsSessions()) {
     log.info("[ConversationAutoArchive] skipped: the paired Host owns the conversations")
@@ -172,20 +180,38 @@ export async function runConversationAutoArchive(
   }
 
   const [sessions, live] = await Promise.all([deps.listSessions(), deps.liveState()])
-  const ids = selectAutoArchiveCandidates(sessions, {
-    now: deps.now(),
-    afterDays,
-    activeSessionId: live.activeSessionId,
-    runningIds: live.runningIds,
-    openIds: live.openIds,
-  })
+  const now = deps.now()
+  const ids = selectAutoArchiveCandidates(sessions, { now, afterDays, ...live })
+  let archived = 0
   if (ids.length > 0) {
-    await deps.archive(ids)
+    const assertActive = () => {
+      scope.assertActive()
+      if (target !== getRuntimeTargetScopeKey() || deps.hostOwnsSessions())
+        throw new Error("Conversation archive ownership changed")
+    }
+    assertActive()
+    if (resolveAutoArchiveAfterDays((await deps.getSettings()).conversationArchive) !== afterDays) {
+      return { scanned: sessions.length, archived: 0, afterDays }
+    }
+    assertActive()
+    const selected = new Set(ids)
+    const versions = new Map<
+      string,
+      Pick<ChatSession, "createdAt" | "updatedAt" | "lastMessageAt">
+    >()
+    for (const { id, createdAt, updatedAt, lastMessageAt } of sessions) {
+      if (selected.has(id)) versions.set(id, { createdAt, updatedAt, lastMessageAt })
+    }
+    archived = await deps.archive(ids, {
+      versions,
+      assertActive,
+      selection: async () => ({ now, afterDays, ...(await deps.liveState()) }),
+    })
     log.info(
-      `[ConversationAutoArchive] archived ${ids.length} of ${sessions.length} conversations idle for more than ${afterDays} days`
+      `[ConversationAutoArchive] archived ${archived} of ${sessions.length} conversations idle for more than ${afterDays} days`
     )
   }
-  return { scanned: sessions.length, archived: ids.length, afterDays }
+  return { scanned: sessions.length, archived, afterDays }
 }
 
 /**
@@ -206,7 +232,9 @@ export function registerConversationAutoArchiveExecutor(): void {
 }
 
 /** Register the executor and make sure exactly one sweep task exists. */
-export async function installConversationAutoArchiveSchedule(): Promise<void> {
+export async function installConversationAutoArchiveSchedule(
+  isCurrent?: () => boolean
+): Promise<void> {
   registerConversationAutoArchiveExecutor()
   const scheduler = getTaskScheduler()
   const task: CreateScheduledTaskInput = {
@@ -228,5 +256,5 @@ export async function installConversationAutoArchiveSchedule(): Promise<void> {
     createdBy: { kind: "user" },
     tags: [CONVERSATION_AUTO_ARCHIVE_TASK_TAG],
   }
-  await ensureMaintenanceSchedule(scheduler, task)
+  await ensureMaintenanceSchedule(scheduler, task, isCurrent)
 }

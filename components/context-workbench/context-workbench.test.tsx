@@ -77,6 +77,16 @@ jest.mock("@/components/shell/shell-layout-dialog", () => ({
     open ? <div data-testid={`shell-layout-dialog-${surface}`} /> : null,
 }))
 
+const mockReleaseViews = jest.fn()
+const mockRetainViews = jest.fn((..._views: string[]) => mockReleaseViews)
+jest.mock("@/lib/plugin/core/manager", () => ({
+  getPluginManager: () => ({
+    retainActivationViews: (...views: string[]) =>
+      views[0] === "onView:context-workbench" ? mockRetainViews(...views) : jest.fn(),
+    handleActivationEvent: jest.fn(),
+  }),
+}))
+
 const resource: ContextResource = {
   kind: "canvas-document",
   documentId: "doc-1",
@@ -150,6 +160,46 @@ describe("scoped layout controls", () => {
   })
 
   afterEach(() => jest.restoreAllMocks())
+
+  it("requests plugin discovery for the open workbench and retains its views only after boot", async () => {
+    const boot = await import("@/lib/boot/capabilities")
+    const { runRuntimeTargetTransition } = await import("@/lib/runtime/runtime-target-lifecycle")
+    boot.__resetBootCapabilitiesForTesting("main")
+    mockRetainViews.mockClear()
+    mockReleaseViews.mockClear()
+    const view = renderWorkbench([])
+    try {
+      await act(async () => {})
+      expect(boot.isBootCapabilityRequested("plugin-runtime")).toBe(true)
+      expect(mockRetainViews).not.toHaveBeenCalled()
+      await act(async () => boot.markBootCapabilityReady("plugin-runtime"))
+      expect(mockRetainViews).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await runRuntimeTargetTransition(async () => {})
+      })
+      expect(mockRetainViews).toHaveBeenCalledTimes(2)
+      expect(mockReleaseViews).toHaveBeenCalledTimes(1)
+    } finally {
+      view.unmount()
+      boot.__resetBootCapabilitiesForTesting("eager")
+      mockRetainViews.mockClear()
+      mockReleaseViews.mockClear()
+    }
+  })
+
+  it("keeps both plugin views active for the lifetime of the workbench", async () => {
+    const boot = await import("@/lib/boot/capabilities")
+    boot.markBootCapabilityReady("plugin-runtime")
+    const view = renderWorkbench([])
+    await act(async () => {})
+    expect(mockRetainViews).toHaveBeenCalledWith(
+      "onView:context-workbench",
+      "onView:context-workbench:canvas-document"
+    )
+    view.unmount()
+    expect(mockReleaseViews).toHaveBeenCalledTimes(1)
+    boot.__resetBootCapabilitiesForTesting("eager")
+  })
 
   it("reports the full active header and remeasures when its font metrics change", () => {
     useContextWorkbenchStore.setState({ navigationStyle: "tabs" })

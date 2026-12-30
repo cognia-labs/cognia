@@ -81,7 +81,7 @@ export const ReviewHunkItem = memo(function ReviewHunkItem({
             {onReveal ? (
               <button
                 type="button"
-                className="rounded-sm text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="min-h-6 min-w-6 rounded-sm px-1 text-[10px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 onClick={() => onReveal(item)}
                 aria-label={t("revealInDiff", { range: rangeLabel })}
                 title={t("revealInDiff", { range: rangeLabel })}

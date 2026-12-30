@@ -97,6 +97,7 @@ export function RevisionReviewSurface({
     [t]
   )
 
+  const diffPanelRef = useRef<HTMLDivElement>(null)
   const diffEditorRef = useRef<MonacoEditor.IStandaloneDiffEditor | null>(null)
   const lineDiffRef = useRef<LineDiffViewHandle | null>(null)
 
@@ -116,6 +117,7 @@ export function RevisionReviewSurface({
   // the split and the inline Monaco layouts keep on screen.
   const revealItem = useCallback(
     (item: CanvasReviewItem) => {
+      diffPanelRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" })
       if (mobile) {
         lineDiffRef.current?.revealLine({ side: "old", line: item.range.startLine })
         return
@@ -148,14 +150,17 @@ export function RevisionReviewSurface({
   const isStale = review.isStale === true
 
   return (
-    <div data-testid={testId} className={cn("flex h-full min-h-0 flex-col", className)}>
+    <div
+      data-testid={testId}
+      className={cn("@container-size flex h-full min-h-0 flex-col overflow-y-auto", className)}
+    >
       {isStale && (
         <div
           data-testid={staleBannerTestId}
-          className="flex items-center gap-2 border-b bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+          className="flex flex-wrap items-center gap-2 border-b bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-          <span className="flex-1">{t("staleBanner")}</span>
+          <span className="flex-1 basis-48">{t("staleBanner")}</span>
           <Button
             size="sm"
             variant="outline"
@@ -170,78 +175,87 @@ export function RevisionReviewSurface({
         </div>
       )}
 
-      {/* Diff surface */}
-      <div className="min-h-0 flex-1">
-        {mobile ? (
-          <LineDiffView
-            ref={lineDiffRef}
-            lines={diff ?? []}
-            wrap
-            aria-label={t("title")}
-            data-testid={inlineDiffTestId}
-          />
-        ) : (
-          <DiffEditor
-            height="100%"
-            language={getMonacoLanguage(language || "plaintext")}
-            theme={themeId}
-            onMount={(editor, monaco) => {
-              diffEditorRef.current = editor
-              guardDiffEditorModelDisposal(editor)
-              registerMonaco(monaco)
-            }}
-            original={review.originalContent}
-            modified={review.proposedContent}
-            options={{
-              readOnly: true,
-              renderSideBySide,
-              // A narrow dock still gets a readable diff: Monaco drops to the
-              // inline layout below its breakpoint instead of two slivers.
-              useInlineViewWhenSpaceIsLimited: true,
-              // Long proposals fold their untouched stretches so the reviewer
-              // reads the changes, not the file; each fold expands in place.
-              hideUnchangedRegions: { enabled: true },
-              automaticLayout: true,
-              wordWrap: "on",
-              scrollBeyondLastLine: false,
-              minimap: { enabled: false },
-              fontSize: 13,
-            }}
-          />
-        )}
-      </div>
-
-      {/* Hunk list */}
-      <div className="border-t">
-        <div className="flex items-center justify-between px-3 py-2">
-          <span className="text-xs font-medium">{t("title")}</span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
-            <span className="text-green-600 dark:text-green-400">+{stats.added}</span>{" "}
-            <span className="text-red-600 dark:text-red-400">-{stats.removed}</span>
-          </span>
+      {(review.proposedTitle || review.proposedMetadata) && (
+        <div className="max-h-24 shrink-0 overflow-auto border-b px-3 py-2 text-xs text-muted-foreground wrap-anywhere">
+          {review.proposedTitle && <p>{t("fullReviewTitle", { title: review.proposedTitle })}</p>}
+          {review.proposedMetadata && <p>{t("fullReviewProperties")}</p>}
         </div>
-        {total === 0 ? (
-          <p className="px-3 pb-3 text-xs text-muted-foreground">{t("empty")}</p>
-        ) : (
-          <ScrollArea className="max-h-[min(260px,35dvh)]">
-            <div className="space-y-2 px-3 pb-3">
-              {review.items.map((item) => (
-                <ReviewHunkItem
-                  key={item.id}
-                  item={item}
-                  disabled={isStale}
-                  onAccept={handleAcceptItem}
-                  onReject={handleRejectItem}
-                  onReveal={revealItem}
-                />
-              ))}
-            </div>
-          </ScrollArea>
-        )}
+      )}
+
+      <div className="grid flex-1 grid-cols-1 grid-rows-[1fr_auto] [@container_(min-width:32rem)_and_(height<30rem)]:grid-cols-[minmax(0,1fr)_16rem]">
+        {/* Diff surface */}
+        <div ref={diffPanelRef} className="min-h-30 min-w-0 contain-size">
+          {mobile ? (
+            <LineDiffView
+              ref={lineDiffRef}
+              lines={diff ?? []}
+              wrap
+              aria-label={t("title")}
+              data-testid={inlineDiffTestId}
+            />
+          ) : (
+            <DiffEditor
+              height="100%"
+              language={getMonacoLanguage(language || "plaintext")}
+              theme={themeId}
+              onMount={(editor, monaco) => {
+                diffEditorRef.current = editor
+                guardDiffEditorModelDisposal(editor)
+                registerMonaco(monaco)
+              }}
+              original={review.originalContent}
+              modified={review.proposedContent}
+              options={{
+                readOnly: true,
+                renderSideBySide,
+                // A narrow dock still gets a readable diff: Monaco drops to the
+                // inline layout below its breakpoint instead of two slivers.
+                useInlineViewWhenSpaceIsLimited: true,
+                // Long proposals fold their untouched stretches so the reviewer
+                // reads the changes, not the file; each fold expands in place.
+                hideUnchangedRegions: { enabled: true },
+                automaticLayout: true,
+                wordWrap: "on",
+                scrollBeyondLastLine: false,
+                minimap: { enabled: false },
+                fontSize: 13,
+              }}
+            />
+          )}
+        </div>
+
+        {/* Hunk list */}
+        <div className="flex min-h-0 flex-col border-t [@container_(min-width:32rem)_and_(height<30rem)]:border-s [@container_(min-width:32rem)_and_(height<30rem)]:contain-size">
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-xs font-medium">{t("title")}</span>
+            <span className="text-[11px] tabular-nums text-muted-foreground">
+              <span className="text-green-600 dark:text-green-400">+{stats.added}</span>{" "}
+              <span className="text-red-600 dark:text-red-400">-{stats.removed}</span>
+            </span>
+          </div>
+          {total === 0 ? (
+            <p className="px-3 pb-3 text-xs text-muted-foreground">{t("empty")}</p>
+          ) : (
+            <ScrollArea className="max-h-[clamp(10rem,35dvh,260px)] wrap-anywhere [@container_(min-width:32rem)_and_(height<30rem)]:max-h-none">
+              <div className="space-y-2 px-3 pb-3">
+                {review.items.map((item) => (
+                  <ReviewHunkItem
+                    key={item.id}
+                    item={item}
+                    disabled={isStale}
+                    onAccept={handleAcceptItem}
+                    onReject={handleRejectItem}
+                    onReveal={revealItem}
+                  />
+                ))}
+              </div>
+            </ScrollArea>
+          )}
+        </div>
       </div>
 
       {/* Footer */}
-      <div className="flex items-center gap-2 border-t px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
         <Badge variant="secondary" className="text-[10px] tabular-nums">
           {t("acceptedCount", { accepted: acceptedCount, total })}
         </Badge>

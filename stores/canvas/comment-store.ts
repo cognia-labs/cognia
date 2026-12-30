@@ -13,6 +13,7 @@ import { create } from "zustand"
 import { nanoid } from "nanoid"
 import type { CanvasComment, LineRange } from "@cognia/plugin-contract/types/canvas/collaboration"
 import * as canvasCommentsDb from "@/lib/db/canvas-comments"
+import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import { registerCanvasDocumentDisposer } from "@/lib/canvas/document-disposal"
 import { loggers } from "@cognia/logging"
 
@@ -60,7 +61,9 @@ export const useCommentStore = create<CommentState>()((set, get) => ({
   loadCommentsForDocument: async (docId) => {
     if (get().loadedDocs.has(docId)) return
     try {
+      const scope = captureDatabaseScope()
       const rows = await canvasCommentsDb.listForDocument(docId)
+      if (!scope.isActive()) return
       set((state) => ({
         comments: { ...state.comments, [docId]: rows },
         loadedDocs: new Set(state.loadedDocs).add(docId),
@@ -237,6 +240,11 @@ export const useCommentStore = create<CommentState>()((set, get) => ({
     safeDexieCall("clearForDocument", () => canvasCommentsDb.clearForDocument(docId))
   },
 }))
+
+// The account gate can unmount the bridge before the database selection changes.
+onActiveDatabaseChange((next, previous) => {
+  if (next !== previous) useCommentStore.setState(useCommentStore.getInitialState())
+})
 
 export default useCommentStore
 

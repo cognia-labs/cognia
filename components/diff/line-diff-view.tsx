@@ -58,6 +58,10 @@ import { cn } from "@/lib/utils"
 /** `text-xs` at `leading-5`. */
 export const LINE_DIFF_ROW_HEIGHT = 20
 
+function rowHeight(row: DiffRow | SplitRow): number {
+  return row.kind === "gap" ? 24 : LINE_DIFF_ROW_HEIGHT
+}
+
 /**
  * Characters of one line drawn before the rest is summarised — Monaco's
  * `stopRenderingLineAfter` default. A minified bundle is one line of
@@ -226,7 +230,7 @@ export const LineDiffView = memo(function LineDiffView({
   const virtualizer = useVirtualizer({
     count: viewRows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => LINE_DIFF_ROW_HEIGHT,
+    estimateSize: (index) => rowHeight(viewRows[index]),
     overscan: 24,
     getItemKey: (index) => {
       const row = viewRows[index]
@@ -542,13 +546,13 @@ export const LineDiffView = memo(function LineDiffView({
                 className="absolute left-0 w-full"
                 style={{
                   transform: `translateY(${item.start}px)`,
-                  height: wraps ? undefined : LINE_DIFF_ROW_HEIGHT,
+                  height: wraps && row.kind !== "gap" ? undefined : rowHeight(row),
                 }}
               >
                 {row.kind === "gap" ? (
                   <button
                     type="button"
-                    className="flex h-5 w-full items-center gap-1.5 bg-muted/40 px-2 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:outline-none"
+                    className="flex h-full w-full items-center gap-1.5 bg-muted/40 px-2 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:outline-none"
                     onClick={() => expand(row.start)}
                     data-testid="line-diff-gap"
                   >

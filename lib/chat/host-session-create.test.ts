@@ -278,3 +278,20 @@ describe("createSessionOnPairedHost", () => {
     }
   })
 })
+
+it("reports outbox capacity only before enqueue, never for the same failure during settlement", async () => {
+  const { enqueue, awaitSettlement, deps: dependencies } = deps({ outcome: "applied" })
+  const options = { onOutboxFull: jest.fn() }
+  const full = new Error("host_state_outbox_full")
+  enqueue.mockRejectedValueOnce(full)
+  await expect(createSessionOnPairedHost(session(), options, dependencies)).rejects.toBe(full)
+  expect(awaitSettlement).not.toHaveBeenCalled()
+  expect(options.onOutboxFull).toHaveBeenCalledTimes(1)
+  awaitSettlement.mockRejectedValueOnce(full)
+  await expect(createSessionOnPairedHost(session(), options, dependencies)).rejects.toBe(full)
+  expect(awaitSettlement).toHaveBeenCalledTimes(1)
+  const unknown = new Error("unknown")
+  enqueue.mockRejectedValueOnce(unknown)
+  await expect(createSessionOnPairedHost(session(), options, dependencies)).rejects.toBe(unknown)
+  expect(options.onOutboxFull).toHaveBeenCalledTimes(1)
+})

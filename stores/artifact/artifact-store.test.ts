@@ -3,6 +3,7 @@
  */
 
 import { flushPendingPersistWrites } from "@/stores/persist-storage"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 // Capture plugin-event dispatch calls so we can verify the canvas hook
 // wiring (Tier 2 of ADR 0016). The mock keeps the dispatch surface intact
@@ -54,6 +55,7 @@ import { resetPluginRateLimiter } from "@/lib/plugin/security/rate-limiter"
 import {
   activateArtifactAccountStorage,
   clearArtifactAccountStorage,
+  resetArtifactTargetContent,
   purgeArtifactAccountStorage,
   MAX_OPEN_ARTIFACTS,
   selectActiveArtifactId,
@@ -61,6 +63,7 @@ import {
   isVisibleToProject,
   filterCanvasDocumentsByWorkspace,
   useArtifactStore,
+  withoutArtifacts,
 } from "./artifact-store"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { useCanvasLayoutStore } from "@/stores/canvas/canvas-layout-store"
@@ -71,7 +74,11 @@ import {
   registerCanvasDocumentDisposer,
   unregisterCanvasDocumentDisposer,
 } from "@/lib/canvas/document-disposal"
-import { purgeProjectBuckets } from "@/lib/project/project-bucket-purge"
+import {
+  loadedArtifactSources,
+  loadedCanvasSources,
+  purgeProjectBuckets,
+} from "@/lib/project/project-bucket-purge"
 
 const initial = {
   artifacts: {},
@@ -130,6 +137,49 @@ beforeEach(() => {
   jest.mocked(getSession).mockReset().mockResolvedValue(undefined)
 })
 
+it("clears Host-owned content without a mounted provider and keeps workspace preferences", () => {
+  activateAccountDatabase("acct_artifacts", "host-a")
+  try {
+    const store = useArtifactStore.getState()
+    const artifact = store.createArtifact({
+      sessionId: "s",
+      messageId: "m",
+      type: "code",
+      title: "A",
+      content: "only A",
+    })
+    const canvas = store.createCanvasDocument({
+      sessionId: "s",
+      title: "Draft",
+      content: "only A",
+      language: "javascript",
+      type: "code",
+      createdBy: "user",
+    })
+    store.setArtifactWorkspaceFilters({ typeFilter: "code", searchQuery: "only A" })
+    flushPendingPersistWrites()
+    const saved = localStorage.getItem(useArtifactStore.persist.getOptions().name!)
+    activateAccountDatabase("acct_artifacts", "host-a")
+    expect(useArtifactStore.getState().artifacts[artifact.id]?.content).toBe("only A")
+    expect(useArtifactStore.getState().canvasDocuments[canvas]?.content).toBe("only A")
+    activateAccountDatabase("acct_artifacts", "host-b")
+    expect(useArtifactStore.getState()).toMatchObject({
+      artifacts: {},
+      artifactVersions: {},
+      canvasDocuments: {},
+      activeCanvasId: null,
+      artifactWorkspace: { typeFilter: "code", searchQuery: "", sessionId: null },
+    })
+    expect(useArtifactStore.getState().artifacts).toEqual({})
+    expect(useArtifactStore.getState().canvasDocuments).toEqual({})
+    expect(useArtifactStore.getState().artifactVersions).toEqual({})
+    flushPendingPersistWrites()
+    expect(localStorage.getItem(useArtifactStore.persist.getOptions().name!)).toBe(saved)
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+})
+
 describe("proposal attention ownership (B10)", () => {
   it("records artifact and Canvas proposals only against their owning conversations", () => {
     mockActiveSessionId = "foreground"
@@ -155,6 +205,28 @@ describe("proposal attention ownership (B10)", () => {
     expect(useDockTabsStore.getState().bySession["canvas-session"].reviewAttention).toBe(true)
     expect(useDockTabsStore.getState().bySession.foreground).toBeUndefined()
   })
+})
+
+it("exposes the current artifact and canvas identities before a durable write", () => {
+  const store = useArtifactStore.getState()
+  const artifact = store.createArtifact({
+    sessionId: "a",
+    messageId: "msg",
+    type: "html",
+    content: "html",
+    title: "title",
+  })
+  const canvas = store.createCanvasDocument({
+    sessionId: "c",
+    createdBy: "user",
+    type: "text",
+    language: "markdown",
+    content: "text",
+    title: "title",
+  })
+  const current = useArtifactStore.getState()
+  expect(loadedArtifactSources()[artifact.id]).toBe(current.artifacts[artifact.id])
+  expect(loadedCanvasSources()[canvas]).toBe(current.canvasDocuments[canvas])
 })
 
 it("registers the live artifact store with project bucket purge", () => {
@@ -454,6 +526,28 @@ describe("setArtifactRuntimeHealth", () => {
 })
 
 describe("deleteArtifact + deleteArtifacts", () => {
+  it("forgets a peer deletion without dispatching a second user delete", () => {
+    const a = useArtifactStore.getState().createArtifact({
+      sessionId: "s",
+      messageId: "m",
+      type: "code",
+      title: "A",
+      content: "first",
+    })
+    const b = useArtifactStore
+      .getState()
+      .createArtifact({ sessionId: "s", messageId: "m", type: "code", title: "B", content: "last" })
+    mockHooksManager.dispatchArtifactDelete.mockClear()
+    useArtifactStore.setState((state) => withoutArtifacts(state, new Set([b.id])))
+    const state = useArtifactStore.getState()
+    expect(state.artifacts[a.id]).toBe(a)
+    expect(state.artifacts[b.id]).toBeUndefined()
+    expect(state.activeArtifactIdBySession.s).toBe(a.id)
+    expect(state.openArtifactIdsBySession.s).toEqual([a.id])
+    expect(state.artifactWorkspace.recentArtifactIds).toEqual([a.id])
+    expect(mockHooksManager.dispatchArtifactDelete).not.toHaveBeenCalled()
+  })
+
   it("removes the artifact and clears active when matched", () => {
     const a = useArtifactStore.getState().createArtifact({
       sessionId: "s",
@@ -773,7 +867,7 @@ describe("autoCreateFromContent", () => {
     }
   )
 
-  it.each(["switch", "clear", "switch-back"])(
+  it.each(["switch", "clear", "switch-back", "target"])(
     "abandons creation when account storage changes during import (%s)",
     async (transition) => {
       activateArtifactAccountStorage("account-A")
@@ -783,6 +877,7 @@ describe("autoCreateFromContent", () => {
         content: codeBlock,
       })
       if (transition === "clear") clearArtifactAccountStorage()
+      else if (transition === "target") resetArtifactTargetContent()
       else activateArtifactAccountStorage("account-B")
       if (transition === "switch-back") activateArtifactAccountStorage("account-A")
       try {
@@ -2991,6 +3086,52 @@ describe("account storage isolation", () => {
     expect(useArtifactStore.getState().openArtifactIdsBySession).toEqual({ session: ["art_b"] })
   })
 
+  it("drops the old Host's content without overwriting the account's stored preferences", () => {
+    activateArtifactAccountStorage("acct_a")
+    const store = useArtifactStore.getState()
+    const artifact = store.createArtifact({
+      sessionId: "s",
+      messageId: "m",
+      type: "code",
+      title: "old",
+      content: "private",
+    })
+    const canvas = store.createCanvasDocument({
+      sessionId: "s",
+      type: "code",
+      title: "old",
+      content: "private",
+      language: "javascript",
+      createdBy: "user",
+    })
+    store.proposeArtifactUpdate(artifact.id, "diff")
+    store.proposeCanvasReview(canvas, "review")
+    flushPendingPersistWrites()
+    const before = localStorage.getItem("cognia-artifacts:acct_a")
+    expect(before).not.toBeNull()
+    resetArtifactTargetContent()
+    flushPendingPersistWrites()
+    expect(useArtifactStore.getState()).toMatchObject({
+      artifacts: {},
+      canvasDocuments: {},
+      artifactVersions: {},
+      pendingReviews: {},
+      activeCanvasId: null,
+      reviewReceipts: [],
+    })
+    const current = useArtifactStore.getState()
+    expect([
+      current.artifacts,
+      current.canvasDocuments,
+      current.artifactVersions,
+      current.pendingReviews,
+      current.activeArtifactIdBySession,
+      current.openArtifactIdsBySession,
+    ]).toEqual([{}, {}, {}, {}, {}, {}])
+    expect(useArtifactStore.persist.getOptions().name).toBe("cognia-artifacts:acct_a")
+    expect(localStorage.getItem("cognia-artifacts:acct_a")).toEqual(before)
+  })
+
   it("never reads artifacts from an account snapshot", () => {
     localStorage.setItem(
       "cognia-artifacts:acct_a",
@@ -3113,6 +3254,115 @@ describe("AI-revision review (pending reviews)", () => {
     expect(updated.items[1].status).toBe("pending")
   })
 
+  it("only lists real changes after reloading the same version properties", () => {
+    const store = useArtifactStore.getState()
+    const a = makeArtifact("a")
+    store.updateArtifact(a.id, {
+      metadata: {
+        lineageId: "new",
+        exportFormats: ["raw"],
+        widget: { theme: "dark", sizing: "fixed-height" },
+      },
+    })
+    const review = store.proposeArtifactUpdate(a.id, "b", {
+      proposedTitle: a.title,
+      proposedMetadata: {
+        lineageId: "old",
+        widget: { sizing: "fixed-height", theme: "dark" },
+        exportFormats: ["raw"],
+      },
+    })!
+    expect(review.proposedTitle).toBeUndefined()
+    expect(review.proposedMetadata).toBeUndefined()
+  })
+
+  it("keeps the current title and properties when only part of a restore is accepted", () => {
+    const store = useArtifactStore.getState()
+    const a = makeArtifact("a\nb\nc\nd")
+    const review = store.proposeArtifactUpdate(a.id, "A\nb\nc\nD", {
+      proposedTitle: "Snapshot",
+      proposedMetadata: { technology: "older" },
+    })!
+    store.setReviewItemStatus(a.id, review.items[0].id, "accepted")
+    store.setReviewItemStatus(a.id, review.items[1].id, "rejected")
+    store.applyArtifactReview(a.id)
+    expect(store.getArtifact(a.id)).toMatchObject({ title: a.title, content: "A\nb\nc\nd" })
+    expect(store.getArtifact(a.id)?.metadata).toEqual(a.metadata)
+  })
+
+  it.each(["pending", "rejected"] as const)(
+    "does not write a version when all hunks are %s",
+    (status) => {
+      const store = useArtifactStore.getState()
+      const a = makeArtifact("a\nb\nc\nd")
+      const review = store.proposeArtifactUpdate(a.id, "A\nb\nc\nD", { proposedTitle: "Other" })!
+      for (const item of review.items) store.setReviewItemStatus(a.id, item.id, status)
+      store.applyArtifactReview(a.id)
+      expect(store.getArtifact(a.id)).toEqual(a)
+      expect(store.getArtifactVersions(a.id)).toEqual([])
+      if (status === "pending") {
+        expect(store.getPendingReview(a.id)).not.toBeNull()
+        expect(store.peekReviewReceipts(a.sessionId)).toEqual([])
+      } else {
+        expect(store.getPendingReview(a.id)).toBeNull()
+        expect(store.peekReviewReceipts(a.sessionId)[0]?.outcome).toBe("rejected")
+      }
+    }
+  )
+
+  it("preserves later manual edits to review properties when accepting the proposed text", () => {
+    const store = useArtifactStore.getState()
+    const a = makeArtifact("a")
+    const review = store.proposeArtifactUpdate(a.id, "b", {
+      proposedTitle: "Snapshot",
+      proposedMetadata: { technology: "older" },
+    })!
+    store.updateArtifact(a.id, { title: "Manual", metadata: { technology: "manual" } })
+    expect(store.getPendingReview(a.id)?.proposedTitle).toBeUndefined()
+    expect(store.getPendingReview(a.id)?.proposedMetadata).toBeUndefined()
+    for (const item of review.items) store.setReviewItemStatus(a.id, item.id, "accepted")
+    store.applyArtifactReview(a.id)
+    expect(store.getArtifact(a.id)).toMatchObject({
+      content: "b",
+      title: "Manual",
+      metadata: { technology: "manual" },
+    })
+  })
+
+  it("keeps the proposed revision fields through a clean re-diff and retains current lineage", () => {
+    const store = useArtifactStore.getState()
+    const a = makeArtifact("a\nb\nc\nd")
+    store.proposeArtifactUpdate(a.id, "A\nb\nc\nd", {
+      proposedTitle: "Snapshot",
+      proposedMetadata: { technology: "older" },
+    })
+    store.updateArtifact(a.id, {
+      content: "a\nb\nc\nmanual",
+      metadata: { ...a.metadata, lineageId: "lineage" },
+    })
+    expect(store.rediffArtifactReview(a.id)).toEqual({ kind: "rebased", conflicts: 0 })
+    for (const item of store.getPendingReview(a.id)!.items)
+      store.setReviewItemStatus(a.id, item.id, "accepted")
+    store.applyArtifactReview(a.id)
+    expect(store.getArtifact(a.id)).toMatchObject({
+      content: "A\nb\nc\nmanual",
+      title: "Snapshot",
+      metadata: { technology: "older", lineageId: "lineage" },
+    })
+  })
+
+  it("detects a revised baseline even if rehydration has replaced the artifact", () => {
+    const store = useArtifactStore.getState()
+    const a = makeArtifact("a")
+    const review = store.proposeArtifactUpdate(a.id, "b")!
+    store.setReviewItemStatus(a.id, review.items[0].id, "accepted")
+    useArtifactStore.setState({ artifacts: { [a.id]: { ...a, content: "changed" } } })
+    store.applyArtifactReview(a.id)
+    expect(store.getArtifact(a.id)?.content).toBe("changed")
+    expect(store.getPendingReview(a.id)?.isStale).toBe(true)
+    expect(store.getArtifactVersions(a.id)).toEqual([])
+  })
+
   it("applyArtifactReview applies only accepted hunks, snapshots a version, and clears the proposal", () => {
     const a = makeArtifact("a\nb\nc\nd")
     const review = useArtifactStore.getState().proposeArtifactUpdate(a.id, "A\nb\nc\nD")!
@@ -3197,7 +3447,8 @@ describe("AI-revision review (pending reviews)", () => {
       const a = makeArtifact("a\nb\nc\nd")
       useArtifactStore.getState().proposeArtifactUpdate(a.id, "A\nb\nc\nD")
       useArtifactStore.getState().rejectArtifactReview(a.id)
-      useArtifactStore.getState().proposeArtifactUpdate(a.id, "X\nb\nc\nY")
+      const updated = useArtifactStore.getState().proposeArtifactUpdate(a.id, "X\nb\nc\nY")!
+      useArtifactStore.getState().setReviewItemStatus(a.id, updated.items[0].id, "accepted")
       useArtifactStore.getState().applyArtifactReview(a.id)
 
       const receipts = useArtifactStore.getState().reviewReceipts
@@ -3260,7 +3511,8 @@ describe("AI-revision review (pending reviews)", () => {
       const sent = useArtifactStore.getState().peekReviewReceipts("s1")
 
       // Mid-flight: the user re-proposes and applies instead.
-      useArtifactStore.getState().proposeArtifactUpdate(a.id, "X\nb\nc\nY")
+      const updated = useArtifactStore.getState().proposeArtifactUpdate(a.id, "X\nb\nc\nY")!
+      useArtifactStore.getState().setReviewItemStatus(a.id, updated.items[0].id, "accepted")
       useArtifactStore.getState().applyArtifactReview(a.id)
 
       useArtifactStore.getState().consumeReviewReceipts(sent)
@@ -3405,6 +3657,20 @@ describe("canvas AI-revision review", () => {
     expect(useArtifactStore.getState().proposeCanvasReview("nope", "x")).toBeNull()
     expect(useArtifactStore.getState().proposeCanvasReview(id, "a\nb")).toBeNull()
     expect(useArtifactStore.getState().pendingReviews[id]).toBeUndefined()
+  })
+
+  it("keeps a manual Canvas rename and applies only the accepted review text", () => {
+    const store = useArtifactStore.getState()
+    const id = makeCanvasDoc("a\nb\nc\nd")
+    const review = store.proposeCanvasReview(id, "A\nb\nc\nD", { proposedTitle: "Proposed" })!
+    store.updateCanvasDocument(id, { title: "User title" })
+    expect(store.getPendingReview(id)?.proposedTitle).toBeUndefined()
+    store.setReviewItemStatus(id, review.items[0].id, "accepted")
+    store.applyCanvasReview(id)
+    expect(useArtifactStore.getState().canvasDocuments[id]).toMatchObject({
+      title: "User title",
+      content: "A\nb\nc\nd",
+    })
   })
 
   it("applyCanvasReview merges only accepted hunks, snapshots a version, and clears the proposal", () => {

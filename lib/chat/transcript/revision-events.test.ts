@@ -118,6 +118,21 @@ jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn(() => false) }))
 jest.mock("@tauri-apps/api/event", () => ({ emit: (...args: unknown[]) => emit(...args) }))
 
 describe("invalidateTranscriptRuntime", () => {
+  it.each(["before close", "after close"])("rejects a stale activation %s", async (stage) => {
+    let active = true
+    const assertActive = () => {
+      if (!active) throw new Error("database scope changed")
+    }
+    closeSession.mockImplementationOnce(async () => {
+      active = false
+    })
+    const task = invalidateTranscriptRuntime("stale", { assertActive })
+    if (stage === "before close") active = false
+    await expect(task).rejects.toThrow("database scope changed")
+    expect(closeSession).toHaveBeenCalledTimes(stage === "before close" ? 0 : 1)
+    expect(engineUpdate).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     closeSession.mockReset()
     engineUpdate.mockReset()
@@ -296,6 +311,38 @@ describe("publishTranscriptRevision", () => {
     // Unmount flushes still have the DB generation guard after listener cleanup.
     expect(current.shouldPersist?.()).toBe(true)
   })
+
+  it.each(["failed", "committed"] as const)(
+    "releases pending admission after a %s generation write when invalidation stops",
+    async (state) => {
+      standalone.mockReturnValue(false)
+      sessionGet.mockResolvedValue({ engineSession: { generation: "old" } })
+      const fence = createTranscriptRuntimeFence(jest.fn())
+      try {
+        const prior = await fence.capture("switch-generation", "old")
+        let active = true
+        closeSession.mockResolvedValueOnce(undefined)
+        engineUpdate.mockImplementationOnce(() => {
+          if (state === "failed") throw new Error("generation write failed")
+          active = false
+        })
+        await expect(
+          invalidateTranscriptRuntime("switch-generation", {
+            assertActive: () => {
+              if (!active) throw new Error("scope expired")
+            },
+          })
+        ).rejects.toThrow(state === "failed" ? "generation write failed" : "scope expired")
+        expect(prior.shouldPersist?.()).toBe(false)
+        if (state === "failed")
+          expect((await fence.capture("switch-generation", "old")).shouldPersist?.()).toBe(true)
+        sessionGet.mockResolvedValue({ engineSession: { generation: "newer" } })
+        expect((await fence.capture("switch-generation", "newer")).shouldPersist?.()).toBe(true)
+      } finally {
+        fence.dispose()
+      }
+    }
+  )
 
   it("restores admission after a failed close without reviving previously queued writes", async () => {
     standalone.mockReturnValue(false)

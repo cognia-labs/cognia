@@ -9,7 +9,9 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
 jest.mock("@/lib/db/sessions", () => ({ listSessions: jest.fn() }))
-jest.mock("@/lib/chat/session-archive-writes", () => ({ setSessionsArchived: jest.fn() }))
+jest.mock("@/lib/chat/session-archive-writes", () => ({
+  setSessionsArchived: jest.fn(async (ids: string[]) => ids.length),
+}))
 jest.mock("@/lib/db/mobile-outbound-queue", () => ({ hostOwnsSessionState: jest.fn(() => false) }))
 jest.mock("@/stores/chat/chat-store", () => ({
   useChatStore: {
@@ -65,7 +67,7 @@ function deps(overrides: Partial<Parameters<typeof runConversationAutoArchive>[0
     hostOwnsSessions: jest.fn(() => false),
     listSessions: jest.fn(async () => [session("a"), session("b", { pinned: true })]),
     liveState: jest.fn(async () => idle),
-    archive: jest.fn(async () => undefined),
+    archive: jest.fn(async (ids: readonly string[]) => ids.length),
     ...overrides,
   }
 }
@@ -122,7 +124,12 @@ describe("runConversationAutoArchive", () => {
       archived: 1,
       afterDays: 30,
     })
-    expect(d.archive).toHaveBeenCalledWith(["old"])
+    expect(d.archive).toHaveBeenCalledWith(
+      ["old"],
+      expect.objectContaining({
+        versions: new Map([["old", { createdAt: old, updatedAt: old, lastMessageAt: old }]]),
+      })
+    )
   })
 
   it("writes nothing when no conversation qualifies", async () => {
@@ -171,7 +178,11 @@ describe("runConversationAutoArchive", () => {
       afterDays: 7,
     })
     // An errored turn is not in flight: the conversation is idle.
-    expect(setSessionsArchived).toHaveBeenCalledWith(["old", "errored"], true)
+    expect(setSessionsArchived).toHaveBeenCalledWith(
+      ["old", "errored"],
+      true,
+      expect.objectContaining({ versions: expect.any(Map) })
+    )
   })
 
   // ADR-0250 §5, convergence 0b B7. The sweep runs on the headless brain,
@@ -284,7 +295,8 @@ describe("runConversationAutoArchive", () => {
       })
       expect(setSessionsArchived).toHaveBeenCalledWith(
         ["done", "failed", "settled", "host-completed", "idle"],
-        true
+        true,
+        expect.objectContaining({ versions: expect.any(Map) })
       )
     })
   })

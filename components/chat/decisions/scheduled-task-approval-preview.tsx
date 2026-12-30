@@ -23,9 +23,12 @@ import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 import { ItemStatusBadge, KindPlate } from "@/components/scheduler/kind-visuals"
 import { TriggerPreview } from "@/components/scheduler/trigger-preview"
 import { useLiveScheduledTask } from "@/hooks/scheduler/use-live-scheduled-task"
+import { useSharedNow } from "@/hooks/use-shared-now"
 import { cn } from "@/lib/utils"
 import { describeCronExpression } from "@/lib/scheduler/cron-parser"
 import { formatInterval } from "@/lib/scheduler/format-utils"
+import { previewTaskTiming } from "@/lib/scheduler/task-edit"
+import { manualRunConfirmation, manualRunException } from "@/lib/scheduler/sources/app-task-mapper"
 import { scheduleToolVerb, type ScheduleToolVerb } from "@/lib/skills/built-in/scheduler/tool-names"
 import { AGENT_SCHEDULABLE_TASK_TYPES } from "@/lib/skills/built-in/scheduler/_core"
 import type { ScheduledTask, TaskTrigger } from "@/types/scheduler"
@@ -176,6 +179,14 @@ function TaskRow({ taskId, task }: { taskId: string; task: ScheduledTask | null 
   )
 }
 
+function ManualRunEffect({ task }: { task: ScheduledTask }) {
+  const scheduler = useTranslations("scheduler")
+  const t = useTranslations("chat.scheduleTools")
+  const now = useSharedNow(1000, !!task.endAt || task.trigger.type === "once")
+  const review = manualRunException(task, now)
+  return review ? manualRunConfirmation(review, task, scheduler).text : t("consequences.runNow")
+}
+
 export interface ScheduledTaskApprovalPreviewProps {
   toolName: string
   input: Record<string, unknown>
@@ -193,6 +204,8 @@ export function ScheduledTaskApprovalPreview({
   const taskId = asString(input.taskId)
   const existing = useLiveScheduledTask(verb === "create" ? null : taskId)
   const trigger = toTrigger(input.trigger)
+  const proposedEnd = asString(input.endAt)
+  const proposedLimit = asRecord(input.config)?.maxRuns
   const payload = asRecord(input.payload)
   const destructive = DESTRUCTIVE_VERBS.has(verb)
 
@@ -269,10 +282,21 @@ export function ScheduledTaskApprovalPreview({
         ) : null}
       </dl>
 
-      {trigger ? <TriggerPreview trigger={trigger} className="bg-background" /> : null}
+      {trigger ? (
+        <TriggerPreview
+          {...previewTaskTiming(existing ?? undefined, trigger, "replace")}
+          className="bg-background"
+          endAt={proposedEnd ? new Date(proposedEnd) : existing?.endAt}
+          config={typeof proposedLimit === "number" ? { maxRuns: proposedLimit } : existing?.config}
+        />
+      ) : null}
 
       <p className={cn("text-xs", destructive ? "text-destructive" : "text-muted-foreground")}>
-        {t(`consequences.${verb}`)}
+        {verb === "runNow" && existing ? (
+          <ManualRunEffect task={existing} />
+        ) : (
+          t(`consequences.${verb}`)
+        )}
       </p>
 
       <details className="group text-xs" data-testid="schedule-approval-raw">

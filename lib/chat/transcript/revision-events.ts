@@ -8,7 +8,7 @@ type RuntimeInvalidationListener = (
   sessionId: string,
   generation: string,
   pending?: boolean
-) => () => void
+) => (committed: boolean) => void
 const runtimeInvalidationListeners = new Set<RuntimeInvalidationListener>()
 
 /** Per-handler cache only; the sessions row remains the write authority. */
@@ -37,10 +37,14 @@ export function createTranscriptRuntimeFence(onInvalidated: (sessionId: string) 
     generations.set(key, next)
     while (generations.size > 128) generations.delete(generations.keys().next().value!)
     onInvalidated(sessionId)
-    return () => {
+    return (committed) => {
       if (generations.get(key) !== next) return
-      // A failed close refused the mutation. New events may keep using that
-      // runtime; cancelled writes retain their obsolete entry identity.
+      if (committed) {
+        next.pending = false
+        return
+      }
+      // A refused mutation restores the previous generation under a new
+      // identity so a cancelled write cannot become eligible again.
       if (previous) generations.set(key, { ...previous })
       else generations.delete(key)
     }
@@ -197,7 +201,7 @@ export async function withTranscriptRuntimeLock<T>(
  */
 export async function invalidateTranscriptRuntime(
   sessionId: string,
-  options: { rewind?: boolean } = {}
+  options: { rewind?: boolean; assertActive?: () => void } = {}
 ): Promise<void> {
   const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
   if (isStandaloneChatMode()) return
@@ -214,10 +218,12 @@ export async function invalidateTranscriptRuntime(
   ])
   const databaseName = getDb().name
   const assertScope = () => {
+    options.assertActive?.()
     if (getDb().name !== databaseName) throw new Error("Transcript runtime database scope changed")
   }
+  assertScope()
   const generation = turnsRunOnPairedHost() ? mirrorEditGeneration() : crypto.randomUUID()
-  const rollbacks = [...runtimeInvalidationListeners].map((listener) =>
+  const settle = [...runtimeInvalidationListeners].map((listener) =>
     listener(databaseName, sessionId, generation, true)
   )
   // A failed close enqueue must refuse the mutation. The event generation
@@ -225,15 +231,15 @@ export async function invalidateTranscriptRuntime(
   try {
     await closeSession(sessionId)
     assertScope()
+    // Preserve native resume identities until the matching initialization.
+    await updateEngineSession(sessionId, (current) =>
+      withInvalidatedTranscript(current, generation, { keepRewindable: options.rewind === true })
+    )
   } catch (error) {
-    for (const rollback of rollbacks) rollback()
+    for (const finish of settle) finish(false)
     throw error
   }
-  // Keep native SDK resume identities intact. AI-SDK consumes this generation
-  // on reconstruction and clears it only on its matching initialization event.
-  await updateEngineSession(sessionId, (current) =>
-    withInvalidatedTranscript(current, generation, { keepRewindable: options.rewind === true })
-  )
+  for (const finish of settle) finish(true)
   assertScope()
   for (const listener of runtimeInvalidationListeners) listener(databaseName, sessionId, generation)
   const session = await getDb().sessions.get(sessionId)

@@ -12,6 +12,9 @@ const fakeTable = () => {
   return {
     records,
     toArray: jest.fn(async () => [...records]),
+    bulkGet: jest.fn(async (ids: string[]) =>
+      ids.map((id) => records.find((row) => row.id === id))
+    ),
     bulkPut: jest.fn(async (rows: Record<string, unknown>[]) => {
       for (const row of rows) {
         const idx = records.findIndex((r) => r.id === row.id)
@@ -30,6 +33,14 @@ const fakeTable = () => {
       if (idx >= 0) records.splice(idx, 1)
     }),
     where: jest.fn((field: string) => ({
+      anyOf: (ids: string[]) => ({
+        primaryKeys: async () => records.filter((r) => ids.includes(String(r.id))).map((r) => r.id),
+        delete: async () => {
+          for (let i = records.length - 1; i >= 0; i -= 1) {
+            if (ids.includes(String(records[i][field]))) records.splice(i, 1)
+          }
+        },
+      }),
       equals: jest.fn((value: unknown) => ({
         delete: jest.fn(async () => {
           for (let i = records.length - 1; i >= 0; i -= 1) {
@@ -49,6 +60,30 @@ let artifactPublicationsTable = fakeTable()
 
 const fakeDb = {
   name: "cognia-db",
+  projects: {
+    bulkGet: jest.fn(async (ids: string[]) => ids.map((id) => ({ id }))),
+  },
+  sessions: {
+    bulkGet: jest.fn(
+      async (ids: string[]): Promise<({ id: string; projectId: string } | undefined)[]> =>
+        ids.map(() => undefined)
+    ),
+  },
+  syncTombstones: {
+    bulkGet: jest.fn(async (keys: [string, string][]): Promise<({ id: string } | undefined)[]> =>
+      keys.map(() => undefined)
+    ),
+  },
+  libraryItems: {
+    bulkGet: jest.fn(async (ids: string[]): Promise<({ ownedByFiles: boolean } | undefined)[]> =>
+      ids.map(() => undefined)
+    ),
+  },
+  artifactAppInstalls: {
+    where: jest.fn(() => ({
+      anyOf: (_ids: string[]) => ({ keys: async (): Promise<string[]> => [] }),
+    })),
+  },
   artifacts: artifactsTable,
   artifactVersions: artifactVersionsTable,
   artifactPublications: artifactPublicationsTable,
@@ -59,8 +94,10 @@ const fakeDb = {
 }
 
 let getDbImpl = () => fakeDb as unknown
+let selectedDatabase: string | undefined
 jest.mock("@/lib/db/schema", () => ({
   __esModule: true,
+  activeDatabaseName: () => selectedDatabase ?? (getDbImpl() as typeof fakeDb).name,
   getDb: () => getDbImpl(),
 }))
 
@@ -103,6 +140,14 @@ const artifactStore = makeFakeStore({ artifacts: {}, artifactVersions: {} })
 jest.mock("@/stores/artifact/artifact-store", () => ({
   __esModule: true,
   ARTIFACT_STORAGE_KEY: "cognia-artifacts",
+  withoutArtifacts: (state: StoreShape, removed: ReadonlySet<string>) => ({
+    artifacts: Object.fromEntries(
+      Object.entries(state.artifacts).filter(([id]) => !removed.has(id))
+    ),
+    artifactVersions: Object.fromEntries(
+      Object.entries(state.artifactVersions).filter(([id]) => !removed.has(id))
+    ),
+  }),
   get useArtifactStore() {
     return artifactStore
   },
@@ -143,6 +188,7 @@ import {
 } from "./dexie-bridge"
 import { flushPendingAccountWrites } from "@/lib/accounts/pending-write-flush"
 import { ACCOUNT_WRITE_FLUSH_TIMEOUT_MS } from "@/lib/accounts/pending-write-flush"
+import { purgeProjectBuckets, transferProjectArtifacts } from "@/lib/project/project-bucket-purge"
 
 function artifact(id: string, overrides: Partial<Artifact> = {}): Artifact {
   return {
@@ -195,7 +241,10 @@ beforeEach(() => {
   fakeDb.artifacts = artifactsTable
   fakeDb.artifactVersions = artifactVersionsTable
   fakeDb.artifactPublications = artifactPublicationsTable
+  fakeDb.syncTombstones.bulkGet.mockClear()
+  fakeDb.libraryItems.bulkGet.mockClear()
   fakeDb.name = "cognia-db"
+  selectedDatabase = undefined
   getDbImpl = () => fakeDb as unknown
   artifactStore._reset({ artifacts: {}, artifactVersions: {} })
   __resetArtifactDexieBridgeForTesting()
@@ -487,6 +536,17 @@ describe("diffArtifactMirror", () => {
     expect(second.versionUpserts).toEqual([])
   })
 
+  it("relabels mirrored versions when the parent project changes", () => {
+    const a = { ...artifact("a"), projectId: "old" }
+    const diff = diffArtifactMirror(
+      { a },
+      new Set(["v1"]),
+      { a: { ...a, projectId: "new" } },
+      { a: [version("v1", "a")] }
+    )
+    expect(diff.versionUpserts).toMatchObject([{ id: "v1", projectId: "new" }])
+  })
+
   it("removes versions that were pruned by retention", () => {
     const a = artifact("a")
     const diff = diffArtifactMirror(
@@ -616,6 +676,153 @@ describe("startArtifactDexieBridge", () => {
     expect(artifactsTable.records.map((row) => row.id)).toEqual(["a"])
   })
 
+  it.each(["early failure", "late failure", "late commit"] as const)(
+    "preserves edits, deletes and pruned history across repeated short visits (%s)",
+    async (order) => {
+      const keep = artifact("keep")
+      artifactStore._reset({
+        artifacts: { keep, gone: artifact("gone") },
+        artifactVersions: { keep: [version("pruned", "keep")], gone: [version("gone1", "gone")] },
+      })
+      const dispose = startArtifactDexieBridge()
+      await settle()
+      const finish = deferred<void>()
+      fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+        await finish.promise
+        if (order !== "late commit") throw new Error("failed final flush")
+        await (args[args.length - 1] as () => Promise<void>)()
+      })
+      artifactStore.setState({
+        artifacts: { keep, a: artifact("a"), shared: artifact("shared", { content: "old" }) },
+        artifactVersions: { a: [version("a1", "a")], shared: [version("shared1", "shared")] },
+      })
+      dispose()
+      if (order === "early failure") finish.resolve()
+      await settle()
+
+      for (const id of ["b", "c"]) {
+        artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+        const read = deferred<Record<string, unknown>[]>()
+        if (order === "early failure") artifactsTable.toArray.mockReturnValueOnce(read.promise)
+        const close = startArtifactDexieBridge()
+        await settle()
+        artifactStore.setState({
+          artifacts: { [id]: artifact(id), shared: artifact("shared", { content: id }) },
+          artifactVersions: {
+            [id]: [version(id + "1", id)],
+            shared: [{ ...version("shared2", "shared", 2), content: id }],
+          },
+        })
+        close()
+        read.resolve([...artifactsTable.records])
+        await settle()
+      }
+
+      artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+      startArtifactDexieBridge()
+      finish.resolve()
+      await flushPendingAccountWrites()
+      expect(Object.keys(artifactStore.getState().artifacts).sort()).toEqual([
+        "a",
+        "b",
+        "c",
+        "keep",
+        "shared",
+      ])
+      expect(artifactsTable.records.map((row) => row.id).sort()).toEqual([
+        "a",
+        "b",
+        "c",
+        "keep",
+        "shared",
+      ])
+      expect(artifactsTable.records.find((row) => row.id === "shared")?.content).toBe("c")
+      expect(artifactVersionsTable.records.map((row) => row.id).sort()).toEqual([
+        "a1",
+        "b1",
+        "c1",
+        "shared1",
+        "shared2",
+      ])
+      expect((await loadArtifactVersions("shared")).map((v) => v.content)).toEqual(["v1", "c"])
+      expect(window.localStorage.length).toBe(0)
+    }
+  )
+
+  it("retains only changes from a partial read, including explicit deletions and pruned versions", async () => {
+    const original = artifact("a")
+    const history = [version("v1", "a"), version("v2", "a", 2)]
+    artifactStore._reset({
+      artifacts: { a: original, stale: artifact("stale") },
+      artifactVersions: { a: history },
+    })
+    const stop = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({
+      artifacts: { a: artifact("a", { content: "first edit" }), gone: artifact("gone") },
+      artifactVersions: { a: history, gone: [version("gone1", "gone")] },
+    })
+    fakeDb.transaction.mockRejectedValueOnce(new Error("failed final flush"))
+    stop()
+    await settle()
+
+    const stale = artifact("stale")
+    const gone = artifact("gone")
+    artifactStore._reset({
+      artifacts: { a: original, stale, gone },
+      artifactVersions: { a: history, gone: [version("gone1", "gone")] },
+    })
+    const read = deferred<Record<string, unknown>[]>()
+    artifactsTable.toArray.mockReturnValueOnce(read.promise)
+    const close = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({
+      artifacts: { a: original, stale },
+      artifactVersions: { a: [history[1]] },
+    })
+    close()
+    read.resolve([...artifactsTable.records])
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    startArtifactDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactsTable.records).toMatchObject([{ id: "a", content: "first edit" }])
+    expect(artifactVersionsTable.records.map((row) => row.id)).toEqual(["v2"])
+  })
+
+  it("keeps failed prunes out of a stale working copy across an interrupted account visit", async () => {
+    const a = artifact("a")
+    const stale = { artifacts: { a }, artifactVersions: { a: [version("v1", "a")] } }
+    artifactStore._reset(stale)
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({ artifacts: { a }, artifactVersions: {} })
+    fakeDb.transaction.mockRejectedValueOnce(new Error("failed prune"))
+    dispose()
+    await settle()
+    const read = deferred<Record<string, unknown>[]>()
+    artifactsTable.toArray.mockReturnValueOnce(read.promise)
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    const close = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({ artifacts: { b: artifact("b") }, artifactVersions: {} })
+    close()
+    read.resolve([...artifactsTable.records])
+    persistOptions.name = "cognia-artifacts:other"
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    const other = startArtifactDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().artifacts.b).toBeUndefined()
+    expect(artifactVersionsTable.records).toHaveLength(1)
+    other()
+    persistOptions.name = "cognia-artifacts"
+    artifactStore._reset(stale)
+    startArtifactDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().artifacts.b).toEqual(artifact("b"))
+    expect(await loadArtifactVersions("a")).toEqual([])
+    expect(artifactVersionsTable.records).toEqual([])
+  })
+
   it("does not hydrate a disposed account into the next account", async () => {
     const read = deferred<Record<string, unknown>[]>()
     artifactsTable.toArray.mockReturnValueOnce(read.promise)
@@ -703,6 +910,7 @@ describe("startArtifactDexieBridge", () => {
     jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
     await settle()
     expect(artifactPublicationsTable.records.map((row) => row.artifactId)).toEqual(["b"])
+    expect(artifactsTable.bulkDelete).toHaveBeenCalledWith(["a"])
   })
 
   it("retries a failed write without requiring another user edit", async () => {
@@ -752,6 +960,226 @@ describe("startArtifactDexieBridge", () => {
     expect(artifactsTable.records.map((row) => row.id)).toEqual(["a"])
   })
 
+  it("uses the committed session owner for final content and history even if the editor closes during a move", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    const gate = deferred<void>()
+    fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+      await gate.promise
+      await (args[args.length - 1] as () => Promise<void>)()
+    })
+    artifactStore.setState({
+      artifacts: { a: artifact("a"), b: artifact("b") },
+      artifactVersions: { a: [version("a1", "a")], b: [version("b1", "b")] },
+    })
+    dispose()
+    await settle()
+    fakeDb.sessions.bulkGet.mockResolvedValueOnce([{ id: "s_1", projectId: "moved" }])
+    gate.resolve()
+    await settle()
+    expect(artifactsTable.records.map((row) => row.projectId)).toEqual(["moved", "moved"])
+    expect(artifactVersionsTable.records.map((row) => row.projectId)).toEqual(["moved", "moved"])
+    expect(fakeDb.sessions.bulkGet).toHaveBeenLastCalledWith(["s_1"])
+  })
+
+  it.each(["first write", "retry"])(
+    "discards a session deleted by a peer before %s",
+    async (attempt) => {
+      const dispose = startArtifactDexieBridge()
+      await settle()
+      if (attempt === "retry") fakeDb.transaction.mockRejectedValueOnce(new Error("retry"))
+      const artifacts = {
+        deleted: artifact("deleted"),
+        kept: artifact("kept"),
+        installed: artifact("installed"),
+        draft: artifact("draft", { sessionId: "pending" }),
+        unbound: artifact("unbound", { sessionId: "" }),
+        moved: artifact("moved", { sessionId: "s_2" }),
+      }
+      const artifactVersions = Object.fromEntries(
+        Object.keys(artifacts).map((id) => [id, [version("v-" + id, id)]])
+      )
+      artifactStore.setState({ artifacts, artifactVersions })
+      if (attempt === "retry") {
+        jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+        await settle()
+        expect(warn).toHaveBeenCalled()
+        expect(artifactsTable.records).toEqual([])
+      }
+      fakeDb.sessions.bulkGet.mockImplementationOnce(async (ids) =>
+        ids.map((id) => (id === "s_2" ? { id, projectId: "other" } : undefined))
+      )
+      fakeDb.syncTombstones.bulkGet.mockImplementationOnce(async (keys) =>
+        keys.map(([, id]) => (id === "s_1" ? { id } : undefined))
+      )
+      fakeDb.libraryItems.bulkGet.mockImplementationOnce(async (keys) =>
+        keys.map((key) => (key === "artifact:kept" ? { ownedByFiles: true } : undefined))
+      )
+      fakeDb.artifactAppInstalls.where.mockImplementationOnce(() => ({
+        anyOf: () => ({ keys: async () => ["installed"] }),
+      }))
+      await flushPendingAccountWrites()
+      const keep = ["draft", "installed", "kept", "moved", "unbound"]
+      expect(artifactsTable.records.map((row) => row.id).sort()).toEqual(keep)
+      expect(artifactVersionsTable.records.map((row) => row.artifactId).sort()).toEqual(keep)
+      expect(artifactStore.getState().artifacts.moved.projectId).toBe("other")
+      expect(Object.keys(artifactStore.getState().artifacts).sort()).toEqual(keep)
+      expect(Object.keys(artifactStore.getState().artifactVersions).sort()).toEqual(keep)
+      expect(fakeDb.syncTombstones.bulkGet).toHaveBeenCalledWith([
+        ["sessions", "s_1"],
+        ["sessions", "pending"],
+      ])
+      expect(artifactsTable.delete).not.toHaveBeenCalled()
+      expect(artifactsTable.bulkDelete).not.toHaveBeenCalled()
+      expect(artifactVersionsTable.bulkDelete).not.toHaveBeenCalled()
+      expect(artifactsTable.bulkPut).toHaveBeenCalledTimes(1)
+      dispose()
+    }
+  )
+
+  it("never discards a live draft or a session recreated after an older removal", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({
+      artifacts: { live: artifact("live"), new: artifact("new", { sessionId: "queued" }) },
+      artifactVersions: {},
+    })
+    fakeDb.sessions.bulkGet.mockImplementationOnce(async (ids) =>
+      ids.map((id) => (id === "s_1" ? { id, projectId: "live-project" } : undefined))
+    )
+    fakeDb.syncTombstones.bulkGet.mockImplementationOnce(async (keys) =>
+      keys.map(([, id]) => (id === "s_1" ? { id } : undefined))
+    )
+    await flushPendingAccountWrites()
+    expect(artifactsTable.records).toMatchObject([
+      { id: "live", projectId: "live-project" },
+      { id: "new", projectId: "p_1" },
+    ])
+    expect(fakeDb.syncTombstones.bulkGet).toHaveBeenCalledWith([["sessions", "queued"]])
+    expect(fakeDb.libraryItems.bulkGet).not.toHaveBeenCalled()
+    dispose()
+  })
+
+  it("does not restore a deleted workspace on the final write", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({ artifacts: { a: artifact("a") }, artifactVersions: {} })
+    window.dispatchEvent(new Event("pagehide"))
+    await settle()
+    expect(artifactsTable.records).toHaveLength(1)
+    const gate = deferred<void>()
+    fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+      await gate.promise
+      await (args[args.length - 1] as () => Promise<void>)()
+    })
+    artifactStore.setState({
+      artifacts: { a: artifact("a", { content: "edited" }) },
+      artifactVersions: { a: [version("a1", "a")] },
+    })
+    dispose()
+    await settle()
+    artifactsTable.records.length = 0
+    gate.resolve()
+    await settle()
+    expect(artifactsTable.records).toEqual([])
+    expect(artifactVersionsTable.records).toEqual([])
+  })
+
+  it("uses the committed removal partition while the final write awaits its first read", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    const read = deferred<void>()
+    fakeDb.sessions.bulkGet.mockImplementationOnce(async (ids) => {
+      await read.promise
+      return ids.map(() => undefined)
+    })
+    const artifacts = {
+      gone: artifact("gone"),
+      detached: artifact("detached", { sessionId: "", projectId: "p_2" }),
+      draft: artifact("draft", { sessionId: "unsaved" }),
+    }
+    const artifactVersions = {
+      detached: [version("v2", "detached")],
+      draft: [version("v3", "draft")],
+    }
+    artifactStore.setState({ artifacts, artifactVersions })
+    dispose()
+    await settle()
+    expect(fakeDb.sessions.bulkGet).toHaveBeenLastCalledWith(["s_1", "unsaved"])
+    const selection = { sessionIds: new Set(["s_1"]), artifactIds: new Set<string>() }
+    purgeProjectBuckets("p_1", undefined, selection)
+    transferProjectArtifacts({ ...selection, sessionIds: new Set() }, "default", "p_2")
+    read.resolve()
+    await settle()
+    expect(fakeDb.projects.bulkGet).toHaveBeenLastCalledWith(["default", "p_1"])
+    expect(artifactsTable.records).toMatchObject([
+      { id: "detached", projectId: "default" },
+      { id: "draft", projectId: "p_1" },
+    ])
+    expect(artifactVersionsTable.records).toMatchObject([
+      { id: "v2", projectId: "default" },
+      { id: "v3", projectId: "p_1" },
+    ])
+    expect(artifacts.gone).toBeDefined()
+    expect(artifacts.detached.projectId).toBe("p_2")
+  })
+
+  it("isolates final snapshots from workspace changes in another account", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    const gate = deferred<void>()
+    fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+      await gate.promise
+      await (args[args.length - 1] as () => Promise<void>)()
+    })
+    artifactStore.setState({
+      artifacts: { a: artifact("a") },
+      artifactVersions: { a: [version("v1", "a")] },
+    })
+    dispose()
+    await settle()
+    persistOptions.name = "cognia-artifacts:other"
+    const selection = { sessionIds: new Set(["s_1"]), artifactIds: new Set(["a"]) }
+    transferProjectArtifacts(selection, "p_2")
+    purgeProjectBuckets("p_2", undefined, selection)
+    gate.resolve()
+    await settle()
+    expect(artifactsTable.records).toMatchObject([{ id: "a", projectId: "p_1" }])
+    expect(artifactVersionsTable.records).toMatchObject([{ id: "v1", projectId: "p_1" }])
+  })
+
+  it("recovers only surviving queued edits after a final write fails during removal", async () => {
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    const gate = deferred<void>()
+    fakeDb.transaction.mockImplementationOnce(async () => {
+      await gate.promise
+      throw new Error("write aborted")
+    })
+    const gone = artifact("gone")
+    const keep = artifact("keep", { sessionId: "", projectId: "p_2" })
+    artifactStore.setState({ artifacts: { gone, keep }, artifactVersions: {} })
+    window.dispatchEvent(new Event("pagehide"))
+    await settle()
+    artifactStore.setState({
+      artifacts: { gone, keep: { ...keep, content: "latest" } },
+      artifactVersions: { gone: [version("v1", "gone")], keep: [version("v2", "keep")] },
+    })
+    dispose()
+    purgeProjectBuckets("p_1", undefined, { sessionIds: new Set(["s_1"]), artifactIds: new Set() })
+    transferProjectArtifacts({ sessionIds: new Set(), artifactIds: new Set() }, "default", "p_2")
+    gate.resolve()
+    await settle()
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    startArtifactDexieBridge()
+    await settle()
+    expect(artifactStore.getState().artifacts.gone).toBeUndefined()
+    expect(artifactsTable.records).toMatchObject([
+      { id: "keep", projectId: "default", content: "latest" },
+    ])
+    expect(artifactVersionsTable.records).toMatchObject([{ id: "v2", projectId: "default" }])
+  })
+
   it("waits for a disposed bridge's final write before rehydrating the same database", async () => {
     const dispose = startArtifactDexieBridge()
     await settle()
@@ -792,10 +1220,34 @@ describe("startArtifactDexieBridge", () => {
     expect(artifactsTable.records.map((row) => row.id)).toEqual(["a"])
   })
 
+  it("does not open the fallback database or mirror its reset while the old writer retires", async () => {
+    artifactStore._reset({ artifacts: { a: artifact("a") }, artifactVersions: {} })
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({
+      artifacts: { a: artifact("a", { content: "latest" }) },
+      artifactVersions: {},
+    })
+    const openFallback = jest.fn(() => ({ ...fakeDb, name: "legacy" }))
+    selectedDatabase = "legacy"
+    getDbImpl = openFallback
+    artifactStore.setState({ artifacts: {}, artifactVersions: {} })
+    dispose()
+    await settle()
+    expect(openFallback).not.toHaveBeenCalled()
+    expect(artifactsTable.records.map((row) => row.id)).toEqual(["a"])
+    selectedDatabase = undefined
+    getDbImpl = () => fakeDb
+    startArtifactDexieBridge()
+    await flushPendingAccountWrites()
+    expect(artifactsTable.records).toMatchObject([{ id: "a", content: "latest" }])
+  })
+
   it("drops a queued write when the database is no longer accessible", async () => {
     startArtifactDexieBridge()
     await settle()
     artifactStore.setState({ artifacts: { a: artifact("a") }, artifactVersions: {} })
+    selectedDatabase = "legacy"
     getDbImpl = () => {
       throw new Error("account locked")
     }
@@ -983,6 +1435,59 @@ describe("startArtifactDexieBridge", () => {
     expect(artifactsTable.records).toHaveLength(1)
   })
 
+  it("retains edits made after a failed initial read for their own Host", async () => {
+    artifactsTable.toArray.mockRejectedValueOnce(new Error("DatabaseClosedError"))
+    artifactsTable.records.push({
+      id: "survivor",
+      sessionId: "s",
+      messageId: "m",
+      type: "code",
+      title: "s",
+      content: "disk",
+      version: 1,
+      createdAt: 1,
+      updatedAt: 2,
+    })
+    const stopA = startArtifactDexieBridge()
+    await settle()
+    artifactStore.setState({ artifacts: { a: artifact("a") }, artifactVersions: {} })
+    artifactStore.setState({
+      artifacts: { a: artifact("a", { content: "latest" }) },
+      artifactVersions: { a: [version("v-a", "a")] },
+    })
+    await expect(flushPendingAccountWrites()).rejects.toThrow("DatabaseClosedError")
+    expect(artifactsTable.toArray).toHaveBeenCalledTimes(1)
+    expect(fakeDb.transaction).not.toHaveBeenCalled()
+    stopA()
+
+    const other = {
+      ...fakeDb,
+      name: "account-b",
+      artifacts: fakeTable(),
+      artifactVersions: fakeTable(),
+    }
+    getDbImpl = () => other
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    const stopB = startArtifactDexieBridge()
+    await settle()
+    expect(artifactStore.getState().artifacts).toEqual({})
+    expect(other.artifacts.records).toEqual([])
+    expect(other.artifactVersions.records).toEqual([])
+    stopB()
+
+    getDbImpl = () => fakeDb
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    startArtifactDexieBridge()
+    await settle()
+    await flushPendingAccountWrites()
+    expect(artifactStore.getState().artifacts).toMatchObject({
+      survivor: { content: "disk" },
+      a: { content: "latest" },
+    })
+    expect(artifactsTable.records.map((row) => row.id).sort()).toEqual(["a", "survivor"])
+    expect(artifactVersionsTable.records.map((row) => row.id)).toEqual(["v-a"])
+  })
+
   it.each([new Error("DatabaseClosedError"), undefined])(
     "disables the mirror when hydration fails instead of deleting the table (%s)",
     async (failure) => {
@@ -1041,5 +1546,147 @@ describe("startArtifactDexieBridge", () => {
     await settle()
 
     expect(artifactsTable.records.map((r) => r.id)).toEqual(["later"])
+  })
+})
+
+describe("lazy history during writes", () => {
+  async function boot() {
+    for (const id of ["a", "b"]) {
+      artifactsTable.records.push({
+        ...artifact(id, { sessionId: id }),
+        createdAt: 1,
+        updatedAt: 2,
+      })
+      artifactVersionsTable.records.push({ ...version(`${id}1`, id), createdAt: 1 })
+    }
+    const dispose = startArtifactDexieBridge()
+    await settle()
+    return dispose
+  }
+
+  function editOtherSession() {
+    artifactStore.setState(({ artifacts }) => ({
+      artifacts: { ...artifacts, b: { ...artifacts.b, title: "changed" } },
+    }))
+  }
+
+  const savedIds = () => artifactVersionsTable.records.map((row) => row.id).sort()
+
+  function holdHistoryRead() {
+    const query = artifactVersionsTable.where("artifactId")
+    const rows = query.equals("a")
+    const gate = deferred<void>()
+    const before = rows.toArray()
+    rows.toArray.mockImplementationOnce(async () => {
+      await gate.promise
+      return before
+    })
+    query.equals.mockReturnValueOnce(rows)
+    artifactVersionsTable.where.mockReturnValueOnce(query)
+    return gate
+  }
+
+  it("keeps a cold restore's history through a queued edit, rejection and restart", async () => {
+    const dispose = await boot()
+    editOtherSession()
+    const loaded = await loadArtifactVersions("a")
+    expect(loaded.map((row) => row.id)).toEqual(["a1"])
+    expect(artifactsTable.bulkPut).not.toHaveBeenCalled()
+    jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+    await settle()
+    expect(artifactsTable.records.find((row) => row.id === "b")?.title).toBe("changed")
+    expect(savedIds()).toEqual(["a1", "b1"])
+    expect(artifactVersionsTable.bulkPut).not.toHaveBeenCalled()
+    expect(artifactVersionsTable.bulkDelete).not.toHaveBeenCalled()
+
+    // Rejecting a review changes neither of the two maps the bridge persists.
+    artifactStore.setState((state) => ({ ...state }))
+    dispose()
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    startArtifactDexieBridge()
+    await settle()
+    expect((await loadArtifactVersions("a")).map((row) => row.id)).toEqual(["a1"])
+  })
+
+  it.each(["commit", "retry", "move"] as const)(
+    "keeps versions read while a write is in flight and applies later pruning (%s)",
+    async (outcome) => {
+      await boot()
+      const transaction = deferred<void>()
+      fakeDb.transaction.mockImplementationOnce(async (...args: unknown[]) => {
+        await transaction.promise
+        if (outcome === "retry") throw new Error("retry write")
+        await (args[args.length - 1] as () => Promise<void>)()
+      })
+      editOtherSession()
+      jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+      await settle()
+      await loadArtifactVersions("a")
+      if (outcome === "move") {
+        transferProjectArtifacts({ sessionIds: new Set(["b"]), artifactIds: new Set() }, "moved")
+      }
+      transaction.resolve()
+      await settle()
+      jest.advanceTimersByTime(ARTIFACT_SYNC_DEBOUNCE_MS)
+      await settle()
+      expect(savedIds()).toEqual(["a1", "b1"])
+      expect(artifactsTable.records.find((row) => row.id === "b")?.title).toBe("changed")
+      expect(artifactVersionsTable.bulkPut).not.toHaveBeenCalled()
+      expect(artifactVersionsTable.bulkDelete).not.toHaveBeenCalled()
+
+      artifactStore.setState(() => ({ artifactVersions: { a: [version("a2", "a", 2)] } }))
+      await flushPendingAccountWrites()
+      expect(savedIds()).toEqual(["a2", "b1"])
+      expect(artifactVersionsTable.bulkDelete).toHaveBeenCalledWith(["a1"])
+    }
+  )
+
+  it("drops an outstanding read when its session is removed and keeps another session's history", async () => {
+    await boot()
+    const gate = holdHistoryRead()
+    const loaded = loadArtifactVersions("a")
+    await settle()
+    artifactStore.setState(({ artifacts }) => ({
+      artifacts: { b: artifacts.b },
+      artifactVersions: {},
+    }))
+    await loadArtifactVersions("b")
+    gate.resolve()
+    expect(await loaded).toEqual([])
+    await flushPendingAccountWrites()
+    expect(savedIds()).toEqual(["b1"])
+    expect(artifactsTable.records.map((row) => row.id)).toEqual(["b"])
+    expect(artifactStore.getState().artifactVersions.a).toBeUndefined()
+  })
+
+  it("replays a failed final pruning without touching a session whose history was never loaded", async () => {
+    const dispose = await boot()
+    await loadArtifactVersions("a")
+    artifactStore.setState(() => ({ artifactVersions: { a: [version("a2", "a", 2)] } }))
+    fakeDb.transaction.mockRejectedValueOnce(new Error("failed final write"))
+    dispose()
+    await settle()
+    expect(savedIds()).toEqual(["a1", "b1"])
+    artifactStore._reset({ artifacts: {}, artifactVersions: {} })
+    startArtifactDexieBridge()
+    await settle()
+    expect((await loadArtifactVersions("a")).map((row) => row.id)).toEqual(["a2"])
+    expect(savedIds()).toEqual(["a2", "b1"])
+  })
+
+  it("does not revive a known version pruned while its older history is loading", async () => {
+    await boot()
+    artifactStore.setState(() => ({ artifactVersions: { a: [version("a2", "a", 2)] } }))
+    await flushPendingAccountWrites()
+    const gate = holdHistoryRead()
+    const loaded = loadArtifactVersions("a")
+    await settle()
+    artifactStore.setState(() => ({ artifactVersions: { a: [version("a3", "a", 3)] } }))
+    await flushPendingAccountWrites()
+    gate.resolve()
+    expect((await loaded).map((row) => row.id)).toEqual(["a1", "a3"])
+    editOtherSession()
+    await flushPendingAccountWrites()
+    expect(savedIds()).toEqual(["a1", "a3", "b1"])
   })
 })

@@ -58,7 +58,39 @@ export type AutoArchiveCandidate = Pick<
   | "projectRole"
   | "projectThread"
   | "attachedChild"
+  | "parentSessionId"
 >
+
+export interface AutoArchiveClaim {
+  versions: ReadonlyMap<string, Pick<ChatSession, "createdAt" | "updatedAt" | "lastMessageAt">>
+  selection: () => Promise<AutoArchiveSelectionOptions>
+  assertActive: () => void
+}
+
+export function attachedLifecycleOwner(
+  session: Pick<AutoArchiveCandidate, "parentSessionId" | "attachedChild">
+): string | undefined {
+  const { parentSessionId, attachedChild } = session
+  return parentSessionId &&
+    attachedChild?.parentSessionId === parentSessionId &&
+    attachedChild.lifecycleOwnerSessionId === parentSessionId
+    ? parentSessionId
+    : undefined
+}
+
+function isLiveSession(
+  session: AutoArchiveCandidate,
+  options: AutoArchiveSelectionOptions
+): boolean {
+  const childStatus = session.attachedChild?.status
+  return (
+    session.id === options.activeSessionId ||
+    options.runningIds?.has(session.id) === true ||
+    options.openIds?.has(session.id) === true ||
+    childStatus === "running" ||
+    childStatus === "staged"
+  )
+}
 
 export interface AutoArchiveSelectionOptions {
   /** Current time (ms). Injected so the selection is deterministic. */
@@ -112,13 +144,9 @@ export function isAutoArchiveEligible(
   if (session.pinned) return false
   if (session.handoffLock) return false
   if (session.platformBinding) return false
-  if (session.id === options.activeSessionId) return false
-  if (options.runningIds?.has(session.id)) return false
-  if (options.openIds?.has(session.id)) return false
+  if (isLiveSession(session, options)) return false
   if (session.projectRole === "coordinator") return false
   if (session.projectRole === "thread" && session.projectThread?.resolvedAt == null) return false
-  const childStatus = session.attachedChild?.status
-  if (childStatus === "staged" || childStatus === "running") return false
   if (!Number.isFinite(options.afterDays) || options.afterDays <= 0) return false
   return options.now - conversationLastActivityAt(session) > options.afterDays * AUTO_ARCHIVE_DAY_MS
 }
@@ -135,6 +163,21 @@ export function selectAutoArchiveCandidates(
   if (!Number.isFinite(options.afterDays) || options.afterDays <= 0) return []
   const seen = new Set<string>()
   const ids: string[] = []
+  const owners = new Map<string, string>()
+  const live: string[] = []
+  for (const session of sessions) {
+    const owner = attachedLifecycleOwner(session)
+    if (!owner) continue
+    owners.set(session.id, owner)
+    if (isLiveSession(session, options)) live.push(session.id)
+  }
+  for (const childId of live) {
+    let owner = owners.get(childId)
+    while (owner && !seen.has(owner)) {
+      seen.add(owner)
+      owner = owners.get(owner)
+    }
+  }
   for (const session of filterExposedSessions(sessions, "main-list")) {
     if (seen.has(session.id) || !isAutoArchiveEligible(session, options)) continue
     seen.add(session.id)

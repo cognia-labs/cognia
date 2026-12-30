@@ -4,6 +4,7 @@
 
 import { createRef } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -12,7 +13,7 @@ jest.mock("next-intl", () => ({
 
 // jsdom has no layout, so the real virtualizer would render nothing. The stub
 // renders every row and records what it was asked for.
-const virtualizerCalls: { count: number; estimate: number }[] = []
+const virtualizerCalls: number[][] = []
 const measureElement = jest.fn()
 const scrollToIndex = jest.fn()
 jest.mock("@tanstack/react-virtual", () => ({
@@ -23,18 +24,17 @@ jest.mock("@tanstack/react-virtual", () => ({
     count: number
     estimateSize: (index: number) => number
   }) => {
-    virtualizerCalls.push({ count, estimate: estimateSize(0) })
+    const sizes = Array.from({ length: count }, (_, index) => estimateSize(index))
+    virtualizerCalls.push(sizes)
+    let end = 0
+    const items = sizes.map((size, index) => {
+      const start = end
+      end += size
+      return { index, key: index, start, size, end, lane: 0 }
+    })
     return {
-      getVirtualItems: () =>
-        Array.from({ length: count }, (_, index) => ({
-          index,
-          key: index,
-          start: index * 20,
-          size: 20,
-          end: (index + 1) * 20,
-          lane: 0,
-        })),
-      getTotalSize: () => count * 20,
+      getVirtualItems: () => items,
+      getTotalSize: () => end,
       measureElement,
       scrollToIndex,
     }
@@ -82,8 +82,31 @@ describe("LineDiffView", () => {
       'showUnchanged:{"count":17}',
     ])
     // Only the folded rows reach the virtualizer.
-    expect(virtualizerCalls.at(-1)).toEqual({ count: 10, estimate: 20 })
+    expect(virtualizerCalls.at(-1)).toEqual([24, ...Array(8).fill(20), 24])
   })
+
+  it.each([false, true])(
+    "gives each fold its own target without overlapping a code line, wrap %s",
+    async (wrap) => {
+      const user = userEvent.setup()
+      render(<LineDiffView lines={diff} wrap={wrap} />)
+      const first = screen.getByRole("button", { name: 'showUnchanged:{"count":16}' })
+      expect(first.parentElement).toHaveStyle({ height: "24px" })
+      expect(first).toHaveClass("h-full")
+      expect(screen.getByText("line 17").closest("[data-index]")).toHaveStyle({
+        transform: "translateY(24px)",
+      })
+      await user.pointer([{ keys: "[TouchA]", target: first }])
+      expect(screen.getByText("line 1")).toBeInTheDocument()
+      const remaining = screen.getByRole("button", { name: 'showUnchanged:{"count":17}' })
+      expect(remaining.parentElement).toHaveStyle({ height: "24px" })
+      remaining.focus()
+      await user.keyboard(" ")
+      expect(screen.getByText("line 40")).toBeInTheDocument()
+      expect(screen.queryByRole("button", { name: /showUnchanged/ })).toBeNull()
+      expect(virtualizerCalls.at(-1)).toEqual(Array(41).fill(20))
+    }
+  )
 
   it("expands a gap in place", () => {
     render(<LineDiffView lines={diff} />)
@@ -146,8 +169,7 @@ describe("LineDiffView", () => {
 
   it("sizes to its content up to maxHeight", () => {
     const { rerender } = render(<LineDiffView lines={diff} maxHeight={1000} />)
-    // 10 folded rows at 20px.
-    expect(screen.getByTestId("line-diff-view").style.height).toBe("201px")
+    expect(screen.getByTestId("line-diff-view").style.height).toBe("209px")
     rerender(<LineDiffView lines={diff} maxHeight={120} />)
     expect(screen.getByTestId("line-diff-view").style.height).toBe("120px")
   })

@@ -9,9 +9,16 @@
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { act, renderHook } from "@testing-library/react"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import * as canvasCommentsDb from "@/lib/db/canvas-comments"
 import { useCommentStore } from "./comment-store"
+
+jest.mock("@/lib/db/canvas-comments", () => {
+  const database = jest.requireActual<typeof import("@/lib/db/canvas-comments")>(
+    "@/lib/db/canvas-comments"
+  )
+  return { ...database, listForDocument: jest.fn(database.listForDocument) }
+})
 
 const createRange = (startLine: number, endLine: number) => ({
   startLine,
@@ -33,6 +40,32 @@ beforeEach(async () => {
     loadedDocs: new Set<string>(),
     activeThreadId: null,
   })
+})
+
+it("does not mark a document loaded after the database changes during the read", async () => {
+  jest.mocked(canvasCommentsDb.listForDocument).mockResolvedValueOnce([])
+  const read = useCommentStore.getState().loadCommentsForDocument("doc")
+  activateAccountDatabase("acct_comments", "host-next")
+  clearAccountDatabaseSelection()
+  await read
+  expect(useCommentStore.getState().loadedDocs.has("doc")).toBe(false)
+  expect(useCommentStore.getState().comments).toEqual({})
+})
+
+it("evicts loaded comments and the selected thread even when the account gate unmounted the bridges", () => {
+  useCommentStore.setState({
+    comments: { previous: [] },
+    loadedDocs: new Set(["previous"]),
+    activeThreadId: "previous-thread",
+  })
+  activateAccountDatabase("acct_comments", "next-target")
+  try {
+    expect(useCommentStore.getState().comments).toEqual({})
+    expect(useCommentStore.getState().loadedDocs).toEqual(new Set())
+    expect(useCommentStore.getState().activeThreadId).toBeNull()
+  } finally {
+    clearAccountDatabaseSelection()
+  }
 })
 
 describe("addComment", () => {

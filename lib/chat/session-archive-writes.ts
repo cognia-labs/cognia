@@ -20,6 +20,7 @@ import { deleteSessionsWithTeardown } from "@/lib/chat/session-deletion"
 import { enqueueHostStateIntentIfAvailable } from "@/lib/db/mobile-outbound-queue"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
+import type { AutoArchiveClaim } from "./auto-archive"
 import {
   type SessionPersistenceScope,
   archiveSession,
@@ -57,13 +58,28 @@ async function idsLeftForThisDevice(
  * is what the rows' own tests and the attached-child close expect; more go
  * through the one-transaction bulk writer.
  */
+export function setSessionsArchived(
+  ids: readonly string[],
+  archived: true,
+  claim: AutoArchiveClaim
+): Promise<number>
+export function setSessionsArchived(ids: readonly string[], archived: boolean): Promise<void>
 export async function setSessionsArchived(
   ids: readonly string[],
-  archived: boolean
-): Promise<void> {
+  archived: boolean,
+  claim?: AutoArchiveClaim
+): Promise<void | number> {
   const uniqueIds = [...new Set(ids)]
-  if (uniqueIds.length === 0) return
+  if (uniqueIds.length === 0) return claim ? 0 : undefined
   const scope = captureWriteScope()
+  if (claim) {
+    claim.assertActive()
+    const committed = await bulkArchiveSessions(uniqueIds, scope, claim)
+    scope.assertActive()
+    claim.assertActive()
+    if (committed.length) announceFileSpaceSessionsChanged(committed)
+    return committed.length
+  }
   const local = await idsLeftForThisDevice(uniqueIds, (sessionId) =>
     enqueueHostStateIntentIfAvailable({
       sessionId,

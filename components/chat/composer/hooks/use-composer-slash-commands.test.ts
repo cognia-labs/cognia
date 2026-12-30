@@ -2,6 +2,8 @@
 import { renderHook } from "@testing-library/react"
 
 import type { SlashCommand } from "@/lib/slash-commands/builtin"
+import { pluginSlashCommandsToSlashCommands } from "@/lib/slash-commands/plugin-commands"
+import { parseSegments } from "@/lib/slash-commands/parse-segments"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { useComposerSlashCommands } from "./use-composer-slash-commands"
@@ -47,4 +49,41 @@ it("resolves a typed command by name, scope included, and leaves side chats out 
   const aside = render([], { kind: "resource-workbench" } as Partial<ChatSession>)
   expect(aside.commandMap.has("btw")).toBe(false)
   expect(aside.slashCommands.some((c) => c.name === "side")).toBe(false)
+})
+
+it("recognizes both canonical and friendly commands without duplicate picker rows", () => {
+  plugin = pluginSlashCommandsToSlashCommands(
+    ["a", "b"].map((pluginId) => ({
+      id: pluginId + ".run",
+      name: "launch",
+      source: "plugin",
+      pluginId,
+      activationId: "run",
+    }))
+  )
+  const { commandMap, commandScope, slashCommands } = render([])
+  expect(commandMap.get("a.run")).toBe(commandMap.get("launch"))
+  expect(commandMap.get("b.run")).not.toBe(commandMap.get("launch"))
+  expect(commandScope("a.run")).toBe("plugin")
+  const names = slashCommands
+    .filter((command) => command.scope === "plugin")
+    .map((command) => command.name)
+  expect(names).toEqual(["launch", "b.run"])
+  expect(parseSegments("/a.run a", (name) => commandMap.has(name))).toMatchObject([
+    { kind: "command", name: "a.run", args: "a" },
+  ])
+})
+
+it("keeps a disallowed side-chat command out of the canonical map as well", () => {
+  plugin = pluginSlashCommandsToSlashCommands([
+    {
+      id: "p.btw",
+      name: "btw",
+      source: "plugin",
+      pluginId: "p",
+      activationId: "btw",
+    },
+  ])
+  const aside = render([], { kind: "resource-workbench" } as Partial<ChatSession>)
+  expect(aside.commandMap.has("p.btw")).toBe(false)
 })

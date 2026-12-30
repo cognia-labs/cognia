@@ -12,6 +12,7 @@
 "use client"
 
 import { registerAccountStorageLifecycle } from "@/lib/accounts/account-storage-registry"
+import { onActiveDatabaseChange } from "@/lib/db/schema"
 
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
@@ -22,8 +23,10 @@ import {
   persistCoalescedLocalStorage,
   readPersistedStorageState,
   restoreFields,
+  withoutPersistWrites,
 } from "@/stores/persist-storage"
 import { nanoid } from "nanoid"
+import { sameValue } from "@/lib/utils/stable-json"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { getPluginRateLimiter, RateLimitError } from "@/lib/plugin/security/rate-limiter"
 import { loggers } from "@cognia/logging"
@@ -37,7 +40,13 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { useChatStore } from "@/stores/chat"
 import { useDockTabsStore } from "@/stores/artifact/dock-tabs-store"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
-import { registerProjectBucketPurger } from "@/lib/project/project-bucket-purge"
+import {
+  registerArtifactSources,
+  registerArtifactTransfer,
+  workspaceOwnsArtifact,
+  registerProjectBucketPurger,
+  type WorkspaceArtifactSelection,
+} from "@/lib/project/project-bucket-purge"
 import { sessionWorkspaceId } from "@/lib/workspace/session-workspace"
 // Pure diff → hunk → apply engine (no `ai`/provider imports — safe for this
 // persisted, widely-imported store). See lib/ai/generation/canvas-review.ts.
@@ -540,7 +549,8 @@ function rediffReview(
         originalContent: current,
         proposedContent: rebased.content,
       }),
-      proposedTitle: review.proposedTitle,
+      proposedTitle: rebased.conflicts === 0 ? review.proposedTitle : undefined,
+      proposedMetadata: rebased.conflicts === 0 ? review.proposedMetadata : undefined,
       changeDescription: review.changeDescription,
     },
   }
@@ -587,6 +597,44 @@ export function restoredArtifactMetadata(
   }
   if (Object.keys(kept).length === 0) return snapshot
   return { ...snapshot, ...kept }
+}
+
+function reviewsAfterEdit(
+  reviews: ArtifactState["pendingReviews"],
+  before: Pick<Artifact, "id" | "content" | "title" | "metadata">,
+  after: Pick<Artifact, "content" | "title" | "metadata">
+) {
+  const review = reviews[before.id]
+  if (!review) return reviews
+  const stale = review.isStale || after.content !== review.originalContent
+  const renamed = review.proposedTitle !== undefined && before.title !== after.title
+  const propertiesChanged =
+    review.proposedMetadata &&
+    before.metadata !== after.metadata &&
+    (Object.keys({ ...before.metadata, ...after.metadata }) as (keyof ArtifactMetadata)[]).some(
+      (key) =>
+        !ARTIFACT_RELATIONSHIP_METADATA_KEYS.some((relationship) => relationship === key) &&
+        !sameValue(before.metadata?.[key], after.metadata?.[key])
+    )
+  if (!renamed && !propertiesChanged && !!review.isStale === stale) return reviews
+  return {
+    ...reviews,
+    [before.id]: {
+      ...review,
+      isStale: stale,
+      proposedTitle: renamed ? undefined : review.proposedTitle,
+      proposedMetadata: propertiesChanged ? undefined : review.proposedMetadata,
+    },
+  }
+}
+
+function workspaceForResult(workspace: ArtifactWorkspaceState, sessionId: string, id: string) {
+  const foreground = focusedSessionId()
+  return {
+    ...workspace,
+    sessionId: foreground && foreground !== sessionId ? workspace.sessionId : sessionId,
+    recentArtifactIds: updateRecentArtifactIds(workspace.recentArtifactIds, id),
+  }
 }
 
 export function isVisibleToProject(
@@ -893,7 +941,7 @@ interface ArtifactActions {
    * Drop every artifact + canvas document owned by a workspace. Called by
    * `deleteProjectCascade` when a project is deleted (Workspace isolation).
    */
-  purgeProject: (projectId: string) => void
+  purgeProject: (projectId: string, selection?: WorkspaceArtifactSelection) => void
   getArtifact: (id: string) => Artifact | undefined
   getArtifactForProject: (id: string, projectId: string | null) => Artifact | undefined
   getSessionArtifacts: (sessionId: string, projectId?: string | null) => Artifact[]
@@ -953,6 +1001,7 @@ interface ArtifactActions {
       requestId?: string
       actionType?: CanvasWorkbenchActionType
       proposedTitle?: string
+      proposedMetadata?: ArtifactMetadata
       changeDescription?: string
     }
   ) => CanvasPendingReview | null
@@ -1291,6 +1340,48 @@ function memoizedArtifactPersistSlice(
   return result
 }
 
+export function withoutArtifacts(state: ArtifactState, removed: ReadonlySet<string>) {
+  const artifacts = { ...state.artifacts }
+  const artifactVersions = { ...state.artifactVersions }
+  const pendingReviews = { ...state.pendingReviews }
+
+  for (const id of removed) {
+    delete artifacts[id]
+    delete artifactVersions[id]
+    delete pendingReviews[id]
+  }
+
+  const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter(
+    (artifactId) => !removed.has(artifactId)
+  )
+  const nextWorkspace = {
+    ...state.artifactWorkspace,
+    recentArtifactIds,
+    returnContext:
+      state.artifactWorkspace.returnContext?.activeArtifactId &&
+      removed.has(state.artifactWorkspace.returnContext.activeArtifactId)
+        ? null
+        : state.artifactWorkspace.returnContext,
+  }
+
+  return {
+    artifacts,
+    artifactVersions,
+    pendingReviews,
+    artifactWorkspace: nextWorkspace,
+    openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (openId) =>
+      Boolean(artifacts[openId])
+    ),
+    activeArtifactIdBySession: pruneSessionActive(
+      state.activeArtifactIdBySession,
+      (sessionKey, current) =>
+        current && removed.has(current)
+          ? resolveNextActiveArtifactId(artifacts, nextWorkspace, sessionKey)
+          : current
+    ),
+  }
+}
+
 export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
   persist(
     (set, get) => ({
@@ -1334,14 +1425,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             sessionKey,
             withOpenArtifact(state.openArtifactIdsBySession[sessionKey] ?? [], artifact.id)
           ),
-          artifactWorkspace: {
-            ...state.artifactWorkspace,
-            sessionId,
-            recentArtifactIds: updateRecentArtifactIds(
-              state.artifactWorkspace.recentArtifactIds,
-              artifact.id
-            ),
-          },
+          artifactWorkspace: workspaceForResult(state.artifactWorkspace, sessionId, artifact.id),
         }))
 
         getPluginEventHooks().dispatchArtifactCreate(artifact)
@@ -1356,18 +1440,26 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         return artifact
       },
 
-      purgeProject: (projectId) => {
+      purgeProject: (projectId, selection) => {
         let purgedCanvasIds: string[] = []
         set((state) => {
           // An installed Artifact App's source survives (ADR-0261 §7): the
           // workspace dialog uninstalls the apps first when the person agrees.
+          const removed = new Set(selection?.artifactIds)
           const artifacts = Object.fromEntries(
-            Object.entries(state.artifacts).filter(
-              ([id, a]) => a.projectId !== projectId || isArtifactProtected(id)
-            )
+            Object.entries(state.artifacts).filter(([id, artifact]) => {
+              if (!workspaceOwnsArtifact(artifact, projectId, selection)) return true
+              if (isArtifactProtected(id)) {
+                removed.delete(id)
+                return true
+              }
+              removed.add(id)
+              return false
+            })
           )
+          const keep = (id: string) => !removed.has(id)
           const artifactVersions = Object.fromEntries(
-            Object.entries(state.artifactVersions).filter(([id]) => Boolean(artifacts[id]))
+            Object.entries(state.artifactVersions).filter(([id]) => keep(id))
           )
           purgedCanvasIds = Object.entries(state.canvasDocuments)
             .filter(([, d]) => d.projectId === projectId)
@@ -1377,16 +1469,16 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           )
           // Keep reviews whose target (artifact OR canvas document) survives the
           // purge — canvas reviews share this map, keyed by document id.
+          const removedCanvas = new Set(selection?.canvasIds)
+          for (const id of purgedCanvasIds) removedCanvas.add(id)
           const pendingReviews = Object.fromEntries(
             Object.entries(state.pendingReviews).filter(
-              ([reviewId]) => artifacts[reviewId] || canvasDocuments[reviewId]
+              ([reviewId]) => keep(reviewId) && !removedCanvas.has(reviewId)
             )
           )
-          const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter((id) =>
-            Boolean(artifacts[id])
-          )
+          const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter(keep)
           const removedActiveCanvas =
-            state.activeCanvasId != null && !canvasDocuments[state.activeCanvasId]
+            state.activeCanvasId != null && removedCanvas.has(state.activeCanvasId)
           return {
             artifacts,
             artifactVersions,
@@ -1397,16 +1489,14 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
               recentArtifactIds,
               returnContext:
                 state.artifactWorkspace.returnContext?.activeArtifactId &&
-                !artifacts[state.artifactWorkspace.returnContext.activeArtifactId]
+                removed.has(state.artifactWorkspace.returnContext.activeArtifactId)
                   ? null
                   : state.artifactWorkspace.returnContext,
             },
-            openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (id) =>
-              Boolean(artifacts[id])
-            ),
+            openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, keep),
             activeArtifactIdBySession: pruneSessionActive(
               state.activeArtifactIdBySession,
-              (_sessionKey, current) => (current && artifacts[current] ? current : null)
+              (_sessionKey, current) => (current && keep(current) ? current : null)
             ),
             activeCanvasId: removedActiveCanvas ? null : state.activeCanvasId,
           }
@@ -1432,20 +1522,9 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           }
           dispatchedArtifact = updated
 
-          // If a proposal is open against this artifact and the content moved
-          // out from under it, mark the proposal stale so the review surface
-          // can prompt the user to re-diff or discard. Content-only check: a
-          // metadata-only update (e.g. lastAccessedAt) shouldn't invalidate.
-          const contentMoved = "content" in updates && updates.content !== artifact.content
-          const openReview = state.pendingReviews[id]
-          const pendingReviews =
-            contentMoved && openReview && !openReview.isStale
-              ? { ...state.pendingReviews, [id]: { ...openReview, isStale: true } }
-              : state.pendingReviews
-
           return {
             artifacts: { ...state.artifacts, [id]: updated },
-            pendingReviews,
+            pendingReviews: reviewsAfterEdit(state.pendingReviews, artifact, updated),
           }
         })
         if (dispatchedArtifact) {
@@ -1936,7 +2015,15 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             originalContent: artifact.content,
             proposedContent,
           }),
-          proposedTitle: meta?.proposedTitle,
+          proposedTitle: meta?.proposedTitle === artifact.title ? undefined : meta?.proposedTitle,
+          proposedMetadata:
+            meta?.proposedMetadata &&
+            !sameValue(
+              restoredArtifactMetadata(meta.proposedMetadata, artifact.metadata),
+              artifact.metadata
+            )
+              ? meta.proposedMetadata
+              : undefined,
           changeDescription: meta?.changeDescription,
         }
         if (review.items.length === 0) return null
@@ -1962,14 +2049,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           // not this store's. `useDockAttentionSignal` watches the pending-review
           // count and raises it through `notifyNewArtifact`, which is also why a
           // proposal now reaches a collapsed *desktop* dock — it never did.
-          artifactWorkspace: {
-            ...state.artifactWorkspace,
-            sessionId: artifact.sessionId,
-            recentArtifactIds: updateRecentArtifactIds(
-              state.artifactWorkspace.recentArtifactIds,
-              id
-            ),
-          },
+          artifactWorkspace: workspaceForResult(state.artifactWorkspace, artifact.sessionId, id),
         }))
 
         getPluginEventHooks().dispatchArtifactOpen(id)
@@ -2008,23 +2088,29 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         // Refuse to apply a stale proposal: its diff baseline no longer matches
         // the live content, so merging would clobber the intervening change.
         // The review surface forces re-diff / discard before reaching here.
-        if (review.isStale) {
+        if (isCanvasReviewStale(review, artifact.content)) {
+          if (!review.isStale) {
+            set({ pendingReviews: reviewsAfterEdit(state.pendingReviews, artifact, artifact) })
+          }
           loggers.store.warn("artifacts.review.apply-skipped-stale", { artifactId: id })
           return
         }
 
-        // Snapshot current content as a version, then merge accepted hunks
-        // (against the diff's own baseline) and write through updateArtifact.
-        get().saveArtifactVersion(id, review.changeDescription ?? changeDescription)
-        const merged = applyAcceptedCanvasReviewItems(review.originalContent, review.items)
-        get().updateArtifact(id, {
-          content: merged,
-          ...(review.proposedTitle && review.items.some((item) => item.status === "accepted")
-            ? { title: review.proposedTitle }
-            : {}),
-        })
-
         const accepted = review.items.filter((item) => item.status === "accepted").length
+        if (accepted === 0) {
+          if (review.items.every((item) => item.status === "rejected"))
+            get().rejectArtifactReview(id)
+          return
+        }
+        const full = accepted === review.items.length
+        get().saveArtifactVersion(id, review.changeDescription ?? changeDescription)
+        get().updateArtifact(id, {
+          content: applyAcceptedCanvasReviewItems(review.originalContent, review.items),
+          ...(full && review.proposedMetadata
+            ? { metadata: restoredArtifactMetadata(review.proposedMetadata, artifact.metadata) }
+            : {}),
+          ...(full && review.proposedTitle ? { title: review.proposedTitle } : {}),
+        })
 
         set((s) => {
           const { [id]: _applied, ...pendingReviews } = s.pendingReviews
@@ -2129,7 +2215,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
         const review: CanvasPendingReview = {
           ...baseReview,
-          proposedTitle: meta?.proposedTitle,
+          proposedTitle: meta?.proposedTitle === doc.title ? undefined : meta?.proposedTitle,
           changeDescription: meta?.changeDescription,
           ...(meta?.sourceSuggestionId ? { sourceSuggestionId: meta.sourceSuggestionId } : {}),
           ...(doc.content !== baseline ? { isStale: true } : {}),
@@ -2194,6 +2280,13 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
           return
         }
 
+        const accepted = review.items.filter((item) => item.status === "accepted").length
+        if (accepted === 0) {
+          if (review.items.every((item) => item.status === "rejected"))
+            get().rejectCanvasReview(documentId)
+          return
+        }
+
         // Snapshot current content, drop the proposal, then merge accepted hunks
         // against the diff's own baseline and write through updateCanvasDocument.
         // Clearing the review first keeps the content write from tripping the
@@ -2214,7 +2307,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         })
         get().updateCanvasDocument(documentId, {
           content: merged,
-          ...(review.proposedTitle && review.items.some((item) => item.status === "accepted")
+          ...(review.proposedTitle && accepted === review.items.length
             ? { title: review.proposedTitle }
             : {}),
         })
@@ -2222,7 +2315,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
 
         loggers.store.info("canvas.review.apply", {
           documentId,
-          accepted: review.items.filter((item) => item.status === "accepted").length,
+          accepted,
           total: review.items.length,
         })
       },
@@ -2330,30 +2423,23 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         }
 
         set((s) => {
-          const openReview = s.pendingReviews[id]
-          const pendingReviews =
-            openReview && !openReview.isStale
-              ? { ...s.pendingReviews, [id]: { ...openReview, isStale: true } }
-              : s.pendingReviews
+          const restored = {
+            ...artifact,
+            title: version.title ?? artifact.title,
+            content: version.content,
+            metadata: restoredArtifactMetadata(version.metadata, artifact.metadata),
+            version: artifact.version + 1,
+            updatedAt: new Date(),
+          }
           return {
-            artifacts: {
-              ...s.artifacts,
-              [id]: {
-                ...artifact,
-                title: version.title ?? artifact.title,
-                content: version.content,
-                metadata: restoredArtifactMetadata(version.metadata, artifact.metadata),
-                version: artifact.version + 1,
-                updatedAt: new Date(),
-              },
-            },
+            artifacts: { ...s.artifacts, [id]: restored },
             artifactVersions: {
               ...s.artifactVersions,
               [id]: [...(s.artifactVersions[id] || []), currentVersion].slice(
                 -MAX_ARTIFACT_VERSIONS
               ),
             },
-            pendingReviews,
+            pendingReviews: reviewsAfterEdit(s.pendingReviews, artifact, restored),
           }
         })
 
@@ -2518,24 +2604,12 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
             contentChanged,
           }
 
-          // If a proposal is open against this document and the buffer moved off
-          // the diff baseline, mark it stale so the review surface can prompt a
-          // re-diff / discard (mirrors the artifact `updateArtifact` behavior).
-          const openReview = state.pendingReviews[id]
-          const pendingReviews =
-            contentChanged &&
-            openReview &&
-            !openReview.isStale &&
-            updated.content !== openReview.originalContent
-              ? { ...state.pendingReviews, [id]: { ...openReview, isStale: true } }
-              : state.pendingReviews
-
           return {
             canvasDocuments: {
               ...state.canvasDocuments,
               [id]: updated,
             },
-            pendingReviews,
+            pendingReviews: reviewsAfterEdit(state.pendingReviews, doc, updated),
           }
         })
 
@@ -3006,47 +3080,7 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
         const ids = requested.filter((id) => !kept.has(id))
         if (ids.length === 0) return
         const removed = new Set(ids)
-        set((state) => {
-          const artifacts = { ...state.artifacts }
-          const artifactVersions = { ...state.artifactVersions }
-          const pendingReviews = { ...state.pendingReviews }
-
-          for (const id of ids) {
-            delete artifacts[id]
-            delete artifactVersions[id]
-            delete pendingReviews[id]
-          }
-
-          const recentArtifactIds = state.artifactWorkspace.recentArtifactIds.filter(
-            (artifactId) => !removed.has(artifactId)
-          )
-          const nextWorkspace = {
-            ...state.artifactWorkspace,
-            recentArtifactIds,
-            returnContext:
-              state.artifactWorkspace.returnContext?.activeArtifactId &&
-              removed.has(state.artifactWorkspace.returnContext.activeArtifactId)
-                ? null
-                : state.artifactWorkspace.returnContext,
-          }
-
-          return {
-            artifacts,
-            artifactVersions,
-            pendingReviews,
-            artifactWorkspace: nextWorkspace,
-            openArtifactIdsBySession: pruneSessionTabs(state.openArtifactIdsBySession, (openId) =>
-              Boolean(artifacts[openId])
-            ),
-            activeArtifactIdBySession: pruneSessionActive(
-              state.activeArtifactIdBySession,
-              (sessionKey, current) =>
-                current && removed.has(current)
-                  ? resolveNextActiveArtifactId(artifacts, nextWorkspace, sessionKey)
-                  : current
-            ),
-          }
-        })
+        set((state) => withoutArtifacts(state, removed))
         for (const id of ids) {
           getPluginEventHooks().dispatchArtifactDelete(id)
         }
@@ -3222,8 +3256,59 @@ export const useArtifactStore = create<ArtifactState & ArtifactActions>()(
   )
 )
 
-registerProjectBucketPurger("artifacts", (projectId) => {
-  useArtifactStore.getState().purgeProject(projectId)
+registerProjectBucketPurger("artifacts", (...args) => {
+  useArtifactStore.getState().purgeProject(...args)
+})
+
+registerArtifactSources(
+  () => useArtifactStore.getState().artifacts,
+  () => useArtifactStore.getState().canvasDocuments
+)
+
+registerArtifactTransfer("artifacts", (selection, projectId, detached) => {
+  useArtifactStore.setState((state) => {
+    let artifacts = state.artifacts
+    for (const artifact of Object.values(state.artifacts)) {
+      if (artifact.projectId === projectId) continue
+      if (!workspaceOwnsArtifact(artifact, detached, selection)) continue
+      if (artifacts === state.artifacts) artifacts = { ...state.artifacts }
+      artifacts[artifact.id] = { ...artifact, projectId }
+    }
+    let canvasDocuments = state.canvasDocuments
+    if (detached) {
+      for (const doc of Object.values(state.canvasDocuments)) {
+        if (doc.projectId !== detached) continue
+        if (canvasDocuments === state.canvasDocuments)
+          canvasDocuments = { ...state.canvasDocuments }
+        canvasDocuments[doc.id] = { ...doc, projectId }
+      }
+    }
+    return artifacts === state.artifacts && canvasDocuments === state.canvasDocuments
+      ? state
+      : { artifacts, canvasDocuments }
+  })
+})
+
+function releaseArtifactOwner(): void {
+  cachedArtifactPersist = null
+  artifactStorageGeneration += 1
+  useDockTabsStore.getState().clearReviewState()
+}
+
+export function resetArtifactTargetContent(): void {
+  releaseArtifactOwner()
+  const key = useArtifactStore.persist.getOptions().name ?? ARTIFACT_STORAGE_KEY
+  withoutPersistWrites(key, () => {
+    useArtifactStore.setState(({ artifactWorkspace }) => ({
+      ...initialState,
+      artifactWorkspace: { ...artifactWorkspace, sessionId: null, searchQuery: "" },
+    }))
+  })
+}
+
+// The account gate can unmount the writers before a same-account Host switch.
+onActiveDatabaseChange((next, previous) => {
+  if (next !== previous) resetArtifactTargetContent()
 })
 
 const artifactAccountLifecycle = createAccountScopedPersistLifecycle<ArtifactState>({
@@ -3231,11 +3316,7 @@ const artifactAccountLifecycle = createAccountScopedPersistLifecycle<ArtifactSta
   keyForAccount: artifactAccountStorageKey,
   store: useArtifactStore,
   storage: artifactPersistStorage,
-  onBeforeSwitch: () => {
-    cachedArtifactPersist = null
-    artifactStorageGeneration += 1
-    useDockTabsStore.getState().clearReviewState()
-  },
+  onBeforeSwitch: releaseArtifactOwner,
   readState: (storageKey) =>
     restoreArtifactPreferences(readPersistedStorageState(storageKey), initialState),
   resetState: () => initialState,

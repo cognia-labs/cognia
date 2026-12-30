@@ -126,7 +126,7 @@ export function hostSessionSeed(session: ChatSession): HostStateSessionSeed | un
 
 export async function createSessionOnPairedHost(
   session: ChatSession,
-  options: { title?: string } = {},
+  options: { title?: string; onOutboxFull?: () => void } = {},
   deps: HostSessionCreateDeps = {}
 ): Promise<HostSessionCreateResult> {
   const queue =
@@ -149,6 +149,10 @@ export async function createSessionOnPairedHost(
       ...(title ? { title } : {}),
       ...(seed ? { seed } : {}),
     },
+  }).catch((error: unknown) => {
+    if (error instanceof Error && error.message === "host_state_outbox_full")
+      options.onOutboxFull?.()
+    throw error
   })
   if (!row) return "local"
   const settlement = await awaitSettlement(row.id, {

@@ -101,6 +101,19 @@ describe("setSessionsArchived", () => {
     expect(bulkUnarchiveMock).toHaveBeenCalledWith(["a", "b"])
   })
 
+  it("announces only local rows accepted by an automatic archive claim", async () => {
+    bulkArchiveMock.mockResolvedValue(["idle"])
+    const result = await setSessionsArchived(["idle", "opened"], true, {
+      assertActive: jest.fn(),
+      versions: new Map(),
+      selection: async () => ({ now: 1, afterDays: 30 }),
+    })
+    expect(result).toBe(1)
+    expect(announceMock).toHaveBeenCalledWith(["idle"])
+    expect(archiveScratchMock).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
   it("leaves the ids a Host queued to the Host", async () => {
     enqueueMock.mockImplementation(async (input: { sessionId: string }) =>
       input.sessionId === "hosted" ? { id: "job" } : null

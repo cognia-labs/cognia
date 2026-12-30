@@ -79,6 +79,11 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer"
+import {
+  getPluginRuntimeRevision,
+  usePluginRuntimeRevision,
+} from "@/hooks/plugins/use-plugin-runtime-revision"
+import { ensureBootCapability } from "@/lib/boot/capabilities"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { useKeyboardInsets } from "@/hooks/ui/use-keyboard-insets"
 import { cn } from "@/lib/utils"
@@ -988,24 +993,33 @@ function ContextWorkbenchView({
     notifyActiveContextHostVisibility(scopeKey)
   }, [bodyHidden, scopeKey])
 
+  const pluginRevision = usePluginRuntimeRevision()
   useEffect(() => {
+    void ensureBootCapability("plugin-runtime").catch(() => undefined)
+  }, [])
+  useEffect(() => {
+    if (pluginRevision === null) return
     let cancelled = false
+    let release: (() => void) | undefined
     void import("@/lib/plugin/core/manager")
       .then(async ({ getPluginManager }) => {
-        if (cancelled) return
+        if (cancelled || getPluginRuntimeRevision() !== pluginRevision) return
         const manager = getPluginManager()
-        await Promise.all([
-          manager.handleActivationEvent("onView:context-workbench"),
-          manager.handleActivationEvent(`onView:context-workbench:${resource.kind}`),
-        ])
+        const views = [
+          "onView:context-workbench",
+          `onView:context-workbench:${resource.kind}`,
+        ] as const
+        release = manager.retainActivationViews(...views)
+        await Promise.all(views.map((view) => manager.handleActivationEvent(view)))
       })
       .catch(() => {
         // The plugin manager is optional in web/test profiles.
       })
     return () => {
       cancelled = true
+      release?.()
     }
-  }, [resource.kind])
+  }, [pluginRevision, resource.kind])
 
   const getPanelLabel = useCallback(
     (panel: ContextPanelDefinition) => resolveWorkbenchPanelLabel(t, panel, panel.labelKey),

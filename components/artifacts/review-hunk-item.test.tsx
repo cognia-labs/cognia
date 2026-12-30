@@ -3,6 +3,7 @@
  */
 
 import { render, screen, fireEvent } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -40,6 +41,31 @@ describe("ReviewHunkItem", () => {
   it("keeps the line range as plain text without a reveal target", () => {
     render(<ReviewHunkItem item={item()} onAccept={jest.fn()} onReject={jest.fn()} />)
     expect(screen.queryByTestId("review-hunk-reveal")).toBeNull()
+  })
+
+  it("keeps the short line label a separate target from the preview and decisions", async () => {
+    const user = userEvent.setup()
+    const onReveal = jest.fn()
+    const onAccept = jest.fn()
+    const onReject = jest.fn()
+    const hunk = item({ range: { startLine: 8, endLine: 8 } })
+    render(
+      <ReviewHunkItem item={hunk} onAccept={onAccept} onReject={onReject} onReveal={onReveal} />
+    )
+    const reveal = screen.getByRole("button", { name: "revealInDiff" })
+    expect(reveal).toHaveTextContent("lines 8")
+    expect(reveal).toHaveClass("min-h-6", "min-w-6")
+    await user.pointer([{ keys: "[TouchA]", target: reveal }])
+    expect(onReveal).toHaveBeenCalledWith(hunk)
+    reveal.focus()
+    await user.keyboard("{Enter}")
+    expect(onReveal).toHaveBeenCalledTimes(2)
+    await user.tab()
+    const preview = screen.getByRole("button", { name: "viewChanges" })
+    expect(preview).toHaveFocus()
+    expect(preview).toHaveAttribute("aria-expanded", "false")
+    expect(onAccept).not.toHaveBeenCalled()
+    expect(onReject).not.toHaveBeenCalled()
   })
 
   it("renders the change type label and the line range", () => {

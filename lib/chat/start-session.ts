@@ -1,3 +1,8 @@
+import type { UIMessage } from "ai"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { resolveScopeProjectId } from "@/lib/db/project-scope"
+import { sha256Hex } from "@/lib/share/hash"
+import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { createSession, deleteSession, updateSession } from "@/lib/db/sessions"
 import { createSessionOnPairedHost, HostSessionRefusedError } from "@/lib/chat/host-session-create"
@@ -74,6 +79,8 @@ type SessionSeed = Partial<
 >
 
 export interface NewSessionInput extends SessionSeed {
+  initialMessage?: UIMessage
+  seedPluginId?: string
   /** New-chat execution choice. Persisted on the Project after creation. */
   executionLocation?: SessionExecutionLocation
   /** Requested isolation base. Ignored for Local execution. */
@@ -144,6 +151,14 @@ function memberModelSeed(
     : null
 }
 
+interface UnqueuedSeed {
+  id: string
+  projectId?: string
+  retry?: Promise<ChatSession>
+}
+
+const unqueuedSeeds = new WeakMap<ReturnType<typeof getDb>, Map<string, UnqueuedSeed>>()
+
 /**
  * The single path that starts a conversation. Every entry point — welcome CTA,
  * starter cards, channel-list "+", command palette, native menu / Cmd+N, tray,
@@ -167,11 +182,14 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     environment,
     rootId,
     worktreeName,
+    initialMessage,
+    seedPluginId,
     rememberChoice = true,
     draft,
     ...callerSeed
   } = partial ?? {}
   const sessionSeed = withDraftSeed(callerSeed, draft)
+  const scope = initialMessage ? { ...captureDatabaseScope(), db: getDb() } : undefined
 
   // Name the owning workspace explicitly instead of letting `createSession`
   // resolve it. `resolveScopeProjectId` reads the PERSISTED
@@ -190,6 +208,45 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
       ? store.activeProjectId
       : null
   const seededProjectId = sessionSeed.projectId ?? pointedProjectId ?? undefined
+  let rememberUnqueued: ((session: ChatSession) => void) | undefined
+  if (scope && initialMessage && sessionSeed.programmaticCreator === "plugin-seed") {
+    const projectId = seededProjectId ?? (await resolveScopeProjectId(undefined, scope))
+    const fingerprint = await sha256Hex(
+      JSON.stringify([
+        scope.databaseEpoch,
+        getRuntimeTargetScopeKey(),
+        seedPluginId,
+        sessionSeed,
+        initialMessage.parts,
+      ])
+    )
+    scope.assertActive()
+    const key = `${fingerprint}:${projectId}`
+    const pending = unqueuedSeeds.get(scope.db) ?? new Map<string, UnqueuedSeed>()
+    unqueuedSeeds.set(scope.db, pending)
+    const entry = pending.get(key)
+    if (entry) {
+      const existing = await scope.db.sessions.get(entry.id)
+      scope.assertActive()
+      if (existing && existing.projectId === entry.projectId) {
+        entry.retry ??= finish(existing, true)
+          .then((resumed) => {
+            pending.delete(key)
+            return resumed
+          })
+          .finally(() => {
+            entry.retry = undefined
+          })
+        return entry.retry
+      }
+      pending.delete(key)
+    }
+    rememberUnqueued = (session) => {
+      const owner = sessionSeed.projectId ?? session.projectId ?? projectId
+      pending.set(`${fingerprint}:${owner}`, { id: session.id, projectId: session.projectId })
+    }
+  }
+
   if (rootId && !sessionSeed.executionContext) {
     const { target, host } = getRuntimeSnapshot()
     if (
@@ -217,13 +274,17 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   // own, else the lane last picked in this workspace and the device's default
   // composition. An agent with a default runtime moves it below.
   const runtimeChoice = await newThreadRuntimeChoice(seededProjectId)
-  let session = await createSession({
-    ...sessionSeed,
-    runtimeRef: sessionSeed.runtimeRef ?? runtimeChoice.runtimeRef,
-    composition: sessionSeed.composition ?? runtimeChoice.composition,
-    ...(seededProjectId ? { projectId: seededProjectId } : {}),
-    ...(defaultAgentId ? { characterId: defaultAgentId } : {}),
-  })
+  let session = await createSession(
+    {
+      ...sessionSeed,
+      runtimeRef: sessionSeed.runtimeRef ?? runtimeChoice.runtimeRef,
+      composition: sessionSeed.composition ?? runtimeChoice.composition,
+      ...(seededProjectId ? { projectId: seededProjectId } : {}),
+      ...(defaultAgentId ? { characterId: defaultAgentId } : {}),
+    },
+    scope,
+    initialMessage ? { initialMessage } : undefined
+  )
   rememberSessionRuntimeChoices([session])
   // After creation, not into it: a model in the create input would skip the
   // default preset `createSession` applies to a quick start. A model the
@@ -298,8 +359,16 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
           store.removeSessionFromProject(ownerProjectId, session.id)
         }
         store.addSessionToProject(ensured.project.id, session.id)
-        await updateSession(session.id, { projectId: ensured.project.id })
-        session = { ...session, projectId: ensured.project.id }
+        const projectId = ensured.project.id
+        if (scope && projectId !== ownerProjectId) {
+          const { db } = scope
+          await db.transaction("rw", [db.sessions, db.projects, db.messages], async () => {
+            scope.assertActive()
+            await updateSession(session.id, { projectId })
+            await db.messages.where("sessionId").equals(session.id).modify({ projectId })
+          })
+        } else await updateSession(session.id, { projectId })
+        session = { ...session, projectId }
         // Everything downstream that writes a remembered default keys off this,
         // and it belongs to the workspace the conversation runs in.
         ownerProjectId = ensured.project.id
@@ -408,47 +477,60 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   // The environment is not remembered: every conversation that follows the
   // workspace's default would move with it.
 
-  // A paired Host has to hold the row before the conversation is shown: its
-  // turns run there, and every Host-side write for it needs the row. Last,
-  // because the workspace attribution above can still move. A refusal means
-  // the Host will not run this conversation, so it is not created here either.
-  try {
-    await createSessionOnPairedHost(session, { title: sessionSeed.title })
-  } catch (error) {
-    if (!(error instanceof HostSessionRefusedError)) throw error
-    if (ownerProjectId)
-      useProjectStore.getState().removeSessionFromProject(ownerProjectId, session.id)
-    await deleteSession(session.id)
-    dispatchDiagnostic(
-      createDiagnostic("hostSessionRefused", { source: "chat", message: error.code }),
-      undefined,
-      explicitHostPersonalSinkContext("background-service")
-    )
-    throw error
+  return finish(session)
+
+  async function finish(session: ChatSession, retry = false): Promise<ChatSession> {
+    const ownerProjectId = session.projectId
+    // A paired Host has to hold the row before the conversation is shown: its
+    // turns run there, and every Host-side write for it needs the row. Last,
+    // because the workspace attribution above can still move. A retry may
+    // already have local edits, so a refusal must preserve that row.
+    try {
+      scope?.assertActive()
+      await createSessionOnPairedHost(session, {
+        title: retry ? session.title : sessionSeed.title,
+        onOutboxFull: rememberUnqueued?.bind(undefined, session),
+      })
+    } catch (error) {
+      if (!(error instanceof HostSessionRefusedError)) throw error
+      if (!retry) {
+        if (ownerProjectId)
+          useProjectStore.getState().removeSessionFromProject(ownerProjectId, session.id)
+        await deleteSession(session.id, scope)
+      }
+      dispatchDiagnostic(
+        createDiagnostic("hostSessionRefused", { source: "chat", message: error.code }),
+        undefined,
+        explicitHostPersonalSinkContext("background-service")
+      )
+      throw error
+    }
+
+    scope?.assertActive()
+    // The agent's default runtime (ADR-0220), set before anything can send on
+    // the conversation. A default whose target is gone keeps the app default and
+    // says so; it never picks a different agent for the user. An engine the
+    // person picked on the welcome is theirs, and stays.
+    if (session.characterId && !draft?.runtimeRef)
+      await applyCharacterDefaultRuntime(session.id, session.characterId)
+
+    scope?.assertActive()
+    if (partial?.activate ?? true) {
+      useChatStore.getState().setActiveSession(session.id)
+      // Fourth side effect: the conversation list has to *show* it. Activation
+      // puts the conversation in the pane, but the sidebar keeps its own
+      // narrowing — the Archived view, a search still in the field, a quick
+      // filter from yesterday — and any of those leaves the new row off screen.
+      // The list undoes only what is actually hiding it
+      // (`use-conversation-reveal.ts`).
+      useUIStore.getState().requestConversationReveal(session.id)
+    }
+    // Announced unconditionally. A plugin listening for a new conversation wants
+    // to hear about every one, including the ones a machine started.
+    emitSystemBusEvent(SystemEvents.SESSION_CREATED, { sessionId: session.id })
+
+    return session
   }
-
-  // The agent's default runtime (ADR-0220), set before anything can send on
-  // the conversation. A default whose target is gone keeps the app default and
-  // says so; it never picks a different agent for the user. An engine the
-  // person picked on the welcome is theirs, and stays.
-  if (session.characterId && !draft?.runtimeRef)
-    await applyCharacterDefaultRuntime(session.id, session.characterId)
-
-  if (partial?.activate ?? true) {
-    useChatStore.getState().setActiveSession(session.id)
-    // Fourth side effect: the conversation list has to *show* it. Activation
-    // puts the conversation in the pane, but the sidebar keeps its own
-    // narrowing — the Archived view, a search still in the field, a quick
-    // filter from yesterday — and any of those leaves the new row off screen.
-    // The list undoes only what is actually hiding it
-    // (`use-conversation-reveal.ts`).
-    useUIStore.getState().requestConversationReveal(session.id)
-  }
-  // Announced unconditionally. A plugin listening for a new conversation wants
-  // to hear about every one, including the ones a machine started.
-  emitSystemBusEvent(SystemEvents.SESSION_CREATED, { sessionId: session.id })
-
-  return session
 }
 
 /**
