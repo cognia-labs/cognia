@@ -19,6 +19,10 @@
  * for durability, and leaving it alone must mean exactly what it meant before
  * the ledger existed.
  *
+ * An issue write with no run behind it brings the whole write as its preview.
+ * The card then shows that write and offers no session-wide answer: a yes is
+ * about this content, not about the plugin.
+ *
  * Mounted once near the app root (alongside `<PluginModalRoot />`).
  *
  * The card names the plugin by its manifest NAME (the id is secondary) and
@@ -50,6 +54,7 @@ import {
   DecisionPill,
   DecisionSurfaceBox,
 } from "@/components/shared/decision-dialog-shell"
+import { PluginIssueWritePreview } from "@/components/plugins/dialogs/plugin-issue-write-preview"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import { useDecisionHold } from "@/hooks/ui/use-decision-hold"
@@ -96,9 +101,12 @@ export function PluginConsentOverlay() {
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<PluginConsentRequestEvent>).detail
       if (!detail || !detail.requestId) return
+      const ts = Date.now()
+      // The clock stood still while nothing was asked.
+      setNow(ts)
       setQueue((prev) => {
         if (prev.some((p) => p.requestId === detail.requestId)) return prev
-        return [...prev, { ...detail, expiresAt: Date.now() + detail.timeoutMs }]
+        return [...prev, { ...detail, expiresAt: ts + detail.timeoutMs }]
       })
     }
     window.addEventListener(PLUGIN_CONSENT_REQUEST_EVENT, handler)
@@ -111,10 +119,10 @@ export function PluginConsentOverlay() {
     const id = window.setInterval(() => {
       const ts = Date.now()
       setNow(ts)
-      setQueue((prev) => prev.filter((p) => p.expiresAt > ts - 1000))
+      setQueue((prev) => prev.filter((p) => p.expiresAt > ts && broker.isPending(p.requestId)))
     }, 500)
     return () => window.clearInterval(id)
-  }, [queue.length])
+  }, [queue.length, broker])
 
   const respond = useCallback(
     (prompt: PendingPrompt, allow: boolean, persist: boolean, remember = false) => {
@@ -130,6 +138,9 @@ export function PluginConsentOverlay() {
 
   const remaining = queue.length - 1
   const secondsLeft = Math.max(0, Math.ceil((current.expiresAt - now) / 1000))
+  const preview = broker.getPreview(current.requestId)
+  const write =
+    typeof preview === "object" && preview.kind === "issue-write" ? preview : undefined
   const reasonText = current.reason?.trim() || t("fields.defaultReason")
   // Off unless the user ticked the box on *this* prompt.
   const remember = rememberFor?.requestId === current.requestId && rememberFor.value
@@ -177,7 +188,9 @@ export function PluginConsentOverlay() {
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-start justify-between gap-2">
               <h3 id={titleId} className="min-w-0 text-sm leading-snug font-semibold">
-                {t("titleNamed", { plugin: pluginName })}
+                {write
+                  ? t(`issueWrite.title.${write.action}`, { plugin: pluginName })
+                  : t("titleNamed", { plugin: pluginName })}
               </h3>
               <Button
                 size="icon"
@@ -220,19 +233,22 @@ export function PluginConsentOverlay() {
                 }
                 mono={false}
               />
-              {permissionDescription !== current.permission && (
+              {!write && permissionDescription !== current.permission && (
                 <DecisionKeyValueRow
                   label={t("fields.permission")}
                   value={permissionDescription}
                   mono={false}
                 />
               )}
-              <DecisionKeyValueRow label={t("fields.reason")} value={reasonText} mono={false} />
+              {!write && (
+                <DecisionKeyValueRow label={t("fields.reason")} value={reasonText} mono={false} />
+              )}
               {current.binary && (
                 <DecisionKeyValueRow label={t("fields.binary")} value={current.binary.relPath} />
               )}
             </DecisionKeyValueList>
           </DecisionSurfaceBox>
+          {write && <PluginIssueWritePreview write={write} />}
 
           {/* Binary prompts only: the durable, hash-pinned approval. Off by
               default and answered separately from allow/reject — a session
@@ -275,14 +291,16 @@ export function PluginConsentOverlay() {
           >
             {t("actions.reject")}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={held}
-            onClick={() => respond(current, true, true, remember)}
-          >
-            {t("actions.allowSession")}
-          </Button>
+          {!write && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={held}
+              onClick={() => respond(current, true, true, remember)}
+            >
+              {t("actions.allowSession")}
+            </Button>
+          )}
           <Button
             size="sm"
             disabled={held}

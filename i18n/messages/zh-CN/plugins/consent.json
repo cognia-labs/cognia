@@ -20,6 +20,38 @@
     "plugin": "插件：",
     "reason": "理由："
   },
+  "issueWrite": {
+    "cleared": "清除",
+    "fields": {
+      "addLabels": "添加标签",
+      "assignee": "负责人",
+      "blockedBy": "被阻塞于",
+      "comment": "评论",
+      "cycle": "迭代",
+      "description": "描述",
+      "dueDate": "截止日期",
+      "estimate": "估点",
+      "labels": "标签",
+      "parent": "父议题",
+      "priority": "优先级",
+      "removeLabels": "移除标签",
+      "stage": "阶段",
+      "status": "状态",
+      "title": "标题",
+      "triage": "分诊"
+    },
+    "hint": "只会写入这里显示的内容。议题可能会同步到其他服务，请先核对内容。",
+    "inTriage": "待分诊",
+    "issue": "议题",
+    "project": "项目",
+    "title": {
+      "assign": "{plugin} 想修改议题的负责人",
+      "comment": "{plugin} 想在议题下发表评论",
+      "create": "{plugin} 想创建议题",
+      "label": "{plugin} 想修改议题的标签",
+      "update": "{plugin} 想修改议题"
+    }
+  },
   "title": "插件请求权限",
   "titleNamed": "{plugin} 请求使用一项权限"
 }

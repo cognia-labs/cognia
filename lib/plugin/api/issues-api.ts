@@ -19,6 +19,11 @@
  * the runs it started, and places or ends a completion hold only for its own
  * roots.
  *
+ * A write needs somebody to answer for its content. Inside a run that is the
+ * run; with no run behind the call (a click in the plugin's own view, a
+ * command, a timer) the Host shows the write to the person here first
+ * (`issue-write-consent.ts`).
+ *
  * Gated by `issue:read` (reads, subscriptions), `issue:write` (mutations,
  * sync-provider registration), plus `agent:dispatch` for starting and
  * cancelling runs and `agent:control` for completion holds.
@@ -57,6 +62,7 @@ import {
   type IssueBulkAction,
   type IssueBulkOutcome,
 } from "@/lib/issues/service"
+import { describeIssueWrite, ISSUE_WRITE_METHODS } from "@/lib/issues/write-preview"
 import { registerIssueSyncProvider } from "@/lib/issues/sync/registry"
 import { ensureIssueLabels } from "@/lib/issues/sync/apply"
 import { createGuardedAPI, getPermissionGuard } from "@/lib/plugin/security/permission-guard"
@@ -80,6 +86,7 @@ import type {
   PluginIssuesAPI,
 } from "@cognia/plugin-contract/lib/plugin/api/issues-api"
 import { requireOwnedExecutionRoot } from "./execution-roots-api"
+import { confirmIssueWrite, issueWriteNeedsPerson } from "./issue-write-consent"
 import { assertSyncConnection } from "./sync-api"
 import { getAuthConnection } from "@/lib/db/auth-connections"
 import { getRemoteDocumentConnection } from "@/lib/db/remote-document-connections"
@@ -661,10 +668,15 @@ export function createIssuesAPI(
 
   // These mutations can persist model output that later appears in system
   // notifications. Fence it before any issue/label write or asynchronous lookup.
-  for (const method of ["create", "update", "assign", "comment", "label"] as const) {
+  for (const method of ISSUE_WRITE_METHODS) {
     const operation = api[method]
     Object.defineProperty(api, method, {
       value: (...args: unknown[]) => {
+        // No run vouches for the content, so the person here does.
+        if (issueWriteNeedsPerson(pluginId))
+          return confirmIssueWrite(pluginId, method, args, describeIssueWrite).then((shown) =>
+            Reflect.apply(operation, api, shown)
+          )
         const invocation = pluginExecutionContext(pluginId)
         const context =
           invocation?.executionRunId === undefined &&
@@ -702,6 +714,11 @@ export function createIssuesAPI(
       acceptCompletion: ["issue:write", "agent:control"],
       getProject: "issue:read",
     },
-    { consentExempt: ["registerSyncProvider"] }
+    {
+      consentExempt: ["registerSyncProvider"],
+      asksPerson: (method) =>
+        (ISSUE_WRITE_METHODS as readonly PropertyKey[]).includes(method) &&
+        issueWriteNeedsPerson(pluginId),
+    }
   )
 }

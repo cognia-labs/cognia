@@ -390,6 +390,8 @@ Phase 2C-1（2026-11-10）：可移植的 personal-sink 判定与 Host 边界检
 
 保守的可用性限制：没有经验证的持久化 Host execution 的旧 agent／plugin scheduled job 及直接 external-CLI rail 隐藏出站写入；task／model 标签不会凭空生成无 taint 的 service run，恢复这些发送需要 durable Host admission／provenance。共享个人 live frame 还需 server-side audience-revision fence，才能安全地按成员集释放个人内容。既有公开 link 是独立快照，延长有效期不会追溯隐藏旧快照中的内容。
 
+没有运行支撑的插件 Issue 写入（插件自己视图里的点击、命令、定时器）不再直接拒绝（2026-12-30）。插件不能为自己作证，因此 Host 向应用前的用户展示完整的写入内容，用户的回答就是本人直接写入所需的 Host 来源分类。它只覆盖展示过的字段副本，不延及之后的写入：没有会话级同意，目标和内容也不能更换。它不能公开他人的内容：接触过个人内容的插件实例不经询问直接拒绝。无界面宿主没有人可问，保持拒绝。插件的 `ctx.share.create` 与连接器发送在运行之外仍然拒绝，因为 Host 无法展示它们实际发出的字节。
+
 公开 quote-card link 在现有仅接收文本的 builder 无法提供 Host 来源投影证明时也拒绝；本地渲染／下载仍可使用。transcript proof 同时绑定 payload 对象与准确的序列化内容，修改已检查 payload 不能复用原证明。
 
 Notification Center、toast 与 OS 输出在持久化／展示前检查 Host-local 受众；他人的个人内容替换为本地化固定通知，移除携带内容的链接、action 和 metadata。IM 发送单独复核实际收件人。配置为以用户身份发送的 Lark adapter 可能拒绝缺少 run credential authority 的排队固定通知；Host 不会借用其他 run 的凭证或降级身份来强行显示通知。此时受保护的回答仍保持隐藏。

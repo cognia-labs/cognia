@@ -41683,6 +41683,38 @@
         "plugin": "Plugin:",
         "reason": "Reason:"
       },
+      "issueWrite": {
+        "cleared": "Cleared",
+        "fields": {
+          "addLabels": "Add labels",
+          "assignee": "Assignee",
+          "blockedBy": "Blocked by",
+          "comment": "Comment",
+          "cycle": "Cycle",
+          "description": "Description",
+          "dueDate": "Due date",
+          "estimate": "Estimate",
+          "labels": "Labels",
+          "parent": "Parent",
+          "priority": "Priority",
+          "removeLabels": "Remove labels",
+          "stage": "Stage",
+          "status": "Status",
+          "title": "Title",
+          "triage": "Triage"
+        },
+        "hint": "Only what is shown here is written. Issues can be synced to other services, so check the content first.",
+        "inTriage": "Waiting in triage",
+        "issue": "Issue",
+        "project": "Project",
+        "title": {
+          "assign": "{plugin} wants to change who an issue is assigned to",
+          "comment": "{plugin} wants to comment on an issue",
+          "create": "{plugin} wants to create an issue",
+          "label": "{plugin} wants to change an issue's labels",
+          "update": "{plugin} wants to change an issue"
+        }
+      },
       "title": "Plugin requesting permission",
       "titleNamed": "{plugin} is asking to use a permission"
     },

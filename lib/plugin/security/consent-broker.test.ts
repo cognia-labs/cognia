@@ -238,6 +238,54 @@ describe("PluginConsentBroker.requestBinary", () => {
   })
 })
 
+describe("PluginConsentBroker — a question about one act", () => {
+  const REQUEST = { pluginId: "p1", permission: "issue:write" as const }
+  const preview = {
+    kind: "issue-write" as const,
+    action: "create" as const,
+    target: "Apollo (APL)",
+    fields: [{ field: "title" as const, value: "One" }],
+  }
+
+  it("asks again after a session-wide yes, and never becomes one", async () => {
+    const asked: PluginConsentRequestEvent[] = []
+    const broker = new PluginConsentBroker({ emit: (event) => void asked.push(event) })
+    const general = broker.request(REQUEST)
+    broker.respond(asked[0].requestId, { allow: true, persist: true })
+    await expect(general).resolves.toBe(true)
+
+    const first = broker.request(REQUEST, { preview })
+    expect(asked).toHaveLength(2)
+    expect(broker.isPending(asked[1].requestId)).toBe(true)
+    expect(broker.getPreview(asked[1].requestId)).toEqual(preview)
+    broker.clearAllSessionGrants()
+    broker.respond(asked[1].requestId, { allow: true, persist: true })
+    await expect(first).resolves.toBe(true)
+    expect(broker.isPending(asked[1].requestId)).toBe(false)
+    expect(broker.getPreview(asked[1].requestId)).toBeUndefined()
+    expect(broker.hasSessionGrant("p1", "issue:write")).toBe(false)
+  })
+
+  it("waits as long as the caller says a question takes to read", async () => {
+    jest.useFakeTimers()
+    try {
+      const asked: PluginConsentRequestEvent[] = []
+      const broker = new PluginConsentBroker({
+        timeoutMs: 1_000,
+        emit: (event) => void asked.push(event),
+      })
+      const answer = broker.request(REQUEST, { preview, timeoutMs: 5_000 })
+      expect(asked[0].timeoutMs).toBe(5_000)
+      jest.advanceTimersByTime(4_999)
+      expect(broker.isPending(asked[0].requestId)).toBe(true)
+      jest.advanceTimersByTime(1)
+      await expect(answer).resolves.toBe(false)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+})
+
 describe("getPluginConsentBroker singleton", () => {
   afterEach(() => {
     resetPluginConsentBroker()

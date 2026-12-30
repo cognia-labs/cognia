@@ -119,7 +119,44 @@ interface BrokerOptions {
   emit?: (event: PluginConsentRequestEvent) => void
 }
 
+/** One thing an issue write sets. `null` clears it. */
+export interface IssueWriteField {
+  field:
+    | "title"
+    | "description"
+    | "status"
+    | "priority"
+    | "assignee"
+    | "labels"
+    | "addLabels"
+    | "removeLabels"
+    | "parent"
+    | "blockedBy"
+    | "cycle"
+    | "dueDate"
+    | "estimate"
+    | "stage"
+    | "triage"
+    | "comment"
+  value: string | number | null
+}
+
+/** An issue write in full, so the person answers for exactly what will be written. */
+export interface IssueWritePreview {
+  kind: "issue-write"
+  action: "create" | "update" | "assign" | "comment" | "label"
+  /** The issue, or for a new one the project it goes to. */
+  target: string
+  fields: IssueWriteField[]
+}
+
+/** An object describes one act. Its answer never covers a later one. */
+type ConsentPreview = string | IssueWritePreview
+
 interface ConsentDeliveryOptions {
+  preview?: ConsentPreview
+  /** For a question that takes longer to read than the default allows. */
+  timeoutMs?: number
   signal?: AbortSignal
   emit?: (event: PluginConsentRequestEvent) => void | Promise<void>
 }
@@ -132,6 +169,7 @@ export class PluginConsentBroker {
       pluginId: string
       permission: PluginPermission
       scope?: string
+      preview?: ConsentPreview
       timeoutHandle: ReturnType<typeof setTimeout>
       cleanup?: () => void
     }
@@ -181,20 +219,25 @@ export class PluginConsentBroker {
   ): Promise<BinaryConsentOutcome> {
     const signal = options?.signal
     if (signal?.aborted) return DENIED
-    if (this.hasSessionGrant(req.pluginId, req.permission, req.scope)) {
+    if (
+      typeof options?.preview !== "object" &&
+      this.hasSessionGrant(req.pluginId, req.permission, req.scope)
+    ) {
       return { granted: true, remember: false }
     }
     const requestId = generateRequestId()
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs
     return new Promise<BinaryConsentOutcome>((resolve) => {
       const reject = () => {
         this.respond(requestId, { allow: false, persist: false })
       }
-      const timeoutHandle = setTimeout(reject, this.timeoutMs)
+      const timeoutHandle = setTimeout(reject, timeoutMs)
       this.pending.set(requestId, {
         resolve,
         pluginId: req.pluginId,
         permission: req.permission,
         scope: req.scope,
+        preview: options?.preview,
         timeoutHandle,
         cleanup: signal ? () => signal.removeEventListener("abort", reject) : undefined,
       })
@@ -208,7 +251,7 @@ export class PluginConsentBroker {
             reason: req.reason,
             scope: req.scope,
             binary: req.binary,
-            timeoutMs: this.timeoutMs,
+            timeoutMs,
           })
         ).catch(reject)
       } catch {
@@ -229,7 +272,7 @@ export class PluginConsentBroker {
     this.pending.delete(requestId)
     clearTimeout(row.timeoutHandle)
     row.cleanup?.()
-    if (response.allow && response.persist) {
+    if (response.allow && response.persist && typeof row.preview !== "object") {
       this.sessionGrants.add(sessionKey(row.pluginId, row.permission, row.scope))
     }
     row.resolve({
@@ -239,6 +282,14 @@ export class PluginConsentBroker {
       remember: response.allow && response.remember === true,
     })
     return true
+  }
+
+  isPending(requestId: string) {
+    return this.pending.has(requestId)
+  }
+
+  getPreview(requestId: string): ConsentPreview | undefined {
+    return this.pending.get(requestId)?.preview
   }
 
   hasSessionGrant(pluginId: string, permission: PluginPermission, scope?: string): boolean {

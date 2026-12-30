@@ -293,7 +293,7 @@ export async function resolveIssueContainer(input: {
  * anything, and a row written with a made-up status or an assignee of an
  * unknown kind breaks every board that reads it.
  */
-function assertCreateRequest(request: CreateIssueRequest): void {
+export function assertCreateRequest(request: Omit<CreateIssueRequest, "by">): void {
   if (typeof request.title !== "string" || !request.title.trim()) {
     throw new Error("Issue title is required")
   }

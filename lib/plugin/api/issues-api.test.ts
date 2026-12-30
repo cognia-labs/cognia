@@ -8,6 +8,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  * becomes board actions.
  */
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { assertPersonalSink } from "@/lib/execution/personal-sink"
 
 const mockResolve = jest.fn(async (_ref: string): Promise<unknown> => undefined)
 const mockCreate = jest.fn(async (req: unknown) => ({
@@ -517,6 +518,20 @@ describe("createIssuesAPI", () => {
       /descriptor/
     )
   })
+})
+
+it("keeps refusing an unvouched write on a host with no page to ask in", async () => {
+  // The headless host makes a `window` of the global, but it has no document.
+  const host = globalThis as { window?: unknown }
+  host.window = globalThis
+  try {
+    expect(typeof document).toBe("undefined")
+    jest.mocked(assertPersonalSink).mockRejectedValueOnce(new Error("withheld"))
+    await expect(createIssuesAPI("p").create({ title: "x" })).rejects.toThrow("withheld")
+    expect(mockCreate).not.toHaveBeenCalled()
+  } finally {
+    delete host.window
+  }
 })
 
 it("projects portable sync options instead of leaking Host admission to plugin callbacks", async () => {

@@ -300,6 +300,67 @@ describe("PluginConsentOverlay — remember this binary", () => {
   })
 })
 
+describe("PluginConsentOverlay for an issue write", () => {
+  const ask = () => {
+    let answer!: Promise<boolean>
+    act(() => {
+      answer = getPluginConsentBroker().request(
+        { pluginId: "p1", permission: "issue:write" },
+        {
+          timeoutMs: 120_000,
+          preview: {
+            kind: "issue-write",
+            action: "create",
+            target: "Apollo (APL)",
+            fields: [
+              { field: "title", value: "Crash on start" },
+              { field: "description", value: "First\nSecond" },
+            ],
+          },
+        }
+      )
+    })
+    return answer
+  }
+
+  it("shows the write itself and offers no answer beyond it", async () => {
+    renderOverlay()
+    const answer = ask()
+    expect(
+      screen.getByRole("alertdialog", { name: "p1 wants to create an issue" })
+    ).toBeInTheDocument()
+    expect(screen.getByText("Apollo (APL)")).toBeInTheDocument()
+    expect(screen.getByText("Crash on start")).toBeInTheDocument()
+    expect(screen.queryByText(/No reason supplied/i)).not.toBeInTheDocument()
+    expect(screen.queryByText("Permission")).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /this session/i })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: /Allow once/i }))
+    await expect(answer).resolves.toBe(true)
+    expect(screen.queryByTestId("plugin-consent-card")).not.toBeInTheDocument()
+  })
+
+  it("counts down from the time the question arrives, not from when the app opened", async () => {
+    renderOverlay()
+    const later = Date.now() + 3_600_000
+    const clock = jest.spyOn(Date, "now").mockReturnValue(later)
+    const answer = ask()
+    clock.mockRestore()
+    expect(screen.getByTestId("plugin-consent-card")).toHaveTextContent("120s")
+    act(() => getPluginConsentBroker().rejectAllPending())
+    await expect(answer).resolves.toBe(false)
+  })
+
+  it("goes away when the question is settled somewhere else", async () => {
+    renderOverlay()
+    const answer = ask()
+    act(() => getPluginConsentBroker().rejectAllPending())
+    await expect(answer).resolves.toBe(false)
+    await waitFor(() =>
+      expect(screen.queryByTestId("plugin-consent-card")).not.toBeInTheDocument()
+    )
+  })
+})
+
 describe("PluginConsentOverlay identity, a11y and placement", () => {
   beforeEach(() => {
     consentFlags.__PLUGIN_CONSENT_AUTO = "off"

@@ -653,6 +653,32 @@ describe("createGuardedAPI", () => {
       expect(fn).not.toHaveBeenCalled()
     })
 
+    it("leaves a call that asks the person itself to its own question", async () => {
+      guard.registerPlugin("p", ["filesystem:write"])
+      const write = jest.fn(async () => "ok")
+      let asks = true
+      const guarded = createGuardedAPI(
+        "p",
+        { write },
+        { write: "filesystem:write" },
+        { asksPerson: () => asks }
+      )
+      const request = jest.spyOn(getPluginConsentBroker(), "request").mockResolvedValue(true)
+      try {
+        await guarded.write()
+        expect(request).not.toHaveBeenCalled()
+        asks = false
+        await guarded.write()
+        expect(request).toHaveBeenCalledTimes(1)
+        // The permission is required either way.
+        asks = true
+        guard.revoke("p", "filesystem:write")
+        expect(() => guarded.write()).toThrow(PermissionError)
+      } finally {
+        request.mockRestore()
+      }
+    })
+
     it("consentExempt methods skip the prompt and stay synchronous", () => {
       guard.registerPlugin("p", ["filesystem:write"])
       const fn = jest.fn(() => "sync-result")

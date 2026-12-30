@@ -122,6 +122,20 @@ disposer。包装层将其通知与 Host 连接变更合并。
 集成账号、传递取消信号，并返回已校验的 markdown。
 它不会另建一个文档 dock，也不会把 token 放入持久记录。
 
+## 写入 Issue
+
+`ctx.issues.create`、`update`、`assign`、`comment` 和 `label` 需要 `issue:write`，
+还需要有人对内容负责，因为 Issue 可能会同步到其他服务。在运行中，由该运行负责；
+在运行之外（插件自己视图里的点击、命令、定时器），Host 会向用户展示完整的写入内容，
+并最多等待两分钟。
+
+- 同意只对这一次写入有效。Host 写入的是它展示过的字段，取自调用时的副本。
+- 用户拒绝或没有回答时，以 `PermissionError` 拒绝，没有写入任何内容。
+- Host 对每个插件一次只问一个问题。一次拒绝也会同时拒绝已在后面排队的调用，
+  批量写入请逐个调用。
+- `PersonalSinkWithheldError`（`code: "personal_sink_withheld"`）表示不询问就拒绝：
+  插件接触过个人内容，或该宿主没有可供询问的界面（例如无界面宿主）。没有写入任何内容。
+
 ## Issue Sync 提供者
 
 声明 `issueSyncProviders[]`、capability `issue-sync-provider` 和权限

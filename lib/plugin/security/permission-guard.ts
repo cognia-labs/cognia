@@ -1319,6 +1319,12 @@ export function createGuardedAPI<T extends object>(
      */
     consentExempt?: ReadonlyArray<keyof T>
     /**
+     * True when this call will put its own, more specific question to the
+     * person. The per-call prompt then stays out of the way, so one click is
+     * never asked about twice. The permission itself is still required.
+     */
+    asksPerson?: (method: keyof T) => boolean
+    /**
      * Method names intentionally NOT permission-gated — pure helpers or
      * non-security methods. Listing them is REQUIRED: a function property that
      * is neither in `permissionMap` nor here fails closed (throws on call)
@@ -1394,6 +1400,7 @@ export function createGuardedAPI<T extends object>(
         // async action methods.
         const needsConsent =
           !consentExempt.has(prop as keyof T) &&
+          !options.asksPerson?.(prop as keyof T) &&
           permissions.some((permission) => guard.getTier(pluginId, permission) === "confirm")
         if (!needsConsent) {
           for (const permission of permissions) {

@@ -130,6 +130,23 @@ the selected connection-backed integration account, forward cancellation, and
 return validated markdown. It does not create another document dock or attach
 tokens to its own persisted records.
 
+## Writing issues
+
+`ctx.issues.create`, `update`, `assign`, `comment` and `label` need `issue:write`
+and somebody who answers for the content, since an issue can be synced to another
+service. Inside a run, the run does. Outside one (a click in the plugin's own
+view, a command, a timer) the Host shows the person the whole write and waits up
+to two minutes for their answer.
+
+- A yes covers that write only. The Host writes the fields it showed, from a copy
+  taken when the call was made.
+- A no, or no answer, rejects with a `PermissionError`. Nothing was written.
+- The Host asks one question at a time per plugin. A no also answers the calls
+  already waiting behind it, so make a batch one call after the other.
+- `PersonalSinkWithheldError` (`code: "personal_sink_withheld"`) is a refusal
+  without a question: the plugin was handed personal content, or the host has no
+  page to ask on, as a headless one. Nothing was written.
+
 ## Issue Sync providers
 
 Declare `issueSyncProviders[]`, capability `issue-sync-provider`, and permission
