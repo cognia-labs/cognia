@@ -48,6 +48,7 @@ import {
   foldCapabilityGrants,
   type AgentCapabilityGrantV1,
 } from "@cognia/agent-config-types/agent-capability-grant"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 import type {
@@ -132,6 +133,8 @@ export type ChildRunTarget =
   | {
       kind: "squad"
       squadId: string
+      /** The Squad the caller brings, saved under `squadId` only when the run starts. */
+      definition?: AgentTeam
       brief: string
       /** Gate-policy origin (`"delegation"`, `"room"`, …). */
       origin: string
@@ -817,6 +820,7 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
     if (input.signal?.aborted) return { started: false, reason: "cancelled" }
     const launched = await port.start({
       squadId: target.squadId,
+      ...(target.definition ? { definition: target.definition } : {}),
       brief: target.brief,
       origin: target.origin,
       ...(parent ? { launchedByRunId: parent.id } : {}),

@@ -145,7 +145,7 @@ Thirteen hooks, declared on `PluginHooks` and dispatched from `lib/plugin/messag
 
 All are fire-and-forget `void` handlers dispatched in hook execution order, each in its own microtask with per-plugin try/catch, and each recorded through `recordPluginHookEvent`, so one misbehaving plugin's errors are observable without crashing the Squad runtime. Every payload carries a `PluginTeamHookContext` with `teamId` and `runId`. Budget warnings reuse `BudgetGuard`'s existing emitters rather than adding new infrastructure.
 
-`ctx.team.getRunStatus` is the pull-style complement for a plugin that holds only `ctx.team`.
+`ctx.team.getRunStatus` is the pull-style complement for a plugin that holds only `ctx.team`. Given the `runId` that `ctx.agent.runTeam` or `ctx.team.start` answered, it reads that one run: its status, what it reported and why it failed.
 
 ## The `ctx.team` API
 

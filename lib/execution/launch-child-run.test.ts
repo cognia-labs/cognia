@@ -946,6 +946,20 @@ describe("launchChildRun: squad", () => {
     expect(await getDb().executionRuns.where("kind").equals("job").count()).toBe(0)
   })
 
+  it("hands the Squad a caller brings to the launch, which decides whether to save it", async () => {
+    const start = jest.fn(async (_input: SquadLaunchInput): Promise<SquadLaunchResult> => ({
+      started: false,
+      reason: "not_ready",
+    }))
+    ports.set("squad-launch", { start })
+    const definition = { id: "s2", name: "Ad hoc" } as never
+    await launchChildRun({
+      target: { kind: "squad", squadId: "s2", definition, brief: "", origin: "plugin" },
+      title: "t",
+    })
+    expect(start).toHaveBeenCalledWith({ squadId: "s2", definition, brief: "", origin: "plugin" })
+  })
+
   it("forwards authority and honoured grants to squad-launch while refusing unhonourable grant fields", async () => {
     await seedParent()
     const outcome = deferred<ChildRunOutcome>()

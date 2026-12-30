@@ -1152,7 +1152,7 @@ describe("runTeam", () => {
       surface: "plugin",
       target: { kind: "squad", squadId: "t1", brief: "", origin: "plugin", ultracode: true },
     })
-    expect(res).toEqual({ teamId: "t1", status: "completed" })
+    expect(res).toEqual({ teamId: "t1", runId: "run_team_1", status: "completed" })
     expect(
       (await import("@/lib/execution/personal-egress")).personalEgressOptionsSource(res)
     ).toEqual({ executionRunId: "execution:team:run_team_1" })
@@ -1174,13 +1174,35 @@ describe("runTeam", () => {
     expect(mockLaunchChildRun).not.toHaveBeenCalled()
   })
 
-  it("creates and launches an ad-hoc team config", async () => {
+  // Saving it is the launch seam's, once the start is accepted (O25).
+  it("hands an ad-hoc team config to the launch and saves nothing itself", async () => {
     squadLaunch({ status: "completed" })
     const config = { id: "adhoc", name: "Ad-hoc" } as never
     const res = await runTeam(config)
-    expect(mockUpsertTeam).toHaveBeenCalledWith(config)
-    expect(mockLaunchChildRun.mock.calls[0][0].target).toMatchObject({ squadId: "adhoc" })
+    expect(mockUpsertTeam).not.toHaveBeenCalled()
+    expect(mockLaunchChildRun.mock.calls[0][0].target).toMatchObject({
+      squadId: "adhoc",
+      definition: config,
+    })
     expect(res.teamId).toBe("adhoc")
+  })
+
+  it("launches under the run that asked, and stops with the caller's signal", async () => {
+    mockTeams.t1 = { id: "t1" }
+    squadLaunch({ status: "cancelled" })
+    const { signal } = new AbortController()
+    await runTeam("t1", { abortSignal: signal }, { parentRunId: "execution:agent-turn:a" })
+    expect(mockLaunchChildRun.mock.calls[0][0]).toMatchObject({
+      parentRunId: "execution:agent-turn:a",
+      signal,
+    })
+  })
+
+  it("throws the caller's own reason when it was stopped before the start", async () => {
+    mockTeams.t1 = { id: "t1" }
+    mockLaunchChildRun.mockResolvedValueOnce({ started: false, reason: "cancelled" })
+    const reason = new Error("the person pressed Stop")
+    await expect(runTeam("t1", { abortSignal: AbortSignal.abort(reason) })).rejects.toBe(reason)
   })
 
   it("throws the Squad's refusal", async () => {

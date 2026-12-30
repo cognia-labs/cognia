@@ -24,6 +24,7 @@ export const port: SquadLaunchPort = {
     const result = await startSquadRun(
       buildSquadStartInput({
         squadId: input.squadId,
+        ...(input.definition ? { definition: input.definition } : {}),
         goal: input.brief,
         ...(input.ultracode !== undefined ? { ultracode: input.ultracode } : {}),
         surface: {

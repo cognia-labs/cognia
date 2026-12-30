@@ -44,6 +44,7 @@ import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type {
   PluginTeamAPI,
   PluginTeamRunControlResult,
+  PluginTeamRunStatus,
   PluginTeamTaskPatch,
   PluginTeamTeammatePatch,
 } from "@cognia/plugin-contract/lib/plugin/api/team-api"
@@ -83,6 +84,38 @@ async function runControl(
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : "dispatch_error" }
   }
+}
+
+/**
+ * One run of a team, from that run's own rows. The team's record only knows
+ * its latest run. A live run reads as the status its team mirrors for it:
+ * `paused` while it waits, `executing` otherwise.
+ */
+async function readRunStatus(teamId: string, runId: string): Promise<PluginTeamRunStatus | null> {
+  const [
+    { getExecutionRun },
+    { agentTeamExecutionRunId },
+    { squadIdForTeamRun },
+    { readSquadRunReport },
+    { readRunPersonalTaint },
+    { isTerminalRunStatus },
+  ] = await Promise.all([
+    import("@/lib/db/execution-runs"),
+    import("@/lib/execution/agent-team-bridge"),
+    import("@/lib/squads/squad/squad-run-records"),
+    import("@/lib/squads/squad/squad-run-report"),
+    import("@/lib/execution/personal-sink"),
+    import("@cognia/plugin-contract/types/execution/run"),
+  ])
+  const run = await getExecutionRun(agentTeamExecutionRunId(runId))
+  if (!run || (await squadIdForTeamRun(run)) !== teamId) return null
+  const live = run.status === "queued" || run.status === "running" ? "executing" : "paused"
+  const status = isTerminalRunStatus(run.status) ? run.status : live
+  const { marks } = await readRunPersonalTaint({ executionRunId: run.id })
+  const outcome = marks.length
+    ? { text: "[Withheld: personal content]" }
+    : await readSquadRunReport(runId)
+  return { teamId, runId, status, report: null, ...outcome }
 }
 
 /**
@@ -167,9 +200,11 @@ export function createTeamAPI(pluginId: string): PluginTeamAPI {
     },
 
     // run observation
-    getRunStatus: async (teamId) => {
+    getRunStatus: async (teamId, runId) => {
       const team = useAgentTeamStore.getState().teams[teamId]
       if (!team) return null
+      // A Python plugin's `None` arrives as null and means the same as leaving it out.
+      if (runId != null) return readRunStatus(teamId, runId)
       return { teamId, status: team.status, report: team.executionReport ?? null }
     },
     listEvents: async (teamId) =>

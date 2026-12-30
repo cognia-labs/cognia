@@ -10,11 +10,14 @@
 // there, rather than the launcher writing a row first.
 
 import type { StartedChildEngine } from "@/types/execution/child-run"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { RunAuthorityV1 } from "@cognia/plugin-contract/types/execution/run"
 
 export interface SquadLaunchInput {
   squadId: string
+  /** The Squad the caller brings, saved under `squadId` only when the run starts. */
+  definition?: AgentTeam
   /** The work the Squad is asked to do, seeded as its objective. Blank keeps its own. */
   brief: string
   /** Gate-policy origin (`"delegation"`, `"room"`, …). */

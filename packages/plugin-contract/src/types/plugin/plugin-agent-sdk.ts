@@ -359,11 +359,19 @@ export interface PluginRunTeamOptions {
    * Defaults to "plugin"; the external bridge passes "external".
    */
   origin?: import("../agent/agent-team").TeamRunOrigin
+  /**
+   * Stops the run. A tool passes its own `signal`, so that stopping the call
+   * stops the team it is waiting for. The tool's timeout aborts that signal
+   * too: leave it out for a team that should outlive the call.
+   */
+  abortSignal?: AbortSignal
 }
 
 /** Terminal outcome of a programmatic team run. */
 export interface PluginRunTeamResult {
   teamId: string
+  /** This run, which `ctx.team.getRunStatus(teamId, runId)` reads later. */
+  runId: string
   /** Terminal team status ("completed" | "failed" | "cancelled" | …). */
   status: string
 }

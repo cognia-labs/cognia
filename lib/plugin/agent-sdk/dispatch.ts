@@ -949,21 +949,22 @@ export async function dispatchSubagentAsChildRun(
 
 /**
  * Run an Agent Team headlessly. `teamOrConfig` is an existing team id or an
- * ad-hoc team config (created in the store, then started). The run is a
- * `squad` child run (ADR-0252 §3): `launchChildRun` starts it through the one
- * Squad launch seam (`startSquadRun`, readiness and the one-live-run rule
- * included) and records the dispatch. Resolves with the run's outcome once it
- * settles; a refused start throws.
+ * ad-hoc team config, which the launch seam saves only once the run starts.
+ * The run is a `squad` child run (ADR-0252 §3): `launchChildRun` starts it
+ * through the one Squad launch seam (`startSquadRun`, readiness and the
+ * one-live-run rule included), under `parentRunId` when a run asked for it,
+ * and records the dispatch. Resolves with the run's outcome once it settles; a
+ * refused start throws.
  */
 export async function runTeam(
   teamOrConfig: string | AgentTeam,
-  options: PluginRunTeamOptions = {}
+  options: PluginRunTeamOptions = {},
+  placement: Pick<SubagentChildRunPlacement, "parentRunId"> = {}
 ): Promise<PluginRunTeamResult> {
-  const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
-
   let teamId: string
   if (typeof teamOrConfig === "string") {
     teamId = teamOrConfig
+    const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
     if (!useAgentTeamStore.getState().teams[teamId]) {
       throw new Error(`runTeam: team "${teamId}" not found`)
     }
@@ -971,17 +972,19 @@ export async function runTeam(
     if (!teamOrConfig?.id) {
       throw new Error("runTeam: an ad-hoc team config must carry an id")
     }
-    useAgentTeamStore.getState().upsertTeam(teamOrConfig)
     teamId = teamOrConfig.id
   }
 
   const { launchChildRun } = await import("@/lib/execution/launch-child-run")
   const launched = await launchChildRun({
+    ...(placement.parentRunId ? { parentRunId: placement.parentRunId } : {}),
     title: teamId,
     surface: options.origin === "external" ? "mcp" : "plugin",
+    ...(options.abortSignal ? { signal: options.abortSignal } : {}),
     target: {
       kind: "squad",
       squadId: teamId,
+      ...(typeof teamOrConfig === "string" ? {} : { definition: teamOrConfig }),
       brief: "",
       // Gate policy follows who asked: a plugin, or the external bridge.
       origin: options.origin ?? "plugin",
@@ -989,11 +992,14 @@ export async function runTeam(
     },
   })
   if (!launched.started) {
+    if (launched.reason === "cancelled") {
+      throw options.abortSignal?.reason ?? new Error("runTeam: cancelled")
+    }
     throw new Error(`Squad run refused: ${launched.detail ?? launched.reason}`)
   }
   const outcome = await launched.outcome
   return bindPersonalEgressOptions(
-    { teamId, status: outcome.status },
+    { teamId, runId: launched.childId, status: outcome.status },
     { executionRunId: launched.executionRunId }
   )
 }

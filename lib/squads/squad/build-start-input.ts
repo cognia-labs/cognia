@@ -28,6 +28,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import type { AgentEffortLevel } from "@cognia/plugin-contract/types/agent-config/agent-modes"
 import type { AgentTeamExecutionConstraints } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
@@ -152,6 +153,8 @@ export type SquadStartSurface =
 
 export interface SquadStartRequest {
   squadId: string
+  /** The Squad the caller brings instead of the stored one (`StartSquadRunInput.definition`). */
+  definition?: AgentTeam
   surface: SquadStartSurface
   /** Seeded as the Squad's objective; blank keeps the one it has. */
   goal?: string
@@ -316,6 +319,7 @@ function surfaceInput(
 export function buildSquadStartInput(request: SquadStartRequest): StartSquadRunInput {
   return {
     squadId: request.squadId,
+    ...(request.definition ? { definition: request.definition } : {}),
     goal: request.goal ?? "",
     ...(request.runId ? { runId: request.runId } : {}),
     ...(request.ultracode !== undefined ? { ultracode: request.ultracode } : {}),

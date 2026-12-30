@@ -3990,6 +3990,39 @@ describe("agent imperative API", () => {
         )
       )
     })
+    it("runs a team as a child of the tool call that asked, and stops it with that call", async () => {
+      initializePluginPermissions(PLUGIN_ID, ["agent:dispatch"])
+      const ctx = createPluginContext(createMockPlugin(), mockManager)
+      const signal = new AbortController().signal
+      const team = { id: "adhoc", name: "Ad hoc" } as never
+      const launch = async (options?: { abortSignal: AbortSignal }) => {
+        mockLaunchChildRun.mockRejectedValueOnce(new Error("stop after observing launch"))
+        await ctx.agent.runTeam(team, options).catch(() => undefined)
+        return mockLaunchChildRun.mock.lastCall?.[0]
+      }
+      // Two calls of the plugin are open: the signal says which of them asked.
+      const concurrent = await withPluginExecutionContext(
+        PLUGIN_ID,
+        { executionRunId: "other" },
+        () =>
+          withPluginContentDispatch(
+            PLUGIN_ID,
+            { sessionId: "s", executionRunId: "mine" },
+            () => launch({ abortSignal: signal }),
+            signal
+          )
+      )
+      expect(concurrent).toMatchObject({ parentRunId: "mine", signal })
+      // A Squad bound to a conversation would report its progress there.
+      expect(concurrent).not.toHaveProperty("sessionId")
+
+      const only = await withPluginExecutionContext(PLUGIN_ID, { executionRunId: "only" }, () =>
+        launch()
+      )
+      expect(only).toMatchObject({ parentRunId: "only" })
+
+      expect(await launch()).not.toHaveProperty("parentRunId")
+    })
     it("also requires agent:dispatch-external for an inline external def", async () => {
       initializePluginPermissions(PLUGIN_ID, ["agent:dispatch"])
       const ctx = createPluginContext(createMockPlugin(), mockManager)

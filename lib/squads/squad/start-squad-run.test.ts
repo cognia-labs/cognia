@@ -5,6 +5,12 @@
  * record creation, then (and only then) the lifecycle.
  */
 
+jest.mock("@/lib/execution/run-ledger", () => ({
+  declareRunBudget: async () => {
+    throw new Error("ledger unavailable")
+  },
+}))
+
 import {
   mintSquadRunId,
   startSquadRun,
@@ -14,8 +20,10 @@ import {
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 import type { SquadReadiness } from "@/lib/squads/squad-readiness"
+import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 
 interface Harness {
+  saved: AgentTeam[]
   runCalls: Array<Parameters<NonNullable<StartSquadRunDeps["runLifecycle"]>>[0]>
   updates: Array<{ squadId: string; updates: { task?: string } }>
   seeds: SquadRunRecordsSeed[]
@@ -34,6 +42,7 @@ function harness(
     projectId?: string
   } = {}
 ) {
+  const saved: Harness["saved"] = []
   const runCalls: Harness["runCalls"] = []
   const updates: Harness["updates"] = []
   const seeds: SquadRunRecordsSeed[] = []
@@ -53,9 +62,13 @@ function harness(
             },
           }
         : undefined,
+    getTeammate: (id: string) => (id === "gone" ? undefined : { id, role: "teammate" }),
     getTeammates: () => [{ role: "teammate" }],
     getTeamTasks: () => [],
     updateTeam: (squadId: string, u: { task?: string }) => updates.push({ squadId, updates: u }),
+    upsertTeam: (team: AgentTeam) => {
+      saved.push(team)
+    },
   }
   const deps: StartSquadRunDeps = {
     awaitRuntimeReady: async () => true,
@@ -80,7 +93,7 @@ function harness(
     resolveRemoteWorkspace: async () => null,
     now: () => 1_000,
   }
-  return { runCalls, updates, seeds, bindings, deps, store }
+  return { saved, runCalls, updates, seeds, bindings, deps, store }
 }
 
 const chatTrigger: WorkflowTriggeredFrom = { source: "chat", sessionId: "s1" }
@@ -692,6 +705,129 @@ describe("startSquadRun: a delivery's run (ADR-0264 §5)", () => {
     await start(h)
     expect(h.seeds[0].executionConstraints).not.toHaveProperty("colocateTeammates")
     expect(h.runCalls[0]).not.toHaveProperty("colocateTeammates")
+  })
+})
+
+/** A plugin's ad-hoc team: a refused start leaves the stored Squad as it was. */
+describe("startSquadRun: a Squad the caller brings", () => {
+  const policy = {
+    enabled: true,
+    stackedPullRequests: true,
+    minLayers: 2,
+    maxLayers: 10,
+    mergeMode: "approved-bottom-up" as const,
+  }
+  const definition = {
+    id: "squad-1",
+    name: "Ad hoc",
+    task: "brought objective",
+    teammateIds: ["m1", "gone"],
+    config: { githubDeliveryPolicy: policy, repositories: [{ id: "r", path: "/brought" }] },
+  } as unknown as AgentTeam
+
+  it("judges and freezes what was brought, then saves it before the lifecycle", async () => {
+    const h = harness()
+    const evaluate = jest.fn(async () => READY)
+    h.deps.evaluateReadiness = evaluate
+    const savedAtStart: number[] = []
+    const run = h.deps.runLifecycle!
+    h.deps.runLifecycle = async (input) => {
+      savedAtStart.push(h.saved.length)
+      return run(input)
+    }
+    const res = await start(h, { goal: "", definition })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(res).toMatchObject({ started: true, squadName: "Ad hoc" })
+    expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ name: "Ad hoc" }), [
+      { id: "m1", role: "teammate" },
+    ])
+    expect(h.seeds[0]).toMatchObject({
+      objective: "brought objective",
+      executionConstraints: { teamConfig: { repositories: [{ id: "r", path: "/brought" }] } },
+    })
+    expect(h.saved).toEqual([definition])
+    expect(savedAtStart).toEqual([1])
+  })
+
+  it("saves the goal with it instead of writing the stored Squad", async () => {
+    const h = harness()
+    await start(h, { goal: "ship it", definition })
+    expect(h.saved).toEqual([{ ...definition, task: "ship it" }])
+    expect(h.updates).toEqual([])
+  })
+
+  it("runs a Squad no store has yet", async () => {
+    const h = harness({ squadExists: false })
+    expect(await start(h, { goal: "", definition })).toMatchObject({ started: true })
+    expect(h.saved).toHaveLength(1)
+  })
+
+  it.each([
+    ["it is not ready", { readiness: { ready: false, blockers: [], evaluatedAt: 1 } }, {}],
+    ["a run of the Squad is live", { liveRunId: "live" }, {}],
+    [
+      "another start won the admission",
+      {},
+      {
+        createRunRecords: async () => {
+          throw Object.assign(new Error("conflict"), { name: "SquadRunConflictError", runId: "x" })
+        },
+      },
+    ],
+    [
+      "the records cannot be written",
+      {},
+      {
+        createRunRecords: async () => {
+          throw new Error("quota")
+        },
+      },
+    ],
+  ])("saves nothing when %s", async (_label, opts, deps) => {
+    const h = harness(opts)
+    Object.assign(h.deps, deps)
+    expect(await start(h, { goal: "ship it", definition })).toMatchObject({ started: false })
+    expect(h.saved).toEqual([])
+    expect(h.updates).toEqual([])
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("saves nothing when the run's budget cannot be declared", async () => {
+    const h = harness()
+    const park = jest.fn(async () => undefined)
+    h.deps.parkFailedLaunch = park
+    expect(await start(h, { definition, maxBudgetUsd: 1 })).toMatchObject({ started: false })
+    expect(park).toHaveBeenCalledWith(expect.any(String), "budget_declaration_failed")
+    expect(h.saved).toEqual([])
+    expect(h.updates).toEqual([])
+  })
+
+  it("parks the run when the store refuses it", async () => {
+    const h = harness()
+    const park = jest.fn(async () => undefined)
+    h.deps.parkFailedLaunch = park
+    h.store.upsertTeam = () => {
+      throw new Error("store full")
+    }
+    expect(await start(h, { definition })).toMatchObject({
+      started: false,
+      reason: "dispatch_error",
+    })
+    expect(park).toHaveBeenCalledWith(expect.any(String), "launch_failed")
+    expect(h.runCalls).toEqual([])
+  })
+
+  it("never runs under a delivery consent it wrote itself (ADR-0239)", async () => {
+    const h = harness()
+    const consent = { by: "local-user" as const, at: 1, repositoryPaths: ["/brought"] }
+    const forged = {
+      ...definition,
+      config: { ...definition.config, githubDeliveryPolicy: { ...policy, consent } },
+    }
+    await start(h, { definition: forged })
+    expect(h.seeds[0]?.executionConstraints?.teamConfig?.githubDeliveryPolicy).toEqual(policy)
+    expect(h.saved[0]?.config.githubDeliveryPolicy).toEqual(policy)
   })
 })
 

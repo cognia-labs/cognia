@@ -55,6 +55,7 @@ import {
   teamPermissionCeiling,
 } from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { SquadReadiness, SquadReadinessBlocker } from "@/lib/squads/squad-readiness"
+import { carryDeliveryConsent } from "@/lib/stack/team-policy"
 import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import type { ApprovalDecision } from "@/lib/runtime/approval-bus"
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
@@ -86,6 +87,13 @@ export interface StartSquadRunInput {
   localAuthorization?: LocalPersonRun
   workflowWorkspaceId?: string
   squadId: string
+  /**
+   * The Squad to run when the caller brings one instead of naming a stored one
+   * (a plugin's ad-hoc team). The run is judged and frozen from it, and it is
+   * saved under `squadId` only once nothing can refuse the start any more: a
+   * refused start leaves the stored Squad of that id as it was.
+   */
+  definition?: AgentTeam
   /** Seeded as the Squad's objective. A blank goal leaves the existing one. */
   goal: string
   /**
@@ -224,6 +232,9 @@ export interface SquadStoreLike {
   getTeammates(teamId: string): unknown
   getTeamTasks(teamId: string): unknown
   updateTeam(teamId: string, updates: { task?: string }): void
+  /** Needed, like `upsertTeam`, only by a launch that brings its `definition`. */
+  getTeammate?(teammateId: string): unknown
+  upsertTeam?(team: AgentTeam): void
 }
 
 export interface SquadRunRecordsSeed {
@@ -413,6 +424,42 @@ async function defaultLoadCharacter(characterId: string) {
     : undefined
 }
 
+/**
+ * The Squad a launch judges and freezes, with its roster. A definition the
+ * caller brought is read as the store would keep it, so its delivery consent
+ * is the one a person gave the stored Squad and never one it carries itself
+ * (ADR-0239).
+ */
+function launchedSquad(
+  store: SquadStoreLike,
+  squadId: string,
+  definition: AgentTeam | undefined
+): { squad: AgentTeam; teammates: AgentTeammate[]; save?: (goal: string) => void } | undefined {
+  const stored = store.getTeam(squadId) as AgentTeam | undefined
+  if (!definition) {
+    if (!stored) return undefined
+    return {
+      squad: stored,
+      teammates: (store.getTeammates(squadId) as AgentTeammate[] | undefined) ?? [],
+    }
+  }
+  const { getTeammate, upsertTeam } = store
+  if (!getTeammate || !upsertTeam) throw new Error("This store cannot save a brought Squad")
+  const squad: AgentTeam = {
+    ...definition,
+    id: squadId,
+    config: carryDeliveryConsent(stored?.config, definition.config),
+  }
+  return {
+    squad,
+    teammates: (definition.teammateIds ?? []).flatMap((id) => {
+      const member = getTeammate(id) as AgentTeammate | undefined
+      return member ? [member] : []
+    }),
+    save: (goal) => upsertTeam(goal ? { ...squad, task: goal } : squad),
+  }
+}
+
 /** Mint a run id in the format the execution bridge and run list expect. */
 export function mintSquadRunId(): string {
   return `run_team_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`
@@ -444,14 +491,15 @@ export async function startSquadRun(
   if (!runtimeReady) return { started: false, reason: "runtime_not_ready" }
 
   let store: SquadStoreLike
+  let launched: ReturnType<typeof launchedSquad>
   try {
     store = await (deps.loadStore ?? defaultLoadStore)()
+    launched = launchedSquad(store, squadId, input.definition)
   } catch {
     return { started: false, reason: "dispatch_error" }
   }
-
-  const squad = store.getTeam(squadId) as AgentTeam | undefined
-  if (!squad) return { started: false, reason: "squad_not_found" }
+  if (!launched) return { started: false, reason: "squad_not_found" }
+  const { squad, teammates, save } = launched
   const squadName = typeof squad.name === "string" ? squad.name : undefined
   const projectId = typeof squad.projectId === "string" ? squad.projectId : undefined
   const named = squadName ? { squadName } : {}
@@ -555,7 +603,6 @@ export async function startSquadRun(
   }
 
   // 1. Readiness. Blocked Squads stay visible and editable. They do not run.
-  const teammates = (store.getTeammates(squadId) as AgentTeammate[] | undefined) ?? []
   let readiness: SquadReadiness
   try {
     const evaluate = deps.evaluateReadiness ?? defaultEvaluateReadiness
@@ -753,7 +800,7 @@ export async function startSquadRun(
       return { started: false, runId, executionRunId, reason: "dispatch_error", ...named }
     }
   }
-  if (input.goal.trim()) {
+  if (input.goal.trim() && !save) {
     try {
       store.updateTeam(squadId, { task: input.goal.trim() })
     } catch {
@@ -769,6 +816,17 @@ export async function startSquadRun(
       releaseBudget = await declareRunBudget(executionRunId, { costUsd: input.maxBudgetUsd })
     } catch {
       await (deps.parkFailedLaunch ?? defaultParkFailedLaunch)(runId, "budget_declaration_failed")
+      return { started: false, runId, executionRunId, reason: "dispatch_error", ...named }
+    }
+  }
+
+  // Last of all: past this point only a store failure can refuse the start.
+  if (save) {
+    try {
+      save(input.goal.trim())
+    } catch {
+      await releaseBudget?.().catch(() => undefined)
+      await (deps.parkFailedLaunch ?? defaultParkFailedLaunch)(runId, "launch_failed")
       return { started: false, runId, executionRunId, reason: "dispatch_error", ...named }
     }
   }

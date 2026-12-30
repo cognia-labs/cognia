@@ -136,7 +136,7 @@ flowchart TD
 
 它们全部是即发即忘的 `void` 处理器，按钩子执行顺序派发，各自在自己的微任务里、带每插件的 try/catch，并且都经 `recordPluginHookEvent` 记录，于是某个行为不端的插件的报错可被观测，却不会拖垮小队运行时。每个负载都带一个含 `teamId` 与 `runId` 的 `PluginTeamHookContext`。预算警告复用 `BudgetGuard` 已有的发射器，没有新增任何基础设施。
 
-对于只持有 `ctx.team` 的插件，`ctx.team.getRunStatus` 是这一族钩子的拉取式补充。
+对于只持有 `ctx.team` 的插件，`ctx.team.getRunStatus` 是这一族钩子的拉取式补充。传入 `ctx.agent.runTeam` 或 `ctx.team.start` 返回的 `runId` 时，它只读取那一次运行：状态、报告内容和失败原因。
 
 ## `ctx.team` API
 

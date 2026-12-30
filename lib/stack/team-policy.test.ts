@@ -99,6 +99,7 @@ describe("delivery consent (ADR-0239 phase 2)", () => {
     expect(carryDeliveryConsent(consented, forged).githubDeliveryPolicy.consent).toEqual(
       consented.githubDeliveryPolicy.consent
     )
+    expect(carryDeliveryConsent(undefined, forged).githubDeliveryPolicy.consent).toBeUndefined()
     const off = { ...config, githubDeliveryPolicy: policy({ enabled: false }) }
     expect(carryDeliveryConsent(consented, off).githubDeliveryPolicy.consent).toBeUndefined()
     expect(withoutDeliveryConsent(consented).githubDeliveryPolicy.consent).toBeUndefined()

@@ -1730,7 +1730,12 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
           'agent.runTeam requires the "agent:dispatch" permission — declare it in the plugin manifest.'
         )
       }
-      return runTeam(teamOrConfig, options)
+      // Only the Host invocation may parent a child run, and it is read before
+      // any import: another call of this plugin may be open by then.
+      const origin = pluginChildRunOrigin(pluginId, options?.abortSignal)
+      const { authorityParentRunId } = await import("@/lib/execution/acting-authority")
+      const parentRunId = await authorityParentRunId(origin)
+      return runTeam(teamOrConfig, options, parentRunId ? { parentRunId } : undefined)
     },
 
     // Package D — durable multi-turn sessions. Creating/resuming a session

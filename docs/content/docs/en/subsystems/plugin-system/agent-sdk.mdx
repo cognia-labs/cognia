@@ -132,11 +132,14 @@ A run's `guardrails` is a mix of inline guardrail objects and ids of guardrails 
 
 ```ts
 const review = await ctx.agent.dispatchSubagent("code-reviewer", "Review the diff")
-const team = await ctx.agent.runTeam("team-id", { ultracode: true })
+const team = await ctx.agent.runTeam("team-id", { ultracode: true, abortSignal: signal })
+const result = await ctx.team.getRunStatus(team.teamId, team.runId)
 ```
 
 - **`dispatchSubagent(idOrDef, prompt, opts)`** resolves a registered subagent (or an inline def) and runs it as a one-shot tool-enabled turn — subagent `{prompt, model, tools, maxTurns}` map onto the executor. (Subagents have no host direct-invoke entry; this is the faithful "run THIS subagent" path.)
-- **`runTeam(teamOrConfig, opts)`** runs an Agent Team headlessly by existing id or ad-hoc config, reusing `agentTeamManager.start` (live store binding, configured runtime deps, per-team inflight guard).
+- **`runTeam(teamOrConfig, opts)`** runs an Agent Team headlessly by existing id or ad-hoc config, through the one Squad launch seam (`startSquadRun`: readiness, one live run per team). An ad-hoc config is saved only once the start is accepted, so a refused start changes nothing about a team that already has its id. The result carries the `runId`; with `team:read`, `ctx.team.getRunStatus(teamId, runId)` reads that run later, whatever the team has run since.
+
+Called from a plugin tool, both start a child of the run that called the tool: the child acts with that run's identity and limits, and stopping the run stops it. Pass the tool's own `signal` as `abortSignal` so that cancelling the call stops the child too, and so that two calls of the plugin running at once are told apart. The tool's timeout aborts that signal as well.
 
 Both require the **`agent:dispatch`** permission (non-dangerous). They degrade to text-only sub-runs / teammates when the sidecar is absent. A `dispatchSubagent` that runs on an external agent — `opts.externalAgentId`, or a def carrying `externalPresetId` / `externalAgentConfigId` (resolved by `resolveSubagentExternalTarget` in `lib/plugin/agent-sdk/dispatch.ts`) — additionally requires **`agent:dispatch-external`**, the permission that gates `runExternalAgent` (ADR-0216).
 

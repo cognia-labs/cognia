@@ -105,12 +105,21 @@ export interface PluginTeamTaskPatch {
   dependencies?: string[]
 }
 
-/** Run-lifecycle snapshot for a team — status plus the latest execution report. */
+/** Run-lifecycle snapshot for a team, or for one run of it when asked by run id. */
 export interface PluginTeamRunStatus {
   teamId: string
   status: TeamStatus
-  /** Latest unified execution report, or `null` before the first run. */
+  /**
+   * The team's latest unified execution report, or `null` before the first
+   * run. Always `null` on one run's snapshot, which carries `text` / `error`.
+   */
   report: TeamExecutionReport | null
+  /** The run this snapshot is of, when it was asked for by id. */
+  runId?: string
+  /** What that run reported, once it has. */
+  text?: string
+  /** Why that run failed. */
+  error?: string
 }
 
 /** Outcome of a plugin-initiated Squad run control call. */
@@ -147,8 +156,12 @@ export interface PluginTeamAPI {
    * Run-lifecycle snapshot: the team's `status` plus its latest execution
    * report. `null` when the team doesn't exist. Pull-style complement to the
    * `onTeam*` plugin hooks — usable by plugins that only hold `ctx.team`.
+   *
+   * With the `runId` that `ctx.agent.runTeam` or {@link start} answered, the
+   * snapshot is of that run alone: later runs of the team do not change it and
+   * it survives a restart. `null` too when the team has no such run.
    */
-  getRunStatus(teamId: string): Promise<PluginTeamRunStatus | null>
+  getRunStatus(teamId: string, runId?: string): Promise<PluginTeamRunStatus | null>
   /**
    * The in-store run event ring buffer (last ~100 events, oldest first)
    * filtered to one team — task claims, completions, teammate lifecycle.

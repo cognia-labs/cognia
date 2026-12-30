@@ -74,6 +74,15 @@ describe("squad-launch port", () => {
     ).resolves.toEqual({ started: false, reason })
   })
 
+  it("passes on the Squad a caller brings", async () => {
+    startSquadRunMock.mockResolvedValue({ started: false, reason: "not_ready" })
+    const definition = { id: "squad-2", name: "Ad hoc" } as never
+    await port.start({ squadId: "squad-2", definition, brief: "", origin: "plugin" })
+    expect(startSquadRunMock).toHaveBeenCalledWith(
+      expect.objectContaining({ squadId: "squad-2", definition })
+    )
+  })
+
   it("settles completed with this run's own report", async () => {
     startSquadRunMock.mockResolvedValue(launched)
     awaitSettlementMock.mockResolvedValue("completed")

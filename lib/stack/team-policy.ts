@@ -82,11 +82,11 @@ export function withoutDeliveryConsent<T extends DeliveryConfig>(config: T): T {
  * Turning it off drops it, so turning it back on asks again.
  */
 export function carryDeliveryConsent<T extends DeliveryConfig>(
-  previous: DeliveryConfig,
+  previous: DeliveryConfig | undefined,
   next: T
 ): T {
   const stripped = withoutDeliveryConsent(next)
-  const consent = previous.githubDeliveryPolicy?.consent
+  const consent = previous?.githubDeliveryPolicy?.consent
   if (!consent || !stackedDeliveryOn(stripped.githubDeliveryPolicy)) return stripped
   return {
     ...stripped,

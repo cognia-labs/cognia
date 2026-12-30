@@ -274,6 +274,12 @@ describe("buildSquadStartInput", () => {
     })
   })
 
+  it("carries a Squad the caller brings, and none otherwise", () => {
+    const definition = { id: "sq-1", name: "Ad hoc" }
+    expect(build({ kind: "child", origin: "plugin" }, { definition }).definition).toBe(definition)
+    expect(build({ kind: "child", origin: "plugin" })).not.toHaveProperty("definition")
+  })
+
   it("passes the caller's run id and the API surfaces' origins", () => {
     expect(build({ kind: "plugin" }, { runId: "run_team_x" })).toMatchObject({
       runId: "run_team_x",

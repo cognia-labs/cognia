@@ -60,6 +60,24 @@ jest.mock("@/lib/squads/durable/durable-control", () => ({
   controlSquadRun: (target: { teamId: string }, verb: string) => controlSquadRun(target, verb),
 }))
 
+const getExecutionRun = jest.fn()
+jest.mock("@/lib/db/execution-runs", () => ({
+  ...jest.requireActual("@/lib/db/execution-runs"),
+  getExecutionRun: (id: string) => getExecutionRun(id),
+}))
+const squadIdForTeamRun = jest.fn()
+jest.mock("@/lib/squads/squad/squad-run-records", () => ({
+  squadIdForTeamRun: (run: unknown) => squadIdForTeamRun(run),
+}))
+const readSquadRunReport = jest.fn()
+jest.mock("@/lib/squads/squad/squad-run-report", () => ({
+  readSquadRunReport: (runId: string) => readSquadRunReport(runId),
+}))
+const readRunPersonalTaint = jest.fn()
+jest.mock("@/lib/execution/personal-sink", () => ({
+  readRunPersonalTaint: (context: unknown) => readRunPersonalTaint(context),
+}))
+
 const getAgentTeamTemplate = jest.fn()
 jest.mock("@/lib/plugin/registries/agent-team-template-registry", () => ({
   getAgentTeamTemplate: (...a: unknown[]) => getAgentTeamTemplate(...(a as [])),
@@ -487,6 +505,85 @@ describe("createTeamAPI", () => {
       expect((await api.getRunStatus(team.id))?.report?.id).toBe("rep1")
       expect((await api.getExecutionReport(team.id))?.status).toBe("running")
       expect(await api.listCheckpoints(team.id)).toHaveLength(1)
+    })
+
+    describe("one run by its id (O26)", () => {
+      const row = (status: string) => ({ id: "execution:team:run_a", sourceId: "run_a", status })
+      beforeEach(() => {
+        getExecutionRun.mockReset().mockResolvedValue(row("failed"))
+        squadIdForTeamRun.mockReset()
+        readSquadRunReport.mockReset().mockResolvedValue({ text: "partial", error: "lead gave up" })
+        readRunPersonalTaint.mockReset().mockResolvedValue({ verified: true, marks: [] })
+      })
+
+      it("answers what that run ended with, whatever the team shows now", async () => {
+        const { team } = seed()
+        squadIdForTeamRun.mockResolvedValue(team.id)
+        useAgentTeamStore.getState().setTeamStatus(team.id, "executing")
+        await expect(createTeamAPI(PLUGIN).getRunStatus(team.id, "run_a")).resolves.toEqual({
+          teamId: team.id,
+          runId: "run_a",
+          status: "failed",
+          report: null,
+          text: "partial",
+          error: "lead gave up",
+        })
+        expect(getExecutionRun).toHaveBeenCalledWith("execution:team:run_a")
+        expect(readSquadRunReport).toHaveBeenCalledWith("run_a")
+      })
+
+      it.each([
+        ["queued", "executing"],
+        ["running", "executing"],
+        ["waiting", "paused"],
+        ["paused", "paused"],
+        ["recovery_required", "paused"],
+        ["completed", "completed"],
+        ["cancelled", "cancelled"],
+      ])("reads a %s run as %s", async (stored, status) => {
+        const { team } = seed()
+        squadIdForTeamRun.mockResolvedValue(team.id)
+        getExecutionRun.mockResolvedValue(row(stored))
+        await expect(createTeamAPI(PLUGIN).getRunStatus(team.id, "run_a")).resolves.toMatchObject({
+          status,
+        })
+      })
+
+      it("is null for an unknown run and for another team's", async () => {
+        const { team } = seed()
+        const api = createTeamAPI(PLUGIN)
+        squadIdForTeamRun.mockResolvedValue("someone-else")
+        await expect(api.getRunStatus(team.id, "run_a")).resolves.toBeNull()
+        getExecutionRun.mockResolvedValue(undefined)
+        await expect(api.getRunStatus(team.id, "run_a")).resolves.toBeNull()
+        expect(readSquadRunReport).not.toHaveBeenCalled()
+      })
+
+      it("withholds the words of a run that holds a person's private content", async () => {
+        const { team } = seed()
+        squadIdForTeamRun.mockResolvedValue(team.id)
+        readRunPersonalTaint.mockResolvedValue({ verified: true, marks: [{}] })
+        await expect(createTeamAPI(PLUGIN).getRunStatus(team.id, "run_a")).resolves.toEqual({
+          teamId: team.id,
+          runId: "run_a",
+          status: "failed",
+          report: null,
+          text: "[Withheld: personal content]",
+        })
+        expect(readSquadRunReport).not.toHaveBeenCalled()
+      })
+
+      it("takes a null run id as none, and the same permission as the team's status", async () => {
+        const { team } = seed()
+        await expect(
+          createTeamAPI(PLUGIN).getRunStatus(team.id, null as never)
+        ).resolves.toMatchObject({ status: "idle" })
+        guard.registerPlugin("no-read", ["team:write"])
+        await expect(
+          (async () => createTeamAPI("no-read").getRunStatus(team.id, "run_a"))()
+        ).rejects.toThrow(PermissionError)
+        expect(getExecutionRun).not.toHaveBeenCalled()
+      })
     })
 
     it("subscribe fires on board changes for the team and stops after unsubscribe", () => {
