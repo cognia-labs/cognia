@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { engineLaunchProfileEnv } from "@cognia/agent-contracts/engine-launch-profile"
+import { spawnReclaimingOrphan } from "@cognia/agent-runtime-kit/spawn-reclaim"
 import { fileURLToPath } from "node:url"
 import { resolveWorkspacePortEnv } from "../workspace-port-env"
 import { removeDshRuntime } from "./dsh-installer"
@@ -28,6 +29,7 @@ import {
   buildExternalAgentChildEnv,
   commandExists,
   isDshLauncherInvocation,
+  linuxGroupIsRunning,
   NodeExternalAgentBackend,
   validateCommand,
   validateSandboxPolicyCeiling,
@@ -1016,7 +1018,7 @@ console.log(JSON.stringify({values, githubTokenPresent: !!process.env.GITHUB_TOK
   // that has just exited. That was rethrown from inside the escalation TIMER,
   // where nothing catches it, so a busy machine turned "the agent already
   // exited" into a crash of the host process.
-  it("treats a process group that refuses the signal as already gone", async () => {
+  it("survives a process group that refuses the signal and waits until it is gone", async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-agent-eperm-"))
     const stub = fileURLToPath(new URL("./stub-acp-agent.mjs", import.meta.url))
     const backend = new NodeExternalAgentBackend({
@@ -1033,15 +1035,19 @@ console.log(JSON.stringify({values, githubTokenPresent: !!process.env.GITHUB_TOK
     await backend.invoke("spawn_external_agent", { config })
     await running
 
-    const kill = jest.spyOn(process, "kill").mockImplementationOnce(() => {
-      const error = new Error("kill EPERM") as NodeJS.ErrnoException
-      error.code = "EPERM"
-      throw error
+    const signals: Array<string | number | undefined> = []
+    const kill = jest.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+      signals.push(signal)
+      // Once the leader is reaped the group no longer exists at all.
+      const code = signals.length > 6 ? "ESRCH" : "EPERM"
+      throw Object.assign(new Error(`kill ${code}`), { code })
     })
     try {
+      await backend.invoke("send_to_external_agent", { agentId: "eperm", message: "exit" })
       await expect(
         backend.invoke("kill_external_agent", { agentId: "eperm" })
       ).resolves.toBeUndefined()
+      expect(signals).toContain("SIGTERM")
     } finally {
       kill.mockRestore()
       await backend.invoke("kill_external_agent", { agentId: "eperm" }).catch(() => undefined)
@@ -1095,6 +1101,268 @@ console.log(JSON.stringify({values, githubTokenPresent: !!process.env.GITHUB_TOK
     await backend.invoke("kill_external_agent", { agentId: "reused" })
     await expect(backend.invoke("spawn_external_agent", { config })).resolves.toBe("reused")
     await backend.invoke("kill_external_agent", { agentId: "reused" })
+  })
+})
+
+describe("process start, stop and exit", () => {
+  const posixIt = process.platform === "win32" ? it.skip : it
+  let workspace: string
+  /** Every pid a fixture wrote down, so a failed test leaves nothing running. */
+  const recorded: number[] = []
+
+  beforeEach(() => {
+    workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-lifecycle-")))
+  })
+  afterEach(() => {
+    for (const pid of recorded.splice(0)) {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        /* Already gone, as it should be. */
+      }
+    }
+    fs.rmSync(workspace, { recursive: true, force: true })
+  })
+
+  const file = (name: string) => path.join(workspace, name)
+  const isAlive = (pid: number) => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+  const eventually = async (ready: () => boolean) => {
+    while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  const recordedPid = () => {
+    const pid = Number(fs.readFileSync(file("pid"), "utf8"))
+    recorded.push(pid)
+    return pid
+  }
+
+  /** A backend whose agent runs `script`, with everything it emits in order. */
+  function fixture(script: string) {
+    const backend = new NodeExternalAgentBackend({
+      workspacesRoot: workspace,
+      resolveLaunch: async () => ({ command: process.execPath, args: ["-e", script] }),
+    })
+    const events: string[] = []
+    const record = (name: string, field: string) =>
+      backend.listen<Record<string, unknown>>(`external-agent://${name}`, (payload) =>
+        events.push(`${name}:${payload[field]}`)
+      )
+    record("stdout", "data")
+    record("stderr", "data")
+    record("state-change", "state")
+    record("exit", "code")
+    return {
+      backend,
+      events,
+      start: (id = "agent") =>
+        backend.invoke<string>("spawn_external_agent", {
+          config: { id, command: "codex", cwd: workspace },
+        }),
+      stop: (agentId = "agent") => backend.invoke<void>("kill_external_agent", { agentId }),
+      exited: () => eventually(() => events.some((event) => event.startsWith("exit:"))),
+    }
+  }
+
+  /** Code for a child of the agent that writes its pid down once it is set up. */
+  const descendant = (setup: string, stdio: string) =>
+    `const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(
+      `${setup}; require("node:fs").writeFileSync("pid.part", String(process.pid)); require("node:fs").renameSync("pid.part", "pid")`
+    )}], { stdio: ${JSON.stringify(stdio)} });`
+
+  it("cancels a start that is still being prepared and frees its id", async () => {
+    const id = "gateway-task-fixture"
+    const scripts = ["never", "current"]
+    const releases: Array<() => void> = []
+    const backend = new NodeExternalAgentBackend({
+      workspacesRoot: workspace,
+      resolveLaunch: async () => {
+        const script = scripts.shift()
+        if (script === "never") await new Promise<void>((resolve) => releases.push(resolve))
+        return {
+          command: process.execPath,
+          args: ["-e", `console.log("${script}"); setInterval(() => {}, 1000)`],
+        }
+      },
+    })
+    const spawned: unknown[] = []
+    backend.listen("external-agent://spawn", (payload) => spawned.push(payload))
+    const output: string[] = []
+    backend.listen<{ data: string }>("external-agent://stdout", ({ data }) => output.push(data))
+    const start = () =>
+      backend.invoke<string>("spawn_external_agent", {
+        config: { id, command: "codex", cwd: workspace },
+      })
+    const stop = () => backend.invoke<void>("kill_external_agent", { agentId: id })
+
+    const first = start()
+    const cancelled = expect(first).rejects.toThrow(/stopped before it started/)
+    await eventually(() => releases.length === 1)
+    await expect(
+      backend.invoke("external_agent_delete_gateway_task", { taskId: "fixture" })
+    ).rejects.toThrow(/Stop the gateway task/)
+    // The second start finds the id taken, reclaims it, and is the only one to run.
+    await expect(spawnReclaimingOrphan({ id, spawn: start, kill: stop })).resolves.toBe(id)
+    await cancelled
+    releases[0]()
+    await eventually(() => output.length > 0)
+    await stop()
+    expect(output).toEqual(["current"])
+    expect(spawned).toHaveLength(1)
+    await expect(stop()).rejects.toThrow(/not running/)
+  })
+
+  it("reports a start that fails, and leaves the id free", async () => {
+    const launches = [file("missing"), process.execPath]
+    const backend = new NodeExternalAgentBackend({
+      workspacesRoot: workspace,
+      resolveLaunch: async () => ({ command: launches.shift()!, args: ["-e", ""] }),
+    })
+    const states: string[] = []
+    backend.listen<{ state: string }>("external-agent://state-change", ({ state }) =>
+      states.push(state)
+    )
+    const exits: unknown[] = []
+    backend.listen("external-agent://exit", (payload) => exits.push(payload))
+    const start = () =>
+      backend.invoke("spawn_external_agent", {
+        config: { id: "agent", command: "codex", cwd: workspace },
+      })
+
+    await expect(start()).rejects.toThrow(/ENOENT/)
+    expect(states).toEqual(["Starting", "Failed"])
+    expect(exits).toEqual([])
+    await expect(start()).resolves.toBe("agent")
+    await eventually(() => exits.length > 0)
+    expect(exits).toHaveLength(1)
+  })
+
+  it("answers the start before the single exit of a process that ends at once", async () => {
+    const { events, start, exited } = fixture("process.exit(3)")
+    await expect(start()).resolves.toBe("agent")
+    expect(events).toEqual(["state-change:Starting", "state-change:Running"])
+    await exited()
+    expect(events.slice(2)).toEqual(["state-change:Stopped", "exit:3"])
+  })
+
+  posixIt("delivers the output that arrives between the exit and the last close", async () => {
+    // The descendant writes only after the agent process itself has been reaped.
+    const late = `const parent = process.ppid; const wait = setInterval(() => {
+      try { process.kill(parent, 0) } catch { clearInterval(wait); console.log("last"); console.error("late") }
+    }, 5)`
+    const { events, start, exited } = fixture(
+      `${descendant(late, "inherit")} child.unref(); console.log("first");
+       const ready = setInterval(() => {
+         if (!require("node:fs").existsSync("pid")) return;
+         clearInterval(ready); process.exit(0)
+       }, 5)`
+    )
+    await start()
+    await exited()
+    recordedPid()
+    expect(events.filter((event) => event.startsWith("stdout"))).toEqual([
+      "stdout:first",
+      "stdout:last",
+    ])
+    expect(events).toContain("stderr:late")
+    expect(events.slice(-2)).toEqual(["state-change:Stopped", "exit:0"])
+  })
+
+  posixIt("does not wait forever for a descendant that keeps the pipes open", async () => {
+    const holds = `const wait = setInterval(() => {
+      if (!require("node:fs").existsSync("go")) return;
+      clearInterval(wait);
+      process.stdout.on("error", () => {});
+      process.stdout.write("after the exit\\n", () => require("node:fs").writeFileSync("done", ""))
+    }, 5)`
+    const { backend, events, start, exited } = fixture(
+      `${descendant(holds, "inherit")} child.unref();
+       const ready = setInterval(() => {
+         if (!require("node:fs").existsSync("pid")) return;
+         clearInterval(ready); process.exit(0)
+       }, 5)`
+    )
+    await start()
+    await eventually(() => fs.existsSync(file("pid")))
+    const pid = recordedPid()
+    // Between the exit and its event the process takes no more input.
+    await exited()
+    await expect(
+      backend.invoke("send_to_external_agent", { agentId: "agent", message: "x" })
+    ).rejects.toThrow(/not running/)
+    expect(isAlive(pid)).toBe(true)
+    fs.writeFileSync(file("go"), "")
+    await eventually(() => fs.existsSync(file("done")))
+    expect(events.at(-1)).toBe("exit:0")
+  })
+
+  posixIt("stops a descendant that outlives the process and ignores SIGTERM", async () => {
+    const { backend, start, stop } = fixture(
+      `${descendant(`process.on("SIGTERM", () => {}); setInterval(() => {}, 1000)`, "ignore")}
+       setInterval(() => {}, 1000)`
+    )
+    await start()
+    await eventually(() => fs.existsSync(file("pid")))
+    const pid = recordedPid()
+    let aliveAtExit: boolean | undefined
+    backend.listen("external-agent://exit", () => {
+      aliveAtExit = isAlive(pid)
+    })
+    await stop()
+    expect(isAlive(pid)).toBe(false)
+    expect(aliveAtExit).toBe(false)
+  })
+
+  posixIt("gives a descendant time to finish before the stop is confirmed", async () => {
+    const finishes = `process.on("SIGTERM", () => setTimeout(() => {
+      require("node:fs").writeFileSync("saved", ""); process.exit(0)
+    }, 200)); setInterval(() => {}, 1000)`
+    const { events, start, stop } = fixture(
+      `${descendant(finishes, "ignore")} setInterval(() => {}, 1000)`
+    )
+    await start()
+    await eventually(() => fs.existsSync(file("pid")))
+    const pid = recordedPid()
+    // A second stop joins the first instead of answering before it.
+    await Promise.all([stop(), stop()])
+    expect(fs.existsSync(file("saved"))).toBe(true)
+    expect(isAlive(pid)).toBe(false)
+    expect(events.filter((event) => event.startsWith("exit"))).toHaveLength(1)
+    expect(events.filter((event) => event === "state-change:Stopping")).toHaveLength(1)
+  })
+
+  posixIt("fails a message to a process that closed its stdin, and nothing else", async () => {
+    const { backend, events, start, stop } = fixture(
+      `require("node:fs").closeSync(0); console.log("closed"); setInterval(() => {}, 1000)`
+    )
+    await start()
+    await eventually(() => events.includes("stdout:closed"))
+    await expect(
+      backend.invoke("send_to_external_agent", { agentId: "agent", message: "x" })
+    ).rejects.toThrow(/EPIPE|ECONNRESET/)
+    await expect(
+      backend.invoke("get_external_agent_info", { agentId: "agent" })
+    ).resolves.toMatchObject({ state: "Running" })
+    await stop()
+  })
+
+  it("does not count zombies as running members of a Linux process group", () => {
+    const member = (pid: number, state: string, group: number) => {
+      fs.mkdirSync(file(String(pid)))
+      fs.writeFileSync(file(`${pid}/stat`), `${pid} (a ) b) ${state} 1 ${group} 0 0 -1`)
+    }
+    fs.mkdirSync(file("self"))
+    fs.mkdirSync(file("7")) // Ended while the directory was being read.
+    member(41, "Z", 40)
+    member(50, "S", 50)
+    expect(linuxGroupIsRunning(40, workspace)).toBe(false)
+    member(42, "S", 40)
+    expect(linuxGroupIsRunning(40, workspace)).toBe(true)
+    expect(linuxGroupIsRunning(40, file("unreadable"))).toBe(true)
   })
 })
 

@@ -79,17 +79,13 @@ pub async fn collect(app: &AppHandle) -> Vec<ManagedProcess> {
     if let Some(st) = app.try_state::<ExternalAgentState>() {
         let mgr = st.inner().0.clone();
         for id in mgr.list().await {
-            if let Some(proc) = mgr.get(&id).await {
-                // `try_lock` skips a process momentarily locked in `send`
-                // rather than stalling the sampler.
-                if let Ok(p) = proc.try_lock() {
-                    out.push(external_row(
-                        p.get_config().id.clone(),
-                        p.get_config().command.clone(),
-                        p.get_pid(),
-                        &p.get_state(),
-                    ));
-                }
+            if let Some(p) = mgr.get(&id).await {
+                out.push(external_row(
+                    p.get_config().id.clone(),
+                    p.get_config().command.clone(),
+                    p.get_pid(),
+                    &p.get_state(),
+                ));
             }
         }
     }

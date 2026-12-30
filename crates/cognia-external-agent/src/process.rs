@@ -18,9 +18,20 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
-use tokio::sync::{oneshot, watch, Mutex, RwLock};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+/// Messages queued for a child that is slow to read its stdin. A sender past
+/// this bound waits; a stop or a status query never does.
+const STDIN_QUEUE: usize = 16;
+
+/// How long the exit event waits for output that is still in the pipes. Only a
+/// descendant that kept them open past the process uses all of it.
+const OUTPUT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Sink for process lifecycle events. The Tauri command layer implements this
 /// to emit `external-agent://*` events; unit tests pass a collector.
@@ -176,8 +187,7 @@ pub enum ExternalAgentProcessState {
 
 /// Mutable runtime status shared between the process handle and its supervisor
 /// task. Kept behind a short-lived `std::sync::Mutex` (never held across an
-/// `.await`) so the supervisor can record the exit code without taking the
-/// per-process async lock.
+/// `.await`).
 #[derive(Debug)]
 struct RuntimeStatus {
     state: ExternalAgentProcessState,
@@ -185,7 +195,17 @@ struct RuntimeStatus {
     last_exit_signal: Option<String>,
 }
 
-/// Information about a running external agent process
+/// One framed message on its way to the child's stdin.
+struct StdinWrite {
+    frame: Vec<u8>,
+    written: oneshot::Sender<Result<(), String>>,
+}
+
+/// Information about a running external agent process.
+///
+/// Every method takes `&self` and none holds a lock across an `.await`: the
+/// pipe belongs to a writer task, so a child that stops reading holds up its
+/// senders and nothing else.
 #[derive(Debug)]
 pub struct ExternalAgentProcess {
     protected_siwc: bool,
@@ -194,12 +214,12 @@ pub struct ExternalAgentProcess {
     /// Configuration used to spawn
     config: ExternalAgentSpawnConfig,
     remote_origin: Option<String>,
-    /// Stdin handle for sending messages
-    stdin: ChildStdin,
+    /// Queue of the task that owns the child's stdin.
+    stdin: mpsc::Sender<StdinWrite>,
     /// One-shot kill request channel consumed by the supervisor task. Taken on
-    /// `kill()`; dropping it (e.g. the process is removed from the manager)
-    /// also triggers the supervisor's kill path.
-    kill_tx: Option<oneshot::Sender<()>>,
+    /// `kill()`; dropping it (e.g. the manager is dropped) also triggers the
+    /// supervisor's kill path.
+    kill_tx: StdMutex<Option<oneshot::Sender<()>>>,
     /// Completion barrier published by the supervisor after it has removed the
     /// process registration and emitted the exit event.
     exit_rx: watch::Receiver<bool>,
@@ -228,34 +248,52 @@ impl ExternalAgentProcess {
         self.with_runtime(|rt| rt.state.clone())
     }
 
+    /// Record a caller's view of the process, unless it is already ending: the
+    /// supervisor alone reports that, and the entry outlives the process until
+    /// its output is drained.
+    fn set_state(&self, state: ExternalAgentProcessState) {
+        self.with_runtime(|rt| {
+            if !matches!(
+                rt.state,
+                ExternalAgentProcessState::Stopping | ExternalAgentProcessState::Stopped
+            ) {
+                rt.state = state;
+            }
+        });
+    }
+
     /// Transition to Running state
     pub fn set_running(&self) {
-        self.with_runtime(|rt| rt.state = ExternalAgentProcessState::Running);
+        self.set_state(ExternalAgentProcessState::Running);
     }
 
     /// Transition to Failed state with error message
     pub fn set_failed(&self) {
-        self.with_runtime(|rt| rt.state = ExternalAgentProcessState::Failed);
+        self.set_state(ExternalAgentProcessState::Failed);
     }
 
-    /// Send a message to the process via stdin
-    pub async fn send(&mut self, message: &str) -> Result<(), String> {
+    /// Send one message line to the process via stdin, and wait until the pipe
+    /// took all of it.
+    ///
+    /// Once queued, the line is written whole even if this future is dropped,
+    /// so a caller that gives up cannot leave half a frame in the stream. The
+    /// process ending first fails the send.
+    pub async fn send(&self, message: &str) -> Result<(), String> {
+        let ended = || {
+            format!(
+                "Agent {} ended before it read the whole message",
+                self.config.id
+            )
+        };
+        let mut frame = Vec::with_capacity(message.len() + 1);
+        frame.extend_from_slice(message.as_bytes());
+        frame.push(b'\n');
+        let (written, result) = oneshot::channel();
         self.stdin
-            .write_all(message.as_bytes())
+            .send(StdinWrite { frame, written })
             .await
-            .map_err(|e| format!("Failed to write to stdin: {}", e))?;
-
-        self.stdin
-            .write_all(b"\n")
-            .await
-            .map_err(|e| format!("Failed to write newline: {}", e))?;
-
-        self.stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Failed to flush stdin: {}", e))?;
-
-        Ok(())
+            .map_err(|_| ended())?;
+        result.await.map_err(|_| ended())?
     }
 
     /// Whether the process is still considered live. The supervisor flips this
@@ -273,12 +311,11 @@ impl ExternalAgentProcess {
     ///
     /// Idempotent: every caller receives the same completion state, while only
     /// the first caller sends the kill request.
-    pub fn kill(&mut self) -> watch::Receiver<bool> {
-        if !*self.exit_rx.borrow() {
-            self.with_runtime(|rt| rt.state = ExternalAgentProcessState::Stopping);
-        }
-        if let Some(tx) = self.kill_tx.take() {
-            let _ = tx.send(());
+    pub fn kill(&self) -> watch::Receiver<bool> {
+        self.set_state(ExternalAgentProcessState::Stopping);
+        let request = self.kill_tx.lock().expect("kill request poisoned").take();
+        if let Some(request) = request {
+            let _ = request.send(());
         }
         self.exit_rx.clone()
     }
@@ -336,9 +373,59 @@ fn exit_info_from_status(status: std::process::ExitStatus) -> (Option<i32>, Opti
     (code, signal)
 }
 
+/// Let a reader finish the output that was already written, then end it. After
+/// this returns the task delivers nothing more.
+async fn retire_reader(task: &mut JoinHandle<()>, deadline: Instant) {
+    if tokio::time::timeout_at(deadline, &mut *task).await.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+/// Starts that have no process yet, by id, each with the signal cancelling it.
+pub(crate) type PendingStarts = Arc<parking_lot::Mutex<HashMap<String, watch::Sender<bool>>>>;
+
+/// Holds an id while its start is prepared, and frees it when dropped.
+pub(crate) struct StartReservation {
+    id: String,
+    pending: PendingStarts,
+    /// Cleared by an owner that removed the entry itself.
+    pub(crate) armed: bool,
+    /// Turns true when a stop cancels the start. A field, so it closes only
+    /// after `drop` freed the id: a stop that waits for that can reuse the id.
+    pub(crate) cancelled: watch::Receiver<bool>,
+}
+
+impl StartReservation {
+    /// Reserve `id`, or `None` while another start holds it.
+    pub(crate) fn take(pending: &PendingStarts, id: &str) -> Option<Self> {
+        let mut starts = pending.lock();
+        if starts.contains_key(id) {
+            return None;
+        }
+        let (cancel, cancelled) = watch::channel(false);
+        starts.insert(id.to_string(), cancel);
+        Some(Self {
+            id: id.to_string(),
+            pending: Arc::clone(pending),
+            armed: true,
+            cancelled,
+        })
+    }
+}
+
+impl Drop for StartReservation {
+    fn drop(&mut self) {
+        if self.armed {
+            self.pending.lock().remove(&self.id);
+        }
+    }
+}
+
 /// Manager for external agent processes
 pub struct ExternalAgentProcessManager {
-    processes: Arc<RwLock<HashMap<String, Arc<Mutex<ExternalAgentProcess>>>>>,
+    processes: Arc<RwLock<HashMap<String, Arc<ExternalAgentProcess>>>>,
+    starting: PendingStarts,
 }
 
 impl Default for ExternalAgentProcessManager {
@@ -352,13 +439,35 @@ impl ExternalAgentProcessManager {
     pub fn new() -> Self {
         Self {
             processes: Arc::new(RwLock::new(HashMap::new())),
+            starting: PendingStarts::default(),
         }
     }
 
     /// Spawn a new external agent process.
     ///
     /// `sink` receives stdout/stderr lines and the exit event as they happen.
+    ///
+    /// Preparing the launch can wait on other services, so [`Self::kill`]
+    /// cancels a start that has no process yet: nothing runs after a stop.
     pub async fn spawn(
+        &self,
+        config: ExternalAgentSpawnConfig,
+        sink: Arc<dyn ExternalAgentEventSink>,
+    ) -> Result<String, String> {
+        let id = config.id.clone();
+        let Some(mut reservation) = StartReservation::take(&self.starting, &id) else {
+            return Err(format!("Agent {id} is already running"));
+        };
+        tokio::select! {
+            biased;
+            _ = reservation.cancelled.wait_for(|cancelled| *cancelled) => {
+                Err(format!("Agent {id} was stopped before it started"))
+            }
+            result = self.launch(config, sink) => result,
+        }
+    }
+
+    async fn launch(
         &self,
         mut config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
@@ -675,7 +784,7 @@ impl ExternalAgentProcessManager {
         log::info!("External agent {} spawned with PID: {:?}", id, pid);
 
         // Get stdio handles
-        let stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
+        let mut stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
         let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
         let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
 
@@ -685,7 +794,7 @@ impl ExternalAgentProcessManager {
         let stdout_id = id.clone();
         let stdout_sink = sink.clone();
         let stdout_framing = config.framing;
-        let stdout_task = tokio::spawn(async move {
+        let mut stdout_task = tokio::spawn(async move {
             match stdout_framing {
                 ExternalAgentStdoutFraming::Line => {
                     let mut reader = BufReader::new(stdout).lines();
@@ -720,7 +829,7 @@ impl ExternalAgentProcessManager {
         // Spawn stderr reader task
         let stderr_id = id.clone();
         let stderr_sink = sink.clone();
-        tokio::spawn(async move {
+        let mut stderr_task = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = reader.next_line().await {
                 if crate::launch_descriptor::is_stderr_noise(&line) {
@@ -732,46 +841,58 @@ impl ExternalAgentProcessManager {
             }
         });
 
+        // Writer task: the only owner of the pipe. It ends with the last
+        // sender, or when the supervisor aborts a write nobody will read.
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<StdinWrite>(STDIN_QUEUE);
+        let stdin_task = tokio::spawn(async move {
+            while let Some(StdinWrite { frame, written }) = stdin_rx.recv().await {
+                let result = async {
+                    stdin.write_all(&frame).await?;
+                    stdin.flush().await
+                }
+                .await
+                .map_err(|error: std::io::Error| format!("Failed to write to stdin: {error}"));
+                let _ = written.send(result);
+            }
+        });
+
         let runtime = Arc::new(StdMutex::new(RuntimeStatus {
             state: ExternalAgentProcessState::Starting,
             last_exit_code: None,
             last_exit_signal: None,
         }));
 
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let (exit_tx, exit_rx) = watch::channel(false);
 
         // Register the process before starting the supervisor. A child that
         // exits immediately is then still removed through the same supervised
         // lifecycle as a long-running child.
-        let process = Arc::new(Mutex::new(ExternalAgentProcess {
+        let process = Arc::new(ExternalAgentProcess {
             protected_siwc,
             remote_origin: crate::spawn_authority::current_origin(),
             pid,
             config,
-            stdin,
-            kill_tx: Some(kill_tx),
+            stdin: stdin_tx,
+            kill_tx: StdMutex::new(Some(kill_tx)),
             exit_rx,
             runtime: runtime.clone(),
-        }));
-        registered_processes.insert(id.clone(), Arc::clone(&process));
+        });
+        registered_processes.insert(id.clone(), process);
         drop(registered_processes);
 
         // Supervisor task: owns the child, awaits its exit (or a kill request),
-        // removes the exact registered generation, records the final status,
+        // records the final status, retires the reader tasks, then frees the id
         // and pushes the exit event. This is the single source of exit truth —
         // there is no separate poll loop.
         let supervisor_id = id.clone();
         let supervisor_runtime = runtime.clone();
         let supervisor_sink = sink.clone();
         let supervisor_pid = pid;
-        // A weak identity token lets the supervisor distinguish generations
-        // without keeping the process (and its kill sender) alive after the
-        // manager is dropped.
-        let supervisor_process = Arc::downgrade(&process);
+        // Weak, so dropping the manager still drops the kill senders.
         let supervisor_processes = Arc::downgrade(&self.processes);
         tokio::spawn(async move {
-            let (code, signal, group_killed) = tokio::select! {
+            let (code, signal, stop_requested) = tokio::select! {
                 status = child.wait() => match status {
                     Ok(status) => {
                         let (c, s) = exit_info_from_status(status);
@@ -780,8 +901,8 @@ impl ExternalAgentProcessManager {
                     Err(_) => (None, None, false),
                 },
                 // `kill_rx` resolves on an explicit kill request *or* when the
-                // sender is dropped (process removed from the manager).
-                _ = kill_rx => {
+                // sender is dropped (the manager is gone).
+                _ = &mut kill_rx => {
                     // Signal the whole process group first (Unix) so forked
                     // grandchildren die too, then reap the leader. No-op on
                     // Windows, where `child.kill()` handles the leader.
@@ -798,33 +919,29 @@ impl ExternalAgentProcessManager {
                 rt.last_exit_signal = signal.clone();
             }
 
-            // Remove only this generation. The identity check keeps a delayed
-            // supervisor from deleting a replacement that reused the stable id.
-            if let (Some(processes), Some(supervised)) =
-                (supervisor_processes.upgrade(), supervisor_process.upgrade())
-            {
-                let mut processes = processes.write().await;
-                if processes
-                    .get(&supervisor_id)
-                    .is_some_and(|registered| Arc::ptr_eq(registered, &supervised))
-                {
-                    processes.remove(&supervisor_id);
-                }
-            }
+            stdin_task.abort();
 
             // MCP children can outlive an ACP process that exits or crashes.
             // Reap this launch's group before deleting its private config.
             if mcp_config.is_some() {
                 super::proc_group::kill_process_group(supervisor_pid);
             }
-            // Drain buffered stdout from the leader before signaling exit so late
-            // chunks cannot arrive after callers observe process termination.
-            let drain_budget = if group_killed || mcp_config.is_some() {
-                std::time::Duration::from_millis(250)
-            } else {
-                std::time::Duration::from_millis(50)
+            // The id stays registered until both readers have ended, so output
+            // that is still on its way cannot reach a replacement under it.
+            let retired = async {
+                let deadline = Instant::now() + OUTPUT_DRAIN;
+                retire_reader(&mut stdout_task, deadline).await;
+                retire_reader(&mut stderr_task, deadline).await;
             };
-            let _ = tokio::time::timeout(drain_budget, stdout_task).await;
+            tokio::pin!(retired);
+            tokio::select! {
+                _ = &mut retired => {}
+                // A stop that arrives now is for what the process left behind.
+                _ = &mut kill_rx, if !stop_requested => {
+                    super::proc_group::kill_process_group(supervisor_pid);
+                    retired.await;
+                }
+            }
             drop(mcp_config);
             // Exit observers may immediately restart this task. Release its
             // private files and lock before publishing that lifecycle barrier.
@@ -836,7 +953,18 @@ impl ExternalAgentProcessManager {
                     lease.release_after_exit();
                 }
             }
+            // Published under the registry lock: an observer that respawns finds
+            // the id free, and no replacement starts before this exit is out.
+            let processes = supervisor_processes.upgrade();
+            let mut registered = match processes.as_ref() {
+                Some(processes) => Some(processes.write().await),
+                None => None,
+            };
+            if let Some(registered) = registered.as_mut() {
+                registered.remove(&supervisor_id);
+            }
             supervisor_sink.exited(&supervisor_id, code, signal);
+            drop(registered);
             let _ = exit_tx.send(true);
         });
 
@@ -844,7 +972,7 @@ impl ExternalAgentProcessManager {
     }
 
     /// Get a process by ID
-    pub async fn get(&self, id: &str) -> Option<Arc<Mutex<ExternalAgentProcess>>> {
+    pub async fn get(&self, id: &str) -> Option<Arc<ExternalAgentProcess>> {
         let processes = self.processes.read().await;
         processes.get(id).cloned()
     }
@@ -855,7 +983,6 @@ impl ExternalAgentProcessManager {
             .get(id)
             .await
             .ok_or(format!("Agent {} not found", id))?;
-        let mut process = process.lock().await;
         if process.protected_siwc {
             return Err("SIWC processes require the account-bound SIWC command".into());
         }
@@ -866,23 +993,36 @@ impl ExternalAgentProcessManager {
     /// The generic process plane cannot invoke this credential-bearing child.
     pub async fn send_siwc(&self, id: &str, message: &str) -> Result<(), String> {
         let process = self.get(id).await.ok_or("siwc_process_missing")?;
-        let mut process = process.lock().await;
         if !process.protected_siwc {
             return Err("siwc_process_mismatch".into());
         }
         process.send(message).await
     }
 
-    /// Kill a process
-    pub async fn kill(&self, id: &str) -> Result<(), String> {
-        let process = self
-            .get(id)
-            .await
-            .ok_or(format!("Agent {} not found", id))?;
-        let mut exit_rx = {
-            let mut process = process.lock().await;
-            process.kill()
+    /// Cancel a start that has no process yet and wait until it let go of the
+    /// id. False when nothing was starting under it.
+    async fn cancel_start(&self, id: &str) -> bool {
+        let Some(cancel) = self.starting.lock().get(id).cloned() else {
+            return false;
         };
+        cancel.send_replace(true);
+        cancel.closed().await;
+        true
+    }
+
+    /// Kill a process, or cancel the start that would have created it
+    pub async fn kill(&self, id: &str) -> Result<(), String> {
+        let cancelled = self.cancel_start(id).await;
+        // The start may have crossed into a process before it saw the signal,
+        // or been a duplicate of one that already runs.
+        let Some(process) = self.get(id).await else {
+            return if cancelled {
+                Ok(())
+            } else {
+                Err(format!("Agent {id} not found"))
+            };
+        };
+        let mut exit_rx = process.kill();
         while !*exit_rx.borrow() {
             exit_rx
                 .changed()
@@ -896,31 +1036,36 @@ impl ExternalAgentProcessManager {
 
     /// Kill all processes
     pub async fn kill_all(&self) -> Result<(), String> {
-        let ids: Vec<String> = {
-            let processes = self.processes.read().await;
-            processes.keys().cloned().collect()
-        };
-
-        for id in ids {
-            if let Err(e) = self.kill(&id).await {
+        let ids = self.list().await;
+        // Together, so one process that is slow to end does not hold up the rest.
+        futures_util::future::join_all(ids.iter().map(|id| async move {
+            if let Err(e) = self.kill(id).await {
                 log::error!("Failed to kill agent {}: {}", id, e);
             }
-        }
+        }))
+        .await;
 
         Ok(())
     }
 
-    /// Get list of all running process IDs
+    /// Get list of all process IDs, starts that have no process yet included
     pub async fn list(&self) -> Vec<String> {
-        let processes = self.processes.read().await;
-        processes.keys().cloned().collect()
+        // Starts first: one keeps its reservation until its process is
+        // registered, so in this order it is seen in at least one of the two.
+        let mut ids: Vec<String> = self.starting.lock().keys().cloned().collect();
+        ids.extend(self.processes.read().await.keys().cloned());
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// Get status of a process
     pub async fn status(&self, id: &str) -> Option<ExternalAgentProcessState> {
-        let process = self.get(id).await?;
-        let process = process.lock().await;
-        Some(process.get_state())
+        let starting = self.starting.lock().contains_key(id);
+        match self.get(id).await {
+            Some(process) => Some(process.get_state()),
+            None => starting.then_some(ExternalAgentProcessState::Starting),
+        }
     }
 
     /// Check if a process is still running
@@ -929,7 +1074,6 @@ impl ExternalAgentProcessManager {
             .get(id)
             .await
             .ok_or(format!("Agent {} not found", id))?;
-        let process = process.lock().await;
         Ok(process.is_running())
     }
 
@@ -939,7 +1083,6 @@ impl ExternalAgentProcessManager {
             .get(id)
             .await
             .ok_or(format!("Agent {} not found", id))?;
-        let process = process.lock().await;
         Ok(process.get_info())
     }
 
@@ -949,7 +1092,6 @@ impl ExternalAgentProcessManager {
             .get(id)
             .await
             .ok_or(format!("Agent {} not found", id))?;
-        let process = process.lock().await;
         process.set_running();
         Ok(())
     }
@@ -960,7 +1102,6 @@ impl ExternalAgentProcessManager {
             .get(id)
             .await
             .ok_or(format!("Agent {} not found", id))?;
-        let process = process.lock().await;
         process.set_failed();
         Ok(())
     }
@@ -2341,6 +2482,309 @@ mod tests {
         );
         let exit = sink.exited.lock().unwrap().clone().unwrap();
         assert_eq!(exit.1.as_deref(), Some("killed"));
+    }
+
+    /// Poll `ready` until it holds; the fixtures below signal through real
+    /// processes and files, so nothing can be awaited directly.
+    #[cfg(unix)]
+    async fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    #[cfg(unix)]
+    fn shell_config(id: &str, script: &str, cwd: &Path) -> ExternalAgentSpawnConfig {
+        let mut config = echo_config(id);
+        config.command = "/bin/sh".into();
+        config.args = vec!["-c".into(), script.into()];
+        config.cwd = Some(cwd.to_string_lossy().into_owned());
+        config
+    }
+
+    #[cfg(unix)]
+    fn process_is_gone(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks a pid this test's fixture recorded.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return true;
+        }
+        // An orphan's zombie waits for init, which a bare container lacks.
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.contains(") Z "))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_full_stdin_pipe_holds_up_neither_status_nor_kill() {
+        let manager = Arc::new(ExternalAgentProcessManager::new());
+        let mut config = echo_config("never-reads");
+        config.command = "/bin/sleep".into();
+        config.args = vec!["30".into()];
+        manager.spawn(config, noop_sink()).await.unwrap();
+        manager.set_running("never-reads").await.unwrap();
+        // More messages than the queue holds: one in the pipe, the rest waiting.
+        let sends: Vec<_> = (0..STDIN_QUEUE + 4)
+            .map(|_| {
+                let manager = Arc::clone(&manager);
+                tokio::spawn(
+                    async move { manager.send("never-reads", &"x".repeat(1024 * 1024)).await },
+                )
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(sends.iter().all(|send| !send.is_finished()));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(
+                manager.status("never-reads").await,
+                Some(ExternalAgentProcessState::Running)
+            );
+            assert!(manager.is_running("never-reads").await.unwrap());
+            manager.get_info("never-reads").await.unwrap();
+            // What the desktop's process list samples (`process_registry`).
+            let process = manager.get("never-reads").await.unwrap();
+            assert_eq!(process.get_config().command, "/bin/sleep");
+            assert!(process.get_pid().is_some());
+            assert_eq!(process.get_state(), ExternalAgentProcessState::Running);
+            manager.kill("never-reads").await.unwrap();
+            for send in sends {
+                send.await.unwrap().unwrap_err();
+            }
+        })
+        .await
+        .expect("a child that reads nothing must not delay the control plane");
+        assert!(manager.list().await.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_send_that_is_given_up_still_writes_its_whole_line() {
+        let cwd = tempfile::tempdir().unwrap();
+        let manager = ExternalAgentProcessManager::new();
+        let sink = Arc::new(CollectorSink::default());
+        let script = "while [ ! -e go ]; do sleep 0.02; done; exec cat";
+        manager
+            .spawn(
+                shell_config("late-reader", script, cwd.path()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        let long = "x".repeat(512 * 1024);
+        assert!(tokio::time::timeout(
+            Duration::from_millis(50),
+            manager.send("late-reader", &long)
+        )
+        .await
+        .is_err());
+        std::fs::write(cwd.path().join("go"), "").unwrap();
+        manager.send("late-reader", "next").await.unwrap();
+        eventually("both lines", || sink.stdout.lock().unwrap().len() >= 2).await;
+        manager.kill("late-reader").await.unwrap();
+        assert!(*sink.stdout.lock().unwrap() == [long, "next".to_string()]);
+    }
+
+    /// Records every event under the generation that spawned the process, and
+    /// is slow to take the line `first`.
+    #[cfg(unix)]
+    struct GenerationSink {
+        generation: &'static str,
+        delay: Duration,
+        trace: Arc<StdMutex<Vec<String>>>,
+    }
+
+    #[cfg(unix)]
+    impl GenerationSink {
+        fn record(&self, event: &str) {
+            if event == "first" {
+                tokio::task::block_in_place(|| std::thread::sleep(self.delay));
+            }
+            self.trace
+                .lock()
+                .unwrap()
+                .push(format!("{}:{event}", self.generation));
+        }
+    }
+
+    #[cfg(unix)]
+    impl ExternalAgentEventSink for GenerationSink {
+        fn stdout_line(&self, _: &str, line: &str) {
+            self.record(line);
+        }
+        fn stderr_line(&self, _: &str, line: &str) {
+            self.record(line);
+        }
+        fn exited(&self, _: &str, _: Option<i32>, _: Option<String>) {
+            self.record("exit");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_reused_id_starts_only_after_the_old_process_delivered_everything() {
+        let cwd = tempfile::tempdir().unwrap();
+        for redirect in ["", " >&2"] {
+            let manager = ExternalAgentProcessManager::new();
+            let trace = Arc::new(StdMutex::new(Vec::new()));
+            let sink = |generation, delay| {
+                Arc::new(GenerationSink {
+                    generation,
+                    delay: Duration::from_millis(delay),
+                    trace: Arc::clone(&trace),
+                })
+            };
+            let old = format!("printf 'first\\nold-tail\\n'{redirect}");
+            manager
+                .spawn(shell_config("reused", &old, cwd.path()), sink("old", 300))
+                .await
+                .unwrap();
+            let new = format!("printf 'new\\n'{redirect}");
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while let Err(error) = manager
+                    .spawn(shell_config("reused", &new, cwd.path()), sink("new", 0))
+                    .await
+                {
+                    assert!(error.contains("already running"), "{error}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the id is freed once its process is retired");
+            eventually("the replacement's exit", || {
+                trace
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event == "new:exit")
+            })
+            .await;
+            assert_eq!(
+                *trace.lock().unwrap(),
+                [
+                    "old:first",
+                    "old:old-tail",
+                    "old:exit",
+                    "new:new",
+                    "new:exit"
+                ],
+                "stream redirect {redirect:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_descendant_that_keeps_the_pipes_delivers_nothing_after_the_exit() {
+        let cwd = tempfile::tempdir().unwrap();
+        let manager = ExternalAgentProcessManager::new();
+        let sink = Arc::new(CollectorSink::default());
+        let script = "(while [ ! -e go ]; do sleep 0.02; done; \
+             (echo late; echo late >&2) 2>/dev/null; (echo late >&2); : > done) & echo first";
+        manager
+            .spawn(
+                shell_config("left-behind", script, cwd.path()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        eventually("the exit event", || sink.exited.lock().unwrap().is_some()).await;
+        assert!(manager.get("left-behind").await.is_none());
+        std::fs::write(cwd.path().join("go"), "").unwrap();
+        eventually("the descendant", || cwd.path().join("done").exists()).await;
+        assert_eq!(*sink.stdout.lock().unwrap(), ["first"]);
+        assert!(sink.stderr.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_during_the_drain_reaches_what_the_process_left_behind() {
+        let cwd = tempfile::tempdir().unwrap();
+        let manager = ExternalAgentProcessManager::new();
+        let sink = Arc::new(CollectorSink::default());
+        let script = "sleep 30 & printf '%s\\n' $!";
+        manager
+            .spawn(
+                shell_config("leader-gone", script, cwd.path()),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while manager.status("leader-gone").await != Some(ExternalAgentProcessState::Stopped) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+        manager.set_running("leader-gone").await.unwrap();
+        assert_eq!(
+            manager.status("leader-gone").await,
+            Some(ExternalAgentProcessState::Stopped),
+            "a late Running must not revive a process that ended"
+        );
+        manager.kill("leader-gone").await.unwrap();
+        let pid: i32 = sink.stdout.lock().unwrap()[0].parse().unwrap();
+        eventually("the descendant's end", || process_is_gone(pid)).await;
+        assert_eq!(*sink.exited.lock().unwrap(), Some((Some(0), None)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_while_the_launch_is_prepared_starts_nothing() {
+        let cwd = tempfile::tempdir().unwrap();
+        for stop_all in [false, true] {
+            let manager = Arc::new(ExternalAgentProcessManager::new());
+            let config = shell_config("preparing", ": > started; exec cat", cwd.path());
+            // The launch waits here for the registry, as it does for any other
+            // service it needs before it can create the process.
+            let registry = manager.processes.write().await;
+            let start = tokio::spawn({
+                let (manager, config) = (Arc::clone(&manager), config.clone());
+                async move { manager.spawn(config, noop_sink()).await }
+            });
+            eventually("the start", || {
+                manager.starting.lock().contains_key("preparing")
+            })
+            .await;
+            assert!(manager
+                .spawn(config.clone(), noop_sink())
+                .await
+                .unwrap_err()
+                .contains("already running"));
+            let stop = tokio::spawn({
+                let manager = Arc::clone(&manager);
+                async move {
+                    if stop_all {
+                        manager.kill_all().await
+                    } else {
+                        manager.kill("preparing").await
+                    }
+                }
+            });
+            if !stop_all {
+                // `kill_all` reads the registry first, so it waits for it too.
+                let error = tokio::time::timeout(Duration::from_secs(5), start)
+                    .await
+                    .expect("a stop must not wait for the preparation")
+                    .unwrap()
+                    .unwrap_err();
+                assert!(error.contains("stopped before it started"), "{error}");
+            }
+            drop(registry);
+            stop.await.unwrap().unwrap();
+            assert!(manager.list().await.is_empty());
+            if !stop_all {
+                assert!(!cwd.path().join("started").exists());
+            }
+
+            // The id is free as soon as the stop returns.
+            manager.spawn(config, noop_sink()).await.unwrap();
+            manager.kill("preparing").await.unwrap();
+            let _ = std::fs::remove_file(cwd.path().join("started"));
+        }
     }
 
     #[cfg(unix)]

@@ -99,6 +99,21 @@ describe("spawnReclaimingOrphan", () => {
     expect(spawn).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["agent not running: a1", new Error("Agent a1 not found")])(
+    "respawns when the holder ended before the kill reached it (%s)",
+    async (gone) => {
+      const spawn = jest
+        .fn<Promise<string>, []>()
+        .mockRejectedValueOnce(collision)
+        .mockResolvedValueOnce("proc-4")
+      const kill = jest.fn(async () => {
+        throw gone
+      })
+
+      await expect(spawnReclaimingOrphan({ id: "a1", spawn, kill })).resolves.toBe("proc-4")
+    }
+  )
+
   it("works without an onReclaim callback", async () => {
     const kill = jest.fn(async () => {})
     const spawn = jest

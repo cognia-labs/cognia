@@ -16,9 +16,9 @@ use tauri::{AppHandle, Emitter, State};
 /// State wrapper for the process manager.
 ///
 /// The manager is already internally synchronized (`&self` methods over an
-/// inner `RwLock` + per-process `Mutex`), so it is shared through a plain `Arc`
-/// — wrapping it in an outer `Mutex` would needlessly serialize every
-/// external-agent operation (spawn, send, kill, status) against each other.
+/// inner `RwLock`), so it is shared through a plain `Arc` — wrapping it in an
+/// outer `Mutex` would needlessly serialize every external-agent operation
+/// (spawn, send, kill, status) against each other.
 ///
 /// The second field is the sandbox router (ADR-0221), installed at most once
 /// at startup when the desktop's remote sandboxes are on. Every command and

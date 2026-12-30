@@ -1,19 +1,21 @@
 /**
  * Reclaiming a stale external-agent process id.
  *
- * The Rust process manager (`ExternalAgentProcessManager`, keyed by the agent's
- * persisted config id) lives in the host process, which **outlives the renderer's
- * JS realm**. Anything that restarts that realm — the white-screen watchdog
- * reloading the page, a dev Fast Refresh, a manual reload — throws away the
- * adapter's process id, peer and event listeners while the child stays
- * registered. From then on every `spawn_external_agent` for that id is rejected
- * with `"Agent {id} is already running"` and the agent is unconnectable until
- * the whole app restarts.
+ * The process manager (`ExternalAgentProcessManager` in Rust, the CLI's
+ * `NodeExternalAgentBackend`; both keyed by the agent's persisted config id)
+ * lives in the host process, which **outlives the renderer's JS realm**.
+ * Anything that restarts that realm — the white-screen watchdog reloading the
+ * page, a dev Fast Refresh, a manual reload — throws away the adapter's process
+ * id, peer and event listeners while the child stays registered. From then on
+ * every `spawn_external_agent` for that id is rejected with
+ * `"Agent {id} is already running"` and the agent is unconnectable until the
+ * whole app restarts.
  *
  * Killing the orphan and respawning is the way back, and it is safe precisely
  * because a live adapter never reaches spawn: every adapter's `connect()`
  * returns early when it is already connected, so a process still registered
- * under the id has no consumer left in this realm.
+ * under the id has no consumer left in this realm. The kill also cancels a start
+ * that has no process yet, and returns once the id is free.
  *
  * Shared by the codex-app-server, opencode and ACP adapters, which each spawn
  * over a different transport — hence the injected `spawn`/`kill`.
@@ -42,6 +44,12 @@ export function isExternalAgentAlreadyRunningError(error: unknown): boolean {
   return /\bis\s+already\s+running\b/i.test(message)
 }
 
+/** Both hosts' answer to a kill that finds nothing under the id. */
+function isExternalAgentGoneError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /\bagent (?:not running: |.+ not found\b)/i.test(message)
+}
+
 export interface SpawnReclaimingOrphanOptions<T> {
   /** The process-manager key being contended for. */
   id: string
@@ -68,7 +76,12 @@ export async function spawnReclaimingOrphan<T>(
     // Any other failure (ENOENT, permissions, …) is the caller's to handle.
     if (!isExternalAgentAlreadyRunningError(error)) throw error
     options.onReclaim?.(options.id)
-    await options.kill(options.id)
+    try {
+      await options.kill(options.id)
+    } catch (killError) {
+      // It ended by itself in between, so the id is free.
+      if (!isExternalAgentGoneError(killError)) throw killError
+    }
     return await options.spawn()
   }
 }

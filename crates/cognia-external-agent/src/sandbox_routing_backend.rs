@@ -38,7 +38,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::exec_backend::ExecBackend;
-use crate::process::{ExternalAgentEventSink, ExternalAgentProcessState, ExternalAgentSpawnConfig};
+use crate::process::{
+    ExternalAgentEventSink, ExternalAgentProcessState, ExternalAgentSpawnConfig, PendingStarts,
+    StartReservation,
+};
 
 /// Where a spawn asks to run. Tagged so the Kubernetes pool (ADR-0184) can add
 /// a lease-backed variant without changing this one.
@@ -473,21 +476,7 @@ pub struct SandboxRoutingBackend {
     sandbox: Arc<dyn SandboxExecBackend>,
     confine_fallback: Option<FallbackConfinement>,
     owners: Mutex<HashMap<String, Owner>>,
-    pending: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
-}
-
-struct RoutingReservation {
-    id: String,
-    pending: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
-    armed: bool,
-}
-
-impl Drop for RoutingReservation {
-    fn drop(&mut self) {
-        if self.armed {
-            self.pending.lock().remove(&self.id);
-        }
-    }
+    pending: PendingStarts,
 }
 
 impl SandboxRoutingBackend {
@@ -508,7 +497,7 @@ impl SandboxRoutingBackend {
             sandbox,
             confine_fallback,
             owners: Mutex::new(HashMap::new()),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: PendingStarts::default(),
         })
     }
 
@@ -572,23 +561,12 @@ impl ExecBackend for SandboxRoutingBackend {
         sink: Arc<dyn ExternalAgentEventSink>,
     ) -> Result<String, String> {
         let id = config.id.clone();
-        let mut cancellation = {
-            let mut pending = self.pending.lock();
-            if pending.contains_key(&id) {
-                return Err(format!("Agent {id} already exists"));
-            }
-            let (sender, receiver) = tokio::sync::watch::channel(false);
-            pending.insert(id.clone(), sender);
-            receiver
-        };
-        let mut reservation = RoutingReservation {
-            id: id.clone(),
-            pending: Arc::clone(&self.pending),
-            armed: true,
+        let Some(mut reservation) = StartReservation::take(&self.pending, &id) else {
+            return Err(format!("Agent {id} already exists"));
         };
         let result = tokio::select! {
             biased;
-            _ = cancellation.wait_for(|cancelled| *cancelled) => Err(format!("Agent {id} creation cancelled")),
+            _ = reservation.cancelled.wait_for(|cancelled| *cancelled) => Err(format!("Agent {id} creation cancelled")),
             result = self.spawn_routed(config, sink) => result,
         };
         if result.is_ok() {
@@ -597,7 +575,7 @@ impl ExecBackend for SandboxRoutingBackend {
             // the adopted runner through the owner map.
             let cancelled = {
                 let mut pending = self.pending.lock();
-                let cancelled = *cancellation.borrow();
+                let cancelled = *reservation.cancelled.borrow();
                 if !cancelled {
                     pending.remove(&id);
                     reservation.armed = false;

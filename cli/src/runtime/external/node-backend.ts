@@ -14,11 +14,17 @@ import {
   readEngineLaunchProfile,
 } from "@cognia/agent-contracts/engine-launch-profile"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { EventEmitter } from "node:events"
+import { EventEmitter, once } from "node:events"
 import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import readline from "node:readline"
+import { setTimeout as sleep } from "node:timers/promises"
+import {
+  trackChildProcessGroup,
+  type ProcessGroup,
+} from "../../../../sidecar/src/platform/process/process-group.ts"
+import { killTree } from "../../agent/run-shell"
 import { resolveWorkspacePortEnv } from "../workspace-port-env"
 import { deleteGatewayTask, gatewayRuntimeEnvironment, prepareGatewayTask } from "./gateway-task"
 import { mcpConfigOverlayOf, prepareMcpConfigFile } from "./mcp-config-file"
@@ -159,9 +165,73 @@ const CHANNEL = {
 // too (`pnpm audit:agent-capabilities`). No second copy lives here.
 const BINARY_ALLOWLIST: ReadonlySet<string> = new Set(EXTERNAL_AGENT_BINARY_ALLOWLIST)
 const NPX_ALLOWLIST: ReadonlySet<string> = new Set(EXTERNAL_AGENT_NPX_ALLOWLIST)
+
+/**
+ * How long the exit event waits for output still in the pipes. Only a
+ * descendant that kept them open past the process uses all of it. The Rust
+ * host has the same bound (`OUTPUT_DRAIN` in crates/cognia-external-agent).
+ */
+const OUTPUT_DRAIN_MS = 1_000
+/** How long a stopped process group has to end by itself before SIGKILL. */
+const STOP_GRACE_MS = 2_000
+/** How long a stop then waits to see the group empty. */
+const STOP_CONFIRM_MS = 1_000
+
 interface ProcessRecord {
   child: ChildProcessWithoutNullStreams
-  stopping: boolean
+  /** The process and what it started, for as long as that stays in its group. */
+  group: ProcessGroup
+  exited: boolean
+  /** The stop in progress; resolves to whether the whole group is gone. */
+  stop?: Promise<boolean>
+  /** Resolves once the exit event is out and the id is free. */
+  retired: Promise<void>
+}
+
+/** A launch that has no process yet. */
+interface PendingStart {
+  cancellation: AbortController
+  /** Resolves once the start let go of its id. */
+  settled: Promise<void>
+}
+
+/**
+ * Whether a Linux process group still has a member that can run. A container
+ * without an init process never reaps orphans, and signal 0 finds their
+ * zombies for as long as it lives.
+ */
+export function linuxGroupIsRunning(groupId: number, procRoot = "/proc"): boolean {
+  let entries: string[]
+  try {
+    entries = fs.readdirSync(procRoot)
+  } catch {
+    return true // Nothing here can tell a zombie apart.
+  }
+  return entries.some((entry) => {
+    if (!/^\d+$/.test(entry)) return false
+    try {
+      const stat = fs.readFileSync(path.join(procRoot, entry, "stat"), "latin1")
+      // The command name before the last ")" may hold spaces and brackets.
+      const [state, , group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+      return Number(group) === groupId && state !== "Z" && state !== "X"
+    } catch {
+      return false // It ended while the directory was being read.
+    }
+  })
+}
+
+/** `work`, given up as soon as the start it belongs to is cancelled. */
+async function untilCancelled<T>(cancelled: AbortSignal, work: Promise<T>): Promise<T> {
+  let onAbort!: () => void
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(cancelled.reason)
+    cancelled.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work, aborted])
+  } finally {
+    cancelled.removeEventListener("abort", onAbort)
+  }
 }
 
 function baseCommand(command: string): string {
@@ -466,7 +536,11 @@ export class NodeExternalAgentBackend {
       case "external_agent_delete_gateway_task": {
         const taskId = String(args.taskId)
         const prefix = `gateway-task-${taskId}`
-        if ([...this.processes.keys()].some((id) => id === prefix || id.startsWith(`${prefix}:`)))
+        if (
+          [...this.processes.keys(), ...this.starting.keys()].some(
+            (id) => id === prefix || id.startsWith(`${prefix}:`)
+          )
+        )
           throw new Error("Stop the gateway task before deleting its state")
         deleteGatewayTask(taskId)
         return undefined as T
@@ -485,7 +559,7 @@ export class NodeExternalAgentBackend {
         return {
           id: String(args.agentId),
           pid: record.child.pid,
-          state: record.stopping ? "Stopping" : "Running",
+          state: record.exited ? "Stopped" : record.stop ? "Stopping" : "Running",
         } as T
       }
       case "resolve_bundled_agent_bridge":
@@ -624,7 +698,7 @@ export class NodeExternalAgentBackend {
     }
   }
 
-  private readonly pendingSpawns = new Set<string>()
+  private readonly starting = new Map<string, PendingStart>()
 
   private async spawnLeased(
     config: NodeExternalAgentSpawnConfig,
@@ -632,10 +706,17 @@ export class NodeExternalAgentBackend {
     transferLease: () => void
   ): Promise<string> {
     const requestedId = config.id
-    if (this.processes.has(requestedId) || this.pendingSpawns.has(requestedId)) {
+    if (this.processes.has(requestedId) || this.starting.has(requestedId)) {
       throw new Error(`Agent ${requestedId} is already running`)
     }
-    this.pendingSpawns.add(requestedId)
+    const cancellation = new AbortController()
+    let settle!: () => void
+    this.starting.set(requestedId, {
+      cancellation,
+      settled: new Promise((resolve) => {
+        settle = resolve
+      }),
+    })
     try {
       validateSandboxPolicyCeiling(config.sandboxPolicy, this.networkCeiling)
       // A personal launch reaches this host's own services on loopback, which
@@ -715,18 +796,19 @@ export class NodeExternalAgentBackend {
       try {
         // A caller-selected host resolver cannot remove a bridge's OS/network
         // boundary. The production launcher fails closed if its sandbox is absent.
-        launch =
+        launch = await untilCancelled(
+          cancellation.signal,
           bridgeId === "codebuff" || bridgeId === "hermes-probe" || bridgeId === "hermes-acp"
-            ? await defaultResolveLaunch(config, { stateIsolation })
-            : await this.resolveLaunch(config, { stateIsolation })
-        workspaceEnv = await resolveWorkspacePortEnv(cwd)
+            ? defaultResolveLaunch(config, { stateIsolation })
+            : this.resolveLaunch(config, { stateIsolation })
+        )
+        workspaceEnv = await untilCancelled(cancellation.signal, resolveWorkspacePortEnv(cwd))
+        // Nothing awaits from here until the process is registered, so a stop
+        // finds either this start to cancel or that process to signal.
+        cancellation.signal.throwIfAborted()
       } catch (error) {
         cleanup()
         throw error
-      }
-      if (this.processes.has(requestedId)) {
-        cleanup()
-        throw new Error(`Agent ${requestedId} is already running`)
       }
       this.emit(CHANNEL.spawn, { agentId: config.id, status: "starting" })
       this.emit(CHANNEL.state, { agentId: config.id, state: "Starting" })
@@ -793,7 +875,9 @@ export class NodeExternalAgentBackend {
         throw error
       }
       child.once("exit", () => lease?.release())
-      child.once("error", () => {
+      // Kept for the life of the child: a signal that cannot be delivered is
+      // reported here too, and an unheard `error` would end this host.
+      child.on("error", () => {
         if (!child.pid) lease?.release()
       })
       transferLease()
@@ -804,67 +888,84 @@ export class NodeExternalAgentBackend {
         cleanup()
         throw error
       }
-      const record: ProcessRecord = { child, stopping: false }
+      const group = trackChildProcessGroup(child)
+      const record: ProcessRecord = {
+        child,
+        group,
+        exited: false,
+        retired: new Promise((resolve) => {
+          child.once("exit", (code, signal) => {
+            record.exited = true
+            // A crashed ACP leader can leave MCP descendants alive with its tokens.
+            if (mcpOverlay) group.signal("SIGKILL")
+            void this.retire(requestedId, record, cleanup, { code, signal }).then(resolve)
+          })
+        }),
+      }
       this.processes.set(requestedId, record)
-      let stdoutRl: readline.Interface | null = null
+      try {
+        await once(child, "spawn")
+      } catch (error) {
+        this.processes.delete(requestedId)
+        cleanup()
+        this.emit(CHANNEL.state, { agentId: requestedId, state: "Failed" })
+        throw error
+      }
+      this.emit(CHANNEL.state, { agentId: requestedId, state: "Running" })
+      // A child that closed its stdin fails the write, which `send` reports.
+      child.stdin.on("error", () => {})
       if (config.framing === "raw") {
         child.stdout.on("data", (chunk: Buffer) => {
-          if (this.processes.get(requestedId) !== record) return
           this.emit(CHANNEL.stdoutRaw, { agentId: requestedId, data: chunk.toString("base64") })
         })
       } else {
-        stdoutRl = readline.createInterface({ input: child.stdout })
-        stdoutRl.on("line", (data) => {
-          if (this.processes.get(requestedId) !== record) return
+        readline.createInterface({ input: child.stdout }).on("line", (data) => {
           this.emit(CHANNEL.stdout, { agentId: requestedId, data })
         })
       }
       // stderr stays line-framed regardless: it is diagnostic output only and
       // never participates in protocol parsing, so losing exotic separators in
       // a log line is harmless where losing them in a frame is not.
-      const stderrRl = readline.createInterface({ input: child.stderr })
-      stderrRl.on("line", (data) => {
-        if (this.processes.get(requestedId) !== record) return
+      readline.createInterface({ input: child.stderr }).on("line", (data) => {
         this.emit(CHANNEL.stderr, { agentId: requestedId, data })
-      })
-      const closeReaders = () => {
-        stdoutRl?.close()
-        stderrRl.close()
-      }
-      child.once("spawn", () => {
-        if (this.processes.get(requestedId) !== record) return
-        this.emit(CHANNEL.state, { agentId: requestedId, state: "Running" })
-      })
-      child.once("error", (error) => {
-        closeReaders()
-        cleanup()
-        if (this.processes.get(requestedId) === record) {
-          this.processes.delete(requestedId)
-          this.emit(CHANNEL.state, { agentId: requestedId, state: "Failed" })
-          this.emit(CHANNEL.stderr, { agentId: requestedId, data: error.message })
-        }
-      })
-      child.once("exit", (code, signal) => {
-        closeReaders()
-        // A crashed ACP leader can leave MCP descendants alive with its tokens.
-        // Reap only this launch's process group before discarding its overlay.
-        if (mcpOverlay && process.platform !== "win32" && child.pid) {
-          try {
-            process.kill(-child.pid, "SIGKILL")
-          } catch {
-            /* Group already exited. */
-          }
-        }
-        cleanup()
-        if (this.processes.get(requestedId) === record) {
-          this.processes.delete(requestedId)
-          this.emit(CHANNEL.state, { agentId: requestedId, state: "Stopped" })
-          this.emit(CHANNEL.exit, { agentId: requestedId, code: code ?? 0, signal })
-        }
       })
       return requestedId
     } finally {
-      this.pendingSpawns.delete(requestedId)
+      this.starting.delete(requestedId)
+      settle()
+    }
+  }
+
+  /**
+   * Publish the end of a process. The id stays taken until its output is
+   * drained, a stop has dealt with its whole group and its private files are
+   * gone, so whoever sees the exit event may start the next one under it.
+   */
+  private async retire(
+    agentId: string,
+    record: ProcessRecord,
+    cleanup: () => void,
+    exit: { code: number | null; signal: NodeJS.Signals | null }
+  ): Promise<void> {
+    const { child } = record
+    await new Promise<void>((resolve) => {
+      const limit = setTimeout(resolve, OUTPUT_DRAIN_MS)
+      child.once("close", () => {
+        clearTimeout(limit)
+        resolve()
+      })
+    })
+    // Asked for while the process was ending, too: that stop is for the rest.
+    await record.stop
+    // Nothing a descendant still writes may arrive after the exit event.
+    child.stdout.destroy()
+    child.stderr.destroy()
+    try {
+      cleanup()
+    } finally {
+      this.processes.delete(agentId)
+      this.emit(CHANNEL.state, { agentId, state: "Stopped" })
+      this.emit(CHANNEL.exit, { agentId, code: exit.code ?? 0, signal: exit.signal })
     }
   }
 
@@ -926,7 +1027,7 @@ export class NodeExternalAgentBackend {
 
   private async send(agentId: string, message: string): Promise<void> {
     const record = this.processes.get(agentId)
-    if (!record) throw new Error(`agent not running: ${agentId}`)
+    if (!record || record.exited) throw new Error(`agent not running: ${agentId}`)
     await new Promise<void>((resolve, reject) => {
       record.child.stdin.write(message.endsWith("\n") ? message : `${message}\n`, (error) =>
         error ? reject(error) : resolve()
@@ -934,54 +1035,49 @@ export class NodeExternalAgentBackend {
     })
   }
 
+  /** Stop a process and what it started, or the start that would create it. */
   private async kill(agentId: string): Promise<void> {
     const record = this.processes.get(agentId)
-    if (!record) throw new Error(`agent not running: ${agentId}`)
-    await new Promise<void>((resolve) => {
-      let settled = false
-      let postExitDrain: ReturnType<typeof setTimeout> | undefined
-      const done = () => {
-        if (settled) return
-        settled = true
-        clearTimeout(escalate)
-        if (postExitDrain) clearTimeout(postExitDrain)
-        resolve()
+    if (!record) {
+      const start = this.starting.get(agentId)
+      if (!start) throw new Error(`agent not running: ${agentId}`)
+      start.cancellation.abort(new Error(`Agent ${agentId} was stopped before it started`))
+      await start.settled
+      return
+    }
+    const gone = await (record.stop ??= this.stop(agentId, record))
+    await (record.exited ? record.retired : this.starting.get(agentId)?.settled)
+    if (!gone) {
+      // A process that is still there can be stopped again.
+      record.stop = undefined
+      throw new Error(`agent ${agentId} left processes behind that could not be stopped`)
+    }
+  }
+
+  private async stop(agentId: string, record: ProcessRecord): Promise<boolean> {
+    const { child, group } = record
+    const gone = (): boolean => {
+      // Only a failed start that has not been reported yet has no pid.
+      if (child.pid === undefined) return true
+      if (!record.exited) return false
+      // Windows has no group to observe; its tree kill is all that is known.
+      if (process.platform === "win32" || !group.isLive()) return true
+      return process.platform === "linux" && !linuxGroupIsRunning(child.pid)
+    }
+    const signalled = async (name: NodeJS.Signals, budgetMs: number): Promise<boolean> => {
+      if (process.platform === "win32") killTree(child, name)
+      else group.signal(name)
+      const deadline = performance.now() + budgetMs
+      for (let wait = 10; !gone(); wait = Math.min(wait * 2, 200)) {
+        if (performance.now() >= deadline) return false
+        await sleep(wait)
       }
-      const signal = (name: NodeJS.Signals) => {
-        try {
-          if (process.platform !== "win32" && record.child.pid) {
-            process.kill(-record.child.pid, name)
-          } else {
-            record.child.kill(name)
-          }
-        } catch (error) {
-          // ESRCH: the group is gone. EPERM: it is a zombie leader we may no
-          // longer signal, which on macOS is what a group whose child has just
-          // exited reports. Both mean there is nothing left of ours to kill,
-          // and this runs inside the escalation TIMER, where a throw is not
-          // caught by anything and takes the host process down with it.
-          const code = (error as NodeJS.ErrnoException).code
-          if (code === "ESRCH" || code === "EPERM") done()
-          else throw error
-        }
-      }
-      record.child.once("close", done)
-      record.child.once("exit", () => {
-        postExitDrain = setTimeout(done, 100)
-        postExitDrain.unref()
-      })
-      const escalate = setTimeout(() => signal("SIGKILL"), 2_000)
-      escalate.unref()
-      if (!record.stopping) {
-        record.stopping = true
-        this.emit(CHANNEL.state, { agentId, state: "Stopping" })
-        signal("SIGTERM")
-      }
-      if (record.child.exitCode !== null || record.child.signalCode !== null) {
-        postExitDrain = setTimeout(done, 100)
-        postExitDrain.unref()
-      }
-    })
+      return true
+    }
+    this.emit(CHANNEL.state, { agentId, state: "Stopping" })
+    return (
+      (await signalled("SIGTERM", STOP_GRACE_MS)) || (await signalled("SIGKILL", STOP_CONFIRM_MS))
+    )
   }
 }
 
