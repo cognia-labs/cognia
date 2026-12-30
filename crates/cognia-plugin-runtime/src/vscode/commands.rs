@@ -513,7 +513,8 @@ pub async fn plugin_load_vscode_for_state(
         node_binary: state.node_binary.read().clone(),
         sidecar_script: Some(sidecar_script.to_string_lossy().to_string()),
     };
-    let sidecar = Sidecar::spawn(request)
+    let sidecar = state
+        .spawn_host(request)
         .await
         .map_err(|e| VscodeCommandError::new("spawn_failed", e.to_string()))?;
     let granted_modules = granted_node_modules(runtime, &plugin_id);
@@ -554,7 +555,6 @@ pub async fn plugin_load_vscode_for_state(
         return Err(error);
     }
 
-    let sidecar = Arc::new(sidecar);
     state
         .sidecars
         .write()
@@ -842,17 +842,18 @@ async fn spawn_lsp_host(
             .to_string_lossy()
             .into_owned(),
     };
-    let sidecar = Sidecar::spawn(SpawnRequest {
-        extension_id: LSP_HOST_KEY.to_string(),
-        // host.ts never reads extension_path/COGNIA_VSCODE_EXTENSION_PATH at
-        // boot; pass the script path itself so the arg is non-empty/valid.
-        extension_path: script_str.clone(),
-        generation: "system".to_string(),
-        node_binary: Some(node_binary),
-        sidecar_script: Some(script_str),
-    })
-    .await
-    .map_err(|e| VscodeCommandError::new("lsp_host_spawn_failed", e.to_string()))?;
+    let sidecar = state
+        .spawn_host(SpawnRequest {
+            extension_id: LSP_HOST_KEY.to_string(),
+            // host.ts never reads extension_path/COGNIA_VSCODE_EXTENSION_PATH at
+            // boot; pass the script path itself so the arg is non-empty/valid.
+            extension_path: script_str.clone(),
+            generation: "system".to_string(),
+            node_binary: Some(node_binary),
+            sidecar_script: Some(script_str),
+        })
+        .await
+        .map_err(|e| VscodeCommandError::new("lsp_host_spawn_failed", e.to_string()))?;
 
     // Wire the sidecar's inbound notification/request frames to the Tauri
     // event the renderer's RPC dispatcher listens on for this channel
@@ -871,7 +872,7 @@ async fn spawn_lsp_host(
         }
     });
 
-    Ok(Arc::new(sidecar))
+    Ok(sidecar)
 }
 
 #[derive(Debug, Serialize, Default, Deserialize)]
@@ -1720,6 +1721,30 @@ rl.on("line", (line) => {
             assert_eq!(global.exists(), !purge_data);
         }
         assert!(state.sidecars.read().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exiting_the_app_ends_a_host_that_is_still_loading_and_starts_no_more() {
+        let recorder = Arc::new(Recorder::new());
+        let install = recorder.state.extension_dir(Recorder::ID);
+        Recorder::install(&install);
+        let hold = Recorder::hold(&install, "load");
+        let loading = tokio::spawn({
+            let (recorder, install) = (Arc::clone(&recorder), install.clone());
+            async move { recorder.try_load(&install).await }
+        });
+        wait_until(|| std::fs::read(&hold).is_ok_and(|text| text == b"seen")).await;
+        assert!(recorder.state.sidecars.read().is_empty());
+
+        // The host is in no table yet, but the exit of the app still finds it.
+        assert_eq!(recorder.state.running_hosts(), 1);
+        recorder.state.stop_all_sidecars().await;
+        assert_eq!(recorder.state.running_hosts(), 0);
+        loading.abort();
+
+        let refused = recorder.try_load(&install).await.unwrap_err();
+        assert_eq!(refused.code, "spawn_failed", "{refused:?}");
     }
 
     /// Loads and activates `RECORDING_HOST`, which writes one memento at every

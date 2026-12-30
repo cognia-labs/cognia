@@ -3302,6 +3302,7 @@ dependencies = [
  "hex",
  "image",
  "infer",
+ "libc",
  "log",
  "notify",
  "once_cell",

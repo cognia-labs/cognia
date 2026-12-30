@@ -99,6 +99,10 @@ flate2.workspace = true
 cap-std = "4"
 cap-fs-ext = "4"
 
+[target.'cfg(unix)'.dependencies]
+# SIGTERM lets an extension host end what it started.
+libc.workspace = true
+
 [dev-dependencies]
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
 

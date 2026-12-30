@@ -52,3 +52,33 @@ test("no memory limit installs no sampler", () => {
   assert.equal(installed, false)
   dispose()
 })
+
+test("samples that keep failing are reported once instead of passing as compliance", async () => {
+  let intervalCallback
+  const reports: any[] = []
+  const dispose = monitorProcessResources(
+    {
+      pid: 42,
+      memoryLimitMb: 64,
+      onLimitExceeded: () => assert.fail("must not trip"),
+      onUnavailable: (error: any) => reports.push(error),
+    },
+    {
+      readRssBytes: async () => {
+        throw new Error("spawn ps ENOENT")
+      },
+      setInterval: (callback: any) => {
+        intervalCallback = callback
+        return { unref() {} } as unknown as ReturnType<typeof setInterval>
+      },
+      clearInterval: () => undefined,
+    }
+  )
+  for (let sample = 0; sample < 6; sample += 1) {
+    await new Promise<any>((resolve: any) => setImmediate(resolve))
+    intervalCallback!()
+  }
+  assert.equal(reports.length, 1)
+  assert.match(reports[0].message, /IDE_PROTOCOL_MEMORY_LIMIT_UNAVAILABLE: spawn ps ENOENT/)
+  dispose()
+})

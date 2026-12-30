@@ -693,11 +693,16 @@ function serializeExports(exports: unknown): unknown {
 connection.sendNotification("sidecar:ready", { pid: process.pid })
 
 let shuttingDown = false
-process.on("SIGTERM", () => {
+
+/**
+ * Deactivate every extension and end every language server and protocol
+ * process, then exit. Capped at three seconds: the Rust host ends this process
+ * by force after four (`STOP_GRACE` in `vscode/host.rs`), and what it started
+ * would then stay.
+ */
+function shutdown(): void {
   if (shuttingDown) return
   shuttingDown = true
-  // Best-effort async teardown with a hard 3s cap so child LSP/protocol
-  // processes actually exit cleanly instead of being orphaned by immediate exit.
   const hardExit = setTimeout(() => process.exit(0), 3_000)
   hardExit.unref?.()
   void (async () => {
@@ -721,4 +726,10 @@ process.on("SIGTERM", () => {
     clearTimeout(hardExit)
     process.exit(0)
   })()
-})
+}
+
+process.on("SIGTERM", shutdown)
+// Windows delivers no signals, so the Rust host asks for the shutdown there.
+connection.onNotification("host:shutdown", shutdown)
+// The app ended without asking: it crashed or was ended by force.
+process.stdin.on("end", shutdown)

@@ -685,11 +685,13 @@ export class LspService {
 
   /** Stop every running server — called from sidecar SIGTERM. */
   async stopAll(): Promise<void> {
-    const keys = [...this.servers.keys()]
-    for (const k of keys) {
-      const [ownerId, serverId] = k.split(":", 2) as [string, string]
-      await this.stop(ownerId, serverId)
-    }
+    // Together: each server may take up to its own shutdown timeout.
+    await Promise.allSettled(
+      [...this.servers.keys()].map((key) => {
+        const [ownerId, serverId] = key.split(":", 2) as [string, string]
+        return this.stop(ownerId, serverId)
+      })
+    )
     this.diagnosticsBuffer.dispose()
   }
 

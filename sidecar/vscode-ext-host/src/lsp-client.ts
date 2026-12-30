@@ -45,6 +45,7 @@ const net = require("node:net") as typeof import("node:net")
 import type { ChildProcessWithoutNullStreams } from "node:child_process"
 import type { Socket } from "node:net"
 import { monitorProcessResources } from "./process-resource-monitor"
+import { killProcessTree } from "./process-tree"
 
 /** Subset of LSP `ClientCapabilities` cognia advertises. */
 const DEFAULT_CLIENT_CAPABILITIES = {
@@ -445,6 +446,7 @@ export class CogniaLspClient {
             ? { ...this.opts.env }
             : { ...process.env, ...(this.opts.env ?? {}) },
         detached: process.platform !== "win32",
+        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       })
       this.process = proc
@@ -458,6 +460,7 @@ export class CogniaLspClient {
             this.setState("crashed")
             this.startPromise = null
           },
+          onUnavailable: (error) => this.emitLog("warn", error.message),
         })
       }
 
@@ -891,21 +894,7 @@ export class CogniaLspClient {
       }
       this.testDispose = null
     }
-    if (this.process && !this.process.killed) {
-      try {
-        if (process.platform !== "win32" && this.process.pid) {
-          process.kill(-this.process.pid, "SIGKILL")
-        } else {
-          this.process.kill("SIGKILL")
-        }
-      } catch {
-        try {
-          this.process.kill("SIGKILL")
-        } catch {
-          /* swallow */
-        }
-      }
-    }
+    if (this.process && !this.process.killed) killProcessTree(this.process, "SIGKILL")
     this.process = null
     this.openDocuments.clear()
     this.diagnosticsListeners.clear()

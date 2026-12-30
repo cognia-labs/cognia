@@ -69,6 +69,10 @@ export function startHost(extensionId: any, answer: any = () => null, { env = {}
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
       return new Promise<any>((resolve, reject) => pending.set(id, { resolve, reject }))
     },
+    notify: (method: any) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method })}\n`),
+    closeInput: () => child.stdin.end(),
+    /** Resolves with the exit code once the host has ended. */
+    exited: new Promise<any>((resolve) => child.once("exit", (code) => resolve(code))),
     stop: () => child.kill(),
   }
 }

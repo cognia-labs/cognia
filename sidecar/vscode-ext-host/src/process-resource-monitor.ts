@@ -1,10 +1,17 @@
 import { execFile } from "node:child_process"
 
+import { sumProcessTree, WindowsProcessTable } from "./process-tree"
+
 export interface ProcessResourceMonitorOptions {
   pid: number
   memoryLimitMb?: number
   sampleIntervalMs?: number
   onLimitExceeded: (error: Error) => void
+  /**
+   * The memory cannot be read, so the limit is not enforced. Called once, after
+   * several samples in a row have failed.
+   */
+  onUnavailable?: (error: Error) => void
 }
 
 export interface ProcessResourceMonitorDependencies {
@@ -13,12 +20,16 @@ export interface ProcessResourceMonitorDependencies {
   clearInterval(handle: NodeJS.Timeout): void
 }
 
-const DEFAULT_SAMPLE_INTERVAL_MS = 1_000
+/** The Windows process table takes longer to read than `ps`. */
+const DEFAULT_SAMPLE_INTERVAL_MS = process.platform === "win32" ? 2_000 : 1_000
+const FAILED_SAMPLES_BEFORE_REPORT = 3
 
 /**
- * Supervise the complete detached process group. Protocol children are launched
- * with `detached: true`, so the group id is the root child pid and descendants
- * cannot evade accounting by forking.
+ * Supervise the child with everything it started. On POSIX that is its process
+ * group: protocol children are launched with `detached: true`, so the group id
+ * is the root child pid and descendants cannot evade accounting by forking.
+ * Windows has no groups, so there it is the tree below the child. A descendant
+ * whose own parent has ended is not counted.
  */
 export function monitorProcessResources(
   options: ProcessResourceMonitorOptions,
@@ -28,11 +39,13 @@ export function monitorProcessResources(
   const limitBytes = options.memoryLimitMb * 1024 * 1024
   let disposed = false
   let sampling = false
+  let failed = 0
   const sample = async () => {
     if (disposed || sampling) return
     sampling = true
     try {
       const rssBytes = await dependencies.readRssBytes(options.pid)
+      failed = 0
       if (!disposed && rssBytes > limitBytes) {
         disposed = true
         dependencies.clearInterval(timer)
@@ -40,10 +53,14 @@ export function monitorProcessResources(
           new Error(`IDE_PROTOCOL_MEMORY_LIMIT_EXCEEDED: rss=${rssBytes} limit=${limitBytes}`)
         )
       }
-    } catch {
-      // A process can disappear between samples. Exit/close supervision owns
-      // lifecycle reporting; resource sampling must never create an unhandled
-      // rejection or kill an unrelated replacement process.
+    } catch (error) {
+      // Not a process that ended: that reads as zero bytes, and exit/close
+      // supervision owns lifecycle reporting. The samples themselves fail.
+      failed += 1
+      if (!disposed && failed === FAILED_SAMPLES_BEFORE_REPORT) {
+        const reason = error instanceof Error ? error.message : String(error)
+        options.onUnavailable?.(new Error(`IDE_PROTOCOL_MEMORY_LIMIT_UNAVAILABLE: ${reason}`))
+      }
     } finally {
       sampling = false
     }
@@ -59,6 +76,12 @@ export function monitorProcessResources(
     disposed = true
     dependencies.clearInterval(timer)
   }
+}
+
+const windowsProcesses = new WindowsProcessTable()
+
+async function readProcessTreeRssBytes(pid: number): Promise<number> {
+  return sumProcessTree(await windowsProcesses.read(), pid)
 }
 
 export async function readProcessGroupRssBytes(pid: number): Promise<number> {
@@ -83,7 +106,7 @@ export async function readProcessGroupRssBytes(pid: number): Promise<number> {
 
 function defaultDependencies(): ProcessResourceMonitorDependencies {
   return {
-    readRssBytes: readProcessGroupRssBytes,
+    readRssBytes: process.platform === "win32" ? readProcessTreeRssBytes : readProcessGroupRssBytes,
     setInterval,
     clearInterval,
   }

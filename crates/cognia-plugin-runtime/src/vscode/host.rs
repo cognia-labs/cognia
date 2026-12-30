@@ -23,6 +23,7 @@
 //! described in that module.
 #![allow(dead_code)]
 
+use cognia_core::process_probe::background_command;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -128,6 +129,34 @@ fn forward(
     }
 }
 
+/// How long a host may take to end its extensions and language servers. It
+/// allows itself three seconds (`shutdown` in `host.ts`).
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Let the host end what it started, then end it. Killed outright, it would
+/// leave its language servers and protocol processes running.
+async fn stop_host(
+    child: &mut tokio::process::Child,
+    pid: u32,
+) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    // SAFETY: `child` has not been waited for, so the pid is still its own.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+    if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
+        return status;
+    }
+    log::warn!("VS Code extension host {pid} did not stop in time");
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(move || {
+        cognia_core::process_probe::terminate_windows_process_tree(pid);
+    })
+    .await;
+    let _ = child.start_kill();
+    child.wait().await
+}
+
 #[cfg(unix)]
 fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
@@ -149,7 +178,7 @@ impl Sidecar {
             .sidecar_script
             .as_deref()
             .ok_or_else(|| SidecarError::SpawnFailed("sidecar_script is required".to_string()))?;
-        let mut command = Command::new(node);
+        let mut command = Command::from(background_command(node));
         command
             .arg(script)
             .arg("--cognia-extension")
@@ -305,10 +334,7 @@ impl Sidecar {
         tokio::spawn(async move {
             let (status, intentional) = tokio::select! {
                 status = child.wait() => (status, false),
-                _ = kill_rx => {
-                    let _ = child.start_kill();
-                    (child.wait().await, true)
-                }
+                _ = kill_rx => (stop_host(&mut child, pid).await, true),
             };
             let exit = SidecarExit {
                 code: status.as_ref().ok().and_then(|status| status.code()),
@@ -382,14 +408,18 @@ impl Sidecar {
         *self.notify_tx.lock() = Some(tx);
     }
 
-    /// Kill the process and wait (briefly) for it to be gone.
+    /// End the process with everything it started, and wait (briefly) for it
+    /// to be gone.
     pub async fn kill(&self) {
         if let Some(kill) = self.kill_tx.lock().take() {
+            // Windows has no signal a process can answer.
+            #[cfg(windows)]
+            let _ = self.send(r#"{"jsonrpc":"2.0","method":"host:shutdown"}"#);
             let _ = kill.send(());
         }
         let mut exit = self.exit_rx.clone();
         let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            STOP_GRACE + std::time::Duration::from_secs(3),
             exit.wait_for(|exit| exit.is_some()),
         )
         .await;

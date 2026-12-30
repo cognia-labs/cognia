@@ -134,6 +134,15 @@ pub struct VscodeExtensionState {
     state_leases: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One lock per extension; see [`Self::load_turn`].
     load_turns: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Every host process, from its start; see [`Self::spawn_host`].
+    hosts: parking_lot::Mutex<HostProcesses>,
+}
+
+#[derive(Default)]
+struct HostProcesses {
+    alive: Vec<std::sync::Weak<host::Sidecar>>,
+    /// The app is exiting and starts no more hosts.
+    stopped: bool,
 }
 
 type DeviceLspSlot = Arc<tokio::sync::Mutex<Option<DeviceLspHost>>>;
@@ -174,7 +183,41 @@ impl VscodeExtensionState {
             staged_downloads: RwLock::new(HashMap::new()),
             state_leases: parking_lot::Mutex::new(HashMap::new()),
             load_turns: parking_lot::Mutex::new(HashMap::new()),
+            hosts: parking_lot::Mutex::default(),
         }
+    }
+
+    /// Start a host process. The only way to start one: the exit of the app
+    /// has to end it from now on, before any table lists it.
+    pub(crate) async fn spawn_host(
+        &self,
+        request: host::SpawnRequest,
+    ) -> Result<Arc<host::Sidecar>, host::SidecarError> {
+        let sidecar = Arc::new(host::Sidecar::spawn(request).await?);
+        let stopped = {
+            let mut hosts = self.hosts.lock();
+            hosts.alive.retain(|host| host.strong_count() > 0);
+            hosts.alive.push(Arc::downgrade(&sidecar));
+            hosts.stopped
+        };
+        if stopped {
+            sidecar.kill().await;
+            return Err(host::SidecarError::SpawnFailed(
+                "the app is exiting".to_string(),
+            ));
+        }
+        Ok(sidecar)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running_hosts(&self) -> usize {
+        self.hosts
+            .lock()
+            .alive
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .filter(|host| host.exit().is_none())
+            .count()
     }
 
     /// Wait for exclusive use of an extension's state directory. An activation
@@ -352,26 +395,22 @@ impl VscodeExtensionState {
         false
     }
 
-    /// Kill every running VS Code extension sidecar and device-LSP host (app exit).
+    /// End every host process for good (app exit), also one that is still
+    /// loading its extension.
     pub async fn stop_all_sidecars(&self) {
-        let sidecars: Vec<Arc<host::Sidecar>> = {
-            let mut map = self.sidecars.write();
-            map.drain().map(|(_, s)| s).collect()
+        let hosts: Vec<Arc<host::Sidecar>> = {
+            let mut hosts = self.hosts.lock();
+            hosts.stopped = true;
+            hosts
+                .alive
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect()
         };
+        self.sidecars.write().clear();
         self.runtimes.write().clear();
-        for sidecar in sidecars {
-            sidecar.kill().await;
-        }
-        let slots: Vec<DeviceLspSlot> = {
-            let mut map = self.device_lsp_hosts.write();
-            map.drain().map(|(_, slot)| slot).collect()
-        };
-        for slot in slots {
-            let host = slot.lock().await.take();
-            if let Some(host) = host {
-                host.sidecar.kill().await;
-            }
-        }
+        self.device_lsp_hosts.write().clear();
+        futures_util::future::join_all(hosts.iter().map(|host| host.kill())).await;
     }
 }
 

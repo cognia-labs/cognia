@@ -7,6 +7,7 @@ import { connect as connectTcp } from "node:net"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { monitorProcessResources } from "./process-resource-monitor"
+import { killProcessTree } from "./process-tree"
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const MAX_PENDING = 256
@@ -88,6 +89,14 @@ export class ProtocolProcessService {
         pid: child.pid,
         memoryLimitMb: input.memoryLimitMb,
         onLimitExceeded: (error) => this.onExit(key, tracked, error),
+        onUnavailable: (error) =>
+          this.notify("protocol:log", {
+            ownerId: input.ownerId,
+            serverId: input.serverId,
+            family: input.family,
+            level: "warn",
+            message: error.message,
+          }),
       })
     }
     child.stdout.on("data", (chunk: Buffer) => this.onData(key, tracked, chunk))
@@ -194,9 +203,9 @@ export class ProtocolProcessService {
   }
 
   async stopAll(): Promise<void> {
-    for (const tracked of [...this.processes.values()]) {
-      await this.stop(tracked.input.ownerId, tracked.input.serverId)
-    }
+    await Promise.allSettled(
+      [...this.processes.values()].map(({ input }) => this.stop(input.ownerId, input.serverId))
+    )
   }
 
   status(): Array<{
@@ -317,27 +326,18 @@ export class ProtocolProcessService {
       await new Promise<void>((resolve) => tracked.mcpRelay!.server.close(() => resolve()))
     }
     if (tracked.child.exitCode !== null || tracked.child.killed) return
-    try {
-      if (process.platform !== "win32" && tracked.child.pid) {
-        process.kill(-tracked.child.pid, "SIGTERM")
-      } else {
-        tracked.child.kill("SIGTERM")
-      }
-    } catch {
-      tracked.child.kill("SIGKILL")
-    }
-    setTimeout(() => {
-      if (tracked.child.exitCode !== null) return
-      try {
-        if (process.platform !== "win32" && tracked.child.pid) {
-          process.kill(-tracked.child.pid, "SIGKILL")
-        } else {
-          tracked.child.kill("SIGKILL")
-        }
-      } catch {
-        // The process exited between the state check and signal.
-      }
-    }, 2_000).unref()
+    const { child } = tracked
+    await new Promise<void>((resolve) => {
+      const force = setTimeout(() => {
+        killProcessTree(child, "SIGKILL")
+        resolve()
+      }, 2_000)
+      child.once("exit", () => {
+        clearTimeout(force)
+        resolve()
+      })
+      killProcessTree(child, "SIGTERM")
+    })
   }
 
   private require(ownerId: string, serverId: string): TrackedProcess {
