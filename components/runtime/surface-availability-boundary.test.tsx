@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
 import {
@@ -482,7 +482,7 @@ it("gives a document-scrolling compact route a block slot, not a flex row", () =
       <div>workflow list</div>
     </SurfaceAvailabilityBoundary>
   )
-  const slot = screen.getByTestId("surface-read-only-slot")
+  const slot = screen.getByTestId("surface-slot")
   expect(slot).toHaveClass("min-w-0", "flex-1")
   expect(slot).not.toHaveClass("flex")
   // Not a scroll container: sticky headers inside measure against the page.
@@ -498,7 +498,7 @@ it("keeps the stretching row for a compact route that owns the viewport", () => 
       <div>chat</div>
     </SurfaceAvailabilityBoundary>
   )
-  expect(screen.getByTestId("surface-read-only-slot")).toHaveClass("flex", "overflow-hidden")
+  expect(screen.getByTestId("surface-slot")).toHaveClass("flex", "overflow-hidden")
 })
 
 it("lets the hub of settings render while its Host reconnects", () => {
@@ -570,5 +570,116 @@ describe("a paired device that holds no Host capability (ADR-0245 restricted dev
       </SurfaceAvailabilityBoundary>
     )
     expect(screen.getByText("granted workspaces")).toBeInTheDocument()
+  })
+})
+
+/**
+ * What a person typed lives in the route. A connection that drops and returns
+ * used to build the whole page again, and an environment that was not saved yet
+ * was gone.
+ */
+describe("a route while its Host goes away and comes back", () => {
+  const companion = (connectionState: string, id = "companion-studio") => ({
+    target: { id, kind: "companion", hostKind: "desktop", platform: "web" },
+    vaultState: "unlocked",
+    connectionState,
+  })
+
+  function Editor() {
+    const [text, setText] = useState("")
+    return <input aria-label="name" value={text} onChange={(e) => setText(e.target.value)} />
+  }
+
+  const boundary = () => (
+    <SurfaceAvailabilityBoundary>
+      <Editor />
+    </SurfaceAvailabilityBoundary>
+  )
+
+  function open(first: Record<string, unknown>) {
+    snapshot = first
+    const { rerender } = render(boundary())
+    return {
+      now(next: Record<string, unknown>) {
+        snapshot = next
+        rerender(boundary())
+      },
+      type: (value: string) =>
+        fireEvent.change(screen.getByLabelText("name"), { target: { value } }),
+      typed: () => (screen.getByLabelText("name") as HTMLInputElement).value,
+    }
+  }
+
+  beforeEach(() => {
+    pathname = "/workspace"
+  })
+
+  it.each([false, true])("keeps unsaved input (compact: %s)", (isCompact) => {
+    compact = isCompact
+    const page = open(companion("online"))
+    page.type("Alpha")
+    page.now(companion("connecting"))
+    expect(page.typed()).toBe("Alpha")
+    page.now(companion("offline"))
+    expect(page.typed()).toBe("Alpha")
+    page.now(companion("online"))
+    expect(page.typed()).toBe("Alpha")
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+  })
+
+  it("keeps it through a second loss", () => {
+    const page = open(companion("online"))
+    page.now(companion("connecting"))
+    page.now(companion("online"))
+    page.type("Alpha")
+    page.now(companion("connecting"))
+    page.now(companion("online"))
+    expect(page.typed()).toBe("Alpha")
+  })
+
+  it("builds a page again that was opened without the Host", () => {
+    // Its first reads had no answer, and most pages read once.
+    const page = open(companion("connecting"))
+    page.type("typed too early")
+    page.now(companion("online"))
+    expect(page.typed()).toBe("")
+  })
+
+  it("builds the page again when another Host answers", () => {
+    const page = open(companion("online"))
+    page.type("Alpha")
+    page.now(companion("connecting", "web-companion"))
+    page.now(companion("online", "companion-laptop"))
+    expect(page.typed()).toBe("")
+  })
+
+  it("asks the page that is open, not the one before it", () => {
+    const page = open(companion("online"))
+    page.now(companion("connecting"))
+    pathname = "/issues"
+    page.now(companion("connecting"))
+    page.type("typed too early")
+    page.now(companion("online"))
+    expect(page.typed()).toBe("")
+  })
+
+  it("leaves a page alone that needs no Host while one is being paired", () => {
+    pathname = "/pair"
+    const page = open({
+      target: { id: "web-standalone", kind: "standalone", platform: "web" },
+      vaultState: "unlocked",
+      connectionState: "online",
+    })
+    page.type("cgnp4|")
+    page.now(companion("connecting", "web-companion"))
+    page.now(companion("online"))
+    expect(page.typed()).toBe("cgnp4|")
+  })
+
+  it("adds no box around the route while the Host answers", () => {
+    open(companion("online"))
+    const slot = screen.getByTestId("surface-slot")
+    expect(slot).toHaveClass("contents", { exact: true })
+    expect(slot.parentElement).toHaveClass("contents", { exact: true })
   })
 })

@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useSyncExternalStore } from "react"
+import { Fragment, useEffect, useState, useSyncExternalStore } from "react"
 import { usePathname } from "next/navigation"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, LoaderIcon, LockKeyholeIcon, WifiOffIcon } from "lucide-react"
@@ -52,61 +52,88 @@ export function SurfaceAvailabilityBoundary({ children }: { children: React.Reac
     () => false
   )
 
-  if (!contract || isInternalRouteExempt(pathname) || !snapshot.target) {
-    return <>{children}</>
-  }
+  const availability: OperationAvailability =
+    contract && snapshot.target
+      ? resolveSurfaceAvailability(contract, snapshot)
+      : { state: "available", reason: "local-host" }
+  const usable = availability.state === "available" || availability.state === "queued"
+  const build = useRouteBuild(pathname, usable ? (snapshot.target?.id ?? "") : null)
 
-  const availability = resolveSurfaceAvailability(contract, snapshot)
-  if (availability.state === "available" || availability.state === "queued") {
-    return <>{children}</>
-  }
-  if (availability.state === "read-only") {
-    // On the compact shell the `OfflineBanner` is the one connection report,
-    // and it carries the cache fallback on its own line ("Reconnecting to host
-    // · cached data only"). A second band here said the same thing in other
-    // words, one row lower. Any other read-only reason is not a connection
-    // report and stays here.
-    const reportedByBanner = compact && availability.reason === "offline-cache"
-    // A compact route that scrolls as a document sits in a BLOCK column, not
-    // the desktop shell's flex row. Handing it a row shrank its page to its
-    // content's width (the workflow list stopped at ~80% of a phone screen),
-    // and `overflow-hidden` made this wrapper the scroll container that every
-    // `sticky` header inside measured against.
-    const documentScroll = compact && !needsFullViewport(pathname)
+  if (!contract || isInternalRouteExempt(pathname)) return <>{children}</>
+  const readOnly = availability.state === "read-only"
+  if (!usable && !readOnly) {
     return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Only the band goes when a route notice claims the report — never
-            the wrapper. Swapping the tree shape on the claim remounted the
-            route, which unmounted the claimant, which flipped the shape back:
-            an update loop. */}
-        {connectionClaimed || reportedByBanner ? null : (
-          <ReadOnlyBand availability={availability} snapshot={snapshot} platform={platform} />
-        )}
-        {/* Routes inherit a flex row from the desktop shell. Keep that content
-            slot separate from the notice's column so chat panes stay side by
-            side. */}
-        <div
-          data-testid="surface-read-only-slot"
-          className={
-            documentScroll ? "min-w-0 flex-1" : "flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          }
-        >
-          {children}
-        </div>
-      </div>
+      <SurfaceUnavailable
+        contract={contract}
+        availability={availability}
+        snapshot={snapshot}
+        pathname={pathname}
+        compact={compact}
+        platform={platform}
+      />
     )
   }
 
+  // On the compact shell the `OfflineBanner` is the one connection report,
+  // and it carries the cache fallback on its own line ("Reconnecting to host
+  // · cached data only"). A second band here said the same thing in other
+  // words, one row lower. Any other read-only reason is not a connection
+  // report and stays here.
+  const reportedByBanner = compact && availability.reason === "offline-cache"
+  // A compact route that scrolls as a document sits in a BLOCK column, not
+  // the desktop shell's flex row. Handing it a row shrank its page to its
+  // content's width (the workflow list stopped at ~80% of a phone screen),
+  // and `overflow-hidden` made this wrapper the scroll container that every
+  // `sticky` header inside measured against.
+  const documentScroll = compact && !needsFullViewport(pathname)
+  // One tree shape for a route that is usable and for one that is read-only,
+  // whoever reports the connection: another shape builds the route again, and
+  // with it goes whatever a person has not saved yet. While the route is
+  // usable the two elements draw no box.
   return (
-    <SurfaceUnavailable
-      contract={contract}
-      availability={availability}
-      snapshot={snapshot}
-      pathname={pathname}
-      compact={compact}
-      platform={platform}
-    />
+    <div className={readOnly ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}>
+      {!readOnly || connectionClaimed || reportedByBanner ? null : (
+        <ReadOnlyBand availability={availability} snapshot={snapshot} platform={platform} />
+      )}
+      {/* Routes inherit a flex row from the desktop shell. Keep that content
+          slot separate from the notice's column so chat panes stay side by
+          side. */}
+      <div
+        data-testid="surface-slot"
+        className={
+          !readOnly
+            ? "contents"
+            : documentScroll
+              ? "min-w-0 flex-1"
+              : "flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        }
+      >
+        <Fragment key={build}>{children}</Fragment>
+      </div>
+    </div>
   )
+}
+
+/**
+ * Counts the builds of the open route. `host` is who the route works with, or
+ * `null` while it has nobody to ask.
+ *
+ * A route keeps its state while its Host goes away and comes back. It is built
+ * again when the Host that answers is not the one it was opened with, and when
+ * it was opened with nobody to ask: most pages read from the Host once, as they
+ * open, and would keep that failure on screen.
+ */
+function useRouteBuild(pathname: string, host: string | null): number {
+  const [route, setRoute] = useState({ pathname, host, waiting: host === null, build: 0 })
+  if (route.pathname !== pathname) {
+    setRoute({ pathname, host, waiting: host === null, build: route.build })
+  } else if (host === null) {
+    if (!route.waiting) setRoute({ ...route, waiting: true })
+  } else if (route.waiting || route.host !== host) {
+    const again = route.waiting && route.host !== host
+    setRoute({ pathname, host, waiting: false, build: route.build + (again ? 1 : 0) })
+  }
+  return route.build
 }
 
 /**
