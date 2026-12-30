@@ -2636,6 +2636,8 @@ export class CompanionTransport implements Transport {
     fellBackFromRtc = false
   ): Promise<T> {
     let lastError: CompanionError | null = null
+    // What the Host itself said about this command, from a plane that is up.
+    let hostAnswer: CompanionError | null = null
     let authRetryUsed = false
     let retryAfterMs: number | null = null
     // The caller's signal lives as long as the logical call, which may still
@@ -2763,6 +2765,11 @@ export class CompanionTransport implements Transport {
             throw err
           }
           if (directSignal.aborted || isAbortError(err) || isTimeoutError(err)) {
+            // A repeat that ran out of time does not take back the answer
+            // before it. Reported as a timeout, a registry the Host could not
+            // reach read as a Host that is gone: the client went looking for
+            // the relay and showed "disconnected" in place of the reason.
+            if (hostAnswer) throw hostAnswer
             this.setPlaneHealth({ rpc: "unavailable" })
             lastError = new CompanionError({
               code: "timeout",
@@ -2879,12 +2886,10 @@ export class CompanionTransport implements Transport {
         // Host), from a plane that is up. Reading it as an outage sent the boot
         // provider into recover → resync → refused again, with the whole client
         // pinned on "Reconnecting".
-        this.setPlaneHealth({
-          rpc:
-            (response.status === 503 || response.status === 504) && hostSaysRetryable !== false
-              ? "unavailable"
-              : "ready",
-        })
+        const planeDown =
+          (response.status === 503 || response.status === 504) && hostSaysRetryable !== false
+        this.setPlaneHealth({ rpc: planeDown ? "unavailable" : "ready" })
+        hostAnswer = detail?.code && !planeDown ? lastError : null
         if (hostSaysRetryable === false) throw lastError
         if (canRetryRequest && attempt + 1 < HTTP_MAX_ATTEMPTS) {
           retryAfterMs = hostRetryAfterMs

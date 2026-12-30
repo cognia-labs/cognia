@@ -5414,6 +5414,53 @@ describe("relay-only route when the native stack cannot pin", () => {
     }
   )
 
+  it("keeps the Host's answer when a repeat of the call runs out of time", async () => {
+    // The Host is up and says what it could not reach. The repeat takes longer
+    // than the direct route's share of the deadline.
+    await setConfig({
+      ...relayConfig,
+      baseUrl: "https://host.example.test",
+      serverFingerprint: undefined,
+    })
+    __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+    jest.useFakeTimers()
+    try {
+      fetchSpy
+        .mockResolvedValueOnce(
+          mockResponse(
+            {
+              type: "https://cognia.dev/problems/registry_unreachable",
+              title: "Bad Gateway",
+              status: 502,
+              detail: "registry registry-1.docker.io is unreachable",
+              code: "registry_unreachable",
+              requestId: "req-4",
+              retryable: true,
+            },
+            502
+          )
+        )
+        .mockImplementation(
+          (_url: string, init: RequestInit) =>
+            new Promise((_resolve, reject) =>
+              init.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+            )
+        )
+      transport = new CompanionTransport()
+      const settled = transport.call("claude_sidecar_status").catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(30_000)
+      await expect(settled).resolves.toMatchObject({
+        code: "registry_unreachable",
+        message: "registry registry-1.docker.io is unreachable",
+      })
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+      expect(connect).not.toHaveBeenCalled()
+      expect(transport.getPlaneHealth().rpc).toBe("ready")
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("does not replay an unclassified mutation over relay after direct failure", async () => {
     await setConfig({
       ...relayConfig,
