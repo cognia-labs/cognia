@@ -91,10 +91,28 @@ describe("StatusBarNextRun", () => {
     expect(link.className).toContain("lg:flex")
   })
 
-  it("asks the local scheduler for exactly one upcoming task", async () => {
+  // The app's own upkeep is due every few minutes, so it was always the soonest
+  // and the user's schedules never showed.
+  it("passes over the app's own upkeep, looking far enough to find the user's", async () => {
+    tasksResult = [
+      task({
+        id: "clock",
+        name: "Connector housekeeping clock",
+        type: "connection:housekeeping:clock",
+        nextRunAt: new Date(NOW.getTime() + 60_000),
+      }),
+      task({}),
+    ]
     render(<StatusBarNextRun />)
+    expect(screen.getByTestId("status-next-run")).toHaveTextContent("Daily digest")
     await lastQuery?.()
-    expect(getUpcomingTasks).toHaveBeenCalledWith(1)
+    expect(getUpcomingTasks.mock.calls[0][0]).toBeGreaterThan(10)
+  })
+
+  it("renders nothing when only upkeep is due", () => {
+    tasksResult = [task({ type: "connection:housekeeping:clock" })]
+    const { container } = render(<StatusBarNextRun />)
+    expect(container).toBeEmptyDOMElement()
   })
 
   it("re-queries every minute, since 'upcoming' is relative to now", () => {

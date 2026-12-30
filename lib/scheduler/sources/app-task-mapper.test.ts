@@ -26,6 +26,15 @@ function makeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 describe("toUnified (app-task-mapper)", () => {
+  it("names the app's own upkeep in the viewer's language, and a user's task as typed", () => {
+    const upkeep = toUnified(makeTask({ type: "files-trash-purge", name: "Files Trash purge" }))
+    expect(upkeep).toMatchObject({
+      name: "Files Trash purge",
+      nameKey: "unifiedNames.filesTrashPurge",
+    })
+    expect(toUnified(makeTask()).nameKey).toBeUndefined()
+  })
+
   it("maps native app and plugin scheduled tasks to unified items", () => {
     const appItem = toUnified(makeTask())
     expect(appItem.unifiedId).toBe("app:task-1")

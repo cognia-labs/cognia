@@ -13,6 +13,8 @@
  * Only the local scheduler is read. When this window drives a paired host's
  * scheduler (`useSchedulerHostTarget`), the local table says nothing about
  * what will run, so the segment steps aside rather than name the wrong job.
+ * The app's own upkeep is passed over: it is always due within minutes, so it
+ * would stand here instead of everything the user scheduled.
  * The query is re-issued once a minute: "upcoming" is relative to now, and a
  * schedule that just fired has to give way to the next one even though no row
  * changed until the run records itself.
@@ -38,11 +40,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { scheduleHref } from "@/components/workspace/workspace-schedules"
 import { useClientLiveQuery } from "@/hooks/data"
 import { useSchedulerHostTarget } from "@/hooks/scheduler/use-scheduler-host-target"
+import { isSilentMaintenanceType } from "@/lib/scheduler/maintenance-tasks"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { useOverlaySide } from "@/components/shell/rail-overlay-side"
 import type { ScheduledTask } from "@/types/scheduler"
 
 const CLOCK_TICK_MS = 60_000
+/**
+ * How many upcoming tasks to look through for one of the user's. Upkeep is one
+ * task per type plus one presence refresh per connector account.
+ */
+const UPCOMING_LOOKAHEAD = 50
 /** A schedule due within this window gets the rail's "imminent" dot. */
 const IMMINENT_MS = 60 * 60_000
 
@@ -58,11 +66,11 @@ export function StatusBarNextRun({ variant = "bar" }: { variant?: StatusBarNextR
   const local = target === "local"
 
   const upcoming = useClientLiveQuery<ScheduledTask[]>(
-    () => (local ? schedulerDb.getUpcomingTasks(1) : Promise.resolve([])),
+    () => (local ? schedulerDb.getUpcomingTasks(UPCOMING_LOOKAHEAD) : Promise.resolve([])),
     [local, minute],
     []
   )
-  const next = upcoming?.[0]
+  const next = upcoming?.find((task) => !isSilentMaintenanceType(task.type))
   if (!local || !next?.nextRunAt) return null
 
   const when = format.relativeTime(new Date(next.nextRunAt), now)

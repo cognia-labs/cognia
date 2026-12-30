@@ -7,6 +7,7 @@
  * into the root layout chunk.
  */
 
+import { maintenanceTaskName } from "../maintenance-task-names"
 import { isOwnedElsewhere } from "@/lib/placement/ownership"
 import type { ScheduledTask, ScheduledTaskStatus } from "@/types/scheduler"
 import {
@@ -23,6 +24,7 @@ export function toUnified(task: ScheduledTask): UnifiedScheduledItem {
     kind,
     sourceId: task.id,
     name: task.name,
+    ...maintenanceTaskName(task),
     description: task.description,
     status: mapAppStatus(task.status),
     triggerSummary: {
