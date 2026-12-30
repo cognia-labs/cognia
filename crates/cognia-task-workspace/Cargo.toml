@@ -58,5 +58,8 @@ uuid = { workspace = true, features = ["v4", "v7"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[build-dependencies]
+static_vcruntime.workspace = true
+
 [lints]
 workspace = true

@@ -221,6 +221,8 @@ tempfile = { version = "3" }
 parking_lot = { version = "0.12" }
 base64 = { version = "0.23" }
 uuid = { version = "1" }
+# Build scripts only: links the Visual C++ runtime into a Windows program.
+static_vcruntime = { version = "3" }
 # The signaling relay's wire crate (ADR-0021), owned by the services
 # repository. `rev` must equal `integrations/cognia-services.json`;
 # `pnpm cognia-services:check` fails when it does not.

@@ -1008,6 +1008,12 @@ build machine needs the Visual Studio component
 `Microsoft.VisualStudio.Component.VC.Redist.14.Latest`, which the "Desktop development
 with C++" workload includes.
 
+The CLI archives, the npm package and the agent host packages carry no runtime DLLs, so
+`cognia-external-agent-launcher`, `cognia-sandbox-exec` and `cognia-task-workspace-worker`
+link it statically (`build.rs` in `crates/cognia-exec-sandbox` and
+`crates/cognia-task-workspace`). `scripts/build/build-cli-bun.mjs` refuses a Windows helper
+that still imports it.
+
 ### macOS code signing and notarization
 
 - `APPLE_CERTIFICATE` — base64-encoded `.p12`

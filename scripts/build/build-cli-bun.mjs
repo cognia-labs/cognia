@@ -29,6 +29,7 @@ import { stageBuiltinPluginAssets, prepareBuiltinPluginAssets } from "./lib/stag
 import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 import { BUN_SIDECAR_PATCHES, applySidecarPatch, patchFilter } from "./lib/bun-sidecar-patches.mjs"
 import { archiveLayout } from "./lib/archive-layout.mjs"
+import { visualCppRuntimeLibraries } from "./lib/windows-imports.mjs"
 import { stubScreenOnlyComponentsPlugin, stubUnavailablePackagesPlugin } from "./esbuild-shared.mjs"
 
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
@@ -75,6 +76,17 @@ for (const helper of missingNativeHosts(nativeHosts, (source) =>
   throw new Error(
     `build-cli-bun: missing native helper ${path.relative(root, helper.source)}, run ${helper.hint}`
   )
+}
+// The npm package and the agent host packages take their Windows helpers from this layout.
+if (target.name === "win32-x64") {
+  for (const helper of nativeHosts) {
+    const libraries = visualCppRuntimeLibraries(fs.readFileSync(helper.source))
+    if (libraries.length === 0) continue
+    throw new Error(
+      `build-cli-bun: ${path.relative(root, helper.source)} needs ${libraries.join(", ")}, ` +
+        `which a clean Windows does not have. Its crate's build.rs links the Visual C++ runtime in; run ${helper.hint}`
+    )
+  }
 }
 
 function resolveSourcePath(candidate) {
