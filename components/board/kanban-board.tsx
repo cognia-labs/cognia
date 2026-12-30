@@ -490,9 +490,11 @@ export function KanbanBoard<TId extends string, TItem>({
       {emptyState !== undefined && totalItems === 0 ? (
         emptyState
       ) : (
+        // Positioned, like each column's list: screen-reader text in a card is
+        // absolute, and out of a static scroller it widens the page around it.
         <div
           ref={scrollerRef}
-          className={cn("flex min-h-0 gap-3 overflow-x-auto p-3", className)}
+          className={cn("relative flex min-h-0 gap-3 overflow-x-auto p-3", className)}
           data-testid={testId}
           role="list"
         >
@@ -733,7 +735,7 @@ function KanbanColumn<TId extends string, TItem>({
         ) : null}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
+      <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
         <SortableContext items={sortableIds as string[]} strategy={verticalListSortingStrategy}>
           {cards.length === 0 && insertionIndex === null ? (
             <p className="py-8 text-center text-xs text-muted-foreground">{emptyText}</p>

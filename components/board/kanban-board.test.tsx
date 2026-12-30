@@ -231,6 +231,15 @@ describe("KanbanBoard", () => {
     })
   })
 
+  it("keeps absolutely positioned card content inside its scrollers", () => {
+    renderBoard([A])
+    const board = screen.getByRole("list")
+    expect(board).toHaveClass("overflow-x-auto", "relative")
+    const scrollers = board.querySelectorAll(".overflow-y-auto")
+    expect(scrollers.length).toBeGreaterThan(0)
+    for (const scroller of scrollers) expect(scroller).toHaveClass("relative")
+  })
+
   describe("add", () => {
     it("renders an add button per column only when a handler is given", () => {
       const onAddItem = jest.fn()
