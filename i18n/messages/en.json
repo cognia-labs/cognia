@@ -24422,6 +24422,72 @@
     "statusError": "Error",
     "statusReconnecting": "Reconnecting",
     "stepsCompleted": "completed",
+    "support": {
+      "cli": {
+        "experimental": "Documented only, so it cannot be started yet",
+        "label": "Command line",
+        "no-launch": "It names no program or service to start",
+        "offered": "Choose it with /backend"
+      },
+      "hide": "Hide where {name} works",
+      "history": {
+        "experimental": "Documented only, so it cannot continue sessions yet",
+        "label": "Imported sessions",
+        "negotiated": "Imports its sessions. Whether it can continue them is known once it connects.",
+        "no-importer": "Cognia cannot import its sessions",
+        "no-resume": "Imports its sessions to read. It cannot continue them.",
+        "not-recorded": "Not on record",
+        "replay-only": "Imports its sessions to read. It cannot continue them.",
+        "resumes": "Imports its sessions and can continue them. Confirmed when you connect."
+      },
+      "installedNoVersion": "Installed, version not read",
+      "installedUnknown": "Cannot be checked from this device",
+      "picker": {
+        "experimental": "Documented only, so it cannot be added yet",
+        "label": "Settings",
+        "offered": "You can add it here"
+      },
+      "place": {
+        "host": "On the computer that runs your agents",
+        "managed": "On the computer that runs your agents, with an engine Cognia installs",
+        "remote": "On a server you run",
+        "service": "In its own service, which must already be running",
+        "unknown": "Not on record"
+      },
+      "placeLabel": "Runs",
+      "platforms": "Runs on {platforms}",
+      "sandbox": {
+        "bundled": "Included as v{version}",
+        "bundledNoAlpine": "Included as v{version}, but not for Alpine images",
+        "command-conflict": "Not included, because it uses the same command as OpenCode V2",
+        "host-managed": "Cognia runs its engine outside sandboxes",
+        "label": "Project sandbox",
+        "no-checksum": "Not included, because its maker publishes no checksum to verify the download",
+        "no-linux-release": "Not included, because it has no fixed Linux release",
+        "not-recorded": "Not on record",
+        "remote": "It is a server to connect to, so a sandbox does not contain it",
+        "user-installed": "Not included, because you install it yourself"
+      },
+      "show": "Show where {name} works",
+      "state": {
+        "no": "No",
+        "unknown": "Not known yet",
+        "yes": "Yes"
+      },
+      "subtask": {
+        "experimental": "Documented only, so it cannot be started yet",
+        "label": "Sub-tasks and Squads",
+        "managed-engine": "Sub-tasks start a program directly, and Cognia has to prepare this engine first",
+        "offered": "Can be given to a sub-task or a Squad member",
+        "plugin-preset": "Used through the agents its plugin defines",
+        "service": "Sub-tasks start a program, and this is a service to connect to"
+      },
+      "supportedRange": "Supported: {range}",
+      "testedLabel": "Versions Cognia has tested",
+      "testedNone": "None yet",
+      "testedUnlisted": "Not on record",
+      "title": "Where it works"
+    },
     "supportTier": {
       "documentedOnly": "Docs only",
       "executable": "Runs directly",

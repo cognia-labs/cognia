@@ -4,14 +4,15 @@
  * What to know about a preset before adding it: its support tier, whether the
  * Host already has the runtime installed, where its docs are, and what it
  * needs set up (an install step, an environment variable, another surface of
- * the same product that might fit better).
+ * the same product that might fit better), and where in Cognia it works.
  */
 
 import { useTranslations } from "next-intl"
-import { ExternalLink } from "lucide-react"
+import { ChevronDown, ExternalLink } from "lucide-react"
 
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import { getExternalAgentEcosystemAdapter } from "@/lib/ai/agent/external/ecosystem-adapters"
 import type { ExternalAgentPresetConfig } from "@/lib/ai/agent/external/config/presets"
@@ -19,6 +20,7 @@ import type { ProcessPlaneUnavailableReason } from "@/lib/ai/agent/external/capa
 import type { InstalledAgentRuntimes } from "@/hooks/agent/use-installed-agent-runtimes"
 import { RuntimeDetectionBadge } from "../runtime-detection-badge"
 import { presetEnvVarHint, presetSetupHint, supportTierLabel } from "./preset-copy"
+import { PresetSupportFacts } from "./preset-support-facts"
 
 /**
  * Reason code to message key. The codes are the plane's vocabulary (kebab, and
@@ -54,6 +56,7 @@ export interface PresetGuidanceProps {
 export function PresetGuidance({ presetId, preset, detection, className }: PresetGuidanceProps) {
   const tManager = useTranslations("externalAgent.manager")
   const tTier = useTranslations("externalAgent.supportTier")
+  const tSupport = useTranslations("externalAgent.support")
   const adapter = preset.adapterId ? getExternalAgentEcosystemAdapter(preset.adapterId) : null
   const relatedSurfaces =
     adapter?.surfaces.filter((surface) => surface.id !== preset.surfaceId) ?? []
@@ -123,6 +126,21 @@ export function PresetGuidance({ presetId, preset, detection, className }: Prese
             ))}
           </div>
         )}
+        <Collapsible>
+          <CollapsibleTrigger
+            className="group touch-hit inline-flex items-center gap-1 rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="preset-guidance-support"
+          >
+            {tSupport("title")}
+            <ChevronDown
+              className="size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+              aria-hidden
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+            <PresetSupportFacts presetId={presetId} detection={detection} className="pt-2" />
+          </CollapsibleContent>
+        </Collapsible>
       </div>
 
       {envVarHint && (

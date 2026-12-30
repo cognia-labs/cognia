@@ -1852,5 +1852,71 @@
       "stateRoot": "Its private folder could not be deleted: {detail}",
       "selections": "Chats that used it could not be switched over: {detail}"
     }
+  },
+  "support": {
+    "show": "Show where {name} works",
+    "hide": "Hide where {name} works",
+    "title": "Where it works",
+    "placeLabel": "Runs",
+    "place": {
+      "host": "On the computer that runs your agents",
+      "managed": "On the computer that runs your agents, with an engine Cognia installs",
+      "service": "In its own service, which must already be running",
+      "remote": "On a server you run",
+      "unknown": "Not on record"
+    },
+    "platforms": "Runs on {platforms}",
+    "installedUnknown": "Cannot be checked from this device",
+    "installedNoVersion": "Installed, version not read",
+    "testedLabel": "Versions Cognia has tested",
+    "testedNone": "None yet",
+    "testedUnlisted": "Not on record",
+    "supportedRange": "Supported: {range}",
+    "state": {
+      "yes": "Yes",
+      "no": "No",
+      "unknown": "Not known yet"
+    },
+    "picker": {
+      "label": "Settings",
+      "offered": "You can add it here",
+      "experimental": "Documented only, so it cannot be added yet"
+    },
+    "cli": {
+      "label": "Command line",
+      "offered": "Choose it with /backend",
+      "experimental": "Documented only, so it cannot be started yet",
+      "no-launch": "It names no program or service to start"
+    },
+    "subtask": {
+      "label": "Sub-tasks and Squads",
+      "offered": "Can be given to a sub-task or a Squad member",
+      "experimental": "Documented only, so it cannot be started yet",
+      "managed-engine": "Sub-tasks start a program directly, and Cognia has to prepare this engine first",
+      "service": "Sub-tasks start a program, and this is a service to connect to",
+      "plugin-preset": "Used through the agents its plugin defines"
+    },
+    "sandbox": {
+      "label": "Project sandbox",
+      "bundled": "Included as v{version}",
+      "bundledNoAlpine": "Included as v{version}, but not for Alpine images",
+      "user-installed": "Not included, because you install it yourself",
+      "no-checksum": "Not included, because its maker publishes no checksum to verify the download",
+      "no-linux-release": "Not included, because it has no fixed Linux release",
+      "command-conflict": "Not included, because it uses the same command as OpenCode V2",
+      "host-managed": "Cognia runs its engine outside sandboxes",
+      "remote": "It is a server to connect to, so a sandbox does not contain it",
+      "not-recorded": "Not on record"
+    },
+    "history": {
+      "label": "Imported sessions",
+      "resumes": "Imports its sessions and can continue them. Confirmed when you connect.",
+      "negotiated": "Imports its sessions. Whether it can continue them is known once it connects.",
+      "replay-only": "Imports its sessions to read. It cannot continue them.",
+      "no-resume": "Imports its sessions to read. It cannot continue them.",
+      "no-importer": "Cognia cannot import its sessions",
+      "experimental": "Documented only, so it cannot continue sessions yet",
+      "not-recorded": "Not on record"
+    }
   }
 }

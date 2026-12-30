@@ -1852,5 +1852,71 @@
       "stateRoot": "无法删除它的私有目录：{detail}",
       "selections": "无法切换使用它的会话：{detail}"
     }
+  },
+  "support": {
+    "show": "查看 {name} 能在哪里使用",
+    "hide": "收起 {name} 的使用范围",
+    "title": "能在哪里使用",
+    "placeLabel": "执行位置",
+    "place": {
+      "host": "在运行 Agent 的电脑上",
+      "managed": "在运行 Agent 的电脑上，引擎由 Cognia 安装",
+      "service": "在它自己的服务里，该服务需已启动",
+      "remote": "在你自己的服务器上",
+      "unknown": "没有记录"
+    },
+    "platforms": "支持 {platforms}",
+    "installedUnknown": "无法从此设备检查",
+    "installedNoVersion": "已安装，未读到版本",
+    "testedLabel": "Cognia 测试过的版本",
+    "testedNone": "还没有",
+    "testedUnlisted": "没有记录",
+    "supportedRange": "支持范围：{range}",
+    "state": {
+      "yes": "支持",
+      "no": "不支持",
+      "unknown": "尚不确定"
+    },
+    "picker": {
+      "label": "设置",
+      "offered": "可以在这里添加",
+      "experimental": "仅有文档说明，暂时无法添加"
+    },
+    "cli": {
+      "label": "命令行",
+      "offered": "用 /backend 选择",
+      "experimental": "仅有文档说明，暂时无法启动",
+      "no-launch": "没有指定可启动的程序或服务"
+    },
+    "subtask": {
+      "label": "子任务与 Squad",
+      "offered": "可以分配给子任务或 Squad 成员",
+      "experimental": "仅有文档说明，暂时无法启动",
+      "managed-engine": "子任务会直接启动程序，而这个引擎需要 Cognia 先准备好",
+      "service": "子任务会启动一个程序，而它是需要连接的服务",
+      "plugin-preset": "通过插件自己定义的 Agent 使用"
+    },
+    "sandbox": {
+      "label": "项目沙箱",
+      "bundled": "已内置 v{version}",
+      "bundledNoAlpine": "已内置 v{version}，但不支持 Alpine 镜像",
+      "user-installed": "未内置，需要由你自己安装",
+      "no-checksum": "未内置，厂商没有提供可用来核对下载内容的校验和",
+      "no-linux-release": "未内置，没有固定的 Linux 版本",
+      "command-conflict": "未内置，它与 OpenCode V2 使用同一个命令",
+      "host-managed": "Cognia 在沙箱外运行它的引擎",
+      "remote": "它是需要连接的服务，沙箱里不包含它",
+      "not-recorded": "没有记录"
+    },
+    "history": {
+      "label": "导入的会话",
+      "resumes": "可以导入并继续它的会话，连接时会再次确认。",
+      "negotiated": "可以导入它的会话。能否继续，要连接后才知道。",
+      "replay-only": "可以导入它的会话来查看，但不能继续。",
+      "no-resume": "可以导入它的会话来查看，但不能继续。",
+      "no-importer": "Cognia 不能导入它的会话",
+      "experimental": "仅有文档说明，暂时无法继续会话",
+      "not-recorded": "没有记录"
+    }
   }
 }

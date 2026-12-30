@@ -47,6 +47,13 @@ function detection(overrides: Partial<InstalledAgentRuntimes> = {}): InstalledAg
 }
 
 describe("PresetGuidance", () => {
+  it("keeps where the preset works one click away", async () => {
+    render(<PresetGuidance presetId="goose" preset={preset()} detection={detection()} />)
+    expect(screen.queryByTestId("preset-support-goose")).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: en.externalAgent.support.title }))
+    expect(screen.getByTestId("preset-support-goose")).toBeInTheDocument()
+  })
+
   it("renders the support tier, docs link and setup hint when the preset has them", () => {
     render(
       <PresetGuidance

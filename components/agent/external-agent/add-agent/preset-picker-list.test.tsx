@@ -113,6 +113,24 @@ describe("PresetPickerList", () => {
     expect(onPick).not.toHaveBeenCalled()
   })
 
+  it("shows where a preset works before it is picked, without picking it", async () => {
+    const { onPick } = renderPicker()
+    expect(screen.queryByTestId("preset-support-goose")).toBeNull()
+    const toggle = screen.getByRole("button", { name: "Show where Goose works" })
+    await userEvent.click(toggle)
+    expect(screen.getByTestId("preset-support-goose")).toBeInTheDocument()
+    expect(toggle).toHaveAccessibleName("Hide where Goose works")
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(onPick).not.toHaveBeenCalled()
+  })
+
+  it("explains a preset that cannot be picked in the same place", async () => {
+    renderPicker()
+    await userEvent.click(screen.getByRole("switch", { name: "Show experimental" }))
+    await userEvent.click(screen.getByTestId("preset-support-toggle-opencode-remote"))
+    expect(screen.getByTestId("support-picker")).toHaveAttribute("data-state", "no")
+  })
+
   it.each(["opencode-server", "opencode-v2-service"])(
     "keeps executable OpenCode compatibility route %s selectable",
     async (id) => {
@@ -160,7 +178,7 @@ describe("PresetPickerList", () => {
     expect(onPick).toHaveBeenLastCalledWith("claude-code")
     await userEvent.keyboard("{ArrowDown}")
     expect(
-      within(screen.getByTestId("preset-group-available")).getAllByRole("button")[0]
+      screen.getByTestId("preset-group-available").querySelector("button[data-preset-row]")
     ).toHaveFocus()
   })
 
@@ -192,7 +210,13 @@ describe("PresetPickerList", () => {
     renderPicker({ disabled: true })
     expect(screen.getByRole("searchbox")).toBeDisabled()
     expect(screen.getByRole("switch")).toBeDisabled()
-    for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled()
+    const picks = screen
+      .getAllByRole("button")
+      .filter((button) => button.hasAttribute("data-preset-row"))
+    expect(picks.length).toBeGreaterThan(1)
+    for (const button of picks) expect(button).toBeDisabled()
+    // Reading where a preset works changes nothing, so it stays available.
+    expect(screen.getByTestId("preset-support-toggle-goose")).toBeEnabled()
   })
 
   it("optionally focuses the search field", () => {

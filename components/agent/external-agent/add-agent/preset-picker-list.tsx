@@ -1,19 +1,32 @@
 "use client"
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
-import { PlusIcon, SearchIcon } from "lucide-react"
+import { ChevronDown, PlusIcon, SearchIcon } from "lucide-react"
 
 import { BrandIcon } from "@/components/icons/brand-icon"
 import { Badge } from "@/components/ui/badge"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { RuntimeDetectionBadge } from "@/components/agent/external-agent/runtime-detection-badge"
-import { useInstalledAgentRuntimes } from "@/hooks/agent/use-installed-agent-runtimes"
+import {
+  useInstalledAgentRuntimes,
+  type InstalledAgentRuntimes,
+} from "@/hooks/agent/use-installed-agent-runtimes"
 import { resolvePreferredCodexExecutablePresetId } from "@/lib/ai/agent/external/config/presets"
 import { availablePresetEntries, groupPresetEntries, type PresetEntry } from "./preset-catalog"
 import { presetDescription, presetName, supportTierLabel } from "./preset-copy"
+import { PresetSupportFacts } from "./preset-support-facts"
 
 export interface PresetPickerListProps {
   onPick: (presetId: string) => void
@@ -23,6 +36,51 @@ export interface PresetPickerListProps {
 
 const ROW_CLASS =
   "flex w-full min-w-0 items-start gap-3 px-1 py-3 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+
+/**
+ * A preset's row, with its support details behind a second button. They are
+ * readable for a preset that cannot be picked too: that is when the reasons
+ * matter most.
+ */
+function PresetRow({
+  entry,
+  detection,
+  children,
+}: {
+  entry: PresetEntry
+  detection: InstalledAgentRuntimes
+  children: ReactNode
+}) {
+  const t = useTranslations("externalAgent.support")
+  const [open, setOpen] = useState(false)
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} asChild>
+      <li>
+        <div className="flex items-start">
+          {children}
+          <CollapsibleTrigger
+            className="group mt-1 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label={t(open ? "hide" : "show", { name: entry.name })}
+            data-testid={`preset-support-toggle-${entry.id}`}
+          >
+            <ChevronDown
+              className="size-4 transition-transform duration-200 group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+              aria-hidden
+            />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+          {/* Under the name, past the 24px icon and its gap. */}
+          <PresetSupportFacts
+            presetId={entry.id}
+            detection={detection}
+            className="pb-4 pl-10 pr-1"
+          />
+        </CollapsibleContent>
+      </li>
+    </Collapsible>
+  )
+}
 
 export function PresetPickerList({
   onPick,
@@ -87,7 +145,7 @@ export function PresetPickerList({
             const experimental = entry.preset.supportTier === "documented-only"
             const reasonId = `${experimentalId}-${entry.id}-reason`
             return (
-              <li key={entry.id}>
+              <PresetRow key={entry.id} entry={entry} detection={detection}>
                 <button
                   type="button"
                   className={ROW_CLASS}
@@ -136,12 +194,12 @@ export function PresetPickerList({
                             {supportTierLabel(tTier, entry.preset.supportTier)}
                           </Badge>
                         ) : null}
-                        <RuntimeDetectionBadge detection={runtime} />
+                        <RuntimeDetectionBadge detection={runtime} showVersion />
                       </span>
                     ) : null}
                   </span>
                 </button>
-              </li>
+              </PresetRow>
             )
           })}
         </ul>
