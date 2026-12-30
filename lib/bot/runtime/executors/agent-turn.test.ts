@@ -167,7 +167,7 @@ const parsedEvents: Record<string, (thread?: string) => NormalizedInboundEvent> 
         date: 1,
         chat: { id: -100, type: "supergroup", is_forum: true },
         text: "Review",
-        ...(thread ? { message_thread_id: Number(thread) } : {}),
+        ...(thread ? { message_thread_id: Number(thread), is_topic_message: true } : {}),
       },
     })!,
   slack: (thread) =>

@@ -2098,6 +2098,7 @@ describe("project_history_search routing", () => {
 
   function makeDeps(overrides: Partial<ProjectHistoryToolDeps> = {}): ProjectHistoryToolDeps {
     return {
+      isAllowed: async () => true,
       resolveProjectId: async () => "proj-1",
       drainIndex: async () => {},
       searchMessages: async () => ({
