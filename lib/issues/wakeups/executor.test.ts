@@ -18,6 +18,7 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
 import type { IssueActor, IssueWakeupEvidence } from "@cognia/plugin-contract/types/issues/index"
 import { syncActorFor } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
 import {
@@ -291,6 +292,139 @@ describe("stopping the rule", () => {
   })
 })
 
+describe("T005 wakeup handoff", () => {
+  it.each(["missing", "finished"] as const)(
+    "does not clean up a %s issue in another account",
+    async (state) => {
+      const id = state === "missing" ? "gone" : (await makeIssue({ status: "done" })).id
+      const task = wakeupTask(id)
+      const { execute, calls } = harness(task, {
+        loadTask: async () => {
+          activateAccountDatabase("wakeup-cleanup")
+          clearAccountDatabaseSelection()
+          return task
+        },
+      })
+      await execute(fired(task, comment(id)), EXECUTION, SIGNAL)
+      expect(calls.deleted).toEqual([])
+      expect(calls.pause).toEqual([])
+    }
+  )
+
+  it.each(["replacement", "abort", "account"] as const)(
+    "does not write a delivery to a withdrawn rule after steering (%s)",
+    async (change) => {
+      const issue = await makeIssue({ assignee: AGENT })
+      const task = wakeupTask(issue.id, { definitionRevision: "original" }, { once: true })
+      await claimIssueRun({
+        issueId: issue.id,
+        projectId: issue.projectId,
+        adapterId: "fake",
+        kind: "agent-task",
+        by: HUMAN,
+      })
+      const controller = new AbortController()
+      const h = harness(task, {
+        steer: async () => {
+          if (change === "replacement") h.setRow((row) => ({ ...row, definitionRevision: "other" }))
+          if (change === "abort") controller.abort("user-cancelled")
+          if (change === "account") {
+            activateAccountDatabase("wakeup-hand-off")
+            clearAccountDatabaseSelection()
+          }
+          return true
+        },
+      })
+      await h.execute(fired(task, comment(issue.id)), EXECUTION, controller.signal)
+      expect(h.calls.deferred).toEqual([])
+      expect(h.calls.consumed).toEqual([])
+      expect(
+        (await listIssueEvents({ issueId: issue.id })).filter((row) => row.kind === "wakeup_fired")
+      ).toEqual([])
+    }
+  )
+
+  it("does not dispatch a replacement selected during scheduled adapter lookup", async () => {
+    const issue = await makeIssue({ assignee: AGENT })
+    registerIssueRunAdapter(engine())
+    const task = wakeupTask(issue.id, {
+      trigger: { type: "interval", intervalMs: 3600000 },
+      definitionRevision: "first",
+    })
+    const h = harness(task, {
+      listRunOptions: async (...args) => {
+        h.setRow((row) => ({ ...row, definitionRevision: "second" }))
+        return listIssueRunOptions(...args)
+      },
+    })
+    await h.execute(task, { ...EXECUTION, triggerSource: "schedule" }, SIGNAL)
+    expect(starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+  })
+
+  it("does not claim a run if an adapter checks a withdrawn rule", async () => {
+    const issue = await makeIssue({ assignee: AGENT })
+    const task = wakeupTask(issue.id, { definitionRevision: "first" }, { adapterId: "fake" })
+    const h = harness(task)
+    registerIssueRunAdapter(
+      engine({
+        canRun: async () => {
+          h.setRow((row) => ({ ...row, definitionRevision: "next" }))
+          return { ok: true }
+        },
+      })
+    )
+    await h.execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
+    expect(starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+    expect(h.calls.deferred).toEqual([])
+  })
+
+  it.each(["replace", "abort"] as const)(
+    "T005 stops a withdrawn engine handoff before advancing the issue (%s)",
+    async (change) => {
+      const issue = await makeIssue({ assignee: AGENT })
+      const task = wakeupTask(
+        issue.id,
+        { definitionRevision: "initial" },
+        { once: true, adapterId: "fake" }
+      )
+      const controller = new AbortController()
+      const h = harness(task)
+      const cancel = jest.fn(async () => undefined)
+      registerIssueRunAdapter(
+        engine({
+          start: async () => {
+            if (change === "abort") controller.abort("user-cancelled")
+            else h.setRow((row) => ({ ...row, definitionRevision: "next" }))
+            return { targetId: "withdrawn-engine-task", status: "running" }
+          },
+          cancel,
+        })
+      )
+      await h.execute(fired(task, comment(issue.id)), EXECUTION, controller.signal)
+      expect(cancel).toHaveBeenCalledWith(
+        expect.objectContaining({ targetId: "withdrawn-engine-task" })
+      )
+      expect((await getIssue(issue.id))?.status).toBe("todo")
+      expect(await listIssueRuns({ issueId: issue.id, activeOnly: true })).toEqual([])
+      expect(h.calls.consumed).toEqual([])
+      expect(h.calls.deferred).toEqual([])
+      expect(
+        (await listIssueEvents({ issueId: issue.id })).filter((row) => row.kind === "wakeup_fired")
+      ).toEqual([])
+    }
+  )
+
+  it("still allows the explicit manual fire of a paused rule", async () => {
+    const issue = await makeIssue()
+    const task = wakeupTask(issue.id, { status: "paused" })
+    const h = harness(task)
+    const result = await h.execute(task, { ...EXECUTION, triggerSource: "run-now" }, SIGNAL)
+    expect(result).toMatchObject({ success: true, output: { outcome: "trail" } })
+  })
+})
+
 describe("delivering", () => {
   it("records a trail-only delivery when nobody is assigned", async () => {
     const issue = await makeIssue()
@@ -444,7 +578,8 @@ describe("delivering", () => {
   })
 
   it("never restarts work a person stopped: holds the input until a person runs it again", async () => {
-    registerIssueRunAdapter(engine())
+    const cancel = jest.fn(async () => undefined)
+    registerIssueRunAdapter(engine({ cancel }))
     const issue = await makeIssue({ assignee: AGENT })
     // A person ran it and then cancelled the run; the cancel handed it back to Todo.
     const first = await startIssueRun({
@@ -454,6 +589,9 @@ describe("delivering", () => {
       origin: "interactive",
     })
     await cancelIssueRun(first.id)
+    expect(cancel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: first.id, targetId: "task-1" })
+    )
     expect((await getIssue(issue.id))!.status).toBe("todo")
     starts.length = 0
 
@@ -940,6 +1078,38 @@ describe("releasing what the gate cannot (D12, D13)", () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
 
+  it("T007 a stale held rule is neither run nor reported as released", async () => {
+    const ready = await makeIssue({ assignee: AGENT })
+    const task = watching(ready.id, "held", "issue:x", { definitionRevision: "selected" })
+    const runTaskNow = jest.fn(async () => null)
+    jest.mocked(getTaskScheduler).mockReturnValue({ runTaskNow } as never)
+    const released = await releaseAllHeldIssueWakeups({ listAllWakeups: async () => [task] })
+    expect(runTaskNow).toHaveBeenCalledWith(task.id, {
+      triggerSource: "event",
+      expectedCreatedAt: task.createdAt.toISOString(),
+      expectedUpdatedAt: task.updatedAt.toISOString(),
+      expectedDefinitionRevision: "selected",
+      payload: { [WAKEUP_RELEASE_FLAG]: true },
+    })
+    expect(released).toEqual([])
+  })
+
+  it("T005 stops releasing held inputs after the account was locked and reopened", async () => {
+    const ready = await makeIssue({ assignee: AGENT })
+    const task = watching(ready.id, "held", "issue:x")
+    const run = jest.fn()
+    const released = await releaseAllHeldIssueWakeups({
+      listAllWakeups: async () => {
+        activateAccountDatabase("held-wakeups")
+        clearAccountDatabaseSelection()
+        return [task]
+      },
+      run,
+    })
+    expect(released).toEqual([])
+    expect(run).not.toHaveBeenCalled()
+  })
+
   it("boots out only what an issue can take, and one failing rule stops no other", async () => {
     const ready = await makeIssue({ assignee: AGENT })
     const triaged = await makeIssue({ assignee: AGENT, triage: "pending" })
@@ -999,7 +1169,11 @@ describe("releasing a reopened project's held inputs", () => {
     })
     expect(released).toEqual(["holding"])
     expect(run).toHaveBeenCalledTimes(1)
-    expect(run).toHaveBeenCalledWith("holding")
+    expect(run).toHaveBeenCalledWith("holding", {
+      expectedCreatedAt: new Date(0).toISOString(),
+      expectedUpdatedAt: new Date(0).toISOString(),
+      expectedDefinitionRevision: null,
+    })
   })
 })
 
@@ -1021,32 +1195,112 @@ describe("waking on timeout", () => {
     payload: { ...task.payload, [WAKEUP_TIMEOUT_FLAG]: true },
   })
   const DEADLINE = new Date("2026-10-01T09:00:00.000Z")
+  const deadlineExecution: TaskExecution = { ...EXECUTION, triggerSource: "schedule" }
+  const expiredRule = (issueId: string) =>
+    wakeupTask(
+      issueId,
+      { endAt: DEADLINE, status: "expired", lastTerminalReason: "ended", lastTerminalAt: DEADLINE },
+      { onTimeout: "wake" }
+    )
+
+  it.each(["definition", "creation", "unchanged"])(
+    "T007 a timeout only wakes its own task under the same ID (%s)",
+    async (identity) => {
+      const actual = jest.requireActual<typeof import("@/lib/scheduler/task-scheduler")>(
+        "@/lib/scheduler/task-scheduler"
+      )
+      const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+      const scheduler = actual.createTaskScheduler()
+      jest.mocked(getTaskScheduler).mockReturnValue(scheduler)
+      const task = wakeupTask("i1", { endAt: new Date(Date.now() - 1) }, { onTimeout: "wake" })
+      await schedulerDb.createTask(task)
+      const execute = jest.fn(async () => ({ success: true }))
+      const onExpiry = jest.fn(
+        async (expired: ScheduledTask, reason: "ended" | "max-runs-reached") => {
+          if (identity !== "unchanged") {
+            await schedulerDb.deleteTask(task.id)
+            await schedulerDb.createTask(
+              wakeupTask("i2", {
+                createdAt: identity === "creation" ? new Date(1) : expired.createdAt,
+                definitionRevision: identity === "definition" ? "new" : expired.definitionRevision,
+              })
+            )
+          }
+          return wakeOnTimeout(expired, reason)
+        }
+      )
+      actual.registerTaskExecutor("issue-wakeup", execute)
+      actual.registerTaskExpiryHandler("issue-wakeup", onExpiry)
+      try {
+        const fire = () => scheduler.fireEventTasks("issue:activity", "issue:i1")
+        await Promise.all([fire(), fire()])
+        expect(onExpiry).toHaveBeenCalledTimes(1)
+        const expected = identity === "unchanged" ? 1 : 0
+        expect(execute).toHaveBeenCalledTimes(expected)
+        expect((await schedulerDb.getTask(task.id))?.runCount).toBe(expected)
+        if (expected)
+          expect(execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+              payload: expect.objectContaining({ [WAKEUP_TIMEOUT_FLAG]: true }),
+            }),
+            expect.objectContaining({ triggerSource: "schedule" }),
+            expect.anything()
+          )
+      } finally {
+        actual.unregisterTaskExpiryHandler("issue-wakeup")
+        actual.unregisterTaskExecutor("issue-wakeup")
+        scheduler.stop()
+      }
+    }
+  )
 
   it("runs the rule once more only when its deadline passed and it asked to wake", async () => {
-    const runTaskNow = jest.fn()
-    jest.mocked(getTaskScheduler).mockReturnValue({ runTaskNow } as never)
     const waking = wakeupTask("i1", { endAt: DEADLINE }, { onTimeout: "wake" })
-    await wakeOnTimeout(waking, "ended")
-    expect(runTaskNow).toHaveBeenCalledWith("wk1", {
-      triggerSource: "schedule",
+    await expect(wakeOnTimeout(waking, "ended")).resolves.toEqual({
       payload: { [WAKEUP_TIMEOUT_FLAG]: true },
     })
-    runTaskNow.mockClear()
     // A spent budget is not a timeout, and a rule that did not ask stays quiet.
-    await wakeOnTimeout(waking, "max-runs-reached")
-    await wakeOnTimeout(wakeupTask("i1", { endAt: DEADLINE }), "ended")
-    expect(runTaskNow).not.toHaveBeenCalled()
+    await expect(wakeOnTimeout(waking, "max-runs-reached")).resolves.toBeUndefined()
+    await expect(
+      wakeOnTimeout(wakeupTask("i1", { endAt: DEADLINE }), "ended")
+    ).resolves.toBeUndefined()
   })
+
+  it.each(["manual", "replacement", "replacement before handover"])(
+    "T007 refuses a timeout on a %s after admission",
+    async (change) => {
+      registerIssueRunAdapter(engine())
+      const issue = await makeIssue({ assignee: AGENT })
+      const expired = { ...expiredRule(issue.id), definitionRevision: "a" }
+      const h = harness(
+        change === "replacement" ? { ...expired, definitionRevision: "b" } : expired,
+        {
+          listRunOptions: async (...args) => {
+            if (change === "replacement before handover")
+              h.setRow((current) => ({ ...current, definitionRevision: "b" }))
+            return listIssueRunOptions(...args)
+          },
+        }
+      )
+      const execution: TaskExecution = {
+        ...EXECUTION,
+        triggerSource: change === "manual" ? "run-now" : "schedule",
+      }
+      const result = await h.execute(timedOutRun(expired), execution, SIGNAL)
+      expect(result).toMatchObject({ success: true, output: { outcome: "skipped" } })
+      expect(starts).toEqual([])
+    }
+  )
 
   it("tells the woken agent the wait ran out, and says so on the trail", async () => {
     registerIssueRunAdapter(engine())
     const issue = await makeIssue({ assignee: AGENT })
-    const task = wakeupTask(issue.id, { endAt: DEADLINE, status: "expired" }, { onTimeout: "wake" })
+    const task = expiredRule(issue.id)
     // A timeout is never charged against the hourly cap.
     const { execute, calls } = harness(task, {
       priorEventFires: async () => Array.from({ length: 50 }, () => new Date(10 * 3_600_000)),
     })
-    const result = await execute(timedOutRun(task), EXECUTION, SIGNAL)
+    const result = await execute(timedOutRun(task), deadlineExecution, SIGNAL)
     expect(result).toMatchObject({ success: true, output: { outcome: "run" } })
     expect(calls.pause).toEqual([])
     expect(starts[0]!.brief).toContain("deadline (2026-10-01T09:00:00.000Z) passed")
@@ -1068,9 +1322,9 @@ describe("waking on timeout", () => {
       targetId: "t",
       by: HUMAN,
     })
-    const task = wakeupTask(issue.id, { endAt: DEADLINE }, { onTimeout: "wake" })
+    const task = expiredRule(issue.id)
     const { execute, calls } = harness(task)
-    const result = await execute(timedOutRun(task), EXECUTION, SIGNAL)
+    const result = await execute(timedOutRun(task), deadlineExecution, SIGNAL)
     expect(result).toMatchObject({ success: true, output: { outcome: "trail" } })
     // Nothing is held on a rule that will never fire again.
     expect(calls.deferred).toEqual([])
@@ -1078,9 +1332,9 @@ describe("waking on timeout", () => {
 
   it("wakes nobody on a finished issue, and leaves the expired rule expired", async () => {
     const issue = await makeIssue({ status: "done" })
-    const task = wakeupTask(issue.id, { endAt: DEADLINE }, { onTimeout: "wake" })
+    const task = expiredRule(issue.id)
     const { execute, calls } = harness(task)
-    await expect(execute(timedOutRun(task), EXECUTION, SIGNAL)).resolves.toMatchObject({
+    await expect(execute(timedOutRun(task), deadlineExecution, SIGNAL)).resolves.toMatchObject({
       success: true,
       output: { outcome: "skipped" },
     })

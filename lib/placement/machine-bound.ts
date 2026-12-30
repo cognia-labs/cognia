@@ -88,6 +88,7 @@ export function describeRemoteSchedulerHost(platform: Platform): SchedulerHostDe
  * own copy of each, but moving this one would change what it does.
  */
 const MACHINE_MAINTENANCE_TASK_TYPES: ReadonlySet<ScheduledTaskType> = new Set([
+  "attachment-upload-cleanup",
   "backup",
   "conversation-auto-archive",
   "files-trash-purge",
@@ -106,6 +107,10 @@ const MACHINE_MAINTENANCE_TASK_TYPES: ReadonlySet<ScheduledTaskType> = new Set([
   "connection:housekeeping:attachment-cache",
   "connection:presence:refresh",
 ])
+
+export function isMachineMaintenanceTask(type: ScheduledTaskType) {
+  return MACHINE_MAINTENANCE_TASK_TYPES.has(type)
+}
 
 /** A Bot's timed triggers become `bot` tasks; a connector's sends become these. */
 const MANAGED_TASK_TYPES: ReadonlyMap<
@@ -263,7 +268,7 @@ export function classifyScheduledTask(
 
   const manager = MANAGED_TASK_TYPES.get(task.type)
   if (manager) reasons.push({ kind: "managed-by", manager })
-  if (MACHINE_MAINTENANCE_TASK_TYPES.has(task.type)) {
+  if (isMachineMaintenanceTask(task.type)) {
     reasons.push({ kind: "machine-maintenance", taskType: task.type })
   }
   if (LOCAL_PROCESS_TASK_TYPES.has(task.type)) {

@@ -49,11 +49,19 @@ import {
   issueWakeupEventSource,
 } from "@cognia/plugin-contract/types/issues/index"
 import { getIssue, listIssues } from "@/lib/db/issues"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { matchesDeadlineDelivery } from "@/lib/scheduler/pending-starts"
+import {
+  sameTaskDefinition,
+  taskActionTarget,
+  type TaskActionTarget,
+} from "@/lib/scheduler/task-revision"
 import { getIssueProject } from "@/lib/db/issue-projects"
 import type { IssueRunRefusalReason } from "@/lib/issues/run/types"
 import { appendIssueEvent, listIssueEvents } from "@/lib/db/issue-events"
 import { listIssueRuns } from "@/lib/db/issue-runs"
 import {
+  IssueRunInputChangedError,
   IssueRunRefusedError,
   listIssueRunOptions,
   startIssueRun,
@@ -87,6 +95,7 @@ import {
   listIssueWakeups,
   pauseIssueWakeupFor,
   updateIssueWakeupInputs,
+  type WakeupWriteScope,
 } from "./service"
 import {
   WAKEUP_BARRIER_KEY,
@@ -102,6 +111,7 @@ import {
   registerEventFireGate,
   registerTaskExecutor,
   registerTaskExpiryHandler,
+  type TaskExpiryHandler,
 } from "@/lib/scheduler/task-scheduler"
 
 /** Merged over the payload of the one run a rule's deadline starts (`onTimeout: "wake"`). */
@@ -112,9 +122,9 @@ export interface IssueWakeupExecutorDeps {
   loadTask: (taskId: string) => Promise<ScheduledTask | null>
   /** Start times of this task's earlier EVENT fires, newest first. */
   priorEventFires: (taskId: string, excludeExecutionId: string) => Promise<Date[]>
-  deleteTask: (taskId: string) => Promise<void>
-  pause: (taskId: string, reason: IssueWakeupPauseReason) => Promise<void>
-  consume: (taskId: string) => Promise<void>
+  deleteTask: (taskId: string, expected: TaskActionTarget) => Promise<void>
+  pause: (taskId: string, reason: IssueWakeupPauseReason, scope: WakeupWriteScope) => Promise<void>
+  consume: typeof consumeIssueWakeup
   updateInputs: typeof updateIssueWakeupInputs
   steer: typeof steerIssueRun
   startRun: typeof startIssueRun
@@ -140,10 +150,12 @@ const defaultDeps: IssueWakeupExecutorDeps = {
       )
       .map((row) => row.startedAt)
   },
-  deleteTask: async (taskId) => {
-    await getTaskScheduler().deleteTask(taskId)
+  deleteTask: async (taskId, expected) => {
+    await getTaskScheduler().deleteTask(taskId, expected)
   },
-  pause: (taskId, reason) => pauseIssueWakeupFor(taskId, reason),
+  pause: async (taskId, reason, scope) => {
+    await pauseIssueWakeupFor(taskId, reason, new Date(), scope)
+  },
   consume: consumeIssueWakeup,
   updateInputs: updateIssueWakeupInputs,
   steer: steerIssueRun,
@@ -235,6 +247,9 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     execution: TaskExecution,
     signal: AbortSignal
   ): Promise<TaskExecutorResult> {
+    const database = captureDatabaseScope()
+    const isCurrent = () => !signal.aborted && database.isActive()
+    const scope = { task, isCurrent }
     const queued = readWakeupPayload(task.payload)
     if (!queued) {
       return {
@@ -249,11 +264,30 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     const timedOut = (task.payload as Record<string, unknown>)[WAKEUP_TIMEOUT_FLAG] === true
     const eventData = readActivityData(envelope?.data)
     const byEvent = !timedOut && (release || Boolean(eventData))
-    // The rule is read from its row, not from the snapshot the fire was queued
-    // with: it may have been edited, paused or handed more inputs since.
+    const canDeliver = (row: ScheduledTask) => {
+      if (!isCurrent() || !sameTaskDefinition(row, task)) return false
+      if (timedOut)
+        return matchesDeadlineDelivery(row, execution.triggerSource, task.lastTerminalAt)
+      if (
+        !byEvent &&
+        (execution.triggerSource === "run-now" || execution.triggerSource === "remote")
+      )
+        return row.status === task.status
+      return row.status === "active"
+    }
+    const withdrawn = (): TaskExecutorResult =>
+      signal.aborted
+        ? { success: false, error: "The wakeup was cancelled before it delivered anything." }
+        : skipped("wakeup-inactive")
+    const canDispatch = async () => {
+      if (!isCurrent()) return false
+      const row = await deps.loadTask(task.id)
+      return !!row && canDeliver(row)
+    }
+    if (!isCurrent()) return withdrawn()
     const latest = await deps.loadTask(task.id)
     if (!latest) return skipped("wakeup-deleted")
-    if (byEvent && latest.status !== "active") return skipped("wakeup-inactive")
+    if (!canDeliver(latest)) return withdrawn()
     const payload = readWakeupPayload(latest.payload) ?? queued
     const held = payload.deferred ?? []
     const own = eventData && !release ? evidenceFromActivity(eventData) : undefined
@@ -270,8 +304,9 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
       await completeAcceptedIssues()
       issue = await getIssue(payload.issueId)
     }
+    if (!isCurrent()) return withdrawn()
     if (!issue) {
-      await deps.deleteTask(task.id)
+      await deps.deleteTask(task.id, taskActionTarget(latest))
       return paused(
         "issue-closed",
         `Issue ${payload.issueId} no longer exists; the wakeup was removed.`
@@ -280,13 +315,13 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     if (isTerminalIssueStatus(issue.status)) {
       // The deadline already expired the rule; a finished issue needs no wake.
       if (timedOut) return skipped("issue-finished")
-      await deps.pause(task.id, "issue-closed")
+      await deps.pause(task.id, "issue-closed", scope)
       return paused("issue-closed", `${issue.identifier} is ${issue.status}; its wakeups stopped.`)
     }
 
     /** Takes these off the rule. Whatever arrived meanwhile stays held. */
     const settleInputs = (taken: readonly IssueWakeupEvidence[]) =>
-      deps.updateInputs(task.id, (now) => withoutInputs(now, taken))
+      deps.updateInputs(task.id, (now) => withoutInputs(now, taken), undefined, scope)
 
     if (inputs.some((input) => input.eventId)) {
       const before = await deliveredEventIds(issue.id, task.id)
@@ -313,7 +348,7 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
 
     const chain = chainOfInputs(inputs)
     if (!payload.system && isWakeupLoop(chain, task.id)) {
-      await deps.pause(task.id, "loop")
+      await deps.pause(task.id, "loop", scope)
       return paused(
         "loop",
         `This wakeup was reached ${ISSUE_WAKEUP_MAX_CHAIN_VISITS} times on one chain of agent runs with no person in between (${chain.join(" → ")}).`
@@ -322,7 +357,7 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     if (task.trigger.type === "event" && !release && !timedOut) {
       const prior = await deps.priorEventFires(task.id, execution.id)
       if (isOverWakeupRate(prior, deps.now())) {
-        await deps.pause(task.id, "rate")
+        await deps.pause(task.id, "rate", scope)
         return paused(
           "rate",
           `This wakeup already fired ${ISSUE_WAKEUP_RATE_LIMIT_PER_HOUR} times in the last hour.`
@@ -356,17 +391,17 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
       runId?: string,
       extra: Record<string, unknown> = {}
     ): Promise<TaskExecutorResult> => {
+      if (!(await canDispatch())) return withdrawn()
       await recordFired(issue, task, instruction, delivery, inputs, runId, timedOut)
       if (inputs.length > 0 || heldDueAt !== undefined) {
         await deps.updateInputs(
           task.id,
           (now) => withoutInputs(now, inputs),
-          () => ({
-            heldDueAt: undefined,
-          })
+          () => ({ heldDueAt: undefined }),
+          scope
         )
       }
-      if (payload.once) await deps.consume(task.id)
+      if (payload.once) await deps.consume(task.id, scope)
       return {
         success: true,
         output: { outcome: delivery, inputs: inputs.length, ...(runId ? { runId } : {}), ...extra },
@@ -382,7 +417,8 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
         await deps.updateInputs(
           task.id,
           (now) => inputs.reduce(appendDeferred, [...now]),
-          () => (dueAt !== undefined ? { heldDueAt: dueAt } : {})
+          () => (dueAt !== undefined ? { heldDueAt: dueAt } : {}),
+          scope
         )
       }
       return {
@@ -410,17 +446,6 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
         output: { outcome: "refused", ...output },
       }
     }
-    /** Asked right before each hand-over: may this fire still act? */
-    const stopReason = async (): Promise<TaskExecutorResult | null> => {
-      if (signal.aborted) {
-        return { success: false, error: "The wakeup was cancelled before it delivered anything." }
-      }
-      if (!byEvent) return null
-      const now = await deps.loadTask(task.id)
-      if (signal.aborted) return stopReason()
-      return now?.status === "active" ? null : skipped("wakeup-inactive")
-    }
-
     if (payload.system === "children-done" && byEvent && issue.status === "backlog") {
       return hold("parent-in-backlog")
     }
@@ -429,9 +454,8 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     if (active) {
       // A wakeup is a derived input: it joins the running turn at its boundary,
       // behind anything the person said meanwhile (ADR-0252 §5).
-      const stop = await stopReason()
-      if (stop) return stop
-      if (await deps.steer(active, brief(true), { origin: "derived" })) {
+      if (!(await canDispatch())) return withdrawn()
+      if (await deps.steer(active, brief(true), { origin: "derived", canDispatch })) {
         return delivered("joined", active.id)
       }
       return hold("active-run-not-steerable", active)
@@ -439,7 +463,7 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
 
     const assignee = issue.assignee
     if (!assignee || assignee.kind === "human") {
-      return (await stopReason()) ?? delivered(assignee ? "notified" : "trail")
+      return delivered(assignee ? "notified" : "trail")
     }
 
     // A person stopped this work (ADR-0247 §7): an event never restarts it.
@@ -467,24 +491,28 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
       adapterId = accepting.adapter.id
     }
 
-    const stop = await stopReason()
-    if (stop) return stop
+    if (!(await canDispatch())) return withdrawn()
     try {
-      const run = await deps.startRun({
-        issueId: issue.id,
-        adapterId,
-        by: payload.author ?? SYSTEM_WAKEUP_ACTOR,
-        origin: "wakeup",
-        brief: brief(false),
-        wakeup: {
-          taskId: task.id,
-          chain: [...chain, task.id],
-          statusBefore: issue.status,
-          periodic,
+      const run = await deps.startRun(
+        {
+          issueId: issue.id,
+          adapterId,
+          by: payload.author ?? SYSTEM_WAKEUP_ACTOR,
+          origin: "wakeup",
+          brief: brief(false),
+          wakeup: {
+            taskId: task.id,
+            chain: [...chain, task.id],
+            statusBefore: issue.status,
+            periodic,
+          },
         },
-      })
+        undefined,
+        canDispatch
+      )
       return delivered("run", run.id, { adapterId })
     } catch (error) {
+      if (!isCurrent() || error instanceof IssueRunInputChangedError) return withdrawn()
       if (error instanceof IssueRunRefusedError) {
         // Another door started a run between our read and the dispatch, or
         // the issue went into triage: either way the input waits.
@@ -523,32 +551,32 @@ export function registerIssueWakeupExecutor(): void {
  * last run through the executor, flagged so the brief says the wait ran out.
  * Only for the deadline (`ended`): a spent fire budget is not a timeout.
  */
-export async function wakeOnTimeout(
-  task: ScheduledTask,
-  reason: "ended" | "max-runs-reached"
-): Promise<void> {
+export const wakeOnTimeout: TaskExpiryHandler = async (task, reason) => {
   if (reason !== "ended") return
   if (readWakeupPayload(task.payload)?.onTimeout !== "wake") return
-  await getTaskScheduler().runTaskNow(task.id, {
-    triggerSource: "schedule",
-    payload: { [WAKEUP_TIMEOUT_FLAG]: true },
-  })
+  return { payload: { [WAKEUP_TIMEOUT_FLAG]: true } }
 }
 
 export interface ReleaseHeldWakeupsDeps {
   listWakeups: (issueId: string) => Promise<ScheduledTask[]>
   listAllWakeups: () => Promise<ScheduledTask[]>
-  run: (taskId: string) => Promise<unknown>
+  run: (taskId: string, target: TaskActionTarget) => Promise<unknown>
 }
 
 const defaultReleaseDeps: ReleaseHeldWakeupsDeps = {
   listWakeups: listIssueWakeups,
   listAllWakeups: listAllIssueWakeups,
-  run: (taskId) =>
+  run: (taskId, target) =>
     getTaskScheduler().runTaskNow(taskId, {
+      ...target,
       triggerSource: "event",
       payload: { [WAKEUP_RELEASE_FLAG]: true },
     }),
+}
+
+function releaseSession(overrides: Partial<ReleaseHeldWakeupsDeps>) {
+  const { isActive } = captureDatabaseScope()
+  return { ...defaultReleaseDeps, ...overrides, isActive }
 }
 
 /**
@@ -559,14 +587,16 @@ const defaultReleaseDeps: ReleaseHeldWakeupsDeps = {
 async function releaseHeld(
   issue: Issue,
   tasks: readonly ScheduledTask[],
-  run: ReleaseHeldWakeupsDeps["run"]
+  { run, isActive }: ReturnType<typeof releaseSession>
 ): Promise<string[]> {
   const released: string[] = []
   for (const task of tasks) {
+    if (!isActive()) break
     if (!(await couldTakeHeldInputs(issue, task))) continue
+    if (!isActive()) break
     try {
-      await run(task.id)
-      released.push(task.id)
+      const result = await run(task.id, taskActionTarget(task))
+      if (isActive() && result !== null) released.push(task.id)
     } catch (error) {
       console.warn(
         `[issues/wakeups] releasing ${task.id} failed:`,
@@ -587,10 +617,11 @@ export async function releaseHeldIssueWakeupsForProject(
   issueProjectId: string,
   overrides: Partial<ReleaseHeldWakeupsDeps> = {}
 ): Promise<string[]> {
-  const deps = { ...defaultReleaseDeps, ...overrides }
+  const deps = releaseSession(overrides)
   const released: string[] = []
   for (const issue of await listIssues({ issueProjectId })) {
-    released.push(...(await releaseHeld(issue, await deps.listWakeups(issue.id), deps.run)))
+    if (!deps.isActive()) break
+    released.push(...(await releaseHeld(issue, await deps.listWakeups(issue.id), deps)))
   }
   return released
 }
@@ -605,14 +636,14 @@ export async function releaseHeldIssueWakeupsForIssue(
   issueId: string,
   overrides: Partial<ReleaseHeldWakeupsDeps> = {}
 ): Promise<string[]> {
-  const deps = { ...defaultReleaseDeps, ...overrides }
+  const deps = releaseSession(overrides)
   const issue = await getIssue(issueId)
-  if (!issue) return []
+  if (!issue || !deps.isActive()) return []
   const ownSource = issueWakeupEventSource(issueId)
   const elsewhere = (await deps.listWakeups(issueId)).filter(
     (task) => !(task.trigger.type === "event" && task.trigger.eventSource === ownSource)
   )
-  return releaseHeld(issue, elsewhere, deps.run)
+  return releaseHeld(issue, elsewhere, deps)
 }
 
 /** One rule was resumed: send out what it holds, if its issue can take it. */
@@ -620,11 +651,12 @@ export async function releaseHeldIssueWakeup(
   taskId: string,
   overrides: Partial<Pick<ReleaseHeldWakeupsDeps, "run">> = {}
 ): Promise<string[]> {
+  const deps = releaseSession(overrides)
   const task = await getIssueWakeup(taskId)
-  const payload = task && readWakeupPayload(task.payload)
+  if (!task || !deps.isActive()) return []
+  const payload = readWakeupPayload(task.payload)
   const issue = payload && (await getIssue(payload.issueId))
-  if (!task || !issue) return []
-  return releaseHeld(issue, [task], overrides.run ?? defaultReleaseDeps.run)
+  return issue ? releaseHeld(issue, [task], deps) : []
 }
 
 /**
@@ -634,13 +666,14 @@ export async function releaseHeldIssueWakeup(
 export async function releaseAllHeldIssueWakeups(
   overrides: Partial<ReleaseHeldWakeupsDeps> = {}
 ): Promise<string[]> {
-  const deps = { ...defaultReleaseDeps, ...overrides }
+  const deps = releaseSession(overrides)
   const released: string[] = []
   for (const task of await deps.listAllWakeups()) {
+    if (!deps.isActive()) break
     const payload = readWakeupPayload(task.payload)
     if (!payload || !isHoldingWakeup(task)) continue
     const issue = await getIssue(payload.issueId)
-    if (issue) released.push(...(await releaseHeld(issue, [task], deps.run)))
+    if (issue) released.push(...(await releaseHeld(issue, [task], deps)))
   }
   return released
 }

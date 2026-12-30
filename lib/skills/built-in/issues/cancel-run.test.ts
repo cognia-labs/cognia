@@ -128,6 +128,12 @@ describe("issue.cancel_run", () => {
     expect(await getIssue(issue.id)).toMatchObject({ status: "in_review" })
   })
 
+  it("reports a cancel requested when the engine offers no way to stop", async () => {
+    const { run: created } = await startedRun()
+    expect(await run({ runId: created.id })).toMatchObject({ status: "cancel-requested" })
+    expect((await getIssueRun(created.id))?.status).toBe("running")
+  })
+
   it("reports a cancel requested, not done, while the engine is still accepting the run", async () => {
     const issue = await createIssue({
       projectId: "w1",

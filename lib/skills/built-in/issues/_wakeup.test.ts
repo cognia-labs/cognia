@@ -36,12 +36,35 @@ it("returns the rule and its issue when both are in the session's workspace", as
   const issue = await issueIn("w1", "MERC")
   mockGetIssueWakeup.mockResolvedValue({
     id: "wk",
+    createdAt: new Date(0),
+    updatedAt: new Date(1),
     payload: { issueId: issue.id, instruction: "x" },
   })
   await expect(resolveWakeupInWorkspace("wk", { sessionId: "s" })).resolves.toMatchObject({
     task: { id: "wk" },
     issue: { id: issue.id },
+    expected: {
+      expectedCreatedAt: new Date(0).toISOString(),
+      expectedUpdatedAt: new Date(1).toISOString(),
+    },
+    confirmation: { confirmationTarget: expect.any(String) },
   })
+})
+
+it("does not reuse the reviewed rule after a replacement of the same id", async () => {
+  const issue = await issueIn("w1", "MERC")
+  const rule = {
+    id: "wk",
+    createdAt: new Date(0),
+    updatedAt: new Date(1),
+    payload: { issueId: issue.id, instruction: "x" },
+  }
+  mockGetIssueWakeup.mockResolvedValue(rule)
+  const { confirmation } = await resolveWakeupInWorkspace("wk", { sessionId: "s" })
+  mockGetIssueWakeup.mockResolvedValue({ ...rule, createdAt: new Date(2) })
+  await expect(resolveWakeupInWorkspace("wk", { sessionId: "s", ...confirmation })).rejects.toThrow(
+    /changed/i
+  )
 })
 
 it("refuses an unknown id and a rule from another workspace", async () => {

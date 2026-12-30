@@ -1,6 +1,13 @@
-const mockGetTask = jest.fn()
-jest.mock("./sync/runtime", () => ({ reconcileIssueSyncRegistrations: jest.fn(async () => {}) }))
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { reconcileIssueSyncRegistrations } from "./sync/runtime"
+
+const mockGetTask = jest.fn()
+jest.mock("./sync/runtime", () => ({
+  reconcileIssueSyncRegistrations: jest.fn(async () => ({
+    mirror: await mockResolveBindings(),
+    imported: await mockResolveSyncBindings(),
+  })),
+}))
 const mockCreateTask = jest.fn()
 const mockDeleteTask = jest.fn()
 const mockUpdateTask = jest.fn()
@@ -23,17 +30,9 @@ jest.mock("@/lib/scheduler/scheduler-db", () => ({
 }))
 
 const mockResolveBindings = jest.fn()
-jest.mock("./sync-runner", () => ({
-  resolveWorkspaceGithubBindings: (...args: Parameters<typeof mockResolveBindings>) =>
-    mockResolveBindings(...args),
-}))
 const mockResolveSyncBindings = jest.fn(async (): Promise<unknown[]> => [])
 const mockListProjects = jest.fn(async (): Promise<unknown[]> => [])
 jest.mock("@/lib/db/issue-projects", () => ({ listIssueProjects: () => mockListProjects() }))
-jest.mock("./sync/runner", () => ({
-  resolveWorkspaceSyncBindings: (...args: Parameters<typeof mockResolveSyncBindings>) =>
-    mockResolveSyncBindings(...args),
-}))
 
 import {
   GITHUB_ISSUE_SYNC_INTERVAL_MS,
@@ -47,6 +46,56 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockListProjects.mockResolvedValue([])
   mockGetTask.mockResolvedValue(null)
+  mockDeleteTask.mockResolvedValue(true)
+  mockUpdateTask.mockResolvedValue(github)
+})
+
+const github = {
+  id: GITHUB_ISSUE_SYNC_TASK_ID,
+  type: "github-issue-sync",
+  createdAt: new Date(1),
+  updatedAt: new Date(2),
+  definitionRevision: "github",
+}
+
+const target = {
+  expectedCreatedAt: github.createdAt.toISOString(),
+  expectedUpdatedAt: github.updatedAt.toISOString(),
+  expectedDefinitionRevision: github.definitionRevision,
+}
+
+it.each(["create", "delete"] as const)("T006 T033 stops a stale GitHub %s", async (kind) => {
+  mockResolveBindings.mockResolvedValue(kind === "create" ? oneBinding : [])
+  mockGetTask.mockImplementationOnce(async () => {
+    activateAccountDatabase("other-sync-owner")
+    clearAccountDatabaseSelection()
+    return kind === "create" ? null : github
+  })
+  await expect(syncGithubIssueSchedule()).rejects.toMatchObject({ code: "database_scope_changed" })
+  expect(mockDeleteTask).not.toHaveBeenCalled()
+  expect(mockCreateTask).not.toHaveBeenCalled()
+})
+
+it("T033 leaves a different task that occupies the issue sync ID untouched", async () => {
+  mockResolveBindings.mockResolvedValue([])
+  mockGetTask.mockResolvedValue({ ...github, type: "chat" })
+  await expect(syncGithubIssueSchedule()).rejects.toMatchObject({
+    code: "MAINTENANCE_IDENTITY_COLLISION",
+  })
+  expect(mockDeleteTask).not.toHaveBeenCalled()
+})
+
+it("T006 uses one binding snapshot and repairs only the reviewed definition", async () => {
+  mockResolveBindings.mockResolvedValue(oneBinding)
+  mockGetTask.mockResolvedValue({ ...github, notification: {} })
+  await expect(syncGithubIssueSchedule()).resolves.toEqual({ action: "kept", bindingCount: 1 })
+  expect(mockResolveBindings).toHaveBeenCalledTimes(1)
+  expect(mockResolveSyncBindings).toHaveBeenCalledTimes(1)
+  expect(mockUpdateTask).toHaveBeenCalledWith(
+    github.id,
+    { notification: expect.objectContaining({ dueReminder: false }) },
+    target
+  )
 })
 
 it("keeps plugin cadence before activation and does not double-count after registration", async () => {
@@ -67,7 +116,7 @@ it("keeps plugin cadence before activation and does not double-count after regis
   await expect(syncGithubIssueSchedule()).resolves.toEqual({ action: "created", bindingCount: 1 })
   expect(reconcileIssueSyncRegistrations).toHaveBeenCalledTimes(1)
   mockGetTask.mockResolvedValue({
-    id: GITHUB_ISSUE_SYNC_TASK_ID,
+    ...github,
     notification: { channels: ["none"], dueReminder: false },
   })
   mockResolveSyncBindings.mockResolvedValue([{ providerId: "plugin:acme/tracker" }])
@@ -136,7 +185,7 @@ it("defaults background sync to silence, including failures", async () => {
 it("keeps an existing row untouched rather than resetting a retuned cadence", async () => {
   mockResolveBindings.mockResolvedValue(oneBinding)
   mockGetTask.mockResolvedValue({
-    id: GITHUB_ISSUE_SYNC_TASK_ID,
+    ...github,
     runCount: 9,
     notification: { channels: ["none"], dueReminder: false },
   })
@@ -152,7 +201,7 @@ it("keeps an existing row untouched rather than resetting a retuned cadence", as
 it("deletes the row when the last binding goes away", async () => {
   mockResolveBindings.mockResolvedValue([])
   mockGetTask.mockResolvedValue({
-    id: GITHUB_ISSUE_SYNC_TASK_ID,
+    ...github,
     notification: { channels: ["none"], dueReminder: false },
   })
 
@@ -160,7 +209,7 @@ it("deletes the row when the last binding goes away", async () => {
     action: "deleted",
     bindingCount: 0,
   })
-  expect(mockDeleteTask).toHaveBeenCalledWith(GITHUB_ISSUE_SYNC_TASK_ID)
+  expect(mockDeleteTask).toHaveBeenCalledWith(GITHUB_ISSUE_SYNC_TASK_ID, target)
 })
 
 it("creates nothing on an install that never touches GitHub", async () => {
@@ -178,7 +227,7 @@ it("is idempotent across repeated calls", async () => {
   mockResolveBindings.mockResolvedValue(oneBinding)
   await syncGithubIssueSchedule()
   mockGetTask.mockResolvedValue({
-    id: GITHUB_ISSUE_SYNC_TASK_ID,
+    ...github,
     notification: { channels: ["none"], dueReminder: false },
   })
   await syncGithubIssueSchedule()

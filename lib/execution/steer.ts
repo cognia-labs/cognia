@@ -29,6 +29,7 @@
 
 import type { SendContent } from "@cognia/agent-config-types"
 import type { AutomatedTurnProducer } from "@cognia/agent-config-types/automated-turn"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { getExecutionRun, listChildExecutionRuns, listExecutionRuns } from "@/lib/db/execution-runs"
 import { steerTextOf } from "@/lib/chat/steer"
 import { isLiveRunStatus } from "./run-status"
@@ -197,40 +198,56 @@ export function __resetSteerForTesting(): void {
   heldSteerSettler = undefined
 }
 
+function steerAdmission(canDispatch?: () => Promise<boolean>) {
+  const { isActive } = captureDatabaseScope()
+  return async <T extends SteerOutcome | null>(
+    send: () => Promise<T> | T
+  ): Promise<T | SteerOutcome> => {
+    if (!isActive() || (canDispatch && (!(await canDispatch()) || !isActive())))
+      return { status: "degraded", reason: "not_admitted" }
+    return send()
+  }
+}
+
+type SteerAdmission = ReturnType<typeof steerAdmission>
+
 /** Send `request` into its target under the queue rule. Never throws for a refusal. */
-export async function steerRun(request: SteerRequest): Promise<SteerOutcome> {
-  if ("sessionId" in request.target) return steerSessionTurn(request.target.sessionId, request)
+export async function steerRun(
+  request: SteerRequest,
+  canDispatch?: () => Promise<boolean>
+): Promise<SteerOutcome> {
+  const admit = steerAdmission(canDispatch)
+  if ("sessionId" in request.target)
+    return steerSessionTurn(request.target.sessionId, request, admit)
   const run = await getExecutionRun(request.target.runId)
   if (!run) return { status: "run_not_found" }
-  return steerExecutionRun(run, request)
+  return dispatchSteer(run, request, admit)
 }
 
 /** Dispatch a run row to its kind's engine. */
-export async function steerExecutionRun(
+export function steerExecutionRun(run: ExecutionRun, request: SteerRequest): Promise<SteerOutcome> {
+  return dispatchSteer(run, request, steerAdmission())
+}
+
+async function dispatchSteer(
   run: ExecutionRun,
-  request: SteerRequest
+  request: SteerRequest,
+  admit: SteerAdmission
 ): Promise<SteerOutcome> {
-  const engine = runEngines.get(run.kind) ?? builtInEngine(run.kind)
-  if (!engine) return { status: "unsupported_for_kind", kind: run.kind }
+  const engine = runEngines.get(run.kind)
   try {
-    return await engine(run, request)
+    if (engine) return await admit(() => engine(run, request))
+    if (run.kind === "agent-turn") {
+      if (!run.sessionId) return { status: "degraded", reason: "no_active_run" }
+      return await steerSessionTurn(run.sessionId, request, admit)
+    }
+    if (run.kind === "delegation") return await steerDelegation(run, request, admit)
+    return { status: "unsupported_for_kind", kind: run.kind }
   } catch {
     // An engine's own refusal reached here as a throw: the input was not
     // taken, and the caller keeps it.
     return { status: "degraded", reason: "provider_unsupported" }
   }
-}
-
-function builtInEngine(kind: ExecutionRunKind): RunSteerEngine | undefined {
-  if (kind === "agent-turn") return steerAgentTurn
-  if (kind === "delegation") return steerDelegation
-  return undefined
-}
-
-/** An `agent-turn` row: its conversation's live turn. */
-const steerAgentTurn: RunSteerEngine = async (run, request) => {
-  if (!run.sessionId) return { status: "degraded", reason: "no_active_run" }
-  return steerSessionTurn(run.sessionId, request)
 }
 
 /**
@@ -241,7 +258,11 @@ const steerAgentTurn: RunSteerEngine = async (run, request) => {
  * input means for it. A child that cannot be steered does not stop the ones
  * that can.
  */
-const steerDelegation: RunSteerEngine = async (run, request) => {
+async function steerDelegation(
+  run: ExecutionRun,
+  request: SteerRequest,
+  admit: SteerAdmission
+): Promise<SteerOutcome> {
   const children = (await listChildExecutionRuns(run.id)).filter((child) =>
     isLiveRunStatus(child.status)
   )
@@ -255,10 +276,14 @@ const steerDelegation: RunSteerEngine = async (run, request) => {
   let totalTargets = 0
   let lastReason: SteerDegradedReason = "no_active_run"
   for (const child of children) {
-    const outcome = await steerExecutionRun(child, {
-      ...request,
-      target: { runId: child.id },
-    })
+    const outcome = await dispatchSteer(
+      child,
+      {
+        ...request,
+        target: { runId: child.id },
+      },
+      admit
+    )
     if (outcome.status === "delivered") {
       delivered = true
       receiptIds.push(...outcome.receiptIds)
@@ -333,60 +358,71 @@ export async function liveSessionSquadRun(sessionId: string): Promise<ExecutionR
   )
 }
 
-async function steerSessionTurn(sessionId: string, request: SteerRequest): Promise<SteerOutcome> {
+async function steerSessionTurn(
+  sessionId: string,
+  request: SteerRequest,
+  admit: SteerAdmission
+): Promise<SteerOutcome> {
   for (const lane of remoteLanes) {
-    const outcome = await lane.steer(sessionId, request).catch(() => null)
+    const outcome = await admit(() => lane.steer(sessionId, request).catch(() => null))
     if (outcome) return outcome
   }
   const squad = await liveSessionSquadRun(sessionId).catch(() => undefined)
-  if (squad) return steerExecutionRun(squad, { ...request, target: { runId: squad.id } })
-  if (request.origin === "derived") {
-    const busy = sessionLane?.busy(sessionId)
-    // A context whose chat runtime does not know the conversation (a host
-    // with no chat runtime) cannot hold the input: it goes to the sidecar,
-    // which refuses when no turn runs.
-    if (busy !== undefined && sessionLane) {
-      const disposition = steerDisposition({ origin: "derived", sessionBusy: busy })
-      if (disposition === "idle") return { status: "degraded", reason: "no_active_run" }
-      if (!request.derived) return { status: "degraded", reason: "not_admitted" }
-      const text = steerTextOf(request.content)
-      if (!text) return { status: "degraded", reason: "not_admitted" }
-      const entryId = sessionLane.queueDerived(sessionId, {
-        text,
-        source: request.derived.source,
-        producer: request.derived.producer,
-        ...(request.derived.dedupeKey ? { dedupeKey: request.derived.dedupeKey } : {}),
-      })
-      return { status: "queued", receiptIds: [], entryId }
-    }
+  if (squad) return dispatchSteer(squad, { ...request, target: { runId: squad.id } }, admit)
+  if (request.origin === "derived" && sessionLane) {
+    const queued = await admit(() => {
+      const busy = sessionLane?.busy(sessionId)
+      // A context whose chat runtime does not know the conversation (a host
+      // with no chat runtime) cannot hold the input: it goes to the sidecar,
+      // which refuses when no turn runs.
+      if (busy !== undefined && sessionLane) {
+        const disposition = steerDisposition({ origin: "derived", sessionBusy: busy })
+        if (disposition === "idle") return { status: "degraded", reason: "no_active_run" }
+        if (!request.derived) return { status: "degraded", reason: "not_admitted" }
+        const text = steerTextOf(request.content)
+        if (!text) return { status: "degraded", reason: "not_admitted" }
+        const entryId = sessionLane.queueDerived(sessionId, {
+          text,
+          source: request.derived.source,
+          producer: request.derived.producer,
+          ...(request.derived.dedupeKey ? { dedupeKey: request.derived.dedupeKey } : {}),
+        })
+        return { status: "queued", receiptIds: [], entryId }
+      }
+      return null
+    })
+    if (queued) return queued
   }
-  return steerSidecarSession(sessionId, request)
+  return steerSidecarSession(sessionId, request, admit)
 }
 
 /** The sidecar's streaming input for a running query (`routeSteer`). */
 async function steerSidecarSession(
   sessionId: string,
-  request: SteerRequest
+  request: SteerRequest,
+  admit: SteerAdmission
 ): Promise<SteerOutcome> {
   const { steerSession } = await import("@/lib/ai/agent/execution/sidecar-client")
-  try {
-    // `steerSession` runs its own renderer-side PII gate and throws rather
-    // than sending — the gate is relied on, not re-implemented, and its
-    // refusal is reported as the reason it actually was.
-    await steerSession(sessionId, request.content, request.sourceMessageId, {
-      ...(request.priority ? { priority: request.priority } : {}),
-      ...(request.commandId ? { commandId: request.commandId } : {}),
-      // Only a person's input may join a turn under its human provenance.
-      ...(request.origin === "derived" ? { derived: true } : {}),
-    })
-    return { status: "delivered", receiptIds: [] }
-  } catch (error) {
-    return {
-      status: "degraded",
-      reason:
-        error instanceof Error && /PII/i.test(error.message)
-          ? "pii_blocked"
-          : "provider_unsupported",
+  return admit(async () => {
+    try {
+      // `steerSession` runs its own renderer-side PII gate and throws rather
+      // than sending — the gate is relied on, not re-implemented, and its
+      // refusal is reported as the reason it actually was.
+      await steerSession(sessionId, request.content, request.sourceMessageId, {
+        ...(request.priority ? { priority: request.priority } : {}),
+        ...(request.commandId ? { commandId: request.commandId } : {}),
+        // Only a person's input may join a turn under its human provenance.
+        ...(request.origin === "derived" ? { derived: true } : {}),
+      })
+      return { status: "delivered", receiptIds: [] }
+    } catch (error) {
+      return {
+        status: "degraded",
+        reason:
+          error instanceof Error && /PII/i.test(error.message)
+            ? "pii_blocked"
+            : "provider_unsupported",
+      }
     }
-  }
+  })
 }

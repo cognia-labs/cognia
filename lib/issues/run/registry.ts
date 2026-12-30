@@ -41,7 +41,7 @@ import {
   listIssues,
 } from "@/lib/db/issues"
 import { listIssueEvents } from "@/lib/db/issue-events"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { wakeupTrailActor } from "@/lib/issues/wakeups/actor"
 import { openBlockers } from "@/lib/issues/planning-hints"
 import { linkRunPullRequests, type LinkRunPullRequestsDeps } from "@/lib/issues/pull-requests"
@@ -54,6 +54,7 @@ import {
   getIssueRun,
   hasActiveIssueRun,
   isUnboundIssueRun,
+  issueRunStopKey,
   IssueRunActiveError,
   IssueRunRequestKeyError,
   ISSUE_RUN_DISPATCH_STALE_MS,
@@ -109,6 +110,7 @@ export class IssueRunRegistry {
    * counting. A reload starts every streak over, which only delays giving up.
    */
   private readonly pollFailures = new Map<string, IssueRunPollFailureStreak>()
+  private pollingEpoch?: number
 
   /** Count one more failed poll for `runId` and return the streak. */
   notePollFailure(runId: string, now: number): IssueRunPollFailureStreak {
@@ -124,7 +126,11 @@ export class IssueRunRegistry {
   }
 
   /** Forget streaks of runs that are no longer active. */
-  retainPollFailures(activeRunIds: ReadonlySet<string>): void {
+  retainPollFailures(activeRunIds: ReadonlySet<string>, epoch: number): void {
+    if (this.pollingEpoch !== epoch) {
+      this.pollFailures.clear()
+      this.pollingEpoch = epoch
+    }
     for (const runId of this.pollFailures.keys()) {
       if (!activeRunIds.has(runId)) this.pollFailures.delete(runId)
     }
@@ -184,6 +190,51 @@ export class IssueRunRegistry {
   }
 }
 
+// Only the engine routing IDs may wait for a locked account. The claim on disk
+// retains the lock even if this process exits before the account is available.
+const LATE_DISPATCH_LIMIT = 256
+const LATE_DISPATCH_TTL_MS = 24 * 60 * 60_000
+const lateDispatches = new Map<
+  string,
+  {
+    databaseName: string
+    runId: string
+    dispatch: IssueRunDispatch
+    expiry: ReturnType<typeof setTimeout>
+  }
+>()
+
+function forgetLateDispatch(id: string) {
+  const receipt = lateDispatches.get(id)
+  if (receipt) clearTimeout(receipt.expiry)
+  lateDispatches.delete(id)
+}
+
+function rememberLateDispatch(databaseName: string, claim: IssueRun, dispatch: IssueRunDispatch) {
+  const id = claim.pendingDispatchId
+  if (!id) return
+  const oldest = lateDispatches.keys().next()
+  if (lateDispatches.size >= LATE_DISPATCH_LIMIT && !oldest.done) forgetLateDispatch(oldest.value)
+  const { taskId, squadRunId } = dispatch.targetRef ?? {}
+  const routing =
+    claim.kind === "agent-team"
+      ? {
+          ...(taskId && { taskId }),
+          ...(squadRunId && { squadRunId }),
+        }
+      : undefined
+  lateDispatches.set(id, {
+    databaseName,
+    runId: claim.id,
+    dispatch: {
+      status: dispatch.status,
+      targetId: dispatch.targetId,
+      ...(routing && { targetRef: routing }),
+    },
+    expiry: setTimeout(() => forgetLateDispatch(id), LATE_DISPATCH_TTL_MS),
+  })
+}
+
 let singleton: IssueRunRegistry | null = null
 
 export function getIssueRunRegistry(): IssueRunRegistry {
@@ -193,6 +244,7 @@ export function getIssueRunRegistry(): IssueRunRegistry {
 
 /** Test-only. */
 export function resetIssueRunRegistry(): void {
+  for (const id of lateDispatches.keys()) forgetLateDispatch(id)
   singleton = null
 }
 
@@ -347,7 +399,8 @@ export class IssueRunInputChangedError extends Error {
 async function runTreeVerdict(
   adapter: IssueRunAdapter,
   target: IssueRunTarget,
-  input: Pick<StartIssueRunInput, "parentRunId" | "workspace">
+  input: Pick<StartIssueRunInput, "parentRunId" | "workspace">,
+  scope: DatabaseScopeSnapshot
 ): Promise<IssueRunVerdict> {
   const parentRunId = input.parentRunId?.trim()
   if (
@@ -364,12 +417,14 @@ async function runTreeVerdict(
       import("@/lib/db/execution-runs"),
       import("@cognia/plugin-contract/types/execution/run"),
     ])
+    scope.assertActive()
     const parent = await getExecutionRun(parentRunId)
     if (!parent || isTerminalRunStatus(parent.status)) {
       return { ok: false, reason: "parent-run-unavailable", detail: parentRunId }
     }
   }
   if ((!parentRunId && !input.workspace) || !adapter.checkRunTree) return { ok: true }
+  scope.assertActive()
   return adapter.checkRunTree(target, {
     ...(parentRunId ? { parentRunId } : {}),
     ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
@@ -389,21 +444,28 @@ async function runTreeVerdict(
  */
 export async function startIssueRun(
   input: StartIssueRunInput,
-  registry: IssueRunRegistry = getIssueRunRegistry()
+  registry: IssueRunRegistry = getIssueRunRegistry(),
+  canDispatch?: () => Promise<boolean>
 ): Promise<IssueRun> {
+  const scope = captureDatabaseScope()
   const adapter = registry.get(input.adapterId)
   if (!adapter) throw new IssueRunRefusedError("adapter-missing", input.adapterId)
 
   const target = await loadIssueRunTarget(input.issueId, input.credentialContext)
   if (!target) throw new Error(`Issue not found: ${input.issueId}`)
 
+  scope.assertActive()
   const blanket = await trackerVerdict(target, input.origin)
   if (!blanket.ok) throw new IssueRunRefusedError(blanket.reason, blanket.detail)
+  scope.assertActive()
   const verdict = await adapter.canRun(target)
   if (!verdict.ok) throw new IssueRunRefusedError(verdict.reason, verdict.detail)
-  const tree = await runTreeVerdict(adapter, target, input)
+  const tree = await runTreeVerdict(adapter, target, input, scope)
+  scope.assertActive()
   if (!tree.ok) throw new IssueRunRefusedError(tree.reason, tree.detail)
   const parentRunId = input.parentRunId?.trim()
+  if (canDispatch && !(await canDispatch())) throw new IssueRunInputChangedError(input.issueId)
+  scope.assertActive()
 
   // Re-check tracker policy (project pause/close, triage, finished, blockers)
   // atomically with the claim so a pause or edit that landed while the engine
@@ -444,7 +506,9 @@ export async function startIssueRun(
         if (!freshVerdict.ok) {
           throw new IssueRunRefusedError(freshVerdict.reason, freshVerdict.detail)
         }
+        scope.assertActive()
         const row = await claimIssueRun({
+          pendingDispatchId: crypto.randomUUID(),
           issueId: freshIssue.id,
           projectId: freshIssue.projectId,
           adapterId: adapter.id,
@@ -454,6 +518,7 @@ export async function startIssueRun(
           ...(parentRunId ? { parentRunId } : {}),
           ...(input.requestKey ? { requestKey: input.requestKey } : {}),
         })
+        scope.assertActive()
         return { claim: row, target: freshTarget }
       }
     )
@@ -466,6 +531,9 @@ export async function startIssueRun(
 
   let dispatch: IssueRunDispatch
   try {
+    scope.assertActive()
+    if (canDispatch && !(await canDispatch())) throw new IssueRunInputChangedError(input.issueId)
+    scope.assertActive()
     dispatch = await adapter.start(claimedTarget, {
       runId: claim.id,
       by: input.by,
@@ -478,6 +546,9 @@ export async function startIssueRun(
       ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
     })
   } catch (error) {
+    // The issue never left its column (it moves only once the engine
+    // accepted), so settling the claim is the whole cleanup.
+    scope.assertActive()
     if (error instanceof IssueRunStopUnconfirmedError) {
       // The engine may still start what it created. Keep the claim, name its
       // item, and let reconcile retry the stop before the lock is released.
@@ -493,32 +564,44 @@ export async function startIssueRun(
       })
       throw error
     }
-    // The issue never left its column (it moves only once the engine
-    // accepted), so settling the claim is the whole cleanup.
     await settleIssueRun(claim.id, { status: "failed", error: dispatchErrorText(error) })
     throw error
   }
 
-  const accepted = await acceptIssueRunDispatch(
-    claim.id,
-    dispatch,
-    input.wakeup ? wakeupTrailActor(input.wakeup.taskId) : input.by,
-    input.origin
-  )
+  let accepted: AcceptDispatchOutcome
+  try {
+    scope.assertActive()
+    const withdrawn = canDispatch && !(await canDispatch())
+    scope.assertActive()
+    accepted = await acceptIssueRunDispatch(
+      claim,
+      dispatch,
+      withdrawn
+        ? null
+        : {
+            by: input.wakeup ? wakeupTrailActor(input.wakeup.taskId) : input.by,
+            origin: input.origin,
+          }
+    )
+  } catch (error) {
+    rememberLateDispatch(scope.databaseName, claim, dispatch)
+    throw error
+  }
+  scope.assertActive()
   if (accepted.outcome === "bound") return accepted.run
   if (accepted.outcome === "stop") {
     // The claim still holds the lock: it is released only once the engine
     // confirms the stop, so a retry cannot overlap work that kept running.
-    const stopped = await stopAcceptedRun(accepted.run, adapter, accepted.stop)
+    const stopped = await retryRequestedStop(accepted.run, adapter, accepted.stop, Date.now())
+    scope.assertActive()
     if (accepted.refusal) {
       throw new IssueRunRefusedError(accepted.refusal.reason, accepted.refusal.detail)
     }
-    return stopped
+    return stopped ?? (await getIssueRun(claim.id)) ?? accepted.run
   }
-  // The claim was settled while the engine accepted (a person force-released
-  // it, or reconcile gave up on a dispatch that answered too late), or its
-  // row is gone. The engine item has no tracker left: stop it.
+  // A human took over or the row disappeared while the engine accepted.
   const settled = await getIssueRun(claim.id)
+  scope.assertActive()
   if (adapter.cancel) {
     await adapter.cancel({
       ...(settled ?? claim),
@@ -528,37 +611,6 @@ export async function startIssueRun(
   }
   if (!settled) throw new Error(`Issue run ${claim.id} vanished during dispatch`)
   return settled
-}
-
-/**
- * Stop an engine item a refused dispatch got back, then settle its claim. If
- * the engine does not confirm the stop, the claim stays active with the stop
- * recorded (`stopUnconfirmed.stopRequested`): the lock holds, every reconcile
- * pass retries the stop, and a person can take over.
- */
-async function stopAcceptedRun(
-  run: IssueRun,
-  adapter: IssueRunAdapter,
-  stop: IssueRunStopRequest,
-  now = Date.now()
-): Promise<IssueRun> {
-  if (adapter.cancel) {
-    try {
-      await adapter.cancel(run)
-    } catch (error) {
-      const reason = `${stop.reason ?? "run stopped"}; stopping the engine failed: ${errorText(error)}`
-      return (
-        (await markIssueRunStopUnconfirmed(
-          run.id,
-          { at: now, reason, stopRequested: stop },
-          now
-        )) ??
-        (await getIssueRun(run.id)) ??
-        run
-      )
-    }
-  }
-  return (await settleRequestedStop(run.id, stop, now)) ?? (await getIssueRun(run.id)) ?? run
 }
 
 /**
@@ -572,7 +624,7 @@ function settleRequestedStop(
   now: number,
   extra: Pick<
     Extract<SettleIssueRunInput, { status: "cancelled" }>,
-    "by" | "takeover" | "requireStopUnconfirmed"
+    "by" | "takeover" | "expectedStopKey"
   > = {}
 ): Promise<IssueRun | undefined> {
   const settlement: SettleIssueRunInput = {
@@ -685,16 +737,17 @@ type AcceptDispatchOutcome =
  * open blocker, moved it into triage, or paused/closed the project while the
  * engine was accepting. Running on would leave an engine working on finished,
  * blocked, or paused work, so the claim is bound to the engine item without
- * moving the issue and the caller stops that item (`stopAcceptedRun`). The
+ * moving the issue and the caller requests a stop (`retryRequestedStop`). The
  * claim is not settled here: it holds the run lock until the stop is
  * confirmed.
  */
 async function acceptIssueRunDispatch(
-  runId: string,
+  selected: IssueRun,
   dispatch: IssueRunDispatch,
-  by: IssueActor,
-  origin: IssueRunOrigin
+  admission: { by: IssueActor; origin: IssueRunOrigin } | null
 ): Promise<AcceptDispatchOutcome> {
+  const runId = selected.id
+  const scope = captureDatabaseScope()
   const db = getDb()
   return db.transaction(
     "rw",
@@ -704,13 +757,20 @@ async function acceptIssueRunDispatch(
     db.issueEvents,
     async (): Promise<AcceptDispatchOutcome> => {
       const claim = await db.issueRuns.get(runId)
-      if (!claim || !isActiveIssueRunStatus(claim.status)) return { outcome: "gone" }
+      if (
+        !claim ||
+        !isActiveIssueRunStatus(claim.status) ||
+        !isUnboundIssueRun(claim) ||
+        claim.pendingDispatchId !== selected.pendingDispatchId
+      )
+        return { outcome: "gone" }
       const issue = await db.issues.get(claim.issueId)
       const requested = claim.stopUnconfirmed?.stopRequested
       const hold = async (
         stop: Omit<IssueRunStopRequest, "dispatchRefused">,
         refusal?: { reason: DispatchRefusalReason; detail?: string }
       ): Promise<AcceptDispatchOutcome> => {
+        scope.assertActive()
         if (!(await bindIssueRunDispatch(runId, dispatch, issue?.status))) {
           return { outcome: "gone" }
         }
@@ -718,11 +778,13 @@ async function acceptIssueRunDispatch(
         // is still stopping, or after a crash, must not take this for an
         // admitted run and settle it by the engine's outcome.
         const refusedStop: IssueRunStopRequest = { ...stop, dispatchRefused: true }
+        scope.assertActive()
         const held = await markIssueRunStopUnconfirmed(runId, {
           at: Date.now(),
           reason: stop.reason ?? "run stopped",
           stopRequested: refusedStop,
         })
+        scope.assertActive()
         if (!held) return { outcome: "gone" }
         return {
           outcome: "stop",
@@ -734,6 +796,8 @@ async function acceptIssueRunDispatch(
       // A person cancelled the claim while the engine was accepting it
       // (`cancelIssueRun`): stop what the engine accepted, issue unmoved.
       if (requested) return hold(requested)
+      if (!admission) return hold({ reason: "Dispatch ownership changed before acceptance" })
+      const { by, origin } = admission
       if (!issue || issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
         return hold({ reason: ISSUE_FINISHED_DURING_DISPATCH })
       }
@@ -767,9 +831,12 @@ async function acceptIssueRunDispatch(
           )
         }
       }
+      scope.assertActive()
       const bound = await bindIssueRunDispatch(runId, dispatch, issue.status)
       if (!bound) return { outcome: "gone" }
+      scope.assertActive()
       await applyRuntimeIssueStatus(claim.issueId, "in_progress", by)
+      scope.assertActive()
       return { outcome: "bound", run: bound }
     }
   )
@@ -810,17 +877,22 @@ export async function settleIssueRunAndIssue(
   settlement: SettleIssueRunInput,
   now = Date.now()
 ): Promise<IssueRun | undefined> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   return db.transaction("rw", db.issueRuns, db.issues, db.issueEvents, async () => {
+    scope.assertActive()
     const settled = await settleIssueRun(runId, settlement, now)
     if (!settled) return undefined
+    scope.assertActive()
     const actor = runtimeActorFor(settled)
     await linkRunPullRequests(settled.issueId, settled.artifacts, actor, LINK_PULL_REQUEST_DEPS)
+    scope.assertActive()
     if ("mode" in settlement || settled.status === "cancelled") {
       await handBackRuntimeIssueStatus(settled.issueId, runStatusBefore(settled), actor)
     } else {
       await applyRuntimeIssueStatus(settled.issueId, "in_review", actor)
     }
+    scope.assertActive()
     return settled
   })
 }
@@ -829,9 +901,8 @@ export interface ReconcileIssueRunsResult {
   polled: number
   settled: string[]
   /**
-   * Runs whose adapter threw during `poll`. Left active for the next pass
-   * until the streak runs out (`ISSUE_RUN_POLL_FAILURE_LIMIT`), then settled
-   * failed — those also appear in `settled`.
+   * Runs whose adapter was unavailable or threw during `poll`. They stay
+   * active until the engine confirms a terminal state or a person takes over.
    */
   errored: Array<{ runId: string; error: unknown }>
 }
@@ -884,74 +955,73 @@ async function settleUnobservableRun(
 ): Promise<IssueRun | undefined> {
   const failedPolls = Math.max(streak.count, run.stopUnconfirmed?.failedPolls ?? 0)
   let detail = `engine status unavailable after ${failedPolls} failed polls: ${errorText(error)}`
-  if (adapter.cancel) {
-    try {
-      await adapter.cancel(run)
-    } catch (cancelError) {
-      detail += `; stopping the engine also failed: ${errorText(cancelError)}`
-      await markIssueRunStopUnconfirmed(run.id, { at: now, reason: detail, failedPolls }, now)
-      return undefined
-    }
+  const scope = captureDatabaseScope()
+  if (!adapter.cancel) {
+    await markIssueRunStopUnconfirmed(run.id, { at: now, reason: detail, failedPolls }, now)
+    return undefined
   }
+  try {
+    await adapter.cancel(run)
+  } catch (cancelError) {
+    if (!scope.isActive()) return undefined
+    detail += `; stopping the engine also failed: ${errorText(cancelError)}`
+    await markIssueRunStopUnconfirmed(run.id, { at: now, reason: detail, failedPolls }, now)
+    return undefined
+  }
+  if (!scope.isActive()) return undefined
   return settleIssueRunAndIssue(run.id, { status: "failed", error: detail }, now)
 }
 
-/**
- * Poll every bound active run through its adapter and settle the terminal
- * ones. A run whose adapter is no longer registered is settled as failed — an
- * engine we cannot ask cannot keep owning an `in_progress` column forever.
- * Nor can one that keeps failing to answer: a poll that throws is retried on
- * the next pass, and once the failures have run for
- * `ISSUE_RUN_POLL_FAILURE_WINDOW_MS` (at least `ISSUE_RUN_POLL_FAILURE_LIMIT`
- * of them in a row) the engine is stopped and the run settled failed.
- *
- * A claim not yet bound to an engine item is a dispatch in flight and is not
- * polled (its adapter would look up an empty id). Once it is older than
- * `ISSUE_RUN_DISPATCH_STALE_MS` the dispatch was interrupted — the window
- * closed between claim and acceptance — and the claim is settled as failed;
- * its issue never left its column, so nothing else moves.
- */
+/** A late receipt is admitted only for stopping, never as a fresh start. */
+async function recoverDispatch(run: IssueRun, registry: IssueRunRegistry, now: number) {
+  const scope = captureDatabaseScope()
+  const id = run.pendingDispatchId
+  const receipt = id && lateDispatches.get(id)
+  if (id && receipt && receipt.databaseName === scope.databaseName && receipt.runId === run.id) {
+    const accepted = await acceptIssueRunDispatch(run, receipt.dispatch, null)
+    forgetLateDispatch(id)
+    if (!scope.isActive() || accepted.outcome !== "stop") return false
+    const adapter = registry.get(run.adapterId)
+    if (!adapter) return false
+    return !!(await retryRequestedStop(accepted.run, adapter, accepted.stop, now))
+  }
+  if (!run.stopUnconfirmed && now - run.startedAt > ISSUE_RUN_DISPATCH_STALE_MS) {
+    await markIssueRunStopUnconfirmed(
+      run.id,
+      {
+        at: now,
+        reason: "Engine acceptance is unknown. Check the engine before taking over this run.",
+        stopRequested: { dispatchRefused: true },
+        requireUnbound: true,
+      },
+      now
+    )
+  }
+  return false
+}
+
+/** Unconfirmed work retains its issue lock until a stop, terminal poll, or human takeover. */
 export async function reconcileIssueRuns(
   registry: IssueRunRegistry = getIssueRunRegistry(),
   now = Date.now()
 ): Promise<ReconcileIssueRunsResult> {
+  const scope = captureDatabaseScope()
   const active = await listIssueRuns({ activeOnly: true })
-  registry.retainPollFailures(new Set(active.map((run) => run.id)))
   const result: ReconcileIssueRunsResult = { polled: 0, settled: [], errored: [] }
+  if (!scope.isActive()) return result
+  registry.retainPollFailures(new Set(active.map((run) => run.id)), scope.databaseEpoch)
   for (const run of active) {
+    if (!scope.isActive()) break
     if (isUnboundIssueRun(run)) {
-      if (now - run.startedAt > ISSUE_RUN_DISPATCH_STALE_MS) {
-        // A person's cancel stays a cancel; the issue never moved either way.
-        const requested = run.stopUnconfirmed?.stopRequested
-        await (requested
-          ? settleRequestedStop(run.id, requested, now)
-          : settleIssueRun(
-              run.id,
-              { status: "failed", error: "dispatch interrupted before the engine accepted it" },
-              now
-            ))
-        result.settled.push(run.id)
-      }
+      if (await recoverDispatch(run, registry, now)) result.settled.push(run.id)
       continue
     }
     result.polled += 1
     const adapter = registry.get(run.adapterId)
     if (!adapter) {
-      // Never strip a persisted unconfirmed-stop lock before its adapter
-      // registers (e.g. early reconcile during reload, R1-H5).
-      if (run.stopUnconfirmed) {
-        result.errored.push({
-          runId: run.id,
-          error: new Error(`run adapter "${run.adapterId}" is not registered`),
-        })
-        continue
-      }
-      await settleIssueRunAndIssue(
-        run.id,
-        { status: "failed", error: `run adapter "${run.adapterId}" is not registered` },
-        now
-      )
-      result.settled.push(run.id)
+      const reason = `run adapter "${run.adapterId}" is not registered`
+      result.errored.push({ runId: run.id, error: new Error(reason) })
+      if (!run.stopUnconfirmed) await markIssueRunStopUnconfirmed(run.id, { at: now, reason }, now)
       continue
     }
     const stopRequested = run.stopUnconfirmed?.stopRequested
@@ -964,10 +1034,12 @@ export async function reconcileIssueRuns(
       result.settled.push(run.id)
       continue
     }
+    if (!scope.isActive()) break
     let outcome: IssueRunPollResult
     try {
       outcome = await adapter.poll(run)
     } catch (error) {
+      if (!scope.isActive()) break
       result.errored.push({ runId: run.id, error })
       const streak = registry.notePollFailure(run.id, now)
       // A requested stop has its own retry above; it is not a give-up.
@@ -982,16 +1054,19 @@ export async function reconcileIssueRuns(
       }
       continue
     }
+    if (!scope.isActive()) break
     registry.clearPollFailure(run.id)
     // An engine answering again ends a give-up; a requested stop stays until
     // the engine confirms it (or finishes on its own, settled below).
     if (run.stopUnconfirmed && !stopRequested) {
       await clearIssueRunStopUnconfirmed(run.id, now)
+      if (!scope.isActive()) break
     }
     if (!outcome) continue
     try {
       if (outcome.executionRunId && outcome.executionRunId !== run.executionRunId) {
         await recordIssueRunExecution(run.id, outcome.executionRunId, now)
+        if (!scope.isActive()) break
       }
       if (outcome.status === "running") {
         if (run.status === "queued") await markIssueRunRunning(run.id, now)
@@ -1024,15 +1099,17 @@ async function retryRequestedStop(
   stop: IssueRunStopRequest,
   now: number
 ): Promise<IssueRun | undefined> {
-  if (adapter.cancel) {
-    try {
-      await adapter.cancel(run)
-    } catch (error) {
-      const reason = `${stop.reason ?? "stop requested"}; stopping the engine failed: ${errorText(error)}`
-      await markIssueRunStopUnconfirmed(run.id, { at: now, reason, stopRequested: stop }, now)
-      return undefined
-    }
+  if (!adapter.cancel) return undefined
+  const scope = captureDatabaseScope()
+  try {
+    await adapter.cancel(run)
+  } catch (error) {
+    if (!scope.isActive()) return undefined
+    const reason = `${stop.reason ?? "stop requested"}; stopping the engine failed: ${errorText(error)}`
+    await markIssueRunStopUnconfirmed(run.id, { at: now, reason, stopRequested: stop }, now)
+    return undefined
   }
+  if (!scope.isActive()) return undefined
   return settleStoppedRun(run, adapter, stop, now)
 }
 
@@ -1047,8 +1124,10 @@ async function settleStoppedRun(
   now: number
 ): Promise<IssueRun | undefined> {
   if (stop.dispatchRefused) return settleRequestedStop(run.id, stop, now)
+  const scope = captureDatabaseScope()
   // The stop is confirmed. A poll that fails has nothing to say against it.
   const outcome = await adapter.poll(run).catch(() => null)
+  if (!scope.isActive()) return undefined
   if (outcome?.status !== "succeeded") return settleRequestedStop(run.id, stop, now)
   const { executionRunId: _executionRunId, ...settlement } = outcome
   return settleIssueRunAndIssue(run.id, settlement, now)
@@ -1062,8 +1141,7 @@ async function settleStoppedRun(
  * It stays active with the stop recorded (`stopUnconfirmed.stopRequested`,
  * reason `CANCEL_AWAITING_ENGINE`): `startIssueRun` binds what the engine
  * accepts without moving the issue, stops it, and settles the claim once the
- * stop is confirmed. A dispatch that never answers is settled by reconcile
- * after `ISSUE_RUN_DISPATCH_STALE_MS`.
+ * stop is confirmed. A dispatch without a known target stays locked for recovery.
  *
  * When the engine does not confirm the cancel, the run stays active with the
  * stop recorded and the error is rethrown: reconcile retries the stop on every
@@ -1080,7 +1158,9 @@ export async function cancelIssueRun(
   registry: IssueRunRegistry = getIssueRunRegistry(),
   now = Date.now()
 ): Promise<IssueRun | undefined> {
+  const scope = captureDatabaseScope()
   const run = await getIssueRun(runId)
+  scope.assertActive()
   if (!run || !isActiveIssueRunStatus(run.status)) return undefined
   // A stop already requested (a refused dispatch) keeps its own settlement.
   const stop: IssueRunStopRequest = run.stopUnconfirmed?.stopRequested ?? {}
@@ -1101,29 +1181,45 @@ export async function cancelIssueRun(
     )
     if (held) return held
     // The engine answered in between: cancel the run it is bound to.
+    scope.assertActive()
     return cancelIssueRun(runId, registry, now)
   }
   const adapter = registry.get(run.adapterId)
-  if (adapter?.cancel) {
-    try {
-      await adapter.cancel(run)
-    } catch (error) {
-      await markIssueRunStopUnconfirmed(
-        run.id,
-        {
-          at: now,
-          reason: `stopping the engine failed: ${errorText(error)}`,
-          stopRequested: stop,
-        },
-        now
-      )
-      throw error
-    }
+  if (!adapter?.cancel) {
+    return markIssueRunStopUnconfirmed(
+      run.id,
+      {
+        at: now,
+        reason: "Engine stop unavailable. Waiting for a terminal status.",
+        stopRequested: stop,
+      },
+      now
+    )
   }
-  return adapter ? settleStoppedRun(run, adapter, stop, now) : settleRequestedStop(runId, stop, now)
+  try {
+    await adapter.cancel(run)
+  } catch (error) {
+    scope.assertActive()
+    await markIssueRunStopUnconfirmed(
+      run.id,
+      {
+        at: now,
+        reason: `stopping the engine failed: ${errorText(error)}`,
+        stopRequested: stop,
+      },
+      now
+    )
+    throw error
+  }
+  scope.assertActive()
+  return settleStoppedRun(run, adapter, stop, now)
 }
 
+/** Names the unconfirmed stop a caller saw, for `expectedStopKey` below. */
+export { issueRunStopKey }
+
 export interface TakeOverUnconfirmedIssueRunInput {
+  expectedStopKey?: string
   by: IssueActor
   reason: string
   now?: number
@@ -1146,7 +1242,9 @@ export async function takeOverUnconfirmedIssueRun(
   if (!reason) {
     throw new Error("A reason is required to take over an unconfirmed run")
   }
+  const scope = captureDatabaseScope()
   const run = await getIssueRun(runId)
+  scope.assertActive()
   if (!run || !isActiveIssueRunStatus(run.status)) return undefined
   if (!run.stopUnconfirmed) {
     throw new Error("Run stop has not failed; cancel the run normally instead")
@@ -1159,9 +1257,11 @@ export async function takeOverUnconfirmedIssueRun(
     {
       by: input.by,
       takeover: { by: input.by, reason, at: now },
-      requireStopUnconfirmed: true,
+      expectedStopKey: input.expectedStopKey ?? issueRunStopKey(run),
     }
   )
+  scope.assertActive()
+  if (settled && run.pendingDispatchId) forgetLateDispatch(run.pendingDispatchId)
   if (!settled) {
     const latest = await getIssueRun(runId)
     if (latest && isActiveIssueRunStatus(latest.status) && !latest.stopUnconfirmed) {
@@ -1218,6 +1318,7 @@ export async function canSteerIssueRun(
 
 export interface SteerIssueRunDeps {
   registry?: IssueRunRegistry
+  canDispatch?: () => Promise<boolean>
   /**
    * Who the text is from. A person's goes live; a wakeup's brief is a derived
    * input that waits for the running turn's boundary (ADR-0252 §5).
@@ -1242,35 +1343,38 @@ export async function steerIssueRun(
   text: string,
   deps: SteerIssueRunDeps = {}
 ): Promise<boolean> {
+  const scope = captureDatabaseScope()
   const target = await resolveIssueRunSteerTarget(run, deps.registry)
-  if (!target) return false
+  if (!target || !scope.isActive()) return false
   const origin = deps.origin ?? "person"
   try {
-    if (deps.steerTarget) return await deps.steerTarget(target, text, origin)
-    if ("sessionId" in target && deps.steer) {
-      return await deps.steer(target.sessionId, text, origin)
+    const { steerTarget, steer } = deps
+    const send = steerTarget
+      ? () => steerTarget(target, text, origin)
+      : "sessionId" in target && steer
+        ? () => steer(target.sessionId, text, origin)
+        : undefined
+    if (send) {
+      if (deps.canDispatch && !(await deps.canDispatch())) return false
+      return scope.isActive() && (await send())
     }
-    return await steerTargetThroughEntry(target, text, origin)
+    const { steerRun } = await import("@/lib/execution/steer")
+    if (!scope.isActive()) return false
+    const outcome = await steerRun(
+      {
+        target,
+        origin,
+        content: text,
+        ...(origin === "derived"
+          ? { derived: { source: "wakeup" as const, producer: "issue-wakeup" as const } }
+          : {}),
+      },
+      deps.canDispatch
+    )
+    return outcome.status === "delivered" || outcome.status === "queued"
   } catch {
     return false
   }
-}
-
-async function steerTargetThroughEntry(
-  target: SteerTarget,
-  text: string,
-  origin: ExecutionOrigin
-): Promise<boolean> {
-  const { steerRun } = await import("@/lib/execution/steer")
-  const outcome = await steerRun({
-    target,
-    origin,
-    content: text,
-    ...(origin === "derived"
-      ? { derived: { source: "wakeup" as const, producer: "issue-wakeup" as const } }
-      : {}),
-  })
-  return outcome.status === "delivered" || outcome.status === "queued"
 }
 
 export type CheckInIssueRunResult =

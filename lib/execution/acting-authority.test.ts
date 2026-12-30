@@ -205,6 +205,26 @@ it("releases the host binding even when terminal persistence cannot read storage
   expect(activeToolExecutionRunId("failed-storage")).toBeUndefined()
 })
 
+it("T024 grants a scheduled turn its own journal even if its preferred ID was taken", async () => {
+  const original = await startToolExecutionRun("person", {
+    runId: "same-id",
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
+  const runs = await Promise.all(
+    ["first", "second"].map((title) =>
+      startToolExecutionRun(undefined, { runId: original.id, automation: "schedule", title })
+    )
+  )
+  expect(new Set([original.id, ...runs.map((run) => run.id)]).size).toBe(3)
+  for (const run of runs) {
+    expect(run.actingIdentity).toMatchObject({ trigger: "schedule", rootRunId: run.id })
+    await finishToolExecutionRun(run.id)
+    expect((await getExecutionRun(run.id))?.status).toBe("completed")
+  }
+  expect(await getExecutionRun(original.id)).toEqual(original)
+  expect(await listExecutionRunEvents(original.id)).toHaveLength(1)
+})
+
 it("runs a schedule the local person armed as them, with nobody asking for it", async () => {
   type Options = NonNullable<Parameters<typeof startToolExecutionRun>[1]>
   const identityOf = async (options: Options) =>
@@ -245,6 +265,28 @@ it("runs a schedule the local person armed as them, with nobody asking for it", 
     { kind: "owner" }
   )
   await expect(profile(scheduled)).resolves.toMatchObject({ kind: "isolated" })
+})
+
+it("T005 never appends a terminal event after the journal read crosses a database switch", async () => {
+  const db = getDb()
+  const run = await startToolExecutionRun(undefined, { automation: "schedule" })
+  const replacement = Object.create(db) as typeof db
+  const switchAfterRead = (row: ExecutionRun) => {
+    jest.mocked(database.getDb).mockReturnValue(replacement)
+    return row
+  }
+  const append = jest.spyOn(runEventJournal, "append")
+  db.executionRuns.hook("reading", switchAfterRead)
+  try {
+    await finishToolExecutionRun(run.id)
+    expect(database.getDb()).toBe(replacement)
+    expect(append).not.toHaveBeenCalled()
+  } finally {
+    db.executionRuns.hook("reading").unsubscribe(switchAfterRead)
+    jest.mocked(database.getDb).mockImplementation(jest.requireActual("@/lib/db/schema").getDb)
+    append.mockRestore()
+  }
+  expect(await listExecutionRunEvents(run.id)).toHaveLength(1)
 })
 
 it("rolls back local admission if its first journal append fails", async () => {

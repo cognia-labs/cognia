@@ -15,9 +15,12 @@ import {
   setIssueAssignee,
   updateIssue,
 } from "@/lib/db/issues"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import {
   claimIssueRun,
+  issueRunStopKey,
+  markIssueRunStopUnconfirmed,
+  clearIssueRunStopUnconfirmed,
   getIssueRun,
   ISSUE_RUN_DISPATCH_STALE_MS,
   listIssueRuns,
@@ -275,6 +278,288 @@ describe("triage", () => {
     expect(isNamedRunOrigin("wakeup")).toBe(false)
     expect(isNamedRunOrigin("plugin")).toBe(false)
     expect(isNamedRunOrigin("agent")).toBe(false)
+  })
+})
+
+describe("T005 issue handoff", () => {
+  it.each(["resume", "team", "restart", "expired"] as const)(
+    "keeps late acceptance locked after account revocation (%s)",
+    async (mode) => {
+      const registry = new IssueRunRegistry()
+      const issue = await makeIssue()
+      let switched = false
+      let callbacksAfterSwitch = 0
+      const adapter = fakeAdapter({
+        kind: mode === "team" ? "agent-team" : "agent-task",
+        start: async () => {
+          activateAccountDatabase("late-target-account")
+          if (mode === "expired") jest.useFakeTimers()
+          switched = true
+          return {
+            targetId: "accepted",
+            targetRef: { taskId: "task", squadRunId: "squad", input: "must-not-be-cached" },
+            status: "running",
+          }
+        },
+      })
+      registry.register(adapter)
+      const input = { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" as const }
+      try {
+        await expect(
+          startIssueRun(input, registry, async () => {
+            if (switched) callbacksAfterSwitch++
+            return true
+          })
+        ).rejects.toMatchObject({ code: "database_scope_changed" })
+        expect(adapter.cancels).toEqual([])
+        expect(callbacksAfterSwitch).toBe(0)
+        if (mode === "expired") jest.advanceTimersByTime(24 * 60 * 60_000)
+      } finally {
+        if (mode === "expired") jest.useRealTimers()
+        clearAccountDatabaseSelection()
+      }
+      const [claim] = await listIssueRuns({ issueId: issue.id })
+      expect(claim.status).toBe("queued")
+      if (mode === "restart") resetIssueRunRegistry()
+      const resumed = await reconcileIssueRuns(
+        registry,
+        claim.startedAt + ISSUE_RUN_DISPATCH_STALE_MS + 1
+      )
+      const stored = await getIssueRun(claim.id)
+      if (mode === "resume" || mode === "team") {
+        expect(adapter.cancels).toMatchObject([{ id: claim.id, targetId: "accepted" }])
+        expect(adapter.cancels[0]?.targetRef).toEqual(
+          mode === "team" ? { taskId: "task", squadRunId: "squad" } : undefined
+        )
+        expect(stored).toMatchObject({ status: "cancelled", targetId: "accepted" })
+        expect(resumed.settled).toEqual([claim.id])
+        expect(stored).not.toHaveProperty("pendingDispatchId")
+      } else {
+        expect(resumed.settled).toEqual([])
+        expect(stored).toMatchObject({
+          status: "queued",
+          pendingDispatchId: expect.any(String),
+          stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+        })
+        await expect(startIssueRun(input, registry)).rejects.toMatchObject({ reason: "run-active" })
+        expect(adapter.cancels).toEqual([])
+        await expect(
+          takeOverUnconfirmedIssueRun(claim.id, { by: HUMAN, reason: "Checked underlying worker" })
+        ).resolves.toMatchObject({ status: "cancelled" })
+        expect(await getIssueRun(claim.id)).not.toHaveProperty("pendingDispatchId")
+      }
+      expect((await getIssue(issue.id))!.status).toBe("todo")
+    }
+  )
+
+  it.each(["service", "transaction"])(
+    "T005 refuses a stale takeover in the %s even with the same timestamp",
+    async (mode) => {
+      const issue = await makeIssue()
+      const registry = new IssueRunRegistry()
+      registry.register(fakeAdapter())
+      const run = await startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" },
+        registry
+      )
+      const input = { at: 10, reason: "poll failed" }
+      const first = (await markIssueRunStopUnconfirmed(run.id, input))!
+      const expectedStopKey = issueRunStopKey(first)!
+      await clearIssueRunStopUnconfirmed(run.id)
+      const second = (await markIssueRunStopUnconfirmed(run.id, input))!
+      const value =
+        mode === "service"
+          ? await takeOverUnconfirmedIssueRun(run.id, {
+              by: HUMAN,
+              reason: "checked first failure",
+              expectedStopKey,
+            })
+          : await settleIssueRun(run.id, { status: "cancelled", expectedStopKey })
+      expect(value).toBeUndefined()
+      expect((await getIssueRun(run.id))?.status).toBe("running")
+      expect((await getIssue(issue.id))?.status).toBe("in_progress")
+      expect(second.stopUnconfirmed!.id).not.toBe(first.stopUnconfirmed!.id)
+      const retry = (await markIssueRunStopUnconfirmed(run.id, { ...input, at: 11 }))!
+      expect(retry.stopUnconfirmed!.id).toBe(second.stopUnconfirmed!.id)
+    }
+  )
+
+  it("keeps an unconfirmed lock when takeover changes accounts between read and write", async () => {
+    const issue = await makeIssue()
+    const registry = new IssueRunRegistry()
+    const adapter = fakeAdapter()
+    delete adapter.cancel
+    registry.register(adapter)
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" },
+      registry
+    )
+    await cancelIssueRun(run.id, registry)
+    const pending = takeOverUnconfirmedIssueRun(run.id, {
+      by: HUMAN,
+      reason: "Verified externally",
+    })
+    activateAccountDatabase("takeover-switch")
+    clearAccountDatabaseSelection()
+    await expect(pending).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect((await getIssueRun(run.id))!.status).toBe("running")
+    expect((await getIssue(issue.id))!.status).toBe("in_progress")
+  })
+
+  it("keeps a live non-cancellable target after poll failures and only settles on confirmation", async () => {
+    const issue = await makeIssue()
+    const registry = new IssueRunRegistry()
+    let offline = true
+    const adapter = fakeAdapter({
+      poll: async () => {
+        if (offline) throw new Error("temporarily offline")
+        return { status: "succeeded" }
+      },
+    })
+    delete adapter.cancel
+    registry.register(adapter)
+    const input = { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" as const }
+    const run = await startIssueRun(input, registry)
+    for (let i = 0; i < ISSUE_RUN_POLL_FAILURE_LIMIT - 1; i++)
+      await reconcileIssueRuns(registry, run.startedAt + i)
+    const now = run.startedAt + ISSUE_RUN_POLL_FAILURE_WINDOW_MS
+    expect((await reconcileIssueRuns(registry, now)).settled).toEqual([])
+    expect(await getIssueRun(run.id)).toMatchObject({
+      status: "running",
+      stopUnconfirmed: { failedPolls: ISSUE_RUN_POLL_FAILURE_LIMIT },
+    })
+    await expect(startIssueRun(input, registry)).rejects.toMatchObject({ reason: "run-active" })
+    offline = false
+    expect((await reconcileIssueRuns(registry, now + 1)).settled).toEqual([run.id])
+    expect((await getIssueRun(run.id))!.status).toBe("succeeded")
+  })
+
+  it("holds a late engine that cannot cancel until its terminal poll", async () => {
+    const registry = new IssueRunRegistry()
+    const issue = await makeIssue()
+    let live = true
+    let authorized = true
+    const adapter = fakeAdapter({
+      start: async () => {
+        authorized = false
+        return { targetId: "accepted", status: "running" }
+      },
+      poll: async () => (live ? null : { status: "succeeded" }),
+    })
+    delete adapter.cancel
+    registry.register(adapter)
+    const input = { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" as const }
+    const held = await startIssueRun(input, registry, async () => authorized)
+    expect(held).toMatchObject({
+      status: "running",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+    })
+    await expect(startIssueRun(input, registry)).rejects.toMatchObject({ reason: "run-active" })
+    const retryAt = held.updatedAt + ISSUE_RUN_STOP_RETRY_MS + 1
+    expect((await reconcileIssueRuns(registry, retryAt)).settled).toEqual([])
+    expect((await getIssueRun(held.id))!.status).toBe("running")
+    live = false
+    expect((await reconcileIssueRuns(registry, retryAt + 1)).settled).toEqual([held.id])
+    expect((await getIssueRun(held.id))!.status).toBe("cancelled")
+    expect((await getIssue(issue.id))!.status).toBe("todo")
+  })
+
+  it.each(["poll", "cancel", "retry"] as const)(
+    "will not settle a run in a reactivated database after %s",
+    async (phase) => {
+      const issue = await makeIssue()
+      const registry = new IssueRunRegistry()
+      const leave = () => {
+        activateAccountDatabase("switched-before-settlement")
+        clearAccountDatabaseSelection()
+      }
+      let attempts = 0
+      const adapter = fakeAdapter({
+        poll: async () => {
+          if (phase === "poll") leave()
+          return { status: "succeeded" }
+        },
+        cancel: async () => {
+          attempts++
+          if (phase === "retry" && attempts === 1) throw new Error("waiting")
+          leave()
+        },
+      })
+      registry.register(adapter)
+      const run = await startIssueRun(
+        { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" },
+        registry
+      )
+      if (phase === "retry")
+        await expect(cancelIssueRun(run.id, registry)).rejects.toThrow("waiting")
+      if (phase === "cancel")
+        await expect(cancelIssueRun(run.id, registry)).rejects.toMatchObject({
+          code: "database_scope_changed",
+        })
+      else
+        expect(
+          (await reconcileIssueRuns(registry, Date.now() + ISSUE_RUN_STOP_RETRY_MS + 1)).settled
+        ).toEqual([])
+      expect((await getIssueRun(run.id))!.status).toBe("running")
+      expect((await getIssue(issue.id))!.status).toBe("in_progress")
+    }
+  )
+
+  it("does not claim a run after an account epoch switch during the engine check", async () => {
+    const registry = new IssueRunRegistry()
+    const checkRunTree = jest.fn(async () => ({ ok: true as const }))
+    const canDispatch = jest.fn(async () => true)
+    const adapter = fakeAdapter({
+      runTree: { parent: false, workspace: true },
+      checkRunTree,
+      canRun: async () => {
+        activateAccountDatabase("wakeup-claim")
+        clearAccountDatabaseSelection()
+        return { ok: true }
+      },
+    })
+    registry.register(adapter)
+    const issue = await makeIssue()
+    await expect(
+      startIssueRun(
+        {
+          issueId: issue.id,
+          adapterId: "fake",
+          by: HUMAN,
+          origin: "wakeup",
+          workspace: { bundleId: "w1" },
+        },
+        registry,
+        canDispatch
+      )
+    ).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(checkRunTree).not.toHaveBeenCalled()
+    expect(canDispatch).not.toHaveBeenCalled()
+    expect(adapter.starts).toEqual([])
+    expect(await listIssueRuns({ issueId: issue.id })).toEqual([])
+  })
+
+  it("does not steer the session selected in another account", async () => {
+    const registry = new IssueRunRegistry()
+    registry.register(
+      fakeAdapter({
+        sessionIds: async () => {
+          activateAccountDatabase("wakeup-steer")
+          clearAccountDatabaseSelection()
+          return ["new-session"]
+        },
+      })
+    )
+    const issue = await makeIssue()
+    const run = await startIssueRun(
+      { issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "interactive" },
+      registry
+    )
+    const steer = jest.fn(async () => true)
+    await expect(
+      steerIssueRun(run, "prior input", { registry, steer, origin: "derived" })
+    ).resolves.toBe(false)
+    expect(steer).not.toHaveBeenCalled()
   })
 })
 
@@ -1365,7 +1650,7 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssue(issue.id))!.status).toBe("in_review")
   })
 
-  it("reconcile skips a claim in flight and fails one left unbound past the stale window", async () => {
+  it("T005 keeps legacy unbound claims locked after timeout until a person verifies the stop", async () => {
     const registry = new IssueRunRegistry()
     const adapter = fakeAdapter({ pollResult: { status: "failed", error: "never asked" } })
     registry.register(adapter)
@@ -1383,11 +1668,17 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssueRun(claim.id))!.status).toBe("queued")
 
     const stale = await reconcileIssueRuns(registry, 1_001 + ISSUE_RUN_DISPATCH_STALE_MS)
-    expect(stale).toMatchObject({ polled: 0, settled: [claim.id] })
+    expect(stale).toMatchObject({ polled: 0, settled: [] })
     expect(await getIssueRun(claim.id)).toMatchObject({
-      status: "failed",
-      error: "dispatch interrupted before the engine accepted it",
+      status: "queued",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
     })
+    await expect(
+      startIssueRun({ issueId: issue.id, adapterId: "fake", by: HUMAN, origin: "wakeup" }, registry)
+    ).rejects.toMatchObject({ reason: "run-active" })
+    await expect(
+      takeOverUnconfirmedIssueRun(claim.id, { by: HUMAN, reason: "Verified engine stopped" })
+    ).resolves.toMatchObject({ status: "cancelled" })
     expect((await getIssue(issue.id))!.status).toBe("todo")
   })
 
@@ -1406,16 +1697,24 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssueRun(run.id))!.status).toBe("running")
   })
 
-  it("reconcile fails a run whose adapter vanished", async () => {
+  it("T005 keeps the lock until a missing adapter reports a terminal result", async () => {
     const registry = new IssueRunRegistry()
     registry.register(fakeAdapter())
     const { run, issue } = await running(registry)
     registry.unregister("fake")
     const result = await reconcileIssueRuns(registry)
-    expect(result.settled).toEqual([run.id])
+    expect(result.settled).toEqual([])
+    expect(result.errored.map((e) => e.runId)).toEqual([run.id])
+    expect(await getIssueRun(run.id)).toMatchObject({
+      status: "running",
+      stopUnconfirmed: { reason: expect.stringMatching(/not registered/) },
+    })
+    expect((await getIssue(issue.id))!.status).toBe("in_progress")
+    registry.register(fakeAdapter({ pollResult: { status: "failed", error: "engine stopped" } }))
+    expect((await reconcileIssueRuns(registry)).settled).toEqual([run.id])
     const settled = (await getIssueRun(run.id))!
     expect(settled.status).toBe("failed")
-    expect(settled.error).toMatch(/not registered/)
+    expect(settled.error).toBe("engine stopped")
     expect((await getIssue(issue.id))!.status).toBe("in_review")
   })
 
@@ -1472,7 +1771,7 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssue(issue.id))!.status).toBe("todo")
   })
 
-  it("cancelIssueRun keeps a claim the engine has not accepted, and a dispatch that never answers settles cancelled", async () => {
+  it("T005 keeps a cancellation pending when a legacy dispatch never answers", async () => {
     const registry = new IssueRunRegistry()
     const adapter = fakeAdapter()
     registry.register(adapter)
@@ -1496,7 +1795,12 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     const fresh = await reconcileIssueRuns(registry, 1_000 + ISSUE_RUN_DISPATCH_STALE_MS)
     expect(fresh.settled).toEqual([])
     const stale = await reconcileIssueRuns(registry, 1_001 + ISSUE_RUN_DISPATCH_STALE_MS)
-    expect(stale.settled).toEqual([claim.id])
+    expect(stale.settled).toEqual([])
+    expect(await getIssueRun(claim.id)).toMatchObject({
+      status: "queued",
+      stopUnconfirmed: { stopRequested: { dispatchRefused: true } },
+    })
+    await takeOverUnconfirmedIssueRun(claim.id, { by: HUMAN, reason: "Verified engine stopped" })
     const settled = (await getIssueRun(claim.id))!
     expect(settled.status).toBe("cancelled")
     expect(settled.stopUnconfirmed).toBeUndefined()
@@ -1519,13 +1823,20 @@ describe("settleIssueRunAndIssue / reconcileIssueRuns / cancelIssueRun", () => {
     expect((await getIssue(issue.id))!.status).toBe("in_progress")
   })
 
-  it("cancelIssueRun tolerates adapters without cancel", async () => {
+  it("T005 keeps a requested stop until an adapter without cancel confirms by poll", async () => {
     const registry = new IssueRunRegistry()
-    const adapter = fakeAdapter()
-    delete (adapter as Partial<IssueRunAdapter>).cancel
+    let live = true
+    const adapter = fakeAdapter({ poll: async () => (live ? null : { status: "cancelled" }) })
+    delete adapter.cancel
     registry.register(adapter)
     const { run } = await running(registry)
-    expect((await cancelIssueRun(run.id, registry))?.status).toBe("cancelled")
+    const stop = await cancelIssueRun(run.id, registry)
+    expect(stop).toMatchObject({ status: "running", stopUnconfirmed: { stopRequested: {} } })
+    const retryAt = Date.now() + ISSUE_RUN_STOP_RETRY_MS + 1
+    expect((await reconcileIssueRuns(registry, retryAt)).settled).toEqual([])
+    live = false
+    expect((await reconcileIssueRuns(registry, retryAt + 1)).settled).toEqual([run.id])
+    expect((await getIssueRun(run.id))!.status).toBe("cancelled")
   })
 })
 
@@ -1991,7 +2302,7 @@ describe("pause and close races during derived dispatch", () => {
     expect((await getIssueRun(run.id))?.stopUnconfirmed).toBeDefined()
   })
 
-  it("refuses transactional settle with requireStopUnconfirmed once stopUnconfirmed is gone (R1-M3)", async () => {
+  it("refuses transactional settle with a stale stop key once stopUnconfirmed is gone (R1-M3)", async () => {
     const registry = new IssueRunRegistry()
     registry.register(fakeAdapter())
     const issue = await makeIssue()
@@ -2003,7 +2314,7 @@ describe("pause and close races during derived dispatch", () => {
       await settleIssueRun(run.id, {
         status: "cancelled",
         reason: "stale takeover",
-        requireStopUnconfirmed: true,
+        expectedStopKey: "prior-stop",
       })
     ).toBeUndefined()
     expect((await getIssueRun(run.id))?.status).toBe("running")

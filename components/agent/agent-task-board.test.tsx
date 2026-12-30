@@ -59,8 +59,14 @@ jest.mock("@/lib/db/agent-tasks", () => ({
   reorderAgentTasks: (...args: unknown[]) => reorderAgentTasksMock(...args),
   removeAgentTaskDependency: (...args: unknown[]) => removeDependencyMock(...args),
 }))
+const runNowMock = jest.fn()
+const reviewRunMock = jest.fn()
 const ensureScheduleMock = jest.fn()
 jest.mock("@/lib/agent-tasks/runtime", () => ({
+  AgentTaskIssueOwnedError: class extends Error {},
+  AgentTaskRunChangedError: class extends Error {},
+  reviewAgentTaskRun: (...args: unknown[]) => reviewRunMock(...args),
+  runAgentTaskNow: (...args: unknown[]) => runNowMock(...args),
   ensureAgentTaskSchedule: (...args: unknown[]) => ensureScheduleMock(...args),
 }))
 const sendMock = jest.fn()
@@ -113,6 +119,7 @@ jest.mock("./result-panel", () => ({ VerdictLine: () => <p data-testid="verdict-
 
 import { act } from "react"
 import { toast } from "sonner"
+import { AgentTaskIssueOwnedError, AgentTaskRunChangedError } from "@/lib/agent-tasks/runtime"
 import { AgentTaskBoard, AgentTaskCreateForm } from "./agent-task-board"
 
 const baseTask: AgentTask = {
@@ -145,6 +152,8 @@ beforeEach(() => {
   mockProjects = []
   mockActiveProjectId = null
   mockTaskIds = 0
+  runNowMock.mockReset().mockResolvedValue(undefined)
+  reviewRunMock.mockReset()
   ensureScheduleMock.mockReset().mockResolvedValue("scheduled-1")
   placementMock.mockClear()
 })
@@ -177,6 +186,7 @@ it("starts a pending card once for two presses, and frees the card when the task
   fireEvent.click(start)
   expect(sendMock).toHaveBeenCalledTimes(1)
   expect(sendMock).toHaveBeenCalledWith(baseTask, { kind: "start" })
+  expect(reviewRunMock).not.toHaveBeenCalled()
 
   serveTasks([{ ...baseTask, status: "in_progress", revision: 2 }])
   view.rerender(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
@@ -189,6 +199,73 @@ function serveTasks(tasks: AgentTask[]) {
     deps[0] === "agent-1" ? tasks : []
   )
 }
+
+it("T130 confirms a retry against the bound schedule and discards a stale approval", async () => {
+  const row = {
+    ...baseTask,
+    status: "failed" as const,
+    scheduledFor: 1,
+    scheduledTaskId: "s1",
+  }
+  serveTasks([row])
+  const review = {
+    task: row,
+    schedule: { id: "s1", name: "Research report" },
+    exception: { limit: true, once: true },
+  }
+  reviewRunMock.mockResolvedValue(review)
+  const view = render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  const dialog = await screen.findByRole("alertdialog")
+  expect(dialog).toHaveTextContent("Research report")
+  expect(dialog).toHaveTextContent("Task s1.")
+  expect(dialog).toHaveTextContent("automatic run limit has been reached")
+  expect(dialog).toHaveTextContent("counts toward the total, even if it fails")
+  expect(runNowMock).not.toHaveBeenCalled()
+
+  serveTasks([{ ...row, revision: 2 }])
+  view.rerender(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  expect(runNowMock).not.toHaveBeenCalled()
+  serveTasks([row])
+  view.rerender(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  fireEvent.click(await screen.findByRole("button", { name: "Run once" }))
+  await waitFor(() => expect(runNowMock).toHaveBeenCalledWith(review))
+  expect(runNowMock).toHaveBeenCalledTimes(1)
+})
+
+it("T130 uses the bound schedule rather than inferring expiry from the board date", async () => {
+  const row = { ...baseTask, scheduledTaskId: "s1", scheduledFor: 1 }
+  const review = { task: row, schedule: { id: "s1" } }
+  serveTasks([row])
+  reviewRunMock.mockResolvedValue(review)
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "Start" }))
+  await waitFor(() => expect(runNowMock).toHaveBeenCalledWith(review))
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+})
+
+it("T130 asks for another review when the bound schedule changed", async () => {
+  serveTasks([{ ...baseTask, scheduledTaskId: "s1", scheduledFor: 1 }])
+  reviewRunMock.mockRejectedValue(new AgentTaskRunChangedError())
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "Start" }))
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("The task or schedule changed. Review it again.")
+  )
+  expect(runNowMock).not.toHaveBeenCalled()
+})
+
+it("sends the retry of an issue's finished work back to the issue", async () => {
+  serveTasks([{ ...baseTask, status: "failed", scheduledTaskId: "s1", scheduledFor: 1 }])
+  reviewRunMock.mockRejectedValue(new AgentTaskIssueOwnedError())
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/issue/i)))
+  expect(runNowMock).not.toHaveBeenCalled()
+})
 
 it("moves a dropped card, with the place it landed", () => {
   const running = { ...baseTask, status: "in_progress" as const }
@@ -416,6 +493,7 @@ describe("on a device that holds a copy of the board", () => {
     render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
     fireEvent.click(screen.getByRole("button", { name: "Start" }))
     await waitFor(() => expect(sendMock).toHaveBeenCalledWith(row, { kind: "start" }))
+    expect(reviewRunMock).not.toHaveBeenCalled()
     expect(placementMock).toHaveBeenCalledWith("agent-1", "Studio")
   })
 

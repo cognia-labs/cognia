@@ -1,3 +1,4 @@
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 const runs = new Map<string, ExecutionRun>()
@@ -66,6 +67,65 @@ beforeEach(() => {
   mockSteerSession.mockReset()
   mockSteerSession.mockResolvedValue({ accepted: true })
   __resetSteerForTesting()
+})
+
+describe("T005 steer ownership", () => {
+  it.each(["chat", "sidecar"] as const)(
+    "keeps an old brief out of the new %s lane after a switch",
+    async (laneType) => {
+      const chat = lane(laneType === "chat" ? true : undefined)
+      registerSessionSteerLane(chat)
+      registerRemoteSessionSteerLane({
+        async steer() {
+          activateAccountDatabase("reselected-owner")
+          clearAccountDatabaseSelection()
+          return null
+        },
+      })
+      const result = await steerRun({
+        target: { sessionId: "s1" },
+        origin: "derived",
+        content: "old",
+        derived: WAKEUP,
+      })
+      expect(result).toEqual({ status: "degraded", reason: "not_admitted" })
+      expect(chat.queued).toEqual([])
+      expect(mockSteerSession).not.toHaveBeenCalled()
+    }
+  )
+
+  it("rechecks an old rule after the remote lookup before reaching the sidecar", async () => {
+    let admitted = true
+    registerRemoteSessionSteerLane({
+      async steer() {
+        admitted = false
+        return null
+      },
+    })
+    const result = await steerRun(
+      { target: { sessionId: "s1" }, origin: "derived", content: "old", derived: WAKEUP },
+      async () => admitted
+    )
+    expect(result).toEqual({ status: "degraded", reason: "not_admitted" })
+    expect(mockSteerSession).not.toHaveBeenCalled()
+  })
+
+  it("checks ownership between delegation children and keeps the first receipt", async () => {
+    run("d", { kind: "delegation" })
+    run("first", { kind: "team", parentRunId: "d" })
+    run("second", { kind: "team", parentRunId: "d" })
+    const sent: string[] = []
+    registerRunSteerEngine("team", async (target) => {
+      sent.push(target.id)
+      activateAccountDatabase("new-child-owner")
+      clearAccountDatabaseSelection()
+      return { status: "delivered", receiptIds: [target.id] }
+    })
+    expect(
+      await steerRun({ target: { runId: "d" }, origin: "derived", content: "old", derived: WAKEUP })
+    ).toEqual({ status: "delivered", receiptIds: ["first"] })
+    expect(sent).toEqual(["first"])
+  })
 })
 
 describe("steerRun: a conversation's turn", () => {

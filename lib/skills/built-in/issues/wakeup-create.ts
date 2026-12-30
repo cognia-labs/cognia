@@ -16,6 +16,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
+import { captureScheduleScope, resolveTaskWrite } from "../scheduler/_core"
 import { ISSUE_STAGE_MAX, ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 import { ISSUE_WAKEUP_EVENT_KINDS, type IssueWakeupTriggerSpec } from "@/lib/issues/wakeups/model"
 import { issueRefSchema, resolveIssue, resolveIssueActor, resolveWorkspaceId } from "./_core"
@@ -126,18 +127,22 @@ const schema = z.object({
 
 type Args = z.infer<typeof schema>
 
-async function toSpec(args: Args, ctx: Pick<BuiltInSkillContext, "sessionId">) {
+async function toSpec(args: Args, ctx: BuiltInSkillContext) {
+  const scope = captureScheduleScope(ctx)
   const workspaceId = await resolveWorkspaceId(ctx)
+  scope.assertActive()
   const issue = await resolveIssue(args.issue, workspaceId)
+  const identity = [workspaceId, issue.id, issue.createdAt]
   const t = args.trigger
   let trigger: IssueWakeupTriggerSpec
   switch (t.on) {
-    case "issue-finished":
-      trigger = {
-        on: "issue-finished",
-        targetIssueId: (await resolveIssue(t.issue, workspaceId)).id,
-      }
+    case "issue-finished": {
+      scope.assertActive()
+      const watched = await resolveIssue(t.issue, workspaceId)
+      identity.push(watched.id, watched.createdAt)
+      trigger = { on: "issue-finished", targetIssueId: watched.id }
       break
+    }
     case "at": {
       const runAt = new Date(t.runAt)
       if (Number.isNaN(runAt.getTime()))
@@ -153,6 +158,8 @@ async function toSpec(args: Args, ctx: Pick<BuiltInSkillContext, "sessionId">) {
     throw new Error(`expiresAt is not an ISO-8601 instant: ${args.expiresAt}`)
   }
   return {
+    scope,
+    confirmation: scope.confirmation(...identity),
     issue,
     spec: {
       issueId: issue.id,
@@ -182,30 +189,30 @@ const skill: BuiltInSkill<typeof schema> = {
   mcpToolName: "issue_wakeup_create",
   inputSchema: schema,
   preflight: async (args, ctx) => {
-    const { spec } = await toSpec(args, ctx)
+    const { spec, scope, confirmation } = await toSpec(args, ctx)
     const { validateIssueWakeupSpec } = await import("@/lib/issues/wakeups/service")
+    scope.assertActive()
     await validateIssueWakeupSpec(spec)
-    const { resolveTaskWrite } = await import("../scheduler/_core")
-    await resolveTaskWrite({
-      taskType: "issue-wakeup",
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "create",
-    })
+    scope.assertActive()
+    await resolveTaskWrite(ctx, "issue-wakeup", "create")
+    scope.assertActive()
+    return confirmation
   },
   execute: async (args, ctx) => {
-    const { issue, spec } = await toSpec(args, ctx)
+    const { issue, spec, scope } = await toSpec(args, ctx)
     const author = await resolveIssueActor(ctx)
     const { createIssueWakeup } = await import("@/lib/issues/wakeups/service")
     const { summariseWakeup } = await import("@/lib/issues/wakeups/model")
     const task = await createIssueWakeup({
       ...spec,
+      scope,
       author,
       source: "agent",
       createdBy: { kind: "agent", sessionId: ctx.sessionId },
       sessionId: ctx.sessionId,
       ...(ctx.humanConfirmed ? { humanConfirmed: true } : {}),
     })
+    scope.assertActive()
     return {
       status: "created",
       identifier: issue.identifier,

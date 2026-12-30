@@ -132,8 +132,9 @@ it("reads output from an absolute offset and clamps negative offsets to zero", a
 })
 
 it("uses the explicit user-control commands for cancellation", async () => {
-  invoke.mockResolvedValue({})
-  await killBackgroundJob("job-1")
+  const receipt = { id: "job-1", status: "killed", stopInitiated: false }
+  invoke.mockResolvedValueOnce(receipt).mockResolvedValueOnce({})
+  await expect(killBackgroundJob("job-1")).resolves.toEqual(receipt)
   await cancelBackgroundMonitor("monitor-1")
 
   expect(invoke).toHaveBeenNthCalledWith(1, "background_job_kill", { jobId: "job-1" })

@@ -13,7 +13,7 @@
  * refresh. Comments are activity entries — see `lib/db/issue-events.ts`.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useState } from "react"
 import {
   CircleSlashIcon,
   ExternalLinkIcon,
@@ -42,6 +42,8 @@ import { collectFileReferences } from "@/lib/issues/editor-links"
 import { publishRunToCollab } from "@/lib/collab/publish"
 import { Separator } from "@/components/ui/separator"
 import { useClientLiveQuery } from "@/hooks/data"
+import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
+import { activeDatabaseEpoch } from "@/lib/db/schema"
 import { parseGithubMirrorId } from "@/lib/db/github-issue-mirror"
 import { activityValues } from "@/lib/issues/activity-values"
 import { collapseActivity } from "@/lib/issues/activity-feed"
@@ -62,7 +64,11 @@ import {
   buildIssueMenuSections,
   canDeleteIssue,
 } from "@/lib/issues/menu-model"
-import { cancelIssueRun, takeOverUnconfirmedIssueRun } from "@/lib/issues/run/registry"
+import {
+  cancelIssueRun,
+  issueRunStopKey,
+  takeOverUnconfirmedIssueRun,
+} from "@/lib/issues/run/registry"
 import {
   type IssueCycle,
   isActiveIssueRunStatus,
@@ -205,12 +211,19 @@ export function IssueDetailPanel({
   const events = collabIssueId ? shared.comments : localEvents
   // Runs are issue-side rows (`issueRuns`), so the same live query covers a
   // dispatch from the IM card or a settlement from the engine watcher.
-  const runs = useClientLiveQuery(
-    () => (localId ? listIssueRuns({ issueId: localId }) : Promise.resolve([])),
-    [localId],
-    [] as IssueRun[]
+  const epoch = useActiveDatabaseEpoch()
+  const snapshot = useClientLiveQuery(
+    async () => ({
+      epoch,
+      issueId: localId,
+      rows: localId ? await listIssueRuns({ issueId: localId }) : [],
+    }),
+    [epoch, localId],
+    undefined
   )
-  const activeRun = (runs ?? []).find((run) => isActiveIssueRunStatus(run.status))
+  const runs = snapshot?.epoch === epoch && snapshot.issueId === localId ? snapshot.rows : undefined
+  const activeRun = runs?.find((run) => isActiveIssueRunStatus(run.status))
+  const stopKey = activeRun && issueRunStopKey(activeRun)
   // The stored row: its external refs decide where it can still be published
   // and which GitHub conversation belongs to it.
   const localIssue = useClientLiveQuery(
@@ -246,34 +259,18 @@ export function IssueDetailPanel({
     else void onAction?.(action, { baseRevision })
   }
 
-  const [takeoverReason, setTakeoverReason] = useState("")
-  const [takingOver, setTakingOver] = useState(false)
-
   async function handleCancelRun(runId: string) {
+    if (epoch !== activeDatabaseEpoch()) return
     try {
       const result = await cancelIssueRun(runId)
-      // A run its engine had not accepted yet ends once the engine answers.
+      if (epoch !== activeDatabaseEpoch()) return
       if (result?.status === "cancelled") toast.success(t("run.cancelled"))
       else if (result && isActiveIssueRunStatus(result.status)) {
         toast.success(t("run.cancelRequested"))
       } else toast.error(t("run.actionChanged"))
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause))
-    }
-  }
-
-  async function handleTakeOverRun(runId: string) {
-    const reason = takeoverReason.trim()
-    if (!reason) return
-    setTakingOver(true)
-    try {
-      await takeOverUnconfirmedIssueRun(runId, { by: { kind: "human" }, reason })
-      setTakeoverReason("")
-      toast.success(t("run.takenOver"))
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setTakingOver(false)
+      if (epoch === activeDatabaseEpoch())
+        toast.error(cause instanceof Error ? cause.message : String(cause))
     }
   }
 
@@ -742,7 +739,9 @@ export function IssueDetailPanel({
                     size="sm"
                     variant="outline"
                     disabled={
-                      item.statusCategory === "completed" || item.statusCategory === "canceled"
+                      !runs ||
+                      item.statusCategory === "completed" ||
+                      item.statusCategory === "canceled"
                     }
                     onClick={() => setRunOpen(true)}
                     data-testid="issue-run-trigger"
@@ -760,51 +759,20 @@ export function IssueDetailPanel({
               <p className="text-xs text-muted-foreground">
                 {activeRun ? t("run.activeHint") : t("run.sectionHint")}
               </p>
-              {activeRun?.stopUnconfirmed ? (
-                <form
-                  className="flex flex-col gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs"
-                  data-testid="issue-run-stop-unconfirmed"
-                  onSubmit={(event) => {
-                    event.preventDefault()
-                    void handleTakeOverRun(activeRun.id)
-                  }}
-                >
-                  {/* A cancel that landed before the engine answered is waiting, not failing. */}
-                  <p className="font-medium text-destructive">
-                    {isUnboundIssueRun(activeRun)
-                      ? t("run.cancelAwaitingEngineTitle")
-                      : t("run.stopUnconfirmedTitle")}
-                  </p>
-                  <p className="text-muted-foreground">
-                    {isUnboundIssueRun(activeRun)
-                      ? t("run.cancelAwaitingEngineHint")
-                      : t("run.stopUnconfirmedHint")}
-                  </p>
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      value={takeoverReason}
-                      onChange={(event) => setTakeoverReason(event.target.value)}
-                      placeholder={t("run.takeoverReasonPlaceholder")}
-                      aria-label={t("run.takeoverReasonLabel")}
-                      disabled={takingOver}
-                      className="h-7 text-xs"
-                      data-testid="issue-run-takeover-reason"
+              {activeRun ? (
+                <Fragment key={JSON.stringify([epoch, activeRun.id, activeRun.targetId])}>
+                  {stopKey ? (
+                    <IssueRunTakeover
+                      key={stopKey}
+                      run={activeRun}
+                      epoch={epoch}
+                      stopKey={stopKey}
                     />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      variant="destructive"
-                      className="h-7 shrink-0 text-xs"
-                      disabled={takingOver || !takeoverReason.trim()}
-                      data-testid="issue-run-takeover-confirm"
-                    >
-                      {t("run.forceRelease")}
-                    </Button>
-                  </div>
-                </form>
+                  ) : null}
+                  <IssueRunSteer run={activeRun} />
+                </Fragment>
               ) : null}
-              {activeRun ? <IssueRunSteer run={activeRun} /> : null}
-              {localIssue ? <IssueRunResult issue={localIssue} runs={runs ?? []} /> : null}
+              {localIssue && runs ? <IssueRunResult issue={localIssue} runs={runs} /> : null}
               <IssueRunStrip runs={runs ?? []} />
               {(runs ?? []).length > 0 ? (
                 <ol className="flex flex-col gap-2" data-testid="issue-run-list">
@@ -988,6 +956,85 @@ export function IssueDetailPanel({
         ) : null}
       </div>
     </div>
+  )
+}
+
+function IssueRunTakeover({
+  run,
+  epoch,
+  stopKey,
+}: {
+  run: IssueRun
+  epoch: number
+  stopKey: string
+}) {
+  const t = useTranslations("issues")
+  const unbound = isUnboundIssueRun(run)
+  const [takeoverReason, setTakeoverReason] = useState("")
+  const [takingOver, setTakingOver] = useState(false)
+
+  async function handleTakeOverRun() {
+    const reason = takeoverReason.trim()
+    if (!reason || epoch !== activeDatabaseEpoch()) return
+    setTakingOver(true)
+    try {
+      const settled = await takeOverUnconfirmedIssueRun(run.id, {
+        by: { kind: "human" },
+        reason,
+        expectedStopKey: stopKey,
+      })
+      if (epoch !== activeDatabaseEpoch()) return
+      if (!settled) {
+        toast.error(t("run.actionChanged"))
+        return
+      }
+      setTakeoverReason("")
+      toast.success(t("run.takenOver"))
+    } catch (cause) {
+      if (epoch === activeDatabaseEpoch())
+        toast.error(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setTakingOver(false)
+    }
+  }
+
+  return (
+    <form
+      className="flex flex-col gap-1.5 rounded-md border border-destructive/40 bg-destructive/5 p-2 text-xs"
+      data-testid="issue-run-stop-unconfirmed"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void handleTakeOverRun()
+      }}
+    >
+      <p className="font-medium text-destructive">
+        {unbound ? t("run.cancelAwaitingEngineTitle") : t("run.stopUnconfirmedTitle")}
+      </p>
+      <p className="text-muted-foreground">
+        {unbound ? t("run.cancelAwaitingEngineHint") : t("run.stopUnconfirmedHint")}
+      </p>
+      <div className="flex items-center gap-1.5">
+        <Input
+          value={takeoverReason}
+          onChange={(event) => setTakeoverReason(event.target.value)}
+          placeholder={t("run.takeoverReasonPlaceholder")}
+          aria-label={t("run.takeoverReasonLabel")}
+          disabled={takingOver}
+          className="h-7 text-xs"
+          data-testid="issue-run-takeover-reason"
+        />
+        <Button
+          type="submit"
+          size="sm"
+          variant="destructive"
+          className="h-7 shrink-0 text-xs"
+          disabled={takingOver || !takeoverReason.trim()}
+          data-testid="issue-run-takeover-confirm"
+        >
+          {t("run.forceRelease")}
+        </Button>
+      </div>
+    </form>
   )
 }
 

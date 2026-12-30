@@ -69,3 +69,14 @@ it("lists the whole workspace when no issue is named", async () => {
 it("is a read", () => {
   expect(skill).toMatchObject({ mutation: "read", mcpToolName: "issue_wakeup_list" })
 })
+
+it("withholds a list when cancelled while reading the workspace", async () => {
+  const controller = new AbortController()
+  mockListWorkspaceIssueWakeups.mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled"))
+    return [rule("i1")]
+  })
+  await expect(skill.execute({}, { ...CTX, signal: controller.signal })).rejects.toThrow(
+    "cancelled"
+  )
+})

@@ -161,8 +161,14 @@ export function readBackgroundJobOutput(
   })
 }
 
-export function killBackgroundJob(jobId: string): Promise<BackgroundJobRecord> {
-  return transport.call<BackgroundJobRecord>("background_job_kill", { jobId })
+export type BackgroundStopReceipt<T> = T & { stopInitiated?: boolean }
+
+export function killBackgroundJob(
+  jobId: string
+): Promise<BackgroundStopReceipt<BackgroundJobRecord>> {
+  return transport.call<BackgroundStopReceipt<BackgroundJobRecord>>("background_job_kill", {
+    jobId,
+  })
 }
 
 export function spawnScheduledBackgroundJob(input: {
@@ -247,8 +253,13 @@ export async function listBackgroundMonitors(): Promise<BackgroundMonitorRecord[
   return result.monitors
 }
 
-export function cancelBackgroundMonitor(monitorId: string): Promise<BackgroundMonitorRecord> {
-  return transport.call<BackgroundMonitorRecord>("background_monitor_cancel", { monitorId })
+export function cancelBackgroundMonitor(
+  monitorId: string
+): Promise<BackgroundStopReceipt<BackgroundMonitorRecord>> {
+  return transport.call<BackgroundStopReceipt<BackgroundMonitorRecord>>(
+    "background_monitor_cancel",
+    { monitorId }
+  )
 }
 
 export function registerScheduledBackgroundMonitor(input: {

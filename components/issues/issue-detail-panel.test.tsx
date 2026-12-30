@@ -53,6 +53,8 @@ jest.mock("./github-writeback-dialog", () => ({
 
 let liveValue: unknown = []
 let runsValue: unknown[] = []
+let mockRunEpoch = 0
+let mockRunIssueId = "i1"
 let collabWorkspaceValue: { id: string; orgId: string } | undefined
 let localIssueValue: unknown
 let collabIssueValue: { orgId: string; workspaceId: string } | undefined
@@ -63,7 +65,7 @@ jest.mock("@/hooks/data", () => ({
     fn.toString().includes("getCollabIssue")
       ? collabIssueValue
       : fn.toString().includes("listIssueRuns")
-        ? runsValue
+        ? { epoch: mockRunEpoch, issueId: mockRunIssueId, rows: runsValue }
         : fn.toString().includes("getCollabWorkspace")
           ? collabWorkspaceValue
           : fn.toString().includes("getIssue")
@@ -125,6 +127,7 @@ const mockCancelIssueRun = jest.fn()
 const mockTakeOverIssueRun = jest.fn()
 const mockRunSessionIds = jest.fn(async (_run: unknown): Promise<string[]> => ["s1"])
 jest.mock("@/lib/issues/run/registry", () => ({
+  issueRunStopKey: jest.requireActual("@/lib/db/issue-runs").issueRunStopKey,
   cancelIssueRun: (...a: unknown[]) => mockCancelIssueRun(...a),
   takeOverUnconfirmedIssueRun: (...a: unknown[]) => mockTakeOverIssueRun(...a),
   canSteerIssueRun: async (run: unknown) => (await mockRunSessionIds(run)).length > 0,
@@ -208,6 +211,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   liveValue = []
   runsValue = []
+  mockRunEpoch = 0
+  mockRunIssueId = "i1"
   collabWorkspaceValue = undefined
   collabIssueValue = undefined
   mockSharedEvents.mockReset().mockResolvedValue([])
@@ -356,7 +361,7 @@ describe("IssueDetailPanel", () => {
   })
 
   it("offers explicit human force-release when an active run has stopUnconfirmed (P1-03)", async () => {
-    mockTakeOverIssueRun.mockResolvedValueOnce(undefined)
+    mockTakeOverIssueRun.mockResolvedValueOnce({ id: "run-stuck", status: "cancelled" })
     runsValue = [
       {
         id: "run-stuck",
@@ -389,10 +394,116 @@ describe("IssueDetailPanel", () => {
       expect(mockTakeOverIssueRun).toHaveBeenCalledWith("run-stuck", {
         by: { kind: "human" },
         reason: "Process killed manually",
+        expectedStopKey: JSON.stringify(["run-stuck", "t1", "2"]),
       })
     )
     expect(mockToastSuccess).toHaveBeenCalledWith("run.takenOver")
   })
+
+  function pendingRun(id: string, targetId = "") {
+    return {
+      id,
+      issueId: "i1",
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      targetId,
+      status: "queued",
+      by: { kind: "human" },
+      startedAt: 1,
+      updatedAt: 2,
+      artifacts: [],
+      stopUnconfirmed: { at: 2, reason: "dispatch unconfirmed" },
+    }
+  }
+
+  it.each(["new-run", "bound-target"])(
+    "T005 requires a fresh takeover reason for %s",
+    async (change) => {
+      runsValue = [pendingRun("a")]
+      const view = render(<IssueDetailPanel item={item()} />)
+      const reason = () => screen.getByRole("textbox", { name: "run.takeoverReasonLabel" })
+      const confirm = () => screen.getByRole("button", { name: "run.forceRelease" })
+      const guidance = () => screen.findByRole("textbox", { name: "run.steerLabel" })
+      fireEvent.change(await guidance(), { target: { value: "Only for run A" } })
+      fireEvent.change(reason(), { target: { value: "Verified A stopped" } })
+      expect(confirm()).toBeEnabled()
+      runsValue = [change === "new-run" ? pendingRun("b") : pendingRun("a", "engine-accepted")]
+      view.rerender(<IssueDetailPanel item={item()} />)
+      expect(await guidance()).toHaveValue("")
+      expect(reason()).toHaveValue("")
+      expect(confirm()).toBeDisabled()
+    }
+  )
+
+  it("T005 keeps the reason through retries but rejects a new interruption between renders", async () => {
+    const run = pendingRun("a", "engine")
+    const current = item()
+    function stopped(id: string, at: number) {
+      return { ...run, stopUnconfirmed: { ...run.stopUnconfirmed, id, at } }
+    }
+    runsValue = [stopped("first", 2)]
+    const view = render(<IssueDetailPanel item={current} />)
+    const reason = () => screen.getByRole("textbox", { name: "run.takeoverReasonLabel" })
+    fireEvent.change(reason(), { target: { value: "Checked the first interruption" } })
+    runsValue = [stopped("first", 3)]
+    view.rerender(<IssueDetailPanel item={current} />)
+    expect(reason()).toHaveValue("Checked the first interruption")
+    runsValue = [stopped("second", 3)]
+    view.rerender(<IssueDetailPanel item={current} />)
+    await screen.findByRole("textbox", { name: "run.steerLabel" })
+    expect(reason()).toHaveValue("")
+    expect(screen.getByRole("button", { name: "run.forceRelease" })).toBeDisabled()
+  })
+
+  it("T005 resets takeover after recovery and keeps the same run's guidance draft", async () => {
+    const first = pendingRun("a", "engine")
+    const current = item()
+    runsValue = [first]
+    const view = render(<IssueDetailPanel item={current} />)
+    const guidance = () => screen.findByRole("textbox", { name: "run.steerLabel" })
+    const reason = () => screen.getByRole("textbox", { name: "run.takeoverReasonLabel" })
+    fireEvent.change(await guidance(), { target: { value: "Continue on A" } })
+    fireEvent.change(reason(), { target: { value: "Checked the first interruption" } })
+    runsValue = [{ ...first, stopUnconfirmed: undefined }]
+    view.rerender(<IssueDetailPanel item={current} />)
+    expect(screen.queryByRole("button", { name: "run.forceRelease" })).toBeNull()
+    runsValue = [{ ...first, stopUnconfirmed: { ...first.stopUnconfirmed, at: 5 } }]
+    view.rerender(<IssueDetailPanel item={current} />)
+    expect(await guidance()).toHaveValue("Continue on A")
+    expect(reason()).toHaveValue("")
+    expect(screen.getByRole("button", { name: "run.forceRelease" })).toBeDisabled()
+  })
+
+  it.each(["epoch", "issue"])("T005 suppresses stale controls from the previous %s", (change) => {
+    runsValue = [pendingRun("a")]
+    const view = render(<IssueDetailPanel item={item()} />)
+    expect(screen.getByRole("button", { name: "run.forceRelease" })).toBeDisabled()
+    if (change === "epoch") mockRunEpoch = -1
+    else mockRunIssueId = "previous"
+    view.rerender(<IssueDetailPanel item={item()} />)
+    expect(screen.queryByRole("button", { name: "run.forceRelease" })).toBeNull()
+    expect(screen.queryByTestId("issue-run-cancel")).toBeNull()
+    expect(screen.getByTestId("issue-run-trigger")).toBeDisabled()
+  })
+
+  it.each(["takeover", "cancel"])(
+    "T005 does not report %s when the run already ended",
+    async (action) => {
+      runsValue = [pendingRun("a")]
+      mockTakeOverIssueRun.mockResolvedValue(undefined)
+      mockCancelIssueRun.mockResolvedValue(undefined)
+      render(<IssueDetailPanel item={item()} />)
+      if (action === "takeover") {
+        fireEvent.change(screen.getByRole("textbox", { name: "run.takeoverReasonLabel" }), {
+          target: { value: "Stopped" },
+        })
+        fireEvent.click(screen.getByRole("button", { name: "run.forceRelease" }))
+      } else fireEvent.click(screen.getByTestId("issue-run-cancel"))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("run.actionChanged"))
+      expect(mockToastSuccess).not.toHaveBeenCalled()
+    }
+  )
 
   it("says a cancel is waiting for the engine while the run's dispatch is still in flight", async () => {
     const claim = {

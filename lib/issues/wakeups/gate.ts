@@ -228,8 +228,10 @@ async function conditionHolds(
 export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDeps) {
   return async function issueWakeupFireGate(
     task: ScheduledTask,
-    event: EventFireInput
+    event: EventFireInput,
+    isCurrent?: () => boolean
   ): Promise<EventFireVerdict> {
+    const scope = isCurrent && { task, isCurrent }
     const payload = readWakeupPayload(task.payload)
     if (!payload) return { fire: false, reason: "not-a-wakeup" }
     const data = readActivityData(event.data)
@@ -254,7 +256,12 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
       const issue = await getIssue(payload.issueId)
       if (issue && (await couldTakeHeldInputs(issue, task))) {
         if (verdict.holds) {
-          await deps.hold(task.id, (held) => appendDeferred(held, evidenceFromActivity(data)))
+          await deps.hold(
+            task.id,
+            (held) => appendDeferred(held, evidenceFromActivity(data)),
+            undefined,
+            scope
+          )
         }
         return { fire: true, payload: { [WAKEUP_RELEASE_FLAG]: true } }
       }
@@ -276,7 +283,8 @@ export function createIssueWakeupFireGate(deps: IssueWakeupGateDeps = defaultDep
           }
           return outcome === "already-signalled" ? [...held] : appendDeferred(held, evidence)
         },
-        () => (barrier && outcome === "accepted" ? { barrierSignal: { barrier, readAt } } : {})
+        () => (barrier && outcome === "accepted" ? { barrierSignal: { barrier, readAt } } : {}),
+        scope
       )
       return outcome
     }

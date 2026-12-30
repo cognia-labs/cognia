@@ -8,12 +8,9 @@
  */
 
 import { useSyncExternalStore } from "react"
-import { nowTickerStore } from "@/lib/fleet/now-ticker-store"
+import { nowTickerStore, minuteTickerStore } from "@/lib/fleet/now-ticker-store"
 
-export function useNowTicker(): number {
-  return useSyncExternalStore(
-    nowTickerStore.subscribe,
-    nowTickerStore.getSnapshot,
-    nowTickerStore.getServerSnapshot
-  )
+export function useNowTicker(precision: "second" | "minute" = "second"): number {
+  const clock = precision === "minute" ? minuteTickerStore : nowTickerStore
+  return useSyncExternalStore(clock.subscribe, clock.getSnapshot, clock.getServerSnapshot)
 }

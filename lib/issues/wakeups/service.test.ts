@@ -33,6 +33,8 @@ jest.mock("@/lib/scheduler/write-authority", () => ({
 }))
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
@@ -47,6 +49,7 @@ import {
   childrenDoneWakeupId,
   consumeIssueWakeup,
   createIssueWakeup,
+  deleteIssueWakeup,
   deleteWakeupsForIssues,
   ensureChildrenDoneWakeup,
   listIssueWakeups,
@@ -98,9 +101,10 @@ beforeEach(async () => {
     await schedulerDb.createTask(task)
     return task
   })
-  mockScheduler.pauseTask.mockImplementation(async (id: string) => {
+  mockScheduler.pauseTask.mockImplementation(async (id: string, condition) => {
     const task = await schedulerDb.getTask(id)
-    if (task) await schedulerDb.updateTask({ ...task, status: "paused" })
+    if (task)
+      await schedulerDb.updateTask({ ...task, status: "paused", ...condition?.pauseTerminal })
     return true
   })
   mockScheduler.resumeTask.mockResolvedValue(true)
@@ -130,6 +134,18 @@ async function addRule(issueId: string, over: Record<string, unknown> = {}) {
 }
 
 describe("createIssueWakeup", () => {
+  it("stops a create when authorization crosses account activations", async () => {
+    const issue = await makeIssue()
+    mockAuthorize.mockImplementationOnce(async () => {
+      activateAccountDatabase("account-b")
+      clearAccountDatabaseSelection()
+      return { allowed: true }
+    })
+    await expect(addRule(issue.id, { source: "agent" })).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    expect(mockScheduler.createTask).not.toHaveBeenCalled()
+  })
   it("creates an issue-wakeup task bound to the issue's workspace", async () => {
     const issue = await makeIssue()
     const task = await addRule(issue.id)
@@ -219,10 +235,56 @@ describe("createIssueWakeup", () => {
 })
 
 describe("pausing and resuming", () => {
+  it.each(["pause", "resume", "delete"])(
+    "refuses %s on a same-id replacement and checks the scheduler outcome",
+    async (operation) => {
+      const issue = await makeIssue()
+      const task = await addRule(issue.id)
+      const expected = taskActionTarget(task)
+      const apply = () =>
+        operation === "delete"
+          ? deleteIssueWakeup(task.id, { source: "agent", expected })
+          : setIssueWakeupEnabled(task.id, operation === "resume", { source: "agent", expected })
+      const mutation =
+        operation === "delete"
+          ? mockScheduler.deleteTask
+          : operation === "resume"
+            ? mockScheduler.resumeTask
+            : mockScheduler.pauseTask
+      mutation.mockResolvedValueOnce(false)
+      await expect(apply()).rejects.toThrow(/changed|refused/i)
+      expect(mutation).toHaveBeenCalledWith(task.id, expected)
+      await schedulerDb.updateTask({ ...task, createdAt: new Date(0) })
+      await expect(apply()).rejects.toThrow(/changed/i)
+      expect(mutation).toHaveBeenCalledTimes(1)
+      expect(mockReleaseHeldIssueWakeup).not.toHaveBeenCalled()
+    }
+  )
+  it("T005 ignores terminal writes from the previous rule under the same ID", async () => {
+    const task = await addRule((await makeIssue()).id)
+    await schedulerDb.mutateTask(task.id, () => ({
+      payload: { ...task.payload, instruction: "new" },
+    }))
+    const scope = { task, isCurrent: () => true }
+    await consumeIssueWakeup(task.id, scope)
+    await pauseIssueWakeupFor(task.id, "loop", new Date(), scope)
+    expect(mockScheduler.updateTask).not.toHaveBeenCalled()
+    expect(mockScheduler.pauseTask).not.toHaveBeenCalled()
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({
+      status: "active",
+      payload: { instruction: "new" },
+    })
+  })
+
   it("records why a rule paused itself", async () => {
     const issue = await makeIssue()
     const task = await addRule(issue.id)
-    await pauseIssueWakeupFor(task.id, "loop")
+    const now = new Date()
+    await pauseIssueWakeupFor(task.id, "loop", now)
+    expect(mockScheduler.pauseTask).toHaveBeenCalledWith(task.id, {
+      ...taskActionTarget(task),
+      pauseTerminal: { lastTerminalReason: "wakeup-paused-loop", lastTerminalAt: now },
+    })
     expect(await schedulerDb.getTask(task.id)).toMatchObject({
       status: "paused",
       lastTerminalReason: "wakeup-paused-loop",
@@ -241,7 +303,7 @@ describe("pausing and resuming", () => {
     const issue = await makeIssue()
     const task = await addRule(issue.id)
     await setIssueWakeupEnabled(task.id, false, { source: "user" })
-    expect(mockScheduler.pauseTask).toHaveBeenCalledWith(task.id)
+    expect(mockScheduler.pauseTask).toHaveBeenCalledWith(task.id, taskActionTarget(task))
     const { db } = await import("@/lib/db/schema").then((m) => ({ db: m.getDb() }))
     await db.issues.update(issue.id, { status: "done", statusCategory: "completed" })
     await expect(setIssueWakeupEnabled(task.id, true, { source: "user" })).rejects.toMatchObject({
@@ -262,12 +324,54 @@ describe("pausing and resuming", () => {
   })
 
   it("consumes a one-shot rule through the scheduler", async () => {
-    await consumeIssueWakeup("t1")
-    expect(mockScheduler.updateTask).toHaveBeenCalledWith("t1", { status: "expired" })
+    const task = await addRule((await makeIssue()).id, { once: true })
+    await consumeIssueWakeup(task.id, { task, isCurrent: () => true })
+    expect(mockScheduler.updateTask).toHaveBeenCalledWith(
+      task.id,
+      { status: "expired" },
+      taskActionTarget(task)
+    )
   })
 })
 
 describe("held inputs", () => {
+  it.each(["account", "same ID", "cancel"] as const)(
+    "T005 checks the held input against the selected rule inside its lock (%s)",
+    async (change) => {
+      const issue = await makeIssue()
+      const task = await addRule(issue.id)
+      let current = true
+      let release!: () => void
+      const occupied = withWakeupLock(
+        task.id,
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve
+          })
+      )
+      const mutate = jest.fn(() => [
+        { kind: "commented" as const, subjectId: issue.id, ts: 1, summary: "prior", chain: [] },
+      ])
+      const pending = updateIssueWakeupInputs(task.id, mutate, undefined, {
+        task,
+        isCurrent: () => current,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (change === "account") {
+        activateAccountDatabase("wakeup-held")
+        clearAccountDatabaseSelection()
+      } else if (change === "same ID") {
+        await schedulerDb.mutateTask(task.id, () => ({
+          payload: { ...task.payload, instruction: "new" },
+        }))
+      } else current = false
+      release()
+      await Promise.all([occupied, pending])
+      expect(mutate).not.toHaveBeenCalled()
+      expect((await schedulerDb.getTask(task.id))?.payload).not.toHaveProperty("deferred")
+    }
+  )
+
   it("appends and clears without touching the trigger", async () => {
     const issue = await makeIssue()
     const task = await addRule(issue.id)
@@ -335,6 +439,22 @@ describe("held inputs", () => {
 })
 
 describe("cascade", () => {
+  it("stops removing wakeups after the original account changes", async () => {
+    const owner = await makeIssue()
+    await addRule(owner.id)
+    await addRule(owner.id)
+    mockScheduler.deleteTask.mockClear().mockImplementation(async () => {
+      activateAccountDatabase("changed-issue-owner")
+      return true
+    })
+    try {
+      expect(await deleteWakeupsForIssues([owner.id])).toHaveLength(1)
+      expect(mockScheduler.deleteTask).toHaveBeenCalledTimes(1)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("removes the rules a deleted issue owned and the rules watching it", async () => {
     const owner = await makeIssue()
     const watched = await makeIssue()
@@ -351,6 +471,19 @@ describe("cascade", () => {
 })
 
 describe("the parent's children-done rule", () => {
+  it("T005 keeps authorization for a platform rule in the original account", async () => {
+    const parent = await makeIssue()
+    mockAuthorize.mockImplementationOnce(async () => {
+      activateAccountDatabase("children-done")
+      clearAccountDatabaseSelection()
+      return { allowed: true }
+    })
+    await expect(
+      setChildrenDoneInstruction(parent.id, "new", { source: "user" })
+    ).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(await schedulerDb.getTask(childrenDoneWakeupId(parent.id))).toBeNull()
+  })
+
   it("is created once, with a deterministic id, as a platform rule", async () => {
     const parent = await makeIssue()
     expect(await ensureChildrenDoneWakeup(parent.id)).toBe("created")

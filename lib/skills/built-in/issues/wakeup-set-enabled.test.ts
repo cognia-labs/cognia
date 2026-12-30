@@ -1,9 +1,8 @@
-const mockResolve = jest.fn()
-jest.mock("./_wakeup", () => ({
-  resolveWakeupInWorkspace: (...args: unknown[]) => mockResolve(...args),
-}))
+const mockIssue = jest.fn()
+jest.mock("@/lib/db/issues", () => ({ getIssue: () => mockIssue() }))
 const mockSetEnabled = jest.fn()
 jest.mock("@/lib/issues/wakeups/service", () => ({
+  getIssueWakeup: async () => task,
   setIssueWakeupEnabled: (...args: unknown[]) => mockSetEnabled(...args),
 }))
 
@@ -12,9 +11,11 @@ import { getSharedBuiltInSkillRegistry } from "../registry"
 import "./wakeup-set-enabled"
 
 const skill = getSharedBuiltInSkillRegistry().get("issue.wakeup_set_enabled")!
-const CTX = { sessionId: "s1", humanConfirmed: true } as BuiltInSkillContext
+const CTX = { sessionId: "s1", projectId: "w1", humanConfirmed: true } as BuiltInSkillContext
 const task = {
   id: "wk1",
+  createdAt: new Date(0),
+  updatedAt: new Date(1),
   status: "active",
   trigger: { type: "event" },
   payload: { issueId: "i1", instruction: "x" },
@@ -24,7 +25,7 @@ const task = {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockResolve.mockResolvedValue({ task, issue: { identifier: "MERC-1" } })
+  mockIssue.mockResolvedValue({ id: "i1", createdAt: 1, projectId: "w1", identifier: "MERC-1" })
   mockSetEnabled.mockResolvedValue({ ...task, status: "paused" })
 })
 
@@ -34,6 +35,12 @@ it("pauses as the agent, through the scheduler policy", async () => {
     source: "agent",
     sessionId: "s1",
     humanConfirmed: true,
+    expected: {
+      expectedCreatedAt: new Date(0).toISOString(),
+      expectedUpdatedAt: new Date(1).toISOString(),
+      expectedDefinitionRevision: null,
+    },
+    scope: expect.objectContaining({ assertActive: expect.any(Function) }),
   })
   expect(out).toMatchObject({
     status: "paused",
@@ -46,7 +53,7 @@ it("resumes, and preflight checks the rule is in this workspace", async () => {
   expect(await skill.execute({ wakeupId: "wk1", enabled: true }, CTX)).toMatchObject({
     status: "resumed",
   })
-  mockResolve.mockRejectedValueOnce(new Error("belongs to another workspace"))
+  mockIssue.mockResolvedValueOnce({ projectId: "other" })
   await expect(skill.preflight!({ wakeupId: "wk1", enabled: true }, CTX)).rejects.toThrow(
     /another workspace/
   )

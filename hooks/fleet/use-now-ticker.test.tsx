@@ -31,3 +31,32 @@ describe("useNowTicker", () => {
     expect(jest.getTimerCount()).toBe(0)
   })
 })
+
+it("subscribes scheduler views at minute boundaries without a per-second subscription", () => {
+  jest.useFakeTimers()
+  jest.setSystemTime(57_500)
+  const render = jest.fn()
+  const first = renderHook(() => {
+    render()
+    return useNowTicker("minute")
+  })
+  const second = renderHook(() => useNowTicker("minute"))
+  try {
+    expect(first.result.current).toBe(0)
+    render.mockClear()
+    act(() => {
+      jest.advanceTimersByTime(2000)
+    })
+    expect(render).not.toHaveBeenCalled()
+    act(() => {
+      jest.advanceTimersByTime(500)
+    })
+    expect(first.result.current).toBe(60_000)
+    expect(second.result.current).toBe(60_000)
+    expect(jest.getTimerCount()).toBe(1)
+  } finally {
+    first.unmount()
+    second.unmount()
+    jest.useRealTimers()
+  }
+})

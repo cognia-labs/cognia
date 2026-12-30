@@ -1,4 +1,4 @@
-import type { CreateScheduledTaskInput, TaskExecution } from "@/types/scheduler"
+import type { CreateScheduledTaskInput, ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { loggers } from "@cognia/logging"
 import { formatErrorValue } from "@/lib/error/serialize-error"
 import type { AgentTask } from "@/types/agent/agent-task"
@@ -11,6 +11,14 @@ import {
 } from "@/lib/db/agent-tasks"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import {
+  manualRunException,
+  type ManualRunCondition,
+  matchesManualRunException,
+  type ManualRunException,
+} from "@/lib/scheduler/sources/app-task-mapper"
+import { taskOccurrenceTarget, type TaskOccurrenceTarget } from "@/lib/scheduler/task-revision"
 import type {
   JudgeResultDenial,
   JudgeResultOutcome,
@@ -87,7 +95,10 @@ export interface AgentTaskRuntimeDeps {
   /** Whether an issue run started this task and has ended. */
   issueRunEnded?: (taskId: string) => Promise<boolean>
   createTask: (input: CreateScheduledTaskInput) => Promise<{ id: string }>
-  runTaskNow: (taskId: string) => Promise<unknown>
+  runTaskNow: (
+    taskId: string,
+    expected?: TaskOccurrenceTarget & ManualRunCondition
+  ) => Promise<unknown>
   /**
    * Start the scheduled task and resolve once the Scheduler accepted it —
    * running, or buffered behind a running execution — with no wait for the
@@ -309,23 +320,114 @@ export async function ensureAgentTaskSchedule(
   return work
 }
 
+export class AgentTaskRunChangedError extends Error {}
+
+export interface AgentTaskRunReview {
+  task: AgentTask
+  schedule: ScheduledTask
+  scope: DatabaseScopeSnapshot
+  exception?: ManualRunException
+}
+
+function sameAgentTask(task: AgentTask, current: AgentTask | undefined) {
+  return (
+    current?.id === task.id &&
+    current.agentId === task.agentId &&
+    current.createdAt === task.createdAt &&
+    current.scheduledFor === task.scheduledFor &&
+    current.revision === task.revision
+  )
+}
+
+function isUnscheduledPlaceholder(task: AgentTask, schedule: ScheduledTask, at: number) {
+  return (
+    task.scheduledFor === undefined &&
+    schedule.trigger.type === "once" &&
+    schedule.trigger.runAt !== undefined &&
+    schedule.trigger.runAt.getTime() > at &&
+    !schedule.trigger.nextRunOverride &&
+    !schedule.endAt &&
+    !schedule.config.maxRuns
+  )
+}
+
+export async function reviewAgentTaskRun(task: AgentTask): Promise<AgentTaskRunReview> {
+  const scope = captureDatabaseScope()
+  const current = await getAgentTask(task.id)
+  if (
+    !scope.isActive() ||
+    !sameAgentTask(task, current) ||
+    current?.scheduledTaskId !== task.scheduledTaskId
+  )
+    throw new AgentTaskRunChangedError()
+  await assertNotIssueOwned(current, { issueRunEnded })
+  const id = task.scheduledTaskId ?? (await ensureAgentTaskSchedule(task.id))
+  if (!scope.isActive()) throw new AgentTaskRunChangedError()
+  const schedule = await schedulerDb.getTask(id)
+  if (
+    !scope.isActive() ||
+    !schedule ||
+    schedule.type !== "agent" ||
+    schedule.payload?.agentTaskId !== task.id ||
+    schedule.payload.characterId !== task.agentId
+  )
+    throw new AgentTaskRunChangedError()
+  const now = Date.now()
+  return {
+    task,
+    scope,
+    schedule,
+    exception: isUnscheduledPlaceholder(task, schedule, now)
+      ? undefined
+      : manualRunException(schedule, now),
+  }
+}
+
 export async function runAgentTaskNow(
-  taskId: string,
+  target: string | AgentTaskRunReview,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<unknown> {
+  const taskId = typeof target === "string" ? target : target.task.id
+  const review = typeof target === "string" ? undefined : target
+  if (review && !review.scope.isActive()) throw new AgentTaskRunChangedError()
   // Pass `providedDeps` unmodified so production calls share the module-level
   // singleflight map rather than keying on a fresh `defaultDeps()` literal (R1-H1).
-  const scheduledTaskId = await ensureAgentTaskSchedule(taskId, providedDeps)
+  const scheduledTaskId =
+    review?.schedule.id ?? (await ensureAgentTaskSchedule(taskId, providedDeps))
   const pendingStop = stopIntentMapFor(providedDeps).get(taskId)
   if (pendingStop) {
     throw new Error(`Agent task cannot start while ${pendingStop}`)
   }
   const deps = providedDeps ?? defaultDeps()
-  const task = await deps.getTask(taskId)
-  assertStartable(task)
-  await assertNotIssueOwned(task, deps)
-  const execution = await deps.runTaskNow(scheduledTaskId)
-  if (!execution) throw new Error("Agent task Scheduler execution did not start")
+  const latest = await deps.getTask(taskId)
+  let expected: (TaskOccurrenceTarget & ManualRunCondition) | undefined
+  if (review) {
+    const now = deps.now()
+    if (
+      !review.scope.isActive() ||
+      !sameAgentTask(review.task, latest) ||
+      latest?.scheduledTaskId !== scheduledTaskId
+    ) {
+      throw new AgentTaskRunChangedError()
+    }
+    const placeholder = isUnscheduledPlaceholder(latest, review.schedule, now)
+    if (!placeholder && !matchesManualRunException(review.schedule, review.exception, now)) {
+      throw new AgentTaskRunChangedError()
+    }
+    expected = {
+      ...taskOccurrenceTarget(review.schedule),
+      expectedManualException:
+        (placeholder ? manualRunException(review.schedule, now) : review.exception) ?? null,
+    }
+  }
+  assertStartable(latest)
+  const execution = expected
+    ? await deps.runTaskNow(scheduledTaskId, expected)
+    : await deps.runTaskNow(scheduledTaskId)
+  if (!execution) {
+    if (review) throw new AgentTaskRunChangedError()
+    throw new Error("Agent task Scheduler execution did not start")
+  }
   return execution
 }
 
@@ -575,7 +677,7 @@ function defaultDeps(): AgentTaskRuntimeDeps {
     getSchedule: (scheduledTaskId) => schedulerDb.getTask(scheduledTaskId),
     issueRunEnded,
     createTask: (input) => scheduler.createTask(input),
-    runTaskNow: (taskId) => scheduler.runTaskNow(taskId),
+    runTaskNow: (...args) => scheduler.runTaskNow(...args),
     startTaskNow: (taskId) => acceptedStart((id, opts) => scheduler.runTaskNow(id, opts), taskId),
     pauseTask: (taskId) => scheduler.pauseTask(taskId),
     pauseTaskIfIdle: (taskId) => scheduler.pauseTaskIfIdle(taskId),

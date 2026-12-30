@@ -13,7 +13,9 @@
 import { z } from "zod"
 
 import { registerBuiltInSkill } from "../registry"
-import type { BuiltInSkill } from "../types"
+import type { BuiltInSkill, BuiltInSkillContext } from "../types"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
+import { captureScheduleScope } from "../scheduler/_core"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 
 const schema = z.object({
@@ -24,6 +26,36 @@ const schema = z.object({
     .max(500)
     .describe("One line: what you checked and why nothing is needed."),
 })
+
+async function resolveCheckin(args: z.infer<typeof schema>, ctx: BuiltInSkillContext) {
+  const scope = captureScheduleScope(ctx)
+  const [{ getIssueWakeup }, { isPeriodicWakeup, readWakeupPayload }, { listIssueRuns }, registry] =
+    await Promise.all([
+      import("@/lib/issues/wakeups/service"),
+      import("@/lib/issues/wakeups/model"),
+      import("@/lib/db/issue-runs"),
+      import("@/lib/issues/run/registry"),
+    ])
+  scope.assertActive()
+  const task = await getIssueWakeup(args.wakeupId)
+  scope.assertActive()
+  if (!task) return { status: "refused" as const, reason: "not-a-wakeup", wakeupId: args.wakeupId }
+  if (!isPeriodicWakeup(task)) {
+    return { status: "refused" as const, reason: "not-periodic", wakeupId: args.wakeupId }
+  }
+  const payload = readWakeupPayload(task.payload)!
+  const run = (await listIssueRuns({ issueId: payload.issueId, activeOnly: true })).find(
+    (candidate) => candidate.wakeup?.taskId === task.id
+  )
+  scope.assertActive()
+  if (!run) return { status: "refused" as const, reason: "no-active-run", wakeupId: args.wakeupId }
+  const sessions = await registry.issueRunSessionIds(run)
+  if (!ctx.sessionId || !sessions.includes(ctx.sessionId)) {
+    return { status: "refused" as const, reason: "not-this-run", wakeupId: args.wakeupId }
+  }
+  const confirmation = scope.confirmation(task.id, taskActionTarget(task), run.id)
+  return { status: "ready" as const, confirmation, scope, run, registry }
+}
 
 const skill: BuiltInSkill<typeof schema> = {
   id: "issue.wakeup_checkin",
@@ -39,33 +71,19 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: "issue_wakeup_checkin",
   inputSchema: schema,
+  preflight: async (args, ctx) => {
+    const target = await resolveCheckin(args, ctx)
+    if (target.status === "refused")
+      throw new Error(`Cannot check in ${args.wakeupId}: ${target.reason}`)
+    return target.confirmation
+  },
   execute: async (args, ctx) => {
-    const [
-      { getIssueWakeup },
-      { isPeriodicWakeup, readWakeupPayload },
-      { listIssueRuns },
-      registry,
-    ] = await Promise.all([
-      import("@/lib/issues/wakeups/service"),
-      import("@/lib/issues/wakeups/model"),
-      import("@/lib/db/issue-runs"),
-      import("@/lib/issues/run/registry"),
-    ])
-    const task = await getIssueWakeup(args.wakeupId)
-    if (!task) return { status: "refused", reason: "not-a-wakeup", wakeupId: args.wakeupId }
-    if (!isPeriodicWakeup(task)) {
-      return { status: "refused", reason: "not-periodic", wakeupId: args.wakeupId }
-    }
-    const payload = readWakeupPayload(task.payload)!
-    const run = (await listIssueRuns({ issueId: payload.issueId, activeOnly: true })).find(
-      (candidate) => candidate.wakeup?.taskId === task.id
-    )
-    if (!run) return { status: "refused", reason: "no-active-run", wakeupId: args.wakeupId }
-    const sessions = await registry.issueRunSessionIds(run)
-    if (!ctx.sessionId || !sessions.includes(ctx.sessionId)) {
-      return { status: "refused", reason: "not-this-run", wakeupId: args.wakeupId }
-    }
+    const target = await resolveCheckin(args, ctx)
+    if (target.status === "refused") return target
+    const { scope, run, registry } = target
+    scope.assertActive()
     const result = await registry.checkInIssueRun(run.id, args.note)
+    scope.assertActive()
     if (result.status === "refused") {
       return { status: "refused", reason: result.reason, wakeupId: args.wakeupId }
     }

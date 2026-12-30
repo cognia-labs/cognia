@@ -67,3 +67,22 @@ describe("nowTickerStore", () => {
     expect(jest.getTimerCount()).toBe(0)
   })
 })
+
+it("uses an independent aligned minute subscription", () => {
+  const { minuteTickerStore } =
+    jest.requireActual<typeof import("./now-ticker-store")>("./now-ticker-store")
+  jest.useFakeTimers()
+  jest.setSystemTime(123_456)
+  const notify = jest.fn()
+  try {
+    const release = minuteTickerStore.subscribe(notify)
+    expect(minuteTickerStore.getSnapshot()).toBe(120_000)
+    jest.advanceTimersByTime(56_544)
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(minuteTickerStore.getSnapshot()).toBe(180_000)
+    release()
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})

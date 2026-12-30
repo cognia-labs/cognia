@@ -52,6 +52,7 @@ import {
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
 import { searchProjectionStores } from "@/lib/db/chat-search-text"
+import { memoryRevocationTables } from "@/lib/db/memory-governance"
 import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import {
   recordedRunMetadata,
@@ -305,7 +306,9 @@ export async function acceptWorkSubmission(
         db.settings,
         db.projects,
         db.syncTombstones,
+        db.sharedRunJournals,
         ...searchProjectionStores(db),
+        ...memoryRevocationTables(db),
         db.workSubmissions,
         db.workInputBatches,
         db.executionContextBundles,
@@ -575,7 +578,9 @@ export async function settleWorkSubmission(
         db.settings,
         db.projects,
         db.syncTombstones,
+        db.sharedRunJournals,
         ...searchProjectionStores(db),
+        ...memoryRevocationTables(db),
         db.workSubmissions,
         db.executionRuns,
         db.executionRunEvents,

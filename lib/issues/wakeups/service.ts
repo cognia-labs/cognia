@@ -29,10 +29,17 @@ import {
 import type { ScheduledTask, ScheduledTaskCreator } from "@/types/scheduler"
 import { DEFAULT_EXECUTION_CONFIG } from "@/types/scheduler"
 import type { TaskWriteSource } from "@/lib/scheduler/write-authority"
+import {
+  matchesTaskPrecondition,
+  sameTaskDefinition,
+  taskActionTarget,
+  type TaskActionTarget,
+} from "@/lib/scheduler/task-revision"
 import { getIssue } from "@/lib/db/issues"
 import { getIssueProject } from "@/lib/db/issue-projects"
 import { isGithubImportBinding } from "@/lib/issues/sync/bindings"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { getSettledRuntimeTargetRevision } from "@/lib/runtime/runtime-target-lifecycle"
 import { uniqueIndexKeys } from "@/lib/db/unique-keys"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { SYSTEM_WAKEUP_ACTOR } from "./actor"
@@ -54,7 +61,7 @@ async function scheduler() {
 
 async function schedulerTable() {
   const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
-  return schedulerDb
+  return schedulerDb.pinned()
 }
 
 /**
@@ -103,6 +110,7 @@ export async function getIssueWakeup(taskId: string): Promise<ScheduledTask | un
 }
 
 export interface CreateIssueWakeupInput extends IssueWakeupSpec {
+  scope?: Pick<DatabaseScopeSnapshot, "assertActive">
   /** Scheduler row name. Defaults to "<identifier> wakeup". */
   name?: string
   /** Who is writing — decides which policy rules apply (`authorizeTaskWrite`). */
@@ -123,6 +131,7 @@ export class IssueWakeupWriteError extends Error {
     | "target-other-workspace"
     | "pr-unobservable"
     | "not-a-wakeup"
+    | "wakeup-changed"
     | "policy"
 
   constructor(reason: IssueWakeupWriteError["reason"], message: string) {
@@ -203,7 +212,10 @@ export async function validateIssueWakeupSpec(spec: IssueWakeupSpec): Promise<Is
 }
 
 export async function createIssueWakeup(input: CreateIssueWakeupInput): Promise<ScheduledTask> {
+  const scope = input.scope ?? captureDatabaseScope()
+  scope.assertActive()
   const issue = await validateIssueWakeupSpec(input)
+  scope.assertActive()
   await authorize({
     source: input.source,
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
@@ -211,7 +223,9 @@ export async function createIssueWakeup(input: CreateIssueWakeupInput): Promise<
     operation: "create",
   })
   const compiled = compileIssueWakeup(input)
-  return (await scheduler()).createTask({
+  const sched = await scheduler()
+  scope.assertActive()
+  return sched.createTask({
     name: input.name?.trim() || `${issue.identifier} wakeup`,
     description: compiled.payload.instruction.slice(0, 200),
     type: ISSUE_WAKEUP_TASK_TYPE,
@@ -240,6 +254,27 @@ export interface MutateIssueWakeupOptions {
   source: TaskWriteSource
   sessionId?: string
   humanConfirmed?: boolean
+  scope?: Pick<DatabaseScopeSnapshot, "assertActive">
+  expected?: TaskActionTarget
+}
+
+function refuseWakeupMutation(taskId: string): never {
+  throw new IssueWakeupWriteError(
+    "wakeup-changed",
+    `Wakeup ${taskId} changed or the scheduler refused the operation.`
+  )
+}
+
+async function prepareWakeupMutation(taskId: string, options: MutateIssueWakeupOptions) {
+  const scope = options.scope ?? captureDatabaseScope()
+  scope.assertActive()
+  const task = await requireWakeup(taskId)
+  scope.assertActive()
+  if (options.expected && !matchesTaskPrecondition(task, options.expected))
+    refuseWakeupMutation(taskId)
+  const expected = options.expected ?? taskActionTarget(task)
+  await authorize({ ...options, operation: "mutate" })
+  return { scope, task, expected, sched: await scheduler() }
 }
 
 /**
@@ -252,12 +287,12 @@ export async function setIssueWakeupEnabled(
   enabled: boolean,
   options: MutateIssueWakeupOptions
 ): Promise<ScheduledTask> {
-  const task = await requireWakeup(taskId)
-  await authorize({ ...options, operation: "mutate" })
-  const sched = await scheduler()
+  const { scope, task, expected, sched } = await prepareWakeupMutation(taskId, options)
+  scope.assertActive()
   if (enabled) {
     const payload = readWakeupPayload(task.payload)!
     const issue = await getIssue(payload.issueId)
+    scope.assertActive()
     if (!issue) throw new IssueWakeupWriteError("issue-missing", `No issue ${payload.issueId}.`)
     if (isTerminalIssueStatus(issue.status)) {
       throw new IssueWakeupWriteError(
@@ -265,54 +300,81 @@ export async function setIssueWakeupEnabled(
         `${issue.identifier} is ${issue.status}; reopen it before resuming its wakeups.`
       )
     }
-    await sched.resumeTask(taskId)
+    if (!(await sched.resumeTask(taskId, expected))) refuseWakeupMutation(taskId)
+  } else if (!(await sched.pauseTask(taskId, expected))) refuseWakeupMutation(taskId)
+  scope.assertActive()
+  const saved = await requireWakeup(taskId)
+  scope.assertActive()
+  if (saved.createdAt.toISOString() !== expected.expectedCreatedAt) refuseWakeupMutation(taskId)
+  if (enabled) {
     // What it held stayed on the rule while it was paused, and the moment that
     // would have released it may have passed. Not awaited: it runs a delivery.
     void import("./executor")
-      .then(({ releaseHeldIssueWakeup }) => releaseHeldIssueWakeup(taskId))
+      .then(({ releaseHeldIssueWakeup }) => {
+        scope.assertActive()
+        return releaseHeldIssueWakeup(taskId)
+      })
       .catch((error) => {
         console.warn(
           `[issues/wakeups] releasing ${taskId} failed:`,
           error instanceof Error ? error.message : String(error)
         )
       })
-  } else {
-    await sched.pauseTask(taskId)
   }
-  return (await getIssueWakeup(taskId)) ?? task
+  return saved
 }
 
 export async function deleteIssueWakeup(
   taskId: string,
   options: MutateIssueWakeupOptions
 ): Promise<void> {
-  await requireWakeup(taskId)
-  await authorize({ ...options, operation: "mutate" })
-  await (await scheduler()).deleteTask(taskId)
+  const { scope, expected, sched } = await prepareWakeupMutation(taskId, options)
+  scope.assertActive()
+  if (!(await sched.deleteTask(taskId, expected))) refuseWakeupMutation(taskId)
 }
 
-/**
- * Pause a wakeup on its own behalf and record why. The reason goes on
- * `lastTerminalReason`, which the board cue and the scheduler's attention
- * signal read; an executor that pauses also returns the same reason, so the
- * stats write that follows the execution leaves it in place.
- */
+export type WakeupWriteScope = { task: ScheduledTask; isCurrent: () => boolean }
+
+function ownsRule(task: ScheduledTask, scope?: WakeupWriteScope): boolean {
+  return (
+    task.type === ISSUE_WAKEUP_TASK_TYPE &&
+    (!scope || (scope.isCurrent() && sameTaskDefinition(task, scope.task)))
+  )
+}
+
+async function settleRule(
+  taskId: string,
+  scope: WakeupWriteScope | undefined,
+  apply: (
+    sched: Awaited<ReturnType<typeof scheduler>>,
+    target: TaskActionTarget
+  ) => Promise<boolean>
+): Promise<boolean> {
+  const database = captureDatabaseScope()
+  const [sched, table] = await Promise.all([scheduler(), schedulerTable()])
+  return withWakeupLock(taskId, async () => {
+    if (!database.isActive()) return false
+    const latest = await table.getTask(taskId)
+    if (!database.isActive() || !latest || !ownsRule(latest, scope)) return false
+    return apply(sched, taskActionTarget(latest))
+  })
+}
+
 export async function pauseIssueWakeupFor(
   taskId: string,
   reason: IssueWakeupPauseReason,
-  now = new Date()
-): Promise<void> {
-  await (await scheduler()).pauseTask(taskId)
-  const table = await schedulerTable()
-  await withWakeupLock(taskId, async () => {
-    // Only the reason is written: the pause above, and a run settling at the
-    // same time, own the rest of the row.
-    await table.mutateTask(taskId, () => ({
-      lastTerminalReason: ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS[reason],
-      lastTerminalAt: now,
-      updatedAt: now,
-    }))
-  })
+  now = new Date(),
+  scope?: WakeupWriteScope
+): Promise<boolean> {
+  return settleRule(taskId, scope, (sched, target) =>
+    sched.pauseTask(taskId, {
+      ...target,
+      pauseTerminal: {
+        lastTerminalReason: ISSUE_WAKEUP_PAUSE_TERMINAL_REASONS[reason],
+        lastTerminalAt: now,
+      },
+    })
+  )
 }
 
 /**
@@ -321,18 +383,25 @@ export async function pauseIssueWakeupFor(
  * waking agents on the new work.
  */
 export async function pauseWakeupsForIssue(issueId: string): Promise<string[]> {
+  const { isActive } = captureDatabaseScope()
   const paused: string[] = []
   for (const task of await listIssueWakeups(issueId)) {
+    if (!isActive()) break
     if (task.status !== "active") continue
-    await pauseIssueWakeupFor(task.id, "issue-closed")
-    paused.push(task.id)
+    if (
+      await pauseIssueWakeupFor(task.id, "issue-closed", new Date(), { task, isCurrent: isActive })
+    )
+      paused.push(task.id)
   }
   return paused
 }
 
-/** Consume a one-shot rule after its delivery. */
-export async function consumeIssueWakeup(taskId: string): Promise<void> {
-  await (await scheduler()).updateTask(taskId, { status: "expired" })
+export async function consumeIssueWakeup(taskId: string, scope: WakeupWriteScope): Promise<void> {
+  await settleRule(
+    taskId,
+    scope,
+    async (sched, target) => !!(await sched.updateTask(taskId, { status: "expired" }, target))
+  )
 }
 
 /**
@@ -348,11 +417,15 @@ export async function updateIssueWakeupInputs(
     held: readonly IssueWakeupEvidence[],
     payload: IssueWakeupPayload
   ) => IssueWakeupEvidence[],
-  notes: () => { heldDueAt?: number; barrierSignal?: WakeupBarrierSignal } = () => ({})
+  notes: () => { heldDueAt?: number; barrierSignal?: WakeupBarrierSignal } = () => ({}),
+  scope?: WakeupWriteScope
 ): Promise<void> {
+  const database = captureDatabaseScope()
   const table = await schedulerTable()
   await withWakeupLock(taskId, async () => {
+    if (!database.isActive()) return
     await table.mutateTask(taskId, (latest) => {
+      if (!database.isActive() || !ownsRule(latest, scope)) return null
       const payload = readWakeupPayload(latest.payload)
       if (!payload) return null
       const { deferred, ...others } = payload
@@ -372,6 +445,9 @@ export async function updateIssueWakeupInputs(
  */
 export async function deleteWakeupsForIssues(issueIds: readonly string[]): Promise<string[]> {
   if (issueIds.length === 0) return []
+  const scope = captureDatabaseScope()
+  const target = getSettledRuntimeTargetRevision()
+  if (target === null) return []
   const gone = new Set(issueIds)
   const removed: string[] = []
   const sched = await scheduler()
@@ -379,8 +455,8 @@ export async function deleteWakeupsForIssues(issueIds: readonly string[]): Promi
     const payload = readWakeupPayload(task.payload)!
     const watched = payload.condition?.kind === "issue-finished" ? payload.condition.issueId : null
     if (!gone.has(payload.issueId) && !(watched && gone.has(watched))) continue
-    await sched.deleteTask(task.id)
-    removed.push(task.id)
+    if (!scope.isActive() || target !== getSettledRuntimeTargetRevision()) break
+    if (await sched.deleteTask(task.id, taskActionTarget(task))) removed.push(task.id)
   }
   return removed
 }
@@ -417,9 +493,11 @@ export function childrenDoneWakeupId(parentId: string): string {
 export async function ensureChildrenDoneWakeup(
   parentId: string
 ): Promise<"created" | "exists" | "skipped"> {
+  const scope = captureDatabaseScope()
   const table = await schedulerTable()
   const id = childrenDoneWakeupId(parentId)
   return withWakeupLock(id, async () => {
+    scope.assertActive()
     const existing = await table.getTask(id)
     if (existing) {
       // The platform owns this rule's match: a rule written before a derived
@@ -428,6 +506,7 @@ export async function ensureChildrenDoneWakeup(
       const kinds = readWakeupPayload(existing.payload)?.match?.kinds ?? []
       if (CHILDREN_DONE_KINDS.some((kind) => !kinds.includes(kind))) {
         await table.mutateTask(id, (latest) => {
+          if (!scope.isActive() || !sameTaskDefinition(latest, existing)) return null
           const payload = readWakeupPayload(latest.payload)
           if (!payload) return null
           return {
@@ -437,6 +516,7 @@ export async function ensureChildrenDoneWakeup(
       }
       return "exists"
     }
+    scope.assertActive()
     const parent = await getIssue(parentId)
     if (!parent || isTerminalIssueStatus(parent.status)) return "skipped"
     // Resolved in the parent's workspace and frozen into the payload here.
@@ -456,6 +536,7 @@ export async function ensureChildrenDoneWakeup(
       system: "children-done",
     })
     const { resolveCatchupDefaults } = await import("@/lib/scheduler/catchup-policy")
+    scope.assertActive()
     const now = new Date()
     await table.createTask({
       id,
@@ -495,9 +576,13 @@ export async function setChildrenDoneInstruction(
   instruction: string | null,
   options: MutateIssueWakeupOptions
 ): Promise<ScheduledTask> {
+  const scope = options.scope ?? captureDatabaseScope()
+  scope.assertActive()
   const text = instruction === null ? null : normalizeWakeupInstruction(instruction)
   await authorize({ ...options, operation: "mutate" })
+  scope.assertActive()
   const ensured = await ensureChildrenDoneWakeup(parentId)
+  scope.assertActive()
   if (ensured === "skipped") {
     const parent = await getIssue(parentId)
     if (!parent) throw new IssueWakeupWriteError("issue-missing", `No issue ${parentId}.`)
@@ -508,17 +593,23 @@ export async function setChildrenDoneInstruction(
   }
   const id = childrenDoneWakeupId(parentId)
   const table = await schedulerTable()
-  await withWakeupLock(id, async () => {
-    await table.mutateTask(id, (latest) => {
+  return withWakeupLock(id, async () => {
+    scope.assertActive()
+    const saved = await table.mutateTask(id, (latest) => {
+      scope.assertActive()
+      if (options.expected && !matchesTaskPrecondition(latest, options.expected)) return null
       const payload = readWakeupPayload(latest.payload)
-      if (!payload) return null
+      if (!payload || payload.system !== "children-done" || payload.issueId !== parentId)
+        return null
       const next = { ...payload }
       if (text) next.instructionOverride = text
       else delete next.instructionOverride
       return { payload: next }
     })
+    scope.assertActive()
+    if (!saved) refuseWakeupMutation(id)
+    return saved
   })
-  return requireWakeup(id)
 }
 
 /**
@@ -528,9 +619,11 @@ export async function setChildrenDoneInstruction(
  * was not running.
  */
 export async function reconcileChildrenDoneWakeups(): Promise<number> {
+  const { isActive } = captureDatabaseScope()
   const parentIds = (await uniqueIndexKeys(getDb().issues.orderBy("parentId"))) as string[]
   let created = 0
   for (const parentId of parentIds) {
+    if (!isActive()) break
     if (!parentId) continue
     if ((await ensureChildrenDoneWakeup(parentId)) === "created") created += 1
   }

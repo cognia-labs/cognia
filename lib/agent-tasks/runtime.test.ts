@@ -1,13 +1,16 @@
 import type { AgentTask } from "@/types/agent/agent-task"
 import type { TaskExecution } from "@/types/scheduler"
+import { makeExecutionConfig, makeScheduledTask } from "@/lib/storybook/fixtures/scheduler"
 import { bindAgentTaskSchedule, createAgentTask, getAgentTask } from "@/lib/db/agent-tasks"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
   acceptedStart,
   agentTaskScheduleId,
   AgentTaskIssueOwnedError,
   AgentTaskMoveDeniedError,
+  AgentTaskRunChangedError,
   applyAgentTaskMove,
   cancelAgentTask,
   ensureAgentTaskSchedule,
@@ -15,6 +18,7 @@ import {
   pauseAgentTask,
   resumeAgentTask,
   reconcileAgentTaskRuntime,
+  reviewAgentTaskRun,
   runAgentTaskNow,
   startAgentTaskNow,
   type AgentTaskRuntimeDeps,
@@ -105,6 +109,179 @@ function fixture(row = task()) {
     getExecution,
   }
 }
+
+describe("T130 manual runs from the Agent task board", () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  async function boundTask(scheduledFor: number | null = 1) {
+    const row = await createAgentTask({
+      agentId: "agent-1",
+      title: "Morning report",
+      description: "",
+      scheduledFor: scheduledFor ?? undefined,
+    })
+    const scheduleId = agentTaskScheduleId(row.id)
+    await bindAgentTaskSchedule(row.id, scheduleId)
+    const bound = (await getAgentTask(row.id))!
+    const schedule = makeScheduledTask({
+      id: scheduleId,
+      name: row.title,
+      type: "agent",
+      trigger: { type: "once", runAt: new Date(1) },
+      payload: { agentTaskId: row.id, characterId: row.agentId },
+      config: makeExecutionConfig({ maxRuns: 1 }),
+      runCount: 1,
+      successCount: 0,
+      failureCount: 1,
+      createdAt: new Date(10),
+      updatedAt: new Date(20),
+      definitionRevision: "reviewed",
+    })
+    const read = jest.spyOn(schedulerDb, "getTask").mockResolvedValue(schedule)
+    return { bound, schedule, read }
+  }
+
+  it("pins the reviewed definition and retains the settled execution result", async () => {
+    const { bound, schedule } = await boundTask()
+    const fx = fixture(bound)
+    const review = await reviewAgentTaskRun(bound)
+    expect(review.exception).toEqual({ limit: true, once: true })
+    await expect(runAgentTaskNow(review, fx.deps)).resolves.toEqual({
+      id: "execution-1",
+      status: "completed",
+    })
+    expect(fx.runTaskNowMock).toHaveBeenCalledWith(schedule.id, {
+      expectedCreatedAt: schedule.createdAt.toISOString(),
+      expectedUpdatedAt: schedule.updatedAt.toISOString(),
+      expectedDefinitionRevision: "reviewed",
+      expectedNextRunAt: schedule.nextRunAt?.toISOString() ?? null,
+      expectedManualException: review.exception,
+    })
+    expect(fx.createTask).not.toHaveBeenCalled()
+  })
+
+  it("keeps the internal placeholder of an unscheduled Agent task free of prompts", async () => {
+    const { bound, schedule } = await boundTask(null)
+    schedule.config.maxRuns = undefined
+    schedule.trigger.runAt = new Date(Date.now() + 10 * 365 * 86_400_000)
+    schedule.status = "expired"
+    const review = await reviewAgentTaskRun(bound)
+    expect(review.exception).toBeUndefined()
+    const fx = fixture(bound)
+    await expect(runAgentTaskNow(review, fx.deps)).resolves.toMatchObject({
+      status: "completed",
+    })
+    expect(fx.runTaskNowMock).toHaveBeenCalledWith(
+      schedule.id,
+      expect.objectContaining({
+        expectedManualException: { limit: false, once: false },
+      })
+    )
+  })
+
+  it("reviews an explicit limit added later to a previously unscheduled Agent task", async () => {
+    const { bound } = await boundTask(null)
+    const review = await reviewAgentTaskRun(bound)
+    expect(review.exception).toMatchObject({ limit: true, once: true })
+  })
+
+  it("reviews an elapsed one-shot even if it began as an internal placeholder", async () => {
+    const { bound, schedule } = await boundTask(null)
+    schedule.config.maxRuns = undefined
+    const review = await reviewAgentTaskRun(bound)
+    expect(review.exception).toMatchObject({ limit: false, once: true })
+  })
+
+  it("sends a task whose issue run ended back to its issue", async () => {
+    const { getDb } = await import("@/lib/db/schema")
+    const { bound } = await boundTask()
+    await getDb().agentTasks.update(bound.id, { status: "failed" })
+    const failed = (await getAgentTask(bound.id))!
+    const issueRun = (status: string) =>
+      getDb().issueRuns.put({
+        id: "issue-run",
+        issueId: "iss-1",
+        kind: "agent-task",
+        targetId: bound.id,
+        status,
+        startedAt: 1,
+        updatedAt: 1,
+      } as never)
+    await issueRun("running")
+    await expect(reviewAgentTaskRun(failed)).resolves.toMatchObject({ task: { id: bound.id } })
+    await issueRun("failed")
+    await expect(reviewAgentTaskRun(failed)).rejects.toThrow(AgentTaskIssueOwnedError)
+    await getDb().issueRuns.delete("issue-run")
+    await expect(reviewAgentTaskRun(failed)).resolves.toMatchObject({ task: { id: bound.id } })
+  })
+
+  it("checks the account again when the Agent task read settles", async () => {
+    const { bound } = await boundTask()
+    const review = await reviewAgentTaskRun(bound)
+    const fx = fixture(bound)
+    fx.deps.getTask = async () => {
+      jest.spyOn(review.scope, "isActive").mockReturnValue(false)
+      return bound
+    }
+    await expect(runAgentTaskNow(review, fx.deps)).rejects.toBeInstanceOf(AgentTaskRunChangedError)
+    expect(fx.runTaskNowMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["missing", "task", "agent"])(
+    "rejects a %s schedule mismatch before review",
+    async (change) => {
+      const { bound, schedule, read } = await boundTask()
+      if (change === "missing") read.mockResolvedValue(null)
+      else
+        schedule.payload = {
+          agentTaskId: change === "task" ? "another" : bound.id,
+          characterId: change === "agent" ? "another" : bound.agentId,
+        }
+      await expect(reviewAgentTaskRun(bound)).rejects.toBeInstanceOf(AgentTaskRunChangedError)
+    }
+  )
+
+  it.each(["account", "revision", "binding", "deadline", "deleted"])(
+    "requires another review when the %s changes before confirmation",
+    async (change) => {
+      const { bound, schedule } = await boundTask()
+      const fx = fixture(bound)
+      schedule.endAt = new Date(Date.now() + 60_000)
+      const review = await reviewAgentTaskRun(bound)
+      if (change === "account") {
+        jest.spyOn(review.scope, "isActive").mockReturnValue(false)
+        jest.spyOn(fx.deps, "getTask")
+      }
+      if (change === "revision")
+        fx.deps.getTask = async () => ({ ...bound, revision: bound.revision + 1 })
+      if (change === "binding")
+        fx.deps.getTask = async () => ({ ...bound, scheduledTaskId: "other" })
+      if (change === "deadline") fx.deps.now = () => schedule.endAt!.getTime()
+      if (change === "deleted") fx.deps.getTask = async () => undefined
+      await expect(runAgentTaskNow(review, fx.deps)).rejects.toBeInstanceOf(
+        AgentTaskRunChangedError
+      )
+      if (change === "account") expect(fx.deps.getTask).not.toHaveBeenCalled()
+      expect(fx.runTaskNowMock).not.toHaveBeenCalled()
+      expect(fx.createTask).not.toHaveBeenCalled()
+    }
+  )
+
+  it("requires another review when the scheduler declines the original version", async () => {
+    const { bound } = await boundTask()
+    const review = await reviewAgentTaskRun(bound)
+    const start = jest.spyOn(getTaskScheduler(), "runTaskNow").mockResolvedValueOnce(null)
+    await expect(runAgentTaskNow(review)).rejects.toBeInstanceOf(AgentTaskRunChangedError)
+    expect(start).toHaveBeenCalledWith(
+      bound.scheduledTaskId,
+      expect.objectContaining({
+        expectedDefinitionRevision: "reviewed",
+      })
+    )
+  })
+})
 
 describe("single-Agent task Scheduler runtime", () => {
   it("creates one Scheduler definition with Agent ownership and overlap protection", async () => {

@@ -18,16 +18,19 @@
  * `lib/radar/radar-cron-bridge.ts`.
  */
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
   maintenanceNotificationPatch,
   SILENT_MAINTENANCE_NOTIFICATION,
 } from "@/lib/scheduler/maintenance-tasks"
-import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
+import {
+  deleteManagedTask,
+  saveManagedTask,
+  updateManagedTask,
+} from "@/lib/scheduler/managed-tasks"
 import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from "@/types/scheduler"
-import { resolveWorkspaceGithubBindings } from "./sync-runner"
-import { resolveWorkspaceSyncBindings } from "@/lib/issues/sync/runner"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { reconcileIssueSyncRegistrations } from "./sync/runtime"
 
@@ -103,25 +106,29 @@ export interface SyncGithubIssueScheduleResult {
  * to call on boot, after adding a resource, and after removing one.
  */
 export async function syncGithubIssueSchedule(): Promise<SyncGithubIssueScheduleResult> {
-  await reconcileIssueSyncRegistrations()
+  const scope = captureDatabaseScope()
+  const [{ mirror, imported }, projects] = await Promise.all([
+    reconcileIssueSyncRegistrations(),
+    listIssueProjects(),
+  ])
+  scope.assertActive()
   // Mirror bindings plus every provider binding (spec 2026-09-06 D1): the one
   // task exists as long as anything at all is bound.
   const bindings = [
-    ...(await resolveWorkspaceGithubBindings()),
-    ...(await resolveWorkspaceSyncBindings()).filter(
-      (binding) => !binding.providerId.startsWith("plugin:")
-    ),
+    ...mirror,
+    ...imported.filter((binding) => !binding.providerId.startsWith("plugin:")),
     // Saved plugin bindings outlive provider activation. Keep their cadence on
     // restart/disable, so late activation can resume without reopening the dialog.
-    ...(await listIssueProjects()).flatMap((project) =>
+    ...projects.flatMap((project) =>
       project.resources.filter((resource) => resource.kind === "plugin")
     ),
   ]
   const existing = await schedulerDb.getTask(GITHUB_ISSUE_SYNC_TASK_ID)
+  scope.assertActive()
 
   if (bindings.length === 0) {
     if (existing) {
-      await getTaskScheduler().deleteTask(GITHUB_ISSUE_SYNC_TASK_ID)
+      await deleteManagedTask(getTaskScheduler(), existing, "github-issue-sync")
       return { action: "deleted", bindingCount: 0 }
     }
     return { action: "skipped", bindingCount: 0 }
@@ -129,7 +136,8 @@ export async function syncGithubIssueSchedule(): Promise<SyncGithubIssueSchedule
 
   if (existing) {
     const notification = maintenanceNotificationPatch(existing.notification)
-    if (notification) await getTaskScheduler().updateTask(existing.id, { notification })
+    if (notification)
+      await updateManagedTask(getTaskScheduler(), existing, "github-issue-sync", { notification })
     // Preserve cadence: rewriting the row on every resource change
     // would reset a cadence the user may have retuned in the scheduler UI, and
     // would restart the interval clock each time.

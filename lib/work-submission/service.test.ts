@@ -582,6 +582,15 @@ describe("settleWorkSubmission", () => {
       updatedAt: NOW,
     } as never)
     await persistMessages("s-regenerated", [text("old")] as never)
+    const { createMemoryEvidence } = await import("@/lib/db/memory-governance")
+    const citation = await createMemoryEvidence({
+      kind: "message",
+      sessionId: "s-regenerated",
+      messageId: "old",
+      sourceId: "old",
+      contaminationState: "clean",
+      reviewed: false,
+    })
     await markWorkSubmissionStarted("submission-1", NOW + 1)
 
     await expect(
@@ -595,6 +604,7 @@ describe("settleWorkSubmission", () => {
 
     expect((await listMessages("s-regenerated")).map((message) => message.id)).toEqual(["new"])
     expect(await getDb().syncTombstones.get(["messages", "old"])).toBeDefined()
+    expect((await getDb().memoryEvidence.get(citation.id))?.validationState).toBe("revoked")
   })
 
   it("writes the terminal transcript exactly once across duplicate settles", async () => {

@@ -6,27 +6,40 @@
  * conversation pause or delete rules it cannot see.
  */
 
-import type { ScheduledTask } from "@/types/scheduler"
-import type { Issue } from "@cognia/plugin-contract/types/issues/index"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
 import type { BuiltInSkillContext } from "../types"
+import { captureScheduleScope, resolveTaskWrite } from "../scheduler/_core"
 import { resolveWorkspaceId } from "./_core"
 
-export async function resolveWakeupInWorkspace(
-  wakeupId: string,
-  ctx: Pick<BuiltInSkillContext, "sessionId">
-): Promise<{ task: ScheduledTask; issue: Issue }> {
+export async function resolveWakeupInWorkspace(wakeupId: string, ctx: BuiltInSkillContext) {
+  const scope = captureScheduleScope(ctx)
   const [{ getIssueWakeup }, { readWakeupPayload }, { getIssue }] = await Promise.all([
     import("@/lib/issues/wakeups/service"),
     import("@/lib/issues/wakeups/model"),
     import("@/lib/db/issues"),
   ])
+  scope.assertActive()
   const task = await getIssueWakeup(wakeupId)
   if (!task) throw new Error(`No issue wakeup ${wakeupId}. Use issue_wakeup_list first.`)
+  scope.assertActive()
   const payload = readWakeupPayload(task.payload)!
   const issue = await getIssue(payload.issueId)
   const workspaceId = await resolveWorkspaceId(ctx)
+  scope.assertActive()
   if (!issue || issue.projectId !== workspaceId) {
     throw new Error(`Issue wakeup ${wakeupId} belongs to another workspace`)
   }
-  return { task, issue }
+  const expected = taskActionTarget(task)
+  const confirmation = scope.confirmation(task.id, expected, issue.id, issue.createdAt, workspaceId)
+  return { task, issue, expected, confirmation, scope }
+}
+
+export async function preflightWakeupWrite(
+  { wakeupId }: { wakeupId: string },
+  ctx: BuiltInSkillContext
+) {
+  const { scope, confirmation } = await resolveWakeupInWorkspace(wakeupId, ctx)
+  await resolveTaskWrite(ctx, "issue-wakeup", "mutate")
+  scope.assertActive()
+  return confirmation
 }

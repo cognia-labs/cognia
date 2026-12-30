@@ -32,9 +32,23 @@ const ctx = (sessionId: string) => ({ sessionId }) as BuiltInSkillContext
 
 const periodic = (issueId: string) => ({
   id: "wk1",
+  createdAt: new Date(0),
+  updatedAt: new Date(1),
   type: "issue-wakeup",
   trigger: { type: "interval", intervalMs: 3_600_000 },
   payload: { issueId, instruction: "x" },
+})
+
+it("does not settle a run when its periodic wakeup changed during approval", async () => {
+  const { issue, run } = await setup()
+  const args = { wakeupId: "wk1", note: "CI green" }
+  const context = ctx("session-of-run")
+  const reviewed = await skill.preflight!(args, context)
+  mockGetIssueWakeup.mockResolvedValue({ ...periodic(issue.id), definitionRevision: "other" })
+  await expect(
+    skill.execute(args, { ...context, confirmationTarget: reviewed?.confirmationTarget })
+  ).rejects.toThrow(/changed/i)
+  expect((await getIssueRun(run.id))!.status).toBe("running")
 })
 
 async function setup(

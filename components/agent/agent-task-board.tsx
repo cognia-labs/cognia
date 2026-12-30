@@ -33,6 +33,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { Surface } from "@/components/surface/surface"
+import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
 import {
   KanbanBoard,
   type KanbanColumnModel,
@@ -68,7 +69,15 @@ import {
   removeAgentTaskDependency,
   reorderAgentTasks,
 } from "@/lib/db/agent-tasks"
-import { ensureAgentTaskSchedule } from "@/lib/agent-tasks/runtime"
+import {
+  AgentTaskIssueOwnedError,
+  AgentTaskRunChangedError,
+  type AgentTaskRunReview,
+  ensureAgentTaskSchedule,
+  reviewAgentTaskRun,
+  runAgentTaskNow,
+} from "@/lib/agent-tasks/runtime"
+import { manualRunConfirmation } from "@/lib/scheduler/sources/app-task-mapper"
 import {
   buildAgentTaskColumns,
   reorderAgentTaskColumn,
@@ -105,6 +114,14 @@ function useBoardErrorToast() {
   const t = useTranslations("agentTaskBoard")
   return useCallback(
     (error: unknown) => {
+      if (error instanceof AgentTaskRunChangedError) {
+        toast.error(t("runChanged"))
+        return
+      }
+      if (error instanceof AgentTaskIssueOwnedError) {
+        toast.error(t("refused.issue-owned"))
+        return
+      }
       toast.error(t("error", { message: error instanceof Error ? error.message : String(error) }))
     },
     [t]
@@ -152,7 +169,14 @@ function TaskCard({
   onOpenResult,
 }: TaskCardProps) {
   const t = useTranslations("agentTaskBoard")
+  const scheduler = useTranslations("scheduler")
   const { send, remote } = controls
+  const [review, setReview] = useState<AgentTaskRunReview | null>(null)
+  if (review && (review.task.id !== task.id || review.task.revision !== task.revision))
+    setReview(null)
+  const confirmation = review?.exception
+    ? manualRunConfirmation(review.exception, review.schedule, scheduler)
+    : null
   const [expanded, setExpanded] = useState(false)
   // The revision a gesture was made on. The task moving on ends the wait, so a
   // run that takes an hour does not keep its card's buttons disabled.
@@ -190,7 +214,14 @@ function TaskCard({
   }, [focused])
 
   const actionClass = "h-6 px-2 text-[11px]"
-  const start = () => send(task, { kind: "start" })
+  const start = async () => {
+    if (remote || (!task.scheduledTaskId && task.scheduledFor === undefined)) {
+      return send(task, { kind: "start" })
+    }
+    const request = await reviewAgentTaskRun(task)
+    if (!request.exception) return runAgentTaskNow(request)
+    setReview(request)
+  }
   const startable = task.status === "pending" || task.status === "failed"
   const unscheduled =
     task.scheduledFor !== undefined &&
@@ -212,6 +243,23 @@ function TaskCard({
       style={{ transform: CSS.Translate.toString(transform), transition }}
       data-testid={`agent-task-${task.id}`}
     >
+      {review && confirmation && (
+        <ConfirmActionDialog
+          open
+          tone="warning"
+          onOpenChange={(open) => {
+            if (!open) setReview(null)
+          }}
+          title={confirmation.title}
+          description={confirmation.text}
+          confirmLabel={scheduler("manualException.confirm")}
+          cancelLabel={scheduler("cancel")}
+          onConfirm={() => {
+            setReview(null)
+            void run(() => runAgentTaskNow(review))
+          }}
+        />
+      )}
       <button
         type="button"
         id={cardElementId(task.id)}

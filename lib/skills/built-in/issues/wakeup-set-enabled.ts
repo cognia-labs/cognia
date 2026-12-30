@@ -11,7 +11,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { resolveWakeupInWorkspace } from "./_wakeup"
+import { preflightWakeupWrite, resolveWakeupInWorkspace } from "./_wakeup"
 
 const schema = z.object({
   wakeupId: z.string().min(1).describe("The rule, as listed by issue_wakeup_list."),
@@ -32,20 +32,21 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: "issue_wakeup_set_enabled",
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    await resolveWakeupInWorkspace(args.wakeupId, ctx)
-  },
+  preflight: preflightWakeupWrite,
   execute: async (args, ctx) => {
-    const { issue } = await resolveWakeupInWorkspace(args.wakeupId, ctx)
+    const { issue, expected, scope } = await resolveWakeupInWorkspace(args.wakeupId, ctx)
     const [{ setIssueWakeupEnabled }, { summariseWakeup }] = await Promise.all([
       import("@/lib/issues/wakeups/service"),
       import("@/lib/issues/wakeups/model"),
     ])
     const task = await setIssueWakeupEnabled(args.wakeupId, args.enabled, {
+      expected,
+      scope,
       source: "agent",
       sessionId: ctx.sessionId,
       ...(ctx.humanConfirmed ? { humanConfirmed: true } : {}),
     })
+    scope.assertActive()
     return {
       status: args.enabled ? "resumed" : "paused",
       identifier: issue.identifier,

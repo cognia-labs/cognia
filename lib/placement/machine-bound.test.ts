@@ -239,3 +239,12 @@ describe("helpers", () => {
     ]).toEqual(["keyring:ns:k", "keyring:x:y"])
   })
 })
+
+it("keeps a cleanup template with its previewed uploads under manual and default placement", async () => {
+  const { getTemplateById } = await import("@/lib/scheduler/task-templates")
+  const draft = getTemplateById("cleanup-temp")!.getInput()
+  expect(classifyScheduledTask({ ...draft, payload: draft.payload ?? {} }, headless)).toEqual({
+    movable: false,
+    reasons: [{ kind: "machine-maintenance", taskType: "attachment-upload-cleanup" }],
+  })
+})

@@ -13,9 +13,10 @@ jest.mock("@/stores/project/project-store", () => ({
 }))
 jest.mock("@/lib/db/sessions", () => ({ getSession: async () => undefined }))
 
-const mockResolveTaskWrite = jest.fn()
-jest.mock("../scheduler/_core", () => ({
-  resolveTaskWrite: (...args: unknown[]) => mockResolveTaskWrite(...args),
+const mockAuthorize = jest.fn()
+jest.mock("@/lib/scheduler/write-authority", () => ({
+  ...jest.requireActual("@/lib/scheduler/write-authority"),
+  authorizeTaskWrite: (...args: unknown[]) => mockAuthorize(...args),
 }))
 
 const mockCreateIssueWakeup = jest.fn()
@@ -29,6 +30,7 @@ import { getSharedBuiltInSkillRegistry } from "../registry"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue } from "@/lib/db/issues"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import "./wakeup-create"
 
 const dbFixture = createDbTestFixture()
@@ -42,6 +44,7 @@ const skill = getSharedBuiltInSkillRegistry().get("issue.wakeup_create")!
 let containerId: string
 beforeEach(async () => {
   jest.clearAllMocks()
+  mockAuthorize.mockResolvedValue({ allowed: true })
   containerId = (await createIssueProject({ projectId: "w1", name: "Mercury", key: "MERC" })).id
   mockCreateIssueWakeup.mockImplementation(async (input) => ({
     id: "wk1",
@@ -161,21 +164,54 @@ it("preflight refuses a finished issue before anyone is asked", async () => {
       CTX
     )
   ).rejects.toMatchObject({ reason: "issue-finished" })
-  expect(mockResolveTaskWrite).not.toHaveBeenCalled()
+  expect(mockAuthorize).not.toHaveBeenCalled()
 })
 
 it("preflight asks the scheduler policy as a create", async () => {
   const issue = await make()
-  await skill.preflight!(
+  const reviewed = await skill.preflight!(
     { issue: issue.identifier, instruction: "x", trigger: { on: "event" } } as never,
     CTX
   )
-  expect(mockResolveTaskWrite).toHaveBeenCalledWith({
+  expect(mockAuthorize).toHaveBeenCalledWith({
     taskType: "issue-wakeup",
+    source: "agent",
     sessionId: "s1",
     humanConfirmed: true,
     operation: "create",
   })
+  expect(reviewed?.confirmationTarget).toEqual(expect.any(String))
+})
+
+it("does not save a wakeup when its confirmation belongs to another account", async () => {
+  const issue = await make()
+  const args = { issue: issue.identifier, instruction: "x", trigger: { on: "event" } }
+  const reviewed = await skill.preflight!(args, CTX)
+  activateAccountDatabase("account-b")
+  try {
+    await expect(
+      skill.execute(args, { ...CTX, confirmationTarget: reviewed?.confirmationTarget })
+    ).rejects.toThrow(/account changed/i)
+    expect(mockCreateIssueWakeup).not.toHaveBeenCalled()
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+})
+
+it("pins the resolved issue and the watched issue in the approval", async () => {
+  const [owner, watched, other] = await Promise.all([make(), make(), make()])
+  const args = {
+    issue: owner.id,
+    instruction: "x",
+    trigger: { on: "issue-finished", issue: watched.id },
+  }
+  const reviewed = await skill.preflight!(args, CTX)
+  const confirmed = { ...CTX, confirmationTarget: reviewed?.confirmationTarget }
+  await expect(skill.execute({ ...args, issue: other.id }, confirmed)).rejects.toThrow(/changed/i)
+  await expect(
+    skill.execute({ ...args, trigger: { ...args.trigger, issue: other.id } }, confirmed)
+  ).rejects.toThrow(/changed/i)
+  expect(mockCreateIssueWakeup).not.toHaveBeenCalled()
 })
 
 it("validates the trigger shape and kinds", () => {

@@ -222,20 +222,24 @@ export async function startToolExecutionRun(
     executionRunsModule ?? (await loadExecutionRunsModule())
   const { resolveRunAuthority } = runAuthorityModule ?? (await loadRunAuthorityModule())
   if (getDb() !== db) throw new Error("Tool execution database changed")
-  const id = options.runId ?? `execution:tool:${crypto.randomUUID()}`
+  const requestedId = options.runId ?? `execution:tool:${crypto.randomUUID()}`
   const local =
     options.parentRunId === undefined &&
     !options.automation &&
     options.localAuthorization === LOCAL_PERSON_RUN
   const now = Date.now()
-  const job = id.startsWith("execution:job:")
+  const job = requestedId.startsWith("execution:job:")
   const run = await db.transaction(
     "rw",
     db.executionRuns,
     db.executionRunEvents,
     db.notificationProjectionWork,
     async () => {
-      const existing = await db.executionRuns.get(id)
+      const claimed = await db.executionRuns.get(requestedId)
+      const newTurn = options.automation === "schedule" && !job
+      const existing = newTurn ? undefined : claimed
+      const id =
+        newTurn && claimed ? `scheduled:${requestedId}:${crypto.randomUUID()}` : requestedId
       const resolved = await resolveRunAuthority({
         ...(existing ? { runId: existing.id } : {}),
         ...(!existing && options.parentRunId ? { parentRunId: options.parentRunId } : {}),
@@ -390,9 +394,10 @@ export async function startToolExecutionRun(
       return admitted
     }
   )
-  if (!job && sessionId) activeToolRuns.set(sessionId, id)
   const { personalEgressFenced } = personalEgressModule ?? (await loadPersonalEgressModule())
+  if (getDb() !== db) throw new Error("Tool execution database changed")
   await personalEgressFenced({ executionRunId: run.id })
+  if (!job && sessionId) activeToolRuns.set(sessionId, run.id)
   return run
 }
 
@@ -429,12 +434,13 @@ export async function finishToolExecutionRun(
   runId: string,
   failed: boolean | "cancelled" = false
 ): Promise<void> {
-  const { getExecutionRun, runEventJournal, semanticRunEvent } =
-    executionRunsModule ?? (await loadExecutionRunsModule())
   try {
-    const run = await getExecutionRun(runId)
-    if (!run) return
-    if (isTerminalRunStatus(run.status)) return
+    const db = getDb()
+    const run = await db.executionRuns.get(runId)
+    if (!run || isTerminalRunStatus(run.status)) return
+    const { runEventJournal, semanticRunEvent } =
+      executionRunsModule ?? (await loadExecutionRunsModule())
+    if (getDb() !== db) return
     try {
       await runEventJournal.append(
         runId,
@@ -447,7 +453,7 @@ export async function finishToolExecutionRun(
     } catch (error) {
       // Another cancellation path (e.g. `stopBotExecutions`) may have settled
       // this child run between the read above and the journal transaction.
-      const latest = await getExecutionRun(runId).catch(() => undefined)
+      const latest = await db.executionRuns.get(runId).catch(() => undefined)
       if (!latest || !isTerminalRunStatus(latest.status)) throw error
     }
   } finally {

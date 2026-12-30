@@ -8,6 +8,7 @@ import { z } from "zod"
 
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
+import { captureScheduleScope } from "../scheduler/_core"
 import { issueRefSchema, resolveIssue, resolveWorkspaceId } from "./_core"
 
 const schema = z.object({
@@ -31,19 +32,24 @@ const skill: BuiltInSkill<typeof schema> = {
   mcpToolName: "issue_wakeup_list",
   inputSchema: schema,
   execute: async (args, ctx) => {
+    const scope = captureScheduleScope(ctx)
     const workspaceId = await resolveWorkspaceId(ctx)
     const [{ listIssueWakeups, listWorkspaceIssueWakeups }, { summariseWakeup }] =
       await Promise.all([
         import("@/lib/issues/wakeups/service"),
         import("@/lib/issues/wakeups/model"),
       ])
-    if (args.issue) {
-      const issue = await resolveIssue(args.issue, workspaceId)
-      const tasks = await listIssueWakeups(issue.id)
-      return { identifier: issue.identifier, wakeups: tasks.map(summariseWakeup) }
+    scope.assertActive()
+    const issue = args.issue ? await resolveIssue(args.issue, workspaceId) : undefined
+    scope.assertActive()
+    const tasks = issue
+      ? await listIssueWakeups(issue.id)
+      : await listWorkspaceIssueWakeups(workspaceId)
+    scope.assertActive()
+    return {
+      ...(issue ? { identifier: issue.identifier } : {}),
+      wakeups: tasks.map(summariseWakeup),
     }
-    const tasks = await listWorkspaceIssueWakeups(workspaceId)
-    return { wakeups: tasks.map(summariseWakeup) }
   },
 }
 
