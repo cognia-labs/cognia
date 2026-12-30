@@ -93,10 +93,9 @@ describe("resolveAgentTaskDrop", () => {
       targetIndex: 0,
     })
     expect(resolveAgentTaskDrop("rev", "done", map)).toEqual({
-      type: "move",
+      type: "denied",
       itemId: "rev",
-      to: "completed",
-      targetIndex: 0,
+      reason: "verdict-required",
     })
     expect(resolveAgentTaskDrop("p1", "col:in_progress", map)).toEqual({
       type: "denied",

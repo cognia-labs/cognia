@@ -6,11 +6,13 @@ import {
   handleAgentTaskResume,
   handleAgentTaskStart,
 } from "./agent-task-write-handlers"
+import { AgentTaskIssueOwnedError, AgentTaskStartDeniedError } from "@/lib/agent-tasks/runtime"
 
 const mockGetAgentTask = jest.fn()
 const mockApplyAgentTaskMove = jest.fn()
 const mockAddAgentTaskComment = jest.fn()
-const mockRunAgentTaskNow = jest.fn()
+const mockStartAgentTaskNow = jest.fn()
+const mockJudgeTaskResult = jest.fn()
 const mockPauseAgentTask = jest.fn()
 const mockResumeAgentTask = jest.fn()
 const mockCancelAgentTask = jest.fn()
@@ -21,7 +23,14 @@ jest.mock("@/lib/db/agent-tasks", () => ({
 }))
 
 jest.mock("@/lib/agent-tasks/runtime", () => ({
-  runAgentTaskNow: (...args: unknown[]) => mockRunAgentTaskNow(...args),
+  AgentTaskIssueOwnedError: class extends Error {},
+  AgentTaskStartDeniedError: class extends Error {
+    constructor(readonly status: string) {
+      super(status)
+    }
+  },
+  judgeAgentTaskResult: (...args: unknown[]) => mockJudgeTaskResult(...args),
+  startAgentTaskNow: (...args: unknown[]) => mockStartAgentTaskNow(...args),
   pauseAgentTask: (...args: unknown[]) => mockPauseAgentTask(...args),
   resumeAgentTask: (...args: unknown[]) => mockResumeAgentTask(...args),
   cancelAgentTask: (...args: unknown[]) => mockCancelAgentTask(...args),
@@ -33,9 +42,13 @@ const task = { id: "task-1", agentId: "agent-1", status: "pending" }
 beforeEach(() => {
   jest.clearAllMocks()
   mockGetAgentTask.mockResolvedValue(task)
-  mockApplyAgentTaskMove.mockResolvedValue(undefined)
+  mockApplyAgentTaskMove.mockImplementation(async (_taskId, to) => to)
+  mockPauseAgentTask.mockResolvedValue("paused")
+  mockResumeAgentTask.mockResolvedValue("pending")
+  mockCancelAgentTask.mockResolvedValue("cancelled")
   mockAddAgentTaskComment.mockImplementation(async (_taskId, comment) => comment)
-  mockRunAgentTaskNow.mockResolvedValue({ id: "execution-1" })
+  mockStartAgentTaskNow.mockResolvedValue({ executionId: "execution-1", status: "running" })
+  mockJudgeTaskResult.mockResolvedValue({ ok: true })
 })
 
 describe("Agent task Companion write handlers", () => {
@@ -44,15 +57,36 @@ describe("Agent task Companion write handlers", () => {
       ok: false,
       reason: "task-not-found",
     })
-    expect(mockRunAgentTaskNow).not.toHaveBeenCalled()
+    expect(mockStartAgentTaskNow).not.toHaveBeenCalled()
   })
 
-  it("starts a task through the shared Scheduler runtime", async () => {
+  it("answers a start when it is accepted, not when the work ends", async () => {
+    mockStartAgentTaskNow.mockResolvedValue({ executionId: "execution-1", status: "queued" })
     await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
       ok: true,
       executionId: "execution-1",
+      start: "queued",
     })
-    expect(mockRunAgentTaskNow).toHaveBeenCalledWith("task-1")
+    expect(mockStartAgentTaskNow).toHaveBeenCalledWith("task-1")
+  })
+
+  it("says why a start was refused", async () => {
+    mockStartAgentTaskNow.mockRejectedValueOnce(new AgentTaskStartDeniedError("blocked"))
+    await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
+      ok: false,
+      reason: "not-startable",
+      status: "blocked",
+    })
+    mockStartAgentTaskNow.mockRejectedValueOnce(new AgentTaskIssueOwnedError())
+    await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
+      ok: false,
+      reason: "issue-owned",
+    })
+    mockStartAgentTaskNow.mockRejectedValueOnce(new Error("secret filesystem detail"))
+    await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
+      ok: false,
+      reason: "start-refused",
+    })
   })
 
   it.each([
@@ -81,11 +115,32 @@ describe("Agent task Companion write handlers", () => {
     )
   })
 
-  it("supports guarded review decisions and retry moves", async () => {
+  it("judges the attempt the person had open, never the task as a whole", async () => {
+    mockGetAgentTask.mockResolvedValue({ ...task, status: "review" })
+    const command = { agentId: "agent-1", taskId: "task-1", to: "completed" }
+    await expect(handleAgentTaskMove(command)).resolves.toEqual({
+      ok: false,
+      reason: "attempt-required",
+    })
+    expect(mockJudgeTaskResult).not.toHaveBeenCalled()
+
+    await expect(handleAgentTaskMove({ ...command, attemptId: "one" })).resolves.toEqual({
+      ok: true,
+    })
+    expect(mockJudgeTaskResult).toHaveBeenCalledWith({
+      taskId: "task-1",
+      attemptId: "one",
+      outcome: "accepted",
+      by: { kind: "human" },
+    })
+    mockJudgeTaskResult.mockResolvedValueOnce({ ok: false, reason: "expired" })
     await expect(
-      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "completed" })
-    ).resolves.toEqual({ ok: true })
-    expect(mockApplyAgentTaskMove).toHaveBeenCalledWith("task-1", "completed")
+      handleAgentTaskMove({ ...command, to: "failed", attemptId: "one", reason: " Wrong " })
+    ).resolves.toEqual({ ok: false, reason: "expired" })
+    expect(mockJudgeTaskResult).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "ended", reason: "Wrong" })
+    )
+    expect(mockApplyAgentTaskMove).not.toHaveBeenCalled()
   })
 
   it("routes stop and resume moves through the runtime that owns the Scheduler task", async () => {
@@ -97,10 +152,22 @@ describe("Agent task Companion write handlers", () => {
     }
   })
 
+  it("says when the work ended before the cancel reached it", async () => {
+    const refusal = { ok: false, reason: "ended-first", status: "review" }
+    mockCancelAgentTask.mockResolvedValueOnce("review")
+    await expect(handleAgentTaskCancel({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual(
+      refusal
+    )
+    mockApplyAgentTaskMove.mockResolvedValueOnce("review")
+    await expect(
+      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "cancelled" })
+    ).resolves.toEqual(refusal)
+  })
+
   it("answers a refused move with the stable denial code", async () => {
     mockApplyAgentTaskMove.mockRejectedValueOnce(new Error("Agent task move denied: illegal"))
     await expect(
-      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "completed" })
+      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "paused" })
     ).resolves.toEqual({ ok: false, reason: "transition-denied" })
   })
 

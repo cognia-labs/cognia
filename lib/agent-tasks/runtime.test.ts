@@ -1,15 +1,17 @@
 import type { AgentTask } from "@/types/agent/agent-task"
 import type { TaskExecution } from "@/types/scheduler"
-import { bindAgentTaskSchedule, createAgentTask } from "@/lib/db/agent-tasks"
+import { bindAgentTaskSchedule, createAgentTask, getAgentTask } from "@/lib/db/agent-tasks"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import {
   acceptedStart,
   agentTaskScheduleId,
+  AgentTaskIssueOwnedError,
   AgentTaskMoveDeniedError,
   applyAgentTaskMove,
   cancelAgentTask,
   ensureAgentTaskSchedule,
+  judgeAgentTaskResult,
   pauseAgentTask,
   resumeAgentTask,
   reconcileAgentTaskRuntime,
@@ -119,7 +121,13 @@ describe("single-Agent task Scheduler runtime", () => {
           characterId: "agent-1",
           prompt: "Find primary sources",
         }),
-        config: expect.objectContaining({ overlapPolicy: "skip", allowConcurrent: false }),
+        // A failed attempt settles the Issue run, so the Scheduler may not start
+        // another one behind it.
+        config: expect.objectContaining({
+          overlapPolicy: "skip",
+          allowConcurrent: false,
+          maxRetries: 0,
+        }),
       })
     )
     expect(fx.bindSchedule).toHaveBeenCalledWith("task-1", "scheduled-1", 100)
@@ -261,14 +269,20 @@ describe("applyAgentTaskMove", () => {
     expect(retry.moveTask).toHaveBeenCalledWith("task-1", "pending", 100)
     expect(retry.resumeTask).not.toHaveBeenCalled()
 
-    const verdict = fixture(task({ ...scheduled, status: "review" }))
-    await applyAgentTaskMove("task-1", "completed", verdict.deps)
-    expect(verdict.moveTask).toHaveBeenCalledWith("task-1", "completed", 100)
-    for (const fx of [retry, verdict]) {
-      expect(fx.pauseTask).not.toHaveBeenCalled()
-      expect(fx.deleteTask).not.toHaveBeenCalled()
-    }
+    expect(retry.pauseTask).not.toHaveBeenCalled()
+    expect(retry.deleteTask).not.toHaveBeenCalled()
   })
+
+  it.each(["completed", "failed"] as const)(
+    "does not judge a result with a move to %s",
+    async (to) => {
+      const fx = fixture(task({ ...scheduled, status: "review" }))
+      await expect(applyAgentTaskMove("task-1", to, fx.deps)).rejects.toMatchObject({
+        reason: "verdict-required",
+      })
+      expect(fx.moveTask).not.toHaveBeenCalled()
+    }
+  )
 
   it("does nothing for a move onto the task's own column", async () => {
     const fx = fixture(task({ ...scheduled, status: "paused" }))
@@ -308,6 +322,39 @@ describe("startAgentTaskNow", () => {
     })
     expect(fx.startTaskNowMock).toHaveBeenCalledWith("scheduled-1")
     expect(fx.runTaskNowMock).not.toHaveBeenCalled()
+  })
+
+  it.each(["blocked", "in_progress", "paused", "review", "completed", "cancelled"] as const)(
+    "refuses to start a task that is %s",
+    async (status) => {
+      const fx = fixture(task({ status }))
+      for (const start of [startAgentTaskNow, runAgentTaskNow]) {
+        await expect(start("task-1", fx.deps)).rejects.toMatchObject({
+          name: "AgentTaskStartDeniedError",
+          status,
+        })
+      }
+      expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+      expect(fx.runTaskNowMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("starts a failed task again", async () => {
+    const fx = fixture(task({ status: "failed" }))
+    await startAgentTaskNow("task-1", fx.deps)
+    expect(fx.startTaskNowMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a failed task its issue started", () => {
+  it("starts again only from the issue once that run ended", async () => {
+    const fx = fixture(task({ status: "failed", scheduledTaskId: "scheduled-1" }))
+    const issueRunEnded = jest.fn(async () => true)
+    await expect(startAgentTaskNow("task-1", { ...fx.deps, issueRunEnded })).rejects.toThrow(
+      AgentTaskIssueOwnedError
+    )
+    expect(issueRunEnded).toHaveBeenCalledWith("task-1")
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
   })
 })
 
@@ -631,6 +678,38 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
   })
 })
 
+it("settles a task with the verdict on the attempt it names, and only that one", async () => {
+  const { getDb } = await import("@/lib/db/schema")
+  const row = await createAgentTask({
+    agentId: "agent-1",
+    title: "Judge me",
+    description: "Hand something back",
+    approvalPolicy: "manual",
+  })
+  const attempt = (id: string, attemptNo: number) => ({
+    id,
+    taskId: row.id,
+    agentId: "agent-1",
+    attemptNo,
+    status: "review" as const,
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  await getDb().agentTaskAttempts.bulkPut([attempt("seen", 1), attempt("newer", 2)] as never)
+  await getDb().agentTasks.update(row.id, { status: "review", latestAttemptNo: 2 })
+
+  const verdict = { taskId: row.id, outcome: "accepted", by: { kind: "human" } } as const
+  await expect(judgeAgentTaskResult({ ...verdict, attemptId: "seen" })).resolves.toEqual({
+    ok: false,
+    reason: "expired",
+  })
+  expect((await getAgentTask(row.id))?.status).toBe("review")
+  await expect(judgeAgentTaskResult({ ...verdict, attemptId: "newer" })).resolves.toEqual({
+    ok: true,
+  })
+  expect((await getAgentTask(row.id))?.status).toBe("completed")
+})
+
 describe("cancelling while the run winds down", () => {
   it("keeps the task as it was when the Scheduler cannot confirm the stop", async () => {
     const fx = fixture(task({ status: "in_progress", scheduledTaskId: "scheduled-1" }))
@@ -646,7 +725,7 @@ describe("cancelling while the run winds down", () => {
       row.status = "review"
       return true
     })
-    await expect(cancelAgentTask("task-1", fx.deps)).resolves.toBeUndefined()
+    await expect(cancelAgentTask("task-1", fx.deps)).resolves.toBe("review")
     expect(fx.moveTask).not.toHaveBeenCalled()
   })
 

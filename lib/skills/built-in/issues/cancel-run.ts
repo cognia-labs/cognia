@@ -54,7 +54,14 @@ const skill: BuiltInSkill<typeof schema> = {
     if (result && isActiveIssueRunStatus(result.status)) {
       return { status: "cancel-requested", runId: args.runId, runStatus: result.status }
     }
-    return { status: "cancelled", runId: args.runId, runStatus: result?.status ?? "cancelled" }
+    if (result?.status === "cancelled") {
+      return { status: "cancelled", runId: args.runId, runStatus: "cancelled" }
+    }
+    // The run ended by itself before the stop reached it, and that outcome stands.
+    const settled = result ?? (await getIssueRun(args.runId))
+    return settled
+      ? { status: "already-settled", runId: args.runId, runStatus: settled.status }
+      : { status: "not-found", runId: args.runId }
   },
   hitlSurface: (args) =>
     buildConfirmSurface({

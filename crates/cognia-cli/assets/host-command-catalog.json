@@ -2250,6 +2250,16 @@
               "failed",
               "cancelled"
             ]
+          },
+          "attemptId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Required to judge a result (`to` is completed or failed): the attempt the person had open."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Why the result is not accepted. Required with `to` failed."
           }
         },
         "additionalProperties": false
@@ -127724,6 +127734,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "d37685225676bbbbfdbbab2723d602e0ec47356d4df8a3060f53e487dd2c8eba",
-  "executionHash": "6f51a53f48a85c42e674c1d5e2f7136e66a6de7eea6c796c08745bc02d2d83ba"
+  "catalogHash": "ffeb40480ade7194c1f9f052c10d09974914878eafbf8e0dfb6fe9ba4e36b994",
+  "executionHash": "fe1a8312c613866a28209b7cfea79cfdc0bd02a711f2e02d4a117f1cbcd7f87c"
 }

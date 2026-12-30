@@ -14,7 +14,7 @@ import {
   type AgentTaskRunAdapterDeps,
 } from "./agent-task-adapter"
 import { ensureAgentTaskSchedule, type AgentTaskRuntimeDeps } from "@/lib/agent-tasks/runtime"
-import type { IssueRunTarget } from "./types"
+import { IssueRunStopUnconfirmedError, type IssueRunTarget } from "./types"
 
 const HUMAN = { kind: "human" } as const
 
@@ -279,7 +279,7 @@ describe("start", () => {
     expect(cancelled).toEqual(["agent-task:new"])
   })
 
-  it("still throws the Scheduler's refusal when cancelling the task also fails", async () => {
+  it("names the task that may still run when the refused start cannot be cancelled", async () => {
     const { deps } = makeDeps({
       startTaskNow: async () => {
         throw new Error("scheduler down")
@@ -288,9 +288,15 @@ describe("start", () => {
         throw new Error("cancel failed")
       },
     })
-    await expect(
-      createAgentTaskRunAdapter(deps).start(target(), { ...CTX, origin: "im" })
-    ).rejects.toThrow("scheduler down")
+    const error = await createAgentTaskRunAdapter(deps)
+      .start(target(), { ...CTX, origin: "im" })
+      .catch((thrown: unknown) => thrown)
+    expect(error).toBeInstanceOf(IssueRunStopUnconfirmedError)
+    expect(error).toMatchObject({
+      dispatch: { targetId: "agent-task:new", status: "queued" },
+      startError: new Error("scheduler down"),
+      message: "scheduler down; stopping the engine failed: cancel failed",
+    })
   })
 })
 
@@ -451,6 +457,17 @@ describe("poll", () => {
       summary: "did the thing",
       artifacts: [{ label: "Session (attempt 1)", href: "/?session=s1" }],
     })
+
+    const stored = createAgentTaskRunAdapter(
+      makeDeps({
+        getTask: async () => task({ status: "review" }),
+        listAttempts: async () => [
+          attempt({ result: JSON.stringify({ sessionId: "s1", text: "did the thing" }) }),
+        ],
+      }).deps
+    )
+    // What the Agent said, not the envelope the Scheduler stores around it.
+    expect(await stored.poll(run())).toMatchObject({ summary: "did the thing" })
 
     const review = createAgentTaskRunAdapter(
       makeDeps({ getTask: async () => task({ status: "review" }), listAttempts: async () => [] })

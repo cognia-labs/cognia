@@ -3,12 +3,14 @@ import "fake-indexeddb/auto"
 import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import { getDb } from "@/lib/db/schema"
+import type { AgentTask } from "@/types/agent/agent-task"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 import {
   listFailedTasks,
   listOpenDrafts,
   listOverdueConversations,
   listStalledGoals,
+  listStuckAgentTasks,
   obligationRef,
   readOpenObligation,
 } from "./obligations"
@@ -41,6 +43,17 @@ const run = (id: string, taskId: string, startedAt: number, output?: unknown) =>
     ...(output === undefined ? {} : { output: JSON.stringify(output) }),
   }) as unknown as DBTaskExecution
 
+const boardTask = (id: string, over: Partial<AgentTask> = {}) =>
+  ({
+    id,
+    agentId: "a",
+    title: `Task ${id}`,
+    status: "review",
+    dependencies: [],
+    updatedAt: 7,
+    ...over,
+  }) as unknown as AgentTask
+
 const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort()
 
 beforeEach(async () => {
@@ -52,6 +65,7 @@ beforeEach(async () => {
       db.chatGoals,
       db.scheduledTasks,
       db.scheduledTaskRuns,
+      db.agentTasks,
     ].map((table) => table.clear())
   )
 }, 30_000)
@@ -114,6 +128,25 @@ describe("failed tasks", () => {
     ])
     expect(ids(await listFailedTasks())).toEqual(["chat-approval", "never-made-one"])
   })
+})
+
+it("lists a blocked task only when what it waits for can never finish", async () => {
+  const blocked = (id: string, dependencies: string[]) =>
+    boardTask(id, { status: "blocked", dependencies })
+  await getDb().agentTasks.bulkPut([
+    boardTask("cancelled", { status: "cancelled" }),
+    boardTask("failed", { status: "failed" }),
+    boardTask("done", { status: "completed" }),
+    blocked("on-cancelled", ["done", "cancelled"]),
+    blocked("on-deleted", ["gone"]),
+    blocked("on-failed", ["failed"]),
+    blocked("on-blocked", ["on-cancelled"]),
+  ])
+  const stuck = await listStuckAgentTasks()
+  expect(ids(stuck)).toEqual(["on-cancelled", "on-deleted"])
+  expect(stuck.map((row) => row.waitsFor)).toEqual(
+    expect.arrayContaining([{ title: "Task cancelled" }, null])
+  )
 })
 
 describe("readOpenObligation", () => {

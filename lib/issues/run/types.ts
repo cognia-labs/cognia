@@ -214,6 +214,23 @@ export function withRunBrief(text: string, brief: string | undefined): string {
 }
 
 /**
+ * The engine created the work item but refused or lost its start, and could not
+ * confirm that the item is stopped. The bridge binds the claim to `dispatch`
+ * and keeps the issue locked until it is, so the same work is not started twice.
+ */
+export class IssueRunStopUnconfirmedError extends Error {
+  constructor(
+    readonly dispatch: IssueRunDispatch,
+    readonly startError: unknown,
+    stopError: unknown
+  ) {
+    const text = (error: unknown) => (error instanceof Error ? error.message : String(error))
+    super(`${text(startError)}; stopping the engine failed: ${text(stopError)}`)
+    this.name = "IssueRunStopUnconfirmedError"
+  }
+}
+
+/**
  * `null` while the engine has nothing new to say; `{ status: "running" }`
  * once a `queued` run's engine has picked it up (the reconciler marks the row
  * running); a settlement once it is terminal. Adapters must be idempotent
@@ -248,14 +265,16 @@ export interface IssueRunAdapter {
    * that row. Must throw when the engine refuses or the dispatch fails — the
    * bridge settles the claim as failed, leaves the issue where it was, and
    * rethrows; nothing turns a failed dispatch into a silent "queued" row.
+   * When the item it created may still run, throw
+   * {@link IssueRunStopUnconfirmedError} instead.
    */
   start(target: IssueRunTarget, context: IssueRunStartContext): Promise<IssueRunDispatch>
   /** Inspect engine state for an active run. See `IssueRunPollResult`. */
   poll(run: IssueRun): Promise<IssueRunPollResult>
   /**
-   * Engine-side cancel for a bound run. The bridge settles the run as
-   * `cancelled` once this resolves; a throw leaves the run active and reaches
-   * the caller.
+   * Engine-side cancel for a bound run. Once this resolves the bridge settles
+   * the run as `cancelled`, or as `succeeded` when `poll` says the work was
+   * delivered first. A throw leaves the run active and reaches the caller.
    */
   cancel?(run: IssueRun): Promise<void>
   /**

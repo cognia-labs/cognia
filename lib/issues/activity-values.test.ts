@@ -74,6 +74,16 @@ describe("activityValues", () => {
     expect(activityValues({ kind: "run_cancelled", reason: "x" }, t)).not.toHaveProperty("reason")
   })
 
+  it("resolves the slots a verdict selects on, whatever the row holds", () => {
+    expect(
+      activityValues({ kind: "result_judged", outcome: "ended", reason: "Wrong totals" }, t)
+    ).toMatchObject({ outcome: "ended", reason: "Wrong totals" })
+    expect(activityValues({ kind: "result_judged", outcome: "accepted" }, t)).toMatchObject({
+      outcome: "accepted",
+      reason: "",
+    })
+  })
+
   it("survives an event whose payload is missing entirely", () => {
     // These rows cross the companion wire now, so a host on an older shape
     // can hand a phone an event this code does not recognise. A timeline is

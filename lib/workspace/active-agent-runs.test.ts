@@ -95,7 +95,10 @@ describe("listActiveAgentRuns (unit)", () => {
 
   it("falls back to the agent's task board before an attempt has a session", async () => {
     const [entry] = await listActiveAgentRuns("w1", deps([run({})]))
-    expect(entry).toMatchObject({ href: "/agents?id=char+1&mode=tasks", linkKind: "agent-board" })
+    expect(entry).toMatchObject({
+      href: expect.stringMatching(/^\/agents\?id=char\+1&mode=tasks&task=.+/),
+      linkKind: "agent-board",
+    })
   })
 
   it("falls back to the agents console when the task row is gone", async () => {

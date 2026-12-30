@@ -160,6 +160,9 @@ test("a device can send the approval that an interactive command needs", () => {
   const move = { agentId: "agent", taskId: "task", to: "paused" }
   assert.ok(validate("agent_task_move")({ ...move, adminLease: "lease" }))
   assert.equal(validate("agent_task_move")(move), false)
+  // A verdict names the attempt it is about.
+  const verdict = { ...move, to: "failed", attemptId: "attempt", reason: "Wrong", adminLease: "lease" }
+  assert.ok(validate("agent_task_move")(verdict))
 })
 
 test("Bot mutation results distinguish a projected installation from a removal receipt", () => {

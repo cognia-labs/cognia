@@ -68,7 +68,7 @@ export function toUnifiedAgentTask(task: AgentTask, origin?: OriginIssueRef): Un
     origin: {
       tableName: "agentTasks",
       // The agent's own board is where the row can be run, paused or commented on.
-      deepLinkHref: agentTaskBoardHref(task.agentId),
+      deepLinkHref: agentTaskBoardHref(task.agentId, task.id),
       sourceLabel: agentSourceLabel(AGENT_TASK_SOURCE_LABEL, origin),
     },
     capabilities: READ_ONLY_ISSUE_CAPABILITIES,

@@ -26,9 +26,13 @@ export function agentHref(id: string, mode?: AgentDetailMode): string {
   return `${AGENTS_ROUTE}?${params.toString()}`
 }
 
-/** An agent's task board: where every "watch this agent task" link lands. */
-export function agentTaskBoardHref(agentId: string): string {
-  return agentHref(agentId, "tasks")
+/**
+ * An agent's task board: where every "watch this agent task" link lands. With
+ * `taskId` the board shows that task, and its result when one waits.
+ */
+export function agentTaskBoardHref(agentId: string, taskId?: string): string {
+  const href = agentHref(agentId, "tasks")
+  return taskId ? `${href}&${new URLSearchParams({ task: taskId }).toString()}` : href
 }
 
 export function newAgentHref(mode: AgentCreateMode = "1"): string {

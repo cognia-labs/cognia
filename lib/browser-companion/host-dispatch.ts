@@ -169,7 +169,8 @@ export function createBrowserCompanionDeps(
     // anything else would be a second definition of "what the capability is".
     capabilityRevision: cachedCapabilityRevision,
     createIssue: fileHostIssue,
-    createAgentTask: startHostAgentTask,
+    createAgentTask: createHostAgentTask,
+    startAgentTask: startHostAgentTask,
     workStatus: hostWorkStatus,
     latestAnswer: latestAssistantAnswer,
     abortTurn: (sessionId) => abortOnHostAuthority(payload, resolveHostState, sessionId),
@@ -846,35 +847,31 @@ async function fileHostIssue(input: {
   return { id: issue.id }
 }
 
-/**
- * Create an agent task for the captured page and start it.
- *
- * Started rather than left pending because "send this page to an agent" is a
- * request to do something: a task queued where nobody is looking would be the
- * issue target wearing another name. `runAgentTaskNow` is the same path the
- * task board's own Run button takes, so approvals and the scheduler's host
- * gating apply unchanged.
- */
-async function startHostAgentTask(input: {
+/** Create an agent task for the captured page. `startHostAgentTask` starts it. */
+async function createHostAgentTask(input: {
   agentId: string
   workspaceId: string
   title: string
   description: string
 }): Promise<{ id: string }> {
   const { createAgentTask } = await import("@/lib/db/agent-tasks")
-  const { runAgentTaskNow } = await import("@/lib/agent-tasks/runtime")
   const task = await createAgentTask({
     agentId: input.agentId,
     projectId: input.workspaceId,
     title: input.title,
     description: input.description,
   })
-  // Not awaited for its result: the run is a turn that may take minutes, and
-  // the RPC answers as soon as the work is accepted. A failure to start is
-  // read back by `workStatus` on the next poll rather than turned into a
-  // refusal of a task that has already been created.
-  void runAgentTaskNow(task.id).catch(() => undefined)
   return { id: task.id }
+}
+
+/**
+ * Start it the way the task board's own Run button does, so approvals and the
+ * scheduler's host gating apply unchanged. Answers at acceptance: the run is a
+ * turn that may take minutes.
+ */
+async function startHostAgentTask(taskId: string): Promise<void> {
+  const { startAgentTaskNow } = await import("@/lib/agent-tasks/runtime")
+  await startAgentTaskNow(taskId)
 }
 
 /**

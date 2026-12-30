@@ -16,6 +16,9 @@ describe("agents console routes", () => {
 
   it("lands task links on the agent's full-width task board", () => {
     expect(agentTaskBoardHref("char_1")).toBe("/agents?id=char_1&mode=tasks")
+    expect(agentTaskBoardHref("char_1", "agent-task:a")).toBe(
+      "/agents?id=char_1&mode=tasks&task=agent-task%3Aa"
+    )
   })
 
   it("encodes ids that carry separators", () => {

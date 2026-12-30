@@ -99,7 +99,7 @@ async function watchLink(
     if (sessionId) return { href: sessionHref(sessionId), linkKind: "session" }
     const agentId = await deps.taskAgentId(run.targetId)
     return {
-      href: agentId ? agentTaskBoardHref(agentId) : AGENTS_ROUTE,
+      href: agentId ? agentTaskBoardHref(agentId, run.targetId) : AGENTS_ROUTE,
       linkKind: "agent-board",
     }
   }

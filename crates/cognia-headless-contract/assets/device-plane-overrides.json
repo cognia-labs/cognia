@@ -221,6 +221,16 @@
               "cancelled"
             ]
           },
+          "attemptId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Required to judge a result (`to` is completed or failed): the attempt the person had open."
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Why the result is not accepted. Required with `to` failed."
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1

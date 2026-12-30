@@ -1,6 +1,8 @@
 /**
  * What is still open and waits on the person: overdue conversations, drafts to
- * approve, stalled goals and scheduled tasks that failed.
+ * approve, stalled goals, scheduled tasks that failed and board tasks whose
+ * dependency will never finish. Results nobody judged are listed in
+ * `lib/issues/waiting-results.ts`.
  *
  * One reading of "open", shared by the Needs me list and the Attention Radar,
  * so the two never disagree about whether something was dealt with. Every query
@@ -119,6 +121,45 @@ export async function listFailedTasks(): Promise<DBScheduledTask[]> {
   ])
   const candidates = new Map([...inError, ...everFailed].map((task) => [task.id, task]))
   return selectFailedTasks([...candidates.values()], lastStoredOutput)
+}
+
+/** A board task held up by a dependency that can no longer finish. */
+export interface StuckAgentTask {
+  id: string
+  agentId: string
+  title: string
+  updatedAt: number
+  /** The cancelled dependency, or `null` when its task was deleted. */
+  waitsFor: { title: string } | null
+}
+
+/**
+ * Blocked board tasks that stay blocked until somebody removes the dependency
+ * or cancels the task. One whose dependency can still finish is not listed.
+ */
+export async function listStuckAgentTasks(): Promise<StuckAgentTask[]> {
+  const db = getDb()
+  const blocked = await db.agentTasks.where("status").equals("blocked").toArray()
+  const ids = [...new Set(blocked.flatMap((task) => task.dependencies))]
+  const rows = await db.agentTasks.bulkGet(ids)
+  const dependencies = new Map(ids.map((id, index) => [id, rows[index]]))
+  return blocked.flatMap((task) => {
+    const dead = task.dependencies.find((id) => {
+      const dependency = dependencies.get(id)
+      return !dependency || dependency.status === "cancelled"
+    })
+    if (dead === undefined) return []
+    const dependency = dependencies.get(dead)
+    return [
+      {
+        id: task.id,
+        agentId: task.agentId,
+        title: task.title,
+        updatedAt: task.updatedAt,
+        waitsFor: dependency ? { title: dependency.title } : null,
+      },
+    ]
+  })
 }
 
 export type ObligationKind = "draft" | "sla" | "goal" | "task"

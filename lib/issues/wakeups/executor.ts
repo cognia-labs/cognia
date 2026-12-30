@@ -59,6 +59,7 @@ import {
   startIssueRun,
   steerIssueRun,
 } from "@/lib/issues/run/registry"
+import { completeAcceptedIssues } from "@/lib/issues/verdict"
 import { SYSTEM_WAKEUP_ACTOR } from "./actor"
 import {
   ISSUE_WAKEUP_RATE_LIMIT_PER_HOUR,
@@ -262,7 +263,13 @@ export function createIssueWakeupExecutor(overrides: Partial<IssueWakeupExecutor
     }
     let inputs = own ? appendDeferred(held, own) : [...held]
 
-    const issue = await getIssue(payload.issueId)
+    let issue = await getIssue(payload.issueId)
+    if (issue?.acceptedResult) {
+      // The merge or sub-issue that woke this rule can be the last thing an
+      // accepted issue waited for. A new run would undo the acceptance.
+      await completeAcceptedIssues()
+      issue = await getIssue(payload.issueId)
+    }
     if (!issue) {
       await deps.deleteTask(task.id)
       return paused(

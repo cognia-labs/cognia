@@ -11,6 +11,12 @@ import {
 } from "@/lib/db/agent-tasks"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import type {
+  JudgeResultDenial,
+  JudgeResultOutcome,
+  ResultVerdictInput,
+} from "@/lib/issues/verdict"
+import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import { guardAgentTaskMove, type AgentTaskMoveDenial } from "./state-machine"
 
 /** A person-initiated move the guard refused, carrying the guard's reason. */
@@ -21,6 +27,48 @@ export class AgentTaskMoveDeniedError extends Error {
     super(`Agent task move denied: ${reason}`)
     this.name = "AgentTaskMoveDeniedError"
     this.reason = reason
+  }
+}
+
+/** The Scheduler took the start and ran nothing. */
+export class AgentTaskNotStartedError extends Error {
+  constructor() {
+    super("Agent task Scheduler execution did not start")
+    this.name = "AgentTaskNotStartedError"
+  }
+}
+
+/** The task cannot be started from the status it is in. */
+export class AgentTaskStartDeniedError extends Error {
+  constructor(readonly status: AgentTask["status"]) {
+    super(`Agent task cannot start while ${status}`)
+    this.name = "AgentTaskStartDeniedError"
+  }
+}
+
+/**
+ * The task was the work of an issue's run that has ended. Another attempt here
+ * would never reach the issue, so the person runs the issue again.
+ */
+export class AgentTaskIssueOwnedError extends Error {
+  constructor() {
+    super("The issue run this task belonged to has ended")
+    this.name = "AgentTaskIssueOwnedError"
+  }
+}
+
+async function assertNotIssueOwned(
+  task: AgentTask | undefined,
+  deps: Pick<AgentTaskRuntimeDeps, "issueRunEnded">
+): Promise<void> {
+  if (task?.status === "failed" && (await deps.issueRunEnded?.(task.id))) {
+    throw new AgentTaskIssueOwnedError()
+  }
+}
+
+function assertStartable(task: AgentTask | undefined): void {
+  if (task && task.status !== "pending" && task.status !== "failed") {
+    throw new AgentTaskStartDeniedError(task.status)
   }
 }
 
@@ -36,6 +84,8 @@ export interface AgentTaskRuntimeDeps {
   ) => Promise<unknown>
   /** Optional lookup for an already-created deterministic schedule (crash/race recovery). */
   getSchedule?: (scheduledTaskId: string) => Promise<{ id: string } | null | undefined>
+  /** Whether an issue run started this task and has ended. */
+  issueRunEnded?: (taskId: string) => Promise<boolean>
   createTask: (input: CreateScheduledTaskInput) => Promise<{ id: string }>
   runTaskNow: (taskId: string) => Promise<unknown>
   /**
@@ -109,7 +159,7 @@ async function ensureAgentTaskScheduleInner(
   const task = await deps.getTask(taskId)
   if (!task) throw new Error("Agent task not found")
   if (task.status === "cancelled" || task.status === "completed") {
-    throw new Error(`Agent task cannot be scheduled while ${task.status}`)
+    throw new AgentTaskStartDeniedError(task.status)
   }
   if (task.scheduledTaskId) return task.scheduledTaskId
 
@@ -147,6 +197,9 @@ async function ensureAgentTaskScheduleInner(
           overlapPolicy: "skip",
           allowConcurrent: false,
           maxRuns: task.scheduledFor ? 1 : undefined,
+          // A retry sends the whole instruction again, whatever the failed run
+          // already did, and starts work after the task was reported failed.
+          maxRetries: 0,
         },
         createdBy: { kind: "agent" },
         tags: ["agent-task", task.agentId, ...task.tags],
@@ -268,13 +321,9 @@ export async function runAgentTaskNow(
     throw new Error(`Agent task cannot start while ${pendingStop}`)
   }
   const deps = providedDeps ?? defaultDeps()
-  const latest = await deps.getTask(taskId)
-  if (
-    latest &&
-    (latest.status === "cancelled" || latest.status === "paused" || latest.status === "completed")
-  ) {
-    throw new Error(`Agent task cannot start while ${latest.status}`)
-  }
+  const task = await deps.getTask(taskId)
+  assertStartable(task)
+  await assertNotIssueOwned(task, deps)
   const execution = await deps.runTaskNow(scheduledTaskId)
   if (!execution) throw new Error("Agent task Scheduler execution did not start")
   return execution
@@ -299,13 +348,9 @@ export async function startAgentTaskNow(
     throw new Error(`Agent task cannot start while ${pendingStop}`)
   }
   const deps = providedDeps ?? defaultDeps()
-  const latest = await deps.getTask(taskId)
-  if (
-    latest &&
-    (latest.status === "cancelled" || latest.status === "paused" || latest.status === "completed")
-  ) {
-    throw new Error(`Agent task cannot start while ${latest.status}`)
-  }
+  const task = await deps.getTask(taskId)
+  assertStartable(task)
+  await assertNotIssueOwned(task, deps)
   return deps.startTaskNow(scheduledTaskId)
 }
 
@@ -342,7 +387,7 @@ export function acceptedStart(
           return
         }
         answered = true
-        reject(new Error("Agent task Scheduler execution did not start"))
+        reject(new AgentTaskNotStartedError())
       })
       .catch((error: unknown) => {
         if (answered) return
@@ -373,22 +418,36 @@ async function loadMovableTask(
 export async function pauseAgentTask(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
-): Promise<void> {
+): Promise<AgentTask["status"]> {
   return applyAgentTaskMove(taskId, "paused", providedDeps)
 }
 
 export async function resumeAgentTask(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
-): Promise<void> {
+): Promise<AgentTask["status"]> {
   return applyAgentTaskMove(taskId, "pending", providedDeps)
 }
 
 export async function cancelAgentTask(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
-): Promise<void> {
+): Promise<AgentTask["status"]> {
   return applyAgentTaskMove(taskId, "cancelled", providedDeps)
+}
+
+export type AgentTaskVerdictDenial = JudgeResultDenial
+
+/**
+ * Judge the result a task's attempt handed back. The issue the task ran for,
+ * when it has one, is settled by the same verdict (ADR-0288 §3). Loaded when
+ * used: the issue engine starts its tasks through this file.
+ */
+export async function judgeAgentTaskResult(
+  input: ResultVerdictInput & { taskId: string; attemptId: string }
+): Promise<JudgeResultOutcome> {
+  const { judgeTaskResult } = await import("@/lib/issues/verdict")
+  return judgeTaskResult(input)
 }
 
 export class AgentTaskScheduleActionError extends Error {
@@ -401,13 +460,15 @@ export class AgentTaskScheduleActionError extends Error {
 /**
  * One move door for the board, verdict buttons and paired clients. Scheduler
  * refusal cannot change the card's status. Placement is committed with status.
+ * Answers the status the task has now: not `to` when its work ended before a
+ * cancel reached it.
  */
 export async function applyAgentTaskMove(
   taskId: string,
   to: AgentTask["status"],
   providedDeps?: AgentTaskRuntimeDeps,
   targetIndex?: number
-): Promise<void> {
+): Promise<AgentTask["status"]> {
   // If schedule creation is currently in flight for this task, record our
   // stop intent immediately (so any racing `startAgentTaskNow` refuses to fire
   // once `ensureAgentTaskSchedule` finishes) and wait for the bind so we
@@ -424,7 +485,7 @@ export async function applyAgentTaskMove(
     }
     const deps = providedDeps ?? defaultDeps()
     const task = await loadMovableTask(taskId, to, deps)
-    if (task.status === to) return
+    if (task.status === to) return to
     const scheduleId = task.scheduledTaskId
     const resuming = to === "pending" && task.status === "paused" && scheduleId !== undefined
     if (scheduleId && to === "paused" && !(await deps.pauseTask(scheduleId))) {
@@ -439,7 +500,7 @@ export async function applyAgentTaskMove(
       // The run settled its own task on the way out. One that finished first
       // keeps its outcome; there is nothing left to cancel.
       const ended = await deps.getTask(taskId)
-      if (ended && !guardAgentTaskMove(ended.status, to).allowed) return
+      if (ended && !guardAgentTaskMove(ended.status, to).allowed) return ended.status
     }
     if (resuming) {
       const compensate = async (error: unknown): Promise<never> => {
@@ -471,10 +532,11 @@ export async function applyAgentTaskMove(
       } catch (error) {
         return compensate(error)
       }
-      return
+      return to
     }
     if (targetIndex === undefined) await deps.moveTask(taskId, to, deps.now())
     else await deps.moveTask(taskId, to, deps.now(), { targetIndex })
+    return to
   } finally {
     if (recordedStop && stopIntents.get(taskId) === to) {
       stopIntents.delete(taskId)
@@ -497,6 +559,12 @@ export function reconcileAgentTaskRuntime(
   }, deps.now())
 }
 
+async function issueRunEnded(taskId: string): Promise<boolean> {
+  const { getIssueRunByTarget } = await import("@/lib/db/issue-runs")
+  const run = await getIssueRunByTarget("agent-task", taskId)
+  return run !== undefined && !isActiveIssueRunStatus(run.status)
+}
+
 function defaultDeps(): AgentTaskRuntimeDeps {
   const scheduler = getTaskScheduler()
   return {
@@ -505,6 +573,7 @@ function defaultDeps(): AgentTaskRuntimeDeps {
     bindSchedule: bindAgentTaskSchedule,
     moveTask: moveAgentTask,
     getSchedule: (scheduledTaskId) => schedulerDb.getTask(scheduledTaskId),
+    issueRunEnded,
     createTask: (input) => scheduler.createTask(input),
     runTaskNow: (taskId) => scheduler.runTaskNow(taskId),
     startTaskNow: (taskId) => acceptedStart((id, opts) => scheduler.runTaskNow(id, opts), taskId),

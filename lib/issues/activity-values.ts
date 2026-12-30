@@ -25,6 +25,8 @@ export interface IssueActivityPayload {
   timedOut?: unknown
   /** `completion_overridden`: why a person completed a held issue (ADR-0264 §2). */
   reason?: unknown
+  /** `result_judged`: what a person decided about a run's result (ADR-0288). */
+  outcome?: unknown
 }
 
 /** Translate function shape both shells already have from `useTranslations`. */
@@ -80,6 +82,10 @@ export function activityValues(
     const reason = typeof payload?.reason === "string" ? payload.reason.trim() : ""
     values.reason = reason
     values.hasReason = reason ? "yes" : "no"
+  }
+  if (kind === "result_judged") {
+    values.outcome = payload?.outcome === "accepted" ? "accepted" : "ended"
+    values.reason = typeof payload?.reason === "string" ? payload.reason : ""
   }
   return values
 }

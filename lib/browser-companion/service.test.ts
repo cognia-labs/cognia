@@ -34,7 +34,10 @@ interface Harness {
   answers: Map<string, { text: string; at: number }>
   aborted: string[]
   filedIssues: unknown[]
-  startedTasks: unknown[]
+  createdTasks: unknown[]
+  /** Task ids, one per start the Host accepted. */
+  startedTasks: string[]
+  startRefused: boolean
   workStatuses: Map<string, BrowserSubmissionRow["status"]>
   abortRefused: boolean
   /** The rejection code the refused abort answers with. */
@@ -62,7 +65,8 @@ function harness(
   const boards = overrides.boards ?? []
   const agents = overrides.agents ?? []
   const filedIssues: unknown[] = []
-  const startedTasks: unknown[] = []
+  const createdTasks: unknown[] = []
+  const startedTasks: string[] = []
   const workStatuses = new Map<string, BrowserSubmissionRow["status"]>()
   const answers = new Map<string, { text: string; at: number }>()
   const aborted: string[] = []
@@ -73,6 +77,7 @@ function harness(
     followsSystem: false,
     abortRefused: false,
     abortRefusalCode: SECOND_CLAIMANT_CODE,
+    startRefused: false,
   }
   let sessionCounter = 0
   const deps: BrowserCompanionDeps = {
@@ -127,8 +132,12 @@ function harness(
       return { id: `issue-${filedIssues.length}` }
     },
     createAgentTask: async (input) => {
-      startedTasks.push(input)
-      return { id: `agent-task-${startedTasks.length}` }
+      createdTasks.push(input)
+      return { id: `agent-task-${createdTasks.length}` }
+    },
+    startAgentTask: async (taskId) => {
+      if (state.startRefused) throw new Error("refused")
+      startedTasks.push(taskId)
     },
     workStatus: async (_kind, workId) => workStatuses.get(workId) ?? null,
     renderTemplate: async (templateId, values) => {
@@ -172,6 +181,7 @@ function harness(
     answers,
     aborted,
     filedIssues,
+    createdTasks,
     startedTasks,
     workStatuses,
     templates,
@@ -182,6 +192,12 @@ function harness(
     },
     set sessionStatusThrows(value: boolean) {
       state.sessionStatusThrows = value
+    },
+    get startRefused() {
+      return state.startRefused
+    },
+    set startRefused(value: boolean) {
+      state.startRefused = value
     },
     get followsSystem() {
       return state.followsSystem
@@ -978,9 +994,44 @@ describe("filing and dispatching instead of chatting", () => {
       "browser-a",
       payload({ targetId: "agent-task:char-1" })
     )
-    expect(h.startedTasks[0]).toMatchObject({ agentId: "char-1", workspaceId: "ws-default" })
-    expect(response.workKind).toBe("agent-task")
+    expect(h.createdTasks[0]).toMatchObject({ agentId: "char-1", workspaceId: "ws-default" })
+    expect(h.startedTasks).toEqual(["agent-task-1"])
+    expect(response).toMatchObject({ workKind: "agent-task", status: "queued" })
     expect(h.createdSessions).toHaveLength(0)
+  })
+
+  it("says a task did not start, and starts the same task on a retry", async () => {
+    const h = harness({ agents: AGENTS })
+    h.startRefused = true
+    const request = payload({ targetId: "agent-task:char-1" })
+    await expect(submitBrowserContext(h.deps, "browser-a", request)).resolves.toMatchObject({
+      status: "failed",
+      deepLink: "cognia://agent-tasks/agent-task-1",
+    })
+    // The task's own board has it waiting to be started, which is not "queued".
+    h.workStatuses.set("agent-task-1", "queued")
+    const read = () => getBrowserContextSubmission(h.deps, "browser-a", { submissionId: "sub-1" })
+    await expect(read()).resolves.toMatchObject({ status: "failed", errorCode: "start_refused" })
+
+    h.startRefused = false
+    await expect(submitBrowserContext(h.deps, "browser-a", request)).resolves.toMatchObject({
+      status: "queued",
+      deepLink: "cognia://agent-tasks/agent-task-1",
+    })
+    expect(h.createdTasks).toHaveLength(1)
+    expect(h.startedTasks).toEqual(["agent-task-1"])
+    await expect(read()).resolves.toMatchObject({ status: "queued" })
+    expect((await read()).errorCode).toBeUndefined()
+  })
+
+  it("follows a task somebody started from its board after the refusal", async () => {
+    const h = harness({ agents: AGENTS })
+    h.startRefused = true
+    await submitBrowserContext(h.deps, "browser-a", payload({ targetId: "agent-task:char-1" }))
+    h.workStatuses.set("agent-task-1", "running")
+    await expect(
+      getBrowserContextSubmission(h.deps, "browser-a", { submissionId: "sub-1" })
+    ).resolves.toMatchObject({ status: "running" })
   })
 
   it("reads a filed issue's status from its own plane", async () => {

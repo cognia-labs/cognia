@@ -3,17 +3,20 @@
  * board, ADR-0220, and a paired phone's `agent_task_move`).
  *
  * Ownership model behind the rules:
- *   - `blocked` is dependency-derived (`deriveDependencyStatus`), closed to
- *     people in both directions.
+ *   - `blocked` is dependency-derived (`deriveDependencyStatus`). Nobody drags a
+ *     card into it; a person leaves it by dropping a dependency
+ *     (`removeAgentTaskDependency`) or by cancelling the task.
  *   - Only the runtime enters `in_progress` and `review`: a run starts through
  *     the Scheduler, never by dragging a card.
  *   - A person may stop work at any time: `in_progress → paused | cancelled`,
  *     `paused → pending | cancelled`. These carry Scheduler side effects, so
  *     every person-initiated move goes through `applyAgentTaskMove`
  *     (`lib/agent-tasks/runtime.ts`), never straight to `moveAgentTask`.
- *   - `review → completed | failed` is the human verdict; `failed → pending`
- *     retries and `failed → cancelled` gives up; `completed` and `cancelled`
- *     are terminal.
+ *   - `review` is left only by a person's verdict on the attempt they saw
+ *     (`judgeAgentTaskAttempt`, ADR-0288 §3). A move names no attempt, so it is
+ *     answered `verdict-required`.
+ *   - `failed → pending` retries and `failed → cancelled` gives up; `completed`
+ *     and `cancelled` are terminal.
  *
  * The rules are data (`AGENT_TASK_MOVE_RULES`) evaluated by the shared engine
  * in `lib/board/move-guard.ts`. They differ from the Squad board's and the
@@ -24,7 +27,8 @@
 import type { AgentTaskStatus } from "@/types/agent/agent-task"
 import { allowedTargets, canMove, defineMoveRules, type MoveVerdict } from "@/lib/board/move-guard"
 
-export type AgentTaskMoveDenial = "dependency-owned" | "runtime-owned" | "illegal-transition"
+export type AgentTaskMoveDenial =
+  "dependency-owned" | "runtime-owned" | "verdict-required" | "illegal-transition"
 export type AgentTaskMoveVerdict = MoveVerdict<AgentTaskMoveDenial>
 
 export const AGENT_TASK_MOVE_RULES = defineMoveRules<AgentTaskStatus, AgentTaskMoveDenial>({
@@ -38,13 +42,12 @@ export const AGENT_TASK_MOVE_RULES = defineMoveRules<AgentTaskStatus, AgentTaskM
     "failed",
     "cancelled",
   ],
-  derived: { statuses: ["blocked"], reason: "dependency-owned" },
   runtimeEntered: { statuses: ["in_progress", "review"], reason: "runtime-owned" },
   humanMoves: {
     pending: ["cancelled"],
-    blocked: [],
+    blocked: ["cancelled"],
     in_progress: ["paused", "cancelled"],
-    review: ["completed", "failed"],
+    review: [],
     paused: ["pending", "cancelled"],
     completed: [],
     failed: ["pending", "cancelled"],
@@ -57,7 +60,15 @@ export function guardAgentTaskMove(
   from: AgentTaskStatus,
   to: AgentTaskStatus
 ): AgentTaskMoveVerdict {
-  return canMove(AGENT_TASK_MOVE_RULES, from, to, undefined)
+  const verdict = canMove(AGENT_TASK_MOVE_RULES, from, to, undefined)
+  if (verdict.allowed) return verdict
+  if (from === "blocked" || to === "blocked") return { allowed: false, reason: "dependency-owned" }
+  return isAgentTaskVerdictMove(from, to) ? { allowed: false, reason: "verdict-required" } : verdict
+}
+
+/** Whether going `from` → `to` is a decision about a result rather than a move. */
+export function isAgentTaskVerdictMove(from: AgentTaskStatus, to: AgentTaskStatus): boolean {
+  return from === "review" && (to === "completed" || to === "failed")
 }
 
 /** Every status a task in `status` may be moved to by a person, in board order. */

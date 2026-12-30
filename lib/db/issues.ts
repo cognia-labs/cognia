@@ -56,7 +56,12 @@ import { getDb } from "./schema"
 import { acceptanceScopeTables, applyAcceptanceOpinion } from "./issue-acceptance-scope"
 import { allocateIssueNumber } from "./issue-counters"
 import { appendIssueEvent, deleteIssueEvents } from "./issue-events"
-import { assertNoActiveIssueRuns, deleteIssueRuns, hasActiveIssueRun } from "./issue-runs"
+import {
+  assertNoActiveIssueRuns,
+  deleteIssueRuns,
+  hasActiveIssueRun,
+  hasUnjudgedResult,
+} from "./issue-runs"
 import { recordTombstones } from "./tombstones"
 import type { ListIssuesQuery } from "@cognia/plugin-contract/lib/db/issues"
 
@@ -439,7 +444,8 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
     const acceptancePending = isAcceptancePending(hold)
     const verdict = canMoveIssue(FULL_ISSUE_CAPABILITIES, existing.status, input.to, {
       runActive: await hasActiveIssueRun(existing.id),
-      acceptancePending,
+      acceptancePending:
+        acceptancePending || (await hasUnjudgedResult(existing.id, input.to, input.by)),
       actorKind: input.by.kind,
     })
     if (!verdict.allowed) return verdict.reason
@@ -480,6 +486,7 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
     }
     // Reaching `done` ends the hold: its cycle is complete, accepted or not.
     if (input.to === "done") delete next.completionHold
+    delete next.acceptedResult
 
     await db.issues.put(next)
     await appendIssueEvent({
@@ -1668,6 +1675,8 @@ async function writeRuntimeIssueStatus(
       if (value === undefined) delete next[key]
       else next[key] = value
     }
+    // An accepted result outlives this: a run that delivers nothing gives the
+    // issue back, and one that does deliver replaces it (`holdsAcceptance`).
     await db.issues.put(next)
     await appendIssueEvent({
       issueId: existing.id,

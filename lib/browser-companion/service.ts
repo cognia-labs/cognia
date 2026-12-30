@@ -235,20 +235,19 @@ export interface BrowserCompanionDeps {
     sourceHost: string
     url: string
   }) => Promise<{ id: string }>
-  /**
-   * Create an agent task for a character the Host offered, and start it.
-   *
-   * Started here rather than left pending because "send this page to an agent"
-   * is a request to do something, not to write it down — a task that sat in a
-   * queue nobody looked at would be the filed-issue target wearing another
-   * name.
-   */
+  /** Create an agent task for a character the Host offered. */
   createAgentTask: (input: {
     agentId: string
     workspaceId: string
     title: string
     description: string
   }) => Promise<{ id: string }>
+  /**
+   * Start a created agent task: "send this page to an agent" is a request to
+   * do something, not to write it down. Resolves once the start was accepted,
+   * throws when it was refused.
+   */
+  startAgentTask: (taskId: string) => Promise<void>
   /**
    * The last thing the assistant said in a session, or `null` while it has not
    * said anything yet.
@@ -447,11 +446,14 @@ export async function submitBrowserContext(
           "this submission id was already accepted for a different capture"
         )
       }
-      status = await enqueueAndSettle(deps, existing, {
-        messageId: `browser-${request.submissionId}`,
-        text: prompt,
-        attachments: redriveAttachments,
-      })
+      status =
+        existing.workKind === "agent-task"
+          ? await startAndSettle(deps, existing)
+          : await enqueueAndSettle(deps, existing, {
+              messageId: `browser-${request.submissionId}`,
+              text: prompt,
+              attachments: redriveAttachments,
+            })
     }
     return {
       submissionId: existing.submissionId,
@@ -576,7 +578,9 @@ export async function submitBrowserContext(
         text: prompt,
         attachments,
       })
-    : await settleWithoutTurn(deps, submission)
+    : placement.row.workKind === "agent-task"
+      ? await startAndSettle(deps, submission)
+      : await settleWithoutTurn(deps, submission)
 
   return {
     submissionId: request.submissionId,
@@ -674,6 +678,38 @@ async function placeWork(
         programmaticCreator: "browser-companion",
       })
   return { row: { sessionId: session.id, workKind: "session" } }
+}
+
+/** The task was created and its start was refused; a retry starts the same task. */
+const START_REFUSED = "start_refused"
+
+/**
+ * Start the agent task a submission created, then write down what happened.
+ *
+ * The task exists either way, so a refusal is recorded beside its id and
+ * returned as `failed`: the panel says it did not start, and trying again
+ * lands on the same task instead of making a second one.
+ */
+async function startAndSettle(
+  deps: BrowserCompanionDeps,
+  row: BrowserSubmissionRow
+): Promise<BrowserSubmissionStatus> {
+  if (!row.workId) return row.status
+  try {
+    await deps.startAgentTask(row.workId)
+  } catch {
+    await deps.recordSubmission({
+      ...row,
+      status: "failed",
+      errorCode: START_REFUSED,
+      updatedAt: deps.now(),
+    })
+    return "failed"
+  }
+  const { errorCode: _refusal, ...started } = row
+  const accepted: BrowserSubmissionRow = { ...started, status: "queued", updatedAt: deps.now() }
+  await deps.recordSubmission(accepted)
+  return settleWithoutTurn(deps, accepted)
 }
 
 /**
@@ -1043,7 +1079,11 @@ async function currentStatus(
       // still stands when that reader has nothing to say, for the same reason
       // it does for a session: a plane that cannot be read must not rewrite
       // history as a failure.
-      return (row.workId ? await deps.workStatus(row.workKind, row.workId) : null) ?? row.status
+      const status = row.workId ? await deps.workStatus(row.workKind, row.workId) : null
+      // A task nobody started reads as queued on its own board. The refused
+      // start is what the panel has to say until somebody starts it.
+      if (status === "queued" && row.errorCode === START_REFUSED) return row.status
+      return status ?? row.status
     }
     return (row.sessionId ? await deps.sessionStatus(row.sessionId) : null) ?? row.status
   } catch {

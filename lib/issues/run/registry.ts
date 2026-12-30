@@ -76,7 +76,7 @@ import type {
   IssueRunVerdict,
   IssueRunWorkspace,
 } from "./types"
-import { isNamedRunOrigin } from "./types"
+import { IssueRunStopUnconfirmedError, isNamedRunOrigin } from "./types"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { SteerTarget } from "@/lib/execution/steer"
 
@@ -478,6 +478,21 @@ export async function startIssueRun(
       ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
     })
   } catch (error) {
+    if (error instanceof IssueRunStopUnconfirmedError) {
+      // The engine may still start what it created. Keep the claim, name its
+      // item, and let reconcile retry the stop before the lock is released.
+      const db = getDb()
+      await db.transaction("rw", [db.issueRuns, db.issues], async () => {
+        const held = await db.issues.get(claim.issueId)
+        await bindIssueRunDispatch(claim.id, error.dispatch, held?.status)
+        await markIssueRunStopUnconfirmed(claim.id, {
+          at: Date.now(),
+          reason: error.message,
+          stopRequested: { reason: dispatchErrorText(error.startError), dispatchRefused: true },
+        })
+      })
+      throw error
+    }
     // The issue never left its column (it moves only once the engine
     // accepted), so settling the claim is the whole cleanup.
     await settleIssueRun(claim.id, { status: "failed", error: dispatchErrorText(error) })
@@ -1018,7 +1033,25 @@ async function retryRequestedStop(
       return undefined
     }
   }
-  return settleRequestedStop(run.id, stop, now)
+  return settleStoppedRun(run, adapter, stop, now)
+}
+
+/**
+ * Settle a run whose engine took the stop. Work can finish while the stop is
+ * on its way: what it handed over stands, and the run is not called cancelled.
+ */
+async function settleStoppedRun(
+  run: IssueRun,
+  adapter: IssueRunAdapter,
+  stop: IssueRunStopRequest,
+  now: number
+): Promise<IssueRun | undefined> {
+  if (stop.dispatchRefused) return settleRequestedStop(run.id, stop, now)
+  // The stop is confirmed. A poll that fails has nothing to say against it.
+  const outcome = await adapter.poll(run).catch(() => null)
+  if (outcome?.status !== "succeeded") return settleRequestedStop(run.id, stop, now)
+  const { executionRunId: _executionRunId, ...settlement } = outcome
+  return settleIssueRunAndIssue(run.id, settlement, now)
 }
 
 /**
@@ -1035,6 +1068,9 @@ async function retryRequestedStop(
  * When the engine does not confirm the cancel, the run stays active with the
  * stop recorded and the error is rethrown: reconcile retries the stop on every
  * pass, so the request is not lost when the engine answers polls again.
+ *
+ * A run that finished before the stop reached it settles with what it
+ * delivered.
  *
  * Returns the settled run, the still-active run whose stop is awaiting the
  * engine, or `undefined` if it was already terminal/missing.
@@ -1084,7 +1120,7 @@ export async function cancelIssueRun(
       throw error
     }
   }
-  return settleRequestedStop(runId, stop, now)
+  return adapter ? settleStoppedRun(run, adapter, stop, now) : settleRequestedStop(runId, stop, now)
 }
 
 export interface TakeOverUnconfirmedIssueRunInput {

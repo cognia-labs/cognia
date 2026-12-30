@@ -34,7 +34,8 @@ import type {
   IssueRunStatus,
   IssueRunWakeup,
 } from "@cognia/plugin-contract/types/issues/index"
-import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
+import { isActiveIssueRunStatus, isSyncActor } from "@cognia/plugin-contract/types/issues/index"
+import { awaitsVerdict, deliveredIssueRun } from "@/lib/issues/result-verdict"
 import { getDb } from "./schema"
 import { appendIssueEvent } from "./issue-events"
 import { wakeupTrailActor } from "@/lib/issues/wakeups/actor"
@@ -269,6 +270,23 @@ export async function listIssueRuns(query: ListIssueRunsQuery = {}): Promise<Iss
     rows = statuses ? await table.where("status").anyOf(statuses).toArray() : await table.toArray()
   }
   return rows.sort((a, b) => b.startedAt - a.startedAt || (a.id < b.id ? -1 : 1))
+}
+
+/**
+ * Whether this move would complete an issue whose newest result no person
+ * judged (ADR-0288 §6). A person's own move is their decision, and a tracker
+ * the issue is synced with reports a completion that already happened there.
+ * Runs inside the caller's transaction.
+ */
+export async function hasUnjudgedResult(
+  issueId: string,
+  to: IssueStatus,
+  by: IssueActor
+): Promise<boolean> {
+  if (to !== "done" || by.kind === "human" || isSyncActor(by)) return false
+  const runs = await getDb().issueRuns.where("issueId").equals(issueId).toArray()
+  const delivered = deliveredIssueRun(runs)
+  return delivered !== undefined && awaitsVerdict(delivered)
 }
 
 /** True while any `queued` / `running` run exists for the issue. */
@@ -588,6 +606,7 @@ export async function settleIssueRun(
     delete next.stopUnconfirmed
     if ("mode" in input) {
       next.summary = input.note
+      next.checkedIn = true
       await appendIssueEvent({
         issueId: existing.issueId,
         payload: {

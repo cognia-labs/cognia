@@ -18,7 +18,12 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { claimIssueRun, getIssueRun, settleIssueRun } from "@/lib/db/issue-runs"
-import { resetIssueRunRegistry } from "@/lib/issues/run/registry"
+import {
+  registerIssueRunAdapter,
+  resetIssueRunRegistry,
+  settleIssueRunAndIssue,
+} from "@/lib/issues/run/registry"
+import type { IssueRunAdapter } from "@/lib/issues/run/types"
 import "./cancel-run"
 
 const dbFixture = createDbTestFixture()
@@ -40,6 +45,23 @@ beforeEach(async () => {
 })
 
 afterEach(resetIssueRunRegistry)
+
+/** An engine that can be stopped; `onCancel` runs while it is being asked to. */
+function engine(
+  onCancel: () => Promise<unknown> = async () => undefined,
+  poll: IssueRunAdapter["poll"] = async () => null
+) {
+  registerIssueRunAdapter({
+    id: "engine-a",
+    kind: "agent-task",
+    canRun: async () => ({ ok: true }),
+    start: async () => ({ targetId: "t1", status: "running" }),
+    poll,
+    cancel: async () => {
+      await onCancel()
+    },
+  })
+}
 
 async function startedRun(workspaceId = "w1", container = () => containerId) {
   const issue = await createIssue({
@@ -65,6 +87,7 @@ describe("issue.cancel_run", () => {
   it("settles the run and returns the issue to todo", async () => {
     // Cancelling parks the issue at todo, not at in_review: nothing was
     // produced for a human to review.
+    engine()
     const { issue, run: created } = await startedRun()
 
     expect(await run({ runId: created.id })).toMatchObject({
@@ -73,6 +96,36 @@ describe("issue.cancel_run", () => {
     })
     expect((await getIssueRun(created.id))?.status).toBe("cancelled")
     expect(await getIssue(issue.id)).toMatchObject({ status: "todo" })
+  })
+
+  it("does not claim a cancel when the run finished before the stop reached it", async () => {
+    const { issue, run: created } = await startedRun()
+    engine(() => settleIssueRunAndIssue(created.id, { status: "succeeded" }))
+
+    expect(await run({ runId: created.id })).toEqual({
+      status: "already-settled",
+      runId: created.id,
+      runStatus: "succeeded",
+    })
+    expect(await getIssue(issue.id)).toMatchObject({ status: "in_review" })
+  })
+
+  it("does not claim a cancel when the work was done by the time the engine stopped", async () => {
+    const { issue, run: created } = await startedRun()
+    let stopped = false
+    engine(
+      async () => {
+        stopped = true
+      },
+      async () => (stopped ? { status: "succeeded", summary: "Done" } : null)
+    )
+
+    expect(await run({ runId: created.id })).toEqual({
+      status: "already-settled",
+      runId: created.id,
+      runStatus: "succeeded",
+    })
+    expect(await getIssue(issue.id)).toMatchObject({ status: "in_review" })
   })
 
   it("reports a cancel requested, not done, while the engine is still accepting the run", async () => {

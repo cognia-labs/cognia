@@ -623,6 +623,10 @@ export function summarizeIssueEventPayload(payload: IssueEventPayload): string {
       return `${payload.action} pushed to GitHub ${payload.ref.repoFullName}#${payload.ref.number}`
     case "deliverable_accepted":
       return `delivered version accepted: ${payload.label} (${payload.digest})`
+    case "result_judged":
+      return payload.outcome === "accepted"
+        ? "result accepted"
+        : `result not accepted: ${truncate(payload.reason ?? "", ISSUE_WAKEUP_SUMMARY_MAX)}`
     case "acceptance_scope_changed":
       return `new opinion (${payload.source}): the earlier acceptance no longer counts`
     case "completion_overridden":
@@ -902,6 +906,7 @@ export const ISSUE_WAKEUP_EVENT_KINDS = [
   "run_checked_in",
   "artifact_linked",
   "deliverable_accepted",
+  "result_judged",
   "acceptance_scope_changed",
   "completion_overridden",
   "github_linked",

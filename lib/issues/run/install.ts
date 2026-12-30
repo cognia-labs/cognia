@@ -7,6 +7,9 @@
  *     run records the active runs point at (fires on any status/revision
  *     change),
  *   - a subscription on the AgentTeam store (tasks / team status),
+ *   - the issues a person accepted while a pull request or sub-issue was open,
+ *     completed when nothing is left (`lib/issues/verdict.ts`). Only the Host
+ *     does that: a paired device may not have every sub-issue yet,
  *   - a slow safety interval and one reconcile at boot (the reload-recovery
  *     path — the adapters' in-flight promises are gone after a reload, the
  *     engine rows are not), preceded once by `repairStrandedIssues`.
@@ -18,6 +21,9 @@
 import Dexie from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { listIssueRuns } from "@/lib/db/issue-runs"
+import { refreshAcceptedPullRequests } from "@/lib/issues/accepted-pull-requests"
+import { isHostCopy } from "@/lib/execution/dispatch-transport"
+import { adoptTaskVerdict, completeAcceptedIssues, listAcceptedIssues } from "@/lib/issues/verdict"
 import { createAgentTaskRunAdapter } from "./agent-task-adapter"
 import { createAgentTeamRunAdapter, ensureAgentTeamStoreLoaded } from "./agent-team-adapter"
 import { createGithubLoopRunAdapter } from "./github-loop-adapter"
@@ -71,6 +77,15 @@ export async function engineChangeSignature(): Promise<string> {
     task.parentRunId && task.activeAttemptId ? [task.activeAttemptId] : []
   )
   const attempts = attemptIds.length ? await db.agentTaskAttempts.bulkGet(attemptIds) : []
+  // An accepted issue completes when its pull request merges or its last
+  // sub-issue finishes (ADR-0288 §6).
+  const accepted = await listAcceptedIssues()
+  const children = accepted.length
+    ? await db.issues
+        .where("parentId")
+        .anyOf(accepted.map((issue) => issue.id))
+        .toArray()
+    : []
   return [
     `runs:${runs.length}:${bound.length}`,
     ...tasks.map((task) => `task:${task.id}:${task.status}:${task.revision}`),
@@ -79,6 +94,8 @@ export async function engineChangeSignature(): Promise<string> {
     ),
     ...jobs.map((job) => `job:${job.id}:${job.status}`),
     ...squadRuns.map((record) => `squad:${record.id}:${record.status}`),
+    ...accepted.map((issue) => `accepted:${issue.id}:${issue.updatedAt}`),
+    ...children.map((issue) => `child:${issue.id}:${issue.statusCategory}`),
   ].join("|")
 }
 
@@ -102,11 +119,14 @@ export function installIssueRunBridge(options: InstallIssueRunBridgeOptions = {}
       return running
     }
     running = reconcileIssueRuns(registry)
-      .then((result) => {
+      .then(async (result) => {
         // A poll that threw leaves its run active for the next pass (and,
         // once the failures outlast the window, settled failed); either way
         // the failure is reported rather than dropped.
         for (const { error } of result.errored) onError(error)
+        if (isHostCopy()) return
+        for (const runId of result.settled) await adoptTaskVerdict(runId)
+        await completeAcceptedIssues()
       })
       .catch(onError)
       .finally(() => {
@@ -164,10 +184,11 @@ export function installIssueRunBridge(options: InstallIssueRunBridgeOptions = {}
       .catch(onError)
   }
 
-  const interval = setInterval(
-    () => void runReconcile(),
-    options.intervalMs ?? ISSUE_RUN_RECONCILE_INTERVAL_MS
-  )
+  const interval = setInterval(() => {
+    void runReconcile()
+    // A merge it reads changes the issue, which the watcher above picks up.
+    if (!isHostCopy()) void refreshAcceptedPullRequests().catch(onError)
+  }, options.intervalMs ?? ISSUE_RUN_RECONCILE_INTERVAL_MS)
   // Reload recovery: finish settles a crash interrupted, then settle whatever
   // finished while we were away.
   void repairStrandedIssues()

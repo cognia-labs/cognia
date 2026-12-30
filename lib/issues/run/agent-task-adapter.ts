@@ -38,7 +38,8 @@ import type {
   IssueRunVerdict,
 } from "./types"
 import { issuePriorityToAgentTaskPriority } from "@/lib/issues/sources/agent-status-map"
-import { withRunBrief } from "./types"
+import { readAttemptResult } from "@/lib/agent-tasks/attempt-result"
+import { IssueRunStopUnconfirmedError, withRunBrief } from "./types"
 
 export const AGENT_TASK_RUN_ADAPTER_ID = "agent-task"
 
@@ -74,7 +75,9 @@ function defaultDeps(): AgentTaskRunAdapterDeps {
     resolveCharacter: resolveCharacterById,
     createTask: createAgentTask,
     startTaskNow: async (taskId) => (await loadRuntime()).startAgentTaskNow(taskId),
-    cancelTask: async (taskId) => (await loadRuntime()).cancelAgentTask(taskId),
+    cancelTask: async (taskId) => {
+      await (await loadRuntime()).cancelAgentTask(taskId)
+    },
     getTask: getAgentTask,
     listAttempts: listAgentTaskAttempts,
     getBundle: async (bundleId) =>
@@ -183,7 +186,15 @@ export function createAgentTaskRunAdapter(
       try {
         accepted = await deps.startTaskNow(task.id)
       } catch (error) {
-        await deps.cancelTask(task.id).catch(() => undefined)
+        try {
+          await deps.cancelTask(task.id)
+        } catch (stopError) {
+          throw new IssueRunStopUnconfirmedError(
+            { targetId: task.id, status: "queued" },
+            error,
+            stopError
+          )
+        }
         throw error
       }
       return { targetId: task.id, status: accepted.status }
@@ -199,10 +210,10 @@ export function createAgentTaskRunAdapter(
         case "completed":
         case "review": {
           const settled = attempts ?? (await deps.listAttempts(task.id))
-          const latest = settled.at(-1)
+          const summary = readAttemptResult(settled.at(-1)?.result).text?.slice(0, 500)
           return {
             status: "succeeded",
-            ...(latest?.result ? { summary: latest.result.slice(0, 500) } : {}),
+            ...(summary ? { summary } : {}),
             artifacts: agentTaskArtifacts(settled),
             ...withRun,
           }

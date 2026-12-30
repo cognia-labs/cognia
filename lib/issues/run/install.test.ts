@@ -2,16 +2,24 @@
  * @jest-environment jsdom
  */
 
+let mockHostCopy = false
+jest.mock("@/lib/execution/dispatch-transport", () => ({
+  ...jest.requireActual("@/lib/execution/dispatch-transport"),
+  isHostCopy: () => mockHostCopy,
+}))
+
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   beginAgentTaskAttempt,
   createAgentTask,
+  judgeAgentTaskAttempt,
   linkAgentTaskAttemptExecutionRun,
+  settleAgentTaskAttempt,
 } from "@/lib/db/agent-tasks"
 import { createAgentTeamRun } from "@/lib/db/agent-team-runtime"
 import { getDb } from "@/lib/db/schema"
 import { createIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
 import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import {
   ISSUE_RUN_RECONCILE_INTERVAL_MS,
@@ -19,7 +27,13 @@ import {
   engineChangeSignature,
   installIssueRunBridge,
 } from "./install"
-import { IssueRunRegistry, cancelIssueRun, resetIssueRunRegistry } from "./registry"
+import { judgeIssueRunResult } from "@/lib/issues/verdict"
+import {
+  IssueRunRegistry,
+  cancelIssueRun,
+  resetIssueRunRegistry,
+  settleIssueRunAndIssue,
+} from "./registry"
 import { AGENT_TASK_RUN_ADAPTER_ID } from "./agent-task-adapter"
 
 const dbFixture = createDbTestFixture()
@@ -27,6 +41,7 @@ beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 afterEach(() => {
+  mockHostCopy = false
   __resetIssueRunBridgeForTesting()
   resetIssueRunRegistry()
 })
@@ -227,6 +242,110 @@ describe("installIssueRunBridge", () => {
     expect((await getIssueRun(live.id))!.status).toBe("failed")
     expect((await getIssue(issue2.id))!.status).toBe("in_review")
     expect(errors).toEqual([])
+    dispose()
+  })
+
+  it("completes an accepted issue when its last sub-issue finishes", async () => {
+    const issue = await seedIssue()
+    const child = await createIssue({
+      projectId: "w1",
+      issueProjectId: issue.issueProjectId,
+      parentId: issue.id,
+      title: "part",
+      createdBy: HUMAN,
+      status: "todo",
+    })
+    const run = await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "agent-team",
+      kind: "agent-team",
+      targetId: "team",
+      by: HUMAN,
+    })
+    await settleIssueRunAndIssue(run.id, { status: "succeeded" })
+    await expect(
+      judgeIssueRunResult({ runId: run.id, outcome: "accepted", by: HUMAN })
+    ).resolves.toMatchObject({ issue: { wait: "sub-issues" } })
+    expect(await engineChangeSignature()).toContain(`child:${child.id}:unstarted`)
+
+    const errors: unknown[] = []
+    const dispose = installIssueRunBridge({
+      registry: new IssueRunRegistry(),
+      subscribeTeamStore: false,
+      onError: (error) => errors.push(error),
+    })
+    await flush()
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+    await moveIssue({ id: child.id, to: "done", by: HUMAN })
+    await flush(600)
+    expect((await getIssue(issue.id))!.status).toBe("done")
+    expect(errors).toEqual([])
+    dispose()
+  })
+
+  it("completes nothing on a device that holds a copy of the tracker", async () => {
+    mockHostCopy = true
+    const issue = await seedIssue()
+    const run = await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "agent-team",
+      kind: "agent-team",
+      targetId: "team",
+      by: HUMAN,
+    })
+    await settleIssueRunAndIssue(run.id, { status: "succeeded" })
+    // Accepted on the Host, whose open sub-issue has not arrived here.
+    await getDb().issues.update(issue.id, {
+      status: "in_review",
+      acceptedResult: { runId: run.id, by: HUMAN, at: 1 },
+    })
+    const dispose = installIssueRunBridge({
+      registry: new IssueRunRegistry(),
+      subscribeTeamStore: false,
+    })
+    await flush()
+    expect((await getIssue(issue.id))!.status).toBe("in_review")
+    dispose()
+  })
+
+  it("carries a verdict given on the card to the run it settles later", async () => {
+    const issue = await seedIssue()
+    const task = await createAgentTask({
+      id: "agent-task:early",
+      agentId: "c",
+      projectId: "w1",
+      title: "t",
+      description: "",
+    })
+    await beginAgentTaskAttempt(task.id, { id: "early" })
+    const run = await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: AGENT_TASK_RUN_ADAPTER_ID,
+      kind: "agent-task",
+      targetId: task.id,
+      by: HUMAN,
+    })
+    await settleAgentTaskAttempt("early", { status: "completed", result: "Answer" })
+    await judgeAgentTaskAttempt({
+      taskId: task.id,
+      attemptId: "early",
+      outcome: "accepted",
+      by: HUMAN,
+    })
+
+    const dispose = installIssueRunBridge({
+      registry: new IssueRunRegistry(),
+      subscribeTeamStore: false,
+    })
+    await flush()
+    expect((await getIssueRun(run.id))?.verdict).toMatchObject({ outcome: "accepted" })
+    expect((await getIssue(issue.id))!.status).toBe("done")
     dispose()
   })
 

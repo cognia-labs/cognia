@@ -1,3 +1,4 @@
+import Dexie from "dexie"
 import { nanoid } from "nanoid"
 import type {
   AgentTask,
@@ -10,6 +11,16 @@ import type {
 } from "@/types/agent/agent-task"
 import { deriveDependencyStatus, guardAgentTaskMove } from "@/lib/agent-tasks/state-machine"
 import { sortAgentTaskColumn } from "@/lib/agent-tasks/board-model"
+import {
+  readAttemptResult,
+  RESULT_VERDICT_REASON_MAX,
+  resultPreviewOf,
+} from "@/lib/agent-tasks/attempt-result"
+import type {
+  IssueActor,
+  ResultVerdict,
+  ResultVerdictOutcome,
+} from "@cognia/plugin-contract/types/issues/index"
 import { getDb } from "./schema"
 
 const MAX_COMMENTS = 100
@@ -34,19 +45,40 @@ export interface CreateAgentTaskInput {
   now?: number
 }
 
+/**
+ * Create a task. Creating again with the `id` of a task that exists answers
+ * that task unchanged, so submitting one form twice makes one card.
+ */
+/** A form takes its task's id up front, so pressing create again cannot make a second task. */
+export function newAgentTaskId(): string {
+  return `agent-task:${nanoid()}`
+}
+
 export async function createAgentTask(input: CreateAgentTaskInput): Promise<AgentTask> {
+  return getDb().transaction("rw", getDb().agentTasks, async () => {
+    const existing = input.id ? await getDb().agentTasks.get(input.id) : undefined
+    if (!existing) return addAgentTask(input)
+    if (existing.agentId !== input.agentId) throw new Error("Agent task id is already taken")
+    return existing
+  })
+}
+
+async function addAgentTask(input: CreateAgentTaskInput): Promise<AgentTask> {
   const now = input.now ?? Date.now()
   const dependencies = [...new Set(input.dependencies ?? [])]
   const dependencyRows = await getDb().agentTasks.bulkGet(dependencies)
   if (dependencyRows.some((row) => row && row.agentId !== input.agentId)) {
     throw new Error("Agent task dependencies must belong to the same Agent")
   }
+  if (dependencyRows.some((row) => row?.status === "cancelled")) {
+    throw new Error("Agent task dependencies must not be cancelled")
+  }
   const status = deriveDependencyStatus(
     "pending",
     dependencyRows.map((row) => row?.status ?? "pending")
   )
   const task: AgentTask = {
-    id: input.id ?? `agent-task:${nanoid()}`,
+    id: input.id ?? newAgentTaskId(),
     agentId: input.agentId,
     ...(input.projectId ? { projectId: input.projectId } : {}),
     title: input.title.trim(),
@@ -114,6 +146,54 @@ export async function bindAgentTaskSchedule(
       updatedAt: now,
     })
     return scheduledTaskId
+  })
+}
+
+/** Unblock what waited for a task that just completed. */
+async function releaseDependents(done: Pick<AgentTask, "id" | "agentId">, now: number) {
+  const waiting = await getDb()
+    .agentTasks.where("[agentId+status]")
+    .equals([done.agentId, "blocked"])
+    .filter((task) => task.dependencies.includes(done.id))
+    .toArray()
+  for (const task of waiting) await refreshBlocked(task, now)
+}
+
+/** Give a blocked task its column back once nothing it waits for is unfinished. */
+async function refreshBlocked(task: AgentTask, now: number): Promise<AgentTask> {
+  const rows = await getDb().agentTasks.bulkGet(task.dependencies)
+  const status = deriveDependencyStatus(
+    task.status,
+    rows.map((row) => row?.status ?? "pending")
+  )
+  if (status === task.status) return task
+  const next: AgentTask = { ...task, status, updatedAt: now, revision: task.revision + 1 }
+  await getDb().agentTasks.put(next)
+  return next
+}
+
+/**
+ * Stop waiting for `dependencyId`: the way out when it was cancelled or is no
+ * longer needed. The task moves to pending when that was the last thing in its
+ * way; a person still starts it (ADR-0288 §11).
+ */
+export async function removeAgentTaskDependency(
+  taskId: string,
+  dependencyId: string,
+  now = Date.now()
+): Promise<AgentTask> {
+  return getDb().transaction("rw", getDb().agentTasks, async () => {
+    const task = await getDb().agentTasks.get(taskId)
+    if (!task) throw new Error("Agent task not found")
+    if (!task.dependencies.includes(dependencyId)) return task
+    const next: AgentTask = {
+      ...task,
+      dependencies: task.dependencies.filter((id) => id !== dependencyId),
+      updatedAt: now,
+      revision: task.revision + 1,
+    }
+    await getDb().agentTasks.put(next)
+    return refreshBlocked(next, now)
   })
 }
 
@@ -326,14 +406,18 @@ export async function settleAgentTaskAttempt(
     if (!task) throw new Error("Agent task not found")
     if (attempt.status !== "running" && attempt.status !== "queued") return attempt
 
+    // An attempt under a delivery is accepted with that delivery (ADR-0288 §5).
     const needsReview =
       input.status === "completed" &&
+      !task.parentRunId &&
       (input.requiresReview === true || task.approvalPolicy !== "auto")
     const attemptStatus: AgentTaskAttemptStatus = needsReview ? "review" : input.status
     const taskStatus: AgentTaskStatus = needsReview ? "review" : input.status
+    const sessionId = attempt.sessionId ?? readAttemptResult(input.result).sessionId
     const settled: AgentTaskAttempt = {
       ...attempt,
       status: attemptStatus,
+      ...(sessionId ? { sessionId } : {}),
       ...(input.result !== undefined ? { result: input.result } : {}),
       ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
       ...(input.errorMessage !== undefined ? { errorMessage: input.errorMessage } : {}),
@@ -346,11 +430,101 @@ export async function settleAgentTaskAttempt(
       ...task,
       status: taskStatus,
       activeAttemptId: undefined,
+      resultPreview: resultPreviewOf(input.result),
       updatedAt: now,
       revision: task.revision + 1,
     })
+    if (taskStatus === "completed") await releaseDependents(task, now)
     return settled
   })
+}
+
+export interface JudgeAgentTaskAttemptInput {
+  taskId: string
+  /** The attempt whose result the person had in front of them. */
+  attemptId: string
+  outcome: ResultVerdictOutcome
+  by: IssueActor
+  reason?: string
+  now?: number
+}
+
+/**
+ * Why a verdict was not written. `expired`: that attempt no longer waits for
+ * one, because another verdict or a newer attempt came first.
+ */
+export type ResultVerdictDenial = "not-found" | "expired" | "reason-required" | "person-required"
+
+export type JudgeAgentTaskAttemptResult =
+  | { ok: true; attempt: AgentTaskAttempt; task: AgentTask }
+  | { ok: false; reason: ResultVerdictDenial }
+
+/** The verdict to store, or why this request cannot be one. Shared by every engine. */
+export function resultVerdictOf(
+  input: Pick<JudgeAgentTaskAttemptInput, "outcome" | "by" | "reason">,
+  now: number
+): { ok: true; verdict: ResultVerdict } | { ok: false; reason: ResultVerdictDenial } {
+  if (input.by.kind !== "human") return { ok: false, reason: "person-required" }
+  const reason = input.reason?.trim().slice(0, RESULT_VERDICT_REASON_MAX)
+  if (input.outcome === "ended" && !reason) return { ok: false, reason: "reason-required" }
+  return {
+    ok: true,
+    verdict: { outcome: input.outcome, by: input.by, at: now, ...(reason ? { reason } : {}) },
+  }
+}
+
+/**
+ * Write a person's verdict on one attempt, and the task's column with it
+ * (ADR-0288 §3). Whether that attempt still waits is decided inside the
+ * transaction, so a late or doubled answer can never reach another attempt.
+ * Repeating the verdict that stands answers it again and writes nothing.
+ *
+ * Issue-born work is judged through `lib/issues/verdict.ts`, which writes the
+ * issue's side in the same transaction.
+ */
+export async function judgeAgentTaskAttempt(
+  input: JudgeAgentTaskAttemptInput
+): Promise<JudgeAgentTaskAttemptResult> {
+  const now = input.now ?? Date.now()
+  const decided = resultVerdictOf(input, now)
+  if (!decided.ok) return decided
+  return getDb().transaction("rw", getDb().agentTasks, getDb().agentTaskAttempts, async () => {
+    const task = await getDb().agentTasks.get(input.taskId)
+    const attempt = await getDb().agentTaskAttempts.get(input.attemptId)
+    if (!task || !attempt || attempt.taskId !== task.id) {
+      return { ok: false, reason: "not-found" } as const
+    }
+    if (attempt.verdict?.outcome === input.outcome) return { ok: true, attempt, task } as const
+    if (
+      attempt.verdict ||
+      attempt.status !== "review" ||
+      attempt.attemptNo !== task.latestAttemptNo ||
+      task.status !== "review"
+    ) {
+      return { ok: false, reason: "expired" } as const
+    }
+    const status = input.outcome === "accepted" ? "completed" : "failed"
+    const judged: AgentTaskAttempt = {
+      ...attempt,
+      status,
+      verdict: decided.verdict,
+      updatedAt: now,
+    }
+    const next: AgentTask = { ...task, status, updatedAt: now, revision: task.revision + 1 }
+    await getDb().agentTaskAttempts.put(judged)
+    await getDb().agentTasks.put(next)
+    if (status === "completed") await releaseDependents(next, now)
+    return { ok: true, attempt: judged, task: next } as const
+  })
+}
+
+/** The attempt whose result waits for a person, if there is one. */
+export async function getAttemptInReview(taskId: string): Promise<AgentTaskAttempt | undefined> {
+  const latest = await getDb()
+    .agentTaskAttempts.where("[taskId+attemptNo]")
+    .between([taskId, Dexie.minKey], [taskId, Dexie.maxKey])
+    .last()
+  return latest?.status === "review" ? latest : undefined
 }
 
 type ReconciledExecution = {
@@ -374,8 +548,9 @@ export async function reconcileAgentTaskAttempts(
       ? await resolveExecution(attempt.schedulerExecutionId)
       : null
     if (!execution) {
-      await markAttemptInterrupted(attempt, "execution_missing", now)
-      interrupted.push(attempt.id)
+      if (await markAttemptInterrupted(attempt.id, "execution_missing", now)) {
+        interrupted.push(attempt.id)
+      }
     } else if (execution.status === "completed") {
       await settleAgentTaskAttempt(attempt.id, {
         status: "completed",
@@ -393,15 +568,31 @@ export async function reconcileAgentTaskAttempts(
       settled.push(attempt.id)
     }
   }
+  await releaseSatisfiedTasks(now)
   return { interrupted, settled }
 }
 
+/** Blocked cards whose dependencies finished without telling them. */
+async function releaseSatisfiedTasks(now: number): Promise<void> {
+  await getDb().transaction("rw", getDb().agentTasks, async () => {
+    const blocked = await getDb().agentTasks.where("status").equals("blocked").toArray()
+    for (const task of blocked) await refreshBlocked(task, now)
+  })
+}
+
+/**
+ * End an attempt whose execution is gone. The row is read again here: the
+ * attempt may have settled while the caller looked its execution up, and that
+ * outcome stands.
+ */
 async function markAttemptInterrupted(
-  attempt: AgentTaskAttempt,
+  attemptId: string,
   errorCode: string,
   now: number
-): Promise<void> {
-  await getDb().transaction("rw", getDb().agentTasks, getDb().agentTaskAttempts, async () => {
+): Promise<boolean> {
+  return getDb().transaction("rw", getDb().agentTasks, getDb().agentTaskAttempts, async () => {
+    const attempt = await getDb().agentTaskAttempts.get(attemptId)
+    if (!attempt || (attempt.status !== "running" && attempt.status !== "queued")) return false
     await getDb().agentTaskAttempts.put({
       ...attempt,
       status: "interrupted",
@@ -419,5 +610,6 @@ async function markAttemptInterrupted(
         revision: task.revision + 1,
       })
     }
+    return true
   })
 }

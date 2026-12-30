@@ -1,3 +1,4 @@
+import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import {
   addAgentTaskComment,
@@ -5,6 +6,8 @@ import {
   bindAgentTaskSchedule,
   createAgentTask,
   getAgentTask,
+  getAttemptInReview,
+  judgeAgentTaskAttempt,
   linkAgentTaskAttemptExecution,
   linkAgentTaskAttemptExecutionRun,
   listAgentTaskAttempts,
@@ -12,6 +15,7 @@ import {
   listAgentTasksByProject,
   moveAgentTask,
   reconcileAgentTaskAttempts,
+  removeAgentTaskDependency,
   reorderAgentTasks,
   settleAgentTaskAttempt,
 } from "./agent-tasks"
@@ -321,4 +325,225 @@ it("binds a schedule atomically, preserves the first winner, and refuses cancell
   await moveAgentTask("cancelled-task", "cancelled", 102)
   expect(await bindAgentTaskSchedule("cancelled-task", "sched-orphan", 103)).toBeNull()
   expect((await getAgentTask("cancelled-task"))?.scheduledTaskId).toBeUndefined()
+})
+
+const PERSON = { kind: "human", label: "Ada" } as const
+
+/** Run one attempt of `taskId` to a result that waits for a person. */
+async function deliver(taskId: string, attemptId: string, text: string, now: number) {
+  await beginAgentTaskAttempt(taskId, { id: attemptId, now })
+  return settleAgentTaskAttempt(attemptId, {
+    status: "completed",
+    result: JSON.stringify({ sessionId: `session-${attemptId}`, text }),
+    now: now + 1,
+  })
+}
+
+describe("a person's verdict on one attempt (ADR-0288 §3)", () => {
+  beforeEach(async () => {
+    await createAgentTask({ id: "task", agentId: "a", title: "Task", description: "", now: 1 })
+    await deliver("task", "one", "First answer", 10)
+  })
+
+  it("records who accepted which attempt, on the attempt and the task together", async () => {
+    const judged = await judgeAgentTaskAttempt({
+      taskId: "task",
+      attemptId: "one",
+      outcome: "accepted",
+      by: PERSON,
+      now: 20,
+    })
+    expect(judged).toMatchObject({ ok: true, task: { status: "completed", updatedAt: 20 } })
+    expect((await listAgentTaskAttempts("task"))[0]).toMatchObject({
+      status: "completed",
+      verdict: { outcome: "accepted", by: PERSON, at: 20 },
+      updatedAt: 20,
+    })
+  })
+
+  it("answers a late approval of the first result as expired once the second is waiting", async () => {
+    await judgeAgentTaskAttempt({
+      taskId: "task",
+      attemptId: "one",
+      outcome: "ended",
+      by: PERSON,
+      reason: "Wrong file",
+      now: 20,
+    })
+    await moveAgentTask("task", "pending", 21)
+    await deliver("task", "two", "Second answer", 30)
+    const before = [await getAgentTask("task"), await listAgentTaskAttempts("task")]
+
+    await expect(
+      judgeAgentTaskAttempt({
+        taskId: "task",
+        attemptId: "one",
+        outcome: "accepted",
+        by: PERSON,
+        now: 40,
+      })
+    ).resolves.toEqual({ ok: false, reason: "expired" })
+    expect([await getAgentTask("task"), await listAgentTaskAttempts("task")]).toEqual(before)
+    expect((await getAttemptInReview("task"))?.id).toBe("two")
+  })
+
+  it("keeps one verdict when the same answer arrives twice", async () => {
+    const accept = { taskId: "task", attemptId: "one", outcome: "accepted", by: PERSON } as const
+    await judgeAgentTaskAttempt({ ...accept, now: 20 })
+    const before = await getAgentTask("task")
+    await expect(judgeAgentTaskAttempt({ ...accept, now: 25 })).resolves.toMatchObject({
+      ok: true,
+      attempt: { verdict: { at: 20 } },
+    })
+    expect(await getAgentTask("task")).toEqual(before)
+  })
+
+  it("lets exactly one of two opposing answers through", async () => {
+    const base = { taskId: "task", attemptId: "one", by: PERSON }
+    const results = await Promise.all([
+      judgeAgentTaskAttempt({ ...base, outcome: "accepted" }),
+      judgeAgentTaskAttempt({ ...base, outcome: "ended", reason: "No" }),
+    ])
+    expect(results.map((result) => result.ok)).toEqual([true, false])
+    expect(results[1]).toEqual({ ok: false, reason: "expired" })
+    expect((await getAgentTask("task"))?.status).toBe("completed")
+  })
+
+  it("refuses an ending without a reason, an answer from an agent and a foreign attempt", async () => {
+    const base = { taskId: "task", attemptId: "one", outcome: "ended", by: PERSON } as const
+    await expect(judgeAgentTaskAttempt({ ...base, reason: "  " })).resolves.toEqual({
+      ok: false,
+      reason: "reason-required",
+    })
+    await expect(
+      judgeAgentTaskAttempt({ ...base, outcome: "accepted", by: { kind: "agent", id: "a" } })
+    ).resolves.toEqual({ ok: false, reason: "person-required" })
+    await createAgentTask({ id: "other", agentId: "a", title: "Other", description: "" })
+    await expect(
+      judgeAgentTaskAttempt({ ...base, taskId: "other", reason: "No" })
+    ).resolves.toEqual({ ok: false, reason: "not-found" })
+    expect((await getAgentTask("task"))?.status).toBe("review")
+  })
+
+  it("cannot be bypassed by moving the card", async () => {
+    await expect(moveAgentTask("task", "completed")).rejects.toThrow("verdict-required")
+    expect((await getAgentTask("task"))?.status).toBe("review")
+  })
+
+  it("keeps the conversation and a preview of the answer", async () => {
+    expect(await getAgentTask("task")).toMatchObject({ resultPreview: "First answer" })
+    expect((await getAttemptInReview("task"))?.sessionId).toBe("session-one")
+  })
+})
+
+it("leaves the acceptance of a delivery's attempt to the delivery", async () => {
+  await createAgentTask({
+    id: "task",
+    agentId: "a",
+    title: "Task",
+    description: "",
+    approvalPolicy: "manual",
+    parentRunId: "execution:delegation:d1",
+  })
+  await deliver("task", "one", "Answer", 10)
+  expect((await getAgentTask("task"))?.status).toBe("completed")
+  expect(await getAttemptInReview("task")).toBeUndefined()
+})
+
+describe("tasks that wait for others", () => {
+  beforeEach(async () => {
+    for (const id of ["dep-1", "dep-2"]) {
+      await createAgentTask({ id, agentId: "a", title: id, description: "" })
+    }
+    await createAgentTask({
+      id: "next",
+      agentId: "a",
+      title: "Next",
+      description: "",
+      dependencies: ["dep-1", "dep-2"],
+    })
+  })
+
+  const accept = async (taskId: string, now: number) => {
+    await deliver(taskId, `${taskId}-attempt`, "ok", now)
+    return judgeAgentTaskAttempt({
+      taskId,
+      attemptId: `${taskId}-attempt`,
+      outcome: "accepted",
+      by: PERSON,
+      now: now + 2,
+    })
+  }
+
+  it("unblock when the last dependency is accepted, and wait for a person to start them", async () => {
+    await accept("dep-1", 10)
+    expect((await getAgentTask("next"))?.status).toBe("blocked")
+    await accept("dep-2", 20)
+    expect(await getAgentTask("next")).toMatchObject({ status: "pending", latestAttemptNo: 0 })
+  })
+
+  it("can drop a cancelled dependency or be cancelled themselves", async () => {
+    await moveAgentTask("dep-1", "cancelled")
+    await accept("dep-2", 10)
+    expect((await getAgentTask("next"))?.status).toBe("blocked")
+    await expect(removeAgentTaskDependency("next", "dep-1", 30)).resolves.toMatchObject({
+      status: "pending",
+      dependencies: ["dep-2"],
+      updatedAt: 30,
+    })
+    await createAgentTask({
+      id: "stuck",
+      agentId: "a",
+      title: "Stuck",
+      description: "",
+      dependencies: ["next"],
+    })
+    await expect(moveAgentTask("stuck", "cancelled")).resolves.toMatchObject({
+      status: "cancelled",
+    })
+  })
+
+  it("cannot be created waiting for a cancelled task", async () => {
+    await moveAgentTask("dep-1", "cancelled")
+    await expect(
+      createAgentTask({
+        agentId: "a",
+        title: "Never",
+        description: "",
+        dependencies: ["dep-1"],
+      })
+    ).rejects.toThrow("must not be cancelled")
+  })
+
+  it("are released at recovery when they were stored before anything told them", async () => {
+    await accept("dep-1", 10)
+    await accept("dep-2", 20)
+    await getDb().agentTasks.update("next", { status: "blocked" })
+    await reconcileAgentTaskAttempts(async () => null, 50)
+    expect((await getAgentTask("next"))?.status).toBe("pending")
+  })
+})
+
+it("keeps a result that arrived while recovery was looking for its execution", async () => {
+  await createAgentTask({ id: "task", agentId: "a", title: "Task", description: "" })
+  await beginAgentTaskAttempt("task", { id: "one", now: 10 })
+  await linkAgentTaskAttemptExecution("one", "execution-1", 11)
+  const reconciled = await reconcileAgentTaskAttempts(async () => {
+    await settleAgentTaskAttempt("one", { status: "completed", result: "Done", now: 15 })
+    return null
+  }, 20)
+  expect(reconciled).toEqual({ interrupted: [], settled: [] })
+  expect((await listAgentTaskAttempts("task"))[0]).toMatchObject({
+    status: "review",
+    result: "Done",
+  })
+  expect((await getAgentTask("task"))?.status).toBe("review")
+})
+
+it("makes one card of a form submitted twice", async () => {
+  const form = { id: "form", agentId: "a", title: "Once", description: "" }
+  const [first, second] = await Promise.all([createAgentTask(form), createAgentTask(form)])
+  expect(second).toEqual(first)
+  expect(await listAgentTasks("a")).toHaveLength(1)
+  await expect(createAgentTask({ ...form, agentId: "b" })).rejects.toThrow("already taken")
 })

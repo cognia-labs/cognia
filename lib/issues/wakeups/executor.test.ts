@@ -16,10 +16,18 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
 }))
 
 import type { IssueActor, IssueWakeupEvidence } from "@cognia/plugin-contract/types/issues/index"
+import { syncActorFor } from "@cognia/plugin-contract/types/issues/index"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue, moveIssue } from "@/lib/db/issues"
+import {
+  createIssue,
+  getIssue,
+  linkIssueExternal,
+  moveIssue,
+  recordIssuePullRequestState,
+} from "@/lib/db/issues"
+import { judgeIssueRunResult } from "@/lib/issues/verdict"
 import { claimIssueRun, getIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import {
@@ -209,6 +217,37 @@ describe("stopping the rule", () => {
     const result = await execute(fired(task, comment(issue.id)), EXECUTION, SIGNAL)
     expect(calls.pause).toEqual(["issue-closed"])
     expect(result.terminalReason).toBe("wakeup-paused-issue-closed")
+  })
+
+  it("lets the merge that woke it finish an accepted issue instead of running again", async () => {
+    const issue = await makeIssue({ status: "in_progress", assignee: AGENT })
+    registerIssueRunAdapter(engine())
+    await linkIssueExternal(issue.id, { provider: "github-pr", externalId: "o/r#1" }, HUMAN)
+    const run = await claimIssueRun({
+      status: "running",
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "fake",
+      kind: "agent-task",
+      targetId: "task-0",
+      by: HUMAN,
+    })
+    await settleIssueRunAndIssue(run.id, { status: "succeeded" })
+    await judgeIssueRunResult({ runId: run.id, outcome: "accepted", by: HUMAN })
+    expect((await getIssue(issue.id))?.status).toBe("in_review")
+    await recordIssuePullRequestState(issue.id, "o/r#1", "merged", syncActorFor("github"))
+
+    const task = wakeupTask(issue.id)
+    const { execute, calls } = harness(task)
+    const result = await execute(
+      fired(task, comment(issue.id, { kind: "pull_request_changed" })),
+      EXECUTION,
+      SIGNAL
+    )
+    expect((await getIssue(issue.id))?.status).toBe("done")
+    expect(calls.pause).toEqual(["issue-closed"])
+    expect(result.terminalReason).toBe("wakeup-paused-issue-closed")
+    expect(starts).toEqual([])
   })
 
   it("pauses as loop when the chain already visited this rule twice", async () => {

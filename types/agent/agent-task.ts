@@ -1,3 +1,5 @@
+import type { ResultVerdict } from "@cognia/plugin-contract/types/issues/index"
+
 export type AgentTaskStatus =
   "pending" | "blocked" | "in_progress" | "review" | "paused" | "completed" | "failed" | "cancelled"
 
@@ -37,6 +39,11 @@ export interface AgentTask {
   executionContext?: import("@cognia/plugin-contract/types/execution-context").SessionExecutionContext
   activeAttemptId?: string
   latestAttemptNo: number
+  /**
+   * The start of the latest result, so a folded card shows it without reading
+   * the attempts. Absent on tasks settled before it was recorded. Unindexed.
+   */
+  resultPreview?: string
   comments: AgentTaskComment[]
   createdAt: number
   updatedAt: number
@@ -69,6 +76,8 @@ export interface AgentTaskAttempt {
    * was recorded.
    */
   finishReason?: string
+  /** What a person decided about this attempt's result (ADR-0288 §3). */
+  verdict?: ResultVerdict
   createdAt: number
   startedAt?: number
   completedAt?: number

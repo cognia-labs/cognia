@@ -50,7 +50,8 @@ export interface IssueMoveContext {
   runActive: boolean
   /**
    * True while the issue carries a completion hold nothing satisfied yet
-   * (`Issue.completionHold` without `accepted`).
+   * (`Issue.completionHold` without `accepted`), or its latest result waits for
+   * a person's verdict (`awaitsVerdict`, ADR-0288 §6).
    */
   acceptancePending?: boolean
   /**
@@ -101,7 +102,8 @@ export function canMoveIssue(
     return { allowed: false, reason: "runtime-owned" }
   }
 
-  // A held issue is completed by a receipt or by a person (ADR-0264 §2).
+  // Until its delivery or result is accepted, only a person completes an issue
+  // (ADR-0264 §2, ADR-0288 §6).
   if (
     to === "done" &&
     context.acceptancePending === true &&

@@ -508,6 +508,12 @@ export interface Issue {
    * every issue no root holds. See {@link IssueCompletionHold}.
    */
   completionHold?: IssueCompletionHold
+  /**
+   * A person accepted the latest result while something was left to do: a pull
+   * request to merge or a sub-issue to finish. The issue completes when nothing
+   * is left (ADR-0288 §6). Any other change of status removes it. Unindexed.
+   */
+  acceptedResult?: IssueAcceptedResult
   /** Absent (revision 0) until an opinion arrives on work a person is asked to accept. */
   acceptanceScope?: IssueAcceptanceScope
   /** Parent issue id. Children render as sub-issues on the parent. */
@@ -547,6 +553,13 @@ export interface Issue {
   canceledAt?: number
 }
 
+/** The accepted run an open issue waits on; see `Issue.acceptedResult`. */
+export interface IssueAcceptedResult {
+  runId: string
+  by: IssueActor
+  at: number
+}
+
 /** Discriminator for the append-only issue activity trail. */
 export type IssueEventKind =
   | "created"
@@ -568,6 +581,8 @@ export type IssueEventKind =
   | "run_cancelled"
   | "artifact_linked"
   | "deliverable_accepted"
+  /** A person accepted a run's result, or ended the work without accepting it (ADR-0288). */
+  | "result_judged"
   /** A person's new opinion voided an acceptance already given (ADR-0264 §4). */
   | "acceptance_scope_changed"
   /** A person completed an issue held for acceptance before anything was accepted (ADR-0264 §2). */
@@ -637,6 +652,13 @@ export type IssueEventPayload =
       runId: string
       deliveryId: string
       digest: string
+      by: IssueActor
+    }
+  | {
+      kind: "result_judged"
+      runId: string
+      outcome: ResultVerdictOutcome
+      reason?: string
       by: IssueActor
     }
   | {
@@ -865,6 +887,22 @@ export interface IssueRunArtifact {
   delivery?: IssueDeliveryReceipt
 }
 
+export type ResultVerdictOutcome = "accepted" | "ended"
+
+/**
+ * A person's decision about the result of ONE execution (ADR-0288 §3). It is
+ * stored on what was judged, a board task's attempt or an issue run, and never
+ * carries over to another one.
+ */
+export interface ResultVerdict {
+  outcome: ResultVerdictOutcome
+  /** Always a person. */
+  by: IssueActor
+  at: number
+  /** Why the result was not accepted. Always present on `ended`. */
+  reason?: string
+}
+
 /**
  * One dispatch of an issue to an execution engine (Dexie v174, `issueRuns`).
  *
@@ -966,4 +1004,12 @@ export interface IssueRun {
     reason: string
     at: number
   }
+  /**
+   * What a person decided about this run's result (ADR-0288 §3). Absent while
+   * nobody decided, and on a run whose delivery is accepted another way
+   * (`parentRunId`, `checkedIn`). Unindexed.
+   */
+  verdict?: ResultVerdict
+  /** The run looked and had nothing to hand over, so there is no result to judge. */
+  checkedIn?: true
 }

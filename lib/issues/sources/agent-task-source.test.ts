@@ -88,7 +88,7 @@ describe("toUnifiedAgentTask", () => {
       updatedAt: 20,
       origin: {
         tableName: "agentTasks",
-        deepLinkHref: "/agents?id=char-1&mode=tasks",
+        deepLinkHref: `/agents?id=char-1&mode=tasks&${new URLSearchParams({ task: item.sourceId })}`,
         sourceLabel: AGENT_TASK_SOURCE_LABEL,
       },
     })

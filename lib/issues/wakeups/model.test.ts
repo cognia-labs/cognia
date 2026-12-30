@@ -589,6 +589,11 @@ describe("summarizeIssueEventPayload", () => {
       })
     ).toBe("comment: a b")
     expect(summarizeIssueEventPayload({ kind: "created", by: { kind: "human" } })).toBe("created")
+    const judged = { kind: "result_judged", runId: "r", by: { kind: "human" } } as const
+    expect(summarizeIssueEventPayload({ ...judged, outcome: "accepted" })).toBe("result accepted")
+    expect(
+      summarizeIssueEventPayload({ ...judged, outcome: "ended", reason: "Wrong totals" })
+    ).toBe("result not accepted: Wrong totals")
     expect(summarizeIssueEventPayload({ kind: "run_cancelled", runId: "r", adapterId: "a" })).toBe(
       "run cancelled"
     )
