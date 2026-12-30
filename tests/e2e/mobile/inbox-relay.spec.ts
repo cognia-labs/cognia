@@ -14,7 +14,13 @@
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 import { bootstrapCogniaMobile, readDexieRows } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
-import { companionConfigSecureStorage, provisionMockCompanionConfig } from "./companion-fixture"
+import {
+  companionConfigSecureStorage,
+  openInbox,
+  provisionMockCompanionConfig,
+  seedConnectorDraft,
+  waitForPairedHost,
+} from "./companion-fixture"
 
 interface QueueRowView {
   command: string
@@ -31,51 +37,6 @@ function mockV2BaseUrl(): string {
     throw new Error("E2E_V2_BASE_URL not published — global-setup didn't boot the mock V2 server")
   }
   return baseUrl
-}
-
-/** Seed one pending draft directly into whichever Cognia database is live. */
-async function seedConnectorDraft(
-  page: Page,
-  draft: { adapterId: string; conversationKey: string; content: string }
-): Promise<string> {
-  const id = `cdr_relay_${crypto.randomUUID()}`
-  const row = {
-    id,
-    conversationKey: draft.conversationKey,
-    sessionId: "sess_relay_e2e",
-    segments: [{ type: "text", text: draft.content }],
-    status: "pending",
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  }
-  const writes = await page.evaluate(async (seed) => {
-    let count = 0
-    for (const info of await indexedDB.databases()) {
-      if (!info.name?.startsWith("cognia-")) continue
-      count += await new Promise<number>((resolve, reject) => {
-        const req = indexedDB.open(info.name!)
-        req.onerror = () => reject(req.error)
-        req.onsuccess = () => {
-          const db = req.result
-          if (!db.objectStoreNames.contains("connectorDrafts")) {
-            db.close()
-            resolve(0)
-            return
-          }
-          const tx = db.transaction("connectorDrafts", "readwrite")
-          tx.objectStore("connectorDrafts").put(seed)
-          tx.oncomplete = () => {
-            db.close()
-            resolve(1)
-          }
-          tx.onerror = () => reject(tx.error)
-        }
-      })
-    }
-    return count
-  }, row)
-  expect(writes, "draft should be seeded into an active Cognia database").toBeGreaterThan(0)
-  return id
 }
 
 async function restoreNetwork(page: Page): Promise<void> {
@@ -99,8 +60,7 @@ async function waitForOutboundRunner(page: Page): Promise<void> {
 }
 
 async function openDrafts(page: Page): Promise<void> {
-  await page.getByTestId("mobile-inbox-trigger").click()
-  await expect(page.getByTestId("mobile-inbox-body")).toBeVisible()
+  await openInbox(page)
   await page.getByTestId("mobile-inbox-tab-drafts").click()
   await expect(page.getByTestId("draft-approval-panel")).toBeVisible()
 }
@@ -118,7 +78,7 @@ test.describe("mobile — inbox relay", () => {
     })
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "paired")
-    await expect(page.getByTestId("mobile-inbox-trigger")).toBeVisible({ timeout: 15_000 })
+    await waitForPairedHost(page)
   })
 
   test("an approval carries the approved segments and one stable idempotency key", async ({
@@ -151,10 +111,13 @@ test.describe("mobile — inbox relay", () => {
     })
 
     await openDrafts(page)
-    await expect(page.getByText(content)).toBeVisible({ timeout: 15_000 })
+    // The confirm step quotes the reply too, so look at the row itself.
+    const draftRow = page.getByTestId(`draft-row-${draftId}`)
+    await expect(draftRow).toContainText(content, { timeout: 15_000 })
     await waitForOutboundRunner(page)
     await page.getByTestId(`draft-approve-${draftId}`).click()
-    await expect(page.getByText(content)).toBeHidden()
+    await page.getByTestId("draft-approve-confirm").click()
+    await expect(draftRow).toBeHidden()
 
     // The queue row is the relay's unit of durability. ADR-0131 added
     // `segments`, so the host delivers what the operator approved rather than
@@ -173,14 +136,13 @@ test.describe("mobile — inbox relay", () => {
     const queued = (await findQueueRow())!
 
     expect(queued.payload.segments).toEqual([{ type: "text", text: content }])
-    // Derived from the draft id, so even a client that lost its queue row
-    // cannot produce a second outbound job for this draft.
-    expect(queued.idempotencyKey).toBe(`cdr-approve:${draftId}`)
+    // The Host admits only UUID keys.
+    expect(queued.idempotencyKey).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
 
     await restoreNetwork(page)
 
     await expect.poll(() => attempts, { timeout: 15_000 }).toBe(2)
-    expect(idempotencyKeys[0]).toBe(`cdr-approve:${draftId}`)
+    expect(idempotencyKeys[0]).toBe(queued.idempotencyKey)
     expect(idempotencyKeys[1]).toBe(idempotencyKeys[0])
 
     const response = await fetch(`${mockV2BaseUrl()}/__control/rpc-calls`)

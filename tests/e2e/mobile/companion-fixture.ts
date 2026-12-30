@@ -1,5 +1,7 @@
 import { createHash, randomUUID, webcrypto } from "node:crypto"
 
+import { expect, type Page } from "@playwright/test"
+
 import { encodePairPayload } from "../../../lib/qr/pair-payload"
 import type { CompanionConfig } from "../../../lib/tauri/companion-storage"
 import {
@@ -9,6 +11,33 @@ import {
 } from "./mock-v2-server"
 
 const E2E_LOCAL_ACCOUNT_ID = "acct_e2e_seed_account"
+
+/**
+ * Wait until the phone reads the paired Host's own database. A row written
+ * before that lands in another one, and a command queued before it is not sent.
+ */
+export async function waitForPairedHost(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await window.__cogniaE2ECompanion?.runtime())?.databaseName)
+    )
+    .toContain("-target-")
+}
+
+/** Create one pending draft the way the app does, so an open list notices it. */
+export async function seedConnectorDraft(
+  page: Page,
+  draft: { adapterId: string; conversationKey: string; content: string }
+): Promise<string> {
+  return page.evaluate((seed) => window.__cogniaSeedConnectorDraft!(seed), draft)
+}
+
+/** Open the Inbox from the chat page. A narrow phone keeps it in the ⋮ menu. */
+export async function openInbox(page: Page): Promise<void> {
+  await page.getByTestId("mobile-actions-trigger").click()
+  await page.getByTestId("mobile-action-inbox").click()
+  await expect(page.getByTestId("mobile-inbox-body")).toBeVisible()
+}
 
 export function createOwnerPairPayload(
   baseUrl: string,

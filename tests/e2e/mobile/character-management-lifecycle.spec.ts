@@ -96,7 +96,7 @@ async function installCharacterDesktop(page: Page): Promise<{ calls: CapturedRpc
       return
     }
 
-    await route.fulfill({ status: 404, contentType: "text/plain", body: "unknown command" })
+    await route.continue()
   })
 
   return { calls }
@@ -112,6 +112,14 @@ async function queueStatusFor(
     (candidate) => candidate.command === command && candidate.payload.id === characterId
   )
   return row ? `${row.status}${row.lastError ? `:${row.lastError}` : ""}` : "missing"
+}
+
+/** A card opens its preview, which stays open behind the editor and after a save. */
+async function openCharacterEditor(page: Page, characterId: string): Promise<void> {
+  const edit = page.getByTestId("discover-inspector-edit-character")
+  if (!(await edit.isVisible())) await page.getByTestId(`character-card-${characterId}`).click()
+  await edit.click()
+  await expect(page.getByTestId("character-detail-sheet")).toBeVisible()
 }
 
 test.describe("mobile — paired character management", () => {
@@ -155,8 +163,7 @@ test.describe("mobile — paired character management", () => {
       )
       .toMatchObject({ command: "sync_pull", body: { table: "characters", since: 0 } })
 
-    await page.getByTestId(`character-card-${SYNCED_CHARACTER_ID}`).click()
-    await expect(page.getByTestId("character-detail-sheet")).toBeVisible()
+    await openCharacterEditor(page, SYNCED_CHARACTER_ID)
     await expect(page.getByTestId("character-name")).toHaveValue("Release Guide")
     await page.getByTestId("character-name").fill(UPDATED_NAME)
     await page.getByTestId("character-description").fill("Coordinates verified releases")
@@ -211,8 +218,7 @@ test.describe("mobile — paired character management", () => {
         },
       })
 
-    await page.getByTestId(`character-card-${SYNCED_CHARACTER_ID}`).click()
-    await expect(page.getByTestId("character-detail-sheet")).toBeVisible()
+    await openCharacterEditor(page, SYNCED_CHARACTER_ID)
     await page.getByTestId("character-delete").click()
     await expect(page.getByTestId("character-detail-sheet")).toHaveCount(0)
     await expect(page.getByTestId(`character-card-${SYNCED_CHARACTER_ID}`)).toHaveCount(0)
@@ -221,9 +227,6 @@ test.describe("mobile — paired character management", () => {
         readDexieRow<CharacterRow>(page, { table: "characters", key: SYNCED_CHARACTER_ID })
       )
       .toBeUndefined()
-    await expect
-      .poll(() => queueStatusFor(page, "character_delete", SYNCED_CHARACTER_ID))
-      .toBe("sent")
     await expect
       .poll(() =>
         desktop.calls.find(

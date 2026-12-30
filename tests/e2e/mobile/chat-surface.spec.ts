@@ -16,6 +16,9 @@ test.describe("mobile — chat surface", () => {
     // the chat home only renders once both say "already set up".
     await setCogniaSettings(page, {
       mobileRuntimeMode: "standalone",
+      // Send stays disabled until a model is connected.
+      defaultProvider: "anthropic",
+      providerSettings: { anthropic: { enabled: true, apiKey: "test-e2e-key" } },
       onboardingProgress: {
         version: 2,
         path: "completed",

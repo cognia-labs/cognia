@@ -22,7 +22,9 @@ test.describe("mobile — workflow surface", () => {
     await expect(page.getByRole("heading", { name: "E2E Manual AI" })).toBeVisible({
       timeout: 15_000,
     })
-    await page.getByRole("button", { name: "Context Workbench" }).click()
+    // A phone's narrow bar keeps this in the ⋮ menu.
+    await page.getByTestId("mobile-editor-menu").click()
+    await page.getByTestId("mobile-editor-menu-workbench").click()
     await expect(page.getByTestId("context-workbench-mobile-sheet")).toBeVisible()
   })
 })

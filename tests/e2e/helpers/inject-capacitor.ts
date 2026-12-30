@@ -84,6 +84,8 @@ export interface InjectCapacitorOptions {
    * fallthroughWhenUnavailable). Defaults to true. */
   biometricVerifyOk?: boolean
   cameraResult?: CameraPhoto | null
+  /** The person's answer to the camera prompt. Defaults to "granted". */
+  cameraPermission?: "granted" | "denied"
   voiceRecording?: VoiceRecording | null
   geolocation?: GeolocationPosition | null
   pushToken?: string | null
@@ -91,9 +93,14 @@ export interface InjectCapacitorOptions {
   shareEnabled?: boolean
   /** Initial mDNS discovery results for the LAN-discovery flow. */
   mdnsResults?: Array<{ host: string; port: number; fingerprint?: string }>
-  /** Initial native Keychain/Keystore entries, re-created for every document. */
+  /** Initial native Keychain/Keystore entries. */
   secureStorage?: Record<string, string>
-  /** Keep synthetic native credentials across document reloads in this test context. */
+  /**
+   * Whether credentials outlive the document, as a real Keychain/Keystore does.
+   * Defaults to true: the phone's own workspace opens with a credential it saved
+   * there, so without it every reload ends on "can no longer open its local
+   * workspace". Pass false to re-create `secureStorage` for every document.
+   */
   persistSecureStorage?: boolean
 }
 
@@ -108,6 +115,7 @@ export async function injectCapacitor(
     biometricAvailable: options.biometricAvailable ?? true,
     biometricVerifyOk: options.biometricVerifyOk ?? true,
     cameraResult: options.cameraResult ?? null,
+    cameraPermission: options.cameraPermission ?? "granted",
     voiceRecording: options.voiceRecording ?? null,
     geolocation: options.geolocation ?? null,
     pushToken: options.pushToken ?? null,
@@ -115,7 +123,7 @@ export async function injectCapacitor(
     shareEnabled: options.shareEnabled ?? true,
     mdnsResults: options.mdnsResults ?? [],
     secureStorage: options.secureStorage ?? {},
-    persistSecureStorage: options.persistSecureStorage ?? false,
+    persistSecureStorage: options.persistSecureStorage ?? true,
     secureStorageMissingItem: SECURE_STORAGE_MISSING_ITEM,
   }
 
@@ -144,6 +152,7 @@ export async function injectCapacitor(
       pushRegistrationListeners: Listener[]
       pushNotificationListeners: Listener[]
       localNotificationActionListeners: Listener[]
+      pendingNotificationActions: unknown[]
       orientationListeners: Listener[]
       mdnsListeners: Listener[]
       secureStore: Record<string, string>
@@ -214,6 +223,7 @@ export async function injectCapacitor(
       pushRegistrationListeners: [],
       pushNotificationListeners: [],
       localNotificationActionListeners: [],
+      pendingNotificationActions: [],
       orientationListeners: [],
       mdnsListeners: [],
       secureStore,
@@ -221,6 +231,18 @@ export async function injectCapacitor(
       lockedOrientation: null,
       lastShare: null,
       lastBrowserOpen: null,
+    }
+
+    // A database reset clears sessionStorage, which a real Keychain survives.
+    // Write the live copy back before the next document reads it.
+    if (init.persistSecureStorage && window.top === window) {
+      window.addEventListener("pagehide", () => {
+        try {
+          persistSecureStore()
+        } catch {
+          // about:blank has no storage origin.
+        }
+      })
     }
 
     const addListener = (bag: Listener[], cb: Listener) => {
@@ -410,8 +432,8 @@ export async function injectCapacitor(
         pickImages: async () => ({
           photos: state.cameraResult ? [{ ...state.cameraResult }] : [],
         }),
-        requestPermissions: async () => ({ camera: "granted", photos: "granted" }),
-        checkPermissions: async () => ({ camera: "granted", photos: "granted" }),
+        requestPermissions: async () => ({ camera: init.cameraPermission, photos: "granted" }),
+        checkPermissions: async () => ({ camera: init.cameraPermission, photos: "granted" }),
       },
       Filesystem: {
         readFile: async ({ path }: { path: string }) => {
@@ -468,7 +490,10 @@ export async function injectCapacitor(
         checkPermissions: async () => ({ display: "granted" }),
         addListener: async (event: string, cb: Listener) => {
           if (event === "localNotificationActionPerformed") {
-            return addListener(state.localNotificationActionListeners, cb)
+            const handle = await addListener(state.localNotificationActionListeners, cb)
+            // The native plugin keeps a tap until the app listens for it.
+            for (const action of state.pendingNotificationActions.splice(0)) cb(action)
+            return handle
           }
           return { remove: () => {} }
         },
@@ -564,13 +589,11 @@ export async function injectCapacitor(
       },
       // capacitor-zeroconf — consumed by lib/connectivity/mdns-discovery.ts
       // (pair page "nearby devices"). Replays `state.mdnsResults` as resolved
-      // services to every "discover" listener; setMdnsResults pushes live.
+      // services to every watch; setMdnsResults pushes live.
       ZeroConf: {
-        watch: async () => undefined,
-        unwatch: async () => undefined,
-        addListener: async (event: string, cb: Listener) => {
-          if (event !== "discover") return { remove: () => {} }
-          const sub = addListener(state.mdnsListeners, cb)
+        // Both platforms answer through the watch callback, not an event.
+        watch: async (_request: unknown, cb: Listener) => {
+          state.mdnsListeners.push(cb)
           for (const r of state.mdnsResults) {
             cb({
               action: "resolved",
@@ -583,8 +606,15 @@ export async function injectCapacitor(
               },
             })
           }
-          return sub
+          return "zeroconf-watch"
         },
+        unwatch: async () => {
+          state.mdnsListeners.length = 0
+        },
+      },
+      // Google Play services are present, so a scan opens the system scanner.
+      CogniaDeviceServices: {
+        getStatus: async () => ({ status: 0 }),
       },
     }
 
@@ -689,6 +719,9 @@ export async function injectCapacitor(
         }
       },
       pushLocalNotificationAction(payload: { actionId: string; notification: LocalNotification }) {
+        if (state.localNotificationActionListeners.length === 0) {
+          state.pendingNotificationActions.push({ ...payload })
+        }
         for (const cb of state.localNotificationActionListeners.slice()) {
           try {
             cb({ ...payload })

@@ -23,12 +23,14 @@ jest.mock("@playwright/test", () => ({
   }),
 }))
 
+const settled = async () => ({ jsonValue: async () => "ready" })
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document")
 const originalIndexedDB = Object.getOwnPropertyDescriptor(globalThis, "indexedDB")
 
 function createPage({
   ready = false,
   native = false,
+  phone = false,
   existingAccount = false,
   blocked = false,
   autoProvision = false,
@@ -42,6 +44,9 @@ function createPage({
     __cogniaTestGlobalsReady: true,
     __cogniaPluginRuntimeReady: ready,
     ...(native ? { __TAURI_INTERNALS__: {} } : {}),
+    ...(phone
+      ? { Capacitor: { isNativePlatform: () => true }, __cogniaAccountUnlocked: false }
+      : {}),
   }
   Object.defineProperty(globalThis, "window", { configurable: true, value: fixtureWindow })
   Object.defineProperty(globalThis, "indexedDB", {
@@ -70,6 +75,8 @@ function createPage({
         fixtureWindow.__cogniaPluginRuntimeReady = true
       if (options?.timeout === 30_000 && autoProvision)
         fixtureWindow.__cogniaPluginRuntimeReady = true
+      if (options?.timeout === 30_000 && phone)
+        Object.assign(fixtureWindow, { __cogniaAccountUnlocked: true })
       if (argument?.databaseName === "cognia-account-registry") {
         seeded = true
         return { jsonValue: async () => true }
@@ -189,6 +196,40 @@ test("ordinary feature resets establish completed onboarding without choosing mo
   })
 })
 
+test("a phone reset also chooses how the phone runs, which is a step of its setup", async () => {
+  const { page, setSettings } = createPage({ ready: true, phone: true })
+  await resetCogniaDb(page)
+  expect(setSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      mobileRuntimeMode: "standalone",
+      onboardingProgress: expect.objectContaining({ path: "completed" }),
+    })
+  )
+})
+
+test("a phone finishes its own workspace before the fixture account is put beside it", async () => {
+  const { page, goto, waitForFunction, waitForAccountForm, checkRecovery } = createPage({
+    ready: true,
+    existingAccount: true,
+    phone: true,
+  })
+  await ensureAppMounted(page)
+  // The phone's own account is listed and its runtime runs, but the fixture is missing.
+  const seed = jest
+    .mocked(page.evaluate)
+    .mock.calls.findIndex(([, argument]) => (argument as { databaseName?: string })?.databaseName)
+  expect(seed).toBeGreaterThan(-1)
+  expect(waitForFunction.mock.invocationCallOrder[0]).toBeLessThan(
+    jest.mocked(page.evaluate).mock.invocationCallOrder[seed]!
+  )
+  expect(waitForAccountForm).not.toHaveBeenCalled()
+  expect(goto.mock.calls.map(([url]) => url)).toEqual([
+    "about:blank",
+    "http://localhost:3000/workflows",
+  ])
+  expect(checkRecovery).toHaveBeenCalledTimes(1)
+})
+
 test("onboarding coverage requests a fresh reset without injecting completed progress", async () => {
   const { page, reset, setSettings } = createPage({ ready: true })
   await resetCogniaDb(page, { onboarding: "fresh" })
@@ -248,7 +289,7 @@ test("account seeding retries a resolved false result until its transaction comm
 
 test("a fixture cannot navigate away while the vault acknowledgement is still pending", async () => {
   const { page, continueRecovery, readPendingKey } = createPage({ pendingRecovery: true })
-  Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(async () => {}) })
+  Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(settled) })
   await bootstrapCogniaMobile(page, "standalone")
   expect(page.evaluate).toHaveBeenCalledWith(expect.any(Function), {
     db: "cognia-browser-vault",
@@ -267,7 +308,7 @@ test.each(["android", "ios"] as const)(
   async (platform) => {
     const { page, goto, continueRecovery } = createPage()
     const install = jest.fn()
-    const waitForFunction = jest.fn(async () => ({ jsonValue: async () => "ready" }))
+    const waitForFunction = jest.fn(settled)
     Object.assign(page, { addInitScript: install, waitForFunction })
     await bootstrapStandaloneMobile(page, platform)
     expect(goto.mock.calls[0]).toEqual(["/"])
@@ -287,10 +328,11 @@ test.each(["android", "ios"] as const)(
 )
 
 test.each(["standalone", "paired"] as const)(
-  "%s mobile bootstrap acknowledges the disposable vault on the final app document",
+  "%s mobile bootstrap acknowledges the vault, saves its settings, then opens the app with them",
   async (mode) => {
-    const { page, goto, getByRole, recoveryControl, checkRecovery, continueRecovery } = createPage()
-    Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(async () => {}) })
+    const { page, goto, getByRole, recoveryControl, checkRecovery, continueRecovery, setSettings } =
+      createPage()
+    Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(settled) })
     await bootstrapCogniaMobile(page, mode)
     expect(goto).toHaveBeenLastCalledWith("http://localhost:3000/", {
       waitUntil: "domcontentloaded",
@@ -298,11 +340,19 @@ test.each(["standalone", "paired"] as const)(
     expect(getByRole).toHaveBeenCalledWith("region", { name: "Save recovery key" })
     expect(recoveryControl).toHaveBeenCalledWith("checkbox")
     expect(recoveryControl).toHaveBeenCalledWith("button", { name: "Continue" })
-    expect(goto.mock.invocationCallOrder.at(-1)).toBeLessThan(
-      checkRecovery.mock.invocationCallOrder[0]
-    )
     expect(checkRecovery.mock.invocationCallOrder[0]).toBeLessThan(
       continueRecovery.mock.invocationCallOrder[0]
+    )
+    expect(setSettings).toHaveBeenCalledWith({
+      mobileRuntimeMode: mode,
+      onboardingProgress: expect.objectContaining({ path: "completed" }),
+    })
+    // A paired phone reads its settings from another database than the raw row.
+    expect(continueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+      setSettings.mock.invocationCallOrder[0]!
+    )
+    expect(setSettings.mock.invocationCallOrder[0]).toBeLessThan(
+      goto.mock.invocationCallOrder.at(-1)!
     )
   }
 )
@@ -314,7 +364,7 @@ test.each([
 ] as const)("mobile fixture ignores the %s document", async (_, origin, embedded) => {
   const { page } = createPage()
   const install = jest.fn()
-  Object.assign(page, { addInitScript: install, waitForFunction: jest.fn(async () => {}) })
+  Object.assign(page, { addInitScript: install, waitForFunction: jest.fn(settled) })
   await bootstrapCogniaMobile(page, "paired")
   const [initialize, argument] = install.mock.calls[0]
   const getItem = jest.fn(() => JSON.stringify(argument.bootstrapSettings))
@@ -331,7 +381,7 @@ test.each([
 test("mobile bootstrap seeds its prepared account without modifying an earlier legacy database", async () => {
   const { page } = createPage()
   const install = jest.fn()
-  Object.assign(page, { addInitScript: install, waitForFunction: jest.fn(async () => {}) })
+  Object.assign(page, { addInitScript: install, waitForFunction: jest.fn(settled) })
   await bootstrapCogniaMobile(page, "standalone", { onboardingProgress: { path: "completed" } })
   const databaseFactory = new IDBFactory()
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: databaseFactory })

@@ -20,6 +20,7 @@ import type { Server } from "node:http"
 import type { HostFeatureManifestV2 } from "../../../lib/platform/host-feature-manifest"
 
 import { MOBILE_OUTBOUND_COMMANDS } from "../../../lib/db/mobile-outbound-types"
+import { getCommandDescriptor } from "../../../lib/tauri/command-descriptors"
 import {
   HEADLESS_CATALOG_HASH,
   HEADLESS_CONTRACT_VERSION,
@@ -35,8 +36,16 @@ export const MOCK_OWNER_INVITATION_PREFIX = "e2e-owner-invitation-"
 const ACCESS_TOKEN_TTL_SECONDS = 5 * 60
 const SOCKET_TICKET_TTL_SECONDS = 60
 const PROOF_CLOCK_SKEW_SECONDS = 60
+const APPROVAL_LEASE_TTL_MS = 10 * 60 * 1_000
+/** Inbox writes a phone may queue for this Host. */
+const INBOX_WRITE_OPERATIONS = [
+  "connector_enqueue_outbound",
+  "connector_approve_draft",
+  "connector_reject_draft",
+  "conversation_overrides_update",
+]
 const DEFAULT_ALLOWED_ORIGINS = new Set([
-  "http://localhost:3000",
+  `http://localhost:${process.env.PLAYWRIGHT_PORT ?? 3000}`,
   "http://127.0.0.1:3000",
   ...(process.env.PLAYWRIGHT_BASE_URL ? [new URL(process.env.PLAYWRIGHT_BASE_URL).origin] : []),
 ])
@@ -170,9 +179,11 @@ export function createMockCompanionServer(): MockCompanionServer {
   const registrationAttempts: RegisterRequestPayload[] = []
   const registrationResolvers: Array<(payload: RegisterRequestPayload) => void> = []
   const rpcCalls: RpcCapture[] = []
+  const approvalLeases = new Map<string, { deviceId: string; operations: string[] }>()
   const knownRpcCommands = new Set<string>([
     ...MOBILE_OUTBOUND_COMMANDS,
     "claude_sidecar_status",
+    "host_admin_lease_issue",
     "host_feature_manifest",
     "register_push_token",
   ])
@@ -390,6 +401,26 @@ export function createMockCompanionServer(): MockCompanionServer {
       publicError(res, 404, "unknown_command", `Unknown command: ${command}`)
       return
     }
+    if (command === "host_admin_lease_issue") {
+      const operations = Array.isArray(req.body?.operations) ? req.body.operations.map(String) : []
+      const token = randomBytes(32).toString("base64url")
+      approvalLeases.set(token, { deviceId: access.deviceId, operations })
+      const expiresAt = Date.now() + APPROVAL_LEASE_TTL_MS
+      res.json({ requestId: randomUUID(), result: { token, operations, expiresAt } })
+      return
+    }
+    if (getCommandDescriptor(command)?.approval === "interactive") {
+      const lease = approvalLeases.get(String(req.body?.adminLease ?? ""))
+      if (lease?.deviceId !== access.deviceId || !lease.operations.includes(command)) {
+        publicError(
+          res,
+          403,
+          "interactive_approval_required",
+          "this command needs a device-bound approval lease"
+        )
+        return
+      }
+    }
     const manifest: HostFeatureManifestV2 = {
       schemaVersion: 2,
       hostBuildId: "e2e-companion",
@@ -398,11 +429,17 @@ export function createMockCompanionServer(): MockCompanionServer {
       hostIdentity: { id: MOCK_COMPANION_HOST_ID, kind: "desktop" },
       hostStateScope: { accountId: access.tenantId, runtimeTargetId: "local-host" },
       protocol: hostProtocol,
-      // This pairing mock negotiates identity; it does not advertise execution
-      // or host-state services it cannot implement. Capability gates stay real.
-      features: {},
-      operations: [],
-      deviceGrants: ["host.observe"],
+      // This pairing mock negotiates identity and records queued writes. It does
+      // not advertise execution or host-state services it cannot implement.
+      // Capability gates stay real.
+      features: { "connectors.inbox-relay": { version: 1, operations: INBOX_WRITE_OPERATIONS } },
+      operations: INBOX_WRITE_OPERATIONS.map((name) => ({
+        name,
+        feature: "connectors.inbox-relay",
+        featureVersion: 1,
+        healthy: true,
+      })),
+      deviceGrants: ["host.observe", "workspace.write"],
       limits: {
         rpcJsonBodyBytes: 1024 * 1024,
         skillMaxResources: 50,
@@ -416,6 +453,19 @@ export function createMockCompanionServer(): MockCompanionServer {
       ? manifest
       : command === "claude_sidecar_status" ? { status: "ok" } : {}
     res.json({ requestId: randomUUID(), result })
+  })
+
+  app.delete("/api/devices/:deviceId", (req: RequestLike, res: ResponseLike) => {
+    const deviceId = String(req.params?.deviceId ?? "")
+    const path = `/api/devices/${encodeURIComponent(deviceId)}`
+    if (!authenticateAccess(req, res, path, devices, accessTokens, consumedProofs)) return
+    const device = devices.get(deviceId)
+    if (!device) {
+      publicError(res, 404, "device_not_found", "the device is not registered")
+      return
+    }
+    device.revoked = true
+    res.json({ revokedDeviceId: deviceId })
   })
 
   app.post("/__control/devices", (req: RequestLike, res: ResponseLike) => {

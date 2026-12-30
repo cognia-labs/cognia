@@ -103,6 +103,7 @@ test.describe("mobile — backup round-trip", () => {
     expect(envelope).not.toContain(CHARACTER_NAME)
 
     // 3. Wipe. The seeded character must be gone.
+    await waitForTestGlobals(page, 30_000)
     await page.evaluate(async () => {
       if (!window.__cogniaResetDb) throw new Error("Database reset bridge unavailable")
       await window.__cogniaResetDb()

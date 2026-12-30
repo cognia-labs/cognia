@@ -208,29 +208,32 @@ test.describe("squads — one runtime, one cockpit, one review contract", () => 
     "@critical steers a live Squad run honestly: degraded with zero active children, queued when durable receipt holds it",
     { annotation: { type: "playground-case", description: "agent-runs.live-steer" } },
     async ({ page }) => {
-      await bootInto(page, "/squads")
+      // Seed the runs into the open page. On the next load nothing would be
+      // driving them, so the app would park them for recovery.
+      await bootInto(page, "/agent-runs?kind=team")
       const teamId = await seedSquad(page)
+      const openRun = () =>
+        page.getByRole("list", { name: "Agent Runs" }).getByText(OBJECTIVE).first().click()
 
       // 1. No active child -> degraded refusal preserves typed steer text!
-      const empty = await seedRun(page, teamId, { status: "running", seedActiveChild: false })
-      await page.goto(`/agent-runs?kind=team&run=${encodeURIComponent(empty.executionRunId)}`, {
-        waitUntil: "domcontentloaded",
-      })
+      await seedRun(page, teamId, { status: "running", seedActiveChild: false })
+      await openRun()
       const emptyInput = page.getByLabel("Redirect this run without stopping it…")
       await emptyInput.fill("Keep my instruction on refusal")
       await page.getByRole("button", { name: "Steer", exact: true }).click()
       await expect(emptyInput).toHaveValue("Keep my instruction on refusal")
-      await expect(page.getByRole("status").first()).toContainText(
-        "The message was not delivered and is still yours to send."
-      )
+      // The page has other status texts, such as the one about the run's recovery.
+      await expect(
+        page
+          .getByRole("status")
+          .filter({ hasText: "The message was not delivered and is still yours to send." })
+      ).toBeVisible()
       await page.getByRole("button", { name: "Stop", exact: true }).click()
       await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0)
 
       // 2. Active durable child with no live stream -> durable queued receipt (NOT delivered!)
-      const active = await seedRun(page, teamId, { status: "running", seedActiveChild: true })
-      await page.goto(`/agent-runs?kind=team&run=${encodeURIComponent(active.executionRunId)}`, {
-        waitUntil: "domcontentloaded",
-      })
+      await seedRun(page, teamId, { status: "running", seedActiveChild: true })
+      await openRun()
       const activeInput = page.getByLabel("Redirect this run without stopping it…")
       await activeInput.fill("Apply at next safe boundary")
       await page.getByRole("button", { name: "Steer", exact: true }).click()

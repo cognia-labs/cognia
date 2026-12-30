@@ -125,6 +125,16 @@ export async function waitForPluginRuntimeReady(page: Page, timeoutMs = 30_000):
   }
 }
 
+/** Whether the current document runs under the Capacitor mock, or a real phone shell. */
+function isMobileDocument(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () =>
+      (
+        window as { Capacitor?: { isNativePlatform?: () => boolean } }
+      ).Capacitor?.isNativePlatform?.() === true
+  )
+}
+
 /**
  * Fast-path a disposable browser account fixture for feature tests.
  *
@@ -140,6 +150,13 @@ export async function waitForPluginRuntimeReady(page: Page, timeoutMs = 30_000):
  * `isTauri()` stays false so these fixtures retain real web/mobile behavior.
  */
 export async function ensureCogniaAccount(page: Page): Promise<string> {
+  // A phone provisions its own workspace on the first document and makes it the
+  // active account. Seeding before that has finished would be undone by it.
+  if (await isMobileDocument(page)) {
+    await page.waitForFunction(() => window.__cogniaAccountUnlocked === true, undefined, {
+      timeout: 30_000,
+    })
+  }
   // React can paint the onboarding route before AccountStoreInitializer's
   // effect finishes the Dexie v1 upgrade. Opening the registry in that window
   // creates/observes an empty database. Poll the schema and perform the seed
@@ -333,7 +350,10 @@ export async function bootstrapCogniaMobile(
   settingsPatch: Record<string, unknown> = {}
 ): Promise<void> {
   await ensureCogniaAccount(page)
-  await installMobileBootstrapMode(page, mode, settingsPatch)
+  // First-run setup holds back every route until it is complete. A spec about
+  // that flow passes its own `onboardingProgress`.
+  const settings = { ...completedOnboarding, ...settingsPatch, mobileRuntimeMode: mode }
+  await installMobileBootstrapMode(page, mode, settings)
   const appUrl = new URL("/", page.url()).toString()
   // The standalone/paired mode chooser moved from `/welcome` into the
   // first-run flow (ADR-0122). Any onboarding-prefixed route works here —
@@ -354,6 +374,13 @@ export async function bootstrapCogniaMobile(
   await page.goto("about:blank")
   await page.goto(appUrl, { waitUntil: "domcontentloaded" })
   await acknowledgeFixtureRecoveryKey(page)
+  // The raw row above only starts the app in the right mode. A paired phone reads
+  // its settings from the Host's own database, and a provider key lives outside
+  // the row, so the store has to save them where the app looks.
+  await waitForTestGlobals(page, 30_000, true)
+  await setCogniaSettings(page, settings)
+  await page.goto("about:blank")
+  await page.goto(appUrl, { waitUntil: "domcontentloaded" })
 }
 
 /** Start a standalone feature test in a fresh context with onboarding complete. */
@@ -365,7 +392,7 @@ export async function bootstrapStandaloneMobile(
   // in the empty registry. Start Capacitor on the next document instead.
   await page.goto("/")
   await injectCapacitor(page, { platform, persistSecureStorage: true })
-  await bootstrapCogniaMobile(page, "standalone", completedOnboarding)
+  await bootstrapCogniaMobile(page, "standalone")
   await waitForTestGlobals(page, 30_000, true)
 }
 
@@ -377,6 +404,7 @@ export async function bootstrapStandaloneMobile(
  */
 export async function ensureAppMounted(page: Page): Promise<void> {
   if (page.url() === "about:blank") await page.goto("/", { waitUntil: "domcontentloaded" })
+  const mobile = await isMobileDocument(page)
   const state = await page.evaluate(async () => ({
     ready: window.__cogniaPluginRuntimeReady === true,
     native: "__TAURI_INTERNALS__" in window,
@@ -384,18 +412,23 @@ export async function ensureAppMounted(page: Page): Promise<void> {
       (database) => database.name === "cognia-account-registry"
     ),
   }))
-  if (state.ready) {
+  if (state.ready && !mobile) {
     await waitForTestGlobals(page, 30_000)
     return
   }
   const existingAccounts = state.registryExists
-    ? await readDexieRows(page, { db: ACCOUNT_REGISTRY_DB_NAME, table: "accounts" })
+    ? await readDexieRows<{ id: string }>(page, { db: ACCOUNT_REGISTRY_DB_NAME, table: "accounts" })
     : []
   // Existing accounts may still be provisioning their Browser Vault. Wait for
   // that boot instead of overwriting a verifier or aborting it with navigation.
-  // Native fixtures own authentication and never receive a browser stub.
-  const needsBrowserAccount = !state.native && existingAccounts.length === 0
-  if (needsBrowserAccount) {
+  // Tauri fixtures own authentication and never receive a browser stub. A phone
+  // has its own workspace beside the fixture account, so only the latter counts.
+  const needsBrowserAccount = mobile
+    ? !existingAccounts.some((account) => account.id === E2E_ACCOUNT_ID)
+    : !state.native && existingAccounts.length === 0
+  if (needsBrowserAccount && mobile) {
+    await ensureCogniaAccount(page)
+  } else if (needsBrowserAccount) {
     // The first snapshot can precede AccountStore.load. Static exports settle
     // at the creation form; next dev may instead finish provisioning its own
     // disposable account. Let either owner finish before changing the registry.
@@ -460,7 +493,9 @@ export async function resetCogniaDb(
   })
   expect(ok, "window.__cogniaResetDb should be callable").toBe(true)
   if (onboarding === "completed") {
-    await setCogniaSettings(page, completedOnboarding)
+    // Choosing how the phone runs is a step of its setup.
+    const mobile = (await isMobileDocument(page)) ? { mobileRuntimeMode: "standalone" } : {}
+    await setCogniaSettings(page, { ...completedOnboarding, ...mobile })
   }
 }
 
@@ -502,15 +537,18 @@ export async function readDexieRow<T>(
   opts: { db?: string; table: string; key: string | string[]; keyOnly?: boolean }
 ): Promise<T | undefined> {
   return (await page.evaluate(async ({ db, table, key, keyOnly }) => {
+    // A paired phone keeps one database per Host beside its own.
+    const active = db
+      ? undefined
+      : (await window.__cogniaE2ECompanion?.runtime().catch(() => null))?.databaseName
+    const rank = (name: string) =>
+      name === active ? 0 : name.startsWith("cognia-account-") ? 1 : 2
     const names = db
       ? [db]
       : (await indexedDB.databases())
           .map((info) => info.name)
           .filter((name): name is string => Boolean(name))
-          .sort(
-            (a, b) =>
-              Number(b.startsWith("cognia-account-")) - Number(a.startsWith("cognia-account-"))
-          )
+          .sort((a, b) => rank(a) - rank(b))
 
     for (const name of names) {
       const row = await new Promise<unknown>((resolve, reject) => {
@@ -543,21 +581,27 @@ export async function readDexieRow<T>(
   }, opts)) as T | undefined
 }
 
-/** Read every row from the first active Dexie database that owns `table`. */
+/**
+ * Read every row of `table` from the database the app uses. While a page is
+ * still starting that is not known yet, so the first database with rows answers.
+ */
 export async function readDexieRows<T>(
   page: Page,
   opts: { db?: string; table: string }
 ): Promise<T[]> {
   return (await page.evaluate(async ({ db, table }) => {
+    // A paired phone keeps one database per Host beside its own.
+    const active = db
+      ? undefined
+      : (await window.__cogniaE2ECompanion?.runtime().catch(() => null))?.databaseName
+    const rank = (name: string) =>
+      name === active ? 0 : name.startsWith("cognia-account-") ? 1 : 2
     const names = db
       ? [db]
       : (await indexedDB.databases())
           .map((info) => info.name)
           .filter((name): name is string => Boolean(name))
-          .sort(
-            (a, b) =>
-              Number(b.startsWith("cognia-account-")) - Number(a.startsWith("cognia-account-"))
-          )
+          .sort((a, b) => rank(a) - rank(b))
 
     for (const name of names) {
       const rows = await new Promise<unknown[] | undefined>((resolve, reject) => {
@@ -583,7 +627,7 @@ export async function readDexieRows<T>(
           }
         }
       })
-      if (rows !== undefined) return rows
+      if (rows?.length || (rows && (db || name === active))) return rows
     }
     return []
   }, opts)) as T[]

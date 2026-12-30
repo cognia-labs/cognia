@@ -124,7 +124,7 @@ async function installTerminalDesktop(page: Page): Promise<{
       return
     }
 
-    await route.fulfill({ status: 404, contentType: "text/plain", body: "unknown command" })
+    await route.continue()
   })
 
   return {

@@ -52,6 +52,7 @@ async function installDesktopBoundaries(
   timeline?: TranscriptTimelineItem[]
 ): Promise<{
   calls: CapturedRpc[]
+  openRemoteSessions: () => Promise<void>
   sendEvent: (payload: Record<string, unknown>) => void
 }> {
   const calls: CapturedRpc[] = []
@@ -153,11 +154,29 @@ async function installDesktopBoundaries(
       return
     }
 
-    await route.fulfill({ contentType: "application/json", body: "{}" })
+    // Only the calls this test controls are answered here. An empty answer to
+    // a read it does not know would crash the page that asked.
+    if (/^(session|agent)_/.test(command)) {
+      await route.fulfill({ contentType: "application/json", body: "{}" })
+      return
+    }
+
+    await route.continue()
   })
 
   return {
     calls,
+    /**
+     * Open the page and wait for its Host. While the phone connects, an
+     * "unavailable" card stands in for the page, and a tap made before that is
+     * lost. The first sync pull goes out once the connection is up.
+     */
+    async openRemoteSessions() {
+      calls.length = 0
+      await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
+      await expect.poll(() => calls.some((call) => call.command === "sync_pull")).toBe(true)
+      await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
+    },
     sendEvent(payload) {
       if (!socket) throw new Error("the companion event WebSocket is not connected")
       socket.send(
@@ -231,8 +250,7 @@ test.describe("mobile — remote session control", () => {
       }
     )
     await setCogniaSettings(page, { mobileRuntimeMode: "paired", onboardingProgress })
-    await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
-    await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
+    await desktop.openRemoteSessions()
     await page.getByTestId(`remote-session-row-${SESSION_ID}`).click()
     const log = page.getByRole("log")
     // The virtualized transcript can open at its newest turn. Move to the
@@ -316,8 +334,7 @@ test.describe("mobile — remote session control", () => {
     })
     await bootstrapCogniaMobile(page, "paired", { onboardingProgress })
 
-    await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
-    await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
+    await desktop.openRemoteSessions()
     const sessionRow = page.getByTestId(`remote-session-row-${SESSION_ID}`)
     await expect(sessionRow).toContainText(SESSION_TITLE)
     await sessionRow.click()

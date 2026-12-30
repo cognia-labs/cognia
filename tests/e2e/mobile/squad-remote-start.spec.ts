@@ -23,7 +23,15 @@ interface Call {
   body: Record<string, unknown>
   key: string | undefined
 }
-type Scenario = "success" | "consent" | "lost" | "busy" | "blocked" | "denied" | "plan"
+type Scenario =
+  | "success"
+  | "consent"
+  | "lost"
+  | "busy"
+  | "blocked"
+  | "denied"
+  | "plan"
+  | "unreachable"
 
 function hostSquad(): AgentTeamRow {
   return {
@@ -115,6 +123,8 @@ async function installHost(page: Page, initial: Scenario) {
     })
   })
   await page.route(`${base}/api/_rpc/**`, async (route) => {
+    // A routed request is answered here even while the browser is offline.
+    if (scenario === "unreachable") return route.abort("internetdisconnected")
     const request = route.request()
     const command = new URL(request.url()).pathname.split("/").pop()!
     const body = request.postDataJSON() as Record<string, unknown>
@@ -383,11 +393,13 @@ test.describe("mobile — remote Squad start", () => {
   test("an offline start is not queued or replayed on reconnect", async ({ page, context }) => {
     const host = await boot(page)
     const before = host.calls.filter((c) => c.command === "team_run_start").length
+    host.setScenario("unreachable")
     await context.setOffline(true)
     await page.getByTestId("start-team").click()
     await expect(page.getByTestId("squad-fleet-inspector").getByRole("alert")).toContainText(
       "not queued"
     )
+    host.setScenario("success")
     await context.setOffline(false)
     await expect(page.getByTestId("start-team")).toBeEnabled()
     await page.getByTestId("squad-fleet-configure").focus()
@@ -428,7 +440,8 @@ test.describe("mobile — remote Squad start", () => {
     const steerCalls = host.calls.filter(
       (c) => c.command === "execution_run_control" && c.body.action === "steer"
     )
-    expect(steerCalls).toHaveLength(2)
-    expect(steerCalls[0]?.body.idempotencyKey).toBe(steerCalls[1]?.body.idempotencyKey)
+    // The transport repeats a dropped request by itself before it gives up.
+    expect(steerCalls.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(steerCalls.map((call) => call.body.idempotencyKey)).size).toBe(1)
   })
 })

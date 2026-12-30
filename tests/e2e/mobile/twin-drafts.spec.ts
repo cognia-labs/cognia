@@ -14,7 +14,7 @@ test.describe("mobile — twin drafts", () => {
   })
 
   test("twin drafts tab renders + empty state copy is i18n-correct", async ({ page }) => {
-    await page.goto("/discover?tab=twin&panel=drafts")
+    await page.goto("/discover?category=twinDrafts")
     await expect(page.locator("h1, h2").first()).toBeVisible({ timeout: 15_000 })
   })
 })

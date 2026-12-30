@@ -33,9 +33,13 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { readDexieRow, resetCogniaDb, setCogniaSettings } from "../helpers/db-reset"
+import { bootstrapCogniaMobile, readDexieRow } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
-import { provisionMockCompanionConfig } from "./companion-fixture"
+import {
+  companionConfigSecureStorage,
+  provisionMockCompanionConfig,
+  waitForPairedHost,
+} from "./companion-fixture"
 
 interface QueueRowView {
   status: string
@@ -92,6 +96,7 @@ const COMMAND_KINDS = [
   "issue_create",
   // Long-term memory
   "memory_update",
+  "memory_mutate",
   "memory_forget",
   // External agents (ADR-0056, Wave 4)
   "external_agent_update",
@@ -116,34 +121,25 @@ function mockV2BaseUrl(): string {
 
 test.describe("mobile — outbound queue per command", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, {
-      platform: "android",
-      network: { connected: false, connectionType: "none" },
-    })
-    await page.goto("/")
-    await resetCogniaDb(page)
-    // Re-seed the runtime mode the reset just wiped, or the next boot bounces
-    // to the /welcome onboarding chooser.
-    await setCogniaSettings(page, { mobileRuntimeMode: "paired" })
-    // Pair the companion transport with the mock server AFTER the reset
-    // (resetCogniaDb wipes storage). Without a companion config the runner's
-    // transport.call rejects with not_paired and every row deadletters.
+    // Start already paired. Pairing in place after a reset would leave the app
+    // with plugins whose stored state the reset has just deleted.
     const companionConfig = await provisionMockCompanionConfig(
       mockV2BaseUrl(),
       `e2e-outbound-queue-${crypto.randomUUID()}`
     )
-    await page.evaluate(
-      async (cfg) => {
-        const w = window as Window & {
-          __cogniaSaveCompanionConfig?: (c: unknown) => Promise<void>
-        }
-        if (typeof w.__cogniaSaveCompanionConfig !== "function") {
-          throw new Error("__cogniaSaveCompanionConfig bridge missing — is NEXT_PUBLIC_E2E=1 set?")
-        }
-        await w.__cogniaSaveCompanionConfig(cfg)
-      },
-      companionConfig
-    )
+    await injectCapacitor(page, {
+      platform: "android",
+      network: { connected: false, connectionType: "none" },
+      secureStorage: companionConfigSecureStorage(companionConfig),
+    })
+    await page.goto("/onboarding")
+    await bootstrapCogniaMobile(page, "paired")
+    // The app moves to the Host's own database as it starts. A command queued
+    // before that has finished stays behind in the other one and is never sent.
+    await waitForPairedHost(page)
+    // The queue sends whenever the Host answers, whatever the network plugin
+    // reports, so the page itself has to be cut off.
+    await page.context().setOffline(true)
   })
 
   for (const kind of COMMAND_KINDS) {
@@ -162,15 +158,19 @@ test.describe("mobile — outbound queue per command", () => {
       }, kind)
       expect(jobId).toBeTruthy()
 
-      // Offline: the row must sit pending (the runner only drains on
-      // network-restore / kick).
-      const before = await readDexieRow<QueueRowView>(page, {
-        table: "mobileOutboundQueue",
-        key: jobId,
-      })
-      expect(before?.status).toBe("pending")
+      // Offline: the row survives a failed attempt and waits.
+      await expect
+        .poll(async () => {
+          const row = await readDexieRow<QueueRowView>(page, {
+            table: "mobileOutboundQueue",
+            key: jobId,
+          })
+          return row?.status
+        })
+        .toBe("pending")
 
       // Bring the network back; the runner's network subscription kicks the drain.
+      await page.context().setOffline(false)
       await page.evaluate(() => {
         ;(
           window as unknown as {
@@ -189,21 +189,21 @@ test.describe("mobile — outbound queue per command", () => {
               table: "mobileOutboundQueue",
               key: jobId,
             })
-            return row ? `${row.status}${row.lastError ? `:${row.lastError}` : ""}` : "missing"
+            return row?.status
           },
           { timeout: 20_000 }
         )
         .toBe("sent")
 
       // 2. Wire truth: the mock received THIS command on the _rpc endpoint.
-      // No per-test reset (shared instance, fullyParallel workers) — each
-      // kind appears in exactly one test, so filtering by command is unique.
+      // The mock is shared by every spec, and a paired app sends some of these
+      // commands on its own, so look for this test's payload.
       const res = await fetch(`${mockV2BaseUrl()}/__control/rpc-calls`)
       expect(res.ok).toBe(true)
       const calls = (await res.json()) as Array<{ command: string; body: unknown }>
-      const mine = calls.filter((c) => c.command === kind)
-      expect(mine.length).toBeGreaterThan(0)
-      expect(mine[0]!.body).toMatchObject({ e2e: true })
+      expect(calls).toContainEqual(
+        expect.objectContaining({ command: kind, body: expect.objectContaining({ e2e: true }) })
+      )
     })
   }
 })

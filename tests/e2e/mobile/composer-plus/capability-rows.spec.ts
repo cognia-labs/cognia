@@ -83,18 +83,17 @@ test.describe("mobile composer plus — capability rows", () => {
     await expect(webRow.locator(".bg-primary")).toBeVisible()
   })
 
-  test("a disabled web row carries aria-disabled and shows its reason in the row", async ({
-    page,
-  }) => {
+  test("a web row that cannot search yet says why and leads to its setting", async ({ page }) => {
     await openPlusSheet(page)
 
     const sheet = page.getByTestId("composer-plus-menu")
-    const webRow = sheet.getByRole("menuitemcheckbox", { name: "Toggle web search" })
-    await expect(webRow).toBeDisabled()
-    // `disabled` is not announced on menuitem roles — PlusRow sets
-    // aria-disabled explicitly, and the hint line carries the reason because
-    // there is no hover tooltip on touch.
-    await expect(webRow).toHaveAttribute("aria-disabled", "true")
-    await expect(webRow).toContainText("Enable in Settings")
+    // Nothing to toggle, so it is not a checkbox. The reason is in the row
+    // because there is no hover tooltip on touch.
+    await expect(sheet.getByRole("menuitemcheckbox", { name: "Toggle web search" })).toHaveCount(0)
+    const webRow = sheet
+      .getByRole("menuitem")
+      .filter({ hasText: "Web search is off — turn it on in Settings → Web search" })
+    await expect(webRow).toBeVisible()
+    await expect(webRow.locator("svg.lucide-chevron-right")).toBeVisible()
   })
 })

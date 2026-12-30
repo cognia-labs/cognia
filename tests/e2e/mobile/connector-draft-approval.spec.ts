@@ -9,7 +9,10 @@ import { bootstrapCogniaMobile, readDexieRow, readDexieRows } from "../helpers/d
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import {
   companionConfigSecureStorage,
+  openInbox,
   provisionMockCompanionConfig,
+  seedConnectorDraft,
+  waitForPairedHost,
 } from "./companion-fixture"
 
 interface DraftRowView {
@@ -30,57 +33,6 @@ function mockV2BaseUrl(): string {
     throw new Error("E2E_V2_BASE_URL not published — global-setup didn't boot the mock V2 server")
   }
   return baseUrl
-}
-
-async function seedConnectorDraft(
-  page: Page,
-  draft: { adapterId: string; conversationKey: string; content: string }
-): Promise<string> {
-  const id = `cdr_e2e_${crypto.randomUUID()}`
-  const [platform, , chatId] = draft.conversationKey.split(":")
-  const row = {
-    id,
-    conversationKey: draft.conversationKey,
-    sessionId: "sess_e2e",
-    segments: [{ type: "text", text: draft.content }],
-    status: "pending",
-    createdAt: Date.now(),
-    outboundPreview: {
-      conversationRef: { platform, adapterId: draft.adapterId, chatId },
-      segments: [{ type: "text", text: draft.content }],
-      metadata: { idempotencyKey: `idem_${id}` },
-    },
-  }
-  const writes = await page.evaluate(async (seed) => {
-    let count = 0
-    for (const info of await indexedDB.databases()) {
-      if (!info.name?.startsWith("cognia-")) continue
-      count += await new Promise<number>((resolve, reject) => {
-        const req = indexedDB.open(info.name!)
-        req.onerror = () => reject(req.error)
-        req.onsuccess = () => {
-          const db = req.result
-          if (!db.objectStoreNames.contains("connectorDrafts")) {
-            db.close()
-            resolve(0)
-            return
-          }
-          const tx = db.transaction("connectorDrafts", "readwrite")
-          tx.objectStore("connectorDrafts").put(seed)
-          tx.oncomplete = () => {
-            db.close()
-            resolve(1)
-          }
-          tx.onerror = () => reject(tx.error)
-        }
-      })
-    }
-    return count
-  }, row)
-  expect(writes, "connector draft should be seeded into an active Cognia database").toBeGreaterThan(
-    0
-  )
-  return id
 }
 
 async function restoreNetwork(page: Page): Promise<void> {
@@ -107,8 +59,7 @@ async function waitForOutboundRunner(page: Page): Promise<void> {
 }
 
 async function openDraftsWithoutReload(page: Page): Promise<void> {
-  await page.getByTestId("mobile-inbox-trigger").click()
-  await expect(page.getByTestId("mobile-inbox-body")).toBeVisible()
+  await openInbox(page)
   await page.getByTestId("mobile-inbox-tab-drafts").click()
   await expect(page.getByTestId("draft-approval-panel")).toBeVisible()
 }
@@ -117,7 +68,7 @@ test.describe("mobile — connector draft approval", () => {
   test.beforeEach(async ({ page }) => {
     const companionConfig = await provisionMockCompanionConfig(
       mockV2BaseUrl(),
-      "e2e-draft-approval-device"
+      `e2e-draft-approval-${crypto.randomUUID()}`
     )
     await injectCapacitor(page, {
       platform: "android",
@@ -126,7 +77,7 @@ test.describe("mobile — connector draft approval", () => {
     })
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "paired")
-    await expect(page.getByTestId("mobile-inbox-trigger")).toBeVisible({ timeout: 15_000 })
+    await waitForPairedHost(page)
   })
 
   test("approve retries a transient RPC failure and reaches the desktop boundary", async ({
@@ -156,10 +107,13 @@ test.describe("mobile — connector draft approval", () => {
     })
 
     await openDraftsWithoutReload(page)
-    await expect(page.getByText("Pending reply")).toBeVisible({ timeout: 15_000 })
+    // The confirm step quotes the reply too, so look at the row itself.
+    const draftRow = page.getByTestId(`draft-row-${draftId}`)
+    await expect(draftRow).toContainText("Pending reply", { timeout: 15_000 })
     await waitForOutboundRunner(page)
     await page.getByTestId(`draft-approve-${draftId}`).click()
-    await expect(page.getByText("Pending reply")).toBeHidden()
+    await page.getByTestId("draft-approve-confirm").click()
+    await expect(draftRow).toBeHidden()
 
     await expect
       .poll(async () => {
@@ -195,7 +149,7 @@ test.describe("mobile — connector draft approval", () => {
     expect(calls).toContainEqual(
       expect.objectContaining({
         command: "connector_approve_draft",
-        body: { draftId },
+        body: { draftId, segments: [{ type: "text", text: "Pending reply" }] },
       })
     )
   })

@@ -40,13 +40,15 @@ test.describe("mobile — Storage cleanup", () => {
     await expect(page.getByTestId("storage-category-skill")).toBeVisible()
 
     await page.getByTestId("storage-clear-skill").click()
-    await expect(page.getByRole("alertdialog")).toBeVisible()
-    await page.getByTestId("storage-clear-confirm").click()
+    const confirm = page.getByRole("alertdialog", { name: "Clear Skills?" })
+    await confirm.getByRole("button", { name: "Confirm cleanup" }).click()
+    await expect(confirm).toHaveCount(0)
 
     await expect
       .poll(() => readDexieRow(page, { table: "skills", key: skillId }))
       .toBeUndefined()
-    await expect(page.getByTestId("storage-category-skill")).toHaveCount(0)
+    // The built-in skills stay, so the category does too.
+    await expect(page.getByTestId("storage-category-skill")).toBeVisible()
 
     await expect
       .poll(() => readDexieRow(page, { table: "settings", key: "singleton" }))

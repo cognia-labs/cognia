@@ -69,7 +69,13 @@ async function installFleetDesktop(page: Page): Promise<{
   const baseUrl = mockV2BaseUrl()
 
   await page.routeWebSocket(/\/ws\/events(?:\?|$)/, (route) => {
-    socket = route
+    route.onMessage((raw) => {
+      const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
+      if (frame.type !== "subscribe") return
+      if (frame.channels?.includes("fleet://update")) socket = route
+      route.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
+      route.send(JSON.stringify({ type: "stream_ready", cursor: 0 }))
+    })
   })
   await page.route(`${baseUrl}/api/_rpc/**`, async (route) => {
     const request = route.request()
@@ -118,8 +124,13 @@ async function installFleetDesktop(page: Page): Promise<{
       return
     }
 
-    const result = command === "fleet_permission_respond" ? true : null
-    await route.fulfill({ contentType: "application/json", body: JSON.stringify(result) })
+    if (command.startsWith("fleet_")) {
+      const result = command === "fleet_permission_respond" ? true : null
+      await route.fulfill({ contentType: "application/json", body: JSON.stringify(result) })
+      return
+    }
+
+    await route.continue()
   })
 
   return {

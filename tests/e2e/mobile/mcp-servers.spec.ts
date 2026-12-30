@@ -34,6 +34,13 @@ interface McpServerRow {
   updatedAt: number
 }
 
+interface McpServerSummaryRow {
+  id: string
+  displayName: string
+  transport: string
+  enabled: boolean
+}
+
 function mockV2BaseUrl(): string {
   const baseUrl = process.env.E2E_V2_BASE_URL
   if (!baseUrl) throw new Error("E2E_V2_BASE_URL is required for MCP Servers E2E")
@@ -78,7 +85,7 @@ async function installMcpDesktop(page: Page): Promise<{
     calls.push({ command, body })
 
     if (command !== "sync_pull") {
-      await route.fulfill({ status: 404, contentType: "text/plain", body: "unknown command" })
+      await route.continue()
       return
     }
     if (body.table === "mcpServers" && !mcpSyncConnected) {
@@ -150,22 +157,27 @@ test.describe("mobile — MCP server settings", () => {
       `mcp-row-${FILESYSTEM_SERVER_ID}`,
     ])
 
-    const persistedRows = await readDexieRows<McpServerRow>(page, { table: "mcpServers" })
+    // The phone keeps a summary only: how the Host reaches a server stays there.
+    const persistedRows = await readDexieRows<McpServerSummaryRow>(page, {
+      table: "mcpServerSummaries",
+    })
     expect(persistedRows).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           id: CONTEXT_SERVER_ID,
+          displayName: "Context API",
           transport: "http",
           enabled: false,
-          config: { url: "https://mcp.example.test/rpc" },
         }),
         expect.objectContaining({
           id: FILESYSTEM_SERVER_ID,
+          displayName: "Filesystem",
           transport: "stdio",
           enabled: true,
         }),
       ])
     )
+    expect(JSON.stringify(persistedRows)).not.toContain("mcp.example.test")
 
     const pullsBeforeOfflineReload = desktop.calls.filter(
       (call) => call.command === "sync_pull" && call.body.table === "mcpServers"

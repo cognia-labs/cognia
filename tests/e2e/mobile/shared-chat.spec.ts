@@ -8,9 +8,9 @@ import { installCollabScenario } from "../helpers/shared-chat"
 test.use({ serviceWorkers: "block" })
 
 test.describe("mobile — shared AI chat", () => {
-  test("@critical keeps conversion explicit and blocked while offline", async ({ page, context }) => {
+  test("@critical converts only when asked, and says when the phone is offline", async ({ page, context }) => {
     await injectCapacitor(page, { platform: "android" })
-    await installCollabScenario(page)
+    const scenario = await installCollabScenario(page)
     await page.goto("/")
     const mockBaseUrl = process.env.E2E_ANTHROPIC_BASE_URL
     if (!mockBaseUrl) throw new Error("Anthropic mock must be started by global setup")
@@ -27,27 +27,36 @@ test.describe("mobile — shared AI chat", () => {
     await expect(page.getByText(/mock-anthropic-echo.*Private mobile history before sharing/i).first()).toBeVisible({ timeout: 30_000 })
     await expect(page.getByRole("button", { name: "Send", exact: true }).first()).toBeVisible()
 
-    const privateControls = page.getByRole("button", {
-      name: "Open private conversation controls",
-    })
-    await expect(privateControls).toBeVisible({ timeout: 20_000 })
+    // A private conversation is shared from its ⋮ menu (ADR-0270 §12).
+    const openShareControls = async () => {
+      await page.getByTestId("mobile-actions-trigger").click()
+      await page.getByTestId("mobile-action-share").click()
+      await page.getByTestId("mobile-share-invite").click()
+    }
 
+    const openShareHistory = async () => {
+      await openShareControls()
+      await page.getByRole("radio", { name: "Share the full history" }).click()
+      await expect(page.getByText("Everyone invited later can read the full history")).toBeVisible()
+    }
+    const convert = page.getByRole("button", { name: "Convert and share full history" })
+
+    // Offline the page says so, and leaves the decision to the person.
     await context.setOffline(true)
-    await privateControls.click()
-    await expect(page.getByText("Everyone invited later can read the full history")).toBeVisible()
-    await expect(
-      page.getByText(
-        "Reconnect before converting. Messages and Agent runs are never queued silently."
-      )
-    ).toBeVisible()
-    await expect(page.getByRole("button", { name: "Convert and share full history" })).toBeDisabled()
-    await context.setOffline(false)
-    // Re-open after reconnect: the mobile shell may remount its connection
-    // boundary. Close any surviving drawer before opening the same controls.
-    await expect(privateControls).toBeVisible()
+    await openShareHistory()
+    await expect(page.getByText(/This device reports no network connection/)).toBeVisible()
     await page.keyboard.press("Escape")
-    await privateControls.click()
-    await expect(page.getByRole("button", { name: "Convert and share full history" })).toBeEnabled()
-    await expect(page.getByRole("button", { name: "Open shared conversation controls" })).toHaveCount(0)
+    await expect(convert).toHaveCount(0)
+    expect(scenario.session).toBeNull()
+
+    await context.setOffline(false)
+    await openShareHistory()
+    await expect(page.getByText(/This device reports no network connection/)).toHaveCount(0)
+    expect(scenario.events).toHaveLength(0)
+    await convert.click()
+    await expect
+      .poll(() => scenario.events.filter((event) => event.kind === "message.created").length)
+      .toBe(2)
+    await expect(page.getByText(/conversation is now shared/i)).toBeVisible()
   })
 })

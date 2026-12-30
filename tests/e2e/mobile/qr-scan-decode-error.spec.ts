@@ -24,8 +24,12 @@ test.describe("mobile — QR scan (decode error)", () => {
       .getByRole("button", { name: /scan|扫码/i })
       .first()
       .click()
-    await expect(page.getByText(/invalid|malformed|无效|解析失败/i).first()).toBeVisible({
-      timeout: 15_000,
-    })
+    await expect(page.getByTestId("pair-error-title")).toHaveText(
+      "That isn't a pairing invitation",
+      { timeout: 15_000 }
+    )
+    // Nothing was sent, so another scan can start from here.
+    await expect(page.getByRole("button", { name: "Scan QR" })).toBeEnabled()
+    await expect(page.getByTestId("pair-onboarding")).not.toHaveAttribute("data-step", "paired")
   })
 })

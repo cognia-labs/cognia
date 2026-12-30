@@ -82,7 +82,7 @@ test.describe("mobile — Network settings", () => {
     await expect(page.getByTestId("network-type")).toContainText("Cellular")
   })
 
-  test("keeps Network settings gated in standalone mode", async ({ page }) => {
+  test("shows a standalone phone its own connection and gates what a Host owns", async ({ page }) => {
     await injectCapacitor(page, { platform: "android" })
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "standalone")
@@ -90,7 +90,9 @@ test.describe("mobile — Network settings", () => {
     await page.goto("/me/network", { waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("mobile-network-page")).toBeVisible()
     await expect(page.getByTestId("paired-only-placeholder")).toBeVisible()
-    await expect(page.getByTestId("me-section-network-connectivity")).toHaveCount(0)
+    await expect(page.getByTestId("network-status")).toContainText("Online")
+    await expect(page.getByTestId("network-host")).toHaveCount(0)
+    await expect(page.getByTestId("me-section-network-proxy")).toHaveCount(0)
     await expect(page.getByTestId("network-manage-note")).toHaveCount(0)
   })
 })

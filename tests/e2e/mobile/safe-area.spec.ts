@@ -1,5 +1,5 @@
 /**
- * E2E: safe-area insets — the mobile shell applies bottom + top padding.
+ * E2E: safe-area insets — the tab bar grows by the inset below it.
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
@@ -13,11 +13,22 @@ test.describe("mobile — safe area", () => {
     await resetCogniaDb(page)
   })
 
-  test("tab bar applies bottom padding consistent with the safe-area inset", async ({ page }) => {
+  test("the tab bar keeps its height above the safe-area inset", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "only Chromium can emulate a safe-area inset")
+    await page.goto("/")
     const tabBar = page.getByTestId("mobile-tab-bar")
     await expect(tabBar).toBeVisible({ timeout: 15_000 })
-    const paddingBottom = await tabBar.evaluate((el) => getComputedStyle(el).paddingBottom)
-    // Any non-zero bottom padding signals the safe-area variable resolved.
-    expect(paddingBottom).not.toBe("0px")
+    const box = () =>
+      tabBar.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { height: parseFloat(style.height), bottom: parseFloat(style.paddingBottom) }
+      })
+    const flat = await box()
+    expect(flat.bottom).toBe(0)
+
+    // A desktop browser reports no inset, so the gesture bar has to be emulated.
+    const client = await page.context().newCDPSession(page)
+    await client.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34 } })
+    await expect.poll(box).toEqual({ height: flat.height + 34, bottom: 34 })
   })
 })

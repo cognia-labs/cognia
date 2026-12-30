@@ -16,6 +16,8 @@ test.describe("mobile — QR scan (happy path)", () => {
     await injectCapacitor(page, {
       platform: "android",
       barcodeResult: { rawValue: createOwnerPairPayload(baseUrl) },
+      // Without one, registering for push waits 15 s for a token.
+      pushToken: "e2e-push-token",
     })
     await page.goto("/")
     await resetCogniaDb(page)

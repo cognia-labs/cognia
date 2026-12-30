@@ -29,7 +29,7 @@ test.describe("mobile shell — 4-tab navigation", () => {
     await page.waitForURL(/\/discover/)
     await bar.getByRole("tab", { name: /me|我/i }).click()
     await page.waitForURL(/\/me/)
-    await bar.getByRole("tab", { name: /chat|聊天/i }).click()
+    await bar.getByRole("tab", { name: /conversations|会话/i }).click()
     await page.waitForURL(/\/$|\/inbox/)
   })
 })

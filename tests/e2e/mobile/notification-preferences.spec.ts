@@ -15,6 +15,11 @@ import {
   readDexieRows,
 } from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
+import {
+  companionConfigSecureStorage,
+  provisionMockCompanionConfig,
+  waitForPairedHost,
+} from "./companion-fixture"
 
 interface SettingsRow {
   notificationPreferences?: {
@@ -35,11 +40,19 @@ interface QueueRow {
 
 test.describe("mobile — Notification preferences", () => {
   test("persists portable preferences and queues desktop synchronization", async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
+    const companionConfig = await provisionMockCompanionConfig(
+      process.env.E2E_V2_BASE_URL!,
+      `e2e-notifications-${crypto.randomUUID()}`
+    )
+    await injectCapacitor(page, {
+      platform: "android",
+      secureStorage: companionConfigSecureStorage(companionConfig),
+    })
     await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "standalone")
+    await bootstrapCogniaMobile(page, "paired")
 
     await page.goto("/me/notifications", { waitUntil: "domcontentloaded" })
+    await waitForPairedHost(page)
     await expect(page.getByTestId("mobile-notifications-page")).toBeVisible()
 
     const osChannel = page.getByTestId("notification-channel-os")
@@ -60,6 +73,8 @@ test.describe("mobile — Notification preferences", () => {
     await quietHours.click()
     await expect(page.getByTestId("notification-quiet-hours-start")).toBeVisible()
     await page.getByTestId("notification-quiet-hours-start").fill("21:30")
+    // The time is saved once the field is left, not on every digit.
+    await page.getByTestId("notification-quiet-hours-start").blur()
     await expect
       .poll(async () => {
         const row = await readDexieRow<SettingsRow>(page, {

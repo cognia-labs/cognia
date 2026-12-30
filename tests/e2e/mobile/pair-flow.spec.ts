@@ -143,7 +143,7 @@ test.describe("mobile pair flow — cgnp3 + DPoP round-trip", () => {
     expect(server.rpcCalls.some((call) => call.command === "host_feature_manifest")).toBe(true)
     expect(server.rpcCalls).toContainEqual(expect.objectContaining({
       command: "register_push_token",
-      body: { token: "e2e-pairing-push-token", provider: "fcm" },
+      body: { token: "e2e-pairing-push-token", provider: "fcm", device_locale: "en" },
     }))
     const privateEntries = Object.entries(persisted).filter(([key]) =>
       key.includes("private-jwk")

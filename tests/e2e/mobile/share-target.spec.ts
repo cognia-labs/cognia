@@ -42,7 +42,10 @@ test.describe("mobile — share target", () => {
     await page.waitForURL((url) => url.pathname === "/" && url.searchParams.has("session"))
     const composer = page.getByRole("textbox", { name: /message|消息/i }).first()
     await expect(composer).toHaveValue("Article\nhello share", { timeout: 15000 })
+    // A fresh start lands on the home (ADR-0270 §1); the draft waits in its conversation.
     await page.reload()
+    await page.getByTestId("mobile-nav-trigger").click()
+    await page.getByRole("button", { name: /Article/ }).first().click()
     await expect(composer).toHaveValue("Article\nhello share", { timeout: 15000 })
   })
 })
