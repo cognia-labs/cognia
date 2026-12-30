@@ -1174,6 +1174,64 @@ describe("process start, stop and exit", () => {
       `${setup}; require("node:fs").writeFileSync("pid.part", String(process.pid)); require("node:fs").renameSync("pid.part", "pid")`
     )}], { stdio: ${JSON.stringify(stdio)} });`
 
+  posixIt("lists what a turn left running, also when it lost every link to the agent", async () => {
+    // Each line on stdin starts a program in a session of its own, from a shell
+    // that ends: the way an agent's command puts a server in the background.
+    const { backend, start, stop } = fixture(`
+      const { spawn } = require("node:child_process")
+      const background = (command, args, cwd) => {
+        const child = spawn(command, args, { cwd, detached: true, stdio: "ignore" })
+        child.unref()
+        return child.pid
+      }
+      if (process.env.STEP) {
+        console.log(background(...JSON.parse(process.env.STEP)))
+        process.exit(0)
+      }
+      require("node:readline").createInterface({ input: process.stdin }).on("line", (STEP) => {
+        const step = spawn(process.execPath, process.execArgv, { env: { ...process.env, STEP } })
+        step.stdout.on("data", (pid) => step.on("exit", () => console.log(String(pid).trim())))
+      })
+    `)
+    const started: number[] = []
+    backend.listen<{ data: string }>("external-agent://stdout", ({ data }) => {
+      started.push(Number(data))
+      recorded.push(Number(data))
+    })
+    const list = async (known: string[] = []) =>
+      backend.invoke<string[]>("external_agent_processes", { agentId: "agent", workspace, known })
+    const run = async (...step: [string, string[], string]) => {
+      const count = started.length
+      await backend.invoke("send_to_external_agent", {
+        agentId: "agent:session",
+        message: JSON.stringify(step),
+      })
+      await eventually(() => started.length > count)
+      return started.at(-1)!
+    }
+    const pids = (ids: string[]) => ids.map((id) => Number(id.split("@")[0]))
+
+    await start("agent:session")
+    // The agent itself is no leftover.
+    expect(await list()).toEqual([])
+
+    // A program macOS ships hides its environment: only its directory tells.
+    const sleeper = await run("sleep", ["60"], workspace)
+    // This one works elsewhere: only its environment tells.
+    const server = await run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], "/")
+    const left = await list()
+    expect(pids(left).sort()).toEqual([sleeper, server].sort())
+    expect(await backend.invoke("external_agent_processes", { agentId: "age" })).toEqual([])
+
+    // The agent's end does not end them, and its answer does not lose them.
+    await stop("agent:session")
+    expect((await list(left)).sort()).toEqual([...left].sort())
+    process.kill(sleeper, "SIGKILL")
+    process.kill(server, "SIGKILL")
+    await eventually(() => !isAlive(sleeper) && !isAlive(server))
+    expect(await list(left)).toEqual([])
+  })
+
   it("cancels a start that is still being prepared and frees its id", async () => {
     const id = "gateway-task-fixture"
     const scripts = ["never", "current"]

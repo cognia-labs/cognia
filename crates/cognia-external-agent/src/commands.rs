@@ -226,6 +226,23 @@ pub async fn list_external_agents(
     Ok(state.exec().list().await)
 }
 
+/// What an agent has running on this machine besides itself, one id per
+/// process. `None` when this host cannot tell.
+#[tauri::command]
+pub async fn external_agent_processes(
+    agent_id: String,
+    workspace: Option<std::path::PathBuf>,
+    known: Option<Vec<String>>,
+    state: State<'_, ExternalAgentState>,
+) -> Result<Option<Vec<String>>, String> {
+    let query = crate::left_running::AgentProcessQuery {
+        agent_id,
+        workspace,
+        known: known.unwrap_or_default(),
+    };
+    Ok(state.exec().left_running(query).await)
+}
+
 /// Check if an external agent process is running
 #[tauri::command]
 pub async fn is_external_agent_running(

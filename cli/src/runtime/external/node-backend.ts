@@ -44,6 +44,12 @@ import {
 } from "@/lib/ai/agent/external/policy/security-policy"
 
 import {
+  AGENT_PROCESS_ENV,
+  agentProcessMark,
+  isAgentProcessId,
+  listAgentProcesses,
+} from "./agent-processes"
+import {
   agentSearchDirs,
   defaultAgentPathRuntime,
   resolveAgentSearchPath,
@@ -562,6 +568,17 @@ export class NodeExternalAgentBackend {
           state: record.exited ? "Stopped" : record.stop ? "Stopping" : "Running",
         } as T
       }
+      case "external_agent_processes": {
+        const agentId = String(args.agentId)
+        return (await listAgentProcesses({
+          agentId,
+          leaders: [...this.processes]
+            .filter(([id, { exited }]) => !exited && isAgentProcessId(id, agentId))
+            .flatMap(([, { child }]) => child.pid ?? []),
+          ...(typeof args.workspace === "string" ? { workspace: args.workspace } : {}),
+          ...(Array.isArray(args.known) ? { known: args.known.map(String) } : {}),
+        })) as T
+      }
       case "resolve_bundled_agent_bridge":
         return resolveBundledAgentBridge(String(args.id)) as T
       case "check_command_exists":
@@ -844,6 +861,7 @@ export class NodeExternalAgentBackend {
           // reported present yet fail to spawn.
           nextEnv.PATH = resolveAgentSearchPath()
           Object.assign(nextEnv, workspaceEnv)
+          nextEnv[AGENT_PROCESS_ENV] = agentProcessMark(requestedId)
           if (lease) {
             Object.assign(nextEnv, this.managedDshEnvironment(cwd, nextEnv, lease))
             this.validateDshWritableScope(cwd, nextEnv)

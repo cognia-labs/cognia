@@ -635,6 +635,7 @@
         "runtime": {},
         "session": {},
         "turn": {},
+        "turn_process": {},
         "gateway_task": {},
         "cognia_catalog": {},
         "state_root": {}

@@ -498,6 +498,7 @@ commands.allow = [
   "external_agent_delete_gateway_task",
   "external_agent_detect_runtimes",
   "external_agent_probe_runtime_version",
+  "external_agent_processes",
   "external_agent_sessions_read",
   "external_agent_state_root_info",
   "external_agent_state_root_remove",

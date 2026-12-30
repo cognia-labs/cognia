@@ -51,6 +51,15 @@ Writers outside Cognia cannot be seen. Undo already merges three ways and report
 
 When an in-app executor is cancelled or times out and its completion signal does not arrive in time, the turn still settles so its diff is kept. Its patch is not reversible, with the reason `stop_unproven`. The directory is not held: the next turn may begin there and takes its baseline from the disk as it is.
 
+An external agent that ends its turn normally has not proved it either, because a command it put in the background goes on writing. For an agent started on this machine the Host lists the agent's processes before the prompt and again after the answer. Anything new that still runs withholds the proof. The answer is not delayed. The Host keeps looking, and when the last of those processes is gone it confirms the stop late, which makes the patch reversible again.
+
+A process belongs to the agent when it descends from the agent's own processes, carries the mark the Host puts in their environment, has lost its parent and works inside the turn's directory, or was already on the list. The agent's own processes are not counted.
+
+The check has two known limits:
+
+- A helper that the agent starts during a turn and keeps, such as a tool server or a development server, looks like work left behind. Undo stays off for that turn until the helper ends.
+- A Host that cannot list processes decides as before, from the agent's own end-of-turn signal. This holds for the command-line Host on Windows and for agents in a sandbox or on a remote endpoint.
+
 Remote worker runs keep the confirmation flow of ADR-0244.
 
 ### 4. Only a whole-directory restore needs the directory to itself

@@ -212,6 +212,15 @@ pub trait ExecBackend: Send + Sync + 'static {
     async fn get_info(&self, id: &str) -> Result<Value, String>;
     async fn set_running(&self, id: &str) -> Result<(), String>;
     async fn set_failed(&self, id: &str) -> Result<(), String>;
+    /// What an agent has running on this machine besides its own processes
+    /// ([`crate::left_running`]). `None` when this backend cannot tell, which
+    /// is every one whose agents run somewhere else.
+    async fn left_running(
+        &self,
+        _query: crate::left_running::AgentProcessQuery,
+    ) -> Option<Vec<String>> {
+        None
+    }
     /// Backend name for logs and healthz (including `"disabled"` when the
     /// operator selected control-plane-only execution).
     fn kind(&self) -> &'static str;
@@ -332,6 +341,13 @@ impl ExecBackend for LocalProcessBackend {
 
     async fn set_failed(&self, id: &str) -> Result<(), String> {
         self.0.set_failed(id).await
+    }
+
+    async fn left_running(
+        &self,
+        query: crate::left_running::AgentProcessQuery,
+    ) -> Option<Vec<String>> {
+        self.0.left_running(query).await
     }
 
     fn kind(&self) -> &'static str {

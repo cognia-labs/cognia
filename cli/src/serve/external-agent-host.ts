@@ -13,6 +13,7 @@ import {
   type InstalledExternalAgentHost,
 } from "@/lib/ai/agent/external/host/installed-host"
 import { withSpawnOrigin, withSpawnPlacement } from "@/lib/sandbox/spawn-placement-registry"
+import { isAgentProcessId } from "../runtime/external/agent-processes"
 
 /** The slice of the control plane this host uses. */
 export interface ServerProcessPlane {
@@ -59,6 +60,13 @@ export function createServeExternalAgentHost(
         if (name === "spawn_external_agent") return spawn(args) as Promise<T>
         if (CONTROL_COMMANDS.has(name) && sandboxed.has(String(args.agentId))) {
           return server.call<T>(name, args)
+        }
+        // What runs in a sandbox is not in this machine's process list.
+        if (
+          name === "external_agent_processes" &&
+          [...sandboxed].some((id) => isAgentProcessId(id, String(args.agentId)))
+        ) {
+          return Promise.resolve(null as T)
         }
         return local.process.invoke<T>(name, args)
       },

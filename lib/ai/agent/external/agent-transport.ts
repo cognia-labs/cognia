@@ -141,6 +141,28 @@ export async function getLiveExternalAgentProcessIds(): Promise<ReadonlySet<stri
   }
 }
 
+/**
+ * What the agent has running on this machine besides itself, one id per
+ * process. `undefined` when this Host cannot tell: the agent runs elsewhere, or
+ * the platform does not say.
+ */
+export async function listAgentProcesses(query: {
+  agentId: string
+  /** The directory it works in; finds a detached process nothing else names. */
+  workspace?: string
+  /** Ids from an earlier answer, listed for as long as they run. */
+  known?: readonly string[]
+}): Promise<ReadonlySet<string> | undefined> {
+  if (!runsExternalAgentProcessesLocally()) return undefined
+  try {
+    const ids = await agentInvoke<unknown>("external_agent_processes", query)
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return undefined
+    return new Set(ids as string[])
+  } catch {
+    return undefined
+  }
+}
+
 /** Whether the ACP fs capability (read/write text file) is available. */
 export function supportsAgentFs(): boolean {
   const installed = installedPlane()

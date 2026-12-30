@@ -657,6 +657,18 @@ impl ExecBackend for SandboxRoutingBackend {
         ids
     }
 
+    /// One process in a sandbox is enough: it is not in this machine's list.
+    async fn left_running(
+        &self,
+        query: crate::left_running::AgentProcessQuery,
+    ) -> Option<Vec<String>> {
+        let ours = |id: &String| crate::left_running::belongs_to(id, &query.agent_id);
+        if self.pending.lock().keys().any(ours) || self.sandbox.list().await.iter().any(ours) {
+            return None;
+        }
+        self.existing.left_running(query).await
+    }
+
     async fn is_running(&self, id: &str) -> Result<bool, String> {
         if self.pending.lock().contains_key(id) {
             return Ok(false);
@@ -924,6 +936,12 @@ mod tests {
         async fn set_failed(&self, _id: &str) -> Result<(), String> {
             Ok(())
         }
+        async fn left_running(
+            &self,
+            query: crate::left_running::AgentProcessQuery,
+        ) -> Option<Vec<String>> {
+            Some(vec![format!("{}:{}", self.kind, query.agent_id)])
+        }
         fn kind(&self) -> &'static str {
             self.kind
         }
@@ -1019,6 +1037,21 @@ mod tests {
             )]
         );
         assert!(!watched.seen(), "a receipt is not a placement");
+    }
+
+    #[tokio::test]
+    async fn what_a_sandboxed_agent_left_running_is_not_known_here() {
+        let sandbox = Recording::new("sandbox");
+        let (_existing, router, _emitter) = router(sandbox.clone());
+        sandbox.running.lock().push("boxed:session".into());
+        let ask = |agent_id: &str| {
+            router.left_running(crate::left_running::AgentProcessQuery {
+                agent_id: agent_id.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(ask("boxed").await, None);
+        assert_eq!(ask("box").await, Some(vec!["local-process:box".to_string()]));
     }
 
     fn placements(emitter: &RecordingAgentEmitter) -> Vec<Value> {

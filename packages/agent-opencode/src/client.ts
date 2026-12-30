@@ -662,7 +662,7 @@ export class OpenCodeClientAdapter extends BaseProtocolAdapter {
    * stdout/exit events) — no new Rust commands.
    */
   private async spawnServer(config: ExternalAgentConfig): Promise<string> {
-    const id = `opencode-server-${config.id}`
+    const id = `${config.id}:opencode-server`
     const command = config.process?.command ?? "opencode"
     const hostname =
       typeof config.metadata?.hostname === "string" ? config.metadata.hostname : "127.0.0.1"

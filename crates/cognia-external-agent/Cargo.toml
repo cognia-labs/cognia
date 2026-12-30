@@ -46,6 +46,8 @@ uuid = { workspace = true, features = ["v4"] }
 # sha2 0.11's digest output does not implement LowerHex; `hex` renders it.
 hex.workspace = true
 tempfile.workspace = true
+# What an agent left running after its turn (`left_running`).
+sysinfo = { workspace = true, features = ["system"] }
 # Raw stdout framing (`pi-rpc`) ships undecoded chunks to the renderer as
 # base64 — the same encoding the Node backend's raw mode uses.
 base64.workspace = true

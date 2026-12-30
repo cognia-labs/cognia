@@ -48,6 +48,7 @@ import {
   agentListFiles,
   getAcpHostCapabilities,
   getLiveExternalAgentProcessIds,
+  listAgentProcesses,
   isKnownLocalExternalAgentProcess,
   runsExternalAgentProcessesLocally,
   supportsAgentFs,
@@ -128,6 +129,34 @@ it("leaves process liveness unknown when the owning host query fails", async () 
   setTauri(true)
   invokeMock.mockRejectedValueOnce(new Error("Host unavailable"))
   await expect(getLiveExternalAgentProcessIds()).resolves.toBeUndefined()
+})
+
+describe("what an agent has running", () => {
+  const query = { agentId: "agent-1", workspace: "/repo", known: ["7@1"] }
+
+  it("asks this machine", async () => {
+    setTauri(true)
+    invokeMock.mockResolvedValueOnce(["7@1", "8@1"])
+    await expect(listAgentProcesses(query)).resolves.toEqual(new Set(["7@1", "8@1"]))
+    expect(invokeMock).toHaveBeenCalledWith("external_agent_processes", query)
+  })
+
+  it.each([null, undefined, {}, [7]])("is unknown when it answers %j", async (ids) => {
+    setTauri(true)
+    invokeMock.mockResolvedValueOnce(ids)
+    await expect(listAgentProcesses(query)).resolves.toBeUndefined()
+  })
+
+  it("is unknown when it refuses, and never asks a paired Host", async () => {
+    setTauri(true)
+    invokeMock.mockRejectedValueOnce(new Error("unknown command"))
+    await expect(listAgentProcesses(query)).resolves.toBeUndefined()
+
+    const call = jest.fn()
+    setActiveRemoteTransport({ call } as unknown as Transport)
+    await expect(listAgentProcesses(query)).resolves.toBeUndefined()
+    expect(call).not.toHaveBeenCalled()
+  })
 })
 
 it("does not substitute a paired Host's registry for local external processes", async () => {

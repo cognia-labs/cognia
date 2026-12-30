@@ -97,6 +97,19 @@ describe("serve's external-agent host", () => {
     expect(spawnedPlacementDigest("pi")).not.toBeNull()
   })
 
+  it("knows nothing of what a placed agent left running, and asks here for any other", async () => {
+    const { host, own, remote } = setUp()
+    recordSpawnPlacementDecision("pi", "/proj", BOX)
+    await host.process.invoke("spawn_external_agent", spawnOf("pi:session-1"))
+
+    const ask = (agentId: string) => host.process.invoke("external_agent_processes", { agentId })
+    await expect(ask("pi")).resolves.toBeNull()
+    expect(own.invoke).not.toHaveBeenCalled()
+    own.invoke.mockResolvedValueOnce(["7@1"] as never)
+    await expect(ask("codex")).resolves.toEqual(["7@1"])
+    expect(remote.invoke).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps every other agent in this process", async () => {
     const { host, own, remote } = setUp()
     recordSpawnPlacementDecision("pi", "/proj", BOX)

@@ -485,7 +485,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
       setTimeout(
         () =>
           cb({
-            agentId: "opencode-server-agent",
+            agentId: "agent:opencode-server",
             data: "opencode server listening on http://127.0.0.1:55001\n",
           }),
         0
@@ -504,7 +504,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
 
     expect(mockSpawn).toHaveBeenCalledWith(
       expect.objectContaining({
-        id: "opencode-server-agent",
+        id: "agent:opencode-server",
         command: "opencode",
         args: expect.arrayContaining(["serve", "--port=0"]),
         sandboxPolicy: { network: "off" },
@@ -515,18 +515,18 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
     )
 
     await a.disconnect()
-    expect(mockKill).toHaveBeenCalledWith("opencode-server-agent")
+    expect(mockKill).toHaveBeenCalledWith("agent:opencode-server")
   })
 
   it("reclaims an orphaned server process when the id is already registered", async () => {
     // The Rust process manager keys children by id and outlives the JS realm, so
-    // a page reload / dev Fast Refresh leaves an `opencode-server-<id>` child
+    // a page reload / dev Fast Refresh leaves an `<id>:opencode-server` child
     // that nothing listens to while every respawn is rejected — bricking the
     // agent until the whole app restarts.
     mockIsTauri.mockReturnValue(true)
     mockCreateOpencodeClient.mockReturnValue(makeFakeClient())
     mockSpawn
-      .mockRejectedValueOnce("Agent opencode-server-agent is already running")
+      .mockRejectedValueOnce("Agent agent:opencode-server is already running")
       .mockResolvedValueOnce("agent")
     mockKill.mockResolvedValue(undefined)
     mockOnExit.mockResolvedValue(() => {})
@@ -534,7 +534,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
       setTimeout(
         () =>
           cb({
-            agentId: "opencode-server-agent",
+            agentId: "agent:opencode-server",
             data: "opencode server listening on http://127.0.0.1:55001\n",
           }),
         0
@@ -547,7 +547,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
       buildConfig({ metadata: { autoSpawnServer: true }, process: { command: "opencode" } })
     )
 
-    expect(mockKill).toHaveBeenCalledWith("opencode-server-agent")
+    expect(mockKill).toHaveBeenCalledWith("agent:opencode-server")
     expect(mockSpawn).toHaveBeenCalledTimes(2)
     expect(mockCreateOpencodeClient).toHaveBeenCalledWith(
       expect.objectContaining({ baseUrl: "http://127.0.0.1:55001" })
@@ -582,7 +582,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
       setTimeout(
         () =>
           cb({
-            agentId: "opencode-server-agent",
+            agentId: "agent:opencode-server",
             data: "opencode server listening on http://127.0.0.1:55002\n",
           }),
         0
@@ -607,7 +607,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
     mockKill.mockResolvedValue(undefined)
     mockOnStdout.mockResolvedValue(() => {})
     mockOnExit.mockImplementation((cb: (e: { agentId: string; code: number }) => void) => {
-      setTimeout(() => cb({ agentId: "opencode-server-agent", code: 1 }), 0)
+      setTimeout(() => cb({ agentId: "agent:opencode-server", code: 1 }), 0)
       return Promise.resolve(() => {})
     })
 
@@ -615,7 +615,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
     await expect(a.connect(buildConfig({ metadata: { autoSpawnServer: true } }))).rejects.toThrow(
       /exited/i
     )
-    expect(mockKill).toHaveBeenCalledWith("opencode-server-agent")
+    expect(mockKill).toHaveBeenCalledWith("agent:opencode-server")
   })
 
   it("times out (and kills) when the listening line never arrives", async () => {
@@ -635,7 +635,7 @@ describe("OpenCodeClientAdapter — auto-spawn", () => {
         })
       )
     ).rejects.toThrow(/timed out/i)
-    expect(mockKill).toHaveBeenCalledWith("opencode-server-agent")
+    expect(mockKill).toHaveBeenCalledWith("agent:opencode-server")
   })
 })
 

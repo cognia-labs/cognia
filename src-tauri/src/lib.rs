@@ -1332,6 +1332,7 @@ pub fn run() {
             external_agent::commands::external_agent_state_root_remove,
             external_agent::commands::get_external_agent_status,
             external_agent::commands::list_external_agents,
+            external_agent::commands::external_agent_processes,
             external_agent::commands::is_external_agent_running,
             external_agent::commands::get_external_agent_info,
             external_agent::commands::set_external_agent_running,

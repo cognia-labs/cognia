@@ -16,6 +16,7 @@ pub mod kube_backend;
 pub mod launch_descriptor;
 pub mod launch_environment;
 pub mod launch_profile;
+pub mod left_running;
 pub mod mcp_config_file;
 pub mod native_bridge;
 pub mod opaque_mount;

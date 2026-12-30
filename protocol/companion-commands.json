@@ -10763,6 +10763,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "external_agent_processes",
+      "resource": "external_agent.turn_process",
+      "verb": "list",
+      "arm": "external_agent_processes",
+      "target": "client",
+      "operation": "read",
+      "capability": "client.local",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "external_agent_state_root_info",
       "resource": "external_agent.state_root",
       "verb": "get",

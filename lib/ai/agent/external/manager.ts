@@ -126,6 +126,7 @@ import {
 } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { AgentConnectionCoordinator } from "@cognia/agent-runtime-kit/connection-coordinator"
 import { acquireProcessWriteScope } from "./host/process-write-authority"
+import { trackTurnProcesses, type TurnProcesses } from "./host/turn-processes"
 import {
   registerBuiltinProtocolAdapters,
   createConfiguredProtocolAdapter,
@@ -328,6 +329,8 @@ interface ExternalAgentRun {
  * works, and only this says the agent has stopped.
  */
 interface ExecutorStopReport {
+  /** Somebody waits for the proof, so it is worth looking for. */
+  wanted: boolean
   /** An adapter was handed the prompt, so only evidence can confirm from here. */
   dispatched: boolean
   confirm: () => void
@@ -6364,6 +6367,7 @@ export class ExternalAgentManager {
       onExecutorStopped ??
       (options as { onExecutorStopped?: () => void } | undefined)?.onExecutorStopped
     const executor: ExecutorStopReport = {
+      wanted: stopped !== undefined,
       dispatched: false,
       confirm: () => {
         const confirm = stopped
@@ -6507,6 +6511,7 @@ export class ExternalAgentManager {
     let unsettledAttempts = 0
     let executionFinished = false
     let stopReported = false
+    let turnProcesses: TurnProcesses | undefined
     const reportStop = async () => {
       if (!executionFinished || unsettledAttempts !== 0 || stopReported) return
       stopReported = true
@@ -6520,6 +6525,13 @@ export class ExternalAgentManager {
             stopReported = false
             return
           }
+        }
+        if (turnProcesses) {
+          // Not awaited: the answer is in, and what the turn left can run for days.
+          void turnProcesses.ended().then((ended) => {
+            if (ended) executor.confirm()
+          })
+          return
         }
         executor.confirm()
       } catch (error) {
@@ -6691,6 +6703,10 @@ export class ExternalAgentManager {
           // common case by far.
           const stopAgent = () => this.cancelSessionQuietly(agentId, session.id, "abort")
           const abortSignal = options?.signal
+          if (executor.wanted && !executor.dispatched) {
+            const { cwd } = this.buildSessionOptions(instance, options)
+            turnProcesses = await trackTurnProcesses(agentId, cwd)
+          }
           this.assertNotAborted(options)
           this.gateExecutionContent(adapter, session.id, message, wrappedOptions)
           abortSignal?.addEventListener("abort", stopAgent, { once: true })

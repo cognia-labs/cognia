@@ -13,6 +13,10 @@ jest.mock("@/lib/native/external-agent", () => ({
 }))
 jest.mock("./config/installed-runtimes", () => ({ detectInstalledRuntimes: jest.fn() }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn(() => true) }))
+const mockTrack = jest.fn()
+jest.mock("./host/turn-processes", () => ({
+  trackTurnProcesses: (...args: unknown[]) => mockTrack(...args),
+}))
 const mockAppend = jest.fn(async (_runId: string, _envelopes: unknown[]) => 1)
 jest.mock("@/lib/ai/agent/recovery/canonical-log", () => ({
   appendCanonicalEnvelopes: (...args: [string, unknown[]]) => mockAppend(...args),
@@ -532,6 +536,45 @@ describe("who says the executor stopped", () => {
     const stopped = jest.fn()
     await manager.execute("agent-1", "hi", undefined, stopped)
     expect(stopped).not.toHaveBeenCalled()
+  })
+
+  describe("what the turn left running (EA03, EA40)", () => {
+    afterEach(() => mockTrack.mockReset())
+
+    it("confirms once it has ended, without holding back the answer", async () => {
+      const manager = await connected()
+      const left = gate<boolean>()
+      mockTrack.mockImplementationOnce(async () => {
+        expect(adapter.execute).not.toHaveBeenCalled()
+        return { ended: () => left.opened }
+      })
+      const stopped = jest.fn()
+      await expect(
+        manager.execute("agent-1", "hi", { workingDirectory: "/repo" }, stopped)
+      ).resolves.toMatchObject({ success: true })
+      expect(mockTrack).toHaveBeenCalledWith("agent-1", "/repo")
+      await settleMicrotasks()
+      expect(stopped).not.toHaveBeenCalled()
+
+      left.open(true)
+      await settleMicrotasks()
+      expect(stopped).toHaveBeenCalledTimes(1)
+    })
+
+    it("confirms nothing when the Host can no longer tell", async () => {
+      const manager = await connected()
+      mockTrack.mockResolvedValueOnce({ ended: async () => false })
+      const stopped = jest.fn()
+      await manager.execute("agent-1", "hi", undefined, stopped)
+      await settleMicrotasks()
+      expect(stopped).not.toHaveBeenCalled()
+    })
+
+    it("does not look when nobody waits for the proof", async () => {
+      const manager = await connected()
+      await manager.execute("agent-1", "hi")
+      expect(mockTrack).not.toHaveBeenCalled()
+    })
   })
 
   it("confirms a cancelled turn only when its answer turns out complete", async () => {

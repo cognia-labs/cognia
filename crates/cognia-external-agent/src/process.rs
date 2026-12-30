@@ -720,6 +720,10 @@ impl ExternalAgentProcessManager {
         // This authority is minted by the process owner after every other env overlay.
         cmd.env_remove("COGNIA_DSH_PROCESS_LEASE");
         cmd.env_remove("COGNIA_DSH_PROCESS_LEASE_NONCE");
+        cmd.env(
+            crate::left_running::PROCESS_ENV,
+            crate::left_running::process_mark(&id),
+        );
         if let Some(lease) = &dsh_lease {
             cmd.env("COGNIA_DSH_PROCESS_LEASE", lease.lease_id());
             cmd.env("COGNIA_DSH_PROCESS_LEASE_NONCE", lease.nonce());
@@ -1057,6 +1061,27 @@ impl ExternalAgentProcessManager {
         ids.sort();
         ids.dedup();
         ids
+    }
+
+    /// What an agent has running besides its own processes, see [`crate::left_running`].
+    pub async fn left_running(
+        &self,
+        query: crate::left_running::AgentProcessQuery,
+    ) -> Option<Vec<String>> {
+        let leaders: Vec<u32> = self
+            .processes
+            .read()
+            .await
+            .iter()
+            .filter(|(id, process)| {
+                crate::left_running::belongs_to(id, &query.agent_id)
+                    && process.get_state() != ExternalAgentProcessState::Stopped
+            })
+            .filter_map(|(_, process)| process.pid)
+            .collect();
+        tokio::task::spawn_blocking(move || crate::left_running::list(&query, &leaders))
+            .await
+            .ok()
     }
 
     /// Get status of a process
@@ -1723,6 +1748,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn lists_what_an_agent_left_running_after_it_lost_every_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let sink = Arc::new(CollectorSink::default());
+        let manager = ExternalAgentProcessManager::new();
+        let mut config = echo_config("agent:session");
+        config.command = "sh".into();
+        // The subshell ends at once, so `sleep` loses its parent.
+        config.args = vec![
+            "-c".into(),
+            "read go; (sleep 60 >/dev/null 2>&1 & echo $!); exec cat".into(),
+        ];
+        config.cwd = Some(directory.path().to_string_lossy().into_owned());
+        manager.spawn(config, sink.clone()).await.unwrap();
+        let list = |agent_id: &str, known: &[String]| {
+            manager.left_running(crate::left_running::AgentProcessQuery {
+                agent_id: agent_id.into(),
+                workspace: Some(directory.path().to_owned()),
+                known: known.to_vec(),
+            })
+        };
+        assert_eq!(list("agent", &[]).await, Some(vec![]));
+
+        manager.send("agent:session", "go").await.unwrap();
+        let pid = loop {
+            if let Some(pid) = sink.stdout.lock().unwrap().first().cloned() {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let left = list("agent", &[]).await.unwrap();
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with(&format!("{pid}@")), "{left:?}");
+
+        // SAFETY: ends the process this test started.
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+        while !list("agent", &left).await.unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        manager.kill("agent:session").await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn process_origin_comes_from_server_context_not_launch_environment() {
         let manager = ExternalAgentProcessManager::new();
         let mut config = echo_config("origin-bound-agent");
@@ -1975,6 +2043,10 @@ mod tests {
                 "caller-nonce".into(),
             ),
             ("NODE_OPTIONS".into(), "--require=injected.js".into()),
+            (
+                crate::left_running::PROCESS_ENV.into(),
+                "caller-override".into(),
+            ),
         ]);
         mgr.spawn(cfg, sink.clone()).await.unwrap();
         let metadata = mgr.get_info("dsh-env-isolation").await.unwrap();
@@ -2010,6 +2082,12 @@ mod tests {
         assert!(uuid::Uuid::parse_str(nonce).is_ok());
         assert_ne!(nonce, "caller-nonce");
         assert!(!metadata.to_string().contains(nonce));
+        let mark = format!(
+            "{}={}",
+            crate::left_running::PROCESS_ENV,
+            crate::left_running::process_mark("dsh-env-isolation")
+        );
+        assert!(lines.contains(&mark));
         assert!(lines.iter().any(
             |line| line == &format!("HOME={}", runtime_home.canonicalize().unwrap().display())
         ));
@@ -2046,6 +2124,7 @@ mod tests {
                         | "TERM"
                         | "NO_COLOR"
                         | "FORCE_COLOR"
+                        | crate::left_running::PROCESS_ENV
                 ) || (cfg!(target_os = "macos") && key == "__CF_USER_TEXT_ENCODING"),
                 "unexpected inherited key: {key}"
             );
