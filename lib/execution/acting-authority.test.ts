@@ -205,6 +205,48 @@ it("releases the host binding even when terminal persistence cannot read storage
   expect(activeToolExecutionRunId("failed-storage")).toBeUndefined()
 })
 
+it("runs a schedule the local person armed as them, with nobody asking for it", async () => {
+  type Options = NonNullable<Parameters<typeof startToolExecutionRun>[1]>
+  const identityOf = async (options: Options) =>
+    (await startToolExecutionRun(undefined, options)).actingIdentity
+  const armed = await identityOf({
+    automation: "schedule",
+    scheduleAuthorization: LOCAL_PERSON_RUN,
+  })
+  expect(armed).toMatchObject({
+    trigger: "schedule",
+    requesters: [],
+    authorizingPrincipal: { kind: "local-person" },
+  })
+  // Unproven, not a schedule, or another run's child.
+  const parent = await startToolExecutionRun(undefined, { automation: "schedule" })
+  const unproven: Options[] = [
+    { automation: "schedule" },
+    { automation: "schedule", scheduleAuthorization: "local-person" as never },
+    { automation: "schedule", localAuthorization: LOCAL_PERSON_RUN },
+    { automation: "service", scheduleAuthorization: LOCAL_PERSON_RUN },
+    { scheduleAuthorization: LOCAL_PERSON_RUN },
+    {
+      automation: "schedule",
+      scheduleAuthorization: LOCAL_PERSON_RUN,
+      parentRunId: parent.id,
+    },
+  ]
+  for (const options of unproven)
+    expect((await identityOf(options))?.authorizingPrincipal).toBeUndefined()
+
+  const { engineLaunchProfile } = await import("@/lib/ai/agent/external/policy/launch-profile")
+  const profile = async (options: Options) => {
+    const run = await startToolExecutionRun(undefined, options)
+    return engineLaunchProfile({ context: { executionRunId: run.id } })
+  }
+  const scheduled = { automation: "schedule" as const }
+  await expect(profile({ ...scheduled, scheduleAuthorization: LOCAL_PERSON_RUN })).resolves.toEqual(
+    { kind: "owner" }
+  )
+  await expect(profile(scheduled)).resolves.toMatchObject({ kind: "isolated" })
+})
+
 it("rolls back local admission if its first journal append fails", async () => {
   const db = getDb()
   const failJournal = () => {

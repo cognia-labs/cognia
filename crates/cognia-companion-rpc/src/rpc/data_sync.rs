@@ -48,6 +48,10 @@ fn stamps_paired_reader(name: &str) -> bool {
             | "project_environment_list"
             // Only the owner's turn may start the setup of the Host's environment.
             | "external_agent_run_turn"
+            // Only a task the owner writes runs with the owner's agent login.
+            | "scheduled_task_create"
+            | "scheduled_task_update"
+            | "scheduled_task_resume"
     )
 }
 
@@ -1753,6 +1757,14 @@ mod tests {
         assert!(COMMANDS.contains(&"external_agent_run_turn"));
         assert!(stamps_paired_reader("external_agent_run_turn"));
         assert!(!stamps_paired_reader("external_agent_cancel_run"));
+    }
+
+    #[test]
+    fn a_written_or_enabled_scheduled_task_says_whether_the_owner_sent_it() {
+        for name in ["create", "update", "resume"] {
+            assert!(stamps_paired_reader(&format!("scheduled_task_{name}")));
+        }
+        assert!(!stamps_paired_reader("scheduled_task_import"));
     }
 
     #[tokio::test]

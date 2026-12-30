@@ -57,6 +57,8 @@ export interface DBScheduledTask {
   monitorState?: string // JSON serialized TaskMonitorState (non-indexed)
   /** `ScheduledTask.humanRevision`; not indexed. */
   humanRevision?: number
+  /** `ScheduledTask.authorizedBy`; not indexed. */
+  authorizedBy?: "local-person"
   lastRunAt?: string // ISO date string
   nextRunAt?: string // ISO date string
   runCount: number

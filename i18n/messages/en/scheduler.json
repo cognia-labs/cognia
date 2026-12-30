@@ -1437,6 +1437,13 @@
       "pause": "This kind cannot be paused",
       "runNow": "This kind cannot be run on demand"
     },
+    "agentSignIn": "Agent sign-in",
+    "agentSignInOwn": "Yours",
+    "agentSignInNone": "None (isolated)",
+    "agentSignInHint": "Nobody has confirmed that this task is yours. Its agent runs in an isolated copy and cannot use your sign-in or reopen its conversations in chat. If you trust what the task does, let it use your sign-in.",
+    "agentSignInConfirm": "Use my sign-in",
+    "agentSignInConfirmed": "The next runs use your sign-in.",
+    "agentSignInFailed": "Could not change how this task runs.",
     "createdBy": "Created by",
     "createdByUser": "You",
     "degradedReasons": "The platform reports this task as degraded",

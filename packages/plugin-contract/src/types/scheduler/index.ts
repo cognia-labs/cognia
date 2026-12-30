@@ -953,6 +953,13 @@ export interface ScheduledTask {
    * agent's is not. Absent means 0.
    */
   humanRevision?: number
+  /**
+   * The Host's record that the local person created, edited or turned on this
+   * task (ADR-0243): its runs act for them. Absent when nobody proved it, and
+   * withdrawn when anyone else changes what the task does. `createdBy` is only
+   * a label. Written by `lib/scheduler/local-authorization.ts`.
+   */
+  authorizedBy?: { kind: "local-person" }
   /** Last execution time */
   lastRunAt?: Date
   /** Next scheduled execution time */

@@ -3,6 +3,7 @@
  * Scheduler Store Tests
  */
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { act, renderHook } from "@testing-library/react"
 import { useSchedulerStore, selectSelectedTask, selectSchedulerStatus } from "./scheduler-store"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -86,6 +87,7 @@ jest.mock("@/lib/scheduler/scheduler-db", () => ({
   },
 }))
 
+let mockAuthorization: unknown
 jest.mock("@/lib/scheduler/scheduler-data-source", () => ({
   getSchedulerDataSource: () => {
     const schedulerModule = jest.requireMock("@/lib/scheduler/task-scheduler") as {
@@ -106,7 +108,10 @@ jest.mock("@/lib/scheduler/scheduler-data-source", () => ({
       deleteTask: (taskId: string) => scheduler.deleteTask(taskId),
       getTask: scheduler.getTask,
       pauseTask: (taskId: string) => scheduler.pauseTask(taskId),
-      resumeTask: (taskId: string) => scheduler.resumeTask(taskId),
+      resumeTask: (taskId: string, _type?: string, authorization?: unknown) => {
+        mockAuthorization = authorization
+        return scheduler.resumeTask(taskId)
+      },
       runTaskNow: (taskId: string, options?: { triggerSource?: string; taskType?: string }) =>
         scheduler.runTaskNow(
           taskId,
@@ -722,8 +727,34 @@ describe("useSchedulerStore", () => {
       expect(mockScheduler.updateTask).toHaveBeenCalledWith(
         "task-id",
         { name: "Renamed" },
-        { source: "user" }
+        { source: "user", localAuthorization: LOCAL_PERSON_RUN }
       )
+    })
+
+    it("says a person wrote the task only when no plugin or agent did", async () => {
+      const { result } = renderHook(() => useSchedulerStore())
+      const input = {
+        name: "Nightly",
+        type: "chat" as const,
+        trigger: { type: "interval" as const, intervalMs: 60_000 },
+      }
+      const create = async (createdBy?: ScheduledTask["createdBy"]) => {
+        await act(async () => {
+          await result.current.createTask({ ...input, ...(createdBy ? { createdBy } : {}) })
+        })
+        return mockScheduler.createTask.mock.calls.at(-1)![1]
+      }
+      expect(await create()).toBe(LOCAL_PERSON_RUN)
+      expect(await create({ kind: "plugin", pluginId: "p" })).toBeUndefined()
+      await act(async () => {
+        await result.current.resumeTask("task-id", { source: "user" })
+      })
+      expect(mockAuthorization).toBe(LOCAL_PERSON_RUN)
+      // A plugin resumes through this same store.
+      await act(async () => {
+        await result.current.resumeTask("task-id")
+      })
+      expect(mockAuthorization).toBeUndefined()
     })
 
     it("returns the updated task when scheduler resolves it", async () => {

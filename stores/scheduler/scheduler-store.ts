@@ -4,6 +4,7 @@
  */
 
 import { create } from "zustand"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { persist } from "zustand/middleware"
 import { persistCoalescedLocalStorage } from "@/stores/persist-storage"
 import type {
@@ -124,7 +125,8 @@ interface SchedulerActions {
 
   // Task Actions
   pauseTask: (taskId: string) => Promise<boolean>
-  resumeTask: (taskId: string) => Promise<boolean>
+  /** `options.source: "user"` marks a person turning it on; plugins call this too. */
+  resumeTask: (taskId: string, options?: { source?: "user" }) => Promise<boolean>
   /**
    * OS promotion (desktop, local schedule only). See
    * `lib/scheduler/promote-to-system.ts` for the wake+delegate contract.
@@ -309,7 +311,10 @@ export const useSchedulerStore = create<SchedulerStore>()(
             return null
           }
 
-          const task = await getSchedulerDataSource().createTask(input)
+          const task = await getSchedulerDataSource().createTask(
+            input,
+            (creator?.kind ?? "user") === "user" ? LOCAL_PERSON_RUN : undefined
+          )
 
           if (task) {
             await get().refreshAll()
@@ -334,7 +339,14 @@ export const useSchedulerStore = create<SchedulerStore>()(
         set({ isLoading: true, error: null })
         try {
           const taskType = get().tasks.find((task) => task.id === taskId)?.type
-          const task = await getSchedulerDataSource().updateTask(taskId, input, taskType, options)
+          const task = await getSchedulerDataSource().updateTask(
+            taskId,
+            input,
+            taskType,
+            options?.source === "user"
+              ? { ...options, localAuthorization: LOCAL_PERSON_RUN }
+              : options
+          )
 
           if (task) {
             await get().refreshAll()
@@ -404,11 +416,15 @@ export const useSchedulerStore = create<SchedulerStore>()(
         }
       },
 
-      resumeTask: async (taskId) => {
+      resumeTask: async (taskId, options) => {
         set({ error: null })
         try {
           const taskType = get().tasks.find((task) => task.id === taskId)?.type
-          const success = await getSchedulerDataSource().resumeTask(taskId, taskType)
+          const success = await getSchedulerDataSource().resumeTask(
+            taskId,
+            taskType,
+            options?.source === "user" ? LOCAL_PERSON_RUN : undefined
+          )
 
           if (success) {
             await get().refreshAll()

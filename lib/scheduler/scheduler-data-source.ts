@@ -7,6 +7,7 @@ import type {
   TaskStatistics,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
+import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { transport } from "@/lib/tauri"
 import { getEffectiveSchedulerHostTarget } from "./scheduler-host-target"
 import { schedulerDb } from "./scheduler-db"
@@ -24,7 +25,11 @@ async function loadTaskScheduler() {
 
 export interface SchedulerDataSource {
   readonly host: "local" | "remote"
-  createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
+  /** `authorization`: the local person is creating this task themselves. */
+  createTask(
+    input: CreateScheduledTaskInput,
+    authorization?: LocalPersonRun
+  ): Promise<ScheduledTask>
   updateTask(
     taskId: string,
     input: UpdateScheduledTaskInput,
@@ -34,7 +39,8 @@ export interface SchedulerDataSource {
   deleteTask(taskId: string, taskType?: string): Promise<boolean>
   getTask(taskId: string): Promise<ScheduledTask | null>
   pauseTask(taskId: string, taskType?: string): Promise<boolean>
-  resumeTask(taskId: string, taskType?: string): Promise<boolean>
+  /** `authorization`: the local person is turning this task on themselves. */
+  resumeTask(taskId: string, taskType?: string, authorization?: LocalPersonRun): Promise<boolean>
   runTaskNow(
     taskId: string,
     options?: { triggerSource?: TaskExecutionTriggerSource; taskType?: string }
@@ -81,19 +87,22 @@ export interface SchedulerDataSource {
 class LocalSchedulerDataSource implements SchedulerDataSource {
   readonly host = "local" as const
 
-  async createTask(input: CreateScheduledTaskInput) {
+  async createTask(input: CreateScheduledTaskInput, localAuthorization?: LocalPersonRun) {
     // The UI boundary, and the only place "the workspace on screen" is a
     // legitimate fallback. `createTask` itself still resolves the creating
     // conversation's workspace for the callers that bypass this one (the
     // workflow node, an interval `/loop`) — see `resolveTaskWorkspace`.
-    return (await loadTaskScheduler()).createTask({
-      ...input,
-      projectId: await resolveTaskWorkspace(input),
-      // Said even when the answer is `undefined`: an unattributed row IS the
-      // resolved answer here, and without this the scheduler would repeat the
-      // same main-database lookup under a second timeout budget.
-      workspaceResolved: true,
-    })
+    return (await loadTaskScheduler()).createTask(
+      {
+        ...input,
+        projectId: await resolveTaskWorkspace(input),
+        // Said even when the answer is `undefined`: an unattributed row IS the
+        // resolved answer here, and without this the scheduler would repeat the
+        // same main-database lookup under a second timeout budget.
+        workspaceResolved: true,
+      },
+      { localAuthorization }
+    )
   }
 
   async updateTask(
@@ -117,8 +126,8 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
     return (await loadTaskScheduler()).pauseTask(taskId)
   }
 
-  async resumeTask(taskId: string) {
-    return (await loadTaskScheduler()).resumeTask(taskId)
+  async resumeTask(taskId: string, _taskType?: string, localAuthorization?: LocalPersonRun) {
+    return (await loadTaskScheduler()).resumeTask(taskId, { localAuthorization })
   }
 
   async runTaskNow(taskId: string, options?: { triggerSource?: TaskExecutionTriggerSource }) {
@@ -272,10 +281,14 @@ export function isUnknownCommandError(error: unknown): boolean {
 class RemoteSchedulerDataSource implements SchedulerDataSource {
   readonly host = "remote" as const
 
-  async createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask> {
+  async createTask(
+    input: CreateScheduledTaskInput,
+    authorization?: LocalPersonRun
+  ): Promise<ScheduledTask> {
     const task = await transport.call<TaskWire>("scheduled_task_create", {
       input,
       taskType: input.type,
+      ...(authorization ? { source: "user" } : {}),
     })
     return hydrateTask(task)
   }
@@ -308,8 +321,12 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
     return transport.call("scheduled_task_pause", { taskId, taskType })
   }
 
-  resumeTask(taskId: string, taskType?: string): Promise<boolean> {
-    return transport.call("scheduled_task_resume", { taskId, taskType })
+  resumeTask(taskId: string, taskType?: string, authorization?: LocalPersonRun): Promise<boolean> {
+    return transport.call("scheduled_task_resume", {
+      taskId,
+      taskType,
+      ...(authorization ? { source: "user" } : {}),
+    })
   }
 
   async runTaskNow(

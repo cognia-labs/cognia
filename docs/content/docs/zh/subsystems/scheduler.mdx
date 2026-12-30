@@ -186,6 +186,8 @@ flowchart TB
 | `custom`                                                 | 未注册处理器时以 `EXECUTOR_NOT_FOUND` 失败                                                  | `registerTaskExecutor("custom-<name>", fn)`                                    |
 | `sync`、`ai-generation`                                  | **已弃用** —— 无 executor；现有行在初始化时自动暂停并在详情视图标注                         | —                                                                              |
 
+本机的外部 agent 只在你亲自创建、编辑或启用的任务里使用你的登录。其余任务会隔离运行它：没有你的登录，运行后的会话也不能在聊天中重新打开。任务页面**来源**一节的**使用我的登录**可以确认任务是你的。见 [ADR-0243](../adr/0243-a-run-acts-for-someone-and-says-who)。
+
 每个 executor 返回：
 
 ```ts

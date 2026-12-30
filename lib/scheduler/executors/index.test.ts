@@ -105,6 +105,7 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   finishToolExecutionRun: (...args: unknown[]) => finishToolExecutionRunMock(...args),
 }))
 import { getExecutionRun } from "@/lib/db/execution-runs"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 jest.mock("@/lib/db/sessions", () => ({
   createSession: (input: unknown) => createSessionMock(input),
   getSession: (id: string) => getSessionMock(id),
@@ -271,7 +272,7 @@ jest.mock("@/lib/agent/modes/built-ins", () => ({
 }))
 
 const executeOnExternalAgentMock = jest.fn(async (..._args: unknown[]) => null as unknown)
-const hostAgentManager = { getAgent: () => undefined, reconnect: async () => undefined }
+const hostAgentManager = { getAgent: (): unknown => undefined, reconnect: async () => undefined }
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   executeOnExternalAgent: (prompt: string, opts: unknown) =>
     executeOnExternalAgentMock(prompt, opts),
@@ -3077,6 +3078,21 @@ describe("executeExternalAgentTask", () => {
       expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", true)
     })
 
+    it("names no session to reopen for a local agent's run nobody armed", async () => {
+      const local = { config: { enabled: true, process: { command: "codex" } } }
+      const getAgent = jest.spyOn(hostAgentManager, "getAgent").mockReturnValue(local)
+      try {
+        executeOnExternalAgentMock.mockResolvedValue(answered())
+        expect((await run()).output).not.toHaveProperty("agentSession")
+        expect((await run({ authorizedBy: { kind: "local-person" } })).output).toMatchObject({
+          agentSession: { sessionId: "native-1" },
+        })
+      } finally {
+        getAgent.mockRestore()
+        executeOnExternalAgentMock.mockReset()
+      }
+    })
+
     it("names no session to reopen for a task on Cognia's gateway", async () => {
       executeOnExternalAgentMock.mockResolvedValueOnce(
         answered({ sessionId: "cognia-gateway:task-1" })
@@ -3196,6 +3212,22 @@ describe("executeExternalAgentTask", () => {
       title: "Scheduled external agent: Nightly",
     })
     expect(finishToolExecutionRunMock).toHaveBeenCalledWith("exec-1", false)
+  })
+  it("runs as the person who armed the task, and only then (ADR-0243)", async () => {
+    const authorizedBy = { kind: "local-person" } as const
+    for (const armed of [{ authorizedBy }, {}, { createdBy: { kind: "user" as const } }]) {
+      await executeExternalAgentTask(
+        makeTask({ payload: { prompt: "hi", agentId: "a" }, ...armed }),
+        makeExecution(),
+        makeSignal()
+      )
+      const admitted = startToolExecutionRunMock.mock.calls.at(-1)![1] as {
+        scheduleAuthorization?: unknown
+      }
+      expect(admitted.scheduleAuthorization).toBe(
+        "authorizedBy" in armed ? LOCAL_PERSON_RUN : undefined
+      )
+    }
   })
   it("settles the Host executionRuns row as cancelled when aborted (A1)", async () => {
     const controller = new AbortController()

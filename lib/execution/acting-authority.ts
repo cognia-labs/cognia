@@ -201,6 +201,11 @@ export async function startToolExecutionRun(
     recoveryAuthority?: RunAuthorityV1
     localAuthorization?: LocalPersonRun
     automation?: JobExecutionContext["automation"]
+    /**
+     * With `automation: "schedule"`, the Host's record that the local person
+     * created or armed the schedule. The run stays a schedule nobody asked for.
+     */
+    scheduleAuthorization?: LocalPersonRun
     /** Host-authorized confirmation, anchored to the run that issued the card. */
     confirmedSkill?: { originRunId?: string; requester: PrincipalRefV1; rootSessionId: string }
     title?: string
@@ -311,7 +316,11 @@ export async function startToolExecutionRun(
                     authorizingPrincipal: { kind: "local-person" },
                     requesters: [{ kind: "local-person" }],
                   }
-                : {}),
+                : options.automation === "schedule" &&
+                    options.parentRunId === undefined &&
+                    options.scheduleAuthorization === LOCAL_PERSON_RUN
+                  ? { authorizingPrincipal: { kind: "local-person" } }
+                  : {}),
             }
           )
       if (!confirmation) {

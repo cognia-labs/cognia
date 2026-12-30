@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { SchedulerDatabase, schedulerDb } from "./scheduler-db"
 import { createTaskScheduler, registerTaskExecutor, unregisterTaskExecutor } from "./task-scheduler"
 import type {
@@ -3390,4 +3391,64 @@ it("announces the failure of an ordinary task after its last attempt only", asyn
   await settle(20)
   expect(notifyTaskEvent).toHaveBeenCalledTimes(1)
   expect(jest.mocked(notifyTaskEvent).mock.calls[0][1]).toMatchObject({ retryAttempt: 1 })
+})
+
+describe("whom a task's runs act for (ADR-0243)", () => {
+  const person = { kind: "local-person" }
+  const proof = { localAuthorization: LOCAL_PERSON_RUN } as const
+  const input = {
+    name: "Nightly",
+    type: "test" as const,
+    trigger: { type: "interval" as const, intervalMs: 3_600_000 },
+    payload: { agentId: "codex", prompt: "Fix it" },
+  }
+  const stored = async (id: string) => (await schedulerDb.getTask(id))?.authorizedBy
+
+  it("is the person only for a task they created themselves", async () => {
+    const own = await scheduler.createTask(input, proof)
+    expect(await stored(own.id)).toEqual(person)
+    // A write that names no creator is stored as the user's. It proves nothing.
+    const unproven = await scheduler.createTask(input)
+    expect((await schedulerDb.getTask(unproven.id))?.createdBy).toEqual({ kind: "user" })
+    expect(await stored(unproven.id)).toBeUndefined()
+    const claimed = await scheduler.createTask({ ...input, authorizedBy: person } as never)
+    expect(await stored(claimed.id)).toBeUndefined()
+  })
+
+  it("becomes the person when they edit it or turn it on", async () => {
+    const createdBy = { kind: "agent" as const, sessionId: "s" }
+    const edited = await scheduler.createTask({ ...input, createdBy })
+    await scheduler.updateTask(edited.id, {}, { source: "user" })
+    expect(await stored(edited.id)).toBeUndefined()
+    await scheduler.updateTask(edited.id, {}, { source: "user", ...proof })
+    expect(await stored(edited.id)).toEqual(person)
+
+    const off = await scheduler.createTask({ ...input, createdBy })
+    await scheduler.pauseTask(off.id)
+    await expect(scheduler.resumeTask(off.id)).resolves.toBe(true)
+    expect(await stored(off.id)).toBeUndefined()
+    await scheduler.pauseTask(off.id)
+    await expect(scheduler.resumeTask(off.id, proof)).resolves.toBe(true)
+    expect(await schedulerDb.getTask(off.id)).toMatchObject({
+      status: "active",
+      authorizedBy: person,
+    })
+  })
+
+  it("stops being the person once anyone else changes what the task does", async () => {
+    const task = await scheduler.createTask(input, proof)
+    await scheduler.updateTask(task.id, { name: "Renamed" }, { source: "agent" })
+    await scheduler.pauseTask(task.id)
+    await scheduler.resumeTask(task.id)
+    expect(await stored(task.id)).toEqual(person)
+    await scheduler.updateTask(task.id, { payload: { prompt: "Other" } }, { source: "agent" })
+    expect(await stored(task.id)).toBeUndefined()
+  })
+
+  it("does not travel with an imported file", async () => {
+    const task = await scheduler.createTask(input, proof)
+    const file = { version: 1 as const, tasks: [{ ...task, id: "imported" }] }
+    await expect(scheduler.importTasks(file)).resolves.toMatchObject({ imported: 1 })
+    expect(await stored("imported")).toBeUndefined()
+  })
 })

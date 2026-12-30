@@ -51226,6 +51226,13 @@
     "descriptionPlaceholder": "Describe what this task does",
     "destination": "Destination",
     "detail": {
+      "agentSignIn": "Agent sign-in",
+      "agentSignInConfirm": "Use my sign-in",
+      "agentSignInConfirmed": "The next runs use your sign-in.",
+      "agentSignInFailed": "Could not change how this task runs.",
+      "agentSignInHint": "Nobody has confirmed that this task is yours. Its agent runs in an isolated copy and cannot use your sign-in or reopen its conversations in chat. If you trust what the task does, let it use your sign-in.",
+      "agentSignInNone": "None (isolated)",
+      "agentSignInOwn": "Yours",
       "backToOverview": "Overview",
       "cannot": {
         "delete": "This kind is managed elsewhere and cannot be deleted here",

@@ -9,6 +9,22 @@ jest.mock("@/lib/chat/focus-session", () => ({
   focusSessionInItsWorkspace: (id: string) => focusSession(id),
 }))
 
+const updateTask = jest.fn(async (..._args: unknown[]): Promise<unknown> => ({}))
+jest.mock("@/stores/scheduler/scheduler-store", () => ({
+  useSchedulerStore: (selector: (state: unknown) => unknown) => selector({ updateTask }),
+}))
+let agents: Record<string, unknown> = {}
+jest.mock("@/stores/agent/external-agent-store", () => ({
+  useExternalAgentStore: (selector: (state: unknown) => unknown) => selector({ agents }),
+}))
+const toast = { success: jest.fn(), error: jest.fn() }
+jest.mock("sonner", () => ({
+  toast: {
+    success: (...args: unknown[]) => toast.success(...args),
+    error: (...args: unknown[]) => toast.error(...args),
+  },
+}))
+
 import { OriginSection } from "./origin-section"
 import type { ScheduledTask } from "@/types/scheduler"
 import type { UnifiedScheduledItem } from "@/types/scheduler/unified"
@@ -83,5 +99,64 @@ describe("OriginSection · the conversation that created it", () => {
     const task = { createdBy: { kind: "user" } } as unknown as ScheduledTask
     render(<OriginSection item={item()} task={task} />)
     expect(screen.queryByTestId("origin-open-conversation")).not.toBeInTheDocument()
+  })
+})
+
+describe("OriginSection · whose sign-in the agent uses", () => {
+  const at = new Date("2026-01-01T00:00:00.000Z")
+  const task = (over: Partial<ScheduledTask> = {}) =>
+    ({
+      id: "t1",
+      type: "external-agent",
+      payload: { agentId: "codex", prompt: "Fix it" },
+      createdBy: { kind: "user" },
+      createdAt: at,
+      updatedAt: at,
+      ...over,
+    }) as unknown as ScheduledTask
+  const section = () => screen.queryByTestId("origin-agent-sign-in")
+
+  beforeEach(() => {
+    agents = { codex: { process: { command: "codex" } } }
+    updateTask.mockClear()
+    toast.success.mockClear()
+    toast.error.mockClear()
+  })
+
+  it("lets the person confirm a task nobody proved is theirs, changing nothing in it", async () => {
+    const user = userEvent.setup()
+    render(<OriginSection item={item()} task={task()} />)
+    expect(screen.getByText("None (isolated)")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Use my sign-in" }))
+    expect(updateTask).toHaveBeenCalledWith("t1", {}, expect.objectContaining({ source: "user" }))
+    expect(toast.success).toHaveBeenCalledWith("The next runs use your sign-in.")
+  })
+
+  it("says so when the task could not be changed", async () => {
+    const user = userEvent.setup()
+    render(<OriginSection item={item()} task={task()} />)
+    updateTask.mockResolvedValueOnce(null)
+    await user.click(screen.getByRole("button", { name: "Use my sign-in" }))
+    updateTask.mockRejectedValueOnce(new Error("offline"))
+    await user.click(screen.getByRole("button", { name: "Use my sign-in" }))
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error.mock.calls).toEqual([
+      ["Could not change how this task runs."],
+      ["Could not change how this task runs.", { description: "offline" }],
+    ])
+  })
+
+  it("asks nothing once the task is the person's", () => {
+    render(<OriginSection item={item()} task={task({ authorizedBy: { kind: "local-person" } })} />)
+    expect(screen.getByText("Yours")).toBeInTheDocument()
+    expect(section()).not.toBeInTheDocument()
+  })
+
+  it("says nothing for a network agent or another kind of task", () => {
+    agents = { codex: { network: { endpoint: "https://agent.example" } } }
+    const { rerender } = render(<OriginSection item={item()} task={task()} />)
+    expect(section()).not.toBeInTheDocument()
+    rerender(<OriginSection item={item()} task={task({ type: "chat" })} />)
+    expect(screen.queryByText("Agent sign-in")).not.toBeInTheDocument()
   })
 })

@@ -120,6 +120,13 @@ describe("useSchedulerItemActions · pause / resume", () => {
     expect(toastMock.success).toHaveBeenCalledWith("Paused Nightly build")
   })
 
+  it("says a person turned the task on", async () => {
+    const d = deps()
+    const { result } = renderHook(() => useSchedulerItemActions(d))
+    await act(async () => result.current.resume(item({ status: "paused" })))
+    expect(d.resumeTask).toHaveBeenCalledWith("t1", { source: "user" })
+  })
+
   it("reports the store's refusal instead of staying silent on a false", async () => {
     const d = deps({
       resumeTask: jest.fn(async () => {

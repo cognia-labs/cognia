@@ -29,6 +29,7 @@ jest.mock("./scheduler-db", () => {
   return { schedulerDb: mockSchedulerDb }
 })
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { dispatchScheduledTaskRpc, isScheduledTaskRpc } from "./scheduled-task-rpc"
 
 const { schedulerDb } = jest.requireMock("./scheduler-db") as {
@@ -121,12 +122,33 @@ it("revives date fields before creating and backfilling", async () => {
     expect.objectContaining({
       endAt: expect.any(Date),
       trigger: expect.objectContaining({ runAt: expect.any(Date) }),
-    })
+    }),
+    { localAuthorization: undefined }
   )
   expect(scheduler.backfillTask).toHaveBeenCalledWith("task-1", {
     start: expect.any(Date),
     end: expect.any(Date),
   })
+})
+
+it.each([
+  ["the owner's device, from its interface", { source: "user", pairedReader: "owner" }, true],
+  ["another member's device", { source: "user", pairedReader: "member" }, false],
+  ["a caller the Host did not place", { source: "user" }, false],
+  ["the owner's device, but not a person", { pairedReader: "owner" }, false],
+  ["a device that sends the record itself", { localAuthorization: "local-person" }, false],
+])("lets %s arm a task as the person: %s", async (_who, claim, armed) => {
+  const localAuthorization = armed ? LOCAL_PERSON_RUN : undefined
+  const input = { name: "Nightly", type: "chat", trigger: { type: "interval", intervalMs: 60_000 } }
+  await dispatchScheduledTaskRpc("scheduled_task_create", {
+    input,
+    ...claim,
+  })
+  expect(scheduler.createTask.mock.calls.at(-1)![1]).toEqual({ localAuthorization })
+  await dispatchScheduledTaskRpc("scheduled_task_update", { taskId: "a", input: {}, ...claim })
+  expect(scheduler.updateTask.mock.calls.at(-1)![2].localAuthorization).toBe(localAuthorization)
+  await dispatchScheduledTaskRpc("scheduled_task_resume", { taskId: "a", ...claim })
+  expect(scheduler.resumeTask.mock.calls.at(-1)![1]).toEqual({ localAuthorization })
 })
 
 it("rejects malformed ids and dates at the RPC boundary", async () => {

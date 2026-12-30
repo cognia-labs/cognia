@@ -73,6 +73,7 @@ import {
   type ProjectEnvironmentExecutionResult,
 } from "@/lib/project-environment/executor"
 import { measurePhase, recordPhase } from "../execution-phases"
+import { scheduleAuthorization } from "../local-authorization"
 import { registerTaskPrewarmer } from "../prewarm"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import { isDeliveryUncertainError } from "../delivery-errors"
@@ -1771,6 +1772,7 @@ async function executeExternalAgentTask(
     const hostRun = await startToolExecutionRun(undefined, {
       runId: mintedRunId,
       automation: "schedule",
+      scheduleAuthorization: scheduleAuthorization(task),
       title: `Scheduled external agent: ${task.name}`,
     })
     hostRunId = hostRun.id
@@ -1863,7 +1865,11 @@ async function executeExternalAgentTask(
       // Cognia's; `lib/scheduler/run-artifact-link.ts` reads both. The directory
       // is the project's, not the isolated copy this run's changes came from.
       // A task on Cognia's gateway cannot be reopened, so it is not offered.
-      ...(result.sessionId && !isGatewaySessionLink(result.sessionId)
+      // Nor can a local agent's run nobody armed: it ran in a private instance
+      // the person's own agent does not share sessions with (ADR-0243).
+      ...(result.sessionId &&
+      !isGatewaySessionLink(result.sessionId) &&
+      (task.authorizedBy || !registeredConfig?.process?.command)
         ? {
             agentSession: {
               agentId: payload.agentId,

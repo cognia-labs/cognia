@@ -36,6 +36,7 @@ jest.mock("./task-scheduler", () => ({
   })),
 }))
 
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { schedulerDb } from "./scheduler-db"
 import { getSchedulerDataSource } from "./scheduler-data-source"
 import {
@@ -130,6 +131,28 @@ it("sends task provenance hints with remote mutations", async () => {
     taskType: "agent",
     triggerSource: "run-now",
   })
+})
+
+it("tells the paired host when the person created or turned on the task themselves", async () => {
+  remoteActive = true
+  const input = {
+    name: "Nightly",
+    type: "chat" as const,
+    trigger: { type: "interval" as const, intervalMs: 60_000 },
+  }
+  const at = "2026-01-01T00:00:00.000Z"
+  call.mockResolvedValue({ ...input, createdAt: at, updatedAt: at })
+  const source = getSchedulerDataSource()
+  await source.createTask(input, LOCAL_PERSON_RUN)
+  await source.resumeTask("a", "chat", LOCAL_PERSON_RUN)
+  await source.createTask(input)
+  await source.resumeTask("a", "chat")
+  expect(call.mock.calls.map(([, request]) => (request as { source?: string }).source)).toEqual([
+    "user",
+    "user",
+    undefined,
+    undefined,
+  ])
 })
 
 it("marks a person's remote edit and nothing else", async () => {

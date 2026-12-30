@@ -43,6 +43,8 @@ import {
   WORKSPACE_ARCHIVED_TERMINAL_REASON,
 } from "./archived-workspace-gate"
 import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
+import { authorizationAfterEdit, localAuthorization } from "./local-authorization"
+import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
 import { getNextCronTime, getPreviousCronTime } from "./cron-parser"
 import { enumerateBackfillSlots } from "./backfill"
@@ -144,6 +146,8 @@ import { normalizeTaskTrigger } from "./trigger-normalizer"
 export interface CreateTaskOptions {
   /** The IM origin, from the host-side `/schedule` handler only. */
   imScheduleProvenance?: ImScheduleProvenance
+  /** The local person is creating this task themselves (`local-authorization.ts`). */
+  localAuthorization?: LocalPersonRun
 }
 
 function scheduledTaskHookSummary(task: ScheduledTask) {
@@ -164,6 +168,8 @@ function scheduledTaskHookSummary(task: ScheduledTask) {
 export interface UpdateTaskOptions {
   /** Who is writing; only `"user"` advances `humanRevision`. */
   source?: TaskWriteSource
+  /** The local person is making this edit themselves (`local-authorization.ts`). */
+  localAuthorization?: LocalPersonRun
 }
 
 /**
@@ -2566,6 +2572,7 @@ class TaskSchedulerImpl {
       },
       status: "active",
       createdBy: input.createdBy ?? { kind: "user" },
+      ...localAuthorization(options.localAuthorization),
       projectId,
       tags: input.tags,
       endAt: input.endAt,
@@ -2739,6 +2746,7 @@ class TaskSchedulerImpl {
         ...(options.source === "user" && { humanRevision: (current.humanRevision ?? 0) + 1 }),
         updatedAt: now,
       }
+      Object.assign(next, authorizationAfterEdit(current, next, options.localAuthorization))
       // Recalculate next run time if trigger changed
       if (input.trigger) {
         next.nextRunAt = this.calculateNextRunTime({ ...current, ...next }, { fromDate: now })
@@ -3189,7 +3197,10 @@ class TaskSchedulerImpl {
   /**
    * Resume a task
    */
-  async resumeTask(taskId: string): Promise<boolean> {
+  async resumeTask(
+    taskId: string,
+    options: Pick<UpdateTaskOptions, "localAuthorization"> = {}
+  ): Promise<boolean> {
     const task = await schedulerDb.getTask(taskId)
     if (!task) return false
     assertRunsHere("scheduled-task", task.owner)
@@ -3212,6 +3223,7 @@ class TaskSchedulerImpl {
           : current.trigger
       return {
         status: "active",
+        ...localAuthorization(options.localAuthorization),
         ...(cleanedTrigger !== current.trigger ? { trigger: cleanedTrigger } : {}),
         nextRunAt: activeOverride
           ? activeOverride.runAt
@@ -6925,6 +6937,7 @@ class TaskSchedulerImpl {
           promotion: _promotion,
           owner: _owner,
           humanRevision: _humanRevision,
+          authorizedBy: _authorizedBy,
           contactLease: _contactLease,
           ...portable
         } = task

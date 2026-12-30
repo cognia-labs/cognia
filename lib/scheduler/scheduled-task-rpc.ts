@@ -5,6 +5,7 @@ import type {
   TaskFilter,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
+import { LOCAL_PERSON_RUN, type LocalPersonRun } from "@/lib/execution/acting-authority"
 import { isContactWindow, isLeaseStamp } from "./contact-lease"
 import { schedulerDb, type TaskRunCounts } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
@@ -137,6 +138,17 @@ function importProvenance(
   }
 }
 
+/**
+ * The local person's own write from a paired device. The device says it was a
+ * person in its interface; `pairedReader` is the Host's stamp, which replaces
+ * whatever the device sent, that the device belongs to this Host's owner.
+ */
+function pairedAuthorization(payload: Record<string, unknown>): LocalPersonRun | undefined {
+  return payload.source === "user" && payload.pairedReader === "owner"
+    ? LOCAL_PERSON_RUN
+    : undefined
+}
+
 export async function dispatchScheduledTaskRpc(
   command: string,
   payload: Record<string, unknown>
@@ -164,14 +176,19 @@ export async function dispatchScheduledTaskRpc(
       return schedulerDb.getRecentExecutions(limit)
     }
     case "scheduled_task_create":
-      return scheduler.createTask(reviveCreateInput(payload.input))
+      return scheduler.createTask(reviveCreateInput(payload.input), {
+        localAuthorization: pairedAuthorization(payload),
+      })
     case "scheduled_task_update":
       // A paired device says `source: "user"` for an edit made in its UI; any
       // other value, or none, is not a person's edit.
       return scheduler.updateTask(
         stringField(payload, "taskId"),
         reviveUpdateInput(payload.input),
-        payload.source === "user" ? { source: "user" } : {}
+        {
+          ...(payload.source === "user" ? { source: "user" as const } : {}),
+          localAuthorization: pairedAuthorization(payload),
+        }
       )
     case "scheduled_task_delete":
       // A successful remote delete lets the caller resume its local copy.
@@ -185,7 +202,9 @@ export async function dispatchScheduledTaskRpc(
     case "scheduled_task_pause":
       return scheduler.pauseTask(stringField(payload, "taskId"))
     case "scheduled_task_resume":
-      return scheduler.resumeTask(stringField(payload, "taskId"))
+      return scheduler.resumeTask(stringField(payload, "taskId"), {
+        localAuthorization: pairedAuthorization(payload),
+      })
     case "scheduled_task_contact_lease": {
       const { windowMs, sentAt } = payload
       if (windowMs !== null && !isContactWindow(windowMs)) {

@@ -8059,6 +8059,16 @@
           "type": "integer",
           "minimum": 0
         },
+        "authorizedBy": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "local-person"
+            }
+          },
+          "required": ["kind"],
+          "additionalProperties": false
+        },
         "owner": {
           "oneOf": [
             {

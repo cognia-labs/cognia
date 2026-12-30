@@ -87036,6 +87036,18 @@
             "type": "integer",
             "minimum": 0
           },
+          "authorizedBy": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "local-person"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
           "owner": {
             "oneOf": [
               {
@@ -87674,6 +87686,18 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "authorizedBy": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "local-person"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false
+                },
                 "owner": {
                   "oneOf": [
                     {
@@ -88195,6 +88219,18 @@
               "humanRevision": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "authorizedBy": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "local-person"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
               },
               "owner": {
                 "oneOf": [
@@ -89381,6 +89417,18 @@
               "type": "integer",
               "minimum": 0
             },
+            "authorizedBy": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "local-person"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
             "owner": {
               "oneOf": [
                 {
@@ -90525,6 +90573,18 @@
               "type": "integer",
               "minimum": 0
             },
+            "authorizedBy": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "local-person"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
             "owner": {
               "oneOf": [
                 {
@@ -91361,6 +91421,18 @@
               "humanRevision": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "authorizedBy": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "local-person"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
               },
               "owner": {
                 "oneOf": [
@@ -127652,6 +127724,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "70ca7238dccaa63b215d673a6e7f85aee737f09018025544a9f7766e962fbf51",
-  "executionHash": "f510d9a0e39b98661e0dfcf7819c347cbebe3659b4309fce7237e5dc64edf4e3"
+  "catalogHash": "d37685225676bbbbfdbbab2723d602e0ec47356d4df8a3060f53e487dd2c8eba",
+  "executionHash": "6f51a53f48a85c42e674c1d5e2f7136e66a6de7eea6c796c08745bc02d2d83ba"
 }

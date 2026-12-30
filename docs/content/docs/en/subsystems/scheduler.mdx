@@ -207,6 +207,8 @@ Where it surfaces: the chat composer renders a quiet suggestion row under the in
 | `custom`                                                 | Fails with `EXECUTOR_NOT_FOUND` unless a handler was registered                                                | `registerTaskExecutor("custom-<name>", fn)`                                             |
 | `sync`, `ai-generation`                                  | **Deprecated** — no executor; existing rows are auto-paused at init and labelled in the detail view            | —                                                                                       |
 
+A local external agent signs in as you only for a task you created, edited or turned on yourself. Any other task runs it isolated, without your sign-in, and its conversation cannot be reopened in chat. **Use my sign-in** in the **Origin** section of the task's page confirms a task as yours. See [ADR-0243](../adr/0243-a-run-acts-for-someone-and-says-who).
+
 Each executor returns:
 
 ```ts

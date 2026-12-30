@@ -57,7 +57,7 @@ export function taskAnnouncesOutcome(
 export interface SchedulerItemActionsDeps {
   runTaskNow: (taskId: string) => Promise<TaskExecution | null>
   pauseTask: (taskId: string) => Promise<boolean>
-  resumeTask: (taskId: string) => Promise<boolean>
+  resumeTask: (taskId: string, options?: { source?: "user" }) => Promise<boolean>
   deleteTask: (taskId: string) => Promise<boolean>
   /** Recent runs across kinds; a running one for the item ends `starting`. */
   runs: readonly UnifiedExecutionRun[]
@@ -300,7 +300,10 @@ export function useSchedulerItemActions(deps: SchedulerItemActionsDeps): Schedul
       setItemPending(id, action === "pause" ? "pausing" : "resuming")
       const done = tActions(action === "pause" ? "paused" : "resumed", { name: item.name })
       const attempt: Promise<void> = isAppTableKind(item.kind)
-        ? (action === "pause" ? pauseTask : resumeTask)(item.sourceId).then((ok) => {
+        ? (action === "pause"
+            ? pauseTask(item.sourceId)
+            : resumeTask(item.sourceId, { source: "user" })
+          ).then((ok) => {
             if (!ok) throw new Error(storeError() ?? "")
           })
         : (() => {

@@ -51226,6 +51226,13 @@
     "descriptionPlaceholder": "描述此任务的用途",
     "destination": "目标位置",
     "detail": {
+      "agentSignIn": "Agent 登录",
+      "agentSignInConfirm": "使用我的登录",
+      "agentSignInConfirmed": "之后的运行会使用你的登录。",
+      "agentSignInFailed": "没能更改这个任务的运行方式。",
+      "agentSignInHint": "还没有人确认这个任务是你的。它的 Agent 在隔离环境里运行，不能使用你的登录，运行后的会话也不能在聊天中重新打开。如果你信任这个任务要做的事，可以让它使用你的登录。",
+      "agentSignInNone": "无（隔离运行）",
+      "agentSignInOwn": "你的登录",
       "backToOverview": "概览",
       "cannot": {
         "delete": "此类型在别处管理，不能在此删除",
