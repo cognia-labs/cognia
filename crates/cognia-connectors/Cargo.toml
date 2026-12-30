@@ -77,7 +77,7 @@ cbc = { version = "0.2", features = ["alloc"] }
 aes-gcm = { workspace = true, features = ["aes"] }
 prost = "0.14"
 # Matrix E2EE stack — the heavy dependency this crate isolates.
-vodozemac = "0.11"
+vodozemac = "0.12"
 matrix-sdk-crypto = { version = "0.19.1", default-features = false, features = ["qrcode"] }
 matrix-sdk-sqlite = { version = "0.19.1", default-features = false, features = ["crypto-store", "bundled"] }
 ruma = { version = "0.17.0", features = ["client-api-c", "events", "rand"] }
