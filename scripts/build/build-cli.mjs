@@ -20,7 +20,9 @@ import {
 } from "./esbuild-shared.mjs"
 import { missingNativeHosts, nativeHostDirectory, nativeHostFiles } from "./native-host-files.mjs"
 import { ensureModuleRegistries } from "./gen-module-registry.mjs"
+import { npmBinaryPath } from "../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 import { stagePiExtension } from "./lib/stage-pi-extension.mjs"
+import { stageVisualCppRuntime } from "./lib/stage-vc-runtime.mjs"
 import { stageNativeAgentBridges } from "./lib/stage-native-agent-bridges.mjs"
 import {
   BUILTIN_PLUGIN_ASSET_DIR,
@@ -162,6 +164,9 @@ for (const helper of nativeHosts) {
   fs.copyFileSync(helper.source, destination)
   if (process.platform !== "win32") fs.chmodSync(destination, 0o755)
 }
+// npm installs ast-grep without the runtime DLLs it imports.
+const astGrep = process.platform === "win32" ? npmBinaryPath() : null
+if (astGrep) stageVisualCppRuntime(astGrep, { outDir: nativeDir })
 
 // The bundled Pi extension (ADR-0119) and its digest. Staged into `dist/` so
 // the published package ships it under the existing `files: ["dist"]` entry,

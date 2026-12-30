@@ -404,6 +404,10 @@ jobs:
           for bin in cognia-external-agent-launcher cognia-sandbox-exec cognia-task-workspace-worker; do
             cp "cli/dist/bin/${{ matrix.artifact }}/$bin$suffix" ".cache/npm-native/${{ matrix.target }}/"
           done
+          # The Visual C++ runtime that the npm build of ast-grep needs.
+          if [[ "${{ matrix.target }}" == win32-* ]]; then
+            cp "cli/dist/bin/${{ matrix.artifact }}/sidecar/"*.dll ".cache/npm-native/${{ matrix.target }}/"
+          fi
       - name: Hand native helpers to the npm CLI
         uses: actions/upload-artifact@v7
         with:

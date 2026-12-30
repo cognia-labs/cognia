@@ -5,7 +5,13 @@ import os from "node:os"
 import fsp from "node:fs/promises"
 
 import { pathToFileURL } from "node:url"
-import { detectAstGrep, __resetAstGrepCache, stagedBinaryPath, npmBinaryPath } from "./binary.ts"
+import {
+  astGrepEnvironment,
+  detectAstGrep,
+  __resetAstGrepCache,
+  stagedBinaryPath,
+  npmBinaryPath,
+} from "./binary.ts"
 
 test("detectAstGrep honours COGNIA_AST_GREP_PATH when it exists", async () => {
   __resetAstGrepCache()
@@ -71,6 +77,28 @@ test("finds the staged binary beside chunks without consulting cwd", async () =>
   } finally {
     await fsp.rm(dir, { recursive: true, force: true })
   }
+})
+
+test("adds the runtime of the npm package to PATH on Windows only", async (t) => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "sg-runtime-"))
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }))
+  const native = path.join(dir, "native", "win32-x64")
+  const moduleUrl = pathToFileURL(path.join(dir, "sidecar", "agent-host.mjs")).href
+  const windows = { moduleUrl, platform: "win32", arch: "x64" }
+  const env = { Path: "C:\\Windows", HOME: "h" }
+  // A checkout, or a layout with the DLL beside the binary: nothing to add.
+  assert.equal(astGrepEnvironment({ ...windows, env }), undefined)
+
+  await fsp.mkdir(native, { recursive: true })
+  await fsp.writeFile(path.join(native, "vcruntime140.dll"), "")
+  assert.deepEqual(astGrepEnvironment({ ...windows, env }), {
+    Path: `C:\\Windows;${native}`,
+    HOME: "h",
+  })
+  assert.deepEqual(env, { Path: "C:\\Windows", HOME: "h" })
+  assert.deepEqual(astGrepEnvironment({ ...windows, env: {} }), { Path: native })
+  assert.equal(astGrepEnvironment({ ...windows, arch: "arm64", env }), undefined)
+  assert.equal(astGrepEnvironment({ ...windows, platform: "linux", env }), undefined)
 })
 
 test("resolves the npm binary from the installed platform dependency", () => {

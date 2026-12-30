@@ -88,22 +88,52 @@ export function npmBinaryPath(platform = process.platform, arch = process.arch) 
   return null
 }
 
-/** Locate the staged binary without searching the caller's working directory. */
-export function stagedBinaryPath(moduleUrl = import.meta.url, executablePath = process.execPath) {
-  const dirs = [path.dirname(fileURLToPath(moduleUrl)), path.dirname(executablePath)]
+/** The first of `names` in one of `dirs` or the two directories above it. */
+function findShippedFile(dirs: string[], names: string[]): string | null {
   for (const base of dirs) {
     let dir = base
     for (let depth = 0; depth < 3; depth++) {
-      for (const candidate of [
-        path.join(dir, exeName("ast-grep")),
-        path.join(dir, "sidecar", exeName("ast-grep")),
-      ]) {
+      for (const name of names) {
+        const candidate = path.join(dir, name)
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
       }
       dir = path.dirname(dir)
     }
   }
   return null
+}
+
+/** Locate the staged binary without searching the caller's working directory. */
+export function stagedBinaryPath(moduleUrl = import.meta.url, executablePath = process.execPath) {
+  return findShippedFile(
+    [path.dirname(fileURLToPath(moduleUrl)), path.dirname(executablePath)],
+    [exeName("ast-grep"), path.join("sidecar", exeName("ast-grep"))]
+  )
+}
+
+/**
+ * The environment to start ast-grep with, or undefined for the inherited one.
+ *
+ * On Windows the binary imports the Visual C++ runtime, which a clean machine lacks.
+ * A staged binary has the DLL beside it. One that npm installed does not, so the CLI's
+ * npm package carries the DLL with its own Windows programs, and this adds that
+ * directory to PATH. Windows searches PATH last: a copy the machine has still wins.
+ */
+export function astGrepEnvironment({
+  moduleUrl = import.meta.url,
+  platform = process.platform as string,
+  arch = process.arch as string,
+  env = process.env as Record<string, string | undefined>,
+} = {}): Record<string, string | undefined> | undefined {
+  if (platform !== "win32") return undefined
+  const runtime = findShippedFile(
+    [path.dirname(fileURLToPath(moduleUrl))],
+    [path.join("native", `${platform}-${arch}`, "vcruntime140.dll")]
+  )
+  if (!runtime) return undefined
+  // A copy of `process.env` is case-sensitive, and Windows itself writes `Path`.
+  const key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "Path"
+  return { ...env, [key]: [env[key], path.dirname(runtime)].filter(Boolean).join(";") }
 }
 
 function knownLocations(): string[] {

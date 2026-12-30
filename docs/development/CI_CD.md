@@ -1008,16 +1008,20 @@ build machine needs the Visual Studio component
 `Microsoft.VisualStudio.Component.VC.Redist.14.Latest`, which the "Desktop development
 with C++" workload includes.
 
-The CLI archives, the npm package and the agent host packages carry no runtime DLLs, so
-`cognia-external-agent-launcher`, `cognia-sandbox-exec` and `cognia-task-workspace-worker`
-link it statically (`build.rs` in `crates/cognia-exec-sandbox` and
-`crates/cognia-task-workspace`).
+Windows looks for the runtime beside the program that needs it, so programs outside the
+main directory get it in another way:
 
-`ast-grep.exe` comes prebuilt and imports the runtime. It sits in a `sidecar` directory,
-where the loader does not find the copy beside the main program, so
-`scripts/build/lib/stage-vc-runtime.mjs` puts the DLLs it needs beside it, for the desktop
-app and the CLI. It looks for them as Tauri does. When packaging for Windows on another
-platform, set `VCTOOLS_REDIST_DIR` to a copy of Visual Studio's `VC/Redist/MSVC` directory.
+- `cognia-external-agent-launcher`, `cognia-sandbox-exec` and `cognia-task-workspace-worker`
+  link it statically (`build.rs` in `crates/cognia-exec-sandbox` and
+  `crates/cognia-task-workspace`).
+- `ast-grep.exe` comes prebuilt and imports it. In the desktop app, the CLI archives and the
+  agent host packages, `scripts/build/lib/stage-vc-runtime.mjs` puts the DLLs beside it.
+- npm installs `ast-grep.exe` itself for the npm package. That package carries the DLLs in
+  `dist/native/win32-x64`, and the sidecar adds the directory to the program's `PATH`
+  (`sidecar/src/tools/builtin/ast-grep/binary.ts`).
+
+The script finds the DLLs as Tauri does. When packaging for Windows on another platform, set
+`VCTOOLS_REDIST_DIR` to a copy of Visual Studio's `VC/Redist/MSVC` directory.
 
 `check-windows-installer.mjs` and `scripts/build/build-cli-bun.mjs` stop a build with a
 Windows program that needs the runtime and does not have it in its own directory.

@@ -63,20 +63,29 @@ export function nativeHostDirectory(platform = process.platform, arch = process.
   return path.join("native", `${platform}-${arch}`)
 }
 
+/**
+ * DLLs the Windows directory of the npm package carries besides the helpers. npm
+ * installs ast-grep without the Visual C++ runtime it imports, and `ast-grep/binary.ts`
+ * in the sidecar points it at this directory.
+ */
+export const PUBLISHED_WINDOWS_LIBRARIES = ["vcruntime140.dll"]
+
 /** Platforms whose helpers the published npm package carries. */
 export const PUBLISHED_HOST_TARGETS = ["darwin-arm64", "linux-x64", "win32-x64"]
 
 /**
- * Helpers a published package lacks, as paths relative to its `dist/`. An npm
+ * Native files a published package lacks, as paths relative to its `dist/`. An npm
  * package is built on one runner and installed on every platform, so it must be
  * handed what the other runners built.
  */
 export function missingPublishedHosts(outDir, exists) {
   return PUBLISHED_HOST_TARGETS.flatMap((target) => {
     const [platform, arch] = target.split("-")
-    return nativeHostFileNames(platform === "win32" ? ".exe" : "").map((name) =>
-      path.join(nativeHostDirectory(platform, arch), name)
-    )
+    const names =
+      platform === "win32"
+        ? [...nativeHostFileNames(".exe"), ...PUBLISHED_WINDOWS_LIBRARIES]
+        : nativeHostFileNames()
+    return names.map((name) => path.join(nativeHostDirectory(platform, arch), name))
   }).filter((file) => !exists(path.join(outDir, file)))
 }
 

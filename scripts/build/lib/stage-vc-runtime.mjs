@@ -1,4 +1,4 @@
-// Puts the Visual C++ runtime beside a third-party Windows program that imports it.
+// Ships the Visual C++ runtime with a third-party Windows program that imports it.
 // A program we build can link it statically instead; a prebuilt one cannot.
 //
 // The DLLs come from Visual Studio's redistributable directory, found the way Tauri
@@ -54,8 +54,11 @@ export function visualCppRuntimeDirectory(arch, { env = process.env, run = spawn
   return path.join(libraries, runtime)
 }
 
-/** Copies the runtime DLLs `program` imports, and the ones those import, beside it. */
-export function stageVisualCppRuntime(program, { arch = process.arch, ...lookup } = {}) {
+/** Copies the runtime DLLs `program` imports, and the ones those import, into `outDir`. */
+export function stageVisualCppRuntime(
+  program,
+  { outDir = path.dirname(program), arch = process.arch, ...lookup } = {}
+) {
   const staged = new Map()
   const queue = [program]
   let source
@@ -64,7 +67,7 @@ export function stageVisualCppRuntime(program, { arch = process.arch, ...lookup 
       const name = library.toLowerCase()
       if (staged.has(name)) continue
       source ??= visualCppRuntimeDirectory(arch, lookup)
-      const destination = path.join(path.dirname(program), name)
+      const destination = path.join(outDir, name)
       fs.copyFileSync(path.join(source, name), destination)
       staged.set(name, destination)
       queue.push(destination)

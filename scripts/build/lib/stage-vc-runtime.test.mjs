@@ -46,6 +46,15 @@ test("copies the runtime a program imports and what that runtime imports in turn
   assert.deepEqual(programsWithoutRuntime([program, ...files]), [])
 })
 
+test("can put the runtime in another directory than the program's", (t) => {
+  const { layout, program, redist } = fixture(t, ["VCRUNTIME140.dll"])
+  const outDir = path.dirname(layout)
+  const files = stageVisualCppRuntime(program, { outDir, arch: "x64", env: { VCTOOLS_REDIST_DIR: redist } })
+  assert.deepEqual(files, [path.join(outDir, "vcruntime140.dll")])
+  assert.ok(fs.existsSync(files[0]))
+  assert.deepEqual(fs.readdirSync(layout), ["search.exe"])
+})
+
 test("looks for no Visual Studio when the program needs no runtime", (t) => {
   const { layout, program } = fixture(t, ["KERNEL32.dll"])
   const run = () => assert.fail("vswhere was started")

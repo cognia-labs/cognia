@@ -5,7 +5,7 @@
 // timeout, no-binary → structured error).
 
 import { spawnInProcessSandbox as spawn } from "../../../platform/process/exec.ts"
-import { detectAstGrep } from "./binary.ts"
+import { astGrepEnvironment, detectAstGrep } from "./binary.ts"
 
 export const DEFAULT_MAX_MATCHES = 100
 export const DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024 // 10 MB
@@ -56,6 +56,7 @@ export interface SgExecOptions {
   sgPath?: string | undefined
   spawnImpl?: typeof spawn | undefined
   detectImpl?: (() => Promise<string | null>) | undefined
+  envImpl?: typeof astGrepEnvironment | undefined
   /** Set on a rewrite that writes files, so an interrupted run says so. */
   updateAll?: boolean | undefined
 }
@@ -207,6 +208,7 @@ async function invokeSg(
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_OUTPUT_BYTES
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const spawnImpl = opts.spawnImpl ?? spawn
+  const env = (opts.envImpl ?? astGrepEnvironment)()
 
   let child: Awaited<ReturnType<typeof spawn>>
   try {
@@ -215,6 +217,7 @@ async function invokeSg(
       signal: opts.signal,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
+      ...(env ? { env: env as NodeJS.ProcessEnv } : {}),
     })
   } catch (err) {
     return {

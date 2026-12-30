@@ -200,6 +200,19 @@ test("runSg catches a synchronous spawn throw", async () => {
   assert.match(r.error ?? "", /spawn EACCES/)
 })
 
+test("runSg starts the binary with the environment that carries its runtime", async () => {
+  const seen: unknown[] = []
+  const spawnImpl = ((bin: string, args: string[], options: object) => {
+    seen.push("env" in options ? options.env : "inherited")
+    return fakeSpawnFactory({ stdout: "[]" })(bin, args, options)
+  }) as typeof spawnInProcessSandbox
+  const env = { Path: "C:\\Windows;C:\\cli\\native\\win32-x64" }
+  for (const envImpl of [() => env, () => undefined]) {
+    await runSg({ pattern: "a", lang: "go" }, { sgPath: "/fake/sg", spawnImpl, envImpl })
+  }
+  assert.deepEqual(seen, [env, "inherited"])
+})
+
 test("runSg spawns in the given cwd with the given abort signal", async () => {
   let seen: { cwd?: unknown; signal?: unknown } | undefined
   const base = fakeSpawnFactory({ stdout: "[]" })

@@ -1,16 +1,21 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import test from "node:test"
+import { pathToFileURL } from "node:url"
 
+import { astGrepEnvironment } from "../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 import { NATIVE_HOSTS } from "./ensure-native-hosts.mjs"
 import {
   HOST_BUILD_HINTS,
   HOST_PATH_OVERRIDES,
   missingNativeHosts,
   missingPublishedHosts,
+  nativeHostDirectory,
   nativeHostFileNames,
   nativeHostFiles,
+  PUBLISHED_WINDOWS_LIBRARIES,
   unmarkedPublishedHosts,
 } from "./native-host-files.mjs"
 
@@ -77,9 +82,21 @@ test("missingNativeHosts is empty when every source exists", () => {
 test("a package built on one platform alone is not publishable", () => {
   const linuxOnly = (file) => file.includes(path.join("native", "linux-x64"))
   const missing = missingPublishedHosts("/dist", linuxOnly)
-  assert.equal(missing.length, NATIVE_HOSTS.length * 2)
+  assert.equal(missing.length, NATIVE_HOSTS.length * 2 + PUBLISHED_WINDOWS_LIBRARIES.length)
   assert.ok(missing.includes(path.join("native", "win32-x64", "cognia-task-workspace-worker.exe")))
   assert.deepEqual(missingPublishedHosts("/dist", () => true), [])
+})
+
+test("the sidecar finds the runtime where the npm package carries it", (t) => {
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), "published-hosts-"))
+  t.after(() => fs.rmSync(dist, { recursive: true, force: true }))
+  for (const file of missingPublishedHosts(dist, (candidate) => fs.existsSync(candidate))) {
+    fs.mkdirSync(path.dirname(path.join(dist, file)), { recursive: true })
+    fs.writeFileSync(path.join(dist, file), "")
+  }
+  const moduleUrl = pathToFileURL(path.join(dist, "sidecar/agent-host.mjs")).href
+  const env = astGrepEnvironment({ moduleUrl, platform: "win32", arch: "x64", env: {} })
+  assert.deepEqual(env, { Path: path.join(dist, nativeHostDirectory("win32", "x64")) })
 })
 
 test("the npm package keeps every helper executable", () => {
