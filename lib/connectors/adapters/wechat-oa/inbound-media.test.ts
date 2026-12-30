@@ -1,3 +1,11 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
+import { computeCacheKey } from "@/lib/connectors/attachment-fetcher"
 import { enrichWechatInboundMedia } from "./inbound-media"
 import { parseWechatOaXml } from "./parse"
 import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
@@ -153,12 +161,90 @@ it("ignores missing platform references and accepts preserved raw references", a
   })
 })
 
-it("uses the production attachment command defaults", async () => {
+const restoreDb = setupDbTestFixture({ seeded: false })
+
+it.each(["image", "voice", "video"])(
+  "restores the native %s cache entry after an interrupted registration without requesting a token",
+  async (type) => {
+    await restoreDb()
+    const e = event(type)
+    const { accessToken, apiBase } = deps()
+    const ref = "wechat-oa:media:media1"
+    const cacheKey = await computeCacheKey(e.adapterId, ref)
+    const invoker = jest.fn().mockImplementation(async (cmd) => {
+      if (cmd === "connectors_attachment_read") return "/9j/"
+      if (cmd === "connectors_attachment_list")
+        return [
+          {
+            cacheScope: activeDatabaseName(),
+            cacheKey,
+            sizeBytes: 3,
+            createdAt: 7,
+            lastAccessedAt: 8,
+            diskBytes: 184,
+          },
+        ]
+      throw new Error(cmd)
+    })
+    const previous = setConnectorCommandInvoker(invoker)
+    try {
+      await enrichWechatInboundMedia(e, { accessToken, apiBase })
+      expect(await getDb().connectorAttachments.get("oa:" + ref)).toMatchObject({
+        cacheKey,
+        sizeBytes: 3,
+        fetchedAt: 7,
+      })
+      if (type === "image") expect(e.segments[0]).toMatchObject({ dataBase64: "/9j/" })
+      else expect(e.segments[0]).toMatchObject({ url: expect.stringContaining(";base64,/9j/") })
+      expect(accessToken).not.toHaveBeenCalled()
+      expect(invoker.mock.calls.map(([command]) => command)).toEqual([
+        "connectors_attachment_read",
+        "connectors_attachment_list",
+      ])
+    } finally {
+      setConnectorCommandInvoker(previous)
+    }
+  }
+)
+
+it("does not download video after the scope changes while resolving its media URL", async () => {
+  await restoreDb()
+  const e = event("video")
+  const d = deps()
+  d.httpRequest.mockImplementation(async () => {
+    activateAccountDatabase("other-account")
+    return {
+      status: 200,
+      headers: {},
+      body: JSON.stringify({ video_url: "https://cdn.example/v" }),
+    }
+  })
+  try {
+    await enrichWechatInboundMedia(e, d)
+    expect(d.fetchAttachment).not.toHaveBeenCalled()
+    expect(e.segments[0]).toMatchObject({ url: "wxmedia://media1" })
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+})
+
+it.each(["voice", "video"])("uses the indexed cache for %s in production", async (type) => {
+  await restoreDb()
   let reads = 0
   const mockInvoke = invoke as jest.Mock
   mockInvoke.mockImplementation(async (cmd: string) => {
     if (cmd === "connectors_attachment_read") return ++reads === 1 ? null : "/9j/"
-    if (cmd === "connectors_attachment_fetch") return { sizeBytes: 3 }
+    if (cmd === "connectors_attachment_fetch")
+      return {
+        cacheKey: "a".repeat(64),
+        remoteRef: "wechat-oa:media:media1",
+        sizeBytes: 3,
+        createdAt: 10,
+        lastAccessedAt: 11,
+        cached: false,
+      }
+    if (cmd === "connectors_attachment_enforce_budget")
+      return { deleted: [], failed: [], freedBytes: 0 }
     if (cmd === "connectors_http_request")
       return {
         status: 200,
@@ -166,13 +252,19 @@ it("uses the production attachment command defaults", async () => {
         body: JSON.stringify({ video_url: "https://cdn.example/v" }),
       }
   })
-  const e = event("video")
+  const e = event(type)
   await enrichWechatInboundMedia(e, {
     enabled: true,
     accessToken: async () => "token",
     apiBase: "https://api.weixin.qq.com",
   })
-  expect(e.segments[0]).toMatchObject({ url: "data:video/mp4;base64,/9j/" })
+  expect(e.segments[0]).toMatchObject({
+    url: type === "video" ? "data:video/mp4;base64,/9j/" : "data:audio/amr;base64,/9j/",
+  })
+  expect(await getDb().connectorAttachments.get("oa:wechat-oa:media:media1")).toMatchObject({
+    sizeBytes: 3,
+    cacheKey: "a".repeat(64),
+  })
   mockInvoke.mockReset()
 })
 

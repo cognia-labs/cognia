@@ -11,6 +11,7 @@ jest.mock("@/lib/auth-providers/feishu/oauth-handler", () => ({
 jest.mock("./health", () => ({ pingLark: jest.fn(async () => true) }))
 jest.mock("./avatar", () => ({ resolveLarkAvatar: jest.fn(async () => ({ url: "https://a" })) }))
 jest.mock("./command-cards", () => ({
+  ...jest.requireActual<typeof import("./command-cards")>("./command-cards"),
   buildLarkCommandReply: jest.fn(() => ({
     type: "card",
     card: { kind: "lark", payload: "reply" },
@@ -130,6 +131,15 @@ describe("larkContribution", () => {
     expect(larkContribution.platform).toBe("lark")
     expect(larkContribution.resumesMultipart).toBe(true)
     expect(larkContribution.capabilities).toBe(LARK_CAPS)
+  })
+
+  it("T121 registers no controls after the command owner changes during lazy loading", async () => {
+    const assertCurrent = () => {
+      throw new Error("command owner changed")
+    }
+    await expect(
+      larkContribution.commands!.renderTasks!([], 8, "lark:adapter:room", { assertCurrent })
+    ).rejects.toThrow("command owner changed")
   })
 
   it("imports only light constants eagerly", () => {

@@ -116,6 +116,34 @@ describe("createActionDrain", () => {
     expect(drain.started).toEqual(["a0", "c0", "a1", "a2"])
   })
 
+  it("reconsiders a detached job before another account's backlog can advance", async () => {
+    const drain = harness({ total: 2, perAccount: 1, page: 3 })
+    drain.add("a", 1)
+    drain.add("b", 2)
+    let detached = true
+    const accountsOf = drain.ports.accountsOf
+    drain.ports.accountsOf = async (ids) =>
+      (await accountsOf(ids)).filter((job) => !detached || job.accountId !== "a")
+
+    const first = drain.drain()
+    await drain.settle()
+    expect(drain.started).toEqual(["b0"])
+    expect(drain.pages).toEqual([3])
+
+    detached = false
+    const second = drain.drain()
+    await drain.settle()
+    expect(drain.started).toEqual(["b0", "a0"])
+    expect(drain.pages).toEqual([3, 1])
+    const third = drain.drain()
+    await drain.settle()
+    expect(drain.running.size).toBe(2)
+    await drain.finishAll()
+    expect(drain.started).toEqual(["b0", "a0", "b1"])
+    expect(drain.pages).toEqual([3, 1])
+    for (const pass of [first, second, third]) expect(await pass).toEqual(drain.started)
+  })
+
   it("does not start a job twice while a long one is still running", async () => {
     const drain = harness()
     drain.add("a", 1)

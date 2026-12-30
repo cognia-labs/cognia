@@ -9,11 +9,12 @@
  * (the IM channel: `lib/connectors/notifications/im-deliver.ts`).
  */
 
+import type { ScheduledDeliveryAttempt } from "@/lib/db/scheduled-delivery"
 import type { NotificationRecord } from "@/types/notifications"
 import type { ConversationNotificationOutcome } from "@/types/modules/ports/conversation-channel"
 import { conversationChannelFor } from "@/lib/chat/conversation-channel"
 import { currentRunBinding, listExecutionRunBindings } from "@/lib/db/execution-runs"
-import { getDb } from "@/lib/db/schema"
+import { activeDatabaseSignal, getDb } from "@/lib/db/schema"
 
 export interface ImDeliverDeps {
   /** Session lookup by id, for the `session`/`groupKey` resolution step. */
@@ -52,7 +53,8 @@ async function resolveConversationKey(
   deps: {
     getSession: NonNullable<ImDeliverDeps["getSession"]>
     listRunBindings: typeof listExecutionRunBindings
-  }
+  },
+  signal: AbortSignal
 ): Promise<string | undefined> {
   const ref = rec.sourceRef
   if (ref?.kind === "conversation") return ref.id
@@ -63,6 +65,7 @@ async function resolveConversationKey(
   const sessionId = ref?.kind === "session" ? ref.id : rec.groupKey
   if (sessionId) {
     const session = await deps.getSession(sessionId).catch(() => undefined)
+    signal.throwIfAborted()
     const key = session?.platformBinding?.conversationKey
     if (key) return key
   }
@@ -103,17 +106,30 @@ export type ImDeliverOutcome =
  */
 export async function deliverRecordToIM(
   rec: NotificationRecord,
-  deps: ImDeliverDeps = {}
+  deps: ImDeliverDeps = {},
+  schedulerDelivery?: ScheduledDeliveryAttempt
 ): Promise<ImDeliverOutcome> {
   const getSession = deps.getSession ?? defaultGetSession
   const listRunBindings = deps.listRunBindings ?? listExecutionRunBindings
   const channelFor = deps.channelFor ?? conversationChannelFor
+  const signal = activeDatabaseSignal()
   try {
-    const conversationKey = await resolveConversationKey(rec, { getSession, listRunBindings })
+    const conversationKey = await resolveConversationKey(
+      rec,
+      { getSession, listRunBindings },
+      signal
+    )
+    signal.throwIfAborted()
     if (!conversationKey) return { status: "skipped", reason: "no-conversation" }
     const channel = await channelFor({ conversationKey })
+    signal.throwIfAborted()
     if (!channel) return { status: "skipped", reason: "no-channel", conversationKey }
-    return await channel.deliverNotification({ record: rec, conversationKey })
+    return await channel.deliverNotification({
+      record: rec,
+      conversationKey,
+      signal,
+      schedulerDelivery,
+    })
   } catch (error) {
     // Fail-closed: a delivery error must never propagate into notify()'s
     // persist / other channels.
@@ -126,8 +142,7 @@ export async function deliverRecordToIM(
  * became of the push: `notify()` stamps `"im"` into `deliveredVia` only for one
  * that reached the outbound queue, and hands the rest to its receipt.
  */
-export function createImDeliver(
-  deps: ImDeliverDeps = {}
-): (rec: NotificationRecord) => Promise<ImDeliverOutcome> {
-  return (rec) => deliverRecordToIM(rec, deps)
+export function createImDeliver(deps: ImDeliverDeps = {}) {
+  return (rec: NotificationRecord, schedulerDelivery?: ScheduledDeliveryAttempt) =>
+    deliverRecordToIM(rec, deps, schedulerDelivery)
 }

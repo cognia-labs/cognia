@@ -1,3 +1,5 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { enrichQQInboundMedia, isQQMediaUrl } from "./inbound-media"
 import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
@@ -182,18 +184,34 @@ describe("enrichQQInboundMedia", () => {
     expect(fetchAttachment).toHaveBeenCalledTimes(2)
   })
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
   it("enriches QQ inbound media when a headless host installs a custom command invoker (QQ-A09)", async () => {
+    await restoreDb()
     let calls = 0
     const invoker = jest.fn(async (name: string): Promise<unknown> => {
       calls += 1
       if (name === "connectors_attachment_read") return calls === 1 ? null : "QUJD"
-      if (name === "connectors_attachment_fetch") return { sizeBytes: 3 }
+      if (name === "connectors_attachment_fetch")
+        return {
+          cacheKey: "b".repeat(64),
+          sizeBytes: 3,
+          remoteRef: "qq:gchat.qpic.cn/qmeetpic/0/1-2-3/0",
+          createdAt: 1,
+          lastAccessedAt: 2,
+          cached: false,
+        }
+      if (name === "connectors_attachment_enforce_budget")
+        return { deleted: [], failed: [], freedBytes: 0 }
       return null
     })
     const previous = setConnectorCommandInvoker(invoker as never)
     try {
       const e = event([image()])
       await enrichQQInboundMedia(e)
+      expect(
+        await getDb().connectorAttachments.get("qq-1:qq:gchat.qpic.cn/qmeetpic/0/1-2-3/0")
+      ).toMatchObject({ cacheKey: "b".repeat(64), sizeBytes: 3 })
       expect((e.segments[0] as { dataBase64?: string }).dataBase64).toBe("QUJD")
       expect(invoker).toHaveBeenCalledWith(
         "connectors_attachment_fetch",

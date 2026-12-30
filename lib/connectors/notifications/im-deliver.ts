@@ -32,7 +32,10 @@
  */
 
 import type { NotificationRecord } from "@/types/notifications"
-import type { ConversationNotificationOutcome } from "@/types/modules/ports/conversation-channel"
+import type {
+  ConversationChannel,
+  ConversationNotificationOutcome,
+} from "@/types/modules/ports/conversation-channel"
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { buildNotificationCardSurface } from "@/lib/notifications/im-card"
 import { hasNoLeakingPii } from "@cognia/redact"
@@ -105,10 +108,10 @@ function gatedText(rec: NotificationRecord): string | null {
  * failed IM push can't break the notification persist or the other channels.
  */
 export async function deliverNotificationToConversation(
-  input: { record: NotificationRecord; conversationKey: string },
+  input: Parameters<ConversationChannel["deliverNotification"]>[0],
   deps: NotificationDeliveryDeps = {}
 ): Promise<ConversationNotificationOutcome> {
-  const { record: rec, conversationKey } = input
+  const { record: rec, conversationKey, signal } = input
   const findSession = deps.findSession ?? findSessionByConversationKey
   const readOverride = deps.readOverride ?? readForResolution
   const enqueue = deps.enqueue ?? enqueueAuthorized
@@ -116,7 +119,9 @@ export async function deliverNotificationToConversation(
   const isPiiSafe = deps.isPiiSafe ?? hasNoLeakingPii
 
   try {
+    signal?.throwIfAborted()
     const session = await findSession(conversationKey)
+    signal?.throwIfAborted()
     const binding = session?.platformBinding
     if (!binding) {
       // No bound session → we can't reliably target the platform; skip
@@ -136,6 +141,7 @@ export async function deliverNotificationToConversation(
     }
 
     const override = await readOverride(conversationKey).catch(() => undefined)
+    signal?.throwIfAborted()
     if (override?.proactivePush !== true) {
       await audit({
         adapterId: binding.adapterId,
@@ -172,41 +178,50 @@ export async function deliverNotificationToConversation(
         ? buildA2UISegment(`notification:${rec.id}`, buildNotificationCardSurface({ record: rec }))
         : { type: "text" as const, text: text || rec.title }
 
-    const delivered = await enqueue({
-      personalContext: rec.personalContext,
-      adapterId: binding.adapterId,
-      conversationKey,
-      request: {
-        conversationRef: binding.conversationRef,
-        deliveryTarget: binding.deliveryTarget,
-        segments: [segment],
-        // Idempotency keyed on `(id, count)` → retries of one notification
-        // occurrence dedupe, while coalesced recurring task occurrences
-        // (`count >= 2`) still deliver their new result.
-        metadata: {
-          idempotencyKey: rec.count > 1 ? `notify:${rec.id}:${rec.count}` : `notify:${rec.id}`,
+    const delivered = await enqueue(
+      {
+        personalContext: rec.personalContext,
+        adapterId: binding.adapterId,
+        conversationKey,
+        request: {
+          conversationRef: binding.conversationRef,
+          deliveryTarget: binding.deliveryTarget,
+          segments: [segment],
+          // Idempotency keyed on `(id, count)` → retries of one notification
+          // occurrence dedupe, while coalesced recurring task occurrences
+          // (`count >= 2`) still deliver their new result.
+          metadata: {
+            idempotencyKey: rec.count > 1 ? `notify:${rec.id}:${rec.count}` : `notify:${rec.id}`,
+          },
+        },
+        source: "ai-run",
+        proactivePushKey: conversationKey,
+        // The conversation is the one the record's session is bound to, so it is
+        // that session's origin thread; a fence on it still holds (ADR-0239).
+        authorization: {
+          kind: "unattended",
+          ownerRef: `notification:${rec.id}`,
+          ...(session?.id ? { sessionId: session.id } : {}),
         },
       },
-      source: "ai-run",
-      proactivePushKey: conversationKey,
-      // The conversation is the one the record's session is bound to, so it is
-      // that session's origin thread; a fence on it still holds (ADR-0239).
-      authorization: {
-        kind: "unattended",
-        ownerRef: `notification:${rec.id}`,
-        ...(session?.id ? { sessionId: session.id } : {}),
-      },
-    })
+      { signal, schedulerDelivery: input.schedulerDelivery }
+    )
     if (delivered.kind === "drafted") {
       return { status: "skipped", reason: "held-as-draft", conversationKey }
     }
-    await audit({
-      adapterId: binding.adapterId,
-      kind: "notify.im_pushed",
-      at: Date.now(),
-      conversationKey,
-      fields: { notificationId: rec.id, level: rec.level },
-    })
+    if (!signal?.aborted) {
+      try {
+        await audit({
+          adapterId: binding.adapterId,
+          kind: "notify.im_pushed",
+          at: Date.now(),
+          conversationKey,
+          fields: { notificationId: rec.id, level: rec.level },
+        })
+      } catch {
+        console.warn("notify.im_pushed audit failed after enqueue")
+      }
+    }
     return { status: "pushed", conversationKey, jobId: delivered.job.id }
   } catch (error) {
     // Fail-closed: a delivery error must never propagate into notify()'s

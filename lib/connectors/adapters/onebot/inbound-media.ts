@@ -42,7 +42,8 @@ import {
 } from "@/lib/connectors/adapters/_shared/inbound-media"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { OneBotTransport } from "./transport"
-import { connectorsAttachmentRead } from "@/lib/connectors/tauri/commands"
+import { readIndexedAttachment } from "@/lib/connectors/attachment-fetcher"
+import { captureDatabaseScope } from "@/lib/db/schema"
 
 export interface EnrichOneBotMediaDeps extends InboundMediaDeps {
   /**
@@ -116,10 +117,12 @@ export async function enrichOneBotInboundMedia(
   event: NormalizedInboundEvent,
   deps: EnrichOneBotMediaDeps = {}
 ): Promise<void> {
+  const scope = captureDatabaseScope()
+  const { transport } = deps
   const inline = new Map<string, string>()
   const headers = new Map<string, Record<string, string>>()
   if (
-    deps.transport &&
+    transport &&
     event.segments.some(
       (segment) =>
         segment.type === "image" ||
@@ -134,6 +137,7 @@ export async function enrichOneBotInboundMedia(
     } catch {
       /* keep unresolved refs */
     }
+    if (!scope.isActive()) return
     if (supported) {
       for (const segment of event.segments) {
         if (!(
@@ -146,23 +150,21 @@ export async function enrichOneBotInboundMedia(
         const fileId = segment.url
         if (!fileId) continue
         try {
-          let result = await deps.transport.send({
-            action: "get_file",
-            ...(event.conversationRef.self
-              ? { self: event.conversationRef.self as { platform: string; user_id: string } }
-              : {}),
-            params: { file_id: fileId, type: "data" },
-            echo: `file:${crypto.randomUUID()}`,
-          })
-          if (result.retcode === 10004)
-            result = await deps.transport.send({
+          const getFile = (type: "data" | "url") =>
+            transport.send({
               action: "get_file",
               ...(event.conversationRef.self
                 ? { self: event.conversationRef.self as { platform: string; user_id: string } }
                 : {}),
-              params: { file_id: fileId, type: "url" },
+              params: { file_id: fileId, type },
               echo: `file:${crypto.randomUUID()}`,
             })
+          let result = await getFile("data")
+          if (!scope.isActive()) return
+          if (result.retcode === 10004) {
+            result = await getFile("url")
+            if (!scope.isActive()) return
+          }
           if (
             result.status !== "ok" ||
             result.retcode !== 0 ||
@@ -189,6 +191,7 @@ export async function enrichOneBotInboundMedia(
                 "SHA-256",
                 Uint8Array.from(decoded, (character) => character.charCodeAt(0))
               )
+              if (!scope.isActive()) return
               const hex = Array.from(new Uint8Array(digest), (byte) =>
                 byte.toString(16).padStart(2, "0")
               ).join("")
@@ -210,6 +213,7 @@ export async function enrichOneBotInboundMedia(
               headers.set(segment.url, data.headers)
           }
         } catch {
+          if (!scope.isActive()) return
           /* A failed file must not discard the message or other files. */
         }
       }
@@ -242,9 +246,10 @@ export async function enrichOneBotInboundMedia(
       ...deps,
       readAttachment: async (adapterId, ref, maxBytes) =>
         inline.get(ref.replace(/^onebot-file:/, "")) ??
-        (deps.readAttachment ?? connectorsAttachmentRead)(adapterId, ref, maxBytes),
+        (deps.readAttachment ?? readIndexedAttachment)(adapterId, ref, maxBytes),
     }
   )
+  if (!scope.isActive()) return
   for (const segment of event.segments) {
     if (segment.type === "file" && inline.has(segment.url))
       segment.dataBase64 = inline.get(segment.url)

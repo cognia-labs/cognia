@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getCredentialsGeneration } from "@/lib/connectors/credentials-events"
+import { sha256String } from "@/lib/utils/hash"
 import { fetchAttachment } from "@/lib/connectors/attachment-fetcher"
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import {
@@ -216,11 +217,9 @@ function discordUrl(
 async function resolveSource(
   target: PlatformAvatarTarget,
   database: ReturnType<typeof getDb>,
-  adapter: AdapterInstanceRow
+  adapter: AdapterInstanceRow,
+  active: () => boolean
 ): Promise<AvatarSource | undefined> {
-  const active = () =>
-    getDb() === database &&
-    getCredentialsGeneration(target.adapterId) === target.credentialGeneration
   const request = async (
     url: string,
     headers?: Record<string, string>,
@@ -265,12 +264,13 @@ async function resolveSource(
     if (kind !== "user") return undefined
     const ref = target.remoteIdType === "staff_id" ? undefined : await conversationRef()
     if (target.remoteIdType !== "staff_id" && id(ref?.userId) !== remoteId) return undefined
-    const [appKey, appSecret] = await Promise.all([
+    if (!active()) return undefined
+    const [appKey, appSecret, { getDingTalkAccessToken }] = await Promise.all([
       connectorsKeyringGet(adapterId, "appKey"),
       connectorsKeyringGet(adapterId, "appSecret"),
+      import("@/lib/connectors/adapters/dingtalk/auth"),
     ])
     if (!appKey || !appSecret || !active()) return undefined
-    const { getDingTalkAccessToken } = await import("@/lib/connectors/adapters/dingtalk/auth")
     const token = await getDingTalkAccessToken(appKey, appSecret)
     const result = await request(
       `https://oapi.dingtalk.com/topapi/v2/user/get?access_token=${encode(token)}`,
@@ -283,13 +283,14 @@ async function resolveSource(
   }
   if (platform === "qq-official") {
     const qqApi = async () => {
-      const [appId, clientSecret] = await Promise.all([
-        connectorsKeyringGet(adapterId, "appId"),
-        connectorsKeyringGet(adapterId, "clientSecret"),
-      ])
+      if (!active()) return undefined
+      const [appId, clientSecret, { getQQAccessToken, qqAuthHeaders, QQ_API_BASE }] =
+        await Promise.all([
+          connectorsKeyringGet(adapterId, "appId"),
+          connectorsKeyringGet(adapterId, "clientSecret"),
+          import("@/lib/connectors/adapters/qq-official/auth"),
+        ])
       if (!appId || !clientSecret || !active()) return undefined
-      const { getQQAccessToken, qqAuthHeaders, QQ_API_BASE } =
-        await import("@/lib/connectors/adapters/qq-official/auth")
       return {
         base: QQ_API_BASE,
         headers: qqAuthHeaders(await getQQAccessToken(appId, clientSecret)),
@@ -448,19 +449,15 @@ export async function resolvePlatformAvatar(
   if (inline) return inline
   const database = getDb()
   const credentialGeneration = getCredentialsGeneration(target.adapterId)
+  const active = () =>
+    getDb() === database && getCredentialsGeneration(target.adapterId) === credentialGeneration
   if (
     target.credentialGeneration !== undefined &&
     target.credentialGeneration !== credentialGeneration
   )
     return undefined
   const adapter = await getAdapterInstance(target.adapterId)
-  if (
-    !adapter ||
-    adapter.type !== target.platform ||
-    getDb() !== database ||
-    getCredentialsGeneration(target.adapterId) !== credentialGeneration
-  )
-    return undefined
+  if (!adapter || adapter.type !== target.platform || !active()) return undefined
   const configKey = avatarConfigKey(adapter)
   if (target.configKey !== undefined && target.configKey !== configKey) return undefined
   const key = JSON.stringify([target, configKey, credentialGeneration])
@@ -476,25 +473,18 @@ export async function resolvePlatformAvatar(
   const request = (async () => {
     let url: string | undefined
     try {
-      const source = await resolveSource({ ...target, credentialGeneration }, database, adapter)
-      if (
-        source &&
-        getDb() === database &&
-        getCredentialsGeneration(target.adapterId) === credentialGeneration
-      ) {
-        const generationHash = await crypto.subtle
-          .digest(
-            "SHA-256",
-            new TextEncoder().encode(JSON.stringify([configKey, credentialGeneration]))
-          )
-          .then((value) =>
-            Array.from(new Uint8Array(value), (b) => b.toString(16).padStart(2, "0")).join("")
-          )
-        const revision = await crypto.subtle
-          .digest("SHA-256", new TextEncoder().encode(source.revision ?? source.url))
-          .then((value) =>
-            Array.from(new Uint8Array(value), (b) => b.toString(16).padStart(2, "0")).join("")
-          )
+      const source = await resolveSource(
+        { ...target, credentialGeneration },
+        database,
+        adapter,
+        active
+      )
+      if (source && active()) {
+        const [generationHash, revision] = await Promise.all([
+          sha256String(JSON.stringify([configKey, credentialGeneration])),
+          sha256String(source.revision ?? source.url),
+        ])
+        if (!active()) return undefined
         const remoteRef = `avatar:v2:${database.name}:${target.platform}:${target.kind}:${target.remoteId}:${generationHash}:${revision}`
         const result = await fetchAttachment({
           adapterId: target.adapterId,
@@ -503,7 +493,7 @@ export async function resolvePlatformAvatar(
           headers: source.headers,
           ttlMs: AVATAR_TTL_MS,
         })
-        if (result.ref.sizeBytes <= MAX_AVATAR_BYTES && getDb() === database) {
+        if (result.ref.sizeBytes <= MAX_AVATAR_BYTES && active()) {
           const bytes = await connectorsAttachmentRead(
             target.adapterId,
             remoteRef,
@@ -517,10 +507,10 @@ export async function resolvePlatformAvatar(
     } catch {
       /* A missing portrait never blocks messages or replaces their identity. */
     }
-    if (getDb() !== database || getCredentialsGeneration(target.adapterId) !== credentialGeneration)
-      return undefined
+    if (!active()) return undefined
     const currentAdapter = await getAdapterInstance(target.adapterId)
-    if (!currentAdapter || avatarConfigKey(currentAdapter) !== configKey) return undefined
+    if (!active() || !currentAdapter || avatarConfigKey(currentAdapter) !== configKey)
+      return undefined
     if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!)
     cache.set(key, { url, expiresAt: Date.now() + (url ? AVATAR_TTL_MS : AVATAR_RETRY_MS) })
     return url

@@ -1,3 +1,4 @@
+import { listInboundOriginalRefs } from "@/lib/connectors/inbound-original-refs"
 import { enrichLarkInboundMedia } from "./inbound-media"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
@@ -36,7 +37,7 @@ function baseDeps() {
   const cached = new Set<string>()
   const fetchAttachment = jest.fn(async (adapterId: string, remoteRef: string) => {
     cached.add(remoteRef)
-    return { localUrl: `/cache/${remoteRef}`, remoteRef }
+    return { cacheKey: "a".repeat(64), remoteRef, sizeBytes: 3 }
   })
   const readAttachment = jest.fn(async (adapterId: string, remoteRef: string) =>
     cached.has(remoteRef) ? "QUJD" : null
@@ -47,6 +48,27 @@ function baseDeps() {
     readAttachment: readAttachment as never,
     enabled: true,
   }
+}
+
+function expectOriginalOnly(
+  event: NormalizedInboundEvent,
+  seg: Extract<MessageSegment, { type: "file" }>,
+  deps: ReturnType<typeof baseDeps>
+) {
+  expect(deps.fetchAttachment).toHaveBeenCalledTimes(1)
+  expect(deps.readAttachment).not.toHaveBeenCalled()
+  expect(listInboundOriginalRefs(event)).toEqual([
+    {
+      segmentKey: `file:0:${seg.url}`,
+      adapterId: event.adapterId,
+      remoteRef: `lark:${event.messageId}:${seg.url}`,
+      cacheKey: "a".repeat(64),
+      name: seg.name,
+      mimeType: seg.mimeType,
+      sizeBytes: 3,
+    },
+  ])
+  expect(seg).not.toHaveProperty("dataBase64")
 }
 
 describe("enrichLarkInboundMedia — images", () => {
@@ -139,7 +161,7 @@ describe("enrichLarkInboundMedia — files", () => {
     expect(file.ocrText).toBe("extracted document text")
   })
 
-  it("does not download a file whose text can never be read back", async () => {
+  it("caches an archive for workspace staging without reading it inline", async () => {
     const seg = {
       type: "file" as const,
       url: "file_key_z",
@@ -153,9 +175,7 @@ describe("enrichLarkInboundMedia — files", () => {
 
     await enrichLarkInboundMedia(event, { ...deps, extractDocText })
 
-    // Nothing surfaces an inbound cached blob, so downloading an archive
-    // would fill the encrypted cache with bytes nothing can open again.
-    expect(deps.fetchAttachment).not.toHaveBeenCalled()
+    expectOriginalOnly(event, seg, deps)
     expect(extractDocText).not.toHaveBeenCalled()
     const file = event.segments[0] as Extract<MessageSegment, { type: "file" }>
     expect(file.ocrText).toBeUndefined()
@@ -297,7 +317,7 @@ describe("enrichLarkInboundMedia — guards & best-effort", () => {
     const deps = baseDeps()
     const extractDocText = jest.fn(async () => "x")
     await enrichLarkInboundMedia(event, { ...deps, extractDocText })
-    expect(deps.fetchAttachment).not.toHaveBeenCalled()
+    expectOriginalOnly(event, seg, deps)
     expect(extractDocText).not.toHaveBeenCalled()
   })
 

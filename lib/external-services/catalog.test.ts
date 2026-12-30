@@ -52,6 +52,23 @@ function capability(
 beforeEach(() => __resetExternalServiceCatalogForTesting())
 
 describe("external service capability catalog", () => {
+  it("replaces a single provider snapshot atomically, including an empty result", () => {
+    registerExternalServices("plugin-a", [service])
+    const other = capability("web", "browser")
+    const old = capability("semantic", "old")
+    registerExternalCapabilities("plugin-a", "design", "web", [other])
+    registerExternalCapabilities("plugin-a", "design", "semantic", [old])
+    const next = capability("semantic", "current")
+    expect(() =>
+      registerExternalCapabilities("plugin-a", "design", "semantic", [next, other], "replace")
+    ).toThrow()
+    expect(listExternalCapabilities()).toEqual([other, old])
+    registerExternalCapabilities("plugin-a", "design", "semantic", [next], "replace")
+    expect(listExternalCapabilities()).toEqual([other, next])
+    registerExternalCapabilities("plugin-a", "design", "semantic", [], "replace")
+    expect(listExternalCapabilities()).toEqual([other])
+  })
+
   it("registers provider capabilities and removes them with plugin lifecycle", () => {
     registerExternalServices("plugin-a", [service])
     registerExternalCapabilities("plugin-a", "design", "semantic", [

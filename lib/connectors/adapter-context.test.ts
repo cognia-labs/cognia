@@ -6,6 +6,8 @@
  * `AdapterContext` interface adapters implement against.
  */
 
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { invoke } from "@tauri-apps/api/core"
 import { buildAdapterContext } from "./adapter-context"
 import type { ConnectorBus } from "./bus"
@@ -176,7 +178,28 @@ describe("buildAdapterContext", () => {
     })
   })
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
+  it("does not reuse an adapter context in a newly activated database", async () => {
+    await restoreDb()
+    const ctx = buildAdapterContext({
+      adapterId: "lark-7",
+      signal: new AbortController().signal,
+      bus: makeBus(),
+    })
+    activateAccountDatabase("other-account")
+    try {
+      await expect(ctx.tauri.fetchAttachment("lark-7", "ref")).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(mockInvoke).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("fetchAttachment returns a cache handle, never a path to plaintext", async () => {
+    await restoreDb()
     const cacheKey = "a".repeat(64)
     mockInvoke.mockResolvedValueOnce({
       cacheKey,
@@ -192,7 +215,12 @@ describe("buildAdapterContext", () => {
       signal: new AbortController().signal,
       bus,
     })
+    mockInvoke.mockResolvedValueOnce({ deleted: [], failed: [], freedBytes: 0 })
     const ref = await ctx.tauri.fetchAttachment("lark-7", "rr-1")
+    expect(await getDb().connectorAttachments.get("lark-7:rr-1")).toMatchObject({
+      cacheKey,
+      sizeBytes: 128,
+    })
     // The cache holds ciphertext only — an adapter that treated `localUrl` as
     // a readable file would be reading a file that no longer exists.
     expect(ref).toEqual({
@@ -201,6 +229,7 @@ describe("buildAdapterContext", () => {
       cacheKey,
     })
     expect(mockInvoke).toHaveBeenCalledWith("connectors_attachment_fetch", {
+      cacheScope: expect.any(String),
       adapterId: "lark-7",
       remoteRef: "rr-1",
       sourceUrl: "rr-1",

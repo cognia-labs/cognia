@@ -40,6 +40,7 @@ import {
   notifyOutboundEnqueued,
   sendUnsentWhileOff,
 } from "@/lib/db/outbound-jobs"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { offPeriodUndecided, remindOffPeriodUndecided } from "@/lib/connectors/off-period"
 import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -327,6 +328,7 @@ export function installConnectorRuntime(
     opts.onBootstrapped?.({ ok: true })
     return async () => undefined
   }
+  const scope = captureDatabaseScope()
   const log = opts.log ?? consoleLog
   // A placeholder for an instance that moved to a paired host (ADR-0224) is
   // never built here, whichever host this is; the caller's filter narrows
@@ -937,7 +939,7 @@ export function installConnectorRuntime(
     // tick and defeat the headless dirty-table snapshot budget.
     if (!cancelled) {
       try {
-        await installConnectorHousekeepingSchedule()
+        await installConnectorHousekeepingSchedule(() => !cancelled && scope.isActive())
       } catch (error) {
         log(
           "warn",

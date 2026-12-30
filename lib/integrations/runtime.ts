@@ -10,6 +10,10 @@ import { publishGithubCredentialClaims } from "@/lib/credentials/github-credenti
 import { provideGithubBackupAccounts } from "@/lib/data/destinations/config"
 import { onIntegrationAccountsReprojected, pruneIntegrationRetention } from "@/lib/db/integrations"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
+import {
+  isPluginRuntimeStarting,
+  subscribePluginRuntimeReady,
+} from "@/lib/plugin/lifecycle/runtime-state"
 import { drainIntegrationActionJobs } from "./action-runner"
 import { installIntegrationIngressRuntime } from "./ingress-client"
 import { onIntegrationPluginReady, upgradeGithubAccounts } from "./github-account-upgrade"
@@ -101,7 +105,12 @@ export async function startIntegrationRuntime(): Promise<() => void> {
   // Here as well as at start-up: the auth providers a removal needs exist now.
   every(TEARDOWN_INTERVAL_MS, "access-teardown", sweepAccessTeardowns)
   every(RETENTION_INTERVAL_MS, "retention-prune", pruneIntegrationRetention)
-  every(ACTION_DRAIN_INTERVAL_MS, "action-drain", drainIntegrationActionJobs)
+  disposers.unshift(
+    subscribePluginRuntimeReady(() => void run("action-drain", drainIntegrationActionJobs))
+  )
+  every(ACTION_DRAIN_INTERVAL_MS, "action-drain", async () => {
+    if (!isPluginRuntimeStarting()) await drainIntegrationActionJobs()
+  })
   every(
     GITHUB_RECONCILIATION_INTERVAL_MS,
     "github-delivery-reconciliation",

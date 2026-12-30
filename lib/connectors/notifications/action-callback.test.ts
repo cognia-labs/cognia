@@ -174,3 +174,24 @@ it("invokes onFailed with cardKind when a structured notification command return
     })
   )
 })
+
+it.each([undefined, "earlier", "current"])(
+  "T104 a coalesced scheduler card can only use its bound action revision (%s)",
+  async (actionRevision) => {
+    mockGetNotification.mockResolvedValue({
+      id: "row",
+      meta: { cardKind: "scheduler_event" },
+      actions: [
+        {
+          id: "run_now",
+          label: "Run",
+          command: "scheduler.run-now",
+          args: { taskId: "task", actionRevision: "current" },
+        },
+      ],
+    })
+    const applied = await press({ notificationId: "row", actionId: "run_now", actionRevision })
+    expect(applied).toBe(actionRevision === "current")
+    expect(mockDispatch).toHaveBeenCalledTimes(applied ? 1 : 0)
+  }
+)

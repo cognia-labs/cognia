@@ -24,6 +24,7 @@ import type { NotificationAction, NotificationRecord } from "@/types/notificatio
 export interface NotificationActionPayload {
   notificationId: string
   actionId: string
+  actionRevision?: string
 }
 
 export interface NotificationCardLabels {
@@ -92,7 +93,13 @@ export function buildNotificationCardSurface(input: NotificationCardInput): A2UI
       action: action.id,
       ...(buttonVariant(action) ? { variant: buttonVariant(action) } : {}),
       bindingKind: "notification_action",
-      bindingPayload: { notificationId: record.id, actionId: action.id },
+      bindingPayload: {
+        notificationId: record.id,
+        actionId: action.id,
+        ...(cardKind === "scheduler_event" && typeof action.args?.actionRevision === "string"
+          ? { actionRevision: action.args.actionRevision }
+          : {}),
+      } satisfies NotificationActionPayload,
       ...(operatorScoped ? { bindingActorScope: { mode: "operators" } } : {}),
     }
     actionIds.push(id)

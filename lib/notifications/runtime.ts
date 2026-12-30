@@ -20,6 +20,7 @@ import {
   type NotifyDeps,
   type NotifyHostOptions,
   type NotifyReceipt,
+  type OsPermission,
 } from "./notify"
 import { createImDeliver } from "./im-deliver"
 import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
@@ -47,7 +48,7 @@ import { callHostAdmin } from "@/lib/tauri/host-admin-target"
 // own settings while the app is in the background, and a cache that survived
 // that round trip kept scheduling after a revoke and kept refusing after a
 // grant until the next launch.
-let permCache: Promise<boolean> | null = null
+let permCache: Promise<OsPermission> | null = null
 let permissionCacheInvalidationInstalled = false
 function installPermissionCacheInvalidation(): void {
   if (permissionCacheInvalidationInstalled) return
@@ -63,22 +64,30 @@ function installPermissionCacheInvalidation(): void {
   if (typeof window !== "undefined") window.addEventListener("focus", refreshOsPermission)
 }
 
-async function checkHostNotificationPermission(): Promise<boolean> {
+async function checkHostNotificationPermission(): Promise<OsPermission> {
   const platform = detectPlatform()
   if (platform === "mobile") {
     const outcome = await checkPermission()
-    return outcome.kind === "ok" && outcome.value === "granted"
+    if (outcome.kind === "unsupported") return "unsupported"
+    if (outcome.kind === "error" || outcome.value === "prompt") return "default"
+    return outcome.value
   }
-  if (platform === "tauri") {
-    return (await checkNotificationPermission()) === "granted"
-  }
-  return false
+  return platform === "tauri" ? checkNotificationPermission() : "unsupported"
 }
 
-function osPermitted(): Promise<boolean> {
+async function checkOsPermission(): Promise<OsPermission> {
   installPermissionCacheInvalidation()
-  if (!permCache) permCache = checkHostNotificationPermission()
-  return permCache
+  if (permCache) return permCache
+  const pending = checkHostNotificationPermission()
+  permCache = pending
+  let permission: OsPermission | undefined
+  try {
+    permission = await pending
+    return permission
+  } finally {
+    if (permCache === pending && permission !== "granted" && permission !== "denied")
+      permCache = null
+  }
 }
 export function refreshOsPermission(): void {
   permCache = null
@@ -91,12 +100,10 @@ function allocateLocalNotificationId(): number {
   return nextLocalNotificationId
 }
 
-async function hostNotify(opts: {
-  title: string
-  body?: string
-  href?: string
-  silent?: boolean
-}): Promise<void> {
+async function hostNotify(
+  opts: Parameters<NonNullable<NotifyDeps["osNotify"]>>[0],
+  store: ScopedNotificationStore
+): Promise<void> {
   if (detectPlatform() !== "mobile") {
     await tauriNotify({
       title: opts.title,
@@ -107,15 +114,19 @@ async function hostNotify(opts: {
     return
   }
 
-  const outcome = await schedule([
-    {
-      id: allocateLocalNotificationId(),
-      title: opts.title,
-      body: opts.body ?? "",
-      ...(opts.silent ? { channelId: SILENT_CHANNEL_ID || "cognia-silent", sound: "" } : {}),
-      extra: opts.href ? { route: opts.href } : undefined,
-    },
-  ])
+  const outcome = await schedule(
+    [
+      {
+        id: allocateLocalNotificationId(),
+        title: opts.title,
+        body: opts.body ?? "",
+        ...(opts.silent ? { channelId: SILENT_CHANNEL_ID || "cognia-silent", sound: "" } : {}),
+        extra: opts.href ? { route: opts.href } : undefined,
+      },
+    ],
+    undefined,
+    store.assertCurrent
+  )
   if (outcome.kind !== "ok") {
     throw new Error(
       outcome.kind === "error" ? outcome.message : "local notifications are unavailable"
@@ -123,7 +134,10 @@ async function hostNotify(opts: {
   }
 }
 
-async function pushToCompanions(record: NotificationRecord): Promise<void> {
+async function pushToCompanions(
+  record: NotificationRecord,
+  store: ScopedNotificationStore
+): Promise<void> {
   // Native push resolves the notification id to content outside this Host
   // boundary. Its descriptor cannot be a disclosure hash for those bytes.
   await assertPersonalSink(
@@ -138,6 +152,7 @@ async function pushToCompanions(record: NotificationRecord): Promise<void> {
   // This Host's own paired devices, whichever remote Host is selected for
   // work: the routed transport refuses a host-admin command while one is, and
   // the desktop's notifications then never reached its phones.
+  store.assertCurrent()
   const result = await callHostAdmin<{ sent?: unknown }>("self", "companion_push_notification", {
     notificationId: record.id,
     source: record.source,
@@ -186,12 +201,15 @@ const recentlyPublished = new Set<string>()
  * mapped down to `error` because the wire contract only knows four levels;
  * the client re-derives urgency from its own preferences.
  */
-export async function publishRemoteNotification(record: NotificationRecord): Promise<void> {
+export async function publishRemoteNotification(
+  record: NotificationRecord,
+  store = captureNotificationStore()
+): Promise<void> {
   // A record can resolve to both `toast` and `push` on headless (both map
   // here); publish once per occurrence (`id:count`) so companions do not see
   // one call twice, while coalesced subsequent occurrences (`count = 2, 3, ...`)
   // still reach paired companions.
-  const occurrenceKey = `${record.id}:${record.count ?? 1}`
+  const occurrenceKey = `${store.scope.databaseEpoch}:${record.id}:${record.count ?? 1}`
   if (recentlyPublished.has(occurrenceKey)) return
   const safeId = sanitizePrintableUtf8(record.id, 128)
   const safeTitle = sanitizePrintableUtf8(record.title, 160) || "Notification"
@@ -221,6 +239,7 @@ export async function publishRemoteNotification(record: NotificationRecord): Pro
     payload,
     { sink: "companion-notification", channel: "remote" }
   )
+  store.assertCurrent()
   await transport.call("remote_notification_publish", payload)
   recentlyPublished.add(occurrenceKey)
   if (recentlyPublished.size > 256) {
@@ -240,18 +259,18 @@ export function getNotificationTimeZone(): string {
 }
 
 /** Map a record to a sonner toast lazily so headless hosts never pull UI bundles. */
-async function showToast(rec: NotificationRecord): Promise<void> {
-  playNotificationChime(rec, getNotificationPreferences())
+async function showToast(rec: NotificationRecord, store: ScopedNotificationStore): Promise<void> {
   const { showBrowserToast } = await import("./toast-sink")
+  store.assertCurrent()
+  playNotificationChime(rec, getNotificationPreferences())
   showBrowserToast(rec)
 }
 
 function buildDeps(store: ScopedNotificationStore): NotifyDeps {
   const platform = detectPlatform()
-  // The headless Node backend has no webview: no toast to draw, no OS notification
-  // permission (checkHostNotificationPermission → false), and its "push" is
-  // the events-plane broadcast that connected companions ingest.
+  // Headless toast and push use the same broadcast to connected companions.
   const headless = platform === "headless"
+  const publish = (record: NotificationRecord) => publishRemoteNotification(record, store)
   return {
     now: () => Date.now(),
     loadPrefs: () =>
@@ -267,11 +286,16 @@ function buildDeps(store: ScopedNotificationStore): NotifyDeps {
     // Headless: a task that asked for a toast wants a human to notice; the
     // only human is on a companion device, so the toast becomes the remote
     // broadcast (published once per record even if `push` is also resolved).
-    toast: headless ? publishRemoteNotification : showToast,
-    osNotify: hostNotify,
-    isOsPermitted: osPermitted,
+    toast: headless ? publish : (record) => showToast(record, store),
+    ...(platform === "tauri" || platform === "mobile"
+      ? { osNotify: (opts) => hostNotify(opts, store), checkOsPermission }
+      : {}),
     push:
-      platform === "tauri" ? pushToCompanions : headless ? publishRemoteNotification : undefined,
+      platform === "tauri"
+        ? (record) => pushToCompanions(record, store)
+        : headless
+          ? publish
+          : undefined,
     imDeliver: imDeliverFn,
     // Lazy so the notification runtime keeps no static Dexie import; a failure
     // here only costs the workspace label on the row.
@@ -345,6 +369,6 @@ export async function notifyWithReceipt(
         }
       },
     },
-    { personalContext: withPersonalSinkAttempt(host.personalContext) }
+    { ...host, personalContext: withPersonalSinkAttempt(host.personalContext) }
   )
 }

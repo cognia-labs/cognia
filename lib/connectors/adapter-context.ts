@@ -36,8 +36,9 @@ import type {
   TauriWsRequest,
 } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { fetchAttachment } from "./attachment-fetcher"
 import {
-  connectorsAttachmentFetch,
   connectorsHttpRequest,
   connectorsKeyringDelete,
   connectorsKeyringGet,
@@ -109,24 +110,6 @@ async function openWs(req: TauriWsRequest): Promise<TauriWsHandle> {
   }
 }
 
-async function fetchAttachment(
-  adapterId: string,
-  remoteRef: string
-): Promise<AdapterAttachmentRef> {
-  // The Rust command needs a sourceUrl. Callers that don't have one
-  // (just a remoteRef) get a defensive error rather than a malformed
-  // invocation. The Lark adapter does not use ctx.fetchAttachment — it
-  // resolves media keys via the dedicated upload pipeline.
-  const ref = await connectorsAttachmentFetch(adapterId, remoteRef, remoteRef)
-  // The cache stores ciphertext only, so there is no path to hand back — the
-  // handle identifies the entry and `readAttachment` returns the bytes.
-  return {
-    localUrl: `cognia-attachment:${ref.cacheKey}`,
-    remoteRef: ref.remoteRef,
-    cacheKey: ref.cacheKey,
-  }
-}
-
 function notImplemented(opName: string): () => Promise<never> {
   return () => {
     throw new Error(
@@ -138,6 +121,7 @@ function notImplemented(opName: string): () => Promise<never> {
 
 export function buildAdapterContext(input: BuildAdapterContextInput): AdapterContext {
   const { adapterId, signal, bus, publicUrl, credentialAccounts } = input
+  const scope = captureDatabaseScope()
   return {
     adapterId,
     signal,
@@ -149,7 +133,16 @@ export function buildAdapterContext(input: BuildAdapterContextInput): AdapterCon
       httpRequest: (req: TauriHttpRequest): Promise<TauriHttpResponse> =>
         connectorsHttpRequest(req),
       openWs,
-      fetchAttachment: (id, remoteRef) => fetchAttachment(id, remoteRef),
+      fetchAttachment: async (id, remoteRef): Promise<AdapterAttachmentRef> => {
+        scope.assertActive()
+        const { ref } = await fetchAttachment({ adapterId: id, remoteRef, sourceUrl: remoteRef })
+        scope.assertActive()
+        return {
+          localUrl: `cognia-attachment:${ref.cacheKey}`,
+          remoteRef: ref.remoteRef,
+          cacheKey: ref.cacheKey,
+        }
+      },
       // bindWebhookRoute / unbindWebhookRoute have no typed Tauri wrapper —
       // no adapter in v1 registers a per-adapter HTTP route (Lark webhooks
       // pass through the Rust HTTP proxy via the event channel instead), and

@@ -33,6 +33,7 @@ import {
   type IlinkMediaItem,
 } from "./protocol"
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { connectorsAttachmentRead } from "@/lib/connectors/tauri/commands"
 
 // ── base64 helpers (browser + jsdom safe) ─────────────────────────────────
@@ -229,10 +230,13 @@ export interface FetchIlinkMediaViaTauriInput {
 export async function fetchAndDecryptIlinkMediaViaTauri(
   input: FetchIlinkMediaViaTauriInput
 ): Promise<Uint8Array> {
+  const scope = captureDatabaseScope()
   const { adapterId, url, aesKeyBase64, fetchAttachment } = input
   const readAttachment = input.readAttachment ?? connectorsAttachmentRead
   await fetchAttachment(adapterId, url)
+  scope.assertActive()
   const b64 = await readAttachment(adapterId, url, ILINK_MEDIA_MAX_BYTES)
+  scope.assertActive()
   if (b64 === null) throw new Error("ilink media not readable from the attachment cache")
   const bytes = base64ToBytes(b64)
   if (!aesKeyBase64) return bytes

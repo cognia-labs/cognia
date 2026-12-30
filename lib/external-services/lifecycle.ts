@@ -9,6 +9,7 @@ import { deleteBrowserProfile } from "@/lib/db/browser-profiles"
 import {
   getServiceConnection,
   invalidateCapabilityGrants,
+  managedMcpConnectionId,
   putServiceConnection,
   removePluginExternalServiceState,
   resumePluginServiceConnections,
@@ -102,17 +103,15 @@ function managedServerName(pluginId: string, serviceId: string, providerId: stri
     .slice(0, 80)
 }
 
-function connectionId(pluginId: string, serviceId: string, providerId: string): string {
-  return `plugin:${pluginId}:${serviceId}:${providerId}:account`
-}
-
 /** Install/update managed MCP definitions without connecting to the service. */
 export async function reconcilePluginExternalServiceConnections(
   pluginId: string,
   manifest: PluginManifest,
   deps: ExternalServiceLifecycleDeps = defaultDeps
 ): Promise<number> {
-  const existingServers = await deps.listMcpServersByPlugin(pluginId)
+  const existingServers = manifest.services?.length
+    ? await deps.listMcpServersByPlugin(pluginId)
+    : []
   let reconciled = 0
   for (const service of manifest.services ?? []) {
     for (const provider of service.providers.filter((entry) => entry.kind === "mcp")) {
@@ -170,7 +169,7 @@ export async function reconcilePluginExternalServiceConnections(
         server = (await deps.getMcpServer(server.id)) ?? server
       }
 
-      const id = connectionId(pluginId, service.id, provider.id)
+      const id = managedMcpConnectionId(pluginId, service.id, provider.id)
       const existing = await deps.getServiceConnection(id)
       const now = new Date().toISOString()
       const row: ServiceConnection = {

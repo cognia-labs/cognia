@@ -1,3 +1,11 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { computeCacheKey, reconcileOrphanedAttachments } from "@/lib/connectors/attachment-fetcher"
+import {
+  activeDatabaseName,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import {
   enrichInboundMedia,
   isExtractableDoc,
@@ -742,4 +750,195 @@ describe("enrichInboundMedia — a picture sent as a document", () => {
     expect((e.segments[0] as { extractionError?: string }).extractionError).toContain("5 MB")
     expect((e.segments[1] as { extractionError?: string }).extractionError).toContain("403")
   })
+})
+
+describe("database ownership of inbound media", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(async () => {
+    await restoreDb()
+    __resetInboundMediaOverCapMemo()
+  })
+  afterEach(() => {
+    clearAccountDatabaseSelection()
+    __resetInboundMediaOverCapMemo()
+  })
+
+  it("reclaims a cache hit after a crash before index registration without redownloading it", async () => {
+    const h = harness()
+    const ref = "test:/a.png"
+    const key = await computeCacheKey("ad-1", ref)
+    const entry = {
+      cacheScope: activeDatabaseName(),
+      cacheKey: key,
+      sizeBytes: 1,
+      createdAt: 314,
+      lastAccessedAt: 380,
+      diskBytes: 184,
+    }
+    const calls: string[] = []
+    const invoker = async (cmd: string) => {
+      calls.push(cmd)
+      if (cmd === "connectors_attachment_read") return "AQ=="
+      if (cmd === "connectors_attachment_list") return [entry]
+      throw new Error(cmd)
+    }
+    const prev = setConnectorCommandInvoker(invoker as never)
+    try {
+      await getDb().connectorCleanupJobs.put({
+        id: key,
+        adapterId: "",
+        reason: "orphaned",
+        attempts: 1,
+        createdAt: 325,
+        nextAttemptAt: 900,
+      })
+      for (let i = 0; i < 2; i++) {
+        const event = makeEvent([image()])
+        await enrichInboundMedia(event, h.plan)
+        expect(event.segments[0]).toMatchObject({ dataBase64: "AQ==" })
+        expect(await getDb().connectorAttachments.get("ad-1:" + ref)).toMatchObject({
+          cacheKey: key,
+          sizeBytes: 1,
+          fetchedAt: 314,
+          lastAccessedAt: 380,
+        })
+      }
+      expect(h.source).not.toHaveBeenCalled()
+      expect(calls).toEqual([
+        "connectors_attachment_read",
+        "connectors_attachment_list",
+        "connectors_attachment_read",
+      ])
+      expect(await getDb().connectorCleanupJobs.count()).toBe(0)
+      expect((await reconcileOrphanedAttachments()).deleted).toEqual([])
+    } finally {
+      setConnectorCommandInvoker(prev)
+    }
+  })
+
+  it("does not retry an indexed fetch through an unindexed command in the next account", async () => {
+    const h = harness()
+    const invoker = jest.fn(async (cmd: string) => {
+      if (cmd === "connectors_attachment_read") return null
+      if (cmd === "connectors_attachment_fetch") {
+        activateAccountDatabase("next-account")
+        return {
+          cacheKey: "a".repeat(64),
+          remoteRef: "test:/a.png",
+          sizeBytes: 1,
+          createdAt: 1,
+          lastAccessedAt: 1,
+          cached: false,
+        }
+      }
+      throw new Error(cmd)
+    })
+    const prev = setConnectorCommandInvoker(invoker as never)
+    try {
+      const e = makeEvent([
+        image(),
+        image("https://cdn.example.com/b.png"),
+        { type: "text", text: "keep" },
+      ])
+      await enrichInboundMedia(e, h.plan)
+      expect(invoker.mock.calls.map(([name]) => name)).toEqual([
+        "connectors_attachment_read",
+        "connectors_attachment_fetch",
+      ])
+      expect(e.segments[2]).toEqual({ type: "text", text: "keep" })
+      expect(e.segments[0]).not.toHaveProperty("extractionError")
+    } finally {
+      setConnectorCommandInvoker(prev)
+    }
+  })
+
+  it.each(["evicted", "expired", "refetched"] as const)(
+    "fetches again after an over-cap attachment is %s",
+    async (reason) => {
+      const h = harness()
+      const key = "b".repeat(64)
+      let fetches = 0
+      const invoker = jest.fn(async (cmd: string) => {
+        if (cmd === "connectors_attachment_read") return fetches < 2 ? null : "AQ=="
+        if (cmd === "connectors_attachment_fetch") {
+          fetches++
+          return {
+            cacheKey: key,
+            remoteRef: "test:/a.png",
+            sizeBytes: fetches === 1 ? 12 : 1,
+            createdAt: 1,
+            lastAccessedAt: 1,
+            cached: false,
+            expiresAt: Date.now() + 60000,
+          }
+        }
+        if (cmd === "connectors_attachment_enforce_budget")
+          return { deleted: [], failed: [], freedBytes: 0 }
+        throw new Error(cmd)
+      })
+      const prev = setConnectorCommandInvoker(invoker as never)
+      try {
+        const enrich = async () => {
+          const e = makeEvent([image()])
+          await enrichInboundMedia(e, h.plan, { maxInlineBytes: 8 })
+          return e.segments[0]
+        }
+        await enrich()
+        await enrich()
+        expect(h.source).toHaveBeenCalledTimes(1)
+        const table = getDb().connectorAttachments
+        const row = await table.where("cacheKey").equals(key).first()
+        expect(row?.sizeBytes).toBe(12)
+        if (reason === "evicted") await table.delete(row!.id)
+        if (reason === "expired") await table.update(row!.id, { expiresAt: Date.now() - 1 })
+        if (reason === "refetched") await table.update(row!.id, { sizeBytes: 1, fetchedAt: 2 })
+        expect(await enrich()).toMatchObject({ dataBase64: "AQ==" })
+        expect(h.source).toHaveBeenCalledTimes(2)
+      } finally {
+        setConnectorCommandInvoker(prev)
+      }
+    }
+  )
+
+  it("does not reuse a size decision for the same remote ref in another database", async () => {
+    const h = harness()
+    h.fetchAttachment.mockResolvedValue({ cacheKey: "a", sizeBytes: 12 })
+    await enrichInboundMedia(makeEvent([image()]), h.plan, { ...h.deps, maxInlineBytes: 8 })
+    activateAccountDatabase("next-account")
+    h.readAttachment.mockResolvedValue("AQ==")
+    const e = makeEvent([image()])
+    await enrichInboundMedia(e, h.plan, { ...h.deps, maxInlineBytes: 8 })
+    expect(e.segments[0]).toMatchObject({ dataBase64: "AQ==" })
+  })
+
+  it.each(["read", "source", "fetch"] as const)(
+    "quits after a database change during %s even on return to the same account",
+    async (phase) => {
+      const h = harness()
+      const switchBack = () => {
+        activateAccountDatabase("next-account")
+        clearAccountDatabaseSelection()
+      }
+      if (phase === "read")
+        h.readAttachment.mockImplementationOnce(async () => {
+          switchBack()
+          return "AQ=="
+        })
+      if (phase === "source")
+        h.source.mockImplementationOnce(async () => {
+          switchBack()
+          return { url: "https://cdn.example.com/a.png" }
+        })
+      if (phase === "fetch")
+        h.fetchAttachment.mockImplementationOnce(async () => {
+          switchBack()
+          return { cacheKey: "a", sizeBytes: 1 }
+        })
+      const e = makeEvent([image(), image("https://cdn.example.com/b.png")])
+      await enrichInboundMedia(e, h.plan, h.deps)
+      expect(h.readAttachment).toHaveBeenCalledTimes(1)
+      expect(h.fetchAttachment).toHaveBeenCalledTimes(phase === "fetch" ? 1 : 0)
+      expect(e.segments[0]).not.toHaveProperty("dataBase64")
+    }
+  )
 })

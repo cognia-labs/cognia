@@ -62,7 +62,12 @@ import { findSessionByConversationKey, findActiveSessionForConversation } from "
 import { resolveImHostCapabilities, restrictQueuedImPermissions } from "./permission-resolve"
 import { upsertIdentity } from "@/lib/db/platform-identities"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import {
+  captureDatabaseScope,
+  getDb,
+  activeDatabaseSignal,
+  type DatabaseScopeSnapshot,
+} from "@/lib/db/schema"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import {
   isRecordedInbound,
@@ -206,7 +211,12 @@ import { getActiveRuntimeAccountId, type PrincipalResolution } from "./principal
 import { connectorVendor } from "./vendor-contribution"
 import { recordConnectorMetric } from "./metrics"
 import {
+  SKILL_INVOKE_PREFIX,
+  SKILL_CANCEL_PREFIX,
+} from "@/lib/ai/agent/execution/hitl/callback-prefixes"
+import {
   authorizeConnectorCallback,
+  isSchedulerSkillConfirmation,
   notifyCallbackDenied,
   notifyClickUnfinished,
   notifyRunControlRejected,
@@ -217,6 +227,26 @@ import {
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { assertLocalMutationAllowed } from "@/lib/collab/shared-session-access"
+
+function callbackActorKey(event: ConnectorCallbackEvent): string {
+  return JSON.stringify([
+    event.triggerId,
+    event.originatingMessageId,
+    event.user?.remoteUserId ?? event.user?.id ?? "",
+  ])
+}
+
+async function auditDuplicateCallback(event: ConnectorCallbackEvent): Promise<void> {
+  await appendAudit({
+    adapterId: event.adapterId,
+    kind: "callback.deduped",
+    at: Date.now(),
+    conversationKey: event.conversationKey,
+    reason: "callback:duplicate",
+    message: `triggerId=${event.triggerId}`,
+    fields: { actionType: event.actionType },
+  })
+}
 
 function inboundTenant(event: NormalizedInboundEvent): string | undefined {
   return (event.channelData?.identityScope as { tenantKey?: string } | undefined)?.tenantKey
@@ -441,6 +471,7 @@ export interface InboundAcceptanceHooks {
 }
 
 const inboundAcceptanceHooks = new WeakMap<NormalizedInboundEvent, InboundAcceptanceHooks>()
+const SKILL_CONFIRMATION_PREFIXES = [SKILL_INVOKE_PREFIX, SKILL_CANCEL_PREFIX]
 
 /**
  * Attach lifecycle hooks to an inbound event without altering the plugin-contract
@@ -4638,20 +4669,18 @@ export class ConnectorBus {
   ): Promise<"terminal" | "retry"> {
     // A copied run action on another message must not consume the real card's click,
     // and an unauthorized member's click must not poison dedup for the legitimate actor.
-    const dedupId =
+    let dedupId =
       typeof event.payload?.runId === "string" && event.originatingMessageId
-        ? JSON.stringify([
-            event.triggerId,
-            event.originatingMessageId,
-            event.user?.remoteUserId ?? event.user?.id ?? "",
-          ])
+        ? callbackActorKey(event)
         : event.triggerId
-    const flightKey = `${event.adapterId}:${dedupId}`
+    const callbackScope = captureDatabaseScope()
+    const flightKey = JSON.stringify([callbackScope.databaseEpoch, event.adapterId, dedupId])
     let terminal = false
     let decisionSent = false
     let answered = false
-    const decide = (decision: ConnectorCallbackDecision) => {
+    const decide = (decision: ConnectorCallbackDecision, denialKey?: string) => {
       if (decisionSent) return
+      if (decision.status === "denied" && denialKey) dedupId = denialKey
       decisionSent = true
       answered = decision.status !== "in_flight"
       try {
@@ -4671,22 +4700,17 @@ export class ConnectorBus {
         return "retry"
       }
       const duplicate = await recordedCallback(event.adapterId, dedupId)
+      callbackScope.assertActive()
       if (this.callbackInFlight.has(flightKey)) {
         decide({ status: "in_flight" })
         return "retry"
       }
       if (duplicate) {
         decide({ status: "deduped" })
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "callback.deduped",
-          at: Date.now(),
-          conversationKey: event.conversationKey,
-          reason: "callback:duplicate",
-          message: `triggerId=${event.triggerId}`,
-          fields: { actionType: event.actionType },
-        })
+        callbackScope.assertActive()
+        await auditDuplicateCallback(event)
         if (duplicate.callbackState === "started") {
+          callbackScope.assertActive()
           const conversationKey =
             (
               await resolveCallbackBinding(
@@ -4695,7 +4719,9 @@ export class ConnectorBus {
                 { includeExpired: true }
               )
             )?.conversationKey ?? event.conversationKey
+          callbackScope.assertActive()
           if (conversationKey) await notifyClickUnfinished(event, conversationKey, "interrupted")
+          callbackScope.assertActive()
           await recordCallbackSettled(event.adapterId, dedupId)
         }
         return "terminal"
@@ -4706,15 +4732,25 @@ export class ConnectorBus {
       // and is audited by the outer catch.
       terminal = true
       try {
-        terminal = await this.runConnectorCallback(event, decide, dedupId)
+        terminal = await this.runConnectorCallback(
+          event,
+          decide,
+          dedupId,
+          callbackScope,
+          activeDatabaseSignal()
+        )
       } finally {
-        if (terminal) {
+        if (terminal && callbackScope.isActive()) {
           await recordAndCheckInbound(event.adapterId, dedupId, "callback").catch(() => undefined)
         }
         this.callbackInFlight.delete(flightKey)
       }
       return terminal || answered ? "terminal" : "retry"
     } catch (err) {
+      if (!callbackScope.isActive()) {
+        decide({ status: "expired" })
+        return "terminal"
+      }
       console.error("[connector-bus] callback pipeline failed", err)
       await appendAudit({
         adapterId: event.adapterId,
@@ -4741,10 +4777,17 @@ export class ConnectorBus {
    */
   private async runConnectorCallback(
     event: ConnectorCallbackEvent,
-    decide: (decision: ConnectorCallbackDecision) => void,
-    dedupId: string
+    decide: (decision: ConnectorCallbackDecision, denialKey?: string) => void,
+    dedupId: string,
+    callbackScope: DatabaseScopeSnapshot,
+    signal: AbortSignal
   ): Promise<boolean> {
     const now = Date.now()
+    const enqueue: typeof import("./delivery-gateway").enqueueGoverned = async (input) => {
+      const { enqueueGoverned } = await import("./delivery-gateway")
+      callbackScope.assertActive()
+      return enqueueGoverned(input, { signal })
+    }
 
     // ── Step 2: Binding lookup (optional — event may already carry
     //            inline-derived surfaceId / componentId) ─────────────
@@ -4753,6 +4796,7 @@ export class ConnectorBus {
     let resolvedConversationKey = event.conversationKey ?? null
     let bindingFound = false
     let resolvedBinding: Awaited<ReturnType<typeof resolveCallbackBinding>> = undefined
+    let denialKey: string | undefined
     const lookupActionId = event.bindingActionId ?? event.triggerId
     // Durable Execution Run controls are self-describing CardKit/Slack actions.
     // The actor comes from the signed platform callback envelope; values inside
@@ -4796,11 +4840,29 @@ export class ConnectorBus {
       resolvedBinding = await resolveCallbackBinding(event.adapterId, lookupActionId, {
         includeExpired: true,
       })
+      callbackScope.assertActive()
+      if (
+        !resolvedBinding &&
+        SKILL_CONFIRMATION_PREFIXES.some((prefix) => lookupActionId.startsWith(prefix))
+      ) {
+        decide({ status: "expired" })
+        return true
+      }
       if (resolvedBinding) {
         bindingFound = true
         resolvedSurfaceId = resolvedBinding.surfaceId
         resolvedComponentId = resolvedBinding.componentId ?? resolvedComponentId
         resolvedConversationKey = resolvedBinding.conversationKey ?? resolvedConversationKey
+        if (isSchedulerSkillConfirmation(resolvedBinding)) {
+          denialKey = callbackActorKey(event)
+          const denied = await isRecordedInbound(event.adapterId, denialKey, "callback")
+          callbackScope.assertActive()
+          if (denied) {
+            decide({ status: "deduped" })
+            await auditDuplicateCallback(event)
+            return false
+          }
+        }
       }
       hostRunControlBinding = isRunControl
         ? await resolveHostRunControlBinding(event, rawRunId)
@@ -4814,6 +4876,7 @@ export class ConnectorBus {
         isRunControl ? runId : undefined,
         resolvedBinding
       )
+      callbackScope.assertActive()
       if (cardConversation) {
         event = { ...event, conversationKey: cardConversation }
         resolvedConversationKey = cardConversation
@@ -4840,6 +4903,7 @@ export class ConnectorBus {
         runId = hostRunControlBinding.runId
       }
     } catch (err) {
+      if (!callbackScope.isActive()) throw err
       // TRANSIENT: a Dexie hiccup here says nothing about the click itself.
       // Falling through on the event's self-reported fields would take a
       // kind-specific binding (tool_approve, wf_approve, …) down the generic
@@ -4920,7 +4984,7 @@ export class ConnectorBus {
         fields: { actionType: event.actionType, surfaceId: resolvedSurfaceId },
       }).catch(() => undefined)
       if (resolvedConversationKey) {
-        await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired")
+        await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired", { enqueue })
       }
       return true
     }
@@ -4934,6 +4998,7 @@ export class ConnectorBus {
     // Adapter lookup failure degrades to `undefined` (guard falls back to
     // env/global flag defaults) instead of killing the callback pipeline.
     const adapterRow = await getAdapterInstance(event.adapterId).catch(() => undefined)
+    callbackScope.assertActive()
     if (adapterRow && !adapterRow.enabled) {
       decide({ status: "denied", reason: CONNECTION_OFF_ERROR })
       await appendAudit({
@@ -4954,12 +5019,14 @@ export class ConnectorBus {
       kindClass: isRunControl ? "run_control" : (resolvedBinding?.kind ?? "generic"),
       ...(isRunControl ? { runId } : {}),
     })
+    callbackScope.assertActive()
     if (!authDecision.allowed) {
       if (authDecision.mode === "enforce") {
         decide(
           authDecision.reason === "binding_expired" || authDecision.reason === "binding_consumed"
             ? { status: "expired" }
-            : { status: "denied", reason: authDecision.reason }
+            : { status: "denied", reason: authDecision.reason },
+          denialKey
         )
       }
       await appendAudit({
@@ -4974,10 +5041,13 @@ export class ConnectorBus {
         reason: authDecision.reason,
         fields: authDecision.auditFields,
       }).catch(() => undefined)
+      callbackScope.assertActive()
       if (authDecision.mode === "enforce") {
         recordConnectorMetric("lark_callback_auth_denied_total")
         if (resolvedConversationKey) {
-          await notifyCallbackDenied(event, resolvedConversationKey, authDecision.reason)
+          await notifyCallbackDenied(event, resolvedConversationKey, authDecision.reason, {
+            enqueue,
+          })
         }
         return true
       }
@@ -5074,6 +5144,7 @@ export class ConnectorBus {
       }
     }
 
+    callbackScope.assertActive()
     if (authDecision.allowed && authDecision.consume) {
       try {
         await authDecision.consume({
@@ -5088,27 +5159,33 @@ export class ConnectorBus {
       }
     }
 
-    // In-card /tasks and /schedule interactive controls (filter, run_now, pause, resume, delete).
-    // Prefer the Host-persisted binding payload (which already enforced `operators` actorScope
-    // and carries the verified topic-exact conversationKey) and fall back to sender policy
-    // on legacy already-sent cards without bindings.
-    const schedulePayload =
-      resolvedBinding?.payload?.action === "schedule_task"
-        ? resolvedBinding.payload
-        : event.payload?.action === "schedule_task"
-          ? event.payload
-          : undefined
-    if (schedulePayload) {
-      const taskAction =
-        typeof schedulePayload.taskAction === "string" ? schedulePayload.taskAction : ""
-      const convKey = resolvedConversationKey
-      if (!convKey || !["filter", "run_now", "pause", "resume", "delete"].includes(taskAction)) {
-        decide({ status: "failed" })
+    callbackScope.assertActive()
+    if (
+      resolvedBinding?.payload?.action === "schedule_task" ||
+      event.payload?.action === "schedule_task" ||
+      lookupActionId.startsWith("schedule_task:")
+    ) {
+      const schedulePayload = resolvedBinding?.payload
+      const convKey = resolvedBinding?.conversationKey
+      if (
+        resolvedBinding?.kind !== "callback_query" ||
+        !resolvedBinding.actionId.startsWith("schedule_task:") ||
+        schedulePayload?.action !== "schedule_task" ||
+        (schedulePayload.taskAction === "filter" && !event.originatingMessageId) ||
+        (schedulePayload.taskAction !== "filter" &&
+          resolvedBinding.actorScope?.mode !== "operators") ||
+        !convKey ||
+        convKey !== event.conversationKey ||
+        (resolvedBinding.expiresAt !== undefined && resolvedBinding.expiresAt <= Date.now())
+      ) {
+        decide({ status: "expired" })
         return true
       }
+      const taskAction = schedulePayload.taskAction
       const refusal = adapterRow
         ? await this.issueActionSenderRefusal(event, adapterRow, convKey)
         : "policy-unavailable"
+      callbackScope.assertActive()
       if (refusal) {
         decide({ status: "denied", reason: refusal })
         await appendAudit({
@@ -5129,32 +5206,22 @@ export class ConnectorBus {
       try {
         const [
           { getTaskScheduler },
-          { readScheduleProvenance },
-          { listVisibleScheduleTasks, MAX_SCHEDULES_PER_CONVERSATION },
-          { enqueueGoverned },
+          { applyScheduleCardAction, listVisibleScheduleTasks, MAX_SCHEDULES_PER_CONVERSATION },
         ] = await Promise.all([
           import("@/lib/scheduler/task-scheduler"),
-          import("@/lib/scheduler/schedule-provenance"),
           import("@/lib/connectors/commands/schedule"),
-          import("@/lib/connectors/delivery-gateway"),
         ])
+        callbackScope.assertActive()
         const scheduler = getTaskScheduler()
-        const taskId = typeof schedulePayload.taskId === "string" ? schedulePayload.taskId : ""
         if (taskAction !== "filter") {
-          const all = await scheduler.getAllTasks()
-          const targetTask = all.find(
-            (t) => t.id === taskId && readScheduleProvenance(t)?.conversationKey === convKey
-          )
-          if (!targetTask) {
-            decide({ status: "expired" })
+          const status = await applyScheduleCardAction(scheduler, resolvedBinding)
+          if (status !== "accepted") {
+            decide({ status })
             return true
           }
-          if (taskAction === "run_now") await scheduler.runTaskNow(targetTask.id)
-          else if (taskAction === "pause") await scheduler.pauseTask(targetTask.id)
-          else if (taskAction === "resume") await scheduler.resumeTask(targetTask.id)
-          else if (taskAction === "delete") await scheduler.deleteTask(targetTask.id)
+          decide({ status: "accepted", kind: "run_control", action: `schedule_${taskAction}` })
+          callbackScope.assertActive()
         }
-        const refreshed = listVisibleScheduleTasks(await scheduler.getAllTasks(), convKey)
         const nextFilter =
           schedulePayload.filter === "active" ||
           schedulePayload.filter === "error" ||
@@ -5178,11 +5245,13 @@ export class ConnectorBus {
                     closedAtMs: Date.now(),
                   }
                 )
-              : await renderTasks(refreshed, MAX_SCHEDULES_PER_CONVERSATION, convKey, {
-                  filter: nextFilter,
-                  step: nextStep,
-                })
-          await enqueueGoverned({
+              : await renderTasks(
+                  listVisibleScheduleTasks(await scheduler.getAllTasks(), convKey, event.adapterId),
+                  MAX_SCHEDULES_PER_CONVERSATION,
+                  convKey,
+                  { filter: nextFilter, step: nextStep, assertCurrent: callbackScope.assertActive }
+                )
+          await enqueue({
             personalContext: personalSinkHost.explicitHostPersonalSinkContext("background-service"),
             adapterId: event.adapterId,
             conversationKey: convKey,
@@ -5199,9 +5268,10 @@ export class ConnectorBus {
             // Automated source enforces delivery-gateway hasNoLeakingPiiDeep (matching /tasks).
             source: "ai-run",
             authorization: { kind: "system-notice", inboundConversationKey: convKey },
-          }).catch(() => undefined)
+          })
         }
-        decide({ status: "accepted", kind: "run_control", action: `schedule_${taskAction}` })
+        if (taskAction === "filter")
+          decide({ status: "accepted", kind: "run_control", action: "schedule_filter" })
         return true
       } catch {
         decide({ status: "failed" })
@@ -5986,7 +6056,9 @@ export class ConnectorBus {
             fields: { surfaceId: resolvedSurfaceId, stale: true, resolved: false },
           }).catch(() => undefined)
           if (resolvedConversationKey) {
-            await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired")
+            await notifyCallbackDenied(event, resolvedConversationKey, "binding_expired", {
+              enqueue,
+            })
           }
           return true
         }
@@ -6163,7 +6235,7 @@ export class ConnectorBus {
       if (
         typeof nonce !== "string" ||
         !/^[a-f0-9]{32}$/.test(nonce) ||
-        !["skill_invoke:", "skill_cancel:"].some(
+        !SKILL_CONFIRMATION_PREFIXES.some(
           (prefix) => resolvedBinding.actionId === `${prefix}${skillId}:${nonce}`
         )
       ) {
@@ -6203,10 +6275,12 @@ export class ConnectorBus {
         // Lazy import to avoid pulling the skill registry into adapter
         // bundles that don't need it (mobile lite shells, for instance).
         const { runBuiltInSkill } = await import("@/lib/skills/built-in/dispatcher")
-        const { resolveBuiltInSkillContext } = await import("@/lib/skills/built-in/context")
+        const { resolveBuiltInSkillContext, resolveBuiltInSkillSessionBinding } =
+          await import("@/lib/skills/built-in/context")
         const sessionId = resolvedBinding.payload?.["sessionId"]
         if (typeof sessionId !== "string")
           throw new Error("Skill confirmation is missing its session")
+        callbackScope.assertActive()
         const hydrated = await resolveBuiltInSkillContext(sessionId)
         if (
           hydrated.imBinding?.adapterId !== event.adapterId ||
@@ -6221,7 +6295,7 @@ export class ConnectorBus {
             Array.isArray(execution) ||
             typeof (execution as Record<string, unknown>).sessionId !== "string" ||
             !(execution as Record<string, string>).sessionId.trim() ||
-            ["workspaceRoot", "projectId", "characterId", "originRunId"].some(
+            ["workspaceRoot", "projectId", "characterId", "originRunId", "confirmationTarget"].some(
               (key) =>
                 (execution as Record<string, unknown>)[key] !== undefined &&
                 typeof (execution as Record<string, unknown>)[key] !== "string"
@@ -6232,6 +6306,7 @@ export class ConnectorBus {
           | {
               sessionId: string
               originRunId?: string
+              confirmationTarget?: string
               workspaceRoot?: string
               projectId?: string
               characterId?: string
@@ -6243,6 +6318,7 @@ export class ConnectorBus {
         const t = await getRuntimeTranslator("skills.actingIdentity")
         if (!event.user.remoteUserId?.trim() || (event.user.kind && event.user.kind !== "human"))
           throw new Error("Skill confirmation requires a human requester")
+        callbackScope.assertActive()
         const replay = await startToolExecutionRun(invoking?.sessionId ?? sessionId, {
           title: t("confirmedSkillTitle", { skillId }),
           confirmedSkill: {
@@ -6258,15 +6334,19 @@ export class ConnectorBus {
             },
           },
         })
+        callbackScope.assertActive()
+        let result: Awaited<ReturnType<typeof runBuiltInSkill>> | undefined
         try {
-          const result = await runBuiltInSkill(skillId, skillArgs, {
+          result = await runBuiltInSkill(skillId, skillArgs, {
             ...hydrated,
+            signal,
             ...(invoking
               ? {
                   sessionId: invoking.sessionId,
                   workspaceRoot: invoking.workspaceRoot,
                   projectId: invoking.projectId,
                   characterId: invoking.characterId,
+                  confirmationTarget: invoking.confirmationTarget,
                 }
               : {}),
             imAuthoritySessionId: sessionId,
@@ -6289,12 +6369,47 @@ export class ConnectorBus {
             // The person in the chat confirmed this very invocation (ADR-0239).
             outboundAuthorization: { kind: "human", actor: "connector-user" },
           })
-          await finishToolExecutionRun(replay.id, result.status !== "ok")
-        } catch (error) {
-          await finishToolExecutionRun(replay.id, true)
-          throw error
+        } finally {
+          if (callbackScope.isActive())
+            await finishToolExecutionRun(replay.id, result?.status !== "ok")
         }
+        if (skillId !== "schedule.run_now" || result.status !== "error") return true
+        const key = resolvedBinding.conversationKey
+        if (
+          !authDecision.allowed ||
+          !callbackScope.isActive() ||
+          !key ||
+          key !== event.conversationKey ||
+          key !== resolvedConversationKey
+        )
+          return true
+        const [current, adapter] = await Promise.all([
+          resolveBuiltInSkillSessionBinding(sessionId),
+          getAdapterInstance(event.adapterId),
+        ])
+        if (
+          !callbackScope.isActive() ||
+          !adapter?.enabled ||
+          current.rootSessionId !== sessionId ||
+          current.binding?.adapterId !== event.adapterId ||
+          current.binding.platform !== event.platform ||
+          current.binding.conversationKey !== key ||
+          (await this.issueActionSenderRefusal(event, adapter, key))
+        )
+          return true
+        callbackScope.assertActive()
+        const authority = await authorizeConnectorCallback({
+          event,
+          binding: resolvedBinding,
+          adapterRow: adapter,
+          resolvedConversationKey: key,
+          kindClass: resolvedBinding.kind,
+        })
+        if (!authority.allowed) return true
+        callbackScope.assertActive()
+        await notifyRunControlRejected(event, key, "schedule_run_unconfirmed", { enqueue })
       } catch (err) {
+        if (!callbackScope.isActive()) throw err
         decide({ status: "failed" })
         await appendAudit({
           adapterId: event.adapterId,

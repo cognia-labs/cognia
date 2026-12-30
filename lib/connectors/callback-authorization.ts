@@ -14,7 +14,7 @@
  * trusted; everything else (binding scope, conversation match, expiry,
  * consume-once, allowed actions, principal registry) is enforced here.
  *
- * Modes (`larkStrictCallbackAuthorization` flag):
+ * The `larkStrictCallbackAuthorization` flag applies to bindings that allow migration modes.
  *   - "off"     → legacy bit-for-bit behavior, decision is always allow.
  *   - "audit"   → all checks run; would-deny outcomes are audited and counted
  *                 by the caller but the callback still executes. A migration
@@ -367,12 +367,22 @@ export async function actorScopeSatisfied(
   }
 }
 
+export function isSchedulerSkillConfirmation(binding?: ConnectorCallbackBindingRow): boolean {
+  const skillId = binding?.payload?.skillId
+  return (
+    binding?.kind === "skill_invoke" &&
+    typeof skillId === "string" &&
+    skillId.startsWith("schedule.")
+  )
+}
+
 export async function authorizeConnectorCallback(
   input: AuthorizeCallbackInput
 ): Promise<AuthorizeCallbackDecision> {
   const mode =
     input.binding?.kind === "personal_disclosure" ||
-    input.binding?.actorScope?.mode === "marked-person"
+    input.binding?.actorScope?.mode === "marked-person" ||
+    isSchedulerSkillConfirmation(input.binding)
       ? "enforce"
       : getLarkStrictCallbackAuthorizationMode(input.adapterRow)
   if (mode === "off") return { allowed: true, mode }
@@ -559,41 +569,20 @@ export async function notifyCallbackDenied(
   reason: CallbackDenyReason = "actor_forbidden",
   overrides: { enqueue?: typeof EnqueueOutboundFn } = {}
 ): Promise<void> {
-  const enqueue =
-    overrides.enqueue ?? (await import("@/lib/connectors/delivery-gateway")).enqueueGoverned
-  const text = DENY_NOTICE[reason] ?? DENY_NOTICE.actor_forbidden
-  const parsed = tryParseKey(conversationKey)
-  await enqueue({
-    personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
-    adapterId: event.adapterId,
+  await enqueueCallbackNotice(
+    event,
     conversationKey,
-    request: {
-      ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
-      conversationRef: event.deliveryTarget?.conversationRef ?? {
-        platform: event.platform,
-        adapterId: event.adapterId,
-        channelId: parsed?.remoteChatId ?? conversationKey,
-        ...(parsed?.threadId
-          ? {
-              threadTs: parsed.threadId,
-              ...(event.platform === "lark" && event.originatingMessageId
-                ? { threadId: parsed.threadId, threadRootMessageId: event.originatingMessageId }
-                : {}),
-            }
-          : {}),
-      },
-      segments: [{ type: "text", text }],
-      metadata: { idempotencyKey: `cb-denied:${event.triggerId}` },
-    },
-    source: "ai-run",
-    authorization: {
-      kind: "system-notice",
-      inboundConversationKey: event.conversationKey ?? conversationKey,
-    },
-  }).catch(() => undefined)
+    DENY_NOTICE[reason] ?? DENY_NOTICE.actor_forbidden,
+    `cb-denied:${event.triggerId}`,
+    overrides
+  )
 }
 
 const RUN_CONTROL_REJECT_NOTICE: Record<string, string> = {
+  schedule_run_unconfirmed: [
+    "Could not confirm the outcome of this manual run. Check the task history before requesting another run.",
+    "无法确认本次手动执行的结果。请先查看任务历史，再决定是否重新发起。",
+  ].join("\n"),
   invalid_command: [
     "The control request was invalid (for example, steer text was empty) and was not applied.",
     "该操作参数无效（例如调整内容为空），未生效。",

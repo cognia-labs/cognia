@@ -1,3 +1,5 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveInboundMatrixMedia } from "./media"
 
@@ -11,6 +13,11 @@ jest.mock("@/lib/connectors/attachment-fetcher", () => ({
 
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   connectorsAttachmentRead: (...args: unknown[]) => mockAttachmentRead(...args),
+  connectorsAttachmentEnforceBudget: jest.fn(async () => ({
+    deleted: [],
+    failed: [],
+    freedBytes: 0,
+  })),
   connectorsMatrixEncryptedMediaFetch: (...args: unknown[]) => mockEncryptedFetch(...args),
 }))
 
@@ -46,6 +53,29 @@ beforeEach(() => {
 })
 
 describe("resolveInboundMatrixMedia", () => {
+  it.each(["fetch", "read"])(
+    "stops resolving the album when the account changes during a %s",
+    async (phase) => {
+      const inbound = event({ type: "image", rawUrl: "mxc://s/image", url: "https://s/image" })
+      inbound.segments.push({ type: "image", rawUrl: "mxc://s/photo", url: "https://s/photo" })
+      mockFetchAttachment.mockImplementation(async () => {
+        if (phase === "fetch") activateAccountDatabase("other-account")
+      })
+      mockAttachmentRead.mockImplementation(async () => {
+        if (phase === "read") activateAccountDatabase("other-account")
+        return "AQ=="
+      })
+      try {
+        await resolveInboundMatrixMedia(inbound, { accessToken: "tok" })
+        expect(mockFetchAttachment).toHaveBeenCalledTimes(1)
+        expect(mockAttachmentRead).toHaveBeenCalledTimes(phase === "fetch" ? 0 : 1)
+        expect(inbound.segments[0]).not.toHaveProperty("dataBase64")
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
   it("fetches Matrix media with bearer auth and inlines small images", async () => {
     mockFetchAttachment.mockResolvedValue({
       ref: { localUrl: "/cache/abc", remoteRef: "mxc://matrix.org/abc" },
@@ -98,8 +128,22 @@ describe("resolveInboundMatrixMedia", () => {
     expect(inbound.segments[0]).not.toHaveProperty("dataBase64")
   })
 
-  it("decrypts encrypted media and thumbnails through the shared Matrix cache command", async () => {
-    mockEncryptedFetch.mockResolvedValue({ localUrl: "/cache/plain", remoteRef: "mxc://s/media" })
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
+  it("indexes encrypted Matrix media and thumbnails with their separate decryption inputs", async () => {
+    await restoreDb()
+    const indexer = jest.requireActual<typeof import("@/lib/connectors/attachment-fetcher")>(
+      "@/lib/connectors/attachment-fetcher"
+    )
+    mockFetchAttachment.mockImplementation(indexer.fetchAttachment)
+    mockEncryptedFetch.mockImplementation(async ({ remoteRef }) => ({
+      cacheKey: remoteRef.endsWith("thumb") ? "b".repeat(64) : "a".repeat(64),
+      sizeBytes: 12,
+      remoteRef,
+      createdAt: 10,
+      lastAccessedAt: 12,
+      cached: false,
+    }))
     const file = {
       url: "mxc://s/media",
       key: { kty: "oct", k: "key" },
@@ -119,7 +163,8 @@ describe("resolveInboundMatrixMedia", () => {
 
     await resolveInboundMatrixMedia(inbound, { accessToken: "tok" })
 
-    expect(mockFetchAttachment).not.toHaveBeenCalled()
+    expect(mockFetchAttachment).toHaveBeenCalledTimes(2)
+    expect(mockEncryptedFetch).toHaveBeenCalledTimes(2)
     expect(mockEncryptedFetch).toHaveBeenNthCalledWith(1, {
       adapterId: "mx-1",
       remoteRef: file.url,
@@ -134,6 +179,9 @@ describe("resolveInboundMatrixMedia", () => {
       headers: { Authorization: "Bearer tok" },
       file: thumbnailFile,
     })
+    expect(
+      await getDb().connectorAttachments.bulkGet(["mx-1:" + file.url, "mx-1:" + thumbnailFile.url])
+    ).toMatchObject([{ cacheKey: "a".repeat(64) }, { cacheKey: "b".repeat(64) }])
   })
 
   it("does not inline non-image media", async () => {

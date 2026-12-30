@@ -1,7 +1,7 @@
 export interface ActionDrainPorts {
   /** Ids of the jobs due now, in the order they are to run. */
   dueIds: () => Promise<string[]>
-  /** The account of each of `ids`; a job that is gone is left out. */
+  /** The account of each job in `ids`, omitting missing or temporarily ineligible jobs. */
   accountsOf: (ids: string[]) => Promise<{ id: string; accountId: string }[]>
   run: (jobId: string) => Promise<unknown>
   /** Jobs of the account running now, whoever started them. */
@@ -93,7 +93,12 @@ export function createActionDrain(ports: ActionDrainPorts, limits: ActionDrainLi
           if (!unread.length) break
           const page = unread.slice(0, limits.page)
           unread = unread.slice(limits.page)
-          for (const { id, accountId } of await ports.accountsOf(page)) {
+          const accounts = await ports.accountsOf(page)
+          if (accounts.length < page.length) {
+            const selected = new Set(accounts.map(({ id }) => id))
+            for (const id of page) if (!selected.has(id)) known.delete(id)
+          }
+          for (const { id, accountId } of accounts) {
             const ids = waiting.get(accountId)
             if (ids) ids.push(id)
             else waiting.set(accountId, [id])

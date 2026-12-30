@@ -147,8 +147,7 @@ export async function validateBrowserSiteReadiness(
     providerRef: { ...connection.providerRef, readinessFingerprint },
     updatedAt: new Date().toISOString(),
   }
-  await putServiceConnection(updated)
-  return updated
+  return putServiceConnection(updated)
 }
 
 const SENSITIVE_FIELD =

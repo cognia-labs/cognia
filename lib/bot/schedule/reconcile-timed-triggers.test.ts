@@ -54,6 +54,7 @@ import {
   botTriggerTaskId,
   reconcileAllBotSchedules,
   removeBotTriggerSchedules,
+  hasScheduledBotTrigger,
   schedulerTriggerFor,
   syncBotTriggerSchedules,
 } from "./reconcile-timed-triggers"
@@ -550,4 +551,17 @@ it("removes paused trigger schedules and restores them on resume", async () => {
   expect(tasks.size).toBe(0)
   await syncBotTriggerSchedules(resolved([trigger], { paused: false }))
   expect(tasks.size).toBe(1)
+})
+
+it("T001 checks the requested bot trigger against the scheduler's supported kinds", () => {
+  const definition = resolved([
+    { id: "cron", kind: "schedule", cron: "0 9 * * *" },
+    { id: "poll", kind: "poll", everyMs: 60_000 },
+    { id: "edge", kind: "derivedState", everyMs: 60_000, state: "stale" },
+    { id: "manual", kind: "manual" },
+  ]).definition
+  for (const id of ["cron", "poll", "edge"])
+    expect(hasScheduledBotTrigger(definition, id)).toBe(true)
+  for (const id of ["manual", "missing"]) expect(hasScheduledBotTrigger(definition, id)).toBe(false)
+  expect(hasScheduledBotTrigger(undefined, "cron")).toBe(false)
 })

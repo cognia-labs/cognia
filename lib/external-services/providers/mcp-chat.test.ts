@@ -13,12 +13,24 @@ jest.mock("@/lib/mcp/credential-resolver", () => ({
 }))
 
 const mockDb = {
+  paused: false,
   servers: [] as McpServer[],
   cache: [] as McpCapabilityCacheRow[],
   onRead: undefined as (() => void) | undefined,
 }
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
+    serviceConnections: {
+      bulkGet: async (ids: string[]) =>
+        ids.map(() => ({
+          status: mockDb.paused ? "suspended" : "connected",
+          providerRef: { kind: "mcp", serverId: "ok" },
+          pluginId: "figma-plugin",
+          serviceId: "figma",
+          providerId: "desktop",
+          providerFingerprint: "fp",
+        })),
+    },
     mcpServers: {
       toArray: async () => {
         mockDb.onRead?.()
@@ -364,6 +376,7 @@ describe("MCP chat surface hydration", () => {
     __resetManagedMcpChatSurfacesForTesting()
     __clearDocsProvidersForTests()
     __resetSlashCommandsForTesting()
+    mockDb.paused = false
     mockDb.onRead = undefined
     mockDb.servers = []
     mockDb.cache = []
@@ -383,6 +396,22 @@ describe("MCP chat surface hydration", () => {
     expect(getDocsProvider("mcp:pending")).toBeUndefined()
     expect(getDocsProvider("mcp:blocked")).toBeUndefined()
     expect(getDocsProvider("mcp:off")).toBeUndefined()
+  })
+
+  it("keeps cached managed commands and resource mentions withdrawn while paused", async () => {
+    mockDb.servers = [
+      { ...server, id: "ok" },
+      { ...server, id: "personal", name: "Personal", managedBy: undefined },
+    ]
+    mockDb.cache = [row("ok"), row("personal")]
+    mockDb.paused = true
+    await expect(hydrateMcpChatSurfaces()).resolves.toBe(1)
+    await expect(hydrateMcpChatSurfacesForServer("ok")).resolves.toBe(false)
+    expect(getDocsProvider("mcp:ok")).toBeUndefined()
+    expect(getDocsProvider("mcp:personal")).toBeDefined()
+    expect(listSlashCommands().map((command) => command.id)).not.toContain(
+      "external-mcp:ok:implement"
+    )
   })
 
   it("drops a hydration that finished after the profile was locked", async () => {

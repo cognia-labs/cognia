@@ -119,3 +119,18 @@ describe("resolveCleanupJob / clearCleanupJobsForAdapter", () => {
     expect(left[0].adapterId).toBe("adp_2")
   })
 })
+
+it("does not let exhausted jobs starve a later due deletion", async () => {
+  const expired = Array.from({ length: 100 }, (_, i) => ({
+    id: "old-" + i,
+    adapterId: "old",
+    reason: "evicted" as const,
+    attempts: MAX_CLEANUP_ATTEMPTS,
+    createdAt: 1,
+    nextAttemptAt: 2,
+  }))
+  await getDb().connectorCleanupJobs.bulkAdd(expired)
+  await enqueueCleanupJob({ cacheKey: KEY, adapterId: "current", reason: "orphaned" }, 3)
+  expect((await listDueCleanupJobs(4)).map((job) => job.id)).toEqual([KEY])
+  expect(await listExhaustedCleanupJobs()).toHaveLength(100)
+})

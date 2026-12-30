@@ -28,6 +28,7 @@ jest.mock("@/lib/db/adapter-instances", () => ({
   getAdapterInstance: jest.fn().mockResolvedValue(undefined),
 }))
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 // The inbound media pass is inert off-desktop anyway; mocked so the DEPS the
 // adapter hands it are observable — which address the download floor is
@@ -183,6 +184,51 @@ describe("createOneBotAdapter", () => {
     await adapter.stop()
     expect(adapter.health().state).toBe("down")
   })
+
+  it.each(["stop", "switch", "switch during enrichment"])(
+    "drops the old inbound event after a lifecycle or account change (%s)",
+    async (phase) => {
+      const bus = createEventBus()
+      mockListen.mockImplementation(bus.listenImpl)
+      mockEnrichMedia.mockClear()
+      const adapter = makeAdapter("ob-owner")
+      const { ctx, emitted } = makeCtx()
+      await adapter.start(ctx)
+      const checkGate = jest.fn(async () => {
+        if (phase === "stop") await adapter.stop()
+        if (phase === "switch") activateAccountDatabase("other-account")
+        return undefined
+      })
+      jest.mocked(getAdapterInstance).mockImplementationOnce(checkGate)
+      if (phase === "switch during enrichment")
+        mockEnrichMedia.mockImplementationOnce(async () => {
+          activateAccountDatabase("other-account")
+        })
+      try {
+        bus.trigger(
+          "connectors://onebot/ob-owner/event",
+          JSON.stringify({
+            time: 1700000000,
+            self_id: 100000,
+            post_type: "message",
+            message_type: "private",
+            message_id: 1001,
+            user_id: 200001,
+            message: [{ type: "image", data: { url: "https://cdn.example/a.jpg" } }],
+          })
+        )
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(checkGate).toHaveBeenCalledWith("ob-owner")
+        expect(mockEnrichMedia).toHaveBeenCalledTimes(phase === "switch during enrichment" ? 1 : 0)
+        // A message is stored in the account it came to before its attachments
+        // are downloaded, so only the first two phases stop it from being taken in.
+        expect(emitted).toHaveLength(phase === "switch during enrichment" ? 1 : 0)
+      } finally {
+        clearAccountDatabaseSelection()
+        if (phase !== "stop") await adapter.stop()
+      }
+    }
+  )
 
   it("start() drives events through parser and emits to ctx", async () => {
     const bus = createEventBus()

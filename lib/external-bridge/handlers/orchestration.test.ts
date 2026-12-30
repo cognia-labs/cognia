@@ -5,6 +5,7 @@ import {
   pluginToolInvoke,
   runOrchestrationExec,
 } from "./orchestration"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 const isTauriMock = jest.fn<boolean, []>(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
@@ -162,6 +163,25 @@ it.each([
     error: `host command '${command}' response failed the outbound PII gate`,
   })
 })
+
+it.each([
+  ["scheduleTask", "schedule_task"],
+  ["cancelScheduledTask", "cancel_scheduled_task"],
+  ["listScheduledTasks", "list_scheduled_tasks"],
+] as const)(
+  "T005 T006 T033 pins the incoming %s request before loading either adapter",
+  async (host, command) => {
+    const input = { sessionId: "s1", taskId: "t1", prompt: "test", intervalMs: 60_000 }
+    const hostCall = runOrchestrationExec(host, { arguments: [input] })
+    const desktopCall = runOrchestrationExec(command, input)
+    activateAccountDatabase("switched-scheduler")
+    clearAccountDatabaseSelection()
+    const results = await Promise.all([hostCall, desktopCall])
+    for (const result of results) {
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/account changed/) })
+    }
+  }
+)
 
 describe("agentDispatch", () => {
   it("returns the structured fallback off the renderer (sidecar)", async () => {

@@ -38,6 +38,7 @@ import { pruneAttachmentsForAdapter } from "@/lib/connectors/attachment-fetcher"
 import { reapAdapterResidue, type AdapterResidueReport } from "@/lib/connectors/adapter-residue"
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import { deleteAdapterInstance, getAdapterInstance } from "@/lib/db/adapter-instances"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 /**
@@ -68,6 +69,7 @@ export interface RemoveAdapterInstanceResult {
 export async function removeAdapterInstance(
   row: RemovableAdapterInstance
 ): Promise<RemoveAdapterInstanceResult> {
+  const scope = captureDatabaseScope()
   const purgedCredentials: string[] = []
   const failedCredentials: string[] = []
 
@@ -82,6 +84,7 @@ export async function removeAdapterInstance(
     // when it is refused, so it gets the lease the device plane asks for
     // (ADR-0152). A no-op wherever the keyring is local.
     await ensureCredentialLease()
+    scope.assertActive()
     // IM09: Tear down vendor-owned remote resources (chat surfaces, slash
     // commands, etc.) via the vendor-contribution seam before destroying the
     // keyring credentials needed to authenticate those calls.
@@ -91,11 +94,13 @@ export async function removeAdapterInstance(
         ? (await getAdapterInstance(row.id).catch(() => undefined))?.type
         : undefined)
     if (effectiveType) {
+      scope.assertActive()
       await connectorVendor(effectiveType)
         ?.teardownRemoteResources?.(row.id)
         .catch(() => undefined)
     }
     for (const account of row.credentialsRef?.accounts ?? []) {
+      scope.assertActive()
       try {
         await connectorsKeyringDelete(row.id, account)
         purgedCredentials.push(account)
@@ -108,6 +113,7 @@ export async function removeAdapterInstance(
   }
 
   let prunedAttachments: number | null
+  scope.assertActive()
   try {
     prunedAttachments = await pruneAttachmentsForAdapter(row.id)
   } catch {
@@ -115,8 +121,10 @@ export async function removeAdapterInstance(
     prunedAttachments = null
   }
 
-  const residue = await reapAdapterResidue(row)
+  scope.assertActive()
+  const residue = await reapAdapterResidue(row, scope)
 
+  scope.assertActive()
   await deleteAdapterInstance(row.id)
 
   return { purgedCredentials, failedCredentials, prunedAttachments, residue }

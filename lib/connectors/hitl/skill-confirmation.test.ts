@@ -3,7 +3,12 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { z } from "zod"
 import { buildConfirmSurface } from "@/lib/skills/built-in/_shared/confirm-surface"
 import type { BuiltInSkill } from "@/lib/skills/built-in/types"
-import { getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import { postSkillConfirmation, type SkillConfirmationInput } from "./skill-confirmation"
 
 const mockEnqueue = jest.fn()
@@ -62,6 +67,69 @@ beforeEach(async () => {
 })
 
 describe("postSkillConfirmation", () => {
+  it("keeps the preflight target in the host binding, outside the card and skill arguments", async () => {
+    const ctx = { ...input().ctx, confirmationTarget: "private-account-task-stamp" }
+    expect(await postSkillConfirmation(input({ ctx }))).toMatchObject({ status: "pending_hitl" })
+    const [binding] = await getDb().connectorCallbackBindings.toArray()
+    expect(binding.payload?.args).toEqual({ calendarId: "cal_1" })
+    expect(binding.payload?.executionContext).toMatchObject({
+      confirmationTarget: ctx.confirmationTarget,
+    })
+    expect(JSON.stringify(mockEnqueue.mock.calls)).not.toContain(ctx.confirmationTarget)
+  })
+
+  it("T130 refuses a pending schedule approval after the original account was reactivated", async () => {
+    const ctx = { ...input().ctx, invocationScope: captureDatabaseScope() }
+    activateAccountDatabase("other-confirmation-account")
+    clearAccountDatabaseSelection()
+    const scheduled = {
+      ...skill,
+      id: "schedule.run_now",
+      family: "schedule",
+    } satisfies BuiltInSkill
+    await expect(postSkillConfirmation(input({ ctx, skill: scheduled }))).resolves.toMatchObject({
+      status: "error",
+    })
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    expect(await getDb().connectorCallbackBindings.count()).toBe(0)
+    expect(await getDb().connectorAudit.count()).toBe(0)
+  })
+
+  it.each(["before", "after"])(
+    "T130 does not report a pending approval after reactivation %s queue commit",
+    async (stage) => {
+      const ctx = { ...input().ctx, invocationScope: captureDatabaseScope() }
+      let signal: AbortSignal | undefined
+      mockEnqueue.mockImplementationOnce(async (_message, options) => {
+        signal = options.signal
+        activateAccountDatabase("moved-while-queueing")
+        clearAccountDatabaseSelection()
+        if (stage === "before") signal?.throwIfAborted()
+        return { id: "committed" }
+      })
+      const result = await postSkillConfirmation(
+        input({ ctx, skill: { ...skill, id: "schedule.run_now", family: "schedule" } })
+      )
+      expect(mockEnqueue).toHaveBeenCalledTimes(1)
+      expect(result.status).toBe("error")
+      expect(signal?.aborted).toBe(true)
+      expect(await getDb().connectorAudit.count()).toBe(0)
+      if (stage === "after") expect(await getDb().connectorCallbackBindings.count()).toBe(2)
+    }
+  )
+
+  it("T130 expires an unsent approval with its two choices", async () => {
+    const result = await postSkillConfirmation(
+      input({ skill: { ...skill, id: "schedule.run_now", family: "schedule" } })
+    )
+    expect(result.status).toBe("pending_hitl")
+    const bindings = await getDb().connectorCallbackBindings.toArray()
+    expect(bindings).toHaveLength(2)
+    const expiresAt = mockEnqueue.mock.calls[0][0].expiresAt
+    expect(expiresAt).toBe(1_000 + 7 * 24 * 3600 * 1000)
+    expect(bindings.map((b) => b.expiresAt)).toEqual([expiresAt, expiresAt])
+  })
+
   it("posts the skill's surface with confirm and cancel choices that re-fire it", async () => {
     const result = await postSkillConfirmation(input())
     expect(result).toMatchObject({ status: "pending_hitl", surfaceId: "sfc_confirm" })
@@ -87,7 +155,10 @@ describe("postSkillConfirmation", () => {
         authorization: { kind: "system-notice", inboundConversationKey: imBinding.conversationKey },
         request: expect.objectContaining({ conversationRef }),
       }),
-      { executionContext: { sessionId: "s_x", executionRunId: undefined } }
+      {
+        signal: expect.objectContaining({ aborted: false }),
+        executionContext: { sessionId: "s_x", executionRunId: undefined },
+      }
     )
     expect(
       await getDb().connectorAudit.where("kind").equals("builtin_skill_hitl_pending").count()

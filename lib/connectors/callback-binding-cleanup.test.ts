@@ -3,7 +3,13 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { append as appendAudit } from "@/lib/db/connector-audit"
+
+jest.mock("@/lib/db/connector-audit", () => ({
+  ...jest.requireActual("@/lib/db/connector-audit"),
+  append: jest.fn(jest.requireActual("@/lib/db/connector-audit").append),
+}))
 import { LEGACY_GRACE_MS, cleanupExpiredCallbackBindings } from "./callback-binding-cleanup"
 import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 
@@ -35,6 +41,20 @@ const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(restoreDb)
 
 describe("cleanupExpiredCallbackBindings", () => {
+  it("T005 stops auditing the original account's callbacks on a change of activation", async () => {
+    await seed(["old-a", "old-b"].map((id) => makeRow(id, { expiresAt: NOW - 1 })))
+    const audit = jest.mocked(appendAudit)
+    audit.mockClear()
+    audit.mockImplementationOnce(async () => {
+      activateAccountDatabase("different-audit-owner")
+      clearAccountDatabaseSelection()
+      throw new Error("account changed")
+    })
+    expect((await cleanupExpiredCallbackBindings({ now: NOW })).total).toBe(2)
+    expect(audit).toHaveBeenCalledTimes(1)
+    expect(await getDb().connectorAudit.count()).toBe(0)
+  })
+
   it("retains accepted pending/started work after card expiry, and reaps settled receipts", async () => {
     await seed(
       ["pending", "started", "settled"].map((status) =>

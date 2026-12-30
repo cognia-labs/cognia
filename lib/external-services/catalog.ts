@@ -62,7 +62,8 @@ export function registerExternalCapabilities(
   pluginId: string,
   serviceId: string,
   providerId: string,
-  entries: ExternalCapability[]
+  entries: ExternalCapability[],
+  mode: "merge" | "replace" = "merge"
 ): void {
   const service = services.get(serviceKey(pluginId, serviceId))
   if (!service) throw new Error(`External service "${pluginId}:${serviceId}" is not registered`)
@@ -77,9 +78,22 @@ export function registerExternalCapabilities(
     ) {
       throw new Error("External capability identity does not match its registration scope")
     }
-    capabilities.set(capabilityKey(entry), entry)
   }
-  if (entries.length > 0) emitChange()
+  let removed = false
+  if (mode === "replace") {
+    for (const [key, existing] of capabilities) {
+      if (
+        existing.pluginId === pluginId &&
+        existing.serviceId === serviceId &&
+        existing.providerId === providerId
+      ) {
+        capabilities.delete(key)
+        removed = true
+      }
+    }
+  }
+  for (const entry of entries) capabilities.set(capabilityKey(entry), entry)
+  if (removed || entries.length > 0) emitChange()
 }
 
 /** Look up a registered external service by owning plugin ID and service ID. */

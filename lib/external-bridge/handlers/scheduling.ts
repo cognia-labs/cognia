@@ -8,10 +8,13 @@
  */
 
 import { isTauri } from "@/lib/tauri"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { proxyToRenderer } from "@/lib/external-bridge/orchestration-proxy-client"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
+import { taskActionTarget } from "@/lib/scheduler/task-revision"
+import { assertAgentMayRead, assertTaskWriteAllowed } from "@/lib/scheduler/write-authority"
 import { MAX_INTERVAL_MS, MIN_INTERVAL_MS } from "@/lib/loop/interval"
-import type { CreateScheduledTaskInput, ScheduledTask, TaskExecution } from "@/types/scheduler"
+import type { CreateScheduledTaskInput, ScheduledTask } from "@/types/scheduler"
 
 export interface ScheduleTaskInput {
   sessionId: string
@@ -61,17 +64,14 @@ export interface CancelScheduledTaskOutput {
   error?: string
 }
 
-interface SchedulerPort {
-  createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
-  getAllTasks(): Promise<ScheduledTask[]>
-  deleteTask(taskId: string): Promise<boolean>
-  runTaskNow?(taskId: string): Promise<TaskExecution | null>
-}
+type SchedulerPort = Pick<
+  ReturnType<typeof getTaskScheduler>,
+  "createTask" | "getTask" | "getAllTasks" | "deleteTask"
+>
 
 interface SchedulingDeps {
+  assertCurrent?: () => void
   scheduler?: SchedulerPort
-  /** Injected in tests. Defaults to the real policy gate. */
-  authorize?: typeof import("@/lib/scheduler/write-authority").authorizeTaskWrite
   getSession?: (sessionId: string) => Promise<
     | {
         id: string
@@ -81,6 +81,16 @@ interface SchedulingDeps {
       }
     | undefined
   >
+}
+
+export function captureScheduleRequest(signal?: AbortSignal, scope = captureDatabaseScope()) {
+  return {
+    signal,
+    assertCurrent() {
+      signal?.throwIfAborted()
+      if (!scope.isActive()) throw new Error("The scheduler account changed")
+    },
+  }
 }
 
 function isOwnedByAgentSession(task: ScheduledTask, sessionId: string): boolean {
@@ -142,9 +152,12 @@ async function resolveSession(
   return getSession(sessionId)
 }
 
-export async function scheduleTask(input: ScheduleTaskInput): Promise<ScheduleTaskOutput> {
-  if (isTauri()) return scheduleTaskCore(input)
-  return proxyToRenderer<ScheduleTaskOutput>("schedule_task", { ...input })
+export async function scheduleTask(
+  input: ScheduleTaskInput,
+  request = captureScheduleRequest()
+): Promise<ScheduleTaskOutput> {
+  if (isTauri()) return scheduleTaskCore(input, request)
+  return proxyToRenderer<ScheduleTaskOutput>("schedule_task", { ...input }, request.signal)
 }
 
 export async function scheduleTaskCore(
@@ -158,32 +171,18 @@ export async function scheduleTaskCore(
   if (typeof trigger === "string") return { ok: false, error: trigger }
 
   try {
-    const scheduler = deps.scheduler ?? getTaskScheduler()
-
+    const assertCurrent = deps.assertCurrent ?? captureScheduleRequest().assertCurrent
+    assertCurrent()
     const session = await resolveSession(input.sessionId, deps)
+    assertCurrent()
     if (!session) return { ok: false, error: `session not found: ${input.sessionId}` }
     const binding = session.platformBinding
     const isImBound = Boolean(binding?.adapterId && binding?.conversationKey)
 
-    // The user's own policy decides, not a constant in this file. This used to
-    // enforce a hardcoded quota of 8 per session that no setting could reach,
-    // while `SchedulerPermissionPolicy.maxTasksPerSource` sat unenforced.
-    const { authorizeTaskWrite, verdictNeedsConfirmation } =
-      await import("@/lib/scheduler/write-authority")
     const taskType = isImBound ? "connection:scheduled:digest" : "chat"
-    const verdict = await (deps.authorize ?? authorizeTaskWrite)({
-      taskType,
-      source: "agent",
-      sessionId: input.sessionId,
-    })
-    if (!verdict.allowed) return { ok: false, error: verdict.message }
-    if (verdictNeedsConfirmation(verdict)) {
-      // These tools have no confirmation surface. Saying so is the honest
-      // answer: the assistant can relay it, and the user can add the task from
-      // the scheduler panel where a confirmation dialog exists.
-      return { ok: false, error: verdict.message }
-    }
-    const task = await scheduler.createTask({
+    await assertTaskWriteAllowed({ taskType, source: "agent", sessionId: input.sessionId })
+    assertCurrent()
+    const task = await (deps.scheduler ?? getTaskScheduler()).createTask({
       name: taskName(input),
       description: `Created by agent session ${input.sessionId}`,
       type: taskType,
@@ -217,10 +216,15 @@ export async function scheduleTaskCore(
 }
 
 export async function listScheduledTasks(
-  input: ListScheduledTasksInput
+  input: ListScheduledTasksInput,
+  request = captureScheduleRequest()
 ): Promise<ListScheduledTasksOutput> {
-  if (isTauri()) return listScheduledTasksCore(input)
-  return proxyToRenderer<ListScheduledTasksOutput>("list_scheduled_tasks", { ...input })
+  if (isTauri()) return listScheduledTasksCore(input, request)
+  return proxyToRenderer<ListScheduledTasksOutput>(
+    "list_scheduled_tasks",
+    { ...input },
+    request.signal
+  )
 }
 
 export async function listScheduledTasksCore(
@@ -231,8 +235,13 @@ export async function listScheduledTasksCore(
     return { ok: false, error: "list_scheduled_tasks requires a non-empty sessionId" }
   }
   try {
-    const scheduler = deps.scheduler ?? getTaskScheduler()
-    const tasks = (await scheduler.getAllTasks())
+    const assertCurrent = deps.assertCurrent ?? captureScheduleRequest().assertCurrent
+    assertCurrent()
+    await assertAgentMayRead()
+    assertCurrent()
+    const rows = await (deps.scheduler ?? getTaskScheduler()).getAllTasks()
+    assertCurrent()
+    const tasks = rows
       .filter((task) => isOwnedByAgentSession(task, input.sessionId))
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .map((task) => ({
@@ -250,10 +259,15 @@ export async function listScheduledTasksCore(
 }
 
 export async function cancelScheduledTask(
-  input: CancelScheduledTaskInput
+  input: CancelScheduledTaskInput,
+  request = captureScheduleRequest()
 ): Promise<CancelScheduledTaskOutput> {
-  if (isTauri()) return cancelScheduledTaskCore(input)
-  return proxyToRenderer<CancelScheduledTaskOutput>("cancel_scheduled_task", { ...input })
+  if (isTauri()) return cancelScheduledTaskCore(input, request)
+  return proxyToRenderer<CancelScheduledTaskOutput>(
+    "cancel_scheduled_task",
+    { ...input },
+    request.signal
+  )
 }
 
 export async function cancelScheduledTaskCore(
@@ -267,13 +281,24 @@ export async function cancelScheduledTaskCore(
     }
   }
   try {
+    const assertCurrent = deps.assertCurrent ?? captureScheduleRequest().assertCurrent
+    assertCurrent()
     const scheduler = deps.scheduler ?? getTaskScheduler()
-    const task = (await scheduler.getAllTasks()).find((row) => row.id === input.taskId)
+    const task = await scheduler.getTask(input.taskId)
+    assertCurrent()
     if (!task) return { ok: false, error: `task not found: ${input.taskId}` }
     if (!isOwnedByAgentSession(task, input.sessionId)) {
       return { ok: false, error: "task is not owned by this agent session" }
     }
-    return { ok: true, cancelled: await scheduler.deleteTask(task.id) }
+    const target = taskActionTarget(task)
+    await assertTaskWriteAllowed({
+      taskType: task.type,
+      source: "agent",
+      sessionId: input.sessionId,
+      operation: "mutate",
+    })
+    assertCurrent()
+    return { ok: true, cancelled: await scheduler.deleteTask(task.id, target) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }

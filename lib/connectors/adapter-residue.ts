@@ -46,7 +46,7 @@
 
 import Dexie from "dexie"
 
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { closeDraftsOfConnection } from "@/lib/db/connector-drafts"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
 import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
@@ -117,56 +117,46 @@ type AnyTable = {
   }
 }
 
-function tableOf(name: string): AnyTable | undefined {
-  const db = getDb() as unknown as Record<string, unknown>
-  const table = db[name]
-  return table && typeof table === "object" ? (table as AnyTable) : undefined
-}
-
-async function reap(
-  report: AdapterResidueReport,
-  name: string,
-  run: (table: AnyTable) => Promise<number>
-): Promise<void> {
-  const table = tableOf(name)
-  if (!table) {
-    report.failed.push(name)
-    return
-  }
-  try {
-    const deleted = await run(table)
-    if (deleted > 0) report.reaped[name] = deleted
-  } catch {
-    report.failed.push(name)
-  }
-}
-
 /**
  * Delete every row derived from this adapter, except the two categories the
  * module doc says are deliberately kept.
- *
- * Never throws: the caller is a removal path whose last step (dropping the
- * adapter row) must run even when a reap could not.
  */
 export async function reapAdapterResidue(
-  target: AdapterResidueTarget
+  target: AdapterResidueTarget,
+  scope = captureDatabaseScope()
 ): Promise<AdapterResidueReport> {
+  scope.assertActive()
+  const db = getDb()
   const report: AdapterResidueReport = { reaped: {}, failed: [] }
+  async function reap(name: string, run: (table: AnyTable) => Promise<number>) {
+    scope.assertActive()
+    const table = (db as unknown as Record<string, AnyTable>)[name]
+    if (!table) {
+      report.failed.push(name)
+      return
+    }
+    try {
+      const deleted = await run(table)
+      if (deleted > 0) report.reaped[name] = deleted
+    } catch {
+      report.failed.push(name)
+    }
+  }
 
   for (const name of BY_ADAPTER_ID) {
-    await reap(report, name, (table) => table.where("adapterId").equals(target.id).delete())
+    await reap(name, (table) => table.where("adapterId").equals(target.id).delete())
   }
 
   for (const { table: name, index } of BY_ADAPTER_ID_COMPOUND) {
-    await reap(report, name, (table) =>
+    await reap(name, (table) =>
       table.where(index).between([target.id, Dexie.minKey], [target.id, Dexie.maxKey]).delete()
     )
   }
 
-  await reap(report, "outboundQueue", () =>
+  await reap("outboundQueue", () =>
     deleteOutboundJobs(
-      getDb()
-        .outboundQueue.where("[adapterId+status]")
+      db.outboundQueue
+        .where("[adapterId+status]")
         .between([target.id, Dexie.minKey], [target.id, Dexie.maxKey])
     )
   )
@@ -179,9 +169,9 @@ export async function reapAdapterResidue(
       report.failed.push(name)
       continue
     }
-    await reap(report, name, (table) => table.where("conversationKey").startsWith(prefix).delete())
+    await reap(name, (table) => table.where("conversationKey").startsWith(prefix).delete())
   }
-  if (prefix) await reap(report, "connectorDrafts", () => closeDraftsOfConnection(prefix))
+  if (prefix) await reap("connectorDrafts", () => closeDraftsOfConnection(prefix))
   else report.failed.push("connectorDrafts")
 
   try {
@@ -189,13 +179,16 @@ export async function reapAdapterResidue(
     const { deleteConnectionTasksForAdapter } =
       await import("@/lib/scheduler/connection-task-orphans")
     const { pauseImPushTasksOf } = await import("@/lib/scheduler/im-push-orphans")
-    const deleted = await deleteConnectionTasksForAdapter(target.id, getTaskScheduler())
-    const paused = prefix ? await pauseImPushTasksOf(prefix, getTaskScheduler()) : []
+    scope.assertActive()
+    const deleted = await deleteConnectionTasksForAdapter(target.id, getTaskScheduler(), scope)
+    scope.assertActive()
+    const paused = prefix ? await pauseImPushTasksOf(prefix, getTaskScheduler(), scope) : []
     const settled = deleted.length + paused.length
     if (settled > 0) report.reaped.scheduledTasks = settled
   } catch {
     report.failed.push("scheduledTasks")
   }
 
+  scope.assertActive()
   return report
 }

@@ -324,13 +324,18 @@ export interface ConnectorVendorContribution {
       tasks: readonly ScheduledTask[],
       quota: number,
       conversationKey?: string,
-      options?: { filter?: "all" | "active" | "error" | "paused"; step?: number }
+      options?: {
+        filter?: "all" | "active" | "error" | "paused"
+        step?: number
+        assertCurrent?: () => void
+      }
     ): Promise<MessageSegment>
     renderScheduleCreated?(
       task: ScheduledTask,
       usedCount: number,
       quota: number,
-      conversationKey?: string
+      conversationKey?: string,
+      options?: { assertCurrent?: () => void }
     ): Promise<MessageSegment>
   }
   /**

@@ -810,13 +810,7 @@ function createRunner(
  */
 async function runOnce(
   adapters: Map<string, PlatformAdapter>,
-  options?: {
-    now?: () => number
-    jitter?: () => number
-    onDelivered?: (conversationKey: string) => void
-    settings?: OutboundRunnerOptions["settings"]
-    planDelivery?: OutboundRunnerOptions["planDelivery"]
-  }
+  options?: Omit<NonNullable<Parameters<typeof createRunner>[1]>, "onSchedulerState">
 ): Promise<void> {
   let sawLane = false
   let finish!: () => void
@@ -5026,6 +5020,134 @@ describe("outbound-runner — L09, L10, L11, L13, W03 regression guards", () => 
       stop()
       await promise
     }
+  })
+
+  it.each([
+    ["send", 0],
+    ["edit", 0],
+    ["send", 1],
+    ["edit", 1],
+  ] as const)(
+    "T130 checks approval expiry at the start of %s with %i ms remaining",
+    async (action, remaining) => {
+      const adapterId = "approval-expiry"
+      await seedInstance(adapterId)
+      const send = jest.fn(async () => ({ ok: true, platformMessageId: "sent" }))
+      const edit = jest.fn(async () => ({ ok: true, platformMessageId: "edited" }))
+      const adapter = { ...makeAdapter(adapterId, send), edit }
+      const expiresAt = Date.now() + 5_000
+      const job = await enqueueOutbound({
+        adapterId,
+        conversationKey: `lark:${adapterId}:chat`,
+        expiresAt,
+        request: {
+          conversationRef: { platform: "lark", adapterId },
+          ...(action === "edit" ? { editTargetMessageId: "prior" } : {}),
+          segments: [{ type: "text", text: "Approval requested" }],
+          metadata: { idempotencyKey: "schedule-approval" },
+        },
+        source: "skill",
+      })
+      let now = expiresAt - 1
+      const ownsAdapter = jest.fn(async () => {
+        now = expiresAt - remaining
+        return true
+      })
+      await runOnce(new Map([[adapterId, adapter]]), { now: () => now, ownsAdapter })
+      expect(ownsAdapter).toHaveBeenCalled()
+      const stored = await getDb().outboundQueue.get(job.id)
+      expect(send).toHaveBeenCalledTimes(action === "send" ? remaining : 0)
+      expect(edit).toHaveBeenCalledTimes(action === "edit" ? remaining : 0)
+      if (remaining) expect(stored?.status).toBe("sent")
+      else
+        expect(stored).toMatchObject({
+          status: "deadlettered",
+          lastErrorCode: "card_expired_before_send",
+        })
+    }
+  )
+
+  it.each(["settled", "deleted", "reclaimed"])(
+    "T130 does not hand off an approval %s during ownership resolution",
+    async (change) => {
+      const adapterId = "approval-race"
+      const conversationKey = `lark:${adapterId}:chat`
+      await seedInstance(adapterId)
+      const send = jest.fn(async () => ({ ok: true, platformMessageId: "unexpected" }))
+      const adapter = makeAdapter(adapterId, send)
+      const now = Date.now() + 1_000
+      const job = await enqueueOutbound({
+        adapterId,
+        conversationKey,
+        expiresAt: now + 10_000,
+        request: {
+          conversationRef: { platform: "lark", adapterId },
+          segments: [{ type: "text", text: "Approval requested" }],
+          metadata: { idempotencyKey: "run-confirmation" },
+        },
+        source: "skill",
+      })
+      const queue = getDb().outboundQueue
+      const ownsAdapter = jest.fn(async () => {
+        if (change === "deleted") await queue.delete(job.id)
+        else if (change === "reclaimed") await queue.update(job.id, { claimedAt: now + 1 })
+        else
+          await settleOrCancelOutboundCardJob(job.id, {
+            surfaceId: "skill_invoke:schedule.run_now:approval",
+            state: "expired",
+            segments: [{ type: "text", text: "Expired" }],
+            idempotencyKey: "approval-state:expired",
+            personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+            conversationKey,
+          })
+        return true
+      })
+      await runOnce(new Map([[adapterId, adapter]]), { now: () => now, ownsAdapter })
+      expect(ownsAdapter).toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+      const stored = await queue.get(job.id)
+      if (change === "deleted") expect(stored).toBeUndefined()
+      else if (change === "reclaimed")
+        expect(stored).toMatchObject({ status: "sending", claimedAt: now + 1 })
+      else
+        expect(stored).toMatchObject({
+          status: "deadlettered",
+          lastErrorCode: "card_settled_before_send",
+        })
+    }
+  )
+
+  it("T097 leaves a reclaimed scheduler notification with its current sender", async () => {
+    const adapterId = "scheduled-notice"
+    await seedInstance(adapterId)
+    const send = jest.fn(async () => ({ ok: true, platformMessageId: "unexpected" }))
+    const now = Date.now() + 1_000
+    const job = await enqueueOutbound({
+      adapterId,
+      conversationKey: `lark:${adapterId}:chat`,
+      request: {
+        conversationRef: { platform: "lark", adapterId },
+        segments: [{ type: "text", text: "Task complete" }],
+        metadata: { idempotencyKey: "task-complete" },
+      },
+      source: "ai-run",
+    })
+    const queue = getDb().outboundQueue
+    await queue.update(job.id, { schedulerDelivery: { taskId: "task", executionId: "run" } })
+    const ownsAdapter = jest.fn(async () => {
+      await queue.update(job.id, { claimedAt: now + 1 })
+      return true
+    })
+    await runOnce(new Map([[adapterId, makeAdapter(adapterId, send)]]), {
+      now: () => now,
+      ownsAdapter,
+    })
+    expect(ownsAdapter).toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    await expect(queue.get(job.id)).resolves.toMatchObject({
+      status: "sending",
+      claimedAt: now + 1,
+    })
   })
 
   it("W03: drops expired approval cards pre-wire and auto-enqueues deferred closed edit when settled mid-send", async () => {

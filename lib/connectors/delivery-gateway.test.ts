@@ -1,6 +1,12 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+  onActiveDatabaseChange,
+} from "@/lib/db/schema"
 import { planDelivery } from "@/lib/policy/action-review/plan-delivery"
 import { outboundReceipt } from "@/lib/policy/action-review/outbound-receipt"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
@@ -222,6 +228,83 @@ it("rechecks unplanned streams per patch and emits one fixed terminal notice on 
   expect(planStream).toHaveBeenLastCalledWith(
     expect.objectContaining({ personalContext: frame.personalContext, payload: "private" })
   )
+})
+
+describe("T005 scheduled notification delivery observations", () => {
+  function scheduledNotice() {
+    const notice = input("ai-run", { kind: "unattended", ownerRef: "notification:task-result" })
+    notice.proactivePushKey = notice.conversationKey
+    notice.request.metadata.idempotencyKey = "notify:task-result"
+    return notice
+  }
+
+  it("keeps the committed IM job when the outbound wake changes accounts, without auditing under the new account", async () => {
+    const before = activeDatabaseName()
+    const moved = new AbortController()
+    const stop = onActiveDatabaseChange(() => moved.abort())
+    const wake = subscribeOutboundEnqueued(() => activateAccountDatabase("gateway-notify-B"))
+    const { gateway, deps } = gatewayWith({ persistOne: enqueueOutbound })
+    try {
+      const accepted = await gateway.enqueueAuthorized(scheduledNotice(), { signal: moved.signal })
+      expect(moved.signal.aborted).toBe(true)
+      expect(activeDatabaseName()).not.toBe(before)
+      expect(queuedJob(accepted)?.idempotencyKey).toBe("notify:task-result")
+      expect(deps.appendAudit).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      wake()
+      clearAccountDatabaseSelection()
+    }
+    expect((await getDb().outboundQueue.toArray()).map((job) => job.idempotencyKey)).toEqual([
+      "notify:task-result",
+    ])
+  })
+
+  it("keeps a held IM draft without projecting its audit or receipt after a switch", async () => {
+    const { gateway, deps } = gatewayWith({
+      planDelivery: async () => ({
+        action: "draft",
+        draftSessionId: "s1",
+        receipt: receipt("notify:task-result"),
+      }),
+    })
+    const create = jest.mocked(deps.createDraft)
+    const original = create.getMockImplementation()!
+    create.mockImplementationOnce(async (value) => {
+      const draft = await original(value)
+      activateAccountDatabase("gateway-notify-B")
+      return draft
+    })
+    try {
+      await expect(gateway.enqueueAuthorized(scheduledNotice())).resolves.toMatchObject({
+        kind: "drafted",
+        draft: { id: "cdr_1" },
+      })
+      expect(deps.appendAudit).not.toHaveBeenCalled()
+      expect(deps.recordReceipt).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
+  it("preserves the IM refusal without following a late receipt into a different account", async () => {
+    const { gateway, deps } = gatewayWith({
+      planDelivery: async () => ({
+        action: "deny",
+        reason: "fenced",
+        receipt: receipt("notify:task-result"),
+      }),
+      recordReceipt: async () => activateAccountDatabase("gateway-notify-B"),
+    })
+    try {
+      await expect(gateway.enqueueAuthorized(scheduledNotice())).rejects.toMatchObject({
+        reason: "fenced",
+      })
+      expect(deps.appendAudit).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
 })
 
 describe("ConnectorDeliveryGateway", () => {

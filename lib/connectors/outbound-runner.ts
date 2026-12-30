@@ -68,6 +68,7 @@ import {
   deleteOutboundJob,
   listDueConversationHeads,
   peekNextWakeAt,
+  heldBy as holdsOutboundClaim,
   readOutboundJobCardLifecycle,
   subscribeOutboundEnqueued,
   subscribePendingCardSettlement,
@@ -2194,6 +2195,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       | "reply_policy_unavailable"
       | "muted"
       | "quiet_hours"
+      | "claim_lost"
       | "card_expired"
       | "card_settled"
       | "rate_limited"
@@ -2204,9 +2206,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     let preWireDeferUntil: number | undefined
     let preWireQuietHours: { from: string; to: string; tz: string } | undefined
     let preWireQuietDeferMs: number | undefined
-    const checkCardBeforeWire =
+    const checkClaimBeforeWire =
+      job.schedulerDelivery !== undefined ||
       initialCardLifecycle.expiresAt !== undefined ||
       (!editTargetId && request.segments.some((s) => s.type === "a2ui"))
+    let cardExpiresAt: number | undefined
     const verifyReadyForWire = async (): Promise<boolean> => {
       if (opts.signal.aborted) {
         preWireAbort = "stopped"
@@ -2225,22 +2229,6 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         const optIn = await raceRunnerSignal(readForResolution(job.proactivePushKey))
         if (opts.signal.aborted || optIn?.proactivePush !== true) {
           preWireAbort = opts.signal.aborted ? "stopped" : "proactive_push_off"
-          return false
-        }
-      }
-      if (checkCardBeforeWire) {
-        const freshJob = await raceRunnerSignal(getDb().outboundQueue.get(job.id))
-        if (opts.signal.aborted) {
-          preWireAbort = "stopped"
-          return false
-        }
-        const freshLifecycle = readOutboundJobCardLifecycle(freshJob)
-        if (freshLifecycle.pendingCardSettlement) {
-          preWireAbort = "card_settled"
-          return false
-        }
-        if (freshLifecycle.expiresAt !== undefined && freshLifecycle.expiresAt <= wireNow) {
-          preWireAbort = "card_expired"
           return false
         }
       }
@@ -2329,12 +2317,39 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         preWireDeferUntil = breakerReopensAt()
         return false
       }
+      if (checkClaimBeforeWire) {
+        const freshJob = await raceRunnerSignal(getDb().outboundQueue.get(job.id))
+        if (opts.signal.aborted) {
+          preWireAbort = "stopped"
+          return false
+        }
+        if (!holdsOutboundClaim(freshJob, now)) {
+          preWireAbort = "claim_lost"
+          return false
+        }
+        const lifecycle = readOutboundJobCardLifecycle(freshJob)
+        if (lifecycle.pendingCardSettlement) {
+          preWireAbort = "card_settled"
+          return false
+        }
+        cardExpiresAt = lifecycle.expiresAt
+      }
       // Last, so nothing stands between a person taking over and the wire.
       const allowed = await raceRunnerSignal(aiReplyAllowed(job).catch(() => undefined))
       if (!allowed) {
         preWireAbort = allowed === undefined ? "reply_policy_unavailable" : "taken_over"
         return false
       }
+      return true
+    }
+    const enterWire = (): boolean => {
+      const startedAt = clock()
+      if (cardExpiresAt !== undefined && cardExpiresAt <= startedAt) {
+        preWireAbort = "card_expired"
+        return false
+      }
+      pass.wireStartedAt = startedAt
+      onEnteredWire?.()
       return true
     }
     const abortedPlaceholderResult: Awaited<ReturnType<PlatformAdapter["send"]>> = {
@@ -2354,9 +2369,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               },
             }
           }
-          if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          pass.wireStartedAt = clock()
-          onEnteredWire?.()
+          if (!(await verifyReadyForWire()) || !enterWire()) return abortedPlaceholderResult
           return adapter.edit!(editTargetId, request)
         }, opts.signal)
       } else {
@@ -2396,9 +2409,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           const wireRequest = resolvedAssets.request
           // Reading the files takes time in which anything can change: ask after
           // it, and hand the request over without waiting for anything else.
-          if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          pass.wireStartedAt = clock()
-          onEnteredWire?.()
+          if (!(await verifyReadyForWire()) || !enterWire()) return abortedPlaceholderResult
           const sendOptions: AdapterSendOptions = { ...identityOptions }
           if (connectorVendor(adapter.meta.type)?.resumesMultipart) {
             const deliveredParts = [...(job.deliveredParts ?? [])]
@@ -2443,6 +2454,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     if (preWireAbort !== null) {
+      if (preWireAbort === "claim_lost") return
       if (preWireAbort === "notification_revoked") {
         await deleteOutboundJob(job.id)
         return
@@ -2484,7 +2496,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           preWireAbort === "card_settled"
             ? "Approval card settled before delivery"
             : "Approval card expired before delivery"
-        await markDeadlettered(job.id, reason, message, now)
+        if (!(await markDeadlettered(job.id, reason, message, now))) return
         await appendAudit({
           adapterId,
           kind: "delivery.deadlettered",

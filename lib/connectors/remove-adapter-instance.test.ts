@@ -63,6 +63,7 @@ jest.mock("@/lib/connectors/adapter-residue", () => ({
 }))
 
 import { removeAdapterInstance } from "./remove-adapter-instance"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 const ROW = {
   id: "tg-1",
@@ -87,6 +88,28 @@ beforeEach(() => {
 })
 
 describe("removeAdapterInstance", () => {
+  it.each(["lease", "credential", "attachment", "residue"])(
+    "rejects removal when switching away and back during %s",
+    async (phase) => {
+      const moved = async () => {
+        activateAccountDatabase("adapter-removal-test")
+        clearAccountDatabaseSelection()
+      }
+      if (phase === "lease") mockEnsureLease.mockImplementationOnce(moved)
+      if (phase === "credential") mockKeyringDelete.mockImplementationOnce(moved)
+      if (phase === "attachment") mockPrune.mockImplementationOnce(moved)
+      if (phase === "residue") mockReap.mockImplementationOnce(moved)
+      await expect(removeAdapterInstance(ROW)).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(mockKeyringDelete).toHaveBeenCalledTimes(
+        phase === "lease" ? 0 : phase === "credential" ? 1 : 2
+      )
+      if (phase !== "residue") expect(mockReap).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+    }
+  )
+
   it("purges every keyring account, prunes attachments, then deletes the row — in that order", async () => {
     const order: string[] = []
     mockKeyringDelete.mockImplementation(async (_id: string, account: string) => {

@@ -845,7 +845,12 @@ describe("ConnectorBus — passive callback observers", () => {
       kind: "skill_invoke",
       conversationKey: binding.conversationKey,
       createdAt: 1,
-      payload: { skillId: "test.skill", args: {}, sessionId: "s1" },
+      payload: {
+        skillId: "test.skill",
+        args: { confirmationTarget: "business-argument" },
+        sessionId: "s1",
+        executionContext: { sessionId: "s1", confirmationTarget: "reviewed" },
+      },
     })
     jest.mocked(runBuiltInSkill).mockResolvedValueOnce({ status: "ok", data: {} })
     await getBus().dispatchConnectorCallback(
@@ -857,9 +862,10 @@ describe("ConnectorBus — passive callback observers", () => {
     )
     expect(runBuiltInSkill).toHaveBeenCalledWith(
       "test.skill",
-      {},
+      { confirmationTarget: "business-argument" },
       expect.objectContaining({
         hitlBypass: true,
+        confirmationTarget: "reviewed",
         actingSenders: [{ remoteUserId: "u_1" }],
         executionRunId: "callback-entry",
       })

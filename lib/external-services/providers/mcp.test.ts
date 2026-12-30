@@ -14,6 +14,51 @@ beforeEach(() => {
 })
 
 describe("managed MCP capability projection", () => {
+  it("does not advertise a pending vendor's discovered capabilities", () => {
+    registerExternalServices("figma-plugin", [
+      {
+        id: "figma",
+        label: "Figma",
+        fallbackPolicy: "never",
+        providers: [
+          {
+            id: "remote",
+            kind: "mcp",
+            contributionId: "remote",
+            priority: 1,
+            surfaces: ["chat"],
+            availability: "vendor-pending",
+          },
+        ],
+      },
+    ])
+    const server = {
+      id: "server-1",
+      name: "figma",
+      transport: "http",
+      config: { url: "https://mcp.example.test" },
+      enabled: true,
+      managedBy: {
+        pluginId: "figma-plugin",
+        serviceId: "figma",
+        providerId: "remote",
+        contributionId: "remote",
+        sourceVersion: "1.0.0",
+        specFingerprint: "fp",
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    } satisfies McpServer
+    expect(
+      projectManagedMcpCapabilities(server, {
+        tools: [{ name: "get_context" }],
+        resources: [],
+        prompts: [],
+      })
+    ).toBe(false)
+    expect(listExternalCapabilities({ pluginId: "figma-plugin", serviceId: "figma" })).toEqual([])
+  })
+
   it("projects tools, resources, and prompts with fail-closed unknown tool risk", () => {
     registerExternalServices("figma-plugin", [
       {
@@ -81,5 +126,19 @@ describe("managed MCP capability projection", () => {
         expect.objectContaining({ capabilityId: "design_rules", kind: "prompt", risk: "read" }),
       ])
     )
+    projectManagedMcpCapabilities(
+      { ...server, disallowedTools: ["update_design"], disallowedToolPatterns: ["get_*"] },
+      discovery
+    )
+    expect(listExternalCapabilities().map((c) => c.capabilityId)).toEqual([
+      "new_tool",
+      "figma://file/1",
+      "design_rules",
+    ])
+    projectManagedMcpCapabilities(server, { tools: [], prompts: [], resources: [] })
+    expect(listExternalCapabilities()).toEqual([])
+    projectManagedMcpCapabilities(server, discovery)
+    projectManagedMcpCapabilities({ ...server, enabled: false }, discovery)
+    expect(listExternalCapabilities()).toEqual([])
   })
 })

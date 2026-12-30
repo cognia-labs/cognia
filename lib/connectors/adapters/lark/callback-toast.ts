@@ -55,7 +55,7 @@ export function larkCallbackToast(
           return toast("success", "已切换视图", "View switched", locale)
         }
         if (decision.action === "schedule_run_now") {
-          return toast("success", "已触发立即运行", "Triggered immediate run", locale)
+          return toast("success", "已提交运行请求", "Run request accepted", locale)
         }
         if (decision.action === "schedule_pause") {
           return toast("info", "已暂停定时任务", "Scheduled task paused", locale)
@@ -67,7 +67,7 @@ export function larkCallbackToast(
           return toast("info", "已删除定时任务", "Scheduled task deleted", locale)
         }
         if (decision.action === "schedule_filter") {
-          return toast("success", "已切换筛选视图", "Filter updated", locale)
+          return toast("info", "筛选更新已排队", "Filter update queued", locale)
         }
         return toast("success", "已发送", "Sent", locale)
       }

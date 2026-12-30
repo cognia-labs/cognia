@@ -20,12 +20,18 @@ import {
   reconcileOrphanedAttachments,
   runCleanupLedger,
 } from "./attachment-fetcher"
-import { getDb } from "@/lib/db/schema"
+import {
+  activeDatabaseName,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import {
   connectorsAttachmentDelete,
   connectorsAttachmentEnforceBudget,
   connectorsAttachmentEvictAdapter,
   connectorsAttachmentFetch,
+  connectorsMatrixEncryptedMediaFetch,
   connectorsAttachmentList,
 } from "@/lib/connectors/tauri/commands"
 import type { AttachmentCleanupReport } from "@/lib/connectors/tauri/commands"
@@ -34,6 +40,7 @@ import type { ConnectorAttachmentRow } from "@/lib/db/connector-types"
 jest.mock("@/lib/connectors/tauri/commands", () => ({
   __esModule: true,
   connectorsAttachmentFetch: jest.fn(),
+  connectorsMatrixEncryptedMediaFetch: jest.fn(),
   connectorsAttachmentList: jest.fn(),
   connectorsAttachmentDelete: jest.fn(),
   connectorsAttachmentEvictAdapter: jest.fn(),
@@ -113,6 +120,94 @@ describe("computeCacheKey", () => {
 })
 
 describe("fetchAttachment", () => {
+  it("registers a Matrix plaintext cache hit and retires a failed cleanup for the old file", async () => {
+    const input = {
+      adapterId: "mx",
+      remoteRef: "mxc://matrix.org/file",
+      sourceUrl: "https://example.com/file",
+      file: {
+        url: "mxc://matrix.org/file",
+        key: {},
+        iv: "iv",
+        hashes: { sha256: "digest" },
+        v: "v2",
+      },
+    }
+    const cacheKey = await computeCacheKey(input.adapterId, input.remoteRef)
+    await getDb().connectorCleanupJobs.put({
+      id: cacheKey,
+      reason: "orphaned",
+      adapterId: "",
+      attempts: 2,
+      createdAt: 100,
+      nextAttemptAt: 150,
+    })
+    jest.mocked(connectorsMatrixEncryptedMediaFetch).mockResolvedValueOnce({
+      cacheKey,
+      remoteRef: input.remoteRef,
+      sizeBytes: 1024,
+      createdAt: 50,
+      lastAccessedAt: 200,
+      cached: true,
+    })
+    await fetchAttachment(input)
+    expect(connectorsMatrixEncryptedMediaFetch).toHaveBeenCalledWith(input)
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(await getDb().connectorCleanupJobs.count()).toBe(0)
+    await runCleanupLedger(300)
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(await getDb().connectorAttachments.get("mx:mxc://matrix.org/file")).toMatchObject({
+      cacheKey,
+    })
+  })
+  it("does not orphan a native file while its fetch is still registering in the index", async () => {
+    const original = mockFetch.getMockImplementation()!
+    let downloaded!: () => void, finish!: () => void
+    const available = new Promise<void>((resolve) => (downloaded = resolve))
+    const registration = new Promise<void>((resolve) => (finish = resolve))
+    mockFetch.mockImplementationOnce(async (...args) => {
+      const result = await original(...args)
+      mockList.mockResolvedValueOnce([
+        { ...result, cacheScope: activeDatabaseName(), diskBytes: 5000 },
+      ])
+      downloaded()
+      await registration
+      return result
+    })
+    const pending = fetchAttachment({
+      adapterId: "local",
+      remoteRef: "rref",
+      sourceUrl: "https://example.com/file",
+    })
+    await available
+    const sweep = reconcileOrphanedAttachments()
+    try {
+      await getDb().connectorAttachments.count()
+    } finally {
+      finish()
+      await Promise.all([pending, sweep])
+    }
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+  it("supersedes a queued removal even when a fetch reused the same bytes", async () => {
+    const key = "a".repeat(64)
+    await getDb().connectorCleanupJobs.put({
+      id: key,
+      reason: "adapter_removed",
+      adapterId: "adp",
+      attempts: 2,
+      createdAt: 10000,
+      nextAttemptAt: 10001,
+    })
+    await fetchAttachment({
+      adapterId: "adp",
+      remoteRef: "rref",
+      sourceUrl: "https://example.com/file",
+    })
+    await runCleanupLedger(10002)
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(await getDb().connectorCleanupJobs.count()).toBe(0)
+  })
   it("persists the size, stamps and cache key Rust reported", async () => {
     const result = await fetchAttachment({
       adapterId: "adp_1",
@@ -183,7 +278,90 @@ describe("fetchAttachment", () => {
   })
 })
 
+describe("T005 attachment cleanup stays in the original activation", () => {
+  function reactivate() {
+    activateAccountDatabase("another-attachment-owner")
+    clearAccountDatabaseSelection()
+  }
+
+  it("does not launch a budget sweep for a previous activation's completed fetch", async () => {
+    const original = mockFetch.getMockImplementation()!
+    mockFetch.mockImplementationOnce(async (...args) => {
+      const result = await original(...args)
+      reactivate()
+      return result
+    })
+    await expect(
+      fetchAttachment({ adapterId: "adp_1", remoteRef: "old", sourceUrl: "https://a.test" })
+    ).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(mockBudget).not.toHaveBeenCalled()
+    expect(await getDb().connectorAttachments.count()).toBe(0)
+  })
+
+  it("does not apply previous budget results to the re-opened index and ledger", async () => {
+    const row = await seedRow()
+    mockBudget.mockImplementationOnce(async () => {
+      reactivate()
+      return { ...ok([row.cacheKey]), failed: [{ cacheKey: "other", error: "busy" }] }
+    })
+    await expect(enforceAttachmentBudget()).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    expect(await getDb().connectorAttachments.get(row.id)).toBeDefined()
+    expect(await getDb().connectorCleanupJobs.count()).toBe(0)
+  })
+
+  it("does not delete orphan candidates after changing the database during a native listing", async () => {
+    let finish!: (entries: Awaited<ReturnType<typeof connectorsAttachmentList>>) => void
+    mockList.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    const sweep = reconcileOrphanedAttachments()
+    await getDb().connectorAttachments.count()
+    reactivate()
+    finish([
+      {
+        cacheScope: activeDatabaseName(),
+        cacheKey: "old",
+        sizeBytes: 8,
+        createdAt: 1,
+        lastAccessedAt: 1,
+        diskBytes: 8,
+      },
+    ])
+    await expect(sweep).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it("does not resolve a new owner's cleanup job with the previous delete receipt", async () => {
+    const row = await seedRow()
+    const job = {
+      id: row.cacheKey,
+      adapterId: row.adapterId,
+      reason: "evicted" as const,
+      attempts: 1,
+      nextAttemptAt: 1,
+      createdAt: 1,
+    }
+    await getDb().connectorCleanupJobs.put(job)
+    mockDelete.mockImplementationOnce(async () => {
+      reactivate()
+      return ok([row.cacheKey])
+    })
+    await expect(runCleanupLedger()).rejects.toMatchObject({ code: "database_scope_changed" })
+    expect(await getDb().connectorCleanupJobs.get(job.id)).toEqual(job)
+    expect(await getDb().connectorAttachments.get(row.id)).toBeDefined()
+  })
+})
+
 describe("enforceAttachmentBudget", () => {
+  it("drops only the confirmed legacy key when Rust evicts an unindexed attachment", async () => {
+    const kept = await seedRow({ remoteRef: "keep", cacheKey: "" })
+    const evicted = await seedRow({ remoteRef: "drop", cacheKey: "" })
+    mockBudget.mockResolvedValue(ok([await computeCacheKey(evicted.adapterId, evicted.remoteRef)]))
+    await enforceAttachmentBudget()
+    expect(await getDb().connectorAttachments.get(evicted.id)).toBeUndefined()
+    expect(await getDb().connectorAttachments.get(kept.id)).toEqual(kept)
+  })
+
   it("drops the rows whose blobs Rust evicted", async () => {
     const kept = await seedRow({ adapterId: "adp_1", remoteRef: "keep" })
     const evicted = await seedRow({ adapterId: "adp_1", remoteRef: "drop" })
@@ -215,6 +393,21 @@ describe("enforceAttachmentBudget", () => {
 })
 
 describe("pruneAttachmentsForAdapter", () => {
+  it("does not evict legacy keys or transfer cleanup work across an account switch", async () => {
+    const row = await seedRow()
+    mockEvict.mockImplementationOnce(async () => {
+      activateAccountDatabase("adapter-attachment-test")
+      clearAccountDatabaseSelection()
+      return { ...EMPTY, failed: [{ cacheKey: row.cacheKey, error: "file locked" }] }
+    })
+    await expect(pruneAttachmentsForAdapter(row.adapterId)).rejects.toMatchObject({
+      code: "database_scope_changed",
+    })
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(await getDb().connectorCleanupJobs.get(row.cacheKey)).toBeUndefined()
+    expect(await getDb().connectorAttachments.get(row.id)).toBeDefined()
+  })
+
   it("deletes blobs first and drops only the confirmed rows", async () => {
     const a = await seedRow({ adapterId: "adp_1", remoteRef: "a" })
     const b = await seedRow({ adapterId: "adp_1", remoteRef: "b" })
@@ -273,18 +466,46 @@ describe("pruneAttachmentsForAdapter", () => {
 })
 
 describe("reconcileOrphanedAttachments", () => {
+  it("T005 rechecks attachment ownership against the finished native listing", async () => {
+    const key = "a".repeat(64)
+    mockList.mockImplementationOnce(async () => {
+      await getDb().connectorAttachments.count()
+      await seedRow({ cacheKey: key })
+      return [
+        {
+          cacheScope: activeDatabaseName(),
+          cacheKey: key,
+          sizeBytes: 8,
+          createdAt: 1,
+          lastAccessedAt: 1,
+          diskBytes: 8,
+        },
+      ]
+    })
+    await reconcileOrphanedAttachments()
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
   it("deletes blobs no row claims and leaves claimed ones alone", async () => {
     const claimed = await seedRow({ adapterId: "adp_1", remoteRef: "claimed" })
     const orphan = "f".repeat(64)
     mockList.mockResolvedValue([
       {
+        cacheScope: activeDatabaseName(),
         cacheKey: claimed.cacheKey,
         sizeBytes: 10,
         createdAt: 1,
         lastAccessedAt: 1,
         diskBytes: 200,
       },
-      { cacheKey: orphan, sizeBytes: 99, createdAt: 1, lastAccessedAt: 1, diskBytes: 300 },
+      {
+        cacheScope: activeDatabaseName(),
+        cacheKey: orphan,
+        sizeBytes: 99,
+        createdAt: 1,
+        lastAccessedAt: 1,
+        diskBytes: 300,
+      },
     ])
     mockDelete.mockResolvedValue(ok([orphan], 99))
 
@@ -298,7 +519,14 @@ describe("reconcileOrphanedAttachments", () => {
     await seedRow({ adapterId: "adp_1", remoteRef: "old", cacheKey: "" })
     const derived = await computeCacheKey("adp_1", "old")
     mockList.mockResolvedValue([
-      { cacheKey: derived, sizeBytes: 10, createdAt: 1, lastAccessedAt: 1, diskBytes: 200 },
+      {
+        cacheScope: activeDatabaseName(),
+        cacheKey: derived,
+        sizeBytes: 10,
+        createdAt: 1,
+        lastAccessedAt: 1,
+        diskBytes: 200,
+      },
     ])
 
     await reconcileOrphanedAttachments()
@@ -316,6 +544,24 @@ describe("reconcileOrphanedAttachments", () => {
 })
 
 describe("runCleanupLedger", () => {
+  it.each([false, true])(
+    "retires orphan retries claimed by the index (legacy key=%s)",
+    async (legacy) => {
+      const row = await seedRow(legacy ? { cacheKey: "" } : {})
+      await getDb().connectorCleanupJobs.put({
+        id: await computeCacheKey(row.adapterId, row.remoteRef),
+        adapterId: "",
+        reason: "orphaned",
+        attempts: 1,
+        createdAt: 900,
+        nextAttemptAt: 1000,
+      })
+      expect(await runCleanupLedger(1200)).toEqual({ resolved: 1, stillFailing: 0 })
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(await getDb().connectorAttachments.get(row.id)).toEqual(row)
+      expect(await getDb().connectorCleanupJobs.count()).toBe(0)
+    }
+  )
   it("resolves jobs whose blob is finally gone and drops their rows", async () => {
     const row = await seedRow({ adapterId: "adp_1", remoteRef: "retry" })
     await getDb().connectorCleanupJobs.put({
@@ -333,6 +579,39 @@ describe("runCleanupLedger", () => {
     expect(await getDb().connectorCleanupJobs.get(row.cacheKey)).toBeUndefined()
     expect(await getDb().connectorAttachments.get(row.id)).toBeUndefined()
   })
+
+  it.each([false, true])(
+    "retries explicit legacy deletions independently of orphan claims (mixed=%s)",
+    async (mixed) => {
+      const kept = await seedRow({ remoteRef: "claimed", cacheKey: "" })
+      const removed = await seedRow({ remoteRef: "removed", cacheKey: "" })
+      const locked = await seedRow({ remoteRef: "locked", cacheKey: "" })
+      const keptKey = await computeCacheKey(kept.adapterId, kept.remoteRef)
+      const removedKey = await computeCacheKey(removed.adapterId, removed.remoteRef)
+      const lockedKey = await computeCacheKey(locked.adapterId, locked.remoteRef)
+      const ledger = getDb().connectorCleanupJobs
+      const job = { adapterId: "adp_1", attempts: 1, nextAttemptAt: 100, createdAt: 1 }
+      await ledger.bulkPut([
+        { ...job, id: removedKey, reason: "adapter_removed" },
+        { ...job, id: lockedKey, reason: "evicted" },
+      ])
+      if (mixed) await ledger.put({ ...job, id: keptKey, adapterId: "", reason: "orphaned" })
+      mockDelete.mockResolvedValue({
+        ...ok([removedKey]),
+        failed: [{ cacheKey: lockedKey, error: "locked" }],
+      })
+
+      const result = await runCleanupLedger(1000)
+      expect(mockDelete).toHaveBeenCalledTimes(1)
+      expect(mockDelete.mock.calls[0][0].slice().sort()).toEqual([removedKey, lockedKey].sort())
+      expect(result).toEqual({ resolved: mixed ? 2 : 1, stillFailing: 1 })
+      expect(await getDb().connectorAttachments.get(removed.id)).toBeUndefined()
+      expect(await getDb().connectorAttachments.get(locked.id)).toEqual(locked)
+      expect(await getDb().connectorAttachments.get(kept.id)).toEqual(kept)
+      expect(await ledger.count()).toBe(1)
+      expect(await ledger.get(lockedKey)).toMatchObject({ attempts: 2, lastError: "locked" })
+    }
+  )
 
   it("backs a still-failing job off instead of forgetting it", async () => {
     const key = "c".repeat(64)

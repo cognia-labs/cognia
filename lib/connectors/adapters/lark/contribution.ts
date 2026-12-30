@@ -7,6 +7,8 @@
  */
 
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { LarkScheduleTarget, LarkTasksCardOptions } from "./command-cards"
 import type { ConversationRoomRoster } from "@/lib/db/connector-types"
 import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contribution"
 import { LARK_CAPS } from "./capability"
@@ -36,6 +38,52 @@ function readManagedSlashCommandIds(raw: unknown): Record<string, string> | unde
     (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0
   )
   return entries.length > 0 ? Object.fromEntries(entries) : undefined
+}
+
+async function renderScheduleCard(
+  conversationKey: string | undefined,
+  assertCurrent: (() => void) | undefined,
+  render: (cards: typeof import("./command-cards"), options: LarkTasksCardOptions) => MessageSegment
+): Promise<MessageSegment> {
+  const [cards, { recordCallbackBinding }, { taskOccurrenceTarget }, t] = await Promise.all([
+    import("./command-cards"),
+    import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
+    import("@/lib/scheduler/task-revision"),
+    import("@/lib/i18n/runtime-translator").then(({ getRuntimeTranslator }) =>
+      getRuntimeTranslator("scheduler")
+    ),
+  ])
+  assertCurrent?.()
+  const targets = new Map<string, LarkScheduleTarget>()
+  const segment = render(cards, { targets, t })
+  const adapterId = conversationKey?.split(":")[1]
+  if (!adapterId) return segment
+  const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
+  await Promise.all(
+    cards.extractScheduleTaskCallbacks(segment).map((cb) => {
+      const target = targets.get(cb.actionId)
+      return recordCallbackBinding({
+        adapterId,
+        actionId: cb.actionId,
+        surfaceId: cb.surfaceId,
+        componentId: cb.componentId,
+        conversationKey,
+        kind: "callback_query",
+        payload: target
+          ? {
+              ...cb.payload,
+              taskId: target.task.id,
+              target: taskOccurrenceTarget(target.task),
+              ...(target.manualException && { manualException: target.manualException }),
+            }
+          : cb.payload,
+        actorScope: cb.taskAction === "filter" ? { mode: "conversation" } : { mode: "operators" },
+        expiresAt,
+      })
+    })
+  )
+  assertCurrent?.()
+  return segment
 }
 
 export const larkContribution: ConnectorVendorContribution = {
@@ -342,74 +390,18 @@ export const larkContribution: ConnectorVendorContribution = {
       (await import("./command-cards")).buildLarkCommandReply(command, text, outcome),
     // Feishu draws the status view and scheduled tasks natively as Card 2.0.
     renderStatus: async (view) => (await import("./command-cards")).buildLarkStatusCard(view),
-    renderTasks: async (tasks, quota, conversationKey, options) => {
-      const [{ buildLarkTasksCard, extractScheduleTaskCallbacks }, { recordCallbackBinding }] =
-        await Promise.all([
-          import("./command-cards"),
-          import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
-        ])
-      const segment = buildLarkTasksCard(tasks, quota, {
-        conversationKey,
-        ...(options?.filter ? { filter: options.filter } : {}),
-        ...(options?.step !== undefined ? { step: options.step } : {}),
-      })
-      if (conversationKey) {
-        const adapterId = conversationKey.split(":")[1]
-        if (adapterId) {
-          const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
-          await Promise.all(
-            extractScheduleTaskCallbacks(segment).map((cb) =>
-              recordCallbackBinding({
-                adapterId,
-                actionId: cb.actionId,
-                surfaceId: cb.surfaceId,
-                componentId: cb.componentId,
-                conversationKey,
-                kind: "callback_query",
-                payload: cb.payload,
-                actorScope:
-                  cb.taskAction === "filter" ? { mode: "conversation" } : { mode: "operators" },
-                expiresAt,
-              }).catch(() => undefined)
-            )
-          )
-        }
-      }
-      return segment
-    },
-    renderScheduleCreated: async (task, usedCount, quota, conversationKey) => {
-      const [
-        { buildLarkScheduleCreatedCard, extractScheduleTaskCallbacks },
-        { recordCallbackBinding },
-      ] = await Promise.all([
-        import("./command-cards"),
-        import("@/lib/connectors/adapters/_shared/a2ui-mapper"),
-      ])
-      const segment = buildLarkScheduleCreatedCard(task, usedCount, quota, conversationKey)
-      if (conversationKey) {
-        const adapterId = conversationKey.split(":")[1]
-        if (adapterId) {
-          const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
-          await Promise.all(
-            extractScheduleTaskCallbacks(segment).map((cb) =>
-              recordCallbackBinding({
-                adapterId,
-                actionId: cb.actionId,
-                surfaceId: cb.surfaceId,
-                componentId: cb.componentId,
-                conversationKey,
-                kind: "callback_query",
-                payload: cb.payload,
-                actorScope:
-                  cb.taskAction === "filter" ? { mode: "conversation" } : { mode: "operators" },
-                expiresAt,
-              }).catch(() => undefined)
-            )
-          )
-        }
-      }
-      return segment
-    },
+    renderTasks: (tasks, quota, conversationKey, options) =>
+      renderScheduleCard(conversationKey, options?.assertCurrent, (cards, controls) =>
+        cards.buildLarkTasksCard(tasks, quota, {
+          filter: options?.filter,
+          step: options?.step,
+          ...controls,
+        })
+      ),
+    renderScheduleCreated: (task, usedCount, quota, conversationKey, options) =>
+      renderScheduleCard(conversationKey, options?.assertCurrent, (cards, controls) =>
+        cards.buildLarkScheduleCreatedCard(task, usedCount, quota, controls)
+      ),
   },
   closedApprovalSegment: async (state, detail, meta) =>
     (await import("./approval-card")).buildLarkClosedApprovalSegment(state, detail, meta),

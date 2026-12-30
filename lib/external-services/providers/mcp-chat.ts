@@ -22,6 +22,7 @@ import {
   registerAccountTeardownHook,
 } from "@/lib/accounts/switch-barrier"
 import { getDb } from "@/lib/db/schema"
+import { filterActiveMcpConnections } from "@/lib/db/external-services"
 import { getMcpServer } from "@/lib/db/mcp-servers"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { resolveMcpRuntimeCredential } from "@/lib/mcp/credential-resolver"
@@ -301,9 +302,14 @@ export async function hydrateMcpChatSurfacesForServer(serverId: string): Promise
     return false
   }
   const rows = await db.mcpCapabilityCache.where("serverId").equals(serverId).toArray()
+  const active = await filterActiveMcpConnections([server])
   // The profile was locked or switched while this read ran: its rows must not
   // reappear in the next profile's slash menu and `@` providers.
   if (!isCurrentAccountEpoch(epoch)) return false
+  if (active.length === 0) {
+    unregisterMcpChatSurfaces(serverId)
+    return false
+  }
   if (rows.length === 0) return false
   const latest = rows.reduce((best, row) => (row.updatedAt >= best.updatedAt ? row : best))
   if (latest.resources.length === 0 && latest.prompts.length === 0) return false
@@ -331,9 +337,10 @@ export async function hydrateMcpChatSurfaces(): Promise<number> {
       latestByServer.set(row.serverId, row)
     }
   }
+  const active = await filterActiveMcpConnections(servers.filter(canRunMcpServer))
+  if (!isCurrentAccountEpoch(epoch)) return 0
   let hydrated = 0
-  for (const server of servers) {
-    if (!canRunMcpServer(server)) continue
+  for (const server of active) {
     const row = latestByServer.get(server.id)
     if (!row || (row.resources.length === 0 && row.prompts.length === 0)) continue
     syncMcpChatSurfaces(server, row)

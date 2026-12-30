@@ -1261,20 +1261,23 @@ export async function renderSchedulerEventCard(
       elements.push(larkMarkdown(escapeLarkCardText(disarmLarkCardTags(bodySummary))))
     }
   } else if (eventType === "needs-approval") {
-    headerTitle = `定时任务挂起 · 需要人工授权`
+    const waiting = dm.awaitingAcceptance === true
+    headerTitle = waiting ? "定时任务已完成 · 等待验收" : "定时任务挂起 · 需要人工授权"
     tone = "warning"
     icon = LARK_ICON.approval
-    tags = [
-      { text: "等待授权", tone: "warning" },
-      { text: "未计入失败", tone: "neutral" },
-    ]
+    tags = [{ text: waiting ? "等待验收" : "等待授权", tone: "warning" }]
+    if (typeof dm.countsAsFailure === "boolean") {
+      tags.push({ text: dm.countsAsFailure ? "已计入失败" : "未计入失败", tone: "neutral" })
+    }
     elements.push(
       tileRow([
         { label: "任务名称", value: escapeLarkCardText(disarmLarkCardTags(taskName)) },
         { label: "重试策略", value: "<text_tag color='orange'>不自动重试</text_tag>" },
       ]),
       larkCallout(
-        `**无人值守权限拦截** · 任务停在需要人工审批的高风险步骤${errText ? `（${larkInlineCode(errText)}）` : ""}，已安全挂起且**不会触发失败熔断**。完成授权后可一键重跑。`,
+        waiting
+          ? "任务已完成，请打开任务查看并验收结果。"
+          : `任务停在需要人工审批的步骤${errText ? `（${larkInlineCode(errText)}）` : ""}。完成授权后可重新运行。`,
         "warning",
         LARK_ICON.approval
       )
@@ -1377,7 +1380,7 @@ export async function renderSchedulerEventCard(
       text:
         eventType === "error"
           ? "立即手动重试"
-          : eventType === "needs-approval"
+          : eventType === "needs-approval" && dm.awaitingAcceptance !== true
             ? "已授权，立即重跑"
             : "立即再跑一次",
       icon: LARK_ICON.refresh,

@@ -3,10 +3,23 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { conversationKeyPrefix, reapAdapterResidue } from "./adapter-residue"
-import { getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import { createDraft, listAllPendingDrafts } from "@/lib/db/connector-drafts"
 import { enqueueOutbound, markFailed, markSent } from "@/lib/db/outbound-jobs"
 import { removeAdapterInstance } from "./remove-adapter-instance"
+
+jest.mock("@/lib/scheduler/im-push-orphans", () => {
+  const actual = jest.requireActual<typeof import("@/lib/scheduler/im-push-orphans")>(
+    "@/lib/scheduler/im-push-orphans"
+  )
+  return { ...actual, pauseImPushTasksOf: jest.fn(actual.pauseImPushTasksOf) }
+})
 
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(restoreDb)
@@ -324,9 +337,11 @@ describe("reapAdapterResidue", () => {
     await schedulerDb.createTask(task("push-target", TARGET.id))
     await schedulerDb.createTask(task("push-keep", KEEP))
 
-    const report = await reapAdapterResidue(TARGET)
-
+    const scope = captureDatabaseScope()
+    const { pauseImPushTasksOf } = await import("@/lib/scheduler/im-push-orphans")
+    const report = await reapAdapterResidue(TARGET, scope)
     expect(report.reaped).toEqual({ scheduledTasks: 1 })
+    expect(jest.mocked(pauseImPushTasksOf).mock.lastCall?.[2]).toBe(scope)
     expect(await schedulerDb.getTask("push-target")).toMatchObject({
       status: "paused",
       lastTerminalReason: "auto-paused",
@@ -351,6 +366,52 @@ describe("reapAdapterResidue", () => {
       expect(report.failed).toContain("connectorAudit")
     } finally {
       db["connectorAudit"] = original
+    }
+  })
+
+  it("stops after the first table when another account owns an adapter with the same ID", async () => {
+    const { AccountContentCipher, activateAccountContentCipher, lockAccountContentCipher } =
+      await import("@/lib/accounts/content-cipher")
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const scheduler = getTaskScheduler()
+    const task = await scheduler.createTask({
+      name: "kept",
+      status: "paused",
+      type: "connection:presence:refresh",
+      payload: { adapterId: TARGET.id },
+      trigger: { type: "interval", intervalMs: 60000 },
+    })
+    await seed()
+    const account = "adapter-residue-test"
+    try {
+      activateAccountDatabase(account)
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting(account, activeDatabaseName())
+      )
+      const audit = getDb().connectorAudit
+      const where = audit.where.bind(audit)
+      jest.spyOn(audit, "where").mockImplementationOnce(
+        () =>
+          ({
+            equals: (id: string) => ({
+              delete: async () => {
+                const count = await where("adapterId").equals(id).delete()
+                clearAccountDatabaseSelection()
+                lockAccountContentCipher()
+                return count
+              },
+            }),
+          }) as never
+      )
+      await expect(reapAdapterResidue(TARGET)).rejects.toMatchObject({
+        code: "database_scope_changed",
+      })
+      expect(await getDb().inboundLedger.get("l1")).toBeDefined()
+      expect(await getDb().outboundQueue.get("o1")).toBeDefined()
+      expect(await scheduler.getTask(task.id)).toMatchObject({ id: task.id, status: "paused" })
+    } finally {
+      clearAccountDatabaseSelection()
+      lockAccountContentCipher()
     }
   })
 })

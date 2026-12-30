@@ -34,6 +34,8 @@ import type {
   ServiceProviderAvailability,
   ServiceProviderKind,
 } from "@cognia/plugin-contract/types/plugin/plugin-service"
+import type { McpServer } from "@cognia/agent-config-types"
+import { fingerprintMcpDefinition } from "@/lib/mcp/server-definition"
 import type { RegisteredExternalService } from "./catalog"
 
 /** `not-connected` is not a `ServiceConnectionStatus`: no row exists yet. */
@@ -62,6 +64,66 @@ export type ServiceProviderAction =
   /** Nothing has been provisioned and nothing here can provision it. */
   | { kind: "none" }
 
+export type McpServiceCheck =
+  { state: "checking" | "failed" | "empty" } | { state: "verified"; count: number }
+
+interface McpServiceRuntime {
+  gateway: "local" | "paired" | "missing"
+  revision: number
+  servers: ReadonlyMap<string, McpServer>
+  checks: ReadonlyMap<string, McpServiceCheck>
+}
+
+interface McpReadiness {
+  gateway: McpServiceRuntime["gateway"]
+  state: McpServiceCheck["state"] | "untested" | "desktop" | "blocked" | "review"
+  testKey?: string
+  count?: number
+}
+
+function mcpReadiness(
+  runtime: McpServiceRuntime,
+  availability: ServiceProviderAvailability,
+  connection: ServiceConnection | null
+): McpReadiness {
+  const { gateway } = runtime
+  if (
+    availability === "vendor-pending" ||
+    connection?.status === "suspended" ||
+    connection?.status === "blocked"
+  )
+    return { gateway, state: "blocked" }
+  if (gateway !== "local") return { gateway, state: "desktop" }
+  if (connection?.providerRef.kind !== "mcp") return { gateway, state: "review" }
+
+  const server = runtime.servers.get(connection.providerRef.serverId)
+  const owner = server?.managedBy
+  if (
+    !server?.enabled ||
+    server.trust?.state !== "trusted" ||
+    !owner ||
+    owner.pluginId !== connection.pluginId ||
+    owner.serviceId !== connection.serviceId ||
+    owner.providerId !== connection.providerId ||
+    owner.specFingerprint !== connection.providerFingerprint ||
+    connection.status === "needs-auth"
+  )
+    return { gateway, state: "review" }
+
+  const testKey = JSON.stringify([
+    runtime.revision,
+    connection.id,
+    connection.updatedAt,
+    connection.providerFingerprint,
+    server.id,
+    server.revision,
+    server.credentialVersion,
+    fingerprintMcpDefinition(server),
+  ])
+  const result = runtime.checks.get(testKey)
+  return { gateway, testKey, ...(result ?? { state: "untested" as const }) }
+}
+
 export interface ServiceProviderView {
   providerId: string
   kind: ServiceProviderKind
@@ -72,6 +134,7 @@ export interface ServiceProviderView {
   connection: ServiceConnection | null
   state: ServiceProviderState
   action: ServiceProviderAction
+  mcp?: McpReadiness
 }
 
 export interface ServiceView {
@@ -100,20 +163,19 @@ function connectionKey(pluginId: string, serviceId: string, providerId: string):
 
 function resolveAction(
   availability: ServiceProviderAvailability,
-  connection: ServiceConnection | null
+  connection: ServiceConnection | null,
+  mcp?: McpReadiness
 ): ServiceProviderAction {
-  if (!connection) {
-    // Nothing provisioned. For a vendor-pending provider that is the expected
-    // resting state, and naming the vendor is more use than an empty cell.
-    return availability === "vendor-pending" ? { kind: "blocked-upstream" } : { kind: "none" }
-  }
+  if (availability === "vendor-pending") return { kind: "blocked-upstream" }
+  if (!connection) return { kind: "none" }
   if (connection.status === "suspended") return { kind: "resume" }
   if (connection.providerRef.kind === "mcp") {
     const serverId = connection.providerRef.serverId
-    // `pending` on a managed MCP connection means the server it provisioned is
-    // still untrusted. That review is the next step, and it lives in the MCP
-    // section rather than being duplicated here.
-    return connection.status === "pending" || connection.status === "needs-auth"
+    if (mcp?.state === "desktop" || mcp?.state === "blocked") return { kind: "none" }
+    if (mcp?.testKey) return { kind: "manage", serverId }
+    return mcp?.state === "review" ||
+      connection.status === "pending" ||
+      connection.status === "needs-auth"
       ? { kind: "review", serverId }
       : { kind: "manage", serverId }
   }
@@ -129,7 +191,8 @@ function resolveAction(
  */
 export function buildServiceViews(
   services: readonly RegisteredExternalService[],
-  connections: readonly ServiceConnection[]
+  connections: readonly ServiceConnection[],
+  runtime?: McpServiceRuntime
 ): ServiceView[] {
   return services.flatMap(({ pluginId, definition }) => {
     const rows = connections.filter(
@@ -171,6 +234,15 @@ export function buildServiceViews(
         .map<ServiceProviderView>((provider) => {
           const connection = groupRows.find((row) => row.providerId === provider.id) ?? null
           const availability = provider.availability ?? "supported"
+          const mcp =
+            provider.kind === "mcp" && runtime
+              ? mcpReadiness(runtime, availability, connection)
+              : undefined
+          let state: ServiceProviderState = connection?.status ?? "not-connected"
+          if (connection && availability === "vendor-pending") state = "blocked"
+          else if (mcp?.state === "verified") state = "connected"
+          else if (mcp?.state === "failed" || mcp?.state === "empty") state = "degraded"
+          else if (mcp && state === "connected") state = "pending"
           return {
             providerId: provider.id,
             kind: provider.kind,
@@ -178,8 +250,9 @@ export function buildServiceViews(
             surfaces: provider.surfaces,
             priority: provider.priority,
             connection,
-            state: connection?.status ?? "not-connected",
-            action: resolveAction(availability, connection),
+            state,
+            mcp,
+            action: resolveAction(availability, connection, mcp),
           }
         })
       return {

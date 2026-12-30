@@ -19,7 +19,19 @@ import type {
   IntegrationActionHandlerContext,
 } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 
-import { getDb } from "@/lib/db/schema"
+import {
+  __markEmptyDbSeededForTesting,
+  __resetDbForTesting,
+  captureDatabaseScope,
+  getDb,
+} from "@/lib/db/schema"
+import { invalidateBootCapability, markBootCapabilityReady } from "@/lib/boot/capabilities"
+import { detectPlatform } from "@/lib/platform/detect"
+import {
+  detachPluginRuntimeWork,
+  isPluginRuntimeDetached,
+  releasePluginRuntimeWork,
+} from "@/lib/plugin/lifecycle/runtime-state"
 import * as botBinding from "@/lib/plugin/api/bot-integration-binding"
 import {
   createIntegrationAccount,
@@ -47,6 +59,7 @@ import {
 } from "./github-test-support"
 import {
   __resetIntegrationRegistryForTesting,
+  getRegisteredIntegration,
   registerIntegrationDefinitions,
   unregisterIntegrationsByPlugin,
 } from "./registry"
@@ -120,6 +133,11 @@ jest.mock("./outbound-hold", () => ({
 
 jest.mock("./runtime-owner", () => ({ isIntegrationRuntimeOwner: jest.fn(async () => true) }))
 
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  detectPlatform: jest.fn(jest.requireActual("@/lib/platform/detect").detectPlatform),
+}))
+
 jest.mock("./github-auth", () => ({
   ...jest.requireActual("./github-auth"),
   configuredGithubHosts: jest.fn(async () => []),
@@ -187,6 +205,11 @@ describe("Integration action runner", () => {
   })
 
   afterEach(() => {
+    releasePluginRuntimeWork("example-delivery")
+    invalidateBootCapability("plugin-runtime")
+    jest
+      .mocked(detectPlatform)
+      .mockImplementation(jest.requireActual("@/lib/platform/detect").detectPlatform)
     jest.useRealTimers()
     jest.restoreAllMocks()
     setIntegrationAuthenticatedRequestExecutorForTesting()
@@ -483,6 +506,210 @@ describe("Integration action runner", () => {
       status: "succeeded",
       attempts: 1,
     })
+  })
+
+  function replacementIntegration(pluginId: string, integrationId: string) {
+    const { definition } = getRegisteredIntegration(pluginId, integrationId)!
+    const handler = jest.fn(async () => ({ updated: true }))
+    const register = () =>
+      registerIntegrationDefinitions({
+        pluginId,
+        definitions: [definition],
+        handlers: Object.fromEntries(
+          definition.actions.map(({ id }) => [`${integrationId}:${id}`, handler])
+        ),
+      })
+    return { handler, register }
+  }
+
+  it.each(["headless", "web"] as const)(
+    "runs a %s job without the desktop plugin boot signal",
+    async (platform) => {
+      jest.mocked(detectPlatform).mockReturnValue(platform)
+      const account = await setup()
+      const job = await queue(account.id)
+      expect(await drained()).toMatchObject([{ id: job.id, status: "succeeded", attempts: 1 }])
+    }
+  )
+
+  it("waits for a renderer that has explicitly started plugin registration", async () => {
+    const account = await setup()
+    const job = await queue(account.id)
+    const initial = window.__cogniaPluginRuntimeReady
+    try {
+      window.__cogniaPluginRuntimeReady = false
+      expect(await runIntegrationActionJob(job.id)).toEqual(job)
+      expect(await drainIntegrationActionJobs()).toEqual([])
+      markBootCapabilityReady("plugin-runtime")
+      expect(await drained()).toMatchObject([{ id: job.id, status: "succeeded", attempts: 1 }])
+    } finally {
+      window.__cogniaPluginRuntimeReady = initial
+    }
+  })
+
+  it("waits for desktop registration after reopening the same database with a new epoch", async () => {
+    const account = await setup()
+    const job = await queue(account.id)
+    const { handler, register } = replacementIntegration(job.pluginId, job.integrationId)
+    const missing = await enqueueIntegrationActionJob({
+      ...job,
+      pluginId: "uninstalled",
+      idempotencyKey: "missing",
+      status: "retry_wait",
+      attempts: 1,
+      nextAttemptAt: new Date(0).toISOString(),
+    })
+    const before = captureDatabaseScope()
+    markBootCapabilityReady("plugin-runtime")
+    detachPluginRuntimeWork(job.pluginId, before, false)
+    unregisterIntegrationsByPlugin(job.pluginId)
+    invalidateBootCapability("plugin-runtime")
+    __resetDbForTesting()
+    const reopened = getDb()
+    __markEmptyDbSeededForTesting()
+    await reopened.open()
+    expect(captureDatabaseScope().databaseName).toBe(before.databaseName)
+    expect(before.isActive()).toBe(false)
+    expect(isPluginRuntimeDetached(job.pluginId)).toBe(false)
+    jest.mocked(detectPlatform).mockReturnValue("tauri")
+    const attempted = await drainIntegrationActionJobs()
+    expect(await getIntegrationActionJob(job.id)).toEqual(job)
+    expect(attempted).toEqual([])
+    expect(await runIntegrationActionJob(job.id)).toEqual(job)
+    expect(await getIntegrationActionJob(missing.id)).toEqual(missing)
+
+    register()
+    expect(await drainIntegrationActionJobs()).toEqual([])
+    markBootCapabilityReady("plugin-runtime")
+    expect(await drained()).toMatchObject([
+      { id: missing.id, status: "failed", attempts: 2 },
+      { id: job.id, status: "succeeded", attempts: 1 },
+    ])
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it("defers a desktop lease if the owner loses plugin readiness during the write", async () => {
+    const handler = jest.fn(async () => ({ updated: true }))
+    const account = await setup(handler)
+    const job = await queue(account.id)
+    jest.mocked(detectPlatform).mockReturnValue("tauri")
+    markBootCapabilityReady("plugin-runtime")
+    const table = getDb().integrationActionJobs
+    const invalidate = () => invalidateBootCapability("plugin-runtime")
+    table.hook("updating", invalidate)
+    try {
+      await drainIntegrationActionJobs()
+    } finally {
+      table.hook("updating").unsubscribe(invalidate)
+    }
+    expect(await getIntegrationActionJob(job.id)).toEqual(job)
+    expect(handler).not.toHaveBeenCalled()
+    markBootCapabilityReady("plugin-runtime")
+    expect(await drained()).toMatchObject([{ id: job.id, status: "succeeded", attempts: 1 }])
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it("drains queued jobs and due retries only after the replacement runtime commits", async () => {
+    const account = await setup()
+    const queued = await queue(account.id)
+    const retry = await enqueueIntegrationActionJob({
+      ...queued,
+      idempotencyKey: "retry",
+      status: "retry_wait",
+      attempts: 2,
+      nextAttemptAt: new Date(0).toISOString(),
+      error: "busy",
+    })
+    const missing = await enqueueIntegrationActionJob({
+      ...queued,
+      idempotencyKey: "missing",
+      pluginId: "uninstalled",
+    })
+    const { pluginId, integrationId } = queued
+    const { handler, register } = replacementIntegration(pluginId, integrationId)
+    detachPluginRuntimeWork(pluginId, captureDatabaseScope(), false)
+    unregisterIntegrationsByPlugin(pluginId)
+    const attempted = await drainIntegrationActionJobs()
+    expect(await getIntegrationActionJob(queued.id)).toEqual(queued)
+    expect(await getIntegrationActionJob(retry.id)).toEqual(retry)
+    expect(attempted).toEqual([missing.id])
+    expect(await getIntegrationActionJob(missing.id)).toMatchObject({
+      status: "failed",
+      attempts: 1,
+      error: 'Integration action "issue.update" is unavailable',
+    })
+    expect(await runIntegrationActionJob(queued.id)).toEqual(queued)
+    expect(
+      await getDb().executionRuns.get(`execution:job:integration:${queued.id}`)
+    ).toBeUndefined()
+
+    register()
+    expect(await drainIntegrationActionJobs()).toEqual([])
+    expect(handler).not.toHaveBeenCalled()
+    releasePluginRuntimeWork(pluginId)
+    expect(await drained()).toMatchObject([
+      { id: retry.id, status: "succeeded", attempts: 3 },
+      { id: queued.id, status: "succeeded", attempts: 1 },
+    ])
+    expect(await drainIntegrationActionJobs()).toEqual([])
+    expect(handler).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves the job intact when the plugin detaches during the lease write", async () => {
+    const handler = jest.fn(async () => ({ updated: true }))
+    const account = await setup(handler)
+    const job = await queue(account.id)
+    const table = getDb().integrationActionJobs
+    const detach = jest.fn(() =>
+      detachPluginRuntimeWork(job.pluginId, captureDatabaseScope(), false)
+    )
+    table.hook("updating", detach)
+    try {
+      await drainIntegrationActionJobs()
+    } finally {
+      table.hook("updating").unsubscribe(detach)
+    }
+    expect(detach).toHaveBeenCalled()
+    expect(await getIntegrationActionJob(job.id)).toEqual(job)
+    expect(handler).not.toHaveBeenCalled()
+    releasePluginRuntimeWork(job.pluginId)
+    expect(await drained()).toMatchObject([{ id: job.id, status: "succeeded", attempts: 1 }])
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it("settles uncertain writes while detached and reclaims only the undispatched lease on return", async () => {
+    const handler = jest.fn(async () => ({ updated: true }))
+    const account = await setup(handler)
+    const job = await queue(account.id)
+    const expired = (await claimIntegrationActionJob(
+      job.id,
+      { owner: "old-window", leaseMs: 1000 },
+      Date.now() - 2000
+    ))!
+    const sent = await enqueueIntegrationActionJob({
+      ...expired,
+      idempotencyKey: "sent",
+      claimToken: "sent",
+      remoteWriteStartedAt: expired.updatedAt,
+    })
+    const retry = await enqueueIntegrationActionJob({
+      ...job,
+      idempotencyKey: "unknown-retry",
+      status: "retry_wait",
+      attempts: 1,
+      remoteOutcome: "unknown",
+      nextAttemptAt: expired.updatedAt,
+    })
+    detachPluginRuntimeWork(job.pluginId, captureDatabaseScope(), false)
+    expect(await drained()).toMatchObject([
+      { id: sent.id, status: "cancelled", attempts: 1, remoteOutcome: "unknown" },
+      { id: retry.id, status: "failed", attempts: 1, remoteOutcome: "unknown" },
+    ])
+    expect(await getIntegrationActionJob(job.id)).toEqual(expired)
+    expect(handler).not.toHaveBeenCalled()
+    releasePluginRuntimeWork(job.pluginId)
+    expect(await drained()).toMatchObject([{ id: job.id, status: "succeeded", attempts: 2 }])
+    expect(handler).toHaveBeenCalledTimes(1)
   })
 
   it("keeps cancellation terminal when a handler ignores abort and resolves late", async () => {

@@ -57,9 +57,11 @@
 
 import { evaluateFetchTarget } from "@cognia/network-guard"
 
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import {
   computeCacheKey,
+  readIndexedAttachment,
   fetchAttachment as fetchIndexedAttachment,
 } from "@/lib/connectors/attachment-fetcher"
 import {
@@ -67,7 +69,7 @@ import {
   recordInboundOriginalRef,
 } from "@/lib/connectors/inbound-original-refs"
 import {
-  connectorsAttachmentFetch,
+  type connectorsAttachmentFetch,
   connectorsAttachmentRead,
   hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
@@ -324,27 +326,21 @@ function base64DecodedBytes(b64: string): number {
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding)
 }
 
-async function defaultFetchIndexedAttachment(
+export async function fetchInboundAttachment(
   adapterId: string,
   remoteRef: string,
   sourceUrl: string,
   headers?: Record<string, string>,
   mimeType?: string
 ) {
-  try {
-    const result = await fetchIndexedAttachment({
-      adapterId,
-      remoteRef,
-      sourceUrl,
-      headers,
-      mimeType,
-    })
-    return result.ref
-  } catch {
-    // Fallback when IndexedDB/Dexie is unavailable (e.g. minimal unit harness):
-    // still fetch through the Rust attachment cache rather than dropping media.
-    return connectorsAttachmentFetch(adapterId, remoteRef, sourceUrl, headers)
-  }
+  const { ref } = await fetchIndexedAttachment({
+    adapterId,
+    remoteRef,
+    sourceUrl,
+    headers,
+    mimeType,
+  })
+  return ref
 }
 
 /**
@@ -480,6 +476,7 @@ export async function enrichInboundMedia(
   const targets = targetsOf(event, plan)
   if (targets.length === 0) return
 
+  const scope = captureDatabaseScope()
   const fetchToCache = (
     remoteRef: string,
     sourceUrl: string,
@@ -488,7 +485,7 @@ export async function enrichInboundMedia(
   ) =>
     deps.fetchAttachment
       ? deps.fetchAttachment(adapterId, remoteRef, sourceUrl, headers)
-      : defaultFetchIndexedAttachment(adapterId, remoteRef, sourceUrl, headers, mimeType)
+      : fetchInboundAttachment(adapterId, remoteRef, sourceUrl, headers, mimeType)
   const readAttachment = deps.readAttachment ?? connectorsAttachmentRead
   const extractDocText = deps.extractDocText ?? defaultExtractor(plan.extractLabel)
   const maxBytes = deps.maxInlineBytes ?? MAX_INLINE_BYTES
@@ -501,6 +498,7 @@ export async function enrichInboundMedia(
     info: { cacheKey?: string; sizeBytes?: number; mimeType?: string }
   ) => {
     const cacheKey = info.cacheKey || (await computeCacheKey(adapterId, ref))
+    if (!scope.isActive()) return
     recordInboundOriginalRef(event, {
       segmentKey: inboundSegmentOriginalKey(seg, index),
       adapterId,
@@ -513,60 +511,40 @@ export async function enrichInboundMedia(
   }
 
   for (const { seg, index, ref } of targets) {
+    if (!scope.isActive()) return
     try {
-      const memoKey = `${adapterId}:${ref}`
+      const memoKey = JSON.stringify([scope.databaseName, scope.databaseEpoch, adapterId, ref])
       const isFileSegment = seg.type === "file"
-      const fileNeedsInline =
-        isFileSegment && (isExtractableDoc(seg.name) || isImageMediaType(seg.mimeType))
-
-      // Non-extractable, non-image file: cache the original bytes on disk and
-      // record its `InboundOriginalRef` without reading base64 into renderer
-      // memory or running document extraction.
-      if (isFileSegment && !fileNeedsInline) {
-        const source = await plan.source(seg, event)
-        if (!source) {
-          recordMediaFailure(seg, "attachment download source unavailable")
+      const originalOnly =
+        isFileSegment && !isExtractableDoc(seg.name) && !isImageMediaType(seg.mimeType)
+      const remembered = !originalOnly && OVER_CAP_REFS.get(memoKey)
+      if (remembered && remembered.sizeBytes > maxBytes) {
+        let current = true
+        if (!deps.fetchAttachment) {
+          const row = await getDb()
+            .connectorAttachments.where("[adapterId+remoteRef]")
+            .equals([adapterId, ref])
+            .first()
+          if (!scope.isActive()) return
+          current =
+            row?.cacheKey === remembered.cacheKey &&
+            row.sizeBytes === remembered.sizeBytes &&
+            (row.expiresAt === undefined || row.expiresAt > Date.now())
+        }
+        if (current) {
+          if (isFileSegment) await recordOriginalForFile(seg, index, ref, remembered)
+          recordMediaFailure(seg, formatInlineCapError(maxBytes))
           continue
         }
-        if (!isPublicHttpUrl(source.url) && !plan.allowPrivateHost?.(source.url)) {
-          recordMediaFailure(seg, "attachment download URL blocked")
-          continue
-        }
-        const stored = await fetchToCache(
-          ref,
-          source.url,
-          source.headers,
-          seg.mimeType || source.mimeType
-        )
-        if (!stored) {
-          recordMediaFailure(seg, "attachment could not be downloaded")
-          continue
-        }
-        await recordOriginalForFile(seg, index, ref, {
-          cacheKey: stored.cacheKey,
-          sizeBytes: stored.sizeBytes,
-          mimeType: seg.mimeType || source.mimeType,
-        })
-        continue
+        OVER_CAP_REFS.delete(memoKey)
       }
 
-      // Known over-cap: the bytes are cached and unusable for inline
-      // extraction, and `plan.source` would only pay a round trip to learn
-      // that again. For file segments, still preserve the original ref so run
-      // staging can materialize the full file into the agent workspace.
-      const rememberedOverCap = OVER_CAP_REFS.get(memoKey)
-      if (rememberedOverCap) {
-        if (isFileSegment) {
-          await recordOriginalForFile(seg, index, ref, {
-            cacheKey: rememberedOverCap.cacheKey,
-            sizeBytes: rememberedOverCap.sizeBytes,
-          })
-        }
-        recordMediaFailure(seg, formatInlineCapError(maxBytes))
-        continue
-      }
-
-      let bytes = await readAttachment(adapterId, ref, maxBytes)
+      let bytes = originalOnly
+        ? null
+        : deps.readAttachment
+          ? await deps.readAttachment(adapterId, ref, maxBytes)
+          : await readIndexedAttachment(adapterId, ref, maxBytes, seg.mimeType)
+      if (!scope.isActive()) return
       let resolvedMime: string | undefined
       let storedMeta: { cacheKey?: string; sizeBytes?: number } | undefined
       if (!bytes) {
@@ -574,6 +552,7 @@ export async function enrichInboundMedia(
           seg.type === "voice"
             ? await plan.voice?.source(seg, event)
             : await plan.source(seg, event)
+        if (!scope.isActive()) return
         if (!source) {
           recordMediaFailure(seg, "attachment download source unavailable")
           continue
@@ -588,8 +567,19 @@ export async function enrichInboundMedia(
           ref,
           source.url,
           source.headers,
-          seg.mimeType ?? source.mimeType
+          seg.mimeType || source.mimeType
         )
+        if (!scope.isActive()) return
+        if (originalOnly) {
+          if (stored)
+            await recordOriginalForFile(seg, index, ref, {
+              cacheKey: stored.cacheKey,
+              sizeBytes: stored.sizeBytes,
+              mimeType: seg.mimeType || resolvedMime,
+            })
+          else recordMediaFailure(seg, "attachment could not be downloaded")
+          continue
+        }
         if (stored) {
           storedMeta = { cacheKey: stored.cacheKey, sizeBytes: stored.sizeBytes }
         }
@@ -598,13 +588,12 @@ export async function enrichInboundMedia(
         // read that would answer `null` again, while still preserving the file's
         // `InboundOriginalRef` for workspace staging.
         if (stored && stored.sizeBytes > maxBytes) {
-          rememberOverCap(memoKey, {
-            cacheKey: stored.cacheKey || (await computeCacheKey(adapterId, ref)),
-            sizeBytes: stored.sizeBytes,
-          })
+          const cacheKey = stored.cacheKey || (await computeCacheKey(adapterId, ref))
+          if (!scope.isActive()) return
+          rememberOverCap(memoKey, { cacheKey, sizeBytes: stored.sizeBytes })
           if (isFileSegment) {
             await recordOriginalForFile(seg, index, ref, {
-              cacheKey: stored.cacheKey,
+              cacheKey,
               sizeBytes: stored.sizeBytes,
               mimeType: seg.mimeType || resolvedMime,
             })
@@ -613,6 +602,7 @@ export async function enrichInboundMedia(
           continue
         }
         bytes = await readAttachment(adapterId, ref, maxBytes)
+        if (!scope.isActive()) return
       }
       // The fetch stored nothing usable — record why instead of leaving a
       // silent placeholder.
@@ -634,6 +624,7 @@ export async function enrichInboundMedia(
           sizeBytes: storedMeta?.sizeBytes ?? base64DecodedBytes(bytes),
           mimeType: seg.mimeType || resolvedMime,
         })
+        if (!scope.isActive()) return
       }
 
       // The bytes decide the media type; every other source is a guess. See
@@ -675,12 +666,14 @@ export async function enrichInboundMedia(
         (text) => ({ text }),
         (error: unknown) => ({ error })
       )
+      if (!scope.isActive()) return
       if ("error" in extracted) {
         seg.extractionError = describeExtractionError(extracted.error)
         continue
       }
       if (extracted.text.trim()) seg.ocrText = extracted.text.trim()
     } catch (error) {
+      if (!scope.isActive()) return
       // Per-segment best-effort: one unreadable attachment must not cost the
       // others, and never the message, while recording the failure reason.
       recordMediaFailure(seg, describeExtractionError(error))

@@ -6,17 +6,19 @@
  * and answered without a model turn, because the record already says what each
  * button does.
  *
- * ## Why the payload carries only two ids
+ * ## Why the payload carries only identifiers
  *
  * A card is persisted on the platform and can be pressed long after it was
  * sent. Baking the `command` and its `args` into the button would let a stale
  * card run work the record no longer offers, so the payload names the record
- * and the action, and the command is read back off the centre row at click
+ * and the action, including its revision when a later delivery can replace it.
+ * The command is read back off the centre row at click
  * time. A record whose action has since been removed resolves to nothing and
  * is audited rather than guessed at.
  */
 
 import { appendAudit } from "../audit"
+import type { NotificationActionPayload } from "@/lib/notifications/im-card"
 import { dispatchNotificationCommand } from "@/lib/notifications/action-registry"
 import { getNotification } from "@/lib/db/notifications"
 
@@ -40,11 +42,12 @@ export interface NotificationActionCallbackOutcome {
   feedback?: string
 }
 
-function readPayload(value: unknown): { notificationId: string; actionId: string } | undefined {
+function readPayload(value: unknown): NotificationActionPayload | undefined {
   if (typeof value !== "object" || value === null) return undefined
-  const { notificationId, actionId } = value as Record<string, unknown>
+  const { notificationId, actionId, actionRevision } = value as Record<string, unknown>
   if (typeof notificationId !== "string" || typeof actionId !== "string") return undefined
-  return { notificationId, actionId }
+  if (actionRevision !== undefined && typeof actionRevision !== "string") return undefined
+  return { notificationId, actionId, actionRevision }
 }
 
 function extractSafeFormArgs(
@@ -91,7 +94,12 @@ export async function applyNotificationActionCallback(
   if (!payload) return { applied: false }
 
   const record = await getNotification(payload.notificationId).catch(() => undefined)
-  const action = record?.actions?.find((a) => a.id === payload.actionId)
+  const action = record?.actions?.find(
+    (a) =>
+      a.id === payload.actionId &&
+      (record.meta?.cardKind !== "scheduler_event" ||
+        a.args?.actionRevision === payload.actionRevision)
+  )
   if (!action) {
     await appendAudit({
       adapterId: input.adapterId,

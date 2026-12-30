@@ -9,6 +9,17 @@
  */
 
 import { parseInterval, MIN_INTERVAL_MS } from "@/lib/loop/interval"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { requestRunReceipt } from "@/lib/scheduler/run-snapshot"
+import { matchesManualRunException } from "@/lib/scheduler/sources/app-task-mapper"
+import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contribution"
+import {
+  taskActionTarget,
+  taskOccurrenceTarget,
+  sameActionTarget,
+  type TaskPrecondition,
+  type TaskOccurrenceTarget,
+} from "@/lib/scheduler/task-revision"
 import { getTaskScheduler, type CreateTaskOptions } from "@/lib/scheduler/task-scheduler"
 import {
   readScheduleProvenance,
@@ -18,6 +29,7 @@ import {
   a2uiComponent,
   buildA2UIMessageSegment,
 } from "@/lib/connectors/a2ui-bridge/surface-builder"
+import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
@@ -29,9 +41,11 @@ export const MAX_SCHEDULES_PER_USER = 16
 export interface ScheduleCommandScheduler {
   createTask(input: CreateScheduledTaskInput, options?: CreateTaskOptions): Promise<ScheduledTask>
   getAllTasks(): Promise<ScheduledTask[]>
-  deleteTask(taskId: string): Promise<boolean>
+  deleteTask(taskId: string, options: TaskPrecondition): Promise<boolean>
   runTaskNow?(taskId: string): Promise<TaskExecution | null>
 }
+
+type ScheduleRenderers = NonNullable<ConnectorVendorContribution["commands"]>
 
 interface ScheduleCommandInput {
   name: "tasks" | "schedule"
@@ -46,17 +60,8 @@ interface ScheduleCommandInput {
     extraFields?: Record<string, unknown>
   ) => Promise<void>
   scheduler?: ScheduleCommandScheduler
-  renderTasks?: (
-    tasks: readonly ScheduledTask[],
-    quota: number,
-    conversationKey?: string
-  ) => Promise<MessageSegment>
-  renderScheduleCreated?: (
-    task: ScheduledTask,
-    usedCount: number,
-    quota: number,
-    conversationKey?: string
-  ) => Promise<MessageSegment>
+  renderTasks?: ScheduleRenderers["renderTasks"]
+  renderScheduleCreated?: ScheduleRenderers["renderScheduleCreated"]
 }
 
 type ParsedScheduleAction =
@@ -64,12 +69,64 @@ type ParsedScheduleAction =
   | { kind: "off"; selector: string }
   | { kind: "invalid" }
 
+function isConversationTask(task: ScheduledTask, conversationKey: string, adapterId?: string) {
+  const origin = readScheduleProvenance(task)
+  return (
+    origin?.conversationKey === conversationKey && (!adapterId || origin.adapterId === adapterId)
+  )
+}
+
+export async function applyScheduleCardAction(
+  scheduler: ReturnType<typeof getTaskScheduler>,
+  binding: ConnectorCallbackBindingRow
+): Promise<"accepted" | "expired" | "failed"> {
+  const { payload, conversationKey, adapterId } = binding
+  const target = payload?.target as TaskOccurrenceTarget | undefined
+  const taskId = payload?.taskId
+  if (!conversationKey || typeof taskId !== "string" || !target) return "expired"
+  const scope = captureDatabaseScope()
+  const task = await scheduler.getTask(taskId)
+  scope.assertActive()
+  if (!task || !isConversationTask(task, conversationKey, adapterId)) return "expired"
+  const expected = taskOccurrenceTarget(task)
+  if (
+    !sameActionTarget(target, expected) ||
+    target.expectedNextRunAt !== expected.expectedNextRunAt
+  )
+    return "expired"
+  switch (payload?.taskAction) {
+    case "run_now": {
+      const { manualException } = payload
+      if (!matchesManualRunException(task, manualException, Date.now())) return "expired"
+      const run = await requestRunReceipt((onAccepted) =>
+        scheduler.runTaskNow(taskId, {
+          ...expected,
+          expectedManualException: manualException ?? null,
+          requestId: binding.actionId,
+          onAccepted,
+        })
+      )
+      if (!run || run.status === "skipped") return "expired"
+      return run.status === "failed" || run.status === "cancelled" ? "failed" : "accepted"
+    }
+    case "pause":
+      return (await scheduler.pauseTask(taskId, expected)) ? "accepted" : "expired"
+    case "resume":
+      return (await scheduler.resumeTask(taskId, expected)) ? "accepted" : "expired"
+    case "delete":
+      return (await scheduler.deleteTask(taskId, expected)) ? "accepted" : "expired"
+    default:
+      return "failed"
+  }
+}
+
 export function listVisibleScheduleTasks(
   tasks: readonly ScheduledTask[],
-  conversationKey: string
+  conversationKey: string,
+  adapterId?: string
 ): ScheduledTask[] {
   return tasks
-    .filter((task) => readScheduleProvenance(task)?.conversationKey === conversationKey)
+    .filter((task) => isConversationTask(task, conversationKey, adapterId))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
 }
 
@@ -108,16 +165,8 @@ export function parseScheduleAction(arg: string): ParsedScheduleAction {
   return { kind: "create", trigger: { type: "interval", intervalMs }, prompt }
 }
 
-function resolveTaskSelector(
-  tasks: readonly ScheduledTask[],
-  selector: string
-): ScheduledTask | null {
-  const index = Number(selector)
-  if (Number.isInteger(index) && index >= 1 && index <= tasks.length) return tasks[index - 1]
-  const exact = tasks.find((task) => task.id === selector)
-  if (exact) return exact
-  const prefixed = tasks.filter((task) => task.id.startsWith(selector))
-  return prefixed.length === 1 ? prefixed[0] : null
+function taskListText(task: ScheduledTask): string {
+  return `${task.name} · ${task.status} · ${task.nextRunAt?.toISOString() ?? "—"}\n/schedule off ${task.id}`
 }
 
 function taskListSegments(tasks: readonly ScheduledTask[]): MessageSegment[] {
@@ -127,8 +176,8 @@ function taskListSegments(tasks: readonly ScheduledTask[]): MessageSegment[] {
       : [
           "本会话定时任务 / Scheduled tasks:",
           ...tasks.map(
-            (task, index) =>
-              `${index + 1}. ${task.name} · ${task.status} · ${task.nextRunAt?.toISOString() ?? "—"} · ${task.id.slice(0, 8)}\n   cognia://scheduler/task/${encodeURIComponent(task.id)}`
+            (task) =>
+              `${taskListText(task)}\n   cognia://scheduler/task/${encodeURIComponent(task.id)}`
           ),
         ].join("\n")
 
@@ -143,11 +192,7 @@ function taskListSegments(tasks: readonly ScheduledTask[]): MessageSegment[] {
       children,
     }),
     ...tasks.flatMap((task, index) => [
-      a2uiComponent.text(
-        `task-${index}`,
-        `${index + 1}. ${task.name}\n${task.status} · ${task.nextRunAt?.toISOString() ?? "—"} · ${task.id.slice(0, 8)}`,
-        { variant: "body" }
-      ),
+      a2uiComponent.text(`task-${index}`, taskListText(task), { variant: "body" }),
       a2uiComponent.link(`task-link-${index}`, "查看任务 / View task", {
         href: `cognia://scheduler/task/${encodeURIComponent(task.id)}`,
       }),
@@ -169,7 +214,7 @@ function scheduleUsage(): string {
     "用法 / Usage:",
     "• /schedule 5m <提示词 prompt>",
     "• /schedule cron <5-field cron> <提示词 prompt>",
-    "• /schedule off <序号或任务 id / number or task id>",
+    "• /schedule off <完整任务 ID / full task ID>",
     "最小间隔为 60 秒 / Minimum interval is 60 seconds.",
   ].join("\n")
 }
@@ -180,9 +225,15 @@ function scheduleName(prompt: string): string {
 }
 
 export async function handleScheduleCommand(input: ScheduleCommandInput): Promise<void> {
+  const scope = captureDatabaseScope()
   const scheduler = input.scheduler ?? getTaskScheduler()
   const allTasks = await scheduler.getAllTasks()
-  const visible = listVisibleScheduleTasks(allTasks, input.event.conversationKey)
+  scope.assertActive()
+  const visible = listVisibleScheduleTasks(
+    allTasks,
+    input.event.conversationKey,
+    input.event.adapterId
+  )
 
   if (input.name === "tasks") {
     const segments = input.renderTasks
@@ -190,10 +241,12 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
           await input.renderTasks(
             visible,
             MAX_SCHEDULES_PER_CONVERSATION,
-            input.event.conversationKey
+            input.event.conversationKey,
+            { assertCurrent: scope.assertActive }
           ),
         ]
       : taskListSegments(visible)
+    scope.assertActive()
     await input.reply(segments, "applied", { taskCount: visible.length })
     return
   }
@@ -205,19 +258,32 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
   }
 
   if (action.kind === "off") {
-    const target = resolveTaskSelector(visible, action.selector)
+    const target = visible.find((task) => task.id === action.selector)
     if (!target) {
       await input.reply(
-        "未找到本会话中的对应任务 / No matching task in this conversation.",
+        "请用 /tasks 查看本会话任务的完整 ID / Use /tasks to find the full task ID.",
         "denied",
         { reason: "schedule_not_visible", selector: action.selector }
       )
       return
     }
-    await scheduler.deleteTask(target.id)
-    await input.reply(`已关闭定时任务 / Scheduled task removed: ${target.name}`, "applied", {
-      taskId: target.id,
-    })
+    const removed = await scheduler.deleteTask(target.id, taskActionTarget(target))
+    scope.assertActive()
+    if (!removed) {
+      await input.reply(
+        "任务已变动，请用 /tasks 重新选择 / Task changed. Refresh with /tasks.",
+        "denied",
+        { reason: "schedule_changed", taskId: target.id }
+      )
+      return
+    }
+    await input.reply(
+      `已关闭定时任务 / Scheduled task removed: ${target.name} · ${target.id}`,
+      "applied",
+      {
+        taskId: target.id,
+      }
+    )
     return
   }
 
@@ -277,19 +343,17 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
     { imScheduleProvenance: provenance }
   )
 
+  scope.assertActive()
   if (input.renderScheduleCreated) {
-    await input.reply(
-      [
-        await input.renderScheduleCreated(
-          task,
-          visible.length + 1,
-          MAX_SCHEDULES_PER_CONVERSATION,
-          input.event.conversationKey
-        ),
-      ],
-      "applied",
-      { taskId: task.id }
+    const segment = await input.renderScheduleCreated(
+      task,
+      visible.length + 1,
+      MAX_SCHEDULES_PER_CONVERSATION,
+      input.event.conversationKey,
+      { assertCurrent: scope.assertActive }
     )
+    scope.assertActive()
+    await input.reply([segment], "applied", { taskId: task.id })
     return
   }
   await input.reply(

@@ -1,3 +1,5 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
 import { invoke } from "@tauri-apps/api/core"
 import { createWechatOaAdapter } from "./index"
 import { clearWechatOaTokenCache, getWechatOaAccessToken } from "./auth"
@@ -88,9 +90,12 @@ describe("createWechatOaAdapter", () => {
     }
   })
 
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
   it.each(["image", "voice", "video"])(
     "resolves %s media in the active headless receive loop through its injected native bridge",
     async (type) => {
+      await restoreDb()
       const globals = globalThis as Record<string, unknown>
       const previousHeadless = globals.__COGNIA_HEADLESS__
       globals.__COGNIA_HEADLESS__ = true
@@ -108,14 +113,25 @@ describe("createWechatOaAdapter", () => {
           return [{ id: "headless-media", xml, receivedAt: 1 }]
         if (name === "connectors_wechat_oa_inbound_claim") return true
         if (name === "connectors_attachment_read") return ++reads === 1 ? null : encoded
-        if (name === "connectors_attachment_fetch") return { sizeBytes: atob(encoded).length }
+        if (name === "connectors_attachment_fetch")
+          return {
+            cacheKey: "c".repeat(64),
+            remoteRef: "wechat-oa:media:media1",
+            sizeBytes: atob(encoded).length,
+            createdAt: 1,
+            lastAccessedAt: 2,
+            cached: false,
+          }
+        if (name === "connectors_attachment_enforce_budget")
+          return { deleted: [], failed: [], freedBytes: 0 }
         if (name === "connectors_http_request")
           return httpResp(200, { video_url: "https://cdn.example.com/video.mp4" })
         return undefined
       })
       const previousInvoker = setConnectorCommandInvoker(native as ConnectorCommandInvoker)
       const a = adapter()
-      const emit = jest.fn()
+      const received = Promise.withResolvers<void>()
+      const emit = jest.fn().mockImplementation(async () => received.resolve())
       mockWebhook.mockImplementation(async function* () {
         yield {
           ingressId: "headless-media",
@@ -124,8 +140,11 @@ describe("createWechatOaAdapter", () => {
       })
       try {
         await a.start({ emit } as unknown as AdapterContext)
-        await flush()
+        await received.promise
         expect(emit).toHaveBeenCalledTimes(1)
+        expect(
+          await getDb().connectorAttachments.get("wxoa-1:wechat-oa:media:media1")
+        ).toMatchObject({ cacheKey: "c".repeat(64), sizeBytes: atob(encoded).length })
         const segment = emit.mock.calls[0][0].segments[0]
         if (type === "image")
           expect(segment).toMatchObject({ dataBase64: encoded, mimeType: "image/jpeg" })

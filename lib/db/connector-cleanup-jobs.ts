@@ -76,12 +76,12 @@ export async function listDueCleanupJobs(
   limit = 100
 ): Promise<ConnectorCleanupJobRow[]> {
   const db = getDb()
-  const due = await db.connectorCleanupJobs
+  return db.connectorCleanupJobs
     .where("nextAttemptAt")
     .belowOrEqual(now)
+    .filter((job) => job.attempts < MAX_CLEANUP_ATTEMPTS)
     .limit(limit)
     .toArray()
-  return due.filter((job) => job.attempts < MAX_CLEANUP_ATTEMPTS)
 }
 
 /** Every job, including exhausted ones — the diagnostics view. */

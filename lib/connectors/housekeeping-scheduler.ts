@@ -26,6 +26,7 @@
  *    now go through `dispatchHousekeepingSweep`, which collapses them.
  */
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { ensureMaintenanceSchedule } from "@/lib/scheduler/managed-tasks"
 import { cleanupExpiredCallbackBindings } from "./callback-binding-cleanup"
 import { sweepExecutionRunEventRetention } from "@/lib/db/execution-runs"
@@ -91,11 +92,11 @@ export const HOUSEKEEPING_OVERLAP_POLICY: TaskOverlapPolicy = "queue-one"
  */
 export const HOUSEKEEPING_SWEEP_DEBOUNCE_MS = 5 * 60_000
 
-let lastSweepDispatchedAtMs = 0
+let recentSweeps: { at: number; isActive: () => boolean }[] = []
 
 /** Test seam: clears the process-local dispatch debounce. */
 export function __resetHousekeepingSweepDebounceForTests(): void {
-  lastSweepDispatchedAtMs = 0
+  recentSweeps = []
 }
 
 /**
@@ -112,35 +113,23 @@ export async function dispatchHousekeepingSweep(
   options: { force?: boolean } = {}
 ): Promise<boolean> {
   const now = Date.now()
-  if (
-    !options.force &&
-    lastSweepDispatchedAtMs > 0 &&
-    now - lastSweepDispatchedAtMs < HOUSEKEEPING_SWEEP_DEBOUNCE_MS
-  ) {
-    return false
-  }
+  recentSweeps = recentSweeps.filter(
+    (sweep) => sweep.isActive() && now - sweep.at < HOUSEKEEPING_SWEEP_DEBOUNCE_MS
+  )
+  if (!options.force && recentSweeps.length) return false
   // Armed before the await so a second dispatch racing this one is collapsed,
   // and rolled back on failure: a dispatch that never reached the scheduler
   // must not stand in for the sweep it failed to start, or the clock's
   // catch-up is suppressed too and this boot sweeps nothing at all.
-  const previous = lastSweepDispatchedAtMs
-  lastSweepDispatchedAtMs = now
+  const current = { at: now, isActive: captureDatabaseScope().isActive }
+  recentSweeps.push(current)
   try {
     await getTaskScheduler().triggerEventTask(CONNECTOR_HOUSEKEEPING_EVENT, eventSource, payload)
   } catch (error) {
-    lastSweepDispatchedAtMs = previous
+    recentSweeps = recentSweeps.filter((sweep) => sweep !== current)
     throw error
   }
   return true
-}
-
-const silentNotification: CreateScheduledTaskInput["notification"] = {
-  onStart: false,
-  onComplete: false,
-  dueReminder: false,
-  onError: false,
-  onProgress: false,
-  channels: ["none"],
 }
 
 function registerHousekeepingExecutors(): void {
@@ -169,8 +158,11 @@ function registerHousekeepingExecutors(): void {
   // size ceiling. Running the ledger first means a blob that finally deletes
   // is not counted against the budget and evicted twice.
   registerTaskExecutor(ATTACHMENT_CACHE_TASK_TYPE, async () => {
+    const scope = captureDatabaseScope()
     const ledger = await runCleanupLedger()
+    scope.assertActive()
     const orphans = await reconcileOrphanedAttachments()
+    scope.assertActive()
     const budget = await enforceAttachmentBudget()
     return {
       success: true,
@@ -184,19 +176,19 @@ function registerHousekeepingExecutors(): void {
       },
     }
   })
-  registerTaskExecutor(CONNECTOR_RETENTION_TASK_TYPE, async () => ({
-    success: true,
-    output: {
-      inboundDeleted: await sweepTerminalConnectorInboundJobs(),
-      auditDeleted: await sweepConnectorAuditRetention(),
-      heartbeatDeleted: await sweepConnectorHeartbeats(),
-    },
-  }))
+  registerTaskExecutor(CONNECTOR_RETENTION_TASK_TYPE, async () => {
+    const scope = captureDatabaseScope()
+    const inboundDeleted = await sweepTerminalConnectorInboundJobs()
+    scope.assertActive()
+    const auditDeleted = await sweepConnectorAuditRetention()
+    scope.assertActive()
+    const heartbeatDeleted = await sweepConnectorHeartbeats()
+    return { success: true, output: { inboundDeleted, auditDeleted, heartbeatDeleted } }
+  })
 }
 
 function taskDrafts(): CreateScheduledTaskInput[] {
   const common = {
-    notification: silentNotification,
     createdBy: { kind: "user" as const },
     tags: [HOUSEKEEPING_TAG],
     config: { overlapPolicy: HOUSEKEEPING_OVERLAP_POLICY },
@@ -274,21 +266,23 @@ export function housekeepingOverlapDrift(
  * carry the policy they depend on, then issue one boot sweep through the same
  * event path. Safe to call repeatedly.
  */
-export async function installConnectorHousekeepingSchedule(): Promise<void> {
+export async function installConnectorHousekeepingSchedule(
+  isCurrent: () => boolean = captureDatabaseScope().isActive
+): Promise<void> {
+  if (!isCurrent()) return
   registerHousekeepingExecutors()
   const scheduler = getTaskScheduler()
-  const drafts = taskDrafts()
-  for (const draft of drafts) {
-    await ensureMaintenanceSchedule(scheduler, draft)
+  const review = {
+    tasks: await scheduler.getAllTasks(),
+    configPatch(config: TaskExecutionConfig) {
+      const overlapPolicy = housekeepingOverlapDrift(config)
+      return overlapPolicy && { overlapPolicy }
+    },
   }
-  const existing = await scheduler.getAllTasks()
-  for (const task of existing) {
-    if (!drafts.some((draft) => draft.type === task.type)) continue
-    if (task.owner?.kind === "remote-host") continue
-    if (task.createdBy && task.createdBy.kind !== "user") continue
-    if (task.tags?.includes("system:maintenance-duplicate")) continue
-    const overlapPolicy = housekeepingOverlapDrift(task.config)
-    if (overlapPolicy) await scheduler.updateTask(task.id, { config: { overlapPolicy } })
+  if (!isCurrent()) return
+  for (const draft of taskDrafts()) {
+    await ensureMaintenanceSchedule(scheduler, draft, isCurrent, review)
+    if (!isCurrent()) return
   }
   await dispatchHousekeepingSweep(CONNECTOR_HOUSEKEEPING_BOOT_SOURCE, { bootedAt: Date.now() })
 }

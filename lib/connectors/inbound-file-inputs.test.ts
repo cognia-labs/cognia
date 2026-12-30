@@ -1,8 +1,11 @@
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex } from "@noble/hashes/utils.js"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import {
   inboundSegmentOriginalKey,
+  listInboundOriginalRefs,
   recordInboundOriginalRef,
 } from "@/lib/connectors/inbound-original-refs"
 import type { RunFileUploadIo } from "@/lib/execution/run-file-inputs"
@@ -44,6 +47,70 @@ function makeEventWithXlsx(): NormalizedInboundEvent {
 }
 
 describe("lib/connectors/inbound-file-inputs", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+
+  function handoff() {
+    const event = makeEventWithXlsx()
+    const [first] = listInboundOriginalRefs(event)
+    recordInboundOriginalRef(event, {
+      ...first,
+      segmentKey: "file:1:second",
+      remoteRef: "telegram:doc-xlsx-2",
+      cacheKey: "d".repeat(64),
+    })
+    const readAttachment = jest.fn().mockResolvedValue("AQ==")
+    const putAsset = jest.fn().mockResolvedValue({
+      assetId: "local",
+      filename: "sales.xlsx",
+      mediaType: first.mimeType,
+      byteSize: 1,
+      contentHash: "a".repeat(64),
+    })
+    const persist = () =>
+      persistInboundFileOriginals("session-1", event, { readAttachment, putAsset })
+    return { readAttachment, putAsset, persist }
+  }
+
+  it.each(["read", "write", "error"] as const)(
+    "stops the handoff when the account changes (%s)",
+    async (phase) => {
+      await restoreDb()
+      const { readAttachment, putAsset, persist } = handoff()
+      if (phase === "write") {
+        putAsset.mockImplementationOnce(async () => {
+          activateAccountDatabase("other-account")
+          clearAccountDatabaseSelection()
+          return { assetId: "first", contentHash: "a".repeat(64) }
+        })
+      } else {
+        readAttachment.mockImplementationOnce(async () => {
+          activateAccountDatabase("other-account")
+          if (phase === "error") throw new Error("offline")
+          return "AQ=="
+        })
+      }
+      try {
+        await expect(persist()).rejects.toMatchObject({ code: "database_scope_changed" })
+        expect(readAttachment).toHaveBeenCalledTimes(1)
+        expect(putAsset).toHaveBeenCalledTimes(phase === "write" ? 1 : 0)
+      } finally {
+        clearAccountDatabaseSelection()
+      }
+    }
+  )
+
+  it("keeps the next original when one attachment fails in the same database", async () => {
+    await restoreDb()
+    const { readAttachment, putAsset, persist } = handoff()
+    readAttachment.mockRejectedValueOnce(new Error("offline"))
+    await expect(persist()).resolves.toMatchObject({
+      items: [{ assetId: "local" }],
+      failures: [{ reason: "offline" }],
+    })
+    expect(readAttachment).toHaveBeenCalledTimes(2)
+    expect(putAsset).toHaveBeenCalledTimes(1)
+  })
+
   it("persists cached inbound originals into SessionAsset with provenance and stages into workspace", async () => {
     const raw = new TextEncoder().encode("PK\x03\x04fake-xlsx")
     const b64 = Buffer.from(raw).toString("base64")

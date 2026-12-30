@@ -294,6 +294,71 @@ it("invalidates memory and native cache identity when credentials/config change"
   expect(fetchAttachment).toHaveBeenCalledTimes(3)
 })
 
+it.each(["account", "credentials"])(
+  "skips avatar registration after a change in %s during hashing",
+  async (change) => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle)
+    const hashing = jest.spyOn(crypto.subtle, "digest").mockImplementationOnce(async (...args) => {
+      const result = await digest(...args)
+      if (change === "account") mockDb = { name: "account-b", sessions: { get: jest.fn() } }
+      else emitCredentialsRotated(target.adapterId)
+      return result
+    })
+    expect(await resolvePlatformAvatar(target)).toBeUndefined()
+    expect(hashing).toHaveBeenCalled()
+    expect(fetchAttachment).not.toHaveBeenCalled()
+    expect(connectorsAttachmentRead).not.toHaveBeenCalled()
+  }
+)
+
+it("stops before reading cached bytes if credentials rotate during a fetch", async () => {
+  const fetch = jest.mocked(fetchAttachment).getMockImplementation()!
+  jest.mocked(fetchAttachment).mockImplementationOnce(async (input) => {
+    const result = await fetch(input)
+    emitCredentialsRotated(target.adapterId)
+    return result
+  })
+  expect(await resolvePlatformAvatar(target)).toBeUndefined()
+  expect(fetchAttachment).toHaveBeenCalledTimes(1)
+  expect(connectorsAttachmentRead).not.toHaveBeenCalled()
+})
+
+it("discards a portrait if the account changes during the final adapter lookup", async () => {
+  const getAdapter = jest.mocked(getAdapterInstance).getMockImplementation()!
+  jest
+    .mocked(getAdapterInstance)
+    .mockImplementationOnce(getAdapter)
+    .mockImplementationOnce(async (id) => {
+      const adapter = await getAdapter(id)
+      mockDb = { name: "account-b", sessions: { get: jest.fn() } }
+      return adapter
+    })
+  expect(await resolvePlatformAvatar(target)).toBeUndefined()
+  expect(connectorsAttachmentRead).toHaveBeenCalledTimes(1)
+})
+
+it.each(["dingtalk", "qq-official"] as const)(
+  "stops before requesting %s credentials after a switch during session lookup",
+  async (platform) => {
+    jest.mocked(getAdapterInstance).mockResolvedValue({ type: platform, settings: {} } as never)
+    mockDb.sessions.get.mockImplementationOnce(async () => {
+      mockDb = { name: "account-b", sessions: { get: jest.fn() } }
+      return {
+        platformBinding: {
+          platform,
+          adapterId: target.adapterId,
+          conversationRef:
+            platform === "dingtalk"
+              ? { userId: target.remoteId }
+              : { scene: "channel", sceneId: "channel" },
+        },
+      }
+    })
+    expect(await resolvePlatformAvatar({ ...target, platform, sessionId: "s" })).toBeUndefined()
+    expect(connectorsKeyringGet).not.toHaveBeenCalled()
+  }
+)
+
 it("drops a result after an account switch and rejects oversized or nonimage bytes", async () => {
   jest.mocked(fetchAttachment).mockImplementationOnce(async () => {
     mockDb = { name: "new-account", sessions: { get: jest.fn() } }
@@ -311,9 +376,12 @@ it("drops a result after an account switch and rejects oversized or nonimage byt
 it("never sends a bearer token to a supplied image host", async () => {
   const remote = {
     ...target,
+    adapterId: "slack",
     platform: "slack" as const,
     avatarUrl: "https://avatars.slack-edge.com/portrait.png",
   }
+  expect(await resolvePlatformAvatar({ ...remote, adapterId: target.adapterId })).toBeUndefined()
+  expect(fetchAttachment).not.toHaveBeenCalled()
   expect(await resolvePlatformAvatar(remote)).toContain("data:image/png")
   expect(fetchAttachment).toHaveBeenCalledWith(expect.objectContaining({ headers: undefined }))
   expect(connectorsKeyringGet).not.toHaveBeenCalled()

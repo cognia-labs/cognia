@@ -73,6 +73,7 @@ import { deliveredParts } from "@/lib/connectors/adapters/_shared/delivered-part
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { HistoryUnsupportedError } from "@/lib/connectors/history-support"
 
 /** OneBot v11's answer to an action the server does not have. */
@@ -371,7 +372,8 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
   async function start(ctx: AdapterContext): Promise<void> {
     stopCalled = false
     const epoch = ++lifecycle
-    const active = () => !stopCalled && epoch === lifecycle
+    const scope = captureDatabaseScope()
+    const active = () => !stopCalled && epoch === lifecycle && scope.isActive()
     // "starting" until the transport's onOpen confirms a live upstream.
     // Previously this set "running" unconditionally, so a forward-WS that
     // never managed to connect reported "running" forever (dial failures are

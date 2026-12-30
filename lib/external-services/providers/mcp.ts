@@ -5,11 +5,32 @@
 
 import type { McpCapabilityCacheRow, McpServer } from "@cognia/agent-config-types"
 
-import type { ExternalCapability } from "@cognia/plugin-contract/types/external-service"
+import type {
+  ExternalCapability,
+  ServiceConnection,
+} from "@cognia/plugin-contract/types/external-service"
 
-import { matchesToolPattern } from "@/lib/mcp/tool-rules"
+import { canRunMcpServer } from "@/lib/mcp/server-definition"
+import { defaultMcpRuntimeGateway } from "@/lib/mcp/runtime-gateway"
+import { matchesToolPattern, resolveDeniedToolNames } from "@/lib/mcp/tool-rules"
 import { getExternalService, registerExternalCapabilities } from "../catalog"
 import { syncManagedMcpChatSurfaces } from "./mcp-chat"
+
+export async function withdrawManagedMcpCapabilities(connection: ServiceConnection): Promise<void> {
+  const { pluginId, serviceId, providerId, providerRef } = connection
+  if (providerRef.kind !== "mcp") return
+  const service = pluginId && getExternalService(pluginId, serviceId)
+  if (
+    pluginId &&
+    service &&
+    service.definition.providers.some(
+      (provider) => provider.id === providerId && provider.kind === "mcp"
+    )
+  ) {
+    registerExternalCapabilities(pluginId, serviceId, providerId, [], "replace")
+  }
+  await defaultMcpRuntimeGateway.closeServer(providerRef.serverId)
+}
 
 /** Project discovered capabilities of a plugin-managed MCP server into the catalog and chat surfaces. */
 export function projectManagedMcpCapabilities(
@@ -22,9 +43,17 @@ export function projectManagedMcpCapabilities(
   const provider = service?.definition.providers.find(
     (candidate) => candidate.id === managed.providerId && candidate.kind === "mcp"
   )
-  if (!provider) return false
+  if (!provider || provider.availability === "vendor-pending") return false
 
-  const capabilities = discovery.tools.flatMap<ExternalCapability>((tool) => {
+  const visible = canRunMcpServer(server) ? discovery : { tools: [], resources: [], prompts: [] }
+  const denied = new Set(
+    resolveDeniedToolNames(
+      server,
+      visible.tools.map((tool) => tool.name)
+    )
+  )
+  const capabilities = visible.tools.flatMap<ExternalCapability>((tool) => {
+    if (denied.has(tool.name)) return []
     const rule = server.toolRiskRules?.find((candidate) =>
       matchesToolPattern(tool.name, candidate.pattern)
     )
@@ -73,7 +102,7 @@ export function projectManagedMcpCapabilities(
     }
     return entries
   })
-  for (const resource of discovery.resources) {
+  for (const resource of visible.resources) {
     capabilities.push({
       pluginId: managed.pluginId,
       serviceId: managed.serviceId,
@@ -89,7 +118,7 @@ export function projectManagedMcpCapabilities(
       surfaces: provider.surfaces,
     })
   }
-  for (const prompt of discovery.prompts) {
+  for (const prompt of visible.prompts) {
     capabilities.push({
       pluginId: managed.pluginId,
       serviceId: managed.serviceId,
@@ -121,8 +150,9 @@ export function projectManagedMcpCapabilities(
     managed.pluginId,
     managed.serviceId,
     managed.providerId,
-    capabilities
+    capabilities,
+    "replace"
   )
-  syncManagedMcpChatSurfaces(server, discovery)
+  syncManagedMcpChatSurfaces(server, visible)
   return true
 }

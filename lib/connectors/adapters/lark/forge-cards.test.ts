@@ -417,6 +417,34 @@ describe("forge-cards (Batch 5: Scheduler 6-State Execution Push Cards)", () => 
     }
   )
 
+  it.each([true, false])(
+    "distinguishes waiting for acceptance (%s) from a failed approval",
+    async (awaitingAcceptance) => {
+      const surface = buildNotificationCardSurface({
+        record: {
+          id: "sched",
+          title: "scheduled",
+          body: "result",
+          meta: {
+            cardKind: "scheduler_event",
+            eventType: "needs-approval",
+            awaitingAcceptance,
+            countsAsFailure: !awaitingAcceptance,
+            consecutiveFailures: awaitingAcceptance ? 0 : 1,
+          },
+        },
+      })
+      const body = await buildLarkA2UICard({
+        adapterId: "lark-main",
+        conversationKey: "lark:lark-main:oc_eng",
+        surfaceId: "notification:sched",
+        surface,
+      })
+      expect(body.content).toContain(awaitingAcceptance ? "等待验收" : "已计入失败")
+      expect(body.content).not.toContain(awaitingAcceptance ? "等待授权" : "未计入失败")
+    }
+  )
+
   it("renders catch-up late delivery banner when complete event has isLate=true", async () => {
     const surface = buildNotificationCardSurface({
       record: {

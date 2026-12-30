@@ -124,6 +124,131 @@ function deliver(record: NotificationRecord, deps: Harness["deps"]) {
 }
 
 describe("deliverNotificationToConversation", () => {
+  it.each(["channel", "binding", "opt-in"] as const)(
+    "T005 stops before reading or delivering to a new account during %s lookup",
+    async (stage) => {
+      const h = harness({ proactivePush: true })
+      const moved = new AbortController()
+      if (stage === "channel") moved.abort()
+      const findSession = jest.fn(async (key: string) => {
+        if (stage === "binding") moved.abort()
+        return h.deps.findSession!(key)
+      })
+      const readOverride: NonNullable<Harness["deps"]["readOverride"]> = jest.fn(
+        async (key: string) => {
+          if (stage === "opt-in") moved.abort()
+          return h.deps.readOverride!(key)
+        }
+      )
+      const outcome = await deliverNotificationToConversation(
+        { record: rec(), conversationKey: KEY, signal: moved.signal },
+        { ...h.deps, findSession, readOverride }
+      )
+      expect(findSession).toHaveBeenCalledTimes(stage === "channel" ? 0 : 1)
+      expect(readOverride).toHaveBeenCalledTimes(stage === "opt-in" ? 1 : 0)
+      expect(h.enqueued).toHaveLength(0)
+      expect(h.audits).toHaveLength(0)
+      expect(outcome.status).toBe("error")
+    }
+  )
+
+  it("T097 binds the scheduled run to the queue transaction without sending it to the adapter", async () => {
+    const h = harness({ proactivePush: true })
+    const schedulerDelivery = {
+      owner: { taskId: "test", executionId: "this-run" },
+      runRevision: "initial",
+      startedAt: new Date(0).toISOString(),
+      eventType: "start" as const,
+      targetId: "original",
+      attemptedAt: 1,
+      resend: false,
+    }
+    const enqueue = jest.fn(h.deps.enqueue!)
+    const result = await deliverNotificationToConversation(
+      { record: rec(), conversationKey: KEY, schedulerDelivery },
+      { ...h.deps, enqueue }
+    )
+    expect(result.status).toBe("pushed")
+    expect(enqueue.mock.calls[0][1]?.schedulerDelivery).toBe(schedulerDelivery)
+    expect(JSON.stringify(enqueue.mock.calls[0][0].request)).not.toContain("this-run")
+  })
+
+  it("T005 aborts the pending governed enqueue when the account changes", async () => {
+    const h = harness({ proactivePush: true })
+    const moved = new AbortController()
+    const result = await deliverNotificationToConversation(
+      { record: rec(), conversationKey: KEY, signal: moved.signal },
+      {
+        ...h.deps,
+        enqueue: async (input, options) => {
+          moved.abort()
+          options?.signal?.throwIfAborted()
+          return h.deps.enqueue!(input, options)
+        },
+      }
+    )
+    expect(h.enqueued).toHaveLength(0)
+    expect(h.audits).toHaveLength(0)
+    expect(result.status).toBe("error")
+  })
+
+  it("T005 keeps the accepted job and avoids auditing it under the next account", async () => {
+    const h = harness({ proactivePush: true })
+    const moved = new AbortController()
+    const result = await deliverNotificationToConversation(
+      { record: rec(), conversationKey: KEY, signal: moved.signal },
+      {
+        ...h.deps,
+        enqueue: async (input, options) => {
+          const receipt = await h.deps.enqueue!(input, options)
+          moved.abort()
+          return receipt
+        },
+      }
+    )
+    expect(result).toEqual({ status: "pushed", conversationKey: KEY, jobId: "job-1" })
+    expect(h.enqueued).toHaveLength(1)
+    expect(h.audits).toHaveLength(0)
+  })
+
+  it("T106 keeps the accepted job when the success audit fails, without logging private data", async () => {
+    const h = harness({ proactivePush: true })
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const audit = jest.fn(async () => {
+      throw new Error("private audit storage detail")
+    })
+    try {
+      const result = await deliver(rec({ source: "scheduler" }), { ...h.deps, audit })
+      expect(h.enqueued).toHaveLength(1)
+      expect(audit).toHaveBeenCalledTimes(1)
+      expect(result).toEqual({ status: "pushed", conversationKey: KEY, jobId: "job-1" })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("notify.im_pushed"))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("T106 retries a rejected enqueue and audits only the accepted job", async () => {
+    const h = harness({ proactivePush: true })
+    const enqueue = jest.fn(h.deps.enqueue!).mockRejectedValueOnce(new Error("queue unavailable"))
+    const deps = { ...h.deps, enqueue }
+    const record = rec({ source: "scheduler" })
+    expect(await deliver(record, deps)).toEqual({ status: "error", error: "queue unavailable" })
+    expect(h.enqueued).toHaveLength(0)
+    expect(h.audits).toHaveLength(0)
+    expect(await deliver(record, deps)).toEqual({
+      status: "pushed",
+      conversationKey: KEY,
+      jobId: "job-1",
+    })
+    expect(h.enqueued).toHaveLength(1)
+    expect(h.audits).toEqual(["notify.im_pushed"])
+    expect(enqueue.mock.calls.map(([job]) => job.request.metadata.idempotencyKey)).toEqual([
+      "notify:n1",
+      "notify:n1",
+    ])
+  })
+
   it("passes the persisted Host execution to the final delivery gate", async () => {
     const h = harness({ proactivePush: true })
     await deliver(rec({ personalContext: { executionRunId: "host-run" } }), h.deps)

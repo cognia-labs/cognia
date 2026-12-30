@@ -6,11 +6,16 @@ import type {
   ConnectorCallbackDecision,
   ConnectorCallbackEvent,
 } from "@cognia/plugin-contract/types/connectors/interaction"
-import { getDb } from "@/lib/db/schema"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "./bus"
 import { appendAudit } from "./audit"
-import { recordedCallback, recordAndCheckInbound } from "./dedup"
+import { recordedCallback, recordAndCheckInbound, recordCallbackSettled } from "./dedup"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import {
   authorizeConnectorCallback,
@@ -23,7 +28,9 @@ import { applyToolApprovalCallback } from "./hitl/tool-approval"
 import { applyPlanApprovalCallback } from "./hitl/plan-approval"
 import { applyAskUserCallback } from "./hitl/ask-user-question"
 import { handleWorkflowApprovalCallback } from "@/lib/connectors/hitl/workflow-approval-handler"
+import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { runBuiltInSkill } from "@/lib/skills/built-in/dispatcher"
+import { resolveBuiltInSkillSessionBinding } from "@/lib/skills/built-in/context"
 import { executeRunControlCommand } from "@/lib/execution/run-control"
 import { waitFor } from "@testing-library/react"
 import { handleIssueActionCallback } from "@/lib/issues/im/callback-handler"
@@ -41,24 +48,35 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
 }))
 
 jest.mock("@/lib/skills/built-in/context", () => ({
+  resolveBuiltInSkillSessionBinding: jest.fn(),
   resolveBuiltInSkillContext: jest.fn(async () => ({
     imBinding: { adapterId: "lark-bot", conversationKey: "lark:lark-bot:chat" },
   })),
 }))
 
 jest.mock("./dedup", () => ({
+  isRecordedInbound: jest.fn(async () => false),
   recordedCallback: jest.fn(),
   recordCallbackStarted: jest.fn(),
   recordCallbackSettled: jest.fn(async () => undefined),
   recordAndCheckInbound: jest.fn(),
 }))
 jest.mock("./audit", () => ({ appendAudit: jest.fn() }))
+jest.mock("@/lib/db/schema", () => {
+  const actual = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+  return Object.create(actual, {
+    captureDatabaseScope: { value: jest.fn(() => actual.captureDatabaseScope()) },
+  })
+})
 jest.mock("./adapters/_shared/a2ui-mapper", () => ({ resolveCallbackBinding: jest.fn() }))
 jest.mock("@/lib/db/adapter-instances", () => ({ getAdapterInstance: jest.fn() }))
 jest.mock("@/lib/db/conversation-overrides", () => ({
   readForResolution: jest.fn(async () => null),
 }))
 jest.mock("./callback-authorization", () => ({
+  isSchedulerSkillConfirmation: jest.requireActual<typeof import("./callback-authorization")>(
+    "./callback-authorization"
+  ).isSchedulerSkillConfirmation,
   resolveHostRunControlBinding: jest.fn(async (_event, runId) => ({
     runId,
     adapterId: "lark-bot",
@@ -205,6 +223,114 @@ describe("ConnectorBus callback decisions", () => {
     expect(onDecision).toHaveBeenCalledTimes(1)
   })
 
+  it.each(["fresh", "started", "binding", "authority"])(
+    "T005 expires a schedule click if the account is reactivated during %s lookup",
+    async (phase) => {
+      const onDecision = jest.fn()
+      const consume = jest.fn()
+      const callback = event({
+        payload: { action: "schedule_task", taskAction: "run_now", taskId: "old" },
+      })
+      const switchAccount = () => {
+        activateAccountDatabase("other-callback-account")
+        clearAccountDatabaseSelection()
+      }
+      jest.mocked(recordedCallback).mockImplementationOnce(async () => {
+        if (phase === "started" || phase === "fresh") switchAccount()
+        return phase === "started"
+          ? ({ callbackState: "started" } as Awaited<ReturnType<typeof recordedCallback>>)
+          : undefined
+      })
+      jest.mocked(resolveCallbackBinding).mockImplementationOnce(async () => {
+        if (phase === "binding") switchAccount()
+        return undefined
+      })
+      jest.mocked(authorizeConnectorCallback).mockImplementationOnce(async () => {
+        if (phase === "authority") switchAccount()
+        return { allowed: true, mode: "enforce", consume }
+      })
+      try {
+        await expect(getBus().dispatchConnectorCallback(callback, { onDecision })).resolves.toBe(
+          "terminal"
+        )
+        expect(onDecision).toHaveBeenCalledWith({ status: "expired" })
+        expect(onDecision).toHaveBeenCalledTimes(1)
+        if (phase === "started" || phase === "fresh")
+          expect(resolveCallbackBinding).not.toHaveBeenCalled()
+        if (phase !== "authority") expect(authorizeConnectorCallback).not.toHaveBeenCalled()
+        expect(consume).not.toHaveBeenCalled()
+        expect(appendAudit).not.toHaveBeenCalled()
+        expect(recordCallbackSettled).not.toHaveBeenCalled()
+        expect(recordAndCheckInbound).not.toHaveBeenCalled()
+      } finally {
+        jest.mocked(resolveCallbackBinding).mockReset()
+        jest.mocked(authorizeConnectorCallback).mockReset()
+      }
+    }
+  )
+
+  it("T005 separates identical clicks across account epochs and drops the old settlement", async () => {
+    const bus = getBus()
+    const entered = deferred()
+    const finish = deferred()
+    const callback = event({
+      payload: { action: "schedule_task", taskAction: "run_now", taskId: "old" },
+    })
+    jest.mocked(resolveCallbackBinding).mockImplementationOnce(async () => {
+      entered.resolve()
+      await finish.promise
+      return undefined
+    })
+    const onDecision = jest.fn()
+    const old = bus.dispatchConnectorCallback(callback, { onDecision })
+    await entered.promise
+    try {
+      activateAccountDatabase("fresh-click-account")
+      const other = jest.fn()
+      await expect(bus.dispatchConnectorCallback(callback, { onDecision: other })).resolves.toBe(
+        "terminal"
+      )
+      expect(other).toHaveBeenCalledWith({ status: "expired" })
+      expect(recordAndCheckInbound).toHaveBeenCalledTimes(1)
+    } finally {
+      clearAccountDatabaseSelection()
+      finish.resolve()
+      await old
+    }
+    expect(onDecision).toHaveBeenCalledWith({ status: "expired" })
+    expect(recordAndCheckInbound).toHaveBeenCalledTimes(1)
+  })
+
+  it("T005 never starts a scheduled skill from a replay admitted under an earlier account", async () => {
+    const skillId = "schedule.run_now"
+    const nonce = "0123456789abcdef0123456789abcdef"
+    const callback = event({ triggerId: `skill_invoke:${skillId}:${nonce}` })
+    jest.mocked(resolveCallbackBinding).mockResolvedValue({
+      ...binding("skill_invoke", { skillId, sessionId: "session" }),
+      conversationKey: callback.conversationKey,
+      actionId: callback.triggerId,
+      skillConfirmationNonce: nonce,
+    })
+    jest.mocked(getAdapterInstance).mockResolvedValue({ enabled: true, settings: {} } as never)
+    jest.mocked(startToolExecutionRun).mockImplementationOnce(async () => {
+      activateAccountDatabase("other-replay-account")
+      clearAccountDatabaseSelection()
+      return { id: "prior-replay" } as Awaited<ReturnType<typeof startToolExecutionRun>>
+    })
+    const onDecision = jest.fn()
+    await getBus().dispatchConnectorCallback(callback, { onDecision })
+    expect(startToolExecutionRun).toHaveBeenCalledTimes(1)
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    expect(onDecision).toHaveBeenCalledWith({
+      status: "accepted",
+      kind: "skill_invoke",
+      action: "approve",
+    })
+    expect(runBuiltInSkill).not.toHaveBeenCalled()
+    expect(finishToolExecutionRun).not.toHaveBeenCalled()
+    expect(recordAndCheckInbound).not.toHaveBeenCalled()
+  })
+
   it("reports deduped before writing its audit row", async () => {
     const onDecision = jest.fn()
     jest.mocked(recordedCallback).mockResolvedValue({
@@ -278,6 +404,52 @@ describe("ConnectorBus callback decisions", () => {
     await bus.dispatchConnectorCallback(event(), { onDecision })
     expect(onDecision).toHaveBeenCalledTimes(1)
     expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({ status: "accepted" }))
+  })
+
+  it.each(["skill_invoke:", "skill_cancel:"])(
+    "T130 expires a missing %s binding before a generic conversation handler can see the old card",
+    async (prefix) => {
+      const bus = getBus()
+      bus.callbackHandler = jest.fn()
+      const onDecision = jest.fn()
+      const bindingActionId = `${prefix}schedule.run_now:0123456789abcdef0123456789abcdef`
+      await bus.dispatchConnectorCallback(event({ bindingActionId }), { onDecision })
+      expect(onDecision).toHaveBeenCalledWith({ status: "expired" })
+      expect(onDecision).toHaveBeenCalledTimes(1)
+      expect(bus.callbackHandler).not.toHaveBeenCalled()
+      expect(runBuiltInSkill).not.toHaveBeenCalled()
+      expect(authorizeConnectorCallback).not.toHaveBeenCalled()
+    }
+  )
+
+  it("T130 keeps a denial in the original account when its audit outlives the click", async () => {
+    const skillId = "schedule.run_now"
+    const nonce = "0123456789abcdef0123456789abcdef"
+    const callback = event({ triggerId: `skill_invoke:${skillId}:${nonce}` })
+    jest.mocked(resolveCallbackBinding).mockResolvedValue({
+      ...binding("skill_invoke", { skillId, sessionId: "session" }),
+      conversationKey: callback.conversationKey,
+      actionId: callback.triggerId,
+      skillConfirmationNonce: nonce,
+    })
+    jest.mocked(authorizeConnectorCallback).mockResolvedValueOnce({
+      allowed: false,
+      mode: "enforce",
+      reason: "actor_forbidden",
+      auditFields: {},
+    })
+    jest.mocked(appendAudit).mockImplementationOnce(async () => {
+      activateAccountDatabase("second-account-after-denial")
+      clearAccountDatabaseSelection()
+      return undefined as never
+    })
+    const onDecision = jest.fn()
+    await getBus().dispatchConnectorCallback(callback, { onDecision })
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    expect(onDecision).toHaveBeenCalledWith({ status: "denied", reason: "actor_forbidden" })
+    expect(notifyCallbackDenied).not.toHaveBeenCalled()
+    expect(recordAndCheckInbound).not.toHaveBeenCalled()
+    expect(runBuiltInSkill).not.toHaveBeenCalled()
   })
 
   it("keeps retryable binding failures free of terminal feedback", async () => {
@@ -440,6 +612,132 @@ describe("ConnectorBus callback decisions", () => {
       expect(onDecision).toHaveBeenCalledTimes(1)
     }
   )
+
+  it.each([
+    "refused",
+    "account",
+    "conversation",
+    "root",
+    "disabled",
+    "actor",
+    "blocked",
+    "denied",
+    "success",
+    "other",
+  ])(
+    "T130 keeps a single prompt acknowledgement and scopes later manual-run feedback (%s)",
+    async (outcome) => {
+      const scope = captureDatabaseScope()
+      jest.mocked(captureDatabaseScope).mockReturnValueOnce(scope)
+      const skillId = outcome === "other" ? "schedule.update" : "schedule.run_now"
+      const nonce = "0123456789abcdef0123456789abcdef"
+      const callback = event({ triggerId: `skill_invoke:${skillId}:${nonce}` })
+      const conversationKey = callback.conversationKey!
+      jest.mocked(resolveCallbackBinding).mockResolvedValue({
+        ...binding("skill_invoke", { skillId, sessionId: "session" }),
+        conversationKey,
+        actionId: callback.triggerId,
+        skillConfirmationNonce: nonce,
+      })
+      const adapter = {
+        enabled: true,
+        settings: {},
+        trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      }
+      jest.mocked(getAdapterInstance).mockResolvedValue(adapter as never)
+      jest.mocked(resolveBuiltInSkillSessionBinding).mockResolvedValue({
+        session: undefined,
+        rootSessionId: outcome === "root" ? "other" : "session",
+        binding: {
+          adapterId: callback.adapterId,
+          platform: callback.platform,
+          conversationKey: outcome === "conversation" ? "lark:lark-bot:other" : conversationKey,
+          conversationRef: {
+            adapterId: callback.adapterId,
+            platform: callback.platform,
+            channelId: "chat",
+          },
+        },
+        personalLane: "unverified",
+        personalRunOnly: false,
+      })
+      const onDecision = jest.fn()
+      const entered = deferred()
+      const finish = deferred()
+      jest.mocked(runBuiltInSkill).mockImplementationOnce(async () => {
+        entered.resolve()
+        await finish.promise
+        if (outcome === "account") jest.spyOn(scope, "isActive").mockReturnValue(false)
+        if (outcome === "blocked")
+          jest.mocked(getAdapterInstance).mockResolvedValueOnce({
+            ...adapter,
+            trigger: {
+              ...adapter.trigger,
+              blockers: [{ kind: "user-blocklist", userIds: [callback.user.id] }],
+            },
+          } as never)
+        if (outcome === "disabled")
+          jest
+            .mocked(getAdapterInstance)
+            .mockResolvedValueOnce({ enabled: false, settings: {} } as never)
+        if (outcome === "actor")
+          jest.mocked(authorizeConnectorCallback).mockResolvedValueOnce({
+            allowed: false,
+            mode: "enforce",
+            reason: "actor_forbidden",
+            auditFields: {},
+          })
+        if (outcome === "denied")
+          return {
+            status: "denied",
+            reason: "channel_blocks_all_builtin_skills",
+            message: "private",
+          }
+        if (outcome === "success") return { status: "ok", data: { status: "completed" } }
+        return { status: "error", message: "private task details" }
+      })
+      try {
+        const dispatch = getBus().dispatchConnectorCallback(callback, { onDecision })
+        await entered.promise
+        expect(onDecision).toHaveBeenCalledWith({
+          status: "accepted",
+          kind: "skill_invoke",
+          action: "approve",
+        })
+        expect(notifyRunControlRejected).not.toHaveBeenCalled()
+        finish.resolve()
+        await dispatch
+        expect(onDecision).toHaveBeenCalledTimes(1)
+        if (outcome === "account") expect(recordAndCheckInbound).not.toHaveBeenCalled()
+        if (outcome === "refused") {
+          expect(notifyRunControlRejected).toHaveBeenCalledTimes(1)
+          expect(notifyRunControlRejected).toHaveBeenCalledWith(
+            callback,
+            conversationKey,
+            "schedule_run_unconfirmed",
+            { enqueue: expect.any(Function) }
+          )
+        } else expect(notifyRunControlRejected).not.toHaveBeenCalled()
+      } finally {
+        finish.resolve()
+        jest.mocked(getAdapterInstance).mockReset()
+        jest.mocked(authorizeConnectorCallback).mockReset()
+      }
+    }
+  )
+
+  it("does not consume a schedule action while its connection is off", async () => {
+    const consume = jest.fn()
+    const onDecision = jest.fn()
+    jest.mocked(getAdapterInstance).mockResolvedValue({ enabled: false, settings: {} } as never)
+    jest.mocked(authorizeConnectorCallback).mockResolvedValue({ allowed: true, consume } as never)
+    await getBus().dispatchConnectorCallback(
+      event({ payload: { action: "schedule_task", taskAction: "run_now", taskId: "old" } }),
+      { onDecision }
+    )
+    expect(onDecision).toHaveBeenCalledWith({ status: "denied", reason: "connection_off" })
+    expect(consume).not.toHaveBeenCalled()
+  })
 
   it("reports run control admission without awaiting execution", async () => {
     const onDecision = jest.fn()

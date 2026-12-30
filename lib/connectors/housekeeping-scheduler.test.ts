@@ -58,10 +58,12 @@ import {
   HOUSEKEEPING_OVERLAP_POLICY,
   OUTBOUND_RETENTION_TASK_TYPE,
   __resetHousekeepingSweepDebounceForTests,
+  dispatchHousekeepingSweep,
   housekeepingOverlapDrift,
   installConnectorHousekeepingSchedule,
 } from "./housekeeping-scheduler"
 import type { TaskExecutionConfig } from "@/types/scheduler"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 
 const SWEEP_TASK_TYPES = [
   OUTBOUND_RETENTION_TASK_TYPE,
@@ -75,6 +77,9 @@ const SWEEP_TASK_TYPES = [
 function legacyRow(type: string) {
   return {
     id: `row-${type}`,
+    createdAt: new Date(10),
+    updatedAt: new Date(20),
+    definitionRevision: "old",
     type,
     notification: { channels: ["none"], dueReminder: false },
     config: { allowConcurrent: false } as TaskExecutionConfig,
@@ -116,6 +121,81 @@ beforeEach(() => {
   enforceAttachmentBudget.mockResolvedValue({ deleted: ["k4"], freedBytes: 100, failed: [] })
 })
 
+afterEach(() => clearAccountDatabaseSelection())
+
+function reactivate() {
+  activateAccountDatabase("new-housekeeping-owner")
+  clearAccountDatabaseSelection()
+}
+
+it("T006 stops the whole install after the first read crosses activations", async () => {
+  getAllTasks.mockImplementationOnce(async () => {
+    reactivate()
+    return []
+  })
+  await installConnectorHousekeepingSchedule()
+  expect(createTask).not.toHaveBeenCalled()
+  expect(updateTask).not.toHaveBeenCalled()
+  expect(triggerEventTask).not.toHaveBeenCalled()
+  expect(getAllTasks).toHaveBeenCalledTimes(1)
+})
+
+it("T006 stops repairing overlap policies and suppresses a stale boot sweep", async () => {
+  getAllTasks.mockResolvedValue([HOUSEKEEPING_CLOCK_TASK_TYPE, ...SWEEP_TASK_TYPES].map(legacyRow))
+  updateTask.mockImplementationOnce(async () => {
+    reactivate()
+    return null
+  })
+  await installConnectorHousekeepingSchedule()
+  expect(updateTask).toHaveBeenCalledTimes(1)
+  expect(triggerEventTask).not.toHaveBeenCalled()
+})
+
+it("T005 isolates boot debounce across activations even when the old dispatch rejects", async () => {
+  let rejectOld!: (e: Error) => void
+  triggerEventTask.mockImplementationOnce(
+    () => new Promise<void>((_, reject) => (rejectOld = reject))
+  )
+  const old = dispatchHousekeepingSweep("first", {})
+  reactivate()
+  const fresh = await dispatchHousekeepingSweep("second", {})
+  rejectOld(new Error("previous dispatch failed"))
+  await expect(old).rejects.toThrow("previous dispatch failed")
+  expect(fresh).toBe(true)
+  await expect(dispatchHousekeepingSweep("duplicate", {})).resolves.toBe(false)
+  expect(triggerEventTask).toHaveBeenCalledTimes(2)
+})
+
+it("T005 does not erase a newer manual dispatch when an earlier one fails", async () => {
+  let rejectOld!: (e: Error) => void
+  triggerEventTask.mockImplementationOnce(
+    () => new Promise<void>((_, reject) => (rejectOld = reject))
+  )
+  const old = dispatchHousekeepingSweep("boot", {})
+  await dispatchHousekeepingSweep("manual", {}, { force: true })
+  rejectOld(new Error("too late"))
+  await expect(old).rejects.toThrow("too late")
+  await expect(dispatchHousekeepingSweep("catchup", {})).resolves.toBe(false)
+})
+
+it.each([
+  [ATTACHMENT_CACHE_TASK_TYPE, runCleanupLedger, reconcileOrphanedAttachments],
+  [ATTACHMENT_CACHE_TASK_TYPE, reconcileOrphanedAttachments, enforceAttachmentBudget],
+  [CONNECTOR_RETENTION_TASK_TYPE, sweepTerminalConnectorInboundJobs, sweepConnectorAuditRetention],
+  [CONNECTOR_RETENTION_TASK_TYPE, sweepConnectorAuditRetention, sweepConnectorHeartbeats],
+] as const)("T005 stops %s after a change of activation at step %#", async (type, prev, next) => {
+  await installConnectorHousekeepingSchedule()
+  const step = prev.getMockImplementation()!
+  prev.mockImplementationOnce(async () => {
+    reactivate()
+    return step()
+  })
+  await expect(
+    executorFor(type)({ id: "t" }, { id: "run" }, new AbortController().signal)
+  ).rejects.toMatchObject({ code: "database_scope_changed" })
+  expect(next).not.toHaveBeenCalled()
+})
+
 it("installs one durable clock plus bounded event-triggered housekeeping tasks", async () => {
   await installConnectorHousekeepingSchedule()
 
@@ -127,6 +207,7 @@ it("installs one durable clock plus bounded event-triggered housekeeping tasks",
     ATTACHMENT_CACHE_TASK_TYPE,
     CONNECTOR_RETENTION_TASK_TYPE,
   ])
+  expect(getAllTasks).toHaveBeenCalledTimes(1)
   expect(createTask).toHaveBeenCalledTimes(6)
   expect(createTask).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -207,10 +288,34 @@ it("reconciles rows that predate the queueing policy", async () => {
   expect(createTask).not.toHaveBeenCalled()
   expect(updateTask).toHaveBeenCalledTimes(6)
   for (const type of [HOUSEKEEPING_CLOCK_TASK_TYPE, ...SWEEP_TASK_TYPES]) {
-    expect(updateTask).toHaveBeenCalledWith(`row-${type}`, {
-      config: { overlapPolicy: HOUSEKEEPING_OVERLAP_POLICY },
-    })
+    expect(updateTask).toHaveBeenCalledWith(
+      `row-${type}`,
+      { config: { overlapPolicy: HOUSEKEEPING_OVERLAP_POLICY } },
+      {
+        expectedCreatedAt: new Date(10).toISOString(),
+        expectedUpdatedAt: new Date(20).toISOString(),
+        expectedDefinitionRevision: "old",
+      }
+    )
   }
+})
+
+it("T006 repairs inherited notifications and overlap in the same reviewed write", async () => {
+  const row = legacyRow(HOUSEKEEPING_CLOCK_TASK_TYPE)
+  getAllTasks.mockResolvedValue([
+    { ...row, notification: { channels: ["toast"], onComplete: true, onError: true } },
+  ])
+  await installConnectorHousekeepingSchedule()
+  expect(getAllTasks).toHaveBeenCalledTimes(1)
+  expect(updateTask).toHaveBeenCalledTimes(1)
+  expect(updateTask).toHaveBeenCalledWith(
+    row.id,
+    {
+      config: { overlapPolicy: HOUSEKEEPING_OVERLAP_POLICY },
+      notification: expect.objectContaining({ channels: ["none"], dueReminder: false }),
+    },
+    expect.objectContaining({ expectedDefinitionRevision: "old" })
+  )
 })
 
 it("leaves an operator's own queueing choice alone", async () => {

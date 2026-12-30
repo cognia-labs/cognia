@@ -36,10 +36,15 @@ import {
   type PersonalSinkContext,
 } from "@/lib/execution/personal-sink"
 import {
+  hasUnknownIntegrationWrite,
   isIntegrationActionJobTerminal,
   reconcileIntegrationJobExecutions,
 } from "@/lib/db/integrations"
 import { getDb } from "@/lib/db/schema"
+import {
+  isPluginRuntimeDetached,
+  isPluginRuntimeStarting,
+} from "@/lib/plugin/lifecycle/runtime-state"
 import {
   admitPersonalCredential,
   LOCAL_PERSON,
@@ -838,10 +843,22 @@ const BOT_SERVICE_ROOT = "execution:integration-bot:"
 const runningControllers = new Map<string, AbortController>()
 const runningPerAccount = new Map<string, number>()
 const MAX_ACCOUNT_CONCURRENCY = 4
+
+function canClaimIntegrationAction(pluginId: string): boolean {
+  return !isPluginRuntimeStarting() && !isPluginRuntimeDetached(pluginId)
+}
+
+function shouldProcessIntegrationJob(job: IntegrationActionJob): boolean {
+  return (
+    canClaimIntegrationAction(job.pluginId) ||
+    (hasUnknownIntegrationWrite(job) && !looksUpEarlierWrite(job))
+  )
+}
+
 const actionDrain = createActionDrain(
   {
     dueIds: () => listDueIntegrationActionJobIds(),
-    accountsOf: listIntegrationActionJobAccounts,
+    accountsOf: (ids) => listIntegrationActionJobAccounts(ids, shouldProcessIntegrationJob),
     run: (jobId) => runIntegrationActionJob(jobId),
     running: (accountId) => runningPerAccount.get(accountId) ?? 0,
     onError: (jobId, error) =>
@@ -2095,7 +2112,8 @@ export async function runIntegrationActionJob(
 ): Promise<IntegrationActionJob> {
   const candidate = await getIntegrationActionJob(jobId)
   if (!candidate) throw new Error(`Integration action job "${jobId}" was not found`)
-  if (!(await isIntegrationRuntimeOwner())) return candidate
+  if (!(await isIntegrationRuntimeOwner()) || !shouldProcessIntegrationJob(candidate))
+    return candidate
   // An explicit Host UI execution can bind legacy jobs, never actor/source data.
   // Existing execution rows are immutable and cannot be reauthorized this way.
   if (!isIntegrationActionJobTerminal(candidate.status))
@@ -2117,6 +2135,9 @@ export async function runIntegrationActionJob(
     claimedJob = await claimIntegrationActionJob(jobId, {
       owner: claimOwner,
       leaseMs: (action?.timeoutMs ?? 30_000) + 5_000,
+      canClaim: (job) =>
+        canClaimIntegrationAction(job.pluginId) &&
+        getRegisteredIntegration(job.pluginId, job.integrationId) === registered,
       looksUpEarlierWrite,
     })
   } catch (error) {

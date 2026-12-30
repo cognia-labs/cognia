@@ -6,6 +6,11 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
+import {
+  activateAccountDatabase,
+  activeDatabaseSignal,
+  clearAccountDatabaseSelection,
+} from "@/lib/db/schema"
 import { createImDeliver, deliverRecordToIM, type ImDeliverDeps } from "./im-deliver"
 import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import type { NotificationRecord } from "@/types/notifications"
@@ -63,6 +68,63 @@ function harness(opts: {
 }
 
 describe("deliverRecordToIM", () => {
+  it("T097 keeps the host delivery reference separate from notification metadata", async () => {
+    const h = harness({})
+    const schedulerDelivery = {
+      owner: { taskId: "test", executionId: "this-run" },
+      runRevision: "initial",
+      startedAt: new Date(0).toISOString(),
+      eventType: "start" as const,
+      targetId: "original",
+      attemptedAt: 1,
+      resend: false,
+    }
+    const emit = createImDeliver(h.deps)
+    const record = rec({ meta: { schedulerDelivery: "untrusted" } })
+    await emit(record, schedulerDelivery)
+    await emit(record)
+    expect(h.delivered).toMatchObject([
+      { schedulerDelivery, record },
+      { schedulerDelivery: undefined, record },
+    ])
+  })
+
+  it.each(["session", "channel"] as const)(
+    "T005 stops the IM handoff if the account changes during %s resolution",
+    async (step) => {
+      const h = harness({})
+      const previous = activeDatabaseSignal()
+      function move() {
+        activateAccountDatabase("other-notice-account")
+        clearAccountDatabaseSelection()
+      }
+      const listRunBindings = jest.fn(async () => [])
+      const outcome = await deliverRecordToIM(
+        rec({ sourceRef: { kind: "run", id: "run-1" }, groupKey: "session-A" }),
+        {
+          ...h.deps,
+          getSession: async () => {
+            if (step === "session") {
+              move()
+              return undefined
+            }
+            return { platformBinding: { conversationKey: "telegram:tg-1:9" } }
+          },
+          listRunBindings,
+          channelFor: async (key) => {
+            move()
+            return h.deps.channelFor!(key)
+          },
+        }
+      )
+      expect(listRunBindings).not.toHaveBeenCalled()
+      expect(h.delivered).toHaveLength(0)
+      expect(outcome.status).toBe("error")
+      expect(previous.aborted).toBe(true)
+      expect(activeDatabaseSignal().aborted).toBe(false)
+    }
+  )
+
   it("hands a conversation-scoped record to the conversation's channel", async () => {
     const h = harness({})
     expect(await deliverRecordToIM(rec(), h.deps)).toEqual({
@@ -71,7 +133,9 @@ describe("deliverRecordToIM", () => {
       jobId: "job-1",
     })
     expect(h.asked).toEqual(["telegram:tg-1:9"])
-    expect(h.delivered).toEqual([{ record: rec(), conversationKey: "telegram:tg-1:9" }])
+    expect(h.delivered).toEqual([
+      { record: rec(), conversationKey: "telegram:tg-1:9", signal: expect.any(AbortSignal) },
+    ])
   })
 
   it("skips, asking no channel, a record that belongs in no conversation", async () => {

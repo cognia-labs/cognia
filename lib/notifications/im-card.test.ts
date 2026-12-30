@@ -88,3 +88,29 @@ it("omits the action row entirely when there is nothing to press", () => {
 it("drops an empty body rather than rendering a blank line", () => {
   expect(components(rec({ body: "   " } as Partial<NotificationRecord>)).body).toBeUndefined()
 })
+
+it("T104 binds scheduler actions to the revision without serializing command arguments", () => {
+  const button = components(
+    rec({
+      meta: { cardKind: "scheduler_event" },
+      actions: [
+        {
+          id: "run_now",
+          label: "Run",
+          command: "scheduler.run-now",
+          args: {
+            taskId: "local-only",
+            namespaceId: "private-local-account",
+            definitionRevision: "local-definition",
+            actionRevision: "issued",
+          },
+        },
+      ],
+    })
+  ).action_run_now
+  expect(button.bindingPayload).toEqual({
+    notificationId: "n1",
+    actionId: "run_now",
+    actionRevision: "issued",
+  })
+})

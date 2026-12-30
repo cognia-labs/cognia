@@ -7,6 +7,7 @@
 import { LOCAL_PERSON_RUN, type LocalPersonRun } from "@/lib/execution/acting-authority"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { appendAudit, type AuditEntryInput } from "./audit"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import {
   enqueueOutbound,
   enqueueOutboundMany,
@@ -827,6 +828,7 @@ export class ConnectorDeliveryGateway {
   ): Promise<EnqueueGovernedResult[]> {
     options?.signal?.throwIfAborted()
     if (inputs.length === 0) return []
+    const scope = captureDatabaseScope()
     inputs = inputs.map((input) => ({
       ...structuredClone(input),
       personalContext: withPersonalSinkAttempt(input.personalContext),
@@ -922,7 +924,9 @@ export class ConnectorDeliveryGateway {
     if (refused >= 0) {
       for (const [index, decision] of decisions.entries()) {
         if (decision.action !== "deny") continue
+        if (!scope.isActive()) break
         await this.recordReceipt(decision.receipt)
+        if (!scope.isActive()) break
         await this.auditWithheld(inputs[index], "outbound.denied", decision.receipt, {
           reason: decision.reason,
         })
@@ -997,6 +1001,7 @@ export class ConnectorDeliveryGateway {
         results[index] = { kind: "queued", job: rows[position] }
       })
       for (let index = 0; index < rows.length; index += AUDIT_WRITE_CONCURRENCY) {
+        if (!scope.isActive()) break
         await Promise.all(
           rows.slice(index, index + AUDIT_WRITE_CONCURRENCY).map((row) => this.auditEnqueue(row))
         )
@@ -1020,17 +1025,18 @@ export class ConnectorDeliveryGateway {
         input.request,
         { kind: "connector-draft", conversationKey: input.conversationKey }
       )
+      options?.signal?.throwIfAborted()
       if (draftPersonal.outcome !== "allow") {
         const original = planningInputs[index]
         await sendPersonalDeliveryNotice(
           await this.dependencies.getAdapter(original.adapterId),
           original.conversationKey,
           original.request,
-          false
+          false,
+          options?.signal
         )
         throw new ConnectorDeliveryDeniedError(original.source, "personal")
       }
-      options?.signal?.throwIfAborted()
       const draft = await this.dependencies.createDraft({
         personalExecutionRunId: input.personalContext?.executionRunId,
         conversationKey: input.conversationKey,
@@ -1048,11 +1054,12 @@ export class ConnectorDeliveryGateway {
       })
       if (together) results.fill({ kind: "drafted", draft })
       else results[index] = { kind: "drafted", draft }
-      await this.auditWithheld(input, "outbound.drafted", decision.receipt, { draftId: draft.id })
+      if (scope.isActive())
+        await this.auditWithheld(input, "outbound.drafted", decision.receipt, { draftId: draft.id })
     }
 
     for (const decision of decisions) {
-      if (decision.action === "draft") {
+      if (decision.action === "draft" && scope.isActive()) {
         await this.recordReceipt(decision.receipt)
       }
     }

@@ -3,6 +3,7 @@
 // without Dexie / sonner / Tauri. The host wires real deps once in
 // `lib/notifications/runtime.ts`.
 
+import type { ScheduledDeliveryAttempt } from "@/lib/db/scheduled-delivery"
 import { nanoid } from "nanoid"
 import type {
   NotificationInput,
@@ -21,6 +22,7 @@ import type { ImDeliverOutcome } from "./im-deliver"
 
 /** Host call sites establish provenance separately from public notification input. */
 export interface NotifyHostOptions {
+  schedulerDelivery?: ScheduledDeliveryAttempt
   personalContext: PersonalSinkContext
 }
 
@@ -78,6 +80,8 @@ export interface NotifyDbPort {
   assertCurrent?(): void
 }
 
+export type OsPermission = NotificationPermission | "unsupported"
+
 export interface NotifyDeps {
   /** Host-local projection after coalescing; IM retains the original for its own audience gate. */
   projectLocal?: (record: NotificationRecord) => Promise<NotificationRecord>
@@ -101,9 +105,12 @@ export interface NotifyDeps {
    * per-conversation opt-in + PII. Wired in `runtime.ts` to
    * `lib/notifications/im-deliver`.
    */
-  imDeliver?: (rec: NotificationRecord) => Promise<ImDeliverOutcome>
+  imDeliver?: (
+    rec: NotificationRecord,
+    schedulerDelivery?: ScheduledDeliveryAttempt
+  ) => Promise<ImDeliverOutcome>
   /** Gate OS delivery on permission (defaults to allowed). */
-  isOsPermitted?: () => boolean | Promise<boolean>
+  checkOsPermission?: () => OsPermission | Promise<OsPermission>
   /** Reactive store hook — called after persist so the badge/panel update. */
   onRecord?: (rec: NotificationRecord, decision: RoutingDecision) => void
   /**
@@ -125,14 +132,16 @@ export interface NotifyDeps {
 }
 
 async function runSafely(
-  label: string,
+  db: NotifyDbPort,
+  channel: NotificationChannel,
   fn: () => void | NotifyChannelOutcome | Promise<void | NotifyChannelOutcome>
 ): Promise<NotifyChannelOutcome> {
   try {
     return (await fn()) ?? { status: "delivered" }
   } catch (err) {
+    db.assertCurrent?.()
     // A failing channel must never break the others or the persist.
-    console.warn(`notify: ${label} channel failed`, err)
+    console.warn(`notify: ${channel} channel failed`, err)
     return { status: "failed", error: err instanceof Error ? err.message : String(err) }
   }
 }
@@ -435,9 +444,11 @@ export async function notifyWithReceipt(
       for (const sibling of woken) {
         const wokenRecord: NotificationRecord = { ...sibling, snoozedUntil: undefined }
         await deps.db.patchNotification(sibling.id, { snoozedUntil: undefined })
+        deps.db.assertCurrent?.()
         deps.onRecord?.(wokenRecord, { channels: ["center"], suppressedByDnd: false })
       }
     } catch (err) {
+      deps.db.assertCurrent?.()
       console.warn("notify: group auto-wake failed", err)
     }
   }
@@ -449,12 +460,14 @@ export async function notifyWithReceipt(
     // can change in between. The record belongs to the one it was stored in.
     deps.db.assertCurrent?.()
     if (channel === "toast" && deps.toast) {
-      channels.toast = await runSafely("toast", () => deps.toast!(record))
+      channels.toast = await runSafely(deps.db, channel, () => deps.toast!(record))
     } else if (channel === "os" && deps.osNotify) {
-      channels.os = await runSafely("os", async () => {
-        if (deps.isOsPermitted && !(await deps.isOsPermitted())) {
-          return { status: "skipped", reason: "os-permission" }
-        }
+      channels.os = await runSafely(deps.db, channel, async () => {
+        const permission = deps.checkOsPermission ? await deps.checkOsPermission() : "granted"
+        if (permission === "denied") return { status: "skipped", reason: "os-permission" }
+        if (permission === "unsupported") return { status: "skipped", reason: "unavailable" }
+        if (permission !== "granted") return { status: "failed" }
+        deps.db.assertCurrent?.()
         const silent = !shouldPlayNotificationSound(record, prefs).play
         await deps.osNotify!({
           title: record.title,
@@ -464,10 +477,10 @@ export async function notifyWithReceipt(
         })
       })
     } else if (channel === "push" && deps.push) {
-      channels.push = await runSafely("push", () => deps.push!(record))
+      channels.push = await runSafely(deps.db, channel, () => deps.push!(record))
     } else if (channel === "im" && deps.imDeliver) {
-      channels.im = await runSafely("im", async () =>
-        imChannelOutcome(await deps.imDeliver!(outboundRecord))
+      channels.im = await runSafely(deps.db, channel, async () =>
+        imChannelOutcome(await deps.imDeliver!(outboundRecord, host.schedulerDelivery))
       )
     } else {
       channels[channel] = { status: "skipped", reason: "unavailable" }
@@ -486,7 +499,12 @@ export async function notifyWithReceipt(
     delivered.some((ch, idx) => record.deliveredVia[idx] !== ch)
   ) {
     record = { ...record, deliveredVia: delivered }
-    await deps.db.patchNotification(record.id, { deliveredVia: delivered })
+    try {
+      await deps.db.patchNotification(record.id, { deliveredVia: delivered })
+    } catch {
+      deps.db.assertCurrent?.()
+      console.warn("notify: deliveredVia update failed after delivery")
+    }
   }
 
   // 5. Reactive store.
@@ -501,7 +519,9 @@ export async function notifyWithReceipt(
       maxItems: prefs.retentionMaxItems,
     })
     .then((ids) => {
-      if (ids.length > 0) deps.onPruned?.(ids)
+      if (ids.length === 0) return
+      deps.db.assertCurrent?.()
+      deps.onPruned?.(ids)
     })
     .catch(() => {})
 

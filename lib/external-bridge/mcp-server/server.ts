@@ -50,7 +50,12 @@ import {
   planRun,
   pluginToolInvoke,
 } from "../handlers/orchestration"
-import { scheduleTask, listScheduledTasks, cancelScheduledTask } from "../handlers/scheduling"
+import {
+  captureScheduleRequest,
+  scheduleTask,
+  listScheduledTasks,
+  cancelScheduledTask,
+} from "../handlers/scheduling"
 import { parseResourceUri } from "./resource-uri"
 import { runtimeQuery, type RuntimeEntityType } from "../handlers/runtime"
 import {
@@ -669,6 +674,25 @@ function presentComputerUse(
 // ─────────────────────────────────────────────────────────────────────────────
 
 function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsGetter) {
+  function schedulerTool<Input, Output>(
+    tool: "schedule_task" | "list_scheduled_tasks" | "cancel_scheduled_task",
+    execute: (input: Input, request: ReturnType<typeof captureScheduleRequest>) => Promise<Output>
+  ) {
+    return async (args: Input, extra: BridgeRequestExtra & { signal: AbortSignal }) => {
+      const request = captureScheduleRequest(extra.signal)
+      return runWithGate({
+        tool,
+        scope: "agent:dispatch",
+        check: checkToolCall(await scopedSettings(settingsGetter, extra), tool),
+        signal: extra.signal,
+        body: () => {
+          request.assertCurrent()
+          return execute(args, request)
+        },
+      })
+    }
+  }
+
   server.registerTool(
     "agent_dispatch",
     {
@@ -757,13 +781,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         timezone: z.string().optional().describe("IANA timezone for cron schedules."),
       },
     },
-    async (args, extra) =>
-      runWithGate({
-        tool: "schedule_task",
-        scope: "agent:dispatch",
-        check: checkToolCall(await scopedSettings(settingsGetter, extra), "schedule_task"),
-        body: () => scheduleTask(args as Parameters<typeof scheduleTask>[0]),
-      })
+    schedulerTool("schedule_task", scheduleTask)
   )
 
   server.registerTool(
@@ -783,13 +801,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         sessionId: z.string().describe("Owning Cognia chat session id."),
       },
     },
-    async (args, extra) =>
-      runWithGate({
-        tool: "list_scheduled_tasks",
-        scope: "agent:dispatch",
-        check: checkToolCall(await scopedSettings(settingsGetter, extra), "list_scheduled_tasks"),
-        body: () => listScheduledTasks(args as Parameters<typeof listScheduledTasks>[0]),
-      })
+    schedulerTool("list_scheduled_tasks", listScheduledTasks)
   )
 
   server.registerTool(
@@ -809,13 +821,7 @@ function registerOrchestrationTools(server: McpServer, settingsGetter: SettingsG
         taskId: z.string().describe("Exact scheduled-task id."),
       },
     },
-    async (args, extra) =>
-      runWithGate({
-        tool: "cancel_scheduled_task",
-        scope: "agent:dispatch",
-        check: checkToolCall(await scopedSettings(settingsGetter, extra), "cancel_scheduled_task"),
-        body: () => cancelScheduledTask(args as Parameters<typeof cancelScheduledTask>[0]),
-      })
+    schedulerTool("cancel_scheduled_task", cancelScheduledTask)
   )
 
   server.registerTool(

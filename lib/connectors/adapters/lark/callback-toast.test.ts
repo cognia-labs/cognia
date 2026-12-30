@@ -4,6 +4,18 @@ import { larkCallbackToast } from "./callback-toast"
 describe("larkCallbackToast", () => {
   it.each<[ConnectorCallbackDecision, string, string, string]>([
     [
+      { status: "accepted", kind: "run_control", action: "schedule_run_now" },
+      "success",
+      "已提交运行请求",
+      "Run request accepted",
+    ],
+    [
+      { status: "accepted", kind: "run_control", action: "schedule_filter" },
+      "info",
+      "筛选更新已排队",
+      "Filter update queued",
+    ],
+    [
       { status: "accepted", kind: "tool_approve", decision: "allow" },
       "success",
       "已允许",

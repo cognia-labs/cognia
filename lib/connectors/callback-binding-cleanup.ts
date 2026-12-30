@@ -28,7 +28,7 @@
  * the default-TTL rollout a 60-day grace period.
  */
 
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { append as appendConnectorAudit } from "@/lib/db/connector-audit"
 
 /**
@@ -58,6 +58,7 @@ export async function cleanupExpiredCallbackBindings(
 ): Promise<CleanupResult> {
   const now = options.now ?? Date.now()
   const legacyCutoff = now - (options.legacyGraceMs ?? LEGACY_GRACE_MS)
+  const scope = captureDatabaseScope()
   const db = getDb()
 
   let expiredCount = 0
@@ -115,6 +116,7 @@ export async function cleanupExpiredCallbackBindings(
     // binding. Best-effort; a failed audit write must not block the
     // bulkDelete that already landed.
     for (const audit of auditRows) {
+      if (!scope.isActive()) break
       try {
         await appendConnectorAudit({
           adapterId: audit.adapterId,

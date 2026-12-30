@@ -26,6 +26,9 @@ import {
   connectorsAttachmentEvictAdapter,
   connectorsAttachmentFetch,
   connectorsAttachmentList,
+  connectorsAttachmentRead,
+  connectorsMatrixEncryptedMediaFetch,
+  type MatrixEncryptedMediaFetchRequest,
 } from "@/lib/connectors/tauri/commands"
 import type { AttachmentCleanupReport, AttachmentRef } from "@/lib/connectors/tauri/commands"
 import {
@@ -35,9 +38,12 @@ import {
   resolveCleanupJob,
 } from "@/lib/db/connector-cleanup-jobs"
 import type { ConnectorAttachmentRow } from "@/lib/db/connector-types"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+
+import { withNamedLock } from "@/lib/locks/named-lock"
 
 export interface FetchAttachmentInput {
+  file?: MatrixEncryptedMediaFetchRequest["file"]
   adapterId: string
   remoteRef: string
   sourceUrl: string
@@ -74,30 +80,45 @@ export async function computeCacheKey(adapterId: string, remoteRef: string): Pro
     .join("")
 }
 
-/**
- * Fetch (or recover from cache) an attachment for the given adapter.
- *
- * Always delegates to Rust: it holds the only correct answer to "is this entry
- * still live?", and short-circuiting here on a locally cached row is what let
- * expired entries be served forever.
- */
-export async function fetchAttachment(input: FetchAttachmentInput): Promise<FetchAttachmentResult> {
-  const db = getDb()
-  const existing = await db.connectorAttachments
-    .where("[adapterId+remoteRef]")
-    .equals([input.adapterId, input.remoteRef])
-    .first()
-
-  const ref = await connectorsAttachmentFetch(
-    input.adapterId,
-    input.remoteRef,
-    input.sourceUrl,
-    input.headers,
-    input.ttlMs
+function withAttachmentCache<T>(
+  mode: "register" | "cleanup",
+  action: (scope: DatabaseScopeSnapshot) => Promise<T>
+): Promise<T> {
+  const scope = captureDatabaseScope()
+  return withNamedLock(
+    "cognia:connector-attachments:" + scope.databaseName,
+    async () => {
+      scope.assertActive()
+      return action(scope)
+    },
+    {
+      shared: mode === "register" ? true : undefined,
+      allowInProcess: typeof window === "undefined",
+    }
   )
+}
 
+const pendingBudgets = new Map<number, Promise<void>>()
+
+type AttachmentInput = Pick<FetchAttachmentInput, "adapterId" | "remoteRef" | "mimeType">
+
+function indexedAttachment(adapterId: string, remoteRef: string) {
+  return getDb()
+    .connectorAttachments.where("[adapterId+remoteRef]")
+    .equals([adapterId, remoteRef])
+    .first()
+}
+
+async function registerAttachment(
+  scope: DatabaseScopeSnapshot,
+  input: AttachmentInput,
+  ref: Omit<AttachmentRef, "cached" | "remoteRef">,
+  existing?: ConnectorAttachmentRow
+) {
+  scope.assertActive()
+  const db = getDb()
   const row: ConnectorAttachmentRow = {
-    id: `${input.adapterId}:${input.remoteRef}`,
+    id: existing?.id ?? `${input.adapterId}:${input.remoteRef}`,
     adapterId: input.adapterId,
     remoteRef: input.remoteRef,
     cacheKey: ref.cacheKey,
@@ -107,11 +128,83 @@ export async function fetchAttachment(input: FetchAttachmentInput): Promise<Fetc
     lastAccessedAt: ref.lastAccessedAt,
     expiresAt: ref.expiresAt,
   }
-  await db.connectorAttachments.put(row)
+  await db.transaction("rw", db.connectorAttachments, db.connectorCleanupJobs, async () => {
+    await db.connectorAttachments.put(row)
+    await db.connectorCleanupJobs.delete(ref.cacheKey)
+  })
+}
+
+export async function readIndexedAttachment(
+  adapterId: string,
+  remoteRef: string,
+  maxBytes: number,
+  mimeType?: string
+): Promise<string | null> {
+  return withAttachmentCache("register", async (scope) => {
+    const bytes = await connectorsAttachmentRead(adapterId, remoteRef, maxBytes)
+    scope.assertActive()
+    if (bytes === null) return null
+    const existing = await indexedAttachment(adapterId, remoteRef)
+    if (existing?.cacheKey) return bytes
+
+    const cacheKey = await computeCacheKey(adapterId, remoteRef)
+    scope.assertActive()
+    const entries = await connectorsAttachmentList()
+    const entry = entries.find((candidate) => candidate.cacheKey === cacheKey)
+    if (!entry) return null
+    await registerAttachment(scope, { adapterId, remoteRef, mimeType }, entry, existing)
+    return bytes
+  })
+}
+
+/**
+ * Fetch (or recover from cache) an attachment for the given adapter.
+ *
+ * Always delegates to Rust: it holds the only correct answer to "is this entry
+ * still live?", and short-circuiting here on a locally cached row is what let
+ * expired entries be served forever.
+ */
+export async function fetchAttachment(input: FetchAttachmentInput): Promise<FetchAttachmentResult> {
+  const { scope, ref } = await withAttachmentCache("register", async (scope) => {
+    const existing = await indexedAttachment(input.adapterId, input.remoteRef)
+
+    scope.assertActive()
+    const ref = input.file
+      ? await connectorsMatrixEncryptedMediaFetch({
+          adapterId: input.adapterId,
+          remoteRef: input.remoteRef,
+          sourceUrl: input.sourceUrl,
+          headers: input.headers,
+          file: input.file,
+        })
+      : await connectorsAttachmentFetch(
+          input.adapterId,
+          input.remoteRef,
+          input.sourceUrl,
+          input.headers,
+          input.ttlMs
+        )
+
+    await registerAttachment(scope, input, ref, existing)
+    return { scope, ref }
+  })
 
   // Best-effort budget sweep — if it fails the row still landed, and the next
   // fetch (or the housekeeping sweep) retries it.
-  await enforceAttachmentBudget().catch(() => undefined)
+  scope.assertActive()
+  const epoch = scope.databaseEpoch
+  let sweep = pendingBudgets.get(epoch)
+  if (!sweep) {
+    sweep = enforceAttachmentBudget()
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .finally(() => pendingBudgets.delete(epoch))
+    pendingBudgets.set(epoch, sweep)
+  }
+  await sweep
+  scope.assertActive()
 
   return { ref, cached: ref.cached }
 }
@@ -123,10 +216,13 @@ export async function fetchAttachment(input: FetchAttachmentInput): Promise<Fetc
 export async function enforceAttachmentBudget(
   capBytes: number = LRU_TOTAL_CAP_BYTES
 ): Promise<AttachmentCleanupReport> {
-  const report = await connectorsAttachmentEnforceBudget(capBytes)
-  await dropRowsForDeletedKeys(report.deleted)
-  await ledgerFailures(report)
-  return report
+  return withAttachmentCache("cleanup", async (scope) => {
+    const report = await connectorsAttachmentEnforceBudget(capBytes)
+    scope.assertActive()
+    await dropRowsForDeletedKeys(scope, report.deleted)
+    await ledgerFailures(scope, report)
+    return report
+  })
 }
 
 /**
@@ -139,38 +235,43 @@ export async function enforceAttachmentBudget(
  * goes to the cleanup ledger.
  */
 export async function pruneAttachmentsForAdapter(adapterId: string): Promise<number> {
-  const db = getDb()
-  const rows = await db.connectorAttachments.where("adapterId").equals(adapterId).toArray()
+  return withAttachmentCache("cleanup", async (scope) => {
+    const db = getDb()
+    const rows = await db.connectorAttachments.where("adapterId").equals(adapterId).toArray()
 
-  const byAdapter = await connectorsAttachmentEvictAdapter(adapterId)
-  const confirmed = new Set(byAdapter.deleted)
-  await ledgerFailures(byAdapter, adapterId, "adapter_removed")
+    scope.assertActive()
+    const byAdapter = await connectorsAttachmentEvictAdapter(adapterId)
+    const confirmed = new Set(byAdapter.deleted)
+    await ledgerFailures(scope, byAdapter, adapterId, "adapter_removed")
 
-  // Second pass by explicit key: covers rows whose blob predates the envelope
-  // format (zeroed adapter hash) and rows Rust never knew about.
-  const remaining = await Promise.all(
-    rows
-      .filter((row) => !confirmed.has(row.cacheKey))
-      .map(async (row) => ({
-        row,
-        cacheKey: row.cacheKey || (await computeCacheKey(row.adapterId, row.remoteRef)),
-      }))
-  )
-  if (remaining.length > 0) {
-    const byKey = await connectorsAttachmentDelete(remaining.map((r) => r.cacheKey))
-    byKey.deleted.forEach((key) => confirmed.add(key))
-    await ledgerFailures(byKey, adapterId, "adapter_removed")
-  }
+    // Second pass by explicit key: covers rows whose blob predates the envelope
+    // format (zeroed adapter hash) and rows Rust never knew about.
+    const remaining = await Promise.all(
+      rows
+        .filter((row) => !confirmed.has(row.cacheKey))
+        .map(async (row) => ({
+          row,
+          cacheKey: row.cacheKey || (await computeCacheKey(row.adapterId, row.remoteRef)),
+        }))
+    )
+    if (remaining.length > 0) {
+      scope.assertActive()
+      const byKey = await connectorsAttachmentDelete(remaining.map((r) => r.cacheKey))
+      byKey.deleted.forEach((key) => confirmed.add(key))
+      await ledgerFailures(scope, byKey, adapterId, "adapter_removed")
+    }
 
-  const deletable = rows.filter(
-    (row) =>
-      confirmed.has(row.cacheKey) ||
-      remaining.some((r) => r.row.id === row.id && confirmed.has(r.cacheKey))
-  )
-  if (deletable.length > 0) {
-    await db.connectorAttachments.bulkDelete(deletable.map((row) => row.id))
-  }
-  return deletable.length
+    const deletable = rows.filter(
+      (row) =>
+        confirmed.has(row.cacheKey) ||
+        remaining.some((r) => r.row.id === row.id && confirmed.has(r.cacheKey))
+    )
+    if (deletable.length > 0) {
+      scope.assertActive()
+      await db.connectorAttachments.bulkDelete(deletable.map((row) => row.id))
+    }
+    return deletable.length
+  })
 }
 
 /**
@@ -181,23 +282,20 @@ export async function pruneAttachmentsForAdapter(adapterId: string): Promise<num
  * sweep is what actually reclaims that space.
  */
 export async function reconcileOrphanedAttachments(): Promise<AttachmentCleanupReport> {
-  const db = getDb()
-  const [entries, rows] = await Promise.all([
-    connectorsAttachmentList(),
-    db.connectorAttachments.toArray(),
-  ])
-
-  const known = new Set<string>()
-  for (const row of rows) {
-    known.add(row.cacheKey || (await computeCacheKey(row.adapterId, row.remoteRef)))
-  }
-  const orphans = entries.filter((entry) => !known.has(entry.cacheKey)).map((e) => e.cacheKey)
-  if (orphans.length === 0) {
-    return { deleted: [], freedBytes: 0, failed: [] }
-  }
-  const report = await connectorsAttachmentDelete(orphans)
-  await ledgerFailures(report, undefined, "orphaned")
-  return report
+  return withAttachmentCache("cleanup", async (scope) => {
+    const entries = await connectorsAttachmentList()
+    scope.assertActive()
+    if (!entries.length) return { deleted: [], freedBytes: 0, failed: [] }
+    const known = await attachmentClaims()
+    const orphans = entries.filter((entry) => !known.has(entry.cacheKey)).map((e) => e.cacheKey)
+    if (orphans.length === 0) {
+      return { deleted: [], freedBytes: 0, failed: [] }
+    }
+    scope.assertActive()
+    const report = await connectorsAttachmentDelete(orphans)
+    await ledgerFailures(scope, report, undefined, "orphaned")
+    return report
+  })
 }
 
 /**
@@ -208,47 +306,85 @@ export async function runCleanupLedger(now: number = Date.now()): Promise<{
   resolved: number
   stillFailing: number
 }> {
-  const due = await listDueCleanupJobs(now)
-  if (due.length === 0) return { resolved: 0, stillFailing: 0 }
+  return withAttachmentCache("cleanup", async (scope) => {
+    const due = await listDueCleanupJobs(now)
+    if (due.length === 0) return { resolved: 0, stillFailing: 0 }
 
-  const report = await connectorsAttachmentDelete(due.map((job) => job.id))
-  const deleted = new Set(report.deleted)
-  const failureByKey = new Map(report.failed.map((f) => [f.cacheKey, f.error]))
+    scope.assertActive()
+    const claims = await attachmentClaims(due.map((job) => job.id))
+    const reclaimed = new Set(
+      due.filter((job) => job.reason === "orphaned" && claims.has(job.id)).map((job) => job.id)
+    )
+    const keys = due.filter((job) => !reclaimed.has(job.id)).map((job) => job.id)
+    scope.assertActive()
+    const report = keys.length
+      ? await connectorsAttachmentDelete(keys)
+      : { deleted: [], failed: [] }
+    await dropRowsForDeletedKeys(scope, report.deleted, claims)
+    const deleted = new Set(report.deleted)
+    const failureByKey = new Map(report.failed.map((f) => [f.cacheKey, f.error]))
 
-  let resolved = 0
-  let stillFailing = 0
-  for (const job of due) {
-    if (deleted.has(job.id)) {
-      await resolveCleanupJob(job.id)
-      resolved += 1
-      continue
+    let resolved = 0
+    let stillFailing = 0
+    for (const job of due) {
+      scope.assertActive()
+      if (reclaimed.has(job.id) || deleted.has(job.id)) {
+        await resolveCleanupJob(job.id)
+        resolved += 1
+        continue
+      }
+      await recordCleanupFailure(job.id, failureByKey.get(job.id) ?? "delete not confirmed", now)
+      stillFailing += 1
     }
-    await recordCleanupFailure(job.id, failureByKey.get(job.id) ?? "delete not confirmed", now)
-    stillFailing += 1
-  }
-  await dropRowsForDeletedKeys(report.deleted)
-  return { resolved, stillFailing }
+    scope.assertActive()
+    return { resolved, stillFailing }
+  })
 }
 
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
 
+async function attachmentClaims(cacheKeys?: string[]) {
+  const table = getDb().connectorAttachments
+  const rows = cacheKeys
+    ? await table
+        .where("cacheKey")
+        .anyOf([...cacheKeys, ""])
+        .toArray()
+    : await table.toArray()
+  const claims = new Map<string, string[]>()
+  for (const row of rows) {
+    const key = row.cacheKey || (await computeCacheKey(row.adapterId, row.remoteRef))
+    const owners = claims.get(key)
+    if (owners) owners.push(row.id)
+    else claims.set(key, [row.id])
+  }
+  return claims
+}
+
 /** Drop the index rows whose blob Rust just confirmed gone. */
-async function dropRowsForDeletedKeys(cacheKeys: string[]): Promise<void> {
+async function dropRowsForDeletedKeys(
+  scope: DatabaseScopeSnapshot,
+  cacheKeys: string[],
+  claims?: Map<string, string[]>
+): Promise<void> {
   if (cacheKeys.length === 0) return
-  const db = getDb()
-  const ids = await db.connectorAttachments.where("cacheKey").anyOf(cacheKeys).primaryKeys()
-  if (ids.length > 0) await db.connectorAttachments.bulkDelete(ids as string[])
+  const index = claims ?? (await attachmentClaims(cacheKeys))
+  const ids = cacheKeys.flatMap((key) => index.get(key) ?? [])
+  scope.assertActive()
+  if (ids.length) await getDb().connectorAttachments.bulkDelete(ids)
 }
 
 /** Push every unconfirmed delete into the retry ledger. */
 async function ledgerFailures(
+  scope: DatabaseScopeSnapshot,
   report: AttachmentCleanupReport,
   adapterId?: string,
   reason: ConnectorAttachmentCleanupReason = "evicted"
 ): Promise<void> {
   for (const failure of report.failed) {
+    scope.assertActive()
     await enqueueCleanupJob({
       cacheKey: failure.cacheKey,
       adapterId: adapterId ?? "",

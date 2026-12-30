@@ -7,6 +7,8 @@ jest.mock("@/lib/external-services/sync/renewal", () => ({
 import { installExternalSyncRuntime } from "@/lib/external-services/sync/runtime"
 import { syncExternalSyncRenewalSchedule } from "@/lib/external-services/sync/renewal"
 import { startIntegrationRuntime } from "./runtime"
+import { invalidateBootCapability, markBootCapabilityReady } from "@/lib/boot/capabilities"
+import { detectPlatform } from "@/lib/platform/detect"
 import { dispatchDiagnostic } from "@/lib/diagnostics/bus"
 import { startLarkHostAuth } from "@/lib/auth-providers/feishu/host-auth"
 import { startGoogleHostAuth } from "@/lib/auth-providers/google/host-auth"
@@ -15,6 +17,34 @@ jest.mock("@/lib/auth-providers/google/host-auth", () => ({
 }))
 jest.mock("@/lib/auth-providers/feishu/host-auth", () => ({
   startLarkHostAuth: jest.fn(() => jest.fn()),
+}))
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  detectPlatform: jest.fn(),
+}))
+jest.mock("@/lib/tauri", () => ({ transport: { subscribe: jest.fn(() => jest.fn()) } }))
+jest.mock("@/lib/plugin/messaging/start-plugin-hook-sources", () => ({
+  startPluginHookSources: jest.fn(() => jest.fn()),
+}))
+jest.mock("@/lib/plugin/messaging/message-bus", () => ({
+  SystemEvents: { APP_CLOSING: "app:closing" },
+  emitSystemBusEvent: jest.fn(),
+}))
+jest.mock("@/lib/sandbox/os-exec-bridge", () => ({ disposeOsSandboxExec: jest.fn() }))
+jest.mock("@/lib/sandbox/microvm-bridge", () => ({ disposeMicrovmAdapters: jest.fn() }))
+jest.mock("@/lib/plugin/auth/connection-manager", () => ({ sweepTombstoned: jest.fn() }))
+jest.mock("@/lib/plugin/character-pack/warning-refresh-wiring", () => ({
+  installPackWarningRefreshWiring: jest.fn(() => jest.fn()),
+}))
+jest.mock("@/lib/plugin/devtools/plugin-log-bridge", () => ({
+  installPluginRuntimeLogBridge: jest.fn(() => jest.fn()),
+}))
+jest.mock("@/lib/plugin/cogset/bootstrap-default", () => ({ ensureDefaultCogsetOnHost: jest.fn() }))
+jest.mock("@/lib/plugin/cogset/write-through", () => ({
+  startDefaultCogsetWriteThrough: async () => ({ stop: jest.fn() }),
+}))
+jest.mock("@/lib/plugin/cogset/follower", () => ({
+  startDefaultCogsetFollower: async () => ({ stop: jest.fn() }),
 }))
 
 const drainIntegrationActionJobs = jest.fn()
@@ -87,6 +117,7 @@ jest.mock("@/lib/diagnostics/bus", () => ({
 describe("Integration runtime", () => {
   beforeEach(() => {
     jest.useFakeTimers()
+    jest.mocked(detectPlatform).mockReturnValue("web")
     drainIntegrationActionJobs.mockReset().mockResolvedValue(undefined)
     pruneIntegrationRetention.mockReset().mockResolvedValue(undefined)
     disposeIngress.mockReset()
@@ -102,7 +133,99 @@ describe("Integration runtime", () => {
   })
 
   afterEach(() => {
+    invalidateBootCapability("plugin-runtime")
     jest.useRealTimers()
+  })
+
+  it("keeps ingress up after a failed Headless boot and drains as soon as each restart succeeds", async () => {
+    await jest.isolateModulesAsync(async () => {
+      const platform = await import("@/lib/platform/detect")
+      jest.mocked(platform.detectPlatform).mockReturnValue("headless")
+      const { bootstrapHeadlessRuntimes } = await import("@/lib/headless/bootstrap")
+      await import("@/lib/headless/runtimes/plugin-runtime")
+      await import("@/lib/headless/runtimes/integration-runtime")
+      const stopping = Promise.withResolvers<void>()
+      const adapter = {
+        start: jest.fn(async () => {}).mockRejectedValueOnce(new Error("boot failed")),
+        reconcile: jest.fn(async () => {}),
+        stop: jest.fn(() => stopping.promise),
+      }
+      const host = await bootstrapHeadlessRuntimes({
+        host: "brain",
+        localAccountId: "account-a",
+        bridge: {
+          listen: async () => () => undefined,
+          invoke: async () => null,
+          respondMedia: async () => {},
+        },
+        notifyDbWrite: jest.fn(),
+        resolveMessage: (key) => key,
+        log: jest.fn(),
+        pluginRuntime: adapter,
+      })
+      try {
+        expect(host.failed.map(({ name }) => name)).toEqual(["plugin-runtime"])
+        expect(host.started).toEqual(["integration-runtime"])
+        expect(installIntegrationIngressRuntime).toHaveBeenCalledTimes(1)
+        jest.advanceTimersByTime(30_000)
+        expect(drainIntegrationActionJobs).not.toHaveBeenCalled()
+        await host.restart("plugin-runtime")
+        expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(1)
+        const restarting = host.restart("plugin-runtime")
+        await jest.advanceTimersByTimeAsync(30_000)
+        expect(adapter.stop).toHaveBeenCalledTimes(1)
+        expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(1)
+        stopping.resolve()
+        await restarting
+        expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(2)
+      } finally {
+        stopping.resolve()
+        await host.stop()
+      }
+    })
+  })
+
+  it.each(["headless", "tauri"] as const)(
+    "starts a drain immediately on an already initialized %s Host",
+    async (platform) => {
+      jest.mocked(detectPlatform).mockReturnValue(platform)
+      if (platform === "tauri") markBootCapabilityReady("plugin-runtime")
+      const dispose = await startIntegrationRuntime()
+      try {
+        expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(1)
+      } finally {
+        dispose()
+      }
+    }
+  )
+
+  it("starts ingress immediately but drains desktop actions only on each fresh plugin boot", async () => {
+    jest.mocked(detectPlatform).mockReturnValue("tauri")
+    const dispose = await startIntegrationRuntime()
+    try {
+      expect(installIntegrationIngressRuntime).toHaveBeenCalledTimes(1)
+      expect(startLarkHostAuth).toHaveBeenCalled()
+      jest.advanceTimersByTime(60_000)
+      expect(drainIntegrationActionJobs).not.toHaveBeenCalled()
+      markBootCapabilityReady("plugin-runtime")
+      expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(1)
+      markBootCapabilityReady("desktop-tools")
+      expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(1)
+      jest.advanceTimersByTime(30_000)
+      expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(2)
+      invalidateBootCapability("plugin-runtime")
+      jest.advanceTimersByTime(30_000)
+      expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(2)
+      markBootCapabilityReady("plugin-runtime")
+      expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(3)
+    } finally {
+      dispose()
+      invalidateBootCapability("desktop-tools")
+    }
+    invalidateBootCapability("plugin-runtime")
+    markBootCapabilityReady("plugin-runtime")
+    jest.advanceTimersByTime(30_000)
+    expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(3)
   })
 
   it("starts the shared action, retention, and ingress loops and disposes them", async () => {

@@ -4,6 +4,9 @@ import type { NotificationRecord, NotificationPreferences } from "@/types/notifi
 import { DEFAULT_NOTIFICATION_PREFERENCES } from "@/types/notifications"
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
+  assertPersonalSink: jest.fn(
+    jest.requireActual("@/lib/execution/personal-sink").assertPersonalSink
+  ),
   checkPersonalSink: jest.fn(async () => ({ outcome: "allow" })),
 }))
 
@@ -89,9 +92,15 @@ jest.mock("@/lib/db/notifications", () => {
 })
 
 import { toast } from "sonner"
+import { captureNotificationStore } from "@/lib/db/notifications"
 import * as tauriMod from "@/lib/tauri/notification"
 import * as localNotifications from "@/lib/capacitor/local-notifications"
-import { notify, refreshOsPermission } from "./runtime"
+import {
+  notify,
+  notifyWithReceipt,
+  publishRemoteNotification,
+  refreshOsPermission,
+} from "./runtime"
 import { __resetNotificationSoundForTesting } from "./sound"
 import { useNotificationStore } from "@/stores/notifications/notification-store"
 
@@ -163,6 +172,31 @@ it("fires the OS notification when permission is granted", async () => {
   expect(tauri.notify).toHaveBeenCalledWith({ title: "T", body: "B" })
 })
 
+it("keeps a native rejection out of the scheduler delivery receipt and persisted channels", async () => {
+  mockIsTauri = true
+  mockStoredPrefs = { globalDefaultChannels: ["center", "os"] }
+  const native = jest.requireActual<typeof import("@/lib/tauri/notification")>(
+    "@/lib/tauri/notification"
+  )
+  tauri.notify.mockImplementationOnce(native.notify)
+  mockLocalTransportCall.mockRejectedValueOnce("Host rejected notification")
+  try {
+    const { id, channels } = await notifyWithReceipt(
+      { source: "scheduler", level: "warning", title: "T", body: "B", directed: true },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    expect(mockLocalTransportCall).toHaveBeenCalledWith("plugin:notification|notify", {
+      options: { title: "T", body: "B" },
+    })
+    expect(mockTransportCall).not.toHaveBeenCalled()
+    expect(channels.os).toEqual({ status: "failed", error: "Host rejected notification" })
+    expect(rows.get(id)?.deliveredVia).toEqual(["center"])
+  } finally {
+    mockIsTauri = false
+    mockLocalTransportCall.mockReset()
+  }
+})
+
 it("suppresses OS when permission is denied", async () => {
   tauri.checkNotificationPermission.mockResolvedValue("denied")
   refreshOsPermission()
@@ -172,6 +206,108 @@ it("suppresses OS when permission is denied", async () => {
   )
   expect(tauri.notify).not.toHaveBeenCalled()
 })
+
+function emitScheduledOsNotice() {
+  return notifyWithReceipt(
+    { source: "scheduler", level: "warning", title: "Task", channels: ["center", "os"] },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+}
+
+it.each([
+  ["tauri", "default", { status: "failed" }],
+  ["mobile", "prompt", { status: "failed" }],
+  ["mobile", "error", { status: "failed" }],
+  ["mobile", "unsupported", { status: "skipped", reason: "unavailable" }],
+] as const)(
+  "T106 retries an unconfirmed %s permission (%s) on the next scheduled notice",
+  async (platform, permission, expected) => {
+    mockPlatform.mockReturnValue(platform)
+    if (permission === "default")
+      tauri.checkNotificationPermission.mockResolvedValueOnce(permission)
+    else if (permission === "prompt")
+      local.checkPermission.mockResolvedValueOnce({ kind: "ok", value: permission })
+    else if (permission === "error")
+      local.checkPermission.mockResolvedValueOnce({ kind: "error", message: "bridge unavailable" })
+    else local.checkPermission.mockResolvedValueOnce({ kind: "unsupported" })
+    const first = await emitScheduledOsNotice()
+    expect(first.channels.os).toEqual(expected)
+    expect(rows.get(first.id)?.deliveredVia).toEqual(["center"])
+    expect(tauri.notify).not.toHaveBeenCalled()
+    expect(local.schedule).not.toHaveBeenCalled()
+    expect((await emitScheduledOsNotice()).channels.os).toEqual({ status: "delivered" })
+    expect(platform === "tauri" ? tauri.notify : local.schedule).toHaveBeenCalledTimes(1)
+  }
+)
+
+it("T106 retries a rejected permission check and then caches the confirmed grant", async () => {
+  tauri.checkNotificationPermission.mockRejectedValueOnce(new Error("bridge unavailable"))
+  expect((await emitScheduledOsNotice()).channels.os?.status).toBe("failed")
+  expect((await emitScheduledOsNotice()).channels.os?.status).toBe("delivered")
+  expect((await emitScheduledOsNotice()).channels.os?.status).toBe("delivered")
+  expect(tauri.checkNotificationPermission).toHaveBeenCalledTimes(2)
+})
+
+it("T106 keeps an unconfirmed desktop check retryable with the same reason as test delivery", async () => {
+  const { deliverTaskNotification } = await import("@/lib/scheduler/notification-integration")
+  const { makeScheduledTask, makeNotificationConfig, makeTaskExecution } =
+    await import("@/lib/storybook/fixtures/scheduler")
+  const task = makeScheduledTask({
+    notification: makeNotificationConfig({ channels: ["desktop"] }),
+  })
+  const execution = makeTaskExecution({ taskId: task.id, status: "failed" })
+  tauri.checkNotificationPermission.mockResolvedValueOnce("default")
+  const failed = await deliverTaskNotification(task, execution, "error")
+  expect(failed.channels).toMatchObject([
+    { channel: "desktop", status: "failed", reason: "delivery", attempts: 1 },
+  ])
+  const recovered = await deliverTaskNotification(task, execution, "error")
+  expect(recovered.channels).toMatchObject([{ channel: "desktop", status: "delivered" }])
+  expect(tauri.notify).toHaveBeenCalledTimes(1)
+})
+
+it.each(["mobile", "tauri"] as const)(
+  "T106 only reports an explicit %s denial as os-permission",
+  async (platform) => {
+    mockPlatform.mockReturnValue(platform)
+    tauri.checkNotificationPermission.mockResolvedValue("denied")
+    local.checkPermission.mockResolvedValue({ kind: "ok", value: "denied" })
+    const result = await emitScheduledOsNotice()
+    expect(result.channels.os).toEqual({ status: "skipped", reason: "os-permission" })
+    expect(tauri.notify).not.toHaveBeenCalled()
+    expect(local.schedule).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  ["denied", "granted"],
+  ["granted", "denied"],
+] as const)(
+  "observes the scheduler test permission change from %s to %s without a focus event",
+  async (before, after) => {
+    const { testNotificationChannel } = await import("@/lib/scheduler/notification-integration")
+    mockIsTauri = true
+    mockStoredPrefs = { globalDefaultChannels: ["center", "os"] }
+    const emit = (title: string) =>
+      notifyWithReceipt(
+        { source: "scheduler", level: "warning", title, directed: true },
+        { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+      )
+    try {
+      tauri.checkNotificationPermission.mockResolvedValue(before)
+      const first = await emit("Before")
+      expect(first.channels.os?.status === "delivered").toBe(before === "granted")
+      tauri.ensureNotificationPermission.mockResolvedValue(after)
+      tauri.checkNotificationPermission.mockResolvedValue(after)
+      expect((await testNotificationChannel("desktop")).success).toBe(after === "granted")
+      const next = await emit("After")
+      expect(next.channels.os?.status === "delivered").toBe(after === "granted")
+      expect(tauri.checkNotificationPermission).toHaveBeenCalledTimes(2)
+    } finally {
+      mockIsTauri = false
+    }
+  }
+)
 
 it("caches the permission check across notifications until refreshed", async () => {
   await notify(
@@ -207,9 +343,11 @@ it("uses Capacitor local notifications for the OS channel on mobile", async () =
   )
 
   expect(local.checkPermission).toHaveBeenCalledTimes(1)
-  expect(local.schedule).toHaveBeenCalledWith([
-    expect.objectContaining({ title: "Mobile", body: "Native", extra: { route: "/inbox" } }),
-  ])
+  expect(local.schedule).toHaveBeenCalledWith(
+    [expect.objectContaining({ title: "Mobile", body: "Native", extra: { route: "/inbox" } })],
+    undefined,
+    captureNotificationStore().assertCurrent
+  )
   expect(tauri.notify).not.toHaveBeenCalled()
 })
 
@@ -229,7 +367,7 @@ it("does not prompt or schedule a mobile OS notification without an existing gra
 
 it("invalidates a cached mobile denial when another permission surface grants access", async () => {
   mockPlatform.mockReturnValue("mobile")
-  local.checkPermission.mockResolvedValueOnce({ kind: "ok", value: "prompt" })
+  local.checkPermission.mockResolvedValueOnce({ kind: "ok", value: "denied" })
   refreshOsPermission()
   await notify(
     { source: "system", level: "warning", title: "Before grant" },
@@ -342,6 +480,78 @@ it("drops the channels and the badge when the partition changes after persisting
   expect(useNotificationStore.getState().items).toEqual([])
 })
 
+it.each([
+  ["tauri", "os"],
+  ["mobile", "os"],
+  ["web", "toast"],
+  ["tauri", "push"],
+  ["headless", "toast"],
+  ["headless", "push"],
+] as const)(
+  "T005 does not submit the previous account's %s %s after asynchronous preparation",
+  async (platform, channel) => {
+    mockPlatform.mockReturnValue(platform)
+    mockStoredPrefs = { globalDefaultChannels: ["center", channel] }
+    const current = jest.mocked(captureNotificationStore().assertCurrent)
+    const changed = new Error("database scope changed")
+    const move = () =>
+      current.mockImplementation(() => {
+        throw changed
+      })
+    if (platform === "web") {
+      current.mockImplementationOnce(() => queueMicrotask(move))
+    } else if (channel === "os") {
+      if (platform === "mobile") {
+        local.checkPermission.mockImplementationOnce(async () => {
+          move()
+          return { kind: "ok", value: "granted" } as const
+        })
+      } else {
+        tauri.checkNotificationPermission.mockImplementationOnce(async () => {
+          move()
+          return "granted" as const
+        })
+      }
+    } else {
+      jest.mocked(personalSinkHost.assertPersonalSink).mockImplementationOnce(async () => {
+        move()
+      })
+    }
+    try {
+      await expect(
+        notify(
+          { source: "scheduler", level: "warning", title: "Account A", href: "/scheduler" },
+          { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+        )
+      ).rejects.toBe(changed)
+      expect(tauri.notify).not.toHaveBeenCalled()
+      expect(local.schedule).not.toHaveBeenCalled()
+      expect(toastFns.warning).not.toHaveBeenCalled()
+      expect(mockTransportCall).not.toHaveBeenCalled()
+      expect(mockLocalTransportCall).not.toHaveBeenCalled()
+      expect(useNotificationStore.getState().items).toEqual([])
+    } finally {
+      current.mockReset()
+    }
+  }
+)
+
+it.each(["web", "headless"] as const)(
+  "T106 reports OS delivery as unavailable on %s",
+  async (platform) => {
+    mockPlatform.mockReturnValue(platform)
+    mockStoredPrefs = { globalDefaultChannels: ["center", "os"] }
+    const receipt = await notifyWithReceipt(
+      { source: "scheduler", level: "warning", title: "Reminder" },
+      { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+    )
+    expect(receipt.channels.os).toEqual({ status: "skipped", reason: "unavailable" })
+    expect(receipt.channels.center).toEqual({ status: "delivered" })
+    expect(tauri.checkNotificationPermission).not.toHaveBeenCalled()
+    expect(local.checkPermission).not.toHaveBeenCalled()
+  }
+)
+
 it("does not attempt an OS notification on the web", async () => {
   mockPlatform.mockReturnValue("web")
   refreshOsPermission()
@@ -419,6 +629,23 @@ it("does not mark push delivered when no offline companion accepted it", async (
   expect(rows.get(id)?.deliveredVia).not.toContain("push")
 })
 
+it("T005 deduplicates companion notifications within the original partition only", async () => {
+  const store = captureNotificationStore()
+  const id = await notify(
+    { source: "scheduler", level: "info", title: "Task complete", channels: ["center"] },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
+  const record = rows.get(id)!
+  await publishRemoteNotification(record, store)
+  await publishRemoteNotification(record, store)
+  expect(mockTransportCall).toHaveBeenCalledTimes(1)
+  await publishRemoteNotification(record, {
+    ...store,
+    scope: { ...store.scope, databaseEpoch: store.scope.databaseEpoch + 1 },
+  })
+  expect(mockTransportCall).toHaveBeenCalledTimes(2)
+})
+
 it("collapses toast + push into one remote_notification_publish on the headless brain", async () => {
   mockPlatform.mockReturnValue("headless")
   mockStoredPrefs = { globalDefaultChannels: ["center", "toast", "os", "push"] }
@@ -486,9 +713,11 @@ it("records a failed mobile native delivery without marking the OS channel deliv
     { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
   )
 
-  expect(local.schedule).toHaveBeenCalledWith([
-    expect.objectContaining({ body: "", extra: undefined }),
-  ])
+  expect(local.schedule).toHaveBeenCalledWith(
+    [expect.objectContaining({ body: "", extra: undefined })],
+    undefined,
+    captureNotificationStore().assertCurrent
+  )
   expect(rows.get(id)?.deliveredVia).not.toContain("os")
 })
 
@@ -563,13 +792,17 @@ it("passes silent channel/sound flags when prefs.sound is false (F17)", async ()
     { source: "system", level: "warning", title: "Quiet mobile" },
     { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
   )
-  expect(local.schedule).toHaveBeenCalledWith([
-    expect.objectContaining({
-      title: "Quiet mobile",
-      channelId: "cognia-silent",
-      sound: "",
-    }),
-  ])
+  expect(local.schedule).toHaveBeenCalledWith(
+    [
+      expect.objectContaining({
+        title: "Quiet mobile",
+        channelId: "cognia-silent",
+        sound: "",
+      }),
+    ],
+    undefined,
+    captureNotificationStore().assertCurrent
+  )
 })
 
 it("truncates multi-byte CJK titles and bodies by UTF-8 byte length on headless publish (N05)", async () => {

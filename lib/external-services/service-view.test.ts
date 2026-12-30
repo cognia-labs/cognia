@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import type { McpServer } from "@cognia/agent-config-types"
 import { buildServiceViews, orphanServiceConnections } from "./service-view"
 import type { RegisteredExternalService } from "./catalog"
 import type {
@@ -61,6 +62,94 @@ function connection(
 }
 
 describe("buildServiceViews", () => {
+  const server: McpServer = {
+    id: "srv-desktop",
+    name: "desktop",
+    transport: "http",
+    config: { url: "http://127.0.0.1:3845/mcp" },
+    enabled: true,
+    trust: { state: "trusted" },
+    revision: 2,
+    credentialVersion: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    managedBy: {
+      pluginId: figma.pluginId,
+      serviceId: "figma",
+      providerId: "desktop",
+      contributionId: "figma-desktop",
+      sourceVersion: "1",
+      specFingerprint: "fp",
+    },
+  }
+  const runtime = {
+    gateway: "local" as const,
+    revision: 1,
+    servers: new Map([[server.id, server]]),
+    checks: new Map(),
+  }
+
+  it.each(["pending", "connected", "suspended"] as const)(
+    "blocks vendor-pending even when a saved row is %s",
+    (state) => {
+      const [view] = buildServiceViews([figma], [connection("remote", state)], runtime)
+      expect(view.connected).toBe(false)
+      expect(view.awaitingReview).toBe(false)
+      expect(view.providers[0]).toMatchObject({
+        state: "blocked",
+        action: { kind: "blocked-upstream" },
+      })
+      expect(view.providers[0].mcp?.testKey).toBeUndefined()
+    }
+  )
+
+  it("requires a current desktop, server review, and a successful nonempty test", () => {
+    const saved = [connection("desktop", "connected")]
+    const show = (context: Parameters<typeof buildServiceViews>[2]) =>
+      buildServiceViews([figma], saved, context)[0]
+    for (const gateway of ["missing", "paired"] as const) {
+      const view = show({ ...runtime, gateway })
+      expect(view.connected).toBe(false)
+      expect(view.providers[1].mcp).toMatchObject({ gateway, state: "desktop" })
+      expect(view.providers[1].mcp?.testKey).toBeUndefined()
+    }
+    for (const current of [
+      { ...server, enabled: false },
+      { ...server, trust: { state: "pending" as const } },
+      { ...server, managedBy: { ...server.managedBy!, specFingerprint: "changed" } },
+    ]) {
+      const view = show({ ...runtime, servers: new Map([[server.id, current]]) })
+      expect(view.connected).toBe(false)
+      expect(view.providers[1].mcp?.testKey).toBeUndefined()
+    }
+    const unknown = show(runtime)
+    expect(unknown.connected).toBe(false)
+    const key = unknown.providers[1].mcp?.testKey
+    expect(key).toBeTruthy()
+    const checked = {
+      ...runtime,
+      checks: new Map([[key!, { state: "verified" as const, count: 3 }]]),
+    }
+    expect(show(checked).connected).toBe(true)
+    expect(show({ ...checked, revision: 2 }).connected).toBe(false)
+    expect(
+      show({ ...checked, servers: new Map([[server.id, { ...server, credentialVersion: 2 }]]) })
+        .connected
+    ).toBe(false)
+    expect(
+      show({
+        ...checked,
+        servers: new Map([
+          [server.id, { ...server, config: { url: "https://elsewhere.example.test" } }],
+        ]),
+      }).connected
+    ).toBe(false)
+    expect(
+      buildServiceViews([figma], [connection("desktop", "suspended")], checked)[0].providers[1].mcp
+        ?.testKey
+    ).toBeUndefined()
+  })
+
   it("keeps account keys distinct and stable across ordering, labels and status changes", () => {
     const service: RegisteredExternalService = {
       ...figma,

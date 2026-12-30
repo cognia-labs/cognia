@@ -18,12 +18,15 @@
  * only (tokens / cost / model ids), never message content.
  */
 
+import { taskPrecondition } from "@/lib/scheduler/lifecycle-plan"
 import { registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
 import {
   ADAPTER_DISABLED_PRESENCE_TAG,
+  connectionTaskAdapterId,
+  deleteMissingConnectionTask,
   pauseDisabledAdapterPresence,
 } from "@/lib/scheduler/connection-task-orphans"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
@@ -74,18 +77,32 @@ export function resolvePresenceConfig(
   }
 }
 
+function capturePresenceScope(signal?: AbortSignal) {
+  const scope = captureDatabaseScope()
+  return {
+    ...scope,
+    signal,
+    assertActive() {
+      scope.assertActive()
+      signal?.throwIfAborted()
+    },
+  }
+}
+
 /**
  * Run one refresh tick for one adapter. Exported for direct calls (settings
  * "refresh now" button, tests); the scheduler executor is a thin wrapper.
  */
-export async function runUsagePresenceRefresh(args: {
-  adapterId: string
-  now?: number
-}): Promise<PresenceRefreshResult> {
+export async function runUsagePresenceRefresh(
+  args: { adapterId: string; now?: number },
+  scope = capturePresenceScope()
+): Promise<PresenceRefreshResult> {
   const { adapterId } = args
   const now = args.now ?? Date.now()
 
+  scope.assertActive()
   const row = await getAdapterInstance(adapterId)
+  scope.assertActive()
   if (!row) return { success: false, error: `Adapter ${adapterId} not found`, adapterMissing: true }
   if (!row.enabled) return { success: true, output: { skipped: "adapter_disabled" } }
   const config = resolvePresenceConfig(row.presence)
@@ -99,6 +116,7 @@ export async function runUsagePresenceRefresh(args: {
   // Snapshot over the whole billing table — bounded (≤ low thousands of
   // rows, 90-day retention prune) and identical to the usage tab's read.
   const rows: SessionUsageRow[] = await getDb().sessionUsage.toArray()
+  scope.assertActive()
   const snapshot = buildUsageStatusSnapshot(rows, { window: config.window, now })
 
   const state: UsagePresenceState = { ...row.presenceState }
@@ -133,6 +151,7 @@ export async function runUsagePresenceRefresh(args: {
       } catch (err) {
         errors.push(`badge: ${err instanceof Error ? err.message : String(err)}`)
       }
+      scope.assertActive()
     } else {
       configurationGaps.push("badge: adapter does not implement setPresenceStatus")
     }
@@ -141,16 +160,18 @@ export async function runUsagePresenceRefresh(args: {
   // ── Card tier ──────────────────────────────────────────────────────────
   if ((config.mode === "card" || config.mode === "both") && config.cardConversationKey) {
     try {
-      await refreshCard({ adapterId, config, state, snapshot, now })
+      await refreshCard({ adapterId, config, state, snapshot, now, scope })
     } catch (err) {
       errors.push(`card: ${err instanceof Error ? err.message : String(err)}`)
     }
+    scope.assertActive()
   }
 
   state.lastRefreshAt = now
   const surfaced = [...configurationGaps, ...errors]
   state.lastError = surfaced.length > 0 ? surfaced.join("; ") : undefined
   await updateAdapterInstance(adapterId, { presenceState: state }).catch(() => {})
+  scope.assertActive()
 
   if (errors.length > 0) {
     await appendAudit({
@@ -160,6 +181,7 @@ export async function runUsagePresenceRefresh(args: {
       reason: "presence_refresh_partial",
       message: state.lastError ?? "",
     }).catch(() => {})
+    scope.assertActive()
   }
 
   // Partial failure still returns success — the next tick retries; the
@@ -182,10 +204,12 @@ async function refreshCard(args: {
   state: UsagePresenceState
   snapshot: ReturnType<typeof buildUsageStatusSnapshot>
   now: number
+  scope: ReturnType<typeof capturePresenceScope>
 }): Promise<void> {
-  const { adapterId, config, state, snapshot, now } = args
+  const { adapterId, config, state, snapshot, now, scope } = args
   const conversationKey = config.cardConversationKey!
   const deliveryTarget = (await getConnectorConversationState(conversationKey))?.deliveryTarget
+  scope.assertActive()
   if (!deliveryTarget || deliveryTarget.address.adapterId !== adapterId) {
     throw new Error("Usage status card has no persisted delivery target")
   }
@@ -201,6 +225,7 @@ async function refreshCard(args: {
     let jobId: string | undefined = state.cardJobId
     for (let hop = 0; hop < 3 && jobId; hop++) {
       const job: OutboundJobRow | undefined = await getDb().outboundQueue.get(jobId)
+      scope.assertActive()
       if (!job || (job.status === "deadlettered" && !job.reroutedToJobId)) {
         // Cancelled or terminally failed: forget it so THIS tick re-creates
         // the card cleanly and tracks the new creating job.
@@ -222,23 +247,31 @@ async function refreshCard(args: {
 
   const segments = [{ type: "markdown" as const, md: buildUsageCardMarkdown(snapshot, { now }) }]
 
-  const job = await enqueueOutbound(
-    {
-      adapterId,
-      conversationKey,
-      request: {
-        conversationRef: deliveryTarget.conversationRef,
-        deliveryTarget,
-        segments,
-        metadata: { idempotencyKey: `usage-presence:${adapterId}:${now}` },
-        ...(state.cardMessageId ? { editTargetMessageId: state.cardMessageId } : {}),
+  const moved = new AbortController()
+  const signal = scope.signal ? AbortSignal.any([scope.signal, moved.signal]) : moved.signal
+  const unsubscribe = onActiveDatabaseChange(() => moved.abort())
+  try {
+    const job = await enqueueOutbound(
+      {
+        adapterId,
+        conversationKey,
+        request: {
+          conversationRef: deliveryTarget.conversationRef,
+          deliveryTarget,
+          segments,
+          metadata: { idempotencyKey: `usage-presence:${adapterId}:${now}` },
+          ...(state.cardMessageId ? { editTargetMessageId: state.cardMessageId } : {}),
+        },
+        source: "manual",
+        personalContext: explicitHostPersonalSinkContext("background-service"),
       },
-      source: "manual",
-      personalContext: explicitHostPersonalSinkContext("background-service"),
-    },
-    { executionContext: { automation: "service" } }
-  )
-  if (!state.cardMessageId && !state.cardJobId) state.cardJobId = job.id
+      { executionContext: { automation: "service" }, signal }
+    )
+    scope.assertActive()
+    if (!state.cardMessageId && !state.cardJobId) state.cardJobId = job.id
+  } finally {
+    unsubscribe()
+  }
 
   // Pin once, best-effort, as soon as we know the platform message id.
   if (state.cardMessageId && !state.cardPinned) {
@@ -259,32 +292,42 @@ async function handlePresenceRefresh(
   execution: TaskExecution,
   signal: AbortSignal
 ): Promise<PresenceRefreshResult> {
-  if (signal?.aborted) return { success: false, error: "Presence refresh aborted" }
-  const payload = (execution.input ?? task.payload) as { adapterId?: unknown } | undefined
-  if (!payload || typeof payload.adapterId !== "string") {
-    return { success: false, error: "Invalid connection:presence:refresh payload" }
-  }
-  const result = await runUsagePresenceRefresh({ adapterId: payload.adapterId })
-  if (result.adapterMissing) {
-    // The adapter row is gone — this schedule is residue, not a failure to
-    // retry. Delete it (best-effort: the boot sweep reaps it regardless) and
-    // report the tick as a skip rather than an error.
-    try {
-      const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-      await getTaskScheduler().deleteTask(task.id)
-    } catch {
-      // The next tick or the boot sweep retries the delete; either way the
-      // failure is bounded and visible.
+  const scope = capturePresenceScope(signal)
+  try {
+    signal?.throwIfAborted()
+    const payload = (execution.input ?? task.payload) as { adapterId?: unknown } | undefined
+    if (!payload || typeof payload.adapterId !== "string") {
+      return { success: false, error: "Invalid connection:presence:refresh payload" }
     }
-    return { success: true, output: { skipped: "adapter_removed" } }
+    const result = await runUsagePresenceRefresh({ adapterId: payload.adapterId }, scope)
+    scope.assertActive()
+    if (payload.adapterId !== connectionTaskAdapterId(task)) return result
+    if (result.adapterMissing) {
+      // The adapter row is gone — this schedule is residue, not a failure to
+      // retry. Delete it (best-effort: the boot sweep reaps it regardless) and
+      // report the tick as a skip rather than an error.
+      try {
+        const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+        scope.assertActive()
+        await deleteMissingConnectionTask(task, getTaskScheduler(), scope)
+      } catch {
+        // The next tick or the boot sweep retries the delete; either way the
+        // failure is bounded and visible.
+      }
+      scope.assertActive()
+      return { success: true, output: { skipped: "adapter_removed" } }
+    }
+    if (result.output?.skipped === "adapter_disabled") {
+      const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      scope.assertActive()
+      await pauseDisabledAdapterPresence(task, getTaskScheduler())
+      scope.assertActive()
+    }
+    return result
+  } catch (error) {
+    if (signal?.aborted) return { success: false, error: "Presence refresh aborted" }
+    throw error
   }
-  if (result.output?.skipped === "adapter_disabled") {
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    const scheduler = getTaskScheduler()
-    const current = await scheduler.getTask(task.id)
-    if (current) await pauseDisabledAdapterPresence(current, scheduler)
-  }
-  return result
 }
 
 /**
@@ -314,24 +357,34 @@ export async function syncUsagePresenceSchedule(
   config: UsagePresenceConfig | undefined,
   options: { adapterLifecycle?: boolean } = {}
 ): Promise<void> {
+  const scope = captureDatabaseScope()
   const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+  scope.assertActive()
   const scheduler = getTaskScheduler()
   const tag = presenceScheduleTag(adapterId)
-  const all = await scheduler.getAllTasks()
-  const existing = all.find(
-    (t) => t.type === PRESENCE_REFRESH_TASK_TYPE && (t.tags ?? []).includes(tag)
+  const schedules = await scheduler.getAllTasks(PRESENCE_REFRESH_TASK_TYPE)
+  const existing = schedules.find(
+    (t) => connectionTaskAdapterId(t) === adapterId && t.tags?.includes(tag)
   )
+  scope.assertActive()
   const row = await getAdapterInstance(adapterId)
-  const resolved = row
-    ? resolvePresenceConfig(options.adapterLifecycle ? row.presence : config)
-    : null
+  scope.assertActive()
+  if (!row) {
+    if (existing) await deleteMissingConnectionTask(existing, scheduler, scope)
+    return
+  }
+  const resolved = resolvePresenceConfig(options.adapterLifecycle ? row.presence : config)
 
   if (!resolved) {
-    if (existing) await scheduler.deleteTask(existing.id)
+    if (existing)
+      await scheduler.deleteTask(existing.id, {
+        expectedAdapterId: adapterId,
+        ...taskPrecondition(existing),
+      })
     return
   }
 
-  if (!row?.enabled) {
+  if (!row.enabled) {
     if (existing) await pauseDisabledAdapterPresence(existing, scheduler)
     return
   }

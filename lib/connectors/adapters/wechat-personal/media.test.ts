@@ -1,3 +1,4 @@
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 const mockReadBinaryFile = jest.fn()
 const mockStatFile = jest.fn()
 jest.mock("@/lib/file/file-operations", () => ({
@@ -85,6 +86,22 @@ describe("base64 helpers", () => {
 })
 
 describe("fetchAndDecryptIlinkMediaViaTauri", () => {
+  it("does not read another account's media after downloading", async () => {
+    const readAttachment = jest.fn().mockResolvedValue("AQ==")
+    try {
+      await expect(
+        fetchAndDecryptIlinkMediaViaTauri({
+          adapterId: "wx",
+          url: "https://cdn/ref",
+          readAttachment,
+          fetchAttachment: async () => activateAccountDatabase("other-account"),
+        })
+      ).rejects.toMatchObject({ code: "database_scope_changed" })
+      expect(readAttachment).not.toHaveBeenCalled()
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
   beforeEach(() => {
     mockAttachmentRead.mockReset()
     mockAttachmentRead.mockResolvedValue(null)

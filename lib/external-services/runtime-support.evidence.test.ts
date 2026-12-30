@@ -6,6 +6,7 @@ import { render, waitFor, cleanup } from "@testing-library/react"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getPlugin } from "@/lib/db/plugins"
 import { detectPlatform, isHeadlessHost } from "@/lib/platform/detect"
@@ -299,7 +300,7 @@ async function persistenceProbe(profile: PluginRuntimeProfile): Promise<RuntimeS
       first.commit("ref", { raw: null, revision: 0 }, { accessToken: "secret", scopes: [] })
     ).rejects.toBeInstanceOf(CredentialStoreDegraded)
     jest.mocked(getActiveBrowserVault).mockReturnValue({
-      localAccountId: "evidence",
+      localAccountId: getActiveAccountId(),
       storeSecret: async (key: string, value: string) => {
         durable.set(key, value)
       },
@@ -311,6 +312,10 @@ async function persistenceProbe(profile: PluginRuntimeProfile): Promise<RuntimeS
   }
   await first.commit("ref", { raw: null, revision: 0 }, { accessToken: "secret", scopes: [] })
   expect((await store().read("ref")).credentials?.accessToken).toBe("secret")
+  if (profile === "browser") {
+    jest.mocked(getActiveBrowserVault).mockReturnValue({ localAccountId: "other-profile" } as never)
+    expect(first.isPersistent()).toBe(false)
+  }
   return profile === "browser"
     ? {
         availability: "degraded",

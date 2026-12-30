@@ -13,6 +13,11 @@ jest.mock("./hitl/approval-card-state", () => ({
 }))
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import {
+  DEFAULT_EXECUTION_CONFIG,
+  DEFAULT_NOTIFICATION_CONFIG,
+  type ScheduledTask,
+} from "@/types/scheduler"
 import { __resetBusForTesting, getBus, type CallbackHandler } from "./bus"
 import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { PlatformIdentity } from "@cognia/plugin-contract/types/connectors/event"
@@ -25,6 +30,8 @@ jest.mock("./personal-disclosure", () => ({
 import { createExecutionRun } from "@/lib/db/execution-runs"
 import { registerRunControlHandler } from "@/lib/execution/run-control"
 import { parseLarkInteractiveCallback } from "./adapters/lark/parse"
+import { parseSlackInteractivePayload } from "./adapters/slack/parse"
+import { parseTelegramCallbackQuery } from "./adapters/telegram/parse"
 import { buildLarkRunFallbackSegment } from "@/lib/connectors/adapters/lark/run-presentation/driver"
 import { sanitizeOutboundSegments } from "@cognia/a2ui-core/segment-sanitize"
 import { connectorsLarkUserAuth } from "./tauri/commands"
@@ -40,9 +47,20 @@ jest.mock("./tauri/commands", () => ({
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   ...jest.requireActual("@/lib/i18n/runtime-translator"),
   currentLocale: jest.fn(async () => "en"),
-  getRuntimeTranslator: async () => (key: string, values: { skillId: string }) => {
-    const messages = jest.requireActual("@/i18n/messages/en/skills.json").actingIdentity
-    return messages[key].replace("{skillId}", values.skillId)
+  getRuntimeTranslator: async (namespace?: string) => {
+    if (!namespace)
+      return jest.requireActual("@/lib/i18n/runtime-translator").getRuntimeTranslator()
+    if (namespace === "scheduler") {
+      const { createTranslator } = await import("next-intl")
+      return createTranslator({
+        locale: "en",
+        messages: jest.requireActual("@/i18n/messages/en/scheduler.json"),
+      })
+    }
+    return (key: string, values: { skillId: string }) => {
+      const messages = jest.requireActual("@/i18n/messages/en/skills.json").actingIdentity
+      return messages[key].replace("{skillId}", values.skillId)
+    }
   },
 }))
 
@@ -143,6 +161,611 @@ beforeEach(async () => {
   await restoreDb()
   __resetBusForTesting()
 }, 30_000)
+
+describe("T104/T121 schedule card controls", () => {
+  const adapterId = "schedule-lark"
+  const conversationKey = "lark:schedule-lark:chat"
+  const stamp = new Date("2026-12-21T09:00:00.000Z")
+  const task: ScheduledTask = {
+    type: "connection:scheduled:digest",
+    config: { ...DEFAULT_EXECUTION_CONFIG },
+    notification: { ...DEFAULT_NOTIFICATION_CONFIG },
+    runCount: 0,
+    successCount: 0,
+    failureCount: 0,
+    id: "reviewed",
+    name: "Digest",
+    status: "active",
+    definitionRevision: "original-definition",
+    createdAt: stamp,
+    updatedAt: stamp,
+    nextRunAt: new Date("2026-12-22T09:00:00.000Z"),
+    trigger: { type: "interval", intervalMs: 86_400_000 },
+    payload: {
+      scheduleProvenance: { source: "im", adapterId, conversationKey, senderId: "owner" },
+    },
+  }
+
+  type ApprovalPlatform = "lark" | "slack" | "telegram"
+  type ApprovalMode = "enforce" | "audit" | "off"
+
+  async function dispatchClick(event: ConnectorCallbackEvent) {
+    const onDecision = jest.fn()
+    await getBus().dispatchConnectorCallback(event, { onDecision })
+    expect(onDecision).toHaveBeenCalledTimes(1)
+    return onDecision.mock.calls[0][0]
+  }
+
+  async function setup(platform: ApprovalPlatform = "lark", mode: ApprovalMode = "enforce") {
+    const [{ getTaskScheduler }, { getConnectorDeliveryGateway }, { larkContribution }, cards] =
+      await Promise.all([
+        import("@/lib/scheduler/task-scheduler"),
+        import("./delivery-gateway"),
+        import("./adapters/lark/contribution"),
+        import("./adapters/lark/command-cards"),
+      ])
+    await getDb().adapterInstances.put({
+      id: adapterId,
+      type: platform,
+      displayName: "Scheduled tasks",
+      enabled: true,
+      transportMode: "stub",
+      settings: {
+        runOperatorUserIds: ["owner", "101", "103"],
+        larkStrictCallbackAuthorization: mode,
+        larkPrincipalRegistry: false,
+      },
+      credentialsRef: { keyringService: "test", accounts: [] },
+      trigger: { rules: [], blockers: [], storeUnmatchedInDraftMode: false },
+      defaultMode: "auto",
+      mediaModelPolicy: "local_extract_only",
+    } as never)
+    const scheduler = getTaskScheduler()
+    const getTask = jest.spyOn(scheduler, "getTask").mockResolvedValue(task)
+    const getAll = jest.spyOn(scheduler, "getAllTasks").mockResolvedValue([task])
+    const run_now = jest.spyOn(scheduler, "runTaskNow").mockResolvedValue(null)
+    const pause = jest.spyOn(scheduler, "pauseTask").mockResolvedValue(false)
+    const resume = jest.spyOn(scheduler, "resumeTask").mockResolvedValue(false)
+    const remove = jest.spyOn(scheduler, "deleteTask").mockResolvedValue(false)
+    const enqueue = jest
+      .spyOn(getConnectorDeliveryGateway(), "enqueue")
+      .mockResolvedValue({} as never)
+    const commands = larkContribution.commands!
+    const buttons = cards.extractScheduleTaskCallbacks
+    const press = async (
+      value: Record<string, unknown>,
+      messageId: string | null = "message",
+      actor = "owner"
+    ) => {
+      const event = parseLarkInteractiveCallback(adapterId, "bot", {
+        header: { event_type: "card.action.trigger", event_id: crypto.randomUUID() },
+        event: {
+          operator: { open_id: actor },
+          open_chat_id: "chat",
+          ...(messageId ? { open_message_id: messageId } : {}),
+          action: { tag: "button", value },
+        },
+      } as never)!
+      return dispatchClick(event)
+    }
+    return {
+      commands,
+      buttons,
+      press,
+      getTask,
+      getAll,
+      enqueue,
+      run_now,
+      pause,
+      resume,
+      delete: remove,
+    }
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  async function pendingRunApproval(
+    platform: ApprovalPlatform = "lark",
+    mode: ApprovalMode = "enforce"
+  ) {
+    const ctx = await setup(platform, mode)
+    const channelId = platform === "telegram" ? "-1001" : "chat"
+    const conversationKey = `${platform}:${adapterId}:${channelId}`
+    const { getSharedBuiltInSkillRegistry } = await import("@/lib/skills/built-in/registry")
+    if (!getSharedBuiltInSkillRegistry().get("schedule.run_now"))
+      await import("@/lib/skills/built-in/scheduler/run-now")
+    const { runBuiltInSkill } = await import("@/lib/skills/built-in/dispatcher")
+    const { resolveBuiltInSkillContext } = await import("@/lib/skills/built-in/context")
+    const sessionId = "schedule-feedback"
+    await getDb().sessions.put({
+      id: sessionId,
+      title: "Schedule feedback",
+      createdAt: 1,
+      updatedAt: 1,
+      platformConversationKey: conversationKey,
+      platformBinding: {
+        platform,
+        adapterId,
+        conversationKey,
+        conversationRef: { platform, adapterId, channelId },
+      },
+    })
+    const endAt = new Date(Date.now() + 60_000)
+    const clock = jest.spyOn(Date, "now").mockReturnValue(+endAt - 1)
+    ctx.getTask.mockResolvedValue({
+      ...task,
+      name: "Private digest",
+      createdBy: { kind: "agent", sessionId },
+      payload: { ...task.payload, prompt: "Private prompt" },
+      endAt,
+    })
+    const request = await runBuiltInSkill(
+      "schedule.run_now",
+      { taskId: task.id },
+      await resolveBuiltInSkillContext(sessionId)
+    )
+    expect(request).toEqual(expect.objectContaining({ status: "pending_hitl" }))
+    const bindings = await getDb().connectorCallbackBindings.toArray()
+    const action = bindings.find((row) =>
+      row.actionId.startsWith("skill_invoke:schedule.run_now:")
+    )!
+    const cancel = bindings.find((row) =>
+      row.actionId.startsWith("skill_cancel:schedule.run_now:")
+    )!
+    expect(cancel).toMatchObject({
+      kind: "skill_invoke",
+      surfaceId: action.surfaceId,
+      payload: action.payload,
+      actorScope: action.actorScope,
+      allowedActions: ["cancel"],
+    })
+    ctx.enqueue.mockClear()
+    ctx.run_now.mockResolvedValue({
+      id: "approved",
+      status: "completed",
+      startedAt: stamp,
+    } as never)
+    const press = async (actor: number, choice: "approve" | "cancel" = "approve") => {
+      const actionId = choice === "approve" ? action.actionId : cancel.actionId
+      if (platform === "lark") return ctx.press({ actionId, action: choice }, "7", String(actor))
+      const event =
+        platform === "telegram"
+          ? parseTelegramCallbackQuery(adapterId, "bot", {
+              callback_query: {
+                id: crypto.randomUUID(),
+                data: actionId,
+                from: { id: actor },
+                message: { message_id: 7, chat: { id: Number(channelId), type: "group" } },
+              },
+            } as never)
+          : parseSlackInteractivePayload(adapterId, "bot", {
+              type: "block_actions",
+              user: { id: String(actor) },
+              container: { channel_id: channelId, message_ts: "7" },
+              actions: [{ type: "button", action_id: actionId, value: choice }],
+            } as never)
+      expect(event?.triggerId).toBe(actionId)
+      return dispatchClick(event!)
+    }
+    return { ctx, action, clock, endAt, press }
+  }
+
+  it.each(["lark", "slack", "telegram"] as const)(
+    "T130 preserves the manual approval for its operator after a member click on %s",
+    async (platform) => {
+      const { ctx, action, press } = await pendingRunApproval(platform)
+      expect(await press(102)).toEqual({ status: "denied", reason: "actor_forbidden" })
+      expect(await press(102)).toEqual({ status: "deduped" })
+      expect(ctx.run_now).not.toHaveBeenCalled()
+      const choices = async () =>
+        (await getDb().connectorCallbackBindings.toArray())
+          .filter((row) => row.surfaceId === action.surfaceId)
+          .map((row) => row.consumedAt)
+      expect(await choices()).toEqual([undefined, undefined])
+      expect(await press(101)).toEqual({
+        status: "accepted",
+        kind: "skill_invoke",
+        action: "approve",
+      })
+      expect(await press(101)).toEqual({ status: "deduped" })
+      expect(await choices()).toEqual([expect.any(Number), expect.any(Number)])
+      expect(ctx.run_now).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(["audit", "off"] as const)(
+    "T130 retains one shared manual approval across operators in %s mode",
+    async (mode) => {
+      const { ctx, press } = await pendingRunApproval("lark", mode)
+      expect(await press(102, "cancel")).toEqual({ status: "denied", reason: "actor_forbidden" })
+      expect(await press(102)).toEqual({ status: "denied", reason: "actor_forbidden" })
+      expect(await press(101)).toEqual({
+        status: "accepted",
+        kind: "skill_invoke",
+        action: "approve",
+      })
+      expect(await press(103)).toEqual({ status: "deduped" })
+      expect(ctx.run_now).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  for (const [first, second] of [
+    ["cancel", "approve"],
+    ["approve", "cancel"],
+  ] as const) {
+    it.each(["enforce", "audit", "off"] as const)(
+      `T130 honors only the first choice on one manual run card (${first} then ${second}, %s)`,
+      async (mode) => {
+        const { ctx, press } = await pendingRunApproval("lark", mode)
+        expect(await press(101, first)).toEqual({
+          status: "accepted",
+          kind: "skill_invoke",
+          action: first,
+        })
+        const later = await press(101, second)
+        expect(ctx.run_now).toHaveBeenCalledTimes(first === "approve" ? 1 : 0)
+        expect(later).toEqual({ status: "expired" })
+      }
+    )
+  }
+
+  async function expectSingleRunNotice({
+    ctx,
+    action,
+    press,
+  }: Awaited<ReturnType<typeof pendingRunApproval>>) {
+    expect(await press(101)).toEqual({
+      status: "accepted",
+      kind: "skill_invoke",
+      action: "approve",
+    })
+    expect(await press(101)).toEqual({ status: "deduped" })
+    expect(ctx.enqueue).toHaveBeenCalledTimes(1)
+    expect(ctx.enqueue.mock.calls[0][1]?.signal).toMatchObject({ aborted: false })
+    const notice = ctx.enqueue.mock.calls[0][0]
+    expect(notice).toMatchObject({
+      adapterId,
+      conversationKey,
+      request: {
+        segments: [{ type: "text", text: expect.stringContaining("Check the task history") }],
+        metadata: { idempotencyKey: `cb-run-rejected:${action.actionId}` },
+      },
+    })
+    expect(JSON.stringify(notice.request)).not.toMatch(
+      /Private|confirmation|original-definition|reviewed|The scheduler did not start/
+    )
+  }
+
+  it("T130 follows a stale skill approval with one fixed notice and never starts the expired run", async () => {
+    const approval = await pendingRunApproval()
+    approval.clock.mockReturnValue(+approval.endAt)
+    await expectSingleRunNotice(approval)
+    expect(await getDb().connectorAudit.toArray()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "builtin_skill_denied", reason: "preflight_refused" }),
+      ])
+    )
+    expect(approval.ctx.run_now).not.toHaveBeenCalled()
+  })
+
+  it("T130 sends one fixed notice when admission refuses a manual run after preflight", async () => {
+    const approval = await pendingRunApproval()
+    approval.ctx.run_now.mockImplementationOnce(async () => {
+      approval.clock.mockReturnValue(+approval.endAt)
+      return null
+    })
+    await expectSingleRunNotice(approval)
+    expect(approval.ctx.run_now).toHaveBeenCalledTimes(1)
+    expect(approval.ctx.run_now).toHaveBeenCalledWith(
+      task.id,
+      expect.objectContaining({ expectedManualException: null, triggerSource: "run-now" })
+    )
+    expect(await getDb().connectorAudit.toArray()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "builtin_skill_failed", reason: "execute_error" }),
+      ])
+    )
+  })
+
+  it("refuses unbound controls and legacy rows without a reviewed target", async () => {
+    const ctx = await setup()
+    const raw = {
+      action: "schedule_task",
+      taskAction: "delete",
+      taskId: task.id,
+      actionId: "schedule_task:delete:reviewed:0",
+    }
+    expect(await ctx.press(raw)).toEqual({ status: "expired" })
+    await recordCallbackBinding({
+      adapterId,
+      conversationKey,
+      actionId: raw.actionId,
+      surfaceId: "legacy-schedule",
+      payload: raw,
+      actorScope: { mode: "operators" },
+    })
+    expect(await ctx.press(raw)).toEqual({ status: "expired" })
+    expect(ctx.delete).not.toHaveBeenCalled()
+    expect(ctx.enqueue).not.toHaveBeenCalled()
+  })
+
+  it("does not treat a generic card binding as a scheduler-issued control", async () => {
+    const ctx = await setup()
+    const card = await ctx.commands.renderScheduleCreated!(task, 1, 8, conversationKey)
+    const control = ctx.buttons(card).find((button) => button.taskAction === "delete")!
+    const original = await getDb().connectorCallbackBindings.get(`${adapterId}:${control.actionId}`)
+    const actionId = "a2ui:other:action:delete"
+    const payload = { ...original!.payload, actionId }
+    await recordCallbackBinding({
+      adapterId,
+      conversationKey,
+      actionId,
+      surfaceId: "other",
+      payload,
+      actorScope: { mode: "conversation" },
+    })
+    ctx.delete.mockResolvedValue(true)
+    expect(await ctx.press(payload)).toEqual({ status: "expired" })
+    expect(ctx.delete).not.toHaveBeenCalled()
+    expect(ctx.enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each(["run_now", "pause", "resume", "delete"] as const)(
+    "dispatches %s against the original version and never edits a refused command",
+    async (action) => {
+      const ctx = await setup()
+      const reviewed = action === "resume" ? { ...task, status: "paused" as const } : task
+      ctx.getTask.mockResolvedValue(reviewed)
+      const card =
+        action === "delete"
+          ? await ctx.commands.renderScheduleCreated!(reviewed, 1, 8, conversationKey)
+          : await ctx.commands.renderTasks!([reviewed], 8, conversationKey)
+      const control = ctx.buttons(card).find((button) => button.taskAction === action)!
+      const result = await ctx.press({ ...control.payload, taskId: "other", taskAction: "filter" })
+      const { taskOccurrenceTarget } = await import("@/lib/scheduler/task-revision")
+      expect(ctx[action]).toHaveBeenCalledWith(
+        task.id,
+        expect.objectContaining(taskOccurrenceTarget(task))
+      )
+      expect(result.status).not.toBe("accepted")
+      expect(ctx.enqueue).not.toHaveBeenCalled()
+      expect(ctx.getAll).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { updatedAt: new Date("2026-12-21T09:00:00.001Z") },
+    {
+      payload: {
+        scheduleProvenance: {
+          source: "im",
+          adapterId: "other",
+          conversationKey,
+          senderId: "owner",
+        },
+      },
+    },
+    { definitionRevision: "replacement" },
+    { nextRunAt: new Date("2026-12-23T09:00:00.000Z") },
+    { createdAt: new Date("2026-12-20T09:00:00.000Z") },
+  ])("never retargets an older card after a task change %o", async (change) => {
+    const ctx = await setup()
+    const original = await ctx.commands.renderTasks!([task], 8, conversationKey)
+    const current = { ...task, ...change }
+    ctx.getTask.mockResolvedValue(current)
+    ctx.getAll.mockResolvedValue([current])
+    await ctx.commands.renderTasks!([current], 8, conversationKey)
+    const old = ctx.buttons(original).find((button) => button.taskAction === "delete")!
+    expect(await ctx.press(old.payload)).toEqual({ status: "expired" })
+    expect(ctx.delete).not.toHaveBeenCalled()
+    expect(ctx.enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each(["skipped", "cancelled", "failed"] as const)(
+    "does not accept a %s run",
+    async (status) => {
+      const ctx = await setup()
+      const card = await ctx.commands.renderScheduleCreated!(task, 1, 8, conversationKey)
+      const run = ctx.buttons(card).find((button) => button.taskAction === "run_now")!
+      ctx.run_now.mockResolvedValue({ status } as never)
+      expect((await ctx.press(run.payload)).status).not.toBe("accepted")
+      expect(ctx.run_now).toHaveBeenCalledWith(
+        task.id,
+        expect.objectContaining({ requestId: run.actionId })
+      )
+      expect(ctx.enqueue).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { source: "list", exhausted: false },
+    { source: "created", exhausted: false },
+    { source: "list", exhausted: true },
+  ])(
+    "T130 rejects a $source card that crossed its deadline after rendering (limit reached=$exhausted), then accepts a reviewed exception",
+    async ({ source, exhausted }) => {
+      const ctx = await setup()
+      const at = Date.now()
+      const now = jest.spyOn(Date, "now").mockReturnValue(at)
+      try {
+        const current = {
+          ...task,
+          status: "paused" as const,
+          endAt: new Date(at + 60_000),
+          runCount: exhausted ? 1 : 0,
+          config: { ...task.config, maxRuns: 1 },
+        }
+        ctx.getTask.mockResolvedValue(current)
+        ctx.getAll.mockResolvedValue([current])
+        ctx.run_now.mockResolvedValue({ status: "completed" } as never)
+        const render = () =>
+          source === "list"
+            ? ctx.commands.renderTasks!([current], 8, conversationKey)
+            : ctx.commands.renderScheduleCreated!(current, 1, 8, conversationKey)
+        const before = await render()
+        const stale = ctx.buttons(before).find((button) => button.taskAction === "run_now")!
+        now.mockReturnValue(current.endAt.getTime())
+        const manualException = { limit: exhausted, once: false, deadline: current.endAt.getTime() }
+        expect(await ctx.press({ ...stale.payload, manualException })).toEqual({
+          status: "expired",
+        })
+        expect(ctx.run_now).not.toHaveBeenCalled()
+        const after = await render()
+        const fresh = ctx.buttons(after).find((button) => button.taskAction === "run_now")!
+        expect(JSON.stringify(after)).toContain("The deadline was")
+        expect(JSON.stringify(after)).toContain("does not restart the automatic schedule")
+        expect(await ctx.press(fresh.payload)).toMatchObject({ status: "accepted" })
+        const { taskOccurrenceTarget } = await import("@/lib/scheduler/task-revision")
+        expect(ctx.run_now).toHaveBeenCalledWith(
+          task.id,
+          expect.objectContaining({
+            ...taskOccurrenceTarget(current),
+            expectedManualException: manualException,
+            requestId: fresh.actionId,
+          })
+        )
+        ctx.getTask.mockResolvedValue({ ...current, updatedAt: new Date(at + 60_001) })
+        expect(await ctx.press(fresh.payload)).toEqual({ status: "expired" })
+        expect(ctx.run_now).toHaveBeenCalledTimes(1)
+      } finally {
+        now.mockRestore()
+      }
+    }
+  )
+
+  it("T130 refuses an old run button that never presented a manual exception", async () => {
+    const ctx = await setup()
+    const current = {
+      ...task,
+      status: "expired" as const,
+      runCount: 1,
+      config: { ...task.config, maxRuns: 1 },
+    }
+    ctx.getTask.mockResolvedValue(current)
+    const { taskOccurrenceTarget } = await import("@/lib/scheduler/task-revision")
+    const legacy = {
+      action: "schedule_task",
+      taskAction: "run_now",
+      actionId: "schedule_task:legacy-run",
+    }
+    await recordCallbackBinding({
+      adapterId,
+      conversationKey,
+      actionId: legacy.actionId,
+      surfaceId: "legacy-schedule",
+      payload: { ...legacy, taskId: task.id, target: taskOccurrenceTarget(current) },
+      actorScope: { mode: "operators" },
+    })
+    expect(await ctx.press(legacy)).toEqual({ status: "expired" })
+    expect(ctx.run_now).not.toHaveBeenCalled()
+  })
+
+  it("answers run_now on durable acceptance without waiting for the slow job", async () => {
+    const ctx = await setup()
+    const card = await ctx.commands.renderScheduleCreated!(task, 1, 8, conversationKey)
+    const run = ctx.buttons(card).find((button) => button.taskAction === "run_now")!
+    let complete!: () => void
+    const pending = new Promise<void>((resolve) => {
+      complete = resolve
+    })
+    let admitted!: () => void
+    const started = new Promise<void>((resolve) => {
+      admitted = resolve
+    })
+    ctx.run_now.mockImplementation(async (_task, options) => {
+      const row = { id: "manual-" + run.actionId, status: "running", logs: [] }
+      options?.onAccepted?.(row as never)
+      admitted()
+      await pending
+      return { ...row, status: "completed" } as never
+    })
+    const reply = ctx.press(run.payload)
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      await started
+      expect(
+        await Promise.race([
+          reply,
+          new Promise((resolve) => {
+            timeout = setTimeout(() => resolve("undecided"), 500)
+          }),
+        ])
+      ).toMatchObject({ status: "accepted", action: "schedule_run_now" })
+      expect(ctx.run_now).toHaveBeenCalledTimes(1)
+    } finally {
+      clearTimeout(timeout)
+      complete()
+      await reply
+    }
+  })
+  it.each(["load", "queue"])(
+    "keeps a committed delete acknowledged if its redraw fails at %s",
+    async (at) => {
+      const ctx = await setup()
+      const card = await ctx.commands.renderTasks!([task], 8, conversationKey)
+      const button = ctx.buttons(card).find((button) => button.taskAction === "delete")!
+      ctx.delete.mockResolvedValue(true)
+      if (at === "load") ctx.getAll.mockRejectedValueOnce(new Error("offline"))
+      else ctx.enqueue.mockRejectedValueOnce(new Error("not delivered"))
+      expect(await ctx.press(button.payload)).toMatchObject({
+        status: "accepted",
+        action: "schedule_delete",
+      })
+      expect(ctx.delete).toHaveBeenCalledTimes(1)
+    }
+  )
+  it("requires an editable message before claiming the filter was queued", async () => {
+    const ctx = await setup()
+    const card = await ctx.commands.renderTasks!(
+      [task, { ...task, id: "other" }],
+      8,
+      conversationKey
+    )
+    const filter = ctx.buttons(card).find((button) => button.taskAction === "filter")!
+    expect(await ctx.press(filter.payload, null)).toEqual({ status: "expired" })
+    expect(ctx.enqueue).not.toHaveBeenCalled()
+  })
+  it("does not confirm a refused filter edit", async () => {
+    const ctx = await setup()
+    const card = await ctx.commands.renderTasks!(
+      [task, { ...task, id: "other" }],
+      8,
+      conversationKey
+    )
+    const filter = ctx.buttons(card).find((button) => button.taskAction === "filter")!
+    ctx.enqueue.mockRejectedValueOnce(new Error("offline"))
+    expect(await ctx.press(filter.payload)).toEqual({ status: "failed" })
+  })
+
+  it("registers fresh controls on a filtered redraw and honors the displayed row", async () => {
+    const ctx = await setup()
+    const other = { ...task, id: "paused", status: "paused" as const }
+    ctx.getAll.mockResolvedValue([task, other])
+    const original = await ctx.commands.renderTasks!([task, other], 8, conversationKey)
+    const filter = ctx.buttons(original).find((button) => button.payload.filter === "paused")!
+    expect(await ctx.press(filter.payload)).toMatchObject({
+      status: "accepted",
+      action: "schedule_filter",
+    })
+    const redraw = ctx.enqueue.mock.calls[0][0].request.segments[0]
+    const resume = ctx.buttons(redraw).find((button) => button.taskAction === "resume")!
+    ctx.getTask.mockResolvedValue(other)
+    ctx.resume.mockResolvedValue(true)
+    expect(await ctx.press(resume.payload)).toMatchObject({
+      status: "accepted",
+      action: "schedule_resume",
+    })
+    expect(ctx.resume).toHaveBeenCalledWith(
+      other.id,
+      expect.objectContaining({
+        expectedDefinitionRevision: other.definitionRevision,
+      })
+    )
+    expect(ctx.enqueue).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe("ConnectorBus.dispatchConnectorCallback", () => {
   it("routes personal disclosure to the Host handler before generic dispatch or eager binding consumption", async () => {
@@ -965,6 +1588,7 @@ describe("ConnectorBus.dispatchConnectorCallback — skill_invoke kind", () => {
       imAccess: "always",
       mcpToolName: "test_child_confirmation",
       inputSchema: z.object({ value: z.string() }),
+      preflight: async () => ({ confirmationTarget: "original-target" }),
       execute,
       hitlSurface: () => ({
         rootId: "child-confirmation",
@@ -988,6 +1612,7 @@ describe("ConnectorBus.dispatchConnectorCallback — skill_invoke kind", () => {
       expect(binding.payload?.sessionId).toBe(root.id)
       expect(binding.payload?.executionContext).toMatchObject({
         originRunId: "execution:job:child-run",
+        confirmationTarget: "original-target",
       })
       await finishToolExecutionRun("execution:job:child-run")
       clearSubagentApprovalRoute("ephemeral-child")
@@ -1004,6 +1629,7 @@ describe("ConnectorBus.dispatchConnectorCallback — skill_invoke kind", () => {
         { value: "original" },
         expect.objectContaining({
           sessionId: "ephemeral-child",
+          confirmationTarget: "original-target",
           imAuthoritySessionId: root.id,
           workspaceRoot: "/workspace-b",
           projectId: "project-b",

@@ -31,6 +31,7 @@
  */
 
 import { isTauri } from "@/lib/tauri"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { proxyToRenderer } from "@/lib/external-bridge/orchestration-proxy-client"
 import {
   BROWSER_TOOLS_PLUGIN_ID,
@@ -606,6 +607,18 @@ export async function pluginToolInvokeCore(
 
 type HostOperation = (...args: unknown[]) => unknown | Promise<unknown>
 
+function scheduleLoader(
+  name: "scheduleTaskCore" | "listScheduledTasksCore" | "cancelScheduledTaskCore"
+) {
+  return async (): Promise<HostOperation> => {
+    const home = captureDatabaseScope()
+    const scheduling = await import("./scheduling")
+    const execute = scheduling[name] as HostOperation
+    const request = scheduling.captureScheduleRequest(undefined, home)
+    return (input) => execute(input, request)
+  }
+}
+
 const hostOperationLoaders: Record<string, () => Promise<HostOperation>> = {
   usageQuery: async () => (await import("./usage")).usageQuery as HostOperation,
   sessionHealth: async () => (await import("./usage")).sessionHealth as HostOperation,
@@ -623,11 +636,9 @@ const hostOperationLoaders: Record<string, () => Promise<HostOperation>> = {
   planRun: async () => planRunCore as HostOperation,
   pluginToolInvoke: async () => pluginToolInvokeCore as HostOperation,
   spawnTask: async () => (await import("./spawn-task")).spawnTaskCore as HostOperation,
-  scheduleTask: async () => (await import("./scheduling")).scheduleTaskCore as HostOperation,
-  listScheduledTasks: async () =>
-    (await import("./scheduling")).listScheduledTasksCore as HostOperation,
-  cancelScheduledTask: async () =>
-    (await import("./scheduling")).cancelScheduledTaskCore as HostOperation,
+  scheduleTask: scheduleLoader("scheduleTaskCore"),
+  listScheduledTasks: scheduleLoader("listScheduledTasksCore"),
+  cancelScheduledTask: scheduleLoader("cancelScheduledTaskCore"),
   connectorsListAdapters: async () =>
     (await import("./connectors")).connectorsListAdapters as HostOperation,
   connectorsListConversations: async () =>
@@ -718,17 +729,11 @@ export async function runOrchestrationExec(
         args as unknown as import("./retrieval").RetrievalToolInput
       )
     case "schedule_task":
-      return (await import("./scheduling")).scheduleTaskCore(
-        args as unknown as import("./scheduling").ScheduleTaskInput
-      )
+      return (await hostOperationLoaders.scheduleTask())(args)
     case "list_scheduled_tasks":
-      return (await import("./scheduling")).listScheduledTasksCore(
-        args as unknown as import("./scheduling").ListScheduledTasksInput
-      )
+      return (await hostOperationLoaders.listScheduledTasks())(args)
     case "cancel_scheduled_task":
-      return (await import("./scheduling")).cancelScheduledTaskCore(
-        args as unknown as import("./scheduling").CancelScheduledTaskInput
-      )
+      return (await hostOperationLoaders.cancelScheduledTask())(args)
     default:
       return { ok: false, error: `unknown orchestration command: ${command}` }
   }

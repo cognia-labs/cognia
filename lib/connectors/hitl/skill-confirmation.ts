@@ -21,7 +21,7 @@ import {
   SKILL_INVOKE_PREFIX,
 } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
 import { append as appendAudit } from "@/lib/db/connector-audit"
-import { getDb } from "@/lib/db/schema"
+import { activeDatabaseSignal, captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveExecutingRun } from "@/lib/execution/acting-authority"
 import {
   resolveBuiltInSkillRunScope,
@@ -86,24 +86,27 @@ export async function postSkillConfirmation(
       message: `Skill "${skill.id}" requires HITL but defines no hitlSurface.`,
     }
   }
+  const database = ctx.invocationScope ?? captureDatabaseScope()
   let resolved: Awaited<ReturnType<typeof resolveBuiltInSkillSessionBinding>>
   try {
+    database.assertActive()
     resolved = await resolveBuiltInSkillSessionBinding(ctx.sessionId)
+    database.assertActive()
   } catch {
     return { status: "error", message: "Confirmation session binding could not be resolved" }
   }
   const { binding: stored, rootSessionId } = resolved
   const live = getImElicitationContext(rootSessionId)
-  const signal =
-    ctx.signal && live?.signal
-      ? AbortSignal.any([ctx.signal, live.signal])
-      : (ctx.signal ?? live?.signal)
+  const signal = activeDatabaseSignal(ctx.signal, live?.signal)
+  const cancelled = { status: "error", message: "Confirmation request was cancelled" } as const
+  const expiresAt = now + SKILL_INVOKE_TTL_MS
   const target = live ?? stored
   if (
     !target ||
     target.adapterId !== ctx.imBinding.adapterId ||
     target.conversationKey !== ctx.imBinding.conversationKey ||
-    (live && (live.drafting || live.signal?.aborted))
+    live?.drafting ||
+    signal.aborted
   )
     return { status: "error", message: "No active delivery target for this confirmation" }
   const conversationRef = target.deliveryTarget?.conversationRef ?? target.conversationRef
@@ -142,39 +145,49 @@ export async function postSkillConfirmation(
     }
   }
   try {
-    if (signal?.aborted) throw new Error("Confirmation request was cancelled")
+    signal.throwIfAborted()
     const runScope = resolveBuiltInSkillRunScope(ctx)
     const originalRun = await resolveExecutingRun(runScope.sessionId, runScope.runId)
-    for (const [value, componentId, action] of [
-      [actionId, "btn_confirm", "approve"],
-      [cancelId, "btn_cancel", "cancel"],
-    ] as const)
-      await recordCallbackBinding({
-        adapterId: ctx.imBinding.adapterId,
-        actionId: value,
-        componentId,
-        kind: "skill_invoke",
-        surfaceId: surface.rootId,
-        conversationKey: ctx.imBinding.conversationKey,
-        createdAt: now,
-        expiresAt: now + SKILL_INVOKE_TTL_MS,
-        payload: {
-          skillId: skill.id,
-          args: args as never,
-          sessionId: rootSessionId,
-          executionContext: {
-            sessionId: ctx.sessionId,
-            ...(originalRun ? { originRunId: originalRun.id } : {}),
-            ...(ctx.workspaceRoot ? { workspaceRoot: ctx.workspaceRoot } : {}),
-            ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
-            ...(ctx.characterId ? { characterId: ctx.characterId } : {}),
+    signal.throwIfAborted()
+    const db = getDb()
+    await db.transaction("rw", db.connectorCallbackBindings, async () => {
+      for (const [value, componentId, action] of [
+        [actionId, "btn_confirm", "approve"],
+        [cancelId, "btn_cancel", "cancel"],
+      ] as const) {
+        signal.throwIfAborted()
+        await recordCallbackBinding({
+          adapterId: ctx.imBinding.adapterId,
+          actionId: value,
+          componentId,
+          kind: "skill_invoke",
+          surfaceId: surface.rootId,
+          conversationKey: ctx.imBinding.conversationKey,
+          createdAt: now,
+          expiresAt,
+          payload: {
+            skillId: skill.id,
+            args: args as never,
+            sessionId: rootSessionId,
+            executionContext: {
+              sessionId: ctx.sessionId,
+              ...(originalRun ? { originRunId: originalRun.id } : {}),
+              ...(ctx.workspaceRoot ? { workspaceRoot: ctx.workspaceRoot } : {}),
+              ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+              ...(ctx.characterId ? { characterId: ctx.characterId } : {}),
+              ...(ctx.confirmationTarget !== undefined
+                ? { confirmationTarget: ctx.confirmationTarget }
+                : {}),
+            },
           },
-        },
-        skillConfirmationNonce: value.slice(value.lastIndexOf(":") + 1),
-        actorScope: scope,
-        allowedActions: [action],
-      })
-    if (signal?.aborted || live?.drafting) throw new Error("Confirmation request was cancelled")
+          skillConfirmationNonce: value.slice(value.lastIndexOf(":") + 1),
+          actorScope: scope,
+          allowedActions: [action],
+        })
+      }
+      signal.throwIfAborted()
+    })
+    if (signal.aborted || live?.drafting) throw new Error("Confirmation request was cancelled")
     await enqueueGoverned(
       {
         personalContext: personalSinkHost.personalSinkContextForRun(
@@ -184,6 +197,7 @@ export async function postSkillConfirmation(
         adapterId: ctx.imBinding.adapterId,
         conversationKey: ctx.imBinding.conversationKey,
         source: "skill",
+        expiresAt,
         authorization: {
           kind: "system-notice",
           inboundConversationKey: ctx.imBinding.conversationKey,
@@ -196,7 +210,7 @@ export async function postSkillConfirmation(
         },
       },
       {
-        ...(signal ? { signal } : {}),
+        signal,
         executionContext: {
           sessionId: runScope.sessionId,
           executionRunId: originalRun?.id,
@@ -204,28 +218,33 @@ export async function postSkillConfirmation(
       }
     )
   } catch (error) {
-    await getDb().connectorCallbackBindings.bulkDelete([
-      `${ctx.imBinding.adapterId}:${actionId}`,
-      `${ctx.imBinding.adapterId}:${cancelId}`,
-    ])
+    if (database.isActive())
+      await getDb().connectorCallbackBindings.bulkDelete([
+        `${ctx.imBinding.adapterId}:${actionId}`,
+        `${ctx.imBinding.adapterId}:${cancelId}`,
+      ])
+    if (signal.aborted) return cancelled
     return {
       status: "error",
       message: error instanceof Error ? error.message : "Confirmation card could not be queued",
     }
   }
-  try {
-    await appendAudit({
-      adapterId: ctx.imBinding.adapterId,
-      kind: "builtin_skill_hitl_pending",
-      at: now,
-      conversationKey: ctx.imBinding.conversationKey,
-      reason: "hitl_required",
-      message: `Awaiting user confirmation for ${skill.id}`,
-      fields: { skillId: skill.id, mutation: skill.mutation, bindingActionId: actionId },
-    })
-  } catch {
-    // Audit is best-effort — Dexie unavailability shouldn't break the skill.
+  if (database.isActive()) {
+    try {
+      await appendAudit({
+        adapterId: ctx.imBinding.adapterId,
+        kind: "builtin_skill_hitl_pending",
+        at: now,
+        conversationKey: ctx.imBinding.conversationKey,
+        reason: "hitl_required",
+        message: `Awaiting user confirmation for ${skill.id}`,
+        fields: { skillId: skill.id, mutation: skill.mutation, bindingActionId: actionId },
+      })
+    } catch {
+      // Audit is best-effort — Dexie unavailability shouldn't break the skill.
+    }
   }
+  if (!database.isActive()) return cancelled
   return {
     status: "pending_hitl",
     bindingId: `${ctx.imBinding.adapterId}:${actionId}`,

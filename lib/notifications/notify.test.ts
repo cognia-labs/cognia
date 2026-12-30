@@ -70,7 +70,8 @@ it("cannot replace a retained private href/meta's execution with a clean fixed-n
         personalSources: [{ executionRunId: "private-run" }, { hostOrigin: "fixed-notice" }],
         receiptAttemptId: undefined,
       },
-    })
+    }),
+    undefined
   )
 })
 
@@ -116,7 +117,8 @@ it("projects local surfaces while leaving IM content for its own recipient check
       title: "Private title",
       body: "Private body",
       personalContext: { executionRunId: "foreign-person-run" },
-    })
+    }),
+    undefined
   )
 })
 
@@ -361,7 +363,7 @@ describe("notify — insert", () => {
 describe("notify — channel gating", () => {
   it("suppresses OS when permission is denied", async () => {
     const osNotify = jest.fn()
-    const deps = baseDeps({ osNotify, isOsPermitted: () => false })
+    const deps = baseDeps({ osNotify, checkOsPermission: () => "denied" })
     await notify({ source: "system", level: "warning", title: "T" }, deps, {
       personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
     })
@@ -633,10 +635,75 @@ describe("notify — audit regressions (F01, F14, F15, F16, N06)", () => {
     personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
   }
 
+  it("T005 propagates a switch without logging the original or target partition as a channel error", async () => {
+    const changed = new Error("database scope changed from private-A to private-B")
+    const deps = baseDeps({
+      toast: async () => {
+        deps.db.assertCurrent = () => {
+          throw changed
+        }
+        throw changed
+      },
+    })
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      await expect(
+        notify({ source: "scheduler", level: "warning", title: "Run" }, deps, host)
+      ).rejects.toBe(changed)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("T005 keeps late retention results out of the next account's notification center", async () => {
+    const onPruned = jest.fn()
+    const deps = baseDeps({ onPruned })
+    const changed = new Error("account changed")
+    deps.db.pruneNotifications = async () => {
+      deps.db.assertCurrent = () => {
+        throw changed
+      }
+      return ["same-id"]
+    }
+    await notify({ source: "scheduler", level: "info", title: "Run" }, deps, host)
+    await Promise.resolve()
+    expect(onPruned).not.toHaveBeenCalled()
+  })
+
+  it("T005 keeps a sibling wake-up from appearing after the account changes", async () => {
+    const onRecord = jest.fn()
+    const deps = baseDeps({
+      onRecord,
+      loadPrefs: () =>
+        resolvePreferences({ globalDefaultChannels: ["center"], snoozeAutoWakeOnActivity: true }),
+    })
+    const input = {
+      source: "scheduler" as const,
+      level: "info" as const,
+      title: "Run",
+      groupKey: "thread",
+    }
+    await notify(input, deps, host)
+    await deps.db.patchNotification("fixed-id", { snoozedUntil: 99_000 })
+    onRecord.mockClear()
+    deps.newId = () => "second"
+    const changed = new Error("account changed")
+    const write = deps.db.patchNotification
+    deps.db.patchNotification = async (id, patch) => {
+      await write(id, patch)
+      deps.db.assertCurrent = () => {
+        throw changed
+      }
+    }
+    await expect(notify(input, deps, host)).rejects.toBe(changed)
+    expect(onRecord).not.toHaveBeenCalled()
+  })
+
   it("persists the center record BEFORE external fan-out and survives a throwing permission bridge (F01)", async () => {
     let sawPersistedDuringToast = false
     const deps = baseDeps({
-      isOsPermitted: () => {
+      checkOsPermission: () => {
         throw new Error("permission bridge crashed")
       },
       osNotify: jest.fn(),
@@ -828,8 +895,57 @@ describe("the receipt of an emit", () => {
   })
   const sinks = { toast: () => {}, osNotify: () => {}, imDeliver }
 
+  it("T106 keeps every accepted channel when the deliveredVia write fails", async () => {
+    const enqueue = jest.fn(imDeliver)
+    const onRecord = jest.fn()
+    const deps = baseDeps({ ...sinks, imDeliver: enqueue, onRecord })
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    deps.db.patchNotification = jest.fn(async () => {
+      throw new Error("private metadata storage detail")
+    })
+    try {
+      const event = { ...input, operationKey: "one-run" }
+      const receipt = await notifyWithReceipt(event, deps, receiptHost)
+      expect(receipt.channels).toEqual({
+        center: { status: "delivered" },
+        toast: { status: "delivered" },
+        os: { status: "delivered" },
+        im: { status: "queued", jobId: "job-1" },
+      })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("deliveredVia"))
+      expect(onRecord.mock.calls[0][0].deliveredVia).toEqual(["center", "toast", "os", "im"])
+      expect((await notifyWithReceipt(event, deps, receiptHost)).channels.im).toEqual({
+        status: "skipped",
+        reason: "already-sent",
+      })
+      expect(enqueue).toHaveBeenCalledTimes(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("T005 does not publish a stale deliveredVia write to another account", async () => {
+    const onRecord = jest.fn()
+    const deps = baseDeps({ ...sinks, onRecord })
+    const changed = new Error("account changed")
+    deps.db.patchNotification = async () => {
+      deps.db.assertCurrent = () => {
+        throw changed
+      }
+      throw new Error("late diagnostic write")
+    }
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      await expect(notifyWithReceipt(input, deps, receiptHost)).rejects.toBe(changed)
+      expect(warn).not.toHaveBeenCalled()
+      expect(onRecord).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it("says a push that entered the outbound queue is queued, not delivered", async () => {
-    const deps = baseDeps({ ...sinks, isOsPermitted: () => false })
+    const deps = baseDeps({ ...sinks, checkOsPermission: () => "denied" })
     const { channels } = await notifyWithReceipt(input, deps, receiptHost)
     expect(channels).toEqual({
       center: { status: "delivered" },

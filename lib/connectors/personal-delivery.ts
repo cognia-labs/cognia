@@ -83,8 +83,10 @@ export async function sendPersonalDeliveryNotice(
   adapter: PlatformAdapter | undefined,
   conversationKey: string,
   original: OutboundRequest,
-  sentPrivately: boolean
+  sentPrivately: boolean,
+  signal?: AbortSignal
 ): Promise<void> {
+  signal?.throwIfAborted()
   if (!adapter) return
   const notice: OutboundRequest = {
     conversationRef: original.conversationRef,
@@ -96,6 +98,7 @@ export async function sendPersonalDeliveryNotice(
         : `${original.metadata.idempotencyKey}:personal-notice`,
     },
   }
+  signal?.throwIfAborted()
   const decision = await checkConnectorPersonalSink(
     explicitHostPersonalSinkContext("fixed-notice"),
     adapter.id,
@@ -105,13 +108,16 @@ export async function sendPersonalDeliveryNotice(
   )
   if (decision.outcome !== "allow") return
   const { enqueueGoverned } = await import("./delivery-gateway")
-  await enqueueGoverned({
-    adapterId: adapter.id,
-    conversationKey,
-    request: notice,
-    source: "manual",
-    personalContext: explicitHostPersonalSinkContext("fixed-notice"),
-  })
+  await enqueueGoverned(
+    {
+      adapterId: adapter.id,
+      conversationKey,
+      request: notice,
+      source: "manual",
+      personalContext: explicitHostPersonalSinkContext("fixed-notice"),
+    },
+    { signal }
+  )
 }
 
 /** A fresh request cannot retain reply/edit/thread routing to the original audience. */

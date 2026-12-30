@@ -1,4 +1,14 @@
 import { enrichOneBotInboundMedia, isHttpUrl, operatorHostAllowance } from "./inbound-media"
+import { computeCacheKey, reconcileOrphanedAttachments } from "@/lib/connectors/attachment-fetcher"
+import { setConnectorCommandInvoker } from "@/lib/connectors/tauri/commands"
+import {
+  activateAccountDatabase,
+  activeDatabaseName,
+  clearAccountDatabaseSelection,
+  getDb,
+} from "@/lib/db/schema"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import type { OneBotTransport } from "./transport"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
@@ -35,6 +45,131 @@ function deps(bytes: string | null = "QUJD") {
     _read: readAttachment,
   }
 }
+
+describe("OneBot attachment ownership", () => {
+  const restoreDb = setupDbTestFixture({ seeded: false })
+  beforeEach(async () => {
+    await restoreDb()
+  })
+  afterEach(clearAccountDatabaseSelection)
+
+  it("recovers an unindexed cache hit without downloading or orphaning it", async () => {
+    const e = event([image()])
+    const ref = "onebot:gchat.qpic.cn/gchatpic_new/1/2/0"
+    const key = await computeCacheKey(e.adapterId, ref)
+    const commands: string[] = []
+    const previous = setConnectorCommandInvoker(
+      jest.fn().mockImplementation(async (cmd) => {
+        commands.push(cmd)
+        if (cmd === "connectors_attachment_read") return "QUJD"
+        if (cmd === "connectors_attachment_list")
+          return [
+            {
+              cacheScope: activeDatabaseName(),
+              cacheKey: key,
+              sizeBytes: 3,
+              createdAt: 9,
+              lastAccessedAt: 10,
+              diskBytes: 190,
+            },
+          ]
+        throw new Error(cmd)
+      })
+    )
+    try {
+      await enrichOneBotInboundMedia(e)
+      expect(e.segments[0]).toMatchObject({ dataBase64: "QUJD" })
+      expect(await getDb().connectorAttachments.get("ob-1:" + ref)).toMatchObject({
+        cacheKey: key,
+        sizeBytes: 3,
+        fetchedAt: 9,
+      })
+      expect((await reconcileOrphanedAttachments()).deleted).toEqual([])
+      expect(commands).toEqual([
+        "connectors_attachment_read",
+        "connectors_attachment_list",
+        "connectors_attachment_list",
+      ])
+    } finally {
+      setConnectorCommandInvoker(previous)
+    }
+  })
+
+  it.each(["actions", "data", "fallback", "url", "failure"] as const)(
+    "stops before publishing or caching media if the owner changes at %s",
+    async (phase) => {
+      const e = event([image("fid"), image()])
+      const d = deps()
+      const send = jest.fn<
+        ReturnType<OneBotTransport["send"]>,
+        Parameters<OneBotTransport["send"]>
+      >(async ({ params: { type }, echo }) => {
+        if (phase === "url" && type === "data")
+          return { status: "failed", retcode: 10004, data: null, echo }
+        activateAccountDatabase("next-account")
+        if (phase === "failure") throw new Error("disconnected")
+        if (phase === "fallback") return { status: "failed", retcode: 10004, data: null, echo }
+        return {
+          status: "ok",
+          retcode: 0,
+          data: phase === "data" ? { data: "QQ==" } : { url: CDN },
+          echo,
+        }
+      })
+      await enrichOneBotInboundMedia(e, {
+        ...d,
+        transport: { send },
+        supportedActions: async () => {
+          if (phase === "actions") activateAccountDatabase("next-account")
+          return new Set(["get_file"])
+        },
+      })
+      expect(send).toHaveBeenCalledTimes(phase === "actions" ? 0 : phase === "url" ? 2 : 1)
+      expect(e.segments).toEqual([image("fid"), image()])
+      expect(d._fetch).not.toHaveBeenCalled()
+      expect(d._read).not.toHaveBeenCalled()
+    }
+  )
+
+  it("drops inline media if the database is reactivated during verification", async () => {
+    const e = event([{ type: "voice", url: "fid" }])
+    const send = jest.fn().mockResolvedValue({
+      status: "ok",
+      retcode: 0,
+      data: { data: "QQ==", sha256: "00".repeat(32) },
+    })
+    const digest = jest.spyOn(crypto.subtle, "digest").mockImplementationOnce(async () => {
+      activateAccountDatabase("next-account")
+      clearAccountDatabaseSelection()
+      return new ArrayBuffer(32)
+    })
+    try {
+      await enrichOneBotInboundMedia(e, { ...deps(), transport: { send } })
+      expect(digest).toHaveBeenCalledTimes(1)
+      expect(e.segments).toEqual([{ type: "voice", url: "fid" }])
+    } finally {
+      digest.mockRestore()
+    }
+  })
+
+  it("does not publish inline bytes after a scope change during extraction", async () => {
+    const e = event([
+      { type: "file", name: "note.txt", url: "fid", mimeType: "text/plain", sizeBytes: 1 },
+    ])
+    await enrichOneBotInboundMedia(e, {
+      ...deps(),
+      transport: {
+        send: jest.fn().mockResolvedValue({ status: "ok", retcode: 0, data: { data: "QQ==" } }),
+      },
+      extractDocText: async () => {
+        activateAccountDatabase("next-account")
+        return "old text"
+      },
+    })
+    expect(e.segments[0]).not.toHaveProperty("dataBase64")
+    expect(e.segments[0]).not.toHaveProperty("ocrText")
+  })
+})
 
 describe("isHttpUrl", () => {
   it("accepts absolute http and https", () => {

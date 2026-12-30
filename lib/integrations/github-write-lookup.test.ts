@@ -18,6 +18,12 @@ it.each([
 })
 
 it("trusts the Issue Loop's checkpoints and no other write", () => {
+  expect(
+    looksUpEarlierWrite(
+      { ...job("addIncidentNote", {}, "pagerduty"), integrationId: "pagerduty" },
+      NOW
+    )
+  ).toBe(false)
   expect(looksUpEarlierWrite(job("runIssueLoop"), NOW)).toBe(true)
   for (const actionId of ["closeIssue", "labelIssue", "updateIssue", "mergePr", "createRelease"])
     expect(looksUpEarlierWrite(job(actionId, { marker: "x" }), NOW)).toBe(false)

@@ -62,6 +62,14 @@ export function schedulerTriggerFor(trigger: PluginBotTriggerDef): TaskTrigger |
   }
 }
 
+export function hasScheduledBotTrigger(
+  definition: { triggers: readonly PluginBotTriggerDef[] } | undefined,
+  triggerId: string
+): boolean {
+  const trigger = definition?.triggers.find((candidate) => candidate.id === triggerId)
+  return !!trigger && schedulerTriggerFor(trigger) !== null
+}
+
 /** Do two triggers describe the same firing schedule? */
 function sameTrigger(a: TaskTrigger, b: TaskTrigger): boolean {
   if (a.type !== b.type) return false

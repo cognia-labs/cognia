@@ -12,7 +12,7 @@ import type {
   OutboundRequest,
   PlatformAdapter,
 } from "@cognia/plugin-contract/types/connectors/index"
-import { ConnectorDeliveryGateway } from "./delivery-gateway"
+import { ConnectorDeliveryGateway, getConnectorDeliveryGateway } from "./delivery-gateway"
 import { outboundReceipt } from "@/lib/policy/action-review/outbound-receipt"
 import {
   checkConnectorPersonalSink,
@@ -238,7 +238,7 @@ it("withholds two people's content and does not treat operator approval as discl
   ).toMatchObject({ outcome: "withhold" })
 })
 
-it("refuses a foreign person's private content at the Host draft boundary", async () => {
+async function enqueueForeignDraft(signal?: AbortSignal) {
   const a = adapter()
   const context = await marked()
   await getDb().executionRuns.update(context.executionRunId, {
@@ -268,16 +268,40 @@ it("refuses a foreign person's private content at the Host draft boundary", asyn
         ? { action: "send", provenance: { mode: "enforce", plan: "exempt" } }
         : { action: "draft", draftSessionId: "host", receipt },
   })
-  await expect(
-    gateway.enqueueAuthorized({
+  return gateway.enqueueAuthorized(
+    {
       adapterId: "bot",
       conversationKey: key,
       request: request(),
       source: "ai-run",
-      authorization: { kind: "unattended", ownerRef: "test" },
+      authorization: { kind: "unattended", ownerRef: "notification:task-result" },
       personalContext: context,
-    })
-  ).rejects.toMatchObject({ reason: "personal" })
+    },
+    { signal }
+  )
+}
+
+it("T005 cancels the fixed notice if the original notification is aborted during draft refusal", async () => {
+  const moved = new AbortController()
+  const gateway = getConnectorDeliveryGateway()
+  const enqueue = gateway.enqueue.bind(gateway)
+  const notice = jest.spyOn(gateway, "enqueue").mockImplementationOnce((input, options) => {
+    moved.abort()
+    return enqueue(input, options)
+  })
+  try {
+    const result = await enqueueForeignDraft(moved.signal).catch((error) => error)
+    expect(notice).toHaveBeenCalledTimes(1)
+    expect(await getDb().connectorDrafts.count()).toBe(0)
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect(result).toBe(moved.signal.reason)
+  } finally {
+    notice.mockRestore()
+  }
+})
+
+it("refuses a foreign person's private content at the Host draft boundary", async () => {
+  await expect(enqueueForeignDraft()).rejects.toMatchObject({ reason: "personal" })
   expect(await getDb().connectorDrafts.count()).toBe(0)
   const queued = await getDb().outboundQueue.toArray()
   expect(queued).toHaveLength(1)

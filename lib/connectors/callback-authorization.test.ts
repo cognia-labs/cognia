@@ -20,6 +20,7 @@ import {
   resolveLarkCallbackConversation,
   normalizeRequestedAction,
   notifyCallbackDenied,
+  notifyRunControlRejected,
   isHostRunControlCard,
 } from "./callback-authorization"
 
@@ -466,6 +467,60 @@ describe("authorizeConnectorCallback", () => {
     }
   })
 
+  it.each(["enforce", "audit", "off"])(
+    "T130 consumes opposite choices on a scheduler skill card atomically in %s mode",
+    async (mode) => {
+      const adapter = adapterRow({ larkStrictCallbackAuthorization: mode })
+      const choices = (["approve", "cancel"] as const).map((action) =>
+        binding({
+          id: `lk-1:${action}`,
+          actionId: action,
+          kind: "skill_invoke",
+          payload: { skillId: "schedule.update" },
+          actorScope: { mode: "initiator", allowedUserIds: ["ou_alice"] },
+          allowedActions: [action],
+        })
+      )
+      await getDb().connectorCallbackBindings.bulkPut(choices)
+      const decisions = await Promise.all(
+        choices.map((row) =>
+          authorize({
+            event: callbackEvent({ value: row.actionId, payload: { action: row.actionId } }),
+            adapterRow: adapter,
+            binding: row,
+            kindClass: "skill_invoke",
+          })
+        )
+      )
+      const attempts = decisions.map((decision) => {
+        if (!decision.allowed || !decision.consume) throw new Error("Expected a one-time choice")
+        return decision.consume()
+      })
+      const outcomes = await Promise.allSettled(attempts)
+      expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1)
+      expect(outcomes.filter((outcome) => outcome.status === "rejected")).toHaveLength(1)
+      const saved = await getDb().connectorCallbackBindings.toArray()
+      expect(saved.map((row) => row.consumedAt)).toEqual([T0 + 1, T0 + 1])
+    }
+  )
+
+  it.each(["audit", "off"])(
+    "T130 keeps %s mode for unrelated skills even when the event names a scheduler skill",
+    async (mode) => {
+      const result = await authorize({
+        adapterRow: adapterRow({ larkStrictCallbackAuthorization: mode }),
+        event: callbackEvent({ payload: { skillId: "schedule.run_now" } }),
+        binding: binding({
+          kind: "skill_invoke",
+          payload: { skillId: "calendar.create" },
+          actorScope: { mode: "anyone" },
+        }),
+        kindClass: "skill_invoke",
+      })
+      expect(result).toEqual({ allowed: true, mode })
+    }
+  )
+
   it("atomically compare-and-consumes concurrent approval clicks", async () => {
     const row = binding({
       actorScope: { mode: "initiator", allowedUserIds: ["ou_alice"] },
@@ -688,6 +743,37 @@ it("recovers a topic only for the exact persisted run-card receipt", async () =>
     )
   ).toBeUndefined()
 })
+it("T130 keeps an unconfirmed manual run notice fixed, bilingual and scoped to the original topic", async () => {
+  const enqueue = jest.fn(async () => undefined as never)
+  const key = "lark:lk-1:oc-chat:om-root"
+  const event = callbackEvent({
+    conversationKey: key,
+    originatingMessageId: "om-card",
+    payload: { error: "private history", taskName: "private task" },
+  })
+  await notifyRunControlRejected(event, key, "schedule_run_unconfirmed", { enqueue })
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  expect(enqueue).toHaveBeenCalledWith(
+    expect.objectContaining({
+      conversationKey: key,
+      authorization: { kind: "system-notice", inboundConversationKey: key },
+      request: expect.objectContaining({
+        conversationRef: expect.objectContaining({
+          threadId: "om-root",
+          threadRootMessageId: "om-card",
+        }),
+        segments: [
+          {
+            type: "text",
+            text: "Could not confirm the outcome of this manual run. Check the task history before requesting another run.\n无法确认本次手动执行的结果。请先查看任务历史，再决定是否重新发起。",
+          },
+        ],
+        metadata: { idempotencyKey: "cb-run-rejected:act_1" },
+      }),
+    })
+  )
+})
+
 it("anchors a topic denial to the originating message", async () => {
   const enqueue = jest.fn<
     ReturnType<typeof import("@/lib/connectors/delivery-gateway").enqueueGoverned>,

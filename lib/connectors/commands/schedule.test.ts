@@ -9,6 +9,10 @@ import {
 } from "./schedule"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { ScheduledTask } from "@/types/scheduler"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+
+const restoreDb = setupDbTestFixture({ seeded: false })
 
 function task(
   id: string,
@@ -103,6 +107,23 @@ describe("parseScheduleAction", () => {
 })
 
 describe("IM schedule policy", () => {
+  it.each(["schedule", "tasks"] as const)(
+    "pins %s rendering to the command's database",
+    async (name) => {
+      const render = jest.fn().mockResolvedValue({ type: "text", text: "preview" })
+      await handleScheduleCommand({
+        name,
+        arg: name === "tasks" ? "" : "5m digest",
+        event: event(),
+        scheduler: scheduler([task("visible")]),
+        reply: jest.fn(),
+        renderTasks: render,
+        renderScheduleCreated: render,
+      })
+      expect(render.mock.calls[0].at(-1)).toEqual({ assertCurrent: expect.any(Function) })
+    }
+  )
+
   it("lists only tasks from the current conversation", () => {
     expect(
       listVisibleScheduleTasks(
@@ -175,16 +196,101 @@ describe("IM schedule policy", () => {
     )
   })
 
-  it("removes only a visible task selected by list number", async () => {
+  it.each(["1", "first", "other"])(
+    "refuses stale list positions, prefixes and foreign IDs (%s)",
+    async (selector) => {
+      const first = task("first-full")
+      const current = [first, task("other", "telegram:bot:other")]
+      const runtime = scheduler(current)
+      const reply = jest.fn().mockResolvedValue(undefined)
+      await handleScheduleCommand({
+        name: "tasks",
+        arg: "",
+        event: event(),
+        reply,
+        scheduler: runtime,
+      })
+      expect(JSON.stringify(reply.mock.calls[0][0])).toContain("/schedule off first-full")
+      current.push({ ...task("second"), createdAt: new Date(first.createdAt.getTime() + 1) })
+      await handleScheduleCommand({
+        name: "schedule",
+        arg: `off ${selector}`,
+        event: event(),
+        reply,
+        scheduler: runtime,
+      })
+      expect(runtime.deleteTask).not.toHaveBeenCalled()
+      expect(reply).toHaveBeenLastCalledWith(
+        expect.stringContaining("/tasks"),
+        "denied",
+        expect.anything()
+      )
+    }
+  )
+
+  it("does not report a deletion if the task changed since the lookup", async () => {
+    const runtime = scheduler([task("visible")])
+    runtime.deleteTask.mockResolvedValue(false)
+    const reply = jest.fn().mockResolvedValue(undefined)
+    await handleScheduleCommand({
+      name: "schedule",
+      arg: "off visible",
+      event: event(),
+      reply,
+      scheduler: runtime,
+    })
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringContaining("/tasks"),
+      "denied",
+      expect.anything()
+    )
+  })
+
+  it("T121 refuses an intervening replacement with the identical ID and timestamp", async () => {
+    await restoreDb()
+    const { createTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const engine = createTaskScheduler()
+    const before = { ...task("visible"), definitionRevision: "before", status: "paused" as const }
+    await schedulerDb.createTask(before)
+    const runtime = scheduler([before])
+    runtime.deleteTask.mockImplementation(async (id, options) => {
+      await schedulerDb.deleteTask(id)
+      await schedulerDb.createTask({ ...before, name: "replacement", definitionRevision: "new" })
+      return engine.deleteTask(id, options)
+    })
+    const reply = jest.fn().mockResolvedValue(undefined)
+    try {
+      await handleScheduleCommand({
+        name: "schedule",
+        arg: "off visible",
+        event: event(),
+        reply,
+        scheduler: runtime,
+      })
+      expect(reply).toHaveBeenCalledWith(expect.stringContaining("/tasks"), "denied", {
+        reason: "schedule_changed",
+        taskId: "visible",
+      })
+      expect((await schedulerDb.getTask(before.id))?.name).toBe("replacement")
+    } finally {
+      engine.stop()
+    }
+  })
+
+  it("removes only a visible task selected by full ID", async () => {
     const runtime = scheduler([task("visible"), task("other", "telegram:bot:other")])
     await handleScheduleCommand({
       name: "schedule",
-      arg: "off 1",
+      arg: "off visible",
       event: event(),
       reply: jest.fn().mockResolvedValue(undefined),
       scheduler: runtime,
     })
-    expect(runtime.deleteTask).toHaveBeenCalledWith("visible")
+    expect(runtime.deleteTask).toHaveBeenCalledWith("visible", {
+      expectedCreatedAt: task("visible").createdAt.toISOString(),
+      expectedUpdatedAt: task("visible").updatedAt.toISOString(),
+      expectedDefinitionRevision: null,
+    })
   })
 
   it("renders /tasks as a portable A2UI card", async () => {

@@ -238,7 +238,9 @@ jest.mock("@/lib/connectors/lifecycle", () => ({
 // refresh block. Returning a stub `getDb` with a no-op `update` keeps the
 // installer's startup loop from hitting IndexedDB. ────────────────────────────
 const mockAdapterInstancesUpdate = jest.fn().mockResolvedValue(undefined)
+const mockCurrentActivation = jest.fn(() => true)
 jest.mock("@/lib/db/schema", () => ({
+  captureDatabaseScope: () => ({ isActive: mockCurrentActivation }),
   getDb: () => ({
     name: "connector-bootstrap-test",
     adapterInstances: { update: (...args: unknown[]) => mockAdapterInstancesUpdate(...args) },
@@ -1254,7 +1256,12 @@ describe("installConnectorRuntime", () => {
     await waitFor(() => {
       expect(mockInstallHousekeepingSchedule).toHaveBeenCalledTimes(1)
     })
-    dispose()
+    const [isCurrent] = mockInstallHousekeepingSchedule.mock.calls[0]
+    expect(isCurrent()).toBe(true)
+    mockCurrentActivation.mockReturnValueOnce(false)
+    expect(isCurrent()).toBe(false)
+    await dispose()
+    expect(isCurrent()).toBe(false)
   })
 
   it("registers each successfully-started adapter in the lifecycle registry", async () => {

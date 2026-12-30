@@ -18,6 +18,7 @@ import { bytesToHex } from "@noble/hashes/utils.js"
 import { decodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { SendContent } from "@cognia/agent-config-types"
 
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { putSessionAsset } from "@/lib/db/session-assets"
 import {
   prependRunFileInputsToPrompt,
@@ -72,6 +73,7 @@ export async function persistInboundFileOriginals(
   const refs = listInboundOriginalRefs(event)
   if (refs.length === 0) return { items: [], failures: [] }
 
+  const scope = captureDatabaseScope()
   const readAttachment = deps.readAttachment ?? connectorsAttachmentRead
   const putAsset = deps.putAsset ?? putSessionAsset
   const maxBytes = deps.maxBytes ?? RUN_FILE_INPUT_MAX_BYTES
@@ -91,6 +93,7 @@ export async function persistInboundFileOriginals(
     }
     try {
       const b64 = await readAttachment(ref.adapterId, ref.remoteRef, maxBytes)
+      scope.assertActive()
       if (!b64) {
         failures.push({
           name: ref.name,
@@ -123,6 +126,7 @@ export async function persistInboundFileOriginals(
         filename: ref.name,
         mediaType: ref.mimeType || "application/octet-stream",
       })
+      scope.assertActive()
       items.push({
         assetId: stored.assetId,
         sessionId,
@@ -139,6 +143,7 @@ export async function persistInboundFileOriginals(
         },
       })
     } catch (error) {
+      scope.assertActive()
       failures.push({
         name: ref.name,
         remoteRef: ref.remoteRef,

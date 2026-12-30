@@ -10,11 +10,21 @@ import {
 } from "./command-cards"
 import type { ScheduledTask } from "@/types/scheduler"
 import * as R from "@/lib/connectors/commands/render"
+import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
+import messages from "@/i18n/messages/zh-CN/scheduler.json"
 
 type Card = {
   header: Record<string, unknown> & { title: { content: string } }
   body: { elements: Array<Record<string, unknown>> }
 }
+
+jest.mock("@/stores/settings", () => ({
+  useSettingsStore: { getState: () => ({ settings: { language: "zh-CN" } }) },
+}))
+let t: RuntimeTranslator
+beforeAll(async () => {
+  t = await getRuntimeTranslator("scheduler")
+})
 
 const payload = (segment: ReturnType<typeof buildLarkCommandReply>): Card =>
   (segment as unknown as { card: { payload: Card } }).card.payload
@@ -242,19 +252,81 @@ describe("buildLarkTasksCard & buildLarkScheduleCreatedCard", () => {
     ...over,
   })
 
+  it("T121 keeps the reviewed task revision and conversation off the wire and separates redraws", () => {
+    const task = sampleTask({ definitionRevision: "private-version" })
+    const key = "lark:adapter:private-room"
+    const render = () => [
+      buildLarkTasksCard([task], 8, { conversationKey: key, t }),
+      buildLarkScheduleCreatedCard(task, 1, 8, { conversationKey: key, t }),
+    ]
+    const cards = render()
+    const controls = [...cards, ...render()].flatMap(extractScheduleTaskCallbacks)
+    expect(controls.length).toBeGreaterThan(0)
+    expect(new Set(controls.map((button) => button.actionId)).size).toBe(controls.length)
+    expect(JSON.stringify(cards)).not.toContain("private-version")
+    expect(JSON.stringify(cards)).not.toContain(key)
+    expect(JSON.stringify(controls)).not.toContain(task.id)
+  })
+
   it("renders a guided empty card when no scheduled tasks exist", () => {
-    const card = payload(buildLarkTasksCard([], 8))
+    const card = payload(buildLarkTasksCard([], 8, { t }))
     expect(card.header).toMatchObject({ title: { content: "定时任务" }, template: "wathet" })
     const text = JSON.stringify(card.body)
     expect(text).toContain("/schedule 30m")
     expect(text).not.toContain("cognia://")
   })
 
+  it("T130 shows the deadline as an unambiguous UTC instant in a localized Lark card", () => {
+    const task = sampleTask({
+      status: "expired",
+      endAt: new Date("2021-11-07T05:30:00.123Z"),
+      nextRunAt: undefined,
+    })
+    const card = buildLarkTasksCard([task], 8, { t })
+    expect(JSON.stringify(card)).toContain("截止时间为 2021-11-07 05:30:00.123 UTC。")
+  })
+
+  it("T130 confirms the actual limit and consequence on an expired recurring task", () => {
+    const task = sampleTask({
+      status: "expired",
+      config: { ...sampleTask().config, maxRuns: 7 },
+      nextRunAt: undefined,
+      consecutiveFailures: 0,
+    })
+    const card = buildLarkTasksCard([task], 8, { t })
+    const confirmations: unknown[] = []
+    const contents = JSON.stringify(card, (_, element) => {
+      if (element?.tag === "button" && element.behaviors[0]?.value?.taskAction === "run_now")
+        confirmations.push(element.confirm)
+      return element
+    })
+    expect(contents).not.toContain("一次性")
+    expect(contents).toContain(messages.statuses.expired)
+    expect(confirmations).toMatchObject([
+      {
+        title: { content: expect.stringContaining("每日汇总") },
+        text: {
+          content: [
+            t("manualException.target", { id: task.id }),
+            messages.manualException.limit,
+            messages.manualException.effect,
+          ].join(" "),
+        },
+      },
+    ])
+    const run = extractScheduleTaskCallbacks(card).find(
+      (control) => control.taskAction === "run_now"
+    )!
+    expect(run.payload).not.toHaveProperty("manualException")
+  })
+
   it("renders 1-4 tasks with local_datetime, cadence, health dots, and failure callout", () => {
-    const card = payload(buildLarkTasksCard([sampleTask()], 8))
+    const card = payload(buildLarkTasksCard([sampleTask()], 8, { t }))
     expect(card.header).toMatchObject({ template: "orange" })
     const text = JSON.stringify(card.body)
     expect(text).toContain("每天 09:30")
+    expect(text).toContain("tsk_84a19f00")
+    expect(text).not.toContain("序号或")
     expect(text).toContain("local_datetime millisecond=")
     expect(text).toContain("连败 2 次")
     expect(text).toContain("ETIMEDOUT connecting to metrics")
@@ -272,17 +344,21 @@ describe("buildLarkTasksCard & buildLarkScheduleCreatedCard", () => {
         trigger: { type: "interval", intervalMs: 1_800_000 },
       })
     )
-    const card = payload(buildLarkTasksCard(many, 8))
+    const card = payload(buildLarkTasksCard(many, 8, { t }))
     const table = card.body.elements.find((el) => el.tag === "table")
     expect(table).toBeDefined()
     expect(JSON.stringify(table)).toContain('"data_type":"options"')
     expect(JSON.stringify(table)).toContain('"data_type":"date"')
+    expect(JSON.stringify(table)).toContain("tsk_4")
     expect(JSON.stringify(table)).toContain("每 30 分钟")
   })
 
   it("renders a green confirmation card with local_datetime and interactive run/list/undo controls when a task is created", () => {
     const card = payload(
-      buildLarkScheduleCreatedCard(sampleTask({ consecutiveFailures: 0 }), 2, 8, "lark:adp:oc_1")
+      buildLarkScheduleCreatedCard(sampleTask({ consecutiveFailures: 0 }), 2, 8, {
+        conversationKey: "lark:adp:oc_1",
+        t,
+      })
     )
     expect(card.header).toMatchObject({ title: { content: "已创建定时任务" }, template: "green" })
     const text = JSON.stringify(card.body)
@@ -292,11 +368,35 @@ describe("buildLarkTasksCard & buildLarkScheduleCreatedCard", () => {
     expect(text).toContain("立即试跑一次")
     expect(text).toContain("查看全部任务")
     expect(text).toContain("撤销删除")
+    expect(text).toContain("`tsk_84a19f00`")
     expect(text).toContain('"source":"schedule_created"')
   })
 })
 
 describe("buildLarkTasksCard interactive controls", () => {
+  it("keeps a way back to all tasks after the last filtered match is deleted", () => {
+    const remaining = {
+      id: "still-here",
+      name: "digest",
+      status: "active",
+      trigger: { type: "interval", intervalMs: 1800000 },
+      payload: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }
+    const card = buildLarkTasksCard([remaining as never], 8, {
+      t,
+      filter: "paused",
+      conversationKey: "lark:adp:oc_1",
+      step: 3,
+    })
+    expect(extractScheduleTaskCallbacks(card)).toContainEqual(
+      expect.objectContaining({
+        taskAction: "filter",
+        payload: expect.objectContaining({ filter: "all" }),
+      })
+    )
+  })
   it("renders status filter tabs and per-row run/pause/confirm-delete callbacks", () => {
     const baseTask = (id: string, name: string, status: "active" | "paused", fails = 0) => ({
       id,
@@ -319,7 +419,7 @@ describe("buildLarkTasksCard interactive controls", () => {
         baseTask("task-2", "IM: 网关巡检", "active", 2) as never,
       ],
       8,
-      { filter: "error", conversationKey: "lark:adp:oc_1", step: 2 }
+      { filter: "error", conversationKey: "lark:adp:oc_1", step: 2, t }
     )
     const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
     expect(json).toContain('"action":"schedule_task"')
@@ -361,6 +461,7 @@ describe("buildLarkTasksCard interactive controls", () => {
       updatedAt: new Date(1765157400000),
     }
     const seg = buildLarkTasksCard([autoPausedTask as never, expiredTask as never], 10, {
+      t,
       conversationKey: "lark:adp:oc_1",
     })
     const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
@@ -392,7 +493,7 @@ describe("buildLarkTasksCard interactive controls", () => {
       createdAt: new Date(1765157400000),
       updatedAt: new Date(1765157400000),
     }
-    const seg = buildLarkTasksCard([task as never], 8, { conversationKey: "lark:adp:oc_1" })
+    const seg = buildLarkTasksCard([task as never], 8, { conversationKey: "lark:adp:oc_1", t })
     const json = JSON.stringify((seg as { card: { payload: unknown } }).card.payload)
     expect(json).not.toContain("alice@secret-corp.example")
     expect(json).not.toContain("sk-ant-secretkey1234567890abcdef")

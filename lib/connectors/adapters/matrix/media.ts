@@ -12,10 +12,8 @@
  */
 
 import { fetchAttachment } from "@/lib/connectors/attachment-fetcher"
-import {
-  connectorsAttachmentRead,
-  connectorsMatrixEncryptedMediaFetch,
-} from "@/lib/connectors/tauri/commands"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { connectorsAttachmentRead } from "@/lib/connectors/tauri/commands"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
@@ -29,30 +27,24 @@ export async function resolveInboundMatrixMedia(
   event: NormalizedInboundEvent,
   options: ResolveInboundMatrixMediaOptions
 ): Promise<void> {
+  const scope = captureDatabaseScope()
+  const headers = { Authorization: `Bearer ${options.accessToken}` }
   for (const seg of event.segments) {
+    if (!scope.isActive()) return
     if (!isMatrixMediaSegment(seg)) continue
     try {
       const rawUrl = seg.rawUrl
-      const headers = { Authorization: `Bearer ${options.accessToken}` }
-      if (seg.matrixEncryptedFile) {
-        await connectorsMatrixEncryptedMediaFetch({
-          adapterId: event.adapterId,
-          remoteRef: rawUrl,
-          sourceUrl: seg.url,
-          headers,
-          file: seg.matrixEncryptedFile,
-        })
-      } else {
-        await fetchAttachment({
-          adapterId: event.adapterId,
-          remoteRef: rawUrl,
-          sourceUrl: seg.url,
-          mimeType: mediaMimeType(seg),
-          headers,
-        })
-      }
+      await fetchAttachment({
+        adapterId: event.adapterId,
+        remoteRef: rawUrl,
+        sourceUrl: seg.url,
+        mimeType: seg.mimeType,
+        headers,
+        file: seg.matrixEncryptedFile,
+      })
+      if (!scope.isActive()) return
       if (seg.type === "video" && seg.thumbnailUrl && seg.matrixEncryptedThumbnailFile?.url) {
-        await connectorsMatrixEncryptedMediaFetch({
+        await fetchAttachment({
           adapterId: event.adapterId,
           remoteRef: seg.matrixEncryptedThumbnailFile.url,
           sourceUrl: seg.thumbnailUrl,
@@ -61,7 +53,12 @@ export async function resolveInboundMatrixMedia(
         })
       }
       if (seg.type === "image") {
-        await inlineSmallImage(seg, event.adapterId, rawUrl)
+        const base64 = await connectorsAttachmentRead(
+          event.adapterId,
+          rawUrl,
+          INLINE_IMAGE_LIMIT_BYTES
+        )
+        if (scope.isActive() && base64) seg.dataBase64 = base64
       }
     } catch {
       // Best-effort: media fetch failure must not block message delivery.
@@ -80,20 +77,4 @@ function isMatrixMediaSegment(seg: MessageSegment): seg is Extract<
     typeof seg.rawUrl === "string" &&
     seg.rawUrl.startsWith("mxc://")
   )
-}
-
-function mediaMimeType(seg: MessageSegment): string | undefined {
-  if (seg.type === "image" || seg.type === "video" || seg.type === "voice" || seg.type === "file") {
-    return seg.mimeType
-  }
-  return undefined
-}
-
-async function inlineSmallImage(
-  seg: Extract<MessageSegment, { type: "image" }>,
-  adapterId: string,
-  remoteRef: string
-): Promise<void> {
-  const base64 = await connectorsAttachmentRead(adapterId, remoteRef, INLINE_IMAGE_LIMIT_BYTES)
-  if (base64) seg.dataBase64 = base64
 }

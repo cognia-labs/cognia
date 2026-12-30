@@ -1,16 +1,18 @@
 import {
   enrichInboundMedia,
+  fetchInboundAttachment,
   onceAsync,
   isPublicHttpUrl,
   sniffImageMediaType,
   type InboundMediaDeps,
 } from "@/lib/connectors/adapters/_shared/inbound-media"
 import {
-  connectorsAttachmentFetch,
-  connectorsAttachmentRead,
+  type connectorsAttachmentRead,
   connectorsHttpRequest,
   hasConnectorCommandInvoker,
 } from "@/lib/connectors/tauri/commands"
+import { readIndexedAttachment } from "@/lib/connectors/attachment-fetcher"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
@@ -30,7 +32,8 @@ export async function enrichWechatInboundMedia(
   deps: WechatInboundMediaDeps
 ): Promise<void> {
   if (!(deps.enabled ?? (isTauri() || hasConnectorCommandInvoker()))) return
-  const read = deps.readAttachment ?? connectorsAttachmentRead
+  const scope = captureDatabaseScope()
+  const read = deps.readAttachment ?? readIndexedAttachment
   const boundedRead: typeof connectorsAttachmentRead = async (adapterId, ref, cap) => {
     const bytes = await read(adapterId, ref, cap)
     if (
@@ -70,9 +73,10 @@ export async function enrichWechatInboundMedia(
     }
   )
 
-  const fetchAttachment = deps.fetchAttachment ?? connectorsAttachmentFetch
+  const fetchAttachment = deps.fetchAttachment ?? fetchInboundAttachment
   const http = deps.httpRequest ?? connectorsHttpRequest
   for (const segment of event.segments) {
+    if (!scope.isActive()) return
     if (segment.type !== "voice" && segment.type !== "video") continue
     const id = mediaId(segment.rawUrl ?? segment.url)
     if (!id) continue
@@ -80,10 +84,13 @@ export async function enrichWechatInboundMedia(
     try {
       const cap = deps.maxInlineBytes ?? 10 * 1024 * 1024
       let bytes = await boundedRead(event.adapterId, ref, cap)
+      if (!scope.isActive()) return
       if (!bytes) {
         let url = await source(id)
+        if (!scope.isActive()) return
         if (segment.type === "video") {
           const response = await http({ url, method: "GET", timeoutMs: 15_000 })
+          if (!scope.isActive()) return
           const payload = JSON.parse(response.body) as { video_url?: string; errcode?: number }
           if (response.status >= 400 || payload.errcode || !payload.video_url) continue
           url = payload.video_url
@@ -92,8 +99,10 @@ export async function enrichWechatInboundMedia(
         // carry no credentials and must pass the shared public-URL guard.
         if (!isPublicHttpUrl(url)) continue
         const stored = await fetchAttachment(event.adapterId, ref, url)
+        if (!scope.isActive()) return
         if (stored && stored.sizeBytes > cap) continue
         bytes = await boundedRead(event.adapterId, ref, cap)
+        if (!scope.isActive()) return
       }
       if (!bytes) continue
       segment.rawUrl ??= segment.url

@@ -6,6 +6,7 @@
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { activateAccountDatabase, clearAccountDatabaseSelection } from "@/lib/db/schema"
 import { createCharacter } from "@/lib/db/characters"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { listMcpAuditLog } from "@/lib/db/mcp-audit-log"
@@ -14,8 +15,14 @@ import {
   type ExternalBridgeSettings,
 } from "@cognia/plugin-contract/types/external-bridge/index"
 import type { WorkflowMcpDeploymentDescriptor, WorkflowMcpHost } from "../handlers/workflow"
-import { buildMcpServer, startWorkflowToolRefresh, __TESTING__ } from "./server"
+import {
+  buildMcpServer,
+  startWorkflowToolRefresh,
+  __TESTING__,
+  type SettingsGetter,
+} from "./server"
 import { pluginToolInvoke } from "../handlers/orchestration"
+import { proxyToRenderer } from "../orchestration-proxy-client"
 import { workspaceTool } from "../handlers/workspace"
 import { retrievalTool } from "../handlers/retrieval"
 import { WORKSPACE_TOOL_NAMES } from "../workspace/tool-names"
@@ -33,6 +40,10 @@ jest.mock("../handlers/orchestration", () => {
   const actual = jest.requireActual("../handlers/orchestration")
   return { ...actual, pluginToolInvoke: jest.fn(actual.pluginToolInvoke) }
 })
+jest.mock("../orchestration-proxy-client", () => {
+  const actual = jest.requireActual("../orchestration-proxy-client")
+  return { ...actual, proxyToRenderer: jest.fn(actual.proxyToRenderer) }
+})
 
 function settings(overrides: Partial<ExternalBridgeSettings> = {}): ExternalBridgeSettings {
   return {
@@ -44,8 +55,11 @@ function settings(overrides: Partial<ExternalBridgeSettings> = {}): ExternalBrid
   }
 }
 
-async function makeWiredPair(currentSettings: ExternalBridgeSettings | undefined) {
-  const server = buildMcpServer({ settingsGetter: async () => currentSettings })
+async function makeWiredPair(currentSettings: ExternalBridgeSettings | undefined | SettingsGetter) {
+  const server = buildMcpServer({
+    settingsGetter:
+      typeof currentSettings === "function" ? currentSettings : async () => currentSettings,
+  })
   const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair()
   await server.connect(serverTransport)
   const client = new Client({ name: "test-client", version: "0.0.1" })
@@ -219,6 +233,47 @@ describe("buildMcpServer — per-client scope projection", () => {
 })
 
 describe("buildMcpServer — orchestration tools (Thread D)", () => {
+  it("T007 passes the MCP request signal to the renderer transport", async () => {
+    const { client } = await makeWiredPair(settings({ enabledScopes: ["agent:dispatch"] }))
+    const args = { sessionId: "s1", taskId: "t1" }
+    jest.mocked(proxyToRenderer).mockResolvedValueOnce({ ok: true })
+    try {
+      const result = await client.callTool({ name: "cancel_scheduled_task", arguments: args })
+      expect(result.structuredContent).toEqual({ ok: true })
+      expect(proxyToRenderer).toHaveBeenCalledWith(
+        "cancel_scheduled_task",
+        args,
+        expect.objectContaining({ aborted: false })
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  it.each([
+    ["schedule_task", { sessionId: "s1", prompt: "hi", intervalMs: 60_000 }],
+    ["list_scheduled_tasks", { sessionId: "s1" }],
+    ["cancel_scheduled_task", { sessionId: "s1", taskId: "t1" }],
+  ] as const)(
+    "T005 T006 T033 refuses %s if the account changed during MCP scope lookup",
+    async (name, args) => {
+      const { client } = await makeWiredPair(async () => {
+        activateAccountDatabase("mcp-settings-other")
+        clearAccountDatabaseSelection()
+        return settings({ enabledScopes: ["agent:dispatch"] })
+      })
+      try {
+        const result = await client.callTool({ name, arguments: args })
+        expect(result.isError).toBe(true)
+        expect(result.content).toEqual([
+          { type: "text", text: expect.stringMatching(/account changed/) },
+        ])
+      } finally {
+        await client.close()
+      }
+    }
+  )
+
   it.each([
     ["agent_dispatch", { subagentId: "x", prompt: "hi" }],
     [

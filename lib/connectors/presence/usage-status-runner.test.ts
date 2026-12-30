@@ -7,7 +7,9 @@ import "fake-indexeddb/auto"
 // under parallel-worker CPU contention (repo idiom for Dexie suites).
 jest.setTimeout(30_000)
 
-import { getDb } from "@/lib/db/schema"
+import Dexie from "dexie"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { getConnectorDeliveryGateway } from "@/lib/connectors/delivery-gateway"
 import { createAdapterInstance, getAdapterInstance } from "@/lib/db/adapter-instances"
 import { upsertSessionUsage } from "@/lib/db/session-usage"
 import { hasTaskExecutor } from "@/lib/scheduler/task-scheduler"
@@ -34,7 +36,7 @@ jest.mock("@/lib/connectors/bus", () => ({
 // the real `schedulerDb` (no dependency cycle with this module) so the
 // self-heal test observes the actual store deletion.
 type CapturedPresenceExecutor = (
-  task: Pick<ScheduledTask, "id" | "type" | "payload">,
+  task: ScheduledTask,
   execution: Pick<TaskExecution, "id" | "input">,
   signal: AbortSignal
 ) => unknown
@@ -51,21 +53,24 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
   getTaskScheduler: jest.fn(() => ({
     getTask: (id: string) =>
       jest.requireActual("@/lib/scheduler/scheduler-db").schedulerDb.getTask(id),
-    getAllTasks: () => jest.requireActual("@/lib/scheduler/scheduler-db").schedulerDb.getAllTasks(),
-    pauseTask: async (id: string) => {
-      const { schedulerDb } = jest.requireActual("@/lib/scheduler/scheduler-db")
-      const task = await schedulerDb.getTask(id)
-      await schedulerDb.updateTask({ ...task, status: "paused" })
-    },
+    getAllTasks: (type?: ScheduledTask["type"]) =>
+      jest.requireActual("@/lib/scheduler/task-scheduler").getTaskScheduler().getAllTasks(type),
+    pauseTask: (...args: unknown[]) =>
+      jest
+        .requireActual("@/lib/scheduler/task-scheduler")
+        .getTaskScheduler()
+        .pauseTask(...args),
     updateTask: async (id: string, patch: object) => {
       const { schedulerDb } = jest.requireActual("@/lib/scheduler/scheduler-db")
       const task = await schedulerDb.getTask(id)
       await schedulerDb.updateTask({ ...task, ...patch })
     },
-    deleteTask: (id: string) => {
+    deleteTask: (id: string, options: unknown) => {
       mockDeletedTaskIds.push(id)
-      const { schedulerDb } = jest.requireActual("@/lib/scheduler/scheduler-db")
-      return schedulerDb.deleteTask(id)
+      return jest
+        .requireActual("@/lib/scheduler/task-scheduler")
+        .getTaskScheduler()
+        .deleteTask(id, options)
     },
   })),
 }))
@@ -562,11 +567,7 @@ describe("installUsagePresenceHandlers", () => {
     } as never)
 
     const result = (await executor!(
-      {
-        id: "t-orphan",
-        type: PRESENCE_REFRESH_TASK_TYPE,
-        payload: { adapterId: "ad-gone" },
-      },
+      (await schedulerDb.getTask("t-orphan"))!,
       { id: "exec-1" },
       new AbortController().signal
     )) as { success: boolean; output?: Record<string, unknown> }
@@ -578,7 +579,7 @@ describe("installUsagePresenceHandlers", () => {
   })
 })
 
-describe("disabled adapter presence", () => {
+describe("scheduled adapter presence", () => {
   async function seedPresenceTask(
     status: "active" | "paused" = "active",
     tags: string[] = []
@@ -610,6 +611,195 @@ describe("disabled adapter presence", () => {
     window: "today",
   } as const
 
+  const both = {
+    ...enabledPresence,
+    mode: "both",
+    cardConversationKey: "lark:ad-1:oc_chat",
+  } as const
+
+  function runScheduled(task: ScheduledTask, controller: AbortController) {
+    installUsagePresenceHandlers()
+    const executor = mockCapturedExecutors.get(PRESENCE_REFRESH_TASK_TYPE)!
+    return executor(task, { id: "exec-interrupted" }, controller.signal)
+  }
+
+  function changeAccountEpoch() {
+    activateAccountDatabase("presence-away")
+    clearAccountDatabaseSelection()
+  }
+
+  async function expectStopped(pending: unknown, action: string) {
+    if (action === "cancel") {
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        error: "Presence refresh aborted",
+      })
+    } else {
+      await expect(pending).rejects.toMatchObject({ code: "database_scope_changed" })
+    }
+  }
+
+  it("stops before looking up a live adapter when the account changes during the read", async () => {
+    const row = await seedAdapter(both)
+    const read = jest.spyOn(getDb().adapterInstances, "get").mockResolvedValueOnce(row)
+    try {
+      const pending = runUsagePresenceRefresh({ adapterId: row.id, now: NOW })
+      changeAccountEpoch()
+      await expect(pending).rejects.toMatchObject({ code: "database_scope_changed" })
+      expect(mockGetAdapter).not.toHaveBeenCalled()
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it.each(["switch", "cancel"])("stops on %s during the billing read", async (action) => {
+    const row = await seedAdapter(both)
+    const task = await seedPresenceTask()
+    const setPresenceStatus = jest.fn()
+    mockGetAdapter.mockReturnValue(fakeAdapter({ setPresenceStatus }))
+    const controller = new AbortController()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const usage = getDb().sessionUsage
+    const rows = await usage.toArray()
+    const read = jest.spyOn(usage, "toArray").mockImplementationOnce(() => {
+      entered.resolve()
+      return Dexie.Promise.resolve(release.promise).then(() => rows)
+    })
+    try {
+      const pending = runScheduled(task, controller)
+      await entered.promise
+      if (action === "switch") changeAccountEpoch()
+      else controller.abort()
+      release.resolve()
+      await expectStopped(pending, action)
+      expect(setPresenceStatus).not.toHaveBeenCalled()
+      expect(await getDb().outboundQueue.count()).toBe(0)
+      expect((await getAdapterInstance(row.id))?.presenceState).toBeUndefined()
+    } finally {
+      release.resolve()
+      read.mockRestore()
+    }
+  })
+
+  it("stops after a cancelled badge failure without a card, state update or audit", async () => {
+    const row = await seedAdapter(both)
+    const task = await seedPresenceTask()
+    const controller = new AbortController()
+    const setPresenceStatus = jest.fn(async () => {
+      controller.abort()
+      throw new Error("interrupted badge")
+    })
+    mockGetAdapter.mockReturnValue(fakeAdapter({ setPresenceStatus }))
+    await getDb().connectorAudit.clear()
+    await expectStopped(runScheduled(task, controller), "cancel")
+    expect(setPresenceStatus).toHaveBeenCalledTimes(1)
+    expect(await getDb().outboundQueue.count()).toBe(0)
+    expect((await getAdapterInstance(row.id))?.presenceState).toBeUndefined()
+    expect(await getDb().connectorAudit.count()).toBe(0)
+  })
+
+  it.each(["delivery target", "previous job"])(
+    "stops on account switch during the %s lookup",
+    async (step) => {
+      const initialState = step === "previous job" ? { cardJobId: "job-1" } : undefined
+      const row = await seedAdapter({ ...both, mode: "card" }, initialState)
+      mockGetAdapter.mockReturnValue(fakeAdapter())
+      const db = getDb()
+      const target = await db.connectorConversationStates.get(both.cardConversationKey)
+      const delivery = jest.spyOn(getConnectorDeliveryGateway(), "enqueue")
+      const read =
+        step === "delivery target"
+          ? jest.spyOn(db.connectorConversationStates, "get").mockImplementationOnce(() => {
+              changeAccountEpoch()
+              return Dexie.Promise.resolve(target)
+            })
+          : jest.spyOn(db.outboundQueue, "get").mockImplementationOnce(() => {
+              changeAccountEpoch()
+              return Dexie.Promise.resolve(undefined)
+            })
+      try {
+        const pending = runUsagePresenceRefresh({ adapterId: row.id, now: NOW })
+        await expectStopped(pending, "switch")
+        expect(read).toHaveBeenCalledTimes(1)
+        expect(delivery).not.toHaveBeenCalled()
+        expect((await getAdapterInstance(row.id))?.presenceState).toEqual(initialState)
+      } finally {
+        read.mockRestore()
+        delivery.mockRestore()
+      }
+    }
+  )
+
+  it.each(["switch", "cancel", "switch after commit"])(
+    "stops on %s at the card queue",
+    async (action) => {
+      const row = await seedAdapter({ ...both, mode: "card" }, { cardMessageId: "om_1" })
+      const task = await seedPresenceTask()
+      const pinMessage = jest.fn()
+      mockGetAdapter.mockReturnValue(fakeAdapter({ pinMessage }))
+      const controller = new AbortController()
+      const gateway = getConnectorDeliveryGateway()
+      const enqueue = gateway.enqueue.bind(gateway)
+      const delivery = jest
+        .spyOn(gateway, "enqueue")
+        .mockImplementationOnce(async (input, options) => {
+          if (action === "switch") changeAccountEpoch()
+          if (action === "cancel") controller.abort()
+          const job = await enqueue(input, options)
+          if (action === "switch after commit") changeAccountEpoch()
+          return job
+        })
+      try {
+        await expectStopped(runScheduled(task, controller), action)
+        expect(delivery).toHaveBeenCalledTimes(1)
+        expect(await getDb().outboundQueue.count()).toBe(action === "switch after commit" ? 1 : 0)
+        expect(pinMessage).not.toHaveBeenCalled()
+        expect((await getAdapterInstance(row.id))?.presenceState).toEqual({ cardMessageId: "om_1" })
+      } finally {
+        delivery.mockRestore()
+      }
+    }
+  )
+
+  it.each(["missing", "disabled"])(
+    "leaves the %s adapter's schedule alone on cancel",
+    async (state) => {
+      const task = await seedPresenceTask()
+      const controller = new AbortController()
+      if (state === "disabled") {
+        const row = await seedAdapter(enabledPresence)
+        await getDb().adapterInstances.update(row.id, { enabled: false })
+      }
+      const pending = runScheduled(task, controller)
+      controller.abort()
+      await expectStopped(pending, "cancel")
+      expect(await schedulerDb.getTask(task.id)).toMatchObject({ status: "active" })
+    }
+  )
+
+  it("does not retire a task rebound before an orphaned execution returns", async () => {
+    const task = await seedPresenceTask()
+    await schedulerDb.mutateTask(task.id, () => ({ payload: { adapterId: "other" } }))
+    installUsagePresenceHandlers()
+    const executor = mockCapturedExecutors.get(PRESENCE_REFRESH_TASK_TYPE)!
+    await executor(task, { id: "exec-old" }, new AbortController().signal)
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({
+      status: "active",
+      payload: { adapterId: "other" },
+    })
+  })
+
+  it("does not treat a stale presence tag as authority to remove another binding", async () => {
+    const task = await seedPresenceTask()
+    await schedulerDb.mutateTask(task.id, () => ({ payload: { adapterId: "other" } }))
+    await syncUsagePresenceSchedule("ad-1", undefined)
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({
+      status: "active",
+      payload: { adapterId: "other" },
+    })
+  })
+
   it("uses the latest persisted presence on disable instead of the boot-time config", async () => {
     const bootRow = await seedAdapter()
     await seedPresenceTask()
@@ -619,6 +809,23 @@ describe("disabled adapter presence", () => {
       status: "paused",
       tags: expect.arrayContaining([ADAPTER_DISABLED_PRESENCE_TAG]),
     })
+  })
+
+  it("reconciles only presence schedules using the task type index", async () => {
+    const row = await seedAdapter(enabledPresence)
+    await seedPresenceTask()
+    const indexed = jest.spyOn(schedulerDb, "getTasksByType")
+    const scan = jest.spyOn(schedulerDb, "getAllTasks")
+    try {
+      await syncUsagePresenceSchedule(row.id, undefined, { adapterLifecycle: true })
+      expect(scan).not.toHaveBeenCalled()
+      expect(indexed.mock.calls.map(([type, options]) => ({ type, options }))).toEqual([
+        { type: PRESENCE_REFRESH_TASK_TYPE, options: undefined },
+      ])
+    } finally {
+      indexed.mockRestore()
+      scan.mockRestore()
+    }
   })
 
   it("restores an automatically paused schedule after restart and removes its ownership marker", async () => {
