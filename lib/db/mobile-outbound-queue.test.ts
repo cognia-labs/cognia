@@ -63,7 +63,9 @@ import {
 import {
   clearActiveRuntimeTargetContext,
   getActiveRuntimeTargetContext,
+  LOCAL_HOST_TARGET_ID,
   setActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
 } from "@/lib/runtime/runtime-target-context"
 import {
   HOST_STATE_ENQUEUE_AFTER_TURN_OPERATION,
@@ -335,6 +337,30 @@ describe("mobile outbound queue target isolation", () => {
       setActiveRuntimeTargetContext(scope.accountId, "host-other")
       expect(() => captureOutboundQueueScope()).toThrow("outbound_queue_scope_changed")
     })
+
+    it.each([UNNAMED_PHONE_TARGET_ID, LOCAL_HOST_TARGET_ID])(
+      "uses the account's own database while no Host is selected (%s)",
+      async (targetId) => {
+        activateAccountDatabase(scope.accountId)
+        setActiveRuntimeTargetContext(scope.accountId, targetId)
+        try {
+          const captured = captureOutboundQueueScope()
+          const row = await enqueueInScope(captured, input)
+          expect(await getDb().mobileOutboundQueue.get(row.id)).toMatchObject({
+            targetId,
+            ...input,
+          })
+
+          activateAccountDatabase(scope.accountId, scope.targetId)
+          expect(() => captureOutboundQueueScope()).toThrow("outbound_queue_scope_changed")
+          activateAccountDatabase(scope.accountId)
+        } finally {
+          await getDb().delete()
+          activateAccountDatabase(scope.accountId, scope.targetId)
+          setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
+        }
+      }
+    )
 
     it("requires a runtime target whose account owns the database", () => {
       clearActiveRuntimeTargetContext()

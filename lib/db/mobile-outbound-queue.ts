@@ -31,10 +31,13 @@ import { decideNextAttempt } from "@/lib/queue/retry-policy"
 import { removeMessageProjections, searchProjectionStores } from "./chat-search-text"
 import { getDb, type CogniaDB } from "./schema"
 import type { CollabFieldClash } from "@/lib/collab/client"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
 import {
   getActiveRuntimeTargetContext,
   getRuntimeTargetScopeKey,
+  LOCAL_HOST_TARGET_ID,
   subscribeRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
   type RuntimeTargetScope,
 } from "@/lib/runtime/runtime-target-context"
 import {
@@ -422,6 +425,13 @@ export interface OutboundQueueScope extends Readonly<RuntimeTargetScope> {
   assertActive(): void
 }
 
+/** The database a route works in. With no Host selected that is the account's own. */
+function routeDatabaseName({ accountId, targetId }: RuntimeTargetScope): string {
+  return targetId === UNNAMED_PHONE_TARGET_ID || targetId === LOCAL_HOST_TARGET_ID
+    ? encryptedAccountDatabaseName(accountId)
+    : encryptedRuntimeTargetDatabaseName(accountId, targetId)
+}
+
 /** Capture the database and routing lifetime before a caller's first await. */
 export function captureOutboundQueueScope(): OutboundQueueScope {
   const db = getDb()
@@ -430,7 +440,7 @@ export function captureOutboundQueueScope(): OutboundQueueScope {
     throw new Error("Outbound queue requires an active account and runtime target.")
   }
   const key = getRuntimeTargetScopeKey()
-  const targetDatabase = encryptedRuntimeTargetDatabaseName(scope.accountId, scope.targetId)
+  const targetDatabase = routeDatabaseName(scope)
   const assertActive = () => {
     if (
       key !== getRuntimeTargetScopeKey() ||
