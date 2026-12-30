@@ -1,6 +1,9 @@
 /** Browser journey against a deterministic V2 HTTP boundary, not a live OAuth provider. */
 import { test, expect, type Page } from "@/tests/e2e/fixtures/test"
-import { ensureCogniaAccount, setCogniaSettings } from "../helpers/db-reset"
+import { resetCogniaDb } from "../helpers/db-reset"
+
+// Requests a service worker makes never reach `page.route`.
+test.use({ serviceWorkers: "block" })
 
 const AGENT_ID = "opencode-auth-e2e"
 
@@ -74,11 +77,35 @@ async function arrange(page: Page, mode: "auto" | "code" = "auto") {
     }
     await route.fulfill({ json: body, headers })
   })
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await ensureCogniaAccount(page)
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-11-03T00:00:00.000Z" },
+  // A route answers with a whole body, and an event stream that ends reads as a
+  // lost connection. This one says the service is ready and then stays open.
+  await page.addInitScript(() => {
+    const fetchFromNetwork = window.fetch
+    window.fetch = (input, init) => {
+      const request = input instanceof Request ? input : undefined
+      const url = new URL(request?.url ?? String(input), location.href)
+      if (url.origin !== "http://opencode.test" || url.pathname !== "/api/event")
+        return fetchFromNetwork(input, init)
+      const signal = init?.signal ?? request?.signal
+      const events = ["server.connected", "plugin.updated"].map((type) => ({
+        id: crypto.randomUUID(),
+        created: Date.now(),
+        type,
+        data: {},
+      }))
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const text = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")
+          controller.enqueue(new TextEncoder().encode(text))
+          signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true })
+        },
+      })
+      return Promise.resolve(
+        new Response(body, { headers: { "content-type": "text/event-stream" } })
+      )
+    }
   })
+  await resetCogniaDb(page)
   await page.evaluate(
     ({ id }) => {
       const time = "2026-11-03T00:00:00.000Z"

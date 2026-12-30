@@ -1,21 +1,12 @@
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { ensureCogniaAccount, readDexieRows, setCogniaSettings } from "../helpers/db-reset"
+import { readDexieRows, resetCogniaDb } from "../helpers/db-reset"
 
 // Create work through the product, then prove that keyboard sorting writes
 // durable order and cancellation reaches the shared runtime door.
 test("Agent task board persists keyboard ordering and cancellation @critical", async ({
   page,
 }, testInfo) => {
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await ensureCogniaAccount(page)
-  await page.goto("about:blank")
-  await page.goto("/onboarding", { waitUntil: "domcontentloaded" })
-  await expect(
-    page.getByRole("heading", { name: "Your desktop, with an agent in it.", exact: true })
-  ).toBeVisible()
-  await setCogniaSettings(page, {
-    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-11-09T00:00:00.000Z" },
-  })
+  await resetCogniaDb(page)
   const agentId = await page.evaluate(async () => {
     if (!window.__cogniaSeedCharacter) throw new Error("Character seed bridge unavailable")
     return window.__cogniaSeedCharacter({ name: "Board regression agent" })
