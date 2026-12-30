@@ -52,7 +52,6 @@ export const DSH_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       parser: "semver-anywhere",
       timeoutMs: 15000,
     },
-    distributions: [],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,

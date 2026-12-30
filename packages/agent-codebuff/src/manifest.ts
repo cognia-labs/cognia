@@ -53,7 +53,6 @@ export const codebuffManifest: AgentIntegrationManifest = {
       versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
       supportedRange: ">=26.0.0",
       certifiedVersions: [],
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
       docsUrl: "https://www.codebuff.com/docs/advanced/sdk",
     },

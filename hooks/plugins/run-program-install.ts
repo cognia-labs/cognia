@@ -1,8 +1,8 @@
 /**
  * Run the install command of a missing program where the user sees it.
  *
- * The command only ever comes from `findProgramInstall`: the Host composes it
- * from the name of a package, and the review shows it in full before this runs.
+ * Cognia composes the command, from the name of a package a plugin declares or
+ * from the engine catalog, and shows it in full before this runs.
  */
 
 import { resolveHome } from "@/lib/memory/external/home"

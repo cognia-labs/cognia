@@ -15,7 +15,6 @@ function row(runtimeId: string, displayName = runtimeId): ExternalAgentRuntimeCa
     protocol: "acp",
     transport: "stdio",
     platforms: ["darwin"],
-    distributions: [],
     sandbox: { required: true, windowsExceptionEligible: false },
   }
 }

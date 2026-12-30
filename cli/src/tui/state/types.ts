@@ -457,8 +457,8 @@ export interface BackendInstallState {
    * Who will own what this install puts on disk.
    *
    * `user-managed` means the command hands off to the user's own package
-   * manager: it installs outside any root Cognia owns, leaves no receipt, and
-   * Cognia can neither verify nor remove it afterwards. The page says so,
+   * manager: it installs outside any root Cognia owns, and Cognia can neither
+   * verify nor remove it afterwards. The page says so,
    * because an install that looks the same as a managed one but behaves
    * completely differently is the kind of thing users discover at uninstall
    * time.

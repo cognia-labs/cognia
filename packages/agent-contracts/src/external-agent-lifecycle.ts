@@ -2,17 +2,15 @@
  * Canonical external-Agent lifecycle contracts (ADR-0090 lifecycle plane).
  *
  * One serializable vocabulary for the whole lifecycle: what a runtime IS
- * (catalog), how Cognia may obtain it (distribution), what a saved Agent is
- * bound to (binding), what is actually on this host (receipt), whether the
- * version may run (assessment), what an update would change (candidate), where
- * secrets live (credential refs), and what a Windows user explicitly consented
- * to (consent).
+ * (catalog), how the user can install it (install methods), what a saved Agent
+ * is bound to (binding), what Cognia knows about the version on this host
+ * (assessment), where secrets live (credential refs), and what a Windows user
+ * explicitly consented to (consent).
  *
  * Deliberately free of behavior beyond guards and normalizers: desktop, CLI/TUI
  * and the gate all read these shapes, and only the lifecycle service mutates
- * them. Capability profiles remain the authority on what an Agent can DO —
- * receipts and version assessments describe what may LAUNCH, and must never
- * become a second capability authority.
+ * them. Capability profiles remain the authority on what an Agent can DO. A
+ * version assessment must never become a second capability authority.
  *
  * @see docs/content/docs/en/adr/0090-unified-agent-execution-and-gateway-compatibility.md
  */
@@ -35,16 +33,14 @@ export const EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES = [
   "runtime_missing",
   /** The detected version is outside the catalog's supported range. */
   "version_unsupported",
-  /** A digest, checksum or signature did not match the catalog. */
+  /** An engine Cognia installed did not pass its check. */
   "integrity_failed",
   /** A required secret has no resolvable keyring entry. */
   "credential_missing",
   /** No protocol adapter is registered (usually a disabled plugin). */
   "adapter_unavailable",
-  /** Live sessions or processes still use the target. */
+  /** A turn is running on the target. */
   "active_sessions",
-  /** Another saved configuration still references this runtime. */
-  "runtime_referenced",
   /** A Windows unsandboxed launch needs per-Agent consent that is absent. */
   "consent_required",
   /** This platform cannot host the runtime at all. */
@@ -100,141 +96,36 @@ export function isExternalAgentLifecycleError(
 }
 
 // ============================================================================
-// Ownership and providers
+// Ownership and installation
 // ============================================================================
 
 /**
  * Who owns the bytes that get launched.
  *
- * `managed` — Cognia installed it into a verified root it may also remove.
+ * `managed` — Cognia installs it with an installer written for that runtime,
+ *             into a root it checks and may also remove.
  * `system`  — the user installed it; Cognia discovers, certifies and launches
  *             it but never deletes it.
  * `remote`  — nothing local to install; the Agent is reached over the network.
  */
 export type ExternalAgentRuntimeOwnership = "managed" | "system" | "remote"
 
-/** Distribution providers a managed installation may use. */
-export const EXTERNAL_AGENT_RUNTIME_PROVIDERS = ["npm", "pnpm", "bun", "uvx", "binary"] as const
-
-export type ExternalAgentRuntimeProvider = (typeof EXTERNAL_AGENT_RUNTIME_PROVIDERS)[number]
-
-/** The JavaScript providers, which share the frozen-lock install contract. */
-export const EXTERNAL_AGENT_JS_PROVIDERS = ["npm", "pnpm", "bun"] as const
-
-export type ExternalAgentJsProvider = (typeof EXTERNAL_AGENT_JS_PROVIDERS)[number]
-
-export function isJsRuntimeProvider(
-  provider: ExternalAgentRuntimeProvider
-): provider is ExternalAgentJsProvider {
-  return (EXTERNAL_AGENT_JS_PROVIDERS as readonly string[]).includes(provider)
-}
-
 /**
- * The frozen-install command each JavaScript provider must use.
+ * One documented way for the user to install a `system` runtime.
  *
- * A managed install never resolves a range at install time, which is the whole
- * reason the lock asset is mandatory.
+ * Cognia shows the command it stands for in full, and runs it when the user
+ * says so. What it installs belongs to the user: Cognia keeps no record of it,
+ * and never updates or removes it.
  */
-export const JS_PROVIDER_FROZEN_INSTALL: Readonly<
-  Record<ExternalAgentJsProvider, { command: string; args: readonly string[]; lockfile: string }>
-> = {
-  npm: { command: "npm", args: ["ci"], lockfile: "package-lock.json" },
-  pnpm: { command: "pnpm", args: ["install", "--frozen-lockfile"], lockfile: "pnpm-lock.yaml" },
-  bun: { command: "bun", args: ["install", "--frozen-lockfile"], lockfile: "bun.lock" },
-}
-
-/**
- * A checked-in lock asset approved for one (runtime, version, provider) triple.
- *
- * `path` is repo-relative and `sha256` pins its bytes, so a lock cannot be
- * swapped for one that resolves different packages. Without an approved asset
- * the provider is simply not offered — it is never silently downgraded to an
- * unpinned install.
- */
-export interface ExternalAgentLockAsset {
-  /** Repo-relative path to the frozen lockfile. */
-  path: string
-  /** Lowercase hex SHA-256 of the lockfile bytes. */
-  sha256: string
-}
-
-/** Integrity metadata for a downloaded artifact. */
-export interface ExternalAgentArtifactIntegrity {
-  /** Lowercase hex SHA-256 of the artifact bytes. */
-  sha256: string
-  /** Optional detached signature URL (https only). */
-  signatureUrl?: string
-  /** Key id the signature must verify against. */
-  signingKeyId?: string
-}
-
-/** A managed distribution served by a JavaScript package manager. */
-export interface ExternalAgentJsDistribution {
-  provider: ExternalAgentJsProvider
-  /** Registry package name. */
-  packageName: string
-  /** Exact version — never a range, never `latest`. */
-  version: string
-  /** Executable path relative to the managed install root. */
-  entrypoint: string
-  /** Arguments appended after the entrypoint at launch. */
-  args?: string[]
-  /** Approved frozen lock for this exact (package, version, provider). */
-  lockAsset: ExternalAgentLockAsset
-  /** Registry integrity string (`sha512-…`) when the registry publishes one. */
-  registryIntegrity?: string
-}
-
-/** A managed distribution served by uv / uvx. */
-export interface ExternalAgentUvxDistribution {
-  provider: "uvx"
-  /** PyPI distribution name. */
-  packageName: string
-  /** Exact version — never a range. */
-  version: string
-  /** Console-script name uv installs. */
-  entrypoint: string
-  args?: string[]
-  /** Approved `uv.lock` for this exact (package, version). */
-  lockAsset: ExternalAgentLockAsset
-}
-
-/** One platform's artifact in a verified binary distribution. */
-export interface ExternalAgentBinaryArtifact {
-  /** `<os>-<arch>`, e.g. `darwin-arm64`. */
-  platformKey: string
-  /** https URL of the artifact. */
-  url: string
-  integrity: ExternalAgentArtifactIntegrity
-  /** How the artifact is packed; `none` is a bare executable. */
-  archive: "none" | "tar.gz" | "zip"
-  /** Executable path inside the archive, relative to the install root. */
-  entrypoint: string
-}
-
-/** A managed distribution served as a verified binary artifact. */
-export interface ExternalAgentBinaryDistribution {
-  provider: "binary"
-  /** Exact release version the artifacts belong to. */
-  version: string
-  artifacts: ExternalAgentBinaryArtifact[]
-  args?: string[]
-}
-
-export type ExternalAgentDistribution =
-  ExternalAgentJsDistribution | ExternalAgentUvxDistribution | ExternalAgentBinaryDistribution
-
-export function isJsDistribution(
-  distribution: ExternalAgentDistribution
-): distribution is ExternalAgentJsDistribution {
-  return isJsRuntimeProvider(distribution.provider as ExternalAgentRuntimeProvider)
-}
-
-export function isBinaryDistribution(
-  distribution: ExternalAgentDistribution
-): distribution is ExternalAgentBinaryDistribution {
-  return distribution.provider === "binary"
-}
+export type ExternalAgentInstallMethod =
+  /** `npm install -g <package>`; the package may carry a version. */
+  | { kind: "npm"; package: string }
+  /** `brew install [--cask] <formula>`. */
+  | { kind: "brew"; formula: string; cask?: boolean }
+  /** `uv tool install [args] <package>`. */
+  | { kind: "uv"; package: string; args?: string[] }
+  /** The vendor's installer, downloaded and piped into `shell`. POSIX only. */
+  | { kind: "script"; url: string; shell: "sh" | "bash"; env?: Record<string, string> }
 
 // ============================================================================
 // Catalog
@@ -282,14 +173,6 @@ export const EXTERNAL_AGENT_VERSION_PARSERS = [
 
 export type ExternalAgentVersionParserId = (typeof EXTERNAL_AGENT_VERSION_PARSERS)[number]
 
-/** A trusted channel that publishes newer certified versions. */
-export interface ExternalAgentUpdateChannel {
-  /** https URL of the signed channel document. */
-  url: string
-  /** Key id the channel document's signature must verify against. */
-  signingKeyId?: string
-}
-
 /** Sandbox policy for one runtime. */
 export interface ExternalAgentSandboxPolicy {
   /**
@@ -314,8 +197,8 @@ export interface ExternalAgentRuntimePluginRequirement {
 /**
  * The canonical description of one launchable external-Agent runtime.
  *
- * Replaces the command-only install hints on presets: a preset says what to
- * configure, a catalog entry says what may be installed, certified and run.
+ * A preset says what to configure; a catalog entry says what may run, how to
+ * install it and which versions Cognia has tested.
  */
 export interface ExternalAgentRuntimeCatalogEntry {
   /** Stable id, independent of preset naming. */
@@ -332,7 +215,7 @@ export interface ExternalAgentRuntimeCatalogEntry {
   platforms: string[]
   /**
    * Launch command for `system` runtimes: the bare binary name resolved on
-   * PATH. Managed runtimes launch their distribution entrypoint instead, and
+   * PATH. A managed runtime launches what its own installer put in place, and
    * remote runtimes launch nothing.
    */
   systemCommand?: string
@@ -348,15 +231,14 @@ export interface ExternalAgentRuntimeCatalogEntry {
   supportedRange?: string
   /** Exact versions that run without extra consent. */
   certifiedVersions?: string[]
-  updateChannel?: ExternalAgentUpdateChannel
   /**
-   * Managed distributions, most-preferred first. Empty means the runtime is not
-   * Cognia-installable yet and the user manages it themselves; it is never a
-   * licence to fall back to an unpinned install.
+   * How the user can install a `system` runtime, preferred first. Absent when
+   * the vendor documents no command that runs unattended; `docsUrl` is then all
+   * there is to offer.
    */
-  distributions: ExternalAgentDistribution[]
+  install?: ExternalAgentInstallMethod[]
   sandbox: ExternalAgentSandboxPolicy
-  /** Docs URL used by the user-managed install handoff. */
+  /** The vendor's own instructions. */
   docsUrl?: string
   /** Reviewer-facing notes (`certification`, …); never read at runtime. */
   notes?: Record<string, string>
@@ -384,22 +266,17 @@ export interface ExternalAgentRuntimeCatalog {
 }
 
 // ============================================================================
-// Binding, receipt, status
+// Binding and status
 // ============================================================================
 
 /**
  * What a saved Agent configuration is bound to.
  *
- * Replaces the registry-only `registryProvenance` field: that recorded where a
- * config came from, this records what it runs and can be re-verified.
+ * It records what the configuration runs, and the last check can be repeated.
  */
 export interface ExternalAgentRuntimeBinding {
   runtimeId: string
   ownership: ExternalAgentRuntimeOwnership
-  /** Provider of the managed install actually in use. */
-  provider?: ExternalAgentRuntimeProvider
-  /** Receipt id for a managed install; absent for `system` / `remote`. */
-  receiptId?: string
   /** Canonical absolute executable path resolved for a `system` runtime. */
   resolvedExecutablePath?: string
   /** Version this binding was last certified against. */
@@ -418,65 +295,10 @@ export interface ExternalAgentRuntimeBinding {
   executableDigest?: string
 }
 
-/** Result of the post-install / pre-activation health check. */
-export interface ExternalAgentRuntimeHealth {
-  healthy: boolean
-  checkedAt: string
-  /** Non-localized findings; UI strings are keyed on `code`. */
-  findings: { code: string; severity: "error" | "warning"; detail: string }[]
-}
-
-/**
- * Host-local proof of one managed installation.
- *
- * Desktop and CLI/TUI share this schema and the catalog, but never a directory
- * or any mutable state: each host installs, certifies and removes its own copy.
- */
-export interface ExternalAgentRuntimeReceipt {
-  /** Stable id for this installation, referenced by bindings. */
-  receiptId: string
-  runtimeId: string
-  version: string
-  provider: ExternalAgentRuntimeProvider
-  /** Version of the provider tool itself, e.g. the npm that ran `npm ci`. */
-  providerVersion: string
-  /** Where the bytes came from: registry package spec or artifact URL. */
-  source: string
-  /** Absolute managed root Cognia owns and may remove. */
-  installRoot: string
-  /** Absolute path to the launched entrypoint inside `installRoot`. */
-  entrypoint: string
-  integrity?: ExternalAgentArtifactIntegrity
-  /** SHA-256 of the lock asset that produced this tree. */
-  lockDigest?: string
-  /** SHA-256 over the installed tree, recomputed to detect tampering. */
-  treeDigest: string
-  installedAt: string
-  activatedAt?: string
-  health: ExternalAgentRuntimeHealth
-  /**
-   * The previous healthy installation, kept as the single rollback slot. It is
-   * retained until a later update succeeds or the user removes it explicitly.
-   */
-  previous?: ExternalAgentRuntimeRollbackSlot
-}
-
-/** The one retained rollback slot. */
-export interface ExternalAgentRuntimeRollbackSlot {
-  receiptId: string
-  version: string
-  installRoot: string
-  entrypoint: string
-  treeDigest: string
-  activatedAt?: string
-}
-
 /** Aggregate runtime state for one catalog entry on this host. */
 export interface ExternalAgentRuntimeStatus {
   runtimeId: string
   ownership: ExternalAgentRuntimeOwnership
-  /** Receipt of the active managed install, when there is one. */
-  receipt?: ExternalAgentRuntimeReceipt
   /** Version verdict for whatever is currently installed/discovered. */
   assessment: ExternalAgentVersionAssessment
   /** Agent config ids that still reference this runtime. */
@@ -485,8 +307,6 @@ export interface ExternalAgentRuntimeStatus {
   otherProgram: string[]
   /** Live sessions across every referencing Agent. */
   activeSessionCount: number
-  /** Whether an update check found a newer certified candidate. */
-  updateAvailable?: ExternalAgentUpdateCandidate
 }
 
 // ============================================================================
@@ -616,25 +436,6 @@ export interface ExternalAgentVersionAssessment {
   blockingCode?: ExternalAgentLifecycleErrorCode
 }
 
-/** A newer version an update channel offers. */
-export interface ExternalAgentUpdateCandidate {
-  runtimeId: string
-  /** Version currently installed/discovered. */
-  fromVersion?: string
-  /** Version the channel offers. */
-  toVersion: string
-  provider: ExternalAgentRuntimeProvider
-  source: string
-  integrity?: ExternalAgentArtifactIntegrity
-  /** Whether the candidate is in the catalog's certified list. */
-  certified: boolean
-  /** Whether an approved lock exists for this (version, provider). */
-  installable: boolean
-  /** Why it is not installable, when it is not. */
-  blockingCode?: ExternalAgentLifecycleErrorCode
-  discoveredAt: string
-}
-
 // ============================================================================
 // Credentials
 // ============================================================================
@@ -678,8 +479,8 @@ export const EXTERNAL_AGENT_CREDENTIAL_REQUIRED_MARKER = "__cognia_credential_re
  * One Windows desktop user's explicit consent to run one Agent unsandboxed.
  *
  * Every field is part of the binding: if the executable, its version, the
- * launch command, the security policy revision or the runtime provider change,
- * the consent no longer describes what would run and must be re-collected.
+ * launch command or the security policy revision change, the consent no longer
+ * describes what would run and must be re-collected.
  * CLI/TUI never reads this — it stays fail-closed on Windows.
  */
 export interface UnsandboxedLaunchConsent {
@@ -697,8 +498,6 @@ export interface UnsandboxedLaunchConsent {
   /** Stable host identifier; consent never travels between machines. */
   hostId: string
   confirmedAt: string
-  /** Provider of the managed install consented to, when managed. */
-  provider?: ExternalAgentRuntimeProvider
 }
 
 /** The identity a consent record is checked against at launch time. */
@@ -711,7 +510,6 @@ export interface UnsandboxedLaunchIdentity {
   commandDigest: string
   policyRevision: number
   hostId: string
-  provider?: ExternalAgentRuntimeProvider
 }
 
 /** Why a stored consent no longer applies. */
@@ -724,7 +522,6 @@ export type UnsandboxedConsentInvalidationReason =
   | "command-changed"
   | "policy-revised"
   | "host-changed"
-  | "provider-changed"
 
 /**
  * Check a stored consent against what is about to launch.
@@ -747,7 +544,6 @@ export function assessUnsandboxedConsent(
   if (consent.commandDigest !== identity.commandDigest) reasons.push("command-changed")
   if (consent.policyRevision !== identity.policyRevision) reasons.push("policy-revised")
   if (consent.hostId !== identity.hostId) reasons.push("host-changed")
-  if ((consent.provider ?? null) !== (identity.provider ?? null)) reasons.push("provider-changed")
 
   return { valid: reasons.length === 0, reasons }
 }

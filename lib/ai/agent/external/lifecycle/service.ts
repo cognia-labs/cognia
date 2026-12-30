@@ -8,13 +8,12 @@ import { externalAgentDuplicateInput } from "../config/duplicate-config"
 import { externalAgentSandboxSupportsPlatform } from "../policy/security-policy"
 import { hostPlatformId } from "@/lib/tauri/os"
 import { EXTERNAL_AGENT_KEYRING_NAMESPACE } from "./credentials"
-import type { RegistryDiscoveryResult } from "./registry-discovery"
 export * from "@cognia/agent-runtime-kit/lifecycle/service"
 export type LifecycleDependencies = Omit<
-  CoreDependencies<RegistryDiscoveryResult>,
-  "catalog" | "sandboxSupportsPlatform" | "duplicateConfig" | "discoverRegistry"
+  CoreDependencies,
+  "catalog" | "sandboxSupportsPlatform" | "duplicateConfig"
 >
-export class ExternalAgentLifecycleService extends CoreService<RegistryDiscoveryResult> {
+export class ExternalAgentLifecycleService extends CoreService {
   constructor(deps: LifecycleDependencies) {
     super({
       ...deps,
@@ -24,19 +23,6 @@ export class ExternalAgentLifecycleService extends CoreService<RegistryDiscovery
       catalog,
       sandboxSupportsPlatform: externalAgentSandboxSupportsPlatform,
       duplicateConfig: externalAgentDuplicateInput,
-      discoverRegistry: async (platformKey) => {
-        const { discoverRegistryAgents, registryCatalogEntry } =
-          await import("./registry-discovery")
-        const result = await discoverRegistryAgents({ platformKey })
-        return {
-          result,
-          runtimes: result.entries
-            .filter((entry) => entry.kind === "managed")
-            .map((entry) =>
-              registryCatalogEntry(entry, [catalog.normalizePlatform(platformKey.split("-")[0])])
-            ),
-        }
-      },
     })
   }
 }

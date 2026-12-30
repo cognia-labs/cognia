@@ -367,9 +367,6 @@ function checkUnavailableReason({ id, reason }, catalog, problems) {
   if ((reason === "remote") !== (row.ownership === "remote")) {
     problems.push(`${id}: reason ${reason} contradicts its ${row.ownership} ownership in ${PATHS.catalog}`)
   }
-  if (reason === "user-installed" && (row.distributions ?? []).length > 0) {
-    problems.push(`${id}: reason user-installed, but ${PATHS.catalog} lists a distribution`)
-  }
 }
 
 const LAUNCH_ENV_NAME = /^[A-Z][A-Z0-9_]*$/

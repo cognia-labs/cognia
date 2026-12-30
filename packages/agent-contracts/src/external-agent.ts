@@ -1975,14 +1975,6 @@ export interface ExternalAgentConfig {
   tags?: string[]
   /** Custom metadata */
   metadata?: Record<string, unknown>
-  /** Optional immutable provenance for an ACP Registry installation. */
-  registryProvenance?: {
-    registryId: string
-    version: string
-    checksum?: string
-    sourceUrl: string
-    installedAt: Date
-  }
   /** Last known runtime validity snapshot (best-effort projection) */
   validitySnapshot?: ExternalAgentValiditySnapshot
 

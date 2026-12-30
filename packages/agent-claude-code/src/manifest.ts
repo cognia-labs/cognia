@@ -57,7 +57,7 @@ export const CLAUDE_CODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] =
       parser: "semver-anywhere",
       timeoutMs: 10000,
     },
-    distributions: [],
+    install: [{ kind: "npm", package: "@agentclientprotocol/claude-agent-acp" }],
     sandbox: {
       required: true,
       windowsExceptionEligible: true,

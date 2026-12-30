@@ -44,20 +44,12 @@ import {
   type ExternalAgentLifecycleFields,
   type ExternalAgentLifecycleStatus,
   type ExternalAgentPendingRemoval,
-  type ExternalAgentRuntimeCatalogEntry,
-  type ExternalAgentRuntimeReceipt,
   type ExternalAgentRuntimeStatus,
-  type ExternalAgentUpdateCandidate,
   type ExternalAgentVersionAssessment,
   type UnsandboxedLaunchConsent,
   type UnsandboxedLaunchIdentity,
   assessUnsandboxedConsent,
 } from "@cognia/agent-contracts/external-agent-lifecycle"
-
-// Type-only: importing this module for real pulls the registry client, and
-// through it proxy-fetch and the settings store, into the boot graph. Startup
-// rehydration imports this service, so a static import would make every launch
-// pay for a listing most users never open.
 
 import { mergeConfigUpdate, runtimeConfigChanged } from "./config-update"
 import { abandonedCredentialSlots, connectionSideOf } from "./connection"
@@ -127,22 +119,13 @@ export interface LifecycleAdapterRegistry {
 }
 
 /**
- * Install-side operations, which only exist on a host with a filesystem.
+ * Reads what is installed, on a host that can start programs.
  *
- * Absent on the web shell and on any host that cannot own a managed root; every
- * call site treats absence as "this host does not install runtimes", not as an
- * error to swallow.
+ * Absent on the web shell; every call site treats absence as "this host cannot
+ * see runtimes", not as an error to swallow.
  */
 export interface LifecycleRuntimeHost {
-  inspect(runtimeId: string): Promise<{
-    assessment: ExternalAgentVersionAssessment
-    receipt?: ExternalAgentRuntimeReceipt
-  }>
-  install(runtimeId: string, version?: string): Promise<ExternalAgentRuntimeReceipt>
-  checkForUpdate(runtimeId: string): Promise<ExternalAgentUpdateCandidate | null>
-  update(runtimeId: string, toVersion: string): Promise<ExternalAgentRuntimeReceipt>
-  rollback(runtimeId: string): Promise<ExternalAgentRuntimeReceipt>
-  uninstall(runtimeId: string): Promise<void>
+  inspect(runtimeId: string): Promise<ExternalAgentVersionAssessment>
 }
 
 /**
@@ -154,7 +137,7 @@ export interface LifecycleStateRoots {
   remove(configId: string): Promise<unknown>
 }
 
-export interface LifecycleDependencies<TRegistry = unknown> {
+export interface LifecycleDependencies {
   catalog: RuntimeCatalog
   sandboxSupportsPlatform(platform: string): boolean
   /** Only a Host with a real Windows exception launcher may enable consent. */
@@ -163,9 +146,6 @@ export interface LifecycleDependencies<TRegistry = unknown> {
     source: ExternalAgentConfig,
     options: ExternalAgentDuplicateOptions | string
   ): CreateExternalAgentInput
-  discoverRegistry(
-    platformKey: string
-  ): Promise<{ result: TRegistry; runtimes: Iterable<ExternalAgentRuntimeCatalogEntry> }>
   store: LifecycleConfigStore
   manager: LifecycleRuntimeManager
   adapters: LifecycleAdapterRegistry
@@ -230,23 +210,14 @@ function holdsConnection(instance: { connectionStatus?: string } | undefined): b
 // Service
 // ============================================================================
 
-export class ExternalAgentLifecycleService<TRegistry = unknown> {
-  /**
-   * Registry entries discovered this session.
-   *
-   * Session-scoped on purpose: a registry listing is a snapshot of a remote
-   * document, and persisting it would create a second, staler catalog nobody
-   * updates.
-   */
-  private readonly discoveredRuntimes = new Map<string, ExternalAgentRuntimeCatalogEntry>()
-
+export class ExternalAgentLifecycleService {
   /** The check each runtime is in the middle of. */
   private readonly inspections = new Map<string, Promise<ExternalAgentRuntimeStatus>>()
 
   /** The change each configuration is in the middle of. */
   private readonly changes = new Map<string, Promise<unknown>>()
 
-  constructor(private readonly deps: LifecycleDependencies<TRegistry>) {}
+  constructor(private readonly deps: LifecycleDependencies) {}
 
   // --------------------------------------------------------------------
   // Configuration
@@ -293,8 +264,7 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
 
           const persisted = this.deps.store.getAgent(id)
           // Derive the binding rather than requiring every caller to know it. Without
-          // one, live sessions are attributed to no runtime and an uninstall's
-          // in-use guard can never fire.
+          // one, live sessions are attributed to no runtime.
           const runtimeBinding =
             input.runtimeBinding ??
             (persisted ? this.deps.catalog.deriveRuntimeBinding(persisted) : undefined)
@@ -382,7 +352,7 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
 
   private async applyUpdate(
     id: string,
-    updates: Parameters<ExternalAgentLifecycleService<TRegistry>["updateConfig"]>[1]
+    updates: Parameters<ExternalAgentLifecycleService["updateConfig"]>[1]
   ): Promise<PendingActivation> {
     const before = this.requireConfig(id)
     const { clearCredentialSlots, ...rawUpdates } = updates
@@ -645,10 +615,10 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
    * Give a saved Agent a runtime binding when it has none.
    *
    * A config saved before the catalog existed has none, and a config the
-   * catalog cannot match unambiguously keeps none — an incorrect binding would
-   * attribute an Agent's sessions to the wrong runtime and let an uninstall
-   * proceed while something was still using it. An existing binding is never
-   * overwritten: the user or an install may have pinned a specific one.
+   * catalog cannot match unambiguously keeps none: an incorrect binding would
+   * count an Agent's sessions for the wrong runtime, and a managed one could be
+   * removed while something was still using it. An existing binding is never
+   * overwritten.
    */
   private bindRuntime(id: string): void {
     const config = this.deps.store.getAgent(id)
@@ -773,9 +743,8 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
   /**
    * How many live sessions exist across every Agent bound to this runtime.
    *
-   * This is what a runtime uninstall must consult. The DSH removal command took
-   * a session count from its caller, and the only production caller passed a
-   * literal zero — so the guard could never fire.
+   * What removing a managed runtime must consult, rather than a count its
+   * caller claims.
    */
   activeSessionsForRuntime(runtimeId: string): number {
     return this.configsReferencing(runtimeId).reduce(
@@ -791,29 +760,6 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
       .filter((config) => config.runtimeBinding?.runtimeId === runtimeId)
   }
 
-  /**
-   * List the ACP Registry, classified into what Cognia can install and what it
-   * can only point the user at.
-   *
-   * The Runtimes page lists these for reading and for configuring a matching
-   * preset. It offers no install: {@link installRuntime} refuses on every host
-   * that has no provider tools, which is all of them today.
-   *
-   * Discovered runtimes are remembered for this session so
-   * {@link installRuntime} can resolve one; they are NOT written to the shipped
-   * catalog, and a discovered id can never shadow a runtime the repo governs.
-   */
-  async discoverRegistryRuntimes(platformKey: string): Promise<TRegistry> {
-    const { result, runtimes } = await this.deps.discoverRegistry(platformKey)
-    for (const entry of runtimes) this.discoveredRuntimes.set(entry.runtimeId, entry)
-    return result
-  }
-
-  /** Runtimes discovered this session, for a runtime host to resolve. */
-  discoveredRuntimeEntries(): Iterable<ExternalAgentRuntimeCatalogEntry> {
-    return this.discoveredRuntimes.values()
-  }
-
   /** What is installed for one runtime. A check already running is shared. */
   inspectRuntime(runtimeId: string): Promise<ExternalAgentRuntimeStatus> {
     const running = this.inspections.get(runtimeId)
@@ -826,18 +772,20 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
   }
 
   private async readRuntimeStatus(runtimeId: string): Promise<ExternalAgentRuntimeStatus> {
-    // The shipped catalog wins, so a discovered entry can never shadow a
-    // runtime whose policy the repo actually governs.
-    const entry =
-      this.deps.catalog.findRuntimeById(runtimeId) ?? this.discoveredRuntimes.get(runtimeId)
+    const entry = this.deps.catalog.findRuntimeById(runtimeId)
     if (!entry) {
       throw new ExternalAgentLifecycleError("runtime_missing", `unknown runtime: ${runtimeId}`, {
         runtimeId,
       })
     }
 
-    const host = this.requireRuntimeHost()
-    const { assessment, receipt } = await host.inspect(runtimeId)
+    if (!this.deps.runtimeHost) {
+      throw new ExternalAgentLifecycleError(
+        "platform_unsupported",
+        "this host cannot see installed external-agent runtimes"
+      )
+    }
+    const assessment = await this.deps.runtimeHost.inspect(runtimeId)
     const configs = this.configsReferencing(runtimeId)
     // The probe runs the catalog's command, not every custom launch sharing its
     // preset: an npx runner must never carry the installed binary's identity.
@@ -858,7 +806,6 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
     return {
       runtimeId,
       ownership: entry.ownership,
-      receipt,
       assessment,
       referencedBy: configs.map((config) => config.id),
       otherProgram: otherProgram.map((config) => config.id),
@@ -866,81 +813,9 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
     }
   }
 
-  async installRuntime(runtimeId: string, version?: string): Promise<ExternalAgentRuntimeReceipt> {
-    return this.requireRuntimeHost().install(runtimeId, version)
-  }
-
-  async checkForUpdate(runtimeId: string): Promise<ExternalAgentUpdateCandidate | null> {
-    return this.requireRuntimeHost().checkForUpdate(runtimeId)
-  }
-
-  async updateRuntime(runtimeId: string, toVersion: string): Promise<ExternalAgentRuntimeReceipt> {
-    return this.requireRuntimeHost().update(runtimeId, toVersion)
-  }
-
-  async rollbackRuntime(runtimeId: string): Promise<ExternalAgentRuntimeReceipt> {
-    return this.requireRuntimeHost().rollback(runtimeId)
-  }
-
-  /**
-   * Uninstall a managed runtime.
-   *
-   * Removing a configuration and uninstalling a runtime are separate
-   * operations, and this one refuses while anything still depends on it: live
-   * sessions first, then any configuration that still names it. Only
-   * Cognia-owned managed roots are ever removed — a `system` runtime belongs to
-   * the user's package manager and is never deleted.
-   */
-  async uninstallRuntime(runtimeId: string): Promise<void> {
-    const entry = this.deps.catalog.findRuntimeById(runtimeId)
-    if (!entry) {
-      throw new ExternalAgentLifecycleError("runtime_missing", `unknown runtime: ${runtimeId}`, {
-        runtimeId,
-      })
-    }
-
-    if (entry.ownership !== "managed") {
-      throw new ExternalAgentLifecycleError(
-        "runtime_referenced",
-        `${runtimeId} is not Cognia-managed; Cognia never removes a runtime it did not install`,
-        { runtimeId, ownership: entry.ownership }
-      )
-    }
-
-    const sessions = this.activeSessionsForRuntime(runtimeId)
-    if (sessions > 0) {
-      throw new ExternalAgentLifecycleError(
-        "active_sessions",
-        `${runtimeId} still has ${sessions} live session(s)`,
-        { runtimeId, sessions }
-      )
-    }
-
-    const referencing = this.configsReferencing(runtimeId)
-    if (referencing.length > 0) {
-      throw new ExternalAgentLifecycleError(
-        "runtime_referenced",
-        `${referencing.length} configuration(s) still reference ${runtimeId}`,
-        { runtimeId, configs: referencing.length }
-      )
-    }
-
-    await this.requireRuntimeHost().uninstall(runtimeId)
-  }
-
   // --------------------------------------------------------------------
   // Internals
   // --------------------------------------------------------------------
-
-  private requireRuntimeHost(): LifecycleRuntimeHost {
-    if (!this.deps.runtimeHost) {
-      throw new ExternalAgentLifecycleError(
-        "platform_unsupported",
-        "this host cannot install or remove external-agent runtimes"
-      )
-    }
-    return this.deps.runtimeHost
-  }
 
   /** Run one change to a configuration after the ones already under way. */
   private exclusive<T>(id: string, change: () => Promise<T>): Promise<T> {
@@ -1196,7 +1071,6 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
       commandDigest: this.deps.catalog.canonicalLaunchCommandString(launch),
       policyRevision: this.deps.policyRevision,
       hostId: this.deps.hostId,
-      provider: binding.provider,
     }
   }
 

@@ -12,7 +12,6 @@ const remedies: Record<ExternalAgentLifecycleErrorCode, ReadinessRemedy | null> 
   credential_missing: "edit-credentials",
   adapter_unavailable: "open-plugins",
   active_sessions: null,
-  runtime_referenced: null,
   consent_required: "consent",
   platform_unsupported: null,
   state_isolation_unsupported: "use-shared-state",

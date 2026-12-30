@@ -248,6 +248,7 @@ describe("connectBackend", () => {
       failure: {
         kind: "command",
         command: "kiro-cli",
+        presetId: "kiro-cli",
         hint: expect.stringContaining("https://kiro.dev/docs/cli/installation/"),
       },
     })
@@ -582,6 +583,7 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
         kind: "command",
         stage: "command",
         command: "deepseek-harness",
+        presetId: "deepseek-harness-acp",
       },
     })
     expect(host.addAgent).not.toHaveBeenCalled()
@@ -709,6 +711,8 @@ describe("connectBackend — managed runtimes and local service discovery (A38)"
         kind: "command",
         stage: "launch",
         command: "opencode",
+        // The program does not say which OpenCode to install; the preset does.
+        presetId: "opencode-acp",
       },
     })
 

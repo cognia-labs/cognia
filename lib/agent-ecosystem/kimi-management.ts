@@ -1,7 +1,6 @@
+import { installMethodsFor } from "@/lib/ai/agent/external/config/install-catalog"
 import { shellQuote } from "@/lib/mcp/config-transfer"
 import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
-
-export const KIMI_REVIEWED_VERSION = "2.2.0"
 
 export type KimiManagementAction =
   | "install"
@@ -25,7 +24,7 @@ export function kimiManagementCommand(
   sessionId?: string
 ): string {
   if (action === "install" || action === "restore") {
-    return `npm install --global @moonshot-ai/kimi-code@${KIMI_REVIEWED_VERSION}`
+    return installMethodsFor("kimi")[0].display
   }
   if (action === "uninstall") return "npm uninstall --global @moonshot-ai/kimi-code"
 

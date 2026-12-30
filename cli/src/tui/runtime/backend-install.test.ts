@@ -1,237 +1,96 @@
 /** @jest-environment node */
-import { assessRuntimeVersion } from "@/lib/ai/agent/external/config/runtime-version"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 
-import {
-  EXTERNAL_AGENT_RUNTIMES,
-  findRuntimeById,
-} from "@/lib/ai/agent/external/config/install-catalog"
+import { EXTERNAL_AGENT_RUNTIMES } from "@/lib/ai/agent/external/config/install-catalog"
+import { pickInstallMethod } from "@/lib/ai/agent/external/config/install-methods"
 
 import {
-  INSTALL_PLANS,
-  installOfferFor,
-  pickInstallMethod,
   resolveInstallPlan,
   runInstall,
   type InstallMethod,
-  type InstallPlan,
   type RunInstallDeps,
 } from "./backend-install"
 
 describe("resolveInstallPlan", () => {
-  it("rejects the archived Python Kimi runtime and keeps supported Node versions uncertified", () => {
-    const policy = findRuntimeById("kimi")!
-    const observe = (output: string) =>
-      assessRuntimeVersion(policy, {
-        output,
-        parser: "semver-anywhere",
-        checkedAt: "2026-10-01T00:00:00Z",
-      })
-    expect(observe("kimi 1.52.0").verdict).toBe("unsupported")
-    expect(observe("kimi 2.1.1").verdict).toBe("supported-uncertified")
-    expect(observe("kimi 3.0.0").verdict).toBe("unsupported")
-  })
-
-  it("installs the current Node Kimi Code package at the reviewed version", () => {
-    const plan = resolveInstallPlan("kimi")!
-    expect(plan.runtimeId).toBe("kimi")
-    expect(plan.methods[0]).toMatchObject({
-      ownership: "user-managed",
-      command: "npm",
-      args: ["install", "-g", "@moonshot-ai/kimi-code@2.2.0"],
-    })
-    expect(installOfferFor(plan).ownership).toBe("user-managed")
-  })
-
-  it("installs the current official Cline CLI pin as user-owned bytes", () => {
-    const plan = resolveInstallPlan("cline")!
-    expect(plan.runtimeId).toBe("cline")
-    expect(plan.methods[0]).toMatchObject({
-      ownership: "user-managed",
-      command: "npm",
-      args: ["install", "-g", "cline@3.0.77"],
-    })
-  })
-
-  it("offers Qoder's native installer with official npm fallback as user-owned installations", () => {
-    const plan = resolveInstallPlan("qoder")!
-    expect(plan.runtimeId).toBe("qoder")
-    expect(plan.methods).toHaveLength(2)
-    expect(plan.methods[0]).toMatchObject({
-      kind: "curl",
-      ownership: "user-managed",
-      command: "bash",
-      args: ["-o", "pipefail", "-c", "curl -fsSL https://qoder.com/install | bash"],
-      requires: ["curl", "bash"],
-    })
-    expect(plan.methods[1]).toMatchObject({
-      kind: "npm",
-      ownership: "user-managed",
-      command: "npm",
-      args: ["install", "-g", "@qoder-ai/qodercli"],
-    })
-    expect(plan.docsUrl).toBe("https://docs.qoder.com/cli/installation")
-  })
-
-  it("offers curated official install plans for domestic and long-tail runtimes", () => {
-    expect(resolveInstallPlan("mcode")?.methods[0]?.display).toBe("npm install -g @minimax-ai/code")
-    expect(resolveInstallPlan("codebuddy")?.methods[0]?.display).toBe(
-      "npm install -g @tencent-ai/codebuddy-code"
-    )
-    expect(resolveInstallPlan("zcode-acp-server")?.methods[0]?.display).toBe(
-      "npm install -g zcode-acp-server"
-    )
-    expect(resolveInstallPlan("traecli")?.methods[0]?.display).toBe(
-      "curl -fsSL https://trae.cn/trae-cli/install_v2.sh | sh"
-    )
-    expect(resolveInstallPlan("glm-acp-agent")?.methods[0]?.display).toBe(
-      "npm install -g glm-acp-agent"
-    )
-    expect(resolveInstallPlan("grok")?.methods[0]?.display).toBe(
-      "npm install -g @xai-official/grok@1.0.116"
-    )
-    expect(resolveInstallPlan("auggie")?.methods[0]?.display).toBe(
-      "npm install -g @augmentcode/auggie"
-    )
-    expect(resolveInstallPlan("autohand")?.methods[0]?.display).toBe("npm install -g autohand-cli")
-    expect(resolveInstallPlan("commandcode")?.methods[0]?.display).toBe(
-      "npm install -g command-code"
-    )
-    expect(resolveInstallPlan("kilo")?.methods[0]?.display).toBe("npm install -g @kilocode/cli")
-    expect(resolveInstallPlan("vibe-acp")?.methods[0]?.display).toBe("uv tool install mistral-vibe")
-    expect(resolveInstallPlan("hermes")?.methods[0]?.display).toBe(
-      "uv tool install hermes-agent[acp]"
-    )
-    expect(resolveInstallPlan("omp")?.methods[0]?.display).toBe(
-      "npm install -g @oh-my-pi/pi-coding-agent@19.8.2"
-    )
-    expect(resolveInstallPlan("amp-acp")?.methods[0]?.display).toBe("npm install -g amp-acp")
-    expect(resolveInstallPlan("openclaude")?.methods[0]?.display).toBe(
-      "npm install -g @twigpine/openclaude@0.39.0"
-    )
-    expect(resolveInstallPlan("cn")?.methods[0]?.display).toBe(
-      "npm install -g @continuedev/cli@1.5.47"
-    )
-  })
-
-  it("offers pinned Aider in an isolated uv environment and keeps ownership external", async () => {
-    const plan = resolveInstallPlan("aider")!
-    expect(plan.runtimeId).toBe("aider")
-    expect(installOfferFor(plan).ownership).toBe("user-managed")
-    expect(plan.methods[0]).toMatchObject({
-      command: "uv",
-      kind: "uv",
-      requires: ["uv"],
-      args: [
-        "tool",
-        "install",
-        "--force",
-        "--python",
-        "python3.12",
-        "--with",
-        "pip",
-        "aider-chat==0.86.2",
+  it("offers what the catalog lists for the engine of the preset", () => {
+    expect(resolveInstallPlan({ presetId: "codex-app-server", command: "codex" })).toEqual({
+      command: "codex",
+      runtimeId: "codex-app-server",
+      name: "OpenAI Codex (app-server)",
+      docsUrl: "https://developers.openai.com/codex/cli",
+      methods: [
+        {
+          kind: "npm",
+          label: "npm",
+          display: "npm install -g @openai/codex",
+          command: "npm",
+          args: ["install", "-g", "@openai/codex"],
+          requires: ["npm"],
+        },
+        {
+          kind: "brew",
+          label: "Homebrew",
+          display: "brew install codex",
+          command: "brew",
+          args: ["install", "codex"],
+          requires: ["brew"],
+        },
       ],
     })
-    expect(await pickInstallMethod(plan, async () => false)).toBeUndefined()
-    expect(await pickInstallMethod(plan, async (command) => command === "uv")).toBe(plan.methods[0])
-  })
-  it("offers Goose Homebrew or a noninteractive official installer without configuring credentials", async () => {
-    const plan = resolveInstallPlan("goose")!
-    expect(plan.runtimeId).toBe("goose")
-    expect(installOfferFor(plan).ownership).toBe("user-managed")
-    expect(plan.methods[0].display).toBe("brew install block-goose-cli")
-    const fallback = await pickInstallMethod(
-      plan,
-      async (command) => command === "curl" || command === "bash"
-    )
-    expect(fallback?.display).toBe(
-      "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"
-    )
-    expect(await pickInstallMethod(plan, async (command) => command === "curl")).toBeUndefined()
   })
 
-  it("maps native-binary agents to their official install methods", () => {
-    expect(resolveInstallPlan("claude-agent-acp")?.methods[0]?.display).toBe(
-      "npm install -g @agentclientprotocol/claude-agent-acp"
-    )
-    expect(resolveInstallPlan("codex")?.methods.map((m) => m.kind)).toEqual(["npm", "brew"])
-    expect(resolveInstallPlan("copilot")?.methods[0]?.display).toBe(
-      "npm install -g @github/copilot"
-    )
-    expect(resolveInstallPlan("droid")?.methods[0]?.display).toBe(
-      "curl -fsSL https://app.factory.ai/cli | sh"
-    )
-    expect(resolveInstallPlan("cursor-agent")?.methods[0]?.command).toBe("bash")
-  })
-
-  it("installs the ACP-speaking Codex adapter, Gemini and Qwen from their official packages", () => {
-    expect(resolveInstallPlan("codex-acp")?.methods[0]?.display).toBe(
-      "npm install -g @agentclientprotocol/codex-acp"
-    )
-    expect(resolveInstallPlan("gemini")?.methods.map((m) => m.display)).toEqual([
-      "npm install -g @google/gemini-cli",
-      "brew install gemini-cli",
+  it("installs the OpenCode that the preset can run, not the other one", () => {
+    // Both are `opencode`. A plan found by the program alone put version 2 in
+    // front of the preset that only runs on version 1.
+    const shown = (presetId: string) =>
+      resolveInstallPlan({ presetId, command: "opencode" })?.methods.map((m) => m.display)
+    expect(shown("opencode-server")).toEqual(["npm install -g opencode-ai@1"])
+    expect(shown("opencode-acp")).toEqual([
+      "npm install -g @opencode/cli",
+      "brew install anomalyco/tap/opencode-v2",
+      "curl -fsSL https://opencode.ai/v2/install | bash",
     ])
-    expect(resolveInstallPlan("qwen")?.methods.map((m) => m.display)).toEqual([
-      "npm install -g @qwen-code/qwen-code",
-      "brew install qwen-code",
-    ])
-    expect(resolveInstallPlan("gemini")?.runtimeId).toBe("gemini-cli")
-    expect(resolveInstallPlan("qwen")?.runtimeId).toBe("qwen-code")
   })
 
-  it("keeps sign-in-required and Node-only agents docs-only", () => {
-    expect(resolveInstallPlan("kiro-cli")?.methods).toEqual([])
-    expect(resolveInstallPlan("kiro-cli")?.docsUrl).toContain("kiro.dev")
-    expect(resolveInstallPlan("npx")?.methods).toEqual([])
+  it("matches a preset it does not know by its program, but only when that is certain", () => {
+    expect(resolveInstallPlan({ presetId: "plugin:mine", command: "droid" })?.runtimeId).toBe(
+      "droid"
+    )
+    expect(resolveInstallPlan({ command: " droid " })?.runtimeId).toBe("droid")
+    expect(resolveInstallPlan({ command: "opencode" })).toBeUndefined()
   })
 
-  it("returns undefined for an unknown or absent command", () => {
-    expect(resolveInstallPlan("totally-unknown")).toBeUndefined()
-    expect(resolveInstallPlan(undefined)).toBeUndefined()
+  it("leaves an engine without an unattended command to its instructions", () => {
+    for (const presetId of ["kiro", "antigravity-acp", "mimo-code", "muse", "crush", "rovo-dev"]) {
+      const plan = resolveInstallPlan({ presetId })
+      expect(plan?.methods).toEqual([])
+      expect(plan?.docsUrl).toMatch(/^https:/)
+    }
   })
 
-  it("only requires prerequisites the method actually uses", () => {
-    expect(INSTALL_PLANS.codex.methods[0].requires).toEqual(["npm"])
-    expect(INSTALL_PLANS.codex.methods[1].requires).toEqual(["brew"])
-    expect(INSTALL_PLANS.droid.methods[0].requires).toEqual(["curl", "sh"])
-    expect(INSTALL_PLANS["cursor-agent"].methods[0].requires).toEqual(["curl", "bash"])
-  })
-})
-
-describe("pickInstallMethod", () => {
-  const plan = INSTALL_PLANS.codex
-
-  it("picks the first method whose prerequisites are all present", async () => {
-    // npm absent, brew present → the brew method is chosen.
-    const method = await pickInstallMethod(plan, async (cmd) => cmd === "brew")
-    expect(method?.kind).toBe("brew")
+  it("has a plan for every engine that starts a program", () => {
+    // An engine without one shows neither an install offer nor a link.
+    const programs = EXTERNAL_AGENT_RUNTIMES.filter((entry) => entry.systemCommand)
+    expect(programs.length).toBeGreaterThan(30)
+    for (const { runtimeId, presetIds } of programs) {
+      expect(resolveInstallPlan({ presetId: presetIds[0] })?.runtimeId).toBe(runtimeId)
+    }
   })
 
-  it("prefers the earlier method when several are available", async () => {
-    const method = await pickInstallMethod(plan, async () => true)
-    expect(method?.kind).toBe("npm")
-  })
-
-  it("returns undefined when no prerequisite is satisfied", async () => {
-    expect(await pickInstallMethod(plan, async () => false)).toBeUndefined()
-    // Docs-only plan → never picks anything.
-    expect(await pickInstallMethod(INSTALL_PLANS["kiro-cli"], async () => true)).toBeUndefined()
-  })
-
-  it("requires EVERY prerequisite of a curl method, not just one", async () => {
-    // curl present but the shell missing → the curl method is skipped.
-    const method = await pickInstallMethod(INSTALL_PLANS.droid, async (cmd) => cmd === "curl")
-    expect(method).toBeUndefined()
+  it("points at Node for a missing npx and knows nothing about other programs", () => {
+    expect(resolveInstallPlan({ command: "npx" })).toMatchObject({
+      methods: [],
+      docsUrl: "https://nodejs.org/en/download",
+    })
+    expect(resolveInstallPlan({ command: "totally-unknown" })).toBeUndefined()
+    expect(resolveInstallPlan({})).toBeUndefined()
   })
 })
 
 describe("runInstall", () => {
   const method: InstallMethod = {
     kind: "npm",
-    ownership: "user-managed",
     label: "npm",
     display: "npm install -g @openai/codex",
     command: "npm",
@@ -355,7 +214,6 @@ describe("runInstall", () => {
     const result = await runInstall({
       method: {
         kind: "npm",
-        ownership: "user-managed",
         label: "node",
         display: "node -e",
         command: process.execPath,
@@ -368,132 +226,19 @@ describe("runInstall", () => {
   })
 })
 
-describe("catalog reconciliation", () => {
-  it("binds every agent plan to a runtime the catalog governs", () => {
-    // A plan that installs something the catalog does not describe is an
-    // ungoverned install path hiding behind a governed-looking UI.
-    const unknown = Object.values(INSTALL_PLANS)
-      .filter((plan) => plan.runtimeId && !findRuntimeById(plan.runtimeId))
-      .map((plan) => `${plan.command} -> ${plan.runtimeId}`)
-    expect(unknown).toEqual([])
-  })
-
-  it("leaves only a non-runtime prerequisite unbound", () => {
-    const unbound = Object.values(INSTALL_PLANS).filter((plan) => !plan.runtimeId)
-    // Node provides `npx`; it is a prerequisite, not an agent runtime.
-    expect(unbound.map((plan) => plan.command)).toEqual(["npx"])
-  })
-
-  it("offers an install plan for every runtime that launches its own binary", () => {
-    // The direction that matters, and the one that was missing: catalog -> plans.
-    // The two existing reconciliation tests both walk plans -> catalog, so a
-    // runtime with NO plan at all was invisible to them. That is exactly how
-    // native Pi shipped with `resolveInstallPlan("pi") === undefined`, leaving
-    // a missing `pi` with neither an install offer nor a docs link.
-    //
-    // `npx` runtimes are excluded on purpose: they resolve themselves on every
-    // start, so the only thing to install is Node, which has its own entry.
-    const ownBinary = EXTERNAL_AGENT_RUNTIMES.filter(
-      (entry) => entry.systemCommand && entry.systemCommand !== "npx"
-    )
-    // Guard the walk itself: an empty catalog read would make the assertion
-    // below pass while checking nothing.
-    expect(ownBinary.length).toBeGreaterThanOrEqual(8)
-
-    const uncovered = ownBinary
-      .filter((entry) => !INSTALL_PLANS[entry.systemCommand as string])
-      .map((entry) => `${entry.runtimeId} (${entry.systemCommand})`)
-    expect(uncovered).toEqual([])
-  })
-
-  it("points each plan at the runtime that actually launches its command", () => {
-    // A plan may be docs-only, but it must not claim a runtime whose
-    // `systemCommand` is something else — that would install the wrong binary.
-    const mismatched = Object.values(INSTALL_PLANS)
-      .filter((plan) => plan.runtimeId)
-      .filter((plan) => {
-        const entry = findRuntimeById(plan.runtimeId as string)
-        return entry ? entry.systemCommand !== plan.command : false
-      })
-      .map((plan) => `${plan.command} -> ${plan.runtimeId}`)
-    expect(mismatched).toEqual([])
-  })
-
-  it("marks every global install method as user-managed", () => {
-    for (const plan of Object.values(INSTALL_PLANS)) {
-      for (const method of plan.methods) {
-        // `npm install -g`, brew and vendor curl scripts all install outside
-        // any root Cognia owns: no receipt, no verification, no rollback.
-        expect(method.ownership).toBe("user-managed")
-      }
-    }
-  })
-})
-
-describe("installOfferFor", () => {
-  const plan: InstallPlan = {
-    command: "droid",
-    runtimeId: "droid",
-    name: "Factory Droid",
-    methods: [
-      {
-        kind: "curl",
-        ownership: "user-managed",
-        label: "sh installer",
-        display: "curl -fsSL https://example.test | sh",
-        command: "sh",
-        args: ["-c", "curl -fsSL https://example.test | sh"],
-        requires: ["curl", "sh"],
-      },
-    ],
-    docsUrl: "https://docs.example.test",
-  }
-
-  it("hands off to the user's own package manager when nothing is pinned", () => {
-    const offer = installOfferFor(plan)
-    expect(offer.ownership).toBe("user-managed")
-    expect(offer.methods).toHaveLength(1)
-    expect(offer.managedVersion).toBeUndefined()
-  })
-
-  it("prefers the catalog's docs URL over the plan's", () => {
-    // The catalog is the source; a plan's copy is a convenience that can drift.
-    const offer = installOfferFor(plan)
-    expect(offer.docsUrl).toBe(findRuntimeById("droid")?.docsUrl)
-  })
-
-  it("falls back to the plan's docs URL for an unbound prerequisite", () => {
-    const offer = installOfferFor({
-      command: "npx",
-      name: "Node.js",
-      methods: [],
-      docsUrl: "https://nodejs.org/en/download",
-    })
-    expect(offer.ownership).toBe("user-managed")
-    expect(offer.docsUrl).toBe("https://nodejs.org/en/download")
-  })
-
-  it("reports an unknown runtime as user-managed rather than crashing", () => {
-    const offer = installOfferFor({ ...plan, runtimeId: "ghost" })
-    expect(offer.ownership).toBe("user-managed")
-    expect(offer.docsUrl).toBe("https://docs.example.test")
-  })
-})
-
 describe("managed runtime install plan (A38)", () => {
-  it("resolves a Cognia-managed install plan for deepseek-harness and runs via installManagedRuntime", async () => {
-    const plan = resolveInstallPlan("deepseek-harness")
-    expect(plan).toBeDefined()
-    expect(plan?.runtimeId).toBe("deepseek-harness")
-    expect(plan?.methods[0]).toMatchObject({
-      kind: "managed",
-      ownership: "cognia-managed",
-      requires: ["node", "npm"],
-    })
+  it("runs the installer Cognia brings for DeepSeek Harness", async () => {
+    const plan = resolveInstallPlan({
+      presetId: "deepseek-harness-readonly",
+      command: "deepseek-harness",
+    })!
+    expect(plan.runtimeId).toBe("deepseek-harness")
+    expect(plan.methods).toMatchObject([{ kind: "managed", requires: ["node", "npm"] }])
 
-    const method = await pickInstallMethod(plan!, async (cmd) => cmd === "node" || cmd === "npm")
-    expect(method).toBeDefined()
-
+    const method = await pickInstallMethod(
+      plan.methods,
+      async (program) => program === "node" || program === "npm"
+    )
     const lines: string[] = []
     const installManagedRuntime = jest.fn(async (runtimeId, opts) => {
       opts.onLine?.(`installing ${runtimeId}`)
@@ -511,27 +256,4 @@ describe("managed runtime install plan (A38)", () => {
     )
     expect(lines).toEqual(["installing deepseek-harness"])
   })
-})
-
-it("uses the catalog documentation for unconfigured commands without inventing install methods", () => {
-  for (const command of ["agy_acp_server.par", "mimo", "muse", "crush", "acli"]) {
-    const runtime = EXTERNAL_AGENT_RUNTIMES.find((item) => item.systemCommand === command)!
-    expect(resolveInstallPlan(command)).toEqual({
-      command,
-      name: runtime.displayName,
-      runtimeId: runtime.runtimeId,
-      docsUrl: runtime.docsUrl,
-      methods: [],
-    })
-  }
-})
-it("installs OpenCode V2 (@opencode/cli) via npm, Homebrew, and the V2 curl script", () => {
-  const plan = resolveInstallPlan("opencode")
-  expect(plan?.runtimeId).toBe("opencode-acp")
-  expect(plan?.docsUrl).toBe("https://opencode.ai/docs/cli/")
-  expect(plan?.methods.map((method) => method.display)).toEqual([
-    "npm install -g @opencode/cli",
-    "brew install anomalyco/tap/opencode-v2",
-    "curl -fsSL https://opencode.ai/v2/install | bash",
-  ])
 })

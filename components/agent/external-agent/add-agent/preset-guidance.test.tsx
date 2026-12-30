@@ -11,6 +11,15 @@ import type { ProcessPlaneUnavailableReason } from "@/lib/ai/agent/external/capa
 import type { InstalledRuntime } from "@/lib/ai/agent/external/config/installed-runtimes"
 import type { ExternalAgentPresetConfig } from "@/lib/ai/agent/external/config/presets"
 
+jest.mock("../engine-install", () => ({
+  EngineInstall: ({ runtimeId, missing, recheck }: EngineInstallProps) => (
+    <button type="button" data-missing={missing} onClick={recheck}>
+      install {runtimeId}
+    </button>
+  ),
+}))
+
+import type { EngineInstallProps } from "../engine-install"
 import { DETECTION_UNAVAILABLE_KEYS, PLANE_WARNING_KEYS, PresetGuidance } from "./preset-guidance"
 
 const manager = en.externalAgent.manager as unknown as Record<string, unknown>
@@ -52,6 +61,29 @@ describe("PresetGuidance", () => {
     expect(screen.queryByTestId("preset-support-goose")).toBeNull()
     await userEvent.click(screen.getByRole("button", { name: en.externalAgent.support.title }))
     expect(screen.getByTestId("preset-support-goose")).toBeInTheDocument()
+  })
+
+  it("offers the engine of the preset, which is not always its program", async () => {
+    const refresh = jest.fn()
+    const found = (resolution: InstalledRuntime["resolution"]) =>
+      detection({ refresh, forPreset: () => ({ resolution }) as InstalledRuntime })
+    const { rerender } = render(
+      <PresetGuidance presetId="opencode-server" preset={preset()} detection={found("missing")} />
+    )
+    const install = screen.getByRole("button", { name: "install opencode" })
+    expect(install).toHaveAttribute("data-missing", "true")
+    await userEvent.click(install)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <PresetGuidance presetId="opencode-server" preset={preset()} detection={found("installed")} />
+    )
+    expect(install).toHaveAttribute("data-missing", "false")
+    // Not asked is not the same as missing.
+    rerender(
+      <PresetGuidance presetId="opencode-server" preset={preset()} detection={detection()} />
+    )
+    expect(install).toHaveAttribute("data-missing", "false")
   })
 
   it("renders the support tier, docs link and setup hint when the preset has them", () => {

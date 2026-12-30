@@ -57,7 +57,13 @@ export const AIDER_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     },
     supportedRange: ">=0.86.2 <0.87.0",
     certifiedVersions: ["0.86.2"],
-    distributions: [],
+    install: [
+      {
+        kind: "uv",
+        package: "aider-chat==0.86.2",
+        args: ["--force", "--python", "python3.12", "--with", "pip"],
+      },
+    ],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,

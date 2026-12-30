@@ -30,7 +30,7 @@ import {
 } from "./program-install"
 
 const setup = (over: Partial<UseProgramInstall> = {}): UseProgramInstall => ({
-  commands: { jq: { manager: "homebrew", command: "brew install jq" } },
+  commands: { jq: { command: "brew install jq" } },
   run: null,
   waiting: false,
   notFound: false,
@@ -72,6 +72,8 @@ describe("ProgramInstallAction", () => {
     const state = setup()
     render(<ProgramInstallAction program="jq" setup={state} />)
     expect(screen.getByText("brew install jq")).toBeVisible()
+    // It also sits in forms, which it must not submit.
+    expect(screen.getByRole("button")).toHaveAttribute("type", "button")
     fireEvent.click(screen.getByRole("button"))
     expect(state.install).toHaveBeenCalledWith("jq")
   })

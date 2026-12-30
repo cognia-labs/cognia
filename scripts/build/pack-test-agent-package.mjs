@@ -94,7 +94,7 @@ const SPECS = {
   "agent-runtime-kit": {
     entries: [
       "./connection-coordinator", "./thinking-levels", "./credential-names", "./json-rpc-error",
-      "./lifecycle/catalog", "./lifecycle/service", "./lifecycle/providers", "./lifecycle/receipts", "./lifecycle/credentials", "./lifecycle/runtime-host", "./lifecycle/runtime-version", "./lifecycle/duplicate-config",
+      "./lifecycle/catalog", "./lifecycle/service", "./lifecycle/credentials", "./lifecycle/runtime-host", "./lifecycle/runtime-version", "./lifecycle/duplicate-config",
       "./agent-path",
       ".",
       "./base-adapter",
@@ -287,7 +287,6 @@ const SPECS = {
   },
   "agent-acp": {
     entries: [
-      "./registry-lifecycle",
       "./runtime-policy",
       "./factory", "./hermes-daemon", "./hermes-acp-bridge", "./hermes-gateway-probe",
       ".",
@@ -671,9 +670,8 @@ import { ExternalAgentLifecycleService } from "@cognia/agent-runtime-kit/lifecyc
 import { AgentConnectionCoordinator } from "@cognia/agent-runtime-kit/connection-coordinator"
 const catalog = createRuntimeCatalog({ version: 1, runtimes: [], unpinnedLaunchWaivers: { runtimes: {} } }, { presetId: () => undefined, baseCommandName: value => value })
 if (catalog.findRuntimeById("missing") !== undefined) throw new Error("catalog injection")
-const marker = { source: "injected registry" }
-const lifecycle = new ExternalAgentLifecycleService({ discoverRegistry: async () => ({ result: marker, runtimes: [] }) })
-if (await lifecycle.discoverRegistryRuntimes("linux-x64") !== marker) throw new Error("registry port")
+const lifecycle = new ExternalAgentLifecycleService({ store: { getAllAgents: () => [{ id: "a", runtimeBinding: { runtimeId: "r" } }] }, manager: { getAgent: () => ({ sessions: new Map([["s", {}]]) }) } })
+if (lifecycle.activeSessionsForRuntime("r") !== 1) throw new Error("lifecycle ports")
 const connection = new AgentConnectionCoordinator()
 let connectCount = 0
 await Promise.all([connection.connect("agent", async () => { connectCount++ }, true), connection.connect("agent", async () => { connectCount++ }, true)])
@@ -681,10 +679,10 @@ if (connectCount !== 1) throw new Error("connection ownership")
 `
 SPECS["agent-runtime-kit"].types += `
 import { ExternalAgentLifecycleService, type LifecycleDependencies } from "@cognia/agent-runtime-kit/lifecycle/service"
-declare const lifecyclePorts: LifecycleDependencies<{ source: string }>
+declare const lifecyclePorts: LifecycleDependencies
 const lifecycle = new ExternalAgentLifecycleService(lifecyclePorts)
-const discovered: Promise<{ source: string }> = lifecycle.discoverRegistryRuntimes("darwin-arm64")
-export { lifecycle, discovered }
+const sessions: number = lifecycle.activeSessionsForRuntime("runtime")
+export { lifecycle, sessions }
 `
 SPECS["agent-acp"].types += `
 import { createHermesControlledDaemonHost, type HermesControlledDaemonDeps } from "@cognia/agent-acp/hermes-daemon"

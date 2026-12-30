@@ -164,7 +164,7 @@ describe("EXTERNAL_AGENT_PRESETS", () => {
   it("materializes the native Pi preset onto the pi-rpc protocol", () => {
     const piRpc = EXTERNAL_AGENT_PRESETS["pi-rpc"]!
     expect(piRpc.protocol).toBe("pi-rpc")
-    expect(piRpc.setupHint).toContain("@earendil-works/pi-coding-agent@1.10.0")
+    expect(piRpc.setupHint).toContain("tested with Pi 1.10.0")
     expect(piRpc.adapterId).toBe("pi")
     expect(piRpc.surfaceId).toBe("rpc-stdio")
     expect(piRpc.process).toEqual({ command: "pi", args: ["--mode", "rpc"] })

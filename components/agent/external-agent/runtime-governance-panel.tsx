@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button"
 import { SettingsStack } from "@/components/settings/common/settings-block"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
+import { EngineInstall, inspectEngine } from "./engine-install"
 import { runsExternalAgentProcessesLocally } from "@/lib/ai/agent/external/agent-transport"
 import { lifecycleErrorMessage } from "@/lib/ai/agent/external/lifecycle/error-messages"
 import { findRuntimeById, isUnpinnedLaunch } from "@/lib/ai/agent/external/config/install-catalog"
@@ -108,20 +109,16 @@ function describeTargets(agents: ReturnType<typeof useExternalAgentStore.getStat
     .sort((left, right) => left.runtimeId.localeCompare(right.runtimeId))
 }
 
-async function defaultInspectRuntime(runtimeId: string): Promise<ExternalAgentRuntimeStatus> {
-  const { getExternalAgentLifecycleService } =
-    await import("@/lib/ai/agent/external/lifecycle/service")
-  return (await getExternalAgentLifecycleService()).inspectRuntime(runtimeId)
-}
-
 export function RuntimeGovernancePanel({
   title,
-  inspectRuntime = defaultInspectRuntime,
+  inspectRuntime = inspectEngine,
   hostSupported = runsExternalAgentProcessesLocally(),
 }: RuntimeGovernancePanelProps = {}) {
   const t = useTranslations("externalAgent.runtimes")
   const tErrors = useTranslations("externalAgent.lifecycleErrors")
   const [request, setRequest] = useState(0)
+  /** How often each runtime was asked about again on its own, after an install. */
+  const [rechecks, setRechecks] = useState<Record<string, number>>({})
 
   // Only what the saved Agents actually run. `runtimeBinding` is written when a
   // config is created and backfilled at startup, so an Agent configured before
@@ -133,11 +130,11 @@ export function RuntimeGovernancePanel({
       (JSON.parse(described) as ReturnType<typeof describeTargets>).map(
         ({ runtimeId, launches, agentCount }): RuntimeTarget => ({
           runtimeId,
-          question: JSON.stringify([request, launches]),
+          question: JSON.stringify([request, rechecks[runtimeId] ?? 0, launches]),
           agentCount,
         })
       ),
-    [described, request]
+    [described, rechecks, request]
   )
 
   // Each answer carries the question it answers, so "is a check in flight" is
@@ -225,6 +222,12 @@ export function RuntimeGovernancePanel({
                     key={target.runtimeId}
                     target={target}
                     row={row}
+                    recheck={() =>
+                      setRechecks((previous) => ({
+                        ...previous,
+                        [target.runtimeId]: (previous[target.runtimeId] ?? 0) + 1,
+                      }))
+                    }
                     t={t}
                     tErrors={tErrors}
                   />
@@ -247,11 +250,13 @@ type Translator = ReturnType<typeof useTranslations>
 function RuntimeRow({
   target: { runtimeId, agentCount },
   row,
+  recheck,
   t,
   tErrors,
 }: {
   target: RuntimeTarget
   row: RuntimeGovernanceRow
+  recheck: () => void
   t: Translator
   tErrors: Translator
 }) {
@@ -292,6 +297,7 @@ function RuntimeRow({
       </div>
 
       <p className="text-xs text-muted-foreground">{t(`verdictHelp.${verdictKey}`)}</p>
+      <EngineInstall runtimeId={runtimeId} missing={verdictKey === "missing"} recheck={recheck} />
 
       <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs @md/settings-stack:grid-cols-2">
         <Field

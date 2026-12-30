@@ -14,7 +14,6 @@ export const entry: ExternalAgentRuntimeCatalogEntry = {
   platforms: ["darwin", "linux"],
   systemCommand: "example",
   versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 1000 },
-  distributions: [],
   sandbox: { required: true, windowsExceptionEligible: false },
 }
 export function fixtureCatalog() {
@@ -40,21 +39,4 @@ it("binds only the catalog supplied by its Host and recognizes platform aliases"
   ).toEqual({ runtimeId: "example", ownership: "system" })
   expect(catalog.runtimeSupportsPlatform(entry, "macos")).toBe(true)
   expect(catalog.isWindowsExceptionEligible(entry, "windows")).toBe(false)
-})
-it("does not offer an unpinned managed distribution", () => {
-  const catalog = fixtureCatalog()
-  expect(
-    catalog.selectDistribution({
-      ...entry,
-      distributions: [
-        {
-          provider: "npm",
-          packageName: "example",
-          lockAsset: { path: "", sha256: "" },
-          version: "1.0.0",
-          entrypoint: "example",
-        },
-      ],
-    }).distribution
-  ).toBeUndefined()
 })

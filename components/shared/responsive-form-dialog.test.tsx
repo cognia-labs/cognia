@@ -49,6 +49,14 @@ describe("ResponsiveFormDialog", () => {
     )
   })
 
+  it.each([false, true])("lets the caller keep Escape for its body (phone: %s)", async (mobile) => {
+    useIsMobileMock.mockReturnValue(mobile)
+    const { onOpenChange } = renderForm({ onEscapeKeyDown: (event) => event.preventDefault() })
+    screen.getByLabelText("Name").focus()
+    await userEvent.keyboard("{Escape}")
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
   it("keeps the body as the one scroll region in dynamic-viewport units", () => {
     renderForm({ contentClassName: "sm:max-w-[640px]" })
     expect(screen.getByTestId("thing-editor-body")).toHaveClass("overflow-y-auto", "min-h-0")

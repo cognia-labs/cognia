@@ -12,7 +12,6 @@ import {
   type ExternalAgentPendingRemoval,
 } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 import { mergeConfigUpdate } from "@cognia/agent-runtime-kit/lifecycle/config-update"
-import { resetAcpRegistryCacheForTests } from "@cognia/agent-acp/registry"
 
 import {
   ExternalAgentLifecycleService,
@@ -973,58 +972,15 @@ describe("session accounting", () => {
   })
 })
 
-describe("uninstallRuntime", () => {
+describe("inspectRuntime", () => {
   function withHost(seed: LifecycleAgentConfig[]) {
-    const host: LifecycleRuntimeHost = {
-      inspect: jest.fn(),
-      install: jest.fn(),
-      checkForUpdate: jest.fn(),
-      update: jest.fn(),
-      rollback: jest.fn(),
-      uninstall: jest.fn(async () => {}),
-    } as unknown as LifecycleRuntimeHost
+    const host: LifecycleRuntimeHost = { inspect: jest.fn() }
     return { ...build({ runtimeHost: host }, seed), host }
   }
 
-  it("refuses while a session is live", async () => {
-    const binding = { runtimeId: "deepseek-harness", ownership: "managed" as const }
-    const { service, manager, host } = withHost([stdioConfig({ runtimeBinding: binding })])
-    await service.connect("agent-1")
-    manager.instances.get("agent-1")!.sessions.set("s1", {})
-
-    await expect(service.uninstallRuntime("deepseek-harness")).rejects.toMatchObject({
-      code: "active_sessions",
-    })
-    expect(host.uninstall).not.toHaveBeenCalled()
-  })
-
-  it("refuses while a configuration still references it", async () => {
-    const binding = { runtimeId: "deepseek-harness", ownership: "managed" as const }
-    const { service, host } = withHost([stdioConfig({ enabled: false, runtimeBinding: binding })])
-
-    await expect(service.uninstallRuntime("deepseek-harness")).rejects.toMatchObject({
-      code: "runtime_referenced",
-    })
-    expect(host.uninstall).not.toHaveBeenCalled()
-  })
-
-  it("never removes a runtime the user's own package manager owns", async () => {
-    const { service, host } = withHost([])
-    await expect(service.uninstallRuntime("codex-app-server")).rejects.toMatchObject({
-      code: "runtime_referenced",
-    })
-    expect(host.uninstall).not.toHaveBeenCalled()
-  })
-
-  it("removes a managed runtime nothing depends on", async () => {
-    const { service, host } = withHost([])
-    await service.uninstallRuntime("deepseek-harness")
-    expect(host.uninstall).toHaveBeenCalledWith("deepseek-harness")
-  })
-
   it("refuses an unknown runtime", async () => {
     const { service } = withHost([])
-    await expect(service.uninstallRuntime("nope")).rejects.toMatchObject({
+    await expect(service.inspectRuntime("nope")).rejects.toMatchObject({
       code: "runtime_missing",
     })
   })
@@ -1044,14 +1000,12 @@ describe("uninstallRuntime", () => {
       }),
     ])
     ;(host.inspect as jest.Mock).mockResolvedValue({
-      assessment: {
-        runtimeId: "codex-acp",
-        verdict: "supported-uncertified",
-        detectedVersion: "1.2.3",
-        executablePath: "/usr/bin/codex-acp",
-        executableDigest: "e".repeat(64),
-        checkedAt: "2026-08-22T12:00:00.000Z",
-      },
+      runtimeId: "codex-acp",
+      verdict: "supported-uncertified",
+      detectedVersion: "1.2.3",
+      executablePath: "/usr/bin/codex-acp",
+      executableDigest: "e".repeat(64),
+      checkedAt: "2026-08-22T12:00:00.000Z",
     })
 
     for (const [id, command, args] of [
@@ -1096,7 +1050,9 @@ describe("uninstallRuntime", () => {
     })
 
   const assessed = (assessment: Record<string, unknown>) => ({
-    assessment: { runtimeId: "droid", checkedAt: "2026-08-22T12:00:00.000Z", ...assessment },
+    runtimeId: "droid",
+    checkedAt: "2026-08-22T12:00:00.000Z",
+    ...assessment,
   })
 
   it.each([
@@ -1149,9 +1105,9 @@ describe("uninstallRuntime", () => {
     expect(inspect).toHaveBeenCalledTimes(2)
   })
 
-  it("reports honestly on a host that cannot install anything", async () => {
+  it("refuses on a device that runs no engine instead of calling it missing", async () => {
     const { service } = build({}, [])
-    await expect(service.installRuntime("deepseek-harness")).rejects.toMatchObject({
+    await expect(service.inspectRuntime("deepseek-harness")).rejects.toMatchObject({
       code: "platform_unsupported",
     })
   })
@@ -1344,100 +1300,6 @@ describe("error contract", () => {
   })
 })
 
-describe("registry discovery", () => {
-  const REGISTRY = {
-    version: "1.0.0",
-    agents: [
-      {
-        id: "binary-agent",
-        name: "Binary Agent",
-        version: "1.2.3",
-        description: "installable",
-        website: "https://example.test",
-        distribution: {
-          binary: {
-            "darwin-arm64": {
-              archive: "https://example.test/a.tar.gz",
-              sha256: "c".repeat(64),
-              cmd: "bin/agent",
-            },
-          },
-        },
-      },
-      {
-        id: "npx-agent",
-        name: "Npx Agent",
-        version: "2.0.0",
-        description: "discovery only",
-        distribution: { npx: { package: "@example/npx-agent" } },
-      },
-    ],
-  }
-
-  beforeEach(() => {
-    resetAcpRegistryCacheForTests()
-    global.fetch = (async () =>
-      new Response(JSON.stringify(REGISTRY), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      })) as unknown as typeof fetch
-  })
-
-  it("classifies the listing and remembers only what it can install", async () => {
-    const { service } = build()
-
-    const result = await service.discoverRegistryRuntimes("darwin-arm64")
-
-    expect(result.entries.map((entry) => entry.kind)).toEqual(["managed", "user-managed"])
-    // The npx entry is discovery only: there is no approved frozen lock for an
-    // arbitrary registry package.
-    expect([...service.discoveredRuntimeEntries()].map((entry) => entry.runtimeId)).toEqual([
-      "registry:binary-agent",
-    ])
-  })
-
-  it("certifies nothing about a discovered runtime", async () => {
-    const { service } = build()
-    await service.discoverRegistryRuntimes("darwin-arm64")
-
-    const [entry] = [...service.discoveredRuntimeEntries()]
-    expect(entry.supportedRange).toBeUndefined()
-    expect(entry.certifiedVersions).toBeUndefined()
-    expect(entry.platforms).toEqual(["darwin"])
-  })
-
-  it("lets inspectRuntime resolve a discovered runtime", async () => {
-    const runtimeHost = {
-      inspect: jest.fn(async () => ({
-        assessment: {
-          runtimeId: "registry:binary-agent",
-          verdict: "supported-uncertified" as const,
-          checkedAt: "2026-08-22T12:00:00.000Z",
-        },
-      })),
-      install: jest.fn(),
-      checkForUpdate: jest.fn(),
-      update: jest.fn(),
-      rollback: jest.fn(),
-      uninstall: jest.fn(),
-    } as unknown as LifecycleRuntimeHost
-    const { service } = build({ runtimeHost })
-    await service.discoverRegistryRuntimes("darwin-arm64")
-
-    const status = await service.inspectRuntime("registry:binary-agent")
-
-    expect(status.ownership).toBe("managed")
-    expect(status.assessment.verdict).toBe("supported-uncertified")
-  })
-
-  it("still refuses a runtime nobody discovered or catalogued", async () => {
-    const { service } = build({ runtimeHost: {} as unknown as LifecycleRuntimeHost })
-    await expect(service.inspectRuntime("registry:ghost")).rejects.toMatchObject({
-      code: "runtime_missing",
-    })
-  })
-})
-
 describe("runtime bindings", () => {
   const preset = (id: string, overrides: Partial<LifecycleAgentConfig> = {}) =>
     stdioConfig({ metadata: { preset: id }, ...overrides })
@@ -1508,39 +1370,6 @@ describe("runtime bindings", () => {
     await service.restore("agent-1")
 
     expect(store.getAgent("agent-1")?.runtimeBinding?.runtimeId).toBe("droid")
-  })
-
-  it("makes the uninstall guards fire, which they could not without a binding", async () => {
-    // This is the consequence that was broken: with no binding, every agent's
-    // sessions were attributed to no runtime, so `activeSessionsForRuntime`
-    // returned 0 and both uninstall guards were unreachable.
-    const runtimeHost = {
-      inspect: jest.fn(),
-      install: jest.fn(),
-      checkForUpdate: jest.fn(),
-      update: jest.fn(),
-      rollback: jest.fn(),
-      uninstall: jest.fn(async () => {}),
-    } as unknown as LifecycleRuntimeHost
-    const { service, manager } = build({ runtimeHost }, [
-      preset("deepseek-harness-readonly", {
-        process: { command: "/managed/dsh/bin/agent", args: [] },
-      }),
-    ])
-
-    await service.restore("agent-1")
-    manager.instances.set("agent-1", { sessions: new Map([["s1", {}]]) })
-
-    expect(service.activeSessionsForRuntime("deepseek-harness")).toBe(1)
-    await expect(service.uninstallRuntime("deepseek-harness")).rejects.toMatchObject({
-      code: "active_sessions",
-    })
-
-    manager.instances.get("agent-1")!.sessions.clear()
-    await expect(service.uninstallRuntime("deepseek-harness")).rejects.toMatchObject({
-      code: "runtime_referenced",
-    })
-    expect(runtimeHost.uninstall).not.toHaveBeenCalled()
   })
 })
 

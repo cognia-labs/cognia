@@ -261,13 +261,14 @@ async function defaultResolveInstallOption(
   failure: BackendConnectFailure
 ): Promise<BackendInstallOption | null> {
   if (failure.kind !== "command" || !failure.command) return null
-  const [{ resolveInstallPlan, pickInstallMethod }, { commandExists }] = await Promise.all([
+  const [{ resolveInstallPlan }, { pickInstallMethod }, { commandExists }] = await Promise.all([
     import("../runtime/backend-install"),
+    import("@/lib/ai/agent/external/config/install-methods"),
     import("../../runtime/external/node-backend"),
   ])
-  const plan = resolveInstallPlan(failure.command)
+  const plan = resolveInstallPlan(failure)
   if (!plan) return null
-  const method = await pickInstallMethod(plan, commandExists)
+  const method = await pickInstallMethod(plan.methods, commandExists)
   if (!method) return null
   return { command: failure.command, name: plan.name, method }
 }
@@ -3123,9 +3124,8 @@ function SessionPane({
           name: option.name,
           display: option.method.display,
           // Carried so the page can say whether Cognia will own what this
-          // installs. Every current method is a handoff to the user's own
-          // package manager.
-          ownership: option.method.ownership,
+          // installs, or hands off to the user's own package manager.
+          ownership: option.method.kind === "managed" ? "cognia-managed" : "user-managed",
         })
         const run = runInstallFn ?? defaultRunInstall
         const controller = new AbortController()

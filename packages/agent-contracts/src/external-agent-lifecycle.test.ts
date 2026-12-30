@@ -1,18 +1,10 @@
 import {
   EXTERNAL_AGENT_CREDENTIAL_SLOTS,
-  EXTERNAL_AGENT_JS_PROVIDERS,
   EXTERNAL_AGENT_LIFECYCLE_ERROR_CODES,
-  EXTERNAL_AGENT_RUNTIME_PROVIDERS,
   ExternalAgentLifecycleError,
-  JS_PROVIDER_FROZEN_INSTALL,
   assessUnsandboxedConsent,
-  isBinaryDistribution,
   isExternalAgentLifecycleError,
   isExternalAgentLifecycleErrorCode,
-  isJsDistribution,
-  isJsRuntimeProvider,
-  type ExternalAgentBinaryDistribution,
-  type ExternalAgentJsDistribution,
   type UnsandboxedLaunchConsent,
   type UnsandboxedLaunchIdentity,
 } from "./external-agent-lifecycle"
@@ -26,7 +18,6 @@ describe("lifecycle error codes", () => {
       "credential_missing",
       "adapter_unavailable",
       "active_sessions",
-      "runtime_referenced",
       "consent_required",
       "platform_unsupported",
       // ADR-0216: per-configuration state roots and session limits.
@@ -58,64 +49,6 @@ describe("lifecycle error codes", () => {
   })
 })
 
-describe("providers", () => {
-  it("treats exactly the JavaScript package managers as JS providers", () => {
-    for (const provider of EXTERNAL_AGENT_RUNTIME_PROVIDERS) {
-      expect(isJsRuntimeProvider(provider)).toBe(
-        (EXTERNAL_AGENT_JS_PROVIDERS as readonly string[]).includes(provider)
-      )
-    }
-  })
-
-  it("pins a frozen-install command for every JS provider", () => {
-    for (const provider of EXTERNAL_AGENT_JS_PROVIDERS) {
-      const plan = JS_PROVIDER_FROZEN_INSTALL[provider]
-      expect(plan.command).toBe(provider)
-      expect(plan.args.length).toBeGreaterThan(0)
-      expect(plan.lockfile).toBeTruthy()
-    }
-  })
-
-  it("never offers a resolving install for a JS provider", () => {
-    // `npm install` / `pnpm install` without a frozen flag would re-resolve the
-    // range at install time, which is the exact failure the lock asset exists
-    // to prevent.
-    expect(JS_PROVIDER_FROZEN_INSTALL.npm.args).toEqual(["ci"])
-    expect(JS_PROVIDER_FROZEN_INSTALL.pnpm.args).toContain("--frozen-lockfile")
-    expect(JS_PROVIDER_FROZEN_INSTALL.bun.args).toContain("--frozen-lockfile")
-  })
-})
-
-describe("distribution guards", () => {
-  const js: ExternalAgentJsDistribution = {
-    provider: "pnpm",
-    packageName: "@example/agent",
-    version: "1.2.3",
-    entrypoint: "node_modules/.bin/example-agent",
-    lockAsset: { path: "runtime/example/pnpm-lock.yaml", sha256: "a".repeat(64) },
-  }
-  const binary: ExternalAgentBinaryDistribution = {
-    provider: "binary",
-    version: "4.5.6",
-    artifacts: [
-      {
-        platformKey: "darwin-arm64",
-        url: "https://example.test/agent.tar.gz",
-        integrity: { sha256: "b".repeat(64) },
-        archive: "tar.gz",
-        entrypoint: "bin/agent",
-      },
-    ],
-  }
-
-  it("separates JS from binary distributions", () => {
-    expect(isJsDistribution(js)).toBe(true)
-    expect(isJsDistribution(binary)).toBe(false)
-    expect(isBinaryDistribution(binary)).toBe(true)
-    expect(isBinaryDistribution(js)).toBe(false)
-  })
-})
-
 describe("credential slots", () => {
   it("covers every secret-bearing field the plan enumerates", () => {
     expect([...EXTERNAL_AGENT_CREDENTIAL_SLOTS]).toEqual([
@@ -140,7 +73,6 @@ describe("assessUnsandboxedConsent", () => {
     commandDigest: "d".repeat(64),
     policyRevision: 1,
     hostId: "host-1",
-    provider: "npm",
   }
   const consent: UnsandboxedLaunchConsent = {
     ...identity,
@@ -165,17 +97,10 @@ describe("assessUnsandboxedConsent", () => {
     ["command-changed", { commandDigest: "f".repeat(64) }],
     ["policy-revised", { policyRevision: 2 }],
     ["host-changed", { hostId: "host-2" }],
-    ["provider-changed", { provider: "pnpm" as const }],
   ])("invalidates consent on %s", (reason, patch) => {
     const result = assessUnsandboxedConsent(consent, { ...identity, ...patch })
     expect(result.valid).toBe(false)
     expect(result.reasons).toEqual([reason])
-  })
-
-  it("treats a dropped provider as a provider change", () => {
-    const result = assessUnsandboxedConsent(consent, { ...identity, provider: undefined })
-    expect(result.valid).toBe(false)
-    expect(result.reasons).toEqual(["provider-changed"])
   })
 
   it("reports every reason at once so the disclosure can explain the change", () => {

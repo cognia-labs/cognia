@@ -64,7 +64,7 @@ export const PI_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     },
     supportedRange: `>=${PI_MINIMUM_VERSION}`,
     certifiedVersions: [PI_CERTIFIED_VERSION],
-    distributions: [],
+    install: [{ kind: "npm", package: "@earendil-works/pi-coding-agent" }],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,

@@ -1,6 +1,5 @@
 import en from "@/i18n/messages/en/externalAgent.json"
 import zhCN from "@/i18n/messages/zh-CN/externalAgent.json"
-import { KIMI_REVIEWED_VERSION } from "@/lib/agent-ecosystem/kimi-management"
 
 import {
   EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS,
@@ -94,11 +93,13 @@ describe("EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS", () => {
     expect(copilot.envVarHint).toContain("fine-grained PAT")
   })
 
-  it("keeps Kimi installation guidance aligned with the reviewed version", () => {
-    const kimi = findExternalAgentSurfaceByPresetId("kimi")!.surface
-    const packageVersion = `@moonshot-ai/kimi-code@${KIMI_REVIEWED_VERSION}`
-    for (const hint of [kimi.setupHint, en.manager.kimiSetupHint, zhCN.manager.kimiSetupHint]) {
-      expect(hint).toContain(packageVersion)
+  it("leaves the install command to the runtime catalog", () => {
+    // A hint that carried its own command drifted from the one shown next to it.
+    const hints = Object.values(EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS)
+      .flatMap(({ surfaces }) => surfaces)
+      .map(({ setupHint }) => setupHint ?? "")
+    for (const hint of [...hints, JSON.stringify(en.manager), JSON.stringify(zhCN.manager)]) {
+      expect(hint).not.toMatch(/npm install|brew install|uv tool install|curl -/)
     }
   })
 

@@ -76,7 +76,6 @@ it("persists credential references and tears down a changed runtime through supp
     duplicateConfig: () => {
       throw new Error("not requested")
     },
-    discoverRegistry: async () => ({ result: undefined, runtimes: [] }),
     releaseSelections: async () => {},
     platform: "darwin",
     hostId: "host-1",

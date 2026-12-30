@@ -72,7 +72,7 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       timeoutMs: 10000,
     },
     supportedRange: "<2.0.0",
-    distributions: [],
+    install: [{ kind: "npm", package: "opencode-ai@1" }],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,
@@ -95,12 +95,16 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       timeoutMs: 10000,
     },
     supportedRange: ">=1.18.14",
-    distributions: [],
+    install: [
+      { kind: "npm", package: "@opencode/cli" },
+      { kind: "brew", formula: "anomalyco/tap/opencode-v2" },
+      { kind: "script", url: "https://opencode.ai/v2/install", shell: "bash" },
+    ],
     sandbox: {
       required: true,
       windowsExceptionEligible: false,
     },
-    docsUrl: "https://opencode.ai/docs/cli/acp/",
+    docsUrl: "https://opencode.ai/docs/cli/",
   },
   {
     runtimeId: "opencode-remote",
@@ -110,7 +114,6 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     protocol: "opencode",
     transport: "sse",
     platforms: ["darwin", "linux", "win32"],
-    distributions: [],
     sandbox: {
       required: false,
       windowsExceptionEligible: false,
@@ -125,7 +128,6 @@ export const OPENCODE_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     protocol: "opencode-v2",
     transport: "sse",
     platforms: ["darwin", "linux", "win32"],
-    distributions: [],
     sandbox: {
       required: false,
       windowsExceptionEligible: false,

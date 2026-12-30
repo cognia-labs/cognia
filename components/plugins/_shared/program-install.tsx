@@ -1,9 +1,9 @@
 "use client"
 
-// What a missing program of a plugin shows besides its name: for which part of
-// the plugin it is needed, and the command that installs it. The command is
-// shown in full before it runs, and runs in a terminal inside the same view,
-// because an installer may ask for a password.
+// What a missing program shows besides its name: for which part of a plugin it
+// is needed, and the command that installs it. The command is shown in full
+// before it runs, and runs in a terminal inside the same view, because an
+// installer may ask for a password.
 
 import dynamic from "next/dynamic"
 import { useLocale, useTranslations } from "next-intl"
@@ -69,6 +69,7 @@ export function ProgramInstallAction({
         {command}
       </code>
       <Button
+        type="button"
         variant="outline"
         size="sm"
         className="h-7 text-xs"
@@ -109,6 +110,7 @@ export function ProgramInstallTerminal({ setup }: { setup: UseProgramInstall }) 
             {t("waiting", { program: setup.run.program })}
           </p>
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             className="h-7 text-xs"

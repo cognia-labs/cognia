@@ -17,58 +17,38 @@ const SAMPLE_RESULT: RegistryDiscoveryResult = {
   registryVersion: "1.0.0",
   entries: [
     {
-      kind: "managed",
-      runtimeId: "registry:muse-code",
+      presetId: "muse",
+      hasRelease: true,
+      docsUrl: "https://dev.meta.ai/docs/muse-code",
       agent: {
         id: "muse-code",
         name: "Muse Code",
         version: "1.5.1",
         description: "Meta's coding agent over native ACP.",
-        website: "https://dev.meta.ai/docs/muse-code",
         distribution: {},
-      },
-      distribution: {
-        provider: "binary",
-        version: "1.5.1",
-        args: ["acp"],
-        artifacts: [
-          {
-            platformKey: "darwin-aarch64",
-            url: "https://example.test/muse.tar.gz",
-            integrity: { sha256: "a".repeat(64) },
-            archive: "tar.gz",
-            entrypoint: "muse",
-          },
-        ],
       },
     },
     {
-      kind: "user-managed",
-      runtimeId: "registry:minimax-code",
-      reason: "no-approved-lock",
-      detail: "minimax-code distributes via npx",
+      presetId: "minimax-code",
+      hasRelease: null,
       docsUrl: "https://agent.minimax.io",
       agent: {
         id: "minimax-code",
         name: "MiniMax Code",
         version: "0.8.9",
         description: "MiniMax AI coding agent with ACP support.",
-        website: "https://agent.minimax.io",
         distribution: { npx: { package: "@minimax-ai/code-acp@0.8.9", args: ["acp"] } },
       },
     },
     {
-      kind: "user-managed",
-      runtimeId: "registry:unmapped-agent",
-      reason: "no-distribution-for-platform",
-      detail: "No binary for this platform",
+      presetId: null,
+      hasRelease: false,
       docsUrl: "https://example.test/unmapped",
       agent: {
         id: "unmapped-agent",
         name: "Unmapped Agent",
         version: "0.1.0",
         description: "External registry entry with no built-in preset.",
-        website: "https://example.test/unmapped",
         distribution: {},
       },
     },
@@ -83,7 +63,7 @@ describe("AcpRegistryDiscoverySection", () => {
     expect(screen.getByTestId("acp-registry-idle")).toBeInTheDocument()
   })
 
-  it("loads, classifies, filters, and hands matched presets back to the existing editor", async () => {
+  it("loads, filters, and hands matched presets back to the existing editor", async () => {
     const discover = jest.fn(async () => SAMPLE_RESULT)
     const onConfigurePreset = jest.fn()
     renderPanel({ discover, onConfigurePreset })
@@ -96,12 +76,27 @@ describe("AcpRegistryDiscoverySection", () => {
     expect(screen.getByTestId("acp-registry-row-unmapped-agent")).toBeInTheDocument()
     expect(screen.queryByTestId("acp-registry-configure-unmapped-agent")).not.toBeInTheDocument()
 
+    expect(screen.getByTestId("acp-registry-summary")).toHaveTextContent(
+      "3 agents, 2 with a built-in preset"
+    )
+
     fireEvent.click(screen.getByTestId("acp-registry-configure-muse-code"))
     expect(onConfigurePreset).toHaveBeenCalledWith("muse")
 
     fireEvent.change(screen.getByTestId("acp-registry-search"), { target: { value: "minimax" } })
     expect(screen.getByTestId("acp-registry-row-minimax-code")).toBeInTheDocument()
     expect(screen.queryByTestId("acp-registry-row-muse-code")).not.toBeInTheDocument()
+  })
+
+  it("says so only where the registry has nothing for this computer", async () => {
+    renderPanel({ discover: async () => SAMPLE_RESULT })
+    fireEvent.click(screen.getByTestId("acp-registry-discover-button"))
+
+    const note = await screen.findAllByText(enExternalAgent.registry.noRelease)
+    expect(note).toHaveLength(1)
+    expect(screen.getByTestId("acp-registry-row-unmapped-agent")).toContainElement(note[0])
+    // Cognia installs nothing from here, so no entry may look installable.
+    expect(screen.getByTestId("acp-registry-list")).not.toHaveTextContent(/archive|managed/i)
   })
 
   it("surfaces network failures honestly instead of showing an empty registry", async () => {

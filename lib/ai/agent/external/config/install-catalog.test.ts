@@ -1,8 +1,4 @@
-import type {
-  ExternalAgentBinaryDistribution,
-  ExternalAgentJsDistribution,
-  ExternalAgentRuntimeCatalogEntry,
-} from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
+import type { ExternalAgentRuntimeCatalogEntry } from "@cognia/plugin-contract/types/agent/external-agent-lifecycle"
 
 import {
   EXTERNAL_AGENT_RUNTIMES,
@@ -14,16 +10,12 @@ import {
   findRuntimeById,
   findRuntimeForConfig,
   findRuntimeByPresetId,
-  hasJsProviderChoice,
   hasUnpinnedLaunchWaiver,
-  isDistributionInstallable,
   isUnpinnedLaunch,
   isWindowsExceptionEligible,
   normalizePlatform,
-  offeredProviders,
   resolveSystemLaunch,
   runtimeSupportsPlatform,
-  selectDistribution,
 } from "./install-catalog"
 import {
   EXTERNAL_AGENT_PRESETS,
@@ -31,22 +23,6 @@ import {
   type ExternalAgentPresetId,
 } from "./presets"
 import { EXTERNAL_AGENT_BINARY_ALLOWLIST, baseCommandName } from "../policy/security-policy"
-
-const SHA = "a".repeat(64)
-
-function jsDistribution(
-  provider: ExternalAgentJsDistribution["provider"],
-  overrides: Partial<ExternalAgentJsDistribution> = {}
-): ExternalAgentJsDistribution {
-  return {
-    provider,
-    packageName: "@example/agent",
-    version: "1.2.3",
-    entrypoint: "node_modules/.bin/example",
-    lockAsset: { path: `runtime/example/${provider}.lock`, sha256: SHA },
-    ...overrides,
-  }
-}
 
 function entry(
   overrides: Partial<ExternalAgentRuntimeCatalogEntry> = {}
@@ -59,7 +35,6 @@ function entry(
     protocol: "acp",
     transport: "stdio",
     platforms: ["darwin", "linux"],
-    distributions: [],
     sandbox: { required: true, windowsExceptionEligible: false },
     ...overrides,
   }
@@ -90,7 +65,6 @@ describe("catalog shape", () => {
       transport: "stdio",
       systemCommand: preset.process!.command,
       launchArgs: preset.process!.args,
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
     })
     expect(runtime.certifiedVersions).toBeUndefined()
@@ -112,7 +86,6 @@ describe("catalog shape", () => {
       transport: "stdio",
       systemCommand: preset.process!.command,
       launchArgs: preset.process!.args,
-      distributions: [],
       supportedRange: ">=18.22.2 <20.0.0",
       certifiedVersions: ["18.22.2"],
       sandbox: { required: true, windowsExceptionEligible: false },
@@ -134,7 +107,6 @@ describe("catalog shape", () => {
       systemCommand: "agy_acp_server.par",
       launchArgs: [],
       versionProbe: { args: ["--version"], parser: "antigravity-build-label" },
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
     })
     expect(runtime.certifiedVersions).toBeUndefined()
@@ -153,7 +125,6 @@ describe("catalog shape", () => {
       protocol: "acp",
       systemCommand: "cline",
       launchArgs: ["--acp", "--auto-approve", "false"],
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
     })
     expect(runtime.certifiedVersions).toBeUndefined()
@@ -170,7 +141,6 @@ describe("catalog shape", () => {
       ownership: "system",
       protocol: "acp",
       systemCommand: "qoder",
-      distributions: [],
       versionProbe: { args: ["--version"], parser: "semver-anywhere" },
       sandbox: { required: true, windowsExceptionEligible: false },
     })
@@ -195,7 +165,6 @@ describe("catalog shape", () => {
       systemCommand: "goose",
       launchArgs: ["acp", "--with-builtin", "developer"],
       versionProbe: { args: ["--version"], parser: "semver-anywhere" },
-      distributions: [],
       supportedRange: ">=1.52.0 <2.0.0",
       certifiedVersions: ["1.52.0"],
       sandbox: { required: true, windowsExceptionEligible: false },
@@ -219,7 +188,6 @@ describe("catalog shape", () => {
       systemCommand: "devin",
       launchArgs: ["acp"],
       versionProbe: { args: ["--version"], parser: "semver-anywhere" },
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
     })
     expect(runtimeSupportsPlatform(devin, "darwin")).toBe(true)
@@ -343,108 +311,6 @@ describe("platform support", () => {
   })
 })
 
-describe("isDistributionInstallable", () => {
-  it("requires an approved lock digest for package-manager distributions", () => {
-    expect(isDistributionInstallable(jsDistribution("npm"))).toBe(true)
-    expect(
-      isDistributionInstallable(
-        jsDistribution("npm", { lockAsset: { path: "x", sha256: "short" } })
-      )
-    ).toBe(false)
-    expect(
-      isDistributionInstallable(jsDistribution("npm", { lockAsset: { path: "", sha256: SHA } }))
-    ).toBe(false)
-  })
-
-  it("requires https plus a checksum on every binary artifact", () => {
-    const binary: ExternalAgentBinaryDistribution = {
-      provider: "binary",
-      version: "1.0.0",
-      artifacts: [
-        {
-          platformKey: "darwin-arm64",
-          url: "https://example.test/a.tar.gz",
-          integrity: { sha256: SHA },
-          archive: "tar.gz",
-          entrypoint: "bin/a",
-        },
-      ],
-    }
-    expect(isDistributionInstallable(binary)).toBe(true)
-
-    expect(
-      isDistributionInstallable({
-        ...binary,
-        artifacts: [{ ...binary.artifacts[0], url: "http://example.test/a.tar.gz" }],
-      })
-    ).toBe(false)
-
-    expect(
-      isDistributionInstallable({
-        ...binary,
-        artifacts: [{ ...binary.artifacts[0], integrity: { sha256: "" } }],
-      })
-    ).toBe(false)
-
-    expect(isDistributionInstallable({ ...binary, artifacts: [] })).toBe(false)
-  })
-})
-
-describe("selectDistribution", () => {
-  it("refuses when nothing is catalogued", () => {
-    const result = selectDistribution(entry())
-    expect(result.distribution).toBeUndefined()
-    expect(result.blockingCode).toBe("runtime_missing")
-    expect(result.detail).toContain("no managed distribution")
-  })
-
-  it("refuses an unlocked distribution instead of resolving at install time", () => {
-    const result = selectDistribution(
-      entry({ distributions: [jsDistribution("npm", { lockAsset: { path: "x", sha256: "" } })] })
-    )
-    expect(result.distribution).toBeUndefined()
-    expect(result.blockingCode).toBe("runtime_missing")
-    expect(result.detail).toContain("lacks an approved lock")
-  })
-
-  it("honours a per-runtime override over the global preference", () => {
-    const runtime = entry({
-      distributions: [jsDistribution("npm"), jsDistribution("pnpm"), jsDistribution("bun")],
-    })
-    const result = selectDistribution(runtime, { preferred: "npm", override: "bun" })
-    expect(result.distribution?.provider).toBe("bun")
-    expect(result.switchedFromRequested).toBe(false)
-  })
-
-  it("flags a fallback as a switch rather than switching silently", () => {
-    const runtime = entry({ distributions: [jsDistribution("npm")] })
-    const result = selectDistribution(runtime, { preferred: "pnpm" })
-    expect(result.distribution?.provider).toBe("npm")
-    expect(result.switchedFromRequested).toBe(true)
-    expect(result.requested).toBe("pnpm")
-  })
-
-  it("does not flag a switch when the caller expressed no preference", () => {
-    const runtime = entry({ distributions: [jsDistribution("npm")] })
-    const result = selectDistribution(runtime)
-    expect(result.distribution?.provider).toBe("npm")
-    expect(result.switchedFromRequested).toBe(false)
-  })
-
-  it("skips providers whose tool is not on this host", () => {
-    const runtime = entry({ distributions: [jsDistribution("bun"), jsDistribution("npm")] })
-    const result = selectDistribution(runtime, { available: ["npm"] })
-    expect(result.distribution?.provider).toBe("npm")
-  })
-
-  it("refuses when no provider tool is available at all", () => {
-    const runtime = entry({ distributions: [jsDistribution("bun")] })
-    const result = selectDistribution(runtime, { available: ["npm"] })
-    expect(result.distribution).toBeUndefined()
-    expect(result.detail).toContain("no provider tool")
-  })
-})
-
 describe("launch resolution", () => {
   it("resolves a system launch and copies the argument list", () => {
     const runtime = entry({ systemCommand: "droid", launchArgs: ["exec"] })
@@ -498,34 +364,6 @@ describe("Windows exception eligibility", () => {
       sandbox: { required: true, windowsExceptionEligible: true },
     })
     expect(isWindowsExceptionEligible(mismatched, "win32")).toBe(false)
-  })
-})
-
-describe("offered providers", () => {
-  it("lists installable providers in catalog order without duplicates", () => {
-    const runtime = entry({
-      distributions: [
-        jsDistribution("pnpm"),
-        jsDistribution("pnpm", { version: "2.0.0" }),
-        jsDistribution("npm"),
-      ],
-    })
-    expect(offeredProviders(runtime)).toEqual(["pnpm", "npm"])
-  })
-
-  it("hides providers whose distribution is not installable", () => {
-    const runtime = entry({
-      distributions: [jsDistribution("npm", { lockAsset: { path: "x", sha256: "" } })],
-    })
-    expect(offeredProviders(runtime)).toEqual([])
-    expect(hasJsProviderChoice(runtime)).toBe(false)
-  })
-
-  it("reports a real choice only when more than one JS provider is offered", () => {
-    expect(hasJsProviderChoice(entry({ distributions: [jsDistribution("npm")] }))).toBe(false)
-    expect(
-      hasJsProviderChoice(entry({ distributions: [jsDistribution("npm"), jsDistribution("bun")] }))
-    ).toBe(true)
   })
 })
 
@@ -641,7 +479,6 @@ it.each([
     systemCommand: command,
     launchArgs: args,
     versionProbe: { args: ["--version"] },
-    distributions: [],
   })
   expect(hasUnpinnedLaunchWaiver(runtimeId)).toBe(false)
   expect(findRuntimeForConfig({ protocol: "acp", process: { command } })?.runtimeId).toBe(runtimeId)
@@ -659,7 +496,6 @@ it("discovers system MiniMax without offering an unpinned managed install", () =
     ownership: "system",
     systemCommand: "mcode",
     launchArgs: ["acp"],
-    distributions: [],
     platforms: ["darwin", "linux"],
   })
   expect(
@@ -677,7 +513,6 @@ it("requires executable consent for the system-owned Grok Build runtime", () => 
     launchArgs: ["agent", "--no-leader", "stdio"],
     supportedRange: ">=1.0.62 <1.1.0",
     versionProbe: { args: ["--version"], parser: "semver-anywhere" },
-    distributions: [],
     sandbox: { required: true, windowsExceptionEligible: false },
   })
   expect(runtime.certifiedVersions).toBeUndefined()

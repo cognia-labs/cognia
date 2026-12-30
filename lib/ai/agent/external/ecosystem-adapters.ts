@@ -112,7 +112,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "OpenClaude's bidirectional native stream protocol with host permission hooks and exact session recovery.",
     setupHint:
-      "Install @twigpine/openclaude@0.39.0 and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
+      "Install OpenClaude and authenticate using its own CLI. Cognia uses OpenClaude's native protocol with mandatory tool hooks; Claude Code credentials are separate.",
     envVarHint:
       "Use native OpenClaude authentication and OPENCLAUDE_CONFIG_DIR when selecting a private configuration root.",
   }),
@@ -195,7 +195,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Augment's native ACP agent using its own login and negotiated session capabilities.",
     setupHint:
-      "Install @augmentcode/auggie@1.3.0 (Node.js 22.19+), then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
+      "Install Auggie (Node.js 22.19+), then run auggie login. Cognia starts the installed CLI with automatic updates disabled. Update outside hosted sessions.",
     envVarHint:
       "Use the native Auggie login or explicitly supply AUGMENT_SESSION_AUTH session JSON. Cognia never prints the credential.",
   }),
@@ -208,7 +208,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Autohand Code's native ACP with streamed turns, host tool decisions and negotiated session recovery.",
     setupHint:
-      "Install autohand-cli@0.9.15, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
+      "Install Autohand Code, then run autohand --setup for the native account/provider configuration. Cognia uses native ACP, not the older separate ACP bridge.",
     envVarHint:
       "Reuse the native configuration under ~/.autohand. Provider credentials stay in the native configuration or an explicitly configured process environment.",
   }),
@@ -221,7 +221,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Tencent CodeBuddy's native ACP with session, tool and model controls negotiated from the installed CLI.",
     setupHint:
-      "Install @tencent-ai/codebuddy-code@2.191.3 and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
+      "Install CodeBuddy and complete native CodeBuddy login. Cognia uses codebuddy --acp. Sandbox permission-bypass environment switches are not accepted.",
     envVarHint:
       "CODEBUDDY_API_KEY is a model credential (set CODEBUDDY_INTERNET_ENVIRONMENT=internal for China or ioa for enterprise; omit for international); CODEBUDDY_AUTH_TOKEN is a platform credential. Use only the credential required by the selected native setup.",
   }),
@@ -234,7 +234,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Command Code's native ACP with an isolated process per conversation and host tool decisions.",
     setupHint:
-      "Install command-code@1.100.1 and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
+      "Install Command Code and run commandcode login. Cognia uses the package's commandcode alias to avoid the Windows system cmd name. Each conversation owns its project process.",
     envVarHint:
       "Native authentication and custom providers are configured under ~/.commandcode. The Windows system cmd executable is not this agent.",
     limitationNote:
@@ -249,7 +249,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Kilo Code's native ACP for streaming, tools, model selection and advertised native sessions.",
     setupHint:
-      "Install @kilocode/cli@7.10.0 and authenticate in Kilo. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
+      "Install the Kilo CLI and authenticate in it. Cognia launches kilo acp and preserves the system installation when removing its saved configuration.",
     envVarHint:
       "Use native login or explicitly supply KILO_API_KEY and optional KILO_ORG_ID. KILO_AUTH_CONTENT contains native auth JSON and must remain private.",
   }),
@@ -262,7 +262,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Mistral Vibe's official ACP executable with native authentication and negotiated tools and sessions.",
     setupHint:
-      "Install mistral-vibe 3.2.7 using the official installer or uv. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
+      "Install Mistral Vibe. Cognia launches the separate vibe-acp executable and uses its advertised authentication methods.",
     envVarHint:
       "MISTRAL_API_KEY can configure the native provider. VIBE_HOME selects native configuration and credential storage; default ~/.vibe.",
   }),
@@ -304,7 +304,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "oh-my-pi's official ACP with guarded host files and terminals, tool decisions and native session management.",
     setupHint:
-      "Install @oh-my-pi/pi-coding-agent or the official omp binary and configure its native provider. Cognia launches omp acp with guarded client file and terminal ports inside the host sandbox.",
+      "Install Oh My Pi and configure its native provider. Cognia launches omp acp with guarded client file and terminal ports inside the host sandbox.",
     envVarHint:
       "Native OMP configuration is under ~/.omp/agent. Pi's account and state are a separate product; Cognia does not copy them into OMP.",
     limitationNote:
@@ -334,7 +334,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Amp through its local ACP bridge, with explicit launch authority and host process containment.",
     setupHint:
-      "Install and authenticate native Amp, then install amp-acp 0.13.0. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
+      "Install and authenticate native Amp, then install the amp-acp bridge. This community bridge does not relay per-tool host approvals. Explicit automatic authority and the host sandbox are required; Orb execution is unavailable.",
     envVarHint:
       "AMP_API_KEY or native Amp login; AMP_CLI_PATH can select the installed executable. AMP_ACP_STATE_DIR stores exact native thread mappings.",
     limitationNote:
@@ -351,7 +351,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Z.ai ZCode over the cross-platform `zcode-acp-server` bridge (macOS/Linux) with one process per conversation, images/PDF attachments and forms.",
     setupHint:
-      "Install and sign into the official ZCode app (or CLI), then run `npm install -g zcode-acp-server` (Node.js 24+). Cognia isolates one process per conversation. Legacy PyPI `zcode-acp` configurations remain manually usable; native terminal use is also available.",
+      "Install and sign into the official ZCode app (or CLI), then install the zcode-acp-server bridge (Node.js 24+). Cognia isolates one process per conversation. Legacy PyPI `zcode-acp` configurations remain manually usable; native terminal use is also available.",
     envVarHint:
       "ZCODE_BIN selects a custom ZCode CLI/zcode.cjs entry; ZCODE_HOME selects state (must end in `.zcode`, default ~/.zcode); optional ZCODE_PROVIDER pins a single provider at launch.",
     limitationNote:
@@ -367,7 +367,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "ByteDance TRAE CLI over its official native ACP server with streaming, images, tool approvals, elicitation forms and session management.",
     setupHint:
-      'Install TRAE CLI 2.0 (`sh -c "$(curl -fsSL https://trae.cn/trae-cli/install_v2.sh)"`) and sign in with your TRAE or enterprise account. Cognia launches `traecli acp serve` with stderr logging constrained to error level.',
+      "Install TRAE CLI 2.0 and sign in with your TRAE or enterprise account. Cognia launches `traecli acp serve` with stderr logging constrained to error level.",
     envVarHint:
       "Uses native TRAE CLI authentication and configuration under ~/.trae/traecli.toml. Optional RUST_LOG adjusts stderr diagnostics.",
     limitationNote:
@@ -383,7 +383,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
     description:
       "Z.AI / Zhipu GLM Coding Plan ACP agent (from the official ACP Registry) with streaming, images, mid-session model switching and persisted sessions.",
     setupHint:
-      "Install `npm install -g glm-acp-agent` (Node.js 20.19+), then set Z_AI_API_KEY or run `glm-acp-agent --setup`. Works cross-platform without installing the ZCode desktop app.",
+      "Install glm-acp-agent (Node.js 20.19+), then set Z_AI_API_KEY or run `glm-acp-agent --setup`. Works cross-platform without installing the ZCode desktop app.",
     envVarHint:
       "Set Z_AI_API_KEY (for Z.AI GLM Coding Plan) or configure via `glm-acp-agent --setup` under ~/.config/glm-acp-agent. Optional ACP_GLM_MODEL and ACP_GLM_BASE_URL customize model and endpoint.",
     limitationNote:
@@ -440,7 +440,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "xai", "grok", "acp"],
         docsUrl: "https://github.com/xai-org/grok-build",
         setupHint:
-          "Install @xai-official/grok@1.0.62 and authenticate with Grok Build, or supply XAI_API_KEY locally. Cognia launches grok agent --no-leader stdio with automatic updates disabled. Update outside hosted sessions. Removing a configuration preserves the system installation and shared Grok data.",
+          "Install Grok and authenticate with Grok Build, or supply XAI_API_KEY locally. Cognia launches grok agent --no-leader stdio with automatic updates disabled. Update outside hosted sessions. Removing a configuration preserves the system installation and shared Grok data.",
         envVarHint:
           "Use the existing Grok Build login or XAI_API_KEY. Optional GROK_HOME selects state (default ~/.grok); isolated configurations use their own login and settings.",
         limitationNote:
@@ -471,7 +471,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "minimax", "acp"],
         docsUrl: "https://github.com/MiniMax-AI/minimax-code",
         setupHint:
-          "Install @minimax-ai/code@0.8.9 with Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, including optional dependencies and the MiniMax/SQLite install scripts. Run mcode login in the configuration's state directory. Cognia launches mcode acp and preserves the system installation and login when removing a configuration.",
+          "Install MiniMax Code with Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26, including optional dependencies and the MiniMax/SQLite install scripts. Run mcode login in the configuration's state directory. Cognia launches mcode acp and preserves the system installation and login when removing a configuration.",
         envVarHint:
           "MINIMAX_DATA_DIR selects state; MAVIS_DATA_DIR is its fallback; MINIMAX_PROFILE selects an account profile. Default state is ~/.minimax. Native Default may preapprove edits and classified shell operations. Accept Edits, Don't ask and mandatory host approval rules are unavailable; native Auto is hidden.",
         process: { command: "mcode", args: ["acp"] },
@@ -500,7 +500,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "kimi", "acp"],
         docsUrl: "https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html",
         setupHint:
-          "Install npm install -g @moonshot-ai/kimi-code@2.2.0 with Node.js 22.19 or newer (upgrading to 2.10+ requires Node.js 24.15+), then run kimi login for your Kimi Code subscription. Cognia launches kimi acp using the existing login. KIMI_CODE_HOME selects separate state; update outside hosted sessions with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. The archived Python kimi-cli is not this runtime.",
+          "Install Kimi Code with Node.js 22.19 or newer (2.10+ requires Node.js 24.15+), then run kimi login for your Kimi Code subscription. Cognia launches kimi acp using the existing login. KIMI_CODE_HOME selects separate state; update outside hosted sessions with kimi upgrade. Removing this configuration preserves the system installation and Kimi data. The archived Python kimi-cli is not this runtime.",
         envVarHint:
           "Subscription login needs no API key. Optional KIMI_CODE_HOME selects state (default ~/.kimi-code). For a custom provider use KIMI_MODEL_NAME, KIMI_MODEL_PROVIDER_TYPE, KIMI_MODEL_BASE_URL and KIMI_MODEL_API_KEY; these replace subscription model selection.",
         process: { command: "kimi", args: ["acp"] },
@@ -529,7 +529,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "cline", "acp"],
         docsUrl: "https://docs.cline.bot/usage/acp",
         setupHint:
-          "Install npm install -g cline@3.0.77. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
+          "Install Cline. Use cline auth for Cline, ClinePass or ChatGPT login, or set CLINE_PROVIDER, CLINE_MODEL and CLINE_API_KEY locally for BYOK. --config or CLINE_DIR selects ACP state; --data-dir is ignored upstream in ACP and is rejected here. Auto-update is disabled while hosted. Remove only Cognia configuration; system installation and Cline data remain.",
         envVarHint:
           "CLINE_PROVIDER, CLINE_MODEL, CLINE_API_KEY; optional CLINE_DIR. A pinned provider disables provider switching. ACP restores saved OAuth credentials; other provider keys must be supplied through CLINE_API_KEY.",
         limitationNote:
@@ -559,7 +559,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "aider", "cli"],
         docsUrl: "https://aider.chat/docs/install.html",
         setupHint:
-          "Install Aider in an isolated Python 3.12 environment using uv tool install --force --python python3.12 --with pip aider-chat==0.86.2. Set --model and the provider API key in Cognia. Native .aider.conf.yml and .env discovery is isolated. Confirmations are automatic inside the mandatory host sandbox; Plan uses ask mode and dry-run. There are no native ACP approvals, MCP or structured tool events. Cognia removes its saved configuration and selected session history, never the system installation.",
+          "Install Aider in an isolated Python 3.12 environment. Set --model and the provider API key in Cognia. Native .aider.conf.yml and .env discovery is isolated. Confirmations are automatic inside the mandatory host sandbox; Plan uses ask mode and dry-run. There are no native ACP approvals, MCP or structured tool events. Cognia removes its saved configuration and selected session history, never the system installation.",
         envVarHint:
           "For DeepSeek: --model deepseek/deepseek-flash with DEEPSEEK_API_KEY. Other providers use their Aider model identifier and provider key.",
         process: { command: "aider", args: [] },
@@ -587,7 +587,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "qoder", "acp"],
         docsUrl: "https://docs.qoder.com/cli/acp",
         setupHint:
-          "Install with curl -fsSL https://qoder.com/install | bash. Run qoder login, or supply QODER_PERSONAL_ACCESS_TOKEN locally. Cognia uses native ACP, explicit default permissions and per-session MCP; background auto-update is disabled for this process. Update separately with qoder update. Removing an agent keeps your system installation and Qoder data. Windows hosting is unavailable in Cognia's strict sandbox.",
+          "Install Qoder CLI. Run qoder login, or supply QODER_PERSONAL_ACCESS_TOKEN locally. Cognia uses native ACP, explicit default permissions and per-session MCP; background auto-update is disabled for this process. Update separately with qoder update. Removing an agent keeps your system installation and Qoder data. Windows hosting is unavailable in Cognia's strict sandbox.",
         envVarHint:
           "Use your existing Qoder CLI login, or QODER_PERSONAL_ACCESS_TOKEN. QODER_CONFIG_DIR selects a separate configuration directory. A provider API key alone does not replace Qoder authentication; BYOK availability depends on your Qoder account.",
         process: {
@@ -625,7 +625,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "goose", "acp"],
         docsUrl: "https://goose-docs.ai/docs/gdk/acp/",
         setupHint:
-          "Install Goose with `brew install block-goose-cli` on macOS, or the official CLI installer on Linux. Run `goose configure` to choose a provider and model, or set GOOSE_PROVIDER, GOOSE_MODEL, and the provider API key in this agent's environment. Update with your package manager or `goose update`. Cognia removes saved configurations, never your system installation.",
+          "Install Goose. Run `goose configure` to choose a provider and model, or set GOOSE_PROVIDER, GOOSE_MODEL, and the provider API key in this agent's environment. Update with your package manager or `goose update`. Cognia removes saved configurations, never your system installation.",
         envVarHint:
           "GOOSE_PROVIDER, GOOSE_MODEL, and the chosen provider's API key (for example OPENAI_API_KEY or ANTHROPIC_API_KEY). Existing Goose configuration is also supported.",
         process: {
@@ -792,7 +792,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         envVarHint:
           "Reuses your active Claude subscription (Claude Code sign-in) or ANTHROPIC_API_KEY automatically.",
         setupHint:
-          "Requires the official Claude Agent ACP adapter (`npm install -g @agentclientprotocol/claude-agent-acp`); Cognia launches the installed binary without an on-demand network fetch.",
+          "Requires the official Claude Agent ACP adapter; Cognia launches the installed binary without an on-demand network fetch.",
         process: {
           command: "claude-agent-acp",
           args: [],
@@ -854,7 +854,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         envVarHint:
           "Authenticates via COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN (fine-grained PAT with Copilot Requests permission), or run `copilot` once and use /login.",
         setupHint:
-          "Requires the GitHub Copilot CLI on PATH (`npm install -g @github/copilot`, Node 22+). ACP support is public preview and may change.",
+          "Requires the GitHub Copilot CLI (Node 22+) on PATH. ACP support is public preview and may change.",
         process: {
           command: "copilot",
           args: ["--acp"],
@@ -948,7 +948,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         tags: ["coding", "pi", "native", "preview"],
         docsUrl: "https://docs.pi.dev/latest/rpc",
         setupHint:
-          "Requires Pi 1.10.0 (`npm install -g @earendil-works/pi-coding-agent@1.10.0` or `curl -fsSL https://pi.dev/install.sh | sh`) on PATH and Node.js >= 22.19.0. Pi owns its own provider credentials in ~/.pi — Cognia never reads or injects them. Other supported Pi versions (>= 0.85.1) run but are reported as unverified.",
+          "Requires Pi on PATH and Node.js >= 22.19.0. Pi owns its own provider credentials in ~/.pi — Cognia never reads or injects them. Cognia is tested with Pi 1.10.0. Other versions from 0.85.1 run but are reported as unverified.",
         limitationNote:
           "Preview surface. macOS and Linux only: external agents always run inside the strict sandbox and there is no unsandboxed fallback.",
         process: {
@@ -981,7 +981,7 @@ export const EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS: Record<
         envVarHint:
           "Authenticates via FACTORY_API_KEY (create at app.factory.ai/settings/api-keys), or run `droid` once for device-code browser login.",
         setupHint:
-          "Install the Factory Droid CLI (`curl -fsSL https://app.factory.ai/cli | sh`) and ensure `droid` is on PATH, or use the full binary path.",
+          "Install the Factory Droid CLI and ensure `droid` is on PATH, or use the full binary path.",
         process: {
           command: "droid",
           args: ["exec", "--output-format", "acp-daemon"],

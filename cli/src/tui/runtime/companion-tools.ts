@@ -4,6 +4,7 @@ import { closeSync, openSync } from "node:fs"
 import { lstat, readFile, realpath } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { installMethodOf, pickInstallMethod } from "@/lib/ai/agent/external/config/install-methods"
 import { parseProbeVersion } from "@/lib/ai/agent/external/config/runtime-version"
 import { satisfiesMinVersion } from "@/lib/cli-bridge/minimum-version"
 import type { PluginBinaryStatus } from "@/lib/plugin/cli-tools/binary-status"
@@ -17,10 +18,6 @@ import {
   type TerminalBrowserCompatibility,
 } from "./terminal-browser-compat"
 import {
-  brew,
-  curl,
-  npm,
-  pickInstallMethod,
   runToolInstall,
   type InstallMethod,
   type InstallPlan,
@@ -38,7 +35,6 @@ interface Companion extends InstallPlan {
 function configure(command: string, arg: string): InstallMethod {
   return {
     kind: "configure",
-    ownership: "user-managed",
     command,
     args: [arg],
     display: command + " " + arg,
@@ -57,8 +53,12 @@ export function companionCatalog(platform: NodeJS.Platform = process.platform): 
       methods:
         platform === "darwin" || platform === "linux"
           ? [
-              brew("terminal-browser", { cask: true }),
-              curl("https://terminal-browser.sh/install", "bash"),
+              installMethodOf({ kind: "brew", formula: "terminal-browser", cask: true }),
+              installMethodOf({
+                kind: "script",
+                url: "https://terminal-browser.sh/install",
+                shell: "bash",
+              }),
             ]
           : [],
       configure: platform === "win32" ? undefined : configure("terminal-browser", "setup"),
@@ -67,7 +67,7 @@ export function companionCatalog(platform: NodeJS.Platform = process.platform): 
       name: "agent-browser",
       command: "agent-browser",
       docsUrl: "https://agent-browser.dev/installation",
-      methods: [npm("npm", "agent-browser")],
+      methods: [installMethodOf({ kind: "npm", package: "agent-browser" })],
       configure: configure("agent-browser", "install"),
       skillSlug: "agent-browser",
     },
@@ -75,7 +75,7 @@ export function companionCatalog(platform: NodeJS.Platform = process.platform): 
       name: "gh",
       command: "gh",
       docsUrl: "https://cli.github.com/",
-      methods: platform === "darwin" ? [brew("gh")] : [],
+      methods: platform === "darwin" ? [installMethodOf({ kind: "brew", formula: "gh" })] : [],
     },
   ]
 }
@@ -217,9 +217,7 @@ export async function inspectCompanions(
     companionCatalog(platform).map(async (tool): Promise<CompanionRow> => {
       const binary = (await probeCompanionBinary(tool.name, undefined, deps))!
       const methods = (
-        await Promise.all(
-          tool.methods.map((method) => pickInstallMethod({ ...tool, methods: [method] }, exists))
-        )
+        await Promise.all(tool.methods.map((method) => pickInstallMethod([method], exists)))
       ).filter((m): m is InstallMethod => !!m)
       const row: CompanionRow = {
         name: tool.name,

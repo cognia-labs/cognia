@@ -1,6 +1,9 @@
-import { pickInstallMethod, runInstall } from "./backend-install"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
+
+import { pickInstallMethod } from "@/lib/ai/agent/external/config/install-methods"
+
+import { runToolInstall as runInstall } from "./tool-install"
 
 const plan = {
   name: "Agent browser",
@@ -8,7 +11,6 @@ const plan = {
   methods: [
     {
       kind: "npm" as const,
-      ownership: "user-managed" as const,
       label: "npm",
       command: "npm",
       args: ["install", "-g", "agent-browser"],
@@ -26,7 +28,7 @@ it("does not launch an already cancelled user install", async () => {
 })
 
 it("checks prerequisites and cleans terminal control sequences in install output", async () => {
-  const method = await pickInstallMethod(plan, async (name) => name === "npm")
+  const method = await pickInstallMethod(plan.methods, async (name) => name === "npm")
   expect(method).toEqual(plan.methods[0])
   const lines: string[] = []
   const result = await runInstall({

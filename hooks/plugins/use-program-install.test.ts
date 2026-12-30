@@ -124,6 +124,17 @@ describe("useProgramInstall", () => {
     expect(hook.result.current).toMatchObject({ waiting: false, notFound: false })
   })
 
+  it("takes the command from the caller, for a program no plugin declares", async () => {
+    const find = jest.fn(async ({ name }: { name: string }) => ({ command: `get ${name}` }))
+    const { result } = renderHook(() =>
+      useProgramInstall([{ name: "Engine" }], jest.fn().mockResolvedValue(undefined), find)
+    )
+    await act(async () => {})
+    expect(findProgramInstall).not.toHaveBeenCalled()
+    await act(() => result.current.install("Engine"))
+    expect(runProgramInstall).toHaveBeenCalledWith("Engine", "get Engine", CHECK_LIMIT_MS)
+  })
+
   it("offers an install once a package manager is there, with the same programs missing", async () => {
     findProgramInstall.mockResolvedValue(null)
     const { hook, check } = await start()

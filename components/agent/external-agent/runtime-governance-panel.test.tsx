@@ -16,6 +16,23 @@ import * as runtimeCatalog from "@/lib/ai/agent/external/config/install-catalog"
 import { versionVerdictKey } from "@/lib/ai/agent/external/config/runtime-version"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
+/** Presses for "it is installed now". */
+jest.mock("./engine-install", () => ({
+  EngineInstall: ({
+    runtimeId,
+    missing,
+    recheck,
+  }: {
+    runtimeId: string
+    missing: boolean
+    recheck: () => void
+  }) => (
+    <button type="button" data-missing={missing} onClick={recheck}>
+      install {runtimeId}
+    </button>
+  ),
+}))
+
 jest.mock("@/lib/ai/agent/external/config/install-catalog", () => {
   const catalog = jest.requireActual("@/lib/ai/agent/external/config/install-catalog")
   return { ...catalog, findRuntimeById: jest.fn(catalog.findRuntimeById) }
@@ -116,6 +133,42 @@ describe("RuntimeGovernancePanel", () => {
     expect(row).not.toHaveClass("border")
     expect(container.querySelector('[data-slot="card"]')).not.toBeInTheDocument()
     expect(row.querySelector("dl")).toHaveClass("@md/settings-stack:grid-cols-2")
+  })
+
+  it("offers to install only what is missing, and asks about that engine alone again", async () => {
+    setAgents({
+      "agent-1": agent("agent-1", "codex-app-server"),
+      "agent-2": agent("agent-2", "droid"),
+    })
+    let droid: ExternalAgentRuntimeStatus["assessment"]["verdict"] = "missing"
+    const inspectRuntime = jest.fn(async (runtimeId: string) => {
+      const answer = status({ runtimeId })
+      return runtimeId === "droid"
+        ? { ...answer, assessment: { ...answer.assessment, verdict: droid } }
+        : answer
+    })
+    renderPanel({ inspectRuntime })
+
+    const install = await screen.findByRole("button", { name: "install droid" })
+    expect(install).toHaveAttribute("data-missing", "true")
+    expect(screen.getByRole("button", { name: "install codex-app-server" })).toHaveAttribute(
+      "data-missing",
+      "false"
+    )
+
+    droid = "certified"
+    await userEvent.click(install)
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "install droid" })).toHaveAttribute(
+        "data-missing",
+        "false"
+      )
+    )
+    expect(inspectRuntime.mock.calls.map(([id]) => id).sort()).toEqual([
+      "codex-app-server",
+      "droid",
+      "droid",
+    ])
   })
 
   it("shows the empty state when nothing is bound", async () => {

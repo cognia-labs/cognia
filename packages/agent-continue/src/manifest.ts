@@ -60,7 +60,7 @@ export const continueDevManifest: AgentIntegrationManifest = {
       versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
       supportedRange: ">=1.5.47 <1.6.0",
       certifiedVersions: [],
-      distributions: [],
+      install: [{ kind: "npm", package: "@continuedev/cli@1.5.47" }],
       sandbox: { required: true, windowsExceptionEligible: false },
       docsUrl: "https://docs.continue.dev/cli/quickstart",
     },

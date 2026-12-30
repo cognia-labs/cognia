@@ -37,7 +37,6 @@ const source: ExternalAgentConfig = {
   declaredCapabilities: { mcp: "full" },
   capabilities: { loadSession: true },
   validitySnapshot: { executable: true, checkedAt: new Date(0), source: "probe" },
-  registryProvenance: { registryId: "r", agentId: "codex", version: "1" },
   createdAt: new Date(0),
   updatedAt: new Date(0),
 } as unknown as ExternalAgentConfig
@@ -75,14 +74,7 @@ describe("externalAgentDuplicateInput", () => {
 
   it("leaves observed state, identity and timestamps behind", () => {
     const input = externalAgentDuplicateInput(source, "copy") as unknown as Record<string, unknown>
-    for (const key of [
-      "id",
-      "capabilities",
-      "validitySnapshot",
-      "registryProvenance",
-      "createdAt",
-      "updatedAt",
-    ]) {
+    for (const key of ["id", "capabilities", "validitySnapshot", "createdAt", "updatedAt"]) {
       expect(input).not.toHaveProperty(key)
     }
   })

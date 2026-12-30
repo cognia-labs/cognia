@@ -362,7 +362,7 @@ export function CompanionTools(props: CompanionToolsProps) {
           <>
             <Text>{tool.docsUrl}</Text>
             <Text color={theme.warning}>{t("installPrompt")}</Text>
-            {decision.method.kind === "curl" && <Text color={theme.warning}>{t("script")}</Text>}
+            {decision.method.kind === "script" && <Text color={theme.warning}>{t("script")}</Text>}
             {setup && <Text>{t("setup")}</Text>}
             {tool.name === "agent-browser" && decision.method.kind === "configure" && (
               <Text>{t("download")}</Text>

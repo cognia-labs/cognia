@@ -18,6 +18,8 @@ import { getExternalAgentEcosystemAdapter } from "@/lib/ai/agent/external/ecosys
 import type { ExternalAgentPresetConfig } from "@/lib/ai/agent/external/config/presets"
 import type { ProcessPlaneUnavailableReason } from "@/lib/ai/agent/external/capability/process-plane"
 import type { InstalledAgentRuntimes } from "@/hooks/agent/use-installed-agent-runtimes"
+import { findRuntimeByPresetId } from "@/lib/ai/agent/external/config/install-catalog"
+import { EngineInstall } from "../engine-install"
 import { RuntimeDetectionBadge } from "../runtime-detection-badge"
 import { presetEnvVarHint, presetSetupHint, supportTierLabel } from "./preset-copy"
 import { PresetSupportFacts } from "./preset-support-facts"
@@ -60,6 +62,7 @@ export function PresetGuidance({ presetId, preset, detection, className }: Prese
   const adapter = preset.adapterId ? getExternalAgentEcosystemAdapter(preset.adapterId) : null
   const relatedSurfaces =
     adapter?.surfaces.filter((surface) => surface.id !== preset.surfaceId) ?? []
+  const runtime = findRuntimeByPresetId(presetId)
   const setupHint = presetSetupHint(tManager, presetId, preset)
   const envVarHint = presetEnvVarHint(tManager, presetId, preset)
 
@@ -107,6 +110,13 @@ export function PresetGuidance({ presetId, preset, detection, className }: Prese
             </a>
           )}
         </div>
+        {runtime && (
+          <EngineInstall
+            runtimeId={runtime.runtimeId}
+            missing={detection.forPreset(presetId)?.resolution === "missing"}
+            recheck={detection.refresh}
+          />
+        )}
         {setupHint && <p>{setupHint}</p>}
         {relatedSurfaces.length > 0 && (
           <div className="space-y-1">

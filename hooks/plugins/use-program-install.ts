@@ -1,24 +1,28 @@
 "use client"
 
 /**
- * Install the missing programs of a plugin from the place that names them: the
- * install review and the dependency list. One command runs at a time, in a
- * terminal that the caller shows. `check` is called while it runs, because not
- * every shell reports the end of a command, and once more when one does.
+ * Install missing programs from the place that names them: what a plugin needs,
+ * in its install review and its dependency list, or the engine of an external
+ * agent. One command runs at a time, in a terminal that the caller shows.
+ * `check` is called while it runs, because not every shell reports the end of
+ * a command, and once more when one does.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import {
-  findProgramInstall,
-  type ProgramInstall,
-  type UnmetProgram,
-} from "@/lib/plugin/cli-tools/binary-status"
+import { findProgramInstall, type UnmetProgram } from "@/lib/plugin/cli-tools/binary-status"
 import { canRunProgramInstall, runProgramInstall } from "./run-program-install"
 
 export const CHECK_INTERVAL_MS = 4_000
 /** A large package takes minutes. After this the user can still check by hand. */
 export const CHECK_LIMIT_MS = 15 * 60_000
+
+/** A program to install, and the packages its command can be composed from. */
+export type MissingProgram = Pick<UnmetProgram, "name" | "packages">
+
+export interface InstallCommand {
+  command: string
+}
 
 export interface ProgramInstallRun {
   program: string
@@ -29,7 +33,7 @@ export interface ProgramInstallRun {
 
 export interface UseProgramInstall {
   /** The command per program, for those that can be installed from here. */
-  commands: Readonly<Record<string, ProgramInstall>>
+  commands: Readonly<Record<string, InstallCommand>>
   run: ProgramInstallRun | null
   /** The program of the running command is still missing and is being looked for. */
   waiting: boolean
@@ -47,11 +51,13 @@ export interface UseProgramInstall {
   checkNow: () => Promise<void>
 }
 
+/** `findInstall` must keep its identity between renders. */
 export function useProgramInstall(
-  missing: readonly UnmetProgram[],
-  check: () => Promise<unknown>
+  missing: readonly MissingProgram[],
+  check: () => Promise<unknown>,
+  findInstall: (program: MissingProgram) => Promise<InstallCommand | null> = findProgramInstall
 ): UseProgramInstall {
-  const [commands, setCommands] = useState<Record<string, ProgramInstall>>({})
+  const [commands, setCommands] = useState<Record<string, InstallCommand>>({})
   const [run, setRun] = useState<ProgramInstallRun | null>(null)
   /** The terminal session that is no longer waited for, and whether its command ended. */
   const [settled, setSettled] = useState<{ sessionId: string; ended: boolean } | null>(null)
@@ -70,16 +76,16 @@ export function useProgramInstall(
   useEffect(() => {
     if (!canRunProgramInstall()) return
     let cancelled = false
-    const programs = JSON.parse(packagesKey) as Array<[string, UnmetProgram["packages"]]>
+    const programs = JSON.parse(packagesKey) as Array<[string, MissingProgram["packages"]]>
     void Promise.all(
-      programs.map(async ([name, packages]) => [name, await findProgramInstall({ packages })])
+      programs.map(async ([name, packages]) => [name, await findInstall({ name, packages })])
     ).then((found) => {
       if (!cancelled) setCommands(Object.fromEntries(found.filter(([, install]) => install)))
     })
     return () => {
       cancelled = true
     }
-  }, [packagesKey, round])
+  }, [findInstall, packagesKey, round])
 
   const stillMissing = !!run && missing.some(({ name }) => name === run.program)
   const done = run && settled?.sessionId === run.sessionId ? settled : null
@@ -131,7 +137,7 @@ export function useProgramInstall(
           if (mounted.current) setSettled({ sessionId: session, ended: true })
         })
       } catch (error) {
-        console.warn(`[plugin-programs] the install of ${program} did not start:`, error)
+        console.warn(`[program-install] the install of ${program} did not start:`, error)
         setFailed(true)
       } finally {
         starting.current = false

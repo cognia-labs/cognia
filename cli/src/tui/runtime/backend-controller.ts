@@ -71,9 +71,11 @@ export interface BackendConnectFailure {
   message: string
   /** One-line remediation, when there is a concrete one. */
   hint?: string
-  /** The agent binary that was missing, on a `command`-kind failure. Lets the
-   * failure page resolve an install plan and offer to install it in place. */
+  /** The agent binary that was missing, on a `command`-kind failure. */
   command?: string
+  /** The preset whose install plan provides `command`. With it the failure page
+   * can offer to install it in place. */
+  presetId?: string
 }
 
 export interface BackendConnection {
@@ -343,7 +345,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
             : check.installable
               ? { hint: `Install ${managedRuntimeId}, then run /backend ${backend} to retry.` }
               : {}),
-          ...(check.installable ? { command: managedRuntimeId } : {}),
+          ...(check.installable ? { command: managedRuntimeId, presetId } : {}),
         })
       }
     } else if (
@@ -364,7 +366,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
       }
     } else if (command && commandExists && !(await commandExists(command))) {
       const { resolveInstallPlan } = await import("./backend-install")
-      const plan = resolveInstallPlan(command)
+      const plan = resolveInstallPlan({ presetId, command })
       const docs = plan?.methods.length === 0 ? plan.docsUrl : undefined
       return fail({
         kind: "command",
@@ -372,6 +374,7 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
         message: `"${command}" isn't installed or isn't on PATH.`,
         hint: `Install ${presetId}${docs ? " (" + docs + ")" : ""}, then run /backend ${backend} to retry.`,
         command,
+        presetId,
       })
     }
 
@@ -469,6 +472,8 @@ export async function connectBackend(deps: BackendConnectDeps): Promise<BackendC
             kind: "command",
             stage: "launch",
             command: "opencode",
+            // The service comes with the same OpenCode that this preset runs.
+            presetId: "opencode-acp",
             message:
               "\"opencode\" isn't installed or isn't on PATH, and no local OpenCode V2 service was discovered.",
             hint: `Install OpenCode, start \`opencode service start\`, then run /backend ${backend} to retry.`,

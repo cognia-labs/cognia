@@ -1,52 +1,26 @@
-/** Shared package-manager plans and foreground/background installation. */
+/** Running an approved install command from the TUI, in the foreground or the background. */
 import { spawn as nodeSpawn } from "node:child_process"
+
+import type { InstallMethod as CatalogInstallMethod } from "@/lib/ai/agent/external/config/install-methods"
+
 import { killTree } from "../../agent/run-shell"
 import { resolveAgentSearchPath } from "../../runtime/external/agent-path"
 import { sanitizeTerminalText } from "../render/terminal-block"
 
-export type InstallMethodKind = "npm" | "pnpm" | "brew" | "curl" | "uv" | "managed" | "configure"
-
 /**
- * Who owns the bytes an install method puts on disk.
- *
- * Each package-manager method is `user-managed`: a global `npm install -g`, a Homebrew
- * formula and a vendor `curl | sh` all install outside any root Cognia owns.
- * Cognia produces no receipt for them, cannot verify them afterwards, cannot
- * roll them back, and must never delete them. Saying so in the type is what
- * keeps the TUI from presenting them as equivalent to a managed install — they
- * are an explicit handoff to the user's own package manager.
- *
- * A `cognia-managed` method exists only where the runtime catalog carries a
- * fully pinned distribution (exact version plus an approved frozen lock, or an
- * https artifact with a checksum). Managed runtimes use a separate executor.
+ * What the TUI can run for a tool. The kinds of the runtime catalog install
+ * with the user's own tools, and what they install is the user's: Cognia keeps
+ * no record of it and never removes it. `managed` is the installer Cognia
+ * brings for one engine, and `configure` sets up a program already there.
  */
-export type InstallOwnership = "cognia-managed" | "user-managed"
-
-export interface InstallMethod {
-  kind: InstallMethodKind
-  /** Who owns what this method installs. See {@link InstallOwnership}. */
-  ownership: InstallOwnership
-  /** Short label for the method, shown on the install choice (e.g. "npm"). */
-  label: string
-  /** The exact command line shown to the user before it runs. */
-  display: string
-  /** The executable actually spawned. */
-  command: string
-  args: string[]
-  /** Bare commands that must ALL resolve before this method may be offered. */
-  requires: string[]
-}
+export type InstallMethod = CatalogInstallMethod<
+  CatalogInstallMethod["kind"] | "managed" | "configure"
+>
 
 export interface InstallPlan {
   /** The binary this plan installs (the command that was missing). */
   command: string
-  /**
-   * Catalog runtime this plan installs.
-   *
-   * Binds the TUI's offers to the same source the desktop governs, so a plan
-   * cannot drift into installing something the catalog does not describe.
-   * `undefined` only for prerequisites that are not agent runtimes at all.
-   */
+  /** Catalog runtime this plan installs; absent for a tool that is not an engine. */
   runtimeId?: string
   /** Tool display name, used in the prompt ("Install Factory Droid?"). */
   name: string
@@ -54,66 +28,6 @@ export interface InstallPlan {
   methods: InstallMethod[]
   /** Where to read more when no method can run here. */
   docsUrl?: string
-}
-
-export const npm = (label: string, pkg: string): InstallMethod => ({
-  kind: "npm",
-  ownership: "user-managed",
-  label: "npm",
-  display: `npm install -g ${pkg}`,
-  command: "npm",
-  args: ["install", "-g", pkg],
-  requires: ["npm"],
-})
-
-export const brew = (formula: string, opts?: { cask?: boolean }): InstallMethod => ({
-  kind: "brew",
-  ownership: "user-managed",
-  label: "Homebrew",
-  display: `brew install ${opts?.cask ? "--cask " : ""}${formula}`,
-  command: "brew",
-  args: ["install", ...(opts?.cask ? ["--cask"] : []), formula],
-  requires: ["brew"],
-})
-
-/** A vendor curl installer. `shell` is the interpreter the official one-liner
- * pipes into; it is required alongside `curl` so the method is hidden when
- * either is absent. Enables `pipefail` for bash and downloads to a temp file
- * for POSIX sh so a failed curl never exits 0 through the pipe (P56). */
-export const curl = (url: string, shell: "sh" | "bash", curlFlags = "-fsSL"): InstallMethod => {
-  const pipeline = `curl ${curlFlags} ${url} | ${shell}`
-  const args =
-    shell === "bash"
-      ? ["-o", "pipefail", "-c", pipeline]
-      : [
-          "-c",
-          `set -e; tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl ${curlFlags} ${url} -o "$tmp" && sh "$tmp"`,
-        ]
-  return {
-    kind: "curl",
-    ownership: "user-managed",
-    label: `${shell} installer`,
-    display: pipeline,
-    command: shell,
-    args,
-    requires: ["curl", shell],
-  }
-}
-
-/**
- * The first method in `plan` whose prerequisite tools all resolve, or
- * `undefined` when nothing installable is available here (so the caller falls
- * back to the docs link). `commandExists` is the enriched resolver, injected.
- */
-export async function pickInstallMethod(
-  plan: InstallPlan,
-  commandExists: (command: string) => Promise<boolean>
-): Promise<InstallMethod | undefined> {
-  for (const method of plan.methods) {
-    const checks = await Promise.all(method.requires.map((tool) => commandExists(tool)))
-    if (checks.every(Boolean)) return method
-  }
-  return undefined
 }
 
 export interface ToolInstallDeps {

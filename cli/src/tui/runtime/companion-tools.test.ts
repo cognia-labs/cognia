@@ -39,7 +39,6 @@ it("admits only the curated tools and detects versions without trusting a plugin
 it("uses independent confirmed post-install actions and no automatic setup in inventory", async () => {
   const catalog = companionCatalog("darwin")
   expect(catalog.map((t) => t.name)).toEqual(["terminal-browser", "agent-browser", "gh"])
-  expect(catalog.flatMap((t) => t.methods).every((m) => m.ownership === "user-managed")).toBe(true)
   expect(catalog[0].methods.map((m) => m.display)).toEqual([
     "brew install --cask terminal-browser",
     "curl -fsSL https://terminal-browser.sh/install | bash",

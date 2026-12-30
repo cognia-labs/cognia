@@ -4,25 +4,24 @@
  *
  * The install-side twin of `check-agent-capabilities.mjs`. That gate keeps the
  * launch allowlist honest across TypeScript and Rust; this one keeps the
- * INSTALL story honest — which runtimes exist, where their bytes come from,
- * which versions may run, and what is still ungoverned.
+ * INSTALL story honest — which runtimes exist, which commands install them,
+ * which versions Cognia has tested, and what is still ungoverned.
  *
  * Why it exists: presets described commands, and nothing described runtimes. A
  * preset could be added with an unpinned `npx -y <pkg>` launch, no version
- * probe, no supported range, no install receipt and no uninstall path, and
- * every existing gate would stay green. Four shipped presets are in exactly
- * that state today, which is why `unpinnedLaunchWaivers` exists: a hole that is
- * named and counted can be closed, one that is invisible cannot.
+ * probe and no supported range, and every existing gate would stay green.
+ * `unpinnedLaunchWaivers` exists for that: a hole that is named and counted can
+ * be closed, one that is invisible cannot.
  *
  * What is checked:
  *   1. schema — every entry has the fields its ownership mode requires;
  *   2. coverage — every shipped preset maps to exactly one runtime, and no
  *      catalog entry names a preset that does not exist;
- *   3. pinning — every declared distribution has an EXACT version plus an
- *      approved frozen lock (package managers) or an https URL and a SHA-256
- *      (binaries). A range, a dist-tag, or a missing digest fails;
- *   4. lock assets — every referenced lock file exists on disk and its bytes
- *      hash to the digest the catalog claims;
+ *   3. install — every install method names a package or an https script, and
+ *      nothing in it is shell syntax: the CLI and the desktop show it as one
+ *      command line and run it;
+ *   4. docs link — a runtime the user installs links to the vendor's own
+ *      instructions, which is all there is where no method runs;
  *   5. waivers — every unpinned launch is waived with a written reason, and no
  *      waiver names a runtime that is already pinned (the list may only shrink);
  *   6. launch parity — every non-package-runner launch command is in the
@@ -42,13 +41,11 @@
  * What is NOT checked, and why: whether a version listed as certified actually
  * behaves. That is a runtime property no static gate can establish, and a check
  * claiming otherwise would read as coverage it does not have. It is pinned by
- * `lib/ai/agent/external/config/runtime-version.test.ts` at the policy level and by
- * the provider conformance tests at the install level.
+ * `lib/ai/agent/external/config/runtime-version.test.ts` at the policy level.
  *
  * Usage: pnpm audit:external-agent-runtimes
  */
 
-import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
@@ -100,15 +97,13 @@ const REPO_PATH =
 
 const KNOWN_PLATFORMS = new Set(["darwin", "linux", "win32"])
 const OWNERSHIP_MODES = new Set(["managed", "system", "remote"])
-const JS_PROVIDERS = new Set(["npm", "pnpm", "bun"])
-const ALL_PROVIDERS = new Set([...JS_PROVIDERS, "uvx", "binary"])
 const PACKAGE_RUNNERS = new Set(["npx", "pnpx", "bunx", "uvx"])
 // Flags that belong to the runner itself, not to the runtime it runs.
 const RUNNER_FLAGS = new Set(["-y", "--yes"])
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
-const SHA256 = /^[0-9a-f]{64}$/
-
-const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex")
+/** A word of a command line that no shell reads as syntax, with a Python extra. */
+const COMMAND_WORD = /^[A-Za-z0-9@=:.,/_+-]+(?:\[[a-z0-9,-]+\])?$/
+const ENV_NAME = /^[A-Z][A-Z0-9_]*$/
 
 /** Preset ids the app actually ships, read from the preset union. */
 export function shippedPresetIds(presetsSource) {
@@ -178,7 +173,6 @@ export function checkSchema(catalog) {
     if (!entry.displayName) errors.push(`${id}: missing displayName`)
     if (!entry.protocol) errors.push(`${id}: missing protocol`)
     if (!entry.transport) errors.push(`${id}: missing transport`)
-    if (!Array.isArray(entry.distributions)) errors.push(`${id}: distributions must be an array`)
     if (!entry.sandbox || typeof entry.sandbox.required !== "boolean") {
       errors.push(`${id}: missing sandbox.required`)
     }
@@ -246,64 +240,56 @@ export function checkCoverage(catalog, presetsSource) {
   return errors
 }
 
-export function checkPinning(catalog, { fileExists = existsSync, readFile = readFileSync } = {}) {
+/** The command-line words of one install method, or `null` for an unknown kind. */
+function installWords(method) {
+  switch (method.kind) {
+    case "npm":
+      return [method.package]
+    case "brew":
+      return [method.formula]
+    case "uv":
+      return [method.package, ...(method.args ?? [])]
+    case "script":
+      return [method.url, ...Object.values(method.env ?? {})]
+    default:
+      return null
+  }
+}
+
+export function checkInstall(catalog) {
   const errors = []
-
   for (const entry of catalog.runtimes) {
-    for (const distribution of entry.distributions ?? []) {
-      const id = `${entry.runtimeId}/${distribution.provider}`
-
-      if (!ALL_PROVIDERS.has(distribution.provider)) {
-        errors.push(`${id}: unknown provider`)
+    const id = entry.runtimeId
+    if (entry.ownership === "system" && !String(entry.docsUrl ?? "").startsWith("https://")) {
+      errors.push(`${id}: a runtime the user installs needs an https docsUrl`)
+    }
+    if (entry.install === undefined) continue
+    if (entry.ownership !== "system") {
+      errors.push(`${id}: only a system runtime is installed by the user`)
+    }
+    if (!Array.isArray(entry.install) || entry.install.length === 0) {
+      errors.push(`${id}: install must be a non-empty array, or absent`)
+      continue
+    }
+    for (const [index, method] of entry.install.entries()) {
+      const at = `${id}: install[${index}]`
+      const words = installWords(method)
+      if (!words) {
+        errors.push(`${at}: unknown kind "${method.kind}"`)
         continue
       }
-
-      if (!EXACT_VERSION.test(distribution.version ?? "")) {
-        errors.push(
-          `${id}: version "${distribution.version}" is not exact — a range or dist-tag re-resolves at install time`
-        )
-      }
-
-      if (distribution.provider === "binary") {
-        if (!Array.isArray(distribution.artifacts) || distribution.artifacts.length === 0) {
-          errors.push(`${id}: a binary distribution needs at least one artifact`)
-          continue
+      for (const word of words) {
+        if (typeof word !== "string" || !COMMAND_WORD.test(word)) {
+          errors.push(`${at}: "${word}" cannot be put on a command line as it is`)
         }
-        for (const artifact of distribution.artifacts) {
-          if (!String(artifact.url ?? "").startsWith("https://")) {
-            errors.push(`${id}: artifact ${artifact.platformKey} is not served over https`)
-          }
-          if (!SHA256.test(artifact.integrity?.sha256 ?? "")) {
-            errors.push(`${id}: artifact ${artifact.platformKey} has no SHA-256`)
-          }
-          if (!artifact.entrypoint) {
-            errors.push(`${id}: artifact ${artifact.platformKey} names no entrypoint`)
-          }
-        }
-        continue
       }
-
-      const lock = distribution.lockAsset
-      if (!lock?.path) {
-        errors.push(`${id}: no approved frozen lock, so this provider must not be offered`)
-        continue
+      if (method.kind !== "script") continue
+      if (!String(method.url).startsWith("https://")) {
+        errors.push(`${at}: the script is not served over https`)
       }
-      if (!SHA256.test(lock.sha256 ?? "")) {
-        errors.push(`${id}: lock asset has no SHA-256, so its bytes can be swapped`)
-        continue
-      }
-      if (!fileExists(join(REPO_ROOT, lock.path))) {
-        errors.push(`${id}: lock asset ${lock.path} does not exist`)
-        continue
-      }
-      const actual = sha256(readFile(join(REPO_ROOT, lock.path)))
-      if (actual !== lock.sha256) {
-        errors.push(
-          `${id}: lock asset ${lock.path} hashes to ${actual}, catalog says ${lock.sha256}`
-        )
-      }
-      if (!distribution.entrypoint) {
-        errors.push(`${id}: no entrypoint, so the managed install has nothing to launch`)
+      if (!["sh", "bash"].includes(method.shell)) errors.push(`${at}: shell must be sh or bash`)
+      for (const name of Object.keys(method.env ?? {})) {
+        if (!ENV_NAME.test(name)) errors.push(`${at}: "${name}" is not a variable name`)
       }
     }
   }
@@ -329,7 +315,7 @@ export function checkWaivers(catalog) {
     if (!reason) {
       errors.push(
         `${runtimeId}: launches through a resolving package runner with no waiver — ` +
-          `pin it with an exact version and an approved lock, or record why it is not pinned yet`
+          `launch an installed program instead, or record why that is not possible yet`
       )
     } else if (String(reason).trim().length < 20) {
       errors.push(`${runtimeId}: waiver reason is too short to be a reason`)
@@ -539,7 +525,7 @@ export function runChecks(
 
   return [
     ...checkCoverage(catalog, presetsSource),
-    ...checkPinning(catalog),
+    ...checkInstall(catalog),
     ...checkWaivers(catalog),
     ...checkLaunchParity(catalog, policy),
     ...checkProbes(catalog),
@@ -556,8 +542,8 @@ if (process.argv[1]?.endsWith("check-external-agent-runtimes.mjs")) {
     for (const error of errors) console.error(`  • ${error}`)
     console.error(
       `\n  ${CATALOG} is the source. Every shipped preset needs an entry, every\n` +
-        "  managed distribution needs an exact version plus an approved frozen lock,\n" +
-        "  every remaining unpinned launch needs a waiver with a written reason, and\n" +
+        "  install method must be a command line that runs as it is shown, every\n" +
+        "  remaining unpinned launch needs a waiver with a written reason, and\n" +
         `  every runtime is bundled or marked unavailable in ${BUNDLE_PATHS.pins}.\n` +
         "  The documentation pages follow the catalog and the tree, not the reverse.\n"
     )

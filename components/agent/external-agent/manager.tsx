@@ -113,6 +113,7 @@ import { getPresetConfig, getRunnablePresets } from "@/lib/ai/agent/external/con
 import { PROCESS_PLANE_COMMANDS } from "@/lib/ai/agent/external/capability/process-plane"
 import { useExternalAgentProcessPlane } from "@/hooks/agent/use-external-agent-process-plane"
 import { useInstalledAgentRuntimes } from "@/hooks/agent/use-installed-agent-runtimes"
+import { keepEscapeInTerminal } from "@/components/plugins/_shared/program-install"
 import { RuntimeDetectionBadge } from "./runtime-detection-badge"
 import { ExternalAgentDiagnosticsPanel } from "./diagnostics-panel"
 import { ExternalAgentCompatibilityPanel } from "./compatibility-panel"
@@ -411,7 +412,10 @@ function AddAgentDialog({ open, onOpenChange, onAdd }: AddAgentDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-125">
+      <DialogContent
+        className="flex max-h-[85vh] flex-col sm:max-w-125"
+        onEscapeKeyDown={keepEscapeInTerminal}
+      >
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <DialogHeader>
             <DialogTitle>{tManager("addExternalAgent")}</DialogTitle>

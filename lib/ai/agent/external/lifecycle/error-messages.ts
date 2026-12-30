@@ -33,7 +33,6 @@ export const LIFECYCLE_ERROR_MESSAGE_KEYS: Record<ExternalAgentLifecycleErrorCod
   credential_missing: "credentialMissing",
   adapter_unavailable: "adapterUnavailable",
   active_sessions: "activeSessions",
-  runtime_referenced: "runtimeReferenced",
   consent_required: "consentRequired",
   platform_unsupported: "platformUnsupported",
   state_isolation_unsupported: "stateIsolationUnsupported",

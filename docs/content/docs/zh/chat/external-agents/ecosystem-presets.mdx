@@ -115,11 +115,29 @@ OpenCode 与 DeepSeek Harness 预设是直接声明的。它们都在 `EXTERNAL_
 
 预设只在内置协议之上配置启动。要贡献**新协议**（适配器行为本身），插件用 `external-agent-adapter` 能力（`externalAgentAdapters` / `ctx.agent.registerExternalAgentAdapter`）——它把一个 `() => ProtocolAdapter` 工厂注册到 `${pluginId}:${id}` 并配套一个预设，见[贡献新协议](./integration) 与 [ADR-0051](../../adr/0051-external-agent-adapter-plugin-type)。
 
+## 安装引擎
+
+引擎由你用自己的工具安装：npm、Homebrew、uv，或厂商提供的脚本。Cognia 会显示安装命令，也可以替你启动它，之后只检查版本，不会更新、回滚或移除引擎。DeepSeek Harness 例外，由 Cognia 自己安装。
+
+| 在哪里 | 缺少引擎时会看到什么 |
+| --- | --- |
+| 桌面应用 | 完整的安装命令，以及在当前界面的终端中运行它的按钮。命令运行期间，Cognia 会持续查找引擎。添加 Agent 的对话框、Agent 编辑框和已安装引擎列表中都有。 |
+| 手机或配对的浏览器 | 可复制的命令。请在运行 Agent 的电脑上执行其中一条。 |
+| CLI/TUI | 失败页面上的安装命令，确认后运行。 |
+
+Cognia 会选用第一条所需工具已在电脑上的命令。厂商脚本下载后会直接运行，因此界面会写明它来自哪个网站。
+
+有七个引擎没有可以自动完成的安装命令：Antigravity、Kiro、MiMo Code、Muse、Crush、Rovo Dev 和 Codebuff。界面会给出厂商安装说明的链接。
+
+这些命令写在每个运行时的 `install` 列表中，位于 Agent 包的 manifest 或 `protocol/external-agent-runtimes.json`，所有界面都从这里读取。OpenCode 1 和 OpenCode 2 的程序名都是 `opencode`，因此安装哪一个由预设决定。
+
+设置 → Agents 中的 ACP Registry 页面只用于浏览。Cognia 不会从中安装任何内容：有内置预设的 Agent 会在编辑框中打开，其他的链接到各自的网站。
+
 ## Goose 安装与会话
 
 `goose` 预设通过 `goose acp --with-builtin developer` 启动 Goose 原生 ACP 服务。它在 macOS 和 Linux 上属于系统安装的 runtime。Cognia 检测可执行文件并通过 `goose --version` 探测版本，不需要社区桥接，也不会接管系统二进制文件。
 
-macOS 可以使用 `brew install block-goose-cli`。CLI/TUI 的安装操作优先使用 Homebrew；没有 Homebrew 时使用官方脚本：
+macOS 可以使用 `brew install block-goose-cli`。[安装按钮](#安装引擎)优先使用 Homebrew；没有 Homebrew 时使用官方脚本：
 
 ```sh
 curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash
@@ -147,7 +165,7 @@ qoder --version
 qoder login
 ```
 
-CLI/TUI 检测到命令缺失时，在 `curl` 和 `bash` 可用的情况下提供此安装操作。这是**用户管理的系统安装**，不是 Cognia 固定版本的托管发行物。运行时目录通过 `qoder --version` 探测版本；在取得真实认证验收证据前，Qoder 显示为未验证版本。这只是提示，运行前不需要额外确认。原生安装可单独通过 `qoder update` 更新。上游仍兼容旧 npm 安装方式，但不推荐新用户使用。
+`curl` 和 `bash` 可用时，[安装按钮](#安装引擎)会提供此命令。这是**用户管理的系统安装**。运行时目录通过 `qoder --version` 探测版本；在取得真实认证验收证据前，Qoder 显示为未验证版本。这只是提示，运行前不需要额外确认。原生安装可单独通过 `qoder update` 更新。上游仍兼容旧 npm 安装方式，但不推荐新用户使用。
 
 预设启动命令：
 
@@ -231,7 +249,7 @@ npm install -g cline@3.0.77
 cline auth
 ```
 
-缺少命令时，安装入口提供经过验证的精确 npm 版本。这是**用户管理的系统安装**：Cognia 探测 `cline --version` 并显示该版本是否经过验证，不会删除或回滚系统安装及原生数据。升级另行运行 `cline update` 或包管理器命令；托管进程强制设置 `CLINE_NO_AUTO_UPDATE=1`。
+缺少命令时，[安装按钮](#安装引擎)提供这一精确 npm 版本。这是**用户管理的系统安装**：Cognia 探测 `cline --version` 并显示该版本是否经过验证，不会删除或回滚系统安装及原生数据。升级另行运行 `cline update` 或包管理器命令；托管进程强制设置 `CLINE_NO_AUTO_UPDATE=1`。
 
 可以通过已有 ACP 认证界面登录 Cline、ClinePass 或 ChatGPT；`cline auth` 保存的 OAuth 凭证会复用。其他服务商请在本地遮罩环境变量编辑器中设置 `CLINE_PROVIDER`、`CLINE_MODEL`、`CLINE_API_KEY`。固定 provider 后无法通过会话控件切换服务商。3.0.67 ACP 只恢复已保存的 OAuth 服务商，因此不能假定原生配置中保存的 BYOK key 自动可用。不要通过命令行参数传递 key，也不要提交凭证。
 
@@ -260,7 +278,7 @@ kimi --version
 kimi login
 ```
 
-CLI/TUI 缺少命令时提供这一精确 npm 包和版本。上游也提供官方独立安装脚本 `https://code.kimi.com/kimi-code/install.sh`。这是**用户管理的系统安装**：Cognia 探测版本并显示其是否经过验证，不卸载或回滚 CLI。更新请在托管会话之外执行 `kimi upgrade` 或使用包管理器。删除 Cognia Agent 配置会保留系统安装和 Kimi 原生数据。
+缺少命令时，[安装按钮](#安装引擎)提供这一精确 npm 包和版本。上游也提供官方独立安装脚本 `https://code.kimi.com/kimi-code/install.sh`。这是**用户管理的系统安装**：Cognia 探测版本并显示其是否经过验证，不卸载或回滚 CLI。更新请在托管会话之外执行 `kimi upgrade` 或使用包管理器。删除 Cognia Agent 配置会保留系统安装和 Kimi 原生数据。
 
 执行 `kimi login` 登录 Kimi Code 订阅；ACP 认证方法也支持公共终端登录流程。订阅登录**不需要** Moonshot API key。Cognia 现有的 Kimi 订阅 provider 插件属于独立的模型服务接入，不是运行原生 CLI Agent 的前提。
 

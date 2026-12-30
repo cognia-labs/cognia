@@ -1,42 +1,10 @@
 import type { ExternalAgentConfig } from "@cognia/agent-contracts/external-agent"
 
-import {
-  isJsRuntimeProvider,
-  type ExternalAgentDistribution,
-  type ExternalAgentLifecycleErrorCode,
-  type ExternalAgentRuntimeCatalog,
-  type ExternalAgentRuntimeBinding,
-  type ExternalAgentRuntimeCatalogEntry,
-  type ExternalAgentRuntimeProvider,
+import type {
+  ExternalAgentRuntimeBinding,
+  ExternalAgentRuntimeCatalog,
+  ExternalAgentRuntimeCatalogEntry,
 } from "@cognia/agent-contracts/external-agent-lifecycle"
-
-// ============================================================================
-// Provider selection
-// ============================================================================
-
-export interface ProviderSelectionInput {
-  /** Global preferred JavaScript provider, from settings. */
-  preferred?: ExternalAgentRuntimeProvider
-  /** Per-runtime override, which wins over the global preference. */
-  override?: ExternalAgentRuntimeProvider
-  /** Providers whose tool is actually present on this host. */
-  available?: readonly ExternalAgentRuntimeProvider[]
-}
-
-export interface ProviderSelection {
-  distribution?: ExternalAgentDistribution
-  /**
-   * Whether the chosen provider differs from what the caller asked for. A
-   * provider switch is never silent — the caller must surface this.
-   */
-  switchedFromRequested: boolean
-  /** The provider the caller asked for, when one was requested. */
-  requested?: ExternalAgentRuntimeProvider
-  /** Why no distribution could be selected. */
-  blockingCode?: ExternalAgentLifecycleErrorCode
-  /** Non-localized detail for logs; UI text is keyed on `blockingCode`. */
-  detail?: string
-}
 
 // ============================================================================
 // Launch resolution
@@ -93,8 +61,7 @@ export function createRuntimeCatalog(
    *
    * Returns `undefined` rather than guessing when the match is ambiguous. An
    * incorrect binding is worse than none: it would attribute an agent's live
-   * sessions to the wrong runtime and let an uninstall proceed while something
-   * was still using it.
+   * sessions, and the version found on this host, to the wrong runtime.
    */
   function findRuntimeForConfig(
     config: Pick<ExternalAgentConfig, "metadata" | "protocol" | "process">
@@ -140,9 +107,9 @@ export function createRuntimeCatalog(
    * The runtime binding to persist for a configuration.
    *
    * Without this the binding-dependent machinery is inert: live sessions are
-   * attributed to no runtime, so an uninstall's "still in use" and "still
-   * referenced" guards can never fire, and the Windows consent path never
-   * engages because there is no runtime to check eligibility against.
+   * attributed to no runtime, the engines page lists nothing, and the Windows
+   * consent path never engages because there is no runtime to check eligibility
+   * against.
    */
   function deriveRuntimeBinding(
     config: Pick<ExternalAgentConfig, "metadata" | "protocol" | "process">
@@ -175,86 +142,10 @@ export function createRuntimeCatalog(
   }
 
   /**
-   * Can this distribution be installed without resolving anything at install time?
-   *
-   * JavaScript and uvx distributions need an approved frozen lock; binary
-   * distributions need an https source and a checksum on every artifact.
-   */
-  function isDistributionInstallable(distribution: ExternalAgentDistribution): boolean {
-    if (distribution.provider === "binary") {
-      return (
-        distribution.artifacts.length > 0 &&
-        distribution.artifacts.every(
-          (artifact) =>
-            artifact.url.startsWith("https://") && /^[0-9a-f]{64}$/.test(artifact.integrity.sha256)
-        )
-      )
-    }
-    const lock = distribution.lockAsset
-    return Boolean(lock?.path) && /^[0-9a-f]{64}$/.test(lock?.sha256 ?? "")
-  }
-
-  /**
-   * Pick the managed distribution to install.
-   *
-   * Only distributions that are actually installable are considered: a JS or uvx
-   * distribution without an approved frozen lock is not offered at all, because
-   * offering it would mean resolving a range at install time — the exact problem
-   * the lock exists to prevent.
-   */
-  function selectDistribution(
-    entry: ExternalAgentRuntimeCatalogEntry,
-    input: ProviderSelectionInput = {}
-  ): ProviderSelection {
-    const requested = input.override ?? input.preferred
-    const installable = entry.distributions.filter(isDistributionInstallable)
-
-    if (installable.length === 0) {
-      return {
-        switchedFromRequested: false,
-        requested,
-        blockingCode: "runtime_missing",
-        detail:
-          entry.distributions.length === 0
-            ? `no managed distribution is catalogued for ${entry.runtimeId}`
-            : `every catalogued distribution for ${entry.runtimeId} lacks an approved lock or integrity record`,
-      }
-    }
-
-    const available = input.available
-    const usable = available
-      ? installable.filter((distribution) => available.includes(distribution.provider))
-      : installable
-
-    if (usable.length === 0) {
-      return {
-        switchedFromRequested: false,
-        requested,
-        blockingCode: "runtime_missing",
-        detail: `no provider tool for ${entry.runtimeId} is available on this host`,
-      }
-    }
-
-    const exact = requested
-      ? usable.find((distribution) => distribution.provider === requested)
-      : undefined
-    if (exact) {
-      return { distribution: exact, switchedFromRequested: false, requested }
-    }
-
-    // Catalog order is the preference order, so falling back is deterministic.
-    return {
-      distribution: usable[0],
-      switchedFromRequested: requested !== undefined,
-      requested,
-    }
-  }
-
-  /**
    * The command a `system` runtime launches, straight from the catalog.
    *
-   * Managed runtimes launch their receipt's entrypoint instead, which only the
-   * host that installed them can resolve; remote runtimes launch nothing.
+   * A managed runtime launches what its installer put in place, which only that
+   * installer can resolve; remote runtimes launch nothing.
    */
   function resolveSystemLaunch(
     entry: ExternalAgentRuntimeCatalogEntry
@@ -316,22 +207,6 @@ export function createRuntimeCatalog(
     )
   }
 
-  /** Providers whose distributions this runtime actually offers. */
-  function offeredProviders(
-    entry: ExternalAgentRuntimeCatalogEntry
-  ): ExternalAgentRuntimeProvider[] {
-    const seen: ExternalAgentRuntimeProvider[] = []
-    for (const distribution of entry.distributions) {
-      if (!isDistributionInstallable(distribution)) continue
-      if (!seen.includes(distribution.provider)) seen.push(distribution.provider)
-    }
-    return seen
-  }
-
-  /** Does this runtime offer a choice between JavaScript providers? */
-  function hasJsProviderChoice(entry: ExternalAgentRuntimeCatalogEntry): boolean {
-    return offeredProviders(entry).filter(isJsRuntimeProvider).length > 1
-  }
   return {
     EXTERNAL_AGENT_RUNTIME_CATALOG_VERSION,
     EXTERNAL_AGENT_RUNTIMES,
@@ -343,15 +218,11 @@ export function createRuntimeCatalog(
     deriveRuntimeBinding,
     normalizePlatform,
     runtimeSupportsPlatform,
-    isDistributionInstallable,
-    selectDistribution,
     resolveSystemLaunch,
     isUnpinnedLaunch,
     hasUnpinnedLaunchWaiver,
     canonicalLaunchCommandString,
     isWindowsExceptionEligible,
-    offeredProviders,
-    hasJsProviderChoice,
   }
 }
 export type RuntimeCatalog = ReturnType<typeof createRuntimeCatalog>

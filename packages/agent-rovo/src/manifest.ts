@@ -59,7 +59,6 @@ export const rovoDevManifest: AgentIntegrationManifest = {
       launchArgs: ["rovodev", "serve"],
       versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
       certifiedVersions: [],
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
       docsUrl: "https://support.atlassian.com/rovo/docs/use-server-mode-in-rovo-dev-cli/",
     },

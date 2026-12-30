@@ -74,6 +74,8 @@ export interface ResponsiveFormDialogProps {
    * holding one costs only the "wrong" chrome until the next open.
    */
   holdShellWhileOpen?: boolean
+  /** Prevent its default to keep the form open. */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void
 }
 
 export function ResponsiveFormDialog({
@@ -87,6 +89,7 @@ export function ResponsiveFormDialog({
   bodyClassName,
   testid = "responsive-form",
   holdShellWhileOpen = false,
+  onEscapeKeyDown,
 }: ResponsiveFormDialogProps) {
   const viewportIsMobile = useIsMobile()
   // The shell captured at the last opening. Updated while rendering (React's
@@ -112,6 +115,7 @@ export function ResponsiveFormDialog({
             "data-[vaul-drawer-direction=bottom]:mt-0 data-[vaul-drawer-direction=bottom]:max-h-[calc(100dvh-env(safe-area-inset-top)-0.5rem)]",
             contentClassName
           )}
+          onEscapeKeyDown={onEscapeKeyDown}
           data-testid={`${testid}-drawer`}
         >
           <DrawerHeader className="shrink-0 text-left">
@@ -144,6 +148,7 @@ export function ResponsiveFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn("flex max-h-[85dvh] flex-col sm:max-w-[560px]", contentClassName)}
+        onEscapeKeyDown={onEscapeKeyDown}
         data-testid={`${testid}-dialog`}
       >
         <DialogHeader className="shrink-0">

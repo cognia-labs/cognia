@@ -67,7 +67,7 @@ export const openClaudeManifest: AgentIntegrationManifest = Object.freeze({
       // No version has been tested end to end; one in range runs, shown as untested.
       supportedRange: ">=0.33.0 <0.40.0",
       certifiedVersions: [],
-      distributions: [],
+      install: [{ kind: "npm", package: "@twigpine/openclaude@0.39.0" }],
       sandbox: { required: true, windowsExceptionEligible: false },
       docsUrl: "https://github.com/Twigpine/openclaude",
     },

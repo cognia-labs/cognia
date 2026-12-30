@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
 import { readdirSync } from "node:fs"
 import { test } from "node:test"
 
@@ -7,8 +6,8 @@ import {
   checkBundleClassification,
   checkCoverage,
   checkDocs,
+  checkInstall,
   checkLaunchParity,
-  checkPinning,
   checkPlatforms,
   checkProbes,
   checkSchema,
@@ -17,8 +16,6 @@ import {
   runChecks,
   shippedPresetIds,
 } from "./check-external-agent-runtimes.mjs"
-
-const SHA = "a".repeat(64)
 
 const POLICY = {
   binaryAllowlist: { commands: ["codex", "droid"] },
@@ -46,8 +43,8 @@ function runtime(overrides = {}) {
     systemCommand: "droid",
     launchArgs: [],
     versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
-    distributions: [],
     sandbox: { required: true, windowsExceptionEligible: false },
+    docsUrl: "https://docs.example.test/droid",
     ...overrides,
   }
 }
@@ -185,112 +182,73 @@ test("coverage fails when two runtimes claim the same preset", () => {
   assert.ok(errors.some((e) => e.includes("claimed by both")))
 })
 
-// --- pinning ---------------------------------------------------------------
+// --- install ---------------------------------------------------------------
 
-const lockDeps = {
-  fileExists: () => true,
-  readFile: () => Buffer.from("lock-bytes"),
-}
-const LOCK_DIGEST = createHash("sha256").update("lock-bytes").digest("hex")
+const installErrors = (...install) => checkInstall(catalog([runtime({ install })]))
 
-function jsDistribution(overrides = {}) {
-  return {
-    provider: "npm",
-    packageName: "@example/agent",
-    version: "1.2.3",
-    entrypoint: "node_modules/.bin/example",
-    lockAsset: { path: "runtime/example/package-lock.json", sha256: LOCK_DIGEST },
-    ...overrides,
-  }
-}
-
-test("pinning accepts an exact version with a matching lock", () => {
-  const errors = checkPinning(catalog([runtime({ distributions: [jsDistribution()] })]), lockDeps)
-  assert.deepEqual(errors, [])
+test("install accepts every kind of method, and a runtime that has none", () => {
+  assert.deepEqual(checkInstall(catalog([runtime()])), [])
+  assert.deepEqual(
+    installErrors(
+      { kind: "npm", package: "@example/agent@1.2.3" },
+      { kind: "brew", formula: "example/tap/agent", cask: true },
+      { kind: "uv", package: "agent[acp]", args: ["--python", "python3.12"] },
+      { kind: "script", url: "https://example.test/install", shell: "sh", env: { QUIET: "1" } }
+    ),
+    []
+  )
 })
 
-test("pinning rejects a range instead of an exact version", () => {
-  for (const version of ["^1.2.3", "latest", "1.2", ">=1.0.0"]) {
-    const errors = checkPinning(
-      catalog([runtime({ distributions: [jsDistribution({ version })] })]),
-      lockDeps
-    )
-    assert.ok(
-      errors.some((e) => e.includes("is not exact")),
-      `expected "${version}" to be rejected`
-    )
+test("install refuses anything a shell would read as syntax", () => {
+  for (const method of [
+    { kind: "npm", package: "agent; rm -rf ~" },
+    { kind: "npm", package: undefined },
+    { kind: "brew", formula: "$(whoami)" },
+    { kind: "uv", package: "agent", args: ["--with", "a b"] },
+    { kind: "script", url: "https://example.test/i|sh", shell: "sh" },
+    { kind: "script", url: "https://example.test/i", shell: "sh", env: { QUIET: "`id`" } },
+  ]) {
+    assert.match(installErrors(method).join("\n"), /cannot be put on a command line/)
   }
 })
 
-test("pinning rejects a distribution with no lock asset", () => {
-  const errors = checkPinning(
-    catalog([runtime({ distributions: [jsDistribution({ lockAsset: undefined })] })]),
-    lockDeps
+test("install refuses an unknown kind, plain http and a shell that is not one", () => {
+  assert.match(installErrors({ kind: "curl" }).join(), /unknown kind "curl"/)
+  assert.match(
+    installErrors({ kind: "script", url: "http://example.test/i", shell: "sh" }).join(),
+    /not served over https/
   )
-  assert.ok(errors.some((e) => e.includes("must not be offered")))
-})
-
-test("pinning rejects a lock whose bytes do not match the catalog digest", () => {
-  const errors = checkPinning(
-    catalog([
-      runtime({ distributions: [jsDistribution({ lockAsset: { path: "p", sha256: SHA } })] }),
-    ]),
-    lockDeps
+  assert.match(
+    installErrors({ kind: "script", url: "https://example.test/i", shell: "zsh" }).join(),
+    /shell must be sh or bash/
   )
-  assert.ok(errors.some((e) => e.includes("hashes to")))
-})
-
-test("pinning rejects a lock file that does not exist", () => {
-  const errors = checkPinning(catalog([runtime({ distributions: [jsDistribution()] })]), {
-    ...lockDeps,
-    fileExists: () => false,
-  })
-  assert.ok(errors.some((e) => e.includes("does not exist")))
-})
-
-test("pinning rejects a managed install with nothing to launch", () => {
-  const errors = checkPinning(
-    catalog([runtime({ distributions: [jsDistribution({ entrypoint: undefined })] })]),
-    lockDeps
+  assert.match(
+    installErrors({
+      kind: "script",
+      url: "https://example.test/i",
+      shell: "sh",
+      env: { "A B": "1" },
+    }).join(),
+    /"A B" is not a variable name/
   )
-  assert.ok(errors.some((e) => e.includes("nothing to launch")))
 })
 
-test("pinning requires https and a checksum on every binary artifact", () => {
-  const binary = {
-    provider: "binary",
-    version: "1.0.0",
-    artifacts: [
-      {
-        platformKey: "darwin-arm64",
-        url: "http://example.test/a.tar.gz",
-        integrity: {},
-        archive: "tar.gz",
-      },
-    ],
-  }
-  const errors = checkPinning(catalog([runtime({ distributions: [binary] })]), lockDeps)
-  assert.ok(errors.some((e) => e.includes("not served over https")))
-  assert.ok(errors.some((e) => e.includes("has no SHA-256")))
-  assert.ok(errors.some((e) => e.includes("names no entrypoint")))
-})
-
-test("pinning rejects a binary distribution with no artifacts", () => {
-  const errors = checkPinning(
-    catalog([
-      runtime({ distributions: [{ provider: "binary", version: "1.0.0", artifacts: [] }] }),
-    ]),
-    lockDeps
+test("install belongs to runtimes the user installs, and names at least one way", () => {
+  assert.match(installErrors().join(), /non-empty array/)
+  assert.match(
+    checkInstall(
+      catalog([runtime({ ownership: "managed", install: [{ kind: "npm", package: "a" }] })])
+    ).join(),
+    /only a system runtime/
   )
-  assert.ok(errors.some((e) => e.includes("at least one artifact")))
 })
 
-test("pinning rejects an unknown provider", () => {
-  const errors = checkPinning(
-    catalog([runtime({ distributions: [{ provider: "curl", version: "1.0.0" }] })]),
-    lockDeps
+test("a runtime the user installs links to the vendor's instructions", () => {
+  assert.match(checkInstall(catalog([runtime({ docsUrl: undefined })])).join(), /https docsUrl/)
+  assert.deepEqual(
+    checkInstall(catalog([runtime({ ownership: "remote", docsUrl: undefined })])),
+    []
   )
-  assert.ok(errors.some((e) => e.includes("unknown provider")))
 })
 
 // --- waivers ---------------------------------------------------------------

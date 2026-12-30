@@ -13,7 +13,9 @@
  * mobile) with form state hoisted here so breakpoint switches preserve edits.
  */
 
+import { EngineInstall } from "@/components/agent/external-agent/engine-install"
 import { GooseRuntimeFields } from "@/components/agent/external-agent/goose-runtime-fields"
+import { keepEscapeInTerminal } from "@/components/plugins/_shared/program-install"
 import { Surface } from "@/components/surface/surface"
 import { KvEditor } from "@/components/settings/mcp/kv-editor"
 import { kvRowsToObject, objectToKvRows } from "@/components/settings/mcp/mcp-server-utils"
@@ -61,6 +63,7 @@ import {
   presetSetupHint,
 } from "@/components/agent/external-agent/add-agent/preset-copy"
 import { shellQuote, tokenizeShellCommand } from "@/lib/mcp/config-transfer"
+import { useInstalledAgentRuntimes } from "@/hooks/agent/use-installed-agent-runtimes"
 import { useRemoteHostActive } from "@/hooks/use-host-profile"
 import { useDirectoryPicker } from "@/hooks/files/use-directory-picker"
 import { useAccounts } from "@/lib/subscription/core/hooks"
@@ -82,6 +85,7 @@ import { resolvePiSubagents } from "@/lib/ai/agent/external/config/pi-subagents"
 import { compileEditorModelPlan } from "@/lib/ai/agent/external/config/cognia-model-options"
 import { useSettingsStore } from "@/stores/settings"
 import { uniqueDuplicateName } from "@/lib/ai/agent/external/config/duplicate-config"
+import { findRuntimeByPresetId } from "@/lib/ai/agent/external/config/install-catalog"
 import { getPresetConfig, getRunnablePresets } from "@/lib/ai/agent/external/config/presets"
 import { CODEX_PRESET_FAMILY } from "@/lib/ai/agent/external/config/agent-binding"
 import {
@@ -816,6 +820,8 @@ export function AgentEditorDialog({
   const setupHint = presetConfig
     ? presetSetupHint(tManager, selectedPreset, presetConfig, t)
     : undefined
+  const engine = presetConfig ? findRuntimeByPresetId(selectedPreset) : undefined
+  const detection = useInstalledAgentRuntimes(open && Boolean(engine))
   const environmentLabel = presetEnvironmentLabel(t, selectedPreset, formData.protocol)
   const codexFamily = isCodexFamily(selectedPreset, formData.protocol)
   const siwcMode = formData.protocol === SIWC_APP_SERVER_PROTOCOL
@@ -1358,6 +1364,7 @@ export function AgentEditorDialog({
       title={editingAgentId ? t("editAgent") : t("addAgent")}
       description={t("agentConfigDescription")}
       testid="agent-editor"
+      onEscapeKeyDown={keepEscapeInTerminal}
       footer={
         <>
           <Button variant="outline" disabled={submitting} onClick={() => handleOpenChange(false)}>
@@ -1385,6 +1392,14 @@ export function AgentEditorDialog({
         className="m-0 grid min-w-0 content-start gap-3 border-0 p-0"
         data-testid="agent-editor-fields"
       >
+        {engine && (
+          <EngineInstall
+            runtimeId={engine.runtimeId}
+            missing={detection.forPreset(selectedPreset)?.resolution === "missing"}
+            recheck={detection.refresh}
+            className="rounded-md border p-3"
+          />
+        )}
         {setupHint && (
           <p
             className="rounded-md border p-3 text-xs text-muted-foreground"

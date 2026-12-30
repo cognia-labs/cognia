@@ -48,7 +48,6 @@ export const OMP_RUNTIMES: readonly OmpRuntimeDeclaration[] = [
     systemCommand: "omp",
     launchArgs: ["--mode", "rpc"],
     versionProbe: { args: ["--version"], parser: "semver-anywhere", timeoutMs: 10000 },
-    distributions: [],
     sandbox: { required: true, windowsExceptionEligible: false },
     docsUrl: "https://github.com/can1357/oh-my-pi/blob/v18.6.1/docs/rpc.md",
   },

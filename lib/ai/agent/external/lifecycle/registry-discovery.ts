@@ -1,11 +1,40 @@
-import { proxyFetch } from "@/lib/network/proxy-fetch"
+/**
+ * The ACP Registry as Cognia lists it: which agents exist, which of them have
+ * a built-in preset, and which publish nothing for this computer.
+ *
+ * Reading only. Cognia installs nothing from the registry; an entry with a
+ * preset is set up through that preset, and any other links to its own site.
+ */
+
 import {
-  discoverRegistryAgents as discover,
-  type RegistryDiscoveryResult,
-} from "@cognia/agent-acp/registry-lifecycle"
+  ACP_REGISTRY_URL,
+  fetchAcpRegistry,
+  type AcpRegistryAgent,
+} from "@cognia/agent-acp/registry"
+
+import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { EXTERNAL_AGENT_RUNTIMES } from "../config/install-catalog"
 import type { ExternalAgentPresetId } from "../config/presets"
-export * from "@cognia/agent-acp/registry-lifecycle"
+
+export interface RegistryEntry {
+  agent: AcpRegistryAgent
+  /** The built-in preset for the same agent, when there is one. */
+  presetId: ExternalAgentPresetId | null
+  /**
+   * Whether the entry publishes a release this device can run. `null` on a
+   * device that is not a computer agents run on, a phone or a paired browser.
+   */
+  hasRelease: boolean | null
+  docsUrl?: string
+}
+
+export interface RegistryDiscoveryResult {
+  /** Source the listing came from, shown alongside the results. */
+  sourceUrl: string
+  /** Registry catalog version, for provenance. */
+  registryVersion: string
+  entries: RegistryEntry[]
+}
 
 /**
  * Normalize OS/arch strings from Tauri (`macos-aarch64`), Node (`darwin-arm64`,
@@ -58,24 +87,33 @@ export function matchRegistryAgentToPresetId(registryId: string): ExternalAgentP
   return preset ? (preset as ExternalAgentPresetId) : null
 }
 
+/** An npm or PyPI package runs wherever its runner does; an archive is per platform. */
+function publishesFor(agent: AcpRegistryAgent, platform: string): boolean | null {
+  if (!/^(?:darwin|linux|windows)-/.test(platform)) return null
+  const { binary, npx, uvx } = agent.distribution
+  return Boolean(npx || uvx || (binary && Object.hasOwn(binary, platform)))
+}
+
+/**
+ * Fetch the registry and describe each entry for one platform.
+ *
+ * A fetch failure propagates: an empty listing and an unreachable registry look
+ * identical to a user.
+ */
 export async function discoverRegistryAgents(options: {
   platformKey: string
-  libc?: "glibc" | "musl"
   fetcher?: typeof fetch
 }): Promise<RegistryDiscoveryResult> {
-  const normalized = normalizeRegistryPlatformKey(options.platformKey)
-  const fetcher = options.fetcher ?? proxyFetch
-  const result = await discover({ ...options, platformKey: normalized, fetcher })
-  if (normalized === options.platformKey) return result
-  const { classifyRegistryAgent } = await import("@cognia/agent-acp/registry-lifecycle")
+  const platform = normalizeRegistryPlatformKey(options.platformKey)
+  const catalog = await fetchAcpRegistry({ fetcher: options.fetcher ?? proxyFetch })
   return {
-    ...result,
-    entries: result.entries.map((entry) => {
-      if (entry.kind === "managed" || entry.reason !== "no-distribution-for-platform") return entry
-      const fallback = classifyRegistryAgent(entry.agent, options.platformKey, {
-        libc: options.libc,
-      })
-      return fallback.kind === "managed" ? fallback : entry
-    }),
+    sourceUrl: ACP_REGISTRY_URL,
+    registryVersion: catalog.version,
+    entries: catalog.agents.map((agent) => ({
+      agent,
+      presetId: matchRegistryAgentToPresetId(agent.id),
+      hasRelease: publishesFor(agent, platform),
+      docsUrl: agent.website ?? agent.repository,
+    })),
   }
 }

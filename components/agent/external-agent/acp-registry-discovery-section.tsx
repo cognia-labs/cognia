@@ -3,16 +3,14 @@
 /**
  * On-demand discovery surface for the official ACP Registry.
  *
- * Reuses `ExternalAgentLifecycleService.discoverRegistryRuntimes` and
- * `matchRegistryAgentToPresetId` so no registry parsing or preset-onboarding
- * flow is duplicated. Nothing fetches on mount: discovery runs only when the
- * user explicitly requests it, and managed vs. user-managed classifications
- * stay truthful rather than presenting unpinned packages as Cognia-installed.
+ * A list to look through: Cognia installs nothing from it. An agent that has a
+ * built-in preset opens in the preset editor, and any other links to its own
+ * site. Nothing fetches on mount, only when the user asks for it.
  */
 
 import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { CheckCircle2, ExternalLink, Globe, RefreshCw, SearchIcon, ShieldAlert } from "lucide-react"
+import { ExternalLink, Globe, RefreshCw, SearchIcon } from "lucide-react"
 
 import { BrandIcon } from "@/components/icons/brand-icon"
 import { SettingsStack } from "@/components/settings/common/settings-block"
@@ -21,31 +19,26 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  matchRegistryAgentToPresetId,
-  partitionDiscoveries,
-  type RegistryDiscovery,
-  type RegistryDiscoveryResult,
+import type {
+  RegistryDiscoveryResult,
+  RegistryEntry,
 } from "@/lib/ai/agent/external/lifecycle/registry-discovery"
 import { cn } from "@/lib/utils"
 
 export interface AcpRegistryDiscoverySectionProps {
   /** Opens the existing preset editor for a matched built-in preset. */
   onConfigurePreset?: (presetId: string) => void
-  /** Injectable discovery loader for tests; defaults to the lifecycle service. */
+  /** Loads the list. Defaults to the live registry; injectable for tests. */
   discover?: () => Promise<RegistryDiscoveryResult>
 }
 
 async function defaultDiscoverRegistry(): Promise<RegistryDiscoveryResult> {
-  const [{ getExternalAgentLifecycleService }, { resolvePlatformKey }] = await Promise.all([
-    import("@/lib/ai/agent/external/lifecycle/service"),
+  // Loaded on the click: the registry client brings the proxy settings along.
+  const [{ discoverRegistryAgents }, { resolvePlatformKey }] = await Promise.all([
+    import("@/lib/ai/agent/external/lifecycle/registry-discovery"),
     import("@/lib/ai/agent/external/lifecycle/native-runtime-host"),
   ])
-  const [service, platformKey] = await Promise.all([
-    getExternalAgentLifecycleService(),
-    resolvePlatformKey(),
-  ])
-  return service.discoverRegistryRuntimes(platformKey)
+  return discoverRegistryAgents({ platformKey: await resolvePlatformKey() })
 }
 
 export function AcpRegistryDiscoverySection({
@@ -81,8 +74,6 @@ export function AcpRegistryDiscoverySection({
       return haystack.includes(needle)
     })
   }, [query, result])
-
-  const counts = useMemo(() => (result ? partitionDiscoveries(result.entries) : null), [result])
 
   return (
     <SettingsStack>
@@ -142,8 +133,7 @@ export function AcpRegistryDiscoverySection({
                 <span data-testid="acp-registry-summary">
                   {t("summary", {
                     total: result.entries.length,
-                    managed: counts?.managed.length ?? 0,
-                    userManaged: counts?.userManaged.length ?? 0,
+                    builtin: result.entries.filter(({ presetId }) => presetId).length,
                   })}
                 </span>
                 <div className="relative w-full max-w-xs">
@@ -169,7 +159,7 @@ export function AcpRegistryDiscoverySection({
                 <ul className="divide-y divide-border/60" data-testid="acp-registry-list">
                   {filteredEntries.map((entry) => (
                     <RegistryEntryRow
-                      key={entry.runtimeId}
+                      key={entry.agent.id}
                       entry={entry}
                       onConfigurePreset={onConfigurePreset}
                       t={t}
@@ -186,67 +176,51 @@ export function AcpRegistryDiscoverySection({
 }
 
 function RegistryEntryRow({
-  entry,
+  entry: { agent, presetId, hasRelease, docsUrl },
   onConfigurePreset,
   t,
 }: {
-  entry: RegistryDiscovery
+  entry: RegistryEntry
   onConfigurePreset?: (presetId: string) => void
   t: ReturnType<typeof useTranslations>
 }) {
-  const matchedPresetId = matchRegistryAgentToPresetId(entry.agent.id)
-  const docsUrl =
-    entry.kind === "user-managed" ? entry.docsUrl : (entry.agent.website ?? entry.agent.repository)
-  const iconId = matchedPresetId ?? entry.agent.id
-
   return (
     <li
       className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 @md/settings-stack:flex-row @md/settings-stack:items-start @md/settings-stack:justify-between"
-      data-testid={`acp-registry-row-${entry.agent.id}`}
+      data-testid={`acp-registry-row-${agent.id}`}
     >
       <div className="flex min-w-0 items-start gap-2.5">
         <span className="shrink-0 pt-0.5">
-          <BrandIcon id={iconId} label={entry.agent.name} size={22} />
+          <BrandIcon id={presetId ?? agent.id} label={agent.name} size={22} />
         </span>
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-sm font-medium">{entry.agent.name}</span>
+            <span className="text-sm font-medium">{agent.name}</span>
             <Badge variant="outline" className="font-mono text-[10px]">
-              v{entry.agent.version}
+              v{agent.version}
             </Badge>
-            {entry.kind === "managed" ? (
-              <Badge variant="secondary" className="gap-1 text-[10px]">
-                <CheckCircle2 className="size-3 text-emerald-600" aria-hidden="true" />
-                {t("kind.managed")}
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="gap-1 text-[10px]">
-                <ShieldAlert className="size-3 text-amber-600" aria-hidden="true" />
-                {t("kind.userManaged")}
-              </Badge>
-            )}
-            {matchedPresetId ? (
+            {presetId ? (
               <Badge variant="default" className="text-[10px]">
                 {t("builtinPreset")}
               </Badge>
             ) : null}
           </div>
-          <p className="line-clamp-2 text-xs text-muted-foreground">{entry.agent.description}</p>
-          {entry.kind === "user-managed" ? (
-            <p className="text-[11px] text-muted-foreground">{t(`reason.${entry.reason}`)}</p>
+          <p className="line-clamp-2 text-xs text-muted-foreground">{agent.description}</p>
+          {hasRelease === false ? (
+            <p className="text-[11px] text-muted-foreground">{t("noRelease")}</p>
           ) : null}
         </div>
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        {matchedPresetId && onConfigurePreset ? (
+        {presetId && onConfigurePreset ? (
           <Button
             type="button"
             variant="secondary"
             size="sm"
             className="h-7 text-xs"
-            onClick={() => onConfigurePreset(matchedPresetId)}
-            data-testid={`acp-registry-configure-${entry.agent.id}`}
+            onClick={() => onConfigurePreset(presetId)}
+            data-testid={`acp-registry-configure-${agent.id}`}
           >
             {t("configurePreset")}
           </Button>

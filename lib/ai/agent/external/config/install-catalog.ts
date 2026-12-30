@@ -2,6 +2,7 @@
 import CATALOG from "@/protocol/external-agent-runtimes.json"
 import { createRuntimeCatalog } from "@cognia/agent-runtime-kit/lifecycle/catalog"
 import type { ExternalAgentRuntimeCatalog } from "@cognia/agent-contracts/external-agent-lifecycle"
+import { installMethodOf, type InstallMethod } from "./install-methods"
 import { externalAgentPresetIdOf } from "./preset-identity"
 import { baseCommandName } from "../policy/security-policy"
 export * from "@cognia/agent-runtime-kit/lifecycle/catalog"
@@ -20,13 +21,14 @@ export const {
   deriveRuntimeBinding,
   normalizePlatform,
   runtimeSupportsPlatform,
-  isDistributionInstallable,
-  selectDistribution,
   resolveSystemLaunch,
   isUnpinnedLaunch,
   hasUnpinnedLaunchWaiver,
   canonicalLaunchCommandString,
   isWindowsExceptionEligible,
-  offeredProviders,
-  hasJsProviderChoice,
 } = runtimeCatalog
+
+/** The documented commands that install a runtime, preferred first. */
+export function installMethodsFor(runtimeId: string): InstallMethod[] {
+  return (findRuntimeById(runtimeId)?.install ?? []).map(installMethodOf)
+}

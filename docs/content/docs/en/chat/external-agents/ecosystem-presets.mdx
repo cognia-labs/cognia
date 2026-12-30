@@ -124,14 +124,39 @@ A preset only configures launch over one of the built-in protocols. To contribut
 `() => ProtocolAdapter` factory under `${pluginId}:${id}` and pairs with a matching preset — see
 [Contributing a new protocol](./integration) and [ADR-0051](../../adr/0051-external-agent-adapter-plugin-type).
 
+## Installing an engine
+
+You install an engine with your own tools: npm, Homebrew, uv, or the vendor's script. Cognia shows
+the command, can start it for you, and afterwards only checks the version. It never updates, rolls
+back or removes the engine. DeepSeek Harness is the exception: Cognia installs that one itself.
+
+| Where | What you get when the engine is missing |
+| --- | --- |
+| Desktop app | The command in full, and a button that runs it in a terminal in the same view. Cognia looks for the engine while the command runs. It is in the add-agent dialog, in the agent editor, and in the list of installed engines. |
+| Phone or paired browser | The commands to copy. Run one of them on the computer that runs your agents. |
+| CLI/TUI | The command on the failure page, which runs it after you confirm. |
+
+Cognia offers the first command whose tools are on the computer. A vendor's script is downloaded
+and run as it is, so the page names the site it comes from.
+
+Seven engines have no command that runs without you: Antigravity, Kiro, MiMo Code, Muse, Crush, Rovo
+Dev and Codebuff. For them there is a link to the vendor's guide.
+
+The commands live in the `install` list of each runtime, in the agent package's manifest or in
+`protocol/external-agent-runtimes.json`, and every surface reads them from there. OpenCode 1 and
+OpenCode 2 share the program name `opencode`, so the preset decides which one is installed.
+
+The ACP Registry page in Settings → Agents is a list to look through. Cognia installs nothing from
+it: an agent with a built-in preset opens in the agent editor, and any other links to its own site.
+
 ## Goose installation and sessions
 
 The `goose` preset uses Goose's native ACP server: `goose acp --with-builtin developer`.
 It is a system-owned runtime on macOS and Linux. Cognia detects the executable and probes
 `goose --version`; it does not install a community bridge or claim ownership of the binary.
 
-On macOS, install with `brew install block-goose-cli`. The CLI/TUI install action uses this
-formula when Homebrew is available, otherwise the official installer:
+On macOS, install with `brew install block-goose-cli`. [The install action](#installing-an-engine) uses
+this formula when Homebrew is available, otherwise the official installer:
 
 ```sh
 curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash
@@ -175,7 +200,7 @@ qoder --version
 qoder login
 ```
 
-The CLI/TUI missing-command flow offers this installer when `curl` and `bash` are available. It is a **user-managed system installation**, not a pinned Cognia-managed distribution. The runtime catalog probes `qoder --version`; Qoder shows as unverified until authenticated acceptance evidence is available. That is information only: it runs without an extra confirmation. Update a native installation separately with `qoder update`. The legacy npm package is supported upstream but is not the recommended installation path for new users.
+[The install action](#installing-an-engine) offers this installer when `curl` and `bash` are available. It is a **user-managed system installation**. The runtime catalog probes `qoder --version`; Qoder shows as unverified until authenticated acceptance evidence is available. That is information only: it runs without an extra confirmation. Update a native installation separately with `qoder update`. The legacy npm package is supported upstream but is not the recommended installation path for new users.
 
 The preset launches:
 
@@ -281,7 +306,7 @@ npm install -g cline@3.0.77
 cline auth
 ```
 
-The missing-command installer offers that exact npm version. This is a **user-managed system installation**: Cognia probes `cline --version`, shows whether that version was verified, and never removes or rolls back the installation or its native data. To update separately, use `cline update` or your package manager; hosted processes set `CLINE_NO_AUTO_UPDATE=1`.
+[The install action](#installing-an-engine) offers that exact npm version. This is a **user-managed system installation**: Cognia probes `cline --version`, shows whether that version was verified, and never removes or rolls back the installation or its native data. To update separately, use `cline update` or your package manager; hosted processes set `CLINE_NO_AUTO_UPDATE=1`.
 
 Authentication can use Cline, ClinePass, or ChatGPT OAuth through the existing ACP authentication UI. Existing OAuth credentials from `cline auth` are reused. For other providers, set `CLINE_PROVIDER`, `CLINE_MODEL`, and `CLINE_API_KEY` locally in the masked environment editor; pinning the provider disables the native provider picker. ACP 3.0.67 only restores persisted OAuth providers, so a saved BYOK key alone must not be assumed sufficient. Never pass keys in command-line arguments or commit them.
 
@@ -310,7 +335,7 @@ kimi --version
 kimi login
 ```
 
-The CLI/TUI missing-command installer offers this exact npm package/version. The official standalone installer is also documented upstream at `https://code.kimi.com/kimi-code/install.sh`. This is a **user-managed system installation**: Cognia probes its version, shows whether that version was verified, and does not uninstall or roll it back. Use `kimi upgrade` or your package manager outside hosted sessions to update. Removing a Cognia agent removes its configuration while preserving the installation and native Kimi data.
+[The install action](#installing-an-engine) offers this exact npm package/version. The official standalone installer is also documented upstream at `https://code.kimi.com/kimi-code/install.sh`. This is a **user-managed system installation**: Cognia probes its version, shows whether that version was verified, and does not uninstall or roll it back. Use `kimi upgrade` or your package manager outside hosted sessions to update. Removing a Cognia agent removes its configuration while preserving the installation and native Kimi data.
 
 Use `kimi login` to sign in to your Kimi Code subscription; the ACP authentication method also supports the shared terminal-login flow. A subscription does **not** require a Moonshot API key. The existing Cognia Kimi subscription provider plugin remains a separate provider integration and is not required for this native CLI agent.
 

@@ -55,12 +55,15 @@ export const CODEX_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
     },
     supportedRange: ">=0.149.0",
     certifiedVersions: ["0.150.1"],
-    distributions: [],
+    install: [
+      { kind: "npm", package: "@openai/codex" },
+      { kind: "brew", formula: "codex" },
+    ],
     sandbox: {
       required: true,
       windowsExceptionEligible: true,
     },
-    docsUrl: "https://developers.openai.com/codex/app-server",
+    docsUrl: "https://developers.openai.com/codex/cli",
   },
   {
     runtimeId: "codex-acp",
@@ -77,7 +80,7 @@ export const CODEX_RUNTIMES: readonly ExternalAgentRuntimeCatalogEntry[] = [
       parser: "semver-anywhere",
       timeoutMs: 10000,
     },
-    distributions: [],
+    install: [{ kind: "npm", package: "@agentclientprotocol/codex-acp" }],
     sandbox: {
       required: true,
       windowsExceptionEligible: true,

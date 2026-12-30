@@ -109,6 +109,22 @@ jest.mock("@/lib/subscription/core/hooks", () => ({
   })),
 }))
 
+const mockMissing = new Set<string>()
+const mockDetectionAsked = jest.fn()
+jest.mock("@/hooks/agent/use-installed-agent-runtimes", () => ({
+  useInstalledAgentRuntimes: (enabled: boolean) => {
+    mockDetectionAsked(enabled)
+    return {
+      loading: false,
+      unavailable: null,
+      runtimes: [],
+      forPreset: (presetId: string) =>
+        mockMissing.has(presetId) ? { resolution: "missing" } : undefined,
+      refresh: jest.fn(),
+    }
+  },
+}))
+
 import { toast } from "@/components/ui/sonner"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import { isTauri } from "@/lib/platform/detect"
@@ -147,6 +163,32 @@ async function withAgent(patch: Record<string, unknown>, body: () => Promise<voi
 }
 
 describe("AgentEditorDialog", () => {
+  it("says how to install the engine of the preset when it is missing", async () => {
+    const show = (preset: "codex" | null) => (
+      <AgentEditorDialog
+        open
+        editingAgentId={null}
+        initialPreset={preset ?? undefined}
+        onOpenChange={jest.fn()}
+        onSave={jest.fn()}
+      />
+    )
+    const { rerender, unmount } = render(show("codex"))
+    expect(screen.queryByTestId("engine-install")).toBeNull()
+    mockMissing.add("codex")
+    rerender(show("codex"))
+    expect(within(screen.getByTestId("engine-install")).getByRole("textbox")).toHaveValue(
+      "npm install -g @agentclientprotocol/codex-acp"
+    )
+    mockMissing.clear()
+    unmount()
+
+    // Looking for engines starts programs, which a custom agent has no use for.
+    mockDetectionAsked.mockClear()
+    render(show(null))
+    expect(mockDetectionAsked).not.toHaveBeenCalledWith(true)
+  })
+
   it("preserves inline child models when saving a task-owned OpenCode V2 launch", async () => {
     const env = {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
@@ -751,7 +793,7 @@ describe("AgentEditorDialog", () => {
       <AgentEditorDialog open onOpenChange={jest.fn()} initialPreset="aider" onSave={onSave} />
     )
     expect(screen.getByLabelText(/^command$/i)).toHaveValue("aider")
-    expect(screen.getByText(/uv tool install/)).toBeInTheDocument()
+    expect(screen.getByText(/^Install Aider\. Set --model/)).toBeInTheDocument()
     await act(async () => {
       await userEvent.click(screen.getAllByRole("button", { name: /^add$/i }).at(-1)!)
     })
@@ -775,7 +817,7 @@ describe("AgentEditorDialog", () => {
     )
     expect(screen.getByLabelText(/^command$/i)).toHaveValue("goose")
     expect(screen.getByDisplayValue("acp --with-builtin developer")).toBeInTheDocument()
-    expect(screen.getByText(/brew install block-goose-cli/)).toBeInTheDocument()
+    expect(screen.getByText(/^Install Goose\. Run `goose configure`/)).toBeInTheDocument()
     await act(async () => {
       await userEvent.click(screen.getByRole("button", { name: /^add$/i }))
     })

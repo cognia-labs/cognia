@@ -56,7 +56,6 @@ export const crushManifest: AgentIntegrationManifest = {
       // No version has been tested end to end; one in range runs, shown as untested.
       supportedRange: ">=0.98.2 <1.1.0",
       certifiedVersions: [],
-      distributions: [],
       sandbox: { required: true, windowsExceptionEligible: false },
       docsUrl: "https://github.com/charmbracelet/crush",
     },
