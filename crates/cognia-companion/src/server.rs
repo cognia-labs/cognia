@@ -79,10 +79,16 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
     // existing 64 KiB cap; the transfer handler still validates the decoded
     // chunk size and hash.
     let limit = match (request.method() == Method::POST, request.uri().path()) {
-        // A turn includes system prompts, tool schemas and inline content.
-        // Give the two send aliases the same bounded budget as internal RPC;
-        // authentication and command validation still apply normally.
-        (true, "/api/_rpc/agent_send") => INTERNAL_BODY_LIMIT_BYTES,
+        // A turn includes system prompts, tool schemas and inline content, and
+        // a twin source a photo or file as base64. Give them the same bounded
+        // budget as internal RPC; authentication and command validation still
+        // apply normally.
+        (
+            true,
+            "/api/_rpc/agent_send"
+            | "/api/_rpc/external_agent_run_turn"
+            | "/api/_rpc/twin_source_create",
+        ) => INTERNAL_BODY_LIMIT_BYTES,
         (
             true,
             "/api/_rpc/task_resource_upload_write_chunk"
@@ -2269,6 +2275,18 @@ mod tests {
             ("agent_send", 3 * 1024 * 1024, StatusCode::OK),
             (
                 "agent_send",
+                INTERNAL_BODY_LIMIT_BYTES + 1,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            ("external_agent_run_turn", 3 * 1024 * 1024, StatusCode::OK),
+            (
+                "external_agent_run_turn",
+                INTERNAL_BODY_LIMIT_BYTES + 1,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            ("twin_source_create", 3 * 1024 * 1024, StatusCode::OK),
+            (
+                "twin_source_create",
                 INTERNAL_BODY_LIMIT_BYTES + 1,
                 StatusCode::PAYLOAD_TOO_LARGE,
             ),

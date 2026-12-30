@@ -65983,6 +65983,96 @@ paths:
                   type: boolean
                   description: Retire this conversation's retained external session before running a fresh turn, ignoring resume hints.
                     Send only to a Host advertising `external_agent_run_turn_reset_session`.
+                record:
+                  type: object
+                  description: Lets the Host keep this turn in its own copy of the conversation, so that every device sees it and the
+                    reply survives a client that goes away. The Host stores the messages it lacks before the turn starts
+                    and the reply when it ends. Omitted, only the caller holds the turn. Send only to a Host advertising
+                    `external_agent_run_turn_record`.
+                  required:
+                    - messages
+                    - questionId
+                    - reply
+                  properties:
+                    messages:
+                      type: array
+                      description: Messages of the conversation the Host may lack, oldest first, with their media inline. One the Host already
+                        holds is left as it is.
+                      items:
+                        type: object
+                        required:
+                          - id
+                          - role
+                          - parts
+                        properties:
+                          id:
+                            type: string
+                            minLength: 1
+                          role:
+                            type: string
+                            enum:
+                              - user
+                              - assistant
+                              - system
+                          parts:
+                            type: array
+                            items:
+                              type: object
+                              additionalProperties: {}
+                              example: {}
+                          metadata:
+                            type: object
+                            additionalProperties: {}
+                            example: {}
+                        additionalProperties: false
+                    questionId:
+                      type: string
+                      minLength: 1
+                      description: The message this turn answers.
+                    branch:
+                      description: The turn replaces an earlier one, which stays as a variant.
+                      oneOf:
+                        - type: object
+                          required:
+                            - kind
+                          properties:
+                            kind:
+                              const: regenerate
+                          additionalProperties: false
+                        - type: object
+                          required:
+                            - kind
+                            - editsMessageId
+                          properties:
+                            kind:
+                              const: edit
+                            editsMessageId:
+                              type: string
+                              minLength: 1
+                          additionalProperties: false
+                    activeBranches:
+                      type: object
+                      description: The variant shown per branch group, for a conversation the Host held nothing of.
+                      additionalProperties:
+                        type: string
+                      example: {}
+                    reply:
+                      type: object
+                      required:
+                        - messageId
+                        - metadata
+                      properties:
+                        messageId:
+                          type: string
+                          minLength: 1
+                          description: The id the caller shows the reply under.
+                        metadata:
+                          type: object
+                          description: "What the caller knows about the reply before it exists: the agent, the model, the route."
+                          additionalProperties: {}
+                          example: {}
+                      additionalProperties: false
+                  additionalProperties: false
                 origin:
                   type: string
                   enum:
@@ -236757,8 +236847,17 @@ paths:
           application/json:
             schema:
               type: object
-              required:
-                - source
+              description: "Adds a source to a twin: either a prepared `source` row, or the text, photo or file a paired device picked
+                (`twinId` with `text` or `base64`), which the Host reads itself and ingests at once."
+              oneOf:
+                - required:
+                    - source
+                - required:
+                    - twinId
+                    - text
+                - required:
+                    - twinId
+                    - base64
               properties:
                 source:
                   type: object
@@ -236768,6 +236867,25 @@ paths:
                   properties:
                     twinId:
                       type: string
+                enqueueIngest:
+                  type: boolean
+                  description: "With `source`: ingest the row when it is new. A picked text, photo or file is always ingested."
+                twinId:
+                  type: string
+                  minLength: 1
+                kind:
+                  type: string
+                format:
+                  type: string
+                text:
+                  type: string
+                base64:
+                  type: string
+                mime:
+                  type: string
+                  description: Media type of `base64`. An `image/*` is read with OCR, anything else by its file name.
+                filename:
+                  type: string
               additionalProperties: false
       responses:
         "200":

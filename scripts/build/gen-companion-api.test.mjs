@@ -784,6 +784,26 @@ test("an object the contract leaves open is open on the Host that validates it",
     issue_apply_action: { issueId: "issue", action: { kind: "status", status: "done" } },
     twin_create: { twin: { name: "Ada", description: "notes" } },
     twin_source_create: { source: { twinId: "twin", kind: "text", content: "notes" } },
+    external_agent_run_turn: {
+      runId: "run",
+      chatSessionId: "chat",
+      prompt: "go on",
+      stamp,
+      record: {
+        messages: [
+          {
+            id: "q1",
+            role: "user",
+            parts: [{ type: "text", text: "go on" }],
+            metadata: { createdAt: 1, continuationRuntime: { kind: "host" } },
+          },
+        ],
+        questionId: "q1",
+        branch: { kind: "edit", editsMessageId: "q0" },
+        activeBranches: { q0: "a0" },
+        reply: { messageId: "a2", metadata: { run: { providerId: "external" } } },
+      },
+    },
     conversation_overrides_update: {
       mutation: { kind: "setStatus", conversationKey: "chat", status: "open" },
     },
@@ -810,6 +830,35 @@ test("an object the contract leaves open is open on the Host that validates it",
       assert.ok(validate(sent), `${name}: ${JSON.stringify(validate.errors)}`)
       assert.equal(validate({ ...sent, unknown: true }), false, `${name} stays closed at its root`)
     }
+  }
+})
+
+test("the phone's ways of adding a twin source pass the Host's own validation", () => {
+  const read = (file) => JSON.parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))
+  const entry = read("crates/cognia-cli/assets/host-command-catalog.json").commands.find(
+    (command) => command.name === "twin_source_create",
+  )
+  const device =
+    read("crates/cognia-headless-contract/assets/device-plane-overrides.json").commands
+      .twin_source_create ?? entry
+  const picked = { twinId: "twin", kind: "document", mime: "image/jpeg", base64: "aGk=" }
+  const sent = {
+    note: { twinId: "twin", kind: "document", format: "markdown", text: "notes" },
+    photo: { ...picked, format: "image" },
+    file: { ...picked, format: "pdf", mime: "application/pdf", filename: "cv.pdf" },
+    "registered source": { source: { twinId: "twin", kind: "document" }, enqueueIngest: true },
+  }
+  const refused = {
+    "nothing to add": { twinId: "twin" },
+    "no twin": { text: "notes" },
+    "an unknown member": { ...sent.note, path: "/etc/passwd" },
+  }
+  for (const schema of [entry.inputSchema, device.inputSchema]) {
+    const validate = new Ajv2020({ strict: false }).compile(schema)
+    for (const [name, request] of Object.entries(sent))
+      assert.ok(validate(request), `${name}: ${JSON.stringify(validate.errors)}`)
+    for (const [name, request] of Object.entries(refused))
+      assert.equal(validate(request), false, name)
   }
 })
 

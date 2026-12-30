@@ -1918,6 +1918,66 @@ mod tests {
         }
     }
 
+    /// ADR-0090: a page that runs an external agent hands the turn's messages
+    /// over, so this Host keeps them. What a message holds is the page's own.
+    #[test]
+    fn external_agent_run_turn_takes_the_messages_the_host_keeps() {
+        let contract = cognia_companion::command_manifest::headless_contract().unwrap();
+        let mut args = serde_json::json!({
+            "runId": "run",
+            "chatSessionId": "chat",
+            "stamp": { "configId": "agent", "revision": "rev", "lifecycleGeneration": 1 },
+            "prompt": "hi",
+            "record": {
+                "messages": [{
+                    "id": "q1",
+                    "role": "user",
+                    "parts": [{ "type": "text", "text": "hi" }],
+                    "metadata": { "createdAt": 1 }
+                }],
+                "questionId": "q1",
+                "reply": { "messageId": "a1", "metadata": {} }
+            }
+        });
+        assert!(contract
+            .validate_input("external_agent_run_turn", &args)
+            .is_ok());
+        args["record"]["messages"][0]["role"] = serde_json::json!("tool");
+        assert!(contract
+            .validate_input("external_agent_run_turn", &args)
+            .is_err());
+        args["record"] = serde_json::json!({ "messages": [] });
+        assert!(contract
+            .validate_input("external_agent_run_turn", &args)
+            .is_err());
+    }
+
+    /// A phone sends a note, a photo or a file as it is, not as a source row.
+    #[test]
+    fn twin_source_create_takes_what_a_phone_sends() {
+        let contract = cognia_companion::command_manifest::headless_contract().unwrap();
+        for args in [
+            serde_json::json!({ "source": { "twinId": "t1", "kind": "document" } }),
+            serde_json::json!({
+                "twinId": "t1", "kind": "document", "format": "markdown", "text": "notes"
+            }),
+            serde_json::json!({
+                "twinId": "t1", "kind": "document", "format": "pdf",
+                "mime": "application/pdf", "filename": "cv.pdf", "base64": "aGk="
+            }),
+        ] {
+            assert!(contract.validate_input("twin_source_create", &args).is_ok());
+        }
+        for args in [
+            serde_json::json!({ "twinId": "t1" }),
+            serde_json::json!({ "twinId": "t1", "text": "notes", "path": "/etc/passwd" }),
+        ] {
+            assert!(contract
+                .validate_input("twin_source_create", &args)
+                .is_err());
+        }
+    }
+
     #[test]
     fn github_credential_setup_is_internal_and_only_accepts_a_reference() {
         let name = "integration_github_account_connect_from_secret";
