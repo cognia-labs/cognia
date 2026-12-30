@@ -158,6 +158,8 @@ export interface RunnerOptions {
   vacuumKeepMs?: number
   /** Leave a claimed row pending when rollout/capability policy freezes it. */
   canDispatch?: (row: MobileOutboundJobRow) => boolean | Promise<boolean>
+  /** The network came back; runs before the drain asks {@link canDispatch} again. */
+  onReconnect?: () => void
   /** Test seam — defaults to {@link dispatchDeadlineMs}. */
   dispatchDeadlineMs?: (command: string) => number
   /** Test seam — defaults to {@link PREFLIGHT_DEADLINE_MS}. */
@@ -174,7 +176,7 @@ export interface OutboundKickOptions {
   /**
    * Lift every pre-flight hold ({@link FROZEN_RECHECK_MS}) before draining. For
    * events that can change the gate's answer — an approval granted elsewhere, a
-   * new Host manifest — not for the pending-jobs subscription, whose own
+   * new Host manifest, the network coming back — not for the pending-jobs subscription, whose own
    * release writes would otherwise re-arm the claim/release loop.
    */
   thaw?: boolean
@@ -242,6 +244,7 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
     enforceMobile,
     vacuumKeepMs,
     canDispatch,
+    onReconnect,
     dispatchDeadlineMs: deadlineFor,
     preflightDeadlineMs,
     frozenRecheckMs,
@@ -263,9 +266,7 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
 
   void (async () => {
     unsubNetwork = await subscribeNetwork((status) => {
-      if (status.connected && !stopped) {
-        void drain()
-      }
+      if (status.connected && !stopped) void drainAfterReconnect().catch(() => undefined)
     })
     // stop() ran while the subscribe was in flight — it saw a null unsub,
     // so drop the just-created listener here.
@@ -303,6 +304,18 @@ export function createOutboundRunner(opts: RunnerOptions): OutboundRunner {
       wakeTimer = null
       void drain().catch(() => undefined)
     }, delay)
+  }
+
+  /**
+   * The holds were taken against a network that is gone. A drain still running
+   * may add another from a question it asked before, so it finishes first.
+   */
+  async function drainAfterReconnect(): Promise<void> {
+    await activeDrain
+    if (stopped) return
+    onReconnect?.()
+    frozenUntil.clear()
+    await drain()
   }
 
   function drain(): Promise<void> {

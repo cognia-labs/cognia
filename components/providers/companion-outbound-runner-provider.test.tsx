@@ -63,6 +63,7 @@ jest.mock("sonner", () => ({
 
 let mockApprovalState: "not-required" | "held" | "blocked" = "not-required"
 const mockClearApproval = jest.fn()
+const mockRetryUnanswered = jest.fn()
 const mockSendApproved = jest.fn(
   async (
     _command: string,
@@ -77,6 +78,7 @@ jest.mock("@/lib/queue/outbound-approval", () => ({
   PENDING_NO_CODE: "pending",
   ensureOutboundApproval: async () => mockApprovalState,
   clearOutboundApproval: () => mockClearApproval(),
+  retryUnansweredOutboundApproval: () => mockRetryUnanswered(),
   sendWithOutboundApproval: (...args: Parameters<typeof mockSendApproved>) =>
     mockSendApproved(...args),
   outboundConsentCode: () => mockConsentCode,
@@ -158,16 +160,20 @@ let runtimeTarget: { id: string; kind?: "companion" | "standalone" } | null = nu
 jest.mock("@/hooks/use-runtime-snapshot", () => ({
   useRuntimeSnapshot: () => ({ target: runtimeTarget }),
 }))
+const mockAnsweringHost = { compatible: true, operations: ["host_state_submit"], grants: [] }
+let mockSnapshotHost: object | undefined = mockAnsweringHost
+const mockSnapshotListeners = new Set<() => void>()
 jest.mock("@/lib/runtime/runtime-snapshot-store", () => ({
-  getRuntimeSnapshot: () => ({
-    host: { compatible: true, operations: ["host_state_submit"], grants: [] },
-  }),
+  getRuntimeSnapshot: () => ({ host: mockSnapshotHost }),
   runtimeHostSnapshotFromManifest: () => ({
     compatible: true,
     operations: ["host_state_submit"],
     grants: [],
   }),
-  subscribeRuntimeSnapshot: () => () => undefined,
+  subscribeRuntimeSnapshot: (listener: () => void) => {
+    mockSnapshotListeners.add(listener)
+    return () => mockSnapshotListeners.delete(listener)
+  },
   updateRuntimeSnapshot: jest.fn(),
 }))
 
@@ -216,6 +222,8 @@ beforeEach(() => {
   mockConsentCode = null
   mockHasReporter = false
   approvalListeners.clear()
+  mockSnapshotListeners.clear()
+  mockSnapshotHost = mockAnsweringHost
   runtimeTarget = null
   mockMobileRuntimeMode = "paired"
   activeRemoteTransport = null
@@ -536,6 +544,26 @@ describe("the interactive-approval gate", () => {
     expect(mockClearApproval).toHaveBeenCalled()
     expect(runner.kick.mock.calls.length).toBeGreaterThan(kicks)
     // An approval changes the gate's answer, so the rows it held are asked again now.
+    expect(runner.kick).toHaveBeenLastCalledWith({ thaw: true })
+  })
+
+  it("asks an unanswered question again once the network or the Host is back", () => {
+    mountMobile()
+    const { onReconnect } = createRunner.mock.calls.at(-1)?.[0] as { onReconnect: () => void }
+    onReconnect()
+    expect(mockRetryUnanswered).toHaveBeenCalledTimes(1)
+
+    const publish = (host: object | undefined) => {
+      mockSnapshotHost = host
+      for (const listener of [...mockSnapshotListeners]) listener()
+    }
+    // Neither an unrelated update nor a lost Host says that anyone would answer.
+    publish(mockSnapshotHost)
+    publish(undefined)
+    expect(mockRetryUnanswered).toHaveBeenCalledTimes(1)
+
+    publish({ ...mockAnsweringHost })
+    expect(mockRetryUnanswered).toHaveBeenCalledTimes(2)
     expect(runner.kick).toHaveBeenLastCalledWith({ thaw: true })
   })
 

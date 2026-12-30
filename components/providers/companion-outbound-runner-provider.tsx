@@ -18,6 +18,7 @@ import {
   hasOutboundApprovalReporter,
   outboundConsentCode,
   PENDING_NO_CODE,
+  retryUnansweredOutboundApproval,
   sendWithOutboundApproval,
   subscribeOutboundApproval,
 } from "@/lib/queue/outbound-approval"
@@ -254,6 +255,7 @@ export function CompanionOutboundRunnerProvider({
         // recoverable rather than a message that quietly ran out of retries.
         return (await ensureOutboundApproval(row.command)) !== "blocked"
       },
+      onReconnect: retryUnansweredOutboundApproval,
     })
     const kick = (options?: { thaw?: boolean }) => {
       void runner.kick(options).catch((error) => {
@@ -265,7 +267,14 @@ export function CompanionOutboundRunnerProvider({
     // must NOT lift that hold. A new Host manifest (the snapshot) and an
     // approval can change the gate's answer, so those two do.
     const unsubscribePendingJobs = subscribeToPendingJobs(scope, () => kick())
-    const unsubscribeRuntime = subscribeRuntimeSnapshot(() => kick({ thaw: true }))
+    let knownHost = getRuntimeSnapshot().host
+    const unsubscribeRuntime = subscribeRuntimeSnapshot(() => {
+      const { host } = getRuntimeSnapshot()
+      // Only an answering Host publishes a new entry, so it can be asked again.
+      if (host && host !== knownHost) retryUnansweredOutboundApproval()
+      knownHost = host
+      kick({ thaw: true })
+    })
     // The approval is answered on someone else's screen. Without this the
     // frozen rows would sit until the refusal cooldown lapsed and something
     // else happened to kick the runner, so a message the user watched being

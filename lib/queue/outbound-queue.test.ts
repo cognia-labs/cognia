@@ -1141,6 +1141,50 @@ describe("createOutboundRunner", () => {
     await runner.stop()
   })
 
+  /**
+   * The gate asks the Host, so while offline it refuses every row. Those holds
+   * used to outlive the outage: the message waited behind a working connection.
+   */
+  it("lifts the holds of an outage when the network comes back", async () => {
+    const network = jest.requireMock("@/lib/capacitor/network") as { subscribe: jest.Mock }
+    let notify!: (state: { connected: boolean }) => void
+    network.subscribe.mockImplementationOnce(async (callback) => {
+      notify = callback
+      return () => {}
+    })
+    const call = jest.fn().mockResolvedValue({ ok: true })
+    let online = false
+    let answerFirst!: (allowed: boolean) => void
+    const canDispatch = jest
+      .fn<boolean | Promise<boolean>, []>(() => online)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+    const onReconnect = jest.fn(() => {
+      online = true
+    })
+    const runner = createOutboundRunner({
+      dispatcher: { call },
+      enforceMobile: false,
+      scope,
+      canDispatch,
+      onReconnect,
+    })
+    await enqueue({ command: "connector_send", payload: {} })
+    const offlineDrain = runner.kick()
+    await waitUntil(async () => canDispatch.mock.calls.length === 1)
+
+    notify({ connected: false })
+    // The question asked while offline is still open when the network returns.
+    notify({ connected: true })
+    expect(onReconnect).not.toHaveBeenCalled()
+    answerFirst(false)
+    await offlineDrain
+
+    await waitUntil(async () => (await listByStatus("sent")).length === 1)
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenCalledTimes(1)
+    await runner.stop()
+  })
+
   it("kick() returns immediately on non-mobile platforms when enforceMobile=true", async () => {
     jest.resetModules()
     jest.doMock("@/lib/capacitor/_shared", () => ({

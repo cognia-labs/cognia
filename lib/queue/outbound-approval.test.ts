@@ -1,4 +1,5 @@
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
+import { CompanionError } from "@/lib/tauri/transport-companion"
 import {
   __resetOutboundApprovalForTests,
   DENIED_COOLDOWN_MS,
@@ -8,6 +9,7 @@ import {
   OutboundApprovalRefusedError,
   outboundConsentCode,
   PENDING_NO_CODE,
+  retryUnansweredOutboundApproval,
   sendWithOutboundApproval,
   clearOutboundApproval,
   subscribeOutboundApproval,
@@ -264,6 +266,45 @@ describe("a host that is waiting on a human", () => {
       })
     )
     expect(outboundConsentCode()).toBeNull()
+  })
+})
+
+describe("a host that does not answer", () => {
+  const offline = () =>
+    new CompanionError({ code: "network", message: "Failed to fetch", retryable: true })
+
+  it("is asked again as soon as it is back, not after the cooldown", async () => {
+    const issue = jest
+      .fn()
+      .mockRejectedValueOnce(offline())
+      .mockResolvedValueOnce({ token: "lease-1", operations: [], expiresAt: clock + 600_000 })
+    const d = deps({ issueAdminLease: issue as never })
+
+    await expect(ensureOutboundApproval("host_state_submit", d)).resolves.toBe("blocked")
+    // The cooldown still stands while nothing says that the host is back.
+    await expect(ensureOutboundApproval("host_state_submit", d)).resolves.toBe("blocked")
+    expect(issue).toHaveBeenCalledTimes(1)
+
+    retryUnansweredOutboundApproval()
+    await expect(ensureOutboundApproval("host_state_submit", d)).resolves.toBe("held")
+    expect(issue).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ["a wait for a person", new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "Z")],
+    ["a refusal", new Error("device is not permitted")],
+  ])("does not end the cooldown of %s", async (_name, answer) => {
+    // The host was first out of reach, then answered.
+    const issue = jest.fn().mockRejectedValueOnce(offline()).mockRejectedValue(answer)
+    const d = deps({ issueAdminLease: issue as never })
+    await ensureOutboundApproval("host_state_submit", d)
+    retryUnansweredOutboundApproval()
+    await ensureOutboundApproval("host_state_submit", d)
+    expect(issue).toHaveBeenCalledTimes(2)
+
+    retryUnansweredOutboundApproval()
+    await ensureOutboundApproval("host_state_submit", d)
+    expect(issue).toHaveBeenCalledTimes(2)
   })
 })
 

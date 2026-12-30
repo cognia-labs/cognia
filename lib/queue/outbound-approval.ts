@@ -51,6 +51,7 @@
  */
 
 import { MOBILE_OUTBOUND_COMMANDS } from "@/lib/db/mobile-outbound-types"
+import { isHostUnreachableError } from "@/lib/remote-host/host-unreachable"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import { getCommandDescriptor } from "@/lib/tauri/command-descriptors"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
@@ -84,7 +85,11 @@ export type OutboundApprovalState =
 /** Renew this far before expiry so a lease cannot lapse mid-drain. */
 export const EXPIRY_SKEW_MS = 30_000
 
-/** How long a refusal stops the runner asking again on every kick. */
+/**
+ * How long a refusal, or a host that did not answer, stops the runner asking
+ * again on every kick. {@link retryUnansweredOutboundApproval} ends the second
+ * kind early.
+ */
 export const DENIED_COOLDOWN_MS = 30_000
 
 /** Stands in for a pending approval whose host named no code. */
@@ -110,6 +115,8 @@ let scopeKey: string | null = null
 let token: string | null = null
 let expiresAt = 0
 let deniedUntil = 0
+/** The cooldown is for a host that never answered, not for one that said no. */
+let unanswered = false
 let inFlight: Promise<OutboundApprovalState> | null = null
 let consentCode: string | null = null
 /**
@@ -210,6 +217,20 @@ export function clearOutboundApproval(): void {
 }
 
 /**
+ * End the cooldown early when it only stands for a host that did not answer.
+ *
+ * Called when the network or the host comes back. Without it a message written
+ * offline waited out the rest of the cooldown behind a working connection. A
+ * refusal, or a wait for a person, keeps its cooldown: a flapping network must
+ * not ask that person again.
+ */
+export function retryUnansweredOutboundApproval(): void {
+  if (!unanswered) return
+  unanswered = false
+  deniedUntil = 0
+}
+
+/**
  * Forget the cached lease when the host refused a dispatch for want of one.
  *
  * The cache trusts its own expiry, but the host can void a lease sooner: it
@@ -244,6 +265,7 @@ function discardCache(): void {
   token = null
   expiresAt = 0
   deniedUntil = 0
+  unanswered = false
   inFlight = null
   epoch += 1
 }
@@ -329,12 +351,14 @@ export async function ensureOutboundApproval(
         token = null
         expiresAt = 0
         deniedUntil = deps.now() + DENIED_COOLDOWN_MS
+        unanswered = false
         consentCode = null
         return "blocked"
       }
       token = lease.token
       expiresAt = lease.expiresAt
       deniedUntil = 0
+      unanswered = false
       consentCode = null
       return "held"
     } catch (error) {
@@ -347,6 +371,7 @@ export async function ensureOutboundApproval(
       token = null
       expiresAt = 0
       deniedUntil = deps.now() + DENIED_COOLDOWN_MS
+      unanswered = isHostUnreachableError(error)
       return "blocked"
     } finally {
       // Only clear the slot this ask owns: after a discard the field may
