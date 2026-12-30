@@ -5,7 +5,8 @@ const COMPUTER_USE_PROXY = fileURLToPath(
   new URL("../../../lib/external-bridge/handlers/computer-use-proxy.ts", import.meta.url)
 )
 
-const HOST_BRIDGED_IMPORTS = new Set([
+/** Import specifiers a bridged bundle takes from the host shim instead of the module. */
+export const HOST_BRIDGED_IMPORTS = new Set([
   "@/lib/db/skills",
   "@/lib/db/characters",
   "../audit-log",

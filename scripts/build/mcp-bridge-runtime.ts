@@ -4,12 +4,33 @@ import {
   proxyToRenderer,
 } from "@/lib/external-bridge/orchestration-proxy-client"
 
+/**
+ * An `AbortSignal` cannot cross the socket: it would arrive as `{}` and cancel
+ * nothing. A trailing one cancels the request itself instead.
+ */
 function hostCall(command: string, ...args: unknown[]): Promise<unknown> {
-  return proxyToHost(command, { arguments: args })
+  const last = args.at(-1)
+  return last instanceof AbortSignal
+    ? proxyToHost(command, { arguments: args.slice(0, -1) }, last)
+    : proxyToHost(command, { arguments: args })
 }
 
-function rendererCall(command: string, input: unknown): Promise<unknown> {
-  return proxyToRenderer(command, input as Record<string, unknown>)
+function rendererCall(command: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
+  return proxyToRenderer(command, input as Record<string, unknown>, signal)
+}
+
+interface ScheduleRequest {
+  signal?: AbortSignal
+  assertCurrent(): void
+}
+
+/**
+ * This process has no account database to compare against, so only the client's
+ * cancellation can end a request here. The Host checks the account when it
+ * serves the call.
+ */
+export function captureScheduleRequest(signal?: AbortSignal): ScheduleRequest {
+  return { signal, assertCurrent: () => signal?.throwIfAborted() }
 }
 
 export const runtimeQuery = (...args: unknown[]) => hostCall("runtimeQuery", ...args)
@@ -19,9 +40,12 @@ export const teamList = (...args: unknown[]) => hostCall("teamList", ...args)
 export const planList = (...args: unknown[]) => hostCall("planList", ...args)
 export const planRun = (...args: unknown[]) => hostCall("planRun", ...args)
 export const pluginToolInvoke = (...args: unknown[]) => hostCall("pluginToolInvoke", ...args)
-export const scheduleTask = (input: unknown) => rendererCall("schedule_task", input)
-export const listScheduledTasks = (input: unknown) => rendererCall("list_scheduled_tasks", input)
-export const cancelScheduledTask = (input: unknown) => rendererCall("cancel_scheduled_task", input)
+export const scheduleTask = (input: unknown, request?: ScheduleRequest) =>
+  rendererCall("schedule_task", input, request?.signal)
+export const listScheduledTasks = (input: unknown, request?: ScheduleRequest) =>
+  rendererCall("list_scheduled_tasks", input, request?.signal)
+export const cancelScheduledTask = (input: unknown, request?: ScheduleRequest) =>
+  rendererCall("cancel_scheduled_task", input, request?.signal)
 export const spawnTask = (input: unknown) => rendererCall("spawn_task", input)
 // ADR-0201: browser_* MCP tools run in the renderer (plugin executors, consent, pane).
 export const browserTool = (input: unknown) => rendererCall("browser_tool", input)
@@ -74,6 +98,10 @@ export const getSkill = (...args: unknown[]) => hostCall("getSkill", ...args)
 export const createSkill = (...args: unknown[]) => hostCall("createSkill", ...args)
 export const updateSkill = (...args: unknown[]) => hostCall("updateSkill", ...args)
 export const deleteSkill = (...args: unknown[]) => hostCall("deleteSkill", ...args)
+/** Takes the caller's open transaction, which only the Host's database can have. */
+export const deleteSkillsInTransaction = async (): Promise<never> => {
+  throw new Error("deleteSkillsInTransaction runs inside the Host's own database transaction")
+}
 export const listSkillsByIds = (...args: unknown[]) => hostCall("listSkillsByIds", ...args)
 export const listEnabledSkillsByIds = (...args: unknown[]) =>
   hostCall("listEnabledSkillsByIds", ...args)
@@ -101,6 +129,8 @@ export const listCharactersByIds = (...args: unknown[]) =>
   hostCall("listCharactersByIds", ...args)
 export const resolveCharacterById = (...args: unknown[]) =>
   hostCall("resolveCharacterById", ...args)
+export const resolveCharacterVariants = (...args: unknown[]) =>
+  hostCall("resolveCharacterVariants", ...args)
 export const listResolvedCharacters = (...args: unknown[]) =>
   hostCall("listResolvedCharacters", ...args)
 export const listCharacterVariants = (...args: unknown[]) =>

@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url"
 
 import * as esbuild from "esbuild"
 
+import { HOST_BRIDGED_IMPORTS } from "./lib/mcp-host-bridge.mjs"
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 const runtimeEntry = path.join(repoRoot, "scripts", "build", "mcp-bridge-runtime.ts")
 
@@ -27,14 +29,12 @@ async function loadRuntimeWithProxyProbe() {
           )
           build.onLoad({ filter: /.*/, namespace: "mcp-proxy-probe" }, () => ({
             contents: `
-              export async function proxyToHost(command, input) {
-                globalThis.__mcpProxyCalls.push({ channel: "host", command, input })
+              const record = (channel) => async (command, input, signal) => {
+                globalThis.__mcpProxyCalls.push({ channel, command, input, ...(signal ? { signal } : {}) })
                 return globalThis.__mcpProxyResult
               }
-              export async function proxyToRenderer(command, input) {
-                globalThis.__mcpProxyCalls.push({ channel: "renderer", command, input })
-                return globalThis.__mcpProxyResult
-              }
+              export const proxyToHost = record("host")
+              export const proxyToRenderer = record("renderer")
             `,
             loader: "js",
           }))
@@ -104,8 +104,6 @@ test("usage and tracker wrappers forward their arguments to the host", async () 
 // The host bridge plugin points every import of these modules at this shim
 // (scripts/build/lib/mcp-host-bridge.mjs), so a value import the shim does not
 // export breaks the sidecar and CLI bundles at build time.
-const BRIDGED_DB_MODULES = ["@/lib/db/skills", "@/lib/db/characters"]
-
 function valueImports(source, specifier) {
   const names = []
   const pattern = new RegExp(
@@ -138,21 +136,63 @@ function sourceFiles(dir) {
   return out
 }
 
-test("the shim exports every value lib/ and sidecar/ import from a bridged db module", async () => {
+/** A relative specifier is only the bridged module beside lib/external-bridge's own files. */
+function bridgedSpecifiers(file) {
+  const inBridge = path
+    .relative(path.join(repoRoot, "lib", "external-bridge"), file)
+    .split(path.sep)[0]
+  return [...HOST_BRIDGED_IMPORTS].filter((specifier) => specifier.startsWith("@/") || inBridge !== "..")
+}
+
+test("the shim exports every value lib/ and sidecar/ import from a bridged module", async () => {
   const runtime = await loadRuntimeWithProxyProbe()
   const missing = []
+  const seen = new Set()
   for (const file of [...sourceFiles(path.join(repoRoot, "lib")), ...sourceFiles(path.join(repoRoot, "sidecar"))]) {
     const source = readFileSync(file, "utf8")
-    if (!source.includes("@/lib/db/")) continue
-    for (const specifier of BRIDGED_DB_MODULES) {
+    for (const specifier of bridgedSpecifiers(file)) {
+      if (!source.includes(specifier)) continue
       for (const name of valueImports(source, specifier)) {
-        if (typeof runtime[name] !== "function") {
+        seen.add(specifier)
+        if (runtime[name] === undefined) {
           missing.push(`${name} (${specifier}, ${path.relative(repoRoot, file)})`)
         }
       }
     }
   }
   assert.deepEqual(missing, [])
+  // A specifier nothing imports any more would leave its shim unchecked.
+  assert.deepEqual([...HOST_BRIDGED_IMPORTS].filter((specifier) => !seen.has(specifier)), [])
+})
+
+test("a client's cancel reaches the request the shim sent", async () => {
+  globalThis.__mcpProxyCalls = []
+  globalThis.__mcpProxyResult = { ok: true }
+  const runtime = await loadRuntimeWithProxyProbe()
+  const controller = new AbortController()
+  try {
+    const request = runtime.captureScheduleRequest(controller.signal)
+    await runtime.scheduleTask({ sessionId: "s1" }, request)
+    await runtime.listScheduledTasks({ sessionId: "s1" }, request)
+    await runtime.cancelScheduledTask({ sessionId: "s1", taskId: "t1" }, request)
+    for (const call of globalThis.__mcpProxyCalls) assert.equal(call.signal, controller.signal)
+
+    // The signal ends the request; it is not an argument the host could read.
+    for (const command of ["agentDispatch", "teamRun", "planRun"]) {
+      await runtime[command]({ prompt: "go" }, controller.signal)
+      assert.deepEqual(globalThis.__mcpProxyCalls.at(-1), {
+        channel: "host", command, input: { arguments: [{ prompt: "go" }] }, signal: controller.signal,
+      })
+    }
+
+    request.assertCurrent()
+    controller.abort()
+    assert.throws(() => request.assertCurrent(), { name: "AbortError" })
+    assert.doesNotThrow(() => runtime.captureScheduleRequest().assertCurrent())
+  } finally {
+    delete globalThis.__mcpProxyCalls
+    delete globalThis.__mcpProxyResult
+  }
 })
 
 test("Prompt Center owner calls forward to the host", async () => {

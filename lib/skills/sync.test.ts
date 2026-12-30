@@ -40,7 +40,6 @@ jest.mock("@/lib/db/skills", () => ({
   updateSkill: jest.fn(),
   getSkill: jest.fn(),
   persistSkillBundle: jest.fn(),
-  skillSourceFields: jest.requireActual("@/lib/db/skills").skillSourceFields,
 }))
 jest.mock("@/lib/db/skill-resources", () => ({
   listResourcesForSkill: jest.fn(),

@@ -4,12 +4,7 @@
 // optionally call `pushAllToNative()` to project it onto disk.
 
 import { parseSkillMarkdown } from "@/lib/skills/markdown-io"
-import {
-  listSkills,
-  SkillDeletedDuringUpdateError,
-  upsertSkillByCanonicalId,
-  type SkillDatabaseScope,
-} from "@/lib/db/skills"
+import { listSkills, upsertSkillByCanonicalId, type SkillDatabaseScope } from "@/lib/db/skills"
 import { fetchRegistrySkillContent } from "./marketplace-registry"
 import { fetchSkillsShDetail, fetchSkillsShSkillContent } from "./marketplace-skillssh"
 import { computeSkillsShFilesHash, filesToBundleResult } from "./skillssh-install"
@@ -18,8 +13,6 @@ import type { FetchSkillContent, MarketplaceItem } from "./marketplace-types"
 import type { Skill, SkillStatus, SkillValidationError } from "@cognia/agent-config-types"
 
 /** Options for a marketplace install. */
-export { SkillDeletedDuringUpdateError }
-
 export interface MarketplaceInstallOptions {
   /** Full client-computed snapshot hash accepted during update review. */
   expectedHash?: string
@@ -34,7 +27,7 @@ export interface MarketplaceInstallOptions {
   signal?: AbortSignal
   /** Target database fence captured when the operation started (HU-14). */
   scope?: SkillDatabaseScope
-  /** Existing skill row id for update flows; throws SkillDeletedDuringUpdateError if deleted (HU-19). */
+  /** Existing skill row id for update flows; fails with code `skill_deleted` once it is gone (HU-19). */
   updateOnlySkillId?: string
   /** Keep the user's disabled/enabled choice across updates unless the new bundle errors (HU-12). */
   preserveExistingStatus?: boolean
