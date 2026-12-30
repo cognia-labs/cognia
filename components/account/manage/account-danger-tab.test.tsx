@@ -21,21 +21,17 @@ jest.mock("@/stores/account/account-store", () => ({
     selector({ deleteAccount: deleteAccountMock }),
 }))
 
-const toastMock = jest.fn<string, [message?: unknown, options?: unknown]>(() => "toast-id")
+const toastMock = jest.fn()
 const toastErrorMock = jest.fn()
 const toastWarningMock = jest.fn()
-const toastDismissMock = jest.fn()
 jest.mock("sonner", () => ({
   toast: Object.assign((...args: unknown[]) => toastMock(...(args as [])), {
     error: (...args: unknown[]) => toastErrorMock(...(args as [])),
     warning: (...args: unknown[]) => toastWarningMock(...(args as [])),
-    dismiss: (...args: unknown[]) => toastDismissMock(...(args as [])),
   }),
 }))
 
 import { AccountDangerTab } from "./account-danger-tab"
-
-const UNDO_WINDOW_MS = 8000
 
 function account(id: string, displayName: string): LocalAccountRecord {
   return {
@@ -53,12 +49,6 @@ const beta = account("acct_beta", "Beta")
 beforeEach(() => {
   jest.clearAllMocks()
   deleteAccountMock.mockResolvedValue(cleanResult)
-  jest.useFakeTimers()
-})
-
-afterEach(() => {
-  jest.runOnlyPendingTimers()
-  jest.useRealTimers()
 })
 
 function armAndType(name: string) {
@@ -86,70 +76,46 @@ describe("AccountDangerTab", () => {
     expect(confirm).toBeEnabled()
   })
 
-  it("schedules an inactive account and commits after the undo window", () => {
+  it("starts deleting on confirm, shows progress and offers no way back", async () => {
+    let finish!: (result: DeletionResult) => void
+    deleteAccountMock.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
     render(
       <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
     )
     armAndType("Beta")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    // Not deleted yet — only scheduled.
-    expect(deleteAccountMock).not.toHaveBeenCalled()
-    expect(toastMock).toHaveBeenCalledTimes(1)
-    act(() => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
+    expect(deleteAccountMock).toHaveBeenCalledTimes(1)
     expect(deleteAccountMock).toHaveBeenCalledWith("acct_beta", {
       replacementAccountId: undefined,
       credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
     })
+    expect(screen.getByRole("status")).toHaveTextContent("deleting:Beta")
+    // No undo, no cancel and nothing to press twice.
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    expect(toastMock).not.toHaveBeenCalled()
+    await act(async () => finish(cleanResult))
   })
 
-  it("commits the active account with a replacement after the window", () => {
+  it("deletes the active account with a replacement", () => {
     render(
       <AccountDangerTab account={alpha} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
     )
     armAndType("Alpha")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    act(() => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
     expect(deleteAccountMock).toHaveBeenCalledWith("acct_alpha", {
       replacementAccountId: "acct_beta",
       credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
     })
   })
 
-  it("undo cancels the scheduled deletion", () => {
+  it("cancel leaves the account alone", () => {
     render(
       <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
     )
     armAndType("Beta")
-    fireEvent.click(screen.getByTestId("account-danger-delete"))
-    fireEvent.click(screen.getByTestId("account-danger-undo"))
-    expect(toastDismissMock).toHaveBeenCalledWith("toast-id")
-    act(() => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
+    fireEvent.click(screen.getByText("cancel"))
     expect(deleteAccountMock).not.toHaveBeenCalled()
-    // Back to the idle Delete button.
     expect(screen.getByTestId("account-danger-delete")).toBeEnabled()
-  })
-
-  it("cancels via the toast action even after the tab unmounts", () => {
-    const { unmount } = render(
-      <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
-    )
-    armAndType("Beta")
-    fireEvent.click(screen.getByTestId("account-danger-delete"))
-    const toastOptions = toastMock.mock.calls[0]?.[1] as { action: { onClick: () => void } }
-    unmount()
-    act(() => {
-      toastOptions.action.onClick()
-    })
-    act(() => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
-    expect(deleteAccountMock).not.toHaveBeenCalled()
   })
 
   it("disables deletion of the last account and explains local-only scope (G12)", () => {
@@ -161,43 +127,36 @@ describe("AccountDangerTab", () => {
     )
   })
 
-  it("surfaces a commit failure via a toast", async () => {
-    deleteAccountMock.mockRejectedValueOnce(new Error("delete failed"))
+  it.each([
+    ["an error", new Error("delete failed"), "delete failed"],
+    ["a string", "string boom", "string boom"],
+    ["anything else", { code: "x" }, "operationFailed"],
+  ])("shows %s in place and lets the user retry", async (_name, reason, shown) => {
+    deleteAccountMock.mockRejectedValueOnce(reason)
     render(
       <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
     )
     armAndType("Beta")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("delete failed"))
+    expect(await screen.findByRole("alert")).toHaveTextContent(shown)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText("retryDelete"))
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    await waitFor(() => expect(deleteAccountMock).toHaveBeenCalledTimes(2))
   })
 
-  it("surfaces a string commit failure verbatim", async () => {
-    deleteAccountMock.mockRejectedValueOnce("string boom")
-    render(
+  it("reports a failure through a toast once the tab is gone", async () => {
+    let fail!: (reason: unknown) => void
+    deleteAccountMock.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+    const { unmount } = render(
       <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
     )
     armAndType("Beta")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("string boom"))
-  })
-
-  it("falls back to a generic message for a non-error commit failure", async () => {
-    deleteAccountMock.mockRejectedValueOnce({ code: "x" })
-    render(
-      <AccountDangerTab account={beta} accounts={[alpha, beta]} activeAccountId="acct_alpha" />
-    )
-    armAndType("Beta")
-    fireEvent.click(screen.getByTestId("account-danger-delete"))
-    await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("operationFailed"))
+    unmount()
+    await act(async () => fail(new Error("cleanup incomplete")))
+    expect(toastErrorMock).toHaveBeenCalledWith("cleanup incomplete")
   })
 })
 
@@ -208,9 +167,6 @@ describe("cloud identity cleanup after the delete (ADR-0149)", () => {
     )
     armAndType("Beta")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
     await waitFor(() => expect(deleteAccountMock).toHaveBeenCalled())
     expect(toastWarningMock).not.toHaveBeenCalled()
   })
@@ -230,9 +186,6 @@ describe("cloud identity cleanup after the delete (ADR-0149)", () => {
     )
     armAndType("Beta")
     fireEvent.click(screen.getByTestId("account-danger-delete"))
-    await act(async () => {
-      jest.advanceTimersByTime(UNDO_WINDOW_MS)
-    })
     await waitFor(() => expect(toastWarningMock).toHaveBeenCalledTimes(2))
     expect(toastWarningMock).toHaveBeenCalledWith(
       "deleteCloudIdentityIncomplete:cloudIdentityStep.session, cloudIdentityStep.binding"
