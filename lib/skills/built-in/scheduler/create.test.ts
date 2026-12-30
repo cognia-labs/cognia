@@ -75,6 +75,53 @@ beforeEach(() => {
 })
 
 describe("schedule.create", () => {
+  it("retains the exact run limit and end instant on the card and first write", async () => {
+    const create = skill("schedule.create")
+    const endAt = "2040-05-01T14:00:00+08:00"
+    const args = create.inputSchema.parse({
+      type: "chat",
+      name: "limited",
+      trigger: { type: "interval", intervalMs: 60000 },
+      endAt,
+      config: { maxRuns: 17 },
+      payload: { prompt: "test" },
+      paused: true,
+    })
+    const rendered = JSON.stringify(create.hitlSurface!(args as never))
+    expect(rendered).toContain(endAt)
+    expect(rendered).toContain("17")
+    scheduler.createTask.mockResolvedValue(
+      task({ status: "paused", config: { maxRuns: 17 }, endAt: new Date(endAt) })
+    )
+    const outcome = await run("schedule.create", args)
+    expect(scheduler.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "paused",
+        endAt: new Date(endAt),
+        config: { maxRuns: 17 },
+      })
+    )
+    expect(outcome).toMatchObject({ task: { maxRuns: 17, endAt: new Date(endAt).toISOString() } })
+  })
+
+  it("rejects invalid lifecycle constraints at the tool input boundary", () => {
+    const create = skill("schedule.create")
+    const input = {
+      name: "guard",
+      type: "chat",
+      payload: { prompt: "test" },
+      trigger: { type: "interval", intervalMs: 60000 },
+    }
+    for (const invalid of [
+      { config: { maxRuns: 0 } },
+      { config: { unsupported: 1 } },
+      { endAt: "2031-02-29T12:00:00Z" },
+      { maxRuns: 7 },
+    ]) {
+      expect(create.inputSchema.safeParse({ ...input, ...invalid }).success).toBe(false)
+    }
+  })
+
   it("stamps agent provenance carrying the owning session", async () => {
     scheduler.createTask.mockResolvedValue(task())
     await run("schedule.create", {
@@ -174,6 +221,28 @@ describe("schedule.create · preflight and confirmation", () => {
   function preflight(args: Record<string, unknown>, humanConfirmed = true) {
     return skill("schedule.create").preflight!(args as never, { ...ctx, humanConfirmed })
   }
+
+  it("accepts a confirmed target in the original account and rechecks policy", async () => {
+    const args = {
+      type: "chat",
+      name: "n",
+      trigger: { type: "interval", intervalMs: 60_000 },
+      payload: { prompt: "hello" },
+    }
+    const reviewed = await preflight(args)
+    expect(reviewed?.confirmationTarget).toEqual(expect.any(String))
+    scheduler.createTask.mockResolvedValue(task())
+    const confirmed = {
+      ...ctx,
+      humanConfirmed: true,
+      confirmationTarget: reviewed?.confirmationTarget,
+    }
+    await expect(skill("schedule.create").execute(args as never, confirmed)).resolves.toMatchObject(
+      { status: "created" }
+    )
+    expect(authorizeTaskWrite).toHaveBeenCalledTimes(2)
+    expect(scheduler.createTask).toHaveBeenCalledTimes(1)
+  })
 
   it("rejects an unparseable cron before the user is asked", async () => {
     await expect(

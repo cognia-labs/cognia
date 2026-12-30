@@ -1,3 +1,9 @@
+import { manifestSlashCommands } from "./manifest"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  setActiveRuntimeTargetContext,
+  clearActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(async () => undefined) }))
 import { getSession } from "@/lib/db/sessions"
 import {
@@ -7,6 +13,10 @@ import {
 } from "./plugin-commands"
 import {
   registerSlashCommand,
+  unregisterSlashCommand,
+  slashCommandCredentialContext,
+  type SlashCommandContext,
+  bindLazySlashCommands,
   seedBuiltinSlashCommands,
   __resetSlashCommandsForTesting,
 } from "./registry"
@@ -106,6 +116,44 @@ describe("pluginSlashCommandsToSlashCommands", () => {
 })
 
 describe("typed token", () => {
+  it("shares one manifest dictionary with the description resolver for every alias", () => {
+    const i18n = { locales: { en: { "commands.run": "Run" } } }
+    const defs = manifestSlashCommands("p", {
+      id: "run",
+      name: "/run",
+      aliases: ["launch"],
+      descriptionKey: "commands.run",
+    })
+    bindLazySlashCommands(() => defs.map((def) => ({ ...def, activationId: "run", i18n })))
+    const descriptions = getPluginSlashCommands((def) => {
+      expect(def.i18n).toBe(i18n)
+      return def.i18n?.locales.en?.[def.descriptionKey!]
+    })
+    expect(descriptions.map((command) => command.description)).toEqual(["Run", "Run"])
+  })
+
+  it("shows cold aliases and the incumbent token without inserting inactive handlers into the live registry", () => {
+    const route = manifestSlashCommands("future", {
+      id: "run",
+      name: "/go",
+      aliases: ["Jump", "jump"],
+    })
+    const binding = bindLazySlashCommands(() =>
+      route.map((entry) => ({ ...entry, activationId: "run" }))
+    )
+    expect(getPluginSlashCommands().map((cmd) => cmd.name)).toEqual(["go", "jump"])
+    registerSlashCommand({
+      id: "current.run",
+      name: "go",
+      source: "plugin",
+      pluginId: "current",
+      handler: () => ({}),
+    })
+    expect(getPluginSlashCommands().map((cmd) => cmd.name)).toEqual(["go", "future.run", "jump"])
+    binding.dispose()
+    expect(getPluginSlashCommands().map((cmd) => cmd.name)).toEqual(["go"])
+  })
+
   // The projected `name` IS what the user types. It used to be `def.id`
   // verbatim, which made every declared `name` inert — a plugin registering
   // `{ id: "screenshot.capture", name: "/screenshot" }` was only reachable as
@@ -149,6 +197,59 @@ describe("typed token", () => {
     expect(names).toContain("b.dup")
   })
 
+  it("reserves canonical ids even when another plugin declares one as its friendly token", () => {
+    const projected = pluginSlashCommandsToSlashCommands([
+      { id: "b.run", name: "a.run", pluginId: "b", source: "plugin", handler: () => ({}) },
+      { id: "a.run", name: "go", pluginId: "a", source: "plugin", handler: () => ({}) },
+    ])
+    expect(projected.map((entry) => entry.name)).toEqual(["b.run", "go"])
+  })
+
+  it("rejects the same plugin after an A to B to A rebind during session lookup", async () => {
+    setActiveRuntimeTargetContext("acct_command", "host-a")
+    try {
+      const old = jest.fn(() => ({}))
+      const replacement = jest.fn(() => ({ message: "replacement" }))
+      const def = { id: "p.run", name: "go", pluginId: "p", source: "plugin" as const }
+      registerSlashCommand({ ...def, handler: old })
+      const [selected] = getPluginSlashCommands()
+      jest.mocked(getSession).mockImplementationOnce(async () => {
+        setActiveRuntimeTargetContext("acct_command", "host-b")
+        setActiveRuntimeTargetContext("acct_command", "host-a")
+        registerSlashCommand({ ...def, handler: replacement })
+        return undefined
+      })
+      const ctx = makeCtx({ activeSessionId: "session" })
+      await selected.handler!(ctx)
+      expect(replacement).not.toHaveBeenCalled()
+      expect(old).not.toHaveBeenCalled()
+      expect(ctx.pushSystemMessage).not.toHaveBeenCalled()
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
+  it("keeps a prior selection tied to its owner after session lookup", async () => {
+    const stale = jest.fn(() => ({}))
+    const current = jest.fn(() => ({}))
+    registerSlashCommand({ id: "run", name: "go", pluginId: "a", source: "plugin", handler: stale })
+    const [selected] = getPluginSlashCommands()
+    jest.mocked(getSession).mockImplementationOnce(async () => {
+      unregisterSlashCommand("run")
+      registerSlashCommand({
+        id: "run",
+        name: "go",
+        pluginId: "b",
+        source: "plugin",
+        handler: current,
+      })
+      return undefined
+    })
+    await selected.handler!(makeCtx({ activeSessionId: "session" }))
+    expect(current).not.toHaveBeenCalled()
+    expect(stale).not.toHaveBeenCalled()
+  })
+
   it("still dispatches by id, not by the projected token", async () => {
     const handler = jest.fn(() => ({ message: "ran" }))
     registerSlashCommand({ id: "p.byid", name: "/friendly", source: "plugin", handler })
@@ -179,8 +280,40 @@ describe("plugin command adapter handler", () => {
     const [cmd] = getPluginSlashCommands()
     const ctx = makeCtx({ args: "hello", activeSessionId: "s1" })
     await cmd.handler!(ctx)
-    expect(handler).toHaveBeenCalledWith("hello", { sessionId: "s1" })
+    expect(handler).toHaveBeenCalledWith("hello", {
+      sessionId: "s1",
+      signal: expect.any(AbortSignal),
+    })
     expect(ctx.pushSystemMessage).toHaveBeenCalledWith("ran with: hello")
+  })
+
+  it("uses the original direct invocation context and releases it once the command returns", async () => {
+    let received: SlashCommandContext | undefined
+    registerSlashCommand({
+      id: "research.run",
+      name: "research",
+      pluginId: "research",
+      source: "plugin",
+      handler: async (_args, context) => {
+        received = context
+        await Promise.resolve()
+        expect(slashCommandCredentialContext(context, "research.run")).toEqual({
+          sessionId: "s1",
+          localAuthorization: LOCAL_PERSON_RUN,
+        })
+        expect(slashCommandCredentialContext(context, "research.other")).toBeUndefined()
+        return {}
+      },
+    })
+    await getPluginSlashCommands()[0].handler!(makeCtx({ activeSessionId: "s1" }))
+    expect(received?.signal?.aborted).toBe(false)
+    expect(slashCommandCredentialContext(received, "research.run")).toBeUndefined()
+    setActiveRuntimeTargetContext("acct_command", "next-host")
+    try {
+      expect(received?.signal?.aborted).toBe(false)
+    } finally {
+      clearActiveRuntimeTargetContext()
+    }
   })
 
   it("forwards live cancellation and progress through the composer adapter", async () => {
@@ -222,7 +355,11 @@ it("resolves the character for the invoking session", async () => {
   const handler = jest.fn(() => ({}))
   registerSlashCommand({ id: "p.run", name: "run", source: "plugin", handler })
   await getPluginSlashCommands()[0].handler!(makeCtx({ activeSessionId: "s1" }))
-  expect(handler).toHaveBeenCalledWith("", { sessionId: "s1", characterId: "c1" })
+  expect(handler).toHaveBeenCalledWith("", {
+    sessionId: "s1",
+    characterId: "c1",
+    signal: expect.any(AbortSignal),
+  })
 })
 
 it("still dispatches when session lookup fails", async () => {
@@ -230,5 +367,24 @@ it("still dispatches when session lookup fails", async () => {
   const handler = jest.fn(() => ({}))
   registerSlashCommand({ id: "p.run", name: "run", source: "plugin", handler })
   await getPluginSlashCommands()[0].handler!(makeCtx({ activeSessionId: "s1" }))
-  expect(handler).toHaveBeenCalledWith("", { sessionId: "s1" })
+  expect(handler).toHaveBeenCalledWith("", { sessionId: "s1", signal: expect.any(AbortSignal) })
+})
+
+it("does not dispatch a screenshot cancelled while resolving the invoking session", async () => {
+  const controller = new AbortController()
+  jest.mocked(getSession).mockImplementationOnce(async () => {
+    controller.abort()
+    return undefined
+  })
+  const handler = jest.fn(() => ({ message: "captured" }))
+  registerSlashCommand({
+    id: "cognia-screenshot.screenshot",
+    name: "screenshot",
+    source: "plugin",
+    handler,
+  })
+  const ctx = makeCtx({ activeSessionId: "chat", signal: controller.signal })
+  await getPluginSlashCommands()[0].handler!(ctx)
+  expect(handler).not.toHaveBeenCalled()
+  expect(ctx.pushSystemMessage).not.toHaveBeenCalled()
 })

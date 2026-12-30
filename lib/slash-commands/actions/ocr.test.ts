@@ -27,8 +27,8 @@ const sampleResult: OcrResult = {
 }
 
 describe("parseOcrArgs", () => {
-  it("treats att_* as an attachment-id source", () => {
-    const out = parseOcrArgs("att_123")
+  it("recognizes explicit attachment ids only with a resolver", () => {
+    const out = parseOcrArgs("attachment:att_123", jest.fn())
     expect(out.source).toEqual({ kind: "attachment-id", attachmentId: "att_123" })
     expect(out.into).toBe("composer")
   })
@@ -135,10 +135,10 @@ describe("handleOcrSlashCommand", () => {
     expect(out.composerText).toBeUndefined()
   })
 
-  it("returns an attachment-id sourceRef for an att_* source (gap4)", async () => {
+  it("retains the explicit resolved attachment id in sourceRef", async () => {
     const out = await handleOcrSlashCommand({
-      argv: "att_9",
-      deps: makeDeps(),
+      argv: "attachment:att_9",
+      deps: { ...makeDeps(), attachmentResolver: jest.fn() },
       extract: async () => sampleResult,
     })
     expect(out.sourceRef).toEqual({ kind: "attachment-id", value: "att_9" })
@@ -184,10 +184,11 @@ describe("handleOcrSlashCommand", () => {
     }))
     const captured: Array<ExtractDeps | undefined> = []
     await handleOcrSlashCommand({
-      argv: "att_1",
+      argv: "attachment:att_1",
       deps: makeDeps(),
       attachmentResolver,
       extract: async (_input, deps) => {
+        expect(_input.source).toEqual({ kind: "attachment-id", attachmentId: "att_1" })
         captured.push(deps)
         return sampleResult
       },
@@ -237,5 +238,48 @@ describe("buildOcrResultPart (gap4)", () => {
 
   it("omits sourceRef when none is provided", () => {
     expect(buildOcrResultPart(sampleResult).sourceRef).toBeUndefined()
+  })
+})
+
+describe("attachment-aware slash command", () => {
+  it.each(["att_123", "att_demo.pdf", "att_an image.png"])(
+    "treats %s as a path even with a resolver",
+    async (path) => {
+      const extract = jest.fn(async () => sampleResult)
+      for (const attachmentResolver of [undefined, jest.fn()]) {
+        const result = await handleOcrSlashCommand({
+          argv: `"${path}"`,
+          deps: makeDeps(),
+          attachmentResolver,
+          extract,
+        })
+        expect(result.sourceRef).toEqual({ kind: "file-path", value: path })
+        expect(extract).toHaveBeenLastCalledWith(
+          expect.objectContaining({ source: { kind: "file-path", path } }),
+          expect.any(Object)
+        )
+      }
+    }
+  )
+
+  it("never attempts attachment extraction or advertises unresolved ids in usage", async () => {
+    const extract = jest.fn(async () => sampleResult)
+    const params = { deps: makeDeps(), extract }
+    const empty = await handleOcrSlashCommand({ ...params, argv: "" })
+    expect(empty.system).not.toMatch(/attachment/i)
+    const unavailable = await handleOcrSlashCommand({ ...params, argv: "attachment:demo" })
+    expect(unavailable).toMatchObject({
+      errorCode: "invalid_input",
+      system: expect.stringMatching(/file path/),
+    })
+    const attachmentResolver = jest.fn()
+    expect(
+      (await handleOcrSlashCommand({ ...params, argv: "", attachmentResolver })).system
+    ).toMatch(/attachment:/)
+    expect(
+      (await handleOcrSlashCommand({ ...params, argv: "attachment:", attachmentResolver }))
+        .errorCode
+    ).toBe("invalid_input")
+    expect(extract).not.toHaveBeenCalled()
   })
 })

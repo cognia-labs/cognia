@@ -19,7 +19,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { assertAgentMayRead, requireTask, toAgentVisibleTask } from "./_core"
+import { assertAgentMayRead, captureScheduleScope, requireTask, toAgentVisibleTask } from "./_core"
 
 const schema = z.object({
   taskId: z.string().min(1).describe("Task id from scheduler_list_tasks."),
@@ -46,33 +46,32 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: SCHEDULE_TOOL.inspect,
   inputSchema: schema,
-  execute: async (args) => {
+  execute: async (args, ctx) => {
+    const scope = captureScheduleScope(ctx)
     await assertAgentMayRead()
-    const task = await requireTask(args.taskId)
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    scope.assertActive()
+    const scheduler = getTaskScheduler()
+    const task = await requireTask(scheduler, args.taskId)
+    scope.assertActive()
     const runs =
-      args.runLimit > 0
-        ? await getTaskScheduler().getTaskExecutions(args.taskId, args.runLimit)
-        : []
+      args.runLimit > 0 ? await scheduler.getTaskExecutions(args.taskId, args.runLimit) : []
     // Only asked for the types that can have processes, so an ordinary chat
     // task does not pay a supervisor round trip to be told "none".
     const { listTaskProcesses, taskTypeSpawnsProcesses } =
       await import("@/lib/scheduler/task-processes")
-    const processes = taskTypeSpawnsProcesses(task.type)
-      ? await listTaskProcesses({ id: task.id, type: task.type })
-      : undefined
+    scope.assertActive()
+    const processes = taskTypeSpawnsProcesses(task.type) ? await listTaskProcesses(task) : undefined
     // "When does it run next" is the first question asked about a schedule,
     // and `nextRunAt` alone answers only the first of them.
-    const { projectTriggerFireTimes } = await import("@/lib/scheduler/upcoming-occurrences")
-    const nextRuns =
-      task.status === "active"
-        ? projectTriggerFireTimes(task.trigger, 3, { nextRunAt: task.nextRunAt })
-        : []
+    const { projectTaskFireTimes } = await import("@/lib/scheduler/upcoming-occurrences")
+    const nextRuns = task.status === "active" ? projectTaskFireTimes(task, 3) : []
     const { runArtifactLinks } = await import("@/lib/scheduler/run-artifact-link")
+    scope.assertActive()
 
     return {
       task: {
-        ...toAgentVisibleTask(task),
+        ...toAgentVisibleTask(task, { nextRunAt: nextRuns[0]?.getTime() }),
         description: task.description,
         payload: task.payload,
         config: task.config,

@@ -1,7 +1,7 @@
 import type { ResourceRefV1 } from "@cognia/agent-config-types/governance"
 import { hasNoLeakingPiiDeep, redactText } from "@cognia/redact"
 
-import { appendGoalEvent, getGoal, updateGoal } from "@/lib/db/goals"
+import { appendGoalEvent, getGoal, transitionOpenGoal, updateGoal } from "@/lib/db/goals"
 import { getDb } from "@/lib/db/schema"
 import { executeDeployedWorkflow } from "@/lib/workflow/runtime/execution-authority"
 import { createPublishedWorkflowDependencyBinding } from "@/lib/workflow/runtime/execution-authority"
@@ -441,33 +441,22 @@ async function finalizeGoalVerificationOutcome(
   capturedGenerationId: string
 ): Promise<void> {
   if (outcome.kind !== "passed") return
-  const goal = await getGoal(goalId)
-  // A Stop, pause or new objective since the verifier started ends that
-  // generation; its verdict cannot complete the goal the person moved on from.
-  if (!verificationCanEnd(goal, capturedGenerationId)) return
-  if (goal.config.requireAcceptance) {
-    await updateGoal(goalId, { status: "paused", awaitingAcceptance: true })
-    await appendGoalEvent({
-      goalId,
-      kind: "acceptance_requested",
-      payload: { kind: "acceptance_requested", turnNumber: goal.turnsUsed },
-    })
-  } else {
-    await updateGoal(goalId, { status: "completed" })
-    await appendGoalEvent({
-      goalId,
-      kind: "exit_triggered",
-      payload: {
-        kind: "exit_triggered",
-        exit: "judge_done",
-        reason: "workflow verification passed",
-      },
-    })
-    const completed = await getGoal(goalId)
-    if (completed) {
-      const { onGoalTerminal } = await import("./completion-linkage")
-      void onGoalTerminal(completed)
+  const { goal, changed } = await transitionOpenGoal(goalId, (current) => {
+    if (!verificationCanEnd(current, capturedGenerationId) || current.awaitingAcceptance) return
+    if (current.config.requireAcceptance) {
+      return {
+        patch: { status: "paused", awaitingAcceptance: true },
+        event: { kind: "acceptance_requested", turnNumber: current.turnsUsed },
+      }
     }
+    return {
+      patch: { status: "completed" },
+      event: { kind: "exit_triggered", exit: "judge_done", reason: "workflow verification passed" },
+    }
+  })
+  if (changed && goal?.status === "completed") {
+    const { onGoalTerminal } = await import("./completion-linkage")
+    void onGoalTerminal(goal)
   }
 }
 

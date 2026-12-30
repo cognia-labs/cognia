@@ -19,13 +19,13 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import { loggers } from "@cognia/logging"
-import { formatErrorValue } from "@/lib/error/serialize-error"
+import { withNamedLock } from "@/lib/locks/named-lock"
 import type { Loop, LoopConfig, LoopDefaults, LoopStatus } from "@/types/loop"
 import { isTerminalLoopStatus } from "@/types/loop"
 import {
   appendLoopEvent,
-  createLoop,
+  prepareLoop,
+  registerLoop,
   deleteLoop,
   getActiveLoopForSession,
   getLoop,
@@ -34,13 +34,19 @@ import {
   updateLoop,
 } from "@/lib/db/loops"
 import { redactObjective } from "@/lib/goal/redact-objective"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { taskPrecondition, type TaskPrecondition } from "@/lib/scheduler/lifecycle-plan"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 async function loadTaskScheduler() {
   const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
   return getTaskScheduler()
 }
-import { buildLoopTaskInput, LOOP_EXPIRY_MS } from "./interval"
+import {
+  assertLoopIterationLimit,
+  buildLoopTaskInput,
+  LOOP_EXPIRY_MS,
+  validLoopInterval,
+} from "./interval"
 
 /**
  * Thrown by `createLoop` when the session already runs an active goal and
@@ -164,163 +170,237 @@ class LoopRuntime {
     nameHints?: Iterable<string>
     appSettings?: AppSettings | null
   }): Promise<Loop> {
-    if (input.mode === "self_paced") {
-      const goal = await getGoalRuntime().getActiveGoalForSession(input.sessionId)
-      if (goal) throw new LoopGoalConflict(input.sessionId)
-    }
+    if (input.mode === "interval" && !validLoopInterval(input.intervalMs))
+      throw new RangeError("Loop interval must be at least one minute and less than seven days")
+    const scope = captureDatabaseScope()
+    return withNamedLock(
+      `loop:${scope.databaseName}:${input.sessionId}`,
+      async (assertHeld) => {
+        scope.assertActive()
+        if (input.mode === "self_paced") {
+          const goal = await getGoalRuntime().getActiveGoalForSession(input.sessionId)
+          if (goal) throw new LoopGoalConflict(input.sessionId)
+        }
 
-    const existing = await getOpenLoopForSession(input.sessionId)
-    if (existing) {
-      await this.stopLoop(existing.id)
-    }
+        const config = resolveLoopConfig(input.appSettings ?? null, input.config ?? {})
+        if (input.mode === "interval") assertLoopIterationLimit(config.maxIterations)
+        const { safeObjective: safePrompt, redactionMapEnc } = await redactObjective(
+          input.rawPrompt,
+          input.nameHints ?? []
+        )
+        const trimmed = input.rawPrompt.trim()
+        const isSlashCommand = trimmed.startsWith("/")
+        const commandName = isSlashCommand ? trimmed.slice(1).split(/\s+/)[0] : undefined
+        const now = Date.now()
+        scope.assertActive()
+        const row = await prepareLoop({
+          id: crypto.randomUUID(),
+          sessionId: input.sessionId,
+          mode: input.mode,
+          rawPrompt: input.rawPrompt,
+          safePrompt,
+          redactionMapEnc,
+          isSlashCommand,
+          commandName,
+          status: "active",
+          iterations: 0,
+          tokensUsed: 0,
+          generationId: crypto.randomUUID(),
+          config,
+          parseFailureCount: 0,
+          intervalMs: input.mode === "interval" ? input.intervalMs : undefined,
+          expiresAt: now + LOOP_EXPIRY_MS,
+        })
+        const existing = await getOpenLoopForSession(input.sessionId)
+        scope.assertActive()
+        assertHeld()
+        if (input.mode === "interval") {
+          return this.createIntervalLoop(row, existing, () => {
+            scope.assertActive()
+            assertHeld()
+          })
+        }
+        if (
+          existing &&
+          !isTerminalLoopStatus((await this.stopLoop(existing.id))?.status ?? "stopped")
+        ) {
+          throw new Error("The existing loop is still running")
+        }
 
-    const config = resolveLoopConfig(input.appSettings ?? null, input.config ?? {})
-    const { safeObjective: safePrompt, redactionMapEnc } = await redactObjective(
-      input.rawPrompt,
-      input.nameHints ?? []
+        scope.assertActive()
+        const db = getDb()
+        await db.transaction("rw", db.loops, db.loopEvents, db.chatGoals, async () => {
+          assertHeld()
+          scope.assertActive()
+          if (await getGoalRuntime().getActiveGoalForSession(row.sessionId))
+            throw new LoopGoalConflict(row.sessionId)
+          await registerLoop(db, row)
+        })
+        scope.assertActive()
+        this.fireKickoff(row)
+        return row
+      },
+      { allowInProcess: true }
     )
-    const trimmed = input.rawPrompt.trim()
-    const isSlashCommand = trimmed.startsWith("/")
-    const commandName = isSlashCommand ? trimmed.slice(1).split(/\s+/)[0] : undefined
-    const now = Date.now()
-    const row = await createLoop({
-      id: crypto.randomUUID(),
-      sessionId: input.sessionId,
-      mode: input.mode,
-      rawPrompt: input.rawPrompt,
-      safePrompt,
-      redactionMapEnc,
-      isSlashCommand,
-      commandName,
-      status: "active",
-      iterations: 0,
-      tokensUsed: 0,
-      generationId: crypto.randomUUID(),
-      config,
-      parseFailureCount: 0,
-      intervalMs: input.mode === "interval" ? input.intervalMs : undefined,
-      expiresAt: now + LOOP_EXPIRY_MS,
-    })
-    await appendLoopEvent({
-      loopId: row.id,
-      kind: "loop_created",
-      payload: { kind: "loop_created", mode: row.mode, safePrompt, config },
-    })
-
-    if (input.mode === "interval") {
-      // The scheduler task is the actual timing engine; the loop row links
-      // to it so pause/resume/stop mirror both ways. Creation failure rolls
-      // the loop back instead of leaving a dead row.
-      try {
-        const task = await (await loadTaskScheduler()).createTask(buildLoopTaskInput(row))
-        await updateLoop(row.id, { scheduledTaskId: task.id })
-      } catch (err) {
-        await deleteLoop(row.id)
-        throw err
-      }
-      return (await getLoop(row.id)) as Loop
-    }
-    // Self-paced: ask the chat hook to dispatch iteration 1.
-    this.fireKickoff(row)
-    return row
   }
 
-  /** Active → paused. Rotates generation, aborts in-flight work, mirrors the scheduler task. */
-  async pauseLoop(loopId: string): Promise<Loop | null> {
-    const current = await getLoop(loopId)
-    if (!current) return null
-    if (current.status !== "active") return current
-    this.fireAbort(loopId)
-    await updateLoop(loopId, { status: "paused", generationId: crypto.randomUUID() })
-    await appendLoopEvent({ loopId, kind: "user_paused", payload: { kind: "user_paused" } })
-    if (current.scheduledTaskId) {
-      await (await loadTaskScheduler()).pauseTask(current.scheduledTaskId).catch((err: unknown) => {
-        loggers.scheduler.warn("loop: failed to pause backing scheduled task", {
-          loopId,
-          scheduledTaskId: current.scheduledTaskId,
-          error: formatErrorValue(err),
-        })
-      })
+  private async createIntervalLoop(
+    row: Loop,
+    existing: Loop | undefined,
+    assertCurrent: () => void
+  ) {
+    const scheduler = await loadTaskScheduler()
+    assertCurrent()
+    let restore: (() => Promise<unknown>) | undefined
+    let retiredVersion: TaskPrecondition | undefined
+    try {
+      if (existing?.scheduledTaskId) {
+        const taskId = existing.scheduledTaskId
+        const previous = await scheduler.getTask(taskId)
+        assertCurrent()
+        if (!previous || previous.status !== existing.status)
+          throw new Error("The current loop changed during replacement")
+        if (previous.status === "active") {
+          let pausedRevision: string | undefined
+          const paused = await scheduler.pauseTask(taskId, {
+            ...taskPrecondition(previous),
+            onPaused: (revision) => {
+              pausedRevision = revision
+              restore = () => scheduler.resumeTask(taskId, { expectedDefinitionRevision: revision })
+            },
+          })
+          if (!paused) throw new Error("The current loop could not be paused")
+          assertCurrent()
+          const held = await scheduler.getTask(taskId)
+          if (!held || held.status !== "paused" || held.definitionRevision !== pausedRevision)
+            throw new Error("The current loop changed during replacement")
+          retiredVersion = taskPrecondition(held)
+        } else {
+          retiredVersion = taskPrecondition(previous)
+        }
+      } else if (existing?.status === "active") {
+        const paused = await this.pauseLoop(existing.id)
+        if (paused?.status !== "paused") throw new Error("The current loop could not be paused")
+        restore = () => this.resumeLoop(existing.id)
+      }
+      assertCurrent()
+      await scheduler.createTask(buildLoopTaskInput(row), { intervalLoop: row })
+    } catch (error) {
+      assertCurrent()
+      if (restore && !(await getActiveLoopForSession(row.sessionId))) {
+        assertCurrent()
+        await restore()
+      }
+      throw error
     }
+    assertCurrent()
+    const registered = await getLoop(row.id)
+    if (!registered) throw new Error("Loop registration was removed")
+    assertCurrent()
+    if (existing) await this.stopLoop(existing.id, retiredVersion)
+    return registered
+  }
+
+  async pauseLoop(loopId: string): Promise<Loop | null> {
+    const scope = captureDatabaseScope()
+    const current = await getLoop(loopId)
+    if (!current || current.status !== "active") return current ?? null
+    if (current.scheduledTaskId) {
+      const scheduler = await loadTaskScheduler()
+      scope.assertActive()
+      const changed = await scheduler.pauseTask(current.scheduledTaskId)
+      scope.assertActive()
+      if (!changed) return (await getLoop(loopId)) ?? null
+    } else {
+      scope.assertActive()
+      await updateLoop(loopId, { status: "paused", generationId: crypto.randomUUID() })
+    }
+    this.fireAbort(loopId)
+    await appendLoopEvent({ loopId, kind: "user_paused", payload: { kind: "user_paused" } })
     return (await getLoop(loopId)) ?? null
   }
 
-  /** Paused → active. Self-paced loops get a kick-off (no scheduler tick). */
   async resumeLoop(loopId: string): Promise<Loop | null> {
+    const scope = captureDatabaseScope()
     const db = getDb()
     const current = await db.transaction("rw", db.loops, db.chatGoals, async () => {
       const loop = await getLoop(loopId)
-      if (loop?.status !== "paused") return loop
-      if (
-        loop.mode === "self_paced" &&
-        (await getGoalRuntime().getActiveGoalForSession(loop.sessionId))
-      ) {
+      if (loop?.status !== "paused" || loop.mode === "interval") return loop
+      if (await getGoalRuntime().getActiveGoalForSession(loop.sessionId))
         throw new LoopGoalConflict(loop.sessionId)
-      }
       await updateLoop(loopId, { status: "active", generationId: crypto.randomUUID() })
       return loop
     })
-    if (!current) return null
-    if (current.status !== "paused") return current
-    await appendLoopEvent({ loopId, kind: "user_resumed", payload: { kind: "user_resumed" } })
-    if (current.scheduledTaskId) {
-      await (
-        await loadTaskScheduler()
-      )
-        .resumeTask(current.scheduledTaskId)
-        .catch((err: unknown) => {
-          loggers.scheduler.warn("loop: failed to resume backing scheduled task", {
-            loopId,
-            scheduledTaskId: current.scheduledTaskId,
-            error: formatErrorValue(err),
-          })
-        })
+    if (!current || current.status !== "paused") return current ?? null
+    if (current.mode === "interval") {
+      if (!current.scheduledTaskId) return current
+      const scheduler = await loadTaskScheduler()
+      scope.assertActive()
+      const changed = await scheduler.resumeTask(current.scheduledTaskId)
+      scope.assertActive()
+      if (!changed) return (await getLoop(loopId)) ?? null
     }
     const updated = (await getLoop(loopId)) ?? null
-    if (updated && updated.mode === "self_paced") {
-      this.fireKickoff(updated)
+    if (updated?.status === "active") {
+      await appendLoopEvent({ loopId, kind: "user_resumed", payload: { kind: "user_resumed" } })
+      if (updated.mode === "self_paced") this.fireKickoff(updated)
     }
     return updated
   }
 
-  /** Any non-terminal → stopped. Deletes the backing scheduler task. */
-  async stopLoop(loopId: string): Promise<Loop | null> {
+  async stopLoop(loopId: string, expected?: TaskPrecondition): Promise<Loop | null> {
+    const scope = captureDatabaseScope()
     const current = await getLoop(loopId)
-    if (!current) return null
-    if (isTerminalLoopStatus(current.status)) return current
-    this.fireAbort(loopId)
-    await updateLoop(loopId, { status: "stopped", generationId: crypto.randomUUID() })
-    await appendLoopEvent({ loopId, kind: "user_stopped", payload: { kind: "user_stopped" } })
+    if (!current || isTerminalLoopStatus(current.status)) return current ?? null
     if (current.scheduledTaskId) {
-      await (
-        await loadTaskScheduler()
-      )
-        .deleteTask(current.scheduledTaskId)
-        .catch((err: unknown) => {
-          loggers.scheduler.warn("loop: failed to delete backing scheduled task on stop", {
-            loopId,
-            scheduledTaskId: current.scheduledTaskId,
-            error: formatErrorValue(err),
-          })
-        })
+      const scheduler = await loadTaskScheduler()
+      scope.assertActive()
+      const removed = expected
+        ? await scheduler.deleteTask(current.scheduledTaskId, expected)
+        : await scheduler.deleteTask(current.scheduledTaskId)
+      scope.assertActive()
+      if (!removed) return (await getLoop(loopId)) ?? null
+    } else {
+      scope.assertActive()
+      await updateLoop(loopId, { status: "stopped", generationId: crypto.randomUUID() })
     }
+    this.fireAbort(loopId)
+    await appendLoopEvent({ loopId, kind: "user_stopped", payload: { kind: "user_stopped" } })
     return (await getLoop(loopId)) ?? null
   }
-
   /** Patch config mid-flight (no generation rotation). */
   async updateConfig(loopId: string, patch: Partial<LoopConfig>): Promise<Loop | null> {
+    const scope = captureDatabaseScope()
     const current = await getLoop(loopId)
     if (!current) return null
     if (isTerminalLoopStatus(current.status)) return current
     const before = current.config
     const after: LoopConfig = { ...before, ...patch }
-    await updateLoop(loopId, { config: after })
-    await appendLoopEvent({
-      loopId,
-      kind: "config_updated",
-      payload: { kind: "config_updated", before, after },
+    if (current.scheduledTaskId && before.maxIterations !== after.maxIterations) {
+      const scheduler = await loadTaskScheduler()
+      scope.assertActive()
+      const updated = await scheduler.updateTask(current.scheduledTaskId, {
+        config: { maxRuns: after.maxIterations },
+      })
+      if (!updated) throw new Error("The interval task could not be updated")
+    }
+    scope.assertActive()
+    const db = getDb()
+    return db.transaction("rw", db.loops, db.loopEvents, async () => {
+      const latest = await db.loops.get(loopId)
+      if (!latest || isTerminalLoopStatus(latest.status)) return latest ?? null
+      scope.assertActive()
+      const applied = { ...latest.config, ...patch }
+      if (latest.scheduledTaskId) applied.maxIterations = latest.config.maxIterations
+      await updateLoop(loopId, { config: applied })
+      scope.assertActive()
+      await appendLoopEvent({
+        loopId,
+        kind: "config_updated",
+        payload: { kind: "config_updated", before, after: applied },
+      })
+      return (await db.loops.get(loopId)) ?? null
     })
-    return (await getLoop(loopId)) ?? null
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -341,21 +421,17 @@ class LoopRuntime {
 
   /** Delete a loop (and its events + backing scheduler task). */
   async deleteLoop(loopId: string): Promise<void> {
+    const scope = captureDatabaseScope()
     const current = await getLoop(loopId)
-    this.fireAbort(loopId)
     if (current?.scheduledTaskId) {
-      await (
-        await loadTaskScheduler()
-      )
-        .deleteTask(current.scheduledTaskId)
-        .catch((err: unknown) => {
-          loggers.scheduler.warn("loop: failed to delete backing scheduled task on delete", {
-            loopId,
-            scheduledTaskId: current.scheduledTaskId,
-            error: formatErrorValue(err),
-          })
-        })
+      const scheduler = await loadTaskScheduler()
+      scope.assertActive()
+      const removed = await scheduler.deleteTask(current.scheduledTaskId)
+      if (!removed && (await scheduler.getTask(current.scheduledTaskId)))
+        throw new Error("The interval task was not removed")
     }
+    scope.assertActive()
+    this.fireAbort(loopId)
     await deleteLoop(loopId)
   }
 }

@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { registerLoop } from "@/lib/db/loops"
+import { getDb } from "@/lib/db/schema"
 import type { SlashContext } from "../builtin"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
@@ -29,7 +31,13 @@ beforeEach(async () => {
   await __resetRedactionKey()
   __resetLoopRuntimeForTesting()
   __resetGoalRuntimeForTesting()
-  schedulerMock.createTask.mockReset().mockResolvedValue({ id: "task_1" })
+  schedulerMock.createTask.mockReset().mockImplementation(async (_input, { intervalLoop }) => {
+    const db = getDb()
+    await db.transaction("rw", db.loops, db.loopEvents, () =>
+      registerLoop(db, { ...intervalLoop, scheduledTaskId: "task_1" })
+    )
+    return { id: "task_1" }
+  })
   schedulerMock.pauseTask.mockReset().mockResolvedValue(true)
   schedulerMock.resumeTask.mockReset().mockResolvedValue(true)
   schedulerMock.deleteTask.mockReset().mockResolvedValue(true)
@@ -71,6 +79,16 @@ describe("dispatchLoopSubcommand — guards + usage", () => {
 })
 
 describe("dispatchLoopSubcommand — create", () => {
+  it.each(["7d", "8d", "0h"])(
+    "rejects %s without silently creating self-paced work",
+    async (token) => {
+      const result = await dispatchLoopSubcommand(ctx({ args: `${token} digest` }))
+      expect(result?.system).toMatch(/less than 7 days/i)
+      expect(schedulerMock.createTask).not.toHaveBeenCalled()
+      expect(await getLoopRuntime().getOpenLoopForSession("ses_a")).toBeUndefined()
+    }
+  )
+
   it("creates a self-paced loop from a bare prompt", async () => {
     const out = await dispatchLoopSubcommand(ctx({ args: "summarize new commits" }))
     expect(out?.system).toMatch(/Loop active/)

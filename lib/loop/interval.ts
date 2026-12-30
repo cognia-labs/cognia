@@ -22,6 +22,24 @@ export const MAX_INTERVAL_MS = LOOP_EXPIRY_MS
 
 const INTERVAL_RE = /^(\d+)(s|m|h|d)$/i
 
+export function isIntervalToken(token: string): boolean {
+  return INTERVAL_RE.test(token.trim())
+}
+
+export function validLoopInterval(intervalMs: number | null | undefined): intervalMs is number {
+  return (
+    typeof intervalMs === "number" &&
+    Number.isSafeInteger(intervalMs) &&
+    intervalMs >= MIN_INTERVAL_MS &&
+    intervalMs < LOOP_EXPIRY_MS
+  )
+}
+
+export function assertLoopIterationLimit(limit: number | undefined): asserts limit is number {
+  if (limit === undefined || !Number.isSafeInteger(limit) || limit < 1)
+    throw new RangeError("An interval loop requires a positive iteration limit")
+}
+
 const UNIT_MS: Record<string, number> = {
   s: 1_000,
   m: 60_000,
@@ -54,7 +72,9 @@ export function parseInterval(token: string): number | null {
  */
 export function buildLoopTaskInput(loop: Loop): CreateScheduledTaskInput {
   return {
-    name: `Loop: ${truncate(loop.rawPrompt, 60)}`,
+    name: `Loop: ${truncate(loop.safePrompt, 60)}`,
+    projectId: loop.projectId,
+    createdBy: { kind: "user", sessionId: loop.sessionId },
     description: `/loop interval task for session ${loop.sessionId}`,
     type: "chat",
     trigger: {

@@ -47,6 +47,7 @@ import { z } from "zod"
 
 import { hasNoLeakingPii } from "@cognia/redact"
 import { append as appendAudit } from "@/lib/db/connector-audit"
+import { captureDatabaseScope } from "@/lib/db/schema"
 import { getSharedBuiltInSkillRegistry } from "./registry"
 import { resolveBuiltInSkillRunScope } from "./context"
 import type { BuiltInSkill, BuiltInSkillContext, BuiltInSkillResult } from "./types"
@@ -74,6 +75,21 @@ export async function runBuiltInSkill(
   ctx.signal?.throwIfAborted()
   const now = ctx.now ?? Date.now()
   const skill = getSharedBuiltInSkillRegistry().get(skillId)
+  const invocationScope =
+    skill?.family === "schedule" || skill?.id.startsWith("issue.wakeup_")
+      ? captureDatabaseScope()
+      : undefined
+
+  const cancelled = () => ctx.signal?.aborted || (invocationScope && !invocationScope.isActive())
+  async function safeAppendAudit(entry: Parameters<typeof appendAudit>[0]): Promise<void> {
+    if (invocationScope && !invocationScope.isActive()) return
+    try {
+      await appendAudit(entry)
+    } catch {
+      // Audit is best-effort — Dexie unavailability shouldn't break the skill.
+    }
+  }
+
   if (!skill) {
     await safeAppendAudit({
       adapterId: ctx.imBinding?.adapterId ?? "<no-adapter>",
@@ -107,7 +123,6 @@ export async function runBuiltInSkill(
     return { status: "denied", reason: "invalid_args", message }
   }
   const validArgs = parsed.data as unknown
-
   // Lark writes have no Host permission-list reader. A confirmation can
   // authorize an operation, but cannot disclose somebody else's content.
   if ((skill.family.startsWith("lark") || skill.family === "issue") && skill.mutation !== "read") {
@@ -220,12 +235,20 @@ export async function runBuiltInSkill(
   // anyway. `humanConfirmed` here answers "will a person have confirmed this
   // by the time it executes": yes when a confirmation is about to be asked
   // for, or already was (the IM callback re-fire).
+  let confirmationTarget: string | undefined
+  let confirmationSkill = skill
   if (skill.preflight) {
     try {
-      await skill.preflight(validArgs as never, {
+      const reviewed = await skill.preflight(validArgs as never, {
         ...ctx,
+        confirmationTarget: ctx.hitlBypass ? ctx.confirmationTarget : undefined,
+        invocationScope,
         humanConfirmed: hitlRequired || ctx.hitlBypass === true,
       })
+      confirmationTarget = reviewed?.confirmationTarget
+      if (reviewed?.hitlSurface) confirmationSkill = { ...skill, hitlSurface: reviewed.hitlSurface }
+      if (ctx.hitlBypass && confirmationTarget !== ctx.confirmationTarget)
+        throw new Error("The confirmation target changed. Request a new confirmation.")
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       await safeAppendAudit({
@@ -241,7 +264,7 @@ export async function runBuiltInSkill(
     }
   }
 
-  if (ctx.signal?.aborted) return { status: "error", message: "Skill invocation was cancelled" }
+  if (cancelled()) return { status: "error", message: "Skill invocation was cancelled" }
   let desktopApproved = false
   let parkedApproved = false
   // Only an explicit click on THIS request counts; a remembered session grant
@@ -350,11 +373,11 @@ export async function runBuiltInSkill(
       // with `hitlBypass: true`.
       const { conversationChannelFor } = await import("@/lib/chat/conversation-channel")
       const channel = await conversationChannelFor(ctx.imBinding)
-      if (!channel)
+      if (!channel || cancelled())
         return { status: "error", message: "No active delivery target for this confirmation" }
       return channel.confirmSkill({
-        ctx: { ...ctx, imBinding: ctx.imBinding },
-        skill,
+        ctx: { ...ctx, imBinding: ctx.imBinding, confirmationTarget, invocationScope },
+        skill: confirmationSkill,
         args: validArgs,
         now,
       })
@@ -370,7 +393,7 @@ export async function runBuiltInSkill(
         skill,
         args: validArgs,
       })
-      if (ctx.signal?.aborted) return { status: "error", message: "Skill invocation was cancelled" }
+      if (cancelled()) return { status: "error", message: "Skill invocation was cancelled" }
       if (!outcome.approved) {
         const reason = outcome.reason === "expired" ? "expired" : "user_cancelled"
         await safeAppendAudit({
@@ -416,6 +439,7 @@ export async function runBuiltInSkill(
 
   try {
     ctx.signal?.throwIfAborted()
+    invocationScope?.assertActive()
     // A run (or ancestor) can acquire a mark while its confirmation waits.
     // Recheck immediately before the write, even after an operator approved it.
     if (
@@ -435,6 +459,8 @@ export async function runBuiltInSkill(
     }
     const data = await skill.execute(validArgs as never, {
       ...ctx,
+      confirmationTarget,
+      invocationScope,
       ...(parkedApproved ? { hitlBypass: true } : {}),
       humanConfirmed: ctx.hitlBypass === true || desktopConfirmedByUser,
     })
@@ -524,12 +550,4 @@ function cryptoRandomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0")
   ).join("")
-}
-
-async function safeAppendAudit(entry: Parameters<typeof appendAudit>[0]): Promise<void> {
-  try {
-    await appendAudit(entry)
-  } catch {
-    // Audit is best-effort — Dexie unavailability shouldn't break the skill.
-  }
 }

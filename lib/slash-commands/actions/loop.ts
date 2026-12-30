@@ -21,7 +21,7 @@
 import type { SlashContext } from "../builtin"
 import { useSettingsStore } from "@/stores/settings"
 import { getLoopRuntime, LoopGoalConflict } from "@/lib/loop/runtime"
-import { parseInterval } from "@/lib/loop/interval"
+import { isIntervalToken, parseInterval, validLoopInterval } from "@/lib/loop/interval"
 import { listLoopEvents } from "@/lib/db/loops"
 import type { Loop, LoopEvent } from "@/types/loop"
 
@@ -72,7 +72,13 @@ export async function dispatchLoopSubcommand(ctx: SlashContext): Promise<LoopCom
       // Leading bare interval token → interval mode; otherwise the whole
       // string is a self-paced prompt.
       const intervalMs = parseInterval(head)
-      if (intervalMs !== null) {
+      if (isIntervalToken(head)) {
+        if (!validLoopInterval(intervalMs)) {
+          return {
+            system:
+              "A loop interval must be positive and less than 7 days so it can run before expiry.",
+          }
+        }
         if (!rest) {
           return {
             system: `An interval needs a prompt: \`/loop ${head} <what to do each time>\`.`,
@@ -178,7 +184,9 @@ async function commandPause(ctx: SlashContext): Promise<LoopCommandResult> {
   if (loop.status !== "active") {
     return { system: `Loop is already ${loop.status} — nothing to pause.` }
   }
-  await getLoopRuntime().pauseLoop(loop.id)
+  const updated = await getLoopRuntime().pauseLoop(loop.id)
+  if (updated?.status !== "paused")
+    return { system: "Loop could not be paused. Check `/loop status`." }
   return { system: "Loop paused. Resume with `/loop resume`." }
 }
 
@@ -191,7 +199,9 @@ async function commandResume(ctx: SlashContext): Promise<LoopCommandResult> {
       system: `Cannot resume a ${loop.status} loop. Start a new one with \`/loop <prompt>\`.`,
     }
   }
-  await getLoopRuntime().resumeLoop(loop.id)
+  const updated = await getLoopRuntime().resumeLoop(loop.id)
+  if (updated?.status !== "active")
+    return { system: "Loop could not be resumed. Check `/loop status`." }
   // Self-paced resumes kick the next iteration via the runtime's kickoff
   // listener; interval loops wait for their next scheduler fire.
   return {
@@ -205,7 +215,9 @@ async function commandResume(ctx: SlashContext): Promise<LoopCommandResult> {
 async function commandStop(ctx: SlashContext): Promise<LoopCommandResult> {
   const loop = await getLoopRuntime().getOpenLoopForSession(ctx.activeSessionId!)
   if (!loop) return { system: "No loop to stop." }
-  await getLoopRuntime().stopLoop(loop.id)
+  const updated = await getLoopRuntime().stopLoop(loop.id)
+  if (updated?.status !== "stopped")
+    return { system: "Loop could not be stopped. Check `/loop status`." }
   return { system: `Loop stopped after ${loop.iterations} iteration(s).` }
 }
 

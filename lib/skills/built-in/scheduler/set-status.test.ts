@@ -69,20 +69,41 @@ beforeEach(() => {
 })
 
 describe("schedule.set_status", () => {
+  const expected = {
+    expectedUpdatedAt: task().updatedAt.toISOString(),
+    expectedCreatedAt: task().createdAt.toISOString(),
+    expectedDefinitionRevision: null,
+  }
   it("resumes through the scheduler so the next run is recomputed", async () => {
     // Writing `status: "active"` through updateTask would leave a resumed task
     // with a next run in the past, straight into the missed-run sweep.
     scheduler.resumeTask.mockResolvedValue(true)
     await run("schedule.set_status", { taskId: "task-1", status: "active" })
-    expect(scheduler.resumeTask).toHaveBeenCalledWith("task-1")
+    expect(scheduler.resumeTask).toHaveBeenCalledWith("task-1", expected)
     expect(scheduler.updateTask).not.toHaveBeenCalled()
   })
 
   it("pauses through the scheduler too", async () => {
     scheduler.pauseTask.mockResolvedValue(true)
     await run("schedule.set_status", { taskId: "task-1", status: "paused" })
-    expect(scheduler.pauseTask).toHaveBeenCalledWith("task-1")
+    expect(scheduler.pauseTask).toHaveBeenCalledWith("task-1", expected)
     expect(scheduler.updateTask).not.toHaveBeenCalled()
+  })
+
+  it("disables only the reviewed revision", async () => {
+    scheduler.updateTask.mockResolvedValue(task({ status: "disabled" }))
+    await run("schedule.set_status", { taskId: "task-1", status: "disabled" })
+    expect(scheduler.updateTask).toHaveBeenCalledWith("task-1", { status: "disabled" }, expected)
+  })
+
+  it("does not report a replacement task after a pause", async () => {
+    scheduler.pauseTask.mockResolvedValue(true)
+    scheduler.getTask
+      .mockResolvedValueOnce(task())
+      .mockResolvedValue(task({ createdAt: new Date(0) }))
+    await expect(
+      run("schedule.set_status", { taskId: "task-1", status: "paused" })
+    ).rejects.toThrow(/changed/i)
   })
 
   it("reports the persisted state, not the requested one", async () => {

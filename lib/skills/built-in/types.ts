@@ -33,6 +33,7 @@ import type {
 } from "@cognia/plugin-contract/types/connectors/skill-capability"
 import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 export type { BuiltInSkillResult } from "@cognia/plugin-contract/lib/skills/built-in/types"
 
 export type { BuiltInSkillMutation, PlatformSkillCapability }
@@ -128,6 +129,10 @@ export interface BuiltInSkillContext {
    * unattended writes (the scheduler's `agentAutoCreate`) read it.
    */
   humanConfirmed?: boolean
+  /** Host-owned preflight identity. Only the confirmation binding may restore it. */
+  confirmationTarget?: string
+  /** A fresh activation for each dispatch, including a persisted IM callback. */
+  invocationScope?: DatabaseScopeSnapshot
   /**
    * What authorizes the connector deliveries this invocation makes (ADR-0239),
    * set by the host path that started it: the agent's tool call
@@ -212,7 +217,10 @@ export interface BuiltInSkill<Args extends ZodTypeAny = ZodTypeAny> {
    * `ctx.humanConfirmed` means "a person will have confirmed this before it
    * executes" (a confirmation is about to be requested, or already was).
    */
-  preflight?: (args: z.infer<Args>, ctx: BuiltInSkillContext) => Promise<void>
+  preflight?: (
+    args: z.infer<Args>,
+    ctx: BuiltInSkillContext
+  ) => Promise<void | { confirmationTarget: string; hitlSurface?: () => A2UISegmentContent }>
   /**
    * Build the A2UI confirm surface for HITL. Required when
    * `mutation !== "read"`; the dispatcher refuses to register a write

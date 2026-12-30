@@ -2,6 +2,9 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { getLoop, listLoopEvents } from "@/lib/db/loops"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import type { ScheduledTask } from "@/types/scheduler"
+import type { Loop } from "@/types/loop"
 import { __resetGoalRuntimeForTesting, getGoalRuntime } from "@/lib/goal/runtime"
 
 const schedulerMock = {
@@ -29,10 +32,36 @@ beforeEach(async () => {
   await __resetRedactionKey()
   __resetLoopRuntimeForTesting()
   __resetGoalRuntimeForTesting()
-  schedulerMock.createTask.mockReset().mockResolvedValue({ id: "task_1" })
-  schedulerMock.pauseTask.mockReset().mockResolvedValue(true)
-  schedulerMock.resumeTask.mockReset().mockResolvedValue(true)
-  schedulerMock.deleteTask.mockReset().mockResolvedValue(true)
+  schedulerMock.createTask
+    .mockReset()
+    .mockImplementation(async (input: ScheduledTask, { intervalLoop }: { intervalLoop: Loop }) => {
+      const now = new Date()
+      const task = {
+        ...input,
+        id: "task_1",
+        createdAt: now,
+        updatedAt: now,
+        status: "active" as const,
+        runCount: 0,
+        successCount: 0,
+        failureCount: 0,
+        notification: { onStart: false, onComplete: false, onError: false },
+        nextRunAt: new Date(now.getTime() + input.trigger.intervalMs!),
+      }
+      await schedulerDb.createTask(task, intervalLoop)
+      return task
+    })
+  schedulerMock.pauseTask
+    .mockReset()
+    .mockImplementation(
+      async (id) => !!(await schedulerDb.mutateTask(id, () => ({ status: "paused" })))
+    )
+  schedulerMock.resumeTask
+    .mockReset()
+    .mockImplementation(
+      async (id) => !!(await schedulerDb.mutateTask(id, () => ({ status: "active" })))
+    )
+  schedulerMock.deleteTask.mockReset().mockImplementation(async (id) => schedulerDb.deleteTask(id))
 })
 
 describe("resolveLoopConfig", () => {
@@ -107,6 +136,41 @@ describe("LoopRuntime.createLoop — self-paced", () => {
 })
 
 describe("LoopRuntime.createLoop — interval", () => {
+  it("refuses a cadence with no slot before expiry before stopping the existing loop", async () => {
+    const rt = getLoopRuntime()
+    const current = await rt.createLoop({
+      sessionId: "ses_a",
+      rawPrompt: "old",
+      mode: "self_paced",
+    })
+    await expect(
+      rt.createLoop({
+        sessionId: "ses_a",
+        rawPrompt: "new",
+        mode: "interval",
+        intervalMs: 7 * 86400000,
+      })
+    ).rejects.toThrow(/interval/i)
+    expect((await getLoop(current.id))?.status).toBe("active")
+    expect(schedulerMock.createTask).not.toHaveBeenCalled()
+  })
+
+  it("does not report a resume that the backing scheduler refused", async () => {
+    const rt = getLoopRuntime()
+    const row = await rt.createLoop({
+      sessionId: "ses_a",
+      rawPrompt: "new",
+      mode: "interval",
+      intervalMs: 60_000,
+    })
+    await rt.pauseLoop(row.id)
+    schedulerMock.resumeTask.mockResolvedValueOnce(false)
+    expect((await rt.resumeLoop(row.id))?.status).not.toBe("active")
+    expect(
+      (await listLoopEvents(row.id)).filter((event) => event.kind === "user_resumed")
+    ).toHaveLength(0)
+  })
+
   it("creates the backing scheduler task and stores its id", async () => {
     const rt = getLoopRuntime()
     const loop = await rt.createLoop({

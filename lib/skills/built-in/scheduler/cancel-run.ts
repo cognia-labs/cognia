@@ -19,12 +19,12 @@
  */
 
 import { z } from "zod"
+import type { CancelExecutionOutcome } from "@/lib/scheduler/task-scheduler"
 
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { preflightExistingTaskWrite, requireTask, resolveTaskWrite } from "./_core"
+import { scheduleConfirmation, preflightExistingTaskWrite, withExistingTaskWrite } from "./_core"
 
 const schema = z.object({
   taskId: z
@@ -53,71 +53,69 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: SCHEDULE_TOOL.cancelRun,
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    await preflightExistingTaskWrite(args.taskId, ctx)
-  },
-  execute: async (args, ctx) => {
-    // The task is loaded first so a bad id is named as such, and so the policy
-    // gate is asked about a real task type rather than about a run id that may
-    // belong to nothing.
-    const task = await requireTask(args.taskId)
-    await resolveTaskWrite({
-      taskType: task.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "mutate",
-    })
+  preflight: preflightExistingTaskWrite,
+  execute: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ scheduler, task, run, assertCurrent }) => {
+      assertCurrent(await scheduler.getTask(task.id))
+      const outcome: CancelExecutionOutcome = !run?.taskId
+        ? { cancelled: false, reason: "not-found" }
+        : run.taskId !== task.id
+          ? { cancelled: false, reason: "task-mismatch" }
+          : await scheduler.cancelExecution(run.runId, task.id, run.runRevision ?? null)
 
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    const outcome = await getTaskScheduler().cancelExecution(args.runId)
+      if (outcome.cancelled) {
+        return { status: "cancelled", taskId: task.id, taskName: task.name, runId: args.runId }
+      }
 
-    if (outcome.cancelled) {
-      return { status: "cancelled", taskId: task.id, taskName: task.name, runId: args.runId }
-    }
-
-    // Every refusal is returned rather than thrown, because none of them is an
-    // error on the agent's part and each suggests a different next step. A
-    // thrown message would read to the model as "the tool broke".
-    switch (outcome.reason) {
-      case "not-found":
-        return {
-          status: "not-found",
-          runId: args.runId,
-          message: `No run with id ${args.runId}. Use scheduler_inspect_task to list this task's runs.`,
-        }
-      case "already-settled":
-        return {
-          status: "already-finished",
-          runId: args.runId,
-          runStatus: outcome.status,
-          message: `That run had already finished with status "${outcome.status}". Nothing was changed.`,
-        }
-      case "requested":
-        return {
-          status: "requested",
-          runId: args.runId,
-          message:
-            "The run is owned by another window, and the stop request was sent to it. Check scheduler_inspect_task in a moment to see whether it stopped.",
-        }
-      case "unsupported-on-remote":
-        return {
-          status: "unsupported",
-          runId: args.runId,
-          message:
-            "This schedule belongs to a paired host, and runs on it cannot be stopped remotely. Ask the user to stop it from the scheduler panel on that machine.",
-        }
-      default:
-        return {
-          status: "unreachable",
-          runId: args.runId,
-          message:
-            "The run is recorded as active but nothing here holds it, so it could not be stopped. It may be left over from a previous session.",
-        }
-    }
-  },
+      // Every refusal is returned rather than thrown, because none of them is an
+      // error on the agent's part and each suggests a different next step. A
+      // thrown message would read to the model as "the tool broke".
+      switch (outcome.reason) {
+        case "task-mismatch":
+          return {
+            status: "task-mismatch",
+            runId: args.runId,
+            message:
+              "This run belongs to another task. Use scheduler_inspect_task to choose a run for this task.",
+          }
+        case "not-found":
+          return {
+            status: "not-found",
+            runId: args.runId,
+            message: `No run with id ${args.runId}. Use scheduler_inspect_task to list this task's runs.`,
+          }
+        case "already-settled":
+          return {
+            status: "already-finished",
+            runId: args.runId,
+            runStatus: outcome.status,
+            message: `That run had already finished with status "${outcome.status}". Nothing was changed.`,
+          }
+        case "requested":
+          return {
+            status: "requested",
+            runId: args.runId,
+            message:
+              "The run is owned by another window, and the stop request was sent to it. Check scheduler_inspect_task in a moment to see whether it stopped.",
+          }
+        case "unsupported-on-remote":
+          return {
+            status: "unsupported",
+            runId: args.runId,
+            message:
+              "This schedule belongs to a paired host, and runs on it cannot be stopped remotely. Ask the user to stop it from the scheduler panel on that machine.",
+          }
+        default:
+          return {
+            status: "unreachable",
+            runId: args.runId,
+            message:
+              "The run is recorded as active but nothing here holds it, so it could not be stopped. It may be left over from a previous session.",
+          }
+      }
+    }),
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_cancel_${Date.now().toString(36)}`,
+    scheduleConfirmation("cancel", {
       title: "Stop a running scheduled task",
       summary: `Stop run ${args.runId} of task ${args.taskId}. The task keeps its schedule and will run again.`,
     }),

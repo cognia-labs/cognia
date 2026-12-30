@@ -22,6 +22,7 @@ const listTaskProcesses = jest.fn()
 const killTaskJob = jest.fn()
 const cancelTaskMonitor = jest.fn()
 jest.mock("@/lib/scheduler/task-processes", () => ({
+  ...jest.requireActual("@/lib/scheduler/task-processes"),
   listTaskProcesses: (...args: unknown[]) => listTaskProcesses(...(args as [])),
   killTaskJob: (...args: unknown[]) => killTaskJob(...(args as [])),
   cancelTaskMonitor: (...args: unknown[]) => cancelTaskMonitor(...(args as [])),
@@ -62,11 +63,11 @@ beforeEach(() => {
   scheduler.getTask.mockResolvedValue(TASK)
   listTaskProcesses.mockResolvedValue({
     supported: true,
-    jobs: [{ id: "job-1" }],
-    monitors: [{ id: "mon-1" }],
+    jobs: [{ id: "job-1", status: "running" }],
+    monitors: [{ id: "mon-1", status: "waiting" }],
   })
-  killTaskJob.mockResolvedValue({ id: "job-1", status: "killed" })
-  cancelTaskMonitor.mockResolvedValue({ id: "mon-1", status: "cancelled" })
+  killTaskJob.mockResolvedValue({ id: "job-1", status: "killed", stopInitiated: true })
+  cancelTaskMonitor.mockResolvedValue({ id: "mon-1", status: "cancelled", stopInitiated: true })
 })
 
 it("kills a job the task actually owns", async () => {
@@ -76,6 +77,9 @@ it("kills a job the task actually owns", async () => {
     resultStatus: "killed",
   })
   expect(killTaskJob).toHaveBeenCalledWith("job-1")
+  expect(listTaskProcesses).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "task-1", createdAt: new Date("2026-09-01T00:00:00Z") })
+  )
 })
 
 it("stops a monitor without touching any job", async () => {
@@ -83,6 +87,76 @@ it("stops a monitor without touching any job", async () => {
     run({ taskId: "task-1", processId: "mon-1", kind: "monitor" })
   ).resolves.toMatchObject({ status: "stopped", resultStatus: "cancelled" })
   expect(cancelTaskMonitor).toHaveBeenCalledWith("mon-1")
+  expect(killTaskJob).not.toHaveBeenCalled()
+})
+
+it.each([
+  ["expired", "already-finished"],
+  ["fired", "already-finished"],
+  ["waiting", "unconfirmed"],
+])("preserves a %s monitor receipt", async (status, expected) => {
+  cancelTaskMonitor.mockResolvedValueOnce({ id: "mon-1", status })
+  await expect(
+    run({ taskId: "task-1", processId: "mon-1", kind: "monitor" })
+  ).resolves.toMatchObject({
+    status: expected,
+    resultStatus: status,
+  })
+})
+
+it.each([
+  [false, "already-finished"],
+  [undefined, "finished"],
+] as const)(
+  "T044 records an unattributed monitor cancellation (%s)",
+  async (stopInitiated, expected) => {
+    cancelTaskMonitor.mockResolvedValueOnce({ id: "mon-1", status: "cancelled", stopInitiated })
+    await expect(
+      run({ taskId: "task-1", processId: "mon-1", kind: "monitor" })
+    ).resolves.toMatchObject({
+      status: expected,
+      resultStatus: "cancelled",
+    })
+  }
+)
+
+it("does not claim a process which exited between inspection and the request was killed", async () => {
+  killTaskJob.mockResolvedValueOnce({ id: "job-1", status: "exited" })
+  await expect(run({ taskId: "task-1", processId: "job-1", kind: "job" })).resolves.toMatchObject({
+    status: "already-finished",
+    resultStatus: "exited",
+  })
+})
+
+it("T044 recognizes a job stopped by another caller during the request", async () => {
+  killTaskJob.mockResolvedValueOnce({ id: "job-1", status: "killed", stopInitiated: false })
+  await expect(run({ taskId: "task-1", processId: "job-1", kind: "job" })).resolves.toMatchObject({
+    status: "already-finished",
+    resultStatus: "killed",
+  })
+})
+
+it("skips the stop call when the owned job already ended", async () => {
+  listTaskProcesses.mockResolvedValueOnce({
+    supported: true,
+    jobs: [{ id: "job-1", status: "killed" }],
+    monitors: [],
+  })
+  await expect(run({ taskId: "task-1", processId: "job-1", kind: "job" })).resolves.toMatchObject({
+    status: "already-finished",
+    resultStatus: "killed",
+  })
+  expect(killTaskJob).not.toHaveBeenCalled()
+})
+
+it("rechecks the task after the supervisor enumerates processes", async () => {
+  listTaskProcesses.mockImplementationOnce(async () => {
+    scheduler.getTask.mockResolvedValue({ ...TASK, definitionRevision: "new-def" })
+    return { supported: true, jobs: [{ id: "job-1", status: "running" }], monitors: [] }
+  })
+  await expect(run({ taskId: "task-1", processId: "job-1", kind: "job" })).rejects.toThrow(
+    /changed/i
+  )
   expect(killTaskJob).not.toHaveBeenCalled()
 })
 

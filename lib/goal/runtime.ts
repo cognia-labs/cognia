@@ -42,7 +42,9 @@ import type {
 import { isTerminalGoalStatus, statusForExit } from "@cognia/plugin-contract/types/goal"
 import {
   appendGoalEvent,
-  createGoal,
+  replaceOpenGoal,
+  transitionOpenGoal,
+  userStoppedTransition,
   deleteGoal,
   getActiveGoalForSession,
   getGoal,
@@ -51,7 +53,7 @@ import {
   updateGoal,
 } from "@/lib/db/goals"
 import { isTauri } from "@/lib/platform/detect"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { getActiveLoopForSession } from "@/lib/db/loops"
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
@@ -320,25 +322,26 @@ class GoalRuntime {
     generationId: string,
     now: number = Date.now()
   ): Promise<boolean> {
-    const current = await getGoal(goalId)
-    if (!current || current.status !== "active" || current.generationId !== generationId) {
-      return false
-    }
-    if (now < goalDeadlineAt(current)) return false
-    this.fireAbort(goalId)
-    await updateGoal(goalId, {
-      status: statusForExit("timed_out"),
-      generationId: crypto.randomUUID(),
+    const { goal, changed } = await transitionOpenGoal(goalId, (current) => {
+      if (
+        current.status !== "active" ||
+        current.generationId !== generationId ||
+        now < goalDeadlineAt(current)
+      )
+        return
+      return {
+        patch: { status: statusForExit("timed_out"), generationId: crypto.randomUUID() },
+        event: { kind: "exit_triggered", exit: "timed_out", reason: timedOutReason(current, now) },
+      }
     })
-    await appendGoalEvent({
-      goalId,
-      kind: "exit_triggered",
-      payload: { kind: "exit_triggered", exit: "timed_out", reason: timedOutReason(current, now) },
-    })
-    const updated = (await getGoal(goalId)) ?? null
-    void emitGoalStatus(updated)
-    if (updated) void onGoalTerminal(updated)
-    return true
+    if (changed && goal) this.notifyTransition(goal)
+    return changed
+  }
+
+  private notifyTransition(goal: Goal) {
+    this.fireAbort(goal.id)
+    void emitGoalStatus(goal)
+    if (isTerminalGoalStatus(goal.status)) void onGoalTerminal(goal)
   }
 
   /**
@@ -451,6 +454,7 @@ class GoalRuntime {
      */
     origin?: GoalRunOrigin
   }): Promise<Goal> {
+    const scope = captureDatabaseScope()
     // ── v49 IM guardrail (inbox-optimization plan) ───────────────────────
     // Self-driving goals must be opted-in per-IM-conversation. If the
     // session is bound to a platform conversation, we read the override
@@ -514,16 +518,6 @@ class GoalRuntime {
       throw new GoalLoopConflict(input.sessionId)
     }
 
-    const existing = await getOpenGoalForSession(input.sessionId)
-    if (existing) {
-      this.fireAbort(existing.id)
-      await updateGoal(existing.id, { status: "stopped", generationId: crypto.randomUUID() })
-      await appendGoalEvent({
-        goalId: existing.id,
-        kind: "user_stopped",
-        payload: { kind: "user_stopped" },
-      })
-    }
     const resolved = resolveGoalConfig(input.appSettings ?? null, input.config ?? {})
     const { safeObjective, redactionMapEnc } = await redactObjective(
       input.rawObjective,
@@ -543,25 +537,26 @@ class GoalRuntime {
     })
 
     const status: GoalStatus = input.startPaused ? "paused" : "active"
-    const row = await createGoal({
-      id: crypto.randomUUID(),
-      sessionId: input.sessionId,
-      characterId: input.characterId,
-      rawObjective: input.rawObjective,
-      safeObjective,
-      redactionMapEnc,
-      status,
-      turnsUsed: 0,
-      tokensUsed: 0,
-      judgeFailureCount: 0,
-      config,
-      generationId: crypto.randomUUID(),
-    })
-    await appendGoalEvent({
-      goalId: row.id,
-      kind: "goal_created",
-      payload: { kind: "goal_created", safeObjective, config, ...(risk ? { risk } : {}) },
-    })
+    scope.assertActive()
+    const { row, replaced } = await replaceOpenGoal(
+      {
+        id: crypto.randomUUID(),
+        sessionId: input.sessionId,
+        characterId: input.characterId,
+        rawObjective: input.rawObjective,
+        safeObjective,
+        redactionMapEnc,
+        status,
+        turnsUsed: 0,
+        tokensUsed: 0,
+        judgeFailureCount: 0,
+        config,
+        generationId: crypto.randomUUID(),
+      },
+      risk ?? undefined
+    )
+    scope.assertActive()
+    if (replaced) this.notifyTransition(replaced)
     void getPluginEventHooks().dispatchGoalCreate(toGoalHookPayload(row))
     return row
   }
@@ -622,19 +617,16 @@ class GoalRuntime {
    * goal is already paused or terminal.
    */
   async pauseGoal(goalId: string): Promise<Goal | null> {
-    const current = await getGoal(goalId)
-    if (!current) return null
-    if (current.status !== "active") return current
-    this.fireAbort(goalId)
-    await updateGoal(goalId, { status: "paused", generationId: crypto.randomUUID() })
-    await appendGoalEvent({
-      goalId,
-      kind: "user_paused",
-      payload: { kind: "user_paused" },
-    })
-    const updated = (await getGoal(goalId)) ?? null
-    void emitGoalStatus(updated)
-    return updated
+    const { goal, changed } = await transitionOpenGoal(goalId, (current) =>
+      current.status === "active"
+        ? {
+            patch: { status: "paused", generationId: crypto.randomUUID() },
+            event: { kind: "user_paused" },
+          }
+        : undefined
+    )
+    if (changed && goal) this.notifyTransition(goal)
+    return goal
   }
 
   /**
@@ -661,22 +653,9 @@ class GoalRuntime {
    * controller. No-op when the goal is already terminal.
    */
   async stopGoal(goalId: string): Promise<Goal | null> {
-    const current = await getGoal(goalId)
-    if (!current) return null
-    if (isTerminalGoalStatus(current.status)) return current
-    this.fireAbort(goalId)
-    await updateGoal(goalId, { status: "stopped", generationId: crypto.randomUUID() })
-    await appendGoalEvent({
-      goalId,
-      kind: "user_stopped",
-      payload: { kind: "user_stopped" },
-    })
-    const updated = (await getGoal(goalId)) ?? null
-    void emitGoalStatus(updated)
-    // Completion linkage (ADR-0019) — notify + fire goal-completed
-    // workflows on the user-driven terminal transition.
-    if (updated) void onGoalTerminal(updated)
-    return updated
+    const { goal, changed } = await transitionOpenGoal(goalId, userStoppedTransition)
+    if (changed && goal) this.notifyTransition(goal)
+    return goal
   }
 
   /**
@@ -685,24 +664,20 @@ class GoalRuntime {
    * audit trail and UI badge.
    */
   async preemptGoal(goalId: string): Promise<Goal | null> {
-    const current = await getGoal(goalId)
-    if (!current) return null
-    if (current.status !== "active") return current
-    this.fireAbort(goalId)
-    await updateGoal(goalId, { status: "preempted", generationId: crypto.randomUUID() })
-    await appendGoalEvent({
-      goalId,
-      kind: "exit_triggered",
-      payload: {
-        kind: "exit_triggered",
-        exit: "preempted",
-        reason: "user sent a fresh message while the loop was running",
-      },
-    })
-    const updated = (await getGoal(goalId)) ?? null
-    void emitGoalStatus(updated)
-    if (updated) void onGoalTerminal(updated)
-    return updated
+    const { goal, changed } = await transitionOpenGoal(goalId, (current) =>
+      current.status === "active"
+        ? {
+            patch: { status: "preempted", generationId: crypto.randomUUID() },
+            event: {
+              kind: "exit_triggered",
+              exit: "preempted",
+              reason: "user sent a fresh message while the loop was running",
+            },
+          }
+        : undefined
+    )
+    if (changed && goal) this.notifyTransition(goal)
+    return goal
   }
 
   /**

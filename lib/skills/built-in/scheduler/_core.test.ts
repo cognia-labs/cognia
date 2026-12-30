@@ -9,13 +9,32 @@
 
 import {
   AGENT_SCHEDULABLE_TASK_TYPES,
+  assertAgentMayRead,
   assertAgentTaskPayload,
   assertAgentTaskTrigger,
+  captureScheduleScope,
   describeTrigger,
   formatDuration,
   toAgentVisibleTask,
   toTaskTrigger,
+  triggerSchema,
 } from "./_core"
+import { DEFAULT_PERMISSION_POLICY } from "@/types/scheduler"
+
+it("T005 stops reads when the user turns off agent tools after a previous lookup", async () => {
+  let enabled = true
+  const loadPolicy = async () => ({ ...DEFAULT_PERMISSION_POLICY, agentToolsEnabled: enabled })
+  await assertAgentMayRead({ loadPolicy })
+  enabled = false
+  await expect(assertAgentMayRead({ loadPolicy })).rejects.toThrow("not allowed")
+})
+
+it("does not publish a preflight target after the requesting turn was cancelled", () => {
+  const controller = new AbortController()
+  const scope = captureScheduleScope({ sessionId: "session", signal: controller.signal })
+  controller.abort(new Error("cancelled"))
+  expect(() => scope.confirmation()).toThrow("cancelled")
+})
 
 describe("AGENT_SCHEDULABLE_TASK_TYPES", () => {
   it("covers every kind of agent run the scheduler has an executor for", () => {
@@ -46,6 +65,24 @@ describe("AGENT_SCHEDULABLE_TASK_TYPES", () => {
 })
 
 describe("toTaskTrigger", () => {
+  it("rejects dates that would roll into another month before applying the offset", () => {
+    expect(() => toTaskTrigger({ type: "once", runAt: "2031-02-29T00:01:00+08:00" })).toThrow(
+      /ISO-8601/
+    )
+    expect(toTaskTrigger({ type: "once", runAt: "2032-02-29T00:01:00+08:00" })).toEqual({
+      type: "once",
+      runAt: new Date("2032-02-28T16:01:00Z"),
+    })
+  })
+
+  it("advertises registered completion sources and keeps a selected source filter", () => {
+    const input = { type: "event", eventType: "task:completed", eventSource: "work" }
+    const trigger = triggerSchema.parse(input)
+    expect(toTaskTrigger(trigger)).toEqual(input)
+    expect(describeTrigger(trigger)).toContain("work")
+    expect(triggerSchema.safeParse({ ...input, eventType: "skill:completed" }).success).toBe(false)
+  })
+
   it("passes a cron through, with its timezone only when given", () => {
     expect(toTaskTrigger({ type: "cron", cronExpression: "0 9 * * *" })).toEqual({
       type: "cron",
@@ -109,14 +146,19 @@ describe("toAgentVisibleTask", () => {
   }
 
   it("serializes dates and flattens the creator to its kind", () => {
-    const visible = toAgentVisibleTask({
-      ...base,
-      nextRunAt: new Date("2026-09-05T09:00:00Z"),
-      createdBy: { kind: "agent", sessionId: "s1" },
-    } as never)
-    expect(visible.nextRunAt).toBe("2026-09-05T09:00:00.000Z")
-    // The session id is provenance the panel needs and the model does not.
-    expect(visible.createdBy).toBe("agent")
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-01T00:00:00Z"))
+    try {
+      const visible = toAgentVisibleTask({
+        ...base,
+        nextRunAt: new Date("2026-09-05T09:00:00Z"),
+        createdBy: { kind: "agent", sessionId: "s1" },
+      } as never)
+      expect(visible.nextRunAt).toBe("2026-09-05T09:00:00.000Z")
+      // The session id is provenance the panel needs and the model does not.
+      expect(visible.createdBy).toBe("agent")
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it("omits absent fields rather than emitting undefined keys", () => {
@@ -124,6 +166,19 @@ describe("toAgentVisibleTask", () => {
     expect(visible).not.toHaveProperty("nextRunAt")
     expect(visible).not.toHaveProperty("lastError")
     expect(visible).not.toHaveProperty("tags")
+  })
+
+  it.each([
+    { status: "paused" },
+    { status: "disabled" },
+    { status: "expired" },
+    { config: { maxRuns: 2 } },
+    { endAt: new Date("2030-04-20T08:59:59Z") },
+    { endAt: new Date("2030-04-20T09:00:00Z") },
+  ])("T066 hides the stored cursor when automatic execution is unavailable: %j", (state) => {
+    const nextRunAt = new Date("2030-04-20T09:00:00Z")
+    const visible = toAgentVisibleTask({ ...base, ...state, nextRunAt } as never)
+    expect(visible).not.toHaveProperty("nextRunAt")
   })
 
   it("carries the terminal reason, which is what explains a stuck task", () => {

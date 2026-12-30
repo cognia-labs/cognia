@@ -16,11 +16,19 @@ const scheduler = {
   runTaskNow: jest.fn(),
 }
 jest.mock("@/lib/scheduler/task-scheduler", () => ({ getTaskScheduler: () => scheduler }))
+const listTaskProcesses = jest.fn()
+jest.mock("@/lib/scheduler/task-processes", () => ({
+  taskTypeSpawnsProcesses: (type: string) => type === "monitor" || type === "background-command",
+  listTaskProcesses: (...args: unknown[]) => listTaskProcesses(...args),
+}))
 
 const authorizeTaskWrite = jest.fn()
 const loadSchedulerPolicy = jest.fn(async () => ({ agentToolsEnabled: true }))
 jest.mock("@/lib/scheduler/write-authority", () => ({
-  loadSchedulerPolicy: () => loadSchedulerPolicy(),
+  assertAgentMayRead: () =>
+    jest.requireActual("@/lib/scheduler/write-authority").assertAgentMayRead({
+      loadPolicy: loadSchedulerPolicy,
+    }),
   authorizeTaskWrite: (...args: unknown[]) => authorizeTaskWrite(...(args as [])),
   verdictNeedsConfirmation: (v: { allowed?: boolean; requiresConfirmation?: boolean }) =>
     Boolean(v?.allowed && v?.requiresConfirmation),
@@ -69,6 +77,31 @@ beforeEach(() => {
 })
 
 describe("schedule.inspect", () => {
+  it("uses the reviewed task creation time when reading host processes", async () => {
+    const monitor = task({ type: "monitor" })
+    scheduler.getTask.mockResolvedValue(monitor)
+    listTaskProcesses.mockResolvedValue({ supported: true, jobs: [], monitors: [] })
+    await run("schedule.inspect", { taskId: monitor.id, runLimit: 0 })
+    expect(listTaskProcesses).toHaveBeenCalledWith(
+      expect.objectContaining({ id: monitor.id, createdAt: monitor.createdAt })
+    )
+  })
+
+  it("stops before fetching history when cancelled during the task lookup", async () => {
+    const controller = new AbortController()
+    scheduler.getTask.mockImplementationOnce(async () => {
+      controller.abort(new Error("cancelled"))
+      return task()
+    })
+    await expect(
+      skill("schedule.inspect").execute({ taskId: "task-1", runLimit: 5 } as never, {
+        ...ctx,
+        signal: controller.signal,
+      })
+    ).rejects.toThrow("cancelled")
+    expect(scheduler.getTaskExecutions).not.toHaveBeenCalled()
+  })
+
   it("surfaces the terminal reason, which is what explains a stuck task", async () => {
     scheduler.getTaskExecutions.mockResolvedValue([
       {
@@ -108,6 +141,75 @@ describe("schedule.inspect", () => {
 })
 
 describe("schedule.inspect · when next, and what a run produced", () => {
+  it("T066 keeps a one-time run more than two years away in both time fields", async () => {
+    const runAt = new Date(Date.now() + 800 * 86_400_000)
+    scheduler.getTask.mockResolvedValue(
+      task({
+        trigger: { type: "once", runAt },
+        nextRunAt: runAt,
+      })
+    )
+    expect(await run("schedule.inspect", { taskId: "task-1", runLimit: 0 })).toMatchObject({
+      task: { nextRunAt: runAt.toISOString(), nextRuns: [runAt.toISOString()] },
+    })
+  })
+
+  it.each(["paused", "at deadline", "past deadline", "exhausted"])(
+    "T066 omits both cursor and preview when %s",
+    async (reason) => {
+      const nextRunAt = new Date(Date.now() + 60_000)
+      scheduler.getTask.mockResolvedValue(
+        task({
+          trigger: { type: "interval", intervalMs: 60_000 },
+          nextRunAt,
+          ...(reason === "paused" && { status: "paused" }),
+          ...(reason === "at deadline" && { endAt: nextRunAt }),
+          ...(reason === "past deadline" && { endAt: new Date(nextRunAt.getTime() - 1) }),
+          ...(reason === "exhausted" && { config: { maxRuns: 1 }, runCount: 1 }),
+        })
+      )
+      const out = await run("schedule.inspect", { taskId: "task-1", runLimit: 0 })
+      expect(out).not.toHaveProperty("task.nextRunAt")
+      expect(out).not.toHaveProperty("task.nextRuns")
+    }
+  )
+
+  it("T066 reports the first projected slot when the stored cursor predates the inspection", async () => {
+    const cursor = new Date(Date.now() - 30_000)
+    scheduler.getTask.mockResolvedValue(
+      task({
+        trigger: { type: "interval", intervalMs: 60_000 },
+        nextRunAt: cursor,
+      })
+    )
+    const out = (await run("schedule.inspect", { taskId: "task-1", runLimit: 0 })) as {
+      task: { nextRunAt: string; nextRuns: string[] }
+    }
+    expect(out.task.nextRunAt).toEqual(out.task.nextRuns[0])
+    expect(out.task.nextRunAt).toBe(new Date(cursor.getTime() + 60_000).toISOString())
+  })
+
+  it.each(["deadline", "budget"])(
+    "T066 respects the task's %s when listing upcoming runs",
+    async (limit) => {
+      const nextRunAt = new Date(Date.now() + 60_000)
+      scheduler.getTask.mockResolvedValue(
+        task({
+          trigger: { type: "interval", intervalMs: 60_000 },
+          nextRunAt,
+          ...(limit === "deadline"
+            ? { endAt: new Date(nextRunAt.getTime() + 25_000) }
+            : { config: { maxRuns: 4 } }),
+        })
+      )
+      await expect(
+        run("schedule.inspect", { taskId: "task-1", runLimit: 0 })
+      ).resolves.toMatchObject({
+        task: { nextRuns: [nextRunAt.toISOString()] },
+      })
+    }
+  )
+
   it("lists the next three fire times of an active task", async () => {
     scheduler.getTask.mockResolvedValue(
       task({ trigger: { type: "interval", intervalMs: 3_600_000 } })

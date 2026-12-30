@@ -18,25 +18,39 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
 import {
+  scheduleConfirmation,
   assertAgentTaskPayload,
   assertAgentTaskTrigger,
+  captureScheduleScope,
   describeTrigger,
   payloadSchema,
   resolveTaskWrite,
+  scheduleInstant,
   taskTypeSchema,
   toAgentVisibleTask,
   toTaskTrigger,
   triggerSchema,
 } from "./_core"
 
-const schema = z.object({
+const schema = z.strictObject({
   name: z.string().min(1).max(120).describe("Short name shown in the scheduler panel."),
   description: z.string().max(1000).optional().describe("Optional longer note for the user."),
   type: taskTypeSchema,
   trigger: triggerSchema,
   payload: payloadSchema,
+  endAt: scheduleInstant
+    .optional()
+    .describe("Stop before this ISO-8601 instant, including its UTC offset."),
+  config: z
+    .strictObject({
+      maxRuns: z
+        .number()
+        .int()
+        .positive()
+        .describe("Run at most this many times, counting failures."),
+    })
+    .optional(),
   tags: z.array(z.string()).max(10).optional().describe("Optional tags for filtering."),
   paused: z
     .boolean()
@@ -63,38 +77,46 @@ const skill: BuiltInSkill<typeof schema> = {
   // that refuses it. Confirming a task only to be told it was refused was the
   // one outcome worse than not being asked.
   preflight: async (args, ctx) => {
+    const scope = captureScheduleScope(ctx)
     await assertAgentTaskTrigger(args.trigger)
+    if (args.endAt) {
+      const end = Date.parse(args.endAt)
+      if (
+        end <= Date.now() ||
+        (args.trigger.type === "once" && end <= Date.parse(args.trigger.runAt))
+      ) {
+        throw new Error("endAt must be in the future and after the scheduled run.")
+      }
+    }
     await assertAgentTaskPayload(args.type, args.payload)
-    await resolveTaskWrite({
-      taskType: args.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "create",
-    })
+    scope.assertActive()
+    await resolveTaskWrite(ctx, args.type, "create")
+    return scope.confirmation()
   },
   execute: async (args, ctx) => {
-    await resolveTaskWrite({
-      taskType: args.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "create",
-    })
+    const scope = captureScheduleScope(ctx)
+    scope.confirmation()
+    await resolveTaskWrite(ctx, args.type, "create")
     const trigger = toTaskTrigger(args.trigger)
 
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    scope.assertActive()
     const task = await getTaskScheduler().createTask({
       name: args.name,
       ...(args.description ? { description: args.description } : {}),
       type: args.type,
       trigger,
       payload: args.payload,
+      ...(args.endAt ? { endAt: new Date(args.endAt) } : {}),
+      ...(args.config ? { config: args.config } : {}),
       ...(args.tags?.length ? { tags: args.tags } : {}),
       // Provenance, so the panel can show who authored this and the per-source
       // quota can count it. Without the session id the user cannot trace a
       // surprising schedule back to the conversation that created it.
       createdBy: { kind: "agent", sessionId: ctx.sessionId },
-      ...(args.paused ? { status: "paused" as const } : {}),
+      status: args.paused ? "paused" : "active",
     })
+    scope.assertActive()
 
     return {
       status: "created",
@@ -105,12 +127,13 @@ const skill: BuiltInSkill<typeof schema> = {
     }
   },
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_create_${Date.now().toString(36)}`,
+    scheduleConfirmation("create", {
       title: "Add to your schedule",
       summary: `Run "${args.name}" ${describeTrigger(args.trigger)}.`,
       details: [
         { label: "Runs", value: args.type },
+        ...(args.endAt ? [{ label: "Stops before", value: args.endAt }] : []),
+        ...(args.config ? [{ label: "Maximum runs", value: String(args.config.maxRuns) }] : []),
         ...(args.paused ? [{ label: "Starts", value: "paused, until you enable it" }] : []),
         // The payload is what will actually execute, so it belongs on the card
         // the user is approving. Truncated, because a prompt can be long and a

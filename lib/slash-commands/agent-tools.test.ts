@@ -1,11 +1,25 @@
 import type { ToolCallContext, ToolSurfaceContext } from "@/lib/modules/manifest-types"
+import { runRuntimeTargetTransition } from "@/lib/runtime/runtime-target-lifecycle"
 import { hostCommandExecution } from "@/lib/plugin/core/invocation-identity"
 
-const mockListSlashCommands = jest.fn(() => [{ name: "status", description: "Show status" }])
-jest.mock("./registry", () => ({
-  listSlashCommands: () => mockListSlashCommands(),
-  dispatchSlashCommand: jest.fn(),
-}))
+import {
+  __resetSlashCommandsForTesting,
+  bindLazySlashCommands,
+  registerSlashCommand,
+  seedBuiltinSlashCommands,
+} from "./registry"
+import { manifestSlashCommands } from "./manifest"
+const mockListSlashCommands = jest.fn()
+jest.mock("./registry", () => {
+  const registry = jest.requireActual("./registry")
+  return {
+    ...registry,
+    listSlashCommands: () => {
+      mockListSlashCommands()
+      return registry.listSlashCommands()
+    },
+  }
+})
 
 import {
   SLASH_COMMAND_TOOL_NAME,
@@ -96,9 +110,14 @@ describe("the slash-commands tool family", () => {
     }
   }
 
-  afterEach(() => __setSlashToolDepsForTesting(null))
+  afterEach(() => {
+    __setSlashToolDepsForTesting(null)
+    __resetSlashCommandsForTesting()
+    mockListSlashCommands.mockClear()
+  })
 
   it("offers SlashCommand with the registered commands once opted in, on any host", async () => {
+    seedBuiltinSlashCommands([{ name: "status", description: "Show status" }])
     const surface = await toolFamily.surface(
       surfaceCtx({ selfInvokeTools: { slashCommand: true } } as ToolSurfaceContext["settings"])
     )
@@ -106,9 +125,114 @@ describe("the slash-commands tool family", () => {
     expect(surface?.tools[0].description).toMatch(/\/status: Show status/)
   })
 
+  it("advertises routable plugin tokens before builtin stubs, including lazy and colliding commands", async () => {
+    seedBuiltinSlashCommands(
+      Array.from({ length: 65 }, (_, i) => ({ name: `native-${i}`, description: "native" }))
+    )
+    const [skill] = manifestSlashCommands("cognia-anthropic-skills", {
+      id: "skill",
+      name: "/skill",
+    })
+    bindLazySlashCommands(() => [{ ...skill, activationId: "skill" }])
+    for (const id of ["research", "other"]) {
+      const [entry] = manifestSlashCommands(id, { id: "research", name: "/research" })
+      registerSlashCommand({ ...entry, handler: () => ({ message: id }) })
+    }
+    const surface = await toolFamily.surface(
+      surfaceCtx({ selfInvokeTools: { slashCommand: true } } as ToolSurfaceContext["settings"])
+    )
+    const tokens = [...(surface?.tools[0].description ?? "").matchAll(/^- (\S+)/gm)].map(
+      ([, token]) => token.replace(/:$/, "")
+    )
+    expect(tokens).toHaveLength(60)
+    expect(tokens).toEqual(expect.arrayContaining(["/skill", "/research", "/other.research"]))
+    expect(tokens.every((token) => !token.startsWith("//"))).toBe(true)
+    const call: ToolCallContext = {
+      sessionId: "sess-Z",
+      executionRunId: "run",
+      toolUseId: "use-1",
+      outboundAuthorization: { kind: "tool-call", sessionId: "sess-Z", toolUseId: "use-1" },
+    }
+    for (const token of tokens.filter((token) => token.includes("research"))) {
+      await expect(toolFamily.run(SLASH_COMMAND_TOOL_NAME, { command: token }, call)).resolves.toBe(
+        token === "/research" ? "research" : "other"
+      )
+    }
+  })
+
+  it("normalizes a manifest name and a previously advertised extra slash", async () => {
+    const [entry] = manifestSlashCommands("cognia-deep-research", {
+      id: "research",
+      name: "/research",
+    })
+    registerSlashCommand({ ...entry, handler: () => ({ message: "research-ok" }) })
+    const surface = await toolFamily.surface(
+      surfaceCtx({ selfInvokeTools: { slashCommand: true } } as ToolSurfaceContext["settings"])
+    )
+    expect(surface?.tools[0].description).toContain("- /research:")
+    expect(surface?.tools[0].description).not.toContain("//research")
+    await expect(
+      toolFamily.run(
+        SLASH_COMMAND_TOOL_NAME,
+        { command: "//research" },
+        {
+          sessionId: "sess-Z",
+          executionRunId: "run",
+          toolUseId: "use-1",
+          outboundAuthorization: { kind: "tool-call", sessionId: "sess-Z", toolUseId: "use-1" },
+        }
+      )
+    ).resolves.toBe("research-ok")
+  })
+
   it("offers nothing until opted in", async () => {
     expect(await toolFamily.surface(surfaceCtx(null))).toBeNull()
     expect(mockListSlashCommands).not.toHaveBeenCalled()
+  })
+
+  it("does not dispatch when the Host changes while the registry loads", async () => {
+    const dispatch = jest.fn(async () => ({ message: "wrong host" }))
+    __setSlashToolDepsForTesting(async () => {
+      await runRuntimeTargetTransition(async () => {})
+      return { dispatch }
+    })
+    const result = await toolFamily.run(
+      SLASH_COMMAND_TOOL_NAME,
+      { command: "/research topic" },
+      {
+        sessionId: "sess-Z",
+        executionRunId: "exact-run",
+        toolUseId: "use-1",
+        outboundAuthorization: { kind: "tool-call", sessionId: "sess-Z", toolUseId: "use-1" },
+      }
+    )
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(result).toMatch(/cancelled/)
+  })
+
+  it("passes cancellation to the same context carrying the host command attempt", async () => {
+    const controller = new AbortController()
+    __setSlashToolDepsForTesting(() => ({
+      dispatch: async (_line, context) => {
+        expect(hostCommandExecution(context)?.executionRunId).toBe("exact-run")
+        expect(context.signal?.aborted).toBe(false)
+        controller.abort()
+        expect(context.signal?.aborted).toBe(true)
+        return { message: "confirmed" }
+      },
+    }))
+    const result = await toolFamily.run(
+      SLASH_COMMAND_TOOL_NAME,
+      { command: "/research topic" },
+      {
+        sessionId: "sess-Z",
+        toolUseId: "use-1",
+        signal: controller.signal,
+        executionRunId: "exact-run",
+        outboundAuthorization: { kind: "tool-call", sessionId: "sess-Z", toolUseId: "use-1" },
+      }
+    )
+    expect(result).toBe("confirmed")
   })
 
   it("runs the command as a host command of the calling conversation, under the call's run", async () => {
@@ -133,6 +257,9 @@ describe("the slash-commands tool family", () => {
         call
       )
     ).toBe("ran")
-    expect(dispatch).toHaveBeenCalledWith("/status", { sessionId: "sess-Z" })
+    expect(dispatch).toHaveBeenCalledWith("/status", {
+      sessionId: "sess-Z",
+      signal: expect.any(AbortSignal),
+    })
   })
 })

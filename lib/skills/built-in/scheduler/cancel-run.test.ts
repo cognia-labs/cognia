@@ -10,9 +10,16 @@
 
 const scheduler = {
   getTask: jest.fn(),
+  getQueuedStartTarget: jest.fn(),
   cancelExecution: jest.fn(),
 }
 jest.mock("@/lib/scheduler/task-scheduler", () => ({ getTaskScheduler: () => scheduler }))
+const getExecution = jest.fn()
+jest.mock("@/lib/scheduler/scheduler-db", () => ({
+  schedulerDb: {
+    pinned: () => ({ getExecution }),
+  },
+}))
 
 const authorizeTaskWrite = jest.fn()
 const loadSchedulerPolicy = jest.fn(async () => ({ agentToolsEnabled: true }))
@@ -57,6 +64,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   authorizeTaskWrite.mockResolvedValue({ allowed: true })
   scheduler.getTask.mockResolvedValue(TASK)
+  getExecution.mockResolvedValue({ taskId: TASK.id, runRevision: "original" })
+  scheduler.getQueuedStartTarget.mockReturnValue(undefined)
 })
 
 it("stops a running execution and names the task it belonged to", async () => {
@@ -68,7 +77,83 @@ it("stops a running execution and names the task it belonged to", async () => {
     taskName: "Nightly backup",
     runId: "run-9",
   })
-  expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9")
+  expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9", "task-1", "original")
+})
+
+it("refuses a run owned by a different task", async () => {
+  getExecution.mockResolvedValue({ taskId: "other-task", runRevision: "other" })
+  await expect(run({ taskId: "task-1", runId: "other" })).resolves.toMatchObject({
+    status: "task-mismatch",
+    runId: "other",
+  })
+  expect(scheduler.cancelExecution).not.toHaveBeenCalled()
+})
+
+it.each(["running", "queued", "absent", "legacy"])(
+  "rejects an approval for a replaced %s run under the same task",
+  async (state) => {
+    const args = { taskId: TASK.id, runId: "run-9" } as never
+    if (state === "legacy") getExecution.mockResolvedValue({ taskId: TASK.id })
+    if (state === "queued" || state === "absent") getExecution.mockResolvedValue(null)
+    if (state === "queued")
+      scheduler.getQueuedStartTarget.mockReturnValue({ taskId: TASK.id, runRevision: "queued" })
+    const reviewed = await skill().preflight!(args, { ...ctx, humanConfirmed: true })
+    getExecution.mockResolvedValue({ taskId: TASK.id, runRevision: "replacement" })
+    scheduler.cancelExecution.mockResolvedValue({ cancelled: true })
+    const approved = {
+      ...ctx,
+      humanConfirmed: true,
+      confirmationTarget: reviewed?.confirmationTarget,
+    }
+    await expect(skill().execute(args, approved)).rejects.toThrow(/changed/i)
+    await expect(skill().preflight!(args, { ...approved, hitlBypass: true })).rejects.toThrow(
+      /changed/i
+    )
+    expect(scheduler.cancelExecution).not.toHaveBeenCalled()
+  }
+)
+
+it("passes the original run revision through the final policy wait", async () => {
+  authorizeTaskWrite.mockImplementationOnce(async () => {
+    getExecution.mockResolvedValue({ taskId: TASK.id, runRevision: "replacement" })
+    return { allowed: true }
+  })
+  scheduler.cancelExecution.mockResolvedValue({ cancelled: false, reason: "not-found" })
+  await expect(run({ taskId: TASK.id, runId: "run-9" })).resolves.toMatchObject({
+    status: "not-found",
+  })
+  expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9", TASK.id, "original")
+})
+
+it("uses the queued start while its row is still being persisted", async () => {
+  getExecution.mockResolvedValue(null)
+  scheduler.getQueuedStartTarget.mockReturnValue({ taskId: TASK.id, runRevision: "queued" })
+  scheduler.cancelExecution.mockResolvedValue({ cancelled: true })
+  await expect(run({ taskId: TASK.id, runId: "run-9" })).resolves.toMatchObject({
+    status: "cancelled",
+  })
+  expect(getExecution).toHaveBeenCalledWith("run-9", {
+    includePendingStarts: true,
+    receiptTaskId: TASK.id,
+  })
+  expect(scheduler.getQueuedStartTarget).toHaveBeenCalledWith("run-9")
+  expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9", TASK.id, "queued")
+})
+
+it("restricts unversioned receipts to an unversioned cancellation", async () => {
+  getExecution.mockResolvedValue({ taskId: TASK.id })
+  scheduler.cancelExecution.mockResolvedValue({ cancelled: true })
+  await run({ taskId: TASK.id, runId: "run-9" })
+  expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9", TASK.id, null)
+})
+
+it("does not cancel a replacement task's run after a pending policy lookup", async () => {
+  authorizeTaskWrite.mockImplementationOnce(async () => {
+    scheduler.getTask.mockResolvedValue({ ...TASK, createdAt: new Date(0) })
+    return { allowed: true }
+  })
+  await expect(run({ taskId: "task-1", runId: "run-9" })).rejects.toThrow(/changed/i)
+  expect(scheduler.cancelExecution).not.toHaveBeenCalled()
 })
 
 it("asks the policy about the task before touching the run", async () => {
@@ -109,7 +194,7 @@ describe("refusals are returned, not thrown", () => {
   })
 
   it("reports an unknown run id and points at inspect", async () => {
-    scheduler.cancelExecution.mockResolvedValue({ cancelled: false, reason: "not-found" })
+    getExecution.mockResolvedValue(null)
 
     const result = (await run({ taskId: "task-1", runId: "ghost" })) as {
       status: string
@@ -117,6 +202,7 @@ describe("refusals are returned, not thrown", () => {
     }
     expect(result.status).toBe("not-found")
     expect(result.message).toContain("scheduler_inspect_task")
+    expect(scheduler.cancelExecution).not.toHaveBeenCalled()
   })
 
   it("reports a request handed to another window as pending, not as done", async () => {

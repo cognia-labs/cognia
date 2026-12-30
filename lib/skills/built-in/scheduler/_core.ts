@@ -12,10 +12,32 @@
  * A second write path is how one of them ends up skipped.
  */
 
+import { nanoid } from "nanoid"
 import { z } from "zod"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { SCHEDULER_EVENT_TYPES, TASK_COMPLETED_EVENT } from "@/lib/scheduler/event-integration"
+import {
+  matchesTaskPrecondition,
+  taskActionTarget,
+  taskOccurrenceTarget,
+  type TaskActionTarget,
+} from "@/lib/scheduler/task-revision"
 
 import type { ScheduledTask, ScheduledTaskType, TaskTrigger } from "@/types/scheduler"
-import type { TaskWriteSource } from "@/lib/scheduler/write-authority"
+import {
+  manualRunException,
+  visibleNextRunAt,
+  type ManualRunException,
+} from "@/lib/scheduler/sources/app-task-mapper"
+import type { BuiltInSkillContext } from "../types"
+import { buildConfirmSurface } from "../_shared/confirm-surface"
+
+export function scheduleConfirmation(
+  operation: string,
+  input: Omit<Parameters<typeof buildConfirmSurface>[0], "surfaceId">
+) {
+  return buildConfirmSurface({ ...input, surfaceId: `sfc_schedule_${operation}_${nanoid()}` })
+}
 
 /**
  * Task types an agent may author.
@@ -59,6 +81,8 @@ export const taskTypeSchema = z
  * would then repeat every day, and an agent could not react to another task
  * finishing at all.
  */
+export const scheduleInstant = z.iso.datetime({ offset: true })
+
 export const triggerSchema = z
   .discriminatedUnion("type", [
     z.object({
@@ -87,10 +111,15 @@ export const triggerSchema = z
     z.object({
       type: z.literal("event"),
       eventType: z
+        .enum(SCHEDULER_EVENT_TYPES)
+        .describe(`Use ${TASK_COMPLETED_EVENT} for a completed scheduled task.`),
+      eventSource: z
         .string()
+        .trim()
         .min(1)
+        .optional()
         .describe(
-          "Scheduler event that fires this task, e.g. 'chat:completed' or '<taskType>:completed'."
+          `For ${TASK_COMPLETED_EVENT}, supply the source task ID to listen only to that task.`
         ),
     }),
   ])
@@ -116,14 +145,20 @@ export function toTaskTrigger(input: z.infer<typeof triggerSchema>): TaskTrigger
           `runAt needs a UTC offset (e.g. 2026-12-03T09:00:00+08:00) to be an ISO-8601 instant: ${input.runAt}`
         )
       }
-      const runAt = new Date(input.runAt)
-      if (Number.isNaN(runAt.getTime())) {
+      const instant = scheduleInstant.safeParse(
+        input.runAt.trim().replace(/([+-]\d{2})(\d{2})$/, "$1:$2")
+      )
+      if (!instant.success) {
         throw new Error(`runAt is not a valid ISO-8601 instant: ${input.runAt}`)
       }
-      return { type: "once", runAt }
+      return { type: "once", runAt: new Date(instant.data) }
     }
     case "event":
-      return { type: "event", eventType: input.eventType }
+      return {
+        type: "event",
+        eventType: input.eventType,
+        ...(input.eventSource ? { eventSource: input.eventSource } : {}),
+      }
   }
 }
 
@@ -146,12 +181,8 @@ export const payloadSchema = z
  * Reject a payload the executor would reject, before anyone is asked to
  * confirm it.
  *
- * The four conversational types go through the scheduler's own normalizer,
- * which `TaskScheduler.createTask` runs anyway, so this only moves the failure
- * earlier. The rest mirror the check at the top of each executor (named per
- * line) rather than inventing stricter rules the scheduler itself would not
- * enforce. So does the target: a payload that names a conversation in a
- * lightweight SSH workspace is refused here as every task write refuses it.
+ * Use the same required fields as file imports. A lightweight SSH workspace
+ * cannot run without a person present.
  */
 export async function assertAgentTaskPayload(
   taskType: AgentSchedulableTaskType,
@@ -160,48 +191,11 @@ export async function assertAgentTaskPayload(
   const { assertScheduleTargetRunsUnattended } =
     await import("@/lib/scheduler/ssh-workspace-schedule")
   await assertScheduleTargetRunsUnattended(payload)
-  const text = (key: string): boolean =>
-    typeof payload[key] === "string" && (payload[key] as string).trim().length > 0
-  const requireKey = (key: string, executor: string): void => {
-    if (!text(key)) {
-      throw new Error(`A ${taskType} task needs "${key}" in its payload (${executor}).`)
-    }
-  }
-  switch (taskType) {
-    case "chat":
-    case "agent":
-    case "skill":
-    case "external-agent": {
-      const { normalizeConversationalTaskPayload } =
-        await import("@/lib/scheduler/conversational-task-authoring")
-      normalizeConversationalTaskPayload(taskType, payload as never)
-      // The normalizer accepts an agent task without a character; the
-      // executor does not (`executeAgentTask` in executors/index.ts).
-      if (taskType === "agent") requireKey("characterId", "executors/index.ts")
-      return
-    }
-    case "goal":
-      return requireKey("objective", "goal-executor.ts")
-    case "plan":
-      return requireKey("planId", "plan-executor.ts")
-    case "agent-team":
-      return requireKey("teamId", "team-executor.ts")
-    case "workflow":
-      return requireKey("workflowId", "workflow-executor.ts")
-    case "im-push": {
-      requireKey("conversationKey", "im-push-executor.ts")
-      const segments = payload.segments
-      if (!text("text") && !(Array.isArray(segments) && segments.length > 0)) {
-        throw new Error('An im-push task needs a non-empty "text" or "segments" in its payload.')
-      }
-      return
-    }
-    case "background-command":
-      requireKey("command", "background-job-executor.ts")
-      return requireKey("cwd", "background-job-executor.ts")
-    case "backup":
-      return
-  }
+  const { normalizeConversationalTaskPayload } =
+    await import("@/lib/scheduler/conversational-task-authoring")
+  const { taskPayloadIssues } = await import("@/lib/scheduler/task-wire")
+  const fields = taskPayloadIssues(taskType, normalizeConversationalTaskPayload(taskType, payload))
+  if (fields.length) throw new Error(`Invalid ${taskType} task payload: ${fields.join(", ")}`)
 }
 
 /**
@@ -227,6 +221,8 @@ export interface AgentVisibleTask {
   trigger: TaskTrigger
   nextRunAt?: string
   lastRunAt?: string
+  endAt?: string
+  maxRuns?: number
   runCount: number
   successCount: number
   failureCount: number
@@ -238,7 +234,10 @@ export interface AgentVisibleTask {
   projectId?: string
 }
 
-export function toAgentVisibleTask(task: ScheduledTask): AgentVisibleTask {
+export function toAgentVisibleTask(
+  task: ScheduledTask,
+  timing: { nextRunAt: number | undefined } = { nextRunAt: visibleNextRunAt(task) }
+): AgentVisibleTask {
   return {
     id: task.id,
     name: task.name,
@@ -246,8 +245,12 @@ export function toAgentVisibleTask(task: ScheduledTask): AgentVisibleTask {
     type: task.type,
     status: task.status,
     trigger: task.trigger,
-    ...(task.nextRunAt ? { nextRunAt: task.nextRunAt.toISOString() } : {}),
+    ...(timing.nextRunAt !== undefined
+      ? { nextRunAt: new Date(timing.nextRunAt).toISOString() }
+      : {}),
     ...(task.lastRunAt ? { lastRunAt: task.lastRunAt.toISOString() } : {}),
+    ...(task.endAt ? { endAt: task.endAt.toISOString() } : {}),
+    ...(task.config?.maxRuns !== undefined ? { maxRuns: task.config.maxRuns } : {}),
     runCount: task.runCount,
     successCount: task.successCount,
     failureCount: task.failureCount,
@@ -276,20 +279,19 @@ export function toAgentVisibleTask(task: ScheduledTask): AgentVisibleTask {
  * `operation` scopes the quota to creation, so an agent at its limit can still
  * pause, amend, run or delete what it already owns.
  */
-export async function resolveTaskWrite(input: {
-  taskType: ScheduledTaskType
-  sessionId?: string
-  humanConfirmed?: boolean
+export async function resolveTaskWrite(
+  ctx: BuiltInSkillContext,
+  taskType: ScheduledTaskType,
   operation: "create" | "mutate"
-}): Promise<{ source: TaskWriteSource }> {
+): Promise<void> {
   const { authorizeTaskWrite, verdictNeedsConfirmation } =
     await import("@/lib/scheduler/write-authority")
   const verdict = await authorizeTaskWrite({
-    taskType: input.taskType,
+    taskType,
     source: "agent",
-    operation: input.operation,
-    humanConfirmed: input.humanConfirmed === true,
-    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    operation,
+    humanConfirmed: ctx.humanConfirmed === true,
+    sessionId: ctx.sessionId,
   })
   if (!verdict.allowed) throw new Error(verdict.message)
   if (verdictNeedsConfirmation(verdict)) {
@@ -297,31 +299,39 @@ export async function resolveTaskWrite(input: {
       `${verdict.message} This conversation did not ask you to confirm it, so it was not added. Confirm writes for this channel, or add it from the scheduler panel.`
     )
   }
-  return { source: "agent" }
 }
 
-/**
- * The read verbs' half of the "may agents manage the schedule" switch.
- *
- * `build-options.ts` withholds the whole family while the switch is off, and
- * `authorizeTaskWrite` refuses every agent write; this covers the reads for a
- * turn that was handed the tools before the user turned it off. Writes are
- * gated in `resolveTaskWrite`, so only `list` and `inspect` call this.
- */
-export async function assertAgentMayRead(): Promise<void> {
-  const { loadSchedulerPolicy } = await import("@/lib/scheduler/write-authority")
-  const policy = await loadSchedulerPolicy()
-  if (policy.agentToolsEnabled === false) {
-    throw new Error(
-      'Agents are not allowed to manage your schedule. Turn on "Allow agents to manage scheduled tasks" in the scheduler settings.'
-    )
+type Scheduler = ReturnType<typeof import("@/lib/scheduler/task-scheduler").getTaskScheduler>
+type TaskWriteArgs = { taskId: string; runId?: string; manualRun?: true }
+type ReviewedRun = { runId: string; taskId?: string; runRevision?: string }
+
+export function captureScheduleScope(ctx: BuiltInSkillContext) {
+  const scope = ctx.invocationScope ?? captureDatabaseScope()
+  const account = JSON.stringify(scope.databaseName) + ":"
+  if (ctx.confirmationTarget !== undefined && !ctx.confirmationTarget.startsWith(account))
+    throw new Error("The schedule account changed. Request a new confirmation.")
+  function assertActive() {
+    ctx.signal?.throwIfAborted()
+    if (!scope.isActive()) throw new Error("The schedule account changed. Request a new operation.")
   }
+  assertActive()
+  function confirmation(
+    ...identity: (string | number | TaskActionTarget | ReviewedRun | ManualRunException)[]
+  ) {
+    assertActive()
+    const confirmationTarget = account + JSON.stringify(identity)
+    if (ctx.confirmationTarget !== undefined && ctx.confirmationTarget !== confirmationTarget)
+      throw new Error("The schedule account or task changed. Request a new confirmation.")
+    return { confirmationTarget }
+  }
+  return { assertActive, confirmation }
 }
+
+export { assertAgentMayRead } from "@/lib/scheduler/write-authority"
 
 /** Load one task, or throw a message naming the id the agent passed. */
-export async function requireTask(taskId: string): Promise<ScheduledTask> {
-  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-  const task = await getTaskScheduler().getTask(taskId)
+export async function requireTask(scheduler: Scheduler, taskId: string): Promise<ScheduledTask> {
+  const task = await scheduler.getTask(taskId)
   if (!task) throw new Error(`No scheduled task with id ${taskId}. Use scheduler_list_tasks first.`)
   return task
 }
@@ -351,7 +361,7 @@ export function describeTrigger(trigger: z.infer<typeof triggerSchema>): string 
       return `once at ${Number.isNaN(at.getTime()) ? trigger.runAt : at.toLocaleString("en-US", ONCE_TIME_FORMAT)}`
     }
     case "event":
-      return `on event ${trigger.eventType}`
+      return `on event ${trigger.eventType}${trigger.eventSource ? ` from ${trigger.eventSource}` : ""}`
   }
 }
 
@@ -375,16 +385,65 @@ export function formatDuration(ms: number): string {
  * not manage your schedule" and "cannot run on this host" arrive as answers,
  * not as a dialog the user approves only to see the write fail.
  */
-export async function preflightExistingTaskWrite(
-  taskId: string,
-  ctx: { sessionId?: string; humanConfirmed?: boolean }
-): Promise<ScheduledTask> {
-  const task = await requireTask(taskId)
-  await resolveTaskWrite({
-    taskType: task.type,
-    sessionId: ctx.sessionId,
-    humanConfirmed: ctx.humanConfirmed,
-    operation: "mutate",
+export function preflightExistingTaskWrite(args: TaskWriteArgs, ctx: BuiltInSkillContext) {
+  return withExistingTaskWrite(args, ctx, ({ confirmation }) => confirmation)
+}
+
+export async function withExistingTaskWrite<T>(
+  { taskId, runId, manualRun }: TaskWriteArgs,
+  ctx: BuiltInSkillContext,
+  apply: (write: {
+    scheduler: Scheduler
+    task: ScheduledTask
+    expected: TaskActionTarget
+    run?: ReviewedRun
+    exception?: ManualRunException
+    confirmation: { confirmationTarget: string }
+    assertActive(): void
+    assertCurrent(current: ScheduledTask | null): void
+  }) => T | Promise<T>
+): Promise<T> {
+  const { assertActive, confirmation } = captureScheduleScope(ctx)
+  const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+  assertActive()
+  const scheduler = getTaskScheduler()
+  const task = await requireTask(scheduler, taskId)
+  const expected = manualRun ? taskOccurrenceTarget(task) : taskActionTarget(task)
+  let run: ReviewedRun | undefined
+  if (runId !== undefined) {
+    const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+    assertActive()
+    const execution = await schedulerDb.pinned().getExecution(runId, {
+      includePendingStarts: true,
+      receiptTaskId: task.id,
+    })
+    assertActive()
+    const start = execution ?? scheduler.getQueuedStartTarget(runId)
+    run = { runId, taskId: start?.taskId, runRevision: start?.runRevision }
+  }
+  assertActive()
+  await resolveTaskWrite(ctx, task.type, "mutate")
+  const exception = manualRun ? manualRunException(task, Date.now()) : undefined
+  const reason = run ?? exception
+  const reviewed = reason
+    ? confirmation(task.id, expected, reason)
+    : confirmation(task.id, expected)
+  if (exception && !ctx.humanConfirmed && !ctx.hitlBypass)
+    throw new Error("A manual run outside the schedule requires confirmation for this request.")
+  const result = await apply({
+    scheduler,
+    task,
+    expected,
+    run,
+    exception,
+    confirmation: reviewed,
+    assertActive,
+    assertCurrent(current) {
+      assertActive()
+      if (!current || !matchesTaskPrecondition(current, expected))
+        throw new Error("The scheduled task changed. Request a new confirmation.")
+    },
   })
-  return task
+  assertActive()
+  return result
 }

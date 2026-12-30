@@ -10,14 +10,26 @@
 // preserves lazy `onCommand:<id>` plugin activation) and pushes any returned
 // message into the chat.
 
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
 import type { SlashCommand, SlashContext } from "./builtin"
+import { projectPluginSlashTokens } from "./manifest"
 import {
   dispatchSlashCommand,
-  listSlashCommands,
+  listRoutablePluginCommands,
   withDirectSlashInvocation,
+  type LazySlashCommand,
   type SlashCommandContext,
   type SlashCommandDefinition,
 } from "./registry"
+
+export { slashCommandToken } from "./manifest"
+
+export type PluginSlashCommand = SlashCommand & { commandId: string }
+export type PluginCommandDescriptor = Omit<SlashCommandDefinition, "handler"> &
+  Pick<LazySlashCommand, "i18n">
+
+/** No registry handler ran. The composer must retain this action for retry. */
+export type PluginSlashContext = SlashContext & { onUnavailable?: () => void }
 
 /**
  * The character bound to a session, or `undefined`.
@@ -41,25 +53,36 @@ async function resolveCharacterId(sessionId: string | null): Promise<string | un
 }
 
 /** Build the composer-side action handler for one plugin command def. */
-function makePluginHandler(def: SlashCommandDefinition): (ctx: SlashContext) => Promise<void> {
-  return async (ctx: SlashContext) => {
-    const line = `/${def.id}${ctx.args ? ` ${ctx.args}` : ""}`
-    const characterId = await resolveCharacterId(ctx.activeSessionId)
-    const context: SlashCommandContext = {
-      sessionId: ctx.activeSessionId ?? undefined,
-      ...(characterId ? { characterId } : {}),
-      ...(ctx?.signal ? { signal: ctx.signal } : {}),
-      ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
+function makePluginHandler(
+  def: Pick<SlashCommandDefinition, "id" | "pluginId">
+): (ctx: PluginSlashContext) => Promise<void> {
+  return async (ctx) => {
+    const owner = capturePluginRuntimeOwner()
+    try {
+      const signal = ctx.signal ? AbortSignal.any([owner.signal, ctx.signal]) : owner.signal
+      if (signal.aborted) return
+      const line = `/${def.id}${ctx.args ? ` ${ctx.args}` : ""}`
+      const characterId = await resolveCharacterId(ctx.activeSessionId)
+      if (signal.aborted) return
+      const context: SlashCommandContext = {
+        sessionId: ctx.activeSessionId ?? undefined,
+        ...(characterId ? { characterId } : {}),
+        signal,
+        ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
+      }
+      // The person picked this command in the composer: their own act.
+      const res = await withDirectSlashInvocation(context, def.id, () =>
+        dispatchSlashCommand(line, context, undefined, { expectedPluginId: def.pluginId })
+      )
+      if (signal.aborted) return
+      if (res === null) return ctx.onUnavailable?.()
+      const draft = res.payload?.composerText
+      if (def.id === "cognia-ocr.ocr" && typeof draft === "string" && ctx.insertIntoDraft?.(draft))
+        return
+      if (res.message) ctx.pushSystemMessage(res.message)
+    } finally {
+      owner.dispose()
     }
-    // The person picked this command in the composer: their own act.
-    const res = await withDirectSlashInvocation(context, def.id, () =>
-      dispatchSlashCommand(line, context)
-    )
-    if (ctx.signal?.aborted) return
-    const draft = res?.payload?.composerText
-    if (def.id === "cognia-ocr.ocr" && typeof draft === "string" && ctx.insertIntoDraft?.(draft))
-      return
-    if (res?.message) ctx.pushSystemMessage(res.message)
   }
 }
 
@@ -69,58 +92,43 @@ function makePluginHandler(def: SlashCommandDefinition): (ctx: SlashContext) => 
  * registry (`seedBuiltinSlashCommands`) and are already present in the
  * composer via `BUILTIN_SLASH_COMMANDS`, so including them would duplicate
  * every builtin.
- */
-/**
- * The token a user actually types for a plugin command.
  *
- * This used to be `def.id` verbatim, which made every declared `name` inert:
- * a plugin registering `{ id: "screenshot.capture", name: "/screenshot" }` was
- * only reachable as `/screenshot.capture`, and a manifest-declared command
- * (which the manager namespaces to `<pluginId>.<commandId>`) would have been
- * reachable only as `/cognia-screenshot.screenshot`. `makePluginHandler`
- * dispatches by `def.id` internally, so the projected name is free to be the
- * friendly one — the id still does the resolving.
- */
-export function slashCommandToken(def: Pick<SlashCommandDefinition, "id" | "name">): string {
-  const declared = def.name?.trim().replace(/^\/+/, "") ?? ""
-  // A name with whitespace isn't typeable as a single `/token`, so fall back.
-  return declared.length > 0 && !/\s/.test(declared) ? declared : def.id
-}
-
-/**
  * `describe` lets a caller that knows the UI language resolve a command's
  * `descriptionKey` from the owning plugin's bundle (the composer's hook does).
  * Without it, or when it returns nothing, the declared `description` shows.
  */
 export function pluginSlashCommandsToSlashCommands(
-  defs: readonly SlashCommandDefinition[],
-  describe?: (def: SlashCommandDefinition) => string | undefined
-): SlashCommand[] {
-  // First-wins on a colliding token, mirroring the registry's own conflict
-  // policy. The loser keeps its (unique) id as the token so it stays reachable
-  // rather than silently vanishing from the picker's name-keyed map.
-  const taken = new Set<string>()
-  return defs
-    .filter((def) => def.source === "plugin")
-    .map((def) => {
-      const preferred = slashCommandToken(def)
-      const name = taken.has(preferred) ? def.id : preferred
-      taken.add(name)
-      return { def, name }
-    })
-    .map(({ def, name }) => ({
-      name,
-      description: describe?.(def) || def.description || "",
-      scope: "plugin" as const,
-      category: def.category ?? "plugins",
-      argumentHint: def.shortcut ?? undefined,
-      handler: makePluginHandler(def),
-    }))
+  defs: readonly (SlashCommandDefinition | LazySlashCommand)[],
+  describe?: (def: PluginCommandDescriptor) => string | undefined
+): PluginSlashCommand[] {
+  return projectPluginSlashTokens(defs).map(({ def, name }) => ({
+    name,
+    commandId: def.id,
+    description: describe?.(def) || def.description || "",
+    scope: "plugin" as const,
+    category: def.category ?? "plugins",
+    argumentHint: def.shortcut ?? undefined,
+    handler: makePluginHandler(def),
+  }))
+}
+
+/** Both a picker token and its canonical id name the same action. */
+export function indexPluginSlashCommands(
+  commands: readonly PluginSlashCommand[],
+  isAside: boolean
+): Map<string, SlashCommand> {
+  const index = new Map<string, SlashCommand>()
+  for (const command of commands) {
+    if (isAside && ["btw", "side"].includes(command.name)) continue
+    index.set(command.name, command)
+    index.set(command.commandId, command)
+  }
+  return index
 }
 
 /** Convenience snapshot for non-reactive callers (tests, submit-time map). */
 export function getPluginSlashCommands(
-  describe?: (def: SlashCommandDefinition) => string | undefined
-): SlashCommand[] {
-  return pluginSlashCommandsToSlashCommands(listSlashCommands(), describe)
+  describe?: (def: PluginCommandDescriptor) => string | undefined
+): PluginSlashCommand[] {
+  return pluginSlashCommandsToSlashCommands(listRoutablePluginCommands(), describe)
 }

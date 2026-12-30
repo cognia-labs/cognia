@@ -20,7 +20,10 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({ getTaskScheduler: () => sch
 const authorizeTaskWrite = jest.fn()
 const loadSchedulerPolicy = jest.fn(async () => ({ agentToolsEnabled: true }))
 jest.mock("@/lib/scheduler/write-authority", () => ({
-  loadSchedulerPolicy: () => loadSchedulerPolicy(),
+  assertAgentMayRead: () =>
+    jest.requireActual("@/lib/scheduler/write-authority").assertAgentMayRead({
+      loadPolicy: loadSchedulerPolicy,
+    }),
   authorizeTaskWrite: (...args: unknown[]) => authorizeTaskWrite(...(args as [])),
   verdictNeedsConfirmation: (v: { allowed?: boolean; requiresConfirmation?: boolean }) =>
     Boolean(v?.allowed && v?.requiresConfirmation),
@@ -69,14 +72,66 @@ beforeEach(() => {
 })
 
 describe("schedule.list", () => {
-  it("orders by soonest next run, putting unscheduled ones last", async () => {
+  it("withholds a result cancelled while tasks were loading", async () => {
+    const controller = new AbortController()
+    scheduler.getAllTasks.mockImplementationOnce(async () => {
+      controller.abort(new Error("cancelled"))
+      return [task()]
+    })
+    await expect(
+      skill("schedule.list").execute({ limit: 25 } as never, { ...ctx, signal: controller.signal })
+    ).rejects.toThrow("cancelled")
+  })
+
+  it("T066 ranks visible runs before paused or exhausted cursors before applying the limit", async () => {
+    const nextRunAt = new Date("2030-04-20T08:00:00Z")
     scheduler.getAllTasks.mockResolvedValue([
-      task({ id: "later", nextRunAt: new Date("2026-09-05T00:00:00Z") }),
-      task({ id: "never" }),
-      task({ id: "sooner", nextRunAt: new Date("2026-09-02T00:00:00Z") }),
+      task({ id: "paused", status: "paused", nextRunAt }),
+      task({ id: "spent", config: { maxRuns: 3 }, nextRunAt }),
+      task({ id: "ended", endAt: nextRunAt, nextRunAt }),
+      task({ id: "active", nextRunAt: new Date("2030-04-20T09:00:00Z") }),
     ])
-    const result = (await run("schedule.list", { limit: 25 })) as { tasks: Array<{ id: string }> }
-    expect(result.tasks.map((t) => t.id)).toEqual(["sooner", "later", "never"])
+    expect(await run("schedule.list", { limit: 1 })).toMatchObject({
+      total: 4,
+      tasks: [{ id: "active", nextRunAt: "2030-04-20T09:00:00.000Z" }],
+    })
+  })
+
+  it("T066 keeps a distant one-off ahead of stale and excluded cursors", async () => {
+    const runAt = new Date(Date.now() + 800 * 86_400_000)
+    const blocked = new Date(Date.now() + 86_400_000)
+    scheduler.getAllTasks.mockResolvedValue([
+      task({ id: "old", nextRunAt: new Date(1) }),
+      task({
+        id: "excluded",
+        nextRunAt: blocked,
+        trigger: {
+          type: "interval",
+          intervalMs: 60_000,
+          timezone: "UTC",
+          excludedDates: [blocked.toISOString().slice(0, 10)],
+        },
+      }),
+      task({ id: "far", nextRunAt: runAt, trigger: { type: "once", runAt } }),
+    ])
+    expect(await run("schedule.list", { limit: 1 })).toMatchObject({
+      tasks: [{ id: "far", nextRunAt: runAt.toISOString() }],
+    })
+  })
+
+  it("orders by soonest next run, putting unscheduled ones last", async () => {
+    const clock = jest.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-01T00:00:00Z"))
+    try {
+      scheduler.getAllTasks.mockResolvedValue([
+        task({ id: "later", nextRunAt: new Date("2026-09-05T00:00:00Z") }),
+        task({ id: "never" }),
+        task({ id: "sooner", nextRunAt: new Date("2026-09-02T00:00:00Z") }),
+      ])
+      const result = (await run("schedule.list", { limit: 25 })) as { tasks: Array<{ id: string }> }
+      expect(result.tasks.map((t) => t.id)).toEqual(["sooner", "later", "never"])
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it("filters by status, type and search together", async () => {

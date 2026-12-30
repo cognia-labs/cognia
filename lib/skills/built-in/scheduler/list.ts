@@ -11,8 +11,14 @@ import { z } from "zod"
 
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
+import { visibleNextRunAt } from "@/lib/scheduler/sources/app-task-mapper"
 import type { BuiltInSkill } from "../types"
-import { AGENT_SCHEDULABLE_TASK_TYPES, assertAgentMayRead, toAgentVisibleTask } from "./_core"
+import {
+  AGENT_SCHEDULABLE_TASK_TYPES,
+  assertAgentMayRead,
+  captureScheduleScope,
+  toAgentVisibleTask,
+} from "./_core"
 
 const schema = z.object({
   status: z
@@ -41,10 +47,13 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: SCHEDULE_TOOL.list,
   inputSchema: schema,
-  execute: async (args) => {
+  execute: async (args, ctx) => {
+    const scope = captureScheduleScope(ctx)
     await assertAgentMayRead()
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    scope.assertActive()
     const all = await getTaskScheduler().getAllTasks()
+    scope.assertActive()
     const needle = args.search?.trim().toLowerCase()
     const matched = all.filter((task) => {
       if (args.status && task.status !== args.status) return false
@@ -57,15 +66,14 @@ const skill: BuiltInSkill<typeof schema> = {
     })
     // Soonest first, then the ones with no next run. A schedule is read to
     // answer "what happens next", so that is the useful order.
-    const ordered = [...matched].sort((a, b) => {
-      const left = a.nextRunAt?.getTime() ?? Number.POSITIVE_INFINITY
-      const right = b.nextRunAt?.getTime() ?? Number.POSITIVE_INFINITY
-      return left - right
-    })
+    const now = Date.now()
+    const ordered = matched
+      .map((task) => ({ task, nextRunAt: visibleNextRunAt(task, now) }))
+      .sort((a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity))
     return {
       total: matched.length,
       returned: Math.min(matched.length, args.limit),
-      tasks: ordered.slice(0, args.limit).map(toAgentVisibleTask),
+      tasks: ordered.slice(0, args.limit).map((row) => toAgentVisibleTask(row.task, row)),
     }
   },
 }

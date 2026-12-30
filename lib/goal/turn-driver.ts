@@ -45,7 +45,7 @@ import type {
 } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
 import type { ExitReason, Goal, GoalStatus } from "@cognia/plugin-contract/types/goal"
 import { isTerminalGoalStatus, statusForExit } from "@cognia/plugin-contract/types/goal"
-import { appendGoalEvent, getGoal, updateGoal } from "@/lib/db/goals"
+import { appendGoalEvent, getGoal, transitionOpenGoal, updateGoal } from "@/lib/db/goals"
 import { evaluateExitConditions } from "./exit-conditions"
 import { evaluateGoal } from "./judge"
 import { markSubgoalsComplete } from "./subgoals"
@@ -458,40 +458,25 @@ async function commitExit(
   // `awaitingAcceptance` instead of going terminal; `resolveGoalAcceptance`
   // (lib/goal/acceptance.ts) later commits completed or resumes active. Only
   // the completed exit is gated — stops/limits/timeouts land directly.
-  if (decision.resultingStatus === "completed" && fresh.config.requireAcceptance === true) {
-    await updateGoal(goalId, { status: "paused", awaitingAcceptance: true })
-    await appendGoalEvent({
-      goalId,
-      kind: "acceptance_requested",
-      payload: { kind: "acceptance_requested", turnNumber: fresh.turnsUsed },
-    })
-    return {
-      kind: "exit",
-      exit: decision.exit,
-      resultingStatus: "paused",
-      reason: `${decision.reason} (awaiting acceptance)`,
+  const { changed, goal } = await transitionOpenGoal(goalId, (current) => {
+    if (current.generationId !== capturedGenerationId || current.status !== "active") return
+    if (decision.resultingStatus === "completed" && current.config.requireAcceptance === true) {
+      return {
+        patch: { status: "paused", awaitingAcceptance: true },
+        event: { kind: "acceptance_requested", turnNumber: current.turnsUsed },
+      }
     }
-  }
-  await updateGoal(goalId, { status: decision.resultingStatus })
-  await appendGoalEvent({
-    goalId,
-    kind: "exit_triggered",
-    payload: {
-      kind: "exit_triggered",
-      exit: decision.exit,
-      reason: decision.reason,
-    },
+    return {
+      patch: { status: decision.resultingStatus },
+      event: { kind: "exit_triggered", exit: decision.exit, reason: decision.reason },
+    }
   })
-  // Completion linkage (ADR-0019): notify + fire goal-completed
-  // workflows on a terminal exit. judge_failed_too_many lands as `paused`
-  // (non-terminal) and is deliberately skipped. Best-effort, never throws.
-  if (isTerminalGoalStatus(decision.resultingStatus)) {
-    void onGoalTerminal({ ...fresh, status: decision.resultingStatus })
-  }
+  if (!changed || !goal) return { kind: "stale", reason: "goal changed before exit commit" }
+  if (isTerminalGoalStatus(goal.status)) void onGoalTerminal(goal)
   return {
     kind: "exit",
     exit: decision.exit,
-    resultingStatus: decision.resultingStatus,
-    reason: decision.reason,
+    resultingStatus: goal.status,
+    reason: goal.awaitingAcceptance ? `${decision.reason} (awaiting acceptance)` : decision.reason,
   }
 }

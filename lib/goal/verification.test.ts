@@ -239,6 +239,35 @@ describe("a Stop wins over a verifier still running", () => {
     expect(await getGoal("goal-1")).toMatchObject({ status: "completed" })
   })
 
+  it("keeps a verified goal eligible for recovery if its final event fails", async () => {
+    await seedGoal()
+    await getDb().chatGoals.update("goal-1", {
+      verification: { ...running("generation-1"), status: "passed", summary: "Passed" },
+    })
+    const events = getDb().chatGoalEvents
+    const fail = () => {
+      throw new Error("audit unavailable")
+    }
+    events.hook("creating", fail)
+    try {
+      await expect(reconcilePendingGoalVerifications()).rejects.toThrow("audit unavailable")
+      expect((await getGoal("goal-1"))?.status).toBe("active")
+      expect(mockOnGoalTerminal).not.toHaveBeenCalled()
+    } finally {
+      events.hook("creating").unsubscribe(fail)
+    }
+  })
+
+  it("delivers one completion when two boot scans overlap", async () => {
+    await seedGoal()
+    await getDb().chatGoals.update("goal-1", {
+      verification: { ...running("generation-1"), status: "passed", summary: "Passed" },
+    })
+    await Promise.all([reconcilePendingGoalVerifications(), reconcilePendingGoalVerifications()])
+    expect(mockOnGoalTerminal).toHaveBeenCalledTimes(1)
+    expect(mockOnGoalTerminal).toHaveBeenCalledWith(await getGoal("goal-1"))
+  })
+
   it("the boot scan completes an active goal whose verification passed before the crash", async () => {
     await seedGoal()
     await getDb().chatGoals.update("goal-1", {

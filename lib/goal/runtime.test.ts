@@ -143,6 +143,39 @@ describe("GoalRuntime.createGoal", () => {
     expect(firstEvents.some((e) => e.kind === "user_stopped")).toBe(true)
   })
 
+  it.each([false, true])("completes only the replaced goal (paused: %s)", async (startPaused) => {
+    const rt = getGoalRuntime()
+    const previous = await rt.createGoal({ sessionId: "a", rawObjective: "first", startPaused })
+    const other = await rt.createGoal({ sessionId: "b", rawObjective: "independent" })
+    const next = await rt.createGoal({ sessionId: "a", rawObjective: "next" })
+    expect(onGoalTerminalMock).toHaveBeenCalledTimes(1)
+    expect(onGoalTerminalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: previous.id, status: "stopped", endedAt: expect.any(Number) })
+    )
+    expect((await rt.getActiveGoalForSession("b"))?.id).toBe(other.id)
+    expect((await rt.getActiveGoalForSession("a"))?.id).toBe(next.id)
+  })
+
+  it("keeps one open goal and one event per committed replacement under concurrency", async () => {
+    const rt = getGoalRuntime()
+    const before = await rt.createGoal({ sessionId: "a", rawObjective: "first" })
+    const created = await Promise.all(
+      ["second", "third"].map((rawObjective) => rt.createGoal({ sessionId: "a", rawObjective }))
+    )
+    const active = await rt.getActiveGoalForSession("a")
+    expect(created.map((row) => row.id)).toContain(active?.id)
+    const stopped = [before, ...created].filter((row) => row.id !== active?.id)
+    for (const row of stopped) {
+      expect((await listGoalEvents(row.id)).filter((e) => e.kind === "user_stopped")).toHaveLength(
+        1
+      )
+      expect(onGoalTerminalMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: row.id, status: "stopped" })
+      )
+    }
+    expect(onGoalTerminalMock).toHaveBeenCalledTimes(2)
+  })
+
   it("creates a paused goal when startPaused is true", async () => {
     const rt = getGoalRuntime()
     const goal = await rt.createGoal({
@@ -472,6 +505,29 @@ describe("GoalRuntime — pause/resume/stop transitions", () => {
       expect.objectContaining({ id: g.id, status: "stopped" })
     )
   })
+
+  it.each(["stop", "preempt", "timeout"])(
+    "publishes only the winning concurrent stop versus %s",
+    async (action) => {
+      const rt = getGoalRuntime()
+      const g = await rt.createGoal({ sessionId: "test", rawObjective: "first" })
+      const [stopped] = await Promise.all([
+        rt.stopGoal(g.id),
+        action === "timeout"
+          ? rt.expireGoal(g.id, g.generationId, Number.MAX_SAFE_INTEGER)
+          : action === "preempt"
+            ? rt.preemptGoal(g.id)
+            : rt.stopGoal(g.id),
+      ])
+      expect(onGoalTerminalMock).toHaveBeenCalledTimes(1)
+      expect(onGoalTerminalMock).toHaveBeenCalledWith(stopped)
+      expect(
+        (await listGoalEvents(g.id)).filter(
+          (e) => e.kind === "user_stopped" || e.kind === "exit_triggered"
+        )
+      ).toHaveLength(1)
+    }
+  )
 
   it("stopGoal is a no-op for terminal goals", async () => {
     const rt = getGoalRuntime()

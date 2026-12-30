@@ -15,16 +15,14 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
 import {
+  scheduleConfirmation,
   AGENT_SCHEDULABLE_TASK_TYPES,
   assertAgentTaskPayload,
   assertAgentTaskTrigger,
   describeTrigger,
   payloadSchema,
-  preflightExistingTaskWrite,
-  requireTask,
-  resolveTaskWrite,
+  withExistingTaskWrite,
   toAgentVisibleTask,
   toTaskTrigger,
   triggerSchema,
@@ -57,40 +55,34 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: SCHEDULE_TOOL.update,
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    const existing = await preflightExistingTaskWrite(args.taskId, ctx)
-    if (args.trigger) await assertAgentTaskTrigger(args.trigger)
-    // A replacement payload is checked against the task's EXISTING type (this
-    // skill cannot change it). A type an agent cannot author (a user's script
-    // task, a subsystem's own) is left to its executor.
-    const type = AGENT_SCHEDULABLE_TASK_TYPES.find((candidate) => candidate === existing.type)
-    if (args.payload && type) await assertAgentTaskPayload(type, args.payload)
-  },
-  execute: async (args, ctx) => {
-    const existing = await requireTask(args.taskId)
-    // Gated on the EXISTING type: this skill cannot change a task's type, so
-    // that is the type whose host support and policy standing matter.
-    await resolveTaskWrite({
-      taskType: existing.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "mutate",
-    })
-
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    const updated = await getTaskScheduler().updateTask(args.taskId, {
-      ...(args.name !== undefined ? { name: args.name } : {}),
-      ...(args.description !== undefined ? { description: args.description } : {}),
-      ...(args.trigger ? { trigger: toTaskTrigger(args.trigger) } : {}),
-      ...(args.payload ? { payload: args.payload } : {}),
-      ...(args.tags ? { tags: args.tags } : {}),
-    })
-    if (!updated) throw new Error(`The scheduler refused the update to ${args.taskId}.`)
-    return { status: "updated", task: toAgentVisibleTask(updated) }
-  },
+  preflight: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ task, confirmation }) => {
+      if (args.trigger) await assertAgentTaskTrigger(args.trigger)
+      // A replacement payload is checked against the task's EXISTING type (this
+      // skill cannot change it). A type an agent cannot author (a user's script
+      // task, a subsystem's own) is left to its executor.
+      const type = AGENT_SCHEDULABLE_TASK_TYPES.find((candidate) => candidate === task.type)
+      if (args.payload && type) await assertAgentTaskPayload(type, args.payload)
+      return confirmation
+    }),
+  execute: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ scheduler, expected }) => {
+      const updated = await scheduler.updateTask(
+        args.taskId,
+        {
+          ...(args.name !== undefined ? { name: args.name } : {}),
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(args.trigger ? { trigger: toTaskTrigger(args.trigger) } : {}),
+          ...(args.payload ? { payload: args.payload } : {}),
+          ...(args.tags ? { tags: args.tags } : {}),
+        },
+        { ...expected, replace: true }
+      )
+      if (!updated) throw new Error(`The scheduler refused the update to ${args.taskId}.`)
+      return { status: "updated", task: toAgentVisibleTask(updated) }
+    }),
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_update_${Date.now().toString(36)}`,
+    scheduleConfirmation("update", {
       title: "Change a scheduled task",
       summary: `Amend the scheduled task ${args.taskId}.`,
       details: [

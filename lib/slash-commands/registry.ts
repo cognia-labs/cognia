@@ -19,15 +19,20 @@
 // (`source: "builtin"`) with a stub handler that nudges the caller back to
 // the composer. See `seedBuiltinSlashCommands()` below.
 
+import { capturePluginRuntimeOwner } from "@/lib/plugin/security/account-runtime-gate"
+import { ensurePluginRuntimeReady } from "@/lib/plugin/core/bootstrap"
+import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import type { SelectionSlashDispatch } from "@cognia/plugin-contract/lib/plugin/core/plugin-host-dispatch"
 import {
   hostCommandExecution,
   withPluginExecutionContext,
   pluginDispatchContext,
 } from "@/lib/plugin/core/invocation-identity"
+import { measureRange } from "@/lib/perf/perf-marker"
 import { reportRegistryConflict } from "@/lib/plugin/contracts/conflict-reporter"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
+import { slashCommandToken, type ManifestSlashCommand } from "./manifest"
 import type {
   RegisterSlashCommandResult,
   SlashCommandContext,
@@ -43,6 +48,11 @@ export type {
 } from "@cognia/plugin-contract/lib/slash-commands/registry"
 
 const registry = new Map<string, SlashCommandDefinition>()
+export type LazySlashCommand = ManifestSlashCommand &
+  Pick<PluginManifest, "i18n"> & {
+    activationId: string
+  }
+let lazyCommands: (() => LazySlashCommand[]) | undefined
 
 // --- Change notification ------------------------------------------------
 // The registry is a bare Map with no built-in reactivity. The chat composer's
@@ -57,6 +67,52 @@ const listeners = new Set<() => void>()
 function notifySlashCommandsChanged(): void {
   version += 1
   for (const cb of listeners) cb()
+}
+
+export function bindLazySlashCommands(read: () => LazySlashCommand[]) {
+  let declarations: LazySlashCommand[] | undefined
+  const current = () => (declarations ??= read())
+  lazyCommands = current
+  notifySlashCommandsChanged()
+  return {
+    changed() {
+      declarations = undefined
+      notifySlashCommandsChanged()
+    },
+    dispose() {
+      if (lazyCommands !== current) return
+      lazyCommands = undefined
+      notifySlashCommandsChanged()
+    },
+  }
+}
+
+export function listRoutablePluginCommands(): (SlashCommandDefinition | LazySlashCommand)[] {
+  const declared = new Map<string, LazySlashCommand>()
+  for (const command of lazyCommands?.() ?? []) {
+    if (!declared.has(command.id)) declared.set(command.id, command)
+  }
+  const live = listSlashCommands().filter(
+    (command) => command.source === "plugin" && !declared.has(command.id)
+  )
+  const ordered = Array.from(declared.values(), (command) => {
+    const active = registry.get(command.id)
+    if (!active) return command
+    if (active.pluginId !== command.pluginId || !command.i18n) return active
+    return { ...active, i18n: command.i18n }
+  })
+  return [...live, ...ordered.filter((command) => command.source === "plugin")]
+}
+
+function resolveSlashCommand(id: string): SlashCommandDefinition | LazySlashCommand | undefined {
+  const exact = registry.get(id)
+  if (exact) return exact
+  const available = listRoutablePluginCommands()
+  return (
+    available.find((entry) => entry.id === id) ??
+    available.find((entry) => slashCommandToken(entry) === id) ??
+    available.find((entry) => entry.pluginId && entry.id === `${entry.pluginId}.${id}`)
+  )
 }
 
 /** Subscribe to registry mutations; returns an unsubscribe fn. */
@@ -147,6 +203,14 @@ export function listCommandsByPlugin(pluginId: string): SlashCommandDefinition[]
 // handler (`plugin-commands.ts`) records it, around its own dispatch call.
 const directInvocations = new WeakMap<object, string>()
 
+// Adding the cancellation signal must not start a new recursion chain when
+// a registered command forwards its invocation through ctx.commands.
+const recursionKeys = new WeakMap<SlashCommandContext, object | undefined>()
+
+export function slashCommandRecursionKey(ctx?: SlashCommandContext): object | undefined {
+  return ctx && recursionKeys.has(ctx) ? recursionKeys.get(ctx) : ctx
+}
+
 /**
  * Host UI only: run `task` with `ctx` recorded as the local person's own
  * direct invocation of `commandId`. The record is bound to that one command
@@ -202,56 +266,108 @@ export function slashCommandCredentialContext(
 export async function dispatchSlashCommand(
   line: string,
   ctx?: SlashCommandContext,
-  selection?: SelectionSlashDispatch
+  selection?: SelectionSlashDispatch,
+  {
+    expectedPluginId,
+    initiatorPluginId,
+  }: { expectedPluginId?: string; initiatorPluginId?: string } = {}
 ): Promise<SlashCommandResult | null> {
+  const startedAt = globalThis.performance?.now()
   const trimmed = line.trim()
   if (!trimmed.startsWith("/")) return null
   const space = trimmed.indexOf(" ")
   const id = (space === -1 ? trimmed.slice(1) : trimmed.slice(1, space)).trim()
   const args = space === -1 ? "" : trimmed.slice(space + 1)
-  let def = registry.get(id)
-  const assertDispatch = selection?.verify ? await selection.verify() : undefined
-  if (selection) {
-    assertDispatch?.()
-    def = registry.get(id)
-    if (def?.pluginId !== selection.pluginId) {
-      throw new Error("Selection slash command must belong to the action owner")
-    }
+  let def = selection ? registry.get(id) : resolveSlashCommand(id)
+  if (ctx?.signal?.aborted) return null
+  if (
+    def &&
+    "handler" in def &&
+    !selection &&
+    !expectedPluginId &&
+    !def.pluginId &&
+    def.source !== "plugin"
+  ) {
+    return def.handler(args, ctx)
   }
-  if (!def) {
-    // Lazy activation: a plugin gated on `onCommand:<id>` is not enabled until
-    // its command is first invoked. Fire the activation event, then re-resolve.
-    // Dynamic import avoids a static cycle (manager → this registry); the
-    // try/catch tolerates an uninitialized manager (SSR / tests / web profile).
-    try {
-      const { ensureBootCapability, getBootProfile } = await import("@/lib/boot/capabilities")
-      if (getBootProfile() === "main") await ensureBootCapability("plugin-runtime")
-      const { getPluginManager } = await import("@/lib/plugin/core/manager")
-      await getPluginManager().handleActivationEvent(
-        `onCommand:${id}`,
-        hostCommandExecution(ctx) ? { hostCommandContext: ctx } : undefined
-      )
+  const runtime = capturePluginRuntimeOwner()
+  const stale = () => runtime.signal.aborted || ctx?.signal?.aborted
+  try {
+    if (stale()) return null
+    const assertDispatch = selection?.verify ? await selection.verify() : undefined
+    if (selection) {
+      if (stale()) return null
+      assertDispatch?.()
       def = registry.get(id)
-    } catch {
-      // Plugin manager not available — fall through to "not registered".
+      if (def?.pluginId !== selection.pluginId) {
+        throw new Error("Selection slash command must belong to the action owner")
+      }
     }
-    if (!def) return null
+    if (!def || !("handler" in def)) {
+      // Lazy activation: a plugin gated on `onCommand:<id>` is not enabled until
+      // its command is first invoked. Fire the activation event, then re-resolve.
+      // Dynamic import avoids a static cycle (manager → this registry); the
+      // try/catch tolerates an uninitialized manager (SSR / tests / web profile).
+      try {
+        // Plugin activation may call this API before the same runtime finishes starting.
+        if (!initiatorPluginId) await ensurePluginRuntimeReady({ requestBeforeUnlock: true })
+        if (stale()) return null
+        def ??= resolveSlashCommand(id)
+        if (!def || !("handler" in def)) {
+          const { getPluginManager } = await import("@/lib/plugin/core/manager")
+          const owner = def?.pluginId ?? expectedPluginId
+          if (stale() || (expectedPluginId && owner !== expectedPluginId)) return null
+          await getPluginManager().handleActivationEvent(`onCommand:${def?.activationId ?? id}`, {
+            ...(owner ? { targetPluginId: owner } : {}),
+            ...(initiatorPluginId ? { initiatorPluginId } : {}),
+            ...(hostCommandExecution(ctx) ? { hostCommandContext: ctx } : {}),
+          })
+          if (stale()) return null
+          def = def ? registry.get(def.id) : resolveSlashCommand(id)
+          if (owner && def?.pluginId !== owner) return null
+        }
+      } catch {
+        // Plugin manager not available — fall through to "not registered".
+      }
+      if (!def || !("handler" in def)) return null
+    }
+    if (stale() || (expectedPluginId && def.pluginId !== expectedPluginId)) return null
+    const execution = hostCommandExecution(ctx)
+    // Host and composer contexts already carry the owner signal. Their proof
+    // is bound to the original object, so only project plain caller contexts.
+    const invocation =
+      ctx && (execution || directInvocations.has(ctx))
+        ? ctx
+        : {
+            ...ctx,
+            signal: ctx?.signal ? AbortSignal.any([ctx.signal, runtime.signal]) : runtime.signal,
+          }
+    if (invocation !== ctx) recursionKeys.set(invocation, slashCommandRecursionKey(ctx))
+    if (def.pluginId) {
+      const { handler, pluginId } = def
+      try {
+        const result = await withPluginExecutionContext(
+          pluginId,
+          execution ?? pluginDispatchContext(pluginId),
+          async () => handler(args, invocation)
+        )
+        return runtime.signal.aborted ? null : result
+      } finally {
+        if (startedAt !== undefined)
+          measureRange(`plugin:slash-dispatch:${pluginId}`, startedAt, performance.now())
+      }
+    }
+    const result = await def.handler(args, invocation)
+    return runtime.signal.aborted ? null : result
+  } finally {
+    runtime.dispose()
   }
-  const execution = hostCommandExecution(ctx)
-  if (def.pluginId) {
-    const handler = def.handler
-    return withPluginExecutionContext(
-      def.pluginId,
-      execution ?? pluginDispatchContext(def.pluginId),
-      async () => handler(args, ctx)
-    )
-  }
-  return def.handler(args, ctx)
 }
 
 /** Test-only escape hatch. */
 export function __resetSlashCommandsForTesting(): void {
   registry.clear()
+  lazyCommands = undefined
   notifySlashCommandsChanged()
 }
 

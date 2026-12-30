@@ -12,11 +12,11 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
 import {
+  scheduleConfirmation,
   preflightExistingTaskWrite,
   requireTask,
-  resolveTaskWrite,
+  withExistingTaskWrite,
   toAgentVisibleTask,
 } from "./_core"
 
@@ -43,40 +43,31 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "always",
   mcpToolName: SCHEDULE_TOOL.setStatus,
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    await preflightExistingTaskWrite(args.taskId, ctx)
-  },
-  execute: async (args, ctx) => {
-    const existing = await requireTask(args.taskId)
-    await resolveTaskWrite({
-      taskType: existing.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "mutate",
-    })
-
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    const scheduler = getTaskScheduler()
-    // `pauseTask` / `resumeTask` rather than writing `status` through
-    // `updateTask`: the scheduler owns re-arming, and resuming has to recompute
-    // `nextRunAt`. Setting the field directly would leave a resumed task with a
-    // next run in the past and hand it straight to the missed-run sweep.
-    const ok =
-      args.status === "active"
-        ? await scheduler.resumeTask(args.taskId)
-        : args.status === "paused"
-          ? await scheduler.pauseTask(args.taskId)
-          : Boolean(await scheduler.updateTask(args.taskId, { status: "disabled" }))
-    if (!ok) throw new Error(`The scheduler refused the status change to ${args.taskId}.`)
-    // Re-read rather than trusting the requested status: pause and resume
-    // return a boolean, and the task the user sees next should be the one that
-    // is actually persisted.
-    const after = await requireTask(args.taskId)
-    return { status: "updated", task: toAgentVisibleTask(after) }
-  },
+  preflight: preflightExistingTaskWrite,
+  execute: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ scheduler, expected, assertActive }) => {
+      // `pauseTask` / `resumeTask` rather than writing `status` through
+      // `updateTask`: the scheduler owns re-arming, and resuming has to recompute
+      // `nextRunAt`. Setting the field directly would leave a resumed task with a
+      // next run in the past and hand it straight to the missed-run sweep.
+      const ok =
+        args.status === "active"
+          ? await scheduler.resumeTask(args.taskId, expected)
+          : args.status === "paused"
+            ? await scheduler.pauseTask(args.taskId, expected)
+            : Boolean(await scheduler.updateTask(args.taskId, { status: "disabled" }, expected))
+      if (!ok) throw new Error(`The scheduler refused the status change to ${args.taskId}.`)
+      // Re-read rather than trusting the requested status: pause and resume
+      // return a boolean, and the task the user sees next should be the one that
+      // is actually persisted.
+      assertActive()
+      const after = await requireTask(scheduler, args.taskId)
+      if (after.createdAt.toISOString() !== expected.expectedCreatedAt)
+        throw new Error("The scheduled task changed. Inspect it again.")
+      return { status: "updated", task: toAgentVisibleTask(after) }
+    }),
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_status_${Date.now().toString(36)}`,
+    scheduleConfirmation("status", {
       title: args.status === "active" ? "Resume a scheduled task" : "Stop a scheduled task",
       summary:
         args.status === "active"

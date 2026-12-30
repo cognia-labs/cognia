@@ -24,8 +24,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { preflightExistingTaskWrite, requireTask, resolveTaskWrite } from "./_core"
+import { scheduleConfirmation, preflightExistingTaskWrite, withExistingTaskWrite } from "./_core"
 
 const schema = z.object({
   taskId: z.string().min(1).describe("Task that owns the process, from scheduler_list_tasks."),
@@ -56,65 +55,67 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "opt-in",
   mcpToolName: SCHEDULE_TOOL.stopProcess,
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    await preflightExistingTaskWrite(args.taskId, ctx)
-  },
-  execute: async (args, ctx) => {
-    const task = await requireTask(args.taskId)
-    await resolveTaskWrite({
-      taskType: task.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "mutate",
-    })
+  preflight: preflightExistingTaskWrite,
+  execute: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ scheduler, task, assertActive, assertCurrent }) => {
+      const {
+        cancelTaskMonitor,
+        killTaskJob,
+        listTaskProcesses,
+        processStopOutcome,
+        taskTypeSpawnsProcesses,
+      } = await import("@/lib/scheduler/task-processes")
 
-    const { cancelTaskMonitor, killTaskJob, listTaskProcesses, taskTypeSpawnsProcesses } =
-      await import("@/lib/scheduler/task-processes")
-
-    if (!taskTypeSpawnsProcesses(task.type)) {
-      return {
-        status: "not-applicable",
-        message: `A "${task.type}" task does not start host processes. Only background-command and monitor tasks do.`,
+      if (!taskTypeSpawnsProcesses(task.type)) {
+        return {
+          status: "not-applicable",
+          message: `A "${task.type}" task does not start host processes. Only background-command and monitor tasks do.`,
+        }
       }
-    }
 
-    // Ownership is verified before the kill rather than trusted from the
-    // arguments. Otherwise this verb would kill any job on the host given its
-    // id, with the task id as decoration, which is a much wider power than the
-    // one it is described as having.
-    const processes = await listTaskProcesses({ id: task.id, type: task.type })
-    if (!processes.supported) {
-      return { status: "unavailable", message: processes.reason }
-    }
-
-    const owned =
-      args.kind === "job"
-        ? processes.jobs.some((job) => job.id === args.processId)
-        : processes.monitors.some((monitor) => monitor.id === args.processId)
-    if (!owned) {
-      return {
-        status: "not-found",
-        message: `Task ${task.name} owns no ${args.kind} with id ${args.processId}. Use scheduler_inspect_task to list what it is running.`,
+      // Ownership is verified before the kill rather than trusted from the
+      // arguments. Otherwise this verb would kill any job on the host given its
+      // id, with the task id as decoration, which is a much wider power than the
+      // one it is described as having.
+      assertActive()
+      const processes = await listTaskProcesses(task)
+      if (!processes.supported) {
+        return { status: "unavailable", message: processes.reason }
       }
-    }
 
-    const record =
-      args.kind === "job"
-        ? await killTaskJob(args.processId)
-        : await cancelTaskMonitor(args.processId)
+      const owned = (args.kind === "job" ? processes.jobs : processes.monitors).find(
+        (row) => row.id === args.processId
+      )
+      if (!owned) {
+        return {
+          status: "not-found",
+          message: `Task ${task.name} owns no ${args.kind} with id ${args.processId}. Use scheduler_inspect_task to list what it is running.`,
+        }
+      }
 
-    return {
-      status: "stopped",
-      taskId: task.id,
-      taskName: task.name,
-      processId: args.processId,
-      kind: args.kind,
-      resultStatus: record.status,
-    }
-  },
+      assertActive()
+      assertCurrent(await scheduler.getTask(task.id))
+      const target = {
+        taskId: task.id,
+        taskName: task.name,
+        processId: args.processId,
+        kind: args.kind,
+      }
+      if (owned.status !== "running" && owned.status !== "waiting")
+        return { ...target, status: "already-finished", resultStatus: owned.status }
+      const record =
+        args.kind === "job"
+          ? await killTaskJob(args.processId)
+          : await cancelTaskMonitor(args.processId)
+
+      return {
+        ...target,
+        status: processStopOutcome(record),
+        resultStatus: record.status,
+      }
+    }),
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_stop_proc_${Date.now().toString(36)}`,
+    scheduleConfirmation("stop_proc", {
       title: args.kind === "job" ? "Kill a running process" : "Stop a monitor",
       summary:
         args.kind === "job"

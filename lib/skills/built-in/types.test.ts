@@ -1,5 +1,11 @@
 import type { BuiltInSkillContext } from "./types"
 
+it("keeps the host's confirmation target separate from human approval", () => {
+  const context: BuiltInSkillContext = { sessionId: "s", confirmationTarget: "task-revision" }
+  expect(context.confirmationTarget).toBe("task-revision")
+  expect(context.humanConfirmed).toBeUndefined()
+})
+
 it("represents unknown senders separately from a set of verified contributors", () => {
   const unknown: BuiltInSkillContext = { sessionId: "im", actingSenders: "unknown" }
   const known: BuiltInSkillContext = {

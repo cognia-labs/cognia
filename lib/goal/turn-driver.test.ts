@@ -58,6 +58,23 @@ beforeEach(async () => {
 afterAll(dbFixture.dispose)
 
 describe("handleTurnComplete — basic outcomes", () => {
+  it("commits just one terminal exit from competing turn callbacks", async () => {
+    await createGoal(buildGoal({ id: "g1", config: { ...SAMPLE_CONFIG, maxTurns: 1 } }))
+    const finish = () =>
+      handleTurnComplete({
+        goalId: "g1",
+        lastResponse: "x",
+        tokensDelta: 0,
+        judgeClient: mockClient(() => '{"done": true,"reason":"complete"}'),
+        capturedGenerationId: "gen-1",
+      })
+    const results = await Promise.all([finish(), finish()])
+    expect(results.map((result) => result.kind).sort()).toEqual(["exit", "stale"])
+    expect(onGoalTerminalMock).toHaveBeenCalledTimes(1)
+    expect(onGoalTerminalMock).toHaveBeenCalledWith(await getGoal("g1"))
+    expect((await listGoalEvents("g1")).filter((e) => e.kind === "exit_triggered")).toHaveLength(1)
+  })
+
   it("returns no_goal when the goalId doesn't exist", async () => {
     const out = await handleTurnComplete({
       goalId: "missing",

@@ -2,7 +2,7 @@
  * `/ocr` slash command handler.
  *
  * Surface:
- *   /ocr <file path or attachment id>
+ *   /ocr <file path> (or `attachment:<id>` with an attachment resolver)
  *     [--provider auto|<provider-id>] [--lang en,zh] [--pages 1-3]
  *     [--format markdown|text|blocks]
  *
@@ -69,7 +69,7 @@ export interface SlashOcrInput {
   signal?: AbortSignal
   /** Resolved at the call site — composer, registry, settings, platform. */
   deps: ExtractDeps
-  /** Attachment-id resolver — required when callers pass an `att_*` arg. */
+  /** Enables the explicit `attachment:<id>` source. */
   attachmentResolver?: ExtractDeps["attachmentResolver"]
   /** File-path resolver — required when callers pass a `/path/to/file` arg. */
   filePathResolver?: ExtractDeps["filePathResolver"]
@@ -89,15 +89,25 @@ interface ParsedArgs {
   into: "composer" | "system"
 }
 
-export function parseOcrArgs(argv: string): ParsedArgs {
+export function parseOcrArgs(
+  argv: string,
+  attachmentResolver?: ExtractDeps["attachmentResolver"]
+): ParsedArgs {
   const tokens = tokenize(argv)
   if (tokens.length === 0) {
-    throw new Error("Missing argument. Usage: /ocr <file or attachment-id>")
+    const arg = attachmentResolver ? "file path or attachment:id" : "file path"
+    throw new Error(`Missing argument. Usage: /ocr <${arg}>`)
   }
   const sourceArg = tokens[0]!
-  const source = isAttachmentId(sourceArg)
-    ? ({ kind: "attachment-id", attachmentId: sourceArg } as const)
-    : ({ kind: "file-path", path: sourceArg } as const)
+  let source: ParsedArgs["source"]
+  if (sourceArg.startsWith("attachment:")) {
+    if (!attachmentResolver) throw new Error("Attachments are unavailable here. Use a file path.")
+    const attachmentId = sourceArg.slice("attachment:".length).trim()
+    if (!attachmentId) throw new Error("Missing attachment id.")
+    source = { kind: "attachment-id", attachmentId }
+  } else {
+    source = { kind: "file-path", path: sourceArg }
+  }
 
   const out: ParsedArgs = { source, into: "composer" }
   let i = 1
@@ -148,19 +158,19 @@ export function parseOcrArgs(argv: string): ParsedArgs {
 }
 
 export async function handleOcrSlashCommand(input: SlashOcrInput): Promise<SlashOcrResult> {
+  const deps: ExtractDeps = {
+    ...input.deps,
+    attachmentResolver: input.attachmentResolver ?? input.deps.attachmentResolver,
+    filePathResolver: input.filePathResolver ?? input.deps.filePathResolver,
+  }
   let parsed: ParsedArgs
   try {
-    parsed = parseOcrArgs(input.argv)
+    parsed = parseOcrArgs(input.argv, deps.attachmentResolver)
   } catch (err) {
     return {
       system: err instanceof Error ? err.message : String(err),
       errorCode: "invalid_input",
     }
-  }
-  const deps: ExtractDeps = {
-    ...input.deps,
-    attachmentResolver: input.attachmentResolver ?? input.deps.attachmentResolver,
-    filePathResolver: input.filePathResolver ?? input.deps.filePathResolver,
   }
   const format = parsed.format ?? deps.settings.defaultFormat
   const ocrInput: OcrInput = {
@@ -233,8 +243,4 @@ function tokenize(argv: string): string[] {
     out.push(match[1] ?? match[2] ?? match[3] ?? "")
   }
   return out.filter((s) => s.length > 0)
-}
-
-function isAttachmentId(arg: string): boolean {
-  return arg.startsWith("att_") || arg.startsWith("attachment:")
 }

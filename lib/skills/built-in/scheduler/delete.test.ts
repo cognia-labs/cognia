@@ -73,6 +73,30 @@ describe("schedule.delete", () => {
     scheduler.deleteTask.mockResolvedValue(true)
     const result = (await run("schedule.delete", { taskId: "task-1" })) as { name: string }
     expect(result.name).toBe("Morning digest")
+    expect(scheduler.deleteTask).toHaveBeenCalledWith("task-1", {
+      expectedUpdatedAt: task().updatedAt.toISOString(),
+      expectedCreatedAt: task().createdAt.toISOString(),
+      expectedDefinitionRevision: null,
+    })
+  })
+
+  it.each([
+    { createdAt: new Date("2026-08-01T00:00:00Z") },
+    { updatedAt: new Date("2026-09-02T00:00:00Z") },
+    { definitionRevision: "replacement" },
+  ])("does not delete a task changed during human review (%j)", async (replacement) => {
+    const del = skill("schedule.delete")
+    const input = { taskId: "task-1" } as never
+    const approved = await del.preflight!(input, { ...ctx, humanConfirmed: true })
+    scheduler.getTask.mockResolvedValue(task(replacement))
+    await expect(
+      del.execute(input, {
+        ...ctx,
+        confirmationTarget: approved?.confirmationTarget,
+        humanConfirmed: true,
+      })
+    ).rejects.toThrow(/changed/i)
+    expect(scheduler.deleteTask).not.toHaveBeenCalled()
   })
 
   it("still asks the policy before an irreversible write", async () => {

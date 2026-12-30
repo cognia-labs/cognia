@@ -69,10 +69,16 @@ beforeEach(() => {
 })
 
 describe("schedule.update", () => {
+  const expected = {
+    replace: true,
+    expectedUpdatedAt: task().updatedAt.toISOString(),
+    expectedCreatedAt: task().createdAt.toISOString(),
+    expectedDefinitionRevision: null,
+  }
   it("changes only the fields supplied", async () => {
     scheduler.updateTask.mockResolvedValue(task({ name: "Renamed" }))
     await run("schedule.update", { taskId: "task-1", name: "Renamed" })
-    expect(scheduler.updateTask).toHaveBeenCalledWith("task-1", { name: "Renamed" })
+    expect(scheduler.updateTask).toHaveBeenCalledWith("task-1", { name: "Renamed" }, expected)
   })
 
   it("replaces the payload rather than merging it", async () => {
@@ -80,7 +86,21 @@ describe("schedule.update", () => {
     // beside `characterId` from the new one, which is a task nobody reviewed.
     scheduler.updateTask.mockResolvedValue(task())
     await run("schedule.update", { taskId: "task-1", payload: { prompt: "new" } })
-    expect(scheduler.updateTask).toHaveBeenCalledWith("task-1", { payload: { prompt: "new" } })
+    expect(scheduler.updateTask).toHaveBeenCalledWith(
+      "task-1",
+      { payload: { prompt: "new" } },
+      expected
+    )
+  })
+
+  it("replaces an event trigger without retaining the previous source", async () => {
+    scheduler.getTask.mockResolvedValue(
+      task({ trigger: { type: "event", eventType: "custom", eventSource: "old" } })
+    )
+    scheduler.updateTask.mockResolvedValue(task())
+    const trigger = { type: "event", eventType: "chat:completed" }
+    await run("schedule.update", { taskId: "task-1", trigger })
+    expect(scheduler.updateTask).toHaveBeenCalledWith("task-1", { trigger }, expected)
   })
 
   it("gates on the existing type, which it cannot change", async () => {
@@ -142,6 +162,6 @@ describe("schedule.update · preflight", () => {
     scheduler.getTask.mockResolvedValue(task({ type: "script" }))
     await expect(
       preflight({ taskId: "task-1", payload: { anything: true } })
-    ).resolves.toBeUndefined()
+    ).resolves.toMatchObject({ confirmationTarget: expect.any(String) })
   })
 })

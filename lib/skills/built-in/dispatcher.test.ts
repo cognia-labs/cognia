@@ -34,7 +34,7 @@ import { runBuiltInSkill } from "./dispatcher"
 import { registerBuiltInSkill, __resetSharedBuiltInSkillRegistry } from "./registry"
 import type { BuiltInSkill, BuiltInSkillContext } from "./types"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { resolveBuiltInSkillContext } from "./context"
 import { waitFor } from "@testing-library/react"
 import {
@@ -600,7 +600,10 @@ describe("runBuiltInSkill — write tier HITL routing", () => {
           ],
         }),
       }),
-      { executionContext: { sessionId: "s_x", executionRunId: undefined } }
+      {
+        signal: expect.objectContaining({ aborted: false }),
+        executionContext: { sessionId: "s_x", executionRunId: undefined },
+      }
     )
   })
 
@@ -805,6 +808,115 @@ describe("runBuiltInSkill — preflight and humanConfirmed", () => {
       ...overrides,
     })
   }
+
+  it("uses the reviewed IM surface for that request only and keeps the binding private", async () => {
+    const surface = () =>
+      buildConfirmSurface({
+        surfaceId: "current-review",
+        title: "Review task",
+        summary: "The automatic run limit has been reached",
+      })
+    const preflight = jest
+      .fn()
+      .mockResolvedValueOnce({ confirmationTarget: "private-version", hitlSurface: surface })
+      .mockResolvedValueOnce({ confirmationTarget: "next-version" })
+    const registered = writeSkill({ preflight })
+    registerBuiltInSkill(registered)
+    await runBuiltInSkill(registered.id, { calendarId: "c" }, imCtx)
+    const first = JSON.stringify(mockEnqueue.mock.calls[0])
+    expect(first).toContain("automatic run limit")
+    expect(first).not.toContain("private-version")
+    expect(registered.hitlSurface).toBe(hitlSurface)
+    await runBuiltInSkill(registered.id, { calendarId: "d" }, imCtx)
+    const second = JSON.stringify(mockEnqueue.mock.calls[1])
+    expect(second).toContain("Apply the requested change")
+    expect(second).not.toContain("automatic run limit")
+  })
+
+  it("passes the original preflight target past desktop approval without exposing it to the dialog", async () => {
+    const execute = jest.fn(async () => ({ ok: true }))
+    let reviewedScope: BuiltInSkillContext["invocationScope"]
+    mockDesktopApproval.mockResolvedValueOnce({ approved: true, reason: "user" })
+    registerBuiltInSkill(
+      writeSkill({
+        id: "schedule.create",
+        family: "schedule",
+        mcpToolName: "scheduler_create_task",
+        preflight: async (_args, ctx) => {
+          reviewedScope = ctx.invocationScope
+          return { confirmationTarget: "reviewed" }
+        },
+        execute,
+      })
+    )
+    await runBuiltInSkill("schedule.create", { calendarId: "c" }, desktopCtx)
+    expect(reviewedScope?.isActive()).toBe(true)
+    expect(mockDesktopApproval).toHaveBeenCalledWith(
+      expect.objectContaining({ args: { calendarId: "c" } })
+    )
+    expect(execute).toHaveBeenCalledWith(
+      { calendarId: "c" },
+      expect.objectContaining({
+        confirmationTarget: "reviewed",
+        humanConfirmed: true,
+        invocationScope: reviewedScope,
+      })
+    )
+  })
+
+  it.each([undefined, "previous"])(
+    "does not accept an obsolete IM target (%s) from business arguments",
+    async (confirmationTarget) => {
+      const execute = jest.fn(async () => ({ ok: true }))
+      registerBuiltInSkill(
+        writeSkill({ preflight: async () => ({ confirmationTarget: "current" }), execute })
+      )
+      const result = await runBuiltInSkill(
+        "lark.calendar.create_event",
+        { calendarId: "c", confirmationTarget: "current" },
+        { ...imCtx, hitlBypass: true, confirmationTarget }
+      )
+      expect(result).toMatchObject({ status: "error", message: expect.stringMatching(/changed/i) })
+      expect(execute).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["preflight", "execute"])(
+    "T005 never audits a scheduled skill under a new account activation after %s",
+    async (phase) => {
+      const failAfterSwitch = () => {
+        activateAccountDatabase("other-skill-account")
+        clearAccountDatabaseSelection()
+        throw new Error("cancelled skill from earlier account")
+      }
+      const execute = jest.fn(async () => failAfterSwitch())
+      registerBuiltInSkill(
+        writeSkill({
+          id: "schedule.run_now",
+          family: "schedule",
+          mcpToolName: "schedule_run_now",
+          preflight: async () => {
+            if (phase === "preflight") failAfterSwitch()
+          },
+          execute,
+        })
+      )
+      const result = await runBuiltInSkill(
+        "schedule.run_now",
+        { calendarId: "c" },
+        {
+          ...imCtx,
+          hitlBypass: true,
+        }
+      )
+      expect(result).toMatchObject({ status: "error" })
+      expect(execute).toHaveBeenCalledTimes(phase === "preflight" ? 0 : 1)
+      const rows = await getDb().connectorAudit.toArray()
+      expect(rows.map((row) => row.kind)).toEqual(
+        phase === "preflight" ? [] : ["builtin_skill_hitl_approved"]
+      )
+    }
+  )
 
   it("refuses in preflight before any confirmation is asked for", async () => {
     const execute = jest.fn(async () => ({ ok: true }))

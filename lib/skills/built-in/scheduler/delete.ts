@@ -16,8 +16,7 @@ import { z } from "zod"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
 import type { BuiltInSkill } from "../types"
-import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { preflightExistingTaskWrite, requireTask, resolveTaskWrite } from "./_core"
+import { scheduleConfirmation, preflightExistingTaskWrite, withExistingTaskWrite } from "./_core"
 
 const schema = z.object({
   taskId: z.string().min(1).describe("Task id from scheduler_list_tasks."),
@@ -37,26 +36,15 @@ const skill: BuiltInSkill<typeof schema> = {
   imAccess: "opt-in",
   mcpToolName: SCHEDULE_TOOL.delete,
   inputSchema: schema,
-  preflight: async (args, ctx) => {
-    await preflightExistingTaskWrite(args.taskId, ctx)
-  },
-  execute: async (args, ctx) => {
-    const task = await requireTask(args.taskId)
-    await resolveTaskWrite({
-      taskType: task.type,
-      sessionId: ctx.sessionId,
-      humanConfirmed: ctx.humanConfirmed,
-      operation: "mutate",
-    })
-
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    const deleted = await getTaskScheduler().deleteTask(args.taskId)
-    if (!deleted) throw new Error(`No scheduled task with id ${args.taskId} to delete.`)
-    return { status: "deleted", taskId: args.taskId, name: task.name }
-  },
+  preflight: preflightExistingTaskWrite,
+  execute: (args, ctx) =>
+    withExistingTaskWrite(args, ctx, async ({ scheduler, task, expected }) => {
+      const deleted = await scheduler.deleteTask(task.id, expected)
+      if (!deleted) throw new Error(`The scheduler refused to delete ${args.taskId}.`)
+      return { status: "deleted", taskId: args.taskId, name: task.name }
+    }),
   hitlSurface: (args) =>
-    buildConfirmSurface({
-      surfaceId: `sfc_schedule_delete_${Date.now().toString(36)}`,
+    scheduleConfirmation("delete", {
       title: "Delete a scheduled task",
       summary: `Permanently delete ${args.taskId} and its run history. This cannot be undone.`,
       confirmLabel: "Delete",

@@ -3,9 +3,16 @@ import {
   LOOP_EXPIRY_MS,
   MAX_INTERVAL_MS,
   MIN_INTERVAL_MS,
+  assertLoopIterationLimit,
   buildLoopTaskInput,
   parseInterval,
 } from "./interval"
+
+it("requires a finite positive loop iteration count", () => {
+  for (const count of [undefined, 0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])
+    expect(() => assertLoopIterationLimit(count)).toThrow(/positive iteration limit/)
+  expect(() => assertLoopIterationLimit(1)).not.toThrow()
+})
 
 describe("parseInterval", () => {
   it("parses minutes / hours / days", () => {
@@ -80,8 +87,22 @@ describe("buildLoopTaskInput", () => {
     expect(input.endAt?.getTime()).toBe(loop.expiresAt)
   })
 
+  it("binds the workspace and creating session and keeps raw prompts out of task titles", () => {
+    const input = buildLoopTaskInput({
+      ...loop,
+      projectId: "project",
+      rawPrompt: "private text",
+      safePrompt: "safe",
+    })
+    expect(input).toMatchObject({
+      name: "Loop: safe",
+      projectId: "project",
+      createdBy: { kind: "user", sessionId: loop.sessionId },
+    })
+  })
+
   it("truncates long prompts in the task name", () => {
-    const long = { ...loop, rawPrompt: "x".repeat(100) }
+    const long = { ...loop, rawPrompt: "x".repeat(100), safePrompt: "x".repeat(100) }
     const input = buildLoopTaskInput(long)
     expect(input.name.length).toBeLessThanOrEqual("Loop: ".length + 60)
     expect(input.name.endsWith("…")).toBe(true)

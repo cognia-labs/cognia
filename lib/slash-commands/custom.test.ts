@@ -35,6 +35,7 @@ jest.mock("./custom-workspace", () => ({
 // Which host the desktop is driving. Only the routing flag matters here.
 const mockRemoteHostActive = jest.fn(() => false)
 jest.mock("@/lib/tauri/transport-routing", () => ({
+  ...jest.requireActual("@/lib/tauri/transport-routing"),
   isRemoteHostActive: () => mockRemoteHostActive(),
 }))
 
