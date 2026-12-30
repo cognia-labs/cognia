@@ -18,6 +18,7 @@ use std::process::Stdio;
 
 use base64::Engine as _;
 use chrono::Utc;
+use cognia_core::plain_path::plain_path;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "tauri-host")]
 use tauri::{Emitter, Manager, State};
@@ -654,6 +655,10 @@ fn checked_scope_paths(
         let mut current = PathBuf::new();
         for component in path.components() {
             current.push(component);
+            // `\\?\C:` without its root names the volume, which has no metadata.
+            if matches!(component, std::path::Component::Prefix(_)) {
+                continue;
+            }
             let metadata = std::fs::symlink_metadata(&current).map_err(|error| {
                 PluginError::InvalidArgument(format!(
                     "Node {label} grant must resolve to an existing path without symlinks: {value}: {error}"
@@ -678,7 +683,7 @@ fn checked_scope_paths(
                 )));
             }
         }
-        let canonical = canonical.to_string_lossy().into_owned();
+        let canonical = plain_path(&canonical).to_string_lossy().into_owned();
         if !cleaned.contains(&canonical) {
             cleaned.push(canonical);
         }
@@ -781,16 +786,17 @@ fn grant_is_live(grant: &PermissionGrant) -> bool {
 
 fn read_node_manifest(root: &Path) -> Result<serde_json::Value> {
     for name in ["manifest.json", "plugin.json"] {
-        match crate::contained_path::read_existing_plugin_file(root, name) {
-            Ok(bytes) => {
-                let manifest = serde_json::from_slice(&bytes).map_err(PluginError::Serde)?;
-                crate::contract::validate_manifest_contract(&manifest)
-                    .map_err(PluginError::InvalidManifest)?;
-                return Ok(manifest);
-            }
-            Err(error) if error.contains("No such file") => continue,
-            Err(error) => return Err(PluginError::InvalidArgument(error)),
+        if std::fs::symlink_metadata(root.join(name))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
         }
+        let bytes = crate::contained_path::read_existing_plugin_file(root, name)
+            .map_err(PluginError::InvalidArgument)?;
+        let manifest = serde_json::from_slice(&bytes).map_err(PluginError::Serde)?;
+        crate::contract::validate_manifest_contract(&manifest)
+            .map_err(PluginError::InvalidManifest)?;
+        return Ok(manifest);
     }
     Err(PluginError::InvalidManifest(
         "installed Node plugin is missing manifest.json/plugin.json".into(),
@@ -896,6 +902,7 @@ fn prepare_node_launch(
     } else {
         Vec::new()
     };
+    let root = plain_path(&root);
     let root_string = root.to_string_lossy().into_owned();
     if !read_paths.contains(&root_string) {
         read_paths.push(root_string);
@@ -926,7 +933,7 @@ fn prepare_node_launch(
             .into_iter()
             .map(|path| format!("--allow-fs-write={path}")),
     );
-    argv.push(executable.to_string_lossy().into_owned());
+    argv.push(plain_path(&executable).to_string_lossy().into_owned());
     argv.extend(extra_args);
     Ok((root, argv))
 }
@@ -1188,6 +1195,7 @@ fn spawn_reserved_node_process(
             .args(argv)
             .current_dir(root)
             .env_clear()
+            .envs(crate::process_ops::system_root_env())
             .env("COGNIA_PLUGIN_ID", plugin_id)
             .env("NO_COLOR", "1")
             .stdin(Stdio::piped())
@@ -2233,7 +2241,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(resolved_root, root.canonicalize().unwrap());
+        assert_eq!(resolved_root, plain_path(&root.canonicalize().unwrap()));
+        assert!(
+            argv.iter().all(|arg| !arg.contains(r"\\?\")),
+            "Node ignores a grant in the verbatim spelling: {argv:?}"
+        );
         assert_eq!(argv.first().map(String::as_str), Some("--permission"));
         let read_flags = argv
             .iter()
@@ -2943,7 +2955,7 @@ mod tests {
             };
         "#).unwrap();
         let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|path| path.join("node"))
+            .map(|path| path.join(format!("node{}", std::env::consts::EXE_SUFFIX)))
             .find(|path| path.is_file())
             .expect("Node is required for the resident relay test");
         let generation = uuid::Uuid::new_v4();

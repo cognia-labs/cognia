@@ -57,6 +57,11 @@ regex.workspace = true
 # lockfile through reqwest.
 system-configuration = "0.7"
 
+[target.'cfg(windows)'.dependencies]
+# The socket option that reports a refused local connection at once. Already in
+# the lockfile through tokio.
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
+
 [features]
 # Test-only hooks for dependent crates' suites (never enabled by a shipping build).
 test-support = []

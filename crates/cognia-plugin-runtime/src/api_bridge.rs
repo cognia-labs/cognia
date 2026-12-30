@@ -2348,6 +2348,7 @@ pub(crate) fn shell_command(
         cmd.current_dir(c);
     }
     cmd.env_clear();
+    cmd.envs(crate::process_ops::system_root_env());
     // PATH is not a secret and is needed to resolve bare command names.
     if let Ok(path) = std::env::var("PATH") {
         cmd.env("PATH", path);

@@ -24,6 +24,17 @@ use tokio::{
     sync::{mpsc, watch, Mutex},
 };
 
+/// The one variable a program with a cleared environment still needs on
+/// Windows. Without it Node gets no random numbers and ends at once, and
+/// sockets do not open. It names the system folder and nothing about the user.
+pub(crate) fn system_root_env() -> Option<(&'static str, std::ffi::OsString)> {
+    const NAME: &str = "SystemRoot";
+    cfg!(windows)
+        .then(|| std::env::var_os(NAME))
+        .flatten()
+        .map(|root| (NAME, root))
+}
+
 const CHUNK_BYTES: usize = 16 * 1024;
 const WRITE_LIMIT: usize = 64 * 1024;
 const MAX_PROCESSES: usize = 16;

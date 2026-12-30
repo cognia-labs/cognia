@@ -368,6 +368,9 @@ fn plugin_backup_restore_blocking(
     let mut descriptor = File::create(transaction.path().join("restore.json"))?;
     descriptor.write_all(&serde_json::to_vec(&journal)?)?;
     descriptor.sync_all()?;
+    // Windows does not rename a folder that holds an open file, and the cleanup
+    // below starts by renaming this one.
+    drop(descriptor);
     // An open connection would follow the files out of the way and keep
     // writing to them, unseen by the restored plugin.
     state.close_databases(&plugin_id);

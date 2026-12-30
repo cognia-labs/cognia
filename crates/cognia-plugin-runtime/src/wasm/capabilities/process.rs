@@ -171,6 +171,7 @@ pub async fn execute(
     command
         .args(&args)
         .env_clear()
+        .envs(crate::process_ops::system_root_env())
         .envs(options.env)
         .stdin(if input.is_some() {
             Stdio::piped()

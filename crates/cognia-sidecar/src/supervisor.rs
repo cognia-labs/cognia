@@ -6,7 +6,7 @@
 //! to the host.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 
 use super::host::SidecarHost;
 use cognia_core::host_runtime::{RuntimeConfig, RuntimeKind, RuntimeRole};
+use cognia_core::plain_path::plain_path;
 use cognia_core::supervision_backoff::CrashBackoff;
 
 /// Tauri event channel name. The frontend subscribes via
@@ -62,39 +63,17 @@ fn background_command(program: &Path) -> Command {
     Command::from(cognia_core::process_probe::background_command(program))
 }
 
-fn node_resource_path(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
-        use std::path::Prefix;
-        let mut normalized = match prefix.kind() {
-            Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:", drive as char)),
-            Prefix::VerbatimUNC(server, share) => {
-                let mut root = std::ffi::OsString::from(r"\\");
-                root.push(server);
-                root.push(r"\");
-                root.push(share);
-                PathBuf::from(root)
-            }
-            _ => return path.to_path_buf(),
-        };
-        normalized.extend(path.components().skip(1));
-        return normalized;
-    }
-    path.to_path_buf()
-}
-
 fn sidecar_command(
     runtime_executable: &Path,
     script: &Path,
     runtime: RuntimeKind,
 ) -> Result<Command, String> {
-    // Node's CLI realpath resolution rejects canonical Windows `\\?\` paths
-    // with EISDIR, including paths derived from its working directory.
-    let script = node_resource_path(script);
+    // The working directory needs the same spelling as the script.
+    let script = plain_path(script);
     let cwd = script
         .parent()
         .ok_or_else(|| "sidecar script has no parent dir".to_string())?;
-    let mut command = background_command(&node_resource_path(runtime_executable));
+    let mut command = background_command(&plain_path(runtime_executable));
     command
         .args(runtime.launch_args())
         .arg(&script)
@@ -1888,6 +1867,7 @@ pub async fn retire_idle_sidecar_for_proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     /// Put a new generation on record the way spawn does, without a process.
@@ -2409,29 +2389,6 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             assert!(!alive, "cancelled startup left process {pid} alive");
-        }
-    }
-    #[cfg(windows)]
-    #[test]
-    fn node_resource_paths_preserve_drive_unc_and_non_verbatim_paths() {
-        for (input, expected) in [
-            (
-                r"\\?\D:\app with spaces\测试\agent-host.mjs",
-                r"D:\app with spaces\测试\agent-host.mjs",
-            ),
-            (
-                r"\\?\UNC\server\share\app\agent-host.mjs",
-                r"\\server\share\app\agent-host.mjs",
-            ),
-            (r"D:\app\agent-host.mjs", r"D:\app\agent-host.mjs"),
-            (
-                r"\\server\share\app\agent-host.mjs",
-                r"\\server\share\app\agent-host.mjs",
-            ),
-            (r"\\?\Volume{test}\app", r"\\?\Volume{test}\app"),
-            ("node", "node"),
-        ] {
-            assert_eq!(node_resource_path(Path::new(input)), Path::new(expected));
         }
     }
 

@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper::{header, Request};
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::time::error::Elapsed;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct LoopbackResponse {
 
 /// Whether something accepts connections on `127.0.0.1:port`.
 pub async fn accepts(port: u16, timeout: Duration) -> bool {
-    tokio::time::timeout(timeout, TcpStream::connect((Ipv4Addr::LOCALHOST, port)))
+    tokio::time::timeout(timeout, connect(port))
         .await
         .is_ok_and(|connected| connected.is_ok())
 }
@@ -30,7 +30,48 @@ pub async fn accepts(port: u16, timeout: Duration) -> bool {
 /// Whether nothing listens on `127.0.0.1:port`. No answer in time is not a
 /// refusal: a busy machine is slow to answer, and the port may well be taken.
 pub async fn refuses(port: u16, timeout: Duration) -> bool {
-    refused(tokio::time::timeout(timeout, TcpStream::connect((Ipv4Addr::LOCALHOST, port))).await)
+    refused(tokio::time::timeout(timeout, connect(port)).await)
+}
+
+async fn connect(port: u16) -> std::io::Result<TcpStream> {
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(windows)]
+    report_refusal_at_once(&socket);
+    socket.connect((Ipv4Addr::LOCALHOST, port).into()).await
+}
+
+/// Windows asks a port that refuses again and again for two seconds before it
+/// says so, and a shorter timeout then reads every free port as a silent one.
+/// On this machine the first answer counts. If the option is not supported, the
+/// answer is only slower.
+#[cfg(windows)]
+fn report_refusal_at_once(socket: &TcpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAIoctl, SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS,
+    };
+    let parameters = TCP_INITIAL_RTO_PARAMETERS {
+        // TCP_INITIAL_RTO_UNSPECIFIED_RTT
+        Rtt: u16::MAX,
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0;
+    // SAFETY: the socket is open for as long as `socket` is borrowed, and the
+    // parameters outlive this synchronous call.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as _,
+            SIO_TCP_INITIAL_RTO,
+            std::ptr::from_ref(&parameters).cast(),
+            std::mem::size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
 }
 
 fn refused<T>(outcome: Result<std::io::Result<T>, Elapsed>) -> bool {
@@ -51,7 +92,7 @@ pub async fn get(
 }
 
 async fn exchange(port: u16, path: &str, max_body: usize) -> Result<LoopbackResponse, String> {
-    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+    let stream = connect(port)
         .await
         .map_err(|error| format!("connect: {error}"))?;
     let request = Request::get(path)
@@ -146,6 +187,15 @@ mod tests {
             (response.status, response.body.as_slice()),
             (302, &b"abcd"[..])
         );
+    }
+
+    /// The port probe of plugin processes gives a port 300 ms.
+    #[tokio::test]
+    async fn a_free_port_refuses_at_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert!(refuses(port, Duration::from_millis(300)).await);
     }
 
     #[tokio::test]

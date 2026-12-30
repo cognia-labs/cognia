@@ -17,6 +17,7 @@ pub mod home;
 pub mod host_runtime;
 pub mod installed;
 pub mod node_runtime;
+pub mod plain_path;
 pub mod process_probe;
 #[cfg(feature = "rt")]
 pub mod rt;
