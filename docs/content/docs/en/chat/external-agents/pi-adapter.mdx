@@ -172,7 +172,7 @@ Pi's runtime integration is the deepest in the repo; until 2026-08-18 its config
 the emptiest. Both are now covered, and the shape of Pi's own settings drives most of the design.
 
 **Where Pi's files are.** `$PI_CODING_AGENT_DIR` (falling back to `~/.pi/agent`) is resolved once in
-`src-tauri/src/agents/paths.rs` and mirrored in `lib/agent-roots/index.ts`. Session import, the
+`crates/cognia-agents/src/paths.rs` and mirrored in `lib/agent-roots/index.ts`. Session import, the
 settings importer and the package manager all read that resolved path — none of them hard-codes
 `~/.pi`, so relocating the directory moves everything together.
 

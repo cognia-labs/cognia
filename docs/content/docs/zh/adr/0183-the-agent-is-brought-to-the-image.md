@@ -38,7 +38,7 @@ description: "agent CLI 与项目镜像分离。每个版本发布多架构 agen
   - npm CLI 另外在 `deploy/bundle/npm/package-lock.json` 里固定，每个包都带 sha512 integrity。
   - 厂商下载物带厂商公布的 sha256；curl 不公布校验和，改用固定密钥指纹校验 PGP 签名。
   - `scripts/build/bundle-agent-versions.mjs check` 让锁文件与运行时目录保持一致：目录里每个运行时要么被打包，要么标为 `unavailable` 并写明原因（例如厂商不公布校验和）。
-  - 锁文件不是认证：它从不修改 `certifiedVersions`，因为在桌面端，certified 版本可以免同意直接运行。
+  - 锁文件不是认证：它从不修改 `certifiedVersions`，那里记录的是在真实 Agent 上验证过的版本。
   - 没有 musl 构建的运行时标为仅 glibc，在 musl 镜像上会带着原因被拒绝；需要比 bundle 下限更新的 glibc 的厂商二进制，在清单里带各架构自己的 `minGlibc`。
   - 清单里每个运行时列出它装进 `<libc>/bin/` 的命令，npm 命令还带包名。spawn 写的裸命令或 `npx -y <package>` 会映射到固定版本的那份；其他写法一律拒绝，绝不在启动时下载。
 - **两棵 libc 树，自给程度不同**：glibc 上 Node 用官方构建，依赖镜像自己的 glibc 和 `libstdc++`，因为自带更新的 C++ 运行时反而会要求比许多镜像更新的 glibc。musl 上 Node 被改为加载 bundle 自带的 musl 加载器和 C++ 运行时，所以在没有 `libstdc++` 的 Alpine 基础镜像上也能跑，与镜像的 musl 版本无关。

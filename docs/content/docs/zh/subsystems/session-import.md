@@ -55,8 +55,29 @@ description: 面向 11 种本地编程 Agent 历史的有损可见图导入，�
 
 - `source-mirror` 会跟随来源 rewind、删除、关系移除与 child tombstone，同时保留 Cognia 本地装饰。
 - 使用 Cognia 模型继续后转为 `cognia-owned`；之后的来源变化只标记真实 divergence，不覆盖本地续聊。
-- 仅在存在 native session id 与匹配 preset 时提供原生恢复。preset 必须已配置并连接，`session/resume` 必须经实时验证，原 cwd 必须存在，且握手成功；之后才转为 `native-bound`。
+- 仅在存在 native session id 与匹配 preset 时提供原生恢复。preset 必须已配置并连接，`session/resume` 必须经实时验证，原 cwd 必须存在，且握手成功；之后才转为 `native-bound`。所有权、引擎与运行通道在同一次提交中写入：若对话在此期间因设备交接被冻结，镜像保持原样并给出提示，交接结束后可再次恢复。
 - native-bound 的运行事件与文件监听回声按 native session/revision 去重。
+
+### 何时判定来源已删除会话
+
+每个导入的会话都会记住本设备上次读取它的位置（`importLocator`：一个文件，或 Agent 自有存储中的一个键），该值不会离开本设备。只有当这个位置已不存在时，实时同步才会把镜像标记为 `source-deleted`，无论删除发生在监听期间还是 Cognia 关闭期间。
+
+| 扫描结果 | 处理 |
+| --- | --- |
+| 文件已不存在，其所在目录仍在，且该来源的其余内容均已读取 | `source-deleted` |
+| 该来源有文件或目录存在但读取失败 | 不对该来源下结论，由下次扫描判断 |
+| 整个目录或其中的链接目录缺失（例如磁盘未挂载） | 不对其中的会话下结论 |
+| Agent 存储列出了其他会话，但没有这一个 | `source-deleted` |
+| Agent 存储没有列出任何会话 | 不下结论 |
+| 文件已移动（Codex 会归档并压缩已结束的 rollout） | 记录随文件更新 |
+
+手动选择文件导入的会话没有这样的位置，不会被标记。会话重新出现后，下次扫描即恢复。启动时的扫描和监听事件丢失后的扫描，与单个事件遵循相同规则。
+
+### 实时同步会重新导入什么
+
+一个文件对应一个会话的来源，只重新读取变化的文件。其他来源会重新列出全部会话，只解析 revision 有变化的部分。revision 仅在导入成功后才算已处理，并且按账号与工作区分别记录：解析失败或当时仍为空的会话会在下次事件时重试；切换工作区后重新开始。
+
+Pi 的 `sessionDir`（位于其 Agent 目录的 `settings.json`）会与默认目录一起扫描和监听。修改后，监听随之切换，并扫描新目录。该值必须是绝对路径或以 `~` 开头的路径，且不能是包含用户主目录的目录。
 
 `scan.ts` 是所有「按文件组织的 JSONL 数据源」的共享驱动，因此新增一个适配器只需提供这两个方法，而不必自带遍历器。
 
@@ -65,12 +86,13 @@ description: 面向 11 种本地编程 Agent 历史的有损可见图导入，�
 ```
 lib/session-import/
   scan.ts          # 按文件 JSONL 数据源的共享桌面扫描驱动
-  fs.ts            # walkFiles
+  fs.ts            # walkFiles，以及一次扫描未能读取的路径
   registry.ts      # 数据源注册
   types.ts  codec-types.ts  graph.ts  support-matrix.ts  native-resume.ts
   to-parts.ts      # 外部消息形态 → Cognia 消息 parts
   usage.ts         # token / 用量重建
-  watch-import.ts  # 随数据源增长持续跟随
+  watch-import.ts  # 跟随数据源的新增与删除
+  watch-controller.ts  # 原生监听在应用生命周期内的唯一所有者
   adapters/
     claude-code.ts  codex.ts  opencode.ts  gemini-cli.ts
     aider.ts  continue-dev.ts  pi.ts

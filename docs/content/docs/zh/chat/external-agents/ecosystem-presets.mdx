@@ -1,6 +1,6 @@
 ---
 title: 生态与预设
-description: 产品目录与预设配置：ecosystem-adapters.ts 定义 35 个产品和 42 个标有支持层级的接入方式；config/presets.ts 由生成的运行时目录构建 44 个预设并支持插件贡献；env-builder.ts 在启动时注入 codex 订阅环境变量覆盖项。
+description: 产品目录与预设配置：ecosystem-adapters.ts 定义 37 个产品和 43 个标有支持层级的接入方式；config/presets.ts 由生成的运行时目录构建 46 个预设并支持插件贡献；env-builder.ts 在启动时注入 codex 订阅环境变量覆盖项。
 ---
 
 # 生态与预设
@@ -8,92 +8,108 @@ description: 产品目录与预设配置：ecosystem-adapters.ts 定义 35 个�
 <Status variant="stable" />
 
 <TLDR>
-  这一簇回答"用户能挑**哪些**外部 Agent，每个又如何拉起？" `ecosystem-adapters.ts` 是静态产品目录：35 个
-  产品（**Codex**、**Claude Code**、**Gemini CLI**、**Copilot CLI**、**OpenCode**、**Pi**、**Goose**、
-  **Aider** 等）暴露 42 个面，每个打标 `executable`（36 个）或 `documented-only`（6 个）。可执行面对应
-  `config/presets.ts` 里的**预设**，它们由生成的运行时目录构建（`protocol/external-agent-runtimes.json`：
-  41 个运行时、44 个预设，由各 Agent 包的 manifest 生成）。大多数走 ACP-over-stdio，其余走原生协议
+  这一簇回答"用户能挑**哪些**外部 Agent，每个又如何拉起？"
+  `lib/ai/agent/external/ecosystem-adapters.ts` 是静态产品目录：37 个产品
+  （**Codex**、**Claude Code**、**Gemini CLI**、**Copilot CLI**、**Pi**、**Goose**、**Aider** 等）
+  暴露 43 个面，每个打标 `executable`（38 个）或 `documented-only`（5 个）。
+  `lib/ai/agent/external/config/presets.ts` 里的**预设**大多由可执行面构建，
+  并与生成的运行时目录一致（`protocol/external-agent-runtimes.json`：43 个运行时、46
+  个预设，由各 Agent 包的 manifest 生成）。大多数走 ACP-over-stdio，其余走原生协议
   （Codex app-server、OpenCode、Pi RPC、DeepSeek Harness、A2A，以及专用的 CLI/HTTP 适配器）。
-  `createAgentFromPreset` 从一个预设 id 物化出完整 `ExternalAgentConfig`，一个运行时叠加层让插件
-  无需触碰封闭类型联合即可注册自己的预设。拉起时，`env-builder.ts`（`:36`）注入活跃 Codex 订阅账户的环境
-  变量——那是唯一一个需要超出普通 API key 的凭据的预设。
+  `createAgentFromPreset` 从一个预设 id 物化出完整 `ExternalAgentConfig`，一个运行时叠加层让插件无需触碰
+  封闭类型联合即可注册自己的预设。拉起时，
+  `lib/ai/agent/external/config/env-builder.ts` 为 Codex 预设注入 Codex 订阅账户的环境变量。
 </TLDR>
 
 <StatGrid>
-  <Stat label="产品" value="35" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS —— ecosystem-adapters.ts" />
-  <Stat label="面" value="42" hint="36 可执行 · 6 仅文档" />
-  <Stat label="预设" value="44" hint="41 个运行时 —— protocol/external-agent-runtimes.json（生成）" />
-  <Stat label="协议" value="14" hint="29 个运行时走 ACP；其余走原生协议" />
-  <Stat label="默认超时" value="30s" hint="createAgentFromPreset :278（对比 config-normalizer 300s）" />
-  <Stat label="环境叠加" value="仅 codex" hint="env-builder.ts:62 —— 订阅支撑" />
+  <Stat label="产品" value="37" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS —— ecosystem-adapters.ts" />
+  <Stat label="面" value="43" hint="38 可执行 · 5 仅文档" />
+  <Stat label="预设" value="46" hint="43 个运行时 —— protocol/external-agent-runtimes.json（生成）" />
+  <Stat label="协议" value="14" hint="31 个运行时走 ACP；其余走原生协议" />
+  <Stat label="默认超时" value="30s" hint="createAgentFromPreset（对比 config-normalizer 300s）" />
+  <Stat label="环境叠加" value="仅 codex" hint="env-builder.ts —— 订阅支撑" />
 </StatGrid>
 
 ## 产品目录
 
-`EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS`（`:48`）定义适配器目录。每个适配器对应一个产品；每个接入方式描述如何连接该产品，并标明**支持层级**：
+`EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS` 是目录。每个适配器对应一个产品；每个面是连接该产品的一种方式，
+并打标**支持层级**：
 
-- **executable** —— Cognia 能直接拉起它（有 `presetId` + 进程配置）。
-- **documented-only** —— 产品提供这一集成，但它在 Cognia 之外运行；UI 显示文档链接与 `limitationNote`，而非一个启动按钮。
+- **executable** —— Cognia 能直接启动它（有 `presetId` 以及进程或网络配置）。
+- **documented-only** —— 产品提供这一集成，但它在 Cognia 之外运行；UI 显示文档链接与
+  `limitationNote`，而非启动按钮。
 
-| 适配器 | 面 | 层级 | 协议/传输 | 拉起命令 | 前置 | 定义行 |
-| --- | --- | --- | --- | --- | --- | --- |
-| **kimi** | acp-stdio（Kimi Code） | executable | acp/stdio | `kimi acp` | `kimi login` 订阅登录 | — |
-| **cline** | acp-stdio (Cline CLI) | executable | acp/stdio | `cline --acp --auto-approve false` | `cline auth` / `CLINE_API_KEY` + provider/model | 52 |
-| **codex** | acp-stdio（Codex CLI） | executable | acp/stdio | `npx -y @zed-industries/codex-acp` | `OPENAI_API_KEY` / `CODEX_API_KEY` | 59 |
-| codex | official-cli | documented-only | custom/stdio | — | 安装官方 Codex CLI | 81 |
-| codex | ide-extension | documented-only | custom/http | — | 安装 IDE 扩展 | 98 |
-| codex | slack | documented-only | http/http | — | 配置 Slack 应用 | 116 |
-| codex | cloud | documented-only | http/http | — | ChatGPT/OpenAI 云 | 134 |
-| **claude-code** | acp-stdio（Claude Code） | executable | acp/stdio | `npx -y @anthropics/claude-code --stdio` | `ANTHROPIC_API_KEY` | 160 |
-| **gemini-cli** | acp-stdio（Gemini CLI） | executable | acp/stdio | `npx -y @google/gemini-cli --stdio` | `GOOGLE_API_KEY` | 210 |
-| **copilot-cli** | acp-stdio（GitHub Copilot CLI） | executable | acp/stdio | `copilot --acp` | `COPILOT_GITHUB_TOKEN` / `/login` | 238 |
-| **kiro** | acp-stdio（Kiro CLI） | executable | acp/stdio | `kiro-cli acp` | AWS Builder ID 登录 | 269 |
-| **qwen-code** | acp-stdio（Qwen Code） | executable | acp/stdio | `npx -y @qwen-code/qwen-code --acp` | Qwen OAuth / `OPENAI_API_KEY` | 298 |
-| **droid** | acp-stdio（Factory Droid） | executable | acp/stdio | `droid exec --output-format acp` | `FACTORY_API_KEY` / 设备码登录 | 359 |
-| **cursor** | acp-stdio（Cursor CLI） | executable | acp/stdio | `cursor-agent`（在 PATH） | 安装 Cursor CLI | 390 |
-| cursor | mcp-config | documented-only | acp/http | — | Cursor 侧 MCP 配置 | 410 |
-| cursor | background-agent | documented-only | acp/http | — | 托管后台 Agent | 427 |
+部分面如下：
 
-适配器块起始于：codex `:52`、claude-code `:175`、gemini-cli `:203`、copilot-cli `:231`、kiro `:262`、qwen-code `:291`、pi `:320`、droid `:352`、cursor `:383`。查找/解析辅助：`getExternalAgentEcosystemAdapter`（`:274`）、`findExternalAgentSurfaceByPresetId`（`:284`）、`findExternalAgentSurface`（`:297`）、`checkSurfaceExecutability`（`:324`，对 `documented-only` 返回阻断）、`listAllSurfacesWithTier`（`:348`），以及 `resolveExternalAgentSurfaceFromMetadata`（`:387`，被 Manager 的就绪度探测使用）。
+| 适配器 | 面 | 层级 | 协议/传输 | 拉起命令 | 前置 |
+| --- | --- | --- | --- | --- | --- |
+| **kimi** | acp-stdio（Kimi Code） | executable | acp/stdio | `kimi acp` | `kimi login` 订阅登录 |
+| **cline** | acp-stdio（Cline） | executable | acp/stdio | `cline --acp --auto-approve false` | `cline auth` / `CLINE_API_KEY` + provider/model |
+| **codex** | acp-stdio（Codex CLI） | executable | acp/stdio | `codex-acp` | ChatGPT 登录或 `OPENAI_API_KEY` / `CODEX_API_KEY` |
+| codex | app-server-stdio | executable | codex-app-server/stdio | `codex app-server` | PATH 上的 Codex CLI；订阅或 API key |
+| codex | ide-extension | documented-only | custom/http | — | 安装 IDE 扩展 |
+| codex | slack | documented-only | http/http | — | 配置 Slack 集成 |
+| codex | cloud | documented-only | http/http | — | ChatGPT/OpenAI 云端工作流 |
+| **claude-code** | acp-stdio | executable | acp/stdio | `claude-agent-acp` | Claude 订阅或 `ANTHROPIC_API_KEY` |
+| **gemini-cli** | acp-stdio | executable | acp/stdio | `gemini --acp` | Gemini API key、Vertex AI、网关或企业凭据 |
+| **copilot-cli** | acp-stdio | executable | acp/stdio | `copilot --acp` | `COPILOT_GITHUB_TOKEN` / `/login` |
+| **kiro** | acp-stdio | executable | acp/stdio | `kiro-cli acp` | AWS Builder ID / IAM Identity Center 登录 |
+| **qwen-code** | acp-stdio | executable | acp/stdio | `qwen --acp` | Qwen OAuth / `OPENAI_API_KEY` |
+| **droid** | acp-stdio | executable | acp/stdio | `droid exec --output-format acp-daemon` | `FACTORY_API_KEY` / 设备登录 |
+| **cursor** | acp-stdio | executable | acp/stdio | `cursor-agent acp` | 安装 Cursor CLI |
+| cursor | mcp-config | documented-only | acp/http | — | Cursor 侧 MCP 配置 |
+| cursor | background-agent | documented-only | acp/http | — | 托管后台 Agent |
 
-> **OpenCode 不在这份目录里。** 它是一个*协议*（`config-normalizer.ts:16`），而非打包的产品面——用户把它
-> 指向一个运行中的 OpenCode 服务端，而非挑一个预设。
+查找与解析辅助函数：`getExternalAgentEcosystemAdapter`、
+`findExternalAgentSurfaceByPresetId`、`findExternalAgentSurface`、`checkSurfaceExecutability`
+（`documented-only` 时返回一个阻断）、`listAllSurfacesWithTier`，以及
+`resolveExternalAgentSurfaceFromMetadata`（供就绪度探测使用）。
+
+> **OpenCode 不在此目录中。** 它的预设直接声明在
+> `lib/ai/agent/external/config/presets.ts` 里。
 
 ## 内置预设
 
-`presets.ts` *从*可执行面派生内置预设——每个预设由 `buildPresetConfig(presetId)` 构建，它按 `presetId` 查面。目录是 `EXTERNAL_AGENT_PRESETS`：
+大多数内置预设*从*可执行面派生：`buildPresetConfig(presetId)` 按 `presetId` 查找对应的面。
+OpenCode 与 DeepSeek Harness 预设是直接声明的。它们都在 `EXTERNAL_AGENT_PRESETS` 中；部分如下：
 
 | 预设 id | 名称 | 协议 | 传输 | 拉起 |
 | --- | --- | --- | --- | --- |
-| `codex` | Codex CLI | acp | stdio | `npx -y @zed-industries/codex-acp` |
+| `codex` | Codex CLI | acp | stdio | `codex-acp` |
 | `codex-app-server` | Codex (app-server) | codex-app-server | stdio | `codex app-server` |
-| `claude-code` | Claude Code | acp | stdio | `npx -y @anthropics/claude-code --stdio` |
-| `gemini-cli` | Gemini CLI | acp | stdio | `npx -y @google/gemini-cli --stdio` |
-| `cursor-cli` | Cursor CLI | acp | stdio | `cursor-agent` |
+| `claude-code` | Claude Code | acp | stdio | `claude-agent-acp` |
+| `gemini-cli` | Gemini CLI | acp | stdio | `gemini --acp` |
+| `cursor-cli` | Cursor CLI | acp | stdio | `cursor-agent acp` |
 | `copilot-cli` | GitHub Copilot CLI | acp | stdio | `copilot --acp` |
 | `kiro` | Kiro CLI | acp | stdio | `kiro-cli acp` |
-| `qwen-code` | Qwen Code | acp | stdio | `npx -y @qwen-code/qwen-code --acp` |
-| `droid` | Factory Droid | acp | stdio | `droid exec --output-format acp` |
-| `custom` | — | — | — | `null`（用户自定义） |
+| `qwen-code` | Qwen Code | acp | stdio | `qwen --acp` |
+| `droid` | Factory Droid | acp | stdio | `droid exec --output-format acp-daemon` |
+| `custom` | — | — | — | `null` （用户自定义） |
 
-`ExternalAgentPresetId`（`:26`）是一个封闭联合，但预设不是——见下一节。Pi 没有 ACP 条目：它由 `pi-rpc` 预设经原生协议驱动。曾经出现在这里的社区 `pi-acp` 桥，已连同它的 runtime 与 `npx` 允许名单条目一并移除——见 Pi 适配器页。
+`ExternalAgentPresetId` 是一个封闭联合，但预设不是——见下一节。Pi 由 `pi-rpc` 预设经原生
+`pi-rpc` 协议驱动；见 [Pi 适配器页](./pi-adapter)。
 
 ### 物化一个配置
 
-`createAgentFromPreset(presetId, overrides?)`（`:242`）把一个预设变成可运行的 `ExternalAgentConfig`：它生成一个 id（`nanoid()`，`:252`）除非被覆盖、把 `timeout` 默认为 **30000**（`:278`）、把进程 `args`/`env` 与覆盖合并（`:262`），并盖上来源元数据——`metadata.preset`、`ecosystemAdapterId`、`ecosystemSurfaceId`、`ecosystemSupportTier`、`ecosystemDocsUrl`（`:279`）。`isFromPreset`（`:297`）回读该来源；`getPresetDisplayInfo`（`:313`）是 UI 子集。
+`createAgentFromPreset(presetId, overrides?)`
+（`packages/plugin-contract/src/lib/ai/agent/external/config/presets.ts`）把一个预设变成可运行的
+`ExternalAgentConfig`：除非被覆盖否则用 `nanoid()` 生成 id，`timeout` 默认 **30000**，把进程
+`args`/`env` 与覆盖项合并，并盖上来源元数据——`metadata.preset`、`ecosystemAdapterId`、
+`ecosystemSurfaceId`、`ecosystemSupportTier`、`ecosystemDocsUrl`。`isFromPreset` 把来源读回；
+`getPresetDisplayInfo` 是 UI 子集。
 
 ### 插件贡献的预设
 
-插件无需触碰封闭联合即可扩展该陈列。一张运行时叠加映射支撑：
+插件无需触碰封闭联合即可扩展画廊。一个运行时叠加映射支撑：
 
-| 符号 | 行 | 角色 |
-| --- | --- | --- |
-| `registerPreset` | 145 | 添加/替换一个动态预设（返回上一个）。 |
-| `unregisterPreset` | 156 | 移除一个。 |
-| `unregisterPresetsByPlugin` | 165 | 移除某插件的全部预设（返回计数）。 |
-| `getPresetConfig` | 230 | 解析一个预设 id——**动态胜出**于静态。 |
-| `getAvailablePresets` | 217 | 内置 ∪ 动态 id。 |
-| `listDynamicPresetEntries` | 195 | 全部动态条目（"贡献"UI 标签页）。 |
+| 符号 | 角色 |
+| --- | --- |
+| `registerPreset` | 新增/替换一个动态预设（返回先前的）。 |
+| `unregisterPreset` | 移除一个。 |
+| `unregisterPresetsByPlugin` | 移除某插件的全部预设（返回计数）。 |
+| `getPresetConfig` | 解析一个预设 id——**动态胜过**静态。 |
+| `getAvailablePresets` | 内置 ∪ 动态 id。 |
+| `listDynamicPresetEntries` | 全部动态条目（"Contributed" UI 标签页）。 |
 
 它们由 `externalAgentPresets` manifest 字段与 `ctx.registerExternalAgentPreset` 驱动——见[集成接缝](./integration)。
 
@@ -131,7 +147,7 @@ qoder --version
 qoder login
 ```
 
-CLI/TUI 检测到命令缺失时，在 `curl` 和 `bash` 可用的情况下提供此安装操作。这是**用户管理的系统安装**，不是 Cognia 固定版本的托管发行物。运行时目录通过 `qoder --version` 探测版本；在取得真实认证验收证据前，Qoder 保持未认证状态，适用现有的版本确认策略。原生安装可单独通过 `qoder update` 更新。上游仍兼容旧 npm 安装方式，但不推荐新用户使用。
+CLI/TUI 检测到命令缺失时，在 `curl` 和 `bash` 可用的情况下提供此安装操作。这是**用户管理的系统安装**，不是 Cognia 固定版本的托管发行物。运行时目录通过 `qoder --version` 探测版本；在取得真实认证验收证据前，Qoder 显示为未验证版本。这只是提示，运行前不需要额外确认。原生安装可单独通过 `qoder update` 更新。上游仍兼容旧 npm 安装方式，但不推荐新用户使用。
 
 预设启动命令：
 
@@ -148,26 +164,31 @@ Qoder ACP 文档列出 Default 和 Bypass Permissions。新版本可能协商出
 通过真实 Cognia 适配器与沙箱进行无需账号的验收：
 
 ```sh
-node scripts/smoke/build-and-run-smoke.mjs --qoder-acp
+pnpm smoke:agent qoder
 ```
 
-此 smoke 使用临时配置，清空子进程 PAT，检查 ACP v1 初始化、缺少认证时的拒绝及重新连接，最后清理临时工作区。2026-10-01 检查了 Qoder 1.1.65：它声明支持图片/嵌入上下文、HTTP/SSE MCP 和会话生命周期能力，并在未认证时拒绝 `session/new`。另有显式启用的认证验证：`node scripts/smoke/build-and-run-smoke.mjs --qoder-acp --authenticated`。它复用 `~/.qoder` 中已有浏览器登录，发送一个不使用工具的简短请求，检查会话列举与断开重连后的加载，最后只删除自身测试会话。2026-10-01，Qoder 1.1.65 使用 Qwen3.8-Max 通过了该认证验证。同时验证了官方原生安装流程：二进制的 `install` 子命令会部署版本化程序、`qoder` 入口及 shell PATH。原生文件编辑及 MCP 工具执行仍未验收。
+2026-10-01 检查了 Qoder 1.1.65：它声明支持图片/嵌入上下文、HTTP/SSE MCP 和会话生命周期能力，并在未认证时拒绝 `session/new`。`pnpm smoke:agent qoder --live` 使用真实的本地登录并运行模型轮次。2026-10-01，Qoder 1.1.65 使用 Qwen3.8-Max 通过了该认证验证。同时验证了官方原生安装流程：二进制的 `install` 子命令会部署版本化程序、`qoder` 入口及 shell PATH。原生文件编辑及 MCP 工具执行仍未验收。
 
 来源：[ACP](https://docs.qoder.com/cli/acp)、[安装](https://docs.qoder.com/cli/installation)、[认证](https://docs.qoder.com/cli/authentication)、[CLI 参数](https://docs.qoder.com/cli/cli-reference)、[自定义模型](https://docs.qoder.com/cli/custom-models)。
 
 ## env-builder.ts —— 拉起时的凭据
 
-多数预设只需一个用户提供的 API-key 环境变量。**Codex 是例外**：它能经统一订阅系统（ADR-0025）用 ChatGPT 账户登录，所以它的环境必须在启动时注入。
+大多数预设只需要一个 API key 环境变量或 CLI 自己的登录。**Codex 预设是例外**：它们可经统一订阅系统
+（ADR-0025）用 ChatGPT 账户登录，所以该账户的环境变量必须在启动时注入。
 
-`buildAgentEnv(config, baseEnv = {})`（`:36`）计算一个 `codexEnvOverlay`（`:40`）；若没有就原样返回 `baseEnv`（`:41`），否则**先**合并叠加，使调用方的 `baseEnv` 仍然胜出（`:45`）。`codexEnvOverlay`（`:62`）返回 `null` 除非 `metadata.preset === "codex"`（`:65`），然后经订阅传输的 `getActiveAccount("codex")`（`:68`）拉取活跃 Codex 账户并复制其环境对（`:72`）。任何错误都以一个警告被吞掉（`:77`），让一次凭据故障永不阻断启动。结果交给 Rust 的 `spawn_external_agent` 命令，由它经 `Command::env` 应用。
+`buildAgentEnv(config, baseEnv = {})` 对 Cognia 网关任务、隔离启动，或没有绑定账户的隔离配置，
+返回 `baseEnv` 的副本。否则 `codexEnvOverlay` 适用于 `codex`、`codex-acp` 与 `codex-app-server`
+预设：它读取该 Agent 绑定的账户（`subscriptionAccountId`），或者活跃的 Codex 账户，并在对应设置开启时于临近过期时刷新。
+叠加项**先**合并，所以调用方的 `baseEnv` 仍然胜出。绑定的账户已不存在，或账户需要重新认证时，启动会失败。
+对 `codex` 与 `codex-acp`，`OPENAI_BASE_URL` 还会写入 `CODEX_CONFIG`。
 
 ```mermaid
 flowchart LR
   CFG["ExternalAgentConfig<br/>metadata.preset"]
-  OVL{"preset === codex?<br/>env-builder.ts:65"}
-  ACC["getActiveAccount('codex')<br/>订阅传输 :68"]
-  MERGE["overlay ⊕ baseEnv<br/>调用方胜出 :45"]
-  SPAWN["Rust spawn_external_agent<br/>Command::env"]
+  OVL{"是 Codex 预设?"}
+  ACC["绑定或活跃的 Codex 账户<br/>订阅传输"]
+  MERGE["overlay ⊕ baseEnv<br/>调用方胜出"]
+  SPAWN["Agent 进程环境"]
 
   CFG --> OVL
   OVL -- no --> MERGE
@@ -180,7 +201,7 @@ flowchart LR
   class SPAWN proc
 ```
 
-这里不发生 `PATH` 或 `CLAUDE_CODE_OAUTH_TOKEN` 注入——那个 token 属于进程内 sidecar，而非外部 Agent。Claude Code、Gemini、Cursor 原样接收基础环境。
+该构建器不注入 `PATH` 或 `CLAUDE_CODE_OAUTH_TOKEN`。其他预设原样接收基础环境。
 
 ## Aider 安装与会话
 
@@ -203,14 +224,14 @@ Sources: [Aider 安装](https://aider.chat/docs/install.html)、[Aider 脚本调
 
 ## Cline 安装、认证与原生 ACP
 
-`cline` 预设通过官方 `cline --acp --auto-approve false` 运行完整 CLI，并使用 Cognia 强制要求的 macOS/Linux 沙箱。设置 → Agents、外部 Agent 管理器提供预设、工作目录、参数与遮罩环境变量编辑器；CLI/TUI 和 Agent Teams 共用同一运行时目录。
+`cline` 预设通过官方 `cline --acp --auto-approve false` 运行完整 CLI，并使用 Cognia 强制要求的 macOS/Linux 沙箱。设置 → Agents、外部 Agent 管理器提供预设、工作目录、参数与遮罩环境变量编辑器；CLI/TUI 和 Squad 共用同一运行时目录。
 
 ```sh
-npm install -g cline@3.0.67
+npm install -g cline@3.0.77
 cline auth
 ```
 
-缺少命令时，安装入口提供经过验证的精确 npm 版本。这是**用户管理的系统安装**：Cognia 探测 `cline --version`，要求绑定可执行文件身份的未认证版本确认，不会删除或回滚系统安装及原生数据。升级另行运行 `cline update` 或包管理器命令；托管进程强制设置 `CLINE_NO_AUTO_UPDATE=1`。
+缺少命令时，安装入口提供经过验证的精确 npm 版本。这是**用户管理的系统安装**：Cognia 探测 `cline --version` 并显示该版本是否经过验证，不会删除或回滚系统安装及原生数据。升级另行运行 `cline update` 或包管理器命令；托管进程强制设置 `CLINE_NO_AUTO_UPDATE=1`。
 
 可以通过已有 ACP 认证界面登录 Cline、ClinePass 或 ChatGPT；`cline auth` 保存的 OAuth 凭证会复用。其他服务商请在本地遮罩环境变量编辑器中设置 `CLINE_PROVIDER`、`CLINE_MODEL`、`CLINE_API_KEY`。固定 provider 后无法通过会话控件切换服务商。3.0.67 ACP 只恢复已保存的 OAuth 服务商，因此不能假定原生配置中保存的 BYOK key 自动可用。不要通过命令行参数传递 key，也不要提交凭证。
 
@@ -234,12 +255,12 @@ Sources: [官方 ACP 文档](https://docs.cline.bot/usage/acp)、[CLI 参考](ht
 
 ```bash
 # Node.js >=22.19
-npm install -g @moonshot-ai/kimi-code@2.1.1
+npm install -g @moonshot-ai/kimi-code@2.2.0
 kimi --version
 kimi login
 ```
 
-CLI/TUI 缺少命令时提供这一精确 npm 包和版本。上游也提供官方独立安装脚本 `https://code.kimi.com/kimi-code/install.sh`。这是**用户管理的系统安装**：Cognia 探测版本并要求绑定运行时身份的未认证版本确认，不卸载或回滚 CLI。更新请在托管会话之外执行 `kimi upgrade` 或使用包管理器。删除 Cognia Agent 配置会保留系统安装和 Kimi 原生数据。
+CLI/TUI 缺少命令时提供这一精确 npm 包和版本。上游也提供官方独立安装脚本 `https://code.kimi.com/kimi-code/install.sh`。这是**用户管理的系统安装**：Cognia 探测版本并显示其是否经过验证，不卸载或回滚 CLI。更新请在托管会话之外执行 `kimi upgrade` 或使用包管理器。删除 Cognia Agent 配置会保留系统安装和 Kimi 原生数据。
 
 执行 `kimi login` 登录 Kimi Code 订阅；ACP 认证方法也支持公共终端登录流程。订阅登录**不需要** Moonshot API key。Cognia 现有的 Kimi 订阅 provider 插件属于独立的模型服务接入，不是运行原生 CLI Agent 的前提。
 
@@ -247,7 +268,7 @@ CLI/TUI 缺少命令时提供这一精确 npm 包和版本。上游也提供官�
 
 原生 ACP 声明支持会话加载、列表、恢复、关闭、删除与分叉，以及图片和 stdio/HTTP/SSE MCP。Cognia 使用协商能力和公共会话、权限控件。历史仍保存在 Kimi 原生目录；本次没有声明可移植会话导入器或迁移 provider。原生审批默认使用 `default`，工具请求继续经过 Cognia 权限策略。
 
-设置 → Agents、外部 Agent 管理器、CLI/TUI 和 Agent Teams 共享预设与运行时目录。无需独立 SDK、终端输出桥接或启动时通过未固定版本的 `npx` 下载。Cognia 接受 Node CLI `>=2.1.1 <3.0.0`，拒绝已归档的 Python 1.x CLI。Kimi 预设启用公共 ACP 会话分叉预览控制。此版本在运行时认证流程完成前仍属于未认证版本；无需账号验证与已登录的真实验收是不同证据。
+设置 → Agents、外部 Agent 管理器、CLI/TUI 和 Squad 共享预设与运行时目录。无需独立 SDK、终端输出桥接或启动时通过未固定版本的 `npx` 下载。Cognia 接受 Node CLI `>=2.1.1 <3.0.0`，拒绝已归档的 Python 1.x CLI。Kimi 预设启用公共 ACP 会话分叉预览控制。此版本在运行时认证流程完成前显示为未验证版本，但不影响运行；无需账号验证与已登录的真实验收是不同证据。
 
 Sources: [官方快速开始](https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started), [命令参考](https://www.kimi.com/code/docs/kimi-code-cli/reference/kimi-command.html), [当前 CLI 源码](https://github.com/MoonshotAI/kimi-code)。
 

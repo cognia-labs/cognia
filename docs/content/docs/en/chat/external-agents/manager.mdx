@@ -1,6 +1,6 @@
 ---
 title: Manager (the spine)
-description: ExternalAgentManager (manager.ts, 2496 lines) — the singleton that owns every external-agent lifecycle. addAgent and connect-with-retry, the executeStreaming interactive chokepoint and the headless execute retry loop, the branch decision, validity & health projection, lifecycle listeners, and rule-based delegation.
+description: ExternalAgentManager — the singleton that owns every external-agent lifecycle. addAgent and connect-with-retry, the interactive executeStreaming path and the retrying execute path, the branch decision, validity and health projection, lifecycle listeners, and rule-based delegation.
 ---
 
 # Manager (the spine)
@@ -8,169 +8,169 @@ description: ExternalAgentManager (manager.ts, 2496 lines) — the singleton tha
 <Status variant="stable" />
 
 <TLDR>
-  `ExternalAgentManager` (`manager.ts:199`) is a process-wide singleton — `getExternalAgentManager()`
-  (`:2460`) — that owns the full lifecycle of every external agent. It holds a map of
-  `ExternalAgentInstance`s (`:203`) and a parallel map of live `ProtocolAdapter`s (`:204`).
-  `addAgent` (`:966`) registers a config, asks the registry for an adapter, and connects;
-  `connect` (`:1072`) runs a retry loop with timeout and writes a `validitySnapshot` on every
-  transition. The two execution methods are the heart: `executeStreaming` (`:1547`) is the
-  interactive async-generator that chat and Agent Teams consume — it resolves a session, builds a
-  trace bridge and a hook context, pumps the adapter's event stream, runs the **blocking permission
-  gate** per event (`:1638`), and records the outcome; `execute` (`:1734`) is the headless,
-  retrying variant. Every status change funnels through `updateInstanceState` (`:830`), which
-  normalizes a `validitySnapshot` so reason codes and branch outcomes are always consistent.
+  `ExternalAgentManager` (`lib/ai/agent/external/manager.ts`) is a process-wide singleton, reached
+  through `getExternalAgentManager()`, that owns the full lifecycle of every external agent. It holds
+  a map of `ExternalAgentInstance`s and a parallel map of live `ProtocolAdapter`s. `addAgent`
+  registers a configuration, creates its adapter and connects it; `connect` runs a retry loop with a
+  timeout and writes a validity snapshot on every transition. The two execution methods are the
+  heart: `executeStreaming` is the interactive async generator that the `useExternalAgent` hook
+  consumes, and `execute` is the non-streaming, retrying path that chat and Squads use. Both resolve a
+  session, build a trace bridge and a hook context, and run the **blocking permission gate** on every
+  permission request. Status changes funnel through `updateInstanceState`, which normalizes the
+  validity snapshot so reason codes and branch outcomes stay consistent.
 </TLDR>
 
 <StatGrid>
-  <Stat label="File size" value="2496 lines" hint="lib/ai/agent/external/manager.ts" />
-  <Stat label="Public methods" value="40+" hint="from respondToPermission :226 to dispose :2431" />
-  <Stat label="Singleton" value="getInstance :542" hint="module helper getExternalAgentManager :2460" />
-  <Stat label="Execution paths" value="2" hint="executeStreaming :1547 (interactive) · execute :1734 (headless)" />
-  <Stat label="Validity chokepoint" value="updateInstanceState :830" hint="→ normalizeExternalAgentValiditySnapshot :928" />
-  <Stat label="State maps" value="3" hint="instances :203 · adapters :204 · delegationRules :205" />
+  <Stat label="Singleton" value="getInstance" hint="module helper getExternalAgentManager" />
+  <Stat label="Execution paths" value="2" hint="executeStreaming (interactive) · execute (non-streaming)" />
+  <Stat label="Validity chokepoint" value="updateInstanceState" hint="→ normalizeExternalAgentValiditySnapshot" />
 </StatGrid>
 
 ## Shape & Singleton
 
-The manager is a class with a private static `_instance` (`:200`).
-`getInstance(config?)` (`:542`) constructs it on first use, and `resetInstance()` (`:552`) disposes of it for tests.
-Code outside the class uses the module-level `getExternalAgentManager(config?)` (`:2460`) accessor.
-Construction registers the default protocol adapters (`registerDefaultAdapters` `:562`).
-It starts the health-check timer if `healthCheckInterval > 0` (`:217`).
+The manager is a class with a private static `_instance`.
+`getInstance(config?)` constructs it on first use, and `resetInstance()` disposes of it for tests.
+Code outside the class uses the module-level `getExternalAgentManager(config?)` accessor.
+Construction registers the default protocol adapters (`registerDefaultAdapters`).
+It starts the health-check timer if `healthCheckInterval > 0`, and subscribes to process exits.
 
-State lives in three maps and a few lists:
+The core state is a few maps and a list:
 
-| Field | Line | Holds |
-| --- | --- | --- |
-| `instances` | 203 | `Map<id, ExternalAgentInstance>` — config + connection status + sessions + validity + stats |
-| `adapters` | 204 | `Map<id, ProtocolAdapter>` — the live ACP/OpenCode client per agent |
-| `delegationRules` | 205 | priority-sorted routing rules for `checkDelegation` |
-| `eventListeners` / `lifecycleListeners` | 207 / 208 | per-agent and global subscribers |
+| Field | Holds |
+| --- | --- |
+| `instances` | `Map<id, ExternalAgentInstance>`: config, connection status, sessions, validity and stats |
+| `adapters` | `Map<id, ProtocolAdapter>`: the live protocol client of each agent |
+| `delegationRules` | priority-sorted routing rules for `checkDelegation` |
+| `eventListeners` / `lifecycleListeners` | per-agent and global subscribers |
 
-Sessions are **not** a top-level map — they live per-instance in `instance.sessions`
-(`addAgent` `:1025`).
+Sessions are **not** a top-level map. They live per instance in `instance.sessions`.
 
 ### The module-level entry helper
 
-The chat hook imports `executeOnExternalAgent(prompt, options?)` (`:2477`).
-If `options.agentId` is provided, it calls `manager.execute(agentId, …)` (`:2485`).
-Otherwise, it runs `checkDelegation(prompt)` (`:2489`) and executes on the delegated agent if a rule matches.
+The chat turn (`hooks/chat/agent-chat-external-turn.ts`) imports `executeOnExternalAgent(prompt, options?)`.
+If `options.agentId` is provided, it calls `manager.execute(agentId, …)`.
+Otherwise, it runs `checkDelegation(prompt)` and executes on the delegated agent if a rule matches.
 If no rule matches, it returns `null` so the caller can use the built-in agent.
 
 ## Public API Surface
 
-The 40+ public methods group into six concerns:
+The public methods group into six concerns:
 
-| Concern | Methods (line) |
+| Concern | Methods |
 | --- | --- |
-| **Lifecycle** | `addAgent` (966) · `removeAgent` (1056) · `connect` (1072) · `disconnect` (1240) · `reconnect` (1270) · `dispose` (2431) |
-| **Execution** | `executeStreaming` (1547) · `execute` (1734) · `cancel` (1982) |
-| **Sessions** | `createSession` (1495) · `closeSession` (1519) · `getSession` (1535) · `listSessions` (308) · `forkSession` (375) · `resumeSession` (440) |
-| **ACP session control** | `respondToPermission` (226) · `setSessionMode` (238) · `setSessionModel` (250) · `getSessionModels` (258) · `setConfigOption` (278) · `getConfigOptions` (295) · `getAuthMethods` (509) · `authenticate` (527) |
-| **Introspection** | `getAgent` (2204) · `getAllAgents` (2211) · `getConnectedAgents` (2225) · `getAgentCapabilities` (2239) · `getAgentTools`/`getAllAgentTools` (2005 / 2053) |
-| **Delegation & health** | `addDelegationRule` (2076) · `checkDelegation` (2095) · `performHealthCheck` (2276) · `checkAgentHealth` (2331) |
+| **Lifecycle** | `addAgent` · `removeAgent` · `connect` · `disconnect` · `reconnect` · `dispose` |
+| **Execution** | `executeStreaming` · `execute` · `cancel` |
+| **Sessions** | `createSession` · `closeSession` · `getSession` · `listSessions` · `forkSession` · `resumeSession` |
+| **Session control** | `respondToPermission` · `setSessionMode` · `setSessionModel` · `getSessionModels` · `setConfigOption` · `getConfigOptions` · `getAuthMethods` · `authenticate` |
+| **Introspection** | `getAgent` · `getAllAgents` · `getConnectedAgents` · `getAgentCapabilities` · `getAgentTools` / `getAllAgentTools` |
+| **Delegation & health** | `addDelegationRule` · `checkDelegation` · `performHealthCheck` · `checkAgentHealth` |
 
-> There is no `createAgentFromPreset` on the manager (that lives in [`presets.ts`](./ecosystem-presets)),
-> and "fallback" is not a method — it is an *outcome* encoded into the validity snapshot. ACP
-> capability queries return an `AgentCapabilityResult<T>` (`:80`), a discriminated `ok` /
-> `unsupported` / `error` so the UI can grey out unsupported controls without throwing.
+> There is no `createAgentFromPreset` on the manager (that lives with the [presets](./ecosystem-presets)),
+> and "fallback" is not a method: it is an *outcome* encoded into the validity snapshot.
+> Capability queries return an `AgentCapabilityResult<T>`, a discriminated `ok` / `unsupported` /
+> `error` result, so the UI can grey out unsupported controls without throwing.
 
 ## Connect Sequence
 
-`connect` (`:1072`) is a retry loop around the adapter's transport open. The adapter itself is chosen
-**once**, in `addAgent`, by `protocolAdapterRegistry.create(config.protocol)` (`:978`) — the manager
-never branches on protocol again.
+`addAgent` chooses the adapter **once**, through `createConfiguredProtocolAdapter`
+(`lib/ai/agent/external/integrations/register.ts`). It connects unless the configuration is disabled
+or the caller passes `{ connect: false }`. A configuration with a Cognia model binding is connected
+when a task runs, not at registration. `connectAdapter` is a retry loop around the adapter's
+transport open; what differs per protocol comes from the registry's runtime policy.
 
 ```mermaid
 sequenceDiagram
   participant M as ExternalAgentManager
   participant R as protocolAdapterRegistry
   participant A as ProtocolAdapter
-  participant P as Rust spawn bridge
 
-  Note over M: addAgent(config) :966
-  M->>R: create(config.protocol) :978
-  R-->>M: AcpClientAdapter / OpenCodeClientAdapter
-  Note over M: connect(agentId) :1072
-  M->>M: enrichConfigWithDynamicReadiness :1080
-  M->>M: getExternalAgentExecutionBlock :1082
-  Note over M: blocked? → failed validity + throw :1097
-  M->>M: validity "connecting" :1101
-  loop attempt ≤ maxRetries :1119
-    M->>A: withTimeout(adapter.connect()) :1130
-    A->>P: spawn_external_agent (stdio) / open SSE
-    A-->>M: initialize result + capabilities
+  Note over M: addAgent(config)
+  M->>R: createConfiguredProtocolAdapter(config)
+  R-->>M: ProtocolAdapter
+  Note over M: connect(agentId) → connectAdapter
+  M->>M: enrichConfigWithDynamicReadiness
+  M->>M: getExternalAgentExecutionBlock + managed hook check
+  Note over M: blocked? → failed validity + throw
+  M->>M: validity "connecting"
+  loop attempt ≤ maxRetries
+    M->>A: adapter.connect() under a timeout
+    A-->>M: handshake result + capabilities
   end
-  M->>M: negotiation + "connected/ready/healthy" :1136
-  M->>M: store capabilities + tools :1158
+  M->>M: negotiation + "connected / ready"
+  M->>M: store capabilities + tools
 ```
 
-On failure each attempt maps the error to a reason code (`mapConnectionErrorToReasonCode` `:737`:
-protocol → `protocol_unsupported`, transport → `transport_blocked`, timeout → `external_unavailable`,
-else `initialization_failed`), decides `shouldRetry` (`:1183`), cleans up and sleeps, or throws. A
-fully-exhausted loop writes an `external_unavailable` snapshot and throws `lastError` (`:1229`).
+On failure each attempt maps the error to a reason code (`mapConnectionErrorToReasonCode`, for
+example `protocol_unsupported`, `transport_blocked`, `external_unavailable` for a timeout, else
+`initialization_failed`), decides whether to retry (`isRetryableError`), cleans up and sleeps, or
+throws.
 
 ## executeStreaming — the Interactive Chokepoint
 
-`executeStreaming` (`:1547`) is an async generator. Chat (`use-claude-chat.ts:782`) and Agent Teams
-both drive it, yielding canonical `ExternalAgentEvent`s one at a time. This is where the trace span,
-the hook gate, and the validity bookkeeping all converge.
+`executeStreaming` is an async generator that yields canonical `ExternalAgentEvent`s one at a time.
+The `useExternalAgent` hook (`hooks/agent/use-external-agent.ts`) drives it. It applies the run
+authority, isolation, egress and process write scope, then runs the turn in
+`executePreparedStreaming`.
 
 ```mermaid
 sequenceDiagram
-  participant C as caller (chat / team)
-  participant M as executeStreaming :1547
+  participant C as caller (useExternalAgent)
+  participant M as executeStreaming
   participant A as adapter.prompt()
   participant H as agent-hooks
   participant T as trace bridge
 
   C->>M: executeStreaming(agentId, prompt, opts)
-  M->>M: connect if !isConnected :1559
-  M->>M: status "executing", stats++ :1563
-  M->>M: resolveExecutionSession :1567
-  M->>M: setSessionMode if differs :1569
-  M->>T: createTraceBridge + onStart :1577
-  M->>M: build hookCtx (agentId/sessionId/cwd) :1588
-  M->>A: streamIterator = prompt(session, message) :1598
-  loop per event :1600
-    A-->>M: withTimeout(iterator.next(), idleTimeout) :1601
+  M->>M: openTurn (connect, session, permission mode)
+  M->>H: admitTurn: UserPromptSubmit hooks
+  M->>T: createTraceBridge + onStart
+  M->>A: prompt(session, message)
+  loop per event
+    A-->>M: next event, under an idle timeout
     alt permission_request
-      M->>H: gateExternalAgentPermission :1638
-      Note over M,H: blocked → deny + continue (suppress) :1645
+      M->>H: gateExternalAgentPermission
+      Note over M,H: denied → suppress the request
     else other event
-      M->>H: observeExternalAgentEvent :1647
+      M->>H: observeExternalAgentEvent
     end
-    M->>T: traceBridge.onEvent :1653
-    M-->>C: yield event :1656
+    M->>T: traceBridge.onEvent
+    M-->>C: yield event
   end
-  M->>T: traceBridge.onComplete :1659
-  M->>M: success → ready/healthy validity :1668
-  M->>M: refresh sessions + tools :1699
+  M->>T: traceBridge.onComplete
+  M->>M: settleRun (stats + validity)
 ```
 
-Two subtleties make this the *safety* chokepoint:
+Three rules make this the *safety* chokepoint:
 
-- **The permission gate can suppress.** When `gateExternalAgentPermission` (`:1638`) returns
-  blocked, the manager calls the deny callback (which routes to `adapter.respondToPermission`) and
-  `continue`s — the event is **never yielded**, so the user is not prompted for a tool a
-  settings.json hook already denied. See [Observability & hooks](./observability-hooks).
-- **Idle timeout cancels the turn.** Each `iterator.next()` is wrapped in `withTimeout` (`:1601`)
-  with `resolveStreamIdleTimeoutMs`; on timeout it cancels the session, and the catch at `:1704`
-  maps it to status `timeout` / reason `external_unavailable`.
+- **The permission gate can suppress.** When `gateExternalAgentPermission` does not return
+  `allowed`, the event is **never yielded**, so the user is not prompted for a tool a hook already
+  denied. See [Observability & hooks](./observability-hooks).
+- **A turn ends only on the agent's terminal message.** A stream that stops without `done` or
+  `session_end` is an incomplete turn: the manager yields an `error` and an unsuccessful `done`, and
+  does not send the prompt again.
+- **An abandoned turn is stopped.** The idle timeout cancels the session and marks the error as
+  delivery-uncertain. A caller that stops reading before the turn ended also cancels the session.
 
-## execute — the Headless Retry Loop
+## execute — the Non-streaming Path
 
-`execute` (`:1734`) is the non-streaming path used by `executeOnExternalAgent` and the plugin API. It
-wraps `adapter.execute` (which internally drains `prompt()`) in a retry loop (`:1787`). Hooks fire
-**fire-and-forget** through a wrapped `onEvent` (`:1799`): the permission gate still runs (`:1804`)
-but cannot suppress UI, since there is no interactive stream — the comment at `:1800` documents the
-asymmetry. The same trace bridge is created at `:1764`. Retryable failures (`isRetryableError`
-`:610`) trigger reconnect-and-retry when `autoReconnect` is on (`:1881`).
+`execute` is the path used by `executeOnExternalAgent` and Squad dispatch. It wraps `adapter.execute`
+in a retry loop. Events reach `onEvent` in arrival order, and a permission request reaches the caller
+only after the hook gate has decided. The same trace bridge is created for the turn.
+
+A prompt is sent again only while it is known not to have been accepted: no event proved acceptance,
+the failure is not delivery-uncertain or marked non-retryable, the result carries no work or usage,
+and `isRetryableError` matches. A protocol whose runtime policy owns execution retries is never
+retried by the manager.
+
+The optional `onExecutorStopped` callback is how the manager reports that the executor has stopped.
+It fires when nothing was ever dispatched, or once every dispatched attempt is known to have ended
+and, where the adapter can check them, the session's processes are confirmed stopped. A rejected or
+timed-out `execute` alone never fires it.
 
 ## The Branch Decision
 
 Every terminal state resolves to an `ExternalAgentBranchOutcome`. The helper
-`inferBranchOutcomeFromReason(reasonCode, eligibility)` (`:160`) is the canonical mapping:
+`inferBranchOutcomeFromReason(reasonCode, eligibility)` maps them:
 
 | Reason code | Outcome |
 | --- | --- |
@@ -180,42 +180,36 @@ Every terminal state resolves to an `ExternalAgentBranchOutcome`. The helper
 | any other, eligibility `blocked` | `blocked` |
 | any other, eligibility `eligible` | `external` |
 
-Outcomes are assigned at the lifecycle edges: `executeStreaming` onComplete `:1665` / onError
-`:1724`; `execute` onComplete `:1902` / onError `:1972`; the session-extension gates
-(`listSessions`/`forkSession`/`resumeSession`) set `blocked` at `:326` / `:401` / `:470`. All of them
-land on `instance.validity` through `updateInstanceState` (`:830`), which sets
-`lastBranchReasonCode` / `lastBranchReason` / `branchOutcome` (`:895`) before normalizing.
+Instance changes land on `instance.validity` through `updateInstanceState`, which records
+`lastBranchReasonCode`, `lastBranchReason` and `branchOutcome` before normalizing.
 
 ## Validity & Health
 
-`updateInstanceState` (`:830`) is the **only** place an instance's validity changes. It merges the
-base snapshot with the update (`:885`), stamps the branch fields (`:895`), and calls
-`normalizeExternalAgentValiditySnapshot` (`:928`) from the [canonical contract](./canonical-readiness),
-assigning the result to **both** `instance.validity` and `instance.config.validitySnapshot` (`:932`)
-so the persisted config always carries the last known state.
+`updateInstanceState` merges the base snapshot with the update, stamps the branch fields, and calls
+`normalizeExternalAgentValiditySnapshot` from the [canonical contract](./canonical-readiness). It
+assigns the result to **both** `instance.validity` and `instance.config.validitySnapshot`, so the
+persisted config carries the last known state.
 
-Health runs on a timer: `performHealthCheck` (`:2276`) loops connected agents, calls
-`adapter.healthCheck()` (`:2282`), writes a `source: "health"` snapshot, and reconnects unhealthy
-agents when `autoReconnect` is on (`:2298`). `checkAgentHealth` (`:2331`) is the manual single-agent
-variant.
+Health runs on a timer: `performHealthCheck` probes connected agents through `adapter.healthCheck()`
+and writes a `source: "health"` snapshot. A process exit is reconciled at once, and the manager
+reconnects when `autoReconnect` is on. `checkAgentHealth` is the manual single-agent variant.
 
 ## Delegation & Listeners
 
-- **Rule-based routing** — `addDelegationRule` (`:2076`) keeps rules priority-sorted;
-  `checkDelegation` (`:2095`) evaluates them (`task-type` / `capability` / `keyword` / `tool-needed`
-  / `always` / `custom`) into an `ExternalAgentDelegationResult` with a `reasonCode`. This is how a
-  built-in turn can be transparently handed to an external agent.
-- **Subscriptions** — `addLifecycleListener` (`:2383`) gets `ExternalAgentLifecycleEvent`s (status +
-  validity + branch metadata); `addEventListener` (`:2393`) gets per-agent `ExternalAgentEvent`s.
-  Both wrap each listener in try/catch (`:2413`) so a bad subscriber can't break a turn.
+- **Rule-based routing.** `addDelegationRule` keeps rules priority-sorted; `checkDelegation`
+  evaluates them against connected target agents (`task-type` / `capability` / `keyword` /
+  `tool-needed` / `always` / `custom`) into an `ExternalAgentDelegationResult`.
+- **Subscriptions.** `addLifecycleListener` receives `ExternalAgentLifecycleEvent`s (status,
+  validity and branch metadata); `addEventListener` receives per-agent `ExternalAgentEvent`s.
+  A listener that throws does not break a turn.
 
 ## Error & Fallback Handling
 
-| Mechanism | Line | Behavior |
-| --- | --- | --- |
-| `withTimeout` | 696 | Races op vs timer, runs `onTimeout` cleanup (e.g. `adapter.cancel`), then rejects. |
-| `isRetryableError` | 610 | Abort → never retry; "unsupported protocol" / "agent not found" / "does not support" → non-retryable; timeout/network/5xx/429 → retryable. |
-| `computeRetryDelayMs` | 597 | Exponential backoff capped at `maxRetryDelay`. |
-| Connect retry | 1119 | Per-attempt disconnect cleanup + sleep; exhausted → `external_unavailable` throw. |
-| Permission suppression | 1645 | Blocked tool's `permission_request` event is dropped, never shown. |
-| `dispose` | 2431 | Swallows per-agent disconnect errors, then clears all maps. |
+| Mechanism | Behavior |
+| --- | --- |
+| `withTimeout` | Races the operation against a timer, runs the `onTimeout` cleanup, then rejects. |
+| `isRetryableError` | Aborts, run-environment refusals, delivery-uncertain failures and account refusals (401/402/403/429, quota, rate limit) are never retried; timeouts and network or 502/503/504 failures are. |
+| `computeRetryDelayMs` | Exponential backoff capped at `maxRetryDelay`. |
+| Connect retry | Disconnects and sleeps between attempts; the last failure is thrown. |
+| Permission suppression | A denied `permission_request` event is dropped, never shown. |
+| `dispose` | Logs per-agent disconnect errors, then clears the manager's maps. |

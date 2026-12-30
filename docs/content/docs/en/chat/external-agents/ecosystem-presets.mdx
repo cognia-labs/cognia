@@ -1,6 +1,6 @@
 ---
 title: Ecosystem & Presets
-description: The product catalog and out-of-the-box configs — ecosystem-adapters.ts enumerates 35 products and 42 surfaces tagged by support tier, config/presets.ts builds the 44 presets of the generated runtime catalog and supports plugin-contributed ones, and env-builder.ts injects the codex subscription env overlay at spawn time.
+description: The product catalog and out-of-the-box configs — ecosystem-adapters.ts enumerates 37 products and 43 surfaces tagged by support tier, config/presets.ts builds the 46 presets of the generated runtime catalog and supports plugin-contributed ones, and env-builder.ts injects the codex subscription env overlay at spawn time.
 ---
 
 # Ecosystem & Presets
@@ -9,112 +9,111 @@ description: The product catalog and out-of-the-box configs — ecosystem-adapte
 
 <TLDR>
   This cluster answers "**which** external agents can a user pick, and how is each launched?"
-  `ecosystem-adapters.ts` is the static product catalog: 35 products (**Codex**, **Claude Code**,
-  **Gemini CLI**, **Copilot CLI**, **OpenCode**, **Pi**, **Goose**, **Aider**, and more) exposing 42
-  surfaces, each tagged `executable` (36) or `documented-only` (6). The executable surfaces map
-  onto the **presets** in `config/presets.ts`, built from the generated runtime catalog
-  (`protocol/external-agent-runtimes.json`: 41 runtimes, 44 presets, generated from the agent
-  packages' manifests). Most speak ACP over stdio; the rest use one of the native protocols
-  (Codex app-server, OpenCode, Pi RPC, DeepSeek Harness, A2A, and the dedicated CLI/HTTP adapters).
-  `createAgentFromPreset` materializes a full `ExternalAgentConfig` from a preset id, and a
-  runtime overlay lets plugins register their own presets without touching the closed type union.
-  At spawn time, `env-builder.ts` (`:36`) injects the active Codex subscription account's env vars —
-  the one preset that needs credentials beyond a plain API key.
+  `lib/ai/agent/external/ecosystem-adapters.ts` is the static product catalog: 37 products
+  (**Codex**, **Claude Code**, **Gemini CLI**, **Copilot CLI**, **Pi**, **Goose**, **Aider**, and
+  more) exposing 43 surfaces, each tagged `executable` (38) or `documented-only` (5). The
+  **presets** in `lib/ai/agent/external/config/presets.ts` are built mostly from executable surfaces
+  and match the generated runtime catalog (`protocol/external-agent-runtimes.json`: 43 runtimes, 46
+  presets, generated from the agent packages' manifests). Most speak ACP over stdio; the rest use one
+  of the native protocols (Codex app-server, OpenCode, Pi RPC, DeepSeek Harness, A2A, and the
+  dedicated CLI/HTTP adapters). `createAgentFromPreset` materializes a full `ExternalAgentConfig`
+  from a preset id, and a runtime overlay lets plugins register their own presets without touching
+  the closed type union. At spawn time,
+  `lib/ai/agent/external/config/env-builder.ts` injects the Codex subscription account's env vars for
+  the Codex presets.
 </TLDR>
 
 <StatGrid>
-  <Stat label="Products" value="35" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS — ecosystem-adapters.ts" />
-  <Stat label="Surfaces" value="42" hint="36 executable · 6 documented-only" />
-  <Stat label="Presets" value="44" hint="41 runtimes — protocol/external-agent-runtimes.json (generated)" />
-  <Stat label="Protocols" value="14" hint="29 runtimes on ACP; the rest on native protocols" />
-  <Stat label="Default timeout" value="30s" hint="createAgentFromPreset :278 (vs config-normalizer 300s)" />
-  <Stat label="Env overlay" value="codex only" hint="env-builder.ts:62 — subscription-backed" />
+  <Stat label="Products" value="37" hint="EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS — ecosystem-adapters.ts" />
+  <Stat label="Surfaces" value="43" hint="38 executable · 5 documented-only" />
+  <Stat label="Presets" value="46" hint="43 runtimes — protocol/external-agent-runtimes.json (generated)" />
+  <Stat label="Protocols" value="14" hint="31 runtimes on ACP; the rest on native protocols" />
+  <Stat label="Default timeout" value="30s" hint="createAgentFromPreset (vs config-normalizer 300s)" />
+  <Stat label="Env overlay" value="codex only" hint="env-builder.ts — subscription-backed" />
 </StatGrid>
 
 ## The Product Catalog
 
-`EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS` (`:48`) is the catalog. Each adapter is a product; each surface is
-a way that product can be reached, tagged with a **support tier**:
+`EXTERNAL_AGENT_ECOSYSTEM_ADAPTERS` is the catalog. Each adapter is a product; each surface is a way
+that product can be reached, tagged with a **support tier**:
 
-- **executable** — Cognia can spawn it directly (has a `presetId` + process config).
+- **executable** — Cognia can launch it directly (has a `presetId` and a process or network config).
 - **documented-only** — the product offers this integration, but it runs outside Cognia; the UI
   shows a docs link and a `limitationNote` instead of a launch button.
 
-| Adapter | Surface | Tier | Protocol/Transport | Spawn command | Prereq | Def line |
-| --- | --- | --- | --- | --- | --- | --- |
-| **kimi** | acp-stdio (Kimi Code) | executable | acp/stdio | `kimi acp` | `kimi login` subscription | — |
-| **cline** | acp-stdio (Cline CLI) | executable | acp/stdio | `cline --acp --auto-approve false` | `cline auth` / `CLINE_API_KEY` + provider/model | 52 |
-| **codex** | acp-stdio (Codex CLI) | executable | acp/stdio | `npx -y @zed-industries/codex-acp` | `OPENAI_API_KEY` / `CODEX_API_KEY` | 59 |
-| codex | official-cli | documented-only | custom/stdio | — | install official Codex CLI | 81 |
-| codex | ide-extension | documented-only | custom/http | — | install IDE extension | 98 |
-| codex | slack | documented-only | http/http | — | configure Slack app | 116 |
-| codex | cloud | documented-only | http/http | — | ChatGPT/OpenAI cloud | 134 |
-| **claude-code** | acp-stdio (Claude Code) | executable | acp/stdio | `npx -y @anthropics/claude-code --stdio` | `ANTHROPIC_API_KEY` | 160 |
-| **gemini-cli** | acp-stdio (Gemini CLI) | executable | acp/stdio | `npx -y @google/gemini-cli --stdio` | `GOOGLE_API_KEY` | 210 |
-| **copilot-cli** | acp-stdio (GitHub Copilot CLI) | executable | acp/stdio | `copilot --acp` | `COPILOT_GITHUB_TOKEN` / `/login` | 238 |
-| **kiro** | acp-stdio (Kiro CLI) | executable | acp/stdio | `kiro-cli acp` | AWS Builder ID login | 269 |
-| **qwen-code** | acp-stdio (Qwen Code) | executable | acp/stdio | `npx -y @qwen-code/qwen-code --acp` | Qwen OAuth / `OPENAI_API_KEY` | 298 |
-| **droid** | acp-stdio (Factory Droid) | executable | acp/stdio | `droid exec --output-format acp` | `FACTORY_API_KEY` / device login | 359 |
-| **cursor** | acp-stdio (Cursor CLI) | executable | acp/stdio | `cursor-agent` (on PATH) | install Cursor CLI | 390 |
-| cursor | mcp-config | documented-only | acp/http | — | Cursor-side MCP config | 410 |
-| cursor | background-agent | documented-only | acp/http | — | hosted background agents | 427 |
+A selection of the surfaces:
 
-The adapter blocks start at: codex `:52`, claude-code `:175`, gemini-cli `:203`, copilot-cli `:231`,
-kiro `:262`, qwen-code `:291`, pi `:320`, droid `:352`, cursor `:383`.
-Lookup/resolution helpers: `getExternalAgentEcosystemAdapter` (`:274`),
-`findExternalAgentSurfaceByPresetId` (`:284`), `findExternalAgentSurface` (`:297`),
-`checkSurfaceExecutability` (`:324`, returns a block when `documented-only`), `listAllSurfacesWithTier`
-(`:348`), and `resolveExternalAgentSurfaceFromMetadata` (`:387`, used by the manager's readiness
-probe).
+| Adapter | Surface | Tier | Protocol/Transport | Spawn command | Prereq |
+| --- | --- | --- | --- | --- | --- |
+| **kimi** | acp-stdio (Kimi Code) | executable | acp/stdio | `kimi acp` | `kimi login` subscription |
+| **cline** | acp-stdio (Cline) | executable | acp/stdio | `cline --acp --auto-approve false` | `cline auth` / `CLINE_API_KEY` + provider/model |
+| **codex** | acp-stdio (Codex CLI) | executable | acp/stdio | `codex-acp` | ChatGPT sign-in or `OPENAI_API_KEY` / `CODEX_API_KEY` |
+| codex | app-server-stdio | executable | codex-app-server/stdio | `codex app-server` | Codex CLI on PATH; subscription or API key |
+| codex | ide-extension | documented-only | custom/http | — | install the IDE extension |
+| codex | slack | documented-only | http/http | — | configure the Slack integration |
+| codex | cloud | documented-only | http/http | — | ChatGPT/OpenAI cloud workflow |
+| **claude-code** | acp-stdio | executable | acp/stdio | `claude-agent-acp` | Claude subscription or `ANTHROPIC_API_KEY` |
+| **gemini-cli** | acp-stdio | executable | acp/stdio | `gemini --acp` | Gemini API key, Vertex AI, gateway or enterprise credentials |
+| **copilot-cli** | acp-stdio | executable | acp/stdio | `copilot --acp` | `COPILOT_GITHUB_TOKEN` / `/login` |
+| **kiro** | acp-stdio | executable | acp/stdio | `kiro-cli acp` | AWS Builder ID / IAM Identity Center login |
+| **qwen-code** | acp-stdio | executable | acp/stdio | `qwen --acp` | Qwen OAuth / `OPENAI_API_KEY` |
+| **droid** | acp-stdio | executable | acp/stdio | `droid exec --output-format acp-daemon` | `FACTORY_API_KEY` / device login |
+| **cursor** | acp-stdio | executable | acp/stdio | `cursor-agent acp` | install Cursor CLI |
+| cursor | mcp-config | documented-only | acp/http | — | Cursor-side MCP config |
+| cursor | background-agent | documented-only | acp/http | — | hosted background agents |
 
-> **OpenCode is not in this catalog.** It is a *protocol* (`config-normalizer.ts:16`), not a packaged
-> product surface — users point it at a running OpenCode server rather than picking a preset.
+Lookup and resolution helpers: `getExternalAgentEcosystemAdapter`,
+`findExternalAgentSurfaceByPresetId`, `findExternalAgentSurface`, `checkSurfaceExecutability`
+(returns a block when `documented-only`), `listAllSurfacesWithTier`, and
+`resolveExternalAgentSurfaceFromMetadata` (used by the readiness probe).
+
+> **OpenCode is not in this catalog.** Its presets are declared directly in
+> `lib/ai/agent/external/config/presets.ts`.
 
 ## The Built-in Presets
 
-`presets.ts` derives the built-in presets *from* the executable surfaces — each preset is built by
-`buildPresetConfig(presetId)`, which looks the surface up by `presetId`. The catalog is
-`EXTERNAL_AGENT_PRESETS`:
+Most built-in presets are derived *from* the executable surfaces: `buildPresetConfig(presetId)` looks
+the surface up by `presetId`. The OpenCode and DeepSeek Harness presets are declared directly. All of
+them are in `EXTERNAL_AGENT_PRESETS`; a selection:
 
 | Preset id | Name | Protocol | Transport | Spawn |
 | --- | --- | --- | --- | --- |
-| `codex` | Codex CLI | acp | stdio | `npx -y @zed-industries/codex-acp` |
+| `codex` | Codex CLI | acp | stdio | `codex-acp` |
 | `codex-app-server` | Codex (app-server) | codex-app-server | stdio | `codex app-server` |
-| `claude-code` | Claude Code | acp | stdio | `npx -y @anthropics/claude-code --stdio` |
-| `gemini-cli` | Gemini CLI | acp | stdio | `npx -y @google/gemini-cli --stdio` |
-| `cursor-cli` | Cursor CLI | acp | stdio | `cursor-agent` |
+| `claude-code` | Claude Code | acp | stdio | `claude-agent-acp` |
+| `gemini-cli` | Gemini CLI | acp | stdio | `gemini --acp` |
+| `cursor-cli` | Cursor CLI | acp | stdio | `cursor-agent acp` |
 | `copilot-cli` | GitHub Copilot CLI | acp | stdio | `copilot --acp` |
 | `kiro` | Kiro CLI | acp | stdio | `kiro-cli acp` |
-| `qwen-code` | Qwen Code | acp | stdio | `npx -y @qwen-code/qwen-code --acp` |
-| `droid` | Factory Droid | acp | stdio | `droid exec --output-format acp` |
+| `qwen-code` | Qwen Code | acp | stdio | `qwen --acp` |
+| `droid` | Factory Droid | acp | stdio | `droid exec --output-format acp-daemon` |
 | `custom` | — | — | — | `null` (user-defined) |
 
-`ExternalAgentPresetId` (`:26`) is a closed union, but presets are not — see the next section.
-Pi has no ACP entry: it is driven natively over `pi-rpc` by the `pi-rpc` preset. The community
-`pi-acp` bridge that used to appear here was removed along with its runtime and its `npx`
-allowlist entry — see the Pi adapter page.
+`ExternalAgentPresetId` is a closed union, but presets are not — see the next section. Pi is driven
+natively over `pi-rpc` by the `pi-rpc` preset; see the [Pi adapter page](./pi-adapter).
 
 ### Materializing a config
 
-`createAgentFromPreset(presetId, overrides?)` (`:242`) turns a preset into a runnable
-`ExternalAgentConfig`: it generates an id (`nanoid()`, `:252`) unless overridden, defaults `timeout`
-to **30000** (`:278`), merges process `args`/`env` with overrides (`:262`), and stamps provenance
-metadata — `metadata.preset`, `ecosystemAdapterId`, `ecosystemSurfaceId`, `ecosystemSupportTier`,
-`ecosystemDocsUrl` (`:279`). `isFromPreset` (`:297`) reads that provenance back; `getPresetDisplayInfo`
-(`:313`) is the UI subset.
+`createAgentFromPreset(presetId, overrides?)`
+(`packages/plugin-contract/src/lib/ai/agent/external/config/presets.ts`) turns a preset into a
+runnable `ExternalAgentConfig`: it generates an id with `nanoid()` unless overridden, defaults
+`timeout` to **30000**, merges process `args`/`env` with overrides, and stamps provenance metadata —
+`metadata.preset`, `ecosystemAdapterId`, `ecosystemSurfaceId`, `ecosystemSupportTier`,
+`ecosystemDocsUrl`. `isFromPreset` reads that provenance back; `getPresetDisplayInfo` is the UI
+subset.
 
 ### Plugin-contributed presets
 
 Plugins extend the gallery without touching the closed union. A runtime overlay map backs:
 
-| Symbol | Line | Role |
-| --- | --- | --- |
-| `registerPreset` | 145 | Add/replace a dynamic preset (returns the previous). |
-| `unregisterPreset` | 156 | Drop one. |
-| `unregisterPresetsByPlugin` | 165 | Drop all of a plugin's presets (returns count). |
-| `getPresetConfig` | 230 | Resolve a preset id — **dynamic wins** over static. |
-| `getAvailablePresets` | 217 | Built-ins ∪ dynamic ids. |
-| `listDynamicPresetEntries` | 195 | All dynamic entries (the "Contributed" UI tab). |
+| Symbol | Role |
+| --- | --- |
+| `registerPreset` | Add/replace a dynamic preset (returns the previous). |
+| `unregisterPreset` | Drop one. |
+| `unregisterPresetsByPlugin` | Drop all of a plugin's presets (returns count). |
+| `getPresetConfig` | Resolve a preset id — **dynamic wins** over static. |
+| `getAvailablePresets` | Built-ins ∪ dynamic ids. |
+| `listDynamicPresetEntries` | All dynamic entries (the "Contributed" UI tab). |
 
 These are driven by the `externalAgentPresets` manifest field and `ctx.registerExternalAgentPreset`
 — see [Integration seams](./integration).
@@ -176,7 +175,7 @@ qoder --version
 qoder login
 ```
 
-The CLI/TUI missing-command flow offers this installer when `curl` and `bash` are available. It is a **user-managed system installation**, not a pinned Cognia-managed distribution. The runtime catalog probes `qoder --version`; Qoder remains uncertified until authenticated acceptance evidence is available, so the existing version-consent policy applies. Update a native installation separately with `qoder update`. The legacy npm package is supported upstream but is not the recommended installation path for new users.
+The CLI/TUI missing-command flow offers this installer when `curl` and `bash` are available. It is a **user-managed system installation**, not a pinned Cognia-managed distribution. The runtime catalog probes `qoder --version`; Qoder shows as unverified until authenticated acceptance evidence is available. That is information only: it runs without an extra confirmation. Update a native installation separately with `qoder update`. The legacy npm package is supported upstream but is not the recommended installation path for new users.
 
 The preset launches:
 
@@ -193,34 +192,34 @@ Qoder's ACP page documents Default and Bypass Permissions. Newer versions can ad
 Account-free acceptance through the real Cognia adapter and sandbox:
 
 ```sh
-node scripts/smoke/build-and-run-smoke.mjs --qoder-acp
+pnpm smoke:agent qoder
 ```
 
-This smoke uses temporary configuration, clears the PAT for its child, checks ACP v1 initialization, authentication refusal and reconnection, then removes its temporary workspace. Qoder 1.1.65 was checked on 2026-10-01. It advertised image/embedded context, HTTP/SSE MCP and session lifecycle capabilities, and refused `session/new` without authentication. An opt-in authenticated check is also available: `node scripts/smoke/build-and-run-smoke.mjs --qoder-acp --authenticated`. It uses the existing browser login in `~/.qoder`, sends a short tool-free prompt, checks session listing and reconnect/load, and deletes only its own test session. On 2026-10-01, Qoder 1.1.65 passed this authenticated check with Qwen3.8-Max. The official native installer was also checked: its binary `install` subcommand provisions a versioned binary, `qoder` entry point and shell PATH. Native edits and MCP tool execution remain unverified.
+Qoder 1.1.65 was checked on 2026-10-01. It advertised image/embedded context, HTTP/SSE MCP and session lifecycle capabilities, and refused `session/new` without authentication. `pnpm smoke:agent qoder --live` uses the real local login and runs model turns. On 2026-10-01, Qoder 1.1.65 passed this authenticated check with Qwen3.8-Max. The official native installer was also checked: its binary `install` subcommand provisions a versioned binary, `qoder` entry point and shell PATH. Native edits and MCP tool execution remain unverified.
 
 Sources: [ACP](https://docs.qoder.com/cli/acp), [installation](https://docs.qoder.com/cli/installation), [authentication](https://docs.qoder.com/cli/authentication), [CLI parameters](https://docs.qoder.com/cli/cli-reference), [custom models](https://docs.qoder.com/cli/custom-models).
 
 ## env-builder.ts — Credentials at Spawn Time
 
-Most presets need only a single API-key env var, supplied by the user. **Codex is the exception**: it
-can sign in with a ChatGPT account through the unified subscription system (ADR-0025), so its env
-must be injected at launch.
+Most presets need only an API-key env var or the CLI's own login. **The Codex presets are the
+exception**: they can sign in with a ChatGPT account through the unified subscription system
+(ADR-0025), so that account's env must be injected at launch.
 
-`buildAgentEnv(config, baseEnv = {})` (`:36`) computes a `codexEnvOverlay` (`:40`); if there is none
-it returns `baseEnv` unchanged (`:41`), otherwise it merges the overlay **first** so the caller's
-`baseEnv` still wins (`:45`). `codexEnvOverlay` (`:62`) returns `null` unless
-`metadata.preset === "codex"` (`:65`), then pulls the active Codex account via `getActiveAccount("codex")`
-(`:68`) from the subscription transport and copies its env pairs (`:72`). Any error is swallowed with
-a warning (`:77`) so a credential hiccup never blocks a launch. The result is handed to the Rust
-`spawn_external_agent` command, which applies it via `Command::env`.
+`buildAgentEnv(config, baseEnv = {})` returns a copy of `baseEnv` for a Cognia gateway task, an
+isolated launch, or an isolated configuration with no bound account. Otherwise `codexEnvOverlay`
+applies to the `codex`, `codex-acp` and `codex-app-server` presets: it reads the account bound to the
+agent (`subscriptionAccountId`), or else the active Codex account, refreshing it near expiry when that
+setting is on. The overlay is merged **first**, so the caller's `baseEnv` still wins. A bound account
+that no longer exists, or one that needs re-authentication, fails the launch. For `codex` and
+`codex-acp`, an `OPENAI_BASE_URL` is also written into `CODEX_CONFIG`.
 
 ```mermaid
 flowchart LR
   CFG["ExternalAgentConfig<br/>metadata.preset"]
-  OVL{"preset === codex?<br/>env-builder.ts:65"}
-  ACC["getActiveAccount('codex')<br/>subscription transport :68"]
-  MERGE["overlay ⊕ baseEnv<br/>caller wins :45"]
-  SPAWN["Rust spawn_external_agent<br/>Command::env"]
+  OVL{"a Codex preset?"}
+  ACC["bound or active Codex account<br/>subscription transport"]
+  MERGE["overlay ⊕ baseEnv<br/>caller wins"]
+  SPAWN["agent process env"]
 
   CFG --> OVL
   OVL -- no --> MERGE
@@ -233,8 +232,8 @@ flowchart LR
   class SPAWN proc
 ```
 
-No `PATH` or `CLAUDE_CODE_OAUTH_TOKEN` injection happens here — that token belongs to the in-process
-sidecar, not external agents. Claude Code, Gemini, and Cursor receive the base env unchanged.
+The builder injects no `PATH` or `CLAUDE_CODE_OAUTH_TOKEN`. Other presets receive the base env
+unchanged.
 
 ## Aider installation and sessions
 
@@ -275,14 +274,14 @@ Sources: [Aider installation](https://aider.chat/docs/install.html),
 
 ## Cline installation, authentication and native ACP
 
-The `cline` preset launches the official CLI with `cline --acp --auto-approve false` inside Cognia's mandatory macOS/Linux sandbox. Settings → Agents and the external-agent manager offer the preset, working directory, arguments, and masked environment editor. CLI/TUI and Agent Teams use the same runtime catalog.
+The `cline` preset launches the official CLI with `cline --acp --auto-approve false` inside Cognia's mandatory macOS/Linux sandbox. Settings → Agents and the external-agent manager offer the preset, working directory, arguments, and masked environment editor. CLI/TUI and Squads use the same runtime catalog.
 
 ```sh
-npm install -g cline@3.0.67
+npm install -g cline@3.0.77
 cline auth
 ```
 
-The missing-command installer offers the exact tested npm version. This is a **user-managed system installation**: Cognia probes `cline --version`, requires identity-bound uncertified-version consent, and never removes or rolls back the installation or its native data. To update separately, use `cline update` or your package manager; hosted processes set `CLINE_NO_AUTO_UPDATE=1`.
+The missing-command installer offers that exact npm version. This is a **user-managed system installation**: Cognia probes `cline --version`, shows whether that version was verified, and never removes or rolls back the installation or its native data. To update separately, use `cline update` or your package manager; hosted processes set `CLINE_NO_AUTO_UPDATE=1`.
 
 Authentication can use Cline, ClinePass, or ChatGPT OAuth through the existing ACP authentication UI. Existing OAuth credentials from `cline auth` are reused. For other providers, set `CLINE_PROVIDER`, `CLINE_MODEL`, and `CLINE_API_KEY` locally in the masked environment editor; pinning the provider disables the native provider picker. ACP 3.0.67 only restores persisted OAuth providers, so a saved BYOK key alone must not be assumed sufficient. Never pass keys in command-line arguments or commit them.
 
@@ -306,12 +305,12 @@ The `kimi` preset launches the actively maintained Node.js **Kimi Code CLI** wit
 
 ```bash
 # Node.js >=22.19
-npm install -g @moonshot-ai/kimi-code@2.1.1
+npm install -g @moonshot-ai/kimi-code@2.2.0
 kimi --version
 kimi login
 ```
 
-The CLI/TUI missing-command installer offers this exact npm package/version. The official standalone installer is also documented upstream at `https://code.kimi.com/kimi-code/install.sh`. This is a **user-managed system installation**: Cognia probes its version, requires identity-bound uncertified-runtime consent, and does not uninstall or roll it back. Use `kimi upgrade` or your package manager outside hosted sessions to update. Removing a Cognia agent removes its configuration while preserving the installation and native Kimi data.
+The CLI/TUI missing-command installer offers this exact npm package/version. The official standalone installer is also documented upstream at `https://code.kimi.com/kimi-code/install.sh`. This is a **user-managed system installation**: Cognia probes its version, shows whether that version was verified, and does not uninstall or roll it back. Use `kimi upgrade` or your package manager outside hosted sessions to update. Removing a Cognia agent removes its configuration while preserving the installation and native Kimi data.
 
 Use `kimi login` to sign in to your Kimi Code subscription; the ACP authentication method also supports the shared terminal-login flow. A subscription does **not** require a Moonshot API key. The existing Cognia Kimi subscription provider plugin remains a separate provider integration and is not required for this native CLI agent.
 
@@ -319,7 +318,7 @@ Use `kimi login` to sign in to your Kimi Code subscription; the ACP authenticati
 
 Native ACP advertises loading, listing, resuming, closing, deleting and forking sessions, image input and stdio/HTTP/SSE MCP servers. Cognia uses the negotiated capability and shared session/permission controls. Native history stays in Kimi storage; this change does not claim a portable session importer or migration provider. Native approval mode starts at `default` so tool requests stay visible to Cognia's permission policy.
 
-Settings → Agents, the external-agent manager, CLI/TUI and Agent Teams share the preset/runtime catalog. No independent SDK, shell-output bridge or on-demand unpinned `npx` fetch is introduced. Cognia accepts Node CLI versions `>=2.1.1 <3.0.0` and rejects the archived Python 1.x CLI. The Kimi preset enables the shared ACP session-fork preview control. The pinned version remains uncertified until the runtime certification process is completed; account-free checks and authenticated acceptance are distinct evidence.
+Settings → Agents, the external-agent manager, CLI/TUI and Squads share the preset/runtime catalog. No independent SDK, shell-output bridge or on-demand unpinned `npx` fetch is introduced. Cognia accepts Node CLI versions `>=2.1.1 <3.0.0` and rejects the archived Python 1.x CLI. The Kimi preset enables the shared ACP session-fork preview control. The pinned version shows as unverified until the runtime certification process is completed, which does not stop it from running; account-free checks and authenticated acceptance are distinct evidence.
 
 Sources: [official getting started](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started), [command reference](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html), [current CLI source](https://github.com/MoonshotAI/kimi-code).
 

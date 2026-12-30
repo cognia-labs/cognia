@@ -69,8 +69,40 @@ an imported Aider transcript is never offered as a native resume target.
 - Native recovery is offered only when the import records a native session id and matching preset. The
   preset must already be configured and connected, `session/resume` must be live-verified, the original
   working directory must exist, and the resume handshake must succeed. Only then does ownership become
-  `native-bound`; failed checks leave the mirror read-only.
+  `native-bound`; failed checks leave the mirror read-only. Ownership, engine and lane are one commit: a
+  conversation that a device handoff froze in the meantime keeps its mirror, says so, and can be resumed
+  once the handoff ends.
 - Native-bound event echoes deduplicate by the native session/revision identity.
+
+### When a source counts as having deleted a session
+
+Each imported row remembers where this device last read it (`importLocator`: a file, or a key in the
+agent's own store). The value never leaves the device. Live Sync marks a mirror `source-deleted` only when
+that place is gone, whether the deletion happened while it was watching or while Cognia was closed.
+
+| What a scan finds | Result |
+| --- | --- |
+| The file is gone, its directory is still there, and everything else in the source was read | `source-deleted` |
+| A file or directory of the source is there and cannot be read | nothing is concluded for the source; the next scan decides |
+| The whole directory, or a linked directory in it, is missing (a drive that is not mounted) | nothing is concluded for the sessions in it |
+| An agent's store lists other sessions and not this one | `source-deleted` |
+| An agent's store lists nothing | nothing is concluded |
+| The file moved (Codex archives and compresses finished rollouts) | the row follows it |
+
+A session imported from a picked file has no such place and is never marked. A session that comes back is
+live again on the next scan. The scan at start and the scan after lost watch events apply the same rules as
+a single event.
+
+### What Live Sync re-imports
+
+A source with one file per session re-reads the changed file. The others are listed again, and only
+sessions whose revision moved are parsed. A revision counts as seen once it was imported, for that account
+and workspace: a session that failed to parse, or was still empty, is tried again on the next event, and
+switching the workspace starts over.
+
+Pi's `sessionDir` (in `settings.json` of its agent directory) is scanned and watched beside the default
+directory. Changing it moves the watch and scans the new directory. It must be an absolute or `~` path that
+does not contain the home directory.
 
 `scan.ts` is the shared driver for every per-file JSONL source, so a new adapter only supplies the two
 methods rather than its own walker.
@@ -80,12 +112,13 @@ methods rather than its own walker.
 ```
 lib/session-import/
   scan.ts          # shared desktop-scan driver for per-file JSONL sources
-  fs.ts            # walkFiles
+  fs.ts            # walkFiles, and which paths a scan could not read
   registry.ts      # source registration
   types.ts  codec-types.ts  graph.ts  support-matrix.ts  native-resume.ts
   to-parts.ts      # foreign message shape → Cognia message parts
   usage.ts         # token/usage reconstruction
-  watch-import.ts  # follow a source as it grows
+  watch-import.ts  # follow a source as it grows and shrinks
+  watch-controller.ts  # app-lifetime owner of the native watch
   adapters/
     claude-code.ts  codex.ts  opencode.ts  gemini-cli.ts
     aider.ts  continue-dev.ts  pi.ts

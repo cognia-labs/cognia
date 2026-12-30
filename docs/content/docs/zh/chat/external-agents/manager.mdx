@@ -1,6 +1,6 @@
 ---
 title: Manager（主链）
-description: ExternalAgentManager（manager.ts，2496 行）管理外部 Agent 生命周期，包括 addAgent、带重试的 connect、executeStreaming 交互入口、headless execute 重试循环、分支判定、有效性与健康投影、生命周期监听和基于规则的委派。
+description: ExternalAgentManager 是拥有全部外部 Agent 生命周期的单例，包括 addAgent 与带重试的 connect、交互式的 executeStreaming 路径与带重试的 execute 路径、分支判定、有效性与健康投影、生命周期监听和基于规则的委派。
 ---
 
 # Manager（主链）
@@ -8,140 +8,160 @@ description: ExternalAgentManager（manager.ts，2496 行）管理外部 Agent �
 <Status variant="stable" />
 
 <TLDR>
-  `ExternalAgentManager`（`manager.ts:199`）是一个进程级单例——`getExternalAgentManager()`（`:2460`）
-  ——拥有每个外部 Agent 的完整生命周期。它持有一张 `ExternalAgentInstance` 映射（`:203`）和一张并行的
-  活 `ProtocolAdapter` 映射（`:204`）。`addAgent`（`:966`）登记一份配置、向注册表要一个适配器并连接；
-  `connect`（`:1072`）跑一个带超时的重试循环，并在每次状态转移时写入 `validitySnapshot`。两个执行方法
-  是核心：`executeStreaming`（`:1547`）是聊天与 Agent Teams 消费的交互式异步生成器——它解析会话、构建
-  trace 桥与 hook 上下文、抽取适配器的事件流、逐事件运行**阻塞式权限闸门**（`:1638`）、记录结果；
-  `execute`（`:1734`）是 headless、带重试的变体。每次状态变化都汇入 `updateInstanceState`（`:830`），
-  由它归一化一个 `validitySnapshot`，从而让原因码与分支结果始终一致。
+  `ExternalAgentManager`（`lib/ai/agent/external/manager.ts`）是一个进程级单例，经
+  `getExternalAgentManager()` 取得，拥有每个外部 Agent 的完整生命周期。它持有一张
+  `ExternalAgentInstance` 映射和一张并行的活 `ProtocolAdapter` 映射。`addAgent`
+  登记一份配置、创建它的适配器并连接；`connect` 跑一个带超时的重试循环，并在每次状态转移时写入有效性快照。
+  两个执行方法是核心：`executeStreaming` 是 `useExternalAgent` hook 消费的交互式异步生成器，`execute`
+  是聊天与 Squad 使用的非流式、带重试的路径。两者都解析会话、构建 trace 桥与 hook 上下文，并对每个权限请求运行
+  **阻塞式权限闸门**。状态变化都汇入 `updateInstanceState`，由它归一化有效性快照，使原因码与分支结果保持一致。
 </TLDR>
 
 <StatGrid>
-  <Stat label="文件体量" value="2496 行" hint="lib/ai/agent/external/manager.ts" />
-  <Stat label="公开方法" value="40+" hint="从 respondToPermission :226 到 dispose :2431" />
-  <Stat label="单例" value="getInstance :542" hint="模块辅助 getExternalAgentManager :2460" />
-  <Stat label="执行路径" value="2" hint="executeStreaming :1547（交互） · execute :1734（headless）" />
-  <Stat label="有效性咽喉" value="updateInstanceState :830" hint="→ normalizeExternalAgentValiditySnapshot :928" />
-  <Stat label="状态映射" value="3" hint="instances :203 · adapters :204 · delegationRules :205" />
+  <Stat label="单例" value="getInstance" hint="模块辅助 getExternalAgentManager" />
+  <Stat label="执行路径" value="2" hint="executeStreaming（交互） · execute（非流式）" />
+  <Stat label="有效性咽喉" value="updateInstanceState" hint="→ normalizeExternalAgentValiditySnapshot" />
 </StatGrid>
 
 ## 形状与单例
 
-Manager 类使用私有静态字段 `_instance`（`:200`）保存单例。`getInstance(config?)`（`:542`）按需创建实例，`resetInstance()`（`:552`）供测试销毁实例。类外模块统一通过模块级函数 `getExternalAgentManager(config?)`（`:2460`）访问。构造时注册默认协议适配器（`registerDefaultAdapters` `:562`）；当 `healthCheckInterval > 0` 时，启动健康检查定时器（`:217`）。
+Manager 类使用私有静态字段 `_instance` 保存单例。
+`getInstance(config?)` 按需创建实例，`resetInstance()` 供测试销毁实例。
+类外模块统一通过模块级函数 `getExternalAgentManager(config?)` 访问。
+构造时注册默认协议适配器（`registerDefaultAdapters`）。
+当 `healthCheckInterval > 0` 时启动健康检查定时器，并订阅进程退出事件。
 
-状态住在三张映射与几个列表里：
+核心状态是几张映射和一个列表：
 
-| 字段 | 行 | 持有 |
-| --- | --- | --- |
-| `instances` | 203 | `Map<id, ExternalAgentInstance>`——配置 + 连接状态 + 会话 + 有效性 + 统计 |
-| `adapters` | 204 | `Map<id, ProtocolAdapter>`——每个 Agent 的活 ACP/OpenCode 客户端 |
-| `delegationRules` | 205 | 供 `checkDelegation` 用的、按优先级排序的路由规则 |
-| `eventListeners` / `lifecycleListeners` | 207 / 208 | 逐 Agent 与全局订阅者 |
+| 字段 | 持有 |
+| --- | --- |
+| `instances` | `Map<id, ExternalAgentInstance>`：配置、连接状态、会话、有效性与统计 |
+| `adapters` | `Map<id, ProtocolAdapter>`：每个 Agent 的活协议客户端 |
+| `delegationRules` | 供 `checkDelegation` 用的、按优先级排序的路由规则 |
+| `eventListeners` / `lifecycleListeners` | 逐 Agent 与全局订阅者 |
 
-会话**不是**顶层映射——它们逐实例住在 `instance.sessions`（`addAgent` `:1025`）。
+会话**不是**顶层映射。它们逐实例住在 `instance.sessions`。
 
 ### 模块级入口辅助
 
-`executeOnExternalAgent(prompt, options?)`（`:2477`）是聊天 hook 导入的东西。若给了 `options.agentId`，它调用 `manager.execute(agentId, …)`（`:2485`）；否则跑 `checkDelegation(prompt)`（`:2489`），若有规则命中就在被委派的 Agent 上执行；否则返回 `null`，让调用方回退到内置 Agent。
+聊天轮次（`hooks/chat/agent-chat-external-turn.ts`）导入的是 `executeOnExternalAgent(prompt, options?)`。
+若给了 `options.agentId`，它调用 `manager.execute(agentId, …)`。
+否则它运行 `checkDelegation(prompt)`，若有规则命中就在被委派的 Agent 上执行。
+若没有规则命中，它返回 `null`，让调用方使用内置 Agent。
 
 ## 公开 API 面
 
-40+ 个公开方法归为六类：
+公开方法归为六类：
 
-| 类别 | 方法（行） |
+| 类别 | 方法 |
 | --- | --- |
-| **生命周期** | `addAgent`（966） · `removeAgent`（1056） · `connect`（1072） · `disconnect`（1240） · `reconnect`（1270） · `dispose`（2431） |
-| **执行** | `executeStreaming`（1547） · `execute`（1734） · `cancel`（1982） |
-| **会话** | `createSession`（1495） · `closeSession`（1519） · `getSession`（1535） · `listSessions`（308） · `forkSession`（375） · `resumeSession`（440） |
-| **ACP 会话控制** | `respondToPermission`（226） · `setSessionMode`（238） · `setSessionModel`（250） · `getSessionModels`（258） · `setConfigOption`（278） · `getConfigOptions`（295） · `getAuthMethods`（509） · `authenticate`（527） |
-| **内省** | `getAgent`（2204） · `getAllAgents`（2211） · `getConnectedAgents`（2225） · `getAgentCapabilities`（2239） · `getAgentTools`/`getAllAgentTools`（2005 / 2053） |
-| **委派与健康** | `addDelegationRule`（2076） · `checkDelegation`（2095） · `performHealthCheck`（2276） · `checkAgentHealth`（2331） |
+| **生命周期** | `addAgent` · `removeAgent` · `connect` · `disconnect` · `reconnect` · `dispose` |
+| **执行** | `executeStreaming` · `execute` · `cancel` |
+| **会话** | `createSession` · `closeSession` · `getSession` · `listSessions` · `forkSession` · `resumeSession` |
+| **会话控制** | `respondToPermission` · `setSessionMode` · `setSessionModel` · `getSessionModels` · `setConfigOption` · `getConfigOptions` · `getAuthMethods` · `authenticate` |
+| **内省** | `getAgent` · `getAllAgents` · `getConnectedAgents` · `getAgentCapabilities` · `getAgentTools` / `getAllAgentTools` |
+| **委派与健康** | `addDelegationRule` · `checkDelegation` · `performHealthCheck` · `checkAgentHealth` |
 
-> Manager 上没有 `createAgentFromPreset`（那住在 [`presets.ts`](./ecosystem-presets)），而 "fallback"
-> 不是方法——它是编进有效性快照的*结果*。ACP 能力查询返回一个 `AgentCapabilityResult<T>`（`:80`），一个
-> 判别的 `ok` / `unsupported` / `error`，让 UI 不抛错也能置灰不支持的控件。
+> Manager 上没有 `createAgentFromPreset`（它和[预设](./ecosystem-presets)放在一起），而 "fallback"
+> 不是方法：它是编进有效性快照的*结果*。
+> 能力查询返回 `AgentCapabilityResult<T>`，一个判别的 `ok` / `unsupported` /
+> `error` 结果，让 UI 不抛错也能置灰不支持的控件。
 
 ## 连接序列
 
-`connect`（`:1072`）是围绕适配器传输打开的重试循环。适配器本身只在 `addAgent` 里被 `protocolAdapterRegistry.create(config.protocol)`（`:978`）挑**一次**——之后 Manager 再不按协议分叉。
+`addAgent` 经 `createConfiguredProtocolAdapter`
+（`lib/ai/agent/external/integrations/register.ts`）把适配器挑**一次**。除非配置被禁用，或调用方传了
+`{ connect: false }`，否则它会立即连接。带 Cognia 模型绑定的配置在任务运行时连接，而不是在登记时。
+`connectAdapter` 是围绕适配器传输打开的重试循环；各协议的差异来自注册表的运行时策略。
 
 ```mermaid
 sequenceDiagram
   participant M as ExternalAgentManager
   participant R as protocolAdapterRegistry
   participant A as ProtocolAdapter
-  participant P as Rust spawn 桥
 
-  Note over M: addAgent(config) :966
-  M->>R: create(config.protocol) :978
-  R-->>M: AcpClientAdapter / OpenCodeClientAdapter
-  Note over M: connect(agentId) :1072
-  M->>M: enrichConfigWithDynamicReadiness :1080
-  M->>M: getExternalAgentExecutionBlock :1082
-  Note over M: 被阻断? → failed 有效性 + 抛错 :1097
-  M->>M: 有效性 "connecting" :1101
-  loop attempt ≤ maxRetries :1119
-    M->>A: withTimeout(adapter.connect()) :1130
-    A->>P: spawn_external_agent (stdio) / 打开 SSE
-    A-->>M: initialize 结果 + 能力
+  Note over M: addAgent(config)
+  M->>R: createConfiguredProtocolAdapter(config)
+  R-->>M: ProtocolAdapter
+  Note over M: connect(agentId) → connectAdapter
+  M->>M: enrichConfigWithDynamicReadiness
+  M->>M: getExternalAgentExecutionBlock + 受管 hook 检查
+  Note over M: 被阻断? → failed 有效性 + 抛错
+  M->>M: 有效性 "connecting"
+  loop attempt ≤ maxRetries
+    M->>A: 带超时的 adapter.connect()
+    A-->>M: 握手结果 + 能力
   end
-  M->>M: negotiation + "connected/ready/healthy" :1136
-  M->>M: 存能力 + 工具 :1158
+  M->>M: negotiation + "connected / ready"
+  M->>M: 存能力 + 工具
 ```
 
-失败时每次尝试把错误映射到一个原因码（`mapConnectionErrorToReasonCode` `:737`：protocol → `protocol_unsupported`、transport → `transport_blocked`、timeout → `external_unavailable`，否则 `initialization_failed`），决定 `shouldRetry`（`:1183`），清理并睡眠，或抛错。彻底耗尽的循环写入一个 `external_unavailable` 快照并抛 `lastError`（`:1229`）。
+失败时每次尝试把错误映射到一个原因码（`mapConnectionErrorToReasonCode`，例如
+`protocol_unsupported`、`transport_blocked`、超时对应的 `external_unavailable`，否则
+`initialization_failed`），决定是否重试（`isRetryableError`），清理并睡眠，或抛错。
 
 ## executeStreaming —— 交互式咽喉点
 
-`executeStreaming`（`:1547`）是一个异步生成器。聊天（`use-claude-chat.ts:782`）与 Agent Teams 都驱动它，一次一个地产出规范 `ExternalAgentEvent`。这里是 trace span、hook 闸门与有效性记账的汇聚处。
+`executeStreaming` 是一个异步生成器，一次一个地产出规范 `ExternalAgentEvent`。
+驱动它的是 `useExternalAgent` hook（`hooks/agent/use-external-agent.ts`）。它先应用运行权限、隔离、
+出站约束和进程写入范围，再在 `executePreparedStreaming` 里运行本轮。
 
 ```mermaid
 sequenceDiagram
-  participant C as 调用方（聊天 / team）
-  participant M as executeStreaming :1547
+  participant C as 调用方（useExternalAgent）
+  participant M as executeStreaming
   participant A as adapter.prompt()
   participant H as agent-hooks
   participant T as trace 桥
 
   C->>M: executeStreaming(agentId, prompt, opts)
-  M->>M: 未连接则 connect :1559
-  M->>M: 状态 "executing"，stats++ :1563
-  M->>M: resolveExecutionSession :1567
-  M->>M: 若不同则 setSessionMode :1569
-  M->>T: createTraceBridge + onStart :1577
-  M->>M: 构建 hookCtx (agentId/sessionId/cwd) :1588
-  M->>A: streamIterator = prompt(session, message) :1598
-  loop 每个事件 :1600
-    A-->>M: withTimeout(iterator.next(), idleTimeout) :1601
+  M->>M: openTurn（连接、会话、权限模式）
+  M->>H: admitTurn：UserPromptSubmit hooks
+  M->>T: createTraceBridge + onStart
+  M->>A: prompt(session, message)
+  loop 每个事件
+    A-->>M: 下一个事件，受空闲超时约束
     alt permission_request
-      M->>H: gateExternalAgentPermission :1638
-      Note over M,H: 阻断 → deny + continue（抑制）:1645
+      M->>H: gateExternalAgentPermission
+      Note over M,H: 拒绝 → 抑制该请求
     else 其他事件
-      M->>H: observeExternalAgentEvent :1647
+      M->>H: observeExternalAgentEvent
     end
-    M->>T: traceBridge.onEvent :1653
-    M-->>C: yield event :1656
+    M->>T: traceBridge.onEvent
+    M-->>C: yield event
   end
-  M->>T: traceBridge.onComplete :1659
-  M->>M: 成功 → ready/healthy 有效性 :1668
-  M->>M: 刷新 sessions + tools :1699
+  M->>T: traceBridge.onComplete
+  M->>M: settleRun（统计 + 有效性）
 ```
 
-两处微妙之处让它成为*安全*咽喉点：
+三条规则让它成为*安全*咽喉点：
 
-- **权限闸门可以抑制。** 当 `gateExternalAgentPermission`（`:1638`）返回阻断，Manager 调用 deny 回调（它路由到 `adapter.respondToPermission`）并 `continue`——该事件**从不被产出**，于是用户不会被询问一个 settings.json hook 已经拒绝的工具。见 [可观测性与 Hooks](./observability-hooks)。
-- **空闲超时取消本轮。** 每次 `iterator.next()` 都被 `withTimeout`（`:1601`）以 `resolveStreamIdleTimeoutMs` 包裹；超时即取消会话，`:1704` 的 catch 把它映射成状态 `timeout` / 原因 `external_unavailable`。
+- **权限闸门可以抑制。** 当 `gateExternalAgentPermission` 的返回值不是
+  `allowed` 时，该事件**从不被产出**，于是用户不会被询问一个 hook 已经拒绝的工具。见
+  [可观测性与 Hooks](./observability-hooks)。
+- **只有 Agent 的终止消息才结束一轮。** 一个没有 `done` 或
+  `session_end` 就停下的流是不完整轮次：Manager 产出一个 `error` 和一个失败的 `done`，
+  且不会再次发送提示词。
+- **被放弃的轮次会被停掉。** 空闲超时会取消会话，并把错误标记为投递结果不确定。
+  调用方在轮次结束前停止读取，同样会取消会话。
 
-## execute —— headless 重试循环
+## execute —— 非流式路径
 
-`execute`（`:1734`）是 `executeOnExternalAgent` 与插件 API 用的非流式路径。它把 `adapter.execute`（内部抽干 `prompt()`）包进一个重试循环（`:1787`）。Hooks 经一个包裹的 `onEvent`（`:1799`）**发射后不管**：权限闸门仍运行（`:1804`）但无法抑制 UI——因为没有交互式流——`:1800` 的注释记录了这种不对称。同一个 trace 桥在 `:1764` 创建。可重试的失败（`isRetryableError` `:610`）在 `autoReconnect` 开启时触发重连后重试（`:1881`）。
+`execute` 是 `executeOnExternalAgent` 与 Squad 派发使用的路径。它把 `adapter.execute`
+包进一个重试循环。事件按到达顺序送到 `onEvent`，权限请求要等 hook 闸门做出决定后才到达调用方。
+本轮同样创建 trace 桥。
+
+只有在确知提示词未被接收时才会再次发送：没有任何事件证明它已被接收，失败既不是投递不确定、也未标记为不可重试，
+结果里没有任何工作或用量，并且 `isRetryableError` 命中。运行时策略自行负责执行重试的协议，Manager 从不重试。
+
+可选的 `onExecutorStopped` 回调是 Manager 报告执行器已停止的方式。
+当什么都没有发出时它会触发；否则要等每一次已发出的尝试都确知结束，并且在适配器能检查时确认会话的进程已停止。
+仅凭 `execute` 被拒绝或超时，从不触发它。
 
 ## 分支判定
 
-每个终态都解析成一个 `ExternalAgentBranchOutcome`。辅助 `inferBranchOutcomeFromReason(reasonCode,
-eligibility)`（`:160`）是规范映射：
+每个终态都解析成一个 `ExternalAgentBranchOutcome`。辅助函数
+`inferBranchOutcomeFromReason(reasonCode, eligibility)` 做这个映射：
 
 | 原因码 | 结果 |
 | --- | --- |
@@ -151,26 +171,35 @@ eligibility)`（`:160`）是规范映射：
 | 其余，eligibility `blocked` | `blocked` |
 | 其余，eligibility `eligible` | `external` |
 
-结果在生命周期边缘被赋值：`executeStreaming` onComplete `:1665` / onError `:1724`；`execute` onComplete`:1902` / onError `:1972`；会话扩展闸门（`listSessions`/`forkSession`/`resumeSession`）在 `:326` / `:401` / `:470` 设 `blocked`。它们都经 `updateInstanceState`（`:830`）落到 `instance.validity`，由它先设 `lastBranchReasonCode` / `lastBranchReason` / `branchOutcome`（`:895`）再归一化。
+实例变化经 `updateInstanceState` 落到 `instance.validity`，它先记录
+`lastBranchReasonCode`、`lastBranchReason` 与 `branchOutcome`，再做归一化。
 
 ## 有效性与健康
 
-`updateInstanceState`（`:830`）是实例有效性变化的**唯一**地方。它把基础快照与更新合并（`:885`）、盖上分支字段（`:895`）、调用 [规范契约](./canonical-readiness) 的 `normalizeExternalAgentValiditySnapshot`（`:928`），把结果同时赋给 `instance.validity` 与 `instance.config.validitySnapshot`（`:932`），让持久化配置始终携带最后已知状态。
+`updateInstanceState` 把基础快照与更新合并、盖上分支字段，并调用[规范契约](./canonical-readiness)的
+`normalizeExternalAgentValiditySnapshot`。它把结果**同时**赋给
+`instance.validity` 与 `instance.config.validitySnapshot`，让持久化配置携带最后已知状态。
 
-健康在定时器上跑：`performHealthCheck`（`:2276`）遍历已连接 Agent、调用 `adapter.healthCheck()`（`:2282`）、写一个 `source: "health"` 快照，并在 `autoReconnect` 开启时重连不健康的 Agent（`:2298`）。`checkAgentHealth`（`:2331`）是手动的单 Agent 变体。
+健康检查在定时器上跑：`performHealthCheck` 经 `adapter.healthCheck()` 探测已连接的 Agent，
+并写入 `source: "health"` 快照。进程退出会立即对账，`autoReconnect` 开启时 Manager 会重连。
+`checkAgentHealth` 是手动的单 Agent 变体。
 
 ## 委派与监听
 
-- **基于规则的路由** —— `addDelegationRule`（`:2076`）保持规则按优先级排序；`checkDelegation`（`:2095`）把它们（`task-type` / `capability` / `keyword` / `tool-needed` / `always` / `custom`）评估成带 `reasonCode` 的 `ExternalAgentDelegationResult`。这就是一次内置对话被透明交给外部 Agent 的方式。
-- **订阅** —— `addLifecycleListener`（`:2383`）拿到 `ExternalAgentLifecycleEvent`（状态 + 有效性 + 分支元数据）；`addEventListener`（`:2393`）拿到逐 Agent 的 `ExternalAgentEvent`。两者都把每个监听器包进 try/catch（`:2413`），所以一个坏订阅者不能破坏一次对话。
+- **基于规则的路由。** `addDelegationRule` 保持规则按优先级排序；`checkDelegation`
+  针对已连接的目标 Agent 评估它们（`task-type` / `capability` / `keyword` /
+  `tool-needed` / `always` / `custom`），得到一个 `ExternalAgentDelegationResult`。
+- **订阅。** `addLifecycleListener` 接收 `ExternalAgentLifecycleEvent`（状态、
+  有效性与分支元数据）；`addEventListener` 接收逐 Agent 的 `ExternalAgentEvent`。
+  抛错的监听器不会破坏一次对话。
 
 ## 错误与回退处理
 
-| 机制 | 行 | 行为 |
-| --- | --- | --- |
-| `withTimeout` | 696 | 操作 vs 计时器竞速，运行 `onTimeout` 清理（如 `adapter.cancel`）后拒绝。 |
-| `isRetryableError` | 610 | abort → 绝不重试；"unsupported protocol" / "agent not found" / "does not support" → 不可重试；timeout/network/5xx/429 → 可重试。 |
-| `computeRetryDelayMs` | 597 | 指数退避，封顶 `maxRetryDelay`。 |
-| 连接重试 | 1119 | 每次尝试断开清理 + 睡眠；耗尽 → `external_unavailable` 抛错。 |
-| 权限抑制 | 1645 | 被阻断工具的 `permission_request` 事件被丢弃，从不展示。 |
-| `dispose` | 2431 | 吞掉逐 Agent 断开错误，再清空所有映射。 |
+| 机制 | 行为 |
+| --- | --- |
+| `withTimeout` | 操作与计时器竞速，运行 `onTimeout` 清理后拒绝。 |
+| `isRetryableError` | 中止、运行环境拒绝、投递不确定的失败以及账户拒绝（401/402/403/429、配额、限流）从不重试；超时与网络或 502/503/504 失败会重试。 |
+| `computeRetryDelayMs` | 指数退避，封顶 `maxRetryDelay`。 |
+| 连接重试 | 两次尝试之间断开并睡眠；抛出最后一次失败。 |
+| 权限抑制 | 被拒绝的 `permission_request` 事件被丢弃，从不展示。 |
+| `dispose` | 记录逐 Agent 的断开错误，再清空 Manager 的映射。 |

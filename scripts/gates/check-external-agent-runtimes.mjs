@@ -34,7 +34,10 @@
  *      unavailable (with a reason) in `deploy/bundle/agent-versions.json`.
  *      The Runner and agent-bundle image builds refuse an unclassified one,
  *      so a catalog entry without it fails here, where it is written, rather
- *      than at release time.
+ *      than at release time;
+ *   9. documentation — the external-agent pages state the catalog's runtime,
+ *      preset and ACP runtime counts, and every backticked repository path on
+ *      any page of that directory, in both languages, exists.
  *
  * What is NOT checked, and why: whether a version listed as certified actually
  * behaves. That is a runtime property no static gate can establish, and a check
@@ -46,7 +49,7 @@
  */
 
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import ts from "typescript"
@@ -64,6 +67,36 @@ const readJson = (rel) => JSON.parse(read(rel))
 const CATALOG = "protocol/external-agent-runtimes.json"
 const SECURITY_POLICY = "protocol/external-agent-security-policy.json"
 const PRESETS_TS = "packages/plugin-contract/src/lib/ai/agent/external/config/presets.ts"
+
+const DOCS_DIRS = ["en", "zh"].map((lang) => `docs/content/docs/${lang}/chat/external-agents`)
+
+// Pages that must state all three counts. A page that stops matching fails, so
+// a reworded sentence cannot silently drop out of the check.
+const COUNT_PAGES = new Set(["index.mdx", "ecosystem-presets.mdx"])
+// Pages that point readers at the code and so must name at least one path.
+const PATH_PAGES = new Set(["index.mdx", "integration.mdx"])
+export const DOC_PAGES = DOCS_DIRS.flatMap((dir) =>
+  readdirSync(join(REPO_ROOT, dir))
+    .filter((name) => name.endsWith(".mdx"))
+    .map((name) => `${dir}/${name}`)
+)
+
+// The wordings the pages use for each count; the first group is the number.
+const COUNT_PATTERNS = {
+  en: {
+    runtimes: [/\b(\d+) runtimes\b(?! on ACP)/g],
+    presets: [/\b(\d+) presets\b/g, /label="Presets" value="(\d+)"/g],
+    "ACP runtimes": [/\b(\d+) of the \d+ runtimes\b/g, /\b(\d+) runtimes on ACP\b/g],
+  },
+  zh: {
+    runtimes: [/(\d+) 个运行时(?!走 ACP)/g],
+    presets: [/(\d+) 个预设/g, /label="预设" value="(\d+)"/g],
+    "ACP runtimes": [/\d+ 个运行时中的 (\d+) 个/g, /(\d+) 个运行时走 ACP/g],
+  },
+}
+
+const REPO_PATH =
+  /^(?:app|components|crates|hooks|lib|packages|plugins|protocol|scripts|src-tauri|stores)\//
 
 const KNOWN_PLATFORMS = new Set(["darwin", "linux", "win32"])
 const OWNERSHIP_MODES = new Set(["managed", "system", "remote"])
@@ -445,15 +478,60 @@ export function checkBundleClassification(catalog, pins) {
   )
 }
 
+/**
+ * Do the documentation pages still agree with the repository?
+ *
+ * `pages` maps a repository-relative `.mdx` path to its source.
+ */
+export function checkDocs(catalog, pages, { pathExists }) {
+  const errors = []
+  const expected = {
+    runtimes: catalog.runtimes.length,
+    presets: catalog.runtimes.flatMap((entry) => entry.presetIds ?? []).length,
+    "ACP runtimes": catalog.runtimes.filter((entry) => entry.protocol === "acp").length,
+  }
+
+  for (const [page, source] of Object.entries(pages)) {
+    const name = page.slice(page.lastIndexOf("/") + 1)
+    const patterns = COUNT_PATTERNS[page.includes("/docs/zh/") ? "zh" : "en"]
+
+    for (const [kind, wordings] of Object.entries(patterns)) {
+      const stated = wordings.flatMap((pattern) =>
+        [...source.matchAll(pattern)].map((match) => Number(match[1]))
+      )
+      if (stated.length === 0 && COUNT_PAGES.has(name)) {
+        errors.push(`${page}: no longer states the number of ${kind} in a wording this gate reads`)
+      }
+      for (const count of new Set(stated)) {
+        if (count !== expected[kind]) {
+          errors.push(`${page}: states ${count} ${kind}, the catalog has ${expected[kind]}`)
+        }
+      }
+    }
+
+    const prose = source.replace(/^\s*```[\s\S]*?^\s*```/gm, "")
+    const paths = [...prose.matchAll(/`([^`\n]+)`/g)]
+      .map((match) => match[1])
+      .filter((span) => REPO_PATH.test(span))
+    if (paths.length === 0 && PATH_PAGES.has(name)) errors.push(`${page}: names no repository path`)
+    for (const path of new Set(paths)) {
+      if (!pathExists(path)) errors.push(`${page}: \`${path}\` does not exist`)
+    }
+  }
+  return errors
+}
+
 export function runChecks(
   deps = {
     catalog: readJson(CATALOG),
     policy: readJson(SECURITY_POLICY),
     presetsSource: read(PRESETS_TS),
     pins: readJson(BUNDLE_PATHS.pins),
+    docPages: Object.fromEntries(DOC_PAGES.map((page) => [page, read(page)])),
+    pathExists: (rel) => existsSync(join(REPO_ROOT, rel)),
   }
 ) {
-  const { catalog, policy, presetsSource, pins } = deps
+  const { catalog, policy, presetsSource, pins, docPages = {}, pathExists } = deps
   const schemaErrors = checkSchema(catalog)
   // Later checks read fields the schema check just proved are present, so a
   // schema failure short-circuits rather than producing a cascade of noise.
@@ -467,6 +545,7 @@ export function runChecks(
     ...checkProbes(catalog),
     ...checkPlatforms(catalog),
     ...checkBundleClassification(catalog, pins),
+    ...checkDocs(catalog, docPages, { pathExists }),
   ]
 }
 
@@ -479,7 +558,8 @@ if (process.argv[1]?.endsWith("check-external-agent-runtimes.mjs")) {
       `\n  ${CATALOG} is the source. Every shipped preset needs an entry, every\n` +
         "  managed distribution needs an exact version plus an approved frozen lock,\n" +
         "  every remaining unpinned launch needs a waiver with a written reason, and\n" +
-        `  every runtime is bundled or marked unavailable in ${BUNDLE_PATHS.pins}.\n`
+        `  every runtime is bundled or marked unavailable in ${BUNDLE_PATHS.pins}.\n` +
+        "  The documentation pages follow the catalog and the tree, not the reverse.\n"
     )
     process.exit(1)
   }

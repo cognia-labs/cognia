@@ -40,7 +40,7 @@ The existing persistent runtime supervisor cannot carry that job. `services/work
   - npm CLIs are also pinned in `deploy/bundle/npm/package-lock.json` with sha512 integrity for every package.
   - Vendor downloads carry the vendor-published sha256; curl, which publishes none, is verified by PGP signature from a pinned key.
   - `scripts/build/bundle-agent-versions.mjs check` holds the lock to the runtime catalog. Every catalog runtime is either bundled or marked `unavailable` with its reason, for example a vendor that publishes no checksum.
-  - The lock is not certification: it never changes `certifiedVersions`, because on a desktop a certified version runs without consent.
+  - The lock is not certification: it never changes `certifiedVersions`, which records the versions checked against a live agent.
   - A runtime with no musl build is listed as glibc-only and is refused on musl images with its reason. A vendor binary that needs a newer glibc than the bundle's floor carries its own per-architecture `minGlibc` in the manifest.
   - Each manifest runtime lists the commands it installs under `<libc>/bin/`, with the npm package for npm commands. A spawn that names a bare command or `npx -y <package>` maps onto the pinned copy; anything else is refused, never downloaded at start.
 - **Two libc trees, differently self-contained.** On glibc, Node is the official build and uses the image's glibc and `libstdc++`. A newer bundled C++ runtime would demand a newer glibc than many images have. On musl, Node is patched to load a bundled musl loader and C++ runtime, so it runs on Alpine base images without `libstdc++`, whatever their musl release.

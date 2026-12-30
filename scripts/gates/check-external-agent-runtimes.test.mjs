@@ -1,16 +1,19 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { readdirSync } from "node:fs"
 import { test } from "node:test"
 
 import {
   checkBundleClassification,
   checkCoverage,
+  checkDocs,
   checkLaunchParity,
   checkPinning,
   checkPlatforms,
   checkProbes,
   checkSchema,
   checkWaivers,
+  DOC_PAGES,
   runChecks,
   shippedPresetIds,
 } from "./check-external-agent-runtimes.mjs"
@@ -561,4 +564,93 @@ test("an empty certification list does not invent a supported version range", ()
       catalog([runtime({ certifiedVersions: ["1.0.0"], supportedRange: undefined })])
     ).some((error) => error.includes("supportedRange"))
   )
+})
+
+// --- documentation ---------------------------------------------------------
+
+const EN_INDEX = "docs/content/docs/en/chat/external-agents/index.mdx"
+const ZH_INDEX = "docs/content/docs/zh/chat/external-agents/index.mdx"
+const DOC_CATALOG = catalog([
+  runtime(),
+  runtime({ runtimeId: "codex", presetIds: ["codex", "codex-b"], protocol: "codex-app-server" }),
+])
+const EN_PAGE =
+  "1 of the 2 runtimes speak ACP. The catalog has 3 presets. See `lib/a.ts` and `plugins/x/`."
+const ZH_PAGE = "2 个运行时中的 1 个走 ACP。共 3 个预设。见 `lib/a.ts`。"
+const everyPath = { pathExists: () => true }
+
+test("docs accept counts and paths that match, in both languages", () => {
+  assert.deepEqual(
+    checkDocs(DOC_CATALOG, { [EN_INDEX]: EN_PAGE, [ZH_INDEX]: ZH_PAGE }, everyPath),
+    []
+  )
+})
+
+test("docs reject each wrong count", () => {
+  for (const [page, source, kind] of [
+    [EN_INDEX, EN_PAGE.replace("2 runtimes", "9 runtimes"), "runtimes"],
+    [EN_INDEX, EN_PAGE.replace("3 presets", "9 presets"), "presets"],
+    [EN_INDEX, EN_PAGE.replace("1 of the", "9 of the"), "ACP runtimes"],
+    [EN_INDEX, `${EN_PAGE} <Stat label="Presets" value="9" />`, "presets"],
+    [EN_INDEX, `${EN_PAGE} 9 runtimes on ACP`, "ACP runtimes"],
+    [ZH_INDEX, ZH_PAGE.replace("2 个运行时", "9 个运行时"), "runtimes"],
+    [ZH_INDEX, ZH_PAGE.replace("3 个预设", "9 个预设"), "presets"],
+    [ZH_INDEX, ZH_PAGE.replace("中的 1 个", "中的 9 个"), "ACP runtimes"],
+  ]) {
+    const errors = checkDocs(DOC_CATALOG, { [page]: source }, everyPath)
+    assert.equal(errors.length, 1, errors.join("\n"))
+    assert.ok(errors[0].includes(`states 9 ${kind},`), errors[0])
+  }
+})
+
+test("docs fail when a page stops stating a count the gate expects", () => {
+  const errors = checkDocs(
+    DOC_CATALOG,
+    { [EN_INDEX]: EN_PAGE.replace("3 presets", "several presets") },
+    everyPath
+  )
+  assert.equal(errors.length, 1)
+  assert.match(errors[0], /no longer states the number of presets/)
+})
+
+test("docs reject a repository path that does not exist", () => {
+  const errors = checkDocs(
+    DOC_CATALOG,
+    {
+      [EN_INDEX]: `${EN_PAGE} \`hooks/gone.ts\` \`manager.ts\`\n\`\`\`\nx \`lib/fenced.ts\`\n\`\`\``,
+    },
+    { pathExists: (path) => path !== "hooks/gone.ts" && path !== "lib/fenced.ts" }
+  )
+  assert.deepEqual(errors, [`${EN_INDEX}: \`hooks/gone.ts\` does not exist`])
+})
+
+test("every external-agent page is held to the path rule, in both languages", () => {
+  for (const lang of ["en", "zh"]) {
+    const dir = `docs/content/docs/${lang}/chat/external-agents`
+    const pages = readdirSync(new URL(`../../${dir}/`, import.meta.url))
+      .filter((name) => name.endsWith(".mdx"))
+      .map((name) => `${dir}/${name}`)
+    assert.ok(pages.length > 0)
+    for (const page of pages) {
+      assert.ok(DOC_PAGES.includes(page), page)
+      const errors = checkDocs(
+        DOC_CATALOG,
+        { [page]: "`lib/gone.ts`" },
+        { pathExists: () => false }
+      )
+      assert.ok(errors.includes(`${page}: \`lib/gone.ts\` does not exist`), page)
+    }
+  }
+})
+
+test("runChecks reports documentation drift", () => {
+  const errors = runChecks({
+    catalog: DOC_CATALOG,
+    policy: POLICY,
+    presetsSource: PRESETS_SOURCE,
+    pins: {},
+    docPages: { [EN_INDEX]: EN_PAGE.replace("3 presets", "9 presets") },
+    ...everyPath,
+  })
+  assert.ok(errors.includes(`${EN_INDEX}: states 9 presets, the catalog has 3`))
 })

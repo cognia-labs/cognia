@@ -28,7 +28,7 @@ description: AcpClientAdapter (packages/agent-acp/src/client.ts) — the Agent C
 <StatGrid>
   <Stat label="Package" value="@cognia/agent-acp" hint="packages/agent-acp/src/client.ts · host ports via ADR-0217" />
   <Stat label="Protocol & schema" value="v1 (1.38.0)" hint="SDK 2.15.0 · verified by check:acp-v1-contract & SDK Zod harness" />
-  <Stat label="Inverted handlers" value="12" hint="fs ×2 · terminal ×5 (+legacy write) · permission · elicitation · mcp" />
+  <Stat label="Inverted handlers" value="13" hint="fs ×2 · terminal ×6 · permission · elicitation · mcp ×3" />
   <Stat label="Stable updates" value="19" hint="handleSessionUpdate covers all v1.38 SessionUpdate discriminators" />
   <Stat label="Decision wait" value="30 min" hint="USER_DECISION_TIMEOUT_MS · turn inactivity clock pauses while waiting" />
   <Stat label="Max reconnects" value="3" hint="config.retryConfig + rapid-crash circuit breaker (RAPID_EXIT_THRESHOLD_MS)" />
@@ -97,7 +97,11 @@ sequenceDiagram
 | `session/list` / `session/close` / `session/delete` / `session/set_title` | Stable v1 lifecycle operations (`session/list` paginates cursors; `session/set_title` stores and returns the agent's normalized `{ title }`; `session/close` tears down child subagent sessions and session terminals). |
 | `session/fork` | Unstable extension gated on `sessionCapabilities.fork` with unsupported-method caching and vendor fork policies. |
 | `session/set_config_option` / `session/set_mode` | Supports both `select` (including `mode`, `model`, `model_config`, `speed`, `thought_level` categories and option groups) and `boolean` config options; legacy `session/set_mode` / `session/set_model` remain for older agents. |
-| `session/prompt` / `session/cancel` | Rejects empty `prompt: []`, enforces PII egress gating on every outbound payload, pauses the turn inactivity window while waiting on human permission/elicitation responses, and keeps the turn executing after `session/cancel` until the authoritative `session/prompt` response arrives. |
+| `session/prompt` / `session/cancel` | Rejects empty `prompt: []`, enforces PII egress gating on every outbound payload, pauses the turn inactivity window while waiting on human permission/elicitation responses, and keeps the turn executing after `session/cancel` until the `session/prompt` response arrives or `CANCELLED_TURN_GRACE_MS` passes. |
+
+The `session/prompt` response is the turn's terminal message: the client turns it into `done`. If the
+request fails and nothing proves the agent refused the prompt (`PROMPT_REFUSALS`, or a message that
+never left), the error is marked delivery-uncertain, so the prompt is not sent again.
 
 ## Inverted Handlers — the Agent Calls Back
 
@@ -167,7 +171,7 @@ install, update or delete this system-owned distribution. macOS and Linux
 require the normal Cognia sandbox; Linux launch follows the registry's `--uid=` argument.
 
 The host validates the companion and includes both files in the runtime identity.
-An uncertified release still requires the existing runtime consent. Authenticate
+A release that was not verified runs too, and its version shows as unverified. Authenticate
 through one of the server's advertised methods; a Gemini API key also needs the
 `gemini-api-key` auth selection. File state uses `GEMINI_HOME` (default `~/.gemini`),
 but changing it does not isolate the native keychain. Bot/private-state cloning
@@ -231,6 +235,6 @@ claim a live native resume binding; assistant-only content remains hidden.
 
 macOS and Linux remain the supported hosting platforms. 1.56.0 passed isolated
 official-binary tests against a local deterministic provider; authenticated-provider
-certification and native desktop UI acceptance remain separate. The catalog keeps
-the existing identity-bound consent for uncertified versions. Evidence and exact
+certification and native desktop UI acceptance remain separate. A version that
+was not verified runs and shows as unverified. Evidence and exact
 limits: `docs/evidence/2026-10-25-goose-v156-support-audit.md`.

@@ -25,7 +25,7 @@ description: AcpClientAdapter（packages/agent-acp/src/client.ts）—— 基于
 <StatGrid>
   <Stat label="所属包" value="@cognia/agent-acp" hint="packages/agent-acp/src/client.ts · ADR-0217 宿主端口" />
   <Stat label="协议与 schema" value="v1 (1.38.0)" hint="SDK 2.15.0 · 由 check:acp-v1-contract 与 SDK Zod 套件校验" />
-  <Stat label="反转处理器" value="12" hint="fs ×2 · terminal ×5（含遗留 write）· permission · elicitation · mcp" />
+  <Stat label="反转处理器" value="13" hint="fs ×2 · terminal ×6 · permission · elicitation · mcp ×3" />
   <Stat label="稳定更新变体" value="19" hint="handleSessionUpdate 覆盖全部 v1.38 SessionUpdate 鉴别值" />
   <Stat label="人工决策等待" value="30 分钟" hint="USER_DECISION_TIMEOUT_MS · 等待期间暂停回合非活跃超时" />
   <Stat label="最大重连" value="3" hint="遵循 config.retryConfig 与快速崩溃熔断（RAPID_EXIT_THRESHOLD_MS）" />
@@ -88,7 +88,10 @@ sequenceDiagram
 | `session/list` / `session/close` / `session/delete` / `session/set_title` | 稳定 v1 生命周期方法（`session/list` 自动翻页；`session/set_title` 存储并返回 Agent 归一化后的 `{ title }`；`session/close` 级联清理子 subagent 会话与会话终端）。 |
 | `session/fork` | 受 `sessionCapabilities.fork` 把守的不稳定扩展，带不支持缓存与厂商 fork 策略。 |
 | `session/set_config_option` / `session/set_mode` | 支持 `select`（含 `mode`、`model`、`model_config`、`speed`、`thought_level` 分类与分组选项）与 `boolean` 配置项；保留遗留 `session/set_mode` / `session/set_model` 以兼容旧 Agent。 |
-| `session/prompt` / `session/cancel` | 拒绝空 `prompt: []`，所有出站帧经 PII 闸门检查；等待人工权限/elicitation 时暂停回合非活跃计时器；发送 `session/cancel` 后保持执行态直到权威 `session/prompt` 响应返回。 |
+| `session/prompt` / `session/cancel` | 拒绝空 `prompt: []`，所有出站帧经 PII 闸门检查；等待人工权限/elicitation 时暂停回合非活跃计时器；发送 `session/cancel` 后保持执行态直到 `session/prompt` 响应返回或超过 `CANCELLED_TURN_GRACE_MS`。 |
+
+`session/prompt` 响应是本轮的终止消息：客户端把它转成 `done`。如果请求失败，且没有任何依据证明 Agent
+拒绝了提示词（`PROMPT_REFUSALS`，或消息从未发出），错误会被标记为投递不确定，因此提示词不会再次发送。
 
 ## 反转处理器 —— Agent 反调进来
 
@@ -144,8 +147,8 @@ sequenceDiagram
 服务端，与交互式 `agy` CLI 及其登录分开。Cognia 不安装、更新或删除这套系统安装。
 macOS 和 Linux 仍要求正常的 Cognia 沙箱；Linux 启动遵循 Registry 的 `--uid=` 参数。
 
-宿主校验伴随程序，并将两个文件一同计入 runtime 身份。未经认证的版本仍需现有
-runtime 授权。使用服务端声明的认证方式；Gemini API key 还需要选择
+宿主校验伴随程序，并将两个文件一同计入 runtime 身份。未经验证的版本也可以运行，
+界面会标明其未经验证。使用服务端声明的认证方式；Gemini API key 还需要选择
 `gemini-api-key` 认证。文件状态由 `GEMINI_HOME` 指定，默认 `~/.gemini`，
 但改变该目录不能隔离原生钥匙串。Bot／私有状态克隆会被拒绝；沙箱只允许写入
 其中的 `antigravity-acp` 和 `artifacts` 子目录。
@@ -192,5 +195,5 @@ SQLite 会话库，保留父子关系，并按 store 区分相同原生 ID。档
 仅 assistant 可见的内容不会进入导入后的用户界面。
 
 宿主平台仍为 macOS 和 Linux。官方 1.56.0 二进制已通过本地确定性 Provider 的隔离运行验证；
-真实 Provider 认证与原生桌面 UI 验收单独记录。未认证版本仍需现有的执行文件身份确认。
+真实 Provider 认证与原生桌面 UI 验收单独记录。未经验证的版本也可以运行，界面会标明其未经验证。
 证据与限制见 `docs/evidence/2026-10-25-goose-v156-support-audit.md`。

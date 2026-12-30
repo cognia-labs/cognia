@@ -1,6 +1,6 @@
 ---
 title: OpenCode Adapter
-description: OpenCodeClientAdapter over the official @opencode-ai/sdk + SSE, plus the ProtocolAdapter contract, the BaseProtocolAdapter.execute event fold, and the registry that selects ACP vs OpenCode without the manager branching on protocol.
+description: OpenCodeClientAdapter over the official @opencode-ai/sdk + SSE, plus the ProtocolAdapter contract, the BaseProtocolAdapter.execute event fold, and the registry that selects an adapter by protocol id.
 ---
 
 # OpenCode Adapter
@@ -11,22 +11,21 @@ description: OpenCodeClientAdapter over the official @opencode-ai/sdk + SSE, plu
   The second protocol. `OpenCodeClientAdapter` drives an
   [OpenCode](https://opencode.ai) server through the official `@opencode-ai/sdk/client` — typed HTTP
   calls plus a **Server-Sent Events** stream — rather than ACP's JSON-RPC-over-stdio. It connects to
-  `http://127.0.0.1:4096` by default (or **auto-spawns `opencode serve` on desktop**, or connects to
+  `http://127.0.0.1:4096` by default (or **auto-spawns `opencode serve` on desktop or in the CLI**, or connects to
   a configured endpoint, optionally with auth). It **opens the `client.event.subscribe()` SSE stream
   before** submitting the prompt with `session.promptAsync` (so no early streamed parts are missed),
   then translates each SDK event into the same canonical `ExternalAgentEvent` stream ACP produces.
   Both clients extend `BaseProtocolAdapter` and are looked up by protocol id from
-  `protocolAdapterRegistry` — so [the manager](./manager) selects ACP vs OpenCode by a single
-  `registry.create()` call and never branches again.
+  `protocolAdapterRegistry`, so [the manager](./manager) talks to both through the same interface.
 </TLDR>
 
 <StatGrid>
   <Stat label="Stable adapter" value="opencode" hint="HTTP + SSE through @opencode-ai/sdk/client" />
-  <Stat label="Preview adapter" value="opencode-v2" hint="Discovered local OpenCode 2.x service" />
+  <Stat label="V2 adapter" value="opencode-v2" hint="Current OpenCode V2 service" />
   <Stat label="Server" value="endpoint / auto-spawn / 4096" hint="resolveBaseUrl — desktop auto-spawns opencode serve" />
   <Stat label="Transport" value="HTTP + SSE" hint="vs ACP's JSON-RPC / stdio" />
   <Stat label="Submit model" value="subscribe → promptAsync" hint="open SSE first, then non-blocking submit" />
-  <Stat label="Auth" value="Basic / Bearer / headers" hint="buildAuthFetch — custom fetch" />
+  <Stat label="Auth" value="Basic / Bearer / headers" hint="buildTransportFetch — host transport" />
 </StatGrid>
 
 ## Sign in through an OpenCode V2 Agent
@@ -56,9 +55,9 @@ The V2 adapter's narrow `getAuthClient()` exposes `integration.list`, `integrati
 and codes keep their original bytes; model-bound requests continue through the existing
 outbound PII gate.
 
-## OpenCode 2.2.7 compatibility
+## OpenCode V2 compatibility
 
-The desktop, CLI and sidecar use `@opencode/client` 2.2.7. The status and account
+The desktop, CLI and sidecar use `@opencode/client` 2.6.4. The status and account
 panels distinguish **loading**, **partial** and **ready**. They subscribe before
 reading capabilities, display already-discovered entries, and refresh on matching
 agent, command, plugin, integration, provider and credential updates. A completed
@@ -92,49 +91,46 @@ Sources: [official 2.2.7 changelog](https://github.com/anomalyco/opencode/blob/v
 
 ## The ProtocolAdapter Contract
 
-`protocol-adapter.ts` is the abstraction that lets two very different wire protocols look identical
-to the manager. Three pieces:
+The adapter contract is what lets very different wire protocols look identical to the manager. Three
+pieces:
 
-| Symbol | Line | Role |
-| --- | --- | --- |
-| `ProtocolAdapter` | 32 | The interface every client implements — required `connect`/`disconnect`/`createSession`/`prompt`/`execute`/`respondToPermission`/`cancel`/`healthCheck`, plus **optional** ACP-extension methods (`:112`–`:193`) that non-ACP adapters may omit. |
-| `BaseProtocolAdapter` | 258 | Abstract base with shared state (status/capabilities/tools/sessions) and a **concrete `execute()`** (`:310`) that drains the async `prompt()` stream into an `ExternalAgentResult`. |
-| `ProtocolAdapterRegistry` | 474 | Factory registry keyed by protocol string; `create(protocol)` (`:499`) instantiates the right adapter. The global singleton is `protocolAdapterRegistry` (`:523`). |
+| Symbol | Role |
+| --- | --- |
+| `ProtocolAdapter` (`packages/agent-contracts/src/adapter.ts`) | The interface every client implements: `connect` / `disconnect` / `createSession` / `prompt` / `execute` / `respondToPermission` / `cancel` / `healthCheck`, plus **optional** methods that an adapter may omit. |
+| `BaseProtocolAdapter` (`packages/agent-runtime-kit/src/base-adapter.ts`) | Abstract base with shared state (status, capabilities, tools, sessions) and a **concrete `execute()`** that drains the async `prompt()` stream into an `ExternalAgentResult`. |
+| `ProtocolAdapterRegistry` (`lib/ai/agent/external/protocol-adapter.ts`) | Factory registry keyed by protocol string; `create(protocol)` instantiates the adapter. The global instance is `protocolAdapterRegistry`. |
 
-`SessionCreateOptions` (`:223`) is the shared session-setup payload (cwd, mcpServers, permissionMode,
-`instructionEnvelope` `:233`, systemPrompt, `briefMode` `:248`).
+`SessionCreateOptions` is the shared session-setup payload (cwd, mcpServers, permissionMode,
+`instructionEnvelope`, systemPrompt, `briefMode`).
 
 ### Why there is no protocol `switch`
 
 The manager selects protocols through registration and lookup.
-It registers default factories in `registerDefaultAdapters` (`manager.ts:563`).
-It resolves a factory with `protocolAdapterRegistry.create(config.protocol)` (`manager.ts:978`).
-ACP registers under `"acp"`, and OpenCode registers under `"opencode"` (`opencode-client.ts:123`).
-To add a third protocol, register its factory. The manager needs no protocol-specific edit.
+`registerBuiltinProtocolAdapters` (`lib/ai/agent/external/integrations/register.ts`) registers the
+built-in factories, including `"acp"`, `"opencode"` and `"opencode-v2"`.
+`createConfiguredProtocolAdapter` looks one up by `config.protocol`.
+To add another protocol, register its factory.
 
 ### The shared execute() fold
 
-`BaseProtocolAdapter.execute()` (`:310`) is what the headless path calls. It consumes the
-protocol-agnostic event stream and folds it into a result — the switch at `:334`:
+`BaseProtocolAdapter.execute()` is what the non-streaming path calls. It feeds every event into a
+turn accumulator (`createTurnAccumulator`), which collects text, thinking, tool calls, usage and the
+turn's outcome, and it reacts to these events itself:
 
-| Event | Fold action | Line |
-| --- | --- | --- |
-| `message_delta` | accumulate text / thinking | 335 |
-| `tool_use_start` | push pending tool call | 343 |
-| `tool_use_end` | set tool input | 352 |
-| `tool_result` | set result / status / error | 361 |
-| `permission_request` | invoke `onPermissionRequest` → `respondToPermission` | 375 |
-| `plan_update` / `progress` | `onProgress` | 382 / 386 |
-| `done` | success + token usage | 395 |
+| Event | Action |
+| --- | --- |
+| `permission_request` | `onPermissionRequest` → `respondToPermission` |
+| `elicitation_request` | `onElicitationRequest` → `respondToElicitation` |
+| `plan_update` / `progress` | `onProgress` |
 
-Because this lives in the base class, **both** ACP and OpenCode get identical result assembly for
-free — only the streaming `prompt()` differs per protocol.
+Because this lives in the base class, an adapter that extends it gets the same result assembly; only
+the streaming `prompt()` differs per protocol.
 
 ## OpenCode: Connect → Run → Stream
 
 Unlike ACP, OpenCode is a **server SDK**: there is no stdin/stdout framing, and session extensions
-are declared supported without probing (`getSessionExtensionSupport` `:609`). The adapter even
-**synthesizes** ACP-shaped init metadata (`getAcpInitializationMetadata` `:625`, hard-coding
+are declared supported without probing (`getSessionExtensionSupport`). The adapter even
+**synthesizes** ACP-shaped init metadata (`getAcpInitializationMetadata`, hard-coding
 `protocolVersion: 1`) so the manager's negotiation code works uniformly.
 
 ```mermaid
@@ -145,7 +141,7 @@ sequenceDiagram
 
   M->>C: connect(config)
   C->>C: resolveBaseUrl (endpoint / auto-spawn / default)
-  C->>S: createOpencodeClient({ baseUrl, fetch: authFetch })
+  C->>S: createOpencodeClient({ baseUrl, fetch: requestFetch })
   C->>S: config.get() — cheap non-SSE readiness probe (retries after spawn)
   C->>S: discoverCapabilities (providers/agents/commands/tools)
   M->>C: createSession()
@@ -194,12 +190,10 @@ Opaque binary and image attachments are metadata-checked but cannot be content-i
 PII detector. They follow Cognia's existing multimodal attachment policy; OCR/content classification
 would be required before claiming pixel-level PII detection.
 
-`OpenCodeV2ClientAdapter` is a separate legacy preview path discovered through the local sidecar.
-It is pinned to the exact `2.0.0-beta.1` contract and is now **documented-only**: current OpenCode V2
-builds use incompatible version identity, flattened prompt bodies, durable session logs, completion,
-and MCP surfaces. Within the pinned contract the adapter handles session lifecycle, reasoning/tool
-events, permission replies, model/command discovery, compaction, and `PromptInput.files`; it fails
-closed for every other V2 service. Use stable HTTP/SSE or ACP for current supported execution.
+`OpenCodeV2ClientAdapter` (`opencode-v2`, the **OpenCode V2** preset) connects to the current
+OpenCode service, found through local service discovery or an explicit endpoint, and refuses any
+other server version. It handles session lifecycle, reasoning and tool events, permission replies,
+model and command discovery, compaction, and `PromptInput.files`.
 
 > **Why `event.subscribe()` has no `.payload`.** `client.event.subscribe()` yields `Event` objects
 > directly (the `{ type, properties }` discriminated union). Only `client.global.event()` wraps each
@@ -211,23 +205,23 @@ closed for every other V2 service. Use stable HTTP/SSE or ACP for current suppor
 `resolveBaseUrl` picks the server in priority order:
 
 1. **Explicit endpoint** — `network.endpoint` always wins (connect to an already-running server).
-2. **Auto-spawn (desktop)** — when `metadata.autoSpawnServer` is set (or a `process.command` is
+2. **Auto-spawn (desktop or CLI)** — when `metadata.autoSpawnServer` is set (or a `process.command` is
    configured), `spawnServer` launches `opencode serve --hostname=127.0.0.1 --port=0` through the
-   existing external-agent process bridge (`lib/native/external-agent.ts` →
-   `src-tauri/.../external_agent`). It parses the **`opencode server listening on <url>`** stdout
+   host's process port. It parses the **`opencode server listening on <url>`** stdout
    line to discover the real port, then connects. `disconnect()` kills the spawned process. Requires
-   the Tauri runtime; throws a clear error on web.
+   a host that can run processes; elsewhere it throws a clear error.
 3. **Default** — `http://127.0.0.1:4096` (or `metadata.hostname`/`metadata.port`).
 
-After resolving, `connect` probes readiness with a cheap **`config.get()`** call (not the persistent
-`global.event()` SSE — which the old code leaked). When the server was just auto-spawned, the probe
+After resolving, `connect` probes readiness with a cheap **`config.get()`** call, not the persistent
+`global.event()` SSE stream. When the server was just auto-spawned, the probe
 retries briefly to cover the gap between the "listening" log line and the HTTP server accepting
 requests.
 
 ## Authentication
 
-`buildAuthFetch` returns a custom `fetch` (passed to `createOpencodeClient`) that injects an
-`Authorization` header on every request, including the SSE stream:
+`buildTransportFetch` returns the `fetch` passed to `createOpencodeClient`. It adds the headers from
+`buildAuthHeaders` to every request, including the SSE stream, and sends the request over the host
+transport:
 
 | Source | Header |
 | --- | --- |
@@ -235,24 +229,25 @@ requests.
 | `network.bearerToken` / `network.apiKey` | `Bearer <token>` |
 | `network.headers` | merged verbatim |
 
-No auth configured → `fetch` is `undefined` and the SDK uses the default.
+With no auth configured it still uses the host transport, without extra headers.
 
 ## SDK Event Translation
 
-Two paths converge on the canonical event stream: live SSE via `translateSdkEvent` (`:1257`) and the
-sync-fallback via `emitEventsFromMessage` (`:1446`). The SSE switch (`:1261`):
+Two paths converge on the canonical event stream: live SSE via `translateSdkEvent` and the
+synchronous fallback via `translateAnswer`. The SSE switch:
 
-| OpenCode SDK event | → canonical event | Line |
-| --- | --- | --- |
-| `message.part.updated` · `text` | `message_delta` (text, uses `delta ?? part.text`) | 1284 |
-| `message.part.updated` · `reasoning` | `thinking` | 1299 |
-| `message.part.updated` · `tool` (pending/running) | `tool_use_start` | 1317 |
-| `message.part.updated` · `tool` (completed) | `tool_result` (isError:false) | 1326 |
-| `message.part.updated` · `tool` (error) | `tool_result` (isError:true) | 1336 |
-| `todo.updated` | `plan_update` (computed progress/step/total) | 1353 |
-| `permission.updated` | `permission_request` | 1384 |
-| `session.error` | `error` (recoverable:true) | 1407 |
-| `server.connected` / `session.*` lifecycle | no-op (parts arrive separately) | 1262 |
+| OpenCode SDK event | → canonical event |
+| --- | --- |
+| `message.part.updated` · `text` | `message_delta` (text, uses `delta ?? part.text`) |
+| `message.part.updated` · `reasoning` | `thinking` |
+| `message.part.updated` · `tool` (pending/running) | `tool_use_start` |
+| `message.part.updated` · `tool` (completed) | `tool_result` (isError:false) |
+| `message.part.updated` · `tool` (error) | `tool_result` (isError:true) |
+| `todo.updated` | `plan_update` (computed progress/step/total) |
+| `permission.updated` | `permission_request` |
+| `session.error` | `error` (recoverable:true) |
+| `server.connected` / `session.created` / `session.deleted` | no-op |
+| `session.updated` | `session_info_update` (title) |
 
 The stream loop detects completion by `session.status.type === "idle"` or a `session.idle` event,
 and **early-returns on `done`**. The SSE stream is torn down by aborting the `AbortSignal` passed to
@@ -263,7 +258,7 @@ and **early-returns on `done`**. The SSE stream is torn down by aborting the `Ab
 | Dimension | ACP (`packages/agent-acp/src/client.ts`) | OpenCode (`packages/agent-opencode/`) |
 | --- | --- | --- |
 | Wire | JSON-RPC 2.0, newline-delimited stdio | Typed SDK over HTTP + SSE |
-| Process | Cognia spawns the CLI (Rust bridge) | Connects to a running server **or auto-spawns `opencode serve` (desktop)** |
+| Process | Cognia spawns the CLI through the host process port | Connects to a running server **or auto-spawns `opencode serve`** |
 | Roles | **Inverted** — agent calls back for fs/terminal/permission | Conventional client → server |
 | Capability discovery | `initialize` handshake, real negotiation | `discoverCapabilities` fan-out; init metadata synthesized |
 | Session extensions | Probed, may be `unsupported` | Declared supported, no probing |
