@@ -313,7 +313,7 @@ function applyCommentaryDelta(
     },
   }
   if (index < 0) return [...parts, next as unknown as Part]
-  return [...parts.slice(0, index), next as unknown as Part, ...parts.slice(index + 1)]
+  return replacePart(parts, index, next as unknown as Part)
 }
 
 /**
@@ -390,7 +390,7 @@ function applyPermissionResponse(
   const data = (part.data as Record<string, unknown>) ?? {}
   if (data.closed === true) return parts as Part[]
   const next: MutablePart = { ...part, data: { ...data, closed: true } }
-  return [...parts.slice(0, index), next as unknown as Part, ...parts.slice(index + 1)]
+  return replacePart(parts, index, next as unknown as Part)
 }
 
 /** Plain-text rendering of the question list for the opt-out path. */
@@ -415,7 +415,7 @@ function appendToOrCreateLast(
       text: `${last.text ?? ""}${text}`,
       state: "done",
     }
-    return [...parts.slice(0, -1), merged as unknown as Part]
+    return replacePart(parts, parts.length - 1, merged as unknown as Part)
   }
   const fresh: MutablePart = { type, text, state: "done" }
   return [...parts, fresh as unknown as Part]
@@ -433,11 +433,7 @@ function applyToolUseStart(parts: readonly Part[], event: ExternalAgentToolUseSt
       ...(event.rawInput ? { input: event.rawInput } : {}),
       ...(Object.keys(toolMetadata).length > 0 ? { toolMetadata } : {}),
     }
-    return [
-      ...parts.slice(0, existingIndex),
-      updated as unknown as Part,
-      ...parts.slice(existingIndex + 1),
-    ]
+    return replacePart(parts, existingIndex, updated as unknown as Part)
   }
 
   // No artifact part here: a tool_use is seen before the call runs, so the id
@@ -474,7 +470,7 @@ function applyToolCallUpdate(
     ...(event.rawInput ? { input: event.rawInput } : {}),
     ...(Object.keys(toolMetadata).length > 0 ? { toolMetadata } : {}),
   }
-  return [...parts.slice(0, idx), updated as unknown as Part, ...parts.slice(idx + 1)]
+  return replacePart(parts, idx, updated as unknown as Part)
 }
 
 function applyToolUseEnd(parts: readonly Part[], event: ExternalAgentToolUseEndEvent): Part[] {
@@ -485,7 +481,7 @@ function applyToolUseEnd(parts: readonly Part[], event: ExternalAgentToolUseEndE
     ...cur,
     input: event.input ?? cur.input,
   }
-  return [...parts.slice(0, idx), updated as unknown as Part, ...parts.slice(idx + 1)]
+  return replacePart(parts, idx, updated as unknown as Part)
 }
 
 function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultEvent): Part[] {
@@ -510,7 +506,7 @@ function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultE
         { toolCallId: event.toolUseId }
       )
   if (artifactPart) {
-    return [...parts.slice(0, idx), artifactPart as unknown as Part, ...parts.slice(idx + 1)]
+    return replacePart(parts, idx, artifactPart as unknown as Part)
   }
 
   const mcpContent = event.isError ? undefined : extractExternalMcpContentBlocks(event.result)
@@ -524,7 +520,7 @@ function applyToolResult(parts: readonly Part[], event: ExternalAgentToolResultE
     ...(mcpContent ? { mcpContent } : {}),
     errorText: event.isError ? errorTextOf(event.result) : cur.errorText,
   }
-  return [...parts.slice(0, idx), updated as unknown as Part, ...parts.slice(idx + 1)]
+  return replacePart(parts, idx, updated as unknown as Part)
 }
 
 /**
@@ -600,6 +596,16 @@ function extractExternalMcpContentBlocks(result: unknown): McpResultBlock[] | un
     .filter((block): block is McpResultBlock => block !== null)
   if (blocks.length === 0) return undefined
   return blocks.some((block) => block.type !== "text") ? blocks : undefined
+}
+
+/**
+ * `parts` with the one at `index` replaced. Runs for every event of a turn, so
+ * it copies the array once: a turn can hold thousands of tool calls.
+ */
+function replacePart(parts: readonly Part[], index: number, part: Part): Part[] {
+  const next = parts.slice()
+  next[index] = part
+  return next
 }
 
 function findToolIndexByCallId(parts: readonly Part[], toolUseId: string): number {

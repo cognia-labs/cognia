@@ -931,3 +931,31 @@ describe("the final answer of a turn", () => {
     expect(withFinalAnswer([text("Done.")], "Done.")).toEqual([text("Done.")])
   })
 })
+
+describe("replacing one part of a turn", () => {
+  const at = new Date(0)
+  const started = (id: string) =>
+    ({ type: "tool_use_start", toolUseId: id, toolName: "Read", timestamp: at }) as never
+
+  it.each([
+    ["input", { type: "tool_use_end", toolUseId: "b", input: { path: "x" } }],
+    ["title", { type: "tool_call_update", toolCallId: "b", title: "Reading" }],
+    ["result", { type: "tool_result", toolUseId: "b", result: "ok" }],
+  ])("changes that part alone, in a new array (%s)", (_what, event) => {
+    const before = buildPartsFromExternalAgentEvents([started("a"), started("b"), started("c")])
+    const copy = [...before]
+    const after = applyExternalAgentEventToParts(before, { ...event, timestamp: at } as never)
+
+    expect(before).toEqual(copy)
+    expect(before.every((part, i) => part === copy[i])).toBe(true)
+    expect(after).not.toBe(before)
+    expect(after.map((part) => (part as { toolCallId?: string }).toolCallId)).toEqual([
+      "a",
+      "b",
+      "c",
+    ])
+    expect(after[0]).toBe(before[0])
+    expect(after[1]).not.toBe(before[1])
+    expect(after[2]).toBe(before[2])
+  })
+})
