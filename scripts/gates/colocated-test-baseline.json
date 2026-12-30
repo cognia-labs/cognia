@@ -116,7 +116,6 @@
     "lib/plugin/convert/types.ts",
     "lib/plugin/messaging/constants.ts",
     "lib/scheduler/sources/bootstrap.ts",
-    "lib/scheduler/sources/types.ts",
     "lib/session-import/types.ts",
     "lib/shortcuts/types.ts",
     "lib/skills/built-in/im/index.ts",

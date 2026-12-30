@@ -5,6 +5,46 @@ import Ajv2020 from "ajv/dist/2020.js"
 import { parse as parseYaml } from "yaml"
 import { buildCompanionRequestSchemaContracts } from "./companion-request-schema-contracts.mjs"
 
+test("attachment cache operations require an explicit database scope on the host", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../protocol/companion-request-schemas.json", import.meta.url), "utf8"),
+  )
+  const ajv = new Ajv2020({ strict: false })
+  for (const [name, request] of Object.entries({
+    connectors_attachment_list: {},
+    connectors_attachment_delete: { cacheKeys: [] },
+    connectors_attachment_evict_adapter: { adapterId: "local" },
+    connectors_attachment_enforce_budget: { maxTotalBytes: 500 },
+    connectors_attachment_fetch: { adapterId: "local", remoteRef: "ref", sourceUrl: "https://example.com/media" },
+    connectors_attachment_read: { adapterId: "local", remoteRef: "ref", maxBytes: 1024 },
+  })) {
+    const validate = ajv.compile(commands[name])
+    assert.equal(validate(request), false, name)
+    assert.equal(validate({ ...request, cacheScope: "account-local" }), true, name)
+  }
+  assert.ok(commands.connectors_matrix_encrypted_media_fetch.required.includes("cacheScope"))
+})
+
+test("the generated attachment commands require the same scope aliases as the host", () => {
+  const { commands } = inspectCommittedContract().desiredHostCommandCatalog
+  const requests = commands.filter(
+    ({ name }) =>
+      name.startsWith("connectors_attachment_") || name === "connectors_matrix_encrypted_media_fetch",
+  )
+  assert.equal(requests.length, 7)
+  for (const { name, inputSchema } of requests) {
+    assert.deepEqual(inputSchema.properties.cache_scope, inputSchema.properties.cacheScope, name)
+    assert.ok(
+      inputSchema.allOf.some(
+        ({ anyOf }) =>
+          anyOf?.some(({ required }) => required?.includes("cache_scope")) &&
+          anyOf.some(({ required }) => required?.includes("cacheScope")),
+      ),
+      name,
+    )
+  }
+})
+
 test("member Gateway telemetry authority is a closed member-safe policy observation", () => {
   const response = JSON.parse(readFileSync(new URL("../../protocol/companion-response-schemas.json", import.meta.url), "utf8"))
   const validate = new Ajv2020({ strict: false }).compile(response.commands.person_agent_policy_get)
@@ -367,6 +407,103 @@ test("IM relay admits transcript provenance on both protocol planes", () => {
   }
 })
 
+test("paired recovery can request confirmed run receipts without provisional starts", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const schema = commands.find((entry) => entry.name === "scheduled_task_get_run").inputSchema
+  const validate = new Ajv2020({ strict: false }).compile(schema)
+  assert.equal(validate({ runId: "manual" }), true)
+  assert.equal(validate({ runId: "manual", receiptOnly: true }), true, JSON.stringify(validate.errors))
+  assert.equal(validate({ runId: "manual", receiptOnly: "true" }), false)
+})
+
+test("scheduled actions require a complete version when a target is supplied", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const target = {
+    taskId: "a",
+    expectedCreatedAt: "2026-01-01T00:00:00.000Z",
+    expectedUpdatedAt: "2026-01-02T00:00:00.000Z",
+    expectedDefinitionRevision: null,
+  }
+  for (const verb of ["run_now", "delete", "pause", "resume"]) {
+    const schema = commands.find((entry) => entry.name === "scheduled_task_" + verb).inputSchema
+    const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(schema)
+    const action = { target }
+    assert.ok(validate(action), JSON.stringify(validate.errors))
+    assert.equal(validate({ taskId: "a" }), true)
+    assert.equal(validate({ taskId: "b", target }), false)
+    assert.equal(validate({}), false)
+    assert.equal(validate({ target: { ...target, taskId: "" } }), false)
+    assert.equal(validate({ ...action, target: { ...target, expectedCreatedAt: undefined } }), false)
+    assert.equal(validate({ ...action, target: { ...target, expectedUpdatedAt: 0 } }), false)
+    assert.equal(validate({ ...action, target: { ...target, expectedDefinitionRevision: "b" } }), true)
+    const reviewed = { ...target, expectedNextRunAt: null, expectedManualException: { limit: true, once: false } }
+    assert.equal(validate({ target: reviewed }), verb === "run_now")
+    assert.equal(validate({ target: { ...reviewed, expectedManualException: null } }), verb === "run_now")
+    assert.equal(validate({ target: { ...reviewed, expectedManualException: { once: true } } }), false)
+  }
+})
+
+test("paired tasks bind edits to a definition and slot edits to the selected instant", () => {
+  const { commands } = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
+  )
+  const target = {
+    taskId: "a",
+    expectedCreatedAt: "2026-01-01T00:00:00.000Z",
+    expectedUpdatedAt: "2026-01-02T00:00:00.000Z",
+    expectedDefinitionRevision: "current",
+  }
+  for (const [verb, payload] of [
+    ["update", { input: { name: "renamed" } }],
+    ["skip_next", {}],
+    ["reschedule_next", { runAt: "2030-01-05T00:00:00.000Z" }],
+  ]) {
+    const schema = commands.find((entry) => entry.name === "scheduled_task_" + verb).inputSchema
+    const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(schema)
+    const reviewed = verb === "update" ? target : { ...target, expectedNextRunAt: "2030-01-04T00:00:00.000Z" }
+    assert.ok(validate({ ...payload, target: reviewed }), JSON.stringify(validate.errors))
+    assert.ok(validate({ ...payload, taskId: "a" }))
+    assert.equal(validate({ ...payload, target }), verb === "update")
+    assert.equal(validate({ ...payload, target: reviewed, taskId: "a" }), false)
+    assert.equal(validate({ ...payload, target: { ...reviewed, expectedDefinitionRevision: undefined } }), false)
+  }
+})
+
+test("paired run actions accept either complete legacy IDs or one versioned target", () => {
+  const schemas = buildCompanionRequestSchemaContracts()
+  const ajv = new Ajv2020({ strict: false })
+  const target = { taskId: "task", runId: "manual", expectedRunRevision: "first" }
+  for (const action of ["cancel_bound_run", "resend_notification"]) {
+    const validate = ajv.compile(schemas.get("scheduled_task_" + action))
+    const flags = action === "resend_notification" ? { failedOnly: false } : {}
+    assert.ok(validate({ ...flags, target }), JSON.stringify(validate.errors))
+    assert.ok(validate({ ...flags, runId: "manual", taskId: "task" }))
+    assert.equal(validate({ ...flags, runId: "manual" }), action === "resend_notification")
+    for (const invalid of [
+      {}, { taskId: "task" }, target, { target, runId: "manual" }, { target, taskId: "task" },
+      { target: { ...target, expectedRunRevision: "" } },
+      { target: { ...target, expectedRunRevision: undefined } },
+      { target: { ...target, taskId: undefined } },
+      { target: { ...target, runId: undefined } },
+      { target: { ...target, unknown: true } },
+    ]) {
+      assert.equal(validate({ ...flags, ...invalid }), false, JSON.stringify(invalid))
+    }
+  }
+  assert.equal(ajv.compile(schemas.get("scheduled_task_cancel_run"))({ runId: "manual", target }), false)
+  const overrides = JSON.parse(
+    readFileSync(new URL("../../crates/cognia-headless-contract/assets/device-plane-overrides.json", import.meta.url), "utf8"),
+  )
+  const resend = ajv.compile(overrides.commands.scheduled_task_resend_notification.inputSchema)
+  assert.equal(resend({ target }), false)
+  assert.ok(resend({ target, adminLease: "lease" }), JSON.stringify(resend.errors))
+  assert.equal(resend({ target, adminLease: "lease", runId: "manual" }), false)
+})
+
 test("scheduled task take-back can request a confirmed stop through the leased device contract", () => {
   const overrides = JSON.parse(
     readFileSync(new URL("../../crates/cognia-headless-contract/assets/device-plane-overrides.json", import.meta.url), "utf8"),
@@ -376,6 +513,9 @@ test("scheduled task take-back can request a confirmed stop through the leased d
   const request = { taskId: "task-1", adminLease: "lease" }
   const expectedRunStats = { runCount: 3, successCount: 2, failureCount: 1 }
   assert.equal(validate({ ...request, confirmStop: true, expectedRunStats }), true, JSON.stringify(validate.errors))
+  const target = { taskId: request.taskId, expectedDefinitionRevision: "read", expectedCreatedAt: "2030-01-01T00:00:00.000Z", expectedUpdatedAt: "2030-01-01T00:00:00.000Z", expectedNextRunAt: "2030-01-02T00:00:00.000Z" }
+  assert.equal(validate({ adminLease: request.adminLease, target, confirmStop: true, expectedRunStats }), true, JSON.stringify(validate.errors))
+  assert.equal(validate({ ...request, target }), false)
   assert.equal(validate({ ...request, expectedRunStats: { runCount: 3 } }), false)
   assert.equal(validate({ ...request, expectedRunStats: { ...expectedRunStats, successCount: -1 } }), false)
   assert.equal(validate({ ...request, confirmStop: true }), true, JSON.stringify(validate.errors))
@@ -2156,6 +2296,91 @@ test("scheduled task notification accepts dueReminder without opening unknown fi
 })
 
 
+test("paired scheduler requests and responses agree on bounded operations and history", () => {
+  const responses = JSON.parse(
+    readFileSync(new URL("../../protocol/companion-response-schemas.json", import.meta.url), "utf8")
+  )
+  const schemas = buildCompanionRequestSchemaContracts()
+  const ajv = new Ajv2020({ strict: false })
+  const when = "2026-10-21T00:00:00.000Z"
+  const taskId = "example"
+  const runId = "manual-request"
+  const channel = {
+    channel: "im",
+    eventType: "complete",
+    status: "queued",
+    attemptedAt: 1,
+    attempts: 1,
+    outboundJobId: "job",
+  }
+  const delivery = { eventType: "complete", status: "queued", updatedAt: 1, channels: [channel] }
+  const run = {
+    id: runId,
+    runRevision: "manual-admission",
+    taskId,
+    taskName: "example",
+    taskType: "chat",
+    status: "running",
+    startedAt: when,
+    retryAttempt: 0,
+    logs: [],
+    delivery,
+  }
+  const range = { taskId, start: when, end: when, reprocess: "missing", concurrency: 1 }
+  for (const [name, request, response] of [
+    ["get_run", { runId }, run],
+    ["run_now", { taskId, requestId: "request", taskType: "chat" }, run],
+    [
+      "run_snapshot",
+      { limit: 200, revision: "older", offset: 200, since: when },
+      {
+        revision: "latest",
+        baseRevision: "older",
+        rows: [run],
+        removedIds: ["x"],
+        nextOffset: 400,
+      },
+    ],
+    [
+      "runs",
+      { taskId, limit: 200, beforeStartedAt: when, beforeId: runId, taskType: "chat" },
+      [run],
+    ],
+    ["preview_backfill", range, [{ scheduledFor: when, status: "missing" }]],
+    ["backfill_batch", range, [{ ...run, backfillBatchId: "batch" }]],
+    ["skip_next", { taskId }, null],
+    ["reschedule_next", { taskId, runAt: when }, null],
+    [
+      "resend_notification",
+      { taskId, runId, failedOnly: true },
+      { ok: true, delivery, attemptDelivery: delivery },
+    ],
+    ["cancel_bound_run", { taskId, runId }, { cancelled: false, reason: "task-mismatch" }],
+    [
+      "commit_import",
+      {
+        data: { version: 1, tasks: [] },
+        mode: "replace",
+        expectedTaskVersions: [{ id: taskId, updatedAt: when }],
+      },
+      { imported: 0, skipped: 0, errors: [] },
+    ],
+  ]) {
+    const key = "scheduled_task_" + name
+    assert(schemas.has(key), key)
+    const input = ajv.compile(schemas.get(key))
+    assert.equal(input(request), true, key + JSON.stringify(input.errors))
+    assert(responses.commands[key], key)
+    const output = ajv.compile({ ...responses.commands[key], $defs: responses.$defs })
+    assert.equal(output(response), true, key + JSON.stringify(output.errors))
+  }
+  const cancel = ajv.compile(schemas.get("scheduled_task_cancel_bound_run"))
+  assert.equal(cancel({ runId }), false)
+  const page = ajv.compile(schemas.get("scheduled_task_run_snapshot"))
+  assert.equal(page({ limit: 10001 }), false)
+  assert.equal(page({ limit: 200, offset: 0 }), false)
+})
+
 test("scheduled task run results accept typed execution phases", () => {
   const responses = JSON.parse(readFileSync(new URL("../../protocol/companion-response-schemas.json", import.meta.url), "utf8"))
   const validate = new Ajv2020({ strict: false }).compile({ ...responses.commands.scheduled_task_run_now, $defs: responses.$defs })
@@ -2163,12 +2388,30 @@ test("scheduled task run results accept typed execution phases", () => {
   const phase = { name: "fire-delay", startOffsetMs: -15, durationMs: 15 }
   assert.equal(validate({ ...base, phases: [phase, { name: "environment-setup", startOffsetMs: 0, durationMs: 1.5, outcome: "reused" }] }), true, JSON.stringify(validate.errors))
   assert.equal(validate(base), true, JSON.stringify(validate.errors))
+  assert.equal(validate({ ...base, runRevision: "approval-1" }), true, JSON.stringify(validate.errors))
+  for (const runRevision of ["", null, 1]) {
+    assert.equal(validate({ ...base, runRevision }), false)
+  }
   for (const invalid of [{ ...phase, name: "unknown" }, { ...phase, durationMs: -1 }, { ...phase, durationMs: "15" }, { ...phase, outcome: "skipped" }, { ...phase, extra: true }]) {
     assert.equal(validate({ ...base, phases: [invalid] }), false, JSON.stringify(invalid))
   }
   assert.equal(validate({ ...base, unknown: true }), false)
 })
 
+
+test("scheduled task pause and resume use the typed task reference", () => {
+  const schemas = buildCompanionRequestSchemaContracts()
+  const ajv = new Ajv2020({ strict: false })
+  for (const name of ["scheduled_task_pause", "scheduled_task_resume"]) {
+    assert(schemas.has(name), name)
+    const request = ajv.compile(schemas.get(name))
+    assert.equal(request({ taskId: "t" }), true)
+    assert.equal(request({ taskId: "t", taskType: "chat" }), true)
+    assert.equal(request({ taskId: "" }), false)
+    assert.equal(request({ taskId: "t", taskType: "invalid" }), false)
+    assert.equal(request({ taskId: "t", input: {} }), false)
+  }
+})
 
 test("scheduled task requests preserve explicit workspace attribution", () => {
   const schemas = buildCompanionRequestSchemaContracts()

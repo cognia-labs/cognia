@@ -466,3 +466,29 @@ test("nested wrappers and predev reuse an inherited active lease without re-stag
   })
   assert.equal(result.code, 0)
 })
+
+test("only mobile compilers receive aliases belonging to this artifact lease", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "mobile-resource-paths-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const mobileResources = { icons: ["alpha"], files: { a: "b" } }
+  fs.writeFileSync(
+    path.join(root, "build.cjs"),
+    'require("node:fs").writeFileSync("map.json",process.env.NEXT_PUBLIC_BUILTIN_RESOURCE_ALIASES??"{}")'
+  )
+  for (const platform of ["mobile", "web", "mobile"]) {
+    const result = await runWithPluginArtifacts({
+      root,
+      args: ["node", "build.cjs"],
+      env: {
+        NEXT_PUBLIC_PLATFORM: platform,
+        NEXT_PUBLIC_BUILTIN_RESOURCE_ALIASES: '{"stale":true}',
+      },
+      prepare: async () => ({ mobileResources, release() {} }),
+    })
+    assert.equal(result.code, 0)
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(root, "map.json"))),
+      platform === "mobile" ? mobileResources : {}
+    )
+  }
+})

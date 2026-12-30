@@ -1,17 +1,27 @@
 /** Real Tauri scheduler integration, isolated from the app account and singleton. */
-import { getDb } from "@/lib/db/schema"
-import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import Dexie from "dexie"
+import { __resetDbForTesting, activateAccountDatabase, getDb } from "@/lib/db/schema"
+import {
+  AccountContentCipher,
+  activateAccountContentCipher,
+  lockAccountContentCipher,
+} from "@/lib/accounts/content-cipher"
+import { encryptedAccountDatabaseName } from "@/lib/runtime/account-database-name"
+import { SchedulerDatabase, schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { createTaskScheduler, registerTaskExecutor } from "@/lib/scheduler/task-scheduler"
 import { RustDaemonTimingDriver } from "@/lib/scheduler/timing/rust-daemon-driver"
 import { armTask, disarmTask, listenTaskDue } from "@/lib/scheduler/daemon-bridge"
+import { SchedulerError } from "@/lib/scheduler/errors"
 import { executeTestTask } from "@/lib/scheduler/executors/test-executor"
-import type { ScheduledTask, TaskExecutorResult } from "@/types/scheduler"
+import type { DaemonTaskDueEvent, ScheduledTask, TaskExecutorResult } from "@/types/scheduler"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { invoke } from "@tauri-apps/api/core"
 import { registerTaskPrewarmer, unregisterTaskPrewarmer } from "@/lib/scheduler/prewarm"
 
 declare const __SCHEDULER_SMOKE_ID__: string
 const prefix = `scheduler-tauri-${__SCHEDULER_SMOKE_ID__}-`
+const accountId = `scheduler-native-smoke-${__SCHEDULER_SMOKE_ID__}`
+const databaseName = encryptedAccountDatabaseName(accountId)
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -41,6 +51,27 @@ function barrier() {
     release = resolve
   })
   return { promise, release }
+}
+async function openFixtureDatabase() {
+  const name = databaseName
+  assert(
+    !(await indexedDB.databases()).some((entry) => entry.name === name),
+    "Fixture database already exists"
+  )
+  const cipher = await AccountContentCipher.createForTesting(accountId, name)
+  activateAccountDatabase(accountId)
+  activateAccountContentCipher(cipher)
+  const db = getDb()
+  assert(db.name === name, "Private DB required")
+  return db
+}
+async function disposeFixtureDatabase(database: ReturnType<typeof getDb>) {
+  try {
+    await database.delete()
+  } finally {
+    __resetDbForTesting()
+    lockAccountContentCipher()
+  }
 }
 function draft(name: string, config: Partial<ScheduledTask["config"]> = {}): ScheduledTask {
   const now = new Date()
@@ -82,25 +113,37 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
     (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__,
     "A real Tauri webview is required"
   )
-  assert(
-    getDb().name === `scheduler-native-smoke-${__SCHEDULER_SMOKE_ID__}`,
-    "Refusing a non-fixture database"
-  )
-  const nativeEvents: unknown[] = []
-  const stopEvents = await listenTaskDue((event) => {
-    if (event.taskId.startsWith(prefix)) nativeEvents.push(event)
-  })
+  const database = await openFixtureDatabase()
+  const nativeEvents: DaemonTaskDueEvent[] = []
+  let stopEvents: (() => void) | undefined
   const results: Array<{ name: string; passed: boolean; details?: unknown; error?: string }> = []
   async function run(
     name: string,
-    body: (scheduler: Scheduler, driver: RustDaemonTimingDriver) => Promise<unknown>
+    body: (
+      scheduler: Scheduler,
+      driver: RustDaemonTimingDriver,
+      starts: readonly string[]
+    ) => Promise<unknown>
   ) {
     const driver = new RustDaemonTimingDriver()
     const scheduler = createTaskScheduler(driver)
+    scheduler.setSystemSchedulerPort({
+      getSchedulerCapabilities: async () => ({ available: false, backend: "fixture" }),
+      createSystemTask: async () => {
+        throw new Error("OS registration is outside the smoke fixture")
+      },
+      deleteSystemTask: async (id) => id === "fixture-os-once",
+      disableSystemTask: async (id) => id === "fixture-os-once",
+      enableSystemTask: async (id) => id === "fixture-os-once",
+    })
     try {
-      registerTaskExecutor("test", executeTestTask)
+      const starts: string[] = []
+      registerTaskExecutor("test", (task, execution, signal) => {
+        starts.push(task.id)
+        return executeTestTask(task, execution, signal)
+      })
       await scheduler.initialize()
-      const details = await body(scheduler, driver)
+      const details = await body(scheduler, driver, starts)
       results.push({ name, passed: true, details })
     } catch (error) {
       results.push({
@@ -110,14 +153,17 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
       })
     } finally {
       scheduler.stop()
+      await driver.waitUntilDisarmed()
       for (const task of await schedulerDb.getAllTasks()) {
         assert(task.id.startsWith(prefix), "Unexpected task in isolated smoke database")
         await scheduler.deleteTask(task.id)
-        await disarmTask(task.id)
       }
     }
   }
   try {
+    stopEvents = await listenTaskDue((event) => {
+      if (event.taskId.startsWith(prefix)) nativeEvents.push(event)
+    })
     await run("real-native-once", async (scheduler) => {
       const slot = new Date(Date.now() + 1000)
       const task = await scheduler.createTask({
@@ -138,7 +184,7 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
         "Executor did not run in Tauri"
       )
       assert(
-        nativeEvents.some((e) => (e as { taskId: string }).taskId === task.id),
+        nativeEvents.some((e) => e.taskId === task.id),
         "Rust due event was not observed"
       )
       return rows[0]
@@ -163,7 +209,7 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
           assert(!(await nativeWindow.isVisible()), "Window became visible before task completion")
           assert(rows[0].startedAt.getTime() >= slot.getTime(), "Hidden task ran early")
           assert(
-            nativeEvents.some((event) => (event as { taskId: string }).taskId === task.id),
+            nativeEvents.some((event) => event.taskId === task.id),
             "No native event reached the hidden window"
           )
           return { hidden: true, execution: rows[0] }
@@ -214,26 +260,20 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
           },
         }
         await schedulerDb.createTask(task)
-        scheduler.setSystemSchedulerPort({
-          deleteSystemTask: async () => true,
-          disableSystemTask: async () => true,
-        } as never)
-        const read = schedulerDb.getTask.bind(schedulerDb)
+        const read = SchedulerDatabase.prototype.getTask
         const pending = barrier()
-        const entered = barrier()
         let hold = true
-        schedulerDb.getTask = async (id) => {
-          const row = await read(id)
+        SchedulerDatabase.prototype.getTask = async function (id, activation) {
+          const row = await read.call(this, id, activation)
           if (id === task.id && hold) {
             hold = false
-            entered.release()
             await pending.promise
           }
           return row
         }
         const wake = scheduler.runPromotedTask(task.id, "fixture-token")
         try {
-          await entered.promise
+          await until(async () => !hold, Boolean)
           if (action === "pause") await scheduler.pauseTask(task.id)
           if (action === "delete") await scheduler.deleteTask(task.id)
           if (action === "stop") scheduler.stop()
@@ -250,8 +290,8 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
           return { rejected: true }
         } finally {
           pending.release()
+          SchedulerDatabase.prototype.getTask = read
           await wake
-          schedulerDb.getTask = read
         }
       })
     }
@@ -298,8 +338,8 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
       )
       return { oldSlot: slot, replacement, execution: rows[0] }
     })
-    await run("native-pause-and-delete-before-due", async (scheduler) => {
-      const slot = new Date(Date.now() + 500)
+    await run("native-pause-and-delete-before-due", async (scheduler, _driver, starts) => {
+      const slot = new Date(Date.now() + 1500)
       const paused = await scheduler.createTask({
         ...draft("paused"),
         trigger: { type: "once", runAt: slot },
@@ -308,12 +348,20 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
         ...draft("deleted"),
         trigger: { type: "once", runAt: slot },
       })
-      await scheduler.pauseTask(paused.id)
-      await scheduler.deleteTask(deleted.id)
+      assert(await scheduler.pauseTask(paused.id), "Pause was not committed")
+      assert(await scheduler.deleteTask(deleted.id), "Delete was not committed")
+      assert(Date.now() < slot.getTime(), "The alarm became due before both operations completed")
       await delay(Math.max(0, slot.getTime() - Date.now()) + 150)
+      assert(
+        !nativeEvents.some(({ taskId }) => taskId === paused.id || taskId === deleted.id),
+        "A paused or deleted alarm still fired in the native daemon"
+      )
+      assert(starts.length === 0, "A paused or deleted task entered its executor")
+      const status = (await schedulerDb.getTask(paused.id))?.status
+      assert(status === "paused", "Task did not stay paused")
       assert((await schedulerDb.getTaskExecutions(paused.id)).length === 0, "Paused task executed")
       assert((await schedulerDb.getTask(deleted.id)) === null, "Deleted task returned")
-      return { paused: (await schedulerDb.getTask(paused.id))?.status, deleted: true }
+      return { paused: status, deleted: true, starts }
     })
     for (const action of ["counts", "budget", "auto-pause", "delete", "pause", "stop"] as const) {
       await run(`catchup-${action}`, async (scheduler) => {
@@ -381,10 +429,13 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
     await run("native-ipc-failure-visible-and-unarmed", async (scheduler, driver) => {
       const original = driver.arm.bind(driver)
       let rejected: unknown
-      driver.arm = (id) => armTask(id, Number.NaN)
+      driver.arm = async (id) => {
+        await armTask(id, Number.NaN)
+      }
+      const input = draft("ipc-error")
       try {
         await scheduler.createTask({
-          ...draft("ipc-error"),
+          ...input,
           trigger: { type: "once", runAt: new Date(Date.now() + 3000) },
         })
       } catch (error) {
@@ -393,12 +444,17 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
         driver.arm = original
       }
       assert(
-        (rejected as { code?: string })?.code === "TIMING_DRIVER_FAILED",
-        "Native rejection was hidden"
+        rejected instanceof SchedulerError &&
+          rejected.code === "SCHEDULE_FAILED" &&
+          rejected.cause instanceof SchedulerError &&
+          rejected.cause.code === "TIMING_DRIVER_FAILED",
+        "Creation did not preserve the native timing error"
       )
+      assert((await schedulerDb.getTask(input.id)) === null, "Failed creation left a stored task")
       assert(scheduler.getStatus().scheduledCount === 0, "Failed native arm remained scheduled")
       return {
-        code: (rejected as { code: string }).code,
+        code: rejected.code,
+        causeCode: rejected.cause.code,
         message: String(rejected),
         status: scheduler.getStatus(),
       }
@@ -445,34 +501,35 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
         await schedulerDb.createTask(task)
       }
       const original = driver.arm.bind(driver)
-      driver.arm = (id, timestamp) =>
-        id === second.id ? armTask(id, Number.NaN) : original(id, timestamp)
-      let rejected: unknown
+      driver.arm = async (id, timestamp) => {
+        if (id === second.id) await armTask(id, Number.NaN)
+        else await original(id, timestamp)
+      }
       try {
         await scheduler.initialize()
-      } catch (error) {
-        rejected = error
       } finally {
         driver.arm = original
       }
-      assert(
-        (rejected as { code?: string })?.code === "INIT_FAILED",
-        "Bootstrap rejection was hidden"
-      )
       const failedStatus = scheduler.getStatus()
       assert(
-        !failedStatus.initialized && failedStatus.scheduledCount === 0,
-        "Partial bootstrap retained phantom alarms"
+        failedStatus.initialized &&
+          failedStatus.scheduledCount === 1 &&
+          failedStatus.failedTaskIds.length === 1 &&
+          failedStatus.failedTaskIds[0] === second.id,
+        "Partial bootstrap failed to isolate the rejected alarm"
       )
-      await scheduler.initialize()
+      await (scheduler as unknown as Runtime).checkMissedTasks()
+      const retriedStatus = scheduler.getStatus()
       assert(
-        scheduler.getStatus().initialized && scheduler.getStatus().scheduledCount === 2,
-        "Native bootstrap could not retry"
+        retriedStatus.initialized &&
+          retriedStatus.scheduledCount === 2 &&
+          retriedStatus.failedTaskIds.length === 0,
+        "Failed native alarm was not recovered"
       )
-      return { failure: String(rejected), failedStatus, retriedStatus: scheduler.getStatus() }
+      return { failedStatus, retriedStatus }
     })
     for (const action of ["pause", "delete", "reschedule"] as const) {
-      await run(`native-${action}-during-rearm`, async (scheduler, driver) => {
+      await run(`native-${action}-during-rearm`, async (scheduler, driver, starts) => {
         const task = await scheduler.createTask({
           ...draft(`pending-${action}`),
           trigger: { type: "interval", intervalMs: 1000 },
@@ -511,7 +568,11 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
             await scheduler.updateTask(task.id, { trigger: { type: "once", runAt: replacement } })
           blocked.release()
           await delivery
-          await Promise.allSettled(executions)
+          await Promise.all(executions)
+          assert(
+            executions.length === 0 && !starts.includes(task.id),
+            "Invalidated alarm started work"
+          )
           assert(
             (await schedulerDb.getTaskExecutions(task.id)).length === 0,
             "Invalidated due slot still executed"
@@ -525,9 +586,18 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
               rows.length === 1 && rows[0].scheduledFor?.getTime() === replacement.getTime(),
               "Replacement arm was lost or old slot executed"
             )
+            assert(
+              starts.length === 1 && starts[0] === task.id,
+              "The replacement did not enter its executor exactly once"
+            )
             return { action, oldSlotCancelled: true, replacementExecution: rows[0] }
           }
-          return { action, executions: 0, task: await schedulerDb.getTask(task.id) }
+          const current = await schedulerDb.getTask(task.id)
+          assert(
+            action === "pause" ? current?.status === "paused" : current === null,
+            "Task changed after invalidation"
+          )
+          return { action, executions: starts.length, task: current }
         } finally {
           blocked.release()
           driver.arm = original
@@ -538,15 +608,15 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
       const task = draft("once-expiry-race")
       task.trigger = { type: "once", runAt: task.nextRunAt! }
       await schedulerDb.createTask(task)
-      const original = schedulerDb.createExecution.bind(schedulerDb)
+      const original = SchedulerDatabase.prototype.advanceTaskSchedule
       const blocked = barrier()
       let waiting = false
-      schedulerDb.createExecution = async (execution) => {
-        await original(execution)
-        if (execution.taskId === task.id && execution.terminalReason === "once-expired") {
+      SchedulerDatabase.prototype.advanceTaskSchedule = async function (...args) {
+        if (args[0] === task.id && args[3] === "once-expired") {
           waiting = true
           await blocked.promise
         }
+        return original.apply(this, args)
       }
       const reconciliation = (scheduler as unknown as Runtime).checkMissedTasks()
       try {
@@ -564,16 +634,17 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
           () => schedulerDb.getTaskExecutions(task.id),
           (runs) => runs.some((r) => r.status === "completed")
         )
-        const completed = rows.filter((r) => r.status === "completed")
         assert(
-          completed.length === 1 && completed[0].scheduledFor?.getTime() === replacement.getTime(),
+          rows.length === 1 &&
+            rows[0].status === "completed" &&
+            rows[0].scheduledFor?.getTime() === replacement.getTime(),
           "Replacement once alarm did not fire exactly once"
         )
         return { replacement, executions: rows }
       } finally {
         blocked.release()
+        SchedulerDatabase.prototype.advanceTaskSchedule = original
         await reconciliation
-        schedulerDb.createExecution = original
       }
     })
     await run("native-stop-during-main-arm-prevents-prewarm", async (scheduler, driver) => {
@@ -612,19 +683,19 @@ export async function runSchedulerNativeSmoke(options: { sharedShell?: boolean }
     })
     return {
       prefix,
-      database: getDb().name,
+      database: database.name,
       results,
       nativeEvents,
       passed: results.every((r) => r.passed),
     }
   } finally {
-    stopEvents()
-    await getDb().delete()
+    stopEvents?.()
+    await disposeFixtureDatabase(database)
   }
 }
 
 /** Real, opt-in provider call. Credentials remain inside the webview. */
-export async function runSchedulerProviderSmoke(runtimeConfig?: {
+export async function runSchedulerProviderSmoke(runtimeConfig: {
   provider: "openai"
   model: string
   baseURL: string
@@ -635,7 +706,6 @@ export async function runSchedulerProviderSmoke(runtimeConfig?: {
     !!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__,
     "Real Tauri required"
   )
-  assert(getDb().name === `scheduler-native-smoke-${__SCHEDULER_SMOKE_ID__}`, "Private DB required")
   const [{ createLlmClient }, { hasNoLeakingPii }] = await Promise.all([
     import("@/lib/twin/distill/llm"),
     import("@cognia/redact"),
@@ -644,63 +714,14 @@ export async function runSchedulerProviderSmoke(runtimeConfig?: {
     invoke<{ ownerAccountId?: string; accountGeneration: number }>("gateway_get_status")
   const binding = await readAccountBinding()
   assert(binding.ownerAccountId, "Unlock the intended LocalProfile before provider acceptance")
-  let config:
-    { apiKey: string; defaultModel: string; baseURL?: string; enabled?: boolean } | undefined
-  if (!runtimeConfig) {
-    const accountDatabase = `cognia-account-${binding.ownerAccountId}-encrypted-v1`
-    const accountMeta = (await indexedDB.databases()).find(
-      (entry) => entry.name === accountDatabase
-    )
-    assert(accountMeta, "The unlocked LocalProfile database is unavailable")
-    // Native unlocked-account authority selects the source. No fallback to an
-    // inactive profile, and no credential leaves this webview or enters artifacts.
-    const account = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(accountDatabase)
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    })
-    try {
-      if (account.objectStoreNames.contains("settings")) {
-        const stored = await new Promise<
-          { providerSettings?: { deepseek?: typeof config } } | undefined
-        >((resolve, reject) => {
-          const request = account
-            .transaction("settings", "readonly")
-            .objectStore("settings")
-            .get("singleton")
-          request.onsuccess = () => resolve(request.result)
-          request.onerror = () => reject(request.error)
-        })
-        config = stored?.providerSettings?.deepseek
-      }
-    } finally {
-      account.close()
-    }
-    if (!config?.enabled || !config.apiKey || !config.defaultModel) {
-      return {
-        passed: false,
-        blocked: "No enabled DeepSeek credential/model in the unlocked LocalProfile",
-        database: getDb().name,
-        accountBound: true,
-      }
-    }
-  }
-  const model = runtimeConfig?.model ?? config!.defaultModel
-  const provider = runtimeConfig ? "aiden-llm-proxy" : "deepseek"
-  const client = createLlmClient(
-    runtimeConfig ?? {
-      provider: "deepseek",
-      model,
-      apiKey: config!.apiKey,
-      baseURL: config!.baseURL,
-    }
-  )
-  config = undefined
-  runtimeConfig = undefined
+  const { model, provider } = runtimeConfig
+  const client = createLlmClient(runtimeConfig)
   const sentinel = `SCHEDULER_PROVIDER_${__SCHEDULER_SMOKE_ID__.replaceAll("-", "")}`
   const prompt = `Return exactly this synthetic test marker and nothing else: ${sentinel}`
   assert(hasNoLeakingPii(prompt), "Synthetic probe failed the PII gate")
-  const scheduler = createTaskScheduler(new RustDaemonTimingDriver())
+  const database = await openFixtureDatabase()
+  const driver = new RustDaemonTimingDriver()
+  const scheduler = createTaskScheduler(driver)
   let transport: "complete" | "stream" = "complete"
   try {
     registerTaskExecutor("test", async (_task, _execution, signal) => {
@@ -782,7 +803,7 @@ export async function runSchedulerProviderSmoke(runtimeConfig?: {
     }
     return {
       passed: results.length === 2 && results.every((result) => result.passed),
-      database: getDb().name,
+      database: database.name,
       provider,
       model,
       results,
@@ -791,38 +812,102 @@ export async function runSchedulerProviderSmoke(runtimeConfig?: {
     }
   } finally {
     scheduler.stop()
-    await schedulerDb.clearAll()
-    await getDb().delete()
+    try {
+      await driver.waitUntilDisarmed()
+    } finally {
+      await disposeFixtureDatabase(database)
+    }
+  }
+}
+
+const resumeReceiptKey = databaseName + ":resume-generation"
+const resumeTaskId = prefix + "physical-resume"
+
+type ResumeReceipt = { generation: number; current: number }
+
+class ResumeTimingDriver extends RustDaemonTimingDriver {
+  private initial?: number
+
+  override async arm(taskId: string, fireAtMs: number) {
+    await super.arm(taskId, fireAtMs)
+    if (taskId !== resumeTaskId) return
+    const current = this.alarmGeneration(taskId)
+    if (current === undefined) return
+    this.initial ??= current
+    try {
+      const receipt: ResumeReceipt = { generation: this.initial, current }
+      localStorage.setItem(resumeReceiptKey, JSON.stringify(receipt))
+    } catch (error) {
+      await this.disarm(taskId)
+      throw error
+    }
   }
 }
 
 let resumeFixture:
-  | { scheduler: Scheduler; id: string; slot: number; events: unknown[]; stopEvents: () => void }
+  | {
+      database: ReturnType<typeof getDb>
+      scheduler: Scheduler
+      driver: RustDaemonTimingDriver
+      id: string
+      generation: number
+      slot: number
+      events: DaemonTaskDueEvent[]
+      stopEvents: () => void
+    }
   | undefined
 /** Leave an actual native alarm armed while the host physically sleeps. */
 export async function armSchedulerResumeSmoke() {
-  assert(!resumeFixture, "Resume fixture is already armed")
-  assert(getDb().name === `scheduler-native-smoke-${__SCHEDULER_SMOKE_ID__}`, "Private DB required")
-  const scheduler = createTaskScheduler(new RustDaemonTimingDriver())
-  const events: unknown[] = []
-  const stopEvents = await listenTaskDue((event) => {
-    if (event.taskId.startsWith(prefix)) events.push(event)
-  })
-  registerTaskExecutor("test", executeTestTask)
-  await scheduler.initialize()
-  const slot = Date.now() + 45000
-  const task = await scheduler.createTask({
-    ...draft("physical-resume"),
-    trigger: { type: "once", runAt: new Date(slot) },
-  })
-  resumeFixture = { scheduler, id: task.id, slot, events, stopEvents }
-  return {
-    passed: true,
-    armed: true,
-    taskId: task.id,
-    scheduledFor: new Date(slot).toISOString(),
-    armedAt: new Date().toISOString(),
-    database: getDb().name,
+  assert(
+    !resumeFixture && localStorage.getItem(resumeReceiptKey) === null,
+    "Resume fixture is already armed"
+  )
+  const database = await openFixtureDatabase()
+  const driver = new ResumeTimingDriver()
+  const scheduler = createTaskScheduler(driver)
+  const events: DaemonTaskDueEvent[] = []
+  let stopEvents: (() => void) | undefined
+  try {
+    stopEvents = await listenTaskDue((event) => {
+      if (event.taskId.startsWith(prefix)) events.push(event)
+    })
+    registerTaskExecutor("test", executeTestTask)
+    await scheduler.initialize()
+    const slot = Date.now() + 45000
+    const task = await scheduler.createTask({
+      ...draft("physical-resume"),
+      trigger: { type: "once", runAt: new Date(slot) },
+    })
+    const generation = driver.alarmGeneration(task.id)
+    assert(generation !== undefined, "The resume alarm has no native receipt")
+    resumeFixture = {
+      database,
+      scheduler,
+      driver,
+      id: task.id,
+      generation,
+      slot,
+      events,
+      stopEvents,
+    }
+    return {
+      passed: true,
+      armed: true,
+      generation,
+      taskId: task.id,
+      scheduledFor: new Date(slot).toISOString(),
+      armedAt: new Date().toISOString(),
+      database: database.name,
+    }
+  } catch (error) {
+    scheduler.stop()
+    stopEvents?.()
+    try {
+      await driver.waitUntilDisarmed()
+    } finally {
+      await disposeFixtureDatabase(database)
+    }
+    throw error
   }
 }
 export async function readSchedulerResumeSmoke() {
@@ -837,17 +922,57 @@ export async function readSchedulerResumeSmoke() {
       events.length === 1,
     executions,
     nativeEvents: events,
-    database: getDb().name,
+    database: resumeFixture.database.name,
     requiresIndependentSleepWakeLog: true,
   }
 }
-export async function cleanupSchedulerResumeSmoke() {
-  assert(resumeFixture, "No resume fixture in this renderer")
-  resumeFixture.scheduler.stop()
-  resumeFixture.stopEvents()
-  await disarmTask(resumeFixture.id)
-  await schedulerDb.clearAll()
-  await getDb().delete()
-  resumeFixture = undefined
-  return { passed: true, database: getDb().name, cleaned: true }
+export async function cleanupSchedulerResumeSmoke(
+  recovery?:
+    | {
+        database: string
+        taskId: string
+        generation: number
+        sameProcess: boolean
+      }
+    | { sameProcess: boolean }
+) {
+  const raw = localStorage.getItem(resumeReceiptKey)
+  const stored: ResumeReceipt | null = resumeFixture || raw === null ? null : JSON.parse(raw)
+  const receipt = recovery && "generation" in recovery ? recovery : undefined
+  const generation = resumeFixture?.generation ?? stored?.generation ?? receipt?.generation
+  assert(
+    generation !== undefined &&
+      Number.isSafeInteger(generation) &&
+      generation >= 0 &&
+      (!receipt ||
+        (receipt.database === databaseName &&
+          receipt.taskId === resumeTaskId &&
+          receipt.generation === generation)),
+    "No matching arm receipt for this renderer"
+  )
+  if (resumeFixture) {
+    const { database, driver, scheduler, stopEvents } = resumeFixture
+    scheduler.stop()
+    stopEvents()
+    await driver.waitUntilDisarmed()
+    await disposeFixtureDatabase(database)
+    resumeFixture = undefined
+  } else {
+    assert(
+      recovery && typeof recovery.sameProcess === "boolean",
+      "No matching arm receipt for this renderer"
+    )
+    if (recovery.sameProcess) {
+      assert(
+        stored?.generation === generation &&
+          Number.isSafeInteger(stored.current) &&
+          stored.current >= generation,
+        "No matching arm receipt for this renderer"
+      )
+      await disarmTask(resumeTaskId, stored.current)
+    }
+    await Dexie.delete(databaseName)
+  }
+  if (localStorage.getItem(resumeReceiptKey) === raw) localStorage.removeItem(resumeReceiptKey)
+  return { passed: true, database: databaseName, cleaned: true }
 }

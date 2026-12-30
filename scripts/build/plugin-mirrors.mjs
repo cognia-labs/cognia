@@ -9,16 +9,28 @@ import profile from "../../lib/plugin/distribution/product-profile.json" with { 
 export function compactPluginMirrors(directory, { mobile = false } = {}) {
   let files = 0
   let bytes = 0
+  const builtinRoot = path.join(directory, "_cognia/builtin-plugins")
+  const receiptPath = path.join(directory, "../.cache/plugin-artifact-access/receipt.json")
+  const receipt =
+    mobile && existsSync(receiptPath) ? JSON.parse(readFileSync(receiptPath, "utf8")) : null
+  const aliases = receipt?.mobile ? receipt.mobileResources?.files : undefined
   function compare(mirror, resources) {
     if (!lstatSync(resources, { throwIfNoEntry: false })?.isDirectory()) return
     for (const entry of readdirSync(mirror, { withFileTypes: true })) {
       const alias = path.join(mirror, entry.name)
-      const canonical = path.join(resources, entry.name)
+      let canonical = path.join(resources, entry.name)
       if (entry.isDirectory()) {
         compare(alias, canonical)
         continue
       }
       if (!entry.isFile()) continue
+      if (aliases && entry.name.endsWith(".clone.svg")) {
+        const key = path.relative(builtinRoot, canonical).replaceAll(path.sep, "/")
+        const sibling = aliases[key]
+        if (sibling && path.posix.dirname(sibling) === path.posix.dirname(key)) {
+          canonical = path.join(resources, path.basename(sibling))
+        }
+      }
       const original = lstatSync(canonical, { throwIfNoEntry: false })
       if (!original?.isFile()) continue
       const duplicate = lstatSync(alias)
@@ -43,7 +55,7 @@ export function compactPluginMirrors(directory, { mobile = false } = {}) {
     for (const { id } of profile.browser) {
       const mirror = path.join(directory, "plugins", id)
       if (lstatSync(mirror, { throwIfNoEntry: false })?.isDirectory()) {
-        compare(mirror, path.join(directory, "_cognia/builtin-plugins", id, "resources"))
+        compare(mirror, path.join(builtinRoot, id, "resources"))
       }
     }
   }

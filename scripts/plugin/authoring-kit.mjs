@@ -5,6 +5,7 @@ import path from "node:path"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { execFileSync } from "node:child_process"
+import { parseArgs } from "node:util"
 import { build } from "esbuild"
 import { createPluginStyleContract } from "./plugin-styles.mjs"
 import { createPluginCompilerContract } from "../build/plugin-compiler-contract.mjs"
@@ -41,7 +42,7 @@ export function stripSourceConditions(value) {
 function filesUnder(root) {
   return fs
     .readdirSync(root, { withFileTypes: true })
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     .flatMap((entry) => {
       const file = path.join(root, entry.name)
       if (entry.isSymbolicLink()) throw new Error(`Symlink in authoring distribution: ${file}`)
@@ -102,7 +103,7 @@ export function packedFilename(packed, name) {
   return entry.filename
 }
 
-async function packageDistribution({ root, stage, outDir, name, entries, sdk = false }) {
+export async function packageDistribution({ root, stage, outDir, name, entries, sdk = false }) {
   const owner = path.join(root, "packages", name)
   const original = json(path.join(owner, "package.json"))
   const directory = path.join(stage, name)
@@ -118,6 +119,7 @@ async function packageDistribution({ root, stage, outDir, name, entries, sdk = f
     splitting: true,
     target: "es2022",
     sourcemap: false,
+    minifyWhitespace: true,
     metafile: true,
     write: name !== "github-bot-kit",
     logLevel: "warning",
@@ -221,6 +223,62 @@ async function packageDistribution({ root, stage, outDir, name, entries, sdk = f
   }
 }
 
+export function stagePythonSdk(root, stage, sources) {
+  const prefix = "plugin-sdk/python/"
+  const destination = path.join(stage, "python")
+  for (const file of Object.keys(sources)) {
+    if (!file.startsWith(prefix)) continue
+    const relative = file.slice(prefix.length)
+    if (!relative.startsWith("src/") && relative.includes("/")) continue
+    const output = path.join(destination, relative)
+    fs.mkdirSync(path.dirname(output), { recursive: true })
+    fs.copyFileSync(path.join(root, file), output)
+  }
+  return destination
+}
+
+export function installKitFiles(staged, destination, metadata) {
+  const files = {}
+  for (const file of filesUnder(staged)) {
+    const relative = path.relative(staged, file).replaceAll(path.sep, "/")
+    if (relative !== ".gitignore") files[relative] = sha256(fs.readFileSync(file))
+  }
+  const manifest = { ...metadata, files }
+  writeJson(path.join(staged, "authoring-kit.json"), manifest)
+  const outputs = [...Object.keys(files), "authoring-kit.json"].map((relative) => {
+    const target = path.join(destination, relative)
+    let current = destination
+    for (const part of relative.split("/")) {
+      current = path.join(current, part)
+      const existing = fs.lstatSync(current, { throwIfNoEntry: false })
+      if (!existing) break
+      if (current === target ? !existing.isFile() : !existing.isDirectory())
+        throw new Error(`Unexpected authoring kit output: ${current}`)
+    }
+    return { source: path.join(staged, relative), target }
+  })
+
+  const backup = fs.mkdtempSync(path.join(destination, ".previous-"))
+  const moves = []
+  const move = (from, to) => {
+    fs.renameSync(from, to)
+    moves.push([to, from])
+  }
+  try {
+    for (const [index, { source, target }] of outputs.entries()) {
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      if (fs.existsSync(target)) move(target, path.join(backup, String(index)))
+      move(source, target)
+    }
+  } catch (error) {
+    for (const [from, to] of moves.reverse()) fs.renameSync(from, to)
+    fs.rmdirSync(backup)
+    throw error
+  }
+  fs.rmSync(backup, { recursive: true })
+  return manifest
+}
+
 /**
  * A plugin's author has only the version to tell two SDKs apart. Two kits with
  * one version and different sources look the same and offer different methods.
@@ -238,13 +296,12 @@ export function assertNewSdkVersion(pinned, authoring) {
 
 export async function buildAuthoringKit({
   root = ROOT,
-  outDir,
-  buildPackages = true,
+  outDir: destination,
   writePin = false,
 } = {}) {
-  if (!outDir) throw new Error("An authoring kit output directory is required")
+  if (!destination) throw new Error("An authoring kit output directory is required")
   root = path.resolve(root)
-  outDir = path.resolve(outDir)
+  destination = path.resolve(destination)
   const initialAuthoring = readHostAuthoringAbi(root)
   if (writePin) {
     const pin = path.join(root, AUTHORING_KIT_PIN)
@@ -273,12 +330,13 @@ export async function buildAuthoringKit({
       )
       .map((file) => [file, sha256(fs.readFileSync(path.join(root, file)))])
   )
-  fs.mkdirSync(outDir, { recursive: true })
-  const stage = fs.mkdtempSync(path.join(outDir, ".packages-"))
+  fs.mkdirSync(destination, { recursive: true })
+  const stage = fs.mkdtempSync(path.join(destination, ".packages-"))
+  const outDir = path.join(stage, "kit")
   try {
-    if (buildPackages)
-      for (const name of ["plugin-sdk", "plugin-ui"])
-        run(["--dir", `packages/${name}`, "run", "build"], root)
+    fs.mkdirSync(outDir)
+    for (const name of ["plugin-sdk", "plugin-ui"])
+      run(["--dir", `packages/${name}`, "run", "build"], root)
     const uiOwner = path.join(root, "packages/plugin-ui")
     const uiEntries = Object.fromEntries(
       Object.values(json(path.join(uiOwner, "package.json")).exports)
@@ -318,7 +376,7 @@ export async function buildAuthoringKit({
     )
     execFileSync(
       "uv",
-      ["build", "--wheel", "--out-dir", outDir, path.join(root, "plugin-sdk/python")],
+      ["build", "--wheel", "--out-dir", outDir, stagePythonSdk(root, stage, initialSources)],
       {
         cwd: root,
         stdio: "inherit",
@@ -424,20 +482,10 @@ export async function buildAuthoringKit({
     for (const [file, hash] of Object.entries(inputs))
       if (initialSources[file] !== hash)
         throw new Error(`Authoring source changed or was not inventoried before the build: ${file}`)
-    // Staging contains build intermediates and is not part of the distribution.
-    fs.rmSync(stage, { recursive: true, force: true })
-    const files = Object.fromEntries(
-      filesUnder(outDir)
-        .filter((file) => path.basename(file) !== "authoring-kit.json")
-        .map((file) => [
-          path.relative(outDir, file).replaceAll(path.sep, "/"),
-          sha256(fs.readFileSync(file)),
-        ])
-    )
     const authoring = readHostAuthoringAbi(root)
     if (valueSha256(authoring) !== valueSha256(initialAuthoring))
       throw new Error("Host authoring ABI changed during Kit construction")
-    const manifest = {
+    const manifest = installKitFiles(outDir, destination, {
       schema: 1,
       authoring,
       toolchain: {
@@ -445,32 +493,30 @@ export async function buildAuthoringKit({
         tailwind: require("tailwindcss/package.json").version,
       },
       packages: packages.map(({ inputs: _, ...entry }) => entry),
-      files,
-    }
-    writeJson(path.join(outDir, "authoring-kit.json"), manifest)
-    const digest = sha256(fs.readFileSync(path.join(outDir, "authoring-kit.json")))
+    })
+    const manifestPath = path.join(destination, "authoring-kit.json")
+    const digest = sha256(fs.readFileSync(manifestPath))
     if (writePin)
       writeJson(path.join(root, AUTHORING_KIT_PIN), {
         schema: 1,
         sha256: digest,
         authoring: manifest.authoring,
       })
-    return { manifest, sha256: digest, outDir }
+    return { manifest, sha256: digest, outDir: destination }
   } finally {
     fs.rmSync(stage, { recursive: true, force: true })
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const out = process.argv.indexOf("--out")
-  if (out < 0 || !process.argv[out + 1])
-    throw new Error(
-      "usage: authoring-kit.mjs --out <directory> [--write-pin] [--reuse-package-builds]"
-    )
+  const { values } = parseArgs({
+    args: process.argv.slice(process.argv[2] === "--" ? 3 : 2),
+    options: { out: { type: "string" }, "write-pin": { type: "boolean" } },
+  })
+  if (!values.out) throw new Error("usage: authoring-kit.mjs --out <directory> [--write-pin]")
   const result = await buildAuthoringKit({
-    outDir: process.argv[out + 1],
-    writePin: process.argv.includes("--write-pin"),
-    buildPackages: !process.argv.includes("--reuse-package-builds"),
+    outDir: values.out,
+    writePin: values["write-pin"],
   })
   console.log(
     `[authoring-kit] ${result.sha256} (${Object.keys(result.manifest.files).length} files)`

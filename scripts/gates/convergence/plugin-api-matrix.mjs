@@ -57,6 +57,7 @@ export const LAYER_RULES = {
     "ocr",
     "perf",
     "permissions",
+    "persistentProcesses",
     "project",
     "python",
     "resources",
@@ -197,6 +198,18 @@ export const LAYER_RULES = {
         "^(setMode|setColorPreset|activateCustomTheme|activateRegisteredTheme|updateCustomTheme|deleteCustomTheme)$",
       layer: "both",
       reason: "Changes stored theme configuration and applies its client presentation.",
+    },
+    {
+      namespaces: ["persistentProcesses"],
+      method: "^start$",
+      layer: "both",
+      reason: "The Host starts the process after the client obtains any required approval.",
+    },
+    {
+      namespaces: ["persistentProcesses"],
+      method: "^openPreview$",
+      layer: "ui",
+      reason: "Opens a preview page beside the conversation on the client.",
     },
     {
       namespaces: ["shell"],
@@ -641,6 +654,7 @@ export function inspectJsonTransport(
             "Blob",
             "File",
             "Date",
+            "RegExp",
             "Map",
             "Set",
             "WeakMap",
@@ -685,6 +699,14 @@ export function inspectJsonTransport(
         }
         for (const property of value.getProperties()) {
           const at = property.valueDeclaration ?? property.declarations?.[0] ?? location
+          if (
+            at.name &&
+            ts.isComputedPropertyName(at.name) &&
+            checker.getTypeAtLocation(at.name.expression).flags & ts.TypeFlags.ESSymbolLike
+          ) {
+            info.nonJson.push(`${path}${at.name.getText()}: symbol key`)
+            continue
+          }
           visit(
             checker.getTypeOfSymbolAtLocation(property, at),
             `${path}.${property.name}`,
@@ -703,19 +725,6 @@ export function inspectJsonTransport(
             `input.${parameter.name}`,
             "input"
           )
-          for (const node of descendants(at, ts.isTypeReferenceNode)) {
-            if (
-              [
-                "AbortSignal",
-                "Blob",
-                "File",
-                "Uint8Array",
-                "ArrayBuffer",
-                "ReadableStream",
-              ].includes(node.typeName.getText())
-            )
-              info.nonJson.push(`input.${parameter.name}: ${node.typeName.getText()}`)
-          }
         }
         visit(checker.getReturnTypeOfSignature(signature), "return", "output")
       }

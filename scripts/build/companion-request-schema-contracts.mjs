@@ -1,4 +1,19 @@
 import { z } from "zod"
+import {
+  scheduledTaskType,
+  scheduledTaskStatus,
+  taskTriggerSource,
+  createScheduledTaskInput,
+  updateScheduledTaskInput,
+  scheduledTask,
+  taskImportRow,
+  taskVersion,
+  taskActionTargetWire,
+  manualRunTargetWire,
+  taskTimingTargetWire,
+  taskOccurrenceTargetWire,
+  taskRunTargetWire,
+} from "../../lib/scheduler/task-wire.ts"
 
 import { ENVIRONMENT_REQUESTS } from "../../lib/project-environment/environment-request.ts"
 
@@ -145,189 +160,57 @@ const styleSample = z.object({
   pinned: z.boolean().optional(),
 })
 
-const scheduledTaskTypes = [
-  "workflow",
-  "agent",
-  "sync",
-  "backup",
-  "custom",
-  "plugin",
-  "script",
-  "background-command",
-  "monitor",
-  "test",
-  "ai-generation",
-  "chat",
-  "im-push",
-  "skill",
-  "external-agent",
-  "agent-team",
-  "goal",
-  "plan",
-  "bot",
-  "twin",
-  "connection:scheduled:digest",
-  "connection:outbound:send",
-  "connection:housekeeping:clock",
-  "connection:housekeeping:outbound-retention",
-  "connection:housekeeping:connector-retention",
-  "connection:housekeeping:callback-bindings",
-  "connection:housekeeping:execution-runs",
-  "connection:housekeeping:attachment-cache",
-  "connection:presence:refresh",
-  "github-issue-sync",
-  "external-sync-renewal",
-  "issue-wakeup",
-  "radar-report",
-  "provider-diagnostics-refresh",
-  "conversation-auto-archive",
-  "files-trash-purge",
-  "harness-evolution-sweep",
-]
+const scheduledTaskReference = z.object({
+  taskType: scheduledTaskType.optional(),
+  taskId: z.string().min(1),
+})
 
-const scheduledTaskType = z.enum(scheduledTaskTypes)
-const scheduledTaskStatus = z.enum(["active", "paused", "disabled", "expired"])
-const taskTriggerSource = z.enum([
-  "schedule",
-  "run-now",
-  "retry",
-  "event",
-  "dependency",
-  "catch-up",
-  "remote",
-  "backfill",
-])
-
-const triggerCommon = {
-  timezone: z.string().optional(),
-  dependsOn: stringArray.optional(),
-  jitterMs: z.number().int().nonnegative().optional(),
+function scheduledReference(required, ids = required) {
+  return {
+    allOf: [
+      { anyOf: [{ required }, { required: ["target"] }] },
+      ...ids.map((id) => ({ not: { required: [id, "target"] } })),
+    ],
+  }
 }
 
-const taskTrigger = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("cron"),
-    cronExpression: z.string().min(1),
-    ...triggerCommon,
-  }),
-  z.object({
-    type: z.literal("interval"),
-    intervalMs: z.number().int().positive(),
-    ...triggerCommon,
-  }),
-  z.object({ type: z.literal("once"), runAt: z.string().min(1), ...triggerCommon }),
-  z.object({
-    type: z.literal("event"),
-    eventType: z.string().min(1),
-    eventSource: z.string().optional(),
-    ...triggerCommon,
-  }),
-])
+function scheduledAction(fields = {}, target = taskActionTargetWire) {
+  return scheduledTaskReference.partial({ taskId: true }).extend({
+    ...fields,
+    target: target.optional(),
+  }).meta(scheduledReference(["taskId"]))
+}
 
-const taskExecutionConfig = z.object({
-  timeout: z.number().int().positive().optional(),
-  maxRetries: z.number().int().nonnegative().optional(),
-  retryDelay: z.number().int().nonnegative().optional(),
-  maxRetryDelay: z.number().int().nonnegative().optional(),
-  runMissedOnStartup: z.boolean().optional(),
-  maxMissedRuns: z.number().int().nonnegative().optional(),
-  allowConcurrent: z.boolean().optional(),
-  overlapPolicy: z.enum(["allow", "skip", "queue-one", "queue-all", "cancel-previous"]).optional(),
-  maxQueueSize: z.number().int().positive().optional(),
-  maxRuns: z.number().int().positive().optional(),
-  pauseAfterConsecutiveFailures: z.number().int().positive().optional(),
-  catchupWindowMs: z.number().int().nonnegative().optional(),
+const scheduledRunReference = taskRunTargetWire.pick({ taskId: true, runId: true }).partial().extend({
+  target: taskRunTargetWire.optional(),
 })
 
-const taskNotification = z.object({
-  dueReminder: z.boolean().optional(),
-  onStart: z.boolean().optional(),
-  onComplete: z.boolean().optional(),
-  onError: z.boolean().optional(),
-  onProgress: z.boolean().optional(),
-  channels: z.enum(["desktop", "toast", "webhook", "im", "none"]).array().optional(),
-  webhookUrl: z.string().optional(),
-  imTarget: z.object({ conversationKey: z.string().min(1) }).optional(),
+const taskBackfillRequest = z.object({
+  expectedTask: taskVersion.optional(),
+  taskId: z.string().min(1),
+  start: z.string().min(1),
+  end: z.string().min(1),
+  reprocess: z.enum(["missing", "failed", "all"]).optional(),
+  concurrency: z.number().int().positive().optional(),
 })
 
-const taskCreator = z.object({
-  kind: z.enum(["user", "agent", "plugin"]),
-  sessionId: z.string().optional(),
-  pluginId: z.string().optional(),
-})
-
-const taskPayload = z.record(z.string(), z.unknown())
-const createScheduledTaskInput = z.object({
-  id: z.string().min(1).optional(),
-  name: z.string().min(1),
-  description: z.string().optional(),
-  projectId: z.string().min(1).optional(),
-  workspaceResolved: z.boolean().optional(),
-  type: scheduledTaskType,
-  trigger: taskTrigger,
-  payload: taskPayload.optional(),
-  config: taskExecutionConfig.optional(),
-  notification: taskNotification.optional(),
-  createdBy: taskCreator.optional(),
-  tags: stringArray.optional(),
-  endAt: z.string().optional(),
-  onSuccessTaskIds: stringArray.optional(),
-  onFailureTaskIds: stringArray.optional(),
-})
-
-const updateScheduledTaskInput = z.object({
-  name: z.string().optional(),
-  description: z.string().optional(),
-  projectId: z.string().min(1).nullable().optional(),
-  trigger: taskTrigger.optional(),
-  payload: taskPayload.optional(),
-  config: taskExecutionConfig.optional(),
-  notification: taskNotification.optional(),
-  status: scheduledTaskStatus.optional(),
-  tags: stringArray.optional(),
-  endAt: z.string().nullable().optional(),
-  onSuccessTaskIds: stringArray.optional(),
-  onFailureTaskIds: stringArray.optional(),
-})
-
-const scheduledTask = createScheduledTaskInput.omit({ workspaceResolved: true }).extend({
-  id: z.string().min(1),
-  config: taskExecutionConfig.extend({
-    timeout: z.number().int().positive(),
-    maxRetries: z.number().int().nonnegative(),
-    retryDelay: z.number().int().nonnegative(),
-    runMissedOnStartup: z.boolean(),
+const taskImportRequest = z.object({
+  // `exportedAt` is what `scheduled_task_export` writes next to the tasks.
+  data: z.object({
+    version: z.number().int(),
+    exportedAt: z.string().optional(),
+    tasks: taskImportRow.array(),
   }),
-  notification: taskNotification.extend({
-    onStart: z.boolean(),
-    onComplete: z.boolean(),
-    onError: z.boolean(),
-  }),
-  status: scheduledTaskStatus,
-  runCount: z.number().int().nonnegative(),
-  successCount: z.number().int().nonnegative(),
-  failureCount: z.number().int().nonnegative(),
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1),
-  lastRunAt: z.string().optional(),
-  nextRunAt: z.string().optional(),
-  lastError: z.string().optional(),
-  lastTerminalReason: z.string().optional(),
-  lastTerminalAt: z.string().optional(),
-  consecutiveFailures: z.number().int().nonnegative().optional(),
-  humanRevision: z.number().int().nonnegative().optional(),
-  // The owning workspace travels; the importing host refuses the task when it
-  // has no such workspace (ADR-0224).
-  projectId: z.string().min(1).optional(),
-  // An export carries these, so a file exported from a desktop must still
-  // validate here. The importer drops all three: an OS-scheduler promotion and
-  // an owner belong to the machine that wrote them, and provenance is
-  // recorded afresh by the host that imports.
-  promotion: z.record(z.string(), z.unknown()).optional(),
-  owner: z.record(z.string(), z.unknown()).optional(),
-  provenance: z.record(z.string(), z.unknown()).optional(),
-  // Host state of a moved task (ADR-0275); dropped on import with the rest.
-  contactLease: z.record(z.string(), z.unknown()).optional(),
+  mode: z.enum(["merge", "replace"]).optional(),
+  // Recorded on each imported task. A migration names its operation so a
+  // replay finds the rows it already created (ADR-0224).
+  provenance: z
+    .object({
+      kind: z.enum(["import", "migration"]),
+      sourceLabel: z.string().min(1).max(200).optional(),
+      operationId: z.string().min(1).optional(),
+    })
+    .optional(),
 })
 
 const mediaEffect = z.object({
@@ -1192,60 +1075,65 @@ const schemas = {
       .optional(),
   }),
   scheduled_task_get: z.object({ taskId: z.string().min(1) }),
+  scheduled_task_run_snapshot: z.object({
+    limit: z.number().int().min(1).max(10000),
+    since: z.iso.datetime({ offset: true }).optional(),
+    revision: z.string().min(1).optional(),
+    offset: z.number().int().positive().optional(),
+  }),
   scheduled_task_runs: z.object({
     taskId: z.string().optional(),
     limit: z.number().int().min(1).max(200).optional(),
     beforeStartedAt: z.string().optional(),
+    beforeId: z.string().optional(),
+    taskType: z.string().optional(),
+    since: z.string().optional(),
   }),
   scheduled_task_statistics: emptyRequest,
   scheduled_task_upcoming: z.object({ limit: z.number().int().min(1).max(100).optional() }),
   scheduled_task_export: z.object({ taskIds: stringArray.optional() }),
-  scheduled_task_create: z.object({ input: createScheduledTaskInput }),
-  scheduled_task_update: z.object({
-    taskId: z.string().min(1),
-    input: updateScheduledTaskInput,
+  scheduled_task_create: z.object({
+    input: createScheduledTaskInput,
+    taskType: scheduledTaskType.optional(),
   }),
-  scheduled_task_delete: z.object({
-    taskId: z.string().min(1),
+  scheduled_task_update: scheduledAction({
+    input: updateScheduledTaskInput,
+    source: z.literal("user").optional(),
+    replace: z.boolean().optional(),
+  }),
+  scheduled_task_delete: scheduledAction({
     confirmStop: z.literal(true).optional(),
     expectedRunStats: scheduledTask.pick({ runCount: true, successCount: true, failureCount: true }).optional(),
-  }),
-  scheduled_task_pause: z.object({ taskId: z.string().min(1) }),
-  scheduled_task_resume: z.object({ taskId: z.string().min(1) }),
+  }, taskTimingTargetWire),
+  scheduled_task_pause: scheduledAction(),
+  scheduled_task_resume: scheduledAction(),
   scheduled_task_contact_lease: z.object({
     taskId: z.string().min(1),
     operationId: z.string().min(1),
     windowMs: z.number().int().positive().nullable(),
+    sentAt: z.number().int().nonnegative().optional(),
   }),
-  scheduled_task_run_now: z.object({
-    taskId: z.string().min(1),
+  scheduled_task_run_now: scheduledAction({
     triggerSource: taskTriggerSource.optional(),
-  }),
+    requestId: z.string().min(1).optional(),
+  }, manualRunTargetWire),
+  scheduled_task_get_run: z.object({ runId: z.string().min(1), receiptOnly: z.boolean().optional() }),
+  scheduled_task_skip_next: scheduledAction({}, taskOccurrenceTargetWire),
+  scheduled_task_reschedule_next: scheduledAction({ runAt: z.string().min(1) }, taskOccurrenceTargetWire),
+  scheduled_task_resend_notification: scheduledRunReference.extend({
+    failedOnly: z.boolean().optional(),
+  }).meta(scheduledReference(["runId"], ["runId", "taskId"])),
+  scheduled_task_cancel_bound_run: scheduledRunReference.meta(scheduledReference(["taskId", "runId"])),
   scheduled_task_cancel_run: z.object({
+    taskId: z.string().min(1).optional(),
     runId: z.string().min(1),
   }),
-  scheduled_task_backfill: z.object({
-    taskId: z.string().min(1),
-    start: z.string().min(1),
-    end: z.string().min(1),
-  }),
-  scheduled_task_import: z.object({
-    // `exportedAt` is what `scheduled_task_export` writes next to the tasks.
-    data: z.object({
-      version: z.number().int(),
-      exportedAt: z.string().optional(),
-      tasks: scheduledTask.array(),
-    }),
-    mode: z.enum(["merge", "replace"]).optional(),
-    // Recorded on each imported task. A migration names its operation so a
-    // replay finds the rows it already created (ADR-0224).
-    provenance: z
-      .object({
-        kind: z.enum(["import", "migration"]),
-        sourceLabel: z.string().min(1).max(200).optional(),
-        operationId: z.string().min(1).optional(),
-      })
-      .optional(),
+  scheduled_task_backfill: taskBackfillRequest,
+  scheduled_task_backfill_batch: taskBackfillRequest,
+  scheduled_task_preview_backfill: taskBackfillRequest,
+  scheduled_task_import: taskImportRequest,
+  scheduled_task_commit_import: taskImportRequest.extend({
+    expectedTaskVersions: taskVersion.array(),
   }),
   scheduled_task_cleanup: z.object({ maxAgeDays: z.number().int().positive().optional() }),
   remote_desktop_target_list: z.object({

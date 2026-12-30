@@ -127,6 +127,48 @@ test("Python JSON transport finds aliased/nested callback inputs and callable re
   )
 })
 
+test("JSON inventory separates event patterns and symbol keys from callable parameters", () => {
+  const catalog = { apiNamespaces: [ns("events", ["on", "history"], { type: "Events" })] }
+  const transport = matrix.inspectJsonTransport(catalog, {
+    "types.ts": `
+      declare const token: unique symbol
+      interface RegExp { exec(text: string): string; test(text: string): boolean }
+      interface Events {
+        on(eventType: string | RegExp, listener: () => void): () => void
+        history(options: { [token](): void; ["notify"](): void }): { [token](): void; cancel(): void }
+      }
+    `,
+  })
+  const event = transport["events.on"]
+  assert.deepEqual(event.inputCallbacks, ["input.listener"])
+  assert.deepEqual(event.outputCallbacks, ["return"])
+  assert.deepEqual(event.nonJson, ["input.eventType: RegExp"])
+  const history = transport["events.history"]
+  assert.deepEqual(history.inputCallbacks, ["input.options.notify"])
+  assert.deepEqual(history.outputCallbacks, ["return.cancel"])
+  assert.deepEqual(history.nonJson, [
+    "input.options[token]: symbol key",
+    "return[token]: symbol key",
+  ])
+})
+
+test("JSON inventory reports native inputs at their exact position", () => {
+  const catalog = { apiNamespaces: [ns("clipboard", ["write"], { type: "Clipboard" })] }
+  const transport = matrix.inspectJsonTransport(catalog, {
+    "types.ts": `
+      interface AbortSignal { aborted: boolean }
+      interface Uint8Array { readonly byteLength: number }
+      interface Clipboard {
+        write(bytes: Uint8Array, options?: { signal?: AbortSignal }): void
+      }
+    `,
+  })
+  assert.deepEqual(transport["clipboard.write"].nonJson, [
+    "input.bytes: Uint8Array",
+    "input.options.signal: AbortSignal",
+  ])
+})
+
 test("cyclic object spreads keep unresolved context candidates without recursing forever", (t) => {
   const root = fixture(t, {
     "plugins/p/plugin.json": { id: "cycle", type: "frontend" },
@@ -447,6 +489,16 @@ test("WIT parses interfaces/imports, maps kebab case and explicit aliases; ignor
   assert.ok(!wit.has("ai.chat"))
   assert.ok(!wit.has("unused.fake"))
   assert.ok(!wit.has("plugin.init"))
+})
+
+test("persistent processes live on the Host, ask on start and preview on the client", () => {
+  const processes = ns("persistentProcesses", [])
+  const layer = (name) => classifyLayer(processes, method(processes.id, name)).layer
+  assert.equal(layer("start"), "both")
+  assert.equal(layer("openPreview"), "ui")
+  for (const name of ["waitUntilReady", "get", "list", "stop", "readOutput", "write", "onChange"]) {
+    assert.equal(layer(name), "host", name)
+  }
 })
 
 test("layer defaults, resource effects, per-method rules and reasoned overrides", () => {

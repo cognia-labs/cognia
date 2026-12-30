@@ -35,7 +35,11 @@ export async function runWithPluginArtifacts({
       ) {
         const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"))
         if (receipt.artifactSha256 === parsed.artifactSha256 && Boolean(receipt.mobile) === isMobile) {
-          inheritedLease = { artifactSha256: parsed.artifactSha256, release() {} }
+          inheritedLease = {
+            artifactSha256: parsed.artifactSha256,
+            mobileResources: receipt.mobileResources,
+            release() {},
+          }
         }
       }
     } catch {}
@@ -80,6 +84,12 @@ export async function runWithPluginArtifacts({
       }
       // next.config.ts selects Rspack for an unflagged web build only.
       if (isMobile && !args.includes("--webpack")) args = [...args, "--webpack"]
+    }
+    env = {
+      ...env,
+      NEXT_PUBLIC_BUILTIN_RESOURCE_ALIASES: JSON.stringify(
+        isMobile ? (lease.mobileResources ?? {}) : {}
+      ),
     }
     const command = args[0] === "next" || args[0] === "node" ? process.execPath : args[0]
     const commandArgs =

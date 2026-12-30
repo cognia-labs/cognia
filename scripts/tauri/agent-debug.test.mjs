@@ -25,10 +25,12 @@ test("native smoke fixture creation refuses foreign files and cleanup preserves 
   fs.mkdirSync(path.join(workspace, "public"))
   const file = path.join(workspace, "public/cognia-native-automation-smoke.html")
   try {
-    debug.prepareNativeSmoke(workspace)
+    const owner = debug.prepareNativeSmoke(workspace)
     assert.match(fs.readFileSync(file, "utf8"), /<title>Cognia native automation verification/)
-    debug.prepareNativeSmoke(workspace)
-    debug.cleanupNativeSmoke(workspace)
+    const reuse = debug.prepareNativeSmoke(workspace)
+    debug.cleanupNativeSmoke(workspace, reuse)
+    assert.equal(fs.existsSync(file), true)
+    debug.cleanupNativeSmoke(workspace, owner)
     assert.equal(fs.existsSync(file), false)
     fs.writeFileSync(file, "another session owns this file")
     assert.throws(() => debug.prepareNativeSmoke(workspace), /refusing to overwrite/)
@@ -37,6 +39,67 @@ test("native smoke fixture creation refuses foreign files and cleanup preserves 
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true })
   }
+})
+
+test("native smoke cleanup cannot remove an identical replacement or an unowned document", (t) => {
+  const workspace = fs.mkdtempSync(path.resolve(".cache/native-identity-"))
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(workspace, "public"))
+  const file = path.join(workspace, "public/cognia-native-automation-smoke.html")
+  const owner = JSON.parse(JSON.stringify(debug.prepareNativeSmoke(workspace)))
+  debug.cleanupNativeSmoke(workspace)
+  assert.equal(fs.existsSync(file), true)
+  fs.renameSync(file, file + ".first")
+  const next = debug.prepareNativeSmoke(workspace)
+  debug.cleanupNativeSmoke(workspace, owner)
+  assert.equal(fs.existsSync(file), true)
+  debug.cleanupNativeSmoke(workspace, next)
+  assert.equal(fs.existsSync(file), false)
+})
+
+test("public smoke scripts record the owning file before creating the public link", (t) => {
+  const directory = fs.mkdtempSync(path.resolve(".cache", "native-publication-"))
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
+  const receipt = path.join(directory, "publication.json")
+  const file = path.join(directory, "fixture.js")
+  const data = Buffer.from("export const fixture = true")
+  const link = fs.linkSync
+  let recorded
+  const intercept = t.mock.method(fs, "linkSync", (from, to) => {
+    if (to === file) recorded = JSON.parse(fs.readFileSync(receipt, "utf8"))
+    return link(from, to)
+  })
+  try {
+    const publication = debug.publishSmokeFile(file, data, receipt)
+    assert.deepEqual(recorded, { pid: process.pid, owner: publication.owner })
+    publication.release()
+    assert.equal(fs.existsSync(file), false)
+  } finally {
+    intercept.mock.restore()
+  }
+})
+
+test("public smoke scripts only remove the exact file they published", (t) => {
+  const cache = path.resolve(".cache")
+  fs.mkdirSync(cache, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(cache, "smoke-ownership-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, "fixture.js")
+  const body = Buffer.from("export const task = 1")
+  const release = debug.publishSmokeFile(file, body).release
+  assert.deepEqual(fs.readFileSync(file), body)
+  assert.throws(() => debug.publishSmokeFile(file, body), { code: "EEXIST" })
+  fs.renameSync(file, path.join(dir, "retired.js"))
+  const next = debug.publishSmokeFile(file, body).release
+  release()
+  assert.deepEqual(fs.readFileSync(file), body)
+  next()
+  assert.equal(fs.existsSync(file), false)
+  const last = debug.publishSmokeFile(file, body).release
+  fs.writeFileSync(file, "changed")
+  last()
+  assert.equal(fs.readFileSync(file, "utf8"), "changed")
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["fixture.js", "retired.js"])
 })
 
 test("failed launch setup cleans its new document and retires a dead smoke session", async (t) => {
@@ -59,7 +122,7 @@ test("failed launch setup cleans its new document and retires a dead smoke sessi
     )
     fs.copyFileSync(new URL("./agent-debug.mjs", import.meta.url), script)
     if (previousSmoke) {
-      debug.prepareNativeSmoke(workspace)
+      const nativeSmokeOwner = debug.prepareNativeSmoke(workspace)
       fs.writeFileSync(
         record,
         JSON.stringify({
@@ -67,6 +130,7 @@ test("failed launch setup cleans its new document and retires a dead smoke sessi
           workspace,
           startedAt: "2026-10-28T00:00:00Z",
           nativeSmoke: true,
+          nativeSmokeOwner,
         })
       )
     }
@@ -95,6 +159,43 @@ test("failed launch setup cleans its new document and retires a dead smoke sessi
   }
 })
 
+test("native smoke retirement retains the owner when document removal fails", async (t) => {
+  const workspace = fs.mkdtempSync(path.resolve(".cache", "native-smoke-retire-"))
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }))
+  const script = path.join(workspace, "scripts/tauri/agent-debug.mjs")
+  const record = path.join(workspace, ".cache/tauri-agent-debug/session.json")
+  const document = path.join(workspace, "public/cognia-native-automation-smoke.html")
+  for (const file of [script, record, document])
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.copyFileSync(new URL("./agent-debug.mjs", import.meta.url), script)
+  const isolated = await import(pathToFileURL(script).href)
+  const nativeSmokeOwner = isolated.prepareNativeSmoke(workspace)
+  fs.writeFileSync(
+    record,
+    JSON.stringify({
+      sessionId: "dead",
+      workspace,
+      startedAt: "2026-10-28T00:00:00Z",
+      nativeSmoke: true,
+      nativeSmokeOwner,
+    })
+  )
+  const unlink = fs.unlinkSync
+  const fault = t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === document) throw new Error("document is busy")
+    return unlink(file)
+  })
+  try {
+    await assert.rejects(
+      isolated.run({ command: "stop", positional: [], options: { timeout: 1000 } }),
+      /document is busy/
+    )
+    assert.equal(JSON.parse(fs.readFileSync(record, "utf8")).nativeSmokeOwner, nativeSmokeOwner)
+  } finally {
+    fault.mock.restore()
+  }
+})
+
 test("partial native document writes roll back before public publication", (t) => {
   const parent = path.resolve(".cache/tauri-agent-debug/native-smoke-tests")
   fs.mkdirSync(parent, { recursive: true })
@@ -110,8 +211,8 @@ test("partial native document writes roll back before public publication", (t) =
     assert.throws(() => debug.prepareNativeSmoke(workspace), /ENOSPC/)
     assert.deepEqual(fs.readdirSync(directory), [])
     fault.mock.restore()
-    debug.prepareNativeSmoke(workspace)
-    debug.cleanupNativeSmoke(workspace)
+    const owner = debug.prepareNativeSmoke(workspace)
+    debug.cleanupNativeSmoke(workspace, owner)
     assert.deepEqual(fs.readdirSync(directory), [])
   } finally {
     fault.mock.restore()

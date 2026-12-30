@@ -510,7 +510,11 @@ export const MOBILE_STAGING = Object.freeze({ sections: WEB_SECTIONS, mobile: tr
  *    keeping desktop-only built-in bundles out of Capacitor packages while
  *    leaving the catalog index intact for discovery/compatibility badges.
  */
-export function filterHostBuiltinChunks(builtinChunks, builtinIndexBytes, { mobile = false } = {}) {
+export function filterHostBuiltinChunks(
+  builtinChunks,
+  builtinIndexBytes,
+  { mobile = false, pluginIcons, aliases = { icons: [], files: {} } } = {}
+) {
   const index = builtinIndexBytes ? JSON.parse(builtinIndexBytes.toString("utf8")) : null
   const entries = index?.entries ?? {}
   const blockedIds = new Set()
@@ -538,14 +542,55 @@ export function filterHostBuiltinChunks(builtinChunks, builtinIndexBytes, { mobi
   }
 
   const filtered = new Map()
+  const shared = new Map()
   for (const [relative, bytes] of builtinChunks) {
     const slash = relative.indexOf("/")
     const owner = slash > 0 ? relative.slice(0, slash) : relative
     if (blockedIds.has(owner)) continue
     if (duplicateMainPaths.has(relative)) continue
+    if (mobile && relative.startsWith(`${owner}/resources/`)) {
+      const local = relative.slice(owner.length + "/resources/".length)
+      const entry = entries[owner]
+      if (
+        local === "assets/icon.png" &&
+        entry?.manifest?.icon === local &&
+        pluginIcons?.get(`${owner}/${local}`)?.equals(bytes)
+      ) {
+        aliases.icons.push(owner)
+        continue
+      }
+      const key = mobileSharedResourceKey(entry, relative, local, bytes)
+      if (key) {
+        const existing = shared.get(key)
+        if (existing && filtered.get(existing).equals(bytes)) {
+          aliases.files[relative] = existing
+          continue
+        }
+        shared.set(key, relative)
+      }
+    }
     filtered.set(relative, bytes)
   }
   return filtered
+}
+
+// Keep the logical owner and its hash in the catalog. Share only immutable
+// chunks, sibling icon clones, and styles independent of their source URL.
+function mobileSharedResourceKey(entry, relative, local, bytes) {
+  if (/^dist\/chunks\/[\w.-]+\.cjs$/.test(local)) {
+    const hash = entry?.asset?.entryHashes?.[local]
+    if (hash) return `chunk:${hash}`
+  }
+  if (/^icons\/[\w.-]+\.clone\.svg$/.test(local)) {
+    return `${path.posix.dirname(relative)}:${sha256(bytes)}`
+  }
+  if (
+    local === "dist/plugin.css" &&
+    entry?.manifest?.styles === local &&
+    !/url\s*\(|@import|image-set\s*\(|\\/i.test(bytes.toString("utf8"))
+  ) {
+    return `style:${sha256(bytes)}`
+  }
 }
 
 /**
@@ -601,6 +646,7 @@ export async function stagePluginArtifacts({
             releaseTag: receipt.release ?? null,
             changed: [],
             artifactSha256: receipt.artifactSha256,
+            mobileResources: receipt.mobileResources,
           }
         }
       }
@@ -611,11 +657,16 @@ export async function stagePluginArtifacts({
   const manifest = sections.manifest
   await verifyStagedPluginArtifactContract({ root, sections, development, profile, authoring, contractCatalog, hostExports })
   const artifactSha256 = sha256(sections.manifestBytes)
+  const mobileResources = mobile ? { icons: [], files: {} } : undefined
   const hostFilesBySection = Object.fromEntries(
     Object.keys(PLUGIN_ARTIFACT_SECTIONS).map((name) => [
       name,
       name === "builtinChunks"
-        ? filterHostBuiltinChunks(sections.builtinChunks, sections.builtinIndex.get(""), { mobile })
+        ? filterHostBuiltinChunks(sections.builtinChunks, sections.builtinIndex.get(""), {
+            mobile,
+            pluginIcons: only.includes("pluginIcons") ? sections.pluginIcons : undefined,
+            aliases: mobileResources,
+          })
         : sections[name],
     ])
   )
@@ -680,7 +731,7 @@ export async function stagePluginArtifacts({
     const stagedSections = [...new Set([...(sameReceiptVariant ? previous.sections : []), ...only])].sort()
     // Which release this is, or (`release: null`) the sources an unreleased set was built from.
     const { repository, revision, sourceTreeSha256 } = manifest.source ?? {}
-    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, mobile: Boolean(mobile), sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/"), release: resolved.release ?? null, source: { repository, revision, sourceTreeSha256 } }) + "\n")
+    const receipt = Buffer.from(JSON.stringify({ schema: 1, artifactSha256, mobile: Boolean(mobile), mobileResources, sections: stagedSections, immutableDir: path.relative(root, immutableDir).replaceAll(path.sep, "/"), release: resolved.release ?? null, source: { repository, revision, sourceTreeSha256 } }) + "\n")
     if (!fs.existsSync(receiptPath) || !fs.readFileSync(receiptPath).equals(receipt)) {
       // The receipt lands last, so it never names copies that are not in place.
       prepared.push({ target: receiptPath, staging: `${receiptPath}${STAGING_SUFFIX}` })
@@ -691,7 +742,7 @@ export async function stagePluginArtifacts({
     throw error
   }
   if (prepared.length) commitSwaps(root, accessDirectory, artifactSha256, prepared)
-  return { dir, immutableDir, source: resolved.source, ...(pin ? { pin } : {}), releaseTag: resolved.release ?? null, changed, artifactSha256, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
+  return { dir, immutableDir, source: resolved.source, ...(pin ? { pin } : {}), releaseTag: resolved.release ?? null, changed, artifactSha256, mobileResources, ...(hold ? { release: createPluginArtifactLease(accessDirectory, artifactSha256) } : {}) }
   })
 }
 

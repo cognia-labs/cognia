@@ -13,6 +13,8 @@ import { PLUGIN_ARTIFACT_MANIFEST } from "../build/plugin-artifact-format.mjs"
 import {
   AUTHORING_KIT_PIN,
   PRODUCT_PROFILE_FILE,
+  readHostAuthoringIdentity,
+  resolveHostAuthoringIdentity,
   sha256,
   valueSha256,
 } from "../build/plugin-artifact-contract.mjs"
@@ -69,6 +71,12 @@ function checkout(t, { withPlugins = true } = {}) {
   write(PLUGIN_RELEASE_PIN, pin)
   return { root, write, pin }
 }
+
+test("the source producer uses the current Host authoring kit pin", () => {
+  const root = path.resolve(import.meta.dirname, "../..")
+  const pinnedHost = readHostAuthoringIdentity(root)
+  assert.deepEqual(resolveHostAuthoringIdentity(root), pinnedHost)
+})
 
 test("a pin naming the app's kit and profile, over unchanged released sources, has no problems", (t) => {
   assert.deepEqual(pluginPinProblems(checkout(t).root), [])

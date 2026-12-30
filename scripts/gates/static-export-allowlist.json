@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/plugin-ui/tsup.config.ts",
+    "module": "node:fs",
+    "nodeOnly": true,
+    "reason": "The tsup build enumerates plugin UI declaration entries before packaging."
+  },
+  {
     "file": "lib/external-bridge/mcp-server/server.ts",
     "module": "@modelcontextprotocol/sdk/server/mcp.js",
     "reason": "MCP server module is host-only (standalone-entry / Tauri main), never imported by renderer pages."

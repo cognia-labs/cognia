@@ -285,6 +285,40 @@ test("mobile removes only identical built-in mirrors and preserves plugin routes
     assert.equal(await readFile(path.join(output, file), "utf8"), "fixture")
 })
 
+test("mobile prunes legacy clones only against a byte-identical staged sibling from the same receipt", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "mobile-alias-mirror-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const output = path.join(root, "out")
+  const id = "cognia-material-icon-theme"
+  const logical = `${id}/resources/icons`
+  const legacy = `plugins/${id}/icons`
+  await put(output, "index.html")
+  await put(output, `_cognia/builtin-plugins/${logical}/original.clone.svg`)
+  await put(output, `${legacy}/other.clone.svg`)
+  await put(output, `${legacy}/different.clone.svg`, "different")
+  await put(output, `${legacy}/unique.clone.svg`)
+  await put(
+    root,
+    ".cache/plugin-artifact-access/receipt.json",
+    JSON.stringify({
+      mobile: true,
+      mobileResources: {
+        files: {
+          [`${logical}/other.clone.svg`]: `${logical}/original.clone.svg`,
+          [`${logical}/different.clone.svg`]: `${logical}/original.clone.svg`,
+        },
+      },
+    })
+  )
+  assert.deepEqual(await pruneMobileAssets(output), { removedFiles: 1, removedBytes: 7 })
+  await assert.rejects(stat(path.join(output, legacy, "other.clone.svg")), { code: "ENOENT" })
+  assert.equal(
+    await readFile(path.join(output, legacy, "different.clone.svg"), "utf8"),
+    "different"
+  )
+  assert.equal(await readFile(path.join(output, legacy, "unique.clone.svg"), "utf8"), "fixture")
+})
+
 test("Web export shares identical files without breaking old plugin URLs", async (t) => {
   const { compactPluginMirrors } = await import("../../scripts/build/plugin-mirrors.mjs")
   const output = await mkdtemp(path.join(os.tmpdir(), "web-plugin-links-"))

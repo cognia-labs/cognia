@@ -1438,3 +1438,105 @@ test("a set that is not the pinned release is labelled with its sources, and ref
     /is not a pinned release \(No plugin release pin: integrations\/cognia-plugins\.json does not exist\)/
   )
 })
+
+test("mobile aliases only byte-identical read-only assets to staged owners", async () => {
+  const { filterHostBuiltinChunks } = await import("./stage-plugin-artifacts.mjs")
+  const chunk = "dist/chunks/zip.cjs"
+  const js = Buffer.from("module.exports = 1")
+  const css = Buffer.from("a {color:red}")
+  const svg = Buffer.from("<svg/>")
+  const png = Buffer.from("icon")
+  const digest = createHash("sha256").update(js).digest("hex")
+  const entries = Object.fromEntries(
+    ["blocked", "a", "b", "c"].map((id) => [
+      id,
+      {
+        manifest: {
+          id,
+          icon: "assets/icon.png",
+          styles: "dist/plugin.css",
+          ...(id === "blocked"
+            ? { runtimeCompatibility: { mobile: { availability: "blocked" } } }
+            : {}),
+        },
+        asset: { entryHashes: { [chunk]: digest } },
+      },
+    ])
+  )
+  const index = Buffer.from(JSON.stringify({ entries }))
+  const chunks = new Map()
+  for (const id of Object.keys(entries)) {
+    chunks.set(`${id}/resources/${chunk}`, id === "c" ? Buffer.from("module.exports = 2") : js)
+    chunks.set(
+      `${id}/resources/dist/plugin.css`,
+      id === "c" ? Buffer.from("body {background:url(./bg.jpg)}") : css
+    )
+    chunks.set(`${id}/resources/assets/icon.png`, png)
+    chunks.set(`${id}/resources/notes.bin`, png)
+  }
+  chunks.set("a/resources/icons/one.clone.svg", svg)
+  chunks.set("a/resources/icons/two.clone.svg", svg)
+  chunks.set("b/resources/icons/three.clone.svg", svg)
+  const pluginIcons = new Map([
+    ["a/assets/icon.png", png],
+    ["b/assets/icon.png", Buffer.from("different")],
+  ])
+  const aliases = { icons: [], files: {} }
+  const staged = filterHostBuiltinChunks(chunks, index, { mobile: true, pluginIcons, aliases })
+  assert.equal(staged.has("blocked/resources/" + chunk), false)
+  assert.equal(staged.has("a/resources/" + chunk), true)
+  assert.equal(staged.has("b/resources/" + chunk), false)
+  assert.equal(staged.has("c/resources/" + chunk), true)
+  assert.equal(staged.has("a/resources/assets/icon.png"), false)
+  assert.equal(staged.has("b/resources/assets/icon.png"), true)
+  assert.equal(staged.has("c/resources/assets/icon.png"), true)
+  assert.equal(staged.has("b/resources/notes.bin"), true)
+  assert.equal(staged.has("b/resources/icons/three.clone.svg"), true)
+  assert.deepEqual(aliases, {
+    icons: ["a"],
+    files: {
+      ["b/resources/" + chunk]: "a/resources/" + chunk,
+      "b/resources/dist/plugin.css": "a/resources/dist/plugin.css",
+      "a/resources/icons/two.clone.svg": "a/resources/icons/one.clone.svg",
+    },
+  })
+  for (const [logical, target] of Object.entries(aliases.files)) {
+    assert.equal(staged.has(logical), false)
+    assert.deepEqual(staged.get(target), chunks.get(logical))
+  }
+  assert.deepEqual(filterHostBuiltinChunks(chunks, index, { pluginIcons }), chunks)
+})
+
+test("mobile aliases reach the receipt and lease without altering the admitted catalog or desktop staging", async (t) => {
+  const root = tempDir(t, "stage-mobile-icons-")
+  const from = tempDir(t, "stage-mobile-input-")
+  const index = JSON.parse(SET_FILES["browser-builtin-assets.json"])
+  const manifest = { ...ALPHA, icon: "assets/icon.png" }
+  index.entries.alpha.manifest = manifest
+  writeSet(from, {
+    "browser-builtin-assets.json": JSON.stringify(index),
+    "builtin-plugins/alpha/resources/plugin.json": JSON.stringify(manifest),
+    "builtin-plugins/alpha/resources/assets/icon.png": "png",
+  })
+  const direct = () => host(root, "public/_cognia/builtin-plugins/alpha/resources/assets/icon.png")
+  const receipt = () =>
+    JSON.parse(fs.readFileSync(host(root, ".cache/plugin-artifact-access/receipt.json")))
+  const staged = await stagePluginArtifacts({ root, from, sections: WEB_SECTIONS, mobile: true })
+  assert.equal(fs.existsSync(direct()), false)
+  assert.equal(
+    fs.readFileSync(host(root, "public/_cognia/plugin-icons/alpha/assets/icon.png"), "utf8"),
+    "png"
+  )
+  assert.deepEqual(staged.mobileResources, { icons: ["alpha"], files: {} })
+  assert.deepEqual(receipt().mobileResources, staged.mobileResources)
+  assert.deepEqual(
+    JSON.parse(
+      fs.readFileSync(host(root, "lib/plugin/core/browser-builtin-assets.generated.json"))
+    ),
+    index
+  )
+  const desktop = await stagePluginArtifacts({ root, from })
+  assert.equal(fs.readFileSync(direct(), "utf8"), "png")
+  assert.equal(desktop.mobileResources, undefined)
+  assert.equal(receipt().mobileResources, undefined)
+})

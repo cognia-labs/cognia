@@ -186,6 +186,7 @@ test("all Jest projects keep temporary and generated native output out of the fi
   for (const project of config.projects) {
     for (const file of [
       "out-profile/_cognia/builtin-plugins/cognia-office/resources/runtime/package.json",
+      "cli/.cache/plugin-extraction-js/_cognia/builtin-plugins/cognia-office/resources/runtime/package.json",
       ".tmp/cli-probe/bundle.js",
       ".tmp/cli-probe/example.test.ts",
       ".codex-tmp/audit/example.test.ts",
@@ -198,6 +199,7 @@ test("all Jest projects keep temporary and generated native output out of the fi
     }
     for (const file of [
       "plugins/cognia-office/runtime/package.json",
+      "cli/src/plugin-extraction-js.test.ts",
       "lib/connectors/runtime.test.ts",
       "components/mobile/shell.test.tsx",
       "hooks/use-mobile.test.ts",

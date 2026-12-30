@@ -23,49 +23,73 @@ const NATIVE_SMOKE_FILE = "cognia-native-automation-smoke.html"
 const NATIVE_SMOKE_HTML =
   '<!doctype html><html lang="en"><meta charset="utf-8"><title>Cognia native automation verification</title><body><main><h1>Native automation verification</h1><p>Local test document for the current Tauri backend.</p></main></body></html>\n'
 
+function smokeFileOwner(stat) {
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(":")
+}
+
+function removeSmokeFile(file, content, owner) {
+  const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  if (!current?.isFile() || smokeFileOwner(current) !== owner) return
+  if (fs.readFileSync(file).equals(content)) fs.unlinkSync(file)
+}
+
+export function publishSmokeFile(file, content, receiptPath) {
+  if (receiptPath) {
+    const last = readJson(receiptPath)
+    if (last?.owner && Number.isSafeInteger(last.pid) && last.pid > 1 && !processAlive(last.pid)) {
+      removeSmokeFile(file, content, last.owner)
+      fs.unlinkSync(receiptPath)
+    }
+  }
+  const staged = `${file}.${randomUUID()}.tmp`
+  const descriptor = fs.openSync(staged, "wx", 0o600)
+  try {
+    fs.writeFileSync(descriptor, content)
+    const owner = smokeFileOwner(fs.fstatSync(descriptor, { bigint: true }))
+    if (receiptPath) writePrivateJson(receiptPath, { pid: process.pid, owner }, { exclusive: true })
+    const release = () => {
+      removeSmokeFile(file, content, owner)
+      if (receiptPath && readJson(receiptPath)?.owner === owner) fs.unlinkSync(receiptPath)
+    }
+    try {
+      fs.linkSync(staged, file)
+      return { owner, release }
+    } catch (error) {
+      release()
+      throw error
+    }
+  } finally {
+    try {
+      fs.closeSync(descriptor)
+    } finally {
+      fs.unlinkSync(staged)
+    }
+  }
+}
+
 // A static document keeps native IPC/capture checks independent of the app's
 // client graph. It contains no fixture implementation of a native command.
 export function prepareNativeSmoke(workspace = REPO_ROOT) {
   const file = path.join(workspace, "public", NATIVE_SMOKE_FILE)
-  const staged = `${file}.${randomUUID()}.tmp`
-  let descriptor
   try {
-    descriptor = fs.openSync(staged, "wx", 0o600)
-    fs.writeFileSync(descriptor, NATIVE_SMOKE_HTML)
-    try {
-      fs.linkSync(staged, file)
-      return true
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error
-      if (
-        fs.lstatSync(file).isSymbolicLink() ||
-        fs.readFileSync(file, "utf8") !== NATIVE_SMOKE_HTML
-      )
-        throw new Error(`refusing to overwrite native smoke document: ${file}`)
-      return false
-    }
-  } finally {
-    if (descriptor !== undefined) {
-      try {
-        fs.closeSync(descriptor)
-      } finally {
-        fs.rmSync(staged, { force: true })
-      }
-    }
-  }
-}
-
-export function cleanupNativeSmoke(workspace = REPO_ROOT) {
-  const file = path.join(workspace, "public", NATIVE_SMOKE_FILE)
-  try {
-    if (!fs.lstatSync(file).isSymbolicLink() && fs.readFileSync(file, "utf8") === NATIVE_SMOKE_HTML)
-      fs.unlinkSync(file)
+    return publishSmokeFile(file, Buffer.from(NATIVE_SMOKE_HTML)).owner
   } catch (error) {
-    if (error.code !== "ENOENT") throw error
+    if (error.code !== "EEXIST") throw error
+    if (!fs.lstatSync(file).isFile() || fs.readFileSync(file, "utf8") !== NATIVE_SMOKE_HTML)
+      throw new Error(`refusing to overwrite native smoke document: ${file}`)
+    return undefined
   }
 }
 
-function nativeSmokeUrl(devUrl) {
+export function cleanupNativeSmoke(workspace, owner) {
+  removeSmokeFile(
+    path.join(workspace, "public", NATIVE_SMOKE_FILE),
+    Buffer.from(NATIVE_SMOKE_HTML),
+    owner
+  )
+}
+
+export function nativeSmokeUrl(devUrl) {
   if (!devUrl) throw new Error("native smoke requires the configured development origin")
   return new URL(NATIVE_SMOKE_FILE, devUrl).href
 }
@@ -387,8 +411,9 @@ function removeSession(expected, { cleanupDocument = true } = {}) {
     current.sessionId !== expected?.sessionId
   )
     return
+  if (cleanupDocument && current.nativeSmokeOwner)
+    cleanupNativeSmoke(REPO_ROOT, current.nativeSmokeOwner)
   fs.rmSync(SESSION_FILE, { force: true })
-  if (cleanupDocument && expected.nativeSmoke) cleanupNativeSmoke()
 }
 
 export async function request(
@@ -481,8 +506,8 @@ function processAlive(pid) {
   try {
     process.kill(pid, 0)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    return error.code !== "ESRCH"
   }
 }
 
@@ -694,14 +719,13 @@ async function launch(options) {
   let stdout
   let stderr
   let child
-  let createdDocument = false
   let spawnAttempted = false
   try {
     const args = tauriDevArgs(options)
     fs.mkdirSync(artifactDir, { recursive: true })
     stdout = fs.openSync(logFile, "a")
     stderr = fs.openSync(logFile, "a")
-    if (options["native-smoke"]) createdDocument = prepareNativeSmoke()
+    if (session.nativeSmoke) session.nativeSmokeOwner = prepareNativeSmoke()
     // Persist intent before spawn: a launcher killed in the registration gap
     // must never make a successor believe it is safe to create a second app.
     session.startupIntent = true
@@ -719,8 +743,8 @@ async function launch(options) {
     // This process can prove no child was attempted. A successor cannot make
     // that assumption after a crash, so keep post-spawn intent fail-closed.
     if (!spawnAttempted) {
+      if (session.nativeSmokeOwner) cleanupNativeSmoke(REPO_ROOT, session.nativeSmokeOwner)
       removeSession(session, { cleanupDocument: false })
-      if (createdDocument) cleanupNativeSmoke()
     }
     throw error
   } finally {
