@@ -16,7 +16,12 @@ jest.mock("./sync/providers/github", () => ({ GITHUB_SYNC_PROVIDER_ID: "github" 
 import type { Issue, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import { IssueSyncRegistry } from "./sync/registry"
 import type { IssueSyncBinding, IssueSyncProvider } from "./sync/types"
-import { listPublishTargets, publishIssue, type PublishIssueDeps } from "./publish"
+import {
+  listPublishTargets,
+  PublishContentChangedError,
+  publishIssue,
+  type PublishIssueDeps,
+} from "./publish"
 
 function container(resources: IssueProject["resources"]): IssueProject {
   return {
@@ -180,6 +185,23 @@ describe("publishIssue", () => {
     )
     expect(d.linkIssueExternal).not.toHaveBeenCalled()
     expect(ref).toMatchObject({ provider: "github", externalId: "acme/api#42" })
+  })
+
+  it("says the person read what is sent, and sends nothing they did not read", async () => {
+    const d = deps()
+    const target = { kind: "github" as const, id: "github:acme/api", repoFullName: "acme/api" }
+    const shown = { title: issue.title, description: issue.description }
+    await publishIssue("i1", target, { kind: "human" }, d, undefined, shown)
+    expect(d.createGithubIssue).toHaveBeenCalledWith(expect.objectContaining({ sawInput: true }))
+
+    for (const old of [
+      { ...shown, title: "Crash" },
+      { ...shown, description: undefined },
+    ])
+      await expect(
+        publishIssue("i1", target, { kind: "human" }, d, undefined, old)
+      ).rejects.toBeInstanceOf(PublishContentChangedError)
+    expect(d.createGithubIssue).toHaveBeenCalledTimes(1)
   })
 
   it("marks an import-mode link as in step, so the next sync does not push it back", async () => {

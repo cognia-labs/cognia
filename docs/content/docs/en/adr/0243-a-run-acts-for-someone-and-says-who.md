@@ -393,6 +393,16 @@ Conservative availability limits: legacy agent/plugin scheduled jobs and direct 
 
 A plugin's issue write with no run behind it (a click in its own view, a command, a timer) no longer refuses outright (2026-12-30). A plugin cannot vouch for itself, so the Host shows the person at the app the whole write, and their answer is the explicit Host-origin classification a direct human write has. It covers the copied fields that were shown and nothing later: no session-wide answer, no change of target or content. It discloses nobody else's content: a plugin instance that was handed personal content is refused without a question. A headless host has nobody to ask and keeps the refusal. Plugin `ctx.share.create` and connector sends keep refusing outside a run, because the Host cannot show their exact outgoing bytes.
 
+A person's own GitHub token may send a write that person confirmed (2026-12-30). Using the token marks the job with its owner, so a job could read with it and was then refused the write, even one its owner had just pressed send on. The person a mark names can disclose their own content, and pressing the button under the complete text does that for one write. The release (`lib/integrations/confirmed-write.ts`) holds only while all of this is true:
+
+- the dialog showed the complete input, and the job still has it: a digest of the account, the action and the input is stored with the job;
+- the press itself started the job, so no chat, workflow or agent is behind it;
+- the job's only mark is the one from the person's own GitHub token;
+- every request, reads included, stays in the confirmed repository;
+- a write carries no text that was not in the input.
+
+It covers the dialogs that comment on, label, close and publish an issue. Starting an agent on an issue, the background sync of board edits, an approval in the Integrations list or on a phone, and every other service keep the checks above. In the first two the person has not read what will be sent; an approval answers whether a chat's or a plugin's write may happen, not whose content it holds.
+
 Public quote-card links also refuse when the existing text-only builder provides no Host source projection proof; local rendering/download remains available. Transcript proofs bind both the payload object and its exact serialized content, so mutating a previously checked payload cannot reuse its proof.
 
 Notification Center, toast and OS output check the Host-local audience before persistence/display; foreign-person content becomes a localized fixed notice without content-bearing links, actions or metadata. IM delivery separately rechecks its actual recipient. Lark adapters configured to send as the user may refuse a queued fixed notice that has no run credential authority; the Host does not borrow another run's credentials or downgrade identity to make that notice appear. The protected answer remains withheld in that case.

@@ -41,6 +41,7 @@ import {
   executeIntegrationAction,
 } from "@/lib/integrations/action-runner"
 import {
+  findIntegrationActionJobByIdempotencyKey,
   getIntegrationActionJob,
   isIntegrationActionJobTerminal,
   listIntegrationAccounts,
@@ -305,6 +306,7 @@ export async function runGithubWriteback(
             kind: "person",
             surface: "issue-writeback",
             localAuthorization: input.credentialContext?.localAuthorization,
+            sawInput: true,
           }
         : undefined,
       input.credentialContext
@@ -520,9 +522,11 @@ export interface CreateGithubIssueInput {
   repoFullName: string
   title: string
   body?: string
+  /** The dialog showed this title and the whole body before the person pressed publish. */
+  sawInput?: true
   /**
-   * Stable per (local issue, repository): a retry of the same publish is
-   * deduplicated by the action runner instead of opening a second issue.
+   * Stable per (local issue, repository): repeating a publish that landed or
+   * is on its way returns that one instead of opening a second issue.
    */
   idempotencyKey: string
 }
@@ -533,6 +537,25 @@ export interface CreatedGithubIssue {
   htmlUrl: string
   /** Epoch ms of the remote's `updated_at`, when GitHub reported one. */
   updatedAt?: number
+}
+
+/**
+ * The key a publish runs under. A job that ended without opening the issue
+ * keeps its key and would answer every later try with the same failure, so the
+ * next try gets a key of its own. One whose answer was lost keeps the key:
+ * GitHub may have opened that issue.
+ */
+async function publishKey(accountId: string, key: string): Promise<string> {
+  for (let attempt = 1; ; attempt += 1) {
+    const candidate = attempt === 1 ? key : `${key}:${attempt}`
+    const earlier = await findIntegrationActionJobByIdempotencyKey(accountId, candidate)
+    if (
+      !earlier ||
+      !REJECTED_JOB_STATUSES.has(earlier.status) ||
+      earlier.remoteOutcome === "unknown"
+    )
+      return candidate
+  }
 }
 
 /**
@@ -574,13 +597,14 @@ export async function createGithubIssue(
           ...(input.body ? { body: input.body } : {}),
         },
         source: "manual",
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: await publishKey(account.id, input.idempotencyKey),
       },
       // Only ever called after a person confirmed the issue in a dialog.
       {
         kind: "person",
         surface: "issue-publish",
         localAuthorization: input.credentialContext?.localAuthorization,
+        ...(input.sawInput ? { sawInput: true as const } : {}),
       },
       input.credentialContext
     )

@@ -25,6 +25,7 @@ import {
   INTEGRATION_PROJECTION_STEPS,
   integrationEventIdentity,
   type IntegrationAccountRow,
+  type IntegrationActionJobRow,
   type IntegrationEventRow,
   type IntegrationProjectionState,
   type IntegrationProjectionStep,
@@ -911,7 +912,10 @@ export async function requeueFailedIntegrationEvent(
   })
 }
 
-export type NewIntegrationActionJob = Omit<IntegrationActionJob, "id" | "createdAt" | "updatedAt">
+export type NewIntegrationActionJob = Omit<
+  IntegrationActionJobRow,
+  "id" | "createdAt" | "updatedAt"
+>
 
 export function isIntegrationActionJobTerminal(status: IntegrationActionJob["status"]): boolean {
   return FINISHED_JOB_STATUSES.includes(status)
@@ -971,7 +975,7 @@ export async function enqueueIntegrationActionJob(
     if (existing) return existing
   }
   const now = nowIso()
-  const row: IntegrationActionJob = {
+  const row: IntegrationActionJobRow = {
     ...input,
     id: crypto.randomUUID(),
     createdAt: now,

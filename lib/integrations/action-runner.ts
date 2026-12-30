@@ -126,6 +126,7 @@ import {
   type IntegrationAuthorization,
   type IntegrationReceipt,
   type IntegrationWriteDecision,
+  type IntegrationWritePlanInput,
 } from "@/lib/policy/action-review/plan-integration"
 import { createActionDrain } from "./action-drain"
 import { GITHUB_PAT_PROVIDER_ID, isUnverifiedGithubAccount } from "./github-account"
@@ -144,6 +145,13 @@ import {
 import { looksUpEarlierWrite } from "./github-write-lookup"
 import { pushHeldIntegrationJob, withdrawHeldIntegrationJob } from "./outbound-hold"
 import { isIntegrationRuntimeOwner } from "./runtime-owner"
+import {
+  confirmedWriteDigest,
+  holdsOnlyOwnGithubContent,
+  isConfirmedWrite,
+  sendsOnlyConfirmed,
+  type ConfirmedRequest,
+} from "./confirmed-write"
 
 /**
  * Who asks for an integration write, as the host knows it (ADR-0239).
@@ -165,6 +173,11 @@ export type IntegrationActionCaller =
       surface: string
       sessionId?: string
       localAuthorization?: import("@/lib/execution/acting-authority").LocalPersonRun
+      /**
+       * The surface showed the complete input before the person pressed send.
+       * Only then may the write use the person's own token (`confirmed-write.ts`).
+       */
+      sawInput?: true
     }
 
 /** Who answers a held job: only a person releases it (ADR-0239). */
@@ -687,7 +700,12 @@ async function planAuthenticatedRequest(
   method: string,
   authorization: IntegrationAuthorization,
   payload?: unknown,
-  options?: { operation?: RequestOperation; humanApprovedJob?: boolean }
+  options?: {
+    operation?: RequestOperation
+    humanApprovedJob?: boolean
+    /** The person's confirmation covers this request (`confirmed-write.ts`). */
+    released?: boolean
+  }
 ): Promise<void> {
   if (READ_METHODS.has(method)) return
   const account = await getIntegrationAccount(pluginId, connectorAccountId)
@@ -730,7 +748,7 @@ async function planAuthenticatedRequest(
             : {}),
         }
       : authorization
-  const decision = await planIntegrationWrite({
+  const plan: IntegrationWritePlanInput = {
     category,
     targets: apiBaseUrl
       ? githubRequestTargets(input, apiBaseUrl)
@@ -760,7 +778,11 @@ async function planAuthenticatedRequest(
       : {}),
     authorization: effectiveAuthorization,
     account: { pluginId, integrationAccountId: account.id },
-  })
+  }
+  const decision = await planIntegrationWrite(
+    plan,
+    options?.released ? { personalSink: async () => {} } : {}
+  )
   await recordIntegrationReceipt(decision.receipt)
   if (decision.action === "deny") throw new OutboundPolicyError(OUTBOUND_FENCED_ERROR)
   if (decision.action === "park") throw new OutboundPolicyError(OUTBOUND_HELD_REQUEST_ERROR)
@@ -980,6 +1002,7 @@ async function defaultAuthenticatedRequest<T>(
     hostBound?: boolean
     onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
+    released?: () => Promise<boolean>
   } = {}
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
   const credentialContext = init.hostBound
@@ -1167,7 +1190,7 @@ async function defaultAuthenticatedRequest<T>(
       connection.revision
     )
   if (init.signal?.aborted) throw new Error("Action cancelled or timed out")
-  await assertPersonalEgress(init.credentialContext ?? {})
+  if (!(await init.released?.())) await assertPersonalEgress(init.credentialContext ?? {})
   const mask = createCredentialEchoMask([
     credential.accessToken,
     headers.get(requestAuth.type === "bearer" ? "authorization" : requestAuth.name) ?? "",
@@ -1355,9 +1378,12 @@ async function authenticatedRequest<T>(
     hostBound?: boolean
     onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
+    /** Host only: whether the person's confirmation covers this request, read live. */
+    released?: () => Promise<boolean>
   }
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
-  if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase())) {
+  const released = await init?.released?.()
+  if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase()) && !released) {
     await assertPersonalSink(
       integrationRequestSinkContext(init?.credentialContext, init?.hostBound),
       { kind: "unknown", label: "integration HTTP write" },
@@ -1377,7 +1403,7 @@ async function authenticatedRequest<T>(
     throw new IntegrationPiiPolicyError()
   }
   const source = init?.credentialContext ?? {}
-  return runPersonalEgressOperation(source, async (operation) => {
+  const send = async (operation: object) => {
     const boundInit = {
       ...init,
       credentialContext:
@@ -1388,14 +1414,15 @@ async function authenticatedRequest<T>(
     if (requestOverride) {
       await init?.beforeSend?.()
       if (init?.signal?.aborted) throw new Error("Action cancelled or timed out")
-      await assertPersonalEgress(boundInit.credentialContext ?? {})
+      if (!(await init?.released?.())) await assertPersonalEgress(boundInit.credentialContext ?? {})
       init?.onRemoteWrite?.("dispatched")
       const response = await requestOverride<T>(pluginId, connectorAccountId, input, boundInit)
       init?.onRemoteWrite?.({ status: response.status })
       return response
     }
     return defaultAuthenticatedRequest<T>(pluginId, connectorAccountId, input, boundInit)
-  })
+  }
+  return runPersonalEgressOperation(source, send, false, released)
 }
 
 /**
@@ -1830,6 +1857,16 @@ async function executeAuthorizedIntegrationAction(
       ? "queued"
       : "awaiting_approval"
 
+  const confirmedDigest =
+    caller?.kind === "person" && caller.sawInput
+      ? await confirmedWriteDigest({
+          pluginId,
+          integrationId: input.integrationId,
+          accountId: integrationAccountId,
+          actionId: input.actionId,
+          input: input.input,
+        })
+      : undefined
   await import("@/lib/db/execution-runs")
   const db = getDb()
   const job = await db.transaction(
@@ -1863,6 +1900,7 @@ async function executeAuthorizedIntegrationAction(
               : unplannedStatus,
         ...(planned?.action === "deny" ? { error: OUTBOUND_FENCED_ERROR } : {}),
         ...(botBinding ? { botBinding } : {}),
+        ...(confirmedDigest ? { confirmedDigest } : {}),
         ...(planned
           ? {
               outbound: {
@@ -2222,6 +2260,18 @@ export async function runIntegrationActionJob(
       )
         throw new OutboundPolicyError("Bot action grant changed")
     }
+    const apiBaseUrl = jobAccount ? await integrationApiBaseUrl(jobAccount) : undefined
+    // A person's own confirmation is the only thing that lets the job write
+    // with their token; everything else keeps the personal checks (ADR-0243).
+    const confirmed = (await isConfirmedWrite(job)) && {
+      input: job.input,
+      targets: await githubJobTargets(job),
+      apiBaseUrl,
+    }
+    const released = async (request?: ConfirmedRequest) =>
+      !!confirmed &&
+      (!request || sendsOnlyConfirmed(request, confirmed)) &&
+      (await holdsOnlyOwnGithubContent(jobCredentialContext(job.id).executionRunId!))
     const context: IntegrationActionHandlerContext = {
       connection: connection && { ...connection },
       pluginId: job.pluginId,
@@ -2254,6 +2304,7 @@ export async function runIntegrationActionJob(
         // covered when it goes to a repository the job was planned for, else
         // planned in the job's origin (ADR-0239).
         const method = (init?.method ?? "GET").toUpperCase()
+        const covered = () => released({ url: input, method, body: init?.body })
         if (!READ_METHODS.has(method)) {
           await planAuthenticatedRequest(
             job.pluginId,
@@ -2270,6 +2321,7 @@ export async function runIntegrationActionJob(
             {
               operation: { actionId: job.actionId, input: job.input },
               humanApprovedJob: job.authorizedBy?.authority === "human",
+              released: await covered(),
             }
           )
         }
@@ -2286,16 +2338,17 @@ export async function runIntegrationActionJob(
             await assertActiveClaim(!READ_METHODS.has(method))
           },
           operation: { actionId: job.actionId, input: job.input },
+          released: covered,
         }).catch((error: unknown) => {
           const answer = refusedAnswer<T>(error)
           notSent = error
           return answer
         })
       },
-      ...(jobAccount ? { apiBaseUrl: await integrationApiBaseUrl(jobAccount) } : {}),
+      ...(jobAccount ? { apiBaseUrl } : {}),
     }
     await assertActiveClaim()
-    if (action.risk !== "read") {
+    if (action.risk !== "read" && !(await released())) {
       await assertPersonalSink(
         personalSinkHost.personalSinkContextForRun(
           jobCredentialContext(job.id),
@@ -2312,7 +2365,7 @@ export async function runIntegrationActionJob(
       )
     }
     // Keep persisted/approved input immutable. This value comes only from the host publication.
-    await assertPersonalEgress(jobCredentialContext(job.id))
+    if (!(await released())) await assertPersonalEgress(jobCredentialContext(job.id))
     await assertServiceWrite()
     const output = await withPluginJobExecutionContext(job.pluginId, job.id, () =>
       handler(

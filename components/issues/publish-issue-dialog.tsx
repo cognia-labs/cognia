@@ -34,7 +34,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { GithubWritebackError } from "@/lib/issues/github-writeback"
-import { publishIssue, type PublishTarget } from "@/lib/issues/publish"
+import { PublishContentChangedError, publishIssue, type PublishTarget } from "@/lib/issues/publish"
 
 export interface PublishIssueDialogProps {
   open: boolean
@@ -71,9 +71,14 @@ export function PublishIssueDialog({
     if (!target || busy) return
     setBusy(true)
     try {
-      const ref = await publishIssue(issue.id, target, { kind: "human" }, undefined, {
-        localAuthorization: LOCAL_PERSON_RUN,
-      })
+      const ref = await publishIssue(
+        issue.id,
+        target,
+        { kind: "human" },
+        undefined,
+        { localAuthorization: LOCAL_PERSON_RUN },
+        { title: issue.title, description: issue.description }
+      )
       toast.success(t("publish.success", { target: ref.label ?? targetLabel(target) }))
       onPublished?.(target)
       onOpenChange(false)
@@ -81,7 +86,11 @@ export function PublishIssueDialog({
       toast.error(
         cause instanceof GithubWritebackError && cause.code !== "rejected"
           ? t(`writeback.error.${cause.code}`)
-          : t("publish.failed", { reason: cause instanceof Error ? cause.message : String(cause) })
+          : cause instanceof PublishContentChangedError
+            ? t("publish.changed")
+            : t("publish.failed", {
+                reason: cause instanceof Error ? cause.message : String(cause),
+              })
       )
     } finally {
       setBusy(false)
@@ -117,11 +126,17 @@ export function PublishIssueDialog({
             <span className="text-xs font-medium text-muted-foreground">
               {t("publish.preview")}
             </span>
-            <p className="font-medium" data-testid="publish-issue-preview-title">
+            <p className="font-medium wrap-anywhere" data-testid="publish-issue-preview-title">
               {issue.title}
             </p>
             {issue.description?.trim() ? (
-              <p className="line-clamp-6 whitespace-pre-wrap text-muted-foreground">
+              // The whole text: confirming it is what lets it be sent.
+              <p
+                className="max-h-60 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-muted-foreground"
+                tabIndex={0}
+                role="region"
+                aria-label={t("publish.preview")}
+              >
                 {issue.description}
               </p>
             ) : (

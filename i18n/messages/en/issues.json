@@ -1145,6 +1145,7 @@
     "noDescription": "No description.",
     "submit": "Publish",
     "success": "Published as {target}.",
+    "changed": "The issue changed while this was open, so nothing was sent. Read it again, then publish.",
     "failed": "Couldn't publish the issue: {reason}"
   },
   "githubComments": {

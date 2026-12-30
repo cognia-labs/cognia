@@ -30371,6 +30371,7 @@
       "triageNewIssuesHint": "A newly imported issue that is open and unassigned waits in triage. Agents do not start on it from a conversation or a wakeup until someone accepts it."
     },
     "publish": {
+      "changed": "The issue changed while this was open, so nothing was sent. Read it again, then publish.",
       "description": "Creates this issue on the tracker you choose and links the two. This writes outside Cognia and cannot be undone from here.",
       "failed": "Couldn't publish the issue: {reason}",
       "noDescription": "No description.",

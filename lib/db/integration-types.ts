@@ -118,7 +118,10 @@ export interface GithubMissedDelivery {
  * are taken also depends on the account: `subscriptionBlock`.
  */
 export type IntegrationSubscriptionRow = IntegrationSubscription & { resourceRemoved?: true }
-export type IntegrationActionJobRow = IntegrationActionJob
+export type IntegrationActionJobRow = IntegrationActionJob & {
+  /** Host only: the write a person confirmed after reading all of it (`confirmed-write.ts`). */
+  confirmedDigest?: string
+}
 export type IntegrationAuditRow = IntegrationAuditEntry
 
 /**

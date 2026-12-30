@@ -9,6 +9,7 @@ jest.mock("next-intl", () => ({
 const mockPublish = jest.fn()
 jest.mock("@/lib/issues/publish", () => ({
   publishIssue: (...a: unknown[]) => mockPublish(...a),
+  PublishContentChangedError: class extends Error {},
 }))
 jest.mock("@/lib/issues/github-writeback", () => {
   class GithubWritebackError extends Error {
@@ -34,7 +35,7 @@ jest.mock("sonner", () => ({
 import userEvent from "@testing-library/user-event"
 import { render, screen, waitFor } from "@testing-library/react"
 import { GithubWritebackError } from "@/lib/issues/github-writeback"
-import type { PublishTarget } from "@/lib/issues/publish"
+import { PublishContentChangedError, type PublishTarget } from "@/lib/issues/publish"
 import type { IssueSyncBinding } from "@/lib/issues/sync/types"
 import { PublishIssueDialog } from "./publish-issue-dialog"
 
@@ -70,6 +71,24 @@ describe("PublishIssueDialog", () => {
     expect(mockPublish).not.toHaveBeenCalled()
   })
 
+  it("shows a long description whole, in a region the keyboard can scroll", () => {
+    const description = Array.from({ length: 40 }, (_, line) => `Line ${line}`).join("\n")
+    renderDialog({ issue: { id: "i1", title: "T", description } })
+    const preview = screen.getByRole("region", { name: "publish.preview" })
+    expect(preview.textContent).toBe(description)
+    expect(preview.className).not.toContain("line-clamp")
+    expect(preview).toHaveAttribute("tabindex", "0")
+  })
+
+  it("asks to read again when the issue changed meanwhile, and stays open", async () => {
+    const user = userEvent.setup()
+    mockPublish.mockRejectedValue(new PublishContentChangedError())
+    const { props } = renderDialog()
+    await user.click(screen.getByTestId("publish-issue-submit"))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("publish.changed"))
+    expect(props.onOpenChange).not.toHaveBeenCalled()
+  })
+
   it("says when there is no description", () => {
     renderDialog({ issue: { id: "i1", title: "T" } })
     expect(screen.getByText("publish.noDescription")).toBeInTheDocument()
@@ -85,9 +104,14 @@ describe("PublishIssueDialog", () => {
     const { props } = renderDialog()
     await user.click(screen.getByTestId("publish-issue-submit"))
     await waitFor(() => expect(props.onOpenChange).toHaveBeenCalledWith(false))
-    expect(mockPublish).toHaveBeenCalledWith("i1", github, { kind: "human" }, undefined, {
-      localAuthorization: LOCAL_PERSON_RUN,
-    })
+    expect(mockPublish).toHaveBeenCalledWith(
+      "i1",
+      github,
+      { kind: "human" },
+      undefined,
+      { localAuthorization: LOCAL_PERSON_RUN },
+      { title: "Crash on save", description: "Steps to reproduce" }
+    )
     expect(props.onPublished).toHaveBeenCalledWith(github)
     expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining("acme/app#9"))
   })

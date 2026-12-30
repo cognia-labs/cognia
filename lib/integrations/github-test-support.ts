@@ -129,6 +129,8 @@ const action = (id: string, risk: Risk): IntegrationActionDef => ({
 export interface GithubPluginOptions {
   /** What a later version of the plugin can read besides. */
   extraReads?: string[]
+  /** Writes that name their repository in `repoFullName`, as the plugin's own do. */
+  repositoryWrites?: string[]
   handlers?: Record<string, IntegrationActionHandler>
 }
 
@@ -138,8 +140,12 @@ export function installGithubPlugin(options: GithubPluginOptions = {}): void {
   const actions = [
     action("getIssue", "read"),
     ...(options.extraReads ?? []).map((id) => action(id, "read")),
-    action("createIssue", "write"),
+    ...(options.repositoryWrites?.includes("createIssue") ? [] : [action("createIssue", "write")]),
     action("mergePr", "destructive"),
+    ...(options.repositoryWrites ?? []).map((id) => ({
+      ...action(id, "write"),
+      scopeSelectors: [{ kind: "repository" as const, jsonPointer: "/repoFullName" }],
+    })),
   ]
   registerIntegrationDefinitions({
     pluginId: "github-delivery",

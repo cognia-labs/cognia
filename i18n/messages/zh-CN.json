@@ -30371,6 +30371,7 @@
       "triageNewIssuesHint": "新导入的、未关闭且无人负责的议题会先进入待分诊。在有人接受之前，对话或唤醒不会让 Agent 开始处理它。"
     },
     "publish": {
+      "changed": "Issue 在此期间有改动，因此没有发送。请重新查看内容后再发布。",
       "description": "在所选的追踪器上创建此 Issue，并将两者关联。这会写入 Cognia 之外的系统，且无法在此撤销。",
       "failed": "发布 Issue 失败：{reason}",
       "noDescription": "无描述。",

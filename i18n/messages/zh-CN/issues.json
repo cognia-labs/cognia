@@ -1145,6 +1145,7 @@
     "noDescription": "无描述。",
     "submit": "发布",
     "success": "已发布为 {target}。",
+    "changed": "Issue 在此期间有改动，因此没有发送。请重新查看内容后再发布。",
     "failed": "发布 Issue 失败：{reason}"
   },
   "githubComments": {

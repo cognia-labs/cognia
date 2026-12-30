@@ -18,9 +18,11 @@ import type {
 
 const mockListAccounts = jest.fn()
 const mockHostForSession = jest.fn()
+const mockFindJob = jest.fn()
 jest.mock("@/lib/db/integrations", () => ({
   listIntegrationAccounts: (...args: unknown[]) => mockListAccounts(...args),
   getIntegrationActionJob: async () => undefined,
+  findIntegrationActionJobByIdempotencyKey: (...args: unknown[]) => mockFindJob(...args),
   isIntegrationActionJobTerminal: (status: string) =>
     ["succeeded", "failed", "cancelled", "deadlettered"].includes(status),
 }))
@@ -58,6 +60,7 @@ afterEach(stopGithubWritebackTracking)
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFindJob.mockResolvedValue(undefined)
   mockHostForSession.mockImplementation(async (id: string) =>
     id === "enterprise-session"
       ? {
@@ -416,6 +419,7 @@ describe("runGithubWriteback", () => {
       kind: "person",
       surface: "issue-writeback",
       localAuthorization: LOCAL_PERSON_RUN,
+      sawInput: true,
     })
   })
 
@@ -517,6 +521,28 @@ describe("createGithubIssue", () => {
       undefined
     )
     expect(approve).toHaveBeenCalledWith("j1")
+  })
+
+  it("passes on that the person read all of it, and claims it for nobody else", async () => {
+    const execute = jest.fn().mockResolvedValue(job({ status: "succeeded", output: { number: 1 } }))
+    const deps = { resolveAccount: async () => account(), execute }
+    await createGithubIssue({ ...input, sawInput: true }, deps)
+    await createGithubIssue(input, deps)
+    expect(execute.mock.calls.map((call) => call[2].sawInput)).toEqual([true, undefined])
+  })
+
+  it.each<[string, Partial<IntegrationActionJob>, string]>([
+    ["starts over after a try that sent nothing", { status: "failed" }, ":2"],
+    ["repeats one that is on its way", { status: "retry_wait" }, ""],
+    ["repeats one that landed", { status: "succeeded" }, ""],
+    ["repeats one GitHub may have taken", { status: "deadlettered", remoteOutcome: "unknown" }, ""],
+  ])("%s", async (_name, earlier, suffix) => {
+    mockFindJob.mockImplementation(async (_account: string, key: string) =>
+      key === input.idempotencyKey ? job(earlier) : undefined
+    )
+    const execute = jest.fn().mockResolvedValue(job({ status: "succeeded", output: { number: 1 } }))
+    await createGithubIssue(input, { resolveAccount: async () => account(), execute })
+    expect(execute.mock.calls[0][1].idempotencyKey).toBe(`${input.idempotencyKey}${suffix}`)
   })
 
   it("refuses without an account, and when GitHub did not create anything", async () => {

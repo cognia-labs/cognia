@@ -151,13 +151,26 @@ const DEFAULT_DEPS: PublishIssueDeps = {
   now: Date.now,
 }
 
-/** Create the remote counterpart of a local issue and link it. Returns the new ref. */
+/** The issue was edited after the person read it, so nothing was sent. */
+export class PublishContentChangedError extends Error {
+  constructor() {
+    super("The issue changed after it was shown")
+    this.name = "PublishContentChangedError"
+  }
+}
+
+/**
+ * Create the remote counterpart of a local issue and link it. Returns the new
+ * ref. `shown` is the complete text the person read before confirming: only
+ * that text is sent.
+ */
 export async function publishIssue(
   issueId: string,
   target: PublishTarget,
   by: IssueActor,
   provided: Partial<PublishIssueDeps> = {},
-  credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext
+  credentialContext?: import("@/lib/execution/personal-credential").PersonalCredentialContext,
+  shown?: Pick<Issue, "title" | "description">
 ): Promise<IssueExternalRef> {
   const deps: PublishIssueDeps = {
     ...DEFAULT_DEPS,
@@ -166,6 +179,11 @@ export async function publishIssue(
   }
   const issue = await deps.getIssue(issueId)
   if (!issue) throw new Error(`Issue "${issueId}" was not found`)
+  if (
+    shown &&
+    (shown.title !== issue.title || (shown.description ?? "") !== (issue.description ?? ""))
+  )
+    throw new PublishContentChangedError()
   let binding = target.binding
   // A cached picker target may predate provenance or provider registration.
   if (!binding && target.kind === "github" && issue.issueProjectId) {
@@ -183,6 +201,7 @@ export async function publishIssue(
   if (target.kind === "github") {
     const input = {
       ...(credentialContext ? { credentialContext } : {}),
+      ...(shown ? { sawInput: true as const } : {}),
       repoFullName: target.repoFullName,
       title: issue.title,
       ...(issue.description?.trim() ? { body: issue.description } : {}),
