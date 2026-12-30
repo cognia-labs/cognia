@@ -13,6 +13,8 @@
 import path from "node:path"
 import { isBuiltin } from "node:module"
 
+import { createPreferEsmEntryPlugin } from "./lib/prefer-esm-entry-plugin.mjs"
+
 /** The CLI ships imports from the entire host graph, including lazy chunks. */
 export function cliRuntimeDependencies(metafile) {
   const packages = new Set()
@@ -78,10 +80,28 @@ export const stubNextPlugin = {
 // carry WebGL renderers or webview plugins it cannot use, and a code path that
 // ever does load one fails with a clear error instead of an unresolved import.
 // A package the CLI really needs belongs in cli/package.json instead; the two
-// lists are disjoint (esbuild-shared.test.mjs).
+// lists are disjoint (esbuild-shared.test.mjs). Both bundlers use the plugin:
+// esbuild here, Bun in build-cli-bun.mjs.
 export const CLI_UNAVAILABLE_PACKAGES = Object.freeze({
+  "@react-three/drei": "a 3D scene needs a browser's WebGL",
+  "@react-three/fiber": "a 3D scene needs a browser's WebGL",
   "@tauri-apps/plugin-updater": "the desktop updater runs only inside the Tauri webview",
+  ...Object.fromEntries(
+    [
+      "addon-canvas",
+      "addon-fit",
+      "addon-ligatures",
+      "addon-search",
+      "addon-unicode11",
+      "addon-web-links",
+      "addon-webgl",
+      "xterm",
+    ].map((name) => [`@xterm/${name}`, "the terminal panel draws into a browser page"])
+  ),
+  "chart.js": "a Chart.js chart draws into a browser canvas",
   "pixi.js": "the pet's Live2D renderer needs a browser canvas",
+  "react-chartjs-2": "a Chart.js chart draws into a browser canvas",
+  tone: "a synthesizer needs a browser's Web Audio",
   "untitled-pixi-live2d-engine": "the pet's Live2D renderer needs a browser canvas",
 })
 
@@ -100,6 +120,42 @@ export const stubUnavailablePackagesPlugin = {
         (pkg) => args.path === pkg || args.path.startsWith(`${pkg}/`)
       )
       const message = `cognia-agent: ${args.path} is not available in the CLI (${CLI_UNAVAILABLE_PACKAGES[name]})`
+      // Written as CommonJS, so a static import of any name still bundles: Bun
+      // refuses one that an ES module does not export.
+      return { contents: `module.exports = {}\nthrow new Error(${JSON.stringify(message)})`, loader: "js" }
+    })
+  },
+}
+
+// First-party UI that host code loads only to draw it, under `components/`. A
+// host without a page never reaches the import: the plugin manager skips the
+// bridges marked `needsScreen`, and `next/dynamic` is a stub here. What is
+// loaded and then used without drawing (the VS Code window presenter, the chat
+// send hook) stays out of this list.
+export const CLI_SCREEN_ONLY_COMPONENTS = Object.freeze([
+  "artifacts/artifact-preview",
+  "artifacts/artifact-renderers",
+  "eval/run-config-dialog",
+  "file-viewer/html-viewer",
+  "file-viewer/json-viewer",
+  "file-viewer/markdown-viewer",
+  "file-viewer/monaco-viewer",
+  "plugins/dialogs/plugin-data-dialog",
+  "plugins/plugin-context-panel-webview",
+  "plugins/plugin-declarative-context-panel",
+  "plugins/processes/process-context-panel",
+])
+
+/** Dynamic imports only: a static one is part of a module the CLI does run. */
+export const stubScreenOnlyComponentsPlugin = {
+  name: "stub-cli-screen-only-components",
+  setup(build) {
+    const paths = CLI_SCREEN_ONLY_COMPONENTS.map(escapeRegExp).join("|")
+    build.onResolve({ filter: new RegExp(`^@/components/(${paths})$`) }, (args) =>
+      args.kind === "dynamic-import" ? { path: args.path, namespace: "cli-screen-only" } : undefined
+    )
+    build.onLoad({ filter: /.*/, namespace: "cli-screen-only" }, (args) => {
+      const message = `cognia-agent: ${args.path} is not available in the CLI (it draws into a browser page)`
       return { contents: `throw new Error(${JSON.stringify(message)})`, loader: "js" }
     })
   },
@@ -166,6 +222,7 @@ export function createCliEsbuildPlugins(root) {
     createBundleSheetJsPlugin(root),
     stubNextPlugin,
     stubUnavailablePackagesPlugin,
+    stubScreenOnlyComponentsPlugin,
     jsonDefaultOnlyPlugin,
   ]
 }
@@ -211,6 +268,58 @@ export function cliEsbuildOptions({ root, entry, outdir, entryNames, banner = tr
     plugins: createCliEsbuildPlugins(root),
     logLevel: "info",
   }
+}
+
+/**
+ * The same bundle with its npm packages compiled in, for a copy that ships
+ * without a node_modules. Copying the packages instead brings each one whole:
+ * the desktop's workflow host carried 78,000 files of them, UI libraries it can
+ * never load and source maps included, where the reachable code is 100 MB.
+ *
+ * `external` names what cannot be compiled in (native addons, files loaded by
+ * path) and the layout must supply. An optional package nothing installed
+ * stays a guarded import: esbuild refuses an unguarded one.
+ */
+export function selfContainedCliEsbuildOptions({ external, ...options }) {
+  const shared = cliEsbuildOptions({ ...options, banner: false })
+  return {
+    ...shared,
+    packages: "bundle",
+    external,
+    // Compiled-in CommonJS code requires Node's own modules.
+    banner: {
+      js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
+    },
+    // Names stay: errors and registries are matched by class and function name.
+    minifyWhitespace: true,
+    minifySyntax: true,
+    // The app graph `require()`s some ES modules, so esbuild gives them and all
+    // they import an initialiser to call. Where a package says it has no side
+    // effects, it drops the barrel between a chunk and the code it uses, and the
+    // call with it: next-intl's `createTranslator` then ran before its imports.
+    ignoreAnnotations: true,
+    plugins: [
+      ...shared.plugins,
+      stubInkDevtoolsPlugin,
+      // Its `main` is a UMD build whose inner requires cannot resolve once compiled in.
+      createPreferEsmEntryPlugin({ packages: ["jsonc-parser"] }),
+    ],
+  }
+}
+
+/** Ink imports its optional devtools client unguarded, and loads it only under `DEV`. */
+const stubInkDevtoolsPlugin = {
+  name: "stub-ink-devtools",
+  setup(build) {
+    build.onResolve({ filter: /^react-devtools-core$/ }, (args) => ({
+      path: args.path,
+      namespace: "ink-devtools",
+    }))
+    build.onLoad({ filter: /.*/, namespace: "ink-devtools" }, () => ({
+      contents: "export default {}",
+      loader: "js",
+    }))
+  },
 }
 
 export async function loadEsbuild() {

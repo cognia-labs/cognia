@@ -4,7 +4,14 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { cliLayoutName, cliTarget, hostTargetName } from "../build/cli-bun-contract.mjs"
+import { verifyCliArtifactLayout } from "../build/cli-artifact-integrity.mjs"
+import {
+  cliArchiveName,
+  cliLayoutName,
+  cliTarget,
+  hostTargetName,
+} from "../build/cli-bun-contract.mjs"
+import { extractArchive } from "../build/lib/archive-layout.mjs"
 
 function parseJsonLine(output, label) {
   try {
@@ -14,18 +21,42 @@ function parseJsonLine(output, label) {
   }
 }
 
+const BIN_DIR = "cli/dist/bin"
+
+/**
+ * Unpack the archives a release uploads into a new directory and hold each to
+ * its own manifest, so the smoke runs what a user downloads. Returns the
+ * directory the layouts are in.
+ */
+export function unpackCliArchives(root, targetName, variants, destination) {
+  const target = cliTarget(targetName)
+  for (const variant of variants) {
+    const archive = path.join(root, BIN_DIR, cliArchiveName(target, variant))
+    if (!fs.statSync(archive, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error(`missing Bun CLI archive: ${path.relative(root, archive)}`)
+    }
+    extractArchive(archive, destination)
+    verifyCliArtifactLayout(
+      path.join(destination, cliLayoutName(target, variant)),
+      targetName,
+      variant
+    )
+  }
+  return destination
+}
+
 export function smokeCliArtifact(
   root,
   targetName,
-  { variant = "full", externalClaudeExecutable, spawnSyncImpl = spawnSync } = {}
+  {
+    variant = "full",
+    binDir = path.join(root, BIN_DIR),
+    externalClaudeExecutable,
+    spawnSyncImpl = spawnSync,
+  } = {}
 ) {
   const target = cliTarget(targetName)
-  const executable = path.join(
-    root,
-    "cli/dist/bin",
-    cliLayoutName(target, variant),
-    target.executable
-  )
+  const executable = path.join(binDir, cliLayoutName(target, variant), target.executable)
   if (!fs.statSync(executable, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`missing Bun CLI artifact: ${path.relative(root, executable)}`)
   }
@@ -217,18 +248,32 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
   const requestedVariant = variantArg?.slice("--variant=".length) ?? "full"
   const variants = requestedVariant === "all" ? ["full", "slim"] : [requestedVariant]
   const target = cliTarget(targetName)
-  for (const variant of variants) {
-    const externalClaudeExecutable =
-      variant === "slim"
-        ? path.join(root, "cli/dist/bin", cliLayoutName(target, "full"), target.claudeBinary)
-        : undefined
-    const executable = smokeCliArtifact(root, targetName, {
-      variant,
-      externalClaudeExecutable,
-    })
-    await smokeRunCodeRole(executable)
-    process.stdout.write(
-      `Bun CLI ${targetName}/${variant} artifact smoke passed: ${path.relative(root, executable)}\n`
-    )
+  // `--archive` runs the packed release, not the directory it was made from.
+  const unpacked = args.includes("--archive")
+    ? fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-archive-"))
+    : undefined
+  try {
+    const binDir = unpacked
+      ? unpackCliArchives(root, targetName, variants, unpacked)
+      : path.join(root, BIN_DIR)
+    for (const variant of variants) {
+      const externalClaudeExecutable =
+        variant === "slim"
+          ? path.join(binDir, cliLayoutName(target, "full"), target.claudeBinary)
+          : undefined
+      const executable = smokeCliArtifact(root, targetName, {
+        variant,
+        binDir,
+        externalClaudeExecutable,
+      })
+      await smokeRunCodeRole(executable)
+      process.stdout.write(
+        `Bun CLI ${targetName}/${variant} ${unpacked ? "archive" : "artifact"} smoke passed: ${path.relative(binDir, executable)}\n`
+      )
+    }
+  } finally {
+    // A Windows process that has just exited can still hold its executable.
+    if (unpacked)
+      fs.rmSync(unpacked, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 }

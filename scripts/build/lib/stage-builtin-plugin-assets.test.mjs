@@ -129,6 +129,42 @@ test("skips statically-bundled built-ins that carry no asset", () => {
   assert.deepEqual(stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT }).pluginIds, ["cognia-visualize"])
 })
 
+/** Add a built-in whose manifest says how it runs without a page, plus a shared file it loads. */
+function addPlugin(root, id, { headless, shared }) {
+  const chunk = `module.exports = { url: "/_cognia/builtin-plugins/_shared/${shared}" }\n`
+  const sha256 = createHash("sha256").update(chunk).digest("hex")
+  const chunks = join(root, "public", BUILTIN_PLUGIN_ASSET_DIR)
+  mkdirSync(join(chunks, id, "resources"), { recursive: true })
+  mkdirSync(join(chunks, "_shared"), { recursive: true })
+  writeFileSync(join(chunks, id, `${sha256}.cjs`), chunk)
+  writeFileSync(join(chunks, id, "resources", "art.webp"), "art")
+  writeFileSync(join(chunks, "_shared", shared), "shared")
+  const catalog = join(root, "lib", "plugin", "core", "browser-builtin-assets.generated.json")
+  const { entries } = JSON.parse(readFileSync(catalog, "utf8"))
+  entries[id] = {
+    manifest: { runtimeCompatibility: { headless: { availability: headless } } },
+    asset: { url: `/_cognia/builtin-plugins/${id}/${sha256}.cjs`, sha256, sharedModules: [] },
+  }
+  writeFileSync(catalog, JSON.stringify({ entries }))
+}
+
+test("leaves out the built-ins that need a screen, and what only they load", () => {
+  const root = makeRoot()
+  addPlugin(root, "cognia-genshin-theme", { headless: "blocked", shared: "screen-only.mjs" })
+  addPlugin(root, "cognia-documents", { headless: "degraded", shared: "worker.mjs" })
+  const outDir = mkdtempSync(join(tmpdir(), "stage-builtin-plugins-out-"))
+
+  const result = stageBuiltinPluginAssets({ root, outDir, artifactSha256: ARTIFACT })
+
+  assert.deepEqual(result.pluginIds, ["cognia-visualize", "cognia-documents"])
+  assert.deepEqual(result.omittedPluginIds, ["cognia-genshin-theme"])
+  const staged = (relative) => existsSync(join(outDir, BUILTIN_PLUGIN_ASSET_DIR, relative))
+  assert.equal(staged("cognia-genshin-theme"), false)
+  assert.equal(staged(join("cognia-documents", "resources", "art.webp")), true)
+  assert.equal(staged(join("_shared", "worker.mjs")), true)
+  assert.equal(staged(join("_shared", "screen-only.mjs")), false)
+})
+
 test("requires both a root and an out directory", () => {
   assert.throws(() => stageBuiltinPluginAssets({ outDir: "/tmp/x" }), /`root` is required/)
   assert.throws(() => stageBuiltinPluginAssets({ root: "/tmp/x" }), /`outDir` is required/)

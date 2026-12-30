@@ -76,6 +76,16 @@ describe("verified native bridge registry", () => {
     expect(registry.permits(launch.command, ["--eval", "evil"])).toBe(false)
     expect(() => registry.resolve("../unknown")).toThrow(/unsupported/)
   })
+  it("serves the other bridges on a host staged without the Codebuff SDK", () => {
+    pins.dependencyFiles = {}
+    pins.platformFiles = {}
+    fs.rmSync(path.join(root, "node_modules"), { recursive: true })
+    for (const file of ["integrity.json", "pins.json"])
+      fs.writeFileSync(path.join(root, file), JSON.stringify(pins))
+    registry = new NativeAgentBridgeRegistry(root, pins, process.execPath)
+    for (const id of ["crush-http", "hermes-acp", "hermes-probe"])
+      expect(registry.resolve(id).sha256).toBe(pins.bridges[id as "crush-http"].sha256)
+  })
   it("does not admit an unregistered script even when the bundle is valid", () => {
     expect(
       registry.permits(process.execPath, [

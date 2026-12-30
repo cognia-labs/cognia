@@ -109,4 +109,16 @@ describe("a process without a page", () => {
     await manager.handleActivationEvent("startup")
     expect(started).toEqual(["cognia-web-tools"])
   })
+
+  it("says why when a person enables one anyway", async () => {
+    discover("cognia-remote-desktop-vnc", { headless: "blocked" })
+    const manager = new PluginManager({
+      pluginDirectory: "",
+      runtimeProfile: "browser",
+      lifecycleStateAdapter: new InMemoryPluginLifecycleStateAdapter(),
+    })
+    await expect(manager.enablePlugin("cognia-remote-desktop-vnc")).rejects.toThrow(
+      "runtime.headless.unsupported: needs a screen"
+    )
+  })
 })

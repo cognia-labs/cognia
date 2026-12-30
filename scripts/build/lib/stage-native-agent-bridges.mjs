@@ -91,9 +91,13 @@ function stageCodebuff(sdkRoot, scratch, platform, arch) {
 /** Build in isolation, then replace the owned native-agents folder.
  * `pin` is an explicit maintainer operation; ordinary staging never updates pins.
  * Pins are embedded into each host binary, independently of adjacent metadata.
+ *
+ * `omitUnusable` leaves the dependency closure out where nothing can load it:
+ * only Codebuff does, and it runs only on a platform with a pinned search
+ * helper. For a host that embeds the returned manifest, not the checked-in pins.
  */
 export function stageNativeAgentBridges({
-  root, sidecarOutDir, pin = false, platform = process.platform, arch = process.arch, signHelper,
+  root, sidecarOutDir, pin = false, platform = process.platform, arch = process.arch, signHelper, omitUnusable = false,
 } = {}) {
   if (!root || !sidecarOutDir) throw new Error("native bridge staging requires root and sidecarOutDir")
   root = fs.realpathSync(root)
@@ -159,7 +163,12 @@ export function stageNativeAgentBridges({
           selected[file] = digest(fs.readFileSync(staged))
         }
       }
+      if (omitUnusable && !Object.hasOwn(platformFiles, `${arch}-${platform}`)) {
+        fs.rmSync(path.join(scratch, "node_modules"), { recursive: true })
+        manifest.dependencyFiles = {}
+      }
     }
+    const stagedFiles = Object.keys(inventory(scratch))
     fs.writeFileSync(path.join(scratch, "integrity.json"), json(manifest))
     const destination = path.join(sidecarOutDir, "native-agents")
     fs.mkdirSync(sidecarOutDir, { recursive: true })
@@ -176,7 +185,7 @@ export function stageNativeAgentBridges({
       fs.mkdirSync(path.dirname(pinsPath), { recursive: true })
       fs.writeFileSync(pinsPath, json(manifest))
     }
-    return { dir: destination, manifest, files: Object.keys(files) }
+    return { dir: destination, manifest, files: stagedFiles }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true })
   }

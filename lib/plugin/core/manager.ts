@@ -2844,7 +2844,23 @@ export class PluginManager {
   private collectRuntimeProfileDiagnostics(
     manifest: PluginManifest
   ): ExtensionCompatibilityDiagnostic[] {
-    return collectPluginRuntimeProfileDiagnostics(manifest, this.runtimeProfile)
+    const diagnostics = collectPluginRuntimeProfileDiagnostics(manifest, this.runtimeProfile)
+    // The standalone CLI runs the browser bundles in a process without a page,
+    // and its package leaves out the plugins that say they need a screen
+    // (`stage-builtin-plugin-assets.mjs`): say why, here, before a load would
+    // report a missing file.
+    if (
+      this.runtimeProfile !== "browser" ||
+      typeof document !== "undefined" ||
+      manifest.runtimeCompatibility?.headless?.availability !== "blocked"
+    )
+      return diagnostics
+    return [
+      ...diagnostics,
+      ...collectPluginRuntimeProfileDiagnostics(manifest, "headless").filter(
+        (diagnostic) => diagnostic.code === "runtime.headless.unsupported"
+      ),
+    ]
   }
 
   /**
@@ -2863,14 +2879,6 @@ export class PluginManager {
    * auto-enable behaviour is untouched.
    */
   private isBlockedByRuntimeProfile(manifest: PluginManifest): boolean {
-    // The standalone CLI runs the browser bundles in a process without a page.
-    // A plugin that says it needs a screen would only fail to start there.
-    if (
-      this.runtimeProfile === "browser" &&
-      typeof document === "undefined" &&
-      manifest.runtimeCompatibility?.headless?.availability === "blocked"
-    )
-      return true
     return this.collectRuntimeProfileDiagnostics(manifest).some(
       (diagnostic) => diagnostic.severity === "error"
     )

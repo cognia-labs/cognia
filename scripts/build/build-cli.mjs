@@ -14,8 +14,8 @@ import fs from "node:fs"
 
 import {
   cliEsbuildOptions,
-  cliRuntimeDependencies,
   loadEsbuild,
+  selfContainedCliEsbuildOptions,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
 import { missingNativeHosts, nativeHostDirectory, nativeHostFiles } from "./native-host-files.mjs"
@@ -27,6 +27,7 @@ import {
   stageBuiltinPluginAssets,
   prepareBuiltinPluginAssets,
 } from "./lib/stage-builtin-plugin-assets.mjs"
+import { assertDirectoryBudget } from "./lib/directory-budget.mjs"
 import { pruneSidecarResidue } from "./lib/prune-sidecar-residue.mjs"
 import { prepareSidecarBuildInputs } from "./lib/sidecar-build-inputs.mjs"
 import {
@@ -55,6 +56,14 @@ if (inputsIndex >= 0 && (!process.argv[inputsIndex + 1] || process.argv[inputsIn
 // builds nothing either: the pinned plugin set must already be in the cache
 // (`pnpm plugin:artifacts:fetch`), or come from COGNIA_PLUGIN_ARTIFACTS.
 const jsOnly = process.argv.includes("--js-only")
+// `--desktop-runtime` (with `--js-only`): the workflow host inside the desktop
+// installer. It has no node_modules, so its packages are compiled in, except
+// what the sidecar around it already carries.
+const desktopRuntime = jsOnly && process.argv.includes("--desktop-runtime")
+const DESKTOP_RUNTIME_EXTERNALS = ["@anthropic-ai/claude-agent-sdk", "node-pty", "web-tree-sitter"]
+// 7,100 files and 165 MB when this was set. A copied dependency tree, or source
+// maps, would pass either limit many times over.
+const DESKTOP_RUNTIME_BUDGET = { files: 9_000, bytes: 200 * 1024 * 1024 }
 prepareSidecarBuildInputs({ root: path.resolve(root), buildNothing: jsOnly })
 const pluginArtifacts = await prepareBuiltinPluginAssets({ root, cachedOnly: jsOnly })
 
@@ -68,14 +77,26 @@ const esbuild = await loadEsbuild()
 
 // The plugin list and the option set are shared with the PTY fixture bundle
 // (scripts/build/esbuild-shared.mjs), so both go through one definition.
+const bundle = { root, entry, outdir, entryNames: "cognia-agent" }
+if (desktopRuntime) {
+  // Chunk names carry a hash, so an earlier build's chunks would ship beside
+  // these, and an earlier layout copied the packages.
+  for (const stale of ["chunks", "node_modules"]) {
+    fs.rmSync(path.join(outdir, stale), { recursive: true, force: true })
+  }
+}
 const result = await esbuild.build({
-  ...cliEsbuildOptions({ root, entry, outdir, entryNames: "cognia-agent" }),
+  ...(desktopRuntime
+    ? selfContainedCliEsbuildOptions({ ...bundle, external: DESKTOP_RUNTIME_EXTERNALS })
+    : cliEsbuildOptions(bundle)),
   metafile: true,
 })
-const manifest = JSON.parse(fs.readFileSync(path.join(root, "cli/package.json"), "utf8"))
-const undeclared = undeclaredCliRuntimeDependencies(result.metafile, manifest)
-if (undeclared.length) {
-  throw new Error(`build-cli: undeclared runtime dependencies: ${undeclared.join(", ")}`)
+if (!desktopRuntime) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "cli/package.json"), "utf8"))
+  const undeclared = undeclaredCliRuntimeDependencies(result.metafile, manifest)
+  if (undeclared.length) {
+    throw new Error(`build-cli: undeclared runtime dependencies: ${undeclared.join(", ")}`)
+  }
 }
 
 // A bundled sidecar host left under `dist/sidecar/` by an older packaging
@@ -87,14 +108,6 @@ pruneSidecarResidue({ outDir: outdir, log: (line) => console.log(line) })
 stageBuiltinHooks({ root, outDir: outdir })
 
 if (jsOnly) {
-  if (process.argv.includes("--desktop-runtime")) {
-    const { copyRuntimeClosure } = await import("./lib/copy-runtime-closure.mjs")
-    copyRuntimeClosure({
-      names: cliRuntimeDependencies(result.metafile),
-      fromDir: path.join(root, "cli"),
-      destNodeModules: path.join(outdir, "node_modules"),
-    })
-  }
   // A `dist/sidecar/pi-extension/` staged by an earlier full build shadows the
   // repo's own `sidecar/pi-extension/` in the runtime walk-up, exactly like the
   // bundled host `pruneSidecarResidue` sweeps — except this one keeps loading.
@@ -107,6 +120,7 @@ if (jsOnly) {
   // (cognia-visualize & co.) work under a js-only dist too.
   const staged = stageBuiltinPluginAssets({ root, outDir: outdir, artifactSha256: pluginArtifacts.artifactSha256 })
   console.log(`build-cli: staged ${staged.pluginIds.length} built-in plugin chunk(s)`)
+  if (desktopRuntime) assertDirectoryBudget(outdir, DESKTOP_RUNTIME_BUDGET)
   // Local Jest consumers fingerprint the actual esbuild closure and staged
   // assets. This optional metadata is outside the shipped output directory.
   if (inputsIndex >= 0) {
@@ -125,7 +139,7 @@ if (jsOnly) {
     ]))
   }
   pluginArtifacts.release?.()
-console.log(`build-cli: wrote ${path.relative(root, outdir)}/cognia-agent.mjs (JavaScript only)`)
+  console.log(`build-cli: wrote ${path.relative(root, outdir)}/cognia-agent.mjs (JavaScript only)`)
   process.exit(0)
 }
 

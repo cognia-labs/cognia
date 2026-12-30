@@ -183,39 +183,6 @@ for (const helper of missingNativeHosts(nativeHosts, (source) => fs.existsSync(s
   process.exit(1)
 }
 
-let archiver
-if (!LAYOUT_ONLY) {
-  try {
-    archiver = (await import("archiver")).default
-  } catch {
-    console.error("build-cli-binary: archiver is not installed. Run: pnpm add -D archiver")
-    process.exit(1)
-  }
-}
-
-// Stream a dist folder into a per-platform archive (zip for Windows, tar.gz for
-// unix). The folder is nested under its own name inside the archive, and the
-// unix launcher is marked 0755 so it extracts executable (the Windows build host
-// has no +x bit to preserve).
-function makeArchive(srcDir, format, outFile, execName) {
-  return new Promise((resolve, reject) => {
-    const output = fs.createWriteStream(outFile)
-    const archive =
-      format === "zip"
-        ? archiver("zip", { zlib: { level: 9 } })
-        : archiver("tar", { gzip: true, gzipOptions: { level: 9 } })
-    output.on("close", () => resolve(archive.pointer()))
-    archive.on("warning", (err) => (err.code === "ENOENT" ? undefined : reject(err)))
-    archive.on("error", reject)
-    archive.pipe(output)
-    archive.directory(srcDir, path.basename(srcDir), (entry) => {
-      if (format !== "zip" && path.basename(entry.name) === execName) entry.mode = 0o755
-      return entry
-    })
-    archive.finalize()
-  })
-}
-
 // Stub Next.js runtime + RSC marker modules — same rationale as build-cli.mjs:
 // the CLI reuses lib/claude/*, whose static graph incidentally reaches a few UI
 // components that import next/*. The CLI never renders React, so those imports
@@ -298,6 +265,8 @@ await esbuild.build({
   // TUI_EXTERNALS); those resolve from the adjacent node_modules at runtime.
   external: TUI_EXTERNALS,
   loader: ASSET_LOADERS,
+  // Without this `workflow-chat` fails: see `selfContainedCliEsbuildOptions`.
+  ignoreAnnotations: true,
   // jsonc-parser's `main` is a UMD build whose internal requires cannot
   // resolve once inlined; bundle its ESM entry instead.
   plugins: [nativeBridgePinsPlugin, stubNextPlugin, jsonDefaultOnlyPlugin, createPreferEsmEntryPlugin({ packages: ["jsonc-parser"] })],
@@ -668,7 +637,9 @@ for (const t of TARGETS) {
     const archiveExt = t.archive === "zip" ? ".zip" : ".tar.gz"
     const archiveFile = path.join(binDir, t.dist + archiveExt)
     safeRm(archiveFile)
-    const bytes = await makeArchive(distDir, t.archive, archiveFile, t.bin)
+    // Loaded here: a `--layout-only` build runs in an image without archiver.
+    const { archiveLayout } = await import("./lib/archive-layout.mjs")
+    const { bytes } = await archiveLayout({ source: distDir, outFile: archiveFile, executables: [t.bin] })
     console.log(
       `build-cli-binary: archived ${path.relative(root, archiveFile)} (${(bytes / 1024 / 1024).toFixed(1)} MB)`
     )

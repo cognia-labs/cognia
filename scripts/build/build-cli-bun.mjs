@@ -28,6 +28,8 @@ import { resolveClaudeRuntime } from "./lib/stage-claude-runtime.mjs"
 import { stageBuiltinPluginAssets, prepareBuiltinPluginAssets } from "./lib/stage-builtin-plugin-assets.mjs"
 import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 import { BUN_SIDECAR_PATCHES, applySidecarPatch, patchFilter } from "./lib/bun-sidecar-patches.mjs"
+import { archiveLayout } from "./lib/archive-layout.mjs"
+import { stubScreenOnlyComponentsPlugin, stubUnavailablePackagesPlugin } from "./esbuild-shared.mjs"
 
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 
@@ -265,7 +267,7 @@ const stageNativeBridgesScript = [
   'const {stageNativeAgentBridges}=await import(pathToFileURL(process.argv[1]).href);',
   'const {signCliBridgeHelper}=await import(pathToFileURL(process.argv[6]).href);',
   'const signHelper=process.argv[4]==="darwin" ? file=>signCliBridgeHelper(file,process.argv[7]) : undefined;',
-  'const {manifest}=stageNativeAgentBridges({root:process.argv[2],sidecarOutDir:process.argv[3],platform:process.argv[4],arch:process.argv[5],signHelper});',
+  'const {manifest}=stageNativeAgentBridges({root:process.argv[2],sidecarOutDir:process.argv[3],platform:process.argv[4],arch:process.argv[5],signHelper,omitUnusable:true});',
   'process.stdout.write(JSON.stringify(manifest));',
 ].join("\n")
 const stagedNativeBridges = { dir: path.join(coreDir, "sidecar/native-agents") }
@@ -303,10 +305,13 @@ const result = await Bun.build({
     embeddedMulticallRolesPlugin,
     createWebcloneBundlePlugin({ root }),
     dynamicRequireCompatPlugin,
+    // Before the path aliases, which would resolve what these replace.
+    stubScreenOnlyComponentsPlugin,
     createTsconfigPathsPlugin(),
     bundleAgentProtocolDependenciesPlugin,
     zodCommonJsPlugin,
     stubRuntimePlugin,
+    stubUnavailablePackagesPlugin,
     assetPlugin,
     jsonDefaultOnlyPlugin,
   ],
@@ -328,7 +333,9 @@ function copyRequired(source, destination, { executable = false } = {}) {
 
 if (target.name !== "win32-x64") fs.chmodSync(coreExecutable, 0o755)
 
+/** 0 for a directory this target does not have (the Codebuff SDK on Windows). */
 function directoryBytes(directory) {
+  if (!fs.existsSync(directory)) return 0
   let bytes = 0
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const file = path.join(directory, entry.name)
@@ -337,37 +344,12 @@ function directoryBytes(directory) {
   return bytes
 }
 
-async function archiveLayout(layoutRoot, variant) {
-  const archiveFile = path.join(binDir, cliArchiveName(target, variant))
-  fs.rmSync(archiveFile, { force: true })
-  if (!buildArgs.archive) return undefined
-
-  const { TarArchive, ZipArchive } = await import("archiver")
-  await new Promise((resolve, reject) => {
-    const output = fs.createWriteStream(archiveFile)
-    const archive =
-      target.archive === "zip"
-        ? new ZipArchive({ zlib: { level: 9 } })
-        : new TarArchive({ gzip: true, gzipOptions: { level: 9 } })
-    output.on("close", resolve)
-    archive.on("warning", (error) => (error.code === "ENOENT" ? undefined : reject(error)))
-    archive.on("error", reject)
-    archive.pipe(output)
-    archive.directory(layoutRoot, cliLayoutName(target, variant), (entry) => {
-      const nativeNames = new Set([
-        target.executable,
-        target.claudeBinary,
-        ...nativeHosts.map((helper) => helper.name),
-      ])
-      if (target.archive !== "zip" && nativeNames.has(path.basename(entry.name))) {
-        entry.mode = 0o755
-      }
-      return entry
-    })
-    void archive.finalize()
-  })
-  return archiveFile
-}
+/** The names in a layout that must unpack executable. */
+const executableNames = [
+  target.executable,
+  target.claudeBinary,
+  ...nativeHosts.map((helper) => helper.name),
+]
 
 const sizeReport = {
   schemaVersion: 1,
@@ -435,7 +417,12 @@ for (const variant of variants) {
   )
   verifyCliArtifactLayout(layoutRoot, target.name, variant)
 
-  const archiveFile = await archiveLayout(layoutRoot, variant)
+  // A failed or skipped archive leaves none behind from an earlier build.
+  const archivePath = path.join(binDir, cliArchiveName(target, variant))
+  fs.rmSync(archivePath, { force: true })
+  const archiveFile = buildArgs.archive
+    ? (await archiveLayout({ source: layoutRoot, outFile: archivePath, executables: executableNames })).file
+    : undefined
   const executableBytes = fs.statSync(executable).size
   const claudeRuntimeBytes = packagedClaude ? fs.statSync(packagedClaude).size : 0
   const unpackedLayoutBytes = directoryBytes(layoutRoot)

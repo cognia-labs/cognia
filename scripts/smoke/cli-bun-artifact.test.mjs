@@ -5,7 +5,12 @@ import path from "node:path"
 import { EventEmitter } from "node:events"
 import test from "node:test"
 
-import { smokeCliArtifact, smokeRunCodeRole } from "./cli-bun-artifact.mjs"
+import {
+  buildCliArtifactManifest,
+  writeCliArtifactManifest,
+} from "../build/cli-artifact-integrity.mjs"
+import { archiveLayout } from "../build/lib/archive-layout.mjs"
+import { smokeCliArtifact, smokeRunCodeRole, unpackCliArchives } from "./cli-bun-artifact.mjs"
 
 test("smokes the public CLI and every embedded standalone role", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-bun-smoke-"))
@@ -168,4 +173,36 @@ test("fails with the role name and subprocess diagnostics", () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("a release archive is unpacked elsewhere and held to its own manifest", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cli-bun-smoke-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const layout = path.join(root, "cli/dist/bin/cognia-agent-linux-x64-slim")
+  fs.mkdirSync(path.join(layout, "grammars"), { recursive: true })
+  fs.writeFileSync(path.join(layout, "cognia-agent"), "host")
+  fs.writeFileSync(path.join(layout, "grammars/rust.wasm"), "grammar")
+  writeCliArtifactManifest(layout, buildCliArtifactManifest(layout, "linux-x64", "slim"))
+  const pack = () =>
+    archiveLayout({ source: layout, outFile: `${layout}.tar.gz`, executables: ["cognia-agent"] })
+  const unpack = () =>
+    unpackCliArchives(root, "linux-x64", ["slim"], fs.mkdtempSync(path.join(root, "unpacked-")))
+
+  assert.throws(
+    unpack,
+    /missing Bun CLI archive: cli\/dist\/bin\/cognia-agent-linux-x64-slim\.tar\.gz/
+  )
+
+  await pack()
+  const unpacked = unpack()
+  assert.equal(
+    fs.readFileSync(path.join(unpacked, "cognia-agent-linux-x64-slim/grammars/rust.wasm"), "utf8"),
+    "grammar"
+  )
+
+  // The archive lost a file that the build directory still has.
+  fs.rmSync(path.join(layout, "grammars/rust.wasm"))
+  await pack()
+  fs.writeFileSync(path.join(layout, "grammars/rust.wasm"), "grammar")
+  assert.throws(unpack, /does not match the artifact file closure/)
 })

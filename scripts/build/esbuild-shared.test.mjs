@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import test from "node:test"
 import path from "node:path"
 import fs from "node:fs"
@@ -6,11 +7,13 @@ import os from "node:os"
 import { pathToFileURL } from "node:url"
 
 import {
+  CLI_SCREEN_ONLY_COMPONENTS,
   CLI_UNAVAILABLE_PACKAGES,
   cliEsbuildOptions,
   cliRuntimeDependencies,
   createCliEsbuildPlugins,
   loadEsbuild,
+  selfContainedCliEsbuildOptions,
   remoteCliDependencies,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
@@ -141,6 +144,13 @@ test("the fixture variant drops the shebang and keeps every plugin", () => {
   assert.ok(options.plugins.some((p) => p.name === "bundle-sheetjs"))
 })
 
+test("every terminal package the app installs is one the CLI stubs", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+  const installed = Object.keys(manifest.dependencies).filter((name) => name.startsWith("@xterm/"))
+  assert.ok(installed.length > 0)
+  assert.deepEqual(installed.filter((name) => !Object.hasOwn(CLI_UNAVAILABLE_PACKAGES, name)), [])
+})
+
 test("a package the CLI stubs is never one it declares", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "cli/package.json"), "utf8"))
   const declared = { ...manifest.dependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }
@@ -162,7 +172,13 @@ test("unavailable packages leave no external import and fail only when loaded", 
         'export const loadRenderer = () => import("pixi.js")',
         'export const loadEngine = () => import("untitled-pixi-live2d-engine/cubism")',
         'export const loadUpdater = () => import("@tauri-apps/plugin-updater")',
+        'export const loadTerminal = () => import("@xterm/addon-webgl")',
+        'export const loadScene = () => import("./scene.mjs")',
       ].join("\n")
+    )
+    fs.writeFileSync(
+      path.join(dir, "scene.mjs"),
+      'import { Canvas } from "@react-three/fiber"\nexport const scene = () => Canvas'
     )
     const result = await esbuild.build({
       ...cliEsbuildOptions({ root, entry, outdir: path.join(dir, "out"), entryNames: "entry", banner: false }),
@@ -180,9 +196,48 @@ test("unavailable packages leave no external import and fail only when loaded", 
     await assert.rejects(mod.loadRenderer(), /pixi\.js is not available in the CLI \(the pet's Live2D renderer/)
     await assert.rejects(mod.loadEngine(), /untitled-pixi-live2d-engine\/cubism is not available in the CLI/)
     await assert.rejects(mod.loadUpdater(), /@tauri-apps\/plugin-updater is not available in the CLI \(the desktop updater/)
+    await assert.rejects(mod.loadTerminal(), /@xterm\/addon-webgl is not available in the CLI \(the terminal panel/)
+    await assert.rejects(mod.loadScene(), /@react-three\/fiber is not available in the CLI \(a 3D scene/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("the compiled Bun CLI uses the same list", () => {
+  // Bun's plugins do not come from createCliEsbuildPlugins, so the executable
+  // once carried every package the published CLI leaves out.
+  const source = fs.readFileSync(path.join(root, "scripts/build/build-cli-bun.mjs"), "utf8")
+  const plugins = source.match(/\n  plugins: \[([^\]]*)\]/)[1]
+  assert.match(plugins, /\bstubUnavailablePackagesPlugin\b/)
+  assert.match(plugins, /\bstubScreenOnlyComponentsPlugin,[^\]]*createTsconfigPathsPlugin/)
+})
+
+test("UI that host code only draws is left out, and says so if it is ever loaded", async () => {
+  for (const component of CLI_SCREEN_ONLY_COMPONENTS)
+    assert.ok(fs.existsSync(path.join(root, "components", `${component}.tsx`)), component)
+
+  const esbuild = await loadEsbuild()
+  const build = (contents) =>
+    esbuild.build({
+      stdin: { contents, resolveDir: root, loader: "ts" },
+      bundle: true, write: false, metafile: true, platform: "node", format: "esm",
+      tsconfig: path.join(root, "tsconfig.json"),
+      packages: "external", plugins: createCliEsbuildPlugins(root), logLevel: "silent",
+    })
+  const drawn = await build(
+    'export const draw = () => import("@/components/plugins/plugin-context-panel-webview")'
+  )
+  assert.deepEqual(Object.keys(drawn.metafile.inputs).sort(), [
+    "<stdin>",
+    "cli-screen-only:@/components/plugins/plugin-context-panel-webview",
+  ])
+  const code = drawn.outputFiles[0].text
+  const { draw } = await import(`data:text/javascript,${encodeURIComponent(code)}`)
+  await assert.rejects(draw(), /plugin-context-panel-webview is not available in the CLI/)
+
+  // The CLI runs what it imports statically, wherever that lives.
+  const used = await build('export { default } from "@/components/file-viewer/html-viewer"')
+  assert.ok(Object.keys(used.metafile.inputs).includes("components/file-viewer/html-viewer.tsx"))
 })
 
 test("the shipped CLI installs from the registry alone", async () => {
@@ -204,4 +259,54 @@ test("the shipped CLI installs from the registry alone", async () => {
     packages: "external", plugins: createCliEsbuildPlugins(root), logLevel: "silent",
   })
   assert.deepEqual(cliRuntimeDependencies(result.metafile), [])
+})
+
+test("the self-contained bundle runs where no package is installed, each one initialised", async (t) => {
+  const esbuild = await loadEsbuild()
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-self-contained-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+    fs.writeFileSync(path.join(dir, file), text)
+  }
+  // `core` gets an initialiser because `store.mjs` is require()d, and `barrel`
+  // is dropped as free of side effects: next-intl over use-intl, in small.
+  const pkg = (name) => JSON.stringify({ name, version: "1.0.0", type: "module", main: "index.js", sideEffects: false })
+  write("app/node_modules/core/package.json", pkg("core"))
+  write("app/node_modules/core/index.js", 'const table = { greeting: "hello" }\nexport const greet = () => table.greeting')
+  write("app/node_modules/barrel/package.json", pkg("barrel"))
+  write("app/node_modules/barrel/index.js", 'export * from "core"')
+  write("app/node_modules/native-addon/package.json", pkg("native-addon"))
+  write("app/node_modules/native-addon/index.js", "export default 1")
+  write("app/store.mjs", 'import { greet } from "core"\nexport const read = () => greet()')
+  write("app/lazy.cjs", 'exports.load = () => require("./store.mjs")')
+  write("app/chat.mjs", 'import { greet } from "barrel"\nexport const chat = () => greet()')
+  write(
+    "app/entry.mjs",
+    [
+      'export { load } from "./lazy.cjs"',
+      'export const addon = () => import("native-addon")',
+      'console.log((await import("./chat.mjs")).chat())',
+    ].join("\n")
+  )
+
+  const result = await esbuild.build({
+    ...selfContainedCliEsbuildOptions({
+      root,
+      entry: path.join(dir, "app/entry.mjs"),
+      outdir: path.join(dir, "installed"),
+      entryNames: "entry",
+      external: ["native-addon"],
+    }),
+    metafile: true,
+    logLevel: "silent",
+  })
+
+  const outside = Object.values(result.metafile.outputs).flatMap((output) =>
+    output.imports.filter((entry) => entry.external).map((entry) => entry.path)
+  )
+  assert.deepEqual(outside.filter((name) => !name.startsWith("node:")), ["native-addon"])
+  const run = spawnSync(process.execPath, [path.join(dir, "installed/entry.mjs")], { encoding: "utf8" })
+  assert.equal(run.stderr, "")
+  assert.equal(run.stdout, "hello\n")
 })

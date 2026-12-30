@@ -21,10 +21,29 @@ export const BUILTIN_PLUGIN_ASSET_DIR = path.join("_cognia", "builtin-plugins")
 
 const CATALOG_RELATIVE = path.join("lib", "plugin", "core", "browser-builtin-assets.generated.json")
 const RECEIPT_RELATIVE = path.join(".cache", "plugin-artifact-access", "receipt.json")
+/** Files several built-ins load, such as the PDF worker. Not a plugin id. */
+const SHARED_DIR = "_shared"
+
+/**
+ * Whether a layout without a page leaves this built-in's files out: its manifest
+ * says it needs a screen, so the plugin manager refuses it on such a host
+ * (`collectRuntimeProfileDiagnostics`) and never asks for its chunk.
+ */
+function needsScreen(entry) {
+  return entry?.manifest?.runtimeCompatibility?.headless?.availability === "blocked"
+}
+
+function filesUnder(directory, fsImpl) {
+  return fsImpl
+    .readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((item) => item.isFile())
+    .map((item) => path.join(item.parentPath, item.name))
+}
 
 /**
  * Copy `public/_cognia/builtin-plugins/` into `<outDir>/_cognia/builtin-plugins/`
- * and verify every catalog entry against the digest the app bundle pins.
+ * and verify every catalog entry against the digest the app bundle pins. The
+ * built-ins that need a screen stay behind: no host of this layout has one.
  *
  * It only copies: `prepareBuiltinPluginAssets` selected, verified and staged
  * the set before the compiler imported its catalog, and `artifactSha256` is
@@ -37,8 +56,8 @@ const RECEIPT_RELATIVE = path.join(".cache", "plugin-artifact-access", "receipt.
  * built-ins refuse with an integrity mismatch for the life of the release.
  * Throws on a missing tree, a missing chunk, or a mismatch.
  *
- * Returns the staged directory and the ids staged, so the caller can log what
- * shipped.
+ * Returns the staged directory, the ids staged and the ids left out, so the
+ * caller can log what shipped.
  */
 export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, artifactSha256 } = {}) {
   if (!root) throw new Error("stageBuiltinPluginAssets: `root` is required")
@@ -76,10 +95,18 @@ export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, artifactSh
   const stagedDir = path.join(outDir, BUILTIN_PLUGIN_ASSET_DIR)
   fsImpl.rmSync(stagedDir, { recursive: true, force: true })
   fsImpl.mkdirSync(path.dirname(stagedDir), { recursive: true })
-  fsImpl.cpSync(sourceDir, stagedDir, { recursive: true, dereference: true })
+  const omittedPluginIds = Object.keys(entries).filter((pluginId) => needsScreen(entries[pluginId]))
+  const omittedDirs = new Set(omittedPluginIds.map((pluginId) => path.join(sourceDir, pluginId)))
+  fsImpl.cpSync(sourceDir, stagedDir, {
+    recursive: true,
+    dereference: true,
+    filter: (source) => !omittedDirs.has(source),
+  })
+  dropUnusedSharedFiles(stagedDir, fsImpl)
 
   const pluginIds = []
   for (const [pluginId, entry] of Object.entries(entries)) {
+    if (needsScreen(entry)) continue
     const asset = entry?.asset
     // A built-in registered without an asset is bundled statically; nothing to
     // stage for it, and its absence here is not an error.
@@ -99,7 +126,22 @@ export function stageBuiltinPluginAssets({ root, outDir, fsImpl = fs, artifactSh
     pluginIds.push(pluginId)
   }
 
-  return { dir: stagedDir, pluginIds }
+  return { dir: stagedDir, pluginIds, omittedPluginIds }
+}
+
+/** Remove a shared file that no staged plugin names: only one left out used it. */
+function dropUnusedSharedFiles(stagedDir, fsImpl) {
+  const sharedDir = path.join(stagedDir, SHARED_DIR)
+  if (!fsImpl.existsSync(sharedDir)) return
+  const unused = new Set(filesUnder(sharedDir, fsImpl))
+  for (const file of filesUnder(stagedDir, fsImpl)) {
+    if (unused.size === 0) return
+    if (file.startsWith(sharedDir + path.sep)) continue
+    const bytes = fsImpl.readFileSync(file)
+    for (const shared of unused) if (bytes.includes(path.basename(shared))) unused.delete(shared)
+  }
+  for (const file of unused) fsImpl.rmSync(file)
+  if (fsImpl.readdirSync(sharedDir).length === 0) fsImpl.rmSync(sharedDir, { recursive: true })
 }
 
 /**

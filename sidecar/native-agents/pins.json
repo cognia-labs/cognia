@@ -9,15 +9,15 @@
     "packages/agent-acp/src/hermes-acp-bridge.ts": "cde875d5d73aad7e14c156b4b2fca4fde677ba0643bbe3fcfa0d5f1cabb261e3",
     "packages/agent-acp/src/hermes-gateway-probe.ts": "d56a2730d7d373324fc76efea40b3e8bb331bf302b6ef2208373aa717fc832ad",
     "packages/agent-codebuff/package.json": "ac20a33a7e087d76597361a735eee3be9f5dba78b36b0f79b0065af3bc9d720e",
-    "packages/agent-codebuff/src/bridge-protocol.ts": "1c5b7062cc3142834feaee44f5864971941c271bb3e955acf88c578a029d2a15",
-    "packages/agent-codebuff/src/bridge-runtime.ts": "e2c694d20d8cc9eb87c6c1ea2f409b392438fcc2c49a95032f7d03ac386934c3",
-    "packages/agent-codebuff/src/native-process.ts": "61bf4c9a50788b95de5e3f1dbc176a06590e9ca4014526aad5f2f5fc1194e486",
-    "packages/agent-codebuff/src/node-bridge.ts": "213ccd40d7d1e6f4cf739d06435565419dd4b91e63c21ee466b56848b60fa927",
-    "packages/agent-crush/src/node-bridge.ts": "be472e96954c6ae19daad4fb8abec91e58dc8a059ae7ef321ad5a8808cc7eff5",
-    "packages/agent-crush/src/socket-bridge.ts": "d726b0127f294d50a1fadeefd118f5aba53e54576dd1dc20243b325aec768892",
+    "packages/agent-codebuff/src/bridge-protocol.ts": "4794863158f1918dc859bc05eb78ac0738ff0bbb7ccd4ea8504ab080fb6f3252",
+    "packages/agent-codebuff/src/bridge-runtime.ts": "e4cb6d559424903ae9103fabc9375f063cbffd42da5b2dcda173dbfa06e9b276",
+    "packages/agent-codebuff/src/native-process.ts": "7f8cd9f3de16c33a4b82413e50a2db44c51809bf5a5069a5cec04c0789bad442",
+    "packages/agent-codebuff/src/node-bridge.ts": "a764107c297fa9fc1d276c807a03b0ebc6525ce4c7fe9202d54787a5d7dc2676",
+    "packages/agent-crush/src/node-bridge.ts": "504a062d31ca66df3bb36c44e3da4e928e759a8afffe0adc56158d8db4389996",
+    "packages/agent-crush/src/socket-bridge.ts": "5425cf1e992ffac7504df146675b76396189f3eaf0189bdb725872c707f5e0f9",
     "packages/agent-runtime-kit/src/agent-path.ts": "178c56111008d25b7983451186632d1a22bb9704117984d40c06f73a877b5450",
     "scripts/build/lib/copy-runtime-closure.mjs": "2d5f88c45671a4b61baa462f251825b662621ee6fc0b60fdcf2702d7790ec5af",
-    "scripts/build/lib/stage-native-agent-bridges.mjs": "6136cc9fbf2f0c50c61325d564bd643c3c843194a19cc546c21e02d3a28f44b1"
+    "scripts/build/lib/stage-native-agent-bridges.mjs": "b8db0850e154835d92f5d1269608a8b451d36df417a3f695e7b57bd0c3c85820"
   },
   "bridges": {
     "codebuff": {
@@ -32,7 +32,7 @@
       "args": [
         "--cognia-crush-bridge"
       ],
-      "sha256": "5326070eeeb09d20d17aa3c9a6fe80de69a01abe4b2710283d28af2b689ac9c2"
+      "sha256": "930c238eb29530ca4de6023cac6a39ce2cd17b95ff5724f985b420802258157d"
     },
     "hermes-probe": {
       "file": "hermes-probe.cjs",
@@ -50,7 +50,7 @@
     }
   },
   "dependencyFiles": {
-    "node_modules/@codebuff/sdk/dist/index.mjs": "fac88a69c4a25538da45b19d244c98f3922cabb31221b7ebda18eda6cbe23ee1",
+    "node_modules/@codebuff/sdk/dist/index.mjs": "30bd1cf7747a4227f3375063e99c5154f9174b1497171a9d8842db7c594a7983",
     "node_modules/@codebuff/sdk/dist/wasm/tree-sitter-c-sharp.wasm": "674da4f2042881ba36b2c38103fe23aef671c8245b8957194a449c28d0e43357",
     "node_modules/@codebuff/sdk/dist/wasm/tree-sitter-cpp.wasm": "174eb0deb75b2ec7881bcacda9f995648d8e683956e5c2267e69ab6dc503fcbf",
     "node_modules/@codebuff/sdk/dist/wasm/tree-sitter-go.wasm": "1fb76e3842967699cfbb7384769709364bbbbf6319d6d2471255dd80d2dd7eea",

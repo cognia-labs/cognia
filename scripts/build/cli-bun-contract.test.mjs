@@ -141,7 +141,8 @@ test("tagged macOS host publishing fails closed before Developer ID signing", ()
     assert.match(workflow, new RegExp(`${secret}: \\\${\\{ secrets\\.${secret} \\}\\}`))
   }
   assert.match(workflow, /cli:build:binary -- --target \$\{\{ matrix\.target \}\} --variant all --archive/)
-  assert.match(workflow, /cli:smoke:bun -- \$\{\{ matrix\.target \}\} --variant=all/)
+  // `--archive`: what runs is the unpacked upload, not the directory it came from.
+  assert.match(workflow, /cli:smoke:bun -- \$\{\{ matrix\.target \}\} --variant=all --archive\n/)
   assert.match(workflow, /gh release upload.*-slim/s)
   assert.match(workflow, /notarytool submit.*cognia-agent-full\.zip.*--wait/s)
   assert.match(workflow, /notarytool submit.*cognia-agent-slim\.zip.*--wait/s)

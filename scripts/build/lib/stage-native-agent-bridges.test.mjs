@@ -49,6 +49,15 @@ function fixture(t) {
   return { root, sidecarOutDir, sdk, declaration }
 }
 
+test("the checked-in pins describe this tree's bridges", (t) => {
+  const root = path.resolve(import.meta.dirname, "../../..")
+  const sidecarOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "native-agent-pins-test-"))
+  t.after(() => fs.rmSync(sidecarOutDir, { recursive: true, force: true }))
+  // Every build stops on a mismatch, so an edited bridge source needs its reviewed
+  // `node scripts/build/build-native-agent-bridges.mjs --pin` in the same change.
+  assert.doesNotThrow(() => stageNativeAgentBridges({ root, sidecarOutDir }))
+})
+
 test("the CLI syntax target preserves the pinned native bridge class-field semantics", (t) => {
   const args = fixture(t)
   const configFile = path.join(args.root, "cli/tsconfig.json")
@@ -111,6 +120,21 @@ test("signs verified release helpers before embedding their final digest, leavin
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(signed.dir, file))), signed.manifest)
   fs.writeFileSync(path.join(args.sdk, "dist/vendor/ripgrep/arm64-darwin/rg"), "changed")
   assert.throws(() => stageNativeAgentBridges({ ...args, signHelper: () => assert.fail("signed unverified bytes") }), /dependency inventory/)
+})
+test("leaves the SDK out of a host whose platform cannot run Codebuff", (t) => {
+  const args = fixture(t)
+  stageNativeAgentBridges({ ...args, pin: true, platform: "darwin", arch: "arm64" })
+  const pins = () => fs.readFileSync(path.join(args.root, "sidecar/native-agents/pins.json"), "utf8")
+  const portable = pins()
+  const windows = stageNativeAgentBridges({ ...args, platform: "win32", arch: "x64", omitUnusable: true })
+  assert.deepEqual(windows.manifest.dependencyFiles, {})
+  assert.deepEqual(windows.files, Object.values(windows.manifest.bridges).map(({ file }) => file).sort())
+  assert.equal(fs.existsSync(path.join(windows.dir, "node_modules")), false)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(windows.dir, "pins.json"), "utf8")), windows.manifest)
+  assert.equal(pins(), portable)
+  // Any other host embeds the checked-in pins and must match them.
+  assert.ok(Object.keys(stageNativeAgentBridges({ ...args, platform: "win32", arch: "x64" }).manifest.dependencyFiles).length)
+  assert.ok(Object.keys(stageNativeAgentBridges({ ...args, platform: "darwin", arch: "arm64", omitUnusable: true }).manifest.dependencyFiles).length)
 })
 test("does not let another bridge reach SDK files outside its verification scope", (t) => {
   const args = fixture(t)
