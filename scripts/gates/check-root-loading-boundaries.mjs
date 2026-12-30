@@ -154,4 +154,4 @@ export function main() {
   return 1
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) process.exit(main())
+if (import.meta.main) process.exit(main())

@@ -55,13 +55,42 @@ export function checkRuntimeVersions({
   return errors
 }
 
-const isEntry = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop())
-if (isEntry) {
-  const errors = checkRuntimeVersions()
+const release = (version) => version.split(".").slice(0, 2).join(".")
+
+/**
+ * `tauri build` refuses to start when a package's Rust and JavaScript halves are
+ * on different minor releases, and a dependency refresh moves only one of them.
+ * `tauri dev` does not look, so without this the first to notice is a release.
+ */
+export function checkTauriPackageVersions({ read = (p) => readFileSync(p, "utf8") } = {}) {
+  const crates = new Map(
+    parse(read("Cargo.lock")).package.map(({ name, version }) => [name, version])
+  )
+  const errors = []
+  for (const name of Object.keys(JSON.parse(read("package.json")).dependencies)) {
+    if (!name.startsWith("@tauri-apps/")) continue
+    const crate =
+      name === "@tauri-apps/api" ? "tauri" : `tauri-${name.slice("@tauri-apps/".length)}`
+    const rust = crates.get(crate)
+    const js = JSON.parse(read(`node_modules/${name}/package.json`)).version
+    if (!rust) errors.push(`${name} ${js} is installed without its crate ${crate}`)
+    else if (release(rust) !== release(js)) {
+      errors.push(
+        `${crate} is ${rust} in Cargo.lock but ${name} is ${js}; move both to one minor release`
+      )
+    }
+  }
+  return errors
+}
+
+if (import.meta.main) {
+  const errors = [...checkRuntimeVersions(), ...checkTauriPackageVersions()]
   if (errors.length > 0) {
-    console.error("[check-runtime-versions] staleness inputs drifted:")
+    console.error("[check-runtime-versions] versions that must agree do not:")
     for (const error of errors) console.error(`  ${error}`)
     process.exit(1)
   }
-  console.log("[check-runtime-versions] OK — pinned runtime versions match the sources")
+  console.log(
+    "[check-runtime-versions] OK — pinned runtime versions match the sources, and Tauri packages their crates"
+  )
 }

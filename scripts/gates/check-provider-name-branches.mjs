@@ -94,8 +94,7 @@ export function findViolations({ cwd = process.cwd() } = {}) {
   })
 }
 
-const isEntry = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop())
-if (isEntry) {
+if (import.meta.main) {
   const violations = findViolations()
   if (violations.length > 0) {
     console.error("[check-provider-name-branches] vendor-name references in execution paths:")

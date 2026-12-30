@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { checkRuntimeVersions } from "./check-runtime-versions.mjs"
+import { checkRuntimeVersions, checkTauriPackageVersions } from "./check-runtime-versions.mjs"
 
 const pinned = {
   agentSdkVersion: "1.2.3",
@@ -31,6 +31,7 @@ function check({ declared = "1.2.3", installed = "1.2.3", claudeCode = "4.5.6", 
 
 test("the repository's own versions agree", () => {
   assert.deepEqual(checkRuntimeVersions(), [])
+  assert.deepEqual(checkTauriPackageVersions(), [])
 })
 
 test("versions that agree pass, however the files are written", () => {
@@ -50,4 +51,39 @@ test("each version that differs is named", () => {
     assert.equal(errors.length, 1, errors.join("\n"))
     assert.match(errors[0], expected)
   }
+})
+
+function checkTauri(crates, packages) {
+  const files = {
+    "Cargo.lock": Object.entries(crates)
+      .map(([name, version]) => `[[package]]\nname = "${name}"\nversion = "${version}"\n`)
+      .join("\n"),
+    "package.json": JSON.stringify({ dependencies: { react: "19", ...packages } }),
+  }
+  for (const [name, version] of Object.entries(packages)) {
+    files[`node_modules/${name}/package.json`] = JSON.stringify({ version })
+  }
+  return checkTauriPackageVersions({ read: (path) => files[path] })
+}
+
+test("a Tauri package may differ from its crate by a patch, never by a minor release", () => {
+  assert.deepEqual(
+    checkTauri(
+      { tauri: "2.12.2", "tauri-plugin-dialog": "2.8.3" },
+      { "@tauri-apps/api": "2.12.4", "@tauri-apps/plugin-dialog": "2.8.4" }
+    ),
+    []
+  )
+  assert.deepEqual(
+    checkTauri(
+      { "tauri-plugin-notification": "2.7.0" },
+      { "@tauri-apps/plugin-notification": "2.8.0" }
+    ),
+    [
+      "tauri-plugin-notification is 2.7.0 in Cargo.lock but @tauri-apps/plugin-notification is 2.8.0; move both to one minor release",
+    ]
+  )
+  assert.deepEqual(checkTauri({ tauri: "2.12.2" }, { "@tauri-apps/plugin-os": "2.4.0" }), [
+    "@tauri-apps/plugin-os 2.4.0 is installed without its crate tauri-plugin-os",
+  ])
 })

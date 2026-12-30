@@ -18,8 +18,16 @@ const DOCS_ROOT = path.join(REPO_ROOT, "docs", "content", "docs")
 const OUT_FILE = path.join(REPO_ROOT, "lib", "support-agent", "support-docs.generated.json")
 const MAX_DOCUMENT_CHARS = 2_400
 
+/**
+ * Listed files as content paths: always with `/`, since they become URLs and
+ * corpus paths, then sorted, because Windows' `\\` would order them differently.
+ */
+export function contentPaths(files) {
+  return files.map((file) => file.replaceAll("\\", "/")).sort()
+}
+
 function markdownFiles(root) {
-  return globSync("**/*.{md,mdx}", { cwd: root, nodir: true }).sort()
+  return contentPaths(globSync("**/*.{md,mdx}", { cwd: root, nodir: true }))
 }
 
 function cleanMarkdown(markdown) {
@@ -44,7 +52,7 @@ export function extractDocument(relativePath, source) {
   const description = typeof data?.description === "string" ? cleanMarkdown(data.description) : ""
   const body = cleanMarkdown(content)
   const text = [description, body].filter(Boolean).join(" ").slice(0, MAX_DOCUMENT_CHARS).trim()
-  return { path: relativePath.split(path.sep).join(path.posix.sep), title, text }
+  return { path: relativePath, title, text }
 }
 
 export function buildCorpus(root = DOCS_ROOT) {

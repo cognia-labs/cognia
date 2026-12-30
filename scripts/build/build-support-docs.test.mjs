@@ -14,6 +14,7 @@ import path from "node:path"
 
 import {
   buildCorpus,
+  contentPaths,
   writeCorpusIfChanged,
   extractDocument,
   parseArgs,
@@ -35,6 +36,12 @@ test("extractDocument strips executable MDX and code while retaining user-facing
   assert.match(document.text, /Configure the app/)
   assert.match(document.text, /Settings/)
   assert.doesNotMatch(document.text, /secret command|import X|Card title/)
+})
+
+test("a Windows file list gives the paths and order every other system gives", () => {
+  const expected = ["en/a/b.mdx", "en/a0.mdx", "zh/a/b.mdx"]
+  assert.deepEqual(contentPaths(["en\\a0.mdx", "zh\\a\\b.mdx", "en\\a\\b.mdx"]), expected)
+  assert.deepEqual(contentPaths(["en/a0.mdx", "zh/a/b.mdx", "en/a/b.mdx"]), expected)
 })
 
 test("buildCorpus walks both locales deterministically", () => {

@@ -160,6 +160,6 @@ async function main() {
   console.log(`  ${providers} providers, ${models} models, ${kb} KB`)
 }
 
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main) {
   await main()
 }

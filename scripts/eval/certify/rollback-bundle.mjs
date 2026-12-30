@@ -40,8 +40,7 @@ export function rollbackBundle({ rootDir, read = readFileSync, write = writeFile
   return { next, mismatches }
 }
 
-const isEntry = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop())
-if (isEntry) {
+if (import.meta.main) {
   const { PINNED_RUNTIME_VERSIONS } =
     await import("../../../packages/agent-config-types/src/runtime-versions.ts")
   const rootDir =

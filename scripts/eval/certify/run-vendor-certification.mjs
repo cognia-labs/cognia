@@ -47,8 +47,7 @@ export function validateCertifyArgs(argv, env = process.env) {
   return { values, errors }
 }
 
-const isEntry = process.argv[1] && import.meta.url.endsWith(process.argv[1].split("/").pop())
-if (isEntry) {
+if (import.meta.main) {
   const { values, errors } = validateCertifyArgs(process.argv.slice(2))
   if (errors.length > 0) {
     console.error("[certify] refused:")
