@@ -35,9 +35,9 @@ jest.mock("@/lib/execution/agent-team-bridge", () => ({
   agentTeamExecutionRunId: (id: string) => `execution:team:${id}`,
   settleAgentTeamExecutionRun: (...args: unknown[]) => settleAgentTeamExecutionRun(...args),
 }))
-const emitSchedulerEvent = jest.fn(async (..._args: unknown[]) => undefined)
-jest.mock("@/lib/scheduler/event-integration", () => ({
-  emitSchedulerEvent: (...args: unknown[]) => emitSchedulerEvent(...args),
+const announceSquadRunEnd = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("./squad-run-end", () => ({
+  announceSquadRunEnd: (...args: unknown[]) => announceSquadRunEnd(...args),
 }))
 const prepareAndPublishGithubStack = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("../delivery/github-delivery-adapter", () => {
@@ -211,7 +211,7 @@ describe("runSquadLifecycle", () => {
       )
       expect(settleAgentTeamExecutionRun).not.toHaveBeenCalled()
       expect(useAgentTeamStore.getState().teams.t1.status).toBe("paused")
-      expect(emitSchedulerEvent).not.toHaveBeenCalled()
+      expect(announceSquadRunEnd).not.toHaveBeenCalled()
     }
   )
   it.each([false, true])(
@@ -666,7 +666,7 @@ describe("runSquadLifecycle", () => {
     })
   })
 
-  it("mirrors the durable status, settles the execution row and emits the scheduler event", async () => {
+  it("mirrors the durable status, settles the execution row and tells that the run ended", async () => {
     useAgentTeamStore.getState().upsertTeam(makeTeam())
     const run = jest.fn(async (_teamId: string, lifecycleDeps: RunTeamLifecycleDeps) => {
       await lifecycleDeps.beforeCompletion?.()
@@ -684,55 +684,33 @@ describe("runSquadLifecycle", () => {
       expect.objectContaining({ id: "run-1" }),
       "completed"
     )
-    expect(emitSchedulerEvent).toHaveBeenCalledWith(
-      "agent-team:completed",
-      { teamId: "t1", status: "completed" },
-      "agent-team"
-    )
+    expect(announceSquadRunEnd.mock.calls).toEqual([["run-1", "completed"]])
   })
 
-  describe("the scheduler event of a finished run (O19)", () => {
-    const end = async (
-      status: "completed" | "failed" | "cancelled",
-      constraints: Record<string, unknown>
-    ) => {
+  // O19: `./squad-run-end` decides what the end means; every run reaches it once.
+  it.each(["completed", "failed", "cancelled"] as const)(
+    "tells once that a run ended as %s, whoever started it",
+    async (status) => {
       useAgentTeamStore.getState().upsertTeam(makeTeam())
       getAgentTeamRun.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
       getAgentTeamRun.mockResolvedValue({
         id: "run-1",
         teamId: "t1",
         status,
-        executionConstraints: { version: 1, teamConfig: {}, ...constraints },
+        executionConstraints: {
+          version: 1,
+          teamConfig: {},
+          triggeredFrom: { source: "schedule" },
+        },
       })
       await runSquadLifecycle(
         { teamId: "t1", runId: "run-1" },
         { run: jest.fn(async () => ({ runId: "run-1", status })) }
       )
       await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(announceSquadRunEnd.mock.calls).toEqual([["run-1", status]])
     }
-
-    it("is emitted once for a run that succeeded", async () => {
-      await end("completed", { triggeredFrom: { source: "ui" } })
-      expect(emitSchedulerEvent.mock.calls).toEqual([
-        ["agent-team:completed", { teamId: "t1", status: "completed" }, "agent-team"],
-      ])
-    })
-
-    it.each(["failed", "cancelled"] as const)("is not emitted for a %s run", async (status) => {
-      await end(status, { triggeredFrom: { source: "ui" } })
-      expect(emitSchedulerEvent).not.toHaveBeenCalled()
-    })
-
-    it("is left to the scheduler for a run its own Agent Team task waits for", async () => {
-      await end("completed", { triggeredFrom: { source: "schedule" } })
-      expect(emitSchedulerEvent).not.toHaveBeenCalled()
-    })
-
-    it("is emitted for a run an issue wakeup started, which no such task waits for", async () => {
-      await end("completed", { triggeredFrom: { source: "schedule" }, taskScope: ["task-1"] })
-      expect(emitSchedulerEvent).toHaveBeenCalledTimes(1)
-    })
-  })
+  )
 
   describe("the replay gate of a leg that leaves tasks alone (O15)", () => {
     const parked = (taskId: string, patch: Partial<AgentTeamChildRun>) => ({
@@ -830,7 +808,7 @@ describe("runSquadLifecycle", () => {
       await runSquadLifecycle({ teamId: "t1", runId: "run-1" }, { run })
       expect(useAgentTeamStore.getState().teams.t1?.status).toBe("paused")
       expect(settleAgentTeamExecutionRun).not.toHaveBeenCalled()
-      if (durableStatus === "needs_input") expect(emitSchedulerEvent).not.toHaveBeenCalled()
+      if (durableStatus === "needs_input") expect(announceSquadRunEnd).not.toHaveBeenCalled()
     }
   )
 
@@ -928,7 +906,7 @@ describe("runSquadLifecycle", () => {
     const patch = updateAgentTeamRun.mock.calls[0]?.[1] as { recoveryReason: string }
     expect(patch.recoveryReason).not.toContain("alice")
     expect(useAgentTeamStore.getState().teams.t1?.status).toBe("paused")
-    expect(emitSchedulerEvent).not.toHaveBeenCalled()
+    expect(announceSquadRunEnd).not.toHaveBeenCalled()
     warn.mockRestore()
   })
 
@@ -1023,7 +1001,7 @@ describe("runSquadLifecycle", () => {
         expect.objectContaining({ status: "needs_input", recoveryReason: code })
       )
       expect(useAgentTeamStore.getState().teams.t1?.status).toBe("paused")
-      expect(emitSchedulerEvent).not.toHaveBeenCalled()
+      expect(announceSquadRunEnd).not.toHaveBeenCalled()
       // A policy hold is not a delivery failure.
       expect(warn).not.toHaveBeenCalledWith(
         "[agent-team] GitHub delivery failed",

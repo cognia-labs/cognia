@@ -184,6 +184,10 @@ async function stepDurableRun(
         operations.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
         "stop_unconfirmed"
       )
+    // A run that was parked has no lifecycle left to tell of its end.
+    void import("../squad/squad-run-end").then(({ announceSquadRunEnd }) =>
+      announceSquadRunEnd(runId)
+    )
     return
   }
   const children = (await listAgentTeamChildRuns(runId)).filter((child) => !isChildSettled(child))

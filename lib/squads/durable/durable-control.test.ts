@@ -18,6 +18,11 @@ jest.mock("@cognia/redact", () => {
   }
 })
 
+const mockAnnounceSquadRunEnd = jest.fn(async (_runId: string) => undefined)
+jest.mock("../squad/squad-run-end", () => ({
+  announceSquadRunEnd: (runId: string) => mockAnnounceSquadRunEnd(runId),
+}))
+
 describe("durable AgentTeam run controls", () => {
   const restoreDb = setupDbTestFixture({ seeded: false })
   beforeEach(async () => {
@@ -104,6 +109,8 @@ describe("durable AgentTeam run controls", () => {
     })
     expect(terminateChild).toHaveBeenCalledWith("child-1")
     expect(await getAgentTeamRun("run-1")).toMatchObject({ status: "terminated", completedAt: 20 })
+    // A run stopped while it was parked has no lifecycle left to say so (O19).
+    expect(mockAnnounceSquadRunEnd.mock.calls).toEqual([["run-1"]])
   })
   it("leaves a failing child unconfirmed and never cancels the run first", async () => {
     const terminateChild = jest.fn(async () => {

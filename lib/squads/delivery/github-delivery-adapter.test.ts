@@ -20,9 +20,9 @@ jest.mock("@/lib/github/pr-observe/fetch", () => {
   const actual = jest.requireActual("@/lib/github/pr-observe/fetch")
   return { ...actual, fetchPrObservation: jest.fn(actual.fetchPrObservation) }
 })
-const emitSchedulerEvent = jest.fn(async (..._args: unknown[]) => undefined)
+const emitRunCompleted = jest.fn(async (_event: unknown) => undefined)
 jest.mock("@/lib/scheduler/event-integration", () => ({
-  emitSchedulerEvent: (...args: unknown[]) => emitSchedulerEvent(...args),
+  emitRunCompleted: (event: unknown) => emitRunCompleted(event),
 }))
 
 const node: AgentTeamDeliveryNode = {
@@ -388,7 +388,7 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
   let disable: () => void
 
   beforeEach(() => {
-    emitSchedulerEvent.mockClear()
+    emitRunCompleted.mockClear()
     disable = __enableDbRuntimeForTesting()
   })
   afterEach(async () => {
@@ -602,24 +602,27 @@ describe("outbound authorization of the stack publish (ADR-0239 phase 2)", () =>
     })
     expect((await getDb().agentTeamRuns.get("run-1"))?.recoveryReason).toBeUndefined()
     expect((await receipts()).map((r) => r.decision.authority)).toContain("human")
-    expect(emitSchedulerEvent.mock.calls).toEqual([
-      ["agent-team:completed", { teamId: team.id, status: "completed" }, "agent-team"],
+    expect(emitRunCompleted.mock.calls).toEqual([
+      [expect.objectContaining({ runId: "run-1", outcome: "success" })],
     ])
   })
 
-  it("leaves the finished event of a held run to the scheduled task that started it (O19)", async () => {
+  it("tells the end of a held run under the schedule that started it (O19)", async () => {
+    const cause = { rootExecutionId: "exec-1", ancestors: ["task-squad"] }
     const { team, options } = await setup(STACKED_DELIVERY_DEFAULTS)
     await getDb().agentTeamRuns.update("run-1", {
       executionConstraints: {
         version: 1,
         origin: "scheduler",
-        triggeredFrom: { source: "schedule" },
+        triggeredFrom: { source: "schedule", cause },
         requirePlanApprovalFloor: false,
       },
     })
     await approveAndPublishGithubStack(team, "run-1", options)
     expect(await getDb().agentTeamRuns.get("run-1")).toMatchObject({ status: "completed" })
-    expect(emitSchedulerEvent).not.toHaveBeenCalled()
+    expect(emitRunCompleted.mock.calls).toEqual([
+      [expect.objectContaining({ runId: "run-1", outcome: "success", cause })],
+    ])
   })
 
   it("keeps the run waiting when an approval publishes nothing (R09)", async () => {

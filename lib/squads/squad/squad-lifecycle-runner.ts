@@ -826,35 +826,8 @@ async function settleSquadRun(
     ).catch(() => undefined)
   }
   if (!parked) {
-    void emitTeamCompletedSchedulerEvent(teamId, result.status, durableRun?.executionConstraints)
-  }
-}
-
-/**
- * Whether a scheduled Agent Team task waits for this run and announces its end
- * itself (`executors/team-executor.ts`). An issue wakeup starts its Squad from
- * the schedule too, but its task is no Agent Team task and announces nothing;
- * it is the one that names the tasks its run is for.
- */
-function isScheduledTeamTaskRun(constraints: AgentTeamExecutionConstraints | undefined): boolean {
-  return constraints?.triggeredFrom?.source === "schedule" && !constraints.taskScope
-}
-
-/**
- * Emit an `agent-team:completed` scheduler event when a team run succeeded, so
- * event-triggered scheduled tasks (and forward chains) can react. Lazy import
- * and best-effort.
- */
-export async function emitTeamCompletedSchedulerEvent(
-  teamId: string,
-  status: string,
-  constraints: AgentTeamExecutionConstraints | undefined
-): Promise<void> {
-  if (status !== "completed" || isScheduledTeamTaskRun(constraints)) return
-  try {
-    const { emitSchedulerEvent } = await import("@/lib/scheduler/event-integration")
-    await emitSchedulerEvent("agent-team:completed", { teamId, status }, "agent-team")
-  } catch {
-    // Scheduler unavailable (web-only path). Best-effort.
+    void import("./squad-run-end").then(({ announceSquadRunEnd }) =>
+      announceSquadRunEnd(runId, result.status)
+    )
   }
 }

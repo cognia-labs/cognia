@@ -38,6 +38,7 @@ import type {
 } from "@cognia/plugin-contract/types/execution/run"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
+import type { TaskCause } from "@cognia/plugin-contract/types/scheduler/index"
 import type { SquadPlanApprovalDelegate, StartSquadRunInput } from "./start-squad-run"
 import type { SquadDelivery, SquadStackLayer } from "./delivery-run"
 
@@ -91,8 +92,8 @@ export type SquadStartSurface =
       characterId?: string
       planApprovalDelegate?: SquadPlanApprovalDelegate
     }
-  /** A scheduled task, or an issue's wakeup. */
-  | { kind: "scheduler" }
+  /** A scheduled task, or an issue's wakeup. `cause`: the schedules behind it. */
+  | { kind: "scheduler"; cause?: TaskCause }
   /** An issue started from the tracker by a person. */
   | { kind: "issue" }
   /**
@@ -250,7 +251,10 @@ function surfaceInput(
           : {}),
       }
     case "scheduler":
-      return { origin: "scheduler", triggeredFrom: { source: "schedule" } }
+      return {
+        origin: "scheduler",
+        triggeredFrom: { source: "schedule", ...(surface.cause ? { cause: surface.cause } : {}) },
+      }
     case "issue":
       // A person ran it from the tracker: a named run (`isNamedRunOrigin`).
       return { origin: "interactive", executionOrigin: PERSON, triggeredFrom: { source: "ui" } }

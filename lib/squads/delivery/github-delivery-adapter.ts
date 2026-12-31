@@ -1008,12 +1008,12 @@ async function settleHeldRun(
     }
   )
   if (!settled || outcome === "refused") return
-  const [{ useAgentTeamStore }, { emitTeamCompletedSchedulerEvent }] = await Promise.all([
+  const [{ useAgentTeamStore }, { announceSquadRunEnd }] = await Promise.all([
     import("@/stores/squads/agent-team-store/store"),
-    import("../squad/squad-lifecycle-runner"),
+    import("../squad/squad-run-end"),
   ])
   useAgentTeamStore.getState().setTeamStatus(teamId, outcome)
-  await emitTeamCompletedSchedulerEvent(teamId, outcome, settled.executionConstraints)
+  await announceSquadRunEnd(runId)
 }
 
 export async function prepareAndPublishGithubStack(

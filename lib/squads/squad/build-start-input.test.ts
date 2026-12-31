@@ -193,6 +193,8 @@ describe("buildSquadStartInput", () => {
       origin: "scheduler",
       triggeredFrom: { source: "schedule" },
     })
+    const cause = { rootExecutionId: "exec-1", ancestors: ["task-1"] }
+    expect(build({ kind: "scheduler", cause }).triggeredFrom).toEqual({ source: "schedule", cause })
   })
 
   it("makes a workflow's run its child, headless and reporting back when it came from IM", () => {
