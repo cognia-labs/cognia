@@ -366,6 +366,7 @@ export async function disableGoalVerification(goalId: string): Promise<Goal | nu
     status: "active",
     generationId,
     awaitingAcceptance: false,
+    awaitingInstruction: true,
     verification: goal.verification
       ? { ...goal.verification, status: "disabled", generationId, updatedAt: Date.now() }
       : undefined,

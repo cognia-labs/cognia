@@ -148,7 +148,9 @@ describe("GoalDetailSheet — acceptance banner", () => {
     await getDb().chatGoals.put({ ...awaitingGoal, id: "g-acc" })
     render(<GoalDetailSheet goal={{ ...awaitingGoal, id: "g-acc" }} open onOpenChange={() => {}} />)
     await user.click(screen.getByTestId("goal-acceptance-accept"))
-    await waitFor(() => expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g-acc", true))
+    await waitFor(() =>
+      expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g-acc", true, "gen-1")
+    )
   })
 
   it("request changes submits a rejected resolution for the displayed goal", async () => {
@@ -156,6 +158,8 @@ describe("GoalDetailSheet — acceptance banner", () => {
     await getDb().chatGoals.put({ ...awaitingGoal, id: "g-rej" })
     render(<GoalDetailSheet goal={{ ...awaitingGoal, id: "g-rej" }} open onOpenChange={() => {}} />)
     await user.click(screen.getByTestId("goal-acceptance-request-changes"))
-    await waitFor(() => expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g-rej", false))
+    await waitFor(() =>
+      expect(resolveGoalAcceptanceMock).toHaveBeenCalledWith("g-rej", false, "gen-1")
+    )
   })
 })

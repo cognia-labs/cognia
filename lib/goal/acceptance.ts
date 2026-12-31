@@ -9,7 +9,9 @@
  *   - accept          → `completed` (+ endedAt via updateGoal's terminal
  *                       back-fill, generationId rotation, completion linkage)
  *   - request changes → `active` (generationId rotation so a stale in-flight
- *                       callback can't write into the resumed generation)
+ *                       callback can't write into the resumed generation) and
+ *                       `awaitingInstruction`: the person's next message says
+ *                       what to change and starts the next turn
  *
  * Both paths clear `awaitingAcceptance` and log `acceptance_resolved`.
  */
@@ -22,15 +24,18 @@ import type { Goal } from "@cognia/plugin-contract/types/goal"
 /**
  * Resolve a pending acceptance. No-op (returns the current row) when the
  * goal is missing or not awaiting acceptance — callers must not fabricate a
- * completion for a goal the gate never parked.
+ * completion for a goal the gate never parked. `seenGenerationId` names the
+ * result the person was looking at: a verdict on an earlier one is a no-op too.
  */
 export async function resolveGoalAcceptance(
   goalId: string,
-  accepted: boolean
+  accepted: boolean,
+  seenGenerationId?: string
 ): Promise<Goal | null> {
-  const current = await transitionPausedGoal(goalId, accepted)
+  const current = await transitionPausedGoal(goalId, accepted, seenGenerationId)
   if (!current) return null
   if (current.status !== "paused" || current.awaitingAcceptance !== true) return current
+  if (seenGenerationId !== undefined && seenGenerationId !== current.generationId) return current
 
   await appendGoalEvent({
     goalId,

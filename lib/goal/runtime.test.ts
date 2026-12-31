@@ -3,7 +3,7 @@ import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
-import { listGoalEvents } from "@/lib/db/goals"
+import { listGoalEvents, updateGoal } from "@/lib/db/goals"
 import { whileScheduled } from "@/lib/scheduler/run-cause"
 const onGoalTerminalMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("./completion-linkage", () => ({
@@ -199,6 +199,92 @@ describe("GoalRuntime.createGoal", () => {
 })
 
 // ── ADR-0070 Phase 2 — risk-driven ceremony ──────────────────────────────
+describe("GoalRuntime.createGoal — for a run nobody typed", () => {
+  const create = (over: object) =>
+    getGoalRuntime().createGoal({ sessionId: "s", rawObjective: "new", ...over })
+
+  it("keeps the conversation's open goal", async () => {
+    const open = await create({ rawObjective: "old" })
+    await expect(create({ keepOpen: true })).rejects.toMatchObject({
+      name: "OpenGoalInTheWayError",
+      goal: { id: open.id },
+    })
+    expect(await getGoalRuntime().getActiveGoalForSession("s")).toMatchObject({ id: open.id })
+    expect((await listGoalEvents(open.id, 10)).map((e) => e.kind)).toEqual(["goal_created"])
+  })
+
+  it("changes nothing once the run is cancelled", async () => {
+    const open = await create({ rawObjective: "old" })
+    const controller = new AbortController()
+    const pending = create({ signal: controller.signal })
+    controller.abort(new Error("cancelled"))
+    await expect(pending).rejects.toThrow("cancelled")
+    expect(await getGoalRuntime().getActiveGoalForSession("s")).toMatchObject({ id: open.id })
+    expect(await getDb().chatGoals.count()).toBe(1)
+  })
+})
+
+describe("GoalRuntime — the end of a background run", () => {
+  const create = (executionId = "exec_1") =>
+    getGoalRuntime().createGoal({
+      sessionId: executionId,
+      rawObjective: "x",
+      schedule: { executionId },
+    })
+
+  it("hands an undriven goal to the person, or closes it, with the reason", async () => {
+    const rt = getGoalRuntime()
+    const failed = await create("a")
+    expect(await rt.endBackgroundRun(failed.id, "run_failed", "no judge")).toMatchObject({
+      changed: true,
+      goal: { status: "paused" },
+    })
+    expect((await listGoalEvents(failed.id, 10)).map((e) => e.payload)).toContainEqual({
+      kind: "exit_triggered",
+      exit: "run_failed",
+      reason: "no judge",
+    })
+    const cancelled = await create("b")
+    await rt.endBackgroundRun(cancelled.id, "run_cancelled", "cancelled")
+    expect((await getDb().chatGoals.get(cancelled.id))?.status).toBe("stopped")
+    // It never had a turn: its run tells the end, not the goal.
+    expect(onGoalTerminalMock).not.toHaveBeenCalled()
+  })
+
+  it("leaves alone a goal that ended, or that the person took back", async () => {
+    const rt = getGoalRuntime()
+    const goal = await create()
+    await rt.pauseGoal(goal.id)
+    expect((await rt.endBackgroundRun(goal.id, "run_failed", "x")).changed).toBe(false)
+    await rt.resumeGoal(goal.id)
+    expect((await rt.endBackgroundRun(goal.id, "run_failed", "x")).changed).toBe(false)
+    expect((await getDb().chatGoals.get(goal.id))?.status).toBe("active")
+  })
+
+  it("settles the goals of runs the app was closed on", async () => {
+    const cut = await create("cut")
+    const other = await create("other")
+    await getGoalRuntime().endInterruptedRuns(new Set(["cut"]))
+    expect((await getDb().chatGoals.get(cut.id))?.status).toBe("paused")
+    expect((await getDb().chatGoals.get(other.id))?.status).toBe("active")
+  })
+})
+
+describe("GoalRuntime — a resumed goal waits for the person's message", () => {
+  it("until a turn starts", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "s", rawObjective: "x" })
+    expect(goal.awaitingInstruction).toBeUndefined()
+    await rt.pauseGoal(goal.id)
+    const resumed = (await rt.resumeGoal(goal.id))!
+    expect(resumed.awaitingInstruction).toBe(true)
+    const release = rt.guardTurnDeadline(resumed, () => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    release()
+    expect((await getDb().chatGoals.get(goal.id))?.awaitingInstruction).toBe(false)
+  })
+})
+
 describe("GoalRuntime.createGoal — the schedules behind a goal", () => {
   const cause = { rootExecutionId: "exec-1", ancestors: ["task-1"] }
 
@@ -598,6 +684,14 @@ describe("GoalRuntime.updateObjective", () => {
     expect(out.updatePrompt).toContain("new objective text")
     const events = await listGoalEvents(g.id)
     expect(events.some((e) => e.kind === "objective_updated")).toBe(true)
+  })
+
+  it("drops the acceptance of a result that answered the old objective", async () => {
+    const rt = getGoalRuntime()
+    const goal = await rt.createGoal({ sessionId: "ses", rawObjective: "write a list" })
+    await updateGoal(goal.id, { status: "paused", awaitingAcceptance: true })
+    const out = await rt.updateObjective(goal.id, "check the stock")
+    expect(out?.goal).toMatchObject({ status: "paused", awaitingAcceptance: false })
   })
 
   it("resets judgeFailureCount when updating objective", async () => {

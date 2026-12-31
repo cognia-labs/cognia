@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 export interface GoalAcceptanceActionsProps {
-  goal: Pick<Goal, "id" | "status" | "config">
+  goal: Pick<Goal, "id" | "status" | "config"> & Partial<Pick<Goal, "generationId">>
   /** `compact` for a list row; the default is sized for the inspector banner. */
   size?: "compact" | "default"
   className?: string

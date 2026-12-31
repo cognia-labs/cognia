@@ -35,13 +35,17 @@ const GOAL: Pick<Goal, "id" | "status" | "config"> = {
   config: { maxTurns: 20, maxTokens: 200_000, maxJudgeFailures: 3, timeoutMs: 1_800_000 },
 }
 
+const settled = (accepted: boolean) => ({ ...GOAL, status: accepted ? "completed" : "active" })
+
 beforeEach(() => {
-  resolveMock.mockReset().mockResolvedValue(undefined)
+  resolveMock.mockReset().mockImplementation(async (_id, accepted) => settled(accepted))
   toastSuccess.mockClear()
   toastError.mockClear()
   usePlatformMock.mockReturnValue("tauri")
   useCanControlMock.mockReturnValue(true)
-  callMock.mockReset().mockResolvedValue({ goal: null })
+  callMock
+    .mockReset()
+    .mockImplementation(async (_command, { accepted }) => ({ goal: settled(accepted) }))
 })
 
 describe("GoalAcceptanceActions", () => {
@@ -49,7 +53,7 @@ describe("GoalAcceptanceActions", () => {
     const user = userEvent.setup()
     render(<GoalAcceptanceActions goal={GOAL} />)
     await user.click(screen.getByRole("button", { name: "Accept" }))
-    expect(resolveMock).toHaveBeenCalledWith("g1", true)
+    expect(resolveMock).toHaveBeenCalledWith("g1", true, undefined)
     await waitFor(() =>
       expect(toastSuccess).toHaveBeenCalledWith("Accepted — the goal is complete.")
     )
@@ -59,9 +63,11 @@ describe("GoalAcceptanceActions", () => {
     const user = userEvent.setup()
     render(<GoalAcceptanceActions goal={GOAL} />)
     await user.click(screen.getByRole("button", { name: "Request changes" }))
-    expect(resolveMock).toHaveBeenCalledWith("g1", false)
+    expect(resolveMock).toHaveBeenCalledWith("g1", false, undefined)
     await waitFor(() =>
-      expect(toastSuccess).toHaveBeenCalledWith("Changes requested — the goal resumed.")
+      expect(toastSuccess).toHaveBeenCalledWith(
+        expect.stringContaining("Write what to change in the conversation")
+      )
     )
   })
 
@@ -127,7 +133,7 @@ describe("GoalAcceptanceActions", () => {
         expect(callMock).toHaveBeenCalledWith("goal_accept", { goalId: "g1", accepted: false })
       )
       expect(resolveMock).not.toHaveBeenCalled()
-      expect(toastSuccess).toHaveBeenCalledWith("Applied on desktop.")
+      await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(2))
     })
 
     it("says the desktop was unreachable when the RPC fails", async () => {

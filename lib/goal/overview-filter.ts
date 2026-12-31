@@ -34,6 +34,14 @@ export function isAwaitingAcceptance(goal: Pick<Goal, "status" | "awaitingAccept
   return goal.status === "paused" && goal.awaitingAcceptance === true
 }
 
+/** The `goal.status.*` text that says where the goal stands. */
+export function goalStatusLabelKey(
+  goal: Pick<Goal, "status" | "awaitingAcceptance" | "awaitingInstruction">
+): Goal["status"] | "awaitingAcceptance" | "awaitingInstruction" {
+  if (isAwaitingAcceptance(goal)) return "awaitingAcceptance"
+  return goal.status === "active" && goal.awaitingInstruction ? "awaitingInstruction" : goal.status
+}
+
 export interface SplitOpenGoals {
   /** Waiting on the user's verdict — the "Needs you" list, oldest first. */
   awaiting: Goal[]

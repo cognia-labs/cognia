@@ -126,7 +126,10 @@ export interface GoalControls {
 }
 
 export function useGoalControls(
-  goal: Pick<Goal, "id" | "status" | "config"> | null | undefined
+  goal:
+    | (Pick<Goal, "id" | "status" | "config"> & Partial<Pick<Goal, "generationId">>)
+    | null
+    | undefined
 ): GoalControls {
   const t = useTranslations("goal")
   const remote = usePlatform() === "mobile"
@@ -134,6 +137,7 @@ export function useGoalControls(
   const allowed = remote ? canControl === true : true
   const [busy, setBusy] = useState(false)
   const goalId = goal?.id
+  const generationId = goal?.generationId
 
   const reportFailure = useCallback(
     (error: unknown, localTitle?: string) => {
@@ -226,23 +230,35 @@ export function useGoalControls(
   )
 
   const accept = useCallback(
-    (accepted: boolean) =>
-      perform(
+    (accepted: boolean) => {
+      // The verdict is on the result on screen. One the goal has left behind
+      // changes nothing, and is answered with the goal as it stands.
+      const report = (after: Pick<Goal, "status" | "awaitingAcceptance"> | null | undefined) => {
+        const recorded = accepted
+          ? after?.status === "completed"
+          : after?.status === "active" && !after.awaitingAcceptance
+        if (!recorded) toast.info(t("acceptance.changed"))
+        else toast.success(accepted ? t("acceptance.accepted") : t("acceptance.changesRequested"))
+        return recorded
+      }
+      return perform(
         async (id) => {
           const { resolveGoalAcceptance } = await import("@/lib/goal/acceptance")
-          await resolveGoalAcceptance(id, accepted)
-          toast.success(accepted ? t("acceptance.accepted") : t("acceptance.changesRequested"))
-          return true
+          return report(await resolveGoalAcceptance(id, accepted, generationId))
         },
         async (id) => {
-          await transport.call("goal_accept", { goalId: id, accepted })
-          toast.success(t("remote.applied"))
-          return true
+          const result = await transport.call<{ goal?: Goal | null }>("goal_accept", {
+            goalId: id,
+            accepted,
+            ...(generationId ? { generationId } : {}),
+          })
+          return report(result?.goal)
         },
         false,
         t("acceptance.failed")
-      ),
-    [perform, t]
+      )
+    },
+    [perform, t, generationId]
   )
 
   const deleteGoal = useCallback(

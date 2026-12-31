@@ -212,6 +212,7 @@ export interface GoalUpdatePatch {
   subgoalsGeneratedAt?: number
   awaitingPromise?: boolean
   awaitingAcceptance?: boolean
+  awaitingInstruction?: boolean
   promiseDenialCount?: number
   nextContinuationAt?: number
   nextContinuationSource?: Goal["nextContinuationSource"]
@@ -278,13 +279,37 @@ export function userStoppedTransition(): GoalTransition {
   }
 }
 
-export async function replaceOpenGoal(input: GoalCreateInput, risk?: GoalCreatedRisk) {
+/** The conversation has an open goal, and the new one was not asked to take its place. */
+export class OpenGoalInTheWayError extends Error {
+  constructor(readonly goal: Pick<Goal, "id" | "status" | "awaitingAcceptance">) {
+    super(
+      goal.awaitingAcceptance
+        ? "The conversation has a goal whose result waits to be accepted. Decide on it first."
+        : `The conversation already has an open goal (${goal.status}). Finish or stop it first.`
+    )
+    this.name = "OpenGoalInTheWayError"
+  }
+}
+
+/**
+ * Add a goal. A person's new goal ends the one open in the conversation;
+ * `keepOpen` leaves that one alone and rejects, for goals nobody typed.
+ * `signal` is read inside the transaction, so a run cancelled in time writes
+ * nothing.
+ */
+export async function replaceOpenGoal(
+  input: GoalCreateInput,
+  risk?: GoalCreatedRisk,
+  options: { keepOpen?: boolean; signal?: AbortSignal } = {}
+) {
   const scope = captureDatabaseScope()
   const projectId = await resolveSessionProjectId(input.sessionId, input.projectId)
   scope.assertActive()
   const db = getDb()
   return db.transaction("rw", db.chatGoals, db.chatGoalEvents, db.syncTombstones, async () => {
+    options.signal?.throwIfAborted()
     const current = await findOpenGoal(db, input.sessionId)
+    if (current && options.keepOpen) throw new OpenGoalInTheWayError(current)
     const replaced = current
       ? await applyTransition(db, current, userStoppedTransition())
       : undefined

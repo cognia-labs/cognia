@@ -74,6 +74,20 @@ describe("resolveGoalAcceptance", () => {
     expect(events.some((e) => e.kind === "acceptance_resolved")).toBe(true)
   })
 
+  it("waits for the message that says what to change", async () => {
+    await seedAwaiting()
+    expect((await resolveGoalAcceptance("g1", false))?.awaitingInstruction).toBe(true)
+  })
+
+  it("records nothing for a result the goal has left behind", async () => {
+    await seedAwaiting()
+    const out = await resolveGoalAcceptance("g1", true, "gen-0")
+    expect(out).toMatchObject({ status: "paused", awaitingAcceptance: true })
+    expect((await getGoal("g1"))?.status).toBe("paused")
+    expect((await listGoalEvents("g1", 50)).map((e) => e.kind)).not.toContain("acceptance_resolved")
+    expect((await resolveGoalAcceptance("g1", true, "gen-1"))?.status).toBe("completed")
+  })
+
   it("is a no-op for goals not awaiting acceptance", async () => {
     await createGoal(buildGoal({ id: "g2", status: "active" }))
     const out = await resolveGoalAcceptance("g2", true)

@@ -113,7 +113,8 @@ import { renderObjectiveUpdatedMessage } from "./prompts"
 /** Serialize a paused goal transition with loop resumes in the same session. */
 export async function transitionPausedGoal(
   goalId: string,
-  accepted?: boolean
+  accepted?: boolean,
+  seenGenerationId?: string
 ): Promise<Goal | undefined> {
   const db = getDb()
   // The tombstones too: the goal's new stamp has to pass them (`nextSyncStampInDb`).
@@ -121,12 +122,14 @@ export async function transitionPausedGoal(
     const current = await getGoal(goalId)
     if (current?.status !== "paused") return current
     if (accepted !== undefined && !current.awaitingAcceptance) return current
+    if (seenGenerationId !== undefined && seenGenerationId !== current.generationId) return current
     if (!accepted && (await getActiveLoopForSession(current.sessionId))?.mode === "self_paced") {
       throw new GoalLoopConflict(current.sessionId)
     }
     await updateGoal(goalId, {
       status: accepted ? "completed" : "active",
       ...(accepted !== undefined ? { awaitingAcceptance: false } : {}),
+      awaitingInstruction: !accepted,
       generationId: crypto.randomUUID(),
     })
     return current
@@ -274,6 +277,9 @@ class GoalRuntime {
    */
   guardTurnDeadline(goal: Goal, stopTurn: () => unknown, now: number = Date.now()): () => void {
     this.deadlineGuards.get(goal.id)?.()
+    // Every driver passes here as its turn starts: the goal waits for nobody.
+    if (goal.awaitingInstruction)
+      void updateGoal(goal.id, { awaitingInstruction: false }).catch(() => undefined)
     let timer: ReturnType<typeof setTimeout> | undefined
     let released = false
     const release = () => {
@@ -337,6 +343,48 @@ class GoalRuntime {
     })
     if (changed && goal) this.notifyTransition(goal)
     return changed
+  }
+
+  /**
+   * The background run that drove a goal is over. A goal it left `active` has
+   * no driver any more, so it is closed (`run_cancelled`) or handed to the
+   * person (`run_failed`, paused) with the reason. One that ended, was paused
+   * or belongs to another run already is left alone. Returns the goal as it
+   * stands, and whether this call closed it.
+   */
+  async endBackgroundRun(
+    goalId: string,
+    exit: "run_failed" | "run_cancelled",
+    reason: string
+  ): Promise<{ goal: Goal | null; changed: boolean }> {
+    const result = await transitionOpenGoal(goalId, (current) =>
+      current.status === "active" && !current.awaitingInstruction
+        ? {
+            patch: { status: statusForExit(exit), generationId: crypto.randomUUID() },
+            event: { kind: "exit_triggered", exit, reason },
+          }
+        : undefined
+    )
+    const { goal, changed } = result
+    if (changed && goal) {
+      this.fireAbort(goal.id)
+      void emitGoalStatus(goal)
+      // A goal that never had a turn has no end to tell: its run says it failed.
+      if (isTerminalGoalStatus(goal.status) && goal.turnsUsed > 0) void onGoalTerminal(goal)
+    }
+    return result
+  }
+
+  /** Hand over the goals whose scheduled runs were cut off when the app last closed. */
+  async endInterruptedRuns(executionIds: ReadonlySet<string>): Promise<void> {
+    const orphans = await getDb()
+      .chatGoals.where("status")
+      .equals("active")
+      .filter((goal) => executionIds.has(goal.schedulerExecutionId ?? ""))
+      .toArray()
+    for (const goal of orphans) {
+      await this.endBackgroundRun(goal.id, "run_failed", "The app closed while the run was working")
+    }
   }
 
   private notifyTransition(goal: Goal) {
@@ -456,6 +504,10 @@ class GoalRuntime {
     origin?: GoalRunOrigin
     /** The scheduled run that makes this goal, with the schedules behind it. */
     schedule?: { executionId: string; cause?: TaskCause }
+    /** Reject with `OpenGoalInTheWayError` rather than end the conversation's open goal. */
+    keepOpen?: boolean
+    /** Aborted before the goal is stored, nothing changes. */
+    signal?: AbortSignal
   }): Promise<Goal> {
     const scope = captureDatabaseScope()
     // ── v49 IM guardrail (inbox-optimization plan) ───────────────────────
@@ -562,7 +614,8 @@ class GoalRuntime {
         ...(cause ? { cause } : {}),
         ...(input.schedule ? { schedulerExecutionId: input.schedule.executionId } : {}),
       },
-      risk ?? undefined
+      risk ?? undefined,
+      { keepOpen: input.keepOpen, signal: input.signal }
     )
     scope.assertActive()
     if (replaced) this.notifyTransition(replaced)
@@ -597,29 +650,29 @@ class GoalRuntime {
       nameHints
     )
     if (newSafe === current.safeObjective) return null
-    const newGen = crypto.randomUUID()
-    await updateGoal(goalId, {
-      rawObjective: newRawObjective,
-      safeObjective: newSafe,
-      redactionMapEnc,
-      generationId: newGen,
-      // Reset judge failure count — old failures shouldn't bleed into the new objective.
-      judgeFailureCount: 0,
-      // Same for the completion-promise gate: a pending verification turn and
-      // accumulated denials are meaningless against a different objective.
-      awaitingPromise: false,
-      promiseDenialCount: 0,
-    })
-    await appendGoalEvent({
-      goalId,
-      kind: "objective_updated",
-      payload: {
+    const { goal, changed } = await transitionOpenGoal(goalId, (open) => ({
+      patch: {
+        status: open.status,
+        rawObjective: newRawObjective,
+        safeObjective: newSafe,
+        redactionMapEnc,
+        generationId: crypto.randomUUID(),
+        // Reset judge failure count — old failures shouldn't bleed into the new objective.
+        judgeFailureCount: 0,
+        // Same for the completion-promise gate: a pending verification turn and
+        // accumulated denials are meaningless against a different objective.
+        awaitingPromise: false,
+        promiseDenialCount: 0,
+        // A result waiting to be accepted answered the old objective.
+        awaitingAcceptance: false,
+      },
+      event: {
         kind: "objective_updated",
-        oldSafeObjective: current.safeObjective,
+        oldSafeObjective: open.safeObjective,
         newSafeObjective: newSafe,
       },
-    })
-    const goal = (await getGoal(goalId)) as Goal
+    }))
+    if (!changed || !goal) return null
     void getPluginEventHooks().dispatchGoalUpdate(toGoalHookPayload(goal))
     return {
       goal,

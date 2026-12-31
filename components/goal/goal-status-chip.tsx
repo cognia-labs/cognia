@@ -14,13 +14,13 @@
 import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
-import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
+import { goalStatusLabelKey, isAwaitingAcceptance } from "@/lib/goal/overview-filter"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 
 import { goalStatusStyle } from "./goal-status-style"
 
 export interface GoalStatusChipProps {
-  goal: Pick<Goal, "status" | "awaitingAcceptance">
+  goal: Pick<Goal, "status" | "awaitingAcceptance" | "awaitingInstruction">
   size?: "sm" | "md"
   className?: string
 }
@@ -55,7 +55,7 @@ export function GoalStatusChip({ goal, size = "md", className }: GoalStatusChipP
       {/* The status labels are lower-case so they read inside sentences
           ("Goal · paused"); a chip starts one, so its first letter is raised. */}
       <span className="inline-block first-letter:uppercase">
-        {awaiting ? t("status.awaitingAcceptance") : t(`status.${goal.status}`)}
+        {t(`status.${goalStatusLabelKey(goal)}`)}
       </span>
     </span>
   )

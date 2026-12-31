@@ -35,6 +35,11 @@ describe("GoalStatusChip", () => {
     for (const cls of goalStatusStyle("paused").chip.split(" ")) expect(chip).toHaveClass(cls)
   })
 
+  it("says that a resumed goal waits for a message", () => {
+    render(<GoalStatusChip goal={{ status: "active", awaitingInstruction: true }} />)
+    expect(screen.getByTestId("goal-status-chip")).toHaveTextContent("waiting for your message")
+  })
+
   it("ignores a stale awaiting flag on a goal that is no longer paused", () => {
     render(<GoalStatusChip goal={{ status: "active", awaitingAcceptance: true }} />)
     const chip = screen.getByTestId("goal-status-chip")

@@ -61,7 +61,7 @@ const CONFIG: GoalConfig = {
   timeoutMs: 1_800_000,
 }
 
-function goal(overrides: Partial<Pick<Goal, "id" | "status" | "config">> = {}) {
+function goal(overrides: Partial<Goal> = {}) {
   return { id: "g1", status: "active" as const, config: CONFIG, ...overrides }
 }
 
@@ -200,18 +200,42 @@ describe("useGoalControls — local host", () => {
   })
 
   it("accept records the verdict locally and says what it did", async () => {
-    const { result } = renderHook(() => useGoalControls(goal({ status: "paused" })))
+    resolveAcceptanceMock
+      .mockResolvedValueOnce(goal({ status: "completed" }))
+      .mockResolvedValueOnce(goal({ status: "active", awaitingInstruction: true }))
+    const { result } = renderHook(() =>
+      useGoalControls(goal({ status: "paused", generationId: "gen-1" }))
+    )
     const oks: boolean[] = []
     await act(async () => {
       oks.push(await result.current.accept(true))
       oks.push(await result.current.accept(false))
     })
     expect(oks).toEqual([true, true])
-    expect(resolveAcceptanceMock).toHaveBeenNthCalledWith(1, "g1", true)
-    expect(resolveAcceptanceMock).toHaveBeenNthCalledWith(2, "g1", false)
+    expect(resolveAcceptanceMock).toHaveBeenNthCalledWith(1, "g1", true, "gen-1")
+    expect(resolveAcceptanceMock).toHaveBeenNthCalledWith(2, "g1", false, "gen-1")
     expect(toastSuccess).toHaveBeenNthCalledWith(1, "Accepted — the goal is complete.")
-    expect(toastSuccess).toHaveBeenNthCalledWith(2, "Changes requested — the goal resumed.")
+    expect(toastSuccess).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining("Write what to change in the conversation")
+    )
     expect(callMock).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])("says when a verdict (%s) found another result", async (accepted) => {
+    resolveAcceptanceMock.mockResolvedValueOnce(
+      goal({ status: "paused", awaitingAcceptance: true, generationId: "gen-2" })
+    )
+    const { result } = renderHook(() =>
+      useGoalControls(goal({ status: "paused", generationId: "gen-1" }))
+    )
+    let ok = true
+    await act(async () => {
+      ok = await result.current.accept(accepted)
+    })
+    expect(ok).toBe(false)
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining("nothing was recorded"))
   })
 
   it("accept reports a local failure under the verdict title", async () => {
@@ -437,15 +461,22 @@ describe("useGoalControls — mobile companion", () => {
   })
 
   it.each([true, false])("accept(%s) goes over goal_accept", async (accepted) => {
-    const { result } = renderHook(() => useGoalControls(goal({ status: "paused" })))
+    callMock.mockResolvedValueOnce({ goal: goal({ status: accepted ? "completed" : "active" }) })
+    const { result } = renderHook(() =>
+      useGoalControls(goal({ status: "paused", generationId: "gen-1" }))
+    )
     let ok = false
     await act(async () => {
       ok = await result.current.accept(accepted)
     })
     expect(ok).toBe(true)
-    expect(callMock).toHaveBeenCalledWith("goal_accept", { goalId: "g1", accepted })
+    expect(callMock).toHaveBeenCalledWith("goal_accept", {
+      goalId: "g1",
+      accepted,
+      generationId: "gen-1",
+    })
     expect(resolveAcceptanceMock).not.toHaveBeenCalled()
-    expect(toastSuccess).toHaveBeenCalledWith("Applied on desktop.")
+    expect(toastSuccess).toHaveBeenCalledTimes(1)
   })
 
   it("accept reports an RPC failure with the remote message", async () => {
