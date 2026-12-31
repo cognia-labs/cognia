@@ -5,7 +5,7 @@ description: "A process stays in the books until its exit is confirmed, a stored
 
 # ADR 0289 — A record goes only after what it names is gone
 
-**Status:** Proposed. `docs/plans/2026-12-31-resident-process-and-cleanup-safety.md` is the plan.
+**Status:** Accepted. `docs/plans/2026-12-31-resident-process-and-cleanup-safety.md` is the plan. Decisions 1 to 8, 11 and 12 are built. Decision 9 and the usage of a whole process tree in decision 10 belong to its third batch.
 **Date:** 2026-12-31
 **Amends:** [ADR-0249](./0249-a-background-jobs-completion-reaches-the-agent) (how long a missed result is still delivered), [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins) (a start that cannot be saved)
 **Related:** [ADR-0244](./0244-a-remote-run-has-stopped-only-when-its-worker-says-so) (stop proof), [ADR-0135](./0135-diagnostic-service-completion) (diagnostic service)
@@ -32,9 +32,9 @@ The Host keeps processes, logs, backups, installs and uploads for a long time. A
    | Of a delegated child run      | With the child, by the stop proof of ADR-0244. Nothing changes here                                              |
    | Persistent process of a plugin | As in ADR-0277, without a time limit                                                                            |
 
-4. **A restart of the agent process does not end background jobs.** They keep running and return to their conversation, which can read and stop them again. Without a conversation that takes them back, they end 24 hours after they started.
-5. **After an unexpected error the agent process restarts, but not at once.** Node gives no guarantee for a process that continues after an uncaught exception. Running turns get two more minutes, new turns wait for the next process, then it restarts. A turn that is cut is marked as interrupted and never repeated on its own. An unhandled promise rejection keeps the existing budget.
-6. **Quitting takes at most 15 seconds.** All kinds of child processes stop at the same time, each asked first and forced later. What is not confirmed by then is written down, checked at the next start and shown in the Job Center.
+4. **A restart of the agent process does not end background jobs.** They keep running and return to their conversation, which can read and stop them again. Without a conversation that takes them back, they end 24 hours after they started, but not without the reminder one hour before. Jobs of a delegated child run never return.
+5. **After an unexpected error the agent process restarts, but not at once.** Node gives no guarantee for a process that continues after an uncaught exception. Running turns get up to two more minutes, new turns wait for the next process, then it restarts. A child turn that a running turn waits for still runs in the old process. A turn that is cut is marked as interrupted and never repeated on its own. An unhandled promise rejection keeps the existing budget.
+6. **Quitting takes at most 15 seconds.** All kinds of child processes stop at the same time, each asked first and forced later. No process starts any more once the quit has begun. What still runs after its owner was asked is ended by its process id, and what is not confirmed even then is written to `unconfirmed-processes.json`, checked at the next start and shown in the Job Center. A process is recognised by its id and its start time, so another one that got the same id is left alone.
 7. **Saving is part of starting.** If a process cannot be saved, its start fails and it is stopped. If a later save fails, the process goes on, the save is repeated and the user is told.
 8. **A log is bounded while it is written.** If it cannot be written or rotated, the job goes on. New output is dropped and the log says how much. A buffer for failed writes has a limit, and a closed file is never written to again. One writer serves the desktop app and the resident Host.
 9. **The disk is guarded before it is full.** Below 5 GB free the user is warned. Below 2 GB new background jobs, installs and backups are refused and debug logs stop, until 3 GB are free again. A volume smaller than 40 GB uses 10 % and 5 % instead. The volume that would be written counts. Chatting, saving and stopping always work.
