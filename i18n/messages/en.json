@@ -18068,6 +18068,7 @@
         "clearSettled": "Clear settled",
         "collect": "Collect",
         "collectAria": "Collect background run {runId}",
+        "extend": "Extend 24 hours",
         "logTail": "Log",
         "openInRuns": "Open in Agent Runs",
         "reDispatched": "re-dispatched",
@@ -18093,6 +18094,7 @@
       },
       "fields": {
         "elapsed": "Elapsed: {value}",
+        "expiresAt": "Stops: {value}",
         "startedAt": "Started: {value}",
         "tokens": "Tokens: {value}",
         "toolCalls": "Tools: {value}"
@@ -18114,6 +18116,9 @@
         "handoffLostBody": "The result was not sent anywhere. Open the run to read it.",
         "handoffLostBodyFor": "It was meant for {memberName} and was not sent anywhere. Open the run to read it.",
         "handoffLostTitle": "Squad \"{squadName}\" finished, but the chat it worked for was deleted",
+        "jobExpiringBody": "A background command can run for 24 hours. To keep it running, extend it in the Job Center.",
+        "jobExpiringTitle": "\"{name}\" will be stopped at {time}",
+        "wakeDeferredBodyAge": "They ended more than 6 hours ago, so the conversation was not started for them. They will reach it with its next turn.",
         "wakeDeferredBodyBudget": "The spending limit is reached, so the conversation was not started for them.",
         "wakeDeferredBodyCap": "The conversation has been woken often this hour. They will reach it with its next turn.",
         "wakeDeferredTitle": "{count, plural, one {# background job result is waiting} other {# background job results are waiting}}"
@@ -18169,6 +18174,8 @@
         "collectFailed": "Could not collect background result: {error}",
         "collectMissing": "That background run is no longer available.",
         "collected": "Background result collected.",
+        "jobExtendFailed": "Could not extend the job: {error}",
+        "jobExtended": "The job can run until {time}.",
         "jobStopFailed": "Could not stop background job: {error}",
         "jobStopped": "Background job stopped.",
         "logFailed": "Could not read job output: {error}",

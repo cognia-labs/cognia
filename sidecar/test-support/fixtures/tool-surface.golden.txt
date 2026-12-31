@@ -142,7 +142,7 @@ ls desc=71cfa8e8975e schema=8bba93bfe3f6 meta={"anthropic/alwaysLoad":true}
 edit desc=3924e7da46b8 schema=f87708e943ed meta={"anthropic/alwaysLoad":true}
 multi_edit desc=dd6821e2e6d2 schema=239b1950c570 meta={"anthropic/alwaysLoad":true}
 write desc=c80185684013 schema=087ee36d9441 meta={"anthropic/alwaysLoad":true}
-bash desc=0fecec3e3a6a schema=a70be19c482d meta={"anthropic/alwaysLoad":true}
+bash desc=0fecec3e3a6a schema=ad8bc199082f meta={"anthropic/alwaysLoad":true}
 TodoWrite desc=929c53e641b3 schema=70aa8e2dc68a
 bash_output desc=72fcaefddcbb schema=1d4372f9461e
 kill_shell desc=91b20de9af7c schema=6a99dbc04636
@@ -197,7 +197,7 @@ TodoWrite desc=929c53e641b3 schema=8ce34f8faae3
 apply_patch desc=c4550ccde322 schema=055d5a93c598
 ast_grep_replace desc=612e484480f0 schema=23277fd6308d
 ast_grep_search desc=c4c77c7c1a08 schema=866b3c6d29ee
-bash desc=0fecec3e3a6a schema=f8d06b828b1a
+bash desc=0fecec3e3a6a schema=22c14f99948e
 bash_output desc=72fcaefddcbb schema=fca097ce6146
 check_program_allowed desc=a2145341fc27 schema=50546b7c59a6
 clone_dep_source desc=51e037d8287b schema=8fad9804d318
@@ -287,7 +287,7 @@ TodoWrite desc=929c53e641b3 schema=8ce34f8faae3
 apply_patch desc=c4550ccde322 schema=055d5a93c598
 ast_grep_replace desc=612e484480f0 schema=23277fd6308d
 ast_grep_search desc=c4c77c7c1a08 schema=866b3c6d29ee
-bash desc=0fecec3e3a6a schema=f8d06b828b1a
+bash desc=0fecec3e3a6a schema=22c14f99948e
 bash_output desc=72fcaefddcbb schema=fca097ce6146
 check_program_allowed desc=a2145341fc27 schema=50546b7c59a6
 clone_dep_source desc=51e037d8287b schema=8fad9804d318
@@ -436,7 +436,7 @@ ls desc=71cfa8e8975e schema=646a87d74d58
 edit desc=3924e7da46b8 schema=f0a3d8923bec
 multi_edit desc=dd6821e2e6d2 schema=51f37792af82
 write desc=c80185684013 schema=db6fa8bdc5e6
-bash desc=caf40e2edd31 schema=d8c08c2fd171
+bash desc=caf40e2edd31 schema=bdb30d7c3b62
 TodoWrite desc=929c53e641b3 schema=aee01a54a293
 bash_output desc=72fcaefddcbb schema=a838a57fdc9f
 kill_shell desc=91b20de9af7c schema=6cd368620c32

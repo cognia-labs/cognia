@@ -6,6 +6,7 @@ import {
   __setBackgroundJobDeliveryDepsForTesting,
   attemptBackgroundResultDelivery,
   maybeDrainBackgroundResults,
+  onBackgroundJobExpiring,
   onBackgroundJobSettled,
   onBackgroundRunSettled,
   registerBackgroundDeliveryLane,
@@ -23,7 +24,11 @@ import {
   outboxRecordFromJobExit,
   outboxRecordFromMonitor,
 } from "@/lib/background-tasks/job-settlement"
-import { WAKE_CAP_PER_HOUR, WAKE_COALESCE_MS } from "@/lib/background-tasks/wake-policy"
+import {
+  WAKE_CAP_PER_HOUR,
+  WAKE_COALESCE_MS,
+  WAKE_MAX_AGE_MS,
+} from "@/lib/background-tasks/wake-policy"
 import { squadHandoffOutboxRecord } from "@/lib/background-tasks/squad-handoff-outbox"
 
 const isSessionOpen = jest.fn(() => true)
@@ -63,7 +68,6 @@ jest.mock("@/lib/db/sessions", () => ({
 }))
 jest.mock("@/lib/jobs/background-jobs", () => ({
   claimBackgroundJobDelivery: (input: unknown) => claimBackgroundJobDelivery(input),
-  listBackgroundJobSettlements: async () => ({ jobs: [], monitors: [] }),
 }))
 jest.mock("@/lib/db/characters", () => ({
   resolveCharacterById: async (id: string) => (id === "c_ana" ? { id, name: "Ana" } : undefined),
@@ -434,9 +438,6 @@ describe("background job ends (ADR-0249)", () => {
   let now = 100_000
   const timers: Array<{ run: () => void; at: number }> = []
   const isBudgetExhausted = jest.fn(async (_projectId: string | undefined) => false)
-  const inlineMonitors = jest.fn(
-    async (_sessionId: string, _ids: readonly string[]) => new Set<string>()
-  )
   const claimDelivery = jest.fn(async (_kind: "job" | "monitor", _id: string) => true)
   let journal: BackgroundTaskJournalRecord[] = []
 
@@ -473,7 +474,6 @@ describe("background job ends (ADR-0249)", () => {
     timers.length = 0
     journal = []
     isBudgetExhausted.mockReset().mockResolvedValue(false)
-    inlineMonitors.mockReset().mockResolvedValue(new Set())
     listBackgroundTaskRecords.mockImplementation(async () =>
       journal.filter((row) => row.deliveryState === "pending")
     )
@@ -484,7 +484,6 @@ describe("background job ends (ADR-0249)", () => {
     __setBackgroundJobDeliveryDepsForTesting({
       now: () => now,
       isBudgetExhausted,
-      inlineMonitors,
       claimDelivery,
       schedule: (run, ms) => {
         timers.push({ run, at: now + ms })
@@ -580,10 +579,45 @@ describe("background job ends (ADR-0249)", () => {
     )
   })
 
-  it("leaves out a monitor end the blocking call already returned inline", async () => {
+  it("does not wake for ends that are hours old: they go with the next turn", async () => {
     const send = jest.fn().mockResolvedValue(true)
     registerBackgroundReplaySend(send)
-    inlineMonitors.mockResolvedValue(new Set(["mon-1"]))
+    now = 24 * 60 * 60_000
+    const old = { endedAtMs: now - WAKE_MAX_AGE_MS - 1, startedAtMs: 0 }
+    await settleJob(jobEnd("job-old", old))
+    await advance(WAKE_COALESCE_MS)
+    expect(send).not.toHaveBeenCalled()
+    expect(journal[0]?.deliveryState).toBe("pending")
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ dedupeKey: "background-wake:chat-1:age" }),
+      expect.anything()
+    )
+    now += 60_000
+    maybeDrainBackgroundResults("chat-1", { turnSettled: true })
+    await flush()
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toContain("(shellId job-old)")
+    expect(journal[0]?.deliveryState).toBe("delivered")
+  })
+
+  it("takes an old end along when a new one wakes the conversation", async () => {
+    const send = jest.fn().mockResolvedValue(true)
+    registerBackgroundReplaySend(send)
+    now = 24 * 60 * 60_000
+    await settleJob(jobEnd("job-old", { endedAtMs: 1_000, startedAtMs: 0 }))
+    await settleJob(jobEnd("job-new"))
+    await advance(WAKE_COALESCE_MS)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toContain("(shellId job-old)")
+    expect(send.mock.calls[0][0]).toContain("(shellId job-new)")
+  })
+
+  it("leaves out a monitor end the blocking call already returned", async () => {
+    const send = jest.fn().mockResolvedValue(true)
+    registerBackgroundReplaySend(send)
+    // The supervisor gives nobody the delivery of such an end.
+    claimDelivery.mockResolvedValue(false)
     const monitor = outboxRecordFromMonitor(
       {
         id: "mon-1",
@@ -597,7 +631,7 @@ describe("background job ends (ADR-0249)", () => {
     )!
     await settleJob(monitor)
     await advance(WAKE_COALESCE_MS)
-    expect(inlineMonitors).toHaveBeenCalledWith("chat-1", ["mon-1"])
+    expect(claimDelivery).toHaveBeenCalledWith("monitor", "mon-1", "test-consumer")
     expect(send).not.toHaveBeenCalled()
     expect(updateBackgroundTaskRecord).toHaveBeenCalledWith(
       "monitor:mon-1",
@@ -704,7 +738,6 @@ describe("the delivery lane", () => {
     __setBackgroundJobDeliveryDepsForTesting({
       now: () => now,
       isBudgetExhausted: async () => false,
-      inlineMonitors: async () => new Set(),
       schedule: () => 0,
       cancel: () => undefined,
     })
@@ -819,7 +852,6 @@ describe("a character-team room's results (ADR-0252 §4)", () => {
     __setBackgroundJobDeliveryDepsForTesting({
       now: () => now,
       isBudgetExhausted: async () => false,
-      inlineMonitors: async () => new Set(),
       claimDelivery: async () => true,
       schedule: (run, ms) => {
         timers.push({ run, at: now + ms })
@@ -927,5 +959,35 @@ describe("a character-team room's results (ADR-0252 §4)", () => {
     upsertBackgroundJobSettlement.mockRejectedValueOnce(new Error("QuotaExceededError"))
     await expect(onBackgroundJobSettled(handoffEnd())).resolves.toBe(false)
     await expect(onBackgroundJobSettled(handoffEnd())).resolves.toBe(true)
+  })
+})
+
+describe("a job that is about to be stopped", () => {
+  const job = { jobId: "job-1", command: "x".repeat(200), expiresAtMs: 5_000 }
+
+  it("is announced under a key that holds for one time limit", async () => {
+    await onBackgroundJobExpiring(job)
+    await onBackgroundJobExpiring({ ...job, label: "dev server", expiresAtMs: 6_000 })
+    const [first, second] = notify.mock.calls as unknown as Array<
+      [{ title: string; operationKey: string }]
+    >
+    expect(first![0].operationKey).toBe("background-job-expiring:job-1:5000")
+    expect(first![0].title).toContain(`"${"x".repeat(80)}" will be stopped`)
+    expect(second![0].operationKey).toBe("background-job-expiring:job-1:6000")
+    expect(second![0].title).toContain('"dev server"')
+  })
+
+  it("uses the localized copy", async () => {
+    registerBackgroundResultNotifyStrings({
+      title: () => "",
+      body: () => "",
+      jobExpiringTitle: ({ name, expiresAt }) => `${name}@${expiresAt.getTime()}`,
+      jobExpiringBody: () => "extend it",
+    })
+    await onBackgroundJobExpiring({ ...job, label: "dev server" })
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "dev server@5000", body: "extend it" }),
+      expect.anything()
+    )
   })
 })

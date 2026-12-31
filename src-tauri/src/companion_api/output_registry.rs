@@ -287,6 +287,7 @@ mod tests {
         ("background_job_list", OutputShape::Declared(RootType::Object)),
         ("background_job_read", OutputShape::Opaque(RootType::Object)),
         ("background_job_kill", OutputShape::Declared(RootType::Object)),
+        ("background_job_extend", OutputShape::Declared(RootType::Object)),
         ("background_job_spawn_scheduled", OutputShape::Declared(RootType::Object)),
         ("background_job_spawn_session", OutputShape::Declared(RootType::Object)),
         ("background_job_settlements", OutputShape::Declared(RootType::Object)),

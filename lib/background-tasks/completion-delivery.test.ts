@@ -213,6 +213,19 @@ describe("job and monitor framing (ADR-0249 §2)", () => {
     expect(text).toContain("It printed no output.")
   })
 
+  it("says that a shell was stopped at its time limit", () => {
+    const text = frameBackgroundResults([
+      shellEntry({
+        status: "killed",
+        exitCode: null,
+        delivery: { sessionId: "chat-1", stoppedBy: "expired" },
+      }),
+    ])
+    expect(text).toContain(
+      "was stopped because it had run as long as a background command may after 5s."
+    )
+  })
+
   it("reports a monitor's verdict with its condition", () => {
     const entry = deliveryEntryFromJournal(
       outboxRecordFromMonitor(

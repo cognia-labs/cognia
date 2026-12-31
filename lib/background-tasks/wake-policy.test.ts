@@ -1,4 +1,4 @@
-import { WAKE_CAP_PER_HOUR, WAKE_COALESCE_MS, WakeLimiter } from "./wake-policy"
+import { WAKE_CAP_PER_HOUR, WAKE_COALESCE_MS, WAKE_MAX_AGE_MS, WakeLimiter } from "./wake-policy"
 
 const HOUR = 60 * 60 * 1000
 
@@ -53,6 +53,27 @@ describe("WakeLimiter", () => {
     for (let i = 0; i < WAKE_CAP_PER_HOUR; i += 1) wakeOnce(limiter, "s", (i + 1) * 60_000)
     limiter.noteSettlement("s", 600_000)
     expect(limiter.decide("s", 700_000).kind).toBe("over_cap")
+  })
+
+  it("does not wake for an old end, and lets it go with the next turn", () => {
+    const limiter = new WakeLimiter()
+    const at = WAKE_MAX_AGE_MS + 60_000
+    limiter.noteSettlement("s", at - WAKE_COALESCE_MS)
+    expect(limiter.decide("s", at, at - WAKE_MAX_AGE_MS)).toEqual({ kind: "wake" })
+    const old = at - WAKE_MAX_AGE_MS - 1
+    expect(limiter.decide("s", at, old)).toEqual({ kind: "too_old", notify: true })
+    expect(limiter.decide("s", at, old)).toEqual({ kind: "too_old", notify: false })
+    limiter.noteOtherTurn("s", at + 1)
+    expect(limiter.decide("s", at + 2, old)).toEqual({ kind: "wake" })
+  })
+
+  it("takes old ends along with a turn that was running when they were found", () => {
+    const limiter = new WakeLimiter()
+    const at = WAKE_MAX_AGE_MS + 60_000
+    limiter.noteSettlement("s", at)
+    limiter.noteOtherTurn("s", at + WAKE_COALESCE_MS)
+    // Nothing was refused before the turn, unlike for ends over the cap.
+    expect(limiter.decide("s", at + WAKE_COALESCE_MS, 0)).toEqual({ kind: "wake" })
   })
 
   it("forgets wakes older than an hour", () => {

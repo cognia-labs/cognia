@@ -52,6 +52,7 @@ const listBackgroundJobs = jest.fn()
 const listBackgroundMonitors = jest.fn()
 const readBackgroundJobTail = jest.fn()
 const killBackgroundJob = jest.fn()
+const extendBackgroundJob = jest.fn()
 const cancelBackgroundMonitor = jest.fn()
 jest.mock("@/lib/jobs/background-jobs", () => ({
   ...jest.requireActual("@/lib/jobs/background-jobs"),
@@ -59,6 +60,7 @@ jest.mock("@/lib/jobs/background-jobs", () => ({
   listBackgroundMonitors: (...args: unknown[]) => listBackgroundMonitors(...args),
   readBackgroundJobTail: (...args: unknown[]) => readBackgroundJobTail(...args),
   killBackgroundJob: (...args: unknown[]) => killBackgroundJob(...args),
+  extendBackgroundJob: (...args: unknown[]) => extendBackgroundJob(...args),
   cancelBackgroundMonitor: (...args: unknown[]) => cancelBackgroundMonitor(...args),
 }))
 
@@ -452,6 +454,33 @@ it("shows supervised jobs and monitors with log and cancellation controls", asyn
   await user.click(screen.getByRole("button", { name: "Cancel" }))
   expect(cancelBackgroundMonitor).toHaveBeenCalledWith("monitor-1")
   expect(toastSuccess).toHaveBeenCalledWith("Monitor cancelled.")
+})
+
+it("shows when a detached job is stopped and lets the user extend it", async () => {
+  const user = userEvent.setup()
+  const [first, extended] = [Date.UTC(2027, 0, 1, 8), Date.UTC(2027, 0, 2, 8)]
+  const detached = { ...supervisedJob(), owner: { kind: "app" }, expiresAtMs: first }
+  listBackgroundJobs.mockResolvedValue([detached, { ...supervisedJob(), id: "job-2" }])
+  render(<JobCenterPanel />)
+  await waitFor(() => expect(listBackgroundJobs).toHaveBeenCalled())
+  await user.click(screen.getByTestId("status-job-center"))
+  await user.click(screen.getByRole("tab", { name: /Processes/ }))
+  // The job of a conversation has no time limit.
+  expect(screen.getAllByText(/^Stops:/)).toHaveLength(1)
+  expect(screen.getByText(`Stops: ${new Date(first).toISOString()}`)).toBeInTheDocument()
+
+  extendBackgroundJob.mockRejectedValueOnce(new Error("not running"))
+  await user.click(screen.getByRole("button", { name: "Extend 24 hours" }))
+  expect(toastError).toHaveBeenCalledWith("Could not extend the job: not running")
+
+  extendBackgroundJob.mockResolvedValueOnce(extended)
+  listBackgroundJobs.mockResolvedValue([{ ...detached, expiresAtMs: extended }])
+  await user.click(screen.getByRole("button", { name: "Extend 24 hours" }))
+  expect(extendBackgroundJob).toHaveBeenLastCalledWith("job-1")
+  expect(toastSuccess).toHaveBeenCalledWith(
+    `The job can run until ${new Date(extended).toISOString()}.`
+  )
+  expect(await screen.findByText(`Stops: ${new Date(extended).toISOString()}`)).toBeInTheDocument()
 })
 
 it("does not announce a stop after a natural exit or unconfirmed cancellation", async () => {

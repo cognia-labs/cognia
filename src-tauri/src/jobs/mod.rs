@@ -76,13 +76,19 @@ pub async fn background_job_wait(
     commands::background_job_wait(job_id, from_offset, max_bytes, wait_ms).await
 }
 
-/// Ended agent-started jobs and settled agent-registered monitors (ADR-0249).
+/// Let a detached job go on for another day.
+#[tauri::command]
+pub async fn background_job_extend(job_id: String) -> Result<Value, String> {
+    commands::background_job_extend(job_id).await
+}
+
+/// Ends of jobs and monitors that conversations are still owed (ADR-0249).
 #[tauri::command]
 pub async fn background_job_settlements(
-    session_id: Option<String>,
-    since_ms: Option<i64>,
+    jobs_after: Option<Value>,
+    monitors_after: Option<Value>,
 ) -> Result<Value, String> {
-    commands::background_job_settlements(session_id, since_ms).await
+    commands::background_job_settlements(jobs_after, monitors_after).await
 }
 
 /// Take the delivery of an ended job's or settled monitor's outcome (ADR-0249).

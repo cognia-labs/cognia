@@ -3046,6 +3046,14 @@ async fn run_serve(
             );
         }
     }));
+    job_supervisor.on_expiring(Arc::new(|job| {
+        if let Some(services) = headless_services() {
+            services.event_bus.publish(
+                "jobs://expiring".to_string(),
+                serde_json::to_value(job).unwrap_or_default(),
+            );
+        }
+    }));
     if let Some(monitors) = cognia_jobs::host::monitors() {
         monitors.on_fired(Arc::new(|monitor| {
             if let Some(services) = headless_services() {

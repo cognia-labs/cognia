@@ -3,7 +3,7 @@
 //! (`app_lib::jobs`); the companion RPC families call them directly, so the
 //! desktop, a paired client and a headless host share one contract.
 
-use crate::host::dispatch_host_rpc;
+use crate::host::{dispatch_host_rpc, supervisor};
 use crate::{JobOwner, MonitorCondition, SpawnJobRequest};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -255,15 +255,26 @@ pub async fn background_job_wait(
     .await
 }
 
-/// Ended agent-started jobs and settled agent-registered monitors, for the
-/// renderer's reconciliation on start and reconnect (ADR-0249 §7).
+/// Let a detached job go on for another day. Only a person may ask for that,
+/// so it is no `host_rpc` method: the agent process would reach it there.
+pub async fn background_job_extend(job_id: String) -> Result<Value, String> {
+    let expires_at_ms = supervisor()
+        .ok_or("background jobs are not available on this host")?
+        .extend_deadline(&job_id)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({ "expiresAtMs": expires_at_ms }))
+}
+
+/// Ends that conversations are still owed, for the renderer's reconciliation
+/// on start and reconnect (ADR-0249 §7). `jobs_after` and `monitors_after` are
+/// the time and id of the last one of the previous page.
 pub async fn background_job_settlements(
-    session_id: Option<String>,
-    since_ms: Option<i64>,
+    jobs_after: Option<Value>,
+    monitors_after: Option<Value>,
 ) -> Result<Value, String> {
     dispatch_host_rpc(
         "jobs.settlements",
-        &json!({ "sessionId": session_id, "sinceMs": since_ms }),
+        &json!({ "jobsAfter": jobs_after, "monitorsAfter": monitors_after }),
     )
     .await
 }

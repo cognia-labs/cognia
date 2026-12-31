@@ -228,6 +228,8 @@ pub enum JobStopCause {
     Owner,
     /// The host shut down.
     Shutdown,
+    /// Its time was up ([`crate::limits::DETACHED_JOB_TTL`]).
+    Expired,
 }
 
 impl JobStopCause {
@@ -237,6 +239,7 @@ impl JobStopCause {
             JobStopCause::Person => "person",
             JobStopCause::Owner => "owner",
             JobStopCause::Shutdown => "shutdown",
+            JobStopCause::Expired => "expired",
         }
     }
 
@@ -246,6 +249,7 @@ impl JobStopCause {
             "person" => Some(JobStopCause::Person),
             "owner" => Some(JobStopCause::Owner),
             "shutdown" => Some(JobStopCause::Shutdown),
+            "expired" => Some(JobStopCause::Expired),
             _ => None,
         }
     }
@@ -296,6 +300,34 @@ pub struct JobExit {
     /// Present when an agent started the job (ADR-0249).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<JobDelivery>,
+}
+
+/// A job whose time is nearly up, for whoever tells its user.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobExpiring {
+    pub job_id: String,
+    pub command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub expires_at_ms: i64,
+}
+
+/// Where a page of owed ends stops: when the last one of it ended, and its id.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SettledAt {
+    at_ms: i64,
+    id: String,
+}
+
+impl SettledAt {
+    /// As the two parameters of a query. Both are null for the first page.
+    pub(crate) fn parts(after: Option<&Self>) -> (Option<i64>, Option<&str>) {
+        after.map_or((None, None), |after| {
+            (Some(after.at_ms), Some(after.id.as_str()))
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -404,6 +436,9 @@ impl MonitorStatus {
 pub enum MonitorDeliveryState {
     /// Delivered later, into the session, when it settles.
     Pending,
+    /// A blocking `Monitor` call was answered with the outcome, and the agent
+    /// process has not said yet that it got it. Becomes one of the others.
+    Sent,
     /// A blocking `Monitor` call was waiting when it settled and returned the
     /// outcome inline: it is never delivered a second time (ADR-0249 §5).
     Inline,
@@ -413,6 +448,7 @@ impl MonitorDeliveryState {
     pub fn as_str(self) -> &'static str {
         match self {
             MonitorDeliveryState::Pending => "pending",
+            MonitorDeliveryState::Sent => "sent",
             MonitorDeliveryState::Inline => "inline",
         }
     }
@@ -420,6 +456,7 @@ impl MonitorDeliveryState {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "pending" => Some(MonitorDeliveryState::Pending),
+            "sent" => Some(MonitorDeliveryState::Sent),
             "inline" => Some(MonitorDeliveryState::Inline),
             _ => None,
         }

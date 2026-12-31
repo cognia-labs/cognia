@@ -67,7 +67,9 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<JobSupervisor>, String> {
         Ok(_) => {}
         Err(e) => log::warn!("jobs: monitor boot reconcile failed: {e}"),
     }
-    let _ = MONITORS.set(monitors);
+    if MONITORS.set(Arc::clone(&monitors)).is_ok() {
+        tokio::spawn(crate::upkeep::run(Arc::clone(&installed), monitors));
+    }
 
     match PersistentProcesses::new(Arc::clone(&installed), store_handle) {
         Ok(processes) => {
@@ -330,17 +332,23 @@ async fn dispatch_with_supervisor(
             .map_err(|e| e.to_string())?;
             // Keep JobRecord's Rust/source shape compatible. Liveness is an
             // optional wire field, separate from the leader's terminal status.
+            let (running, deadlines) = if lifecycle {
+                (vec![None; rows.len()], Default::default())
+            } else {
+                let deadlines = sup.deadlines().map_err(|e| e.to_string())?;
+                (sup.process_groups_running(&rows), deadlines)
+            };
             let jobs = rows
                 .into_iter()
-                .map(|row| {
-                    let running = if lifecycle {
-                        None
-                    } else {
-                        sup.process_group_running(&row.id)
-                    };
+                .zip(running)
+                .map(|(row, running)| {
+                    let expires_at_ms = deadlines.get(&row.id);
                     let mut value = serde_json::to_value(row).map_err(|error| error.to_string())?;
                     if let Some(running) = running {
                         value["processGroupRunning"] = json!(running);
+                    }
+                    if let Some(expires_at_ms) = expires_at_ms {
+                        value["expiresAtMs"] = json!(expires_at_ms);
                     }
                     Ok::<_, String>(value)
                 })
@@ -353,17 +361,16 @@ async fn dispatch_with_supervisor(
             }
             Ok(response)
         }
-        // Ended agent-started jobs and settled agent-registered monitors, for
-        // a consumer settling what its events missed (ADR-0249 §7).
+        // Ends of jobs and monitors that conversations are still owed, oldest
+        // first, for a consumer settling what its events missed (ADR-0249 §7).
+        // It asks again after the last one it got, until both lists are empty.
         "jobs.settlements" => {
-            let session_id = params.get("sessionId").and_then(Value::as_str);
-            let since_ms = params.get("sinceMs").and_then(Value::as_i64);
             let jobs = sup
-                .settlements(session_id, since_ms)
+                .settlements(optional_field(params, "jobsAfter")?.as_ref())
                 .map_err(|e| e.to_string())?;
             let monitors = match monitors() {
                 Some(reg) => reg
-                    .settlements(session_id, since_ms)
+                    .settlements(optional_field(params, "monitorsAfter")?.as_ref())
                     .map_err(|e| e.to_string())?,
                 None => Vec::new(),
             };
@@ -445,6 +452,13 @@ async fn dispatch_with_supervisor(
             }
             .map_err(|e| e.to_string())?;
             serde_json::to_value(rec).map_err(|e| e.to_string())
+        }
+        // The agent process got what an `inline` wait was answered with.
+        "monitors.confirm" => {
+            require_monitors()?
+                .confirm_answer(&str_field(params, "monitorId")?)
+                .map_err(|e| e.to_string())?;
+            Ok(json!({}))
         }
         "monitors.cancel" => {
             let reg = require_monitors()?;
@@ -686,6 +700,49 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_detached_job_says_when_it_ends_and_an_agent_cannot_change_that() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = JobSupervisor::new(
+            Arc::new(JobStore::new_in_memory().unwrap()),
+            dir.path().join("logs"),
+        );
+        let spawn = |owner: Value| {
+            json!({
+                "command": "sleep 60", "program": "/bin/sleep", "args": ["60"],
+                "cwd": dir.path(), "env": {}, "owner": owner,
+            })
+        };
+        let detached = dispatch_with_supervisor(&sup, "jobs.spawn", &spawn(json!({"kind": "app"})))
+            .await
+            .unwrap();
+        let held = json!({ "kind": "session", "sessionId": "s1" });
+        dispatch_with_supervisor(&sup, "jobs.spawn", &spawn(held))
+            .await
+            .unwrap();
+        let list = dispatch_with_supervisor(&sup, "jobs.list", &json!({}))
+            .await
+            .unwrap();
+        let expires: Vec<_> = list["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|job| Some((job["id"].clone(), job.get("expiresAtMs")?.as_i64()?)))
+            .collect();
+        let day = 24 * 60 * 60 * 1000;
+        let due = detached["startedAtMs"].as_i64().unwrap() + day;
+        assert_eq!(expires, [(detached["id"].clone(), due)]);
+
+        let named = json!({ "jobId": detached["id"] });
+        for method in ["jobs.extend", "background_job_extend"] {
+            let refused = dispatch_with_supervisor(&sup, method, &named).await;
+            assert!(refused.unwrap_err().contains("unknown host_rpc method"));
+        }
+        assert_eq!(sup.deadlines().unwrap().into_values().max(), Some(due));
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn detached_rpc_jobs_keep_origin_scope_through_kill_and_authoritative_read() {
         let dir = tempfile::tempdir().unwrap();
         let sup = JobSupervisor::new(
@@ -760,23 +817,30 @@ mod tests {
                 "cwd": dir.path(), "env": { "PATH": "/usr/bin:/bin" },
                 "owner": { "kind": "session", "sessionId": "executor-1" },
                 "origin": { "sessionId": "executor-1" },
-                "delivery": { "sessionId": "s1", "runId": "execution:agent:r1", "notify": "none" }
+                "delivery": { "sessionId": "s1", "runId": "execution:agent:r1", "notify": "on_exit" }
             }),
         )
         .await
         .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let settled =
-                dispatch_with_supervisor(&sup, "jobs.settlements", &json!({ "sessionId": "s1" }))
-                    .await
-                    .unwrap();
+            let settled = dispatch_with_supervisor(&sup, "jobs.settlements", &json!({}))
+                .await
+                .unwrap();
             if let Some(job) = settled["jobs"].as_array().and_then(|jobs| jobs.first()) {
                 assert_eq!(job["jobId"], spawned["id"]);
                 assert_eq!(job["delivery"]["runId"], "execution:agent:r1");
-                assert_eq!(job["delivery"]["notify"], "none");
                 assert!(job["outputTail"].as_str().unwrap_or("").contains("hi"));
                 assert_eq!(settled["monitors"], json!([]));
+                let after = json!({ "atMs": job["endedAtMs"], "id": job["jobId"] });
+                let next = dispatch_with_supervisor(
+                    &sup,
+                    "jobs.settlements",
+                    &json!({ "jobsAfter": after }),
+                )
+                .await
+                .unwrap();
+                assert_eq!(next["jobs"], json!([]));
                 break;
             }
             assert!(tokio::time::Instant::now() < deadline, "job never settled");
@@ -837,7 +901,7 @@ mod tests {
         let settled = dispatch_with_supervisor(&sup, "jobs.settlements", &json!({}))
             .await
             .unwrap();
-        assert_eq!(settled["jobs"][0]["delivery"]["claimedBy"], "window-a");
+        assert_eq!(settled["jobs"], json!([]), "nobody is owed it any more");
         let err = dispatch_with_supervisor(
             &sup,
             "jobs.claimDelivery",

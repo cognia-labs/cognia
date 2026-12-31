@@ -2,16 +2,17 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 
 import { useEffect } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 
 import { setRendererBackgroundSettleListener } from "@/lib/background-tasks/renderer-subagent-registry"
 import {
+  onBackgroundJobExpiring,
   onBackgroundJobSettled,
   onBackgroundRunSettled,
   registerBackgroundResultNotifyStrings,
 } from "@/hooks/chat/background-result-runtime"
 import { startJobSettlementConsumer } from "@/lib/background-tasks/job-settlement-consumer"
-import { listBackgroundJobSettlements } from "@/lib/jobs/background-jobs"
+import { listBackgroundJobs, listBackgroundJobSettlements } from "@/lib/jobs/background-jobs"
 import { isTauri, onTauriEvent } from "@/lib/tauri"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
@@ -28,10 +29,12 @@ import { useAccountStore } from "@/stores/account/account-store"
  *  4. opt-in: recover safe interrupted runs through the shared dispatch path,
  *  5. consume background shell and monitor ends (ADR-0249): the supervisor's
  *     events plus reconciliation at start and after missed events, for
- *     whichever supervisor this window reaches (its own, or a paired Host's).
+ *     whichever supervisor this window reaches (its own, or a paired Host's);
+ *     the same consumer says which detached jobs are about to be stopped.
  */
 export function BackgroundTaskInitializer() {
   const t = useTranslations("desktop.jobCenter.notify")
+  const format = useFormatter()
   const accountRevision = useAccountStore((state) => state.accountRevision)
   const { target, vaultState } = useRuntimeSnapshot()
   const targetId = target?.id
@@ -46,7 +49,15 @@ export function BackgroundTaskInitializer() {
       body: ({ runId }) => t("body", { runId }),
       wakeDeferredTitle: ({ count }) => t("wakeDeferredTitle", { count }),
       wakeDeferredBody: ({ reason }) =>
-        reason === "cap" ? t("wakeDeferredBodyCap") : t("wakeDeferredBodyBudget"),
+        reason === "budget"
+          ? t("wakeDeferredBodyBudget")
+          : t(reason === "age" ? "wakeDeferredBodyAge" : "wakeDeferredBodyCap"),
+      jobExpiringTitle: ({ name, expiresAt }) =>
+        t("jobExpiringTitle", {
+          name,
+          time: format.dateTime(expiresAt, { hour: "numeric", minute: "numeric" }),
+        }),
+      jobExpiringBody: () => t("jobExpiringBody"),
       handoffLostTitle: ({ squadName }) => t("handoffLostTitle", { squadName }),
       handoffLostBody: ({ memberName }) =>
         memberName ? t("handoffLostBodyFor", { memberName }) : t("handoffLostBody"),
@@ -56,7 +67,7 @@ export function BackgroundTaskInitializer() {
       unregisterStrings()
     }
     // `t` is stable per locale; re-registering on locale change is desired.
-  }, [t])
+  }, [t, format])
 
   useEffect(() => {
     if (vaultState !== "unlocked" || !targetId) return
@@ -91,7 +102,9 @@ export function BackgroundTaskInitializer() {
       host: "renderer",
       subscribe: onTauriEvent,
       listSettlements: listBackgroundJobSettlements,
+      listJobs: () => listBackgroundJobs(),
       onSettled: onBackgroundJobSettled,
+      onExpiring: onBackgroundJobExpiring,
       registerResync: (domain, resolver) =>
         remoteEventResyncCoordinator.register(domain, resolver, { optional: true }),
       warn: (message, error) => console.warn(message, error),

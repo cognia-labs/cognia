@@ -30,20 +30,21 @@ use tokio::sync::Notify;
 
 use crate::identity::{JobProcess, ProcessIdentity, ProcessState};
 use crate::limits::{
-    next_save_retry, COMPLETION_REAP_MAX_INTERVAL, EXIT_TAIL_DRAIN_GRACE, JOB_OUTPUT_TAIL_BYTES,
-    MAX_JOBS_GLOBAL, MAX_JOBS_PER_SESSION, MAX_LOG_BYTES_GLOBAL, MAX_RETIRED_OWNER_RECORDS,
-    OWNERLESS_LOG_AGE, SAVE_RETRY_MIN,
+    next_save_retry, COMPLETION_REAP_MAX_INTERVAL, DETACHED_JOB_NOTICE, DETACHED_JOB_TTL,
+    EXIT_TAIL_DRAIN_GRACE, HISTORY_AGE, HISTORY_ROWS, JOB_OUTPUT_TAIL_BYTES, MAX_JOBS_GLOBAL,
+    MAX_JOBS_PER_SESSION, MAX_LOG_BYTES_GLOBAL, MAX_RETIRED_OWNER_RECORDS, OWNERLESS_LOG_AGE,
+    SAVE_RETRY_MIN,
 };
 use crate::output::JobOutput;
 use crate::pipes::JobPipes;
 use crate::store::{JobEnd, JobStore};
 use crate::types::{
-    now_ms, JobDelivery, JobError, JobExit, JobOrigin, JobOutputSlice, JobOwner, JobRecord,
-    JobStatus, JobStopCause, Result, SpawnJobRequest, StopReceipt,
+    now_ms, JobDelivery, JobError, JobExit, JobExpiring, JobOrigin, JobOutputSlice, JobOwner,
+    JobRecord, JobStatus, JobStopCause, Result, SettledAt, SpawnJobRequest, StopReceipt,
 };
 
-/// Most settlements one reconciliation query returns.
-const MAX_SETTLEMENTS: usize = 200;
+/// Ends in one answer of a reconciliation. Each brings the end of its output.
+pub(crate) const SETTLEMENTS_PER_PAGE: usize = 50;
 
 /// How long a killed process group gets to exit on SIGTERM before SIGKILL.
 const KILL_ESCALATION: Duration = Duration::from_secs(3);
@@ -124,6 +125,9 @@ struct LiveJob {
 /// The Tauri layer uses this to emit `job:exited` onto the scheduler event bus
 /// and to wake any registered `Monitor`.
 pub type ExitListener = Arc<dyn Fn(JobExit) + Send + Sync>;
+
+/// Listener invoked once when a job has little time left.
+pub type ExpiringListener = Arc<dyn Fn(JobExpiring) + Send + Sync>;
 
 /// The process a job runs as, and the leader of its group.
 enum Leader {
@@ -516,6 +520,9 @@ pub struct JobSupervisor {
     process_groups: Arc<Mutex<HashMap<String, Arc<Mutex<JobGroup>>>>>,
     origins: Arc<Mutex<HashMap<String, JobOrigin>>>,
     pending_records: Mutex<HashMap<String, JobRecord>>,
+    /// Jobs that were admitted and have no row yet, with their owner. Each has
+    /// a [`Place`].
+    starting: Arc<Mutex<HashMap<String, JobOwner>>>,
     // Owner-level proof, with no retained signalable identity after retirement.
     session_proofs: Mutex<HashMap<String, bool>>,
     admission: tokio::sync::RwLock<()>,
@@ -537,6 +544,7 @@ pub struct JobSupervisor {
     all_closed: AtomicBool,
     group_proof_supported: bool,
     exit_listeners: Arc<Mutex<Vec<ExitListener>>>,
+    expiring_listeners: Mutex<Vec<ExpiringListener>>,
     /// This process, recorded with each job as its owner. `None` when the
     /// system does not tell: its jobs then cannot be taken over later.
     host: Option<ProcessIdentity>,
@@ -592,6 +600,7 @@ impl JobSupervisor {
             process_groups: Arc::new(Mutex::new(HashMap::new())),
             origins: Arc::new(Mutex::new(HashMap::new())),
             pending_records: Mutex::new(HashMap::new()),
+            starting: Arc::new(Mutex::new(HashMap::new())),
             session_proofs: Mutex::new(HashMap::new()),
             admission: tokio::sync::RwLock::new(()),
             closed_sessions: Mutex::new(HashSet::new()),
@@ -603,6 +612,7 @@ impl JobSupervisor {
             all_closed: AtomicBool::new(false),
             group_proof_supported,
             exit_listeners: Arc::new(Mutex::new(Vec::new())),
+            expiring_listeners: Mutex::new(Vec::new()),
             host: ProcessIdentity::of(std::process::id()),
         }
     }
@@ -844,17 +854,22 @@ impl JobSupervisor {
         self.exit_listeners.lock().push(listener);
     }
 
+    /// Register a listener for jobs whose time is nearly up.
+    pub fn on_expiring(&self, listener: ExpiringListener) {
+        self.expiring_listeners.lock().push(listener);
+    }
+
     /// Background jobs running on this host now. An unreadable store counts
     /// as busy: a host updates itself only when it knows nothing is running
     /// (ADR-0224). Persistent processes do not count: a server that is left
     /// running would block every update.
     pub fn running_count(&self) -> usize {
-        self.count_live(JobOwner::is_background_work)
-    }
-
-    fn count_live(&self, counts: impl Fn(&JobOwner) -> bool) -> usize {
         self.list_live()
-            .map(|jobs| jobs.iter().filter(|job| counts(&job.owner)).count())
+            .map(|jobs| {
+                jobs.iter()
+                    .filter(|job| job.owner.is_background_work())
+                    .count()
+            })
             .unwrap_or(usize::MAX)
     }
 
@@ -884,9 +899,22 @@ impl JobSupervisor {
         Ok(records)
     }
 
-    /// Enforce the per-owner and global concurrency caps.
-    fn check_capacity(&self, owner: &JobOwner) -> Result<()> {
-        if self.count_live(|_| true) >= MAX_JOBS_GLOBAL {
+    /// Admit `job_id` within the limits per session and for the whole host.
+    /// Persistent processes have a limit of their own and take no place here.
+    ///
+    /// The place is taken before the start, or two starts at once would both
+    /// count the last free one.
+    fn take_place(&self, job_id: &str, owner: &JobOwner) -> Result<Place> {
+        let mut starting = self.starting.lock();
+        // By id: a job that is starting may have its row or its group already.
+        let mut running: HashMap<String, JobOwner> = self
+            .list_live()?
+            .into_iter()
+            .map(|job| (job.id, job.owner))
+            .collect();
+        running.extend(starting.iter().map(|(id, of)| (id.clone(), of.clone())));
+        running.retain(|_, of| of.is_background_work());
+        if running.len() >= MAX_JOBS_GLOBAL {
             return Err(JobError::LimitReached(format!(
                 "at most {MAX_JOBS_GLOBAL} background jobs may run at once on this host"
             )));
@@ -894,19 +922,18 @@ impl JobSupervisor {
         // Only session-owned work is capped per owner; scheduled tasks and
         // app-owned jobs are already gated by the scheduler and by approval.
         if matches!(owner, JobOwner::Session { .. })
-            && self
-                .list_live()?
-                .iter()
-                .filter(|job| &job.owner == owner)
-                .count()
-                >= MAX_JOBS_PER_SESSION
+            && running.values().filter(|of| *of == owner).count() >= MAX_JOBS_PER_SESSION
         {
             return Err(JobError::LimitReached(format!(
                 "at most {MAX_JOBS_PER_SESSION} background jobs may run at once in one session; \
                  stop one with kill_shell first"
             )));
         }
-        Ok(())
+        starting.insert(job_id.to_string(), owner.clone());
+        Ok(Place {
+            starting: Arc::clone(&self.starting),
+            job_id: job_id.to_string(),
+        })
     }
 
     /// Start a background job. Returns as soon as the child is spawned.
@@ -1001,10 +1028,14 @@ impl JobSupervisor {
         {
             return Err(JobError::Store("job origin admission is closed".into()));
         }
-        self.check_capacity(&req.owner)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        // Kept until this function returns: the job has its row then, or none.
+        let _place = match &direct {
+            Some(_) => None,
+            None => Some(self.take_place(&id, &req.owner)?),
+        };
         self.keep_logs_within(MAX_LOG_BYTES_GLOBAL);
 
-        let id = uuid::Uuid::new_v4().to_string();
         let started_at_ms = now_ms();
         let output = JobOutput::open(&self.log_dir, &id, Instant::now())
             .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?;
@@ -1258,13 +1289,15 @@ impl JobSupervisor {
         let group_proof_supported = self.group_proof_supported;
         let listeners = self.exit_listeners.lock().clone();
         tokio::spawn(async move {
+            // Before the first look, or an end between the two would be missed.
+            let mut exits = ChildExits::listen();
             let status = loop {
                 match group.lock().observe() {
                     Ok(Some(status)) => break Some(status),
                     Err(_) => break None,
                     Ok(None) => {}
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                exits.next().await;
             };
             // Windows retains the journal origin as an unconfirmed session proof,
             // not an ever-growing set of dead process identities.
@@ -1964,18 +1997,13 @@ impl JobSupervisor {
         self.store.claim_job_delivery(job_id, consumer, now_ms())
     }
 
-    /// Ended agent-started jobs as the exit events that reported them, for a
-    /// consumer reconciling what its events missed (ADR-0249 §7). Newest
-    /// first, at most [`MAX_SETTLEMENTS`]; the tail is read from the log.
-    pub fn settlements(
-        &self,
-        session_id: Option<&str>,
-        since_ms: Option<i64>,
-    ) -> Result<Vec<JobExit>> {
-        let rows = self.store.list_job_settlements(session_id, since_ms)?;
+    /// Ends that conversations are still owed, as the exit events that reported
+    /// them, for a consumer reconciling what its events missed (ADR-0249 §7).
+    /// Oldest first, at most [`SETTLEMENTS_PER_PAGE`] after `after`.
+    pub(crate) fn settlements(&self, after: Option<&SettledAt>) -> Result<Vec<JobExit>> {
+        let rows = self.store.owed_jobs(after, SETTLEMENTS_PER_PAGE)?;
         Ok(rows
             .into_iter()
-            .take(MAX_SETTLEMENTS)
             .map(|(record, delivery)| {
                 let output_tail = Some(self.output_tail(&record));
                 JobExit {
@@ -2033,29 +2061,58 @@ impl JobSupervisor {
         }
     }
 
+    /// [`Self::process_group_running`] for each of `records`, without a query
+    /// for each.
+    pub(crate) fn process_groups_running(&self, records: &[JobRecord]) -> Vec<Option<bool>> {
+        if !self.group_proof_supported {
+            return vec![None; records.len()];
+        }
+        let origins = self.store.origin_sessions().unwrap_or_default();
+        records
+            .iter()
+            .map(|record| {
+                self.held_group_running(&record.id).or_else(|| {
+                    let origin = origins.get(&record.id).map(String::as_str);
+                    self.owner_proves_stop(origin, Some(&record.owner))
+                        .then_some(false)
+                })
+            })
+            .collect()
+    }
+
     /// None means ownership was lost, not that a former group's exit was seen.
     pub(crate) fn process_group_running(&self, job_id: &str) -> Option<bool> {
         if !self.group_proof_supported {
             return None;
         }
+        self.held_group_running(job_id).or_else(|| {
+            let origin = self.store.origin_session(job_id).ok().flatten();
+            let owner = self.store.get(job_id).ok().flatten().map(|job| job.owner);
+            self.owner_proves_stop(origin.as_deref(), owner.as_ref())
+                .then_some(false)
+        })
+    }
+
+    /// What this host knows itself of the group of `job_id`.
+    fn held_group_running(&self, job_id: &str) -> Option<bool> {
         if let Some(group) = self.process_groups.lock().get(job_id).cloned() {
             return Some(group.lock().probe());
         }
         // Retired by the completion reap only after it was confirmed empty.
-        if self.reaped_groups.lock().contains_key(job_id) {
-            return Some(false);
+        self.reaped_groups
+            .lock()
+            .contains_key(job_id)
+            .then_some(false)
+    }
+
+    /// Whether everything that the origin or the owner of a job had started was
+    /// confirmed to have ended.
+    fn owner_proves_stop(&self, origin: Option<&str>, owner: Option<&JobOwner>) -> bool {
+        if origin.is_some_and(|id| self.session_proofs.lock().get(id) == Some(&true)) {
+            return true;
         }
-        if let Some(session) = self.store.origin_session(job_id).ok().flatten() {
-            if self.session_proofs.lock().get(&session) == Some(&true) {
-                return Some(false);
-            }
-        }
-        if let JobOwner::Session { session_id } = self.store.get(job_id).ok().flatten()?.owner {
-            if self.owner_proofs.lock().get(&session_id) == Some(&true) {
-                return Some(false);
-            }
-        }
-        None
+        matches!(owner, Some(JobOwner::Session { session_id })
+            if self.owner_proofs.lock().get(session_id) == Some(&true))
     }
 
     /// Leader lifecycle rows for power and turn settlement (ADR-0244). Never
@@ -2071,10 +2128,11 @@ impl JobSupervisor {
                 self.origin_records(session_id)
             }
             Some(owner) => self.store.list_by_owner(owner),
-            // A server that is left running is not work in progress: it must
-            // not keep the machine awake or a turn open.
+            // Only what runs now is asked for. A server that is left running is
+            // not work in progress: it must not keep the machine awake or a
+            // turn open.
             None => {
-                let mut records = self.store.list_all()?;
+                let mut records = self.store.list_running()?;
                 records.retain(|job| job.owner.is_background_work());
                 Ok(records)
             }
@@ -2123,11 +2181,93 @@ impl JobSupervisor {
         self.live.lock().contains_key(job_id) || self.group_is_live(job_id)
     }
 
+    /// Stop the jobs whose time is up, and tell of those whose time is nearly
+    /// up. Asked for once a minute, so a job that came due while the host was
+    /// off is stopped soon after it is back.
+    pub(crate) async fn enforce_deadlines(&self, now_ms: i64) {
+        let due = self.store.jobs_due(now_ms, false).unwrap_or_else(|error| {
+            log::warn!("jobs: deadlines could not be read: {error}");
+            Vec::new()
+        });
+        for (record, _) in due {
+            log::info!("jobs: the time of {} is up; stopping it", record.id);
+            if let Err(error) = self.stop_job(&record, JobStopCause::Expired).await {
+                log::warn!("jobs: {} is not stopped yet: {error}", record.id);
+            }
+        }
+        // Without a listener nobody would hear it, and it is told only once.
+        let listeners = self.expiring_listeners.lock().clone();
+        if listeners.is_empty() {
+            return;
+        }
+        let soon = now_ms + DETACHED_JOB_NOTICE.as_millis() as i64;
+        for (record, expires_at_ms) in self.store.jobs_due(soon, true).unwrap_or_default() {
+            match self.store.mark_reminded(&record.id, expires_at_ms, now_ms) {
+                Ok(true) => {
+                    let expiring = JobExpiring {
+                        job_id: record.id,
+                        command: record.command,
+                        label: record.label,
+                        expires_at_ms,
+                    };
+                    for listener in &listeners {
+                        listener(expiring.clone());
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("jobs: a reminder is told later: {error}"),
+            }
+        }
+    }
+
+    /// Let a detached job go on for another [`DETACHED_JOB_TTL`]. Returns when
+    /// it ends now.
+    pub(crate) fn extend_deadline(&self, job_id: &str) -> Result<i64> {
+        let by = DETACHED_JOB_TTL.as_millis() as i64;
+        self.store
+            .extend_deadline(job_id, by, now_ms())?
+            .ok_or_else(|| JobError::NotFound(job_id.to_string()))
+    }
+
+    /// When each running job that has a deadline is stopped.
+    pub(crate) fn deadlines(&self) -> Result<HashMap<String, i64>> {
+        self.store.deadlines()
+    }
+
+    /// Whether the host is on its way out.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.all_closed.load(Ordering::SeqCst)
+    }
+
+    /// Drop the ended jobs that history no longer keeps, each with its log.
+    /// Returns how many.
+    pub(crate) fn prune_history(&self, now_ms: i64) -> Result<usize> {
+        let cutoff = now_ms - HISTORY_AGE.as_millis() as i64;
+        let mut expired = self.store.expired_history(cutoff, HISTORY_ROWS)?;
+        expired.retain(|id| !self.log_is_in_use(id));
+        // The logs first: without the row nobody would look for them.
+        expired.retain(
+            |id| match JobOutput::existing(&self.log_dir, id, 0).remove_files() {
+                Ok(()) => true,
+                Err(error) => {
+                    log::warn!("jobs: the log of {id} stays: {error}");
+                    false
+                }
+            },
+        );
+        self.store.delete_all(&expired)?;
+        let mut reaped = self.reaped_groups.lock();
+        for id in &expired {
+            reaped.remove(id);
+        }
+        Ok(expired.len())
+    }
+
     /// Delete the logs of the jobs that ended first until all logs together,
     /// those of running jobs included, fit into `max_bytes`. The rows keep their
     /// byte counts: a reader learns that the output is gone, not that there was
     /// none.
-    fn keep_logs_within(&self, max_bytes: u64) {
+    pub(crate) fn keep_logs_within(&self, max_bytes: u64) {
         let sizes = crate::output::log_sizes(&self.log_dir);
         let mut total: u64 = sizes.values().sum();
         if total <= max_bytes {
@@ -2155,6 +2295,54 @@ impl JobSupervisor {
                 Err(error) => log::warn!("jobs: the log of {} stays: {error}", record.id),
             }
         }
+    }
+}
+
+/// Longest pause between two looks at a child whose end nobody reported.
+const CHILD_LOOK: Duration = Duration::from_secs(1);
+
+/// Tells when a child of this host may have ended. Looking every few
+/// milliseconds instead costs several percent of a core with many idle jobs.
+struct ChildExits {
+    #[cfg(unix)]
+    signal: Option<tokio::signal::unix::Signal>,
+    pause: Duration,
+}
+
+impl ChildExits {
+    fn listen() -> Self {
+        Self {
+            #[cfg(unix)]
+            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child()).ok(),
+            pause: Duration::from_millis(10),
+        }
+    }
+
+    async fn next(&mut self) {
+        #[cfg(unix)]
+        if let Some(signal) = &mut self.signal {
+            // Several ends can arrive as one signal, and the look before this
+            // may have been for another child: look now and then in any case.
+            let _ = tokio::time::timeout(CHILD_LOOK, signal.recv()).await;
+            return;
+        }
+        // The handle of the child is locked by whoever may have to stop it, so
+        // nothing can wait on it.
+        tokio::time::sleep(self.pause).await;
+        self.pause = (self.pause * 2).min(CHILD_LOOK / 4);
+    }
+}
+
+/// The place of a job that was admitted, until its row holds it. Dropping it
+/// gives the place back.
+struct Place {
+    starting: Arc<Mutex<HashMap<String, JobOwner>>>,
+    job_id: String,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.starting.lock().remove(&self.job_id);
     }
 }
 
@@ -3062,6 +3250,156 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn admissions_at_the_same_time_cannot_share_the_last_place() {
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let owner = session("busy");
+        for round in 0..200 {
+            let start = std::sync::Barrier::new(MAX_JOBS_PER_SESSION + 4);
+            let places: Vec<_> = std::thread::scope(|scope| {
+                let takers: Vec<_> = (0..MAX_JOBS_PER_SESSION + 4)
+                    .map(|n| {
+                        let (sup, owner, start) = (&sup, &owner, &start);
+                        scope.spawn(move || {
+                            start.wait();
+                            sup.take_place(&format!("{round}-{n}"), owner).ok()
+                        })
+                    })
+                    .collect();
+                takers
+                    .into_iter()
+                    .filter_map(|taker| taker.join().unwrap())
+                    .collect()
+            });
+            assert_eq!(places.len(), MAX_JOBS_PER_SESSION);
+        }
+        assert!(sup.starting.lock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_session_starts_no_more_and_a_server_takes_no_place() {
+        let dir = TempDir::new().unwrap();
+        let sup = Arc::new(supervisor(&dir));
+        // What a plugin keeps running takes no place of a job.
+        for n in 0..MAX_JOBS_GLOBAL {
+            let mut server = running_row(&format!("server-{n}"), 999_999);
+            server.owner = JobOwner::PersistentProcess {
+                instance_id: format!("i{n}"),
+            };
+            sup.store.insert(&server).unwrap();
+        }
+        let starts: Vec<_> = (0..MAX_JOBS_PER_SESSION + 4)
+            .map(|_| {
+                let sup = Arc::clone(&sup);
+                tokio::spawn(async move { sup.spawn(sh("sleep 30", session("busy"))).await })
+            })
+            .collect();
+        let mut started = 0;
+        for job in starts {
+            match job.await.unwrap() {
+                Ok(_) => started += 1,
+                Err(error) => assert!(matches!(error, JobError::LimitReached(_)), "{error}"),
+            }
+        }
+        assert_eq!(started, MAX_JOBS_PER_SESSION);
+        assert!(sup.starting.lock().is_empty());
+        assert_eq!(sup.running_count(), MAX_JOBS_PER_SESSION);
+
+        // A start that fails gives its place back.
+        let mut broken = sh("true", session("other"));
+        broken.program = "/does/not/exist".into();
+        assert!(sup.spawn(broken).await.is_err());
+        assert!(sup.starting.lock().is_empty());
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_detached_job_is_announced_once_and_stopped_when_its_time_is_up() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let seen = exits(&sup);
+        let job = sup
+            .spawn_attributed(
+                sh("sleep 60", JobOwner::App),
+                Some(origin_of("s1")),
+                Some(delivered("chat", Default::default())),
+            )
+            .await
+            .unwrap();
+        let held = sup.spawn(sh("sleep 60", session("s1"))).await.unwrap();
+        let start = job.started_at_ms;
+        // Nobody listens yet, so nobody would hear it.
+        sup.enforce_deadlines(start + 23 * HOUR).await;
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        sup.on_expiring(Arc::new(move |job: JobExpiring| {
+            sink.lock().push((job.job_id, job.expires_at_ms))
+        }));
+
+        sup.enforce_deadlines(start + 23 * HOUR - 1).await;
+        assert!(told.lock().is_empty());
+        for _ in 0..3 {
+            sup.enforce_deadlines(start + 23 * HOUR).await;
+        }
+        assert_eq!(*told.lock(), [(job.id.clone(), start + 24 * HOUR)]);
+
+        assert_eq!(sup.extend_deadline(&job.id).unwrap(), start + 48 * HOUR);
+        assert!(sup.extend_deadline(&held.id).is_err());
+        sup.enforce_deadlines(start + 25 * HOUR).await;
+        assert!(is_alive(job.pid.unwrap()));
+        assert_eq!(told.lock().len(), 1);
+        sup.enforce_deadlines(start + 47 * HOUR).await;
+        assert_eq!(told.lock().len(), 2);
+
+        sup.enforce_deadlines(start + 48 * HOUR).await;
+        assert!(!is_alive(job.pid.unwrap()));
+        assert!(is_alive(held.pid.unwrap()));
+        let exit = await_exit(&seen, &job.id).await;
+        assert_eq!(
+            exit.delivery.unwrap().stopped_by,
+            Some(JobStopCause::Expired)
+        );
+        assert_eq!(sup.settlements(None).unwrap().len(), 1, "the agent is told");
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn old_jobs_leave_the_history_together_with_their_log() {
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let ended = sup.spawn(sh("echo done", session("s1"))).await.unwrap();
+        await_live_dropped(&sup, &ended.id).await;
+        // Its descendant still writes to the log.
+        let draining = sup
+            .spawn(sh("(sleep 60; echo late) & exit 0", session("s1")))
+            .await
+            .unwrap();
+        await_settled(&sup, &draining.id).await;
+        let running = sup.spawn(sh("sleep 60", session("s1"))).await.unwrap();
+
+        let later = now_ms() + HISTORY_AGE.as_millis() as i64;
+        assert_eq!(sup.prune_history(later - 60_000).unwrap(), 0);
+        assert_eq!(sup.prune_history(later + 60_000).unwrap(), 1);
+        assert!(sup.get(&ended.id).unwrap().is_none());
+        assert!(sup.get(&draining.id).unwrap().is_some());
+        let mut logs: Vec<_> = crate::output::log_sizes(&sup.log_dir).into_keys().collect();
+        logs.sort();
+        let mut kept = vec![draining.id.clone(), running.id.clone()];
+        kept.sort();
+        assert_eq!(logs, kept);
+
+        let working = sup.lifecycle_records(None, false).unwrap();
+        assert_eq!(working.len(), 1, "history is no work in progress");
+        assert_eq!(working[0].id, running.id);
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn incomplete_live_utf8_waits_for_a_continuation_or_exit() {
         for (suffix, expected, offset) in [(r"printf '\270\255'", "中", 3), ("exit 0", "�", 1)] {
             let dir = TempDir::new().unwrap();
@@ -3509,7 +3847,7 @@ mod tests {
         let exits = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&exits);
         sup.on_exit(Arc::new(move |exit| seen.lock().push(exit)));
-        assert!(sup.settlements(None, None).unwrap().is_empty());
+        assert!(sup.settlements(None).unwrap().is_empty());
 
         let settled = await_settled(&sup, "left").await;
         assert_eq!(settled.status, JobStatus::Interrupted);
@@ -4151,7 +4489,7 @@ mod tests {
             .spawn_attributed(
                 sh("printf 'one\\377two reconciled\\n'", session("s1")),
                 Some(origin_of("s1")),
-                Some(delivered("s1", crate::types::JobNotify::None)),
+                Some(delivered("s1", crate::types::JobNotify::OnExit)),
             )
             .await
             .unwrap();
@@ -4176,27 +4514,36 @@ mod tests {
             await_exit(&seen, id).await;
         }
 
-        let rows = sup.settlements(Some("s1"), None).unwrap();
+        let silent = sup
+            .spawn_attributed(
+                sh("true", session("s1")),
+                Some(origin_of("s1")),
+                Some(delivered("s1", crate::types::JobNotify::None)),
+            )
+            .await
+            .unwrap();
+        await_exit(&seen, &silent.id).await;
+        assert!(sup.claim_delivery(&other.id, "window").unwrap());
+
+        let rows = sup.settlements(None).unwrap();
         assert_eq!(
             rows.iter()
                 .map(|row| row.job_id.as_str())
                 .collect::<Vec<_>>(),
             vec![ended.id.as_str()],
-            "only ended, agent-started jobs of the session"
+            "only ends that a conversation is still owed"
         );
         assert_eq!(
             rows[0].output_tail.as_deref(),
             Some("one\u{fffd}two reconciled\n")
         );
         assert_eq!(
-            rows[0].delivery.as_ref().map(|delivery| delivery.notify),
-            Some(crate::types::JobNotify::None)
+            rows[0]
+                .delivery
+                .as_ref()
+                .map(|delivery| delivery.session_id.as_str()),
+            Some("s1")
         );
-        assert_eq!(sup.settlements(None, None).unwrap().len(), 2);
-        assert!(sup
-            .settlements(Some("s1"), Some(rows[0].ended_at_ms + 1))
-            .unwrap()
-            .is_empty());
         let _ = sup.kill(&running.id, None).await;
     }
 }

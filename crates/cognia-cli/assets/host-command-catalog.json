@@ -3514,6 +3514,49 @@
       "outputTyped": true
     },
     {
+      "name": "background_job_extend",
+      "category": "automation",
+      "resource": "background-jobs",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "process.spawn",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "background_job_extend (process.spawn)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "jobId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "crates/cognia-jobs/src/commands.rs background_job_extend -> json!({ \"expiresAtMs\": .. })",
+        "required": [
+          "expiresAtMs"
+        ],
+        "properties": {
+          "expiresAtMs": {
+            "type": "integer",
+            "description": "Epoch milliseconds at which the Host now stops the job."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "background_job_kill",
       "category": "automation",
       "resource": "background-jobs",
@@ -3645,6 +3688,10 @@
           "processGroupRunning": {
             "type": "boolean",
             "description": "Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty."
+          },
+          "expiresAtMs": {
+            "type": "integer",
+            "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
           },
           "startedAtMs": {
             "type": "integer"
@@ -3860,6 +3907,10 @@
                   "type": "boolean",
                   "description": "Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty."
                 },
+                "expiresAtMs": {
+                  "type": "integer",
+                  "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
+                },
                 "startedAtMs": {
                   "type": "integer"
                 },
@@ -3955,14 +4006,43 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "sessionId": {
-            "type": "string",
-            "minLength": 1
+          "jobsAfter": {
+            "type": "object",
+            "properties": {
+              "atMs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "atMs",
+              "id"
+            ],
+            "additionalProperties": false
           },
-          "sinceMs": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
+          "monitorsAfter": {
+            "type": "object",
+            "properties": {
+              "atMs": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "atMs",
+              "id"
+            ],
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -4110,7 +4190,8 @@
                         "agent",
                         "person",
                         "owner",
-                        "shutdown"
+                        "shutdown",
+                        "expired"
                       ]
                     },
                     "claimedBy": {
@@ -4265,6 +4346,7 @@
                       "type": "string",
                       "enum": [
                         "pending",
+                        "sent",
                         "inline"
                       ]
                     },
@@ -4428,6 +4510,10 @@
           "processGroupRunning": {
             "type": "boolean",
             "description": "Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty."
+          },
+          "expiresAtMs": {
+            "type": "integer",
+            "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
           },
           "startedAtMs": {
             "type": "integer"
@@ -4612,6 +4698,10 @@
           "processGroupRunning": {
             "type": "boolean",
             "description": "Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty."
+          },
+          "expiresAtMs": {
+            "type": "integer",
+            "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
           },
           "startedAtMs": {
             "type": "integer"
@@ -4805,6 +4895,7 @@
                 "type": "string",
                 "enum": [
                   "pending",
+                  "sent",
                   "inline"
                 ]
               },
@@ -5040,6 +5131,7 @@
                       "type": "string",
                       "enum": [
                         "pending",
+                        "sent",
                         "inline"
                       ]
                     },
@@ -5350,6 +5442,7 @@
                 "type": "string",
                 "enum": [
                   "pending",
+                  "sent",
                   "inline"
                 ]
               },
@@ -135481,6 +135574,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6faad11ff90ed0f16e76316e803a35d2b3accbb6dcbe116bb777a916f48e7108",
-  "executionHash": "db7bfe9e120656c82894703b32e5cfa96418b746621e748b911f11844e14061a"
+  "catalogHash": "01fc1910eb4de1296f463d0df588b7ad7b7d6bd73c9ebe7e771f22f5973a7869",
+  "executionHash": "f8462861f44d7525072995357619628088b5b42197587e269741f2ce1679e643"
 }

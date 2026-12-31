@@ -64,6 +64,7 @@ commands.allow = [
   "automation_settings_set",
   "autostart_effective_status",
   "background_job_claim_delivery",
+  "background_job_extend",
   "background_job_kill",
   "background_job_list",
   "background_job_read",

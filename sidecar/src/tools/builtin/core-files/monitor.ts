@@ -10,8 +10,9 @@
 // the watch is durable on the host and survives a restart, and when it settles
 // its outcome is delivered into the conversation (ADR-0249) — the same path a
 // background shell's end takes. An outcome a blocking call already returned
-// inline is never delivered a second time: the host marks it so. The model does
-// not choose the mode — it states how long it is willing to wait and the tool
+// inline is not delivered a second time: the call tells the host that it got
+// it. Without that word the host delivers it after all. The model does not
+// choose the mode — it states how long it is willing to wait and the tool
 // degrades on its own, so a bad guess costs neither a stalled turn nor a wasted
 // round-trip.
 
@@ -218,6 +219,18 @@ export function describeOutcome(record: Pick<MonitorRecord, "status" | "detail">
   }
 }
 
+/** Unconfirmed, the outcome comes again later. That is better than never. */
+async function confirmAnswer(
+  hostRpc: NonNullable<CoreFileToolContext["hostRpc"]>,
+  monitorId: string
+): Promise<void> {
+  try {
+    await hostRpc.call("monitors.confirm", { monitorId }, { timeoutMs: HOST_RPC_TIMEOUT_MARGIN_MS })
+  } catch {
+    // The host delivers it into the conversation once it has waited for this.
+  }
+}
+
 /** `blockingThresholdMs` and `waitChunkMs` are shortened by tests. */
 export function createMonitorTool({
   hostRpc,
@@ -296,6 +309,7 @@ export function createMonitorTool({
         if (!next) break
         record = next
         if (!signal?.aborted && record.status !== "waiting") {
+          if (delivery) await confirmAnswer(hostRpc, record.id)
           return toolText(`${describeOutcome(record)} (monitor ${record.id})`)
         }
       }

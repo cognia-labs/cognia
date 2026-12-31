@@ -841,6 +841,13 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "background job exit; ids and status",
     },
     EventChannelSpec {
+        pattern: "jobs://expiring",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "a detached background job that is about to be stopped; its command and when",
+    },
+    EventChannelSpec {
         pattern: "jobs://monitor-fired",
         audience: ChannelAudience::Any,
         default_on: false,

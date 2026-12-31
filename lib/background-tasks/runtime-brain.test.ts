@@ -5,6 +5,7 @@ import type { BackgroundDeliveryLane } from "./result-delivery"
 const registered: BackgroundDeliveryLane[] = []
 const unregisterLane = jest.fn()
 const onBackgroundJobSettled = jest.fn(async () => undefined)
+const onBackgroundJobExpiring = jest.fn(async () => undefined)
 const maybeDrainBackgroundResults = jest.fn()
 const consumerStop = jest.fn()
 const startJobSettlementConsumer = jest.fn((_deps: Record<string, unknown>) => ({
@@ -23,6 +24,7 @@ jest.mock("./result-delivery", () => ({
     return unregisterLane
   },
   onBackgroundJobSettled: (...args: unknown[]) => onBackgroundJobSettled(...(args as [])),
+  onBackgroundJobExpiring: (...args: unknown[]) => onBackgroundJobExpiring(...(args as [])),
   maybeDrainBackgroundResults: (...args: unknown[]) => maybeDrainBackgroundResults(...(args as [])),
 }))
 jest.mock("./host-delivery-lane", () => {
@@ -36,6 +38,7 @@ jest.mock("./job-settlement-consumer", () => ({
   startJobSettlementConsumer: (deps: Record<string, unknown>) => startJobSettlementConsumer(deps),
 }))
 jest.mock("@/lib/jobs/background-jobs", () => ({
+  listBackgroundJobs: async () => [],
   listBackgroundJobSettlements: async () => ({ jobs: [], monitors: [] }),
 }))
 jest.mock("@/lib/tauri/events", () => ({ onTauriEvent: async () => () => undefined }))
@@ -97,6 +100,9 @@ it("registers the Host's lane and consumes the supervisor's job ends", async () 
   expect(consumerDeps.host).toBe("renderer")
   await (consumerDeps.onSettled as (record: unknown) => Promise<void>)({ runId: "shell-job:j" })
   expect(onBackgroundJobSettled).toHaveBeenCalledWith({ runId: "shell-job:j" })
+  await expect((consumerDeps.listJobs as () => Promise<unknown>)()).resolves.toEqual([])
+  await (consumerDeps.onExpiring as (job: unknown) => Promise<void>)({ jobId: "j" })
+  expect(onBackgroundJobExpiring).toHaveBeenCalledWith({ jobId: "j" })
   ;(consumerDeps.registerResync as (domain: string, resolver: () => Promise<void>) => void)(
     "jobs",
     async () => undefined

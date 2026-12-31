@@ -74,10 +74,21 @@ describe("jobDeliveryState", () => {
     }
   })
 
-  it("reports a shell a person stopped", () => {
-    expect(
-      jobDeliveryState({ ...shell, status: "killed", stoppedBy: "person" } as typeof shell)
-    ).toBe("pending")
+  it.each(["person", "expired"] as const)("reports a shell that ended by %s", (stoppedBy) => {
+    expect(jobDeliveryState({ ...shell, status: "killed", stoppedBy } as typeof shell)).toBe(
+      "pending"
+    )
+  })
+
+  it("says why a killed shell ended", () => {
+    const ended = (stoppedBy: "person" | "expired" | "agent") =>
+      outboxRecordFromJobExit(
+        { ...exit, status: "killed", delivery: { sessionId: "chat-1", stoppedBy } },
+        "renderer"
+      )?.error
+    expect(ended("person")).toBe("stopped by a person")
+    expect(ended("expired")).toBe("stopped at its time limit")
+    expect(ended("agent")).toBe("stopped")
   })
 })
 
@@ -115,6 +126,11 @@ describe("outboxRecordFromMonitor", () => {
       outboxRecordFromMonitor({ ...monitor, status: "cancelled" }, "renderer")?.deliveryState
     ).toBe("skipped")
     expect(outboxRecordFromMonitor({ ...monitor, status: "waiting" }, "renderer")).toBeNull()
+  })
+
+  it("records nothing while a blocking call may still have returned the verdict", () => {
+    const sent = { ...monitor, delivery: { sessionId: "chat-1", state: "sent" as const } }
+    expect(outboxRecordFromMonitor(sent, "renderer")).toBeNull()
   })
 })
 

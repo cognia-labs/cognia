@@ -7,6 +7,7 @@ import {
   cancelBackgroundMonitor,
   chatShellJobOwner,
   claimBackgroundJobDelivery,
+  extendBackgroundJob,
   hasLeftoverProcesses,
   killBackgroundJob,
   listBackgroundJobSettlements,
@@ -29,6 +30,12 @@ jest.mock("@/lib/tauri/transport-companion", () => ({ getCompanionConfigGenerati
 jest.mock("@/lib/tauri/transport-routing", () => ({ getActiveRemoteTransport: jest.fn() }))
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getActiveRuntimeTargetContext: jest.fn(),
+}))
+
+const withInteractiveApproval = jest.fn(async (_command: string, args: object) => args)
+jest.mock("@/lib/tauri/interactive-approval", () => ({
+  withInteractiveApproval: (command: string, args: object) =>
+    withInteractiveApproval(command, args),
 }))
 
 const invoke = jest.mocked(transport.call)
@@ -258,17 +265,31 @@ it("sends an admin lease only when one was issued", async () => {
   )
 })
 
-it("reads settlements for reconciliation, scoped only by the filters given", async () => {
+it("extends a job, with a person's approval when the Host is another machine", async () => {
+  invoke.mockResolvedValue({ expiresAtMs: 5_000 })
+  await expect(extendBackgroundJob("job-1")).resolves.toBe(5_000)
+  expect(withInteractiveApproval).toHaveBeenLastCalledWith("background_job_extend", {
+    jobId: "job-1",
+  })
+  expect(invoke).toHaveBeenLastCalledWith("background_job_extend", { jobId: "job-1" })
+
+  withInteractiveApproval.mockResolvedValueOnce({ jobId: "job-1", adminLease: "lease-1" })
+  await extendBackgroundJob("job-1")
+  expect(invoke).toHaveBeenLastCalledWith("background_job_extend", {
+    jobId: "job-1",
+    adminLease: "lease-1",
+  })
+})
+
+it("reads the ends that are owed page by page", async () => {
   invoke.mockResolvedValue({ jobs: [], monitors: [] })
 
   await expect(listBackgroundJobSettlements()).resolves.toEqual({ jobs: [], monitors: [] })
   expect(invoke).toHaveBeenLastCalledWith("background_job_settlements", {})
 
-  await listBackgroundJobSettlements({ sessionId: "chat-1", sinceMs: 0 })
-  expect(invoke).toHaveBeenLastCalledWith("background_job_settlements", {
-    sessionId: "chat-1",
-    sinceMs: 0,
-  })
+  const page = { jobsAfter: { atMs: 9_000, id: "job-1" } }
+  await listBackgroundJobSettlements(page)
+  expect(invoke).toHaveBeenLastCalledWith("background_job_settlements", page)
 })
 
 it("claims a delivery for one consumer and reads the verdict", async () => {

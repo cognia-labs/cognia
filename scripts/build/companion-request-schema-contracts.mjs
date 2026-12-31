@@ -22,6 +22,7 @@ const emptyRequest = z.object({})
 const browserSession = z.object({ browserSessionId: z.string().min(1) })
 const browserToolbar = browserSession.extend({ humanEpoch: z.number().int().positive().optional() })
 const browserDiagnostics = browserSession.extend({ readerId: z.string().min(1).max(128).optional() })
+const settledAt = z.object({ atMs: z.number().int(), id: z.string().min(1) })
 const historyReferenceKind = z.enum(["message", "prompt", "result"])
 const localEngineProviderId = z.enum([
   "ollama",
@@ -581,11 +582,13 @@ const schemas = {
     maxBytes: z.number().int().positive().optional(),
   }),
   background_job_kill: z.object({ jobId: z.string().min(1) }),
-  // ADR-0249: ended agent-started jobs and settled agent monitors, for a
-  // consumer reconciling the completions its events missed.
+  background_job_extend: z.object({ jobId: z.string().min(1) }),
+  // ADR-0249: the ends conversations are still owed, for a consumer
+  // reconciling the completions its events missed. A page follows the last job
+  // and the last monitor of the one before.
   background_job_settlements: z.object({
-    sessionId: z.string().min(1).optional(),
-    sinceMs: z.number().int().nonnegative().optional(),
+    jobsAfter: settledAt.optional(),
+    monitorsAfter: settledAt.optional(),
   }),
   // ADR-0249: the first consumer to claim an end is the one that delivers it.
   background_job_claim_delivery: z.object({

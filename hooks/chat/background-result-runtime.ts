@@ -26,6 +26,7 @@ export {
   __setBackgroundJobDeliveryDepsForTesting,
   attemptBackgroundResultDelivery,
   maybeDrainBackgroundResults,
+  onBackgroundJobExpiring,
   onBackgroundJobSettled,
   onBackgroundRunSettled,
   registerBackgroundResultNotifyStrings,

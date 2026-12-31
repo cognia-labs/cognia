@@ -75,6 +75,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "background_job_settlements",
     "background_job_claim_delivery",
     "background_job_kill",
+    "background_job_extend",
     "background_job_spawn_scheduled",
     "background_job_spawn_session",
     "background_monitor_list",
@@ -770,10 +771,16 @@ pub(super) async fn dispatch(
                 .await
                 .map_err(RpcError::internal)
         }
+        "background_job_extend" => {
+            let job_id: String = required(&args, "jobId")?;
+            cognia_jobs::commands::background_job_extend(job_id)
+                .await
+                .map_err(RpcError::internal)
+        }
         "background_job_settlements" => {
-            let session_id: Option<String> = optional(&args, "sessionId")?;
-            let since_ms: Option<i64> = optional(&args, "sinceMs")?;
-            cognia_jobs::commands::background_job_settlements(session_id, since_ms)
+            let jobs_after: Option<Value> = optional(&args, "jobsAfter")?;
+            let monitors_after: Option<Value> = optional(&args, "monitorsAfter")?;
+            cognia_jobs::commands::background_job_settlements(jobs_after, monitors_after)
                 .await
                 .map_err(RpcError::internal)
         }

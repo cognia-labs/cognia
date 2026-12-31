@@ -29,14 +29,14 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 use crate::limits::{
-    clamp_poll_interval, next_poll_interval, next_save_retry, MAX_MONITORS_GLOBAL,
-    MIN_POLL_INTERVAL, SAVE_RETRY_MIN,
+    clamp_poll_interval, next_poll_interval, next_save_retry, HISTORY_AGE, HISTORY_ROWS,
+    MAX_MONITORS_GLOBAL, MIN_POLL_INTERVAL, MONITOR_ANSWER_TIMEOUT, SAVE_RETRY_MIN,
 };
 use crate::store::JobStore;
-use crate::supervisor::JobSupervisor;
+use crate::supervisor::{JobSupervisor, SETTLEMENTS_PER_PAGE};
 use crate::types::{
     now_ms, JobError, JobOwner, MonitorCondition, MonitorDelivery, MonitorDeliveryState,
-    MonitorRecord, MonitorStatus, Result, StopReceipt,
+    MonitorRecord, MonitorStatus, Result, SettledAt, StopReceipt,
 };
 
 /// Rolling window of job output kept while looking for a pattern. Bounded so a
@@ -74,6 +74,7 @@ pub struct MonitorRegistry {
     /// Blocking agent waits in flight per monitor. A monitor that settles
     /// while one is waiting is returned inline by that wait (ADR-0249 §5).
     inline_waiters: Mutex<HashMap<String, usize>>,
+    answer_timeout: Duration,
     /// Set by [`Self::shutdown`]: nothing is watched from then on.
     closing: AtomicBool,
     /// Evaluator tasks that have not returned.
@@ -104,16 +105,24 @@ impl Drop for RunningEvaluator {
 struct InlineWait<'a> {
     registry: &'a MonitorRegistry,
     monitor_id: String,
+    /// The caller gets the outcome. If not, a settle that counted on this wait
+    /// has to be taken back.
+    answered: bool,
 }
 
 impl Drop for InlineWait<'_> {
     fn drop(&mut self) {
-        let mut waiters = self.registry.inline_waiters.lock();
-        if let Some(count) = waiters.get_mut(&self.monitor_id) {
-            *count -= 1;
-            if *count == 0 {
-                waiters.remove(&self.monitor_id);
+        {
+            let mut waiters = self.registry.inline_waiters.lock();
+            if let Some(count) = waiters.get_mut(&self.monitor_id) {
+                *count -= 1;
+                if *count == 0 {
+                    waiters.remove(&self.monitor_id);
+                }
             }
+        }
+        if !self.answered {
+            self.registry.withdraw_answer(&self.monitor_id, now_ms());
         }
     }
 }
@@ -153,6 +162,7 @@ impl MonitorRegistry {
             live: Mutex::new(HashMap::new()),
             listeners: Mutex::new(Vec::new()),
             inline_waiters: Mutex::new(HashMap::new()),
+            answer_timeout: MONITOR_ANSWER_TIMEOUT,
             closing: AtomicBool::new(false),
             evaluators: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
@@ -186,6 +196,10 @@ impl MonitorRegistry {
     /// settled immediately; every other watch resumes in place with the same
     /// stable id and owner.
     pub fn reconcile_on_boot(self: &Arc<Self>) -> Result<Vec<String>> {
+        // Consumers read what they are owed when they start, and find these.
+        if let Err(error) = self.store.withdraw_monitor_answers() {
+            log::warn!("monitors: unconfirmed answers stay undecided: {error}");
+        }
         let waiting = self.store.list_waiting_monitors()?;
         let mut resumed = Vec::with_capacity(waiting.len());
         for record in waiting {
@@ -239,12 +253,6 @@ impl MonitorRegistry {
         if self.closing.load(Ordering::SeqCst) {
             return Err(JobError::Store("the host is shutting down".into()));
         }
-        if self.store.count_waiting_monitors()? >= MAX_MONITORS_GLOBAL {
-            return Err(JobError::LimitReached(format!(
-                "at most {MAX_MONITORS_GLOBAL} monitors may wait at once; \
-                 cancel one before starting another"
-            )));
-        }
         let record = MonitorRecord {
             id: uuid::Uuid::new_v4().to_string(),
             condition,
@@ -261,7 +269,15 @@ impl MonitorRegistry {
                 ..delivery
             }),
         };
-        self.store.insert_monitor(&record)?;
+        if !self
+            .store
+            .insert_monitor_within(&record, MAX_MONITORS_GLOBAL)?
+        {
+            return Err(JobError::LimitReached(format!(
+                "at most {MAX_MONITORS_GLOBAL} monitors may wait at once; \
+                 cancel one before starting another"
+            )));
+        }
         self.start_evaluator(record.clone());
         Ok(record)
     }
@@ -342,12 +358,16 @@ impl MonitorRegistry {
     }
 
     /// The agent's blocking `Monitor` wait. Whatever this returns settled is
-    /// the agent's inline result, so the monitor is marked delivered inline
-    /// and no consumer delivers it again. A settle that raced the wait's own
-    /// deadline (marked inline while this returned still waiting) goes back
-    /// to pending, so the async delivery still happens.
-    pub async fn wait_inline(&self, monitor_id: &str, wait: Duration) -> Result<MonitorRecord> {
-        let guard = {
+    /// the agent's inline result, and no consumer delivers it, as long as the
+    /// agent process confirms the answer ([`Self::confirm_answer`]). Without
+    /// that it is delivered like any other. So is one that settled just as the
+    /// wait gave up and returned "still waiting".
+    pub async fn wait_inline(
+        self: &Arc<Self>,
+        monitor_id: &str,
+        wait: Duration,
+    ) -> Result<MonitorRecord> {
+        let mut inline = {
             *self
                 .inline_waiters
                 .lock()
@@ -356,31 +376,68 @@ impl MonitorRegistry {
             InlineWait {
                 registry: self,
                 monitor_id: monitor_id.to_string(),
+                answered: false,
             }
         };
-        let record = self.wait(monitor_id, wait).await;
-        drop(guard);
-        let mut record = record?;
-        let delivered = record.delivery.as_ref().map(|delivery| delivery.state);
-        if record.status.is_terminal() {
-            if delivered == Some(MonitorDeliveryState::Pending) {
-                // Settled between two of the agent's waits: still this call's,
-                // unless a consumer already took its delivery.
-                if self.store.mark_monitor_delivered_inline(monitor_id)? {
-                    if let Some(delivery) = record.delivery.as_mut() {
-                        delivery.state = MonitorDeliveryState::Inline;
-                    }
-                }
+        let mut record = self.wait(monitor_id, wait).await?;
+        // Also when the settle marked it already: only now it is sent.
+        if record.status.is_terminal() && self.store.mark_monitor_answered(monitor_id, now_ms())? {
+            inline.answered = true;
+            if let Some(delivery) = record.delivery.as_mut() {
+                delivery.state = MonitorDeliveryState::Sent;
             }
-        } else if let Some(current) = self.store.get_monitor(monitor_id)? {
-            if current.status.is_terminal()
-                && current.delivery.as_ref().map(|delivery| delivery.state)
-                    == Some(MonitorDeliveryState::Inline)
-            {
-                self.store.set_monitor_delivery_pending(monitor_id)?;
-            }
+            self.await_confirmation(monitor_id.to_string());
         }
         Ok(record)
+    }
+
+    /// The agent process says that it got the outcome a wait was answered with.
+    /// Told to the listeners: one of them may have recorded that outcome as
+    /// owed when the monitor settled between two waits.
+    pub fn confirm_answer(&self, monitor_id: &str) -> Result<()> {
+        if self.store.confirm_monitor_answer(monitor_id)? {
+            self.tell(monitor_id);
+        }
+        Ok(())
+    }
+
+    /// Deliver the outcome after all if the answer sent now is not confirmed in
+    /// time. The agent process may have ended before it could read it.
+    fn await_confirmation(self: &Arc<Self>, monitor_id: String) {
+        let sent_by_ms = now_ms();
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(this.answer_timeout).await;
+            this.withdraw_answer(&monitor_id, sent_by_ms);
+        });
+    }
+
+    fn withdraw_answer(&self, monitor_id: &str, sent_by_ms: i64) {
+        match self.store.withdraw_monitor_answer(monitor_id, sent_by_ms) {
+            Ok(true) => {
+                log::info!("monitors: the answer with {monitor_id} did not arrive; delivering it");
+                self.tell(monitor_id);
+            }
+            Ok(false) => {}
+            // The next start of the host withdraws it.
+            Err(error) => log::warn!("monitors: {monitor_id} stays undecided: {error}"),
+        }
+    }
+
+    /// Tell the listeners how a settled monitor stands.
+    fn tell(&self, monitor_id: &str) {
+        if let Ok(Some(record)) = self.store.get_monitor(monitor_id) {
+            let listeners = self.listeners.lock().clone();
+            for listener in listeners {
+                listener(record.clone());
+            }
+        }
+    }
+
+    /// Drop the settled monitors that history no longer keeps.
+    pub(crate) fn prune_history(&self, now_ms: i64) -> Result<usize> {
+        let cutoff = now_ms - HISTORY_AGE.as_millis() as i64;
+        self.store.prune_monitors(cutoff, HISTORY_ROWS)
     }
 
     /// Take the delivery of a settled monitor's outcome for `consumer`
@@ -390,14 +447,11 @@ impl MonitorRegistry {
             .claim_monitor_delivery(monitor_id, consumer, now_ms())
     }
 
-    /// Settled agent-registered monitors, for a consumer reconciling what
-    /// its events missed (ADR-0249 §7).
-    pub fn settlements(
-        &self,
-        session_id: Option<&str>,
-        since_ms: Option<i64>,
-    ) -> Result<Vec<MonitorRecord>> {
-        self.store.list_monitor_settlements(session_id, since_ms)
+    /// Outcomes that conversations are still owed, for a consumer reconciling
+    /// what its events missed (ADR-0249 §7), in the pages of
+    /// [`JobSupervisor::settlements`].
+    pub(crate) fn settlements(&self, after: Option<&SettledAt>) -> Result<Vec<MonitorRecord>> {
+        self.store.owed_monitors(after, SETTLEMENTS_PER_PAGE)
     }
 
     /// Cancel a waiting monitor. Idempotent; scoped like job kills.
@@ -489,18 +543,13 @@ impl MonitorRegistry {
                 .store
                 .settle_monitor(monitor_id, status, Some(detail), now_ms())?;
             if won && waiters.get(monitor_id).is_some_and(|count| *count > 0) {
-                let _ = self.store.mark_monitor_delivered_inline(monitor_id);
+                let _ = self.store.mark_monitor_answered(monitor_id, now_ms());
             }
             won
         };
         self.retire_evaluator(monitor_id);
         if won {
-            if let Ok(Some(record)) = self.store.get_monitor(monitor_id) {
-                let listeners = self.listeners.lock().clone();
-                for listener in listeners {
-                    listener(record.clone());
-                }
-            }
+            self.tell(monitor_id);
         }
         Ok(won)
     }
@@ -1758,8 +1807,19 @@ mod tests {
         );
     }
 
-    /// ADR-0249 §5: a blocking `Monitor` call that returns the outcome inline
-    /// marks it delivered, so no consumer delivers it a second time.
+    /// What the listeners were told of each settled monitor.
+    fn told(reg: &MonitorRegistry) -> Arc<Mutex<Vec<Option<MonitorDeliveryState>>>> {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        reg.on_fired(Arc::new(move |record| {
+            sink.lock()
+                .push(record.delivery.map(|delivery| delivery.state))
+        }));
+        told
+    }
+
+    /// ADR-0249 §5: an outcome that a blocking `Monitor` call returned, and that
+    /// the agent process confirmed, is delivered by no consumer.
     #[tokio::test]
     async fn a_monitor_that_settles_during_the_agents_wait_is_delivered_inline() {
         let dir = TempDir::new().unwrap();
@@ -1773,9 +1833,7 @@ mod tests {
                 agent_delivery("s1"),
             )
             .unwrap();
-        let fired: Arc<Mutex<Vec<MonitorRecord>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&fired);
-        reg.on_fired(Arc::new(move |record| sink.lock().push(record)));
+        let told = told(&reg);
         let waiter = {
             let reg = Arc::clone(&reg);
             let id = mon.id.clone();
@@ -1785,15 +1843,138 @@ mod tests {
         assert_eq!(reg.signal_upstream("test", "b"), 1);
         let returned = waiter.await.unwrap().unwrap();
         assert_eq!(returned.status, MonitorStatus::Fired);
+        assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Sent));
+        assert!(reg.settlements(None).unwrap().is_empty());
+        // Whether a consumer has to deliver it is not known yet.
+        assert!(reg.claim_delivery(&mon.id, "window").is_err());
+
+        reg.confirm_answer(&mon.id).unwrap();
+        reg.confirm_answer(&mon.id).unwrap();
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Inline));
-        // The event already says so: a consumer never queues it.
+        assert!(!reg.claim_delivery(&mon.id, "window").unwrap());
+        // The events already say so: a consumer never queues it.
         assert_eq!(
-            fired.lock()[0]
-                .delivery
-                .as_ref()
-                .map(|delivery| delivery.state),
-            Some(MonitorDeliveryState::Inline)
+            *told.lock(),
+            [
+                Some(MonitorDeliveryState::Sent),
+                Some(MonitorDeliveryState::Inline)
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn an_outcome_the_agent_process_never_confirmed_is_delivered_after_all() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, mut reg) = setup(&dir);
+        Arc::get_mut(&mut reg).unwrap().answer_timeout = Duration::from_millis(100);
+        let mon = reg
+            .register_delivered(
+                upstream("lost"),
+                session("s1"),
+                None,
+                None,
+                agent_delivery("s1"),
+            )
+            .unwrap();
+        let told = told(&reg);
+        reg.signal_upstream("test", "lost");
+        reg.wait_inline(&mon.id, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Sent));
+
+        for _ in 0..200 {
+            if told.lock().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*told.lock(), [Some(MonitorDeliveryState::Pending); 2]);
+        assert_eq!(reg.settlements(None).unwrap().len(), 1);
+        assert!(reg.claim_delivery(&mon.id, "window").unwrap());
+        // A confirmation that comes too late changes nothing.
+        reg.confirm_answer(&mon.id).unwrap();
+        assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Pending));
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_was_dropped_or_outlived_its_host_owes_the_outcome_again() {
+        let dir = TempDir::new().unwrap();
+        let (sup, reg) = setup(&dir);
+        let register = |id: &str| {
+            reg.register_delivered(
+                upstream(id),
+                session("s1"),
+                None,
+                None,
+                agent_delivery("s1"),
+            )
+            .unwrap()
+        };
+        let dropped = register("dropped");
+        {
+            let wait = reg.wait_inline(&dropped.id, Duration::from_secs(5));
+            tokio::pin!(wait);
+            assert!(poll_once(wait.as_mut()).await.is_none());
+            reg.signal_upstream("test", "dropped");
+            assert_eq!(
+                state_of(&reg, &dropped.id),
+                Some(MonitorDeliveryState::Sent)
+            );
+        }
+        assert_eq!(
+            state_of(&reg, &dropped.id),
+            Some(MonitorDeliveryState::Pending)
+        );
+
+        let sent = register("sent");
+        reg.signal_upstream("test", "sent");
+        reg.wait_inline(&sent.id, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(reg.settlements(None).unwrap().len(), 1);
+        let next = Arc::new(MonitorRegistry::new(Arc::clone(&reg.store), sup));
+        next.reconcile_on_boot().unwrap();
+        assert_eq!(next.settlements(None).unwrap().len(), 2);
+    }
+
+    /// Poll `future` once. `None` while it is pending.
+    async fn poll_once<F: std::future::Future>(
+        mut future: std::pin::Pin<&mut F>,
+    ) -> Option<F::Output> {
+        std::future::poll_fn(|context| {
+            std::task::Poll::Ready(match future.as_mut().poll(context) {
+                std::task::Poll::Ready(output) => Some(output),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn two_watches_at_once_cannot_both_take_the_last_place() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let start = Arc::new(std::sync::Barrier::new(MAX_MONITORS_GLOBAL + 8));
+        let runtime = tokio::runtime::Handle::current();
+        let threads: Vec<_> = (0..MAX_MONITORS_GLOBAL + 8)
+            .map(|n| {
+                let (reg, start, runtime) = (Arc::clone(&reg), Arc::clone(&start), runtime.clone());
+                std::thread::spawn(move || {
+                    let _entered = runtime.enter();
+                    start.wait();
+                    reg.register(upstream(&n.to_string()), session("s1"), None, None)
+                        .is_ok()
+                })
+            })
+            .collect();
+        let taken = threads
+            .into_iter()
+            .filter(|_| true)
+            .map(|thread| thread.join().unwrap())
+            .filter(|taken| *taken)
+            .count();
+        assert_eq!(taken, MAX_MONITORS_GLOBAL);
     }
 
     #[tokio::test]
@@ -1816,7 +1997,7 @@ mod tests {
         assert_eq!(still.status, MonitorStatus::Waiting);
         reg.signal_upstream("test", "c");
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Pending));
-        let settled = reg.settlements(Some("s1"), None).unwrap();
+        let settled = reg.settlements(None).unwrap();
         assert_eq!(settled.len(), 1);
         assert_eq!(settled[0].id, mon.id);
     }
@@ -1845,8 +2026,9 @@ mod tests {
         assert_eq!(returned.status, MonitorStatus::Fired);
         assert_eq!(
             returned.delivery.map(|delivery| delivery.state),
-            Some(MonitorDeliveryState::Inline)
+            Some(MonitorDeliveryState::Sent)
         );
+        reg.confirm_answer(&mon.id).unwrap();
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Inline));
     }
 
@@ -1873,11 +2055,14 @@ mod tests {
         assert!(reg.claim_delivery(&watched.id, "brain").unwrap());
         let delivery = reg.get(&watched.id).unwrap().unwrap().delivery.unwrap();
         assert_eq!(delivery.claimed_by.as_deref(), Some("brain"));
-        // A claimed delivery is not taken back by a late inline mark.
-        assert!(!reg
-            .store
-            .mark_monitor_delivered_inline(&watched.id)
-            .unwrap());
+        // A claimed delivery is not taken back by a wait that returns it too.
+        let late = reg
+            .wait_inline(&watched.id, Duration::from_millis(20))
+            .await
+            .unwrap();
+        assert_eq!(late.status, MonitorStatus::Fired);
+        reg.confirm_answer(&watched.id).unwrap();
+        assert!(reg.claim_delivery(&watched.id, "brain").unwrap());
         assert_eq!(
             state_of(&reg, &watched.id),
             Some(MonitorDeliveryState::Pending)
@@ -1894,7 +2079,7 @@ mod tests {
             )
             .unwrap();
         reg.signal_upstream("test", "d");
-        assert!(reg.store.mark_monitor_delivered_inline(&inline.id).unwrap());
+        reg.confirm_answer(&inline.id).unwrap();
         assert!(!reg.claim_delivery(&inline.id, "brain").unwrap());
     }
 
@@ -1915,6 +2100,6 @@ mod tests {
             .unwrap();
         reg.signal_upstream("test", "f");
         assert!(reg.get(&plain.id).unwrap().unwrap().status.is_terminal());
-        assert!(reg.settlements(Some("s1"), None).unwrap().is_empty());
+        assert!(reg.settlements(None).unwrap().is_empty());
     }
 }

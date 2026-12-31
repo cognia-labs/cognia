@@ -118,7 +118,7 @@ function bashInputShape({
       .boolean()
       .optional()
       .describe(
-        "Promote a host-backed background command to the app. Manage it in Job Center. Requires run_in_background and a host supervisor. A durable child executor still stops its jobs on disposal."
+        "Promote a host-backed background command to the app. The host stops it after 24 hours unless a person extends it in Job Center. Requires run_in_background and a host supervisor. A durable child executor still stops its jobs on disposal."
       ),
   }
 }

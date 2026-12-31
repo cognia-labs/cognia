@@ -1209,6 +1209,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "background_job_extend",
+      "resource": "background.job",
+      "verb": "renew",
+      "arm": "background_job_extend",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "process.spawn",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "background_job_kill",
       "resource": "background.job",
       "verb": "stop",

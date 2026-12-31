@@ -45,13 +45,14 @@ mod pipes;
 pub mod store;
 pub mod supervisor;
 pub mod types;
+mod upkeep;
 
 pub use monitor::{MonitorListener, MonitorRegistry};
 pub use output::JobOutput;
 pub use store::JobStore;
-pub use supervisor::{ExitListener, JobSupervisor};
+pub use supervisor::{ExitListener, ExpiringListener, JobSupervisor};
 pub use types::{
-    JobDelivery, JobError, JobExit, JobNotify, JobOutputSlice, JobOwner, JobRecord, JobStatus,
-    JobStopCause, MonitorCondition, MonitorDelivery, MonitorDeliveryState, MonitorRecord,
-    MonitorStatus, Result, SpawnJobRequest,
+    JobDelivery, JobError, JobExit, JobExpiring, JobNotify, JobOutputSlice, JobOwner, JobRecord,
+    JobStatus, JobStopCause, MonitorCondition, MonitorDelivery, MonitorDeliveryState,
+    MonitorRecord, MonitorStatus, Result, SpawnJobRequest,
 };

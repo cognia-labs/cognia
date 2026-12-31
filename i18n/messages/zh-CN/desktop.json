@@ -373,6 +373,7 @@
       "clearSettled": "清除已结束",
       "collect": "收集",
       "collectAria": "收集后台运行 {runId}",
+      "extend": "延长 24 小时",
       "logTail": "日志",
       "openInRuns": "在运行中心打开",
       "reDispatched": "已重新派发",
@@ -398,6 +399,7 @@
     },
     "fields": {
       "elapsed": "耗时：{value}",
+      "expiresAt": "停止时间：{value}",
       "startedAt": "开始：{value}",
       "tokens": "Tokens：{value}",
       "toolCalls": "工具：{value}"
@@ -419,6 +421,9 @@
       "handoffLostBody": "结果没有发送到任何地方。打开这次运行即可查看。",
       "handoffLostBodyFor": "结果本来要交给{memberName}，现在没有发送到任何地方。打开这次运行即可查看。",
       "handoffLostTitle": "小队“{squadName}”已完成，但交给它任务的对话已被删除",
+      "jobExpiringBody": "后台命令最多运行 24 小时。如需继续运行，请在任务中心延长。",
+      "jobExpiringTitle": "“{name}”将在 {time} 停止",
+      "wakeDeferredBodyAge": "它们在 6 小时前就已结束，因此没有为它们启动对话，结果会在对话的下一轮送达。",
       "wakeDeferredBodyBudget": "已达到花费上限，因此没有为它们启动对话。",
       "wakeDeferredBodyCap": "这个对话在一小时内已被唤醒多次，结果会在它的下一轮送达。",
       "wakeDeferredTitle": "{count, plural, other {# 个后台任务结果正在等待}}"
@@ -474,6 +479,8 @@
       "collectFailed": "无法收集后台结果：{error}",
       "collectMissing": "这个后台运行已不可用。",
       "collected": "已收集后台结果。",
+      "jobExtendFailed": "无法延长任务：{error}",
+      "jobExtended": "这个任务可以运行到 {time}。",
       "jobStopFailed": "无法停止后台任务：{error}",
       "jobStopped": "后台任务已停止。",
       "logFailed": "无法读取任务输出：{error}",

@@ -226,6 +226,34 @@ test("Monitor registers its delivery contract and waits inline (ADR-0249)", asyn
   assert.equal((wait.params as { inline?: unknown }).inline, true)
 })
 
+test("Monitor tells the host that it got the outcome its conversation is owed", async () => {
+  for (const { delivery, confirm } of [
+    { delivery: { sessionId: "chat-1" }, confirm: () => ({}) },
+    {
+      delivery: { sessionId: "chat-1" },
+      confirm: () => {
+        throw new Error("host_rpc timed out")
+      },
+    },
+    { delivery: undefined, confirm: () => ({}) },
+  ]) {
+    const { hostRpc, calls } = fakeHost({
+      "monitors.register": () => ({ id: "monitor-1", status: "waiting" }),
+      "monitors.wait": () => ({ id: "monitor-1", status: "fired" }),
+      "monitors.confirm": confirm,
+    })
+    const monitor = findTool(
+      createMonitorTools({ hostRpc, sessionId: "executor-1", delivery }),
+      "Monitor"
+    )
+    const result = await monitor.handler({ condition: "job_exit", shellId: "job-1" }, {})
+    assert.match(firstText(result), /condition met/)
+    const last = calls.at(-1)!
+    assert.equal(last.method, delivery ? "monitors.confirm" : "monitors.wait")
+    assert.equal((last.params as { monitorId?: string }).monitorId, "monitor-1")
+  }
+})
+
 test("Monitor without a conversation promises no delivery and points at monitor_list", async () => {
   const { hostRpc, calls } = fakeHost({
     "monitors.register": () => ({ id: "monitor-async", status: "waiting" }),

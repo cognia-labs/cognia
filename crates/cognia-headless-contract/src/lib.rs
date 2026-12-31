@@ -438,6 +438,26 @@ mod tests {
             )
             .is_ok());
 
+        // A detached job says when it is stopped.
+        assert!(contract
+            .validate_output(
+                "background_job_list",
+                &json!({
+                    "jobs": [{
+                        "id": "job-a",
+                        "command": "pnpm dev",
+                        "cwd": "/workspace",
+                        "owner": { "kind": "app" },
+                        "status": "running",
+                        "startedAtMs": 1,
+                        "totalOutputBytes": 0,
+                        "droppedOutputBytes": 0,
+                        "expiresAtMs": 86_400_001,
+                    }]
+                }),
+            )
+            .is_ok());
+
         for command in ["plugin_frontend_trust_get", "plugin_frontend_trust_set"] {
             assert!(contract
                 .validate_output(command, &json!({ "trusted": true }))

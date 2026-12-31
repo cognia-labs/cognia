@@ -18,7 +18,7 @@ export async function start(): Promise<() => void> {
     { createHostDeliveryLane, runHostAutomatedTurn, afterTurnSettles, isTurnEndFrame },
     { startJobSettlementConsumer },
     { jobExitFromSettledFrame, outboxRecordFromJobExit },
-    { listBackgroundJobSettlements },
+    { listBackgroundJobs, listBackgroundJobSettlements },
     { onTauriEvent },
     { remoteEventResyncCoordinator },
     { onClaudeMessage },
@@ -72,7 +72,9 @@ export async function start(): Promise<() => void> {
     host: "renderer",
     subscribe: onTauriEvent,
     listSettlements: listBackgroundJobSettlements,
+    listJobs: listBackgroundJobs,
     onSettled: delivery.onBackgroundJobSettled,
+    onExpiring: delivery.onBackgroundJobExpiring,
     registerResync: (domain, resolver) =>
       remoteEventResyncCoordinator.register(domain, resolver, { optional: true }),
     warn: (message, error) => console.warn(message, error),

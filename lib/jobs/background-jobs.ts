@@ -63,6 +63,8 @@ export interface BackgroundJobRecord {
    * the job itself has ended. Absent when the Host cannot tell.
    */
   processGroupRunning?: boolean
+  /** When the Host stops the running job. Absent for one without a time limit. */
+  expiresAtMs?: number
 }
 
 /** The job has ended, and what it started still runs. */
@@ -97,7 +99,16 @@ export interface BackgroundJobDelivery {
   sessionId: string
   runId?: string
   notify: "on_exit" | "none"
-  stoppedBy?: "agent" | "person" | "owner" | "shutdown"
+  /** `expired`: it ran as long as a detached job may. */
+  stoppedBy?: "agent" | "person" | "owner" | "shutdown" | "expired"
+}
+
+/** A detached job that the Host is about to stop, as `jobs://expiring` carries it. */
+export interface BackgroundJobExpiring {
+  jobId: string
+  command: string
+  label?: string
+  expiresAtMs: number
 }
 
 /** A job's end, as `jobs://exited` and `background_job_settlements` carry it. */
@@ -116,12 +127,13 @@ export interface BackgroundJobExit {
 
 /**
  * Where an agent-registered monitor reports its verdict. `inline` once a
- * blocking `Monitor` call returned it, so it is not delivered again.
+ * blocking `Monitor` call returned it, so it is not delivered again. `sent`
+ * while the Host does not know yet whether that call got it.
  */
 export interface BackgroundMonitorDelivery {
   sessionId: string
   runId?: string
-  state: "pending" | "inline"
+  state: "pending" | "sent" | "inline"
 }
 
 export interface BackgroundMonitorRecord {
@@ -188,6 +200,20 @@ export function killBackgroundJob(
   return transport.call<BackgroundStopReceipt<BackgroundJobRecord>>("background_job_kill", {
     jobId,
   })
+}
+
+/**
+ * Let a detached job go on for another day. Returns when it is stopped now.
+ * Call it from the gesture that asks for it only: a paired Host takes a
+ * person's approval for it.
+ */
+export async function extendBackgroundJob(jobId: string): Promise<number> {
+  const { withInteractiveApproval } = await import("@/lib/tauri/interactive-approval")
+  const { expiresAtMs } = await transport.call<{ expiresAtMs: number }>(
+    "background_job_extend",
+    await withInteractiveApproval("background_job_extend", { jobId })
+  )
+  return expiresAtMs
 }
 
 export function spawnScheduledBackgroundJob(input: {
@@ -290,18 +316,28 @@ export function registerScheduledBackgroundMonitor(input: {
   return transport.call<BackgroundMonitorRecord>("background_monitor_register_scheduled", input)
 }
 
+/** The last one of a page of ends: when it ended, and its id. */
+export interface BackgroundSettledAt {
+  atMs: number
+  id: string
+}
+
+/** Where the next page of ends starts. */
+export interface BackgroundSettlementsPage {
+  jobsAfter?: BackgroundSettledAt
+  monitorsAfter?: BackgroundSettledAt
+}
+
 /**
- * Ended agent-started jobs and settled agent-registered monitors, for a
- * consumer reconciling the events it missed (ADR-0249 §7). Scoped to one
- * conversation when `sessionId` is given; `sinceMs` bounds by end time.
+ * Ends of jobs and monitors that conversations are still owed, oldest first,
+ * for a consumer reconciling the events it missed (ADR-0249 §7). There may be
+ * more of them than one answer holds: ask again after the last ones, until
+ * both lists are empty.
  */
 export function listBackgroundJobSettlements(
-  filter: { sessionId?: string; sinceMs?: number } = {}
+  page: BackgroundSettlementsPage = {}
 ): Promise<BackgroundJobSettlements> {
-  return transport.call<BackgroundJobSettlements>("background_job_settlements", {
-    ...(filter.sessionId ? { sessionId: filter.sessionId } : {}),
-    ...(filter.sinceMs !== undefined ? { sinceMs: filter.sinceMs } : {}),
-  })
+  return transport.call<BackgroundJobSettlements>("background_job_settlements", { ...page })
 }
 
 /**

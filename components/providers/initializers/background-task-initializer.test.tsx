@@ -9,6 +9,9 @@ const startBackgroundTaskRecovery = jest.fn(
 )
 const notify = jest.fn(async () => "n1")
 const onBackgroundJobSettled = jest.fn(async (_record: unknown) => undefined)
+const onBackgroundJobExpiring = jest.fn(async (_job: unknown) => undefined)
+const listBackgroundJobs = jest.fn(async () => [])
+const format = { dateTime: (date: Date) => date.toISOString() }
 const stopConsumer = jest.fn()
 const startJobSettlementConsumer = jest.fn((_deps: Record<string, unknown>) => ({
   stop: stopConsumer,
@@ -22,7 +25,7 @@ let vaultState = "unlocked"
 const translate = (key: string, values?: Record<string, unknown>) =>
   `${key}${values ? `:${JSON.stringify(values)}` : ""}`
 
-jest.mock("next-intl", () => ({ useTranslations: () => translate }))
+jest.mock("next-intl", () => ({ useTranslations: () => translate, useFormatter: () => format }))
 jest.mock("@/stores/account/account-store", () => ({
   useAccountStore: (select: (state: { accountRevision: number }) => unknown) =>
     select({ accountRevision }),
@@ -36,6 +39,7 @@ jest.mock("@/lib/background-tasks/renderer-subagent-registry", () => ({
 }))
 jest.mock("@/hooks/chat/background-result-runtime", () => ({
   onBackgroundJobSettled: (record: unknown) => onBackgroundJobSettled(record),
+  onBackgroundJobExpiring: (job: unknown) => onBackgroundJobExpiring(job),
   onBackgroundRunSettled: (...args: unknown[]) => onBackgroundRunSettled(...args),
   registerBackgroundResultNotifyStrings: (strings: unknown) =>
     registerBackgroundResultNotifyStrings(strings),
@@ -47,7 +51,10 @@ jest.mock("@/lib/background-tasks/redispatch", () => ({
 jest.mock("@/lib/background-tasks/job-settlement-consumer", () => ({
   startJobSettlementConsumer: (deps: Record<string, unknown>) => startJobSettlementConsumer(deps),
 }))
-jest.mock("@/lib/jobs/background-jobs", () => ({ listBackgroundJobSettlements: jest.fn() }))
+jest.mock("@/lib/jobs/background-jobs", () => ({
+  listBackgroundJobSettlements: jest.fn(),
+  listBackgroundJobs: () => listBackgroundJobs(),
+}))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => tauri, onTauriEvent: jest.fn() }))
 jest.mock("@/lib/tauri/transport-routing", () => ({ isRemoteHostActive: () => remoteHost }))
 jest.mock("@/lib/notifications/runtime", () => ({
@@ -72,12 +79,18 @@ describe("background job ends (ADR-0249)", () => {
     const deps = startJobSettlementConsumer.mock.calls[0]![0] as {
       host: string
       onSettled: (record: unknown) => Promise<void>
+      listJobs: () => Promise<unknown>
+      onExpiring: (job: unknown) => Promise<void>
       registerResync: unknown
     }
     expect(deps.host).toBe("renderer")
     expect(typeof deps.registerResync).toBe("function")
     void deps.onSettled({ runId: "shell-job:job-1" })
     expect(onBackgroundJobSettled).toHaveBeenCalledWith({ runId: "shell-job:job-1" })
+    void deps.listJobs()
+    expect(listBackgroundJobs).toHaveBeenCalledTimes(1)
+    void deps.onExpiring({ jobId: "job-1" })
+    expect(onBackgroundJobExpiring).toHaveBeenCalledWith({ jobId: "job-1" })
     unmount()
     expect(stopConsumer).toHaveBeenCalledTimes(1)
   })
@@ -104,7 +117,19 @@ describe("background job ends (ADR-0249)", () => {
     expect(stopConsumer).toHaveBeenCalledTimes(1)
   })
 
-  it("localizes the waiting-results notice for both reasons", () => {
+  it("localizes the notice about a job that is about to be stopped", () => {
+    render(<BackgroundTaskInitializer />)
+    const strings = registerBackgroundResultNotifyStrings.mock.calls[0]![0] as {
+      jobExpiringTitle: (p: { name: string; expiresAt: Date }) => string
+      jobExpiringBody: () => string
+    }
+    expect(strings.jobExpiringTitle({ name: "dev server", expiresAt: new Date(0) })).toBe(
+      'jobExpiringTitle:{"name":"dev server","time":"1970-01-01T00:00:00.000Z"}'
+    )
+    expect(strings.jobExpiringBody()).toBe("jobExpiringBody")
+  })
+
+  it("localizes the waiting-results notice for each reason", () => {
     render(<BackgroundTaskInitializer />)
     const strings = registerBackgroundResultNotifyStrings.mock.calls[0]![0] as {
       wakeDeferredTitle: (p: { count: number; reason: string }) => string
@@ -115,6 +140,7 @@ describe("background job ends (ADR-0249)", () => {
     )
     expect(strings.wakeDeferredBody({ reason: "cap" })).toBe("wakeDeferredBodyCap")
     expect(strings.wakeDeferredBody({ reason: "budget" })).toBe("wakeDeferredBodyBudget")
+    expect(strings.wakeDeferredBody({ reason: "age" })).toBe("wakeDeferredBodyAge")
   })
 })
 

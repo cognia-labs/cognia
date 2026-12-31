@@ -38,8 +38,22 @@ pub const MAX_POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// Max simultaneously-registered monitors across the host.
 pub const MAX_MONITORS_GLOBAL: usize = 32;
 
-/// How long a `detach`ed (app-owned) job may live before it is reaped.
+/// How long a `detach`ed (app-owned) job may live before it is stopped. Its
+/// user may let it go on for as long again, any number of times.
 pub const DETACHED_JOB_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long before that its user is told.
+pub const DETACHED_JOB_NOTICE: Duration = Duration::from_secs(60 * 60);
+
+/// How long the history keeps an ended job or a settled monitor.
+pub const HISTORY_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How many of each it keeps at most.
+pub const HISTORY_ROWS: usize = 2_000;
+
+/// Longest the agent process may take to say that it got a monitor's outcome,
+/// before that counts as lost and is delivered into the conversation.
+pub const MONITOR_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Grace period between a session closing and its jobs being killed, so a
 /// reload or a brief disconnect does not destroy in-flight work.

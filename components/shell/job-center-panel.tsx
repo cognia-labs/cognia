@@ -6,11 +6,12 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   HistoryIcon,
+  TimerResetIcon,
   SquareIcon,
   Trash2Icon,
 } from "lucide-react"
 import { useRouter } from "next/navigation"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { useProcessStop } from "@/components/scheduler/task-process-panel"
@@ -33,6 +34,7 @@ import { resolveScheduledTaskNames } from "@/lib/scheduler/task-processes"
 import { clearSettledBackgroundTasks, listBackgroundTaskRecords } from "@/lib/db/background-tasks"
 import {
   cancelBackgroundMonitor,
+  extendBackgroundJob,
   hasLeftoverProcesses,
   killBackgroundJob,
   listBackgroundJobs,
@@ -422,7 +424,9 @@ function SupervisorList({
 }) {
   const t = useTranslations("desktop.jobCenter")
   const router = useRouter()
+  const format = useFormatter()
   const [tails, setTails] = useState<Record<string, string>>({})
+  const [extending, setExtending] = useState<string>()
 
   const epoch = useActiveDatabaseEpoch()
   const requestStop = useProcessStop(epoch)
@@ -536,6 +540,27 @@ function SupervisorList({
     if (received) await onChanged()
   }
 
+  const displayMoment = (atMs: number) =>
+    format.dateTime(new Date(atMs), {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+    })
+
+  const extendJob = async (jobId: string) => {
+    setExtending(jobId)
+    try {
+      const time = displayMoment(await extendBackgroundJob(jobId))
+      toast.success(t("toast.jobExtended", { time }))
+      await onChanged()
+    } catch (error) {
+      toast.error(t("toast.jobExtendFailed", { error: errorMessage(error) }))
+    } finally {
+      setExtending(undefined)
+    }
+  }
+
   const showSshTail = async (job: SshExecJobRecord) => {
     try {
       const output = await readSshExecJobTail(job)
@@ -600,8 +625,25 @@ function SupervisorList({
                         value: displayDuration(job.startedAtMs, job.endedAtMs),
                       })}
                     </p>
+                    {job.status === "running" && job.expiresAtMs !== undefined ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("fields.expiresAt", { value: displayMoment(job.expiresAtMs) })}
+                      </p>
+                    ) : null}
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1">
+                    {job.status === "running" && job.expiresAtMs !== undefined ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={extending === job.id}
+                        onClick={() => void extendJob(job.id)}
+                      >
+                        <TimerResetIcon data-icon="inline-start" />
+                        {t("actions.extend")}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       variant="outline"

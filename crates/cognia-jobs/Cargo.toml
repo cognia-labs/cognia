@@ -24,7 +24,7 @@ cognia-core = { path = "../cognia-core", features = ["sqlite"] }
 # Shared outbound proxy policy — a job spawned with `env_clear()` would
 # otherwise dial past whatever proxy the user configured.
 cognia-net = { path = "../cognia-net" }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "io-util", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "io-util", "signal", "sync", "time"] }
 rusqlite = { workspace = true, features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

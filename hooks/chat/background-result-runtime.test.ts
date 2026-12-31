@@ -26,6 +26,7 @@ jest.mock("@/lib/chat/steer-runtime", () => ({
 jest.mock("@/lib/db/background-tasks", () => ({
   listBackgroundTaskRecords: () => listBackgroundTaskRecords(),
   updateBackgroundTaskRecord: async () => undefined,
+  listBackgroundDeliveryBatches: async (_sessionId: string, runIds: string[]) => [runIds],
   reserveBackgroundTaskDelivery: async (_sessionId: string, runIds: string[], id: string) => ({
     runIds,
     deliveryId: id,
@@ -39,7 +40,6 @@ jest.mock("@/lib/db/sessions", () => ({ getSession: async () => ({ id: "chat-1" 
 jest.mock("@/lib/notifications/runtime", () => ({ notify: async () => "n1" }))
 jest.mock("@/lib/jobs/background-jobs", () => ({
   claimBackgroundJobDelivery: (input: unknown) => claimBackgroundJobDelivery(input),
-  listBackgroundJobSettlements: async () => ({ jobs: [], monitors: [] }),
 }))
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -59,10 +59,11 @@ const run = () =>
     { status: "done", settledAt: 4_000, resultText: "findings" }
   )
 
+// Once: the id is made on first use and then kept, in the page as in the store.
+beforeAll(() => window.localStorage.clear())
 beforeEach(() => {
   jest.clearAllMocks()
   __resetBackgroundResultRuntimeForTesting()
-  window.localStorage.clear()
   isSessionOpen.mockReturnValue(true)
   sessionStatusOf.mockReturnValue("idle")
 })
@@ -99,7 +100,6 @@ it("claims job ends under one stable consumer id for this browser profile", asyn
   __setBackgroundJobDeliveryDepsForTesting({
     now: () => now,
     isBudgetExhausted: async () => false,
-    inlineMonitors: async () => new Set(),
     schedule: () => 0,
     cancel: () => undefined,
   })

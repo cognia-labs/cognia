@@ -7114,6 +7114,183 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/background_job_extend:
+    post:
+      operationId: internalRpcBackgroundJobExtend
+      tags:
+        - headless-rpc
+      summary: background_job_extend (process.spawn)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                jobId:
+                  type: string
+                  minLength: 1
+              required:
+                - jobId
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                x-cognia-wire-source: 'crates/cognia-jobs/src/commands.rs background_job_extend -> json!({ "expiresAtMs": .. })'
+                required:
+                  - expiresAtMs
+                properties:
+                  expiresAtMs:
+                    type: integer
+                    description: Epoch milliseconds at which the Host now stops the job.
+                additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/background_job_kill:
     post:
       operationId: internalRpcBackgroundJobKill
@@ -7215,6 +7392,9 @@ paths:
                   processGroupRunning:
                     type: boolean
                     description: Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty.
+                  expiresAtMs:
+                    type: integer
+                    description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -7505,6 +7685,9 @@ paths:
                         processGroupRunning:
                           type: boolean
                           description: Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty.
+                        expiresAtMs:
+                          type: integer
+                          description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
                         startedAtMs:
                           type: integer
                         endedAtMs:
@@ -7858,13 +8041,34 @@ paths:
             schema:
               type: object
               properties:
-                sessionId:
-                  type: string
-                  minLength: 1
-                sinceMs:
-                  type: integer
-                  minimum: 0
-                  maximum: 9007199254740991
+                jobsAfter:
+                  type: object
+                  properties:
+                    atMs:
+                      type: integer
+                      minimum: -9007199254740991
+                      maximum: 9007199254740991
+                    id:
+                      type: string
+                      minLength: 1
+                  required:
+                    - atMs
+                    - id
+                  additionalProperties: false
+                monitorsAfter:
+                  type: object
+                  properties:
+                    atMs:
+                      type: integer
+                      minimum: -9007199254740991
+                      maximum: 9007199254740991
+                    id:
+                      type: string
+                      minLength: 1
+                  required:
+                    - atMs
+                    - id
+                  additionalProperties: false
               additionalProperties: false
       responses:
         "200":
@@ -7975,6 +8179,7 @@ paths:
                                 - person
                                 - owner
                                 - shutdown
+                                - expired
                             claimedBy:
                               type: string
                               description: The consumer that took the delivery of this end.
@@ -8079,6 +8284,7 @@ paths:
                               type: string
                               enum:
                                 - pending
+                                - sent
                                 - inline
                             claimedBy:
                               type: string
@@ -8335,6 +8541,9 @@ paths:
                   processGroupRunning:
                     type: boolean
                     description: Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty.
+                  expiresAtMs:
+                    type: integer
+                    description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -8609,6 +8818,9 @@ paths:
                   processGroupRunning:
                     type: boolean
                     description: Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty.
+                  expiresAtMs:
+                    type: integer
+                    description: Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit.
                   startedAtMs:
                     type: integer
                   endedAtMs:
@@ -8888,6 +9100,7 @@ paths:
                         type: string
                         enum:
                           - pending
+                          - sent
                           - inline
                       claimedBy:
                         type: string
@@ -9192,6 +9405,7 @@ paths:
                               type: string
                               enum:
                                 - pending
+                                - sent
                                 - inline
                             claimedBy:
                               type: string
@@ -9550,6 +9764,7 @@ paths:
                         type: string
                         enum:
                           - pending
+                          - sent
                           - inline
                       claimedBy:
                         type: string
@@ -255282,6 +255497,7 @@ components:
           - automation_kill_switch_engaged
           - automation_settings_get
           - background_job_claim_delivery
+          - background_job_extend
           - background_job_kill
           - background_job_list
           - background_job_read
@@ -256608,10 +256824,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1078
-  generatedRequestSchemaCount: 1078
+  internalCommandCount: 1079
+  generatedRequestSchemaCount: 1079
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1078
+  contractRequestSchemaCount: 1079
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1078
+  generatedResponseSchemaCount: 1079
   loopbackOnly: true

@@ -203,6 +203,10 @@ pub(crate) fn jobs_supervisor(app: &App) {
                         let _ = handle.emit("jobs://exited", exit);
                     }
                 }));
+                let handle = app.handle().clone();
+                supervisor.on_expiring(std::sync::Arc::new(move |job| {
+                    let _ = handle.emit("jobs://expiring", job);
+                }));
                 crate::plugin_api::persistent_processes::commands::report_changes(app.handle());
                 if let Some(monitors) = crate::jobs::monitors() {
                     let handle = app.handle().clone();

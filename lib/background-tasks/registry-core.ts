@@ -31,7 +31,7 @@ export type BackgroundTaskDeliveryState =
   "pending" | "delivered" | "notified" | "orphaned" | "skipped"
 
 /** Who ended a background shell before it exited on its own. */
-export type BackgroundJobStopCause = "agent" | "person" | "owner" | "shutdown"
+export type BackgroundJobStopCause = "agent" | "person" | "owner" | "shutdown" | "expired"
 
 /**
  * What the job supervisor reported about a `shell-job` or `monitor` entry's

@@ -2569,7 +2569,7 @@
         },
         "stoppedBy": {
           "type": "string",
-          "enum": ["agent", "person", "owner", "shutdown"]
+          "enum": ["agent", "person", "owner", "shutdown", "expired"]
         },
         "claimedBy": {
           "type": "string",
@@ -2625,6 +2625,18 @@
         },
         "delivery": {
           "$ref": "#/$defs/BackgroundJobDelivery"
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackgroundJobExtended": {
+      "type": "object",
+      "x-cognia-wire-source": "crates/cognia-jobs/src/commands.rs background_job_extend -> json!({ \"expiresAtMs\": .. })",
+      "required": ["expiresAtMs"],
+      "properties": {
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds at which the Host now stops the job."
         }
       },
       "additionalProperties": false
@@ -2730,6 +2742,10 @@
           "type": "boolean",
           "description": "Liveness of the Host-created process group, independent of leader exit. False confirms the group is empty."
         },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds at which the Host stops a running detached job. Absent for a job without a time limit."
+        },
         "startedAtMs": {
           "type": "integer"
         },
@@ -2781,7 +2797,7 @@
         },
         "state": {
           "type": "string",
-          "enum": ["pending", "inline"]
+          "enum": ["pending", "sent", "inline"]
         },
         "claimedBy": {
           "type": "string"
@@ -19988,6 +20004,9 @@
     },
     "automation_settings_get": {
       "$ref": "#/$defs/AutomationSettings"
+    },
+    "background_job_extend": {
+      "$ref": "#/$defs/BackgroundJobExtended"
     },
     "background_job_kill": {
       "$ref": "#/$defs/BackgroundJobRecord"

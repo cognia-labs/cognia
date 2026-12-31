@@ -18,10 +18,10 @@
  *
  * A turn taken only for job ends is a wake: a derived input, so a person's
  * queued turn still goes first (the steer drain runs before this one), and
- * it is bounded by the wake limiter (6 an hour, ends within 10 s merged) and
- * by the budget, which it never asks a person to raise. Over either, the
- * ends wait and one notification says so. Results owed alongside a run's
- * result go with it. A Squad hand-off's end (ADR-0252 §4) is a wake too: no
+ * it is bounded by the wake limiter (6 an hour, ends within 10 s merged, none
+ * for job ends over 6 h old) and by the budget, which it never asks a person
+ * to raise. Refused, the ends wait and one notification says so. Results owed
+ * alongside a run's result go with it. A Squad hand-off's end (ADR-0252 §4) is a wake too: no
  * turn of the room asked for it. Every job end is claimed from the supervisor
  * first, so two devices, or a device and the Host brain, never both deliver
  * it; a hand-off's end is written only on the Host that runs the room.
@@ -48,6 +48,7 @@ import {
 import { supervisorIdOf } from "@/lib/background-tasks/job-settlement"
 import { isSettledOutboxKind } from "@/lib/background-tasks/squad-handoff-outbox"
 import { WakeLimiter } from "@/lib/background-tasks/wake-policy"
+import type { BackgroundJobExpiring } from "@/lib/jobs/background-jobs"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 
 /** Who in a room the results are owed to: the members whose hand-offs ended. */
@@ -68,13 +69,19 @@ export type BackgroundReplaySend = (
 export interface BackgroundResultNotifyStrings {
   title: (p: { subagentId: string; status: "done" | "error"; elapsed: string }) => string
   body: (p: { runId: string }) => string
-  /** Background job results wait: over the wake cap, or over budget. */
-  wakeDeferredTitle?: (p: { count: number; reason: "cap" | "budget" }) => string
-  wakeDeferredBody?: (p: { reason: "cap" | "budget" }) => string
+  /** Background job results wait instead of starting a turn. */
+  wakeDeferredTitle?: (p: { count: number; reason: WakeDeferredReason }) => string
+  wakeDeferredBody?: (p: { reason: WakeDeferredReason }) => string
+  /** The Host is about to stop a detached job. */
+  jobExpiringTitle?: (p: { name: string; expiresAt: Date }) => string
+  jobExpiringBody?: () => string
   /** A Squad finished work whose chat was deleted meanwhile. */
   handoffLostTitle?: (p: { squadName: string }) => string
   handoffLostBody?: (p: { memberName?: string }) => string
 }
+
+/** Over the wake cap, over budget, or too old to start a turn for. */
+export type WakeDeferredReason = "cap" | "budget" | "age"
 
 /** What the job-result path reads from outside, swappable in tests. */
 export interface BackgroundJobDeliveryDeps {
@@ -82,15 +89,10 @@ export interface BackgroundJobDeliveryDeps {
   /** Whether a send now would exceed a budget ceiling (never asks anyone). */
   isBudgetExhausted: (projectId: string | undefined) => Promise<boolean>
   /**
-   * Monitor ids among `ids` whose outcome a blocking `Monitor` call already
-   * returned (the supervisor marks it under the settle lock, but a wait that
-   * raced the settle marks it after the event went out).
-   */
-  inlineMonitors: (sessionId: string, ids: readonly string[]) => Promise<Set<string>>
-  /**
    * Take the delivery of a job's or monitor's end from the supervisor. Two
    * paired devices (or a window and a Host brain) may both hear one end, each
-   * with its own outbox, and only the claimant delivers it.
+   * with its own outbox, and only the claimant delivers it. Nobody gets the
+   * end of a monitor that a blocking `Monitor` call returned.
    */
   claimDelivery: (kind: "job" | "monitor", id: string, consumer: string) => Promise<boolean>
   schedule: (run: () => void, ms: number) => unknown
@@ -133,16 +135,6 @@ function defaultJobDeps(): BackgroundJobDeliveryDeps {
         await import("@/lib/usage/cost-budget-gate")
       if (!isCostBudgetConfigured()) return false
       return isCostBudgetExhausted(projectId ? { projectId } : {})
-    },
-    inlineMonitors: async (sessionId, ids) => {
-      const { listBackgroundJobSettlements } = await import("@/lib/jobs/background-jobs")
-      const { monitors } = await listBackgroundJobSettlements({ sessionId })
-      const wanted = new Set(ids)
-      return new Set(
-        monitors
-          .filter((monitor) => wanted.has(monitor.id) && monitor.delivery?.state === "inline")
-          .map((monitor) => monitor.id)
-      )
     },
     claimDelivery: async (kind, id, consumer) => {
       const { claimBackgroundJobDelivery } = await import("@/lib/jobs/background-jobs")
@@ -334,13 +326,11 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
     if (!(await current.isReachable(sessionId)) || !(await current.isIdle(sessionId))) return
     const send = current.send
 
-    entries = await dropInlineMonitors(sessionId, entries)
-    if (entries.length === 0) return
     entries = await keepClaimedJobEnds(sessionId, entries, current.consumerId())
     if (entries.length === 0) return
     // Only job and hand-off ends are owed: taking a turn for them is a wake.
     const wake = entries.every((entry) => entry.job || entry.squadHandoff)
-    if (wake && !(await admitWake(sessionId, entries.length, session))) return
+    if (wake && !(await admitWake(sessionId, entries, session))) return
 
     const { reserveBackgroundTaskDelivery } = await import("@/lib/db/background-tasks")
     const proposedId = computeStableDigest("background-result-delivery-v1", {
@@ -392,22 +382,24 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
 }
 
 /**
- * Whether a turn taken only for job ends may start now. Waits out the
- * coalescing window (a timer retries), refuses over the cap or over budget,
- * and says once per episode that results are waiting.
+ * Whether a turn taken only for these ends may start now. Waits out the
+ * coalescing window (a timer retries), refuses over the cap, over budget or
+ * for old job ends, and says once per episode that results are waiting.
  */
 async function admitWake(
   sessionId: string,
-  count: number,
+  entries: BackgroundResultDeliveryEntry[],
   session: { projectId?: string }
 ): Promise<boolean> {
-  const decision = wakeLimiter.decide(sessionId, jobDeps.now())
+  const count = entries.length
+  const decision = wakeLimiter.decide(sessionId, jobDeps.now(), latestJobEnd(entries))
   if (decision.kind === "wait") {
     scheduleWakeRetry(sessionId, decision.waitMs)
     return false
   }
-  if (decision.kind === "over_cap") {
-    if (decision.notify) void fireWakeDeferredNotification(sessionId, count, "cap")
+  if (decision.kind !== "wake") {
+    const reason = decision.kind === "too_old" ? "age" : "cap"
+    if (decision.notify) void fireWakeDeferredNotification(sessionId, count, reason)
     return false
   }
   if (await jobDeps.isBudgetExhausted(session.projectId)) {
@@ -416,6 +408,14 @@ async function admitWake(
   }
   return true
 }
+
+/** When the last of these ends came. A hand-off's end never counts as old. */
+function latestJobEnd(entries: readonly BackgroundResultDeliveryEntry[]): number {
+  return Math.max(...entries.map((entry) => (entry.job ? entry.settledAt : jobDeps.now())))
+}
+
+/** How much of a command names it in a notification. */
+const EXPIRING_JOB_NAME_CHARS = 80
 
 function scheduleWakeRetry(sessionId: string, waitMs: number): void {
   const previous = wakeTimers.get(sessionId)
@@ -430,40 +430,10 @@ function scheduleWakeRetry(sessionId: string, waitMs: number): void {
 }
 
 /**
- * Re-check monitor ends before delivering them: one whose outcome a blocking
- * call returned is marked skipped and left out.
- */
-async function dropInlineMonitors(
-  sessionId: string,
-  entries: BackgroundResultDeliveryEntry[]
-): Promise<BackgroundResultDeliveryEntry[]> {
-  const monitors = entries.filter((entry) => entry.job?.kind === "monitor")
-  if (monitors.length === 0) return entries
-  let inline: Set<string>
-  try {
-    inline = await jobDeps.inlineMonitors(
-      sessionId,
-      monitors.map(
-        (entry) => entry.jobId ?? supervisorIdOf({ runId: entry.runId, kind: "monitor" })
-      )
-    )
-  } catch {
-    // The supervisor is unreachable: the event said the outcome is owed.
-    return entries
-  }
-  const skipped = monitors.filter((entry) => inline.has(entry.jobId ?? ""))
-  if (skipped.length === 0) return entries
-  const ids = new Set(skipped.map((entry) => entry.runId))
-  const pending = pendingBySession.get(sessionId)
-  for (const runId of ids) pending?.delete(runId)
-  await markDeliveryState([...ids], "skipped")
-  return entries.filter((entry) => !ids.has(entry.runId))
-}
-
-/**
- * Keep the job ends this consumer holds the delivery of. An end another
- * device or the Host brain claimed is theirs: it is marked skipped here. A
- * claim that cannot be read leaves the end pending for a later drain.
+ * Keep the job ends this consumer holds the delivery of. An end that another
+ * device or the Host brain claimed is theirs, and one that a blocking call
+ * returned is nobody's: it is marked skipped here. A claim that cannot be read
+ * leaves the end pending for a later drain.
  */
 async function keepClaimedJobEnds(
   sessionId: string,
@@ -632,7 +602,7 @@ async function fireHandoffLostNotification(handoff: BackgroundSquadHandoffFacts)
 async function fireWakeDeferredNotification(
   sessionId: string,
   count: number,
-  reason: "cap" | "budget"
+  reason: WakeDeferredReason
 ): Promise<void> {
   try {
     const { notify } = await import("@/lib/notifications/runtime")
@@ -646,9 +616,9 @@ async function fireWakeDeferredNotification(
           `${count} background job result(s) are waiting`,
         body:
           strings?.wakeDeferredBody?.({ reason }) ??
-          (reason === "cap"
-            ? "They will reach the conversation with its next turn."
-            : "The spending limit is reached, so the conversation was not started for them."),
+          (reason === "budget"
+            ? "The spending limit is reached, so the conversation was not started for them."
+            : "They will reach the conversation with its next turn."),
         channels: ["center", "toast"],
         groupKey: `background-wake:${sessionId}`,
         dedupeKey: `background-wake:${sessionId}:${reason}`,
@@ -660,4 +630,29 @@ async function fireWakeDeferredNotification(
   } catch {
     // Notifications are best-effort; the results stay pending either way.
   }
+}
+
+/** Tell the user, once for each time limit, that a detached job is about to be stopped. */
+export async function onBackgroundJobExpiring(job: BackgroundJobExpiring): Promise<void> {
+  const { notify } = await import("@/lib/notifications/runtime")
+  const name = (job.label ?? job.command).slice(0, EXPIRING_JOB_NAME_CHARS)
+  const expiresAt = new Date(job.expiresAtMs)
+  const key = `background-job-expiring:${job.jobId}:${job.expiresAtMs}`
+  await notify(
+    {
+      source: "session",
+      level: "warning",
+      title:
+        notifyStrings?.jobExpiringTitle?.({ name, expiresAt }) ??
+        `"${name}" will be stopped at ${expiresAt.toLocaleTimeString()}`,
+      body:
+        notifyStrings?.jobExpiringBody?.() ??
+        "A background command may run for 24 hours. Extend it in the Job Center to keep it.",
+      channels: ["center", "toast"],
+      dedupeKey: key,
+      operationKey: key,
+      directed: true,
+    },
+    { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+  )
 }

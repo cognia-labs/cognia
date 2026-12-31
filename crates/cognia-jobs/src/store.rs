@@ -9,6 +9,7 @@
 //! Pragmas and row-mapping idioms mirror
 //! `cognia-scheduling/src/scheduler/metadata_store.rs`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -17,9 +18,10 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::identity::{JobProcess, ProcessIdentity};
+use crate::limits::DETACHED_JOB_TTL;
 use crate::types::{
     JobDelivery, JobError, JobNotify, JobOrigin, JobOwner, JobRecord, JobStatus, JobStopCause,
-    MonitorDelivery, MonitorDeliveryState, MonitorRecord, MonitorStatus, Result,
+    MonitorDelivery, MonitorDeliveryState, MonitorRecord, MonitorStatus, Result, SettledAt,
 };
 
 pub(crate) fn map_sql_err(err: rusqlite::Error) -> JobError {
@@ -112,14 +114,46 @@ CREATE TABLE IF NOT EXISTS monitor_deliveries (
     claimed_at_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_monitor_deliveries_session ON monitor_deliveries(session_id);
+
+-- When a job that no conversation holds is stopped, and whether its user was
+-- told in advance. A job without a row has no end of its own.
+CREATE TABLE IF NOT EXISTS job_deadlines (
+    job_id TEXT PRIMARY KEY,
+    due_at_ms INTEGER NOT NULL,
+    reminded_at_ms INTEGER
+);
+
+-- Monitor outcomes that a blocking call was answered with, until the agent
+-- process says that it got the answer. Nobody else may deliver them meanwhile.
+CREATE TABLE IF NOT EXISTS monitor_answers (
+    monitor_id TEXT PRIMARY KEY,
+    sent_at_ms INTEGER NOT NULL
+);
 "#;
+
+/// The end of a job that its conversation is still owed. Whoever delivers ends
+/// goes by the same rule (`jobDeliveryState` in the background-task module).
+const OWED_JOB: &str = "job_deliveries.notify = 'on_exit' \
+     AND job_deliveries.claimed_by IS NULL \
+     AND (job_deliveries.stopped_by IS NULL OR job_deliveries.stopped_by IN ('person', 'expired'))";
+
+/// The outcome of a monitor that its conversation is still owed.
+const OWED_MONITOR: &str = "monitor_deliveries.state = 'pending' \
+     AND monitor_deliveries.claimed_by IS NULL \
+     AND monitors.status NOT IN ('waiting', 'cancelled')";
+
+/// Rows deleted in one transaction. Others wait for the store meanwhile.
+const DELETE_BATCH: usize = 500;
 
 /// Monitor rows with their delivery contract, when an agent registered them.
 const MONITOR_SELECT: &str =
     "SELECT monitors.*, monitor_deliveries.session_id AS delivery_session_id, \
-     monitor_deliveries.run_id AS delivery_run_id, monitor_deliveries.state AS delivery_state, \
+     monitor_deliveries.run_id AS delivery_run_id, \
+     CASE WHEN monitor_answers.monitor_id IS NOT NULL AND monitor_deliveries.state = 'pending' \
+          THEN 'sent' ELSE monitor_deliveries.state END AS delivery_state, \
      monitor_deliveries.claimed_by AS delivery_claimed_by \
-     FROM monitors LEFT JOIN monitor_deliveries ON monitor_deliveries.monitor_id = monitors.id";
+     FROM monitors LEFT JOIN monitor_deliveries ON monitor_deliveries.monitor_id = monitors.id \
+     LEFT JOIN monitor_answers ON monitor_answers.monitor_id = monitors.id";
 
 /// How a job ended, for [`JobStore::record_end`].
 pub(crate) struct JobEnd {
@@ -175,44 +209,190 @@ impl JobStore {
         Ok(())
     }
 
-    /// Remove settled `monitors` (and matching `monitor_deliveries`) settled
-    /// strictly before `cutoff_ms`, always preserving active (`waiting`) rows
-    /// and the `keep_recent` newest settled monitors.
-    pub fn prune_settled_monitors(&self, cutoff_ms: i64, keep_recent: usize) -> Result<usize> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(map_sql_err)?;
-        let doomed: Vec<String> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT id FROM monitors \
-                     WHERE status != 'waiting' \
-                       AND COALESCE(settled_at_ms, created_at_ms) < ?1 \
-                       AND id NOT IN ( \
-                         SELECT id FROM monitors \
-                         WHERE status != 'waiting' \
-                         ORDER BY COALESCE(settled_at_ms, created_at_ms) DESC, id DESC \
-                         LIMIT ?2 \
-                       )",
-                )
-                .map_err(map_sql_err)?;
-            let ids = stmt
-                .query_map(params![cutoff_ms, keep_recent as i64], |r| r.get(0))
-                .map_err(map_sql_err)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(map_sql_err)?;
-            ids
-        };
-        if doomed.is_empty() {
-            return Ok(0);
-        }
-        for id in &doomed {
-            tx.execute("DELETE FROM monitor_deliveries WHERE monitor_id = ?1", [id])
-                .map_err(map_sql_err)?;
-            tx.execute("DELETE FROM monitors WHERE id = ?1", [id])
-                .map_err(map_sql_err)?;
-        }
-        tx.commit().map_err(map_sql_err)?;
+    /// Delete the settled monitors that settled before `cutoff_ms`, and those
+    /// beyond the `keep` that settled last. One whose outcome its conversation
+    /// is still owed stays.
+    pub(crate) fn prune_monitors(&self, cutoff_ms: i64, keep: usize) -> Result<usize> {
+        let doomed = self.ids(
+            &format!(
+                "SELECT id FROM monitors \
+                 WHERE status != 'waiting' \
+                   AND NOT EXISTS (SELECT 1 FROM monitor_deliveries \
+                     WHERE monitor_deliveries.monitor_id = monitors.id AND {OWED_MONITOR}) \
+                   AND (COALESCE(settled_at_ms, created_at_ms) < ?1 OR id NOT IN ( \
+                     SELECT id FROM monitors WHERE status != 'waiting' \
+                     ORDER BY COALESCE(settled_at_ms, created_at_ms) DESC, id DESC LIMIT ?2))"
+            ),
+            params![cutoff_ms, keep as i64],
+        )?;
+        self.delete_rows(
+            &doomed,
+            &[
+                "DELETE FROM monitor_deliveries WHERE monitor_id = ?1",
+                "DELETE FROM monitor_answers WHERE monitor_id = ?1",
+                "DELETE FROM monitors WHERE id = ?1",
+            ],
+        )?;
         Ok(doomed.len())
+    }
+
+    /// The ended jobs that history no longer keeps: those that ended before
+    /// `cutoff_ms`, and those beyond the `keep` that ended last. Not one whose
+    /// end its conversation is still owed, and not one of a persistent process,
+    /// whose own layer drops it.
+    ///
+    /// The rows of a delegated child say that its processes have ended, so they
+    /// go by age alone: many newer jobs must not turn "not confirmed" into "it
+    /// started none".
+    pub(crate) fn expired_history(&self, cutoff_ms: i64, keep: usize) -> Result<Vec<String>> {
+        self.ids(
+            &format!(
+                "SELECT id FROM jobs \
+                 WHERE status != 'running' AND owner_kind != 'persistentProcess' \
+                   AND NOT EXISTS (SELECT 1 FROM job_deliveries \
+                     WHERE job_deliveries.job_id = jobs.id AND {OWED_JOB}) \
+                   AND (COALESCE(ended_at_ms, started_at_ms) < ?1 OR ( \
+                     NOT EXISTS (SELECT 1 FROM job_origins \
+                       WHERE job_origins.job_id = jobs.id AND job_origins.child_run_id IS NOT NULL) \
+                     AND id NOT IN ( \
+                       SELECT id FROM jobs \
+                       WHERE status != 'running' AND owner_kind != 'persistentProcess' \
+                       ORDER BY COALESCE(ended_at_ms, started_at_ms) DESC, id DESC LIMIT ?2)))"
+            ),
+            params![cutoff_ms, keep as i64],
+        )
+    }
+
+    /// Delete everything stored of these jobs.
+    pub(crate) fn delete_all(&self, ids: &[String]) -> Result<()> {
+        self.delete_rows(
+            ids,
+            &[
+                "DELETE FROM job_origins WHERE job_id = ?1",
+                "DELETE FROM job_deliveries WHERE job_id = ?1",
+                "DELETE FROM job_processes WHERE job_id = ?1",
+                "DELETE FROM job_deadlines WHERE job_id = ?1",
+                "DELETE FROM jobs WHERE id = ?1",
+            ],
+        )
+    }
+
+    fn ids(&self, query: &str, params: impl rusqlite::Params) -> Result<Vec<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(query).map_err(map_sql_err)?;
+        let ids = stmt
+            .query_map(params, |row| row.get(0))
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(ids)
+    }
+
+    fn delete_rows(&self, ids: &[String], statements: &[&str]) -> Result<()> {
+        for batch in ids.chunks(DELETE_BATCH) {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction().map_err(map_sql_err)?;
+            for statement in statements {
+                let mut delete = tx.prepare(statement).map_err(map_sql_err)?;
+                for id in batch {
+                    delete.execute([id]).map_err(map_sql_err)?;
+                }
+            }
+            tx.commit().map_err(map_sql_err)?;
+        }
+        Ok(())
+    }
+
+    /// The origin session of every job that has one.
+    pub(crate) fn origin_sessions(&self) -> Result<HashMap<String, String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare("SELECT job_id, session_id FROM job_origins")
+            .map_err(map_sql_err)?;
+        let sessions = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(sessions)
+    }
+
+    /// When each running job that has a deadline is stopped.
+    pub(crate) fn deadlines(&self) -> Result<HashMap<String, i64>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT job_id, due_at_ms FROM job_deadlines \
+                 JOIN jobs ON jobs.id = job_id AND jobs.status = 'running'",
+            )
+            .map_err(map_sql_err)?;
+        let deadlines = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(deadlines)
+    }
+
+    /// Running jobs that are due at `at_ms`. With `unreminded` only those
+    /// nobody was told about yet.
+    pub(crate) fn jobs_due(&self, at_ms: i64, unreminded: bool) -> Result<Vec<(JobRecord, i64)>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT jobs.*, job_deadlines.due_at_ms FROM job_deadlines \
+                 JOIN jobs ON jobs.id = job_deadlines.job_id AND jobs.status = 'running' \
+                 WHERE job_deadlines.due_at_ms <= ?1 \
+                   AND (NOT ?2 OR job_deadlines.reminded_at_ms IS NULL) \
+                 ORDER BY job_deadlines.due_at_ms",
+            )
+            .map_err(map_sql_err)?;
+        let due = stmt
+            .query_map(params![at_ms, unreminded], |row| {
+                Ok((row_to_job(row)?, row.get("due_at_ms")?))
+            })
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(due)
+    }
+
+    /// Record that the user was told that the job ends at `due_at_ms`. `false`
+    /// when that was recorded already, or is no longer when it ends.
+    pub(crate) fn mark_reminded(&self, job_id: &str, due_at_ms: i64, now_ms: i64) -> Result<bool> {
+        let changed = self
+            .conn
+            .lock()
+            .execute(
+                "UPDATE job_deadlines SET reminded_at_ms = ?3 \
+                 WHERE job_id = ?1 AND due_at_ms = ?2 AND reminded_at_ms IS NULL",
+                params![job_id, due_at_ms, now_ms],
+            )
+            .map_err(map_sql_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Let a running job go on for `by_ms` more, and remind of the new end
+    /// again. Returns when that is, or `None` for a job without a deadline.
+    pub(crate) fn extend_deadline(
+        &self,
+        job_id: &str,
+        by_ms: i64,
+        now_ms: i64,
+    ) -> Result<Option<i64>> {
+        self.conn
+            .lock()
+            .query_row(
+                "UPDATE job_deadlines \
+                    SET due_at_ms = MAX(due_at_ms, ?3) + ?2, reminded_at_ms = NULL \
+                  WHERE job_id = ?1 \
+                    AND EXISTS (SELECT 1 FROM jobs WHERE id = ?1 AND status = 'running') \
+                  RETURNING due_at_ms",
+                params![job_id, by_ms, now_ms],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_err)
     }
 
     pub(crate) fn origin_session(&self, job_id: &str) -> Result<Option<String>> {
@@ -318,6 +498,17 @@ impl JobStore {
             )
             .map_err(map_sql_err)?;
         }
+        // No conversation closes a detached job, so its time is limited.
+        if rec.owner == JobOwner::App {
+            tx.execute(
+                "INSERT INTO job_deadlines (job_id, due_at_ms) VALUES (?1, ?2)",
+                params![
+                    rec.id,
+                    rec.started_at_ms + DETACHED_JOB_TTL.as_millis() as i64
+                ],
+            )
+            .map_err(map_sql_err)?;
+        }
         tx.commit().map_err(map_sql_err)?;
         Ok(())
     }
@@ -399,29 +590,29 @@ impl JobStore {
         Ok(())
     }
 
-    /// Ended agent-started jobs with their delivery contract, newest first,
-    /// optionally for one session and ended at or after `since_ms`.
-    pub fn list_job_settlements(
+    /// The `limit` oldest ends after `after` that conversations are still owed,
+    /// with their delivery contract.
+    pub(crate) fn owed_jobs(
         &self,
-        session_id: Option<&str>,
-        since_ms: Option<i64>,
+        after: Option<&SettledAt>,
+        limit: usize,
     ) -> Result<Vec<(JobRecord, JobDelivery)>> {
         let conn = self.conn.lock();
         let mut stmt = conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT jobs.*, job_deliveries.session_id AS delivery_session_id, \
                  job_deliveries.run_id AS delivery_run_id, job_deliveries.notify AS delivery_notify, \
                  job_deliveries.stopped_by AS delivery_stopped_by, \
                  job_deliveries.claimed_by AS delivery_claimed_by \
                  FROM jobs JOIN job_deliveries ON job_deliveries.job_id = jobs.id \
-                 WHERE jobs.status != 'running' \
-                   AND (?1 IS NULL OR job_deliveries.session_id = ?1) \
-                   AND (?2 IS NULL OR COALESCE(jobs.ended_at_ms, jobs.started_at_ms) >= ?2) \
-                 ORDER BY COALESCE(jobs.ended_at_ms, jobs.started_at_ms) DESC",
-            )
+                 WHERE jobs.status != 'running' AND {OWED_JOB} \
+                   AND (?1 IS NULL OR (COALESCE(jobs.ended_at_ms, jobs.started_at_ms), jobs.id) > (?1, ?2)) \
+                 ORDER BY COALESCE(jobs.ended_at_ms, jobs.started_at_ms), jobs.id LIMIT ?3",
+            ))
             .map_err(map_sql_err)?;
+        let (at_ms, id) = SettledAt::parts(after);
         let rows = stmt
-            .query_map(params![session_id, since_ms], |row| {
+            .query_map(params![at_ms, id, limit as i64], |row| {
                 Ok((
                     row_to_job(row)?,
                     JobDelivery {
@@ -658,18 +849,7 @@ impl JobStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(map_sql_err)?;
-        tx.execute("DELETE FROM job_origins WHERE job_id = ?1", params![id])
-            .map_err(map_sql_err)?;
-        tx.execute("DELETE FROM job_deliveries WHERE job_id = ?1", params![id])
-            .map_err(map_sql_err)?;
-        tx.execute("DELETE FROM job_processes WHERE job_id = ?1", params![id])
-            .map_err(map_sql_err)?;
-        tx.execute("DELETE FROM jobs WHERE id = ?1", params![id])
-            .map_err(map_sql_err)?;
-        tx.commit().map_err(map_sql_err)?;
-        Ok(())
+        self.delete_all(&[id.to_string()])
     }
 }
 
@@ -679,10 +859,34 @@ impl JobStore {
 
 impl JobStore {
     pub fn insert_monitor(&self, rec: &MonitorRecord) -> Result<()> {
+        self.insert_monitor_within(rec, usize::MAX).map(|_| ())
+    }
+
+    /// Insert a monitor unless `max_waiting` of them wait already. Counted in
+    /// the transaction that inserts it, or two at once could take the last
+    /// place. Returns whether it was inserted.
+    pub(crate) fn insert_monitor_within(
+        &self,
+        rec: &MonitorRecord,
+        max_waiting: usize,
+    ) -> Result<bool> {
         let condition_json =
             serde_json::to_string(&rec.condition).map_err(|e| JobError::Store(e.to_string()))?;
         let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(map_sql_err)?;
+        // A second host on the same data counts and inserts as well.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(map_sql_err)?;
+        let waiting: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM monitors WHERE status = 'waiting'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_sql_err)?;
+        if waiting as usize >= max_waiting {
+            return Ok(false);
+        }
         tx.execute(
             r#"
             INSERT INTO monitors (
@@ -712,24 +916,68 @@ impl JobStore {
             .map_err(map_sql_err)?;
         }
         tx.commit().map_err(map_sql_err)?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Mark that a blocking `Monitor` call returned this monitor's outcome
-    /// inline, so no consumer delivers it a second time. A delivery a
-    /// consumer already claimed stays claimed: the agent then hears the
-    /// outcome twice, never not at all. Returns whether it was marked.
-    pub fn mark_monitor_delivered_inline(&self, id: &str) -> Result<bool> {
+    /// Mark that a blocking `Monitor` call is answered with this monitor's
+    /// outcome, so no consumer delivers it as long as the agent process may
+    /// still say that it got the answer. A delivery a consumer already claimed
+    /// stays claimed: the agent then hears the outcome twice, never not at all.
+    /// Returns whether it was marked.
+    pub(crate) fn mark_monitor_answered(&self, id: &str, now_ms: i64) -> Result<bool> {
         let changed = self
             .conn
             .lock()
             .execute(
-                "UPDATE monitor_deliveries SET state = 'inline' \
-                 WHERE monitor_id = ?1 AND claimed_by IS NULL",
-                params![id],
+                "INSERT INTO monitor_answers (monitor_id, sent_at_ms) \
+                 SELECT monitor_id, ?2 FROM monitor_deliveries \
+                  WHERE monitor_id = ?1 AND state = 'pending' AND claimed_by IS NULL \
+                 ON CONFLICT(monitor_id) DO UPDATE SET sent_at_ms = excluded.sent_at_ms",
+                params![id, now_ms],
             )
             .map_err(map_sql_err)?;
         Ok(changed > 0)
+    }
+
+    /// The agent process got the outcome that a blocking call was answered
+    /// with: nobody delivers it any more, unless a consumer claimed it already.
+    /// Returns whether that is news.
+    pub(crate) fn confirm_monitor_answer(&self, id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        tx.execute("DELETE FROM monitor_answers WHERE monitor_id = ?1", [id])
+            .map_err(map_sql_err)?;
+        let changed = tx
+            .execute(
+                "UPDATE monitor_deliveries SET state = 'inline' \
+                 WHERE monitor_id = ?1 AND state = 'pending' AND claimed_by IS NULL",
+                [id],
+            )
+            .map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Nobody said that the answer sent at or before `sent_by_ms` arrived: the
+    /// conversation is owed the outcome again. Returns whether it was so.
+    pub(crate) fn withdraw_monitor_answer(&self, id: &str, sent_by_ms: i64) -> Result<bool> {
+        let changed = self
+            .conn
+            .lock()
+            .execute(
+                "DELETE FROM monitor_answers WHERE monitor_id = ?1 AND sent_at_ms <= ?2",
+                params![id, sent_by_ms],
+            )
+            .map_err(map_sql_err)?;
+        Ok(changed > 0)
+    }
+
+    /// Withdraw every answer: whoever they were sent to is gone.
+    pub(crate) fn withdraw_monitor_answers(&self) -> Result<usize> {
+        self.conn
+            .lock()
+            .execute("DELETE FROM monitor_answers", [])
+            .map_err(map_sql_err)
     }
 
     /// Take the delivery of an ended agent-started job for `consumer`
@@ -755,16 +1003,28 @@ impl JobStore {
 
     /// Take the delivery of a settled agent-registered monitor, as
     /// [`Self::claim_job_delivery`]. An outcome a blocking call returned
-    /// inline is refused.
+    /// inline is refused. One that such a call was answered with, and that may
+    /// not have arrived, is an error: who delivers it is not decided yet.
     pub fn claim_monitor_delivery(
         &self,
         monitor_id: &str,
         consumer: &str,
         now_ms: i64,
     ) -> Result<bool> {
-        let changed = self
-            .conn
-            .lock()
+        let conn = self.conn.lock();
+        let undecided = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM monitor_answers WHERE monitor_id = ?1)",
+                [monitor_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(map_sql_err)?;
+        if undecided {
+            return Err(JobError::Store(format!(
+                "the answer with the outcome of {monitor_id} is not confirmed yet"
+            )));
+        }
+        let changed = conn
             .execute(
                 "UPDATE monitor_deliveries SET claimed_by = ?2, claimed_at_ms = COALESCE(claimed_at_ms, ?3) \
                  WHERE monitor_id = ?1 AND state = 'pending' \
@@ -776,37 +1036,24 @@ impl JobStore {
         Ok(changed > 0)
     }
 
-    /// Undo an inline mark the blocking wait did not honour.
-    pub fn set_monitor_delivery_pending(&self, id: &str) -> Result<()> {
-        self.conn
-            .lock()
-            .execute(
-                "UPDATE monitor_deliveries SET state = 'pending' WHERE monitor_id = ?1",
-                params![id],
-            )
-            .map_err(map_sql_err)?;
-        Ok(())
-    }
-
-    /// Settled agent-registered monitors, newest first, optionally for one
-    /// session and settled at or after `since_ms`.
-    pub fn list_monitor_settlements(
+    /// The `limit` oldest outcomes after `after` that conversations are still
+    /// owed.
+    pub(crate) fn owed_monitors(
         &self,
-        session_id: Option<&str>,
-        since_ms: Option<i64>,
+        after: Option<&SettledAt>,
+        limit: usize,
     ) -> Result<Vec<MonitorRecord>> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(&format!(
-                "{MONITOR_SELECT} WHERE monitors.status != 'waiting' \
-                   AND monitor_deliveries.monitor_id IS NOT NULL \
-                   AND (?1 IS NULL OR monitor_deliveries.session_id = ?1) \
-                   AND (?2 IS NULL OR COALESCE(monitors.settled_at_ms, monitors.created_at_ms) >= ?2) \
-                 ORDER BY COALESCE(monitors.settled_at_ms, monitors.created_at_ms) DESC"
+                "{MONITOR_SELECT} WHERE {OWED_MONITOR} AND monitor_answers.monitor_id IS NULL \
+                   AND (?1 IS NULL OR (COALESCE(monitors.settled_at_ms, monitors.created_at_ms), monitors.id) > (?1, ?2)) \
+                 ORDER BY COALESCE(monitors.settled_at_ms, monitors.created_at_ms), monitors.id LIMIT ?3"
             ))
             .map_err(map_sql_err)?;
+        let (at_ms, id) = SettledAt::parts(after);
         let rows = stmt
-            .query_map(params![session_id, since_ms], row_to_monitor)
+            .query_map(params![at_ms, id, limit as i64], row_to_monitor)
             .map_err(map_sql_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_sql_err)?;
@@ -893,18 +1140,6 @@ impl JobStore {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(map_sql_err)?;
         Ok(rows)
-    }
-
-    pub fn count_waiting_monitors(&self) -> Result<usize> {
-        let conn = self.conn.lock();
-        let n: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM monitors WHERE status = 'waiting'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(map_sql_err)?;
-        Ok(n as usize)
     }
 }
 
@@ -1390,12 +1625,189 @@ mod tests {
             .insert_monitor(&mk_monitor("recent-1", MonitorStatus::Fired, Some(800)))
             .unwrap();
 
-        // Keep newest 1 settled monitor overall (recent-1) and prune settled < 500.
-        assert_eq!(store.prune_settled_monitors(500, 1).unwrap(), 2);
-        assert!(store.get_monitor("waiting-1").unwrap().is_some());
-        assert!(store.get_monitor("recent-1").unwrap().is_some());
-        assert!(store.get_monitor("old-1").unwrap().is_none());
-        assert!(store.get_monitor("old-2").unwrap().is_none());
+        let mut owed = mk_monitor("owed", MonitorStatus::Fired, Some(50));
+        owed.delivery = Some(MonitorDelivery {
+            session_id: "s1".into(),
+            run_id: None,
+            state: MonitorDeliveryState::Pending,
+            claimed_by: None,
+        });
+        store.insert_monitor(&owed).unwrap();
+
+        let left = || {
+            let mut left: Vec<String> = store
+                .list_monitors(None)
+                .unwrap()
+                .into_iter()
+                .map(|monitor| monitor.id)
+                .collect();
+            left.sort();
+            left
+        };
+        assert_eq!(store.prune_monitors(150, 100).unwrap(), 1, "by age");
+        assert_eq!(left(), ["old-2", "owed", "recent-1", "waiting-1"]);
+        assert_eq!(store.prune_monitors(0, 1).unwrap(), 1, "by count");
+        assert_eq!(left(), ["owed", "recent-1", "waiting-1"]);
+        assert!(store.claim_monitor_delivery("owed", "window", 1).unwrap());
+        assert_eq!(store.prune_monitors(0, 1).unwrap(), 1);
+        assert_eq!(left(), ["recent-1", "waiting-1"]);
         store.checkpoint_truncate().unwrap();
+    }
+
+    #[test]
+    fn history_keeps_what_is_recent_or_still_owed() {
+        let store = JobStore::new_in_memory().unwrap();
+        let ended = |id: &str, owner: JobOwner, at: i64| {
+            let mut record = rec(id, owner, JobStatus::Exited, at);
+            record.ended_at_ms = Some(at);
+            record
+        };
+        let delivery = |notify: JobNotify| JobDelivery {
+            session_id: "s1".into(),
+            run_id: None,
+            notify,
+            stopped_by: None,
+            claimed_by: None,
+        };
+        let child = JobOrigin {
+            session_id: "attempt".into(),
+            child_run_id: Some("child".into()),
+            dispatch_epoch: Some(1),
+        };
+        let server = JobOwner::PersistentProcess {
+            instance_id: "i1".into(),
+        };
+        store.insert(&ended("old", session("s1"), 100)).unwrap();
+        store.insert(&ended("server", server, 100)).unwrap();
+        for (id, notify) in [("owed", JobNotify::OnExit), ("silent", JobNotify::None)] {
+            let record = ended(id, session("s1"), 100);
+            store
+                .insert_attributed(&record, None, Some(&delivery(notify)), None)
+                .unwrap();
+        }
+        for (id, at) in [("old-child", 100), ("child", 500)] {
+            store
+                .insert_with_origin(&ended(id, JobOwner::App, at), Some(&child))
+                .unwrap();
+        }
+        store
+            .insert(&rec("running", session("s1"), JobStatus::Running, 1))
+            .unwrap();
+        for at in [600, 700, 800] {
+            store
+                .insert(&ended(&format!("r{at}"), session("s1"), at))
+                .unwrap();
+        }
+
+        let mut by_age = store.expired_history(200, 100).unwrap();
+        by_age.sort();
+        assert_eq!(by_age, ["old", "old-child", "silent"]);
+        store.delete_all(&by_age).unwrap();
+        // The child's row still says that its processes ended.
+        assert_eq!(store.expired_history(0, 2).unwrap(), ["r600"]);
+
+        assert!(store.claim_job_delivery("owed", "window", 1).unwrap());
+        assert_eq!(store.expired_history(200, 100).unwrap(), ["owed"]);
+        assert_eq!(store.origin_sessions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_a_detached_job_has_a_deadline_and_it_can_be_moved() {
+        let store = JobStore::new_in_memory().unwrap();
+        let ttl = DETACHED_JOB_TTL.as_millis() as i64;
+        for (id, owner) in [
+            ("detached", JobOwner::App),
+            ("ended", JobOwner::App),
+            ("held", session("s1")),
+            (
+                "server",
+                JobOwner::PersistentProcess {
+                    instance_id: "i1".into(),
+                },
+            ),
+        ] {
+            store
+                .insert(&rec(id, owner, JobStatus::Running, 1000))
+                .unwrap();
+        }
+        store
+            .settle("ended", JobStatus::Exited, Some(0), 2000)
+            .unwrap();
+        let due = 1000 + ttl;
+        assert_eq!(
+            store.deadlines().unwrap(),
+            HashMap::from([("detached".to_string(), due)])
+        );
+        assert!(store.jobs_due(due - 1, false).unwrap().is_empty());
+        assert_eq!(store.jobs_due(due, false).unwrap()[0].0.id, "detached");
+
+        assert!(store.mark_reminded("detached", due, 5).unwrap());
+        assert!(!store.mark_reminded("detached", due, 6).unwrap());
+        assert!(store.jobs_due(due, true).unwrap().is_empty());
+        let moved = store.extend_deadline("detached", ttl, 2000).unwrap();
+        assert_eq!(moved, Some(due + ttl));
+        assert!(!store.mark_reminded("detached", due, 7).unwrap());
+        assert_eq!(store.jobs_due(due + ttl, true).unwrap().len(), 1);
+        // Counted from now for one that is overdue.
+        let now = due + 3 * ttl;
+        let moved = store.extend_deadline("detached", ttl, now).unwrap();
+        assert_eq!(moved, Some(now + ttl));
+        for id in ["ended", "held", "server", "unknown"] {
+            assert_eq!(store.extend_deadline(id, ttl, now).unwrap(), None, "{id}");
+        }
+        store.delete("detached").unwrap();
+        assert!(store.deadlines().unwrap().is_empty());
+    }
+
+    #[test]
+    fn owed_ends_come_in_pages_without_a_gap_or_a_repeat() {
+        let store = JobStore::new_in_memory().unwrap();
+        for n in 0..23 {
+            let mut record = rec(&format!("job-{n:02}"), session("s1"), JobStatus::Exited, 1);
+            // Several end within the same millisecond.
+            record.ended_at_ms = Some(100 - (n / 5));
+            let delivery = JobDelivery {
+                session_id: format!("chat-{}", n % 3),
+                run_id: None,
+                notify: if n == 7 {
+                    JobNotify::None
+                } else {
+                    JobNotify::OnExit
+                },
+                stopped_by: None,
+                claimed_by: None,
+            };
+            store
+                .insert_attributed(&record, None, Some(&delivery), None)
+                .unwrap();
+        }
+        store
+            .mark_job_stopped_by("job-08", JobStopCause::Agent)
+            .unwrap();
+        store
+            .mark_job_stopped_by("job-09", JobStopCause::Expired)
+            .unwrap();
+        store.claim_job_delivery("job-10", "window", 1).unwrap();
+
+        let mut seen: Vec<(i64, String)> = Vec::new();
+        loop {
+            let after = seen.last().map(|(at_ms, id)| {
+                serde_json::from_value(serde_json::json!({ "atMs": at_ms, "id": id })).unwrap()
+            });
+            let page = store.owed_jobs(after.as_ref(), 4).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            seen.extend(
+                page.into_iter()
+                    .map(|(job, _)| (job.ended_at_ms.unwrap(), job.id)),
+            );
+        }
+        assert!(seen.is_sorted());
+        let mut ids: Vec<&str> = seen.iter().map(|(_, id)| id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!((seen.len(), ids.len()), (20, 20));
+        assert!(ids.contains(&"job-09"));
     }
 }

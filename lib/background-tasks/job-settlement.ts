@@ -12,6 +12,7 @@
 
 import type {
   BackgroundJobSettlementFacts,
+  BackgroundJobStopCause,
   BackgroundTaskDeliveryState,
   BackgroundTaskHost,
   BackgroundTaskJournalRecord,
@@ -31,7 +32,7 @@ export interface BackgroundJobExitShape {
     sessionId: string
     runId?: string
     notify?: "on_exit" | "none"
-    stoppedBy?: "agent" | "person" | "owner" | "shutdown"
+    stoppedBy?: BackgroundJobStopCause
   }
 }
 
@@ -44,13 +45,12 @@ export interface BackgroundMonitorSettlementShape {
   settledAtMs?: number
   detail?: string
   label?: string
-  delivery?: { sessionId: string; runId?: string; state?: "pending" | "inline" }
+  delivery?: { sessionId: string; runId?: string; state?: "pending" | "sent" | "inline" }
 }
 
 /**
- * How far back a consumer reconciles missed ends on start or reconnect. The
- * outbox keeps every job entry this young, so reconciliation never writes
- * (and delivers) an end a second time after pruning dropped it.
+ * The outbox keeps every job entry this young. An end that is reported again
+ * then finds its entry, instead of being written and delivered a second time.
  */
 export const JOB_RECONCILE_WINDOW_MS = 6 * 60 * 60 * 1000
 
@@ -69,16 +69,17 @@ export function monitorOutboxId(monitorId: string): string {
  * Whether the conversation is owed this end (ADR-0249 §5). Not when the agent
  * asked for no report, stopped the shell itself, or its session was torn
  * down or the app quit (nobody is left to tell); not when a blocking Monitor
- * call already returned the outcome, or the watch was cancelled. A person
- * stopping the shell is reported: the agent did not choose it.
+ * call already returned the outcome, or the watch was cancelled. A shell that
+ * a person stopped, or whose time was up, is reported: the agent did not
+ * choose it.
  */
 export function jobDeliveryState(facts: BackgroundJobSettlementFacts): BackgroundTaskDeliveryState {
   if (facts.kind === "monitor") {
     return facts.deliveredInline || facts.status === "cancelled" ? "skipped" : "pending"
   }
   if (facts.notify === "none") return "skipped"
-  if (facts.stoppedBy && facts.stoppedBy !== "person") return "skipped"
-  return "pending"
+  if (facts.stoppedBy === undefined) return "pending"
+  return facts.stoppedBy === "person" || facts.stoppedBy === "expired" ? "pending" : "skipped"
 }
 
 /**
@@ -122,13 +123,17 @@ export function outboxRecordFromJobExit(
   }
 }
 
-/** The outbox entry for a settled agent-registered monitor, or `null`. */
+/**
+ * The outbox entry for a settled agent-registered monitor, or `null`. There is
+ * none yet while a blocking call may still turn out to have returned it.
+ */
 export function outboxRecordFromMonitor(
   monitor: BackgroundMonitorSettlementShape,
   host: BackgroundTaskHost
 ): BackgroundTaskJournalRecord | null {
   const delivery = monitor.delivery
   if (!delivery?.sessionId || !MONITOR_STATUSES.has(monitor.status)) return null
+  if (delivery.state === "sent") return null
   const facts: BackgroundJobSettlementFacts = {
     kind: "monitor",
     ...(delivery.runId ? { runId: delivery.runId } : {}),
@@ -170,8 +175,9 @@ export function isJobOutboxKind(kind: BackgroundTaskJournalRecord["kind"]): bool
 }
 
 function shellOutcome(facts: Extract<BackgroundJobSettlementFacts, { kind: "shell-job" }>): string {
+  if (facts.status === "killed" && facts.stoppedBy === "person") return "stopped by a person"
   if (facts.status === "killed")
-    return facts.stoppedBy === "person" ? "stopped by a person" : "stopped"
+    return facts.stoppedBy === "expired" ? "stopped at its time limit" : "stopped"
   if (facts.status === "interrupted") return "interrupted: the host restarted"
   if (facts.status === "failed") return "failed to run"
   return `exited with code ${facts.exitCode ?? "unknown"}`
