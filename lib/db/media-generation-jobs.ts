@@ -170,9 +170,9 @@ export async function existingVideoJobIds(ids: readonly string[]): Promise<Set<s
 export async function pruneSettledVideoJobs(
   cutoff: number,
   removeFile: (relativePath: string) => Promise<void>,
-  report?: { failed: number }
+  report?: { failed: number },
+  db = getDb()
 ): Promise<number> {
-  const db = getDb()
   const rows = await db.mediaGenerationJobs
     .where("settledAt")
     .below(cutoff)

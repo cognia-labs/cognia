@@ -356,8 +356,10 @@ export async function listActionReviewAuthKeys(
  * changing the retention constant never retroactively re-dates rows already on
  * disk — each expires on the terms it was written under.
  */
-export async function pruneActionReviewReceipts(now: number = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneActionReviewReceipts(
+  now: number = Date.now(),
+  db = getDb()
+): Promise<number> {
   const expired = await db.actionReviewReceipts.where("expiresAt").below(now).primaryKeys()
   if (expired.length === 0) return 0
   await db.actionReviewReceipts.bulkDelete(expired as string[])

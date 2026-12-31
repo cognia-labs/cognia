@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { useStorageCleanup } from "@/hooks/storage/use-storage-cleanup"
 import { StorageManager, getCleanupCategoryAvailability, getCleanupTargetKey } from "@/lib/storage"
-import type { CleanupPlan, StorageCategory } from "@/lib/storage"
+import type { CleanupPlan, CleanupSkippedSession, StorageCategory } from "@/lib/storage"
 import { createLogger } from "@cognia/logging"
 
 const log = createLogger("data-cleanup")
@@ -40,12 +40,20 @@ interface PendingCleanup {
   plan: CleanupPlan
 }
 
+interface SkippedReport {
+  sessions: readonly CleanupSkippedSession[]
+  targetKey: string
+}
+
 export interface CategoryCleanup {
   /** Counts what clearing `category` would delete, then asks. */
   request: (category: StorageCategory) => Promise<void>
   confirm: () => Promise<void>
   cancel: () => void
   pending: PendingCleanup | null
+  /** Conversations the last cleanup kept, until the user closes the list. */
+  skipped: readonly CleanupSkippedSession[] | null
+  dismissSkipped: () => void
   isRunning: boolean
 }
 
@@ -53,6 +61,7 @@ export function useCategoryCleanup(onCleaned: () => void | Promise<void>): Categ
   const t = useTranslations("settings.data")
   const { preview, cleanup, targetKey, isRunning } = useStorageCleanup()
   const [pending, setPending] = useState<PendingCleanup | null>(null)
+  const [skipped, setSkipped] = useState<SkippedReport | null>(null)
   const latest = useRef(0)
 
   const request = useCallback(
@@ -92,9 +101,14 @@ export function useCategoryCleanup(onCleaned: () => void | Promise<void>): Categ
       return
     }
     try {
-      const { deletedItems, errors } = await cleanup({ plan: pending.plan })
-      if (errors.length === 0) toast.success(t("breakdown.cleared", { count: deletedItems }))
-      else if (deletedItems > 0) toast.warning(t("cleanup.partial", { count: deletedItems }))
+      const { deletedItems, errors, skippedSessions } = await cleanup({ plan: pending.plan })
+      if (skippedSessions)
+        setSkipped({ sessions: skippedSessions, targetKey: pending.plan.targetKey })
+      if (errors.length === 0) {
+        // Everything was kept: the list says so, a success message would not.
+        if (deletedItems > 0 || !skippedSessions)
+          toast.success(t("breakdown.cleared", { count: deletedItems }))
+      } else if (deletedItems > 0) toast.warning(t("cleanup.partial", { count: deletedItems }))
       else toast.error(t("cleanup.failed"))
       await onCleaned()
     } catch (error) {
@@ -107,15 +121,53 @@ export function useCategoryCleanup(onCleaned: () => void | Promise<void>): Categ
     request,
     confirm,
     cancel: useCallback(() => setPending(null), []),
-    // A preview of another target must not stay on screen as if it were this one's.
+    // Nothing about another target may stay on screen as if it were this one's.
     pending: pending?.plan.targetKey === targetKey ? pending : null,
+    skipped: skipped?.targetKey === targetKey ? skipped.sessions : null,
+    dismissSkipped: useCallback(() => setSkipped(null), []),
     isRunning,
   }
 }
 
+/** The conversations a cleanup kept because they changed after the preview. */
+export function SkippedSessionList({ sessions }: { sessions: readonly CleanupSkippedSession[] }) {
+  const t = useTranslations("settings.data.cleanup.skipped")
+  return (
+    <ul
+      aria-label={t("title", { count: sessions.length })}
+      className="max-h-48 space-y-1 overflow-y-auto rounded-md border p-2 text-sm"
+    >
+      {sessions.map(({ id, title }) => (
+        <li key={id} className="break-words">
+          {title?.trim() || t("untitled")}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 export function CategoryCleanupDialog({ cleanup }: { cleanup: CategoryCleanup }) {
   const t = useTranslations("settings.data")
-  const { pending } = cleanup
+  const { pending, skipped } = cleanup
+  if (skipped)
+    return (
+      <AlertDialog open onOpenChange={(open) => !open && cleanup.dismissSkipped()}>
+        <AlertDialogContent data-testid="category-cleanup-skipped">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("cleanup.skipped.title", { count: skipped.length })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t("cleanup.skipped.desc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <SkippedSessionList sessions={skipped} />
+          <AlertDialogFooter>
+            <AlertDialogAction onClick={cleanup.dismissSkipped}>
+              {t("cleanup.done")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    )
   return (
     <AlertDialog open={pending !== null} onOpenChange={(open) => !open && cleanup.cancel()}>
       <AlertDialogContent>

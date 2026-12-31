@@ -103,7 +103,7 @@ registerAccountTeardownHook("managed-desktop-result-deletion", () => {
   teardownGeneration += 1
 })
 
-async function acquire(): Promise<() => void> {
+async function acquire({ name }: Pick<CogniaDB, "name">): Promise<() => void> {
   const previous = tail
   let release!: () => void
   tail = new Promise<void>((resolve) => {
@@ -129,7 +129,7 @@ async function acquire(): Promise<() => void> {
     })
     await new Promise<void>((resolve, reject) => {
       void navigator.locks
-        .request(`cognia:desktop-deletion:${getDb().name}`, async () => {
+        .request(`cognia:desktop-deletion:${name}`, async () => {
           release = () => {
             unlock()
             releaseLocal()
@@ -393,12 +393,14 @@ export async function isManagedDesktopResultDeletionPending(
       .count()) > 0
   )
 }
-export async function retryManagedDesktopResultDeletions(report?: {
-  blocked: number
-  failed: number
-}): Promise<number> {
-  const release = await acquire()
-  const db = getDb()
+export async function retryManagedDesktopResultDeletions(
+  report?: {
+    blocked: number
+    failed: number
+  },
+  db = getDb()
+): Promise<number> {
+  const release = await acquire(db)
   const account = useAccountStore.getState()
   if (account.locked || !account.unlockedAccountId) {
     if (report) report.blocked++
@@ -435,7 +437,7 @@ export async function prepareManagedDesktopSessionDeletion(
   sessions: readonly (ChatSession | undefined)[],
   assertPersistence: () => void = () => undefined
 ) {
-  const release = await acquire()
+  const release = await acquire(db)
   const sources = sessions.filter((row): row is ChatSession => !!row?.deliverySourceHosts?.length)
   const owner = useAccountStore.getState().unlockedAccountId
   if (sources.length && !owner) {
@@ -557,8 +559,8 @@ export async function deleteManagedDesktopAcceptance(
   conversationId: string,
   scope: SessionPersistenceScope
 ): Promise<void> {
-  const release = await acquire()
-  const db = scope.db
+  const { db } = scope
+  const release = await acquire(db)
   const owner = useAccountStore.getState().unlockedAccountId
   if (!owner) {
     release()

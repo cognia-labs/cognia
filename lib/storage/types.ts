@@ -92,6 +92,12 @@ export interface CleanupDetail {
   freedSpace: number
 }
 
+/** A conversation a confirmed cleanup kept, with everything attached to it. */
+export interface CleanupSkippedSession {
+  id: string
+  title?: string
+}
+
 export interface CleanupResult {
   /** Total bytes freed across all categories. */
   freedSpace: number
@@ -101,6 +107,8 @@ export interface CleanupResult {
   details: CleanupDetail[]
   /** Errors collected during the run; empty when clean. */
   errors: string[]
+  /** Conversations that changed after the preview and were kept. Absent when none was. */
+  skippedSessions?: CleanupSkippedSession[]
   /** A clean preview's counted rows. Pass it back to delete exactly those. */
   plan?: CleanupPlan
 }
@@ -112,6 +120,8 @@ export interface CleanupPlan {
   readonly olderThan?: number
   /** Encoded `[table, primary key]` of every counted row. */
   readonly members: ReadonlySet<string>
+  /** Each counted conversation, attached ones included, as the preview saw it. */
+  readonly sessions: ReadonlyMap<string, string>
 }
 
 export interface CleanupOptions {

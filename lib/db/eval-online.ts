@@ -528,8 +528,10 @@ export interface OnlineEvalPruneCutoffs {
  * item because it is old would drop work silently; age is not a reason to
  * forget something that has not finished.
  */
-export async function pruneOnlineEvalData(cutoffs: OnlineEvalPruneCutoffs): Promise<number> {
-  const db = getDb()
+export async function pruneOnlineEvalData(
+  cutoffs: OnlineEvalPruneCutoffs,
+  db = getDb()
+): Promise<number> {
   const observations = await db.evalObservations
     .where("createdAt")
     .below(cutoffs.observationsBefore)

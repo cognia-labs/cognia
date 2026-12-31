@@ -190,9 +190,9 @@ export async function readTombstonesFrom(
  */
 export async function pruneTombstones(
   retentionMs: number = TOMBSTONE_RETENTION_MS,
-  now: number = Date.now()
+  now: number = Date.now(),
+  db = getDb()
 ): Promise<number> {
-  const db = getDb()
   let removed = 0
   try {
     // A missing parent alone is not deletion evidence: optimistic drafts and

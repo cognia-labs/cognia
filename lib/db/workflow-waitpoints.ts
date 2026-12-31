@@ -450,8 +450,11 @@ export async function emitWorkflowWaitEvent(event: WorkflowWaitEvent): Promise<W
   return (await db.workflowWaitEvents.get(stored.id)) ?? stored
 }
 
-export async function pruneExpiredWorkflowWaitEvents(now = Date.now()): Promise<number> {
-  const table = getDb().workflowWaitEvents
+export async function pruneExpiredWorkflowWaitEvents(
+  now = Date.now(),
+  db = getDb()
+): Promise<number> {
+  const table = db.workflowWaitEvents
   const ids = await table.where("expiresAt").belowOrEqual(now).primaryKeys()
   if (ids.length > 0) await table.bulkDelete(ids as string[])
   await pruneNativeWorkflowWaitEvents(now)

@@ -6,13 +6,28 @@
 // table can't grow without bound. Mirrors `AuditRetentionInitializer` — the
 // per-table LRU caps elsewhere are the lower bound; this enforces the
 // operator-configured upper-bound time window.
+//
+// Switching the account or the Host opens another database without unmounting
+// this, so the sweeper starts again for the one that is open now.
 
-import { useEffect } from "react"
+import { useEffect, useSyncExternalStore } from "react"
 
+import {
+  getActiveRuntimeTargetContext,
+  subscribeRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 import { startStorageRetentionSweeper, type Unsubscribe } from "@/lib/storage/retention"
 
+/** What decides which database is open. Null while none is. */
+function openDatabaseKey(): string | null {
+  const scope = getActiveRuntimeTargetContext()
+  return scope && `${scope.accountId}:${scope.targetId}`
+}
+
 export function StorageRetentionInitializer() {
+  const database = useSyncExternalStore(subscribeRuntimeTargetContext, openDatabaseKey, () => null)
   useEffect(() => {
+    if (!database) return
     let stopped = false
     let unsubscribe: Unsubscribe | undefined
     void startStorageRetentionSweeper().then((dispose) => {
@@ -23,7 +38,7 @@ export function StorageRetentionInitializer() {
       stopped = true
       unsubscribe?.()
     }
-  }, [])
+  }, [database])
 
   return null
 }

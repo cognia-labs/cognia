@@ -285,6 +285,11 @@
     "willBeFreed": "of data will be deleted (estimate)",
     "nothingToClean": "There is nothing to clean up here.",
     "partial": "{count, plural, =1 {1 row was deleted} other {# rows were deleted}}, but some could not be. Try again.",
+    "skipped": {
+      "title": "{count, plural, =1 {1 conversation was kept} other {# conversations were kept}}",
+      "desc": "A conversation that changed after the preview is kept whole. Preview again to delete it.",
+      "untitled": "Untitled conversation"
+    },
     "consequences": {
       "session": "Deletes conversations with their messages, drafts, goals and plans. Items you kept in Files stay.",
       "chat": "Deletes the messages and images of every conversation. The conversations stay, but empty.",
@@ -958,7 +963,8 @@
       "blocked": "Blocked",
       "off": "Off or inapplicable",
       "failed": "Failed",
-      "unknown": "Unknown"
+      "unknown": "Unknown",
+      "cancelled": "Cancelled"
     },
     "reasons": {
       "settings-unavailable": "Settings could not be read",
@@ -968,7 +974,8 @@
       "file-metadata-unknown": "File age unknown",
       "vault-locked": "Vault locked",
       "cleanup-pending": "Waiting for original host cleanup",
-      "unsupported-host": "Inapplicable on this host"
+      "unsupported-host": "Inapplicable on this host",
+      "database-changed": "The open account or database changed"
     },
     "stages": {
       "rows": "Job records",

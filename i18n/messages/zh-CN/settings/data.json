@@ -285,6 +285,11 @@
     "willBeFreed": "数据将被删除（估算）",
     "nothingToClean": "这里没有可清理的内容。",
     "partial": "已删除 {count} 条记录，但有一部分未能删除。请重试。",
+    "skipped": {
+      "title": "已保留 {count} 个对话",
+      "desc": "预览后有变化的对话会完整保留。如需删除，请重新预览。",
+      "untitled": "未命名对话"
+    },
     "consequences": {
       "session": "删除对话及其消息、草稿、目标和计划。你保存到“文件”的内容会保留。",
       "chat": "删除所有对话中的消息和图片。对话本身会保留，但内容为空。",
@@ -958,7 +963,8 @@
       "blocked": "受阻",
       "off": "已关闭或不适用",
       "failed": "失败",
-      "unknown": "未知"
+      "unknown": "未知",
+      "cancelled": "已取消"
     },
     "reasons": {
       "settings-unavailable": "无法读取设置",
@@ -968,7 +974,8 @@
       "file-metadata-unknown": "文件时间未知",
       "vault-locked": "保险库未解锁",
       "cleanup-pending": "等待原主机完成清理",
-      "unsupported-host": "当前主机不适用"
+      "unsupported-host": "当前主机不适用",
+      "database-changed": "打开的账户或数据库已变更"
     },
     "stages": {
       "rows": "任务记录",

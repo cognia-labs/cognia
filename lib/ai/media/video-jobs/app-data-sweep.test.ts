@@ -234,4 +234,14 @@ describe("sweepVideoAppData", () => {
       clearActiveRuntimeTargetContext()
     }
   })
+
+  it("does not start for a database that is no longer the open one", async () => {
+    files.set(VIDEOS, new Map([["orphan.mp4", NOW]]))
+    const closed = { ...getDb(), name: "closed" } as ReturnType<typeof getDb>
+    await expect(sweepVideoAppData(deps([]), undefined, closed)).rejects.toThrow(
+      "video_sweep_owner_changed"
+    )
+    expect(listAppDataDirectory).not.toHaveBeenCalled()
+    expect(removeAppDataFile).not.toHaveBeenCalled()
+  })
 })

@@ -94,6 +94,9 @@ export async function openWorkflowKnowledgeArtifact<T>(
   return JSON.parse(plaintext) as T
 }
 
-export async function pruneWorkflowKnowledgeArtifacts(now = Date.now()): Promise<number> {
-  return getDb().workflowKnowledgeArtifacts.where("expiresAt").belowOrEqual(now).delete()
+export async function pruneWorkflowKnowledgeArtifacts(
+  now = Date.now(),
+  db = getDb()
+): Promise<number> {
+  return db.workflowKnowledgeArtifacts.where("expiresAt").belowOrEqual(now).delete()
 }

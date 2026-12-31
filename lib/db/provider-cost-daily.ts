@@ -187,11 +187,11 @@ export async function getLastUsedByProvider(): Promise<Record<string, number>> {
  */
 export async function pruneProviderCostOlderThan(
   days: number,
-  now: number = Date.now()
+  now: number = Date.now(),
+  db = getDb()
 ): Promise<number> {
   if (!Number.isFinite(days) || days <= 0) return 0
   const cutoffDay = localDayString(now - days * 86_400_000)
-  const db = getDb()
   const stale = await db.providerCostDaily.where("day").below(cutoffDay).primaryKeys()
   if (stale.length === 0) return 0
   await db.providerCostDaily.bulkDelete(stale)

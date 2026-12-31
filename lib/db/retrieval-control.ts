@@ -455,9 +455,9 @@ const SHORT_RETENTION_STATUSES: RetrievalJobStatus[] = ["succeeded", "no_output"
 
 export async function pruneRetrievalControlData(
   now: number = Date.now(),
-  caps: { jobs?: number; traces?: number } = {}
+  caps: { jobs?: number; traces?: number } = {},
+  db = getDb()
 ): Promise<{ jobsDeleted: number; tracesDeleted: number }> {
-  const db = getDb()
   return db.transaction("rw", [db.retrievalJobs, db.retrievalTraces], async () => {
     const jobs = await db.retrievalJobs.toArray()
     const jobsToDelete = new Set(

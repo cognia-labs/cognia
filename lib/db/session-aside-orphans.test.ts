@@ -130,6 +130,28 @@ describe("purgeOrphanedSessionSideChats", () => {
     expect(await listMessages("aside-orphan")).toEqual([])
   })
 
+  it("keeps an orphan when another account opens before it is deleted", async () => {
+    const db = getDb()
+    await db.sessions.put(sideChat("orphan", "gone"))
+    let active = true
+    const read = jest.spyOn(db.sessions, "bulkGet").mockImplementationOnce((async () => {
+      active = false
+      return [undefined]
+    }) as never)
+    const scope = {
+      db,
+      assertActive() {
+        if (!active) throw new Error("switched")
+      },
+    }
+    try {
+      await expect(purgeOrphanedSessionSideChats(scope)).rejects.toThrow("switched")
+    } finally {
+      read.mockRestore()
+    }
+    expect(await ids()).toEqual(["orphan"])
+  })
+
   it("is a no-op when there are no side chats", async () => {
     await getDb().sessions.put(conversation("alive"))
     expect(await purgeOrphanedSessionSideChats()).toBe(0)

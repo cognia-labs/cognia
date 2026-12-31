@@ -14,12 +14,12 @@
  * - `startAuditRetentionSweeper()` — boot-time wiring. Runs an initial
  *   prune, then schedules a fresh prune every 24h via `setInterval`.
  *   Returns an unsubscribe handle the caller can call on
- *   process / tab teardown. No-op in web mode (no Tauri settings to
- *   read), so the renderer-side React initializer doesn't have to gate
- *   on `isTauri()` itself.
+ *   process / tab teardown. Off the desktop there is no policy to read
+ *   and the default window applies. A policy that cannot be read is not
+ *   the default: that round deletes nothing and the next one tries again.
  */
 
-import { getDb } from "@/lib/db/schema"
+import { getDb, type CogniaDB } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import { desktop, defaultAutomationSettings } from "@/lib/automation/client"
 
@@ -36,10 +36,9 @@ export type Unsubscribe = () => void
  * everything". The LRU cap in `recordAuditRow` is the lower bound;
  * retention only ever shortens the visible window from the other end.
  */
-export async function pruneAuditOlderThan(days: number): Promise<number> {
+export async function pruneAuditOlderThan(days: number, db: CogniaDB = getDb()): Promise<number> {
   if (!Number.isFinite(days) || days <= 0) return 0
   const cutoff = Date.now() - days * MS_PER_DAY
-  const db = getDb()
   // Pull keys first then delete in one pass — Dexie's
   // `where("ts").below(cutoff).delete()` is the obvious primitive, but
   // it doesn't return a count without an extra count() query, and we
@@ -61,24 +60,25 @@ export async function startAuditRetentionSweeper(): Promise<Unsubscribe> {
   // Pull the live `retentionDays` once at boot; subsequent sweeps
   // re-read in case the operator changed it through Settings →
   // Automation → Audit.
-  await sweepOnce().catch((err) => console.warn("automation audit retention sweep failed", err))
-  const id = setInterval(() => {
-    void sweepOnce().catch((err) => console.warn("automation audit retention sweep failed", err))
-  }, RETENTION_SWEEP_INTERVAL_MS)
+  const sweep = () =>
+    sweepOnce().catch((err) => console.warn("automation audit retention sweep skipped", err))
+  await sweep()
+  const id = setInterval(sweep, RETENTION_SWEEP_INTERVAL_MS)
   return () => clearInterval(id)
 }
 
 async function sweepOnce(): Promise<void> {
+  // The policy is read for this database, so an account that opens meanwhile
+  // is not pruned by it.
+  const db = getDb()
   const days = await readRetentionDays()
-  await pruneAuditOlderThan(days)
+  if (getDb() !== db) return
+  await pruneAuditOlderThan(days, db)
 }
 
+/** The configured window. Throws when a policy exists but cannot be read. */
 async function readRetentionDays(): Promise<number> {
-  if (!isTauri()) return defaultAutomationSettings().audit.retentionDays
-  try {
-    const settings = await desktop.settingsGet()
-    return settings.audit?.retentionDays ?? defaultAutomationSettings().audit.retentionDays
-  } catch {
-    return defaultAutomationSettings().audit.retentionDays
-  }
+  const fallback = defaultAutomationSettings().audit.retentionDays
+  if (!isTauri()) return fallback
+  return (await desktop.settingsGet()).audit?.retentionDays ?? fallback
 }

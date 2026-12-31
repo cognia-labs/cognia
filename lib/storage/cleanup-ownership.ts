@@ -63,7 +63,11 @@ const OWNERSHIP_LINK_KEYS = [
   "runId",
 ] as const
 
-const DIRECT_SESSION_LINK_KEYS = ["sessionId", "senderSessionId", "receiverSessionId"] as const
+export const DIRECT_SESSION_LINK_KEYS = [
+  "sessionId",
+  "senderSessionId",
+  "receiverSessionId",
+] as const
 const MESSAGE_OWNERSHIP_PAGE_SIZE = 500
 
 export function tableNeedsRowOwnership(tableName: string, rows: readonly unknown[]): boolean {
@@ -129,7 +133,7 @@ function linkedIds(rows: readonly unknown[], keys: readonly string[]): Set<strin
 }
 
 /** The conversation a side chat is bound to, when the row carries the canonical key. */
-function sideChatOwner(row: SessionRow): string | undefined {
+export function sideChatOwner(row: SessionRow): string | undefined {
   const key = row.surfaceBindingKey
   if (!key?.startsWith("session:")) return undefined
   try {
@@ -140,7 +144,8 @@ function sideChatOwner(row: SessionRow): string | undefined {
   }
 }
 
-function attachedOwner(row: SessionRow): string | undefined {
+/** The conversation an attached child (ADR-0204) lives and goes with. */
+export function attachedOwner(row: SessionRow): string | undefined {
   return row.parentSessionId &&
     row.attachedChild?.parentSessionId === row.parentSessionId &&
     row.attachedChild.lifecycleOwnerSessionId === row.parentSessionId

@@ -1046,14 +1046,14 @@ export async function failMemoryJob(
 
 export async function pruneMemoryGovernanceData(
   now: number = Date.now(),
-  cap = 20_000
+  cap = 20_000,
+  db = getDb()
 ): Promise<{
   jobsDeleted: number
   auditsDeleted: number
   orphanEvidenceDeleted: number
   operationsDeleted: number
 }> {
-  const db = getDb()
   const dayMs = 24 * 60 * 60 * 1000
   return db.transaction(
     "rw",

@@ -1457,3 +1457,183 @@ describe("a confirmed preview", () => {
     }
   })
 })
+
+/** The desktop's base database, which can hold Host mirrors next to its own rows. */
+function useDesktopTarget(accountId: string) {
+  beforeEach(async () => {
+    jest.mocked(isTauri).mockReturnValue(true)
+    activateAccountDatabase(accountId)
+    setActiveRuntimeTargetContext(accountId, "local-host")
+    activateAccountContentCipher(
+      await AccountContentCipher.createForTesting(accountId, getDb().name)
+    )
+  })
+  afterEach(async () => {
+    await getDb().delete()
+    clearAccountDatabaseSelection()
+    clearActiveRuntimeTargetContext()
+  })
+}
+
+describe.each(["web", "desktop"] as const)(
+  "a conversation that changed after the preview (%s)",
+  (platform) => {
+    if (platform === "web") useLocalTarget("storage-changed-preview", "web-standalone")
+    else useDesktopTarget("storage-changed-desktop")
+    const attached = (id: string, parentSessionId: string) => ({
+      id,
+      parentSessionId,
+      attachedChild: { parentSessionId, lifecycleOwnerSessionId: parentSessionId },
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const message = (id: string, sessionId: string) =>
+      ({ id, sessionId, createdAt: 1, parts: [{ type: "text", text: id }] }) as never
+
+    /** `quiet` and `busy`, each with an attached child, a side chat and a message in all of them. */
+    beforeEach(async () => {
+      const db = getDb()
+      for (const id of ["busy", "quiet"]) {
+        const family = [id, `${id}-child`, `${id}-side`]
+        await db.sessions.bulkPut([
+          { id, title: `${id} chat`, createdAt: 1, updatedAt: 1 },
+          attached(`${id}-child`, id),
+          { id: `${id}-side`, surfaceBindingKey: `session:${id}`, createdAt: 1, updatedAt: 1 },
+        ] as never)
+        await db.messages.bulkPut(family.map((member) => message(`${member}-message`, member)))
+        await db.sessionPeerMessages.put({ id: `${id}-peer`, senderSessionId: id } as never)
+        await db.chatDrafts.put({ sessionId: id, text: "draft", updatedAt: 1 })
+      }
+    })
+    const keys = async (table: "sessions" | "messages" | "sessionPeerMessages" | "chatDrafts") =>
+      ((await getDb().table(table).toCollection().primaryKeys()) as string[]).sort()
+
+    async function expectOnlyBusyKept(result: Awaited<ReturnType<typeof cleanupCategories>>) {
+      expect(result.errors).toEqual([])
+      expect(await keys("sessions")).toEqual(
+        expect.arrayContaining(["busy", "busy-child", "busy-side"])
+      )
+      expect((await keys("sessions")).filter((id) => id.startsWith("quiet"))).toEqual([])
+      expect(await keys("messages")).toEqual(
+        expect.arrayContaining(["busy-child-message", "busy-message", "busy-side-message"])
+      )
+      expect((await keys("messages")).filter((id) => id.startsWith("quiet"))).toEqual([])
+      expect(await keys("sessionPeerMessages")).toContain("busy-peer")
+      expect(await keys("sessionPeerMessages")).not.toContain("quiet-peer")
+      expect(await keys("chatDrafts")).toEqual(["busy"])
+      // Three conversations with a message each, one peer message and one draft.
+      expect(result.deletedItems).toBe(8)
+      expect(result.skippedSessions).toEqual([{ id: "busy", title: "busy chat" }])
+    }
+
+    const changes: Array<[string, () => Promise<unknown>]> = [
+      ["a new message", () => getDb().messages.put(message("new", "busy"))],
+      [
+        "a new message in an attached conversation",
+        () => getDb().messages.put(message("new", "busy-child")),
+      ],
+      ["a new message in a side chat", () => getDb().messages.put(message("new", "busy-side"))],
+      [
+        "a new attachment",
+        () =>
+          getDb().messageMediaRefs.put({
+            hash: "h",
+            messageId: "busy-message",
+            sessionId: "busy",
+          } as never),
+      ],
+      [
+        "a new attached conversation",
+        () => getDb().sessions.put(attached("busy-new", "busy") as never),
+      ],
+      [
+        "a reply that was still being written",
+        () => getDb().sessions.update("busy", { transcriptRevision: 1 }),
+      ],
+      ["a rename", () => getDb().sessions.update("busy", { updatedAt: 2 })],
+      ["an edited draft", () => getDb().chatDrafts.update("busy", { text: "more", updatedAt: 2 })],
+      ["a new goal", () => getDb().chatGoals.put({ id: "g", sessionId: "busy" } as never)],
+      [
+        "a message from another conversation",
+        async () => {
+          await getDb().sessions.put({ id: "other", createdAt: 1 } as never)
+          await getDb().sessionPeerMessages.put({
+            id: "new-peer",
+            senderSessionId: "other",
+            receiverSessionId: "busy",
+          } as never)
+        },
+      ],
+    ]
+    it.each(changes)(
+      "keeps it whole after %s, deletes the rest and names it",
+      async (_what, change) => {
+        const { plan } = await previewCleanup({ categories: ["session"] })
+        await change()
+        await expectOnlyBusyKept(await cleanupCategories({ plan }))
+        // The next preview shows the change, so it can go now.
+        const next = await previewCleanup({ categories: ["session"] })
+        const result = await cleanupCategories({ plan: next.plan })
+        expect(result.skippedSessions).toBeUndefined()
+        expect(result.deletedItems).toBe(next.deletedItems)
+        expect(await keys("sessions")).toEqual([])
+      }
+    )
+
+    it("keeps its messages when the messages were selected as well", async () => {
+      const { plan } = await previewCleanup({ categories: ["session", "chat"] })
+      await getDb().messages.put(message("new", "busy"))
+      await expectOnlyBusyKept(await cleanupCategories({ plan }))
+      expect(await keys("messages")).toContain("new")
+    })
+
+    it("notices a change that lands right before the delete transaction", async () => {
+      const db = getDb()
+      const { plan } = await previewCleanup({ categories: ["session"] })
+      const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+      let late = false
+      const open = jest.spyOn(db, "transaction").mockImplementation((async (...args: unknown[]) => {
+        const tables = args[1] as Array<{ name: string }>
+        if (
+          !late &&
+          Array.isArray(tables) &&
+          tables.some(({ name }) => name === "chatTurnSummaries")
+        ) {
+          late = true
+          await db.messages.put(message("new", "busy-child"))
+        }
+        return transaction(...args)
+      }) as never)
+      try {
+        await expectOnlyBusyKept(await cleanupCategories({ plan }))
+        expect(late).toBe(true)
+      } finally {
+        open.mockRestore()
+      }
+    })
+
+    if (platform === "desktop")
+      it("does not take a message shared with a mirrored conversation for a change", async () => {
+        const db = getDb()
+        await db.sessions.put({ id: "mirror", programmaticCreator: "host-state" } as never)
+        await db.sessionPeerMessages.put({
+          id: "shared",
+          senderSessionId: "mirror",
+          receiverSessionId: "busy",
+        } as never)
+        const { plan } = await previewCleanup({ categories: ["session"] })
+        const result = await cleanupCategories({ plan })
+        expect(result.errors).toEqual([])
+        expect(result.skippedSessions).toBeUndefined()
+        expect(await keys("sessions")).toEqual(["mirror"])
+      })
+
+    it("does not take a message that was deleted meanwhile for a change", async () => {
+      const { plan } = await previewCleanup({ categories: ["session"] })
+      await getDb().messages.delete("busy-message")
+      const result = await cleanupCategories({ plan })
+      expect(result.skippedSessions).toBeUndefined()
+      expect(await keys("sessions")).toEqual([])
+    })
+  }
+)

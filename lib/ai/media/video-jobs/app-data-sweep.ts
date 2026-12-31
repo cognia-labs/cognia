@@ -162,19 +162,20 @@ async function droppedDirectories(deps: VideoAppDataSweepDeps, assertActive: () 
 /** One sweep. A no-op off the desktop, where these directories do not exist. */
 export async function sweepVideoAppData(
   deps: VideoAppDataSweepDeps = defaultDeps,
-  report?: VideoAppDataSweepReport
+  report?: VideoAppDataSweepReport,
+  db = getDb()
 ): Promise<VideoAppDataSweepResult> {
   if (detectHostProfile() !== "desktop") {
     if (report) report.skipped = true
     return { databaseDirectories: 0, orphanVideos: 0, staleStagingCopies: 0 }
   }
-  const db = getDb()
   const localAccountId = getActiveAccountId()
   const targetKey = getRuntimeTargetScopeKey()
   const assertActive = () => {
     if (getDb() !== db || getRuntimeTargetScopeKey() !== targetKey)
       throw new Error("video_sweep_owner_changed")
   }
+  assertActive()
   const videosDir = databaseAppDataDir(GENERATED_VIDEO_APP_DATA_DIR, localAccountId, db.name)
   const stagingDir = databaseAppDataDir(
     COMPOSER_VIDEO_STAGING_APP_DATA_DIR,

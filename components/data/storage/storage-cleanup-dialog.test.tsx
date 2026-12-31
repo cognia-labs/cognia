@@ -5,7 +5,11 @@ import userEvent from "@testing-library/user-event"
 import { StorageCleanupDialog } from "./storage-cleanup-dialog"
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
-import { getCleanupCategoryAvailability, getCleanupTargetKey } from "@/lib/storage"
+import {
+  cleanupCategories,
+  getCleanupCategoryAvailability,
+  getCleanupTargetKey,
+} from "@/lib/storage"
 import {
   setActiveRuntimeTargetContext,
   clearActiveRuntimeTargetContext,
@@ -21,6 +25,7 @@ jest.mock("@/lib/storage", () => {
     ...actual,
     getCleanupCategoryAvailability: jest.fn(actual.getCleanupCategoryAvailability),
     getCleanupTargetKey: jest.fn(actual.getCleanupTargetKey),
+    cleanupCategories: jest.fn(actual.cleanupCategories),
   }
 })
 const fixture = createRecreatedDbTestFixture()
@@ -230,6 +235,38 @@ it("deletes only what the preview counted", async () => {
   await user.click(confirm)
   await dialog.findByText("Cleanup complete!")
   expect(await db.backupHistory.toCollection().primaryKeys()).toEqual(["added-later"])
+})
+
+it("lists the conversations it kept because they changed after the preview", async () => {
+  await getDb().backupHistory.put({ id: "previewed", completedAt: 1 } as never)
+  // Which conversations are kept is decided, and tested, in lib/storage/cleanup.
+  jest.mocked(cleanupCategories).mockResolvedValueOnce({
+    deletedItems: 1,
+    freedSpace: 0,
+    details: [],
+    errors: [],
+    skippedSessions: [{ id: "changed", title: "Quarterly report" }],
+  })
+  const user = userEvent.setup()
+  const { unmount } = renderDialog()
+  await user.click(screen.getByRole("button", { name: /^cleanup$/i }))
+  const dialog = within(screen.getByRole("dialog"))
+  await user.click(dialog.getByRole("tab", { name: /custom/i }))
+  await user.click(dialog.getByRole("checkbox", { name: /^backup history$/i }))
+  await user.click(dialog.getByRole("button", { name: /^preview$/i }))
+  await user.click(await dialog.findByRole("button", { name: /^confirm cleanup$/i }))
+  const list = await dialog.findByRole("list", { name: "1 conversation was kept" })
+  expect(list).toHaveTextContent("Quarterly report")
+  activateAccountDatabase("storage-preview", "target-b")
+  try {
+    act(() => setActiveRuntimeTargetContext("storage-preview", "target-b"))
+    expect(dialog.queryByText("Quarterly report")).toBeNull()
+  } finally {
+    unmount()
+    await getDb().delete()
+    clearAccountDatabaseSelection()
+    clearActiveRuntimeTargetContext()
+  }
 })
 
 it("does not present a failed preview's counts as deleted rows", async () => {

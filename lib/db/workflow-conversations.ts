@@ -544,8 +544,10 @@ export async function deleteWorkflowConversation(input: {
  * 24-hour recovery window has elapsed. Favorites never carry `expiresAt` and
  * therefore remain until the owner explicitly deletes them.
  */
-export async function pruneExpiredWorkflowConversations(now = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneExpiredWorkflowConversations(
+  now = Date.now(),
+  db = getDb()
+): Promise<number> {
   const expiredActive = await db.workflowConversations
     .where("expiresAt")
     .belowOrEqual(now)

@@ -2,11 +2,15 @@ import { act, render } from "@testing-library/react"
 import { StrictMode } from "react"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { recoverEvalQueueOnStartup } from "@/lib/ai/eval/recovery"
+import { recoverUnownedEvalQueue } from "@/lib/ai/eval/recovery"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
 
 jest.mock("@/lib/ai/eval/recovery", () => {
   const actual = jest.requireActual("@/lib/ai/eval/recovery")
-  return { ...actual, recoverEvalQueueOnStartup: jest.fn(actual.recoverEvalQueueOnStartup) }
+  return { ...actual, recoverUnownedEvalQueue: jest.fn(actual.recoverUnownedEvalQueue) }
 })
 
 const unsubscribe = jest.fn()
@@ -20,7 +24,9 @@ import { StorageRetentionInitializer } from "./storage-retention-initializer"
 beforeEach(() => {
   startMock.mockClear()
   unsubscribe.mockClear()
+  setActiveRuntimeTargetContext("account-a", "local-host")
 })
+afterEach(clearActiveRuntimeTargetContext)
 
 describe("StorageRetentionInitializer", () => {
   it("starts the sweeper once on mount and renders nothing", () => {
@@ -38,6 +44,27 @@ describe("StorageRetentionInitializer", () => {
     await Promise.resolve()
     unmount()
     expect(unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["account", "account-b", "local-host"],
+    ["Host", "account-a", "paired-host"],
+  ])("moves to the database that opens with another %s", async (_what, accountId, targetId) => {
+    render(<StorageRetentionInitializer />)
+    await act(async () => {})
+    act(() => setActiveRuntimeTargetContext("account-a", "local-host", 2))
+    expect(startMock).toHaveBeenCalledTimes(1)
+    act(() => setActiveRuntimeTargetContext(accountId, targetId))
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(startMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("stops while no account database is open", async () => {
+    render(<StorageRetentionInitializer />)
+    await act(async () => {})
+    act(() => clearActiveRuntimeTargetContext())
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(startMock).toHaveBeenCalledTimes(1)
   })
 
   it("disposes a startup that resolves after unmount", async () => {
@@ -72,8 +99,23 @@ describe("StorageRetentionInitializer", () => {
 
 describe("StorageRetentionInitializer with persisted evaluation recovery", () => {
   const fixture = createDbTestFixture()
+  const navigatorLocks = Object.getOwnPropertyDescriptor(navigator, "locks")
   beforeAll(fixture.initialize)
-  beforeEach(fixture.restore)
+  beforeEach(async () => {
+    // jsdom has no Web Locks; without them a window never recovers a queue.
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: async (name: string, ...rest: unknown[]) =>
+          (rest.pop() as (lock: object) => unknown)({ name }),
+      },
+    })
+    await fixture.restore()
+  })
+  afterEach(() => {
+    if (navigatorLocks) Object.defineProperty(navigator, "locks", navigatorLocks)
+    else Reflect.deleteProperty(navigator, "locks")
+  })
   afterAll(fixture.dispose)
 
   it("shares startup on replay and preserves interrupted work until the last consumer unmounts", async () => {
@@ -93,7 +135,7 @@ describe("StorageRetentionInitializer with persisted evaluation recovery", () =>
     } as never)
     const actual =
       jest.requireActual<typeof import("@/lib/storage/retention")>("@/lib/storage/retention")
-    const recovery = jest.mocked(recoverEvalQueueOnStartup)
+    const recovery = jest.mocked(recoverUnownedEvalQueue)
     recovery.mockClear()
     startMock.mockImplementation(actual.startStorageRetentionSweeper)
     const setTimer = jest.spyOn(globalThis, "setInterval")

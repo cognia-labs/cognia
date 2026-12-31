@@ -10,8 +10,8 @@
  */
 import type { ChatSession, SessionSurfaceBinding } from "@cognia/agent-config-types"
 
-import { getDb } from "./schema"
-import { bulkDeleteSessions } from "./sessions"
+import { captureDatabaseScope, getDb } from "./schema"
+import { bulkDeleteSessions, type SessionPersistenceScope } from "./sessions"
 
 /** Every `surfaceBindingKey` of a session-bound side chat starts with this. */
 const SESSION_BINDING_KEY_PREFIX = "session:"
@@ -26,8 +26,13 @@ function boundSessionId(row: ChatSession): string | undefined {
  * removed. Reads only the `surfaceBindingKey` index range of session bindings,
  * so the cost scales with the number of side chats, not with every session.
  */
-export async function purgeOrphanedSessionSideChats(): Promise<number> {
-  const db = getDb()
+export async function purgeOrphanedSessionSideChats(
+  scope: SessionPersistenceScope = {
+    db: getDb(),
+    assertActive: captureDatabaseScope().assertActive,
+  }
+): Promise<number> {
+  const { db } = scope
   const sideChats = (await db.sessions
     .where("surfaceBindingKey")
     .startsWith(SESSION_BINDING_KEY_PREFIX)
@@ -45,5 +50,5 @@ export async function purgeOrphanedSessionSideChats(): Promise<number> {
       : []
   })
   if (orphanIds.length === 0) return 0
-  return bulkDeleteSessions(orphanIds, undefined, { onlyOrphanedSessionAsides: true })
+  return bulkDeleteSessions(orphanIds, scope, { onlyOrphanedSessionAsides: true })
 }

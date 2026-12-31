@@ -1462,10 +1462,14 @@ export async function cleanupManagedExternalAgentSessions(
   }
 }
 
-export interface SessionDeletionOptions {
-  /** Recheck orphan ownership before external cleanup and in the write transaction. */
-  onlyOrphanedSessionAsides: true
-}
+/** Which of the requested sessions may still go. Both are asked twice: before
+ *  external cleanup, and again in the write transaction. */
+export type SessionDeletionOptions =
+  | { onlyOrphanedSessionAsides: true }
+  | {
+      /** The ids to delete. May read only this deletion's tables, on `scope.db`. */
+      select(ids: string[]): Promise<string[]>
+    }
 
 async function eligibleDeletionIds(
   db: ReturnType<typeof getDb>,
@@ -1473,7 +1477,9 @@ async function eligibleDeletionIds(
   options?: SessionDeletionOptions
 ): Promise<string[]> {
   const rows = await db.sessions.bulkGet([...ids])
-  if (!options?.onlyOrphanedSessionAsides) return rows.flatMap((row) => (row ? [row.id] : []))
+  const existing = rows.flatMap((row) => (row ? [row.id] : []))
+  if (!options) return existing
+  if ("select" in options) return options.select(existing)
   const asides = rows.filter(
     (row): row is ChatSession & { surfaceBinding: { kind: "session"; sessionId: string } } =>
       row?.kind === "resource-workbench" && row.surfaceBinding?.kind === "session"
@@ -1485,8 +1491,8 @@ async function eligibleDeletionIds(
 
 /**
  * Delete sessions and owned descendants through the shared transactional cascade.
- * The orphan-sweep option also returns the number actually deleted; ordinary
- * callers retain the existing void result and unconditional deletion behavior.
+ * With an option it also returns the number actually deleted; ordinary callers
+ * retain the existing void result and unconditional deletion behavior.
  */
 export function bulkDeleteSessions(
   ids: readonly string[],

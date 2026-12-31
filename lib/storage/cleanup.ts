@@ -9,7 +9,10 @@
 //
 // `previewCleanup` runs the same accounting without writing and returns the
 // rows it counted as a plan. Executing that plan deletes those rows and no
-// others, so what the user confirmed is what goes.
+// others, so what the user confirmed is what goes. A conversation that changed
+// in between is kept whole and named in the result (ADR-0289).
+
+import type { IndexableType } from "dexie"
 
 import { preserveGeneratedVideoRecords } from "@/lib/db/files-library-items"
 import {
@@ -36,10 +39,13 @@ import {
 } from "./cleanup-target"
 import {
   CLEANUP_OWNERSHIP_TABLES,
+  attachedOwner,
   cleanupParentTable,
   cleanupSourceIsAllowed,
   readCleanupRowOwnership,
+  sideChatOwner,
   tableNeedsRowOwnership,
+  DIRECT_SESSION_LINK_KEYS,
   type CleanupOwnershipCandidates,
   type CleanupRowOwnership,
   type HostedMessageScans,
@@ -235,12 +241,11 @@ const SESSION_CASCADE_TABLES = [
   "runResultSummaries",
 ]
 
+const memberKey = (name: string, primaryKey: unknown) => JSON.stringify([name, primaryKey])
+
 function planKey(db: CleanupDb, name: string, row: CleanupRow): string {
   const path = db.table(name).schema.primKey.keyPath
-  return JSON.stringify([
-    name,
-    Array.isArray(path) ? path.map((part) => row[part]) : row[path as string],
-  ])
+  return memberKey(name, Array.isArray(path) ? path.map((part) => row[part]) : row[path as string])
 }
 
 function markAccounted(
@@ -256,56 +261,154 @@ function markAccounted(
   return true
 }
 
-async function sessionCascadeStats(
+type SessionRow = Parameters<typeof attachedOwner>[0]
+
+/** The conversations whose deletion takes this one along. */
+const cascadeOwners = (row: SessionRow) =>
+  [attachedOwner(row), sideChatOwner(row)].filter((id) => id !== undefined)
+
+/**
+ * `sessions` with every attached child and side chat their deletion takes along.
+ * The indexed binding key is the canonical encoded ["session", id] key.
+ */
+async function readSessionCascade(
   scope: SessionPersistenceScope,
-  sessions: Record<string, unknown>[],
-  seen?: Set<string>
-): Promise<{ deletedItems: number; freedSpace: number }> {
-  const owned = new Map(sessions.map((row) => [String(row.id), row]))
+  sessions: readonly SessionRow[]
+): Promise<Map<string, SessionRow>> {
+  const owned = new Map(sessions.map((row) => [row.id, row]))
   let frontier = [...owned.keys()]
-  // Match bulkDeleteSessions' attached-child and bound-side-chat closure.
-  // The indexed binding key is the canonical encoded ["session", id] key.
   while (frontier.length > 0) {
     scope.assertActive()
-    const children = await scope.db
-      .table("sessions")
-      .where("parentSessionId")
-      .anyOf(frontier)
-      .toArray()
-    const sideChats = await scope.db
-      .table("sessions")
+    const children = await scope.db.sessions.where("parentSessionId").anyOf(frontier).toArray()
+    const sideChats = await scope.db.sessions
       .where("surfaceBindingKey")
       .anyOf(frontier.map((id) => ["session", id].map(encodeURIComponent).join(":")))
       .toArray()
-    const next: string[] = []
-    for (const row of children) {
-      if (
-        owned.has(row.id) ||
-        !row.parentSessionId ||
-        row.attachedChild?.parentSessionId !== row.parentSessionId ||
-        row.attachedChild?.lifecycleOwnerSessionId !== row.parentSessionId
-      )
-        continue
-      owned.set(row.id, row)
-      next.push(row.id)
-    }
-    for (const row of sideChats) {
+    frontier = []
+    for (const row of [...children.filter(attachedOwner), ...sideChats]) {
       if (owned.has(row.id)) continue
       owned.set(row.id, row)
-      next.push(row.id)
+      frontier.push(row.id)
     }
-    frontier = next
   }
+  return owned
+}
+
+/**
+ * What tells that a conversation was written to when no row was added: a reply
+ * that grew in place, an edit, a rename, a draft someone went on typing.
+ */
+async function readSessionVersions(
+  db: CleanupDb,
+  sessions: readonly SessionRow[]
+): Promise<Map<string, string>> {
+  const drafts = await db.chatDrafts.bulkGet(sessions.map((row) => row.id))
+  return new Map(
+    sessions.map((row, i) => [
+      row.id,
+      JSON.stringify([
+        row.updatedAt,
+        row.lastMessageAt,
+        row.transcriptRevision,
+        drafts[i]?.updatedAt,
+      ]),
+    ])
+  )
+}
+
+/**
+ * What a person or an agent puts into a conversation, by its session index.
+ * Projections are left out: they are rebuilt at any time and prove no change.
+ */
+const SESSION_CONTENT: ReadonlyArray<readonly [table: string, sessionIndex: string]> = [
+  ["messages", "sessionId"],
+  ["messageMediaRefs", "sessionId"],
+  ["chatDrafts", "sessionId"],
+  ["sessionPeerMessages", "senderSessionId"],
+  ["sessionPeerMessages", "receiverSessionId"],
+  ["chatGoals", "sessionId"],
+  ["agentPlans", "sessionId"],
+  ["loops", "sessionId"],
+  ["mediaGenerationJobs", "sessionId"],
+]
+
+/**
+ * The conversations a confirmed preview may no longer delete, because they hold
+ * something it did not count. Conversations that go together stay together: a
+ * new message in an attached child also keeps its parent and its siblings.
+ */
+async function readChangedSessions(
+  { scope, readOwnership }: Pick<CleanupRun, "scope" | "readOwnership">,
+  plan: CleanupPlan,
+  ids: readonly string[]
+): Promise<Map<string, SessionRow>> {
+  const { db } = scope
+  const roots = new Map<string, SessionRow>()
+  for (let frontier = [...ids]; frontier.length > 0;) {
+    const rows = (await db.sessions.bulkGet(frontier)).filter((row) => row !== undefined)
+    for (const row of rows) roots.set(row.id, row)
+    frontier = rows
+      .flatMap(cascadeOwners)
+      .filter((owner) => !roots.has(owner) && plan.sessions.has(owner))
+  }
+  const members = await readSessionCascade(scope, [...roots.values()])
+  const versions = await readSessionVersions(db, [...members.values()])
+  const changed = new Set(
+    [...members.keys()].filter((id) => plan.sessions.get(id) !== versions.get(id))
+  )
+  for (const [name, index] of SESSION_CONTENT) {
+    const added: Array<{ key: IndexableType; sessionId: string }> = []
+    await db
+      .table(name)
+      .where(index)
+      .anyOf([...members.keys()])
+      .eachKey((sessionId, { primaryKey: key }) => {
+        if (!plan.members.has(memberKey(name, key)))
+          added.push({ key, sessionId: sessionId as string })
+      })
+    let rows: CleanupRow[] | undefined
+    if (readOwnership && added.length > 0) {
+      rows = await db.table(name).bulkGet(added.map(({ key }) => key))
+      await readOwnership({ table: name, rows })
+    }
+    added.forEach(({ sessionId }, i) => {
+      // A row this device may not delete is not new: the preview left it out.
+      if (!rows || scope.allowsCleanupRow!(name, rows[i]!)) changed.add(sessionId)
+    })
+  }
+  const attachedTo = new Map([...members.keys()].map((id) => [id, [] as string[]]))
+  for (const row of members.values())
+    for (const owner of cascadeOwners(row)) {
+      if (!members.has(owner)) continue
+      attachedTo.get(owner)!.push(row.id)
+      attachedTo.get(row.id)!.push(owner)
+    }
+  // A Set visits what is added while it is walked, so this reaches everything.
+  for (const id of changed) for (const other of attachedTo.get(id)!) changed.add(other)
+  return new Map([...changed].map((id) => [id, members.get(id)!]))
+}
+
+/** What deleting `sessions` removes, by the conversation it is removed with. */
+async function sessionCascadeStats(
+  { scope, seen, versions }: Pick<CleanupRun, "scope" | "seen" | "versions">,
+  sessions: readonly SessionRow[]
+): Promise<Map<string, { deletedItems: number; freedSpace: number }>> {
+  const owned = await readSessionCascade(scope, sessions)
+  // Before any content is read: what arrives meanwhile must count as a change.
+  if (versions)
+    for (const [id, version] of await readSessionVersions(scope.db, [...owned.values()]))
+      versions.set(id, version)
   const ids = [...owned.keys()]
-  const stats = { deletedItems: 0, freedSpace: 0 }
-  const account = (name: string, row: Record<string, unknown>) => {
+  const stats = new Map(ids.map((id) => [id, { deletedItems: 0, freedSpace: 0 }]))
+  const account = (name: string, row: CleanupRow, sessionId: unknown) => {
     scope.assertActive()
     if (scope.allowsCleanupRow && !scope.allowsCleanupRow(name, row)) return
     if (!markAccounted(scope, name, row, seen)) return
-    stats.deletedItems += 1
-    stats.freedSpace += rowSize(row)
+    const session = stats.get(sessionId as string)!
+    session.deletedItems += 1
+    session.freedSpace += rowSize(row)
   }
-  for (const row of owned.values()) account("sessions", row)
+  for (const row of owned.values()) account("sessions", row as unknown as CleanupRow, row.id)
   for (const name of SESSION_CASCADE_TABLES) {
     scope.assertActive()
     if (name === "sessions") continue
@@ -324,14 +427,20 @@ async function sessionCascadeStats(
       await table
         .where("sessionId")
         .anyOf(ids)
-        .each((row) => account(name, row))
+        .each((row) => account(name, row, row.sessionId))
     } else if (name === "sessionPeerMessages") {
       await table
         .where("senderSessionId")
         .anyOf(ids)
         .or("receiverSessionId")
         .anyOf(ids)
-        .each((row) => account(name, row))
+        .each((row) =>
+          account(
+            name,
+            row,
+            owned.has(row.senderSessionId) ? row.senderSessionId : row.receiverSessionId
+          )
+        )
     } else {
       const owner =
         name === "chatGoalEvents"
@@ -342,13 +451,19 @@ async function sessionCascadeStats(
               ? { table: scope.db.loops, key: "loopId" }
               : null
       if (!owner) continue // No session ownership index: leave it out of the estimate.
-      const ownerIds = await owner.table.where("sessionId").anyOf(ids).primaryKeys()
+      const sessionOf = new Map<string, string>()
+      await owner.table
+        .where("sessionId")
+        .anyOf(ids)
+        .eachKey((sessionId, cursor) => {
+          sessionOf.set(cursor.primaryKey, sessionId as string)
+        })
       scope.assertActive()
-      if (ownerIds.length > 0)
+      if (sessionOf.size > 0)
         await table
           .where(owner.key)
-          .anyOf(ownerIds)
-          .each((row) => account(name, row))
+          .anyOf([...sessionOf.keys()])
+          .each((row) => account(name, row, sessionOf.get(row[owner.key])))
     }
   }
   scope.assertActive()
@@ -382,14 +497,18 @@ interface CleanupRun {
   allowedPolicies?: ReadonlySet<DataCleanupPolicy>
   /** Preview only: every row counted so far, which becomes the plan. */
   seen?: Set<string>
+  /** Preview only: the counted conversations as they were, for the plan. */
+  versions?: Map<string, string>
   /** Execution of a confirmed preview: nothing outside it may be deleted. */
   plan?: CleanupPlan
+  /** Conversations that changed since that preview. No row of theirs goes. */
+  kept: Map<string, SessionRow>
   /** Read who owns these rows, on a database that mixes local and Host rows. */
   readOwnership?: (candidates: CleanupOwnershipCandidates) => Promise<void>
 }
 
 async function processCategory(run: CleanupRun, category: StorageCategory): Promise<CleanupResult> {
-  const { scope, seen, plan } = run
+  const { scope, seen, plan, kept } = run
   const { db } = scope
   const preview = seen !== undefined
   const result = emptyResult()
@@ -399,8 +518,14 @@ async function processCategory(run: CleanupRun, category: StorageCategory): Prom
     run.allowedPolicies,
     run.ownershipKind
   )
+  const belongsToKept = (name: string, row: CleanupRow) =>
+    kept.size > 0 &&
+    (name === "sessions"
+      ? kept.has(row.id as string)
+      : DIRECT_SESSION_LINK_KEYS.some((key) => kept.has(row[key] as string)))
   const selected = (name: string, row: CleanupRow) =>
     ownedRow(name, row) &&
+    !belongsToKept(name, row) &&
     isEligibleForCleanup(row, run.olderThan) &&
     (!plan || plan.members.has(planKey(db, name, row)))
   const eligible = (name: string, row: CleanupRow) =>
@@ -432,10 +557,11 @@ async function processCategory(run: CleanupRun, category: StorageCategory): Prom
         !isMediaClaimed(row as unknown as Parameters<typeof isMediaClaimed>[0])
     )
   }
-  // Release selected owners first. Any owner left at commit protects its bytes.
-  const mediaOrder = (name: string) =>
-    name === "messageMedia" ? 2 : name === "messageMediaRefs" ? 1 : 0
-  tables.sort((a, b) => mediaOrder(a) - mediaOrder(b))
+  // Sessions first: they decide which conversations are kept. Then release
+  // selected owners before media. Any owner left at commit protects its bytes.
+  const order = ["sessions", "", "messageMediaRefs", "messageMedia"]
+  const orderOf = (name: string) => (order.includes(name) ? order.indexOf(name) : 1)
+  tables.sort((a, b) => orderOf(a) - orderOf(b))
   for (const tableName of tables) {
     const table = db.tables.find((entry) => entry.name === tableName)
     if (!table) continue
@@ -452,9 +578,10 @@ async function processCategory(run: CleanupRun, category: StorageCategory): Prom
         let afterCommit = undefined as void | (() => Promise<string[] | void>)
         let accounted = candidates
         let dependents: CleanupRow[] = []
-        let cascadeStats: { deletedItems: number; freedSpace: number } | undefined
-        if (tableName === "sessions")
-          cascadeStats = await sessionCascadeStats(scope, candidates, seen)
+        const cascadeStats =
+          tableName === "sessions"
+            ? await sessionCascadeStats(run, candidates as unknown as SessionRow[])
+            : undefined
         if (preview) {
           if (tableName === "messageMedia") accounted = await unreferenced(candidates)
           if (tableName !== "sessions")
@@ -462,7 +589,15 @@ async function processCategory(run: CleanupRun, category: StorageCategory): Prom
           dependents = (await deletion?.dependents?.(db, accounted)) ?? []
         } else if (tableName === "sessions") {
           scope.assertActive()
-          await bulkDeleteSessions(rowIds(candidates), scope)
+          if (!plan) await bulkDeleteSessions(rowIds(candidates), scope)
+          else
+            await bulkDeleteSessions(rowIds(candidates), scope, {
+              async select(ids) {
+                const changed = await readChangedSessions(run, plan, ids)
+                for (const [id, row] of changed) kept.set(id, row)
+                return ids.filter((id) => !changed.has(id))
+              },
+            })
         } else {
           const needsOwnership =
             Boolean(run.readOwnership) && tableNeedsRowOwnership(tableName, candidates)
@@ -511,10 +646,17 @@ async function processCategory(run: CleanupRun, category: StorageCategory): Prom
           })
         }
         // Publish accounting only after the page transaction resolves.
-        const removed = [...accounted, ...dependents]
-        result.deletedItems += cascadeStats?.deletedItems ?? removed.length
-        result.freedSpace +=
-          cascadeStats?.freedSpace ?? removed.reduce((sum, row) => sum + rowSize(row), 0)
+        if (cascadeStats) {
+          for (const [sessionId, stats] of cascadeStats) {
+            if (kept.has(sessionId)) continue
+            result.deletedItems += stats.deletedItems
+            result.freedSpace += stats.freedSpace
+          }
+        } else {
+          const removed = [...accounted, ...dependents]
+          result.deletedItems += removed.length
+          result.freedSpace += removed.reduce((sum, row) => sum + rowSize(row), 0)
+        }
         scope.assertActive()
         for (const problem of (await afterCommit?.()) ?? [])
           result.errors.push(`${category}/${tableName}: ${problem}`)
@@ -603,6 +745,7 @@ async function runCleanup(
   // Process the owning cascade before chat deletes recompute the parent preview.
   categories.sort((a, b) => Number(b === "session") - Number(a === "session"))
   const result = emptyResult()
+  const kept: CleanupRun["kept"] = new Map()
   try {
     const expectedTarget = requested.targetKey
     const scope = captureScope()
@@ -620,7 +763,8 @@ async function runCleanup(
       olderThan: requested.olderThan,
       allowedPolicies,
       plan,
-      ...(preview ? { seen: new Set<string>() } : {}),
+      kept,
+      ...(preview ? { seen: new Set<string>(), versions: new Map<string, string>() } : {}),
     }
     if (ownership.kind === "session-rows") {
       const messageScans: HostedMessageScans = new Map()
@@ -646,13 +790,24 @@ async function runCleanup(
       result.freedSpace += detail.freedSpace
     }
     if (run.seen && result.errors.length === 0)
-      result.plan = { targetKey, categories, olderThan: requested.olderThan, members: run.seen }
+      result.plan = {
+        targetKey,
+        categories,
+        olderThan: requested.olderThan,
+        members: run.seen,
+        sessions: run.versions!,
+      }
     if (!preview && result.deletedItems > 0) {
       invalidateStorageStatsCache()
     }
   } catch (error) {
     result.errors.push(error instanceof Error ? error.message : String(error))
   }
+  if (kept.size > 0)
+    // An attached conversation is named by the one it belongs to.
+    result.skippedSessions = [...kept.values()]
+      .filter((row) => !cascadeOwners(row).some((owner) => kept.has(owner)))
+      .map(({ id, title }) => ({ id, title }))
   return result
 }
 

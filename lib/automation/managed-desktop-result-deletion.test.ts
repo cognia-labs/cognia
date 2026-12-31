@@ -1,5 +1,5 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { getDb } from "@/lib/db/schema"
+import { getDb, recreateActiveDatabaseForSchemaUpgrade } from "@/lib/db/schema"
 import { useAccountStore } from "@/stores/account/account-store"
 import { localTransport } from "@/lib/tauri/transport-instance"
 import { createSession, deleteSession } from "@/lib/db/sessions"
@@ -113,6 +113,18 @@ it("offline cleanup survives reopen and retention until an acknowledged retry", 
   expect(JSON.stringify(queued)).not.toContain("sensitive")
   online()
   expect(await retryManagedDesktopResultDeletions()).toBe(1)
+})
+it("replays nothing for a database that another connection replaced", async () => {
+  const row = await source()
+  jest.mocked(localTransport.call).mockRejectedValue(new Error("offline"))
+  await deleteSession(row.id)
+  online()
+  commands.length = 0
+  const before = getDb()
+  recreateActiveDatabaseForSchemaUpgrade()
+  await expect(retryManagedDesktopResultDeletions(undefined, before)).rejects.toThrow()
+  expect(commands).toEqual([])
+  expect(await listPendingManagedDesktopResultDeletions()).toHaveLength(1)
 })
 it("a rolled-back database cascade aborts the provisional freeze without committing evidence deletion", async () => {
   const row = await source()

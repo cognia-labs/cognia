@@ -131,7 +131,7 @@ function publication(
   }
 }
 
-const prune = () => pruneNotificationDelivery({ cutoff: CUTOFF, now: NOW })
+const prune = () => pruneNotificationDelivery({ db: getDb(), cutoff: CUTOFF, now: NOW })
 
 describe("settled intents", () => {
   it("compacts an aged settled intent and deletes its attempts, keeping the dedupe key", async () => {

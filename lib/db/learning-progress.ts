@@ -160,8 +160,7 @@ export async function enqueueLearningJob(
 }
 
 /** Drop the positions of conversations that are gone. */
-export async function pruneLearningProgress(): Promise<number> {
-  const db = getDb()
+export async function pruneLearningProgress(db = getDb()): Promise<number> {
   return db.transaction("rw", db.learningProgress, db.sessions, async () => {
     const sessionIds = (await db.learningProgress.orderBy("sessionId").uniqueKeys()) as string[]
     const alive = new Set(await db.sessions.where("id").anyOf(sessionIds).primaryKeys())

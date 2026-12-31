@@ -832,8 +832,7 @@ export async function exportWorkflowBatchCsv(accountId: string, jobId: string): 
   ].join("\r\n")
 }
 
-export async function pruneExpiredWorkflowBatches(now = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneExpiredWorkflowBatches(now = Date.now(), db = getDb()): Promise<number> {
   const jobs = await db.workflowBatchJobs.where("expiresAt").belowOrEqual(now).toArray()
   if (jobs.length === 0) return 0
   const jobIds = jobs.map((job) => job.id)

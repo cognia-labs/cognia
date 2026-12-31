@@ -17,6 +17,9 @@
  *    daily `setInterval`, returning an unsubscribe handle. Each sweep re-reads
  *    the live `storageRetention.traceRetentionDays` so a Settings change takes
  *    effect on the next sweep. Never throws.
+ *
+ * One pass reads its policy from and deletes from one database. An account
+ * switch cancels it (ADR-0289).
  */
 
 import { pruneOlderThan as pruneAgentTraces } from "@/lib/db/agent-traces"
@@ -24,7 +27,7 @@ import { pruneActionReviewReceipts } from "@/lib/db/action-review-receipts"
 import { deleteExpiredEvalArtifacts } from "@/lib/db/eval-lab"
 import { purgeOcrCacheOlderThan } from "@/lib/db/ocr-results"
 import { pruneExpiredWorkSubmissionPayloads } from "@/lib/db/work-submissions"
-import { recoverEvalQueueOnStartup } from "@/lib/ai/eval/recovery"
+import { recoverUnownedEvalQueue } from "@/lib/ai/eval/recovery"
 import { pruneTombstones } from "@/lib/db/tombstones"
 import { getSettings, DEFAULTS } from "@/lib/db/settings"
 import { centralRetentionExecutorIds, policyForTable } from "@/lib/data-governance/table-catalog"
@@ -34,12 +37,13 @@ import { pruneLearningProgress } from "@/lib/db/learning-progress"
 import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
 import { pruneIntegrationEvents } from "@/lib/db/integrations"
 import { pruneRetrievalControlData } from "@/lib/db/retrieval-control"
+import { sweepSiteArtifacts } from "@/lib/db/sites"
 import { pruneSettledVideoJobs } from "@/lib/db/media-generation-jobs"
 import { purgeOrphanedSessionSideChats } from "@/lib/db/session-aside-orphans"
 import { pruneNotificationDelivery } from "@/lib/db/notification-delivery-retention"
 import { pruneBehaviorEvents } from "@/lib/db/behavior-events"
 import { getBehaviorTelemetrySettings } from "@/lib/telemetry/events/settings"
-import { getDb } from "@/lib/db/schema"
+import { activeDatabaseName, getDb, type CogniaDB } from "@/lib/db/schema"
 import { hostStateActionHasPendingWork } from "@/lib/db/host-state-actions"
 import { sweepUnreferencedMessageMedia } from "@/lib/db/message-media-refs"
 import { pruneSessionUsageOlderThan } from "@/lib/db/session-usage"
@@ -56,17 +60,36 @@ export const RETENTION_SWEEP_INTERVAL_MS = MS_PER_DAY
 
 export type Unsubscribe = () => void
 
+/**
+ * The one database a pass works on, from the first policy it reads to the last
+ * row it deletes. A target takes it from here and never calls `getDb()`: after
+ * an await that can be another account, with another window.
+ */
+export interface RetentionScope {
+  db: CogniaDB
+  /** Throws once another account, or another connection, is the open one. */
+  assertActive(): void
+}
+
 /** A prunable table: `prune` deletes every row older than the absolute epoch
  * cutoff and returns the count removed. */
 export interface RetentionTarget {
   id: string
   policy?: "configured-window" | "row-expiry"
-  prune: (cutoffEpochMs: number) => Promise<number | RetentionOutcome>
+  prune: (cutoffEpochMs: number, scope: RetentionScope) => Promise<number | RetentionOutcome>
 }
 
 export type RetentionStatus =
-  "completed" | "completed-no-work" | "partial" | "blocked" | "off" | "failed" | "unknown"
+  | "completed"
+  | "completed-no-work"
+  | "partial"
+  | "blocked"
+  | "off"
+  | "failed"
+  | "cancelled"
+  | "unknown"
 export type RetentionReason =
+  | "database-changed"
   | "settings-unavailable"
   | "configured-off"
   | "prune-failed"
@@ -83,6 +106,15 @@ export interface RetentionOutcome {
   stages?: Array<Omit<RetentionResult, "stages">>
 }
 
+function retentionScope(db: CogniaDB): RetentionScope {
+  return {
+    db,
+    assertActive() {
+      if (getDb() !== db) throw new Error("retention_owner_changed")
+    },
+  }
+}
+
 function completed(removed: number): RetentionOutcome {
   return { removed, status: removed > 0 ? "completed" : "completed-no-work" }
 }
@@ -92,11 +124,13 @@ function completed(removed: number): RetentionOutcome {
  * orphan whose removal failed, a crash's staging copy. Reports a failure rather
  * than throwing it.
  */
-export async function pruneUnownedVideoFiles(): Promise<Omit<RetentionResult, "stages">> {
+export async function pruneUnownedVideoFiles(
+  db = getDb()
+): Promise<Omit<RetentionResult, "stages">> {
   const report = { failed: 0, unknown: 0, skipped: false, removed: 0 }
   try {
     const { sweepVideoAppData } = await import("@/lib/ai/media/video-jobs/app-data-sweep")
-    const files = await sweepVideoAppData(undefined, report)
+    const files = await sweepVideoAppData(undefined, report, db)
     const removed = files.databaseDirectories + files.orphanVideos + files.staleStagingCopies
     return {
       id: "files",
@@ -135,42 +169,40 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // bound on the table was its row cap.
   actionReviewReceipts: {
     policy: "row-expiry",
-    prune: async () => completed(await pruneActionReviewReceipts()),
+    prune: async (_cutoff, { db }) => completed(await pruneActionReviewReceipts(Date.now(), db)),
   },
   usageHistory: {
     policy: "row-expiry",
-    prune: async () => {
-      const db = getDb()
+    prune: async (_cutoff, { db, assertActive }) => {
       const now = Date.now()
       // Raw events use an exact epoch cutoff; daily rollups retain the entire
       // boundary local day. Neither ledger receipts nor today's budget is rebuilt.
       // Both indexed prunes commit together or both retry on the next daily sweep.
       return db.transaction("rw", db.sessionUsage, db.providerCostDaily, async () => {
-        const assertCurrent = () => {
-          if (getDb() !== db) throw new Error("retention_owner_changed")
-        }
-        assertCurrent()
+        assertActive()
         const usage = await pruneSessionUsageOlderThan(
           policyForTable("sessionUsage")?.retentionPolicy.days ?? 90,
-          now
+          now,
+          db
         )
-        assertCurrent()
+        assertActive()
         const cost = await pruneProviderCostOlderThan(
           policyForTable("providerCostDaily")?.retentionPolicy.days ?? 90,
-          now
+          now,
+          db
         )
-        assertCurrent()
+        assertActive()
         return usage + cost
       })
     },
   },
   managedDesktopDeletion: {
     policy: "row-expiry",
-    prune: async () => {
+    prune: async (_cutoff, { db }) => {
       const { retryManagedDesktopResultDeletions } =
         await import("@/lib/automation/managed-desktop-result-deletion")
       const report = { blocked: 0, failed: 0 }
-      const removed = await retryManagedDesktopResultDeletions(report)
+      const removed = await retryManagedDesktopResultDeletions(report, db)
       if (report.blocked) return { removed, status: "blocked", reason: "vault-locked" }
       if (report.failed)
         return {
@@ -184,7 +216,7 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   syncTombstones: {
     policy: "row-expiry",
-    prune: () => pruneTombstones(),
+    prune: (_cutoff, { db }) => pruneTombstones(undefined, undefined, db),
   },
   // ADR-0115's memory and retrieval control planes. Both prune functions were
   // written, tested, and then never called from anywhere, so `memoryJobs`,
@@ -194,9 +226,9 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // so they compute their own cutoffs and this is `row-expiry`.
   memoryGovernance: {
     policy: "row-expiry",
-    prune: async () => {
-      const report = await pruneMemoryGovernanceData(Date.now())
-      const positions = await pruneLearningProgress()
+    prune: async (_cutoff, { db }) => {
+      const report = await pruneMemoryGovernanceData(Date.now(), undefined, db)
+      const positions = await pruneLearningProgress(db)
       return report.jobsDeleted + report.auditsDeleted + report.orphanEvidenceDeleted + positions
     },
   },
@@ -204,15 +236,19 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // settle. The window is the catalog's, not the user's trace slider.
   mediaGenerationJobs: {
     policy: "row-expiry",
-    prune: async () => {
+    prune: async (_cutoff, { db, assertActive }) => {
       // A workflow job's video is a file under AppData; it goes with its row.
       const { removeAppDataFile } = await import("@/lib/tauri/app-data-files")
       const rowReport = { failed: 0 }
       const pruned = await pruneSettledVideoJobs(
         Date.now() -
           (policyForTable("mediaGenerationJobs")?.retentionPolicy.days ?? 30) * MS_PER_DAY,
-        removeAppDataFile,
-        rowReport
+        async (path) => {
+          assertActive()
+          await removeAppDataFile(path)
+        },
+        rowReport,
+        db
       )
       const stages: NonNullable<RetentionOutcome["stages"]> = [
         {
@@ -228,7 +264,7 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
         },
       ]
       // A file sweep that fails must not report the row prune as failed.
-      stages.push(await pruneUnownedVideoFiles())
+      stages.push(await pruneUnownedVideoFiles(db))
       const removed = stages.reduce((total, stage) => total + stage.removed, 0)
       const incomplete = stages.find((stage) =>
         ["partial", "failed", "unknown"].includes(stage.status)
@@ -242,8 +278,8 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   retrievalControl: {
     policy: "row-expiry",
-    prune: async () => {
-      const report = await pruneRetrievalControlData(Date.now())
+    prune: async (_cutoff, { db }) => {
+      const report = await pruneRetrievalControlData(Date.now(), undefined, db)
       return report.jobsDeleted + report.tracesDeleted
     },
   },
@@ -253,31 +289,35 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // negotiable by a setting.
   siteArtifacts: {
     policy: "configured-window",
-    prune: async (cutoff) => {
+    prune: async (cutoff, { db }) => {
       const now = Date.now()
-      const report = await collectUnreferencedSiteArtifacts({
-        now,
-        keepDays: Math.max(0, (now - cutoff) / MS_PER_DAY),
-        keepReadyVersionsPerSite: SITE_ARTIFACT_GC_DEFAULTS.keepReadyVersionsPerSite,
-      })
+      const report = await collectUnreferencedSiteArtifacts(
+        {
+          now,
+          keepDays: Math.max(0, (now - cutoff) / MS_PER_DAY),
+          keepReadyVersionsPerSite: SITE_ARTIFACT_GC_DEFAULTS.keepReadyVersionsPerSite,
+        },
+        { sweep: (decide, at) => sweepSiteArtifacts(decide, at, db) }
+      )
       return report.deletedDigests.length
     },
   },
   agentTraces: {
     policy: "configured-window",
-    prune: (cutoff) => pruneAgentTraces(cutoff),
+    prune: (cutoff, { db }) => pruneAgentTraces(cutoff, db),
   },
   // Local behavior events follow the user's behavior-telemetry retention policy
   // even when collection is disabled or idle (audit F03).
   behaviorEvents: {
     policy: "row-expiry",
-    prune: async () => {
-      const settings = await getSettings()
+    prune: async (_cutoff, scope) => {
+      const settings = await getSettings(scope)
       const policy = settings.behaviorTelemetry ?? getBehaviorTelemetrySettings()
-      return pruneBehaviorEvents({
-        maxAgeDays: policy.retentionDays,
-        maxEntries: policy.maxStoredEvents,
-      })
+      return pruneBehaviorEvents(
+        { maxAgeDays: policy.retentionDays, maxEntries: policy.maxStoredEvents },
+        Date.now(),
+        scope.db
+      )
     },
   },
   // Notification V2's delivery ledger (ADR-0190) follows the inbox's own
@@ -285,12 +325,16 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // everything, the same as it does for the inbox.
   notificationDelivery: {
     policy: "row-expiry",
-    prune: async () => {
-      const maxAgeMs = await readNotificationRetentionMs()
+    prune: async (_cutoff, scope) => {
+      const maxAgeMs = await readNotificationRetentionMs(scope)
       if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0)
         return { removed: 0, status: "off", reason: "configured-off" }
       const now = Date.now()
-      const report = await pruneNotificationDelivery({ cutoff: now - maxAgeMs, now })
+      const report = await pruneNotificationDelivery({
+        db: scope.db,
+        cutoff: now - maxAgeMs,
+        now,
+      })
       return (
         report.intentsCompacted +
         report.attemptsDeleted +
@@ -302,16 +346,16 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   },
   evalArtifacts: {
     policy: "row-expiry",
-    prune: async () => {
-      const removed = await deleteExpiredEvalArtifacts()
+    prune: async (_cutoff, { db }) => {
+      const removed = await deleteExpiredEvalArtifacts(Date.now(), db)
       return removed.samplesDeleted + removed.assetsDeleted
     },
   },
   ocrResults: {
     policy: "configured-window",
-    prune: (cutoff) => {
+    prune: (cutoff, { db }) => {
       const now = Date.now()
-      return purgeOcrCacheOlderThan(Math.max(0, now - cutoff), now)
+      return purgeOcrCacheOlderThan(Math.max(0, now - cutoff), now, db)
     },
   },
   // Frozen submission input/context expire on their own `expiresAt`, not the
@@ -319,13 +363,14 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // period regardless of how aggressively traces are pruned.
   workSubmissions: {
     policy: "row-expiry",
-    prune: () => pruneExpiredWorkSubmissionPayloads(Date.now()),
+    prune: (_cutoff, { db }) => pruneExpiredWorkSubmissionPayloads(Date.now(), db),
   },
   workflowAppData: {
     policy: "row-expiry",
-    prune: async () =>
+    prune: async (_cutoff, scope) =>
       (await import("@/lib/workflow/apps/retention-service")).pruneExpiredWorkflowAppData(
-        Date.now()
+        Date.now(),
+        scope
       ),
   },
   // Online-evaluation bookkeeping. Each of the three tables has its
@@ -333,34 +378,37 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
   // here — a constant copied out of a policy is a constant that drifts from it.
   evalOnline: {
     policy: "row-expiry",
-    prune: () => {
+    prune: (_cutoff, { db }) => {
       const now = Date.now()
       const windowFor = (table: string, fallbackDays: number) =>
         now - (policyForTable(table)?.retentionPolicy.days ?? fallbackDays) * MS_PER_DAY
-      return pruneOnlineEvalData({
-        observationsBefore: windowFor("evalObservations", 90),
-        // Settled rows go early; the catalog declares the table's outer bound,
-        // which is the abandonment window, so the settled window is derived
-        // from it rather than restated as a second constant.
-        queueBefore: now - SETTLED_QUEUE_RETENTION_DAYS * MS_PER_DAY,
-        budgetBefore: windowFor("evalOnlineBudget", 90),
-        // Stranded work — enqueued on a device whose worker never came back.
-        abandonedBefore: windowFor("evalOnlineQueue", 30),
-      })
+      return pruneOnlineEvalData(
+        {
+          observationsBefore: windowFor("evalObservations", 90),
+          // Settled rows go early; the catalog declares the table's outer bound,
+          // which is the abandonment window, so the settled window is derived
+          // from it rather than restated as a second constant.
+          queueBefore: now - SETTLED_QUEUE_RETENTION_DAYS * MS_PER_DAY,
+          budgetBefore: windowFor("evalOnlineBudget", 90),
+          // Stranded work — enqueued on a device whose worker never came back.
+          abandonedBefore: windowFor("evalOnlineQueue", 30),
+        },
+        db
+      )
     },
   },
   // High-growth runtime event logs & settled execution histories. Windows come
   // from the governance catalog; active/pending/queued rows are spared.
   runtimeEvents: {
     policy: "row-expiry",
-    prune: () => pruneRuntimeEventTables(Date.now()),
+    prune: (_cutoff, { db }) => pruneRuntimeEventTables(Date.now(), db),
   },
   // Settled HostState action receipts older than the retention window. Rows
   // with pending dispatch, broadcast, summary, or aside-retirement obligations
   // are never pruned.
   hostStateActions: {
     policy: "row-expiry",
-    prune: () => pruneSettledHostStateActions(Date.now()),
+    prune: (_cutoff, { db }) => pruneSettledHostStateActions(Date.now(), db),
   },
 }
 
@@ -368,8 +416,10 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
  * Prune expired rows across the 7 high-growth runtime event tables using
  * indexed range queries and catalog-declared TTLs. Exported for unit tests.
  */
-export async function pruneRuntimeEventTables(now: number = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneRuntimeEventTables(
+  now: number = Date.now(),
+  db = getDb()
+): Promise<number> {
   const cutoffFor = (table: string, fallbackDays: number) =>
     now - (policyForTable(table)?.retentionPolicy.days ?? fallbackDays) * MS_PER_DAY
 
@@ -382,7 +432,7 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
 
   // 2. workflowRunEvents (tiered per-outcome retention, Gap 4: spares active
   //    runs and pending waitpoints, stamps `prunedAt` on preserved summaries)
-  const tieredWorkflowPrune = await pruneWorkflowRunHistoryTiered(now)
+  const tieredWorkflowPrune = await pruneWorkflowRunHistoryTiered(now, db)
   removed += tieredWorkflowPrune.removedEvents
 
   // 3. agentTeamTrajectory (indexed `createdAt`)
@@ -398,7 +448,7 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
     .delete()
 
   // 5. integrationEvents (what is still owed or can be retried stays)
-  removed += await pruneIntegrationEvents(now)
+  removed += await pruneIntegrationEvents(now, db)
 
   // 6. scheduledTaskRuns (indexed ISO string `startedAt`; spare active/queued)
   const taskRunCutoffIso = new Date(cutoffFor("scheduledTaskRuns", 60)).toISOString()
@@ -419,8 +469,10 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
  * window (default 30 days). Rows with pending dispatch, broadcast, summary, or
  * aside-context retirement work are retained.
  */
-export async function pruneSettledHostStateActions(now: number = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneSettledHostStateActions(
+  now: number = Date.now(),
+  db = getDb()
+): Promise<number> {
   const days = policyForTable("hostStateActions")?.retentionPolicy.days ?? 30
   const cutoff = now - days * MS_PER_DAY
   return db.hostStateActions
@@ -431,8 +483,8 @@ export async function pruneSettledHostStateActions(now: number = Date.now()): Pr
 }
 
 /** The inbox's retention window, which the delivery ledger shares. */
-async function readNotificationRetentionMs(): Promise<number> {
-  const settings = await getSettings()
+async function readNotificationRetentionMs(scope: RetentionScope): Promise<number> {
+  const settings = await getSettings(scope)
   return resolvePreferences(settings.notificationPreferences).retentionMaxAgeMs
 }
 
@@ -454,29 +506,48 @@ export interface RetentionSnapshot {
   completedAt: number
   results: RetentionResult[]
 }
-const snapshots = new WeakMap<object, RetentionSnapshot>()
+/** By database name, so evidence survives a reopen under the same name. */
+const snapshots = new Map<string, RetentionSnapshot>()
 /** Last sweep in this runtime/owner only. Restart/another window has unknown evidence. */
 export function getStorageRetentionSnapshot(): RetentionSnapshot | null {
-  return snapshots.get(getDb()) ?? null
+  return snapshots.get(activeDatabaseName()) ?? null
 }
 
 export type RetentionDaysByTarget = Readonly<Record<string, number>>
+
+function isActive(scope: RetentionScope): boolean {
+  try {
+    scope.assertActive()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cancelled(id: string, removed = 0): RetentionResult {
+  return { id, removed, status: "cancelled", reason: "database-changed" }
+}
 
 /**
  * Prune configured-window targets older than `now() - days`; `days <= 0`
  * disables only those targets. Independently expiring rows still run so a
  * trace "keep forever" preference cannot retain expired eval artifacts. Each
- * target is isolated: one failure does not abort the remaining executors.
+ * target is isolated: one failure does not abort the remaining executors. Only
+ * another account, or another connection, ends the pass: the target it reached
+ * is reported as cancelled and the ones after it are not started.
  */
 export async function pruneRetainedTables(
   days: number,
   targets: RetentionTarget[] = RETENTION_TARGETS,
-  retentionDaysByTarget: RetentionDaysByTarget = {}
+  retentionDaysByTarget: RetentionDaysByTarget = {},
+  scope: RetentionScope = retentionScope(getDb())
 ): Promise<RetentionResult[]> {
-  const db = getDb()
   const out: RetentionResult[] = []
   for (const target of targets) {
-    if (getDb() !== db) break
+    if (!isActive(scope)) {
+      out.push(cancelled(target.id))
+      break
+    }
     const policy = target.policy ?? "configured-window"
     let cutoff = Date.now()
     if (policy === "configured-window") {
@@ -487,16 +558,44 @@ export async function pruneRetainedTables(
       }
       cutoff -= targetDays * MS_PER_DAY
     }
+    let outcome: RetentionOutcome | undefined
     try {
-      const removed = await target.prune(cutoff)
-      out.push({ id: target.id, ...(typeof removed === "number" ? completed(removed) : removed) })
+      const removed = await target.prune(cutoff, scope)
+      outcome = typeof removed === "number" ? completed(removed) : removed
     } catch {
-      console.warn(`storage retention prune failed for ${target.id}`)
-      out.push({ id: target.id, removed: 0, status: "failed", reason: "prune-failed" })
+      // The old connection closes with the account, so a cancelled target
+      // usually ends up here as well.
     }
+    if (!isActive(scope)) {
+      out.push(cancelled(target.id, outcome?.removed))
+      break
+    }
+    if (!outcome) {
+      console.warn(`storage retention prune failed for ${target.id}`)
+      outcome = { removed: 0, status: "failed", reason: "prune-failed" }
+    }
+    out.push({ id: target.id, ...outcome })
   }
   return out
 }
+
+/**
+ * Referential, not time-windowed, so these are no governed targets: a side chat
+ * has no age limit, only a conversation it belongs to, and an image only the
+ * messages that show it.
+ */
+const REFERENTIAL_TARGETS: RetentionTarget[] = [
+  {
+    id: "sessionSideChats",
+    policy: "row-expiry",
+    prune: (_cutoff, scope) => purgeOrphanedSessionSideChats(scope),
+  },
+  {
+    id: "messageMediaOrphans",
+    policy: "row-expiry",
+    prune: (_cutoff, { db }) => sweepUnreferencedMessageMedia({ db }),
+  },
+]
 
 interface RetentionWindows {
   traceRetentionDays: number
@@ -510,8 +609,8 @@ function defaultRetentionWindows(): RetentionWindows {
   }
 }
 
-async function readRetentionWindows(): Promise<RetentionWindows> {
-  const settings = await getSettings()
+async function readRetentionWindows(scope: RetentionScope): Promise<RetentionWindows> {
+  const settings = await getSettings(scope)
   const defaults = defaultRetentionWindows()
   return {
     traceRetentionDays:
@@ -520,89 +619,91 @@ async function readRetentionWindows(): Promise<RetentionWindows> {
   }
 }
 
-async function sweepOnce(): Promise<void> {
-  const db = getDb()
-  let windows: RetentionWindows
+async function sweepOnce(db: CogniaDB): Promise<void> {
+  const scope = retentionScope(db)
+  let results: RetentionResult[]
   try {
-    windows = await readRetentionWindows()
+    const windows = await readRetentionWindows(scope)
+    results = await pruneRetainedTables(
+      windows.traceRetentionDays,
+      [...RETENTION_TARGETS, ...REFERENTIAL_TARGETS],
+      { ocrResults: windows.ocrCacheTtlDays },
+      scope
+    )
   } catch {
-    if (getDb() === db)
-      snapshots.set(db, {
-        completedAt: Date.now(),
-        results: [{ id: "settings", removed: 0, status: "failed", reason: "settings-unavailable" }],
-      })
-    return
+    results = [
+      isActive(scope)
+        ? { id: "settings", removed: 0, status: "failed", reason: "settings-unavailable" }
+        : cancelled("settings"),
+    ]
   }
-  if (getDb() !== db) return
-  const results = await pruneRetainedTables(windows.traceRetentionDays, RETENTION_TARGETS, {
-    ocrResults: windows.ocrCacheTtlDays,
-  })
-  // Referential, not time-windowed, so it is not a governed target: a side
-  // chat has no age limit, only a conversation it belongs to.
-  if (getDb() !== db) return
-  try {
-    const removed = await purgeOrphanedSessionSideChats()
-    results.push({ id: "sessionSideChats", ...completed(removed) })
-  } catch {
-    results.push({ id: "sessionSideChats", removed: 0, status: "failed", reason: "prune-failed" })
+  snapshots.set(db.name, { completedAt: Date.now(), results })
+}
+
+/** How often one pass starts over because its connection was replaced. */
+const MAX_REOPENS_PER_PASS = 3
+
+/** One pass over the database `name`, on the connection it has now. */
+async function sweepDatabase(name: string): Promise<void> {
+  for (let reopens = 0; reopens <= MAX_REOPENS_PER_PASS; reopens++) {
+    // Another account has its own sweeper and its own policy.
+    if (activeDatabaseName() !== name) return
+    const db = getDb()
+    await sweepOnce(db)
+    if (getDb() === db) return
+    // Another window made this one close the database, to upgrade it. The rest
+    // of the pass is still to do, on the connection that replaced it.
   }
-  if (getDb() !== db) return
-  try {
-    const removed = await sweepUnreferencedMessageMedia({ db })
-    results.push({ id: "messageMediaOrphans", ...completed(removed) })
-  } catch {
-    results.push({
-      id: "messageMediaOrphans",
-      removed: 0,
-      status: "failed",
-      reason: "prune-failed",
-    })
-  }
-  if (getDb() === db) snapshots.set(db, { completedAt: Date.now(), results })
+}
+
+interface Sweeper {
+  users: number
+  ready: Promise<void>
+  timer?: ReturnType<typeof setInterval>
 }
 
 /**
- * Run an initial prune and schedule a recurring one every 24h. Returns an
- * `Unsubscribe` that cancels the timer. Never throws — a failed sweep is logged
- * and the timer keeps running for the next window.
+ * By database name: the same database opened again is a new object, and a
+ * sweeper tied to the old one would run every day and do nothing.
  */
-async function startSweeperForDatabase(db: ReturnType<typeof getDb>): Promise<Unsubscribe> {
-  await recoverEvalQueueOnStartup().catch((err) =>
+const sweepers = new Map<string, Sweeper>()
+
+/**
+ * Recover evaluations, run an initial prune and schedule a recurring one every
+ * 24h. A failed sweep is logged and the timer keeps running for the next window.
+ */
+async function startSweeper(name: string, sweeper: Sweeper): Promise<void> {
+  const sweep = () =>
+    sweepDatabase(name).catch((err) => console.warn("storage retention sweep failed", err))
+  await recoverUnownedEvalQueue(retentionScope(getDb())).catch((err) =>
     console.warn("evaluation queue recovery failed", err)
   )
-  if (getDb() !== db) return () => undefined
-  await sweepOnce().catch((err) => console.warn("storage retention sweep failed", err))
-  if (getDb() !== db) return () => undefined
-  const id = setInterval(() => {
-    if (getDb() !== db) return
-    return sweepOnce().catch(() => console.warn("storage retention sweep failed"))
-  }, RETENTION_SWEEP_INTERVAL_MS)
-  return () => clearInterval(id)
+  await sweep()
+  sweeper.timer = setInterval(sweep, RETENTION_SWEEP_INTERVAL_MS)
 }
 
-const sweepers = new WeakMap<
-  ReturnType<typeof getDb>,
-  { users: number; ready: Promise<Unsubscribe> }
->()
-
-/** Share recovery and the timer per database, with one release per consumer. */
+/**
+ * Keep the open account's database within its retention windows. Consumers of
+ * one database share the recovery and the timer; each gets its own release.
+ * Never throws.
+ */
 export async function startStorageRetentionSweeper(): Promise<Unsubscribe> {
-  const db = getDb()
-  let shared = sweepers.get(db)
-  if (!shared) {
-    shared = { users: 0, ready: startSweeperForDatabase(db) }
-    sweepers.set(db, shared)
+  const name = activeDatabaseName()
+  let sweeper = sweepers.get(name)
+  if (!sweeper) {
+    sweeper = { users: 0, ready: Promise.resolve() }
+    sweepers.set(name, sweeper)
+    sweeper.ready = startSweeper(name, sweeper)
   }
+  const shared = sweeper
   shared.users++
-  const entry = shared
-  const dispose = await entry.ready
+  await shared.ready
   let released = false
   return () => {
     if (released) return
     released = true
-    if (--entry.users === 0) {
-      dispose()
-      sweepers.delete(db)
-    }
+    if (--shared.users > 0) return
+    clearInterval(shared.timer)
+    sweepers.delete(name)
   }
 }

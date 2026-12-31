@@ -10,8 +10,13 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
-import type { StorageCategory } from "@/lib/storage"
+import { cleanupCategories } from "@/lib/storage"
+import type { CleanupSkippedSession, StorageCategory } from "@/lib/storage"
 
+jest.mock("@/lib/storage", () => {
+  const actual = jest.requireActual("@/lib/storage")
+  return { ...actual, cleanupCategories: jest.fn(actual.cleanupCategories) }
+})
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), info: jest.fn(), warning: jest.fn(), error: jest.fn() },
 }))
@@ -64,6 +69,59 @@ it("says what goes and what stays, then deletes exactly the previewed rows", asy
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("1 row cleared"))
   expect(await getDb().backupHistory.toCollection().primaryKeys()).toEqual(["added-later"])
   expect(onCleaned).toHaveBeenCalledTimes(1)
+})
+
+/** Which conversations are kept is decided, and tested, in lib/storage/cleanup. */
+async function confirmKeeping(deletedItems: number, ...kept: CleanupSkippedSession[]) {
+  await history("a")
+  const opened = await openConfirmation()
+  jest.mocked(cleanupCategories).mockResolvedValueOnce({
+    deletedItems,
+    freedSpace: 0,
+    details: [],
+    errors: [],
+    skippedSessions: kept,
+  })
+  await opened.confirm()
+  return opened
+}
+
+it("lists the conversations it kept because they changed after the preview", async () => {
+  const { user } = await confirmKeeping(1, { id: "s0", title: "Quarterly report" }, { id: "s1" })
+  const report = within(
+    await screen.findByRole("alertdialog", { name: "2 conversations were kept" })
+  )
+  expect(report.getByText(/changed after the preview/)).toBeInTheDocument()
+  expect(report.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "Quarterly report",
+    "Untitled conversation",
+  ])
+  expect(toast.success).toHaveBeenCalledWith("1 row cleared")
+  expect(onCleaned).toHaveBeenCalledTimes(1)
+  await user.click(report.getByRole("button", { name: "Done" }))
+  expect(screen.queryByRole("alertdialog")).toBeNull()
+})
+
+it("reports no success when every conversation was kept", async () => {
+  await confirmKeeping(0, { id: "s0", title: "Quarterly report" })
+  await screen.findByRole("alertdialog", { name: "1 conversation was kept" })
+  expect(toast.success).not.toHaveBeenCalled()
+  expect(toast.error).not.toHaveBeenCalled()
+})
+
+it("takes the kept conversations off the screen when the runtime target changes", async () => {
+  const { unmount } = await confirmKeeping(0, { id: "s0", title: "Quarterly report" })
+  await screen.findByText("Quarterly report")
+  activateAccountDatabase("storage-preview", "target-b")
+  try {
+    act(() => setActiveRuntimeTargetContext("storage-preview", "target-b"))
+    await waitFor(() => expect(screen.queryByText("Quarterly report")).toBeNull())
+  } finally {
+    unmount()
+    await getDb().delete()
+    clearAccountDatabaseSelection()
+    clearActiveRuntimeTargetContext()
+  }
 })
 
 it("deletes nothing when cancelled", async () => {

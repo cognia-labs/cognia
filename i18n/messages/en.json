@@ -60851,6 +60851,11 @@
         "quickDesc": "Removes search indexes, model catalogs and other caches. Cognia rebuilds or downloads them again, so the next search or model refresh takes longer. Nothing you created is removed.",
         "runDeep": "Run deep cleanup",
         "runQuick": "Run quick cleanup",
+        "skipped": {
+          "desc": "A conversation that changed after the preview is kept whole. Preview again to delete it.",
+          "title": "{count, plural, =1 {1 conversation was kept} other {# conversations were kept}}",
+          "untitled": "Untitled conversation"
+        },
         "tabs": {
           "custom": "Custom",
           "deep": "Deep",
@@ -61359,6 +61364,7 @@
         "reasons": {
           "cleanup-pending": "Waiting for original host cleanup",
           "configured-off": "Retention disabled",
+          "database-changed": "The open account or database changed",
           "file-delete-failed": "File deletion incomplete",
           "file-metadata-unknown": "File age unknown",
           "prune-failed": "Prune incomplete",
@@ -61373,6 +61379,7 @@
         },
         "status": {
           "blocked": "Blocked",
+          "cancelled": "Cancelled",
           "completed": "Completed",
           "completed-no-work": "Completed, no work",
           "failed": "Failed",

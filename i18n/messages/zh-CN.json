@@ -60851,6 +60851,11 @@
         "quickDesc": "移除搜索索引、模型目录等缓存。Cognia 会重新生成或下载它们，因此下次搜索或刷新模型会慢一些。不会删除你创建的内容。",
         "runDeep": "执行深度清理",
         "runQuick": "执行快速清理",
+        "skipped": {
+          "desc": "预览后有变化的对话会完整保留。如需删除，请重新预览。",
+          "title": "已保留 {count} 个对话",
+          "untitled": "未命名对话"
+        },
         "tabs": {
           "custom": "自定义",
           "deep": "深度",
@@ -61359,6 +61364,7 @@
         "reasons": {
           "cleanup-pending": "等待原主机完成清理",
           "configured-off": "设置为保留",
+          "database-changed": "打开的账户或数据库已变更",
           "file-delete-failed": "文件删除未完成",
           "file-metadata-unknown": "文件时间未知",
           "prune-failed": "清理未完成",
@@ -61373,6 +61379,7 @@
         },
         "status": {
           "blocked": "受阻",
+          "cancelled": "已取消",
           "completed": "完成",
           "completed-no-work": "完成，无需清理",
           "failed": "失败",

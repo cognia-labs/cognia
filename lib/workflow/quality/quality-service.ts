@@ -560,6 +560,6 @@ export async function matchWorkflowAnnotation(
   }
 }
 
-export function pruneExpiredWorkflowFeedback(now = Date.now()): Promise<number> {
-  return getDb().workflowFeedbackCandidates.where("expiresAt").belowOrEqual(now).delete()
+export function pruneExpiredWorkflowFeedback(now = Date.now(), db = getDb()): Promise<number> {
+  return db.workflowFeedbackCandidates.where("expiresAt").belowOrEqual(now).delete()
 }

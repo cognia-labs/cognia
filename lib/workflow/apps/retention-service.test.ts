@@ -47,6 +47,22 @@ it("runs every independent Workflow App expiry policy at the same cutoff", async
   ]
   pruners.forEach((pruner, index) => jest.mocked(pruner).mockResolvedValue(index + 1))
 
-  await expect(pruneExpiredWorkflowAppData(42_000)).resolves.toBe(45)
-  for (const pruner of pruners) expect(pruner).toHaveBeenCalledWith(42_000)
+  const scope = { db: {} as never, assertActive: jest.fn() }
+  await expect(pruneExpiredWorkflowAppData(42_000, scope)).resolves.toBe(45)
+  for (const pruner of pruners) {
+    if (pruner === pruneExpiredSharedLinks) expect(pruner).toHaveBeenCalledWith(42_000)
+    else expect(pruner).toHaveBeenCalledWith(42_000, scope.db)
+  }
+})
+
+it("starts no policy once another account is open", async () => {
+  jest.mocked(pruneExpiredSharedLinks).mockClear()
+  const scope = {
+    db: {} as never,
+    assertActive: () => {
+      throw new Error("switched")
+    },
+  }
+  await expect(pruneExpiredWorkflowAppData(42_000, scope)).rejects.toThrow("switched")
+  expect(pruneExpiredSharedLinks).not.toHaveBeenCalled()
 })

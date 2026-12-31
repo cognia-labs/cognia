@@ -35,7 +35,7 @@ import {
   type CompactedNotificationDeliveryIntent,
   type WholeNotificationDeliveryIntent,
 } from "@cognia/plugin-contract/types/notifications/delivery"
-import { getDb } from "./schema"
+import type { CogniaDB } from "./schema"
 
 /** Rows handled per transaction — keeps one sweep from holding the store. */
 const BATCH_SIZE = 200
@@ -86,6 +86,8 @@ function isCompactable(
  * `cutoff`. Idempotent: a second run over the same rows changes nothing.
  */
 export async function pruneNotificationDelivery(opts: {
+  /** The database the window was read from. The caller names it. */
+  db: CogniaDB
   cutoff: number
   now: number
 }): Promise<NotificationDeliveryRetentionReport> {
@@ -97,17 +99,19 @@ export async function pruneNotificationDelivery(opts: {
     publicationsDeleted: 0,
   }
   await compactSettledIntents(opts, report)
-  report.timersDeleted = await deleteSettledTimers(opts.cutoff)
-  report.aggregateMembersDeleted = await deleteFlushedMembers(opts.cutoff)
-  report.publicationsDeleted = await deleteSettledPublications(opts.cutoff)
+  report.timersDeleted = await deleteSettledTimers(opts)
+  report.aggregateMembersDeleted = await deleteFlushedMembers(opts)
+  report.publicationsDeleted = await deleteSettledPublications(opts)
   return report
 }
 
+type RetentionPass = Pick<Parameters<typeof pruneNotificationDelivery>[0], "db" | "cutoff">
+
 async function compactSettledIntents(
-  opts: { cutoff: number; now: number },
+  opts: RetentionPass & { now: number },
   report: NotificationDeliveryRetentionReport
 ): Promise<void> {
-  const db = getDb()
+  const { db } = opts
   // Settled and aged, not yet compacted. Collected as keys first so each
   // batch re-reads its rows inside the transaction that rewrites them.
   const keys = (await db.notificationDeliveryIntents
@@ -142,8 +146,7 @@ async function compactSettledIntents(
   }
 }
 
-async function deleteSettledTimers(cutoff: number): Promise<number> {
-  const db = getDb()
+async function deleteSettledTimers({ db, cutoff }: RetentionPass): Promise<number> {
   return db.transaction("rw", db.notificationTimers, () =>
     db.notificationTimers
       .where("state")
@@ -153,16 +156,14 @@ async function deleteSettledTimers(cutoff: number): Promise<number> {
   )
 }
 
-async function deleteFlushedMembers(cutoff: number): Promise<number> {
-  const db = getDb()
+async function deleteFlushedMembers({ db, cutoff }: RetentionPass): Promise<number> {
   // Unflushed members carry no `flushedAt`, so the index never lists them.
   return db.transaction("rw", db.notificationAggregateMembers, () =>
     db.notificationAggregateMembers.where("flushedAt").between(Dexie.minKey, cutoff).delete()
   )
 }
 
-async function deleteSettledPublications(cutoff: number): Promise<number> {
-  const db = getDb()
+async function deleteSettledPublications({ db, cutoff }: RetentionPass): Promise<number> {
   return db.transaction(
     "rw",
     db.notificationPublications,

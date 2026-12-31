@@ -167,10 +167,10 @@ function rehydrateEnvelope(envelope: WorkflowBlobRow["envelope"]): WorkflowBlobR
 }
 
 /** Drop every blob past its TTL. Returns how many rows went. */
-export async function pruneWorkflowBlobs(now: number = Date.now()): Promise<number> {
-  const expired = await getDb().workflowBlobs.where("expiresAt").belowOrEqual(now).primaryKeys()
+export async function pruneWorkflowBlobs(now: number = Date.now(), db = getDb()): Promise<number> {
+  const expired = await db.workflowBlobs.where("expiresAt").belowOrEqual(now).primaryKeys()
   if (expired.length === 0) return 0
-  await getDb().workflowBlobs.bulkDelete(expired)
+  await db.workflowBlobs.bulkDelete(expired)
   return expired.length
 }
 

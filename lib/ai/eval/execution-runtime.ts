@@ -33,7 +33,7 @@ import { EvalProjectService, digestEvalDependency } from "./project-service"
 import { checkEvalEnvironmentCompatibility } from "./environment-preflight"
 import { loadEvalAppSettings } from "./runtime-context"
 import { loadEvalReportView } from "./report-view"
-import { recoverEvalQueueOnStartup } from "./recovery"
+import { evalExecutionLockName, recoverEvalQueueOnStartup } from "./recovery"
 import { createEvalReviewService, type EvalReviewService } from "./review-service"
 
 export interface EvalRuntimeStartOptions {
@@ -145,7 +145,7 @@ export class EvalExecutionRuntime {
     if (!this.ownership) {
       const controller = new AbortController()
       const acquired = (this.options.acquireLock ?? acquireExclusiveWebLock)(
-        `cognia:eval:${this.options.db.name}`,
+        evalExecutionLockName(this.options.db.name),
         controller.signal,
         { required: true, ifAvailable: true }
       )

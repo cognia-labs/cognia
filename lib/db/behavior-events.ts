@@ -71,10 +71,11 @@ async function applyRetentionInTransaction(
  */
 export async function pruneBehaviorEvents(
   retention?: BehaviorEventRetention,
-  now: number = Date.now()
+  now: number = Date.now(),
+  db = getDb()
 ): Promise<number> {
   const effective = retention ?? defaultBehaviorEventRetention()
-  const table = getDb().behaviorEvents
+  const table = db.behaviorEvents
   return table.db.transaction("rw", table, () =>
     applyRetentionInTransaction(table, effective, now, { scanPerRowExpiry: true })
   )
@@ -110,8 +111,9 @@ export async function listBehaviorEvents(
   limit = 1000,
   retention?: BehaviorEventRetention
 ): Promise<BehaviorEventRow[]> {
-  await pruneBehaviorEvents(retention)
-  const query = getDb().behaviorEvents.orderBy("at").reverse()
+  const db = getDb()
+  await pruneBehaviorEvents(retention, Date.now(), db)
+  const query = db.behaviorEvents.orderBy("at").reverse()
   return limit > 0 ? query.limit(limit).toArray() : query.toArray()
 }
 

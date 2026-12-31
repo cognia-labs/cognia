@@ -433,25 +433,21 @@ export async function settleWorkSubmissionRow(
  * carries no plaintext, and is the audit trail a settled run is explained by,
  * so it is not swept on this schedule.
  */
-export async function pruneExpiredWorkSubmissionPayloads(now: number): Promise<number> {
-  const db = getDb()
+export async function pruneExpiredWorkSubmissionPayloads(
+  now: number,
+  db = getDb()
+): Promise<number> {
   const [inputs, contexts] = await Promise.all([
     db.workInputBatches.where("expiresAt").belowOrEqual(now).primaryKeys(),
     db.executionContextBundles.where("expiresAt").belowOrEqual(now).primaryKeys(),
   ])
   if (inputs.length === 0 && contexts.length === 0) return 0
-  await withDbReopenRetry(() => {
-    const database = getDb()
-    return database.transaction(
-      "rw",
-      database.workInputBatches,
-      database.executionContextBundles,
-      async () => {
-        await database.workInputBatches.bulkDelete(inputs as string[])
-        await database.executionContextBundles.bulkDelete(contexts as string[])
-      }
-    )
-  })
+  await withDbReopenRetry(() =>
+    db.transaction("rw", db.workInputBatches, db.executionContextBundles, async () => {
+      await db.workInputBatches.bulkDelete(inputs as string[])
+      await db.executionContextBundles.bulkDelete(contexts as string[])
+    })
+  )
   return inputs.length + contexts.length
 }
 

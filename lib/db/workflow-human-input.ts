@@ -401,8 +401,10 @@ export async function reconcileHumanInputRequest(id: string): Promise<void> {
 }
 
 /** Remove expired sensitive ciphertext while preserving non-sensitive audit metadata. */
-export async function pruneExpiredHumanInputSensitiveValues(now = Date.now()): Promise<number> {
-  const db = getDb()
+export async function pruneExpiredHumanInputSensitiveValues(
+  now = Date.now(),
+  db = getDb()
+): Promise<number> {
   const rows = await db.workflowHumanInputSubmissions
     .where("sensitiveExpiresAt")
     .belowOrEqual(now)

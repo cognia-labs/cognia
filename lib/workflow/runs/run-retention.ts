@@ -63,9 +63,9 @@ function tierForRun(run: WorkflowRunRow): WorkflowRunPrunedTier {
  * retention while sparing active runs, pending waitpoints, and run summaries.
  */
 export async function pruneWorkflowRunHistoryTiered(
-  now = Date.now()
+  now = Date.now(),
+  db = getDb()
 ): Promise<TieredRetentionPruneResult> {
-  const db = getDb()
   const [workflows, pendingWaitpoints] = await Promise.all([
     db.workflows.toArray(),
     db.workflowWaitpoints.where("status").equals("pending").toArray(),

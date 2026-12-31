@@ -490,11 +490,13 @@ export async function recoverInterruptedEvalWork(
   })
 }
 
-export async function deleteExpiredEvalArtifacts(now = Date.now()): Promise<{
+export async function deleteExpiredEvalArtifacts(
+  now = Date.now(),
+  db = getDb()
+): Promise<{
   samplesDeleted: number
   assetsDeleted: number
 }> {
-  const db = getDb()
   return db.transaction("rw", [db.evalSamples, db.evalAssets], async () => {
     const samplesDeleted = await db.evalSamples.where("expiresAt").belowOrEqual(now).delete()
     const assetsDeleted = await db.evalAssets

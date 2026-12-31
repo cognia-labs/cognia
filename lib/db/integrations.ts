@@ -1310,8 +1310,8 @@ const AUDIT_RETENTION_MS = 90 * DAY_MS
  * owed, and one that was given up on stays for its whole retry window, counted
  * from the moment it was given up on, not from its arrival.
  */
-export async function pruneIntegrationEvents(now = Date.now()): Promise<number> {
-  const events = getDb().integrationEvents
+export async function pruneIntegrationEvents(now = Date.now(), db = getDb()): Promise<number> {
+  const events = db.integrationEvents
   const settled = await events
     .where("receivedAt")
     .below(new Date(now - INTEGRATION_EVENT_RETENTION_MS).toISOString())
@@ -1329,16 +1329,17 @@ export async function pruneIntegrationRetention(now = Date.now()): Promise<{
   jobs: number
   audit: number
 }> {
-  const events = await pruneIntegrationEvents(now)
+  const db = getDb()
+  const events = await pruneIntegrationEvents(now, db)
   // A write whose outcome nobody knows stays for a person to check, and its
   // key keeps it from being sent again meanwhile.
-  const jobs = await getDb()
-    .integrationActionJobs.where("updatedAt")
+  const jobs = await db.integrationActionJobs
+    .where("updatedAt")
     .below(new Date(now - FINISHED_JOB_RETENTION_MS).toISOString())
     .filter((row) => isIntegrationActionJobTerminal(row.status) && row.remoteOutcome !== "unknown")
     .delete()
-  const audit = await getDb()
-    .integrationAudit.where("createdAt")
+  const audit = await db.integrationAudit
+    .where("createdAt")
     .below(new Date(now - AUDIT_RETENTION_MS).toISOString())
     // Pending cleanup and uninstall markers are work still owed, not disposable logs.
     .filter(

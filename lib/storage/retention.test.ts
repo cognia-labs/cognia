@@ -12,7 +12,14 @@ import {
   RETENTION_SWEEP_INTERVAL_MS,
   type RetentionTarget,
 } from "./retention"
-import { getDb } from "@/lib/db/schema"
+import {
+  CogniaDB,
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  recreateActiveDatabaseForSchemaUpgrade,
+} from "@/lib/db/schema"
+import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { saveSettings, getSettings, DEFAULTS } from "@/lib/db/settings"
 import { DEFAULT_OCR_SETTINGS } from "@cognia/plugin-contract/types/ocr/index"
@@ -53,6 +60,8 @@ beforeEach(async () => {
   await getDb().agentTraces.clear()
   await getDb().ocrResults.clear()
 })
+
+const scope = () => ({ db: getDb(), assertActive: () => undefined })
 
 /** One single-span trace: retention deletes whole traces (audit A15). */
 function span(id: string, startTime: number, traceId = `trace-${id}`) {
@@ -370,12 +379,12 @@ describe("pruneRetainedTables", () => {
     const { sweepVideoAppData } = jest.requireMock("@/lib/ai/media/video-jobs/app-data-sweep")
     const target = RETENTION_TARGETS.find((t) => t.id === "mediaGenerationJobs")!
     ;(sweepVideoAppData as jest.Mock).mockClear()
-    await expect(target.prune(Date.now())).resolves.toMatchObject({ removed: 0 })
+    await expect(target.prune(Date.now(), scope())).resolves.toMatchObject({ removed: 0 })
     expect(sweepVideoAppData).toHaveBeenCalledTimes(1)
 
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     ;(sweepVideoAppData as jest.Mock).mockRejectedValueOnce(new Error("fs refused"))
-    await expect(target.prune(Date.now())).resolves.toMatchObject({
+    await expect(target.prune(Date.now(), scope())).resolves.toMatchObject({
       removed: 0,
       status: "partial",
       stages: expect.arrayContaining([expect.objectContaining({ id: "files", status: "failed" })]),
@@ -474,6 +483,209 @@ describe("pruneRetainedTables", () => {
 
     expect(out).toContainEqual({ id: "ocrResults", removed: 1, status: "completed" })
     expect((await getDb().ocrResults.toArray()).map((row) => row.id)).toEqual(["fresh"])
+  })
+})
+
+describe("one pass belongs to one account", () => {
+  const TEN_DAYS_AGO = Date.now() - 10 * MS_PER_DAY
+  const actualGetSettings =
+    jest.requireActual<typeof import("@/lib/db/settings")>("@/lib/db/settings").getSettings
+  const event = (id: string) => ({
+    id,
+    eventName: "app.screen.viewed" as const,
+    at: TEN_DAYS_AGO,
+    attributes: { route: "/settings" },
+  })
+
+  async function openAccount(accountId: string) {
+    activateAccountDatabase(accountId)
+    activateAccountContentCipher(
+      await AccountContentCipher.fromRawKey(accountId, getDb().name, new Uint8Array(32).fill(7))
+    )
+  }
+  /** Switch accounts the moment the next settings read is done. */
+  function switchAfterSettingsRead(accountId: string) {
+    jest.mocked(getSettings).mockImplementationOnce(async (scope) => {
+      const settings = await actualGetSettings(scope)
+      await openAccount(accountId)
+      return settings
+    })
+  }
+
+  beforeEach(async () => {
+    await openAccount("retention-b")
+    await getDb().behaviorEvents.put(event("b"))
+    await getDb().notificationDeliveryIntents.put({
+      id: "b",
+      status: "accepted",
+      payload: { title: "t", contentHash: "h" },
+      targetAddress: { kind: "connector" },
+      updatedAt: TEN_DAYS_AGO,
+    } as never)
+    await openAccount("retention-a")
+    await saveSettings({
+      storageRetention: { traceRetentionDays: 7 },
+      behaviorTelemetry: { ...DEFAULTS.behaviorTelemetry!, retentionDays: 1 },
+      notificationPreferences: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        retentionMaxAgeMs: MS_PER_DAY,
+      },
+    })
+    await getDb().behaviorEvents.put(event("a"))
+    await getDb().agentTraces.put(span("a", TEN_DAYS_AGO))
+  })
+  afterEach(async () => {
+    jest.mocked(getSettings).mockReset().mockImplementation(actualGetSettings)
+    for (const accountId of ["retention-a", "retention-b"]) {
+      activateAccountDatabase(accountId)
+      await getDb().delete()
+    }
+    clearAccountDatabaseSelection()
+  })
+
+  it.each(["behaviorEvents", "notificationDelivery"])(
+    "never applies one account's %s window to the account opened meanwhile",
+    async (id) => {
+      const target = RETENTION_TARGETS.find((row) => row.id === id)!
+      const next = jest.fn(async () => 0)
+      switchAfterSettingsRead("retention-b")
+      const results = await pruneRetainedTables(0, [target, { ...target, id: "next", prune: next }])
+      expect(results).toEqual([{ id, removed: 0, status: "cancelled", reason: "database-changed" }])
+      expect(next).not.toHaveBeenCalled()
+      expect(await getDb().behaviorEvents.count()).toBe(1)
+      const intent = await getDb().notificationDeliveryIntents.get("b")
+      expect(intent?.compactedAt).toBeUndefined()
+      await openAccount("retention-a")
+      expect(await getDb().behaviorEvents.count()).toBe(1)
+    }
+  )
+
+  it("changes neither account and reports the pass as cancelled when it reads the windows", async () => {
+    switchAfterSettingsRead("retention-b")
+    ;(await startStorageRetentionSweeper())()
+    expect(getStorageRetentionSnapshot()).toBeNull()
+    expect(await getDb().behaviorEvents.count()).toBe(1)
+    await openAccount("retention-a")
+    expect(await getDb().agentTraces.count()).toBe(1)
+    expect(await getDb().behaviorEvents.count()).toBe(1)
+    expect(getStorageRetentionSnapshot()?.results).toEqual([
+      { id: RETENTION_TARGETS[0].id, removed: 0, status: "cancelled", reason: "database-changed" },
+    ])
+  })
+})
+
+it("reads and deletes only through the database the pass was given", async () => {
+  // The open account is another one, and it stays open and usable, so a target
+  // that looks the database up itself is caught instead of failing by chance.
+  const other = getDb()
+  const touched: string[] = []
+  other.close()
+  other.use({
+    stack: "dbcore",
+    name: "recorder",
+    create: (core) => ({
+      ...core,
+      transaction: (stores, mode, options) => {
+        touched.push(...stores)
+        return core.transaction(stores, mode, options)
+      },
+    }),
+  })
+  await other.open()
+  const db = new CogniaDB("retention-given", "test")
+  const old = Date.now() - 400 * MS_PER_DAY
+  try {
+    await db.settings.put({ id: "singleton" } as never)
+    await db.workflowHumanInputFiles.put({ id: "file", expiresAt: old } as never)
+    await db.workflowBlobs.put({ id: "blob", expiresAt: old } as never)
+    await db.workflowWaitEvents.put({ id: "event", expiresAt: old } as never)
+    await db.workInputBatches.put({ id: "batch", submissionId: "s", expiresAt: old } as never)
+    await db.learningProgress.put({ sessionId: "gone", kind: "memory", at: old } as never)
+    await db.agentTraces.put(span("trace", old))
+    await db.sessions.put({
+      id: "orphan",
+      kind: "resource-workbench",
+      surfaceBinding: { kind: "session", sessionId: "gone" },
+      surfaceBindingKey: "session:gone",
+    } as never)
+    for (const target of RETENTION_TARGETS)
+      await target.prune(Date.now(), { db, assertActive: () => undefined })
+    // Shared links bind the open database themselves, checked right before.
+    expect([...new Set(touched)]).toEqual(["sharedLinks"])
+    for (const table of [
+      db.workflowHumanInputFiles,
+      db.workflowBlobs,
+      db.workflowWaitEvents,
+      db.workInputBatches,
+      db.learningProgress,
+      db.agentTraces,
+    ])
+      expect([table.name, await table.count()]).toEqual([table.name, 0])
+  } finally {
+    other.close()
+    other.unuse({ stack: "dbcore", name: "recorder" })
+    await other.open()
+    await db.delete()
+  }
+})
+
+describe("evaluation recovery at startup", () => {
+  async function seedRunningExperiment() {
+    const db = getDb()
+    await db.evalExperiments.put({
+      id: "running-experiment",
+      state: "running",
+      reservedCost: 10,
+      updatedAt: 1,
+    } as never)
+    await db.evalTasks.bulkPut(
+      [
+        { id: "plain", idempotencyKey: undefined },
+        { id: "repeatable", idempotencyKey: "key" },
+      ].map((task) => ({
+        ...task,
+        experimentId: "running-experiment",
+        state: "running",
+        reservedCost: 5,
+        updatedAt: 1,
+      })) as never
+    )
+  }
+  const snapshot = async () => ({
+    experiment: await getDb().evalExperiments.get("running-experiment"),
+    tasks: await getDb().evalTasks.toArray(),
+  })
+
+  it("leaves an evaluation alone while another window runs it", async () => {
+    await seedRunningExperiment()
+    const before = await snapshot()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await new Promise<void>((granted) => {
+      void navigator.locks.request(`cognia:eval:${getDb().name}`, async () => {
+        granted()
+        await held
+      })
+    })
+    try {
+      ;(await startStorageRetentionSweeper())()
+      expect(await snapshot()).toEqual(before)
+    } finally {
+      release()
+    }
+  })
+
+  it("recovers an evaluation nobody runs any more, and gives the lock back", async () => {
+    await seedRunningExperiment()
+    ;(await startStorageRetentionSweeper())()
+    expect(await snapshot()).toMatchObject({
+      experiment: { state: "interrupted", reservedCost: 0 },
+      tasks: [{ state: "interrupted" }, { state: "queued" }],
+    })
+    const held = (await navigator.locks.query()).held ?? []
+    expect(held.map((lock) => lock.name)).not.toContain(`cognia:eval:${getDb().name}`)
   })
 })
 
@@ -712,6 +924,58 @@ describe("startStorageRetentionSweeper", () => {
     }
   })
 
+  it("follows a database that was closed for another window and reopened, with one timer", async () => {
+    const setTimer = jest.spyOn(globalThis, "setInterval")
+    const clearTimer = jest.spyOn(globalThis, "clearInterval")
+    const daily = () =>
+      setTimer.mock.calls.flatMap(([run, ms], i) =>
+        ms === RETENTION_SWEEP_INTERVAL_MS
+          ? [{ run: run as () => Promise<void>, id: setTimer.mock.results[i]!.value }]
+          : []
+      )
+    const live = () =>
+      daily().filter(({ id }) => !clearTimer.mock.calls.some(([cleared]) => cleared === id))
+    const stop = await startStorageRetentionSweeper()
+    try {
+      const before = getDb()
+      before.on("versionchange").fire({ newVersion: 1 } as never)
+      expect(getDb()).not.toBe(before)
+      await getDb().agentTraces.put(span("old", Date.now() - 90 * MS_PER_DAY))
+      expect(live()).toHaveLength(1)
+      await live()[0]!.run()
+      expect(await getDb().agentTraces.count()).toBe(0)
+      expect(live()).toHaveLength(1)
+      // A window that mounts again after the reopen shares that one timer.
+      const stopAgain = await startStorageRetentionSweeper()
+      expect(live()).toHaveLength(1)
+      stopAgain()
+    } finally {
+      stop()
+      expect(live()).toHaveLength(0)
+      setTimer.mockRestore()
+      clearTimer.mockRestore()
+    }
+  })
+
+  it("finishes a pass on the reopened database when the reopen cut it short", async () => {
+    await saveSettings({ storageRetention: { traceRetentionDays: 30 } })
+    await getDb().agentTraces.put(span("old", Date.now() - 90 * MS_PER_DAY))
+    jest.mocked(getSettings).mockImplementationOnce(async (scope) => {
+      const settings = await jest
+        .requireActual<typeof import("@/lib/db/settings")>("@/lib/db/settings")
+        .getSettings(scope)
+      recreateActiveDatabaseForSchemaUpgrade()
+      return settings
+    })
+    ;(await startStorageRetentionSweeper())()
+    expect(await getDb().agentTraces.count()).toBe(0)
+    expect(getStorageRetentionSnapshot()?.results).toContainEqual({
+      id: "agentTraces",
+      removed: 1,
+      status: "completed",
+    })
+  })
+
   it("schedules a daily interval and the unsubscribe clears it", async () => {
     const setSpy = jest.spyOn(global, "setInterval")
     const clearSpy = jest.spyOn(global, "clearInterval")
@@ -775,6 +1039,7 @@ it("uses safe fallback windows when legacy settings and optional defaults omit r
 
 describe("notification delivery retention", () => {
   const target = () => RETENTION_TARGETS.find((t) => t.id === "notificationDelivery")!
+  const pruneTarget = () => target().prune(Date.now(), scope())
 
   async function seedSettledIntent(updatedAt: number) {
     await getDb().notificationDeliveryIntents.put({
@@ -818,7 +1083,7 @@ describe("notification delivery retention", () => {
     })
     await seedSettledIntent(Date.now() - 8 * MS_PER_DAY)
     // The sweeper hands row-expiry targets "now"; the window is the inbox's.
-    expect(await target().prune(Date.now())).toBe(1)
+    expect(await pruneTarget()).toBe(1)
     expect((await getDb().notificationDeliveryIntents.get("i1"))?.compactedAt).toBeDefined()
   })
 
@@ -827,7 +1092,7 @@ describe("notification delivery retention", () => {
       notificationPreferences: { ...DEFAULT_NOTIFICATION_PREFERENCES, retentionMaxAgeMs: 0 },
     })
     await seedSettledIntent(Date.now() - 400 * MS_PER_DAY)
-    expect(await target().prune(Date.now())).toEqual({
+    expect(await pruneTarget()).toEqual({
       removed: 0,
       status: "off",
       reason: "configured-off",
@@ -837,7 +1102,7 @@ describe("notification delivery retention", () => {
 
   it("leaves a delivery still inside the default 30-day window alone", async () => {
     await seedSettledIntent(Date.now() - 10 * MS_PER_DAY)
-    expect(await target().prune(Date.now())).toBe(0)
+    expect(await pruneTarget()).toBe(0)
   })
 })
 

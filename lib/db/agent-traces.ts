@@ -335,9 +335,9 @@ const PRUNE_TRACE_CHUNK = 500
  * fewer succeeded turn and kept the turn's cost, now unowned (audit A15). A
  * trace still receiving spans inside the window is kept whole.
  */
-export async function pruneOlderThan(olderThanMs: number): Promise<number> {
+export async function pruneOlderThan(olderThanMs: number, db = getDb()): Promise<number> {
   if (!Number.isFinite(olderThanMs) || olderThanMs <= 0) return 0
-  const table = getDb().agentTraces
+  const table = db.agentTraces
   // Use `toArray()` (indexed `query()` with parallel WebCrypto decrypt) instead
   // of `.each()`, which forces serial cursor decryption + keepalive spin.
   const oldSpans = await table.where("startTime").below(olderThanMs).toArray()

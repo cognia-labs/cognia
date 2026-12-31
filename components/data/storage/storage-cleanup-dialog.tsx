@@ -39,6 +39,7 @@ import {
 } from "@/lib/storage"
 import type { CleanupResult, StorageCategory } from "@/lib/storage"
 import { createLogger } from "@cognia/logging"
+import { SkippedSessionList } from "./category-cleanup"
 
 const log = createLogger("data-cleanup")
 
@@ -386,6 +387,15 @@ export function StorageCleanupDialog({
                 <span className="font-medium">{cleanupResult.deletedItems}</span>
               </div>
             </div>
+            {cleanupResult.skippedSessions && !invalidPreview && (
+              <div className="space-y-2 text-sm">
+                <p className="font-medium">
+                  {t("skipped.title", { count: cleanupResult.skippedSessions.length })}
+                </p>
+                <p className="text-xs text-muted-foreground">{t("skipped.desc")}</p>
+                <SkippedSessionList sessions={cleanupResult.skippedSessions} />
+              </div>
+            )}
             {cleanupResult.errors.length > 0 && (
               <div className="text-xs text-yellow-600">
                 {t("errors", { count: cleanupResult.errors.length })}

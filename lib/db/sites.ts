@@ -270,13 +270,13 @@ function groupBySite<T extends { siteId: string }>(rows: readonly T[]): Map<stri
  */
 export async function sweepSiteArtifacts(
   decide: (snapshot: SiteArtifactSweepSnapshot) => SiteArtifactSweepPlan,
-  now = Date.now()
+  now = Date.now(),
+  db = getDb()
 ): Promise<{
   snapshot: SiteArtifactSweepSnapshot
   plan: SiteArtifactSweepPlan
   buildLogsDeleted: number
 }> {
-  const db = getDb()
   return db.transaction(
     "rw",
     [

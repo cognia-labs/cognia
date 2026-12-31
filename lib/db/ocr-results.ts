@@ -72,11 +72,11 @@ export async function clearOcrCacheForProvider(providerId: string): Promise<numb
  */
 export async function purgeOcrCacheOlderThan(
   ttlMs: number,
-  now: number = Date.now()
+  now: number = Date.now(),
+  db = getDb()
 ): Promise<number> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) return 0
   const cutoff = now - ttlMs
-  const db = getDb()
   const stale = await db.ocrResults.where("createdAt").below(cutoff).primaryKeys()
   if (stale.length === 0) return 0
   await db.ocrResults.bulkDelete(stale)

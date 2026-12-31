@@ -261,11 +261,11 @@ export async function deleteHumanInputFiles(ids: readonly string[]): Promise<voi
   if (ids.length > 0) await getDb().workflowHumanInputFiles.bulkDelete([...ids])
 }
 
-export async function pruneExpiredHumanInputFiles(now = Date.now()): Promise<number> {
-  const ids = (await getDb()
-    .workflowHumanInputFiles.where("expiresAt")
+export async function pruneExpiredHumanInputFiles(now = Date.now(), db = getDb()): Promise<number> {
+  const ids = (await db.workflowHumanInputFiles
+    .where("expiresAt")
     .belowOrEqual(now)
     .primaryKeys()) as string[]
-  if (ids.length > 0) await getDb().workflowHumanInputFiles.bulkDelete(ids)
+  if (ids.length > 0) await db.workflowHumanInputFiles.bulkDelete(ids)
   return ids.length
 }

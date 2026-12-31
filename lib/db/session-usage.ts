@@ -879,11 +879,11 @@ export async function topByCost(
  */
 export async function pruneSessionUsageOlderThan(
   days = 90,
-  now: number = Date.now()
+  now: number = Date.now(),
+  db = getDb()
 ): Promise<number> {
   if (!Number.isFinite(days) || days <= 0) return 0
   const cutoff = now - days * 86_400_000
-  const db = getDb()
   const stale = await db.sessionUsage.where("at").below(cutoff).primaryKeys()
   if (stale.length === 0) return 0
   await db.sessionUsage.bulkDelete(stale)

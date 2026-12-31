@@ -6,9 +6,26 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
-import { pruneAuditOlderThan } from "./audit-retention"
+import {
+  RETENTION_SWEEP_INTERVAL_MS,
+  pruneAuditOlderThan,
+  startAuditRetentionSweeper,
+} from "./audit-retention"
 import { recordAuditRow } from "./audit"
-import { getDb, type AutomationAuditLogRow } from "@/lib/db/schema"
+import { defaultAutomationSettings, desktop } from "./client"
+import { AccountContentCipher, activateAccountContentCipher } from "@/lib/accounts/content-cipher"
+import { isTauri } from "@/lib/tauri"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  getDb,
+  type AutomationAuditLogRow,
+} from "@/lib/db/schema"
+
+jest.mock("@/lib/tauri", () => ({
+  ...jest.requireActual("@/lib/tauri"),
+  isTauri: jest.fn(() => false),
+}))
 
 const DAY_MS = 86_400_000
 
@@ -66,6 +83,97 @@ describe("pruneAuditOlderThan", () => {
     await recordAuditRow(row({ ts: Date.now() - 365 * DAY_MS }))
     expect(await pruneAuditOlderThan(Number.NaN)).toBe(0)
     expect(await pruneAuditOlderThan(Number.POSITIVE_INFINITY)).toBe(0)
+    expect(await getDb().automationAuditLog.count()).toBe(1)
+  })
+})
+
+describe("startAuditRetentionSweeper", () => {
+  const settings = (retentionDays: number) => ({
+    ...defaultAutomationSettings(),
+    audit: { retentionDays, exportEnabled: true },
+  })
+  let read: jest.SpyInstance
+  let warn: jest.SpyInstance
+  let timer: jest.SpyInstance
+  beforeEach(() => {
+    jest.mocked(isTauri).mockReturnValue(true)
+    read = jest.spyOn(desktop, "settingsGet")
+    warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    timer = jest.spyOn(globalThis, "setInterval")
+  })
+  afterEach(() => {
+    jest.mocked(isTauri).mockReturnValue(false)
+    read.mockRestore()
+    warn.mockRestore()
+    timer.mockRestore()
+  })
+  const nextRound = () =>
+    timer.mock.calls.find(([, ms]) => ms === RETENTION_SWEEP_INTERVAL_MS)![0]() as Promise<void>
+
+  it.each([0, 90])(
+    "keeps rows while the policy cannot be read, and follows %i days once it can",
+    async (days) => {
+      await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+      read.mockRejectedValueOnce(new Error("ipc closed"))
+      const stop = await startAuditRetentionSweeper()
+      try {
+        expect(await getDb().automationAuditLog.count()).toBe(1)
+        expect(warn).toHaveBeenCalledTimes(1)
+        read.mockResolvedValue(settings(days))
+        await nextRound()
+        expect(await getDb().automationAuditLog.count()).toBe(1)
+        expect(warn).toHaveBeenCalledTimes(1)
+      } finally {
+        stop()
+      }
+    }
+  )
+
+  it("retries a round it had to skip", async () => {
+    await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+    read.mockRejectedValueOnce(new Error("ipc closed")).mockResolvedValue(settings(30))
+    const stop = await startAuditRetentionSweeper()
+    try {
+      expect(await getDb().automationAuditLog.count()).toBe(1)
+      await nextRound()
+      expect(await getDb().automationAuditLog.count()).toBe(0)
+    } finally {
+      stop()
+    }
+  })
+
+  it("applies the default window to a policy that names none, and off the desktop", async () => {
+    await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+    read.mockResolvedValue({ ...settings(30), audit: undefined } as never)
+    ;(await startAuditRetentionSweeper())()
+    expect(await getDb().automationAuditLog.count()).toBe(0)
+
+    jest.mocked(isTauri).mockReturnValue(false)
+    read.mockClear()
+    await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+    ;(await startAuditRetentionSweeper())()
+    expect(await getDb().automationAuditLog.count()).toBe(0)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it("deletes nothing when another account opens while it reads the policy", async () => {
+    await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+    read.mockImplementation(async () => {
+      activateAccountDatabase("audit-retention-b")
+      activateAccountContentCipher(
+        await AccountContentCipher.createForTesting("audit-retention-b", getDb().name)
+      )
+      await recordAuditRow(row({ ts: Date.now() - 40 * DAY_MS }))
+      return settings(30)
+    })
+    try {
+      ;(await startAuditRetentionSweeper())()
+      expect(getDb().name).toContain("audit-retention-b")
+      expect(await getDb().automationAuditLog.count()).toBe(1)
+    } finally {
+      await getDb().delete()
+      clearAccountDatabaseSelection()
+    }
     expect(await getDb().automationAuditLog.count()).toBe(1)
   })
 })
