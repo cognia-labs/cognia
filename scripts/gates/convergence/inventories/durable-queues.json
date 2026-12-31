@@ -2109,11 +2109,12 @@
       "signals": [
         "status"
       ],
-      "reason": "beginAgentTaskAttempt at lib/db/agent-tasks.ts:154 creates the attempt only when an Agent task is started; settlement updates that attempt rather than draining attempts as runnable jobs. The per-execution lifecycle is kept in run-tables.",
+      "reason": "beginAgentTaskAttempt at lib/db/agent-tasks.ts creates the attempt only when an Agent task is started; settlement updates that attempt rather than draining attempts as runnable jobs. The per-execution lifecycle is kept in run-tables.",
       "writerFunctions": [
         "lib/db/agent-tasks.ts#beginAgentTaskAttempt",
-        "lib/db/agent-tasks.ts#linkAgentTaskAttemptExecution",
         "lib/db/agent-tasks.ts#moveAgentTask",
+        "lib/db/agent-tasks.ts#placeAgentTaskAttempt",
+        "lib/db/agent-tasks.ts#prepareNextAgentTaskAttempt",
         "lib/db/agent-tasks.ts#reconcileAgentTaskAttempts",
         "lib/db/agent-tasks.ts#settleAgentTaskAttempt"
       ],

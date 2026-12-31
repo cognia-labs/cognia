@@ -2,7 +2,11 @@
 import type { HostProfile } from "@/lib/platform/capabilities"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
-import { dispatchAgentTaskGesture, type AgentTaskGesture } from "./dispatch"
+import {
+  dispatchAgentTaskGesture,
+  performAssistantGesture,
+  type AgentTaskGesture,
+} from "./dispatch"
 
 const mockCall = jest.fn()
 let mockRemote: Transport | null = null
@@ -22,6 +26,8 @@ jest.mock("@/lib/tauri/admin-lease", () => ({
 const mockStart = jest.fn()
 const mockMove = jest.fn()
 const mockJudge = jest.fn()
+const mockContinue = jest.fn()
+const mockMessage = jest.fn()
 jest.mock("./runtime", () => {
   class AgentTaskMoveDeniedError extends Error {
     constructor(readonly reason: string) {
@@ -36,7 +42,9 @@ jest.mock("./runtime", () => {
   class AgentTaskNotStartedError extends Error {}
   class AgentTaskScheduleActionError extends Error {}
   class AgentTaskIssueOwnedError extends Error {}
+  class AgentTaskStillRunningError extends Error {}
   return {
+    AgentTaskStillRunningError,
     AgentTaskIssueOwnedError,
     AgentTaskMoveDeniedError,
     AgentTaskNotStartedError,
@@ -45,6 +53,8 @@ jest.mock("./runtime", () => {
     startAgentTaskNow: (...args: unknown[]) => mockStart(...args),
     applyAgentTaskMove: (...args: unknown[]) => mockMove(...args),
     judgeAgentTaskResult: (...args: unknown[]) => mockJudge(...args),
+    continueAgentTask: (...args: unknown[]) => mockContinue(...args),
+    messageAgentTask: (...args: unknown[]) => mockMessage(...args),
   }
 })
 const mockComment = jest.fn()
@@ -58,6 +68,7 @@ const runtime = jest.requireMock("./runtime") as {
   AgentTaskNotStartedError: new () => Error
   AgentTaskScheduleActionError: new () => Error
   AgentTaskStartDeniedError: new (status: string) => Error
+  AgentTaskStillRunningError: new () => Error
 }
 const lease = jest.mocked(issueHostAdminLease)
 const task = { id: "task-1", agentId: "agent-1" }
@@ -74,6 +85,8 @@ beforeEach(() => {
   mockStart.mockResolvedValue({ executionId: "execution-1", status: "running" })
   mockMove.mockImplementation(async (_taskId, to) => to)
   mockJudge.mockResolvedValue({ ok: true })
+  mockContinue.mockResolvedValue({ ok: true, start: "running" })
+  mockMessage.mockResolvedValue({ ok: true, commentId: "c1" })
 })
 
 describe("on the computer that runs the task", () => {
@@ -108,6 +121,76 @@ describe("on the computer that runs the task", () => {
       outcome: "ended",
       by: { kind: "human" },
       reason: "Wrong",
+    })
+  })
+
+  it("goes on from an attempt, in the name of a person", async () => {
+    const gesture = { kind: "continue", as: "rework", attemptId: "one", reason: "Shorter" } as const
+    await expect(send(gesture, "desktop")).resolves.toEqual({ ok: true, start: "running" })
+    expect(mockContinue).toHaveBeenCalledWith({
+      taskId: "task-1",
+      attemptId: "one",
+      kind: "rework",
+      by: { kind: "human" },
+      reason: "Shorter",
+    })
+    for (const [reason, told] of [
+      ["not-found", "task-not-found"],
+      ["not-started", "not-started"],
+      ["issue-refused", "issue-refused"],
+    ]) {
+      mockContinue.mockResolvedValueOnce({ ok: false, reason })
+      await expect(send(gesture, "desktop")).resolves.toEqual({ ok: false, reason: told })
+    }
+  })
+
+  it("tells a message to the agent from an instruction for the next attempt", async () => {
+    await expect(
+      send({ kind: "comment", text: "Now", sendTo: "agent" }, "desktop")
+    ).resolves.toMatchObject({ ok: true })
+    expect(mockMessage).toHaveBeenCalledWith("task-1", "Now", { kind: "human" })
+    expect(mockComment).not.toHaveBeenCalled()
+    mockMessage.mockResolvedValueOnce({ ok: false, reason: "not-delivered" })
+    await expect(
+      send({ kind: "comment", text: "Now", sendTo: "agent" }, "desktop")
+    ).resolves.toEqual({ ok: false, reason: "not-delivered" })
+
+    await send({ kind: "comment", text: "Later", sendTo: "next" }, "desktop")
+    expect(mockComment).toHaveBeenCalledWith(
+      "task-1",
+      expect.objectContaining({ text: "Later", sentTo: "next" })
+    )
+  })
+
+  it("carries an assistant's gestures out in its own name", async () => {
+    const by = { kind: "agent" as const, id: "helper" }
+    const ask = (
+      gesture: Parameters<typeof performAssistantGesture>[0]["gesture"],
+      confirmed?: boolean
+    ) => performAssistantGesture({ taskId: "task-1", gesture, by, confirmed })
+    const rework = { kind: "continue", as: "rework", attemptId: "one", reason: "Shorter" } as const
+    await expect(ask(rework)).resolves.toEqual({ ok: true, start: "running" })
+    expect(mockContinue.mock.lastCall![0]).toEqual({
+      taskId: "task-1",
+      attemptId: "one",
+      kind: "rework",
+      reason: "Shorter",
+      by,
+    })
+    await ask(rework, true)
+    expect(mockContinue.mock.lastCall![0]).toMatchObject({ by, confirmed: true })
+
+    await ask({ kind: "comment", text: "Now", sendTo: "agent" })
+    expect(mockMessage).toHaveBeenLastCalledWith("task-1", "Now", by)
+    await ask({ kind: "comment", text: "Later", sendTo: "next" })
+    expect(mockComment.mock.lastCall![1]).toMatchObject({ author: "agent", sentTo: "next" })
+  })
+
+  it("says a stop is still on its way", async () => {
+    mockMove.mockRejectedValueOnce(new runtime.AgentTaskStillRunningError())
+    await expect(send({ kind: "move", to: "paused" }, "desktop")).resolves.toEqual({
+      ok: false,
+      reason: "still-running",
     })
   })
 
@@ -187,6 +270,16 @@ describe("on a device that holds a copy of the board", () => {
   it.each<[AgentTaskGesture, string, Record<string, unknown>]>([
     [{ kind: "move", to: "cancelled", targetIndex: 3 }, "agent_task_move", { to: "cancelled" }],
     [{ kind: "comment", text: "Look" }, "agent_task_comment", { text: "Look" }],
+    [
+      { kind: "comment", text: "Look", sendTo: "next" },
+      "agent_task_comment",
+      { text: "Look", sendTo: "next" },
+    ],
+    [
+      { kind: "continue", as: "reopen", attemptId: "one", reason: "Also mobile" },
+      "agent_task_move",
+      { to: "in_progress", attemptId: "one", continuation: "reopen", reason: "Also mobile" },
+    ],
     [
       { kind: "judge", attemptId: "one", outcome: "accepted" },
       "agent_task_move",

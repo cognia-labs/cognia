@@ -11,12 +11,16 @@
  *   - A person may stop work at any time: `in_progress → paused | cancelled`,
  *     `paused → pending | cancelled`. These carry Scheduler side effects, so
  *     every person-initiated move goes through `applyAgentTaskMove`
- *     (`lib/agent-tasks/runtime.ts`), never straight to `moveAgentTask`.
+ *     (`lib/agent-tasks/runtime.ts`), never straight to `moveAgentTask`. A
+ *     pause becomes `paused` only once the agent has stopped.
  *   - `review` is left only by a person's verdict on the attempt they saw
  *     (`judgeAgentTaskAttempt`, ADR-0288 §3). A move names no attempt, so it is
  *     answered `verdict-required`.
- *   - `failed → pending` retries and `failed → cancelled` gives up; `completed`
- *     and `cancelled` are terminal.
+ *   - `failed → pending` retries and `failed → cancelled` gives up. `cancelled`
+ *     is terminal, and no move leaves `completed`.
+ *   - Going on from an attempt is not a move either: it names that attempt and
+ *     why (`prepareNextAgentTaskAttempt`), which is also the one way to open a
+ *     completed task again.
  *
  * The rules are data (`AGENT_TASK_MOVE_RULES`) evaluated by the shared engine
  * in `lib/board/move-guard.ts`. They differ from the Squad board's and the

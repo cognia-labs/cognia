@@ -89,7 +89,7 @@
     {
       "key": "dexie:CogniaDB@lib/db/schema.ts/agentTaskAttempts",
       "owner": "lib/db",
-      "note": "beginAgentTaskAttempt at lib/db/agent-tasks.ts:154 creates an attempt under the task board; linkAgentTaskAttemptExecution at lib/db/agent-tasks.ts:207 later stores schedulerExecutionId. The row also has runId, but these standalone writers never call a ledger writer, so its named run reference remains name-only.",
+      "note": "beginAgentTaskAttempt in lib/db/agent-tasks.ts creates an attempt under the task board with its schedulerExecutionId and executionRunId, the id of the run it runs as (ADR-0288 §1). The run itself is written by launchChildRun, which these writers do not call, so the reference is name-only.",
       "database": "CogniaDB@lib/db/schema.ts",
       "file": "lib/db/schema.ts",
       "table": "agentTaskAttempts",
@@ -101,9 +101,9 @@
         "createdAt",
         "errorCode",
         "errorMessage",
+        "executionRunId",
         "id",
         "result",
-        "runId",
         "schedulerExecutionId",
         "sessionId",
         "startedAt",
@@ -122,15 +122,16 @@
         "running"
       ],
       "reference": "name-only",
-      "referenceField": "runId",
+      "referenceField": "executionRunId",
       "writers": [
         "lib/db/agent-tasks.ts"
       ],
       "ledgerWriters": [],
       "writerFunctions": [
         "lib/db/agent-tasks.ts#beginAgentTaskAttempt",
-        "lib/db/agent-tasks.ts#linkAgentTaskAttemptExecution",
         "lib/db/agent-tasks.ts#moveAgentTask",
+        "lib/db/agent-tasks.ts#placeAgentTaskAttempt",
+        "lib/db/agent-tasks.ts#prepareNextAgentTaskAttempt",
         "lib/db/agent-tasks.ts#reconcileAgentTaskAttempts",
         "lib/db/agent-tasks.ts#settleAgentTaskAttempt"
       ],
@@ -142,8 +143,9 @@
       ],
       "unlinkedWriters": [
         "lib/db/agent-tasks.ts#beginAgentTaskAttempt",
-        "lib/db/agent-tasks.ts#linkAgentTaskAttemptExecution",
         "lib/db/agent-tasks.ts#moveAgentTask",
+        "lib/db/agent-tasks.ts#placeAgentTaskAttempt",
+        "lib/db/agent-tasks.ts#prepareNextAgentTaskAttempt",
         "lib/db/agent-tasks.ts#reconcileAgentTaskAttempts",
         "lib/db/agent-tasks.ts#settleAgentTaskAttempt"
       ],

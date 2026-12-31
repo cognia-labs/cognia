@@ -55,10 +55,6 @@
         "hooks/agent-runs/use-team-pr-status.ts"
       ]
     },
-    "agent-tasks": {
-      "class": "module",
-      "api": ["lib/agent-tasks/runtime.ts"]
-    },
     "agent-trace": {
       "class": "module",
       "api": ["lib/agent-trace/instrument.ts", "lib/agent-trace/trace-context.ts"]
@@ -639,8 +635,11 @@
         "lib/issues/hrefs.ts",
         "lib/issues/im/callback-handler.ts",
         "lib/issues/run/agent-task-adapter.ts",
+        "lib/issues/run/registry.ts",
         "lib/issues/service.ts",
-        "lib/issues/sync/apply.ts"
+        "lib/issues/sync/apply.ts",
+        "lib/issues/verdict.ts",
+        "lib/skills/built-in/issues/_core.ts"
       ]
     },
     "jobs": {
@@ -1875,6 +1874,21 @@
       "prefix": "lib/accounts/switch-barrier.",
       "owner": "runtime",
       "why": "The account epoch and the teardown hooks of an account switch import nothing: a late callback compares the epoch it captured. The transport (`lib/tauri/transport-companion.ts`) drops work of the previous account with it, so it sits beside the runtime target it fences."
+    },
+    {
+      "prefix": "lib/agent-tasks/attempt-result.",
+      "owner": "db",
+      "why": "What a task attempt handed back and why it ended, read from the stored row. It imports nothing: `lib/db/agent-tasks.ts` settles attempts with it, the scheduler names the ending with it, and the board and the Issue page show it."
+    },
+    {
+      "prefix": "lib/agent-tasks/attempt-review.",
+      "owner": "db",
+      "why": "Whether a finished attempt asks a person, decided from the run rows it ran as. It imports only types, and `lib/db/agent-tasks.ts` applies it when it settles the attempt."
+    },
+    {
+      "prefix": "lib/agent-tasks/continuation.",
+      "owner": "db",
+      "why": "The words an attempt opens with when it goes on from an earlier one, made from the stored task and attempt. It imports only their types and the reader above, and the scheduler's agent executor sends them."
     },
     {
       "prefix": "lib/artifacts/diff.",

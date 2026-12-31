@@ -9,6 +9,8 @@ export interface AttemptResult {
   text?: string
   /** The conversation the attempt ran in. */
   sessionId?: string
+  /** How many times the model answered, as the engine counted them. */
+  turns?: number
 }
 
 /** Longest preview kept on the task row. */
@@ -16,6 +18,51 @@ export const RESULT_PREVIEW_MAX = 240
 
 /** Longest reason kept with a verdict. */
 export const RESULT_VERDICT_REASON_MAX = 2_000
+
+const ATTEMPT_ERROR_CODES: Readonly<Record<string, string>> = {
+  "turn-incomplete": "agent_turn_incomplete",
+  "delivery-uncertain": "agent_delivery_uncertain",
+  "result-not-saved": "agent_result_not_saved",
+  "execution-timeout": "agent_execution_timeout",
+  "scheduler-stopped": "agent_execution_interrupted",
+  "owned-elsewhere": "agent_execution_interrupted",
+  "interrupted-on-restart": "agent_execution_interrupted",
+}
+
+/** The code an attempt keeps for why its execution ended, from the Scheduler's reason. */
+export function attemptErrorCode(terminalReason: string | undefined): string {
+  return ATTEMPT_ERROR_CODES[terminalReason ?? ""] ?? "agent_execution_failed"
+}
+
+/**
+ * What a person is told about an attempt that something else cut short, as
+ * `agentTaskBoard.attemptError.*` names it. Any other failure is told in the
+ * engine's own words.
+ */
+const ATTEMPT_ENDINGS = {
+  agent_turn_incomplete: "turnIncomplete",
+  agent_execution_timeout: "timedOut",
+  agent_execution_interrupted: "interrupted",
+  execution_missing: "interrupted",
+  agent_delivery_uncertain: "deliveryUncertain",
+  agent_stop_unconfirmed: "stopUnconfirmed",
+  agent_result_not_saved: "resultNotSaved",
+} as const
+
+export type AttemptEnding = (typeof ATTEMPT_ENDINGS)[keyof typeof ATTEMPT_ENDINGS]
+
+export function attemptEnding(errorCode: string | undefined): AttemptEnding | undefined {
+  return ATTEMPT_ENDINGS[errorCode as keyof typeof ATTEMPT_ENDINGS]
+}
+
+/**
+ * Whether an attempt left its work half done, so going on from it makes more
+ * sense than starting over. One whose result could not be saved had finished.
+ */
+export function isUnfinished(errorCode: string | undefined): boolean {
+  const ending = attemptEnding(errorCode)
+  return ending !== undefined && ending !== "resultNotSaved"
+}
 
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
@@ -36,7 +83,12 @@ export function readAttemptResult(result: string | undefined): AttemptResult {
   // With neither an answer nor a conversation to open, the stored output is
   // all there is to show.
   const text = nonEmpty(output.text) ?? (sessionId ? undefined : raw)
-  return { ...(text ? { text } : {}), ...(sessionId ? { sessionId } : {}) }
+  const turns = (output.last as { num_turns?: unknown } | null | undefined)?.num_turns
+  return {
+    ...(text ? { text } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(typeof turns === "number" ? { turns } : {}),
+  }
 }
 
 /** One line for a folded card. */

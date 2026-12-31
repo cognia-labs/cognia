@@ -1,7 +1,15 @@
-import type { AgentTask } from "@/types/agent/agent-task"
+import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
+import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 import type { TaskExecution } from "@/types/scheduler"
 import { makeExecutionConfig, makeScheduledTask } from "@/lib/storybook/fixtures/scheduler"
-import { bindAgentTaskSchedule, createAgentTask, getAgentTask } from "@/lib/db/agent-tasks"
+import {
+  beginAgentTaskAttempt,
+  bindAgentTaskSchedule,
+  createAgentTask,
+  getAgentTask,
+  requestAgentTaskPause,
+} from "@/lib/db/agent-tasks"
+import type { ContinueIssueWorkOutcome } from "@/lib/issues/verdict"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
@@ -10,19 +18,35 @@ import {
   agentTaskScheduleId,
   AgentTaskIssueOwnedError,
   AgentTaskMoveDeniedError,
+  AgentTaskNotStartedError,
   AgentTaskRunChangedError,
+  AgentTaskStillRunningError,
   applyAgentTaskMove,
   cancelAgentTask,
+  continueAgentTask,
   ensureAgentTaskSchedule,
   judgeAgentTaskResult,
+  messageAgentTask,
   pauseAgentTask,
   resumeAgentTask,
   reconcileAgentTaskRuntime,
+  withdrawAgentTaskStart,
   reviewAgentTaskRun,
   runAgentTaskNow,
   startAgentTaskNow,
   type AgentTaskRuntimeDeps,
 } from "./runtime"
+
+const mockControl = jest.fn()
+jest.mock("@/lib/execution/run-control", () => ({
+  ...jest.requireActual("@/lib/execution/run-control"),
+  executeRunControlCommand: (...args: unknown[]) => mockControl(...args),
+}))
+const mockRun = jest.fn()
+jest.mock("@/lib/db/execution-runs", () => ({
+  ...jest.requireActual("@/lib/db/execution-runs"),
+  getExecutionRun: (...args: unknown[]) => mockRun(...args),
+}))
 
 const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
@@ -79,8 +103,24 @@ function fixture(row = task()) {
     ReturnType<AgentTaskRuntimeDeps["reconcile"]>,
     Parameters<AgentTaskRuntimeDeps["reconcile"]>
   >(async () => ({ interrupted: [], settled: [] }))
+  const prepareNext = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["prepareNext"]>,
+    Parameters<AgentTaskRuntimeDeps["prepareNext"]>
+  >(async () => ({ ok: true, attempt: {} as AgentTaskAttempt, task: row }))
+  const requestPause = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["requestPause"]>,
+    Parameters<AgentTaskRuntimeDeps["requestPause"]>
+  >(async () => undefined)
+  const stopExecution = jest.fn<
+    ReturnType<AgentTaskRuntimeDeps["stopExecution"]>,
+    Parameters<AgentTaskRuntimeDeps["stopExecution"]>
+  >(async () => ({ cancelled: true }))
   const deps: AgentTaskRuntimeDeps = {
     now: () => 100,
+    prepareNext,
+    requestPause,
+    stopExecution,
+    wait: async () => undefined,
     getTask: async () => row,
     bindSchedule,
     moveTask,
@@ -107,6 +147,9 @@ function fixture(row = task()) {
     moveTask,
     reconcile,
     getExecution,
+    prepareNext,
+    requestPause,
+    stopExecution,
   }
 }
 
@@ -298,13 +341,7 @@ describe("single-Agent task Scheduler runtime", () => {
           characterId: "agent-1",
           prompt: "Find primary sources",
         }),
-        // A failed attempt settles the Issue run, so the Scheduler may not start
-        // another one behind it.
-        config: expect.objectContaining({
-          overlapPolicy: "skip",
-          allowConcurrent: false,
-          maxRetries: 0,
-        }),
+        config: expect.objectContaining({ overlapPolicy: "skip", allowConcurrent: false }),
       })
     )
     expect(fx.bindSchedule).toHaveBeenCalledWith("task-1", "scheduled-1", 100)
@@ -350,6 +387,26 @@ describe("single-Agent task Scheduler runtime", () => {
     expect(fx.runTaskNowMock).toHaveBeenCalledWith("scheduled-1")
   })
 
+  it("keeps a start that waits for a slot in its place when it is asked for again", async () => {
+    const fx = fixture(task({ scheduledTaskId: "scheduled-existing" }))
+    const waitingStart = jest.fn(async (): Promise<string | undefined> => "execution-waiting")
+    await expect(startAgentTaskNow("task-1", { ...fx.deps, waitingStart })).resolves.toEqual({
+      executionId: "execution-waiting",
+      status: "queued",
+    })
+    expect(waitingStart).toHaveBeenCalledWith("scheduled-existing")
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+  })
+
+  it("takes back a start that waits, and leaves one that does not alone", async () => {
+    const fx = fixture(task({ scheduledTaskId: "scheduled-existing" }))
+    await withdrawAgentTaskStart("task-1", { ...fx.deps, waitingStart: async () => undefined })
+    expect(fx.deps.stopExecution).not.toHaveBeenCalled()
+    await withdrawAgentTaskStart("task-1", { ...fx.deps, waitingStart: async () => "waiting-1" })
+    expect(fx.deps.stopExecution).toHaveBeenCalledWith("waiting-1", "scheduled-existing")
+    expect(fx.moveTask).not.toHaveBeenCalled()
+  })
+
   it("cancels the Scheduler owner before moving the card", async () => {
     const fx = fixture(task({ scheduledTaskId: "scheduled-existing", status: "in_progress" }))
     await cancelAgentTask("task-1", fx.deps)
@@ -361,6 +418,20 @@ describe("single-Agent task Scheduler runtime", () => {
     const fx = fixture()
     await reconcileAgentTaskRuntime(fx.deps)
     expect(fx.reconcile).toHaveBeenCalledWith(expect.any(Function), 100)
+  })
+
+  it("lets the Scheduler read the verdicts given while it was away, once the attempts are settled", async () => {
+    const fx = fixture()
+    const order: string[] = []
+    fx.reconcile.mockImplementation(async () => {
+      order.push("attempts")
+      return { interrupted: [], settled: [] }
+    })
+    await reconcileAgentTaskRuntime({
+      ...fx.deps,
+      settleAcceptances: async () => void order.push("verdicts"),
+    })
+    expect(order).toEqual(["attempts", "verdicts"])
   })
 
   it("normalizes skipped Scheduler executions to cancelled attempts", async () => {
@@ -385,6 +456,28 @@ describe("single-Agent task Scheduler runtime", () => {
       status: "cancelled",
       output: { reason: "overlap" },
       error: undefined,
+    })
+  })
+
+  it("passes on why the Scheduler ended an execution", async () => {
+    const fx = fixture()
+    fx.getExecution.mockResolvedValue({
+      id: "execution-1",
+      taskId: "scheduled-1",
+      taskName: "Research",
+      taskType: "agent",
+      status: "cancelled",
+      output: { sessionId: "s1", promptSent: true },
+      error: "Interrupted",
+      terminalReason: "delivery-uncertain",
+      retryAttempt: 0,
+      startedAt: new Date(0),
+      logs: [],
+    })
+    await reconcileAgentTaskRuntime(fx.deps)
+    await expect(fx.reconcile.mock.calls[0][0]("execution-1")).resolves.toMatchObject({
+      status: "cancelled",
+      terminalReason: "delivery-uncertain",
     })
   })
 
@@ -523,15 +616,182 @@ describe("startAgentTaskNow", () => {
   })
 })
 
-describe("a failed task its issue started", () => {
+const issueRun = (status: IssueRun["status"]) => ({ id: "run-1", status }) as IssueRun
+const person = { kind: "human" as const }
+
+describe("a task its issue started", () => {
   it("starts again only from the issue once that run ended", async () => {
     const fx = fixture(task({ status: "failed", scheduledTaskId: "scheduled-1" }))
-    const issueRunEnded = jest.fn(async () => true)
-    await expect(startAgentTaskNow("task-1", { ...fx.deps, issueRunEnded })).rejects.toThrow(
+    const getIssueRun = jest.fn(async () => issueRun("failed"))
+    await expect(startAgentTaskNow("task-1", { ...fx.deps, getIssueRun })).rejects.toThrow(
       AgentTaskIssueOwnedError
     )
-    expect(issueRunEnded).toHaveBeenCalledWith("task-1")
+    expect(getIssueRun).toHaveBeenCalledWith("task-1")
     expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+  })
+
+  it("starts what waits to go on as another run of the issue", async () => {
+    const nextAttempt = {
+      attemptId: "one",
+      kind: "rework" as const,
+      by: person,
+      at: 1,
+      reason: "x",
+    }
+    const fx = fixture(task({ nextAttempt }))
+    const continueIssueWork = jest.fn(async (): Promise<ContinueIssueWorkOutcome> => ({
+      ok: true,
+      start: "queued",
+    }))
+    const deps = {
+      ...fx.deps,
+      getIssueRun: async () => issueRun("succeeded"),
+      continueIssueWork,
+    }
+    await expect(startAgentTaskNow("task-1", deps)).resolves.toEqual({ status: "queued" })
+    expect(continueIssueWork).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run-1", attemptId: "one", kind: "rework", reason: "x" })
+    )
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+
+    continueIssueWork.mockResolvedValueOnce({ ok: false, reason: "not-started" })
+    await expect(startAgentTaskNow("task-1", deps)).rejects.toThrow(AgentTaskNotStartedError)
+  })
+})
+
+describe("continueAgentTask", () => {
+  const input = {
+    taskId: "task-1",
+    attemptId: "one",
+    kind: "continue" as const,
+    by: person,
+    reason: "Skip the tests",
+  }
+
+  it("prepares the next attempt, then starts it", async () => {
+    const row = task({ status: "paused", scheduledTaskId: "scheduled-1" })
+    const fx = fixture(row)
+    fx.prepareNext.mockImplementation(async () => {
+      row.status = "pending"
+      return { ok: true, attempt: {} as AgentTaskAttempt, task: row }
+    })
+    const getSchedule = async (id: string) => ({ id, status: "paused" as const })
+    await expect(continueAgentTask(input, { ...fx.deps, getSchedule })).resolves.toEqual({
+      ok: true,
+      start: "running",
+    })
+    expect(fx.prepareNext).toHaveBeenCalledWith(input)
+    expect(fx.resumeTask).toHaveBeenCalledWith("scheduled-1")
+    expect(fx.startTaskNowMock).toHaveBeenCalledWith("scheduled-1")
+  })
+
+  it("starts nothing when the attempt cannot be gone on from", async () => {
+    const fx = fixture(task({ status: "review" }))
+    fx.prepareNext.mockResolvedValue({ ok: false, reason: "expired" })
+    await expect(continueAgentTask(input, fx.deps)).resolves.toEqual({
+      ok: false,
+      reason: "expired",
+    })
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps the decision when the start is refused", async () => {
+    const fx = fixture()
+    fx.startTaskNowMock.mockRejectedValue(new AgentTaskNotStartedError())
+    await expect(continueAgentTask(input, fx.deps)).resolves.toEqual({
+      ok: false,
+      reason: "not-started",
+    })
+  })
+
+  it("goes through the issue once that run ended, and stays in it while it is paused", async () => {
+    const fx = fixture()
+    const continueIssueWork = jest.fn(async (): Promise<ContinueIssueWorkOutcome> => ({
+      ok: true,
+      start: "running",
+    }))
+    const { taskId: _taskId, ...how } = input
+    await continueAgentTask(input, {
+      ...fx.deps,
+      continueIssueWork,
+      getIssueRun: async () => issueRun("failed"),
+    })
+    expect(continueIssueWork).toHaveBeenCalledWith({ ...how, runId: "run-1" })
+    expect(fx.prepareNext).not.toHaveBeenCalled()
+
+    await continueAgentTask(input, {
+      ...fx.deps,
+      continueIssueWork,
+      getIssueRun: async () => issueRun("running"),
+    })
+    expect(continueIssueWork).toHaveBeenCalledTimes(1)
+    expect(fx.startTaskNowMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("pausing an attempt that runs", () => {
+  const running = () =>
+    task({ status: "in_progress", activeAttemptId: "one", scheduledTaskId: "scheduled-1" })
+  const active = { id: "one", schedulerExecutionId: "execution-1" } as AgentTaskAttempt
+
+  it("answers paused only after the attempt has settled", async () => {
+    let row = running()
+    const fx = fixture()
+    fx.requestPause.mockResolvedValue(active)
+    const order: string[] = []
+    fx.stopExecution.mockImplementation(async () => {
+      order.push("stop")
+      return { cancelled: true }
+    })
+    const deps = {
+      ...fx.deps,
+      getTask: async () => row,
+      // The run winds down while the person waits.
+      wait: async () => {
+        order.push("wait")
+        if (order.length === 4) row = { ...row, status: "paused", activeAttemptId: undefined }
+      },
+    }
+    await expect(pauseAgentTask("task-1", deps)).resolves.toBe("paused")
+    expect(order).toEqual(["stop", "wait", "wait", "wait"])
+    expect(fx.stopExecution).toHaveBeenCalledWith("execution-1", "scheduled-1")
+    expect(fx.pauseTask).toHaveBeenCalledWith("scheduled-1")
+    // The attempt's own end wrote the status.
+    expect(fx.moveTask).not.toHaveBeenCalled()
+  })
+
+  it("says it is still running when no end can be confirmed", async () => {
+    const fx = fixture(running())
+    fx.requestPause.mockResolvedValue(active)
+    await expect(pauseAgentTask("task-1", fx.deps)).rejects.toThrow(AgentTaskStillRunningError)
+    expect(fx.moveTask).not.toHaveBeenCalled()
+  })
+
+  it("answers the outcome of work that finished first", async () => {
+    let row = running()
+    const fx = fixture()
+    fx.requestPause.mockResolvedValue(active)
+    fx.stopExecution.mockImplementation(async () => {
+      row = { ...row, status: "review", activeAttemptId: undefined }
+      return { cancelled: false, reason: "already-settled", status: "completed" }
+    })
+    await expect(pauseAgentTask("task-1", { ...fx.deps, getTask: async () => row })).resolves.toBe(
+      "review"
+    )
+  })
+
+  it("settles an attempt nobody runs any more from its record", async () => {
+    let row = running()
+    const fx = fixture()
+    fx.requestPause.mockResolvedValue(active)
+    fx.stopExecution.mockResolvedValue({ cancelled: false, reason: "not-found" })
+    fx.reconcile.mockImplementation(async () => {
+      row = { ...row, status: "paused", activeAttemptId: undefined }
+      return { interrupted: ["one"], settled: [] }
+    })
+    await expect(pauseAgentTask("task-1", { ...fx.deps, getTask: async () => row })).resolves.toBe(
+      "paused"
+    )
   })
 })
 
@@ -814,7 +1074,12 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
     const createGate = new Promise<void>((resolve) => {
       releaseCreate = resolve
     })
+    let creating!: () => void
+    const inFlight = new Promise<void>((resolve) => {
+      creating = resolve
+    })
     fx.createTask.mockImplementation(async (input) => {
+      creating()
       await createGate
       return { id: input.id ?? "sched-race" }
     })
@@ -829,6 +1094,7 @@ describe("Workspace ownership & concurrent schedule binding (P1-06, P2-01)", () 
     })
 
     const startPromise = startAgentTaskNow("task-1", fx.deps)
+    await inFlight
     // Cancel arrives while createTask is still awaiting.
     const cancelPromise = cancelAgentTask("task-1", fx.deps)
     releaseCreate()
@@ -923,8 +1189,105 @@ describe("cancelling while the run winds down", () => {
       description: "",
     })
     await bindAgentTaskSchedule(row.id, "scheduled-1", 1)
-    await expect(cancelAgentTask(row.id)).rejects.toThrow("still_running")
+    await expect(cancelAgentTask(row.id)).rejects.toThrow(AgentTaskStillRunningError)
     expect(deleteTask).toHaveBeenCalledWith("scheduled-1", { confirmStop: true })
     deleteTask.mockRestore()
+  })
+})
+
+describe("messageAgentTask", () => {
+  async function runningTask() {
+    const row = await createAgentTask({ agentId: "a", title: "Report", description: "" })
+    const attempt = await beginAgentTaskAttempt(row.id)
+    return { row, attempt }
+  }
+  beforeEach(() => {
+    mockControl.mockReset().mockResolvedValue({ accepted: true })
+    mockRun.mockReset().mockImplementation(async (id: string) => ({
+      id,
+      currentRevision: 4,
+      latestSnapshot: { allowedActions: ["steer", "stop"] },
+    }))
+  })
+
+  it("reaches the attempt that runs, and is kept with it", async () => {
+    const { row, attempt } = await runningTask()
+    const sent = await messageAgentTask(row.id, "Skip the tests")
+    expect(sent).toMatchObject({ ok: true })
+    expect(mockControl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: attempt.executionRunId,
+        action: "steer",
+        steerMessage: "Skip the tests",
+        expectedRevision: 4,
+      }),
+      expect.anything()
+    )
+    expect((await getAgentTask(row.id))?.comments).toEqual([
+      expect.objectContaining({
+        text: "Skip the tests",
+        sentTo: "agent",
+        attemptId: attempt.id,
+      }),
+    ])
+  })
+
+  it("says that an assistant said it, to the agent, the journal and the task", async () => {
+    const { row } = await runningTask()
+    await messageAgentTask(row.id, "Skip the tests", { kind: "agent", id: "h", label: "Helper" })
+    const [command, options] = mockControl.mock.calls[0]
+    expect(command).toMatchObject({
+      steerMessage: "The agent that gave you this task says:\n\nSkip the tests",
+      actor: { platformIdentityId: "cognia:supervising-agent", displayName: "Helper" },
+    })
+    expect(options).toEqual({ operatorIds: ["cognia:supervising-agent"] })
+    expect((await getAgentTask(row.id))?.comments).toEqual([
+      expect.objectContaining({ author: "agent", text: "Skip the tests" }),
+    ])
+  })
+
+  it("keeps nothing it could not deliver", async () => {
+    const { row, attempt } = await runningTask()
+    mockControl.mockResolvedValueOnce({ accepted: false, reason: "revision-mismatch" })
+    await expect(messageAgentTask(row.id, "x")).resolves.toEqual({
+      ok: false,
+      reason: "not-delivered",
+    })
+    mockRun.mockResolvedValueOnce({ id: "r", currentRevision: 1, latestSnapshot: undefined })
+    await expect(messageAgentTask(row.id, "x")).resolves.toEqual({
+      ok: false,
+      reason: "no-running-attempt",
+    })
+    // One that is being stopped has nobody left to read it.
+    await requestAgentTaskPause(row.id, attempt.id)
+    await expect(messageAgentTask(row.id, "x")).resolves.toEqual({
+      ok: false,
+      reason: "no-running-attempt",
+    })
+    expect(mockControl).toHaveBeenCalledTimes(1)
+    expect((await getAgentTask(row.id))?.comments).toEqual([])
+  })
+})
+
+describe("a schedule that is no longer there", () => {
+  it("is made again for a start by hand, without its old time", async () => {
+    const row = task({ status: "failed", scheduledTaskId: "scheduled-1", scheduledFor: 50 })
+    const fx = fixture(row)
+    await ensureAgentTaskSchedule("task-1", { ...fx.deps, getSchedule: async () => null })
+    const created = fx.createTask.mock.calls[0][0]
+    expect(created.trigger.runAt!.getTime()).toBeGreaterThan(100 + 9 * 365 * 24 * 60 * 60 * 1_000)
+    expect(created.config?.maxRuns).toBeUndefined()
+  })
+
+  it("does not stop a pause or a resume once its time has passed", async () => {
+    const getSchedule = async (id: string) => ({ id, status: "expired" as const })
+    const running = fixture(task({ status: "in_progress", scheduledTaskId: "scheduled-1" }))
+    running.pauseTask.mockResolvedValue(false)
+    await expect(pauseAgentTask("task-1", { ...running.deps, getSchedule })).resolves.toBe("paused")
+    const paused = fixture(task({ status: "paused", scheduledTaskId: "scheduled-1" }))
+    paused.resumeTask.mockResolvedValue(false)
+    await expect(resumeAgentTask("task-1", { ...paused.deps, getSchedule })).resolves.toBe(
+      "pending"
+    )
   })
 })

@@ -1,13 +1,25 @@
-import type { CreateScheduledTaskInput, ScheduledTask, TaskExecution } from "@/types/scheduler"
+import type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
+import type {
+  CreateScheduledTaskInput,
+  ScheduledTask,
+  ScheduledTaskStatus,
+  TaskExecution,
+} from "@/types/scheduler"
+import { nanoid } from "nanoid"
 import { loggers } from "@cognia/logging"
 import { formatErrorValue } from "@/lib/error/serialize-error"
 import type { AgentTask } from "@/types/agent/agent-task"
 import {
+  addAgentTaskComment,
+  agentTaskAttemptRunId,
   type AgentTaskMoveOptions,
   bindAgentTaskSchedule,
   getAgentTask,
+  listAgentTaskAttempts,
   moveAgentTask,
+  prepareNextAgentTaskAttempt,
   reconcileAgentTaskAttempts,
+  requestAgentTaskPause,
 } from "@/lib/db/agent-tasks"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
@@ -20,11 +32,18 @@ import {
 } from "@/lib/scheduler/sources/app-task-mapper"
 import { taskOccurrenceTarget, type TaskOccurrenceTarget } from "@/lib/scheduler/task-revision"
 import type {
+  ContinueIssueWorkOutcome,
+  IssueWorkDenial,
   JudgeResultDenial,
   JudgeResultOutcome,
   ResultVerdictInput,
 } from "@/lib/issues/verdict"
-import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
+import {
+  isActiveIssueRunStatus,
+  type IssueActor,
+  type IssueRun,
+  type WorkContinuationKind,
+} from "@cognia/plugin-contract/types/issues/index"
 import { guardAgentTaskMove, type AgentTaskMoveDenial } from "./state-machine"
 
 /** A person-initiated move the guard refused, carrying the guard's reason. */
@@ -65,13 +84,22 @@ export class AgentTaskIssueOwnedError extends Error {
   }
 }
 
-async function assertNotIssueOwned(
-  task: AgentTask | undefined,
-  deps: Pick<AgentTaskRuntimeDeps, "issueRunEnded">
-): Promise<void> {
-  if (task?.status === "failed" && (await deps.issueRunEnded?.(task.id))) {
-    throw new AgentTaskIssueOwnedError()
+/** The agent has not stopped yet. The request stands, and the task follows once it has. */
+export class AgentTaskStillRunningError extends Error {
+  constructor() {
+    super("The agent has not stopped yet")
+    this.name = "AgentTaskStillRunningError"
   }
+}
+
+/** The run of an issue a failed or waiting task belonged to, when that run has ended. */
+async function endedIssueRunOf(
+  task: AgentTask | undefined,
+  deps: Pick<AgentTaskRuntimeDeps, "getIssueRun">
+): Promise<IssueRun | undefined> {
+  if (!task || !(task.status === "failed" || task.nextAttempt)) return undefined
+  const run = await deps.getIssueRun?.(task.id)
+  return run && !isActiveIssueRunStatus(run.status) ? run : undefined
 }
 
 function assertStartable(task: AgentTask | undefined): void {
@@ -91,9 +119,26 @@ export interface AgentTaskRuntimeDeps {
     options?: AgentTaskMoveOptions
   ) => Promise<unknown>
   /** Optional lookup for an already-created deterministic schedule (crash/race recovery). */
-  getSchedule?: (scheduledTaskId: string) => Promise<{ id: string } | null | undefined>
-  /** Whether an issue run started this task and has ended. */
-  issueRunEnded?: (taskId: string) => Promise<boolean>
+  getSchedule?: (
+    scheduledTaskId: string
+  ) => Promise<{ id: string; status?: ScheduledTaskStatus } | null | undefined>
+  /** The newest issue run whose work this task is. */
+  getIssueRun?: (taskId: string) => Promise<IssueRun | undefined>
+  /** Start another run of the issue that goes on from this one. */
+  continueIssueWork?: (input: {
+    runId: string
+    attemptId: string
+    kind: WorkContinuationKind
+    by: IssueActor
+    confirmed?: true
+    reason?: string
+  }) => Promise<ContinueIssueWorkOutcome>
+  prepareNext: typeof prepareNextAgentTaskAttempt
+  requestPause: typeof requestAgentTaskPause
+  /** Ask the run to stop. The attempt settles once it has. */
+  stopExecution: (executionId: string, scheduledTaskId?: string) => Promise<CancelExecutionOutcome>
+  /** Wait between two looks at a task that is stopping. */
+  wait: (ms: number) => Promise<void>
   createTask: (input: CreateScheduledTaskInput) => Promise<{ id: string }>
   runTaskNow: (
     taskId: string,
@@ -115,12 +160,17 @@ export interface AgentTaskRuntimeDeps {
    */
   deleteTask: (taskId: string) => Promise<boolean>
   getExecution: (executionId: string) => Promise<TaskExecution | null>
+  /** The execution a start of the schedule waits as, until it gets a slot. */
+  waitingStart?: (scheduledTaskId: string) => Promise<string | undefined>
+  /** Let the Scheduler read the verdicts it has not told anybody of yet. */
+  settleAcceptances?: () => Promise<void>
   reconcile: typeof reconcileAgentTaskAttempts
 }
 
 /** What the Scheduler said when it accepted an agent task's start. */
 export interface AgentTaskStart {
-  executionId: string
+  /** Absent when the issue the task belongs to started it. */
+  executionId?: string
   /** `running` when it started now, `queued` when buffered behind another run. */
   status: "running" | "queued"
 }
@@ -172,7 +222,11 @@ async function ensureAgentTaskScheduleInner(
   if (task.status === "cancelled" || task.status === "completed") {
     throw new AgentTaskStartDeniedError(task.status)
   }
-  if (task.scheduledTaskId) return task.scheduledTaskId
+  if (task.scheduledTaskId) {
+    // Somebody may have deleted it from the schedule list since the last attempt.
+    const gone = deps.getSchedule && !(await deps.getSchedule(task.scheduledTaskId))
+    if (!gone) return task.scheduledTaskId
+  }
 
   const deterministicId = agentTaskScheduleId(task.id)
   let createdId: string | undefined
@@ -184,7 +238,9 @@ async function ensureAgentTaskScheduleInner(
   }
 
   if (!createdId) {
-    const runAt = new Date(task.scheduledFor ?? deps.now() + 10 * 365 * 24 * 60 * 60 * 1_000)
+    // A deleted schedule is made again for a start by hand. Its own time is over.
+    const scheduledFor = task.scheduledTaskId ? undefined : task.scheduledFor
+    const runAt = new Date(scheduledFor ?? deps.now() + 10 * 365 * 24 * 60 * 60 * 1_000)
     const projectId =
       task.projectId?.trim() || task.executionContext?.projectId?.trim() || undefined
     try {
@@ -207,10 +263,7 @@ async function ensureAgentTaskScheduleInner(
         config: {
           overlapPolicy: "skip",
           allowConcurrent: false,
-          maxRuns: task.scheduledFor ? 1 : undefined,
-          // A retry sends the whole instruction again, whatever the failed run
-          // already did, and starts work after the task was reported failed.
-          maxRetries: 0,
+          maxRuns: scheduledFor ? 1 : undefined,
         },
         createdBy: { kind: "agent" },
         tags: ["agent-task", task.agentId, ...task.tags],
@@ -360,8 +413,10 @@ export async function reviewAgentTaskRun(task: AgentTask): Promise<AgentTaskRunR
     current?.scheduledTaskId !== task.scheduledTaskId
   )
     throw new AgentTaskRunChangedError()
-  await assertNotIssueOwned(current, { issueRunEnded })
-  const id = task.scheduledTaskId ?? (await ensureAgentTaskSchedule(task.id))
+  if (await endedIssueRunOf(current, { getIssueRun: issueRunOfTask })) {
+    throw new AgentTaskIssueOwnedError()
+  }
+  const id = await ensureAgentTaskSchedule(task.id)
   if (!scope.isActive()) throw new AgentTaskRunChangedError()
   const schedule = await schedulerDb.getTask(id)
   if (
@@ -432,7 +487,27 @@ export async function runAgentTaskNow(
 }
 
 /**
- * Start an agent task and return as soon as the Scheduler accepted it.
+ * Start a task because a person asked. Work an issue started belongs to that
+ * issue's runs: once its run has ended, only a task that is to go on from an
+ * earlier attempt can start here, as another run of the issue.
+ */
+export async function startAgentTaskNow(
+  taskId: string,
+  providedDeps?: AgentTaskRuntimeDeps
+): Promise<AgentTaskStart> {
+  const deps = providedDeps ?? defaultDeps()
+  const task = await deps.getTask(taskId)
+  const issueRun = await endedIssueRunOf(task, deps)
+  if (!issueRun) return dispatchAgentTask(taskId, providedDeps)
+  const next = task?.nextAttempt
+  if (!next || !deps.continueIssueWork) throw new AgentTaskIssueOwnedError()
+  const continued = await deps.continueIssueWork({ ...next, runId: issueRun.id })
+  if (!continued.ok) throw new AgentTaskNotStartedError()
+  return { status: continued.start }
+}
+
+/**
+ * Hand a task to the Scheduler and return as soon as it accepted.
  *
  * `runAgentTaskNow` resolves with the SETTLED execution, which can take as
  * long as the task's timeout. A caller that only needs to know the task is
@@ -440,7 +515,7 @@ export async function runAgentTaskNow(
  * moment the engine accepts) uses this instead and watches the task row for
  * the outcome.
  */
-export async function startAgentTaskNow(
+export async function dispatchAgentTask(
   taskId: string,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<AgentTaskStart> {
@@ -450,10 +525,153 @@ export async function startAgentTaskNow(
     throw new Error(`Agent task cannot start while ${pendingStop}`)
   }
   const deps = providedDeps ?? defaultDeps()
+  assertStartable(await deps.getTask(taskId))
+  // Asked again, it keeps its place in the queue.
+  const waiting = await deps.waitingStart?.(scheduledTaskId)
+  return waiting ? { executionId: waiting, status: "queued" } : deps.startTaskNow(scheduledTaskId)
+}
+
+/** Take back a start that still waits for a slot. The task stays as it is. */
+export async function withdrawAgentTaskStart(
+  taskId: string,
+  providedDeps?: AgentTaskRuntimeDeps
+): Promise<void> {
+  const deps = providedDeps ?? defaultDeps()
+  const scheduleId = (await deps.getTask(taskId))?.scheduledTaskId
+  const waiting = scheduleId && (await deps.waitingStart?.(scheduleId))
+  if (waiting) await deps.stopExecution(waiting, scheduleId)
+}
+
+/**
+ * Whether a start of the task waits for a slot or has begun. One that waited
+ * while the app was closed for long is dropped, and leaves neither.
+ */
+export async function hasOutstandingStart(task: Pick<AgentTask, "scheduledTaskId">) {
+  const id = task.scheduledTaskId
+  if (!id) return false
+  // In this order: a start leaves the queue in the write that makes it live.
+  if ((await schedulerDb.getWaitingStarts([id])).size) return true
+  return (await schedulerDb.listLiveTaskExecutionIds(id)).length > 0
+}
+
+export interface ContinueAgentTaskInput {
+  taskId: string
+  /** The attempt the person had in front of them. */
+  attemptId: string
+  kind: WorkContinuationKind
+  /** A person, or the agent that supervises the work (ADR-0288 §13). */
+  by: IssueActor
+  /** A person confirmed what the agent asked for. */
+  confirmed?: true
+  /** What has to change. Required to rework a result and to open accepted work again. */
+  reason?: string
+}
+
+/** `not-started`: the decision is kept, and the task waits in pending for another start. */
+export type ContinueAgentTaskDenial =
+  | IssueWorkDenial
+  | "not-started"
+  /** The issue the work belongs to cannot run again right now. */
+  | "issue-refused"
+
+/**
+ * Go on from an attempt: a paused or unfinished one, a result that is sent
+ * back, or accepted work that is opened again (ADR-0288 §4, §8). Every time it
+ * is another attempt, in the same conversation when that still exists.
+ */
+export async function continueAgentTask(
+  input: ContinueAgentTaskInput,
+  providedDeps?: AgentTaskRuntimeDeps
+): Promise<
+  { ok: true; start: AgentTaskStart["status"] } | { ok: false; reason: ContinueAgentTaskDenial }
+> {
+  const deps = providedDeps ?? defaultDeps()
+  const { taskId, ...how } = input
   const task = await deps.getTask(taskId)
-  assertStartable(task)
-  await assertNotIssueOwned(task, deps)
-  return deps.startTaskNow(scheduledTaskId)
+  if (!task) return { ok: false, reason: "not-found" }
+  const run = await deps.getIssueRun?.(taskId)
+  // While that run is still going (its attempt is paused), the next attempt is part of it.
+  if (run && !isActiveIssueRunStatus(run.status) && deps.continueIssueWork) {
+    return deps.continueIssueWork({ ...how, runId: run.id })
+  }
+  const prepared = await deps.prepareNext(input)
+  if (!prepared.ok) return prepared
+  if (input.kind === "rework") await announceTaskVerdict(taskId)
+  try {
+    await resumeSchedule(task.scheduledTaskId, deps)
+    return { ok: true, start: (await dispatchAgentTask(taskId, providedDeps)).status }
+  } catch (error) {
+    loggers.scheduler.warn("agent-tasks: the next attempt did not start", {
+      taskId,
+      error: formatErrorValue(error),
+    })
+    return { ok: false, reason: "not-started" }
+  }
+}
+
+export type AgentTaskMessageDenial = "no-running-attempt" | "not-delivered"
+
+/**
+ * Say something to the agent while it works on a task (ADR-0288 §14). It goes
+ * through the run's own control door, and is kept with the task only once the
+ * agent's turn took it. What an assistant says is marked as its own, for the
+ * agent and in the conversation, where it would read as the person's words.
+ */
+export async function messageAgentTask(
+  taskId: string,
+  text: string,
+  by: IssueActor = { kind: "human" }
+): Promise<{ ok: true; commentId: string } | { ok: false; reason: AgentTaskMessageDenial }> {
+  const task = await getAgentTask(taskId)
+  const attemptId = task?.activeAttemptId
+  // One that is stopping has nobody left to read it.
+  if (!attemptId || task.pauseRequestedAt !== undefined) {
+    return { ok: false, reason: "no-running-attempt" }
+  }
+  const [{ executeRunControlCommand }, { getExecutionRun }, operator] = await Promise.all([
+    import("@/lib/execution/run-control"),
+    import("@/lib/db/execution-runs"),
+    import("@/lib/execution/local-operator"),
+  ])
+  const run = await getExecutionRun(agentTaskAttemptRunId(attemptId))
+  if (!run?.latestSnapshot?.allowedActions.includes("steer")) {
+    return { ok: false, reason: "no-running-attempt" }
+  }
+  const commentId = `agent-task-comment:${nanoid()}`
+  const assisted = by.kind === "agent"
+  const actor = assisted ? operator.supervisingAgentActor(by.label) : operator.localConsoleActor()
+  const sent = await executeRunControlCommand(
+    {
+      runId: run.id,
+      action: "steer",
+      steerMessage: assisted ? `The agent that gave you this task says:\n\n${text}` : text,
+      idempotencyKey: `task-board:${run.id}:steer:${commentId}`,
+      expectedRevision: run.currentRevision,
+      actor,
+    },
+    { operatorIds: [actor.platformIdentityId!] }
+  )
+  if (!sent.accepted) return { ok: false, reason: "not-delivered" }
+  await addAgentTaskComment(taskId, {
+    id: commentId,
+    author: assisted ? "agent" : "user",
+    text,
+    sentTo: "agent",
+    attemptId,
+  })
+  return { ok: true, commentId }
+}
+
+/** Arm a paused schedule again. One whose time has passed only runs when asked. */
+async function resumeSchedule(
+  scheduleId: string | undefined,
+  deps: AgentTaskRuntimeDeps
+): Promise<void> {
+  if (!scheduleId || (await deps.getSchedule?.(scheduleId))?.status !== "paused") return
+  if (await deps.resumeTask(scheduleId)) return
+  if ((await deps.getSchedule?.(scheduleId))?.status === "paused") {
+    throw new AgentTaskScheduleActionError("resume")
+  }
 }
 
 /**
@@ -540,6 +758,45 @@ export async function cancelAgentTask(
 
 export type AgentTaskVerdictDenial = JudgeResultDenial
 
+/** How long a person's stop waits for the agent before it says it is still running. */
+export const AGENT_TASK_STOP_WAIT_MS = 10_000
+const STOP_LOOK_MS = 100
+
+/**
+ * Pause the attempt that runs (ADR-0288 §8): remember the request, stop its
+ * run, and answer once the attempt has settled. It is `paused` only then. Work
+ * that finished before the stop reached it keeps its own outcome, which is the
+ * status answered.
+ */
+async function pauseRunningAttempt(
+  task: AgentTask,
+  deps: AgentTaskRuntimeDeps
+): Promise<AgentTask["status"]> {
+  const attemptId = task.activeAttemptId
+  const settled = async () => {
+    const now = await deps.getTask(task.id)
+    return now && now.activeAttemptId === attemptId ? undefined : now
+  }
+  const attempt = attemptId && (await deps.requestPause(task.id, attemptId, deps.now()))
+  if (!attempt) return (await settled())?.status ?? task.status
+  const stop = attempt.schedulerExecutionId
+    ? await deps.stopExecution(attempt.schedulerExecutionId, task.scheduledTaskId)
+    : undefined
+  const looks =
+    stop?.cancelled || stop?.reason === "requested" ? AGENT_TASK_STOP_WAIT_MS / STOP_LOOK_MS : 0
+  for (let look = 0; ; look += 1) {
+    const now = await settled()
+    if (now) return now.status
+    if (look >= looks) break
+    await deps.wait(STOP_LOOK_MS)
+  }
+  // No run holds it here. One that is gone is settled from its record.
+  if (!stop?.cancelled) await reconcileAgentTaskRuntime(deps)
+  const now = await settled()
+  if (now) return now.status
+  throw new AgentTaskStillRunningError()
+}
+
 /**
  * Judge the result a task's attempt handed back. The issue the task ran for,
  * when it has one, is settled by the same verdict (ADR-0288 §3). Loaded when
@@ -590,8 +847,22 @@ export async function applyAgentTaskMove(
     if (task.status === to) return to
     const scheduleId = task.scheduledTaskId
     const resuming = to === "pending" && task.status === "paused" && scheduleId !== undefined
-    if (scheduleId && to === "paused" && !(await deps.pauseTask(scheduleId))) {
-      throw new AgentTaskScheduleActionError("pause")
+    if (to === "paused") {
+      if (
+        scheduleId &&
+        !(await deps.pauseTask(scheduleId)) &&
+        // One whose time has passed starts nothing any more.
+        (await deps.getSchedule?.(scheduleId))?.status !== "expired"
+      ) {
+        throw new AgentTaskScheduleActionError("pause")
+      }
+      if (task.activeAttemptId) {
+        const now = await pauseRunningAttempt(task, deps)
+        if (now === "paused" && targetIndex !== undefined) {
+          await deps.moveTask(taskId, to, deps.now(), { targetIndex })
+        }
+        return now
+      }
     }
     if (scheduleId && to === "cancelled") {
       if (!(await deps.deleteTask(scheduleId))) {
@@ -625,7 +896,9 @@ export async function applyAgentTaskMove(
       } catch (error) {
         return compensate(error)
       }
-      if (!accepted) throw new AgentTaskScheduleActionError("resume")
+      if (!accepted && (await deps.getSchedule?.(scheduleId))?.status !== "expired") {
+        throw new AgentTaskScheduleActionError("resume")
+      }
       try {
         await deps.moveTask(taskId, to, deps.now(), {
           expectedStatus: "paused",
@@ -646,25 +919,50 @@ export async function applyAgentTaskMove(
   }
 }
 
-export function reconcileAgentTaskRuntime(
+/**
+ * Tell what waits for a task's work that a person judged it (ADR-0288 §9). The
+ * verdict stands whatever comes of this; the next start-up reads it again.
+ */
+export async function announceTaskVerdict(taskId: string): Promise<void> {
+  try {
+    const judged = (await listAgentTaskAttempts(taskId)).filter(({ verdict }) => verdict).at(-1)
+    if (judged?.schedulerExecutionId) {
+      await getTaskScheduler().settleAcceptance(judged.schedulerExecutionId)
+    }
+  } catch (error) {
+    loggers.scheduler.error("agent-tasks: could not tell the Scheduler of a verdict", {
+      taskId,
+      error: formatErrorValue(error),
+    })
+  }
+}
+
+export async function reconcileAgentTaskRuntime(
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<{ interrupted: string[]; settled: string[] }> {
   const deps = providedDeps ?? defaultDeps()
-  return deps.reconcile(async (executionId) => {
+  const reconciled = await deps.reconcile(async (executionId) => {
     const execution = await deps.getExecution(executionId)
     if (!execution) return null
     return {
       status: execution.status === "skipped" ? "cancelled" : execution.status,
       output: execution.output,
       error: execution.error,
+      terminalReason: execution.terminalReason,
     }
   }, deps.now())
+  await deps.settleAcceptances?.()
+  return reconciled
 }
 
-async function issueRunEnded(taskId: string): Promise<boolean> {
+async function issueRunOfTask(taskId: string): Promise<IssueRun | undefined> {
   const { getIssueRunByTarget } = await import("@/lib/db/issue-runs")
-  const run = await getIssueRunByTarget("agent-task", taskId)
-  return run !== undefined && !isActiveIssueRunStatus(run.status)
+  return getIssueRunByTarget("agent-task", taskId)
+}
+
+/** A delete that ran out of its wait says so in words only the Scheduler writes. */
+function stillRunning(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith("scheduled_task_still_running")
 }
 
 function defaultDeps(): AgentTaskRuntimeDeps {
@@ -675,15 +973,38 @@ function defaultDeps(): AgentTaskRuntimeDeps {
     bindSchedule: bindAgentTaskSchedule,
     moveTask: moveAgentTask,
     getSchedule: (scheduledTaskId) => schedulerDb.getTask(scheduledTaskId),
-    issueRunEnded,
+    // A run the bridge has not read the end of yet is settled first.
+    getIssueRun: async (taskId) => {
+      const run = await issueRunOfTask(taskId)
+      if (!run || !isActiveIssueRunStatus(run.status)) return run
+      const { reconcileIssueRuns } = await import("@/lib/issues/run/registry")
+      await reconcileIssueRuns()
+      return issueRunOfTask(taskId)
+    },
+    continueIssueWork: async (input) => {
+      const { continueIssueWork } = await import("@/lib/issues/verdict")
+      return continueIssueWork(input)
+    },
+    prepareNext: prepareNextAgentTaskAttempt,
+    requestPause: requestAgentTaskPause,
+    stopExecution: (executionId, taskId) => scheduler.cancelExecution(executionId, taskId),
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     createTask: (input) => scheduler.createTask(input),
     runTaskNow: (...args) => scheduler.runTaskNow(...args),
     startTaskNow: (taskId) => acceptedStart((id, opts) => scheduler.runTaskNow(id, opts), taskId),
     pauseTask: (taskId) => scheduler.pauseTask(taskId),
     pauseTaskIfIdle: (taskId) => scheduler.pauseTaskIfIdle(taskId),
     resumeTask: (taskId) => scheduler.resumeTask(taskId),
-    deleteTask: (taskId) => scheduler.deleteTask(taskId, { confirmStop: true }),
+    deleteTask: async (taskId) => {
+      try {
+        return await scheduler.deleteTask(taskId, { confirmStop: true })
+      } catch (error) {
+        throw stillRunning(error) ? new AgentTaskStillRunningError() : error
+      }
+    },
     getExecution: (executionId) => schedulerDb.getExecution(executionId),
+    waitingStart: async (id) => (await schedulerDb.getWaitingStarts([id])).get(id),
+    settleAcceptances: () => scheduler.settleAcceptances(),
     reconcile: reconcileAgentTaskAttempts,
   }
 }
