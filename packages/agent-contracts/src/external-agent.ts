@@ -2900,6 +2900,20 @@ export interface ExternalAgentTaskPause {
 }
 
 /**
+ * How one remote task stands, as its agent tells when asked. A stop that was
+ * taken and a task that ended while nobody watched are both settled from this,
+ * never from the request that was sent.
+ */
+export interface ExternalAgentTaskReading {
+  taskId: string
+  /** `unknown`: the agent answered without a usable state. `not_found`: it has no such task. */
+  state: "working" | "paused" | "completed" | "canceled" | "failed" | "unknown" | "not_found"
+  /** What an ended task produced. */
+  text?: string
+  error?: string
+}
+
+/**
  * Done event
  */
 export interface ExternalAgentDoneEvent extends ExternalAgentEventBase {

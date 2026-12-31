@@ -43,6 +43,8 @@ export interface AgentTeamExecutionConstraints {
   sessionId?: string
   sessionWorkingDir?: string
   requirePlanApprovalFloor: boolean
+  /** The chat's operators answer the plan, not the person who asked. A retry keeps that. */
+  operatorOnlyPlanApproval?: true
   entryPersona?: { id: string; name: string; systemPrompt: string }
   ultracode?: boolean
   /** The knowledge a launching workflow was allowed to read, frozen with its grant. */

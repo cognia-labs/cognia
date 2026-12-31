@@ -1198,7 +1198,8 @@ describe("createPluginContext", () => {
             trigger: { type: "interval", intervalMs: 60_000 },
             payload: expect.objectContaining({ pluginId: "test-plugin", handler: "heartbeat" }),
             createdBy: { kind: "plugin", pluginId: "test-plugin" },
-          })
+          }),
+          { quota: "plugin" }
         )
         expect(created.id).toBe("plugin-task-1")
         expect(created.metadata).toEqual({ tier: 2 })
@@ -1359,7 +1360,8 @@ describe("createPluginContext", () => {
             type: "plugin",
             trigger: { type: "interval", intervalMs: 60_000 },
             payload: expect.objectContaining({ startImmediately: true }),
-          })
+          }),
+          { quota: "plugin" }
         )
         expect(engine.runTaskNow).not.toHaveBeenCalled()
         expect(created.trigger).toEqual({ type: "interval", seconds: 60, startImmediately: true })
@@ -1374,7 +1376,8 @@ describe("createPluginContext", () => {
           enabled: false,
         })
         expect(engine.createTask).toHaveBeenCalledWith(
-          expect.objectContaining({ status: "paused" })
+          expect.objectContaining({ status: "paused" }),
+          { quota: "plugin" }
         )
         expect(engine.pauseTask).not.toHaveBeenCalled()
         expect(engine.runTaskNow).not.toHaveBeenCalled()
@@ -4316,6 +4319,13 @@ describe("agent imperative API", () => {
         /no configured agent or preset/
       )
     })
+  })
+
+  it("reads a background subagent run only with the dispatch permission", async () => {
+    const ctx = createPluginContext(createMockPlugin(), mockManager)
+    await expect(ctx.agent.getSubagentRun("run-1")).rejects.toThrow(
+      'agent.getSubagentRun requires the "agent:dispatch" permission'
+    )
   })
 
   describe("dispatchSubagent to an external agent", () => {

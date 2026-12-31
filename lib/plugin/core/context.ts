@@ -279,6 +279,7 @@ import {
   runPluginAgent,
   runPluginAgentStreamed,
   dispatchSubagentAsChildRun,
+  getSubagentRun,
   resolveSubagentExternalTarget,
   runTeam,
   createPluginAgentSession,
@@ -1730,9 +1731,19 @@ function createAgentAPI(pluginId: string, manager: PluginManager): PluginAgentAP
       const origin = pluginChildRunOrigin(pluginId, options?.abortSignal)
       return dispatchSubagentAsChildRun(idOrDef, prompt, options ? publicOptions : undefined, {
         surface: "plugin",
+        pluginId,
         ...(origin?.executionRunId ? { parentRunId: origin.executionRunId } : {}),
         ...(origin?.sessionId ? { sessionId: origin.sessionId } : {}),
       })
+    },
+
+    getSubagentRun: async (runId: string) => {
+      if (!pluginHasApiPermission(pluginId, "agent:dispatch")) {
+        throw new Error(
+          'agent.getSubagentRun requires the "agent:dispatch" permission — declare it in the plugin manifest.'
+        )
+      }
+      return getSubagentRun(pluginId, runId)
     },
 
     runTeam: async (teamOrConfig: string | AgentTeam, options?: PluginRunTeamOptions) => {
@@ -4103,7 +4114,8 @@ function createSchedulerAPI(
           },
           (id) => {
             if (home.isActive()) onCreated(id)
-          }
+          },
+          { quota: "plugin" }
         )
         return mapToPluginTask(task, pluginId)
       }, home)

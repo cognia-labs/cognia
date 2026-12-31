@@ -32,6 +32,7 @@ import type {
   PluginRunTeamOptions,
   PluginRunTeamResult,
   PluginSubagentDispatchResult,
+  PluginSubagentRun,
   PluginSubagentDispatchRejection,
 } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { assertNoLeakingPiiDeep } from "@/lib/plugin/api/plugin-pii-gate"
@@ -44,6 +45,7 @@ import {
   normalizeDispatchBudgetResult,
 } from "@/lib/ai/agent/execution/delegation/dispatch-error"
 import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
+import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 
 /** Generate a run id (app code — Date.now/randomUUID are allowed here). */
@@ -863,6 +865,8 @@ export interface SubagentChildRunPlacement {
   parentRunId?: string
   /** The conversation the run belongs to, when the caller has one. */
   sessionId?: string
+  /** The plugin that asked. It alone may read or cancel its background run. */
+  pluginId?: string
 }
 
 /**
@@ -871,6 +875,10 @@ export interface SubagentChildRunPlacement {
  * parent), settles it from the result and records the dispatch; the result and
  * the thrown errors are exactly `dispatchSubagent`'s, so its callers keep
  * their contract. A refused or failed dispatch settles the row as failed.
+ *
+ * With `background` the call resolves as soon as the run is recorded and
+ * registered with the Job Center, which then holds its result:
+ * {@link getSubagentRun} reads it, the Job Center or `agent.cancelAgent` stops it.
  */
 export async function dispatchSubagentAsChildRun(
   idOrDef: string | PluginSubagentDef,
@@ -880,6 +888,13 @@ export async function dispatchSubagentAsChildRun(
 ): Promise<PluginSubagentDispatchResult> {
   const runId = options._runId ?? newRunId()
   const subagentId = typeof idOrDef === "string" ? idOrDef : idOrDef.id
+  if (options.background) {
+    // What can be told now is told now, not by a run that fails later.
+    if (!prompt) throw new Error("dispatchSubagent requires a non-empty prompt")
+    if (typeof idOrDef === "string" && !(await registeredSubagent(idOrDef))) {
+      throw new Error(`dispatchSubagent: subagent "${idOrDef}" is not registered`)
+    }
+  }
   // The remote folder is the host's to name, from the conversation the run
   // belongs to, never the caller's: a plugin naming one would reach a machine
   // its conversation never worked on. A conversation whose row cannot be read
@@ -931,6 +946,16 @@ export async function dispatchSubagentAsChildRun(
           return dispatchResultOutcome(result)
         },
       },
+      ...(options.background
+        ? {
+            background: {
+              kind: "plugin-agent",
+              label: subagentId,
+              prompt,
+              ...(placement.pluginId ? { pluginId: placement.pluginId } : {}),
+            },
+          }
+        : {}),
     },
   })
   if (!launched.started) {
@@ -941,10 +966,57 @@ export async function dispatchSubagentAsChildRun(
       `dispatchSubagent: the run could not start (${launched.reason}${launched.detail ? `: ${launched.detail}` : ""})`
     )
   }
+  if (options.background) {
+    return bindPersonalEgressOptions(
+      { text: "", channel: "text", toolsAvailable: false, runId, backgrounded: true },
+      { executionRunId: launched.executionRunId }
+    )
+  }
   const settled = await launched.outcome
   if (thrown) throw thrown.error
   if (result) return bindPersonalEgressOptions(result, { executionRunId: launched.executionRunId })
   throw new Error(settled.error ?? "dispatchSubagent: the run ended without a result")
+}
+
+/**
+ * How a background dispatch of this plugin stands. `undefined` for a run it
+ * did not start, or one whose record was pruned. Reading changes nothing, so
+ * the result can be read again until then.
+ */
+export async function getSubagentRun(
+  pluginId: string,
+  runId: string
+): Promise<PluginSubagentRun | undefined> {
+  const [{ getBackgroundTaskRecord }, { getExecutionRun }, { childJobExecutionRunId }] =
+    await Promise.all([
+      import("@/lib/db/background-tasks"),
+      import("@/lib/db/execution-runs"),
+      import("@/lib/execution/launch-child-run"),
+    ])
+  const record = await getBackgroundTaskRecord(runId)
+  if (!record || record.kind !== "plugin-agent" || record.pluginId !== pluginId) return undefined
+  const executionRunId = childJobExecutionRunId(runId)
+  const status = (await getExecutionRun(executionRunId))?.status
+  // The run settles first, its record right after: until both did, it runs.
+  if (record.status === "running" || (status && !isTerminalRunStatus(status))) {
+    return { runId, status: status === "waiting" ? "waiting" : "running" }
+  }
+  const { inputTokens, outputTokens, totalTokens } = record.usage ?? {}
+  const run: PluginSubagentRun = {
+    runId,
+    status:
+      record.status === "done"
+        ? "completed"
+        : status === "cancelled" || record.status === "interrupted"
+          ? "cancelled"
+          : "failed",
+    ...(record.resultText !== undefined ? { text: record.resultText } : {}),
+    ...(record.error !== undefined ? { error: record.error } : {}),
+    ...(inputTokens !== undefined && outputTokens !== undefined && totalTokens !== undefined
+      ? { usage: { inputTokens, outputTokens, totalTokens } }
+      : {}),
+  }
+  return bindPersonalEgressOptions(run, { executionRunId })
 }
 
 /**

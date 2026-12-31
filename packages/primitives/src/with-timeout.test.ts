@@ -1,5 +1,6 @@
 import {
   DEFAULT_AGENT_TIMEOUT_MS,
+  raceWithAbortSignal,
   TimeoutError,
   withTimeout,
   withTimeoutOrFallback,
@@ -99,5 +100,19 @@ describe("withTimeoutOrFallback", () => {
 
   it("exports DEFAULT_AGENT_TIMEOUT_MS = 90s", () => {
     expect(DEFAULT_AGENT_TIMEOUT_MS).toBe(90_000)
+  })
+})
+
+describe("raceWithAbortSignal", () => {
+  it("rejects promptly when signal aborts without leaving unhandled rejections", async () => {
+    const controller = new AbortController()
+    const hung = new Promise<string>(() => {})
+    const p = raceWithAbortSignal(hung, controller.signal)
+    controller.abort(new DOMException("stop", "AbortError"))
+    await expect(p).rejects.toThrow("stop")
+  })
+
+  it("passes on an answer that came in time", async () => {
+    expect(await raceWithAbortSignal(Promise.resolve(1), new AbortController().signal)).toBe(1)
   })
 })

@@ -52,6 +52,7 @@ import type {
   PluginAgentRunResult,
   PluginDispatchSubagentOptions,
   PluginSubagentDispatchResult,
+  PluginSubagentRun,
   PluginRunTeamOptions,
   PluginRunTeamResult,
 } from "./plugin-agent-sdk"
@@ -3402,6 +3403,13 @@ export interface PluginAgentAPI {
     prompt: string,
     options?: PluginDispatchSubagentOptions
   ) => Promise<PluginSubagentDispatchResult>
+  /**
+   * Read a run this plugin dispatched with `background: true`: how it stands,
+   * and its result once it ended. `undefined` when the run is not this
+   * plugin's or its record is gone (finished runs are kept for a while, not
+   * for ever). Requires the `agent:dispatch` permission.
+   */
+  getSubagentRun: (runId: string) => Promise<PluginSubagentRun | undefined>
   /**
    * Run an Agent Team headlessly (Package C) by existing team id or ad-hoc team
    * config. Reuses the host team runtime (inflight guard + configured deps).

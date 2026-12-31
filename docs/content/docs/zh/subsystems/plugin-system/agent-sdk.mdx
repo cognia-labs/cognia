@@ -136,7 +136,7 @@ const team = await ctx.agent.runTeam("team-id", { ultracode: true, abortSignal: 
 const result = await ctx.team.getRunStatus(team.teamId, team.runId)
 ```
 
-- **`dispatchSubagent(idOrDef, prompt, opts)`** 解析已注册 subagent（或内联定义），将其作为一次性工具运行回合执行 —— subagent 的 `{prompt, model, tools, maxTurns}` 映射到执行器。（subagent 在宿主无直接调用入口，这是忠实的"运行该 subagent"路径。）
+- **`dispatchSubagent(idOrDef, prompt, opts)`** 解析已注册 subagent（或内联定义），将其作为一次性工具运行回合执行 —— subagent 的 `{prompt, model, tools, maxTurns}` 映射到执行器。（subagent 在宿主无直接调用入口，这是忠实的"运行该 subagent"路径。）传入 `background: true` 时，运行一经记录就返回 `{ runId, backgrounded: true }`，并显示在任务中心。**`getSubagentRun(runId)`** 让启动它的插件查询运行状态，结束后可读取文本、错误和用量；`cancelAgent(runId)` 用来停止它（需要 `agent:control`）。
 - **`runTeam(teamOrConfig, opts)`** 以既有 id 或临时 config 无头运行 Agent Team，走唯一的 Squad 启动入口（`startSquadRun`：就绪检查、每个团队同时只有一次运行）。临时 config 只在启动被接受后才保存，因此启动被拒绝时，已占用该 id 的团队保持不变。返回值带有 `runId`；持有 `team:read` 时，可用 `ctx.team.getRunStatus(teamId, runId)` 在之后读取这次运行，不受该团队后续运行影响。
 
 在插件工具里调用时，二者启动的都是调用该工具的那次运行的子运行：子运行沿用它的身份和限制，停止它时子运行一起停止。把工具自己的 `signal` 作为 `abortSignal` 传入，取消这次调用也会停止子运行，并且能区分该插件同时进行的两次调用。工具超时同样会中止这个 signal。
@@ -207,7 +207,7 @@ await ctx.agent.run("...", {
 | `toolsEnabled` 运行 · `invokeTool` | `agent:control` |
 | 钩子 · 守卫 · fallback/budget/trace | `agent:control`（搭乘既有运行） |
 | `runExternalAgent` | `agent:dispatch-external` |
-| `dispatchSubagent` · `runTeam` | `agent:dispatch`（子智能体运行在外部智能体上时另需 `agent:dispatch-external`） |
+| `dispatchSubagent` · `getSubagentRun` · `runTeam` | `agent:dispatch`（子智能体运行在外部智能体上时另需 `agent:dispatch-external`） |
 | `ctx.externalAgents` 读取 / 写入 | `agent:external:read` / `agent:external:manage` |
 | `sessions.create` / `sessions.resume` | `session:write` / `session:read` |
 | `context.readSharedMemory` | `agent:shared-memory:read` |

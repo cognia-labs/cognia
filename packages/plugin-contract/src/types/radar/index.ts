@@ -42,6 +42,10 @@ export type RadarCoverageReason =
   | "not-connected"
   /** It was asked and gave no usable answer. */
   | "failed"
+  /** Its sign-in is missing or has expired. */
+  | "sign-in"
+  /** A rule keeps this reader out: a tool that is denied, a login the run may not use. */
+  | "not-allowed"
   | "timeout"
   /** It holds more than one read returns. */
   | "truncated"
@@ -57,6 +61,8 @@ export interface RadarSourceCoverage {
   reason?: RadarCoverageReason
   /** Items that were read but did not fit the report. */
   omitted?: number
+  /** All it left out is unread mail, so nothing to do or attend is missing. */
+  onlyMail?: true
 }
 
 /** A "forgotten but valuable" item worth revisiting. */
@@ -73,6 +79,10 @@ export interface RadarTopic {
   weight: number
 }
 
+/** What a suggested action asks of the person, in one word that a reworded text keeps. */
+export type RadarActionIntent =
+  "reply" | "decide" | "fix" | "finish" | "prepare" | "read" | "explore"
+
 /** One day's capture-activity count (locally computed, not from the LLM). */
 export interface RadarHeatCell {
   /** ISO date (YYYY-MM-DD). */
@@ -88,6 +98,8 @@ export interface RadarHeatCell {
 export interface RadarLlmOutput {
   /** Validated input indexes supporting each action; absent on legacy reports. */
   actionEvidence?: number[][]
+  /** What each action asks for, `null` where the model named nothing known. */
+  actionIntents?: (RadarActionIntent | null)[]
   /** One-line opinionated summary. */
   verdict: string
   /** 2–3 high-level highlights. */
@@ -112,7 +124,16 @@ export interface RadarReport extends RadarLlmOutput {
   sources?: Array<Pick<RadarDataItem, "id" | "source" | "at" | "rev">>
   /** What each source gave this report. */
   coverage?: RadarSourceCoverage[]
+  /**
+   * What waited too but did not fit, as `sources` with their state would name
+   * it. The next report lists these first, and they are not new to it.
+   */
+  unlisted?: string[]
   suggestions?: RadarSuggestion[]
+  /** When the person learned of its suggestions: a notice reached them, or they asked for the report. */
+  toldAt?: number
+  /** Suggestions dismissed in reports that are gone, so that they stay dismissed. */
+  dismissals?: RadarDismissal[]
   id: string
   /** Analysis scope — currently always "self". */
   scope: string
@@ -125,9 +146,20 @@ export interface RadarReport extends RadarLlmOutput {
   heatmap: RadarHeatCell[]
 }
 
+export interface RadarDismissal {
+  /** {@link RadarSuggestion.key} of what was dismissed. */
+  key: string
+  at: number
+}
+
 export interface RadarSuggestion {
   id: string
   actionIndex: number
+  /**
+   * What it rests on, as that stood, and what it asks for. Kept with a decision,
+   * which holds for the same suggestion in any report.
+   */
+  key?: string
   status: "pending" | "accepted" | "dismissed"
   decidedAt?: number
   taskId?: string

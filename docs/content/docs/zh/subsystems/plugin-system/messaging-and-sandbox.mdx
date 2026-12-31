@@ -152,6 +152,8 @@ if (options.signal?.aborted) throw new IPCAbortError("aborted before dispatch")
 | 消息 | `MESSAGE_SENT` · `MESSAGE_RECEIVED` |
 | 应用 / UI | `THEME_CHANGED` · `SETTINGS_CHANGED` · `APP_READY` · `APP_CLOSING` |
 
+插件运行时就绪后发出 `APP_READY`：桌面端由 `plugin-runtime-initializer.tsx` 发出，无界面 Host 由 `lib/headless/runtimes/plugin-runtime.ts` 发出。之后才按名称订阅它的插件会立即收到该事件。
+
 `constants.ts`：`PLUGIN_MESSAGE_HISTORY_MAX = 500`（`:14`）统一 IPC 与 MessageBus 的上限。
 
 ## 4. hooks-system.ts

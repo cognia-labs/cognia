@@ -1,6 +1,6 @@
 ---
 title: Inter-Plugin Communication
-description: How plugins talk to each other and to the host — the permission-gated ctx.ipc RPC/messaging surface, the ctx.events global bus, per-method arg schemas, service discovery, and the circuit-breaker safety net.
+description: How plugins talk to each other and to the host — the ctx.events.ipc RPC/messaging surface, the ctx.events.bus global event bus, the permission each one needs, per-method arg schemas, service discovery, and the circuit-breaker safety net.
 ---
 
 # Inter-Plugin Communication
@@ -10,7 +10,8 @@ Two plugin-facing surfaces live on `ctx.events`:
 - **`ctx.events.ipc`** — directed messaging + RPC between named plugins
   (request/response, circuit-broken, permission-gated).
 - **`ctx.events.bus`** — the global pub/sub event bus (namespaced events,
-  wildcard / regex subscriptions, replay). Read-only side is ungated.
+  wildcard / regex subscriptions, history). Publishing and subscribing each
+  need a permission.
 
 Both use host singletons.
 The framework automatically removes a plugin's subscriptions and exposed methods when it is disabled, suspended, or unloaded.
@@ -18,23 +19,30 @@ Listeners therefore do not remain across a toggle.
 
 ## Permissions
 
-Outbound IPC is permission-gated. Declare what you need in `plugin.json`:
+Declare in `plugin.json` only what you use. The permissions of one surface do
+not cover the other:
 
-```jsonc
+| Permission | What it allows |
+| --- | --- |
+| `ipc:call` | `ctx.events.ipc.send` / `broadcast` / `call` / `callStream`, and `getExposedMethods` / `describeExposedMethods` |
+| `ipc:expose` | `ctx.events.ipc.expose` / `exposeStream` |
+| `events:subscribe` | `ctx.events.bus.on` / `once` / `getHistory` |
+| `events:publish` | `ctx.events.bus.emit` |
+
+For a plugin that only listens to the host's events, that is one line:
+
+```json
 {
-  "permissions": [
-    "ipc:call", // send / broadcast / call another plugin
-    "ipc:expose", // publish RPC methods other plugins can invoke
-  ],
+  "permissions": ["events:subscribe"]
 }
 ```
 
-Receiving (`ctx.events.ipc.on`), service discovery
-(`getExposedMethods` / `describeExposedMethods`), and the entire event bus
-(`ctx.events.bus.*`) are **not** gated — only the outbound IPC verbs are.
+These need no permission: receiving IPC messages (`ctx.events.ipc.on`), removing
+your own subscriptions (`ctx.events.bus.off` / `offAll`), and the plugin-local
+emitter (`ctx.events.on` / `once` / `emit` / `off`), which no other plugin hears.
 
-> Without `ipc:call` / `ipc:expose` in the manifest, the matching calls reject
-> with a clear "requires the … permission" error.
+> Without the permission in the manifest, the matching call throws or rejects
+> with a "requires the … permission" error.
 
 ## Exposing RPC methods
 
@@ -119,6 +127,26 @@ const off = ctx.events.bus.on("system:plugin:enabled", (event) => {
 })
 // off() to unsubscribe; the host also drops it on disable
 ```
+
+`broadcast` needs `ipc:call`; the subscription needs `events:subscribe`. Event
+types that start with `system:` come from the host only. A plugin that emits one
+gets a `BusNamespaceError`.
+
+### Waiting for the host
+
+Subscribe to `system:app:ready` for work that needs the whole plugin runtime,
+for example to register reminders. The host emits it on the desktop and on a
+headless Host. A plugin that subscribes after the start, because it was just
+enabled or updated, gets the event at once:
+
+```ts
+ctx.events.bus.once("system:app:ready", () => {
+  void registerReminders()
+})
+```
+
+If the runtime starts again without the plugin being reloaded, the event is sent
+again. Use `once`, or make the handler safe to repeat.
 
 ## Observability
 

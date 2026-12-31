@@ -105,6 +105,7 @@ export type {
   PluginAgentRunResult,
   PluginDispatchSubagentOptions,
   PluginSubagentDispatchResult,
+  PluginSubagentRun,
   PluginRunTeamOptions,
   PluginRunTeamResult,
 } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"

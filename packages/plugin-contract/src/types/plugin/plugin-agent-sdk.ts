@@ -183,9 +183,11 @@ export interface PluginDispatchSubagentOptions {
   /** Role overrides, read only with an external preset and a Cognia binding. */
   modelRoles?: import("@cognia/agent-contracts/model-binding").AgentModelRoleOverrides
   /**
-   * Detach the run: return `{ runId, backgrounded: true }` immediately and let
-   * the result be collected later via the background registry. Default false
-   * (the call awaits the run to completion).
+   * Detach the run: return `{ runId, backgrounded: true }` once the run is
+   * recorded, before it finishes. It appears in the Job Center; read its result
+   * with `getSubagentRun(runId)` and stop it with `cancelAgent(runId)` (needs
+   * `agent:control`) or `abortSignal`. Default false (the call awaits the run
+   * to completion).
    */
   background?: boolean
 
@@ -348,6 +350,17 @@ export interface PluginSubagentDispatchResult {
   delegationMode?: "native" | "orchestrated"
   /** Machine-readable divergence reasons when orchestrated (empty when native). */
   delegationReasons?: string[]
+}
+
+/** How a background dispatch stands ({@link PluginAgentAPI.getSubagentRun}). */
+export interface PluginSubagentRun {
+  runId: string
+  /** `waiting`: an external agent paused the run until a person answers it. */
+  status: "running" | "waiting" | "completed" | "failed" | "cancelled"
+  /** The answer, or what a run that did not finish had produced. */
+  text?: string
+  error?: string
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number }
 }
 
 /** Options for {@link PluginAgentAPI.runTeam}. */

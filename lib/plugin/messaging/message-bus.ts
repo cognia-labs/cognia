@@ -8,6 +8,7 @@
 import { withLogEgressSource } from "@cognia/logging/context"
 import { personalLogEgressSource } from "@/lib/execution/personal-egress"
 import { loggers } from "../core/logger"
+import { isBootCapabilityReady } from "@/lib/boot/capabilities"
 import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
 import { PLUGIN_MESSAGE_HISTORY_MAX, PLUGIN_MESSAGE_MAX_BYTES } from "./constants"
 import type {
@@ -107,6 +108,8 @@ export const SystemEvents = {
   TOOL_CALL_COMPLETED: "system:tool:completed",
   THEME_CHANGED: "system:theme:changed",
   SETTINGS_CHANGED: "system:settings:changed",
+  // The plugin runtime is up, on the desktop and on a headless Host. A plugin
+  // that subscribes later (`createEventAPI`) is told at once.
   APP_READY: "system:app:ready",
   APP_CLOSING: "system:app:closing",
 } as const
@@ -208,21 +211,10 @@ export class MessageBus {
       source?: EventSource
       filter?: EventFilter
       priority?: number
+      missed?: BusEvent
     } = {}
   ): () => void {
-    const subscription: EventSubscription = {
-      id: this.generateId(),
-      eventType,
-      handler: handler as EventHandler,
-      source: options.source || { type: "system", id: "anonymous" },
-      filter: options.filter,
-      priority: options.priority || 0,
-      once: false,
-    }
-
-    this.addSubscription(subscription)
-
-    return () => this.removeSubscription(subscription.id)
+    return this.subscribe(eventType, handler as EventHandler, options, false)
   }
 
   once<T = unknown>(
@@ -232,19 +224,37 @@ export class MessageBus {
       source?: EventSource
       filter?: EventFilter
       priority?: number
+      missed?: BusEvent
     } = {}
+  ): () => void {
+    return this.subscribe(eventType, handler as EventHandler, options, true)
+  }
+
+  /** `missed` is an event from before the subscription that it alone is still given. */
+  private subscribe(
+    eventType: string | RegExp,
+    handler: EventHandler,
+    options: { source?: EventSource; filter?: EventFilter; priority?: number; missed?: BusEvent },
+    once: boolean
   ): () => void {
     const subscription: EventSubscription = {
       id: this.generateId(),
       eventType,
-      handler: handler as EventHandler,
+      handler,
       source: options.source || { type: "system", id: "anonymous" },
       filter: options.filter,
       priority: options.priority || 0,
-      once: true,
+      once,
     }
 
     this.addSubscription(subscription)
+    const { missed } = options
+    if (missed && this.matchesFilter(missed, subscription.filter)) {
+      // Not before the subscriber has its unsubscribe function.
+      queueMicrotask(() => {
+        if (this.subscriptions.has(subscription.id)) this.deliverTo(subscription, missed)
+      })
+    }
 
     return () => this.removeSubscription(subscription.id)
   }
@@ -366,8 +376,6 @@ export class MessageBus {
   }
 
   private deliverEventNow(event: BusEvent): void {
-    const toRemove: string[] = []
-
     // Collect matching subscriptions
     const matchingSubscriptions: EventSubscription[] = []
 
@@ -398,27 +406,34 @@ export class MessageBus {
     // Sort by priority and deliver
     matchingSubscriptions.sort((a, b) => b.priority - a.priority)
 
-    for (const subscription of matchingSubscriptions) {
-      try {
-        if (subscription.source.type === "plugin")
-          withPluginExecutionContext(
-            subscription.source.id,
-            this.executions.get(event) ?? HOST_BACKGROUND,
-            () => subscription.handler(event)
-          )
-        else subscription.handler(event)
-
-        if (subscription.once) {
-          toRemove.push(subscription.id)
-        }
-      } catch (error) {
-        loggers.manager.error(`[MessageBus] Handler error for ${event.type}:`, error)
-      }
-    }
-
-    // Remove one-time subscriptions
-    for (const id of toRemove) {
+    const heardOnce = matchingSubscriptions.filter(
+      (subscription) => this.callHandler(subscription, event) && subscription.once
+    )
+    for (const { id } of heardOnce) {
       this.removeSubscription(id)
+    }
+  }
+
+  private deliverTo(subscription: EventSubscription, event: BusEvent): void {
+    if (this.callHandler(subscription, event) && subscription.once) {
+      this.removeSubscription(subscription.id)
+    }
+  }
+
+  /** `false` when the handler threw. */
+  private callHandler(subscription: EventSubscription, event: BusEvent): boolean {
+    try {
+      if (subscription.source.type === "plugin")
+        withPluginExecutionContext(
+          subscription.source.id,
+          this.executions.get(event) ?? HOST_BACKGROUND,
+          () => subscription.handler(event)
+        )
+      else subscription.handler(event)
+      return true
+    } catch (error) {
+      loggers.manager.error(`[MessageBus] Handler error for ${event.type}:`, error)
+      return false
     }
   }
 
@@ -683,6 +698,21 @@ export function createEventAPI(pluginId: string): PluginEventAPI {
     }
   }
 
+  // The host says once that it is ready. A plugin that is enabled, updated or
+  // restarted after that would wait for it for ever.
+  const missedBy = (eventType: string | RegExp): { missed?: BusEvent } =>
+    eventType === SystemEvents.APP_READY && isBootCapabilityReady("plugin-runtime")
+      ? {
+          missed: {
+            id: `ready-${pluginId}`,
+            type: SystemEvents.APP_READY,
+            source: { type: "system", id: "cognia" },
+            payload: {},
+            timestamp: Date.now(),
+          },
+        }
+      : {}
+
   return {
     emit: <T>(eventType: string, payload: T, metadata?: Record<string, unknown>) => {
       requirePerm("events:publish", "emit")
@@ -691,12 +721,12 @@ export function createEventAPI(pluginId: string): PluginEventAPI {
 
     on: <T>(eventType: string | RegExp, handler: EventHandler<T>, filter?: EventFilter) => {
       requirePerm("events:subscribe", "on")
-      return bus.on(eventType, handler, { source, filter })
+      return bus.on(eventType, handler, { source, filter, ...missedBy(eventType) })
     },
 
     once: <T>(eventType: string | RegExp, handler: EventHandler<T>, filter?: EventFilter) => {
       requirePerm("events:subscribe", "once")
-      return bus.once(eventType, handler, { source, filter })
+      return bus.once(eventType, handler, { source, filter, ...missedBy(eventType) })
     },
 
     // Owner-scoped (W3.7): a plugin can only remove ITS OWN subscriptions —

@@ -26,11 +26,16 @@ import type {
   ExternalAgentExecutionOptions,
   AcpCapabilities,
   AcpContentBlock,
+  ExternalAgentTaskReading,
 } from "@cognia/agent-contracts/external-agent"
 import type { SessionCreateOptions } from "@cognia/agent-contracts/adapter"
 import type { AgentFetch, AgentOutboundGate } from "@cognia/agent-contracts/host"
 import { BaseProtocolAdapter } from "@cognia/agent-runtime-kit/base-adapter"
-import { TURN_DELIVERY_UNCERTAIN_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
+import { contentBlocksText } from "@cognia/agent-runtime-kit/content-blocks"
+import {
+  TURN_DELIVERY_UNCERTAIN_ERROR_CODE,
+  TURN_STOP_UNCONFIRMED_ERROR_CODE,
+} from "@cognia/agent-runtime-kit/turn-accumulator"
 import { promptInputPassesGate } from "@cognia/agent-runtime-kit/prompt-gate"
 import { readServerSentEvents } from "@cognia/agent-runtime-kit/sse"
 import { A2A_EXECUTION_SEMANTICS, A2A_PROTOCOL } from "./manifest"
@@ -391,6 +396,45 @@ function retireTaskId(
     if (oldest !== undefined) retired.delete(oldest)
   }
   retired.set(taskId, outcome)
+}
+
+/** What the events that ended a task say about it. */
+function summarizeEndedTask(
+  taskId: string,
+  events: readonly ExternalAgentEvent[]
+): A2aRecoveredTaskSummary {
+  const artifacts = events.flatMap((ev) =>
+    ev.type === "artifact_update" ? [{ artifactId: ev.artifactId, blocks: ev.blocks }] : []
+  )
+  const text = events
+    .map((ev) => (ev.type === "message_delta" && ev.delta.type === "text" ? ev.delta.text : ""))
+    .join("")
+  const error = events.find((ev) => ev.type === "error")
+  const end = events.find((ev) => ev.type === "done")
+  return {
+    taskId,
+    state: end?.success
+      ? "completed"
+      : end?.stopReason === "cancelled"
+        ? "canceled"
+        : error?.code === "rejected"
+          ? "rejected"
+          : "failed",
+    artifacts,
+    ...(text ? { text } : {}),
+    ...(error ? { error: error.error } : {}),
+  }
+}
+
+function readingOf(ended: A2aRecoveredTaskSummary): ExternalAgentTaskReading {
+  const text =
+    (ended.text ?? "") + contentBlocksText(ended.artifacts.flatMap((artifact) => artifact.blocks))
+  return {
+    taskId: ended.taskId,
+    state: ended.state === "completed" || ended.state === "canceled" ? ended.state : "failed",
+    ...(text ? { text } : {}),
+    ...(ended.error ? { error: ended.error } : {}),
+  }
 }
 
 /** Per-session A2A context (the contextId threads a multi-turn conversation). */
@@ -1022,30 +1066,9 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       )
       if (polled && TERMINAL_TASK_STATES.has(state)) {
         const { events: recoveryEvents } = mapA2aResult(polled, ctx)
-        const artifacts = recoveryEvents
-          .filter(
-            (ev): ev is Extract<ExternalAgentEvent, { type: "artifact_update" }> =>
-              ev.type === "artifact_update"
-          )
-          .map((ev) => ({ artifactId: ev.artifactId, blocks: ev.blocks }))
-        const text = recoveryEvents
-          .filter(
-            (ev): ev is Extract<ExternalAgentEvent, { type: "message_delta" }> =>
-              ev.type === "message_delta" && ev.delta.type === "text"
-          )
-          .map((ev) => (ev.delta.type === "text" ? ev.delta.text : ""))
-          .join("")
-        const errorEvent = recoveryEvents.find(
-          (ev): ev is Extract<ExternalAgentEvent, { type: "error" }> => ev.type === "error"
-        )
-        ctx.recoveredTask = {
-          taskId,
-          state,
-          artifacts,
-          ...(text ? { text } : {}),
-          ...(errorEvent ? { error: errorEvent.error } : {}),
-        }
-        if (text || artifacts.length > 0 || errorEvent) {
+        const ended = summarizeEndedTask(taskId, recoveryEvents)
+        ctx.recoveredTask = ended
+        if (ended.text || ended.artifacts.length > 0 || ended.error) {
           ctx.recoveredTurn = [{ type: "session_start", timestamp: new Date() }, ...recoveryEvents]
         }
       } else if (state === "input-required" || state === "auth-required") {
@@ -1061,7 +1084,7 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
         }
       }
     } catch (error) {
-      if (error instanceof A2aRpcError && error.code === -32001) retireTaskId(ctx, taskId)
+      if (error instanceof A2aRpcError && error.code === TASK_NOT_FOUND) retireTaskId(ctx, taskId)
     }
     this.remember(ctx)
     await ctx.persist?.writing
@@ -1220,11 +1243,15 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
           type: "error",
           timestamp: new Date(),
           error: `A2A task ${taskId} may still be running: ${reason}`,
+          code: TURN_STOP_UNCONFIRMED_ERROR_CODE,
           recoverable: false,
         }
       }
     }
-    yield { type: "done", timestamp: new Date(), success: false, stopReason: "cancelled" }
+    // The task may have ended by itself before the agent read the request.
+    const outcome = sent ? this.outcomeOf(ctx, turn) : undefined
+    if (outcome) yield* outcome
+    else yield { type: "done", timestamp: new Date(), success: false, stopReason: "cancelled" }
   }
 
   /**
@@ -1523,6 +1550,51 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
     const ctx = this.sessionCtx.get(sessionId)
     if (ctx?.taskId) await this.cancelTask(ctx, ctx.taskId)
     else if (ctx?.turn) ctx.turn.cancelRequested = true
+  }
+
+  /**
+   * How a task of this session stands. One whose end was already heard answers
+   * from that; any other is asked about, and an end found this way leaves the
+   * session as if its turn had reported it. Throws when the agent cannot be
+   * reached, which says nothing about the task.
+   */
+  async readSessionTask(sessionId: string, taskId: string): Promise<ExternalAgentTaskReading> {
+    const ctx = this.sessionCtx.get(sessionId)
+    const heard = ctx && retiredTasksByCtx.get(ctx)?.get(taskId)
+    if (heard?.length) return readingOf(summarizeEndedTask(taskId, heard))
+    const limit = silenceLimit()
+    let polled: A2aWireResult | undefined
+    try {
+      limit.allow(A2A_TASK_FOLLOW_REQUEST_MS)
+      polled = await this.getTask(taskId, limit.signal)
+    } catch (error) {
+      if (!(error instanceof A2aRpcError) || error.code !== TASK_NOT_FOUND) throw error
+      if (ctx) {
+        retireTaskId(ctx, taskId)
+        this.remember(ctx)
+        await ctx.persist?.writing
+      }
+      return { taskId, state: "not_found" }
+    } finally {
+      limit.stop()
+    }
+    const state = taskStateOf(polled) ?? "unknown"
+    if (!polled || !TERMINAL_TASK_STATES.has(state)) {
+      return {
+        taskId,
+        state: PAUSED_TASK_STATES.has(state)
+          ? "paused"
+          : state === "unknown"
+            ? "unknown"
+            : "working",
+      }
+    }
+    const { events } = mapA2aResult(polled, ctx?.taskId === taskId ? ctx : {})
+    if (ctx) {
+      this.remember(ctx)
+      await ctx.persist?.writing
+    }
+    return readingOf(summarizeEndedTask(taskId, events))
   }
 
   private cancelTask(ctx: A2aSessionCtx, taskId: string): Promise<void> {

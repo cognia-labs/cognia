@@ -158,6 +158,7 @@ registerHeadlessRuntime({
 
       stops.push(unsubscribe)
       setHeadlessPluginRuntimeReady(true)
+      emitSystemBusEvent(SystemEvents.APP_READY, {})
       return () => shutdown(true)
     } catch (error) {
       await shutdown(false).catch(warnOnCleanup)

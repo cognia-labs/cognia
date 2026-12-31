@@ -39,6 +39,7 @@ export const SystemEvents = {
   TOOL_CALL_COMPLETED: "system:tool:completed",
   THEME_CHANGED: "system:theme:changed",
   SETTINGS_CHANGED: "system:settings:changed",
+  /** The plugin runtime is up. A plugin that subscribes later is told at once. */
   APP_READY: "system:app:ready",
   APP_CLOSING: "system:app:closing",
 } as const

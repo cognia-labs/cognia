@@ -216,6 +216,9 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.agent.dispatchSubagent": {
     kind: "none",
   },
+  "ctx.agent.getSubagentRun": {
+    kind: "none",
+  },
   "ctx.agent.guardrails.list": {
     kind: "none",
   },

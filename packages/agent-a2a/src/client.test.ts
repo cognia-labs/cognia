@@ -1755,6 +1755,95 @@ describe("A2aClientAdapter — following a task to its end", () => {
     })
   })
 
+  it("reports the result of a task that ended before the owner's stop reached the agent", async () => {
+    const stream = live(status("working"))
+    const { fetchImpl } = agent(true, {
+      "message/stream": [stream.response],
+      "tasks/cancel": [json({ error: { code: -32002, message: "already done" } })],
+      "tasks/get": [json(task("completed", "SAVED"))],
+    })
+    const owner = new AbortController()
+    const { events, done } = await run(fetchImpl, owner.signal)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    owner.abort()
+    await done
+    expect(events).toContainEqual(
+      expect.objectContaining({ delta: expect.objectContaining({ text: "SAVED" }) })
+    )
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  describe("reading a task", () => {
+    async function paused(script: Record<string, Reply[]>) {
+      const { fetchImpl, calls } = agent(false, {
+        "message/send": [json(task("input-required", "which one?"))],
+        ...script,
+      })
+      const { a, session, done } = await run(fetchImpl)
+      await done
+      return { a, session, calls }
+    }
+
+    it.each([
+      ["working", "working"],
+      ["input-required", "paused"],
+      ["unknown", "unknown"],
+    ])("tells a task that is %s as %s and keeps it", async (state, reading) => {
+      const { a, session } = await paused({ "tasks/get": [json(task(state)), json(task(state))] })
+      const expected = { taskId: "task-1", state: reading }
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual(expected)
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual(expected)
+    })
+
+    it("tells how an ended task ended, and asks the agent only once", async () => {
+      const { a, session, calls } = await paused({
+        "tasks/get": [
+          json(
+            task("completed", "Saved ", [
+              { artifactId: "r", parts: [{ kind: "text", text: "REPORT" }] },
+            ])
+          ),
+        ],
+      })
+      const ended = { taskId: "task-1", state: "completed", text: "Saved REPORT" }
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual(ended)
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual(ended)
+      expect(calls.filter((call) => call === "tasks/get")).toHaveLength(1)
+    })
+
+    it("tells a stop the agent took from one it carried out", async () => {
+      const { a, session } = await paused({
+        "tasks/cancel": [json(task("working")), json(task("canceled"))],
+        "tasks/get": [json(task("working"))],
+      })
+      await a.cancel(session.id)
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toMatchObject({
+        state: "working",
+      })
+      await a.cancel(session.id)
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual({
+        taskId: "task-1",
+        state: "canceled",
+      })
+    })
+
+    it("tells a forgotten task from an agent that cannot be reached", async () => {
+      const { a, session } = await paused({
+        "tasks/get": [
+          () => {
+            throw new TypeError("connection reset")
+          },
+          json({ error: { code: -32001, message: "no such task" } }),
+        ],
+      })
+      await expect(a.readSessionTask(session.id, "task-1")).rejects.toThrow("connection reset")
+      await expect(a.readSessionTask(session.id, "task-1")).resolves.toEqual({
+        taskId: "task-1",
+        state: "not_found",
+      })
+    })
+  })
+
   it("ends the turn when its session is closed", async () => {
     const stream = live(status("working"))
     const { fetchImpl } = agent(true, { "message/stream": [stream.response] })

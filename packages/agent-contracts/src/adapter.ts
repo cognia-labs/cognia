@@ -59,6 +59,7 @@ import type {
   ExternalAgentResult,
   ExternalAgentSession,
   ExternalAgentSessionExtensionSupport,
+  ExternalAgentTaskReading,
 } from "./external-agent"
 import type { AgentExecutionSemantics } from "./semantics"
 import type {
@@ -386,6 +387,15 @@ export interface SessionResumeProbeCapability {
   canResumeSession(sessionId: string): Promise<boolean>
 }
 
+/**
+ * Read one task of a session from the agent. Only a protocol whose tasks run on
+ * after the request that started them has this; everywhere else the turn itself
+ * tells how it ended.
+ */
+export interface SessionTaskReadCapability {
+  readSessionTask(sessionId: string, taskId: string): Promise<ExternalAgentTaskReading>
+}
+
 /** Remove a session from the agent's listings, as opposed to only ending it. */
 export interface SessionDeletionCapability {
   deleteSession(sessionId: string): Promise<void | boolean>
@@ -495,6 +505,7 @@ export type ExternalAgentAdapterOptionalCapabilities = Partial<
     SessionForkCapability &
     SessionResumeCapability &
     SessionResumeProbeCapability &
+    SessionTaskReadCapability &
     SessionDeletionCapability &
     AuthenticationCapability &
     TerminalAuthenticationCapability &

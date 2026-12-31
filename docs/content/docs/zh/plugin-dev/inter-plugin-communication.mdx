@@ -1,6 +1,6 @@
 ---
 title: 插件间通信
-description: 插件之间及插件与宿主的通信方式，包括受权限管控的 ctx.ipc RPC/消息接口、ctx.events 全局事件总线、各方法的参数 schema、服务发现和熔断保护。
+description: 插件之间及插件与宿主的通信方式，包括 ctx.events.ipc RPC/消息接口、ctx.events.bus 全局事件总线、两者各自需要的权限、各方法的参数 schema、服务发现和熔断保护。
 ---
 
 # 插件间通信
@@ -8,26 +8,32 @@ description: 插件之间及插件与宿主的通信方式，包括受权限管�
 `ctx.events` 提供两个面向插件的通信接口：
 
 - **`ctx.events.ipc`**——具名插件之间的定向消息与 RPC（请求/响应、带熔断、受权限管控）。
-- **`ctx.events.bus`**——全局发布/订阅事件总线（命名空间事件、通配符 / 正则订阅、回放）。只读侧不受管控。
+- **`ctx.events.bus`**——全局发布/订阅事件总线（命名空间事件、通配符 / 正则订阅、历史）。发布和订阅各需要一项权限。
 
 两者都由宿主单例承载；当插件被禁用、挂起或卸载时，框架会**自动清理**该插件的订阅与已暴露方法——切换状态时不会泄漏监听器。
 
 ## 权限
 
-出站 IPC 受权限管控。在 `plugin.json` 中声明所需权限：
+在 `plugin.json` 中只声明用到的权限。两个接口的权限互不覆盖：
 
-```jsonc
+| 权限 | 允许的操作 |
+| --- | --- |
+| `ipc:call` | `ctx.events.ipc.send` / `broadcast` / `call` / `callStream`，以及 `getExposedMethods` / `describeExposedMethods` |
+| `ipc:expose` | `ctx.events.ipc.expose` / `exposeStream` |
+| `events:subscribe` | `ctx.events.bus.on` / `once` / `getHistory` |
+| `events:publish` | `ctx.events.bus.emit` |
+
+只监听宿主事件的插件只需要一项：
+
+```json
 {
-  "permissions": [
-    "ipc:call", // send / broadcast / call 其他插件
-    "ipc:expose", // 发布其他插件可调用的 RPC 方法
-  ],
+  "permissions": ["events:subscribe"]
 }
 ```
 
-接收（`ctx.events.ipc.on`）、服务发现（`getExposedMethods` / `describeExposedMethods`）以及整个事件总线（`ctx.events.bus.*`）**不**受管控——只有出站 IPC 动作需要权限。
+以下操作不需要权限：接收 IPC 消息（`ctx.events.ipc.on`）、移除自己的订阅（`ctx.events.bus.off` / `offAll`），以及插件内部的事件发射器（`ctx.events.on` / `once` / `emit` / `off`），其他插件收不到它的事件。
 
-> 若 manifest 未声明 `ipc:call` / `ipc:expose`，对应调用会以清晰的“requires the … permission”错误被拒绝。
+> 若 manifest 未声明对应权限，调用会抛出或返回“requires the … permission”错误。
 
 ## 暴露 RPC 方法
 
@@ -102,6 +108,20 @@ const off = ctx.events.bus.on("system:plugin:enabled", (event) => {
 })
 // off() 取消订阅；宿主也会在禁用时自动移除
 ```
+
+`broadcast` 需要 `ipc:call`，这里的订阅需要 `events:subscribe`。以 `system:` 开头的事件类型只由宿主发出，插件发送这类事件会得到 `BusNamespaceError`。
+
+### 等待宿主就绪
+
+需要整个插件运行时可用的工作（例如注册提醒）应订阅 `system:app:ready`。桌面端和无界面 Host 都会发出这个事件。插件如果在启动之后才订阅，例如刚被启用或更新，会立即收到它：
+
+```ts
+ctx.events.bus.once("system:app:ready", () => {
+  void registerReminders()
+})
+```
+
+如果运行时重新启动而插件没有重新加载，这个事件会再发一次。请使用 `once`，或让处理函数可以重复执行。
 
 ## 可观测性
 

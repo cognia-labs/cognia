@@ -13,7 +13,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | --- | ---: | --- | --- | --- |
 | `ctx.sync` | 5 | `sync:run` | frontend, hybrid | sensitive |
 | `ctx.a2ui` | 8 | `extension:ui` | frontend, hybrid, python | internal |
-| `ctx.agent` | 28 | `agent:control`, `twin:read`, `agent:shared-memory:read`, `agent:dispatch`, `agent:dispatch-external`, `session:write`, `session:read` | frontend, hybrid, python | sensitive |
+| `ctx.agent` | 29 | `agent:control`, `twin:read`, `agent:shared-memory:read`, `agent:dispatch`, `agent:dispatch-external`, `session:write`, `session:read` | frontend, hybrid, python | sensitive |
 | `ctx.agentConfig` | 7 | `agent-config:read`, `agent-config:write` | frontend, hybrid | sensitive |
 | `ctx.ai` | 7 | `ai:chat`, `ai:embed` | frontend, hybrid, python | sensitive |
 | `ctx.artifact` | 13 | `artifact:write`, `artifact:read` | frontend, hybrid | internal |
@@ -159,6 +159,7 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `agent.context.registerProvider` | None | low | No | frontend, hybrid |
 | `agent.context.unregisterProvider` | None | low | No | frontend, hybrid, python |
 | `agent.dispatchSubagent` | `agent:dispatch` | medium | No | frontend, hybrid, python |
+| `agent.getSubagentRun` | `agent:dispatch` | low | Yes | frontend, hybrid, python |
 | `agent.guardrails.list` | None | low | Yes | frontend, hybrid, python |
 | `agent.guardrails.register` | None | low | No | frontend, hybrid |
 | `agent.guardrails.unregister` | None | low | No | frontend, hybrid, python |

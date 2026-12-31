@@ -1927,6 +1927,18 @@
           }
         },
         {
+          "id": "agent.getSubagentRun",
+          "name": "getSubagentRun",
+          "requiredPermissions": ["agent:dispatch"],
+          "consentTier": "policy",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
           "id": "agent.guardrails.list",
           "name": "guardrails.list",
           "requiredPermissions": [],

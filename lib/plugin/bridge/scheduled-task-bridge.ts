@@ -50,6 +50,7 @@ import {
   type TaskPrecondition,
 } from "@/lib/scheduler/lifecycle-plan"
 import { SchedulerError } from "@/lib/scheduler/errors"
+import type { CreateTaskOptions } from "@/lib/scheduler/task-scheduler"
 import { scheduleUndoById } from "@/lib/plugin/core/lifecycle-state"
 import type {
   PluginScheduleRegistration,
@@ -89,7 +90,10 @@ export interface ScheduledTaskSchedulerPort {
     registrationId: string,
     tasks: ScheduledTask[] | ScheduleRegistrationUpdate
   ): Promise<void>
-  createTask(input: CreateScheduledTaskInput): Promise<ScheduledTask>
+  createTask(
+    input: CreateScheduledTaskInput,
+    options?: Pick<CreateTaskOptions, "quota">
+  ): Promise<ScheduledTask>
   updateTask(
     taskId: string,
     input: UpdateScheduledTaskInput,
@@ -130,11 +134,12 @@ export interface ScheduledTaskBridgeOptions {
 export async function createTrackedPluginTask(
   scheduler: Pick<ScheduledTaskSchedulerPort, "createTask">,
   input: CreateScheduledTaskInput,
-  onCreated?: (taskId: string) => void
+  onCreated?: (taskId: string) => void,
+  options?: Pick<CreateTaskOptions, "quota">
 ): Promise<ScheduledTask> {
   let task: ScheduledTask
   try {
-    task = await scheduler.createTask(input)
+    task = await (options ? scheduler.createTask(input, options) : scheduler.createTask(input))
   } catch (error) {
     if (
       error instanceof SchedulerError &&

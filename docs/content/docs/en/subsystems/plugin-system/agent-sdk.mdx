@@ -136,7 +136,7 @@ const team = await ctx.agent.runTeam("team-id", { ultracode: true, abortSignal: 
 const result = await ctx.team.getRunStatus(team.teamId, team.runId)
 ```
 
-- **`dispatchSubagent(idOrDef, prompt, opts)`** resolves a registered subagent (or an inline def) and runs it as a one-shot tool-enabled turn — subagent `{prompt, model, tools, maxTurns}` map onto the executor. (Subagents have no host direct-invoke entry; this is the faithful "run THIS subagent" path.)
+- **`dispatchSubagent(idOrDef, prompt, opts)`** resolves a registered subagent (or an inline def) and runs it as a one-shot tool-enabled turn — subagent `{prompt, model, tools, maxTurns}` map onto the executor. (Subagents have no host direct-invoke entry; this is the faithful "run THIS subagent" path.) With `background: true` the call resolves as soon as the run is recorded, with `{ runId, backgrounded: true }`. The run shows in the Job Center. **`getSubagentRun(runId)`** tells the plugin that started it how it stands and, once it ended, its text, error and usage; `cancelAgent(runId)` stops it (needs `agent:control`).
 - **`runTeam(teamOrConfig, opts)`** runs an Agent Team headlessly by existing id or ad-hoc config, through the one Squad launch seam (`startSquadRun`: readiness, one live run per team). An ad-hoc config is saved only once the start is accepted, so a refused start changes nothing about a team that already has its id. The result carries the `runId`; with `team:read`, `ctx.team.getRunStatus(teamId, runId)` reads that run later, whatever the team has run since.
 
 Called from a plugin tool, both start a child of the run that called the tool: the child acts with that run's identity and limits, and stopping the run stops it. Pass the tool's own `signal` as `abortSignal` so that cancelling the call stops the child too, and so that two calls of the plugin running at once are told apart. The tool's timeout aborts that signal as well.
@@ -207,7 +207,7 @@ await ctx.agent.run("...", {
 | `toolsEnabled` runs · `invokeTool` | `agent:control` |
 | hooks · guardrails · fallback/budget/trace | `agent:control` (ride existing runs) |
 | `runExternalAgent` | `agent:dispatch-external` |
-| `dispatchSubagent` · `runTeam` | `agent:dispatch` (+ `agent:dispatch-external` when the subagent runs on an external agent) |
+| `dispatchSubagent` · `getSubagentRun` · `runTeam` | `agent:dispatch` (+ `agent:dispatch-external` when the subagent runs on an external agent) |
 | `ctx.externalAgents` reads / writes | `agent:external:read` / `agent:external:manage` |
 | `sessions.create` / `sessions.resume` | `session:write` / `session:read` |
 | `context.readSharedMemory` | `agent:shared-memory:read` |

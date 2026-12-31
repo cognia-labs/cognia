@@ -19,6 +19,7 @@ import {
   pluginExecutionContext,
   withPluginExecutionContext,
 } from "../core/invocation-identity"
+import { invalidateBootCapability, markBootCapabilityReady } from "@/lib/boot/capabilities"
 import catalog from "@/packages/plugin-contract/contract/catalog.json"
 import {
   initializePluginPermissions,
@@ -422,6 +423,55 @@ describe("createEventAPI", () => {
   it("still rejects a plugin emitting under the reserved namespace even when permitted", () => {
     const api = createEventAPI("my-plugin")
     expect(() => api.emit(SystemEvents.SESSION_CREATED, {})).toThrow(BusNamespaceError)
+  })
+})
+
+// X02: a plugin enabled after the start waited for a signal that had been given.
+describe("the ready signal, for a plugin that subscribes late", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  beforeEach(() => {
+    resetMessageBus()
+    for (const id of ["early", "late"]) initializePluginPermissions(id, ["events:subscribe"])
+  })
+  afterEach(() => {
+    for (const id of ["early", "late"]) revokePluginPermissions(id)
+    invalidateBootCapability("plugin-runtime")
+  })
+
+  it("comes with the start for one that waits already, and once", async () => {
+    const heard = jest.fn()
+    createEventAPI("early").on(SystemEvents.APP_READY, heard)
+    await settle()
+    expect(heard).not.toHaveBeenCalled()
+    markBootCapabilityReady("plugin-runtime")
+    emitSystemBusEvent(SystemEvents.APP_READY, {})
+    await settle()
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it("is given to one that comes later, and to nobody else", async () => {
+    markBootCapabilityReady("plugin-runtime")
+    const early = jest.fn()
+    getMessageBus().on(SystemEvents.APP_READY, early)
+    const [on, once, other, left] = [jest.fn(), jest.fn(), jest.fn(), jest.fn()]
+    const api = createEventAPI("late")
+    api.on(SystemEvents.APP_READY, on)
+    api.once(SystemEvents.APP_READY, once)
+    api.on(SystemEvents.THEME_CHANGED, other)
+    api.on(SystemEvents.APP_READY, left)()
+    expect(on).not.toHaveBeenCalled()
+    await settle()
+    expect(on).toHaveBeenCalledTimes(1)
+    expect(on.mock.calls[0][0]).toMatchObject({
+      type: SystemEvents.APP_READY,
+      source: { type: "system", id: "cognia" },
+    })
+    expect(once).toHaveBeenCalledTimes(1)
+    for (const silent of [early, other, left]) expect(silent).not.toHaveBeenCalled()
+    // The one-time subscription is spent; the other hears the next start.
+    emitSystemBusEvent(SystemEvents.APP_READY, {})
+    expect(once).toHaveBeenCalledTimes(1)
+    expect(on).toHaveBeenCalledTimes(2)
   })
 })
 

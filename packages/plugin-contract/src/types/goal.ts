@@ -305,6 +305,12 @@ export interface Goal {
    * persists it without a schema-version bump (same as `subgoals`).
    */
   awaitingAcceptance?: boolean
+  /**
+   * The goal is `active` again and no turn follows by itself: it goes on from
+   * the next message a person sends. Set when they resume it or ask for
+   * changes, cleared when a turn starts. Non-indexed.
+   */
+  awaitingInstruction?: boolean
   /** The schedules behind the goal, when one made it. Its end starts none of them. */
   cause?: import("./scheduler/index").TaskCause
   /** The scheduled run that made the goal, which waits for its acceptance. */
@@ -487,12 +493,16 @@ export type ExitReason =
   | "timed_out"
   | "judge_failed_too_many"
   | "needs_approval"
+  // The background run that drove the goal ended without an answer to it.
+  | "run_failed"
+  // Somebody cancelled that run, or it never came to a first turn.
+  | "run_cancelled"
   | "judge_done"
 
 /**
  * Maps an exit reason to the terminal/paused status the goal should land in.
- * Two non-terminal exits use `paused` so the user can manually resume:
- * `judge_failed_too_many` and `needs_approval`.
+ * The exits a person can go on from use `paused`: `judge_failed_too_many`,
+ * `needs_approval` and `run_failed`.
  */
 export function statusForExit(exit: ExitReason): GoalStatus {
   switch (exit) {
@@ -514,6 +524,10 @@ export function statusForExit(exit: ExitReason): GoalStatus {
       return "paused"
     case "needs_approval":
       return "paused"
+    case "run_failed":
+      return "paused"
+    case "run_cancelled":
+      return "stopped"
     case "judge_done":
       return "completed"
   }

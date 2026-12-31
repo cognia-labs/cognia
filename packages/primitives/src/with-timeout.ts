@@ -60,6 +60,26 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: st
 }
 
 /**
+ * Race `promise` against an `AbortSignal`, suppressing unhandled rejections
+ * if the signal fires before a hung promise settles and always detaching the
+ * abort listener in `finally`.
+ */
+export async function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  promise.catch(() => {})
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"))
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([promise, aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort)
+  }
+}
+
+/**
  * Convenience wrapper: run a labeled async function under a timeout,
  * and if it throws (timeout or otherwise), return the caller-supplied
  * fallback value plus the error message — without re-throwing.

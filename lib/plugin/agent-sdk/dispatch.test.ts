@@ -18,11 +18,13 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
 const mockLaunchChildRun = jest.fn()
 jest.mock("@/lib/execution/launch-child-run", () => ({
   launchChildRun: (...args: unknown[]) => mockLaunchChildRun(...args),
+  childJobExecutionRunId: (childId: string) => `execution:job:${childId}`,
 }))
 import { observeActingAuthority } from "@/lib/execution/acting-authority"
 import {
   dispatchSubagent,
   dispatchSubagentAsChildRun,
+  getSubagentRun,
   resolveSubagentExternalTarget,
   runTeam,
 } from "./dispatch"
@@ -1091,13 +1093,128 @@ describe("dispatchSubagentAsChildRun", () => {
 
     // The job row names the conversation too, but nobody waits for this one.
     mockExecute.mockResolvedValueOnce({ text: "ok", channel: "text" } as never)
+    const ran = mockExecute.mock.calls.length
     await dispatchSubagentAsChildRun(
       subagent,
       "p",
       { background: true },
       { surface: "mcp", sessionId: "s1" }
     )
+    // The call returned a handle; the run it started settles on its own.
+    await (
+      await mockLaunchChildRun.mock.results.at(-1)!.value
+    ).outcome
+    expect(mockExecute.mock.calls.length).toBe(ran + 1)
     expect(mockExecute.mock.calls.at(-1)![1]).toMatchObject({ calledFrom: null })
+  })
+
+  describe("with background: true (R05)", () => {
+    const background = { background: true, _runId: "bg-1" }
+
+    it("resolves with a handle before the run ends, and registers it for its plugin", async () => {
+      runCallerEngine()
+      let finish!: (value: unknown) => void
+      mockExecute.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)) as never)
+      await expect(
+        dispatchSubagentAsChildRun(subagent, "p", background, {
+          surface: "plugin",
+          pluginId: "acme",
+        })
+      ).resolves.toEqual({
+        text: "",
+        channel: "text",
+        toolsAvailable: false,
+        runId: "bg-1",
+        backgrounded: true,
+      })
+      expect(mockLaunchChildRun.mock.calls[0][0].target.background).toEqual({
+        kind: "plugin-agent",
+        label: "reviewer",
+        prompt: "p",
+        pluginId: "acme",
+      })
+      finish({ text: "late", channel: "text" })
+    })
+
+    it("refuses at once what could never run", async () => {
+      await expect(
+        dispatchSubagentAsChildRun("ghost", "p", background, { surface: "plugin" })
+      ).rejects.toThrow(/not registered/)
+      await expect(
+        dispatchSubagentAsChildRun(subagent, "", background, { surface: "plugin" })
+      ).rejects.toThrow(/non-empty prompt/)
+      expect(mockLaunchChildRun).not.toHaveBeenCalled()
+    })
+
+    describe("getSubagentRun", () => {
+      const { getDb } = jest.requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+      const record = (over: Record<string, unknown> = {}) =>
+        getDb().backgroundTasks.put({
+          runId: "bg-1",
+          kind: "plugin-agent",
+          subagentId: "reviewer",
+          prompt: "p",
+          sessionId: "",
+          host: "renderer",
+          startedAt: 1,
+          mode: "background",
+          pluginId: "acme",
+          ...over,
+        } as never)
+      const childRun = async (end?: boolean | "cancelled") => {
+        const authority = jest.requireActual<typeof import("@/lib/execution/acting-authority")>(
+          "@/lib/execution/acting-authority"
+        )
+        await authority.startToolExecutionRun(undefined, { runId: "execution:job:bg-1" })
+        if (end !== undefined) await authority.finishToolExecutionRun("execution:job:bg-1", end)
+      }
+      beforeEach(async () => {
+        await fixture.restore()
+      })
+
+      it("tells a running run, then its result, as often as it is read", async () => {
+        await record()
+        await childRun()
+        await expect(getSubagentRun("acme", "bg-1")).resolves.toEqual({
+          runId: "bg-1",
+          status: "running",
+        })
+        const { finishToolExecutionRun } = jest.requireActual<
+          typeof import("@/lib/execution/acting-authority")
+        >("@/lib/execution/acting-authority")
+        await finishToolExecutionRun("execution:job:bg-1")
+        const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 }
+        await record({ settledAt: 2, resultText: "done", usage })
+        for (let look = 0; look < 2; look++) {
+          await expect(getSubagentRun("acme", "bg-1")).resolves.toEqual({
+            runId: "bg-1",
+            status: "completed",
+            text: "done",
+            usage,
+          })
+        }
+      })
+
+      it.each([
+        ["cancelled" as const, "cancelled"],
+        [true, "failed"],
+      ])("tells how a run ended: %s", async (end, status) => {
+        await record({ settledAt: 2, resultText: "", error: "why" })
+        await childRun(end)
+        await expect(getSubagentRun("acme", "bg-1")).resolves.toMatchObject({
+          status,
+          error: "why",
+        })
+      })
+
+      it("tells nothing about a run of somebody else", async () => {
+        await record()
+        await expect(getSubagentRun("other", "bg-1")).resolves.toBeUndefined()
+        await record({ kind: "subagent" })
+        await expect(getSubagentRun("acme", "bg-1")).resolves.toBeUndefined()
+        await expect(getSubagentRun("acme", "ghost")).resolves.toBeUndefined()
+      })
+    })
   })
 
   it("throws what dispatchSubagent throws, after the run settles", async () => {

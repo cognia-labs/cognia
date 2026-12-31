@@ -4451,6 +4451,20 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
+                "id": "agent.getSubagentRun",
+                "name": "getSubagentRun",
+                "requiredPermissions": [
+                    "agent:dispatch",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
                 "id": "agent.guardrails.list",
                 "name": "guardrails.list",
                 "requiredPermissions": [],

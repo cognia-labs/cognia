@@ -152,6 +152,8 @@ A `BusEvent` (`message-bus.ts:15`) is `{id, type, source, payload, timestamp, me
 | Messaging | `MESSAGE_SENT` · `MESSAGE_RECEIVED` |
 | App / UI | `THEME_CHANGED` · `SETTINGS_CHANGED` · `APP_READY` · `APP_CLOSING` |
 
+`APP_READY` is emitted once the plugin runtime is up, by `plugin-runtime-initializer.tsx` on the desktop and by `lib/headless/runtimes/plugin-runtime.ts` on a headless Host. A plugin that subscribes to it by name after that is given the event at once.
+
 `constants.ts`: `PLUGIN_MESSAGE_HISTORY_MAX = 500` (`:14`) unifies the IPC and MessageBus caps.
 
 ## 4. hooks-system.ts

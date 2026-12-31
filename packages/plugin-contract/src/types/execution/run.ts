@@ -548,6 +548,8 @@ export interface RunControlCommand {
    * Ignored on every other interrupt.
    */
   forRequest?: boolean
+  /** `deny` on a parked tool request: why, in the person's words, for the agent. */
+  denyReason?: string
   /**
    * Free text for `steer` (and the optional note on a handoff `resume`).
    *
@@ -910,16 +912,32 @@ export function fusionApprovalRunIdOf(
 }
 
 /**
+ * Whether the question belongs to a task paused at an external agent. The task
+ * stays there, and the question is what names it: no process waits for the
+ * answer, and any later one can give it.
+ */
+export function isExternalTaskPauseInterrupt(row: Pick<ExecutionRunInterrupt, "subject">): boolean {
+  return Boolean(row.subject?.externalTaskPause)
+}
+
+/**
  * Interrupts whose `expiresAt` is a due time, not an expiry: a person owns the
  * next step, and passing the deadline makes them late, never absent. Such a
  * row is marked overdue (`run.degraded`) and stays pending; claiming or
  * resolving it after the deadline still decides it, and no surface offers to
  * dismiss it as stale (ADR-0264 §4). A handoff expired at its SLA would
  * silently un-assign work a person still owns; a delivery decision expired
- * would decide for them.
+ * would decide for them; an external agent's pause expired would lose the only
+ * reference to a task that still waits there.
  */
-export function isOverdueOnlyInterrupt(row: Pick<ExecutionRunInterrupt, "type">): boolean {
-  return row.type === "human_handoff" || row.type === "delivery_decision"
+export function isOverdueOnlyInterrupt(
+  row: Pick<ExecutionRunInterrupt, "type" | "subject">
+): boolean {
+  return (
+    row.type === "human_handoff" ||
+    row.type === "delivery_decision" ||
+    isExternalTaskPauseInterrupt(row)
+  )
 }
 
 /** The interrupt type each Squad review kind parks on. */

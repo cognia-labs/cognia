@@ -15,6 +15,7 @@ export {
 export {
   dispatchSubagent,
   dispatchSubagentAsChildRun,
+  getSubagentRun,
   runTeam,
   resolveSubagentExternalTarget,
   type SubagentExternalTarget,

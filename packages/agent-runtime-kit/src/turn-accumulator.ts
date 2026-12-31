@@ -186,6 +186,9 @@ export interface TurnOutcome {
  */
 export const TURN_INCOMPLETE_ERROR_CODE = "turn_incomplete"
 
+/** The owner stopped the turn, and the agent did not say that its work ended. */
+export const TURN_STOP_UNCONFIRMED_ERROR_CODE = "turn_stop_unconfirmed"
+
 /** The prompt went out and nothing says whether the agent took it. */
 export const TURN_DELIVERY_UNCERTAIN_ERROR_CODE = "turn_delivery_uncertain"
 

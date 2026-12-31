@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { isBootCapabilityReady } from "@/lib/boot/capabilities"
 import { transport } from "@/lib/tauri"
 import { bootstrapHeadlessRuntimes } from "../bootstrap"
 import { __resetHeadlessRuntimesForTesting } from "../registry"
@@ -11,7 +12,7 @@ jest.mock("@/lib/tauri", () => ({
 
 const mockEmitSystemBusEvent = jest.fn()
 jest.mock("@/lib/plugin/messaging/message-bus", () => ({
-  SystemEvents: { APP_CLOSING: "app:closing" },
+  SystemEvents: { APP_READY: "app:ready", APP_CLOSING: "app:closing" },
   emitSystemBusEvent: (...args: unknown[]) => mockEmitSystemBusEvent(...args),
 }))
 
@@ -112,6 +113,10 @@ it("starts once, serializes same-account changes, and tears down the adapter", a
   expect(adapter.start).toHaveBeenCalledTimes(1)
   expect(mockInstallPluginRuntimeLogBridge).toHaveBeenCalledTimes(1)
   expect(mockSubscribe).toHaveBeenCalledWith("plugin://runtime-changed", expect.any(Function))
+
+  // X02: a plugin hears here too that the host is up, once everything is.
+  expect(mockEmitSystemBusEvent.mock.calls).toEqual([["app:ready", {}]])
+  expect(isBootCapabilityReady("plugin-runtime")).toBe(true)
 
   onChange?.({ action: "installed", pluginId: "demo", accountId: "account-a" })
   onChange?.({ action: "updated", pluginId: "demo", accountId: "account-a" })
