@@ -8,8 +8,8 @@
  * hint carries nothing — the browser reads the list it was always allowed to
  * read.
  *
- * It observes the submission ledger and the latest run of each conversation a
- * submission started, and compares one digest per device. Only devices whose
+ * It observes the recent submissions and the run each one started, and compares
+ * one digest per device. Only devices whose
  * digest moved are hinted, and a failed hint is dropped: the next change, or
  * the browser's own poll, covers it.
  */
@@ -27,28 +27,26 @@ export interface StatusNotifierDeps {
     read: () => Promise<DeviceStatusDigests>,
     onResult: (digests: DeviceStatusDigests) => void
   ) => () => void
-  /** All submissions, any device. */
-  listSubmissions: () => Promise<BrowserSubmissionRow[]>
-  /** The latest run status of each of these conversations. */
-  latestRunStatuses: (sessionIds: readonly string[]) => Promise<Map<string, string>>
+  /** Submissions sent since then, any device. */
+  listSubmissions: (since: number) => Promise<BrowserSubmissionRow[]>
+  /** The status of the run each of these submissions started. */
+  runStatuses: (submissionIds: readonly string[]) => Promise<Map<string, string>>
   notify: (deviceId: string) => Promise<void>
 }
 
-/** How long after its last change a submission is still worth watching. */
+/** How long after it was sent a submission is still worth watching. */
 export const STATUS_WATCH_WINDOW_MS = 24 * 60 * 60 * 1_000
 
 export async function readDeviceStatusDigests(
-  deps: Pick<StatusNotifierDeps, "listSubmissions" | "latestRunStatuses">,
+  deps: Pick<StatusNotifierDeps, "listSubmissions" | "runStatuses">,
   now: number
 ): Promise<DeviceStatusDigests> {
-  const rows = (await deps.listSubmissions()).filter(
-    (row) => now - Math.max(row.submittedAt, row.updatedAt) < STATUS_WATCH_WINDOW_MS
-  )
-  const sessionIds = [...new Set(rows.flatMap((row) => (row.sessionId ? [row.sessionId] : [])))]
-  const runs = sessionIds.length > 0 ? await deps.latestRunStatuses(sessionIds) : new Map()
+  const rows = await deps.listSubmissions(now - STATUS_WATCH_WINDOW_MS)
+  const withRuns = rows.flatMap((row) => (row.sessionId ? [row.submissionId] : []))
+  const runs = withRuns.length > 0 ? await deps.runStatuses(withRuns) : new Map()
   const perDevice = new Map<string, string[]>()
   for (const row of rows) {
-    const live = row.sessionId ? runs.get(row.sessionId) : undefined
+    const live = runs.get(row.submissionId)
     const parts = perDevice.get(row.deviceId) ?? []
     parts.push(`${row.submissionId}:${row.status}:${live ?? "-"}`)
     perDevice.set(row.deviceId, parts)

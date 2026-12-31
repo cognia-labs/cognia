@@ -20,11 +20,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
-import {
-  clearBrowserSubmissions,
-  pruneBrowserSubmissions,
-  summarizeBrowserSubmissions,
-} from "@/lib/db/browser-submissions"
+import { clearBrowserSubmissions, summarizeBrowserSubmissions } from "@/lib/db/browser-submissions"
 import { useSurfaceReach } from "@/hooks/platform/use-surface-reach"
 import { localTransport as transport } from "@/lib/tauri"
 
@@ -77,6 +73,11 @@ const defaultCreateEnrollment = () =>
 
 const defaultCopy = (text: string) => writeTextToClipboardOrThrow(text)
 
+const defaultPruneHistory = async () => {
+  const { pruneBrowserCompanionHistory } = await import("@/lib/browser-companion/host-dispatch")
+  return pruneBrowserCompanionHistory()
+}
+
 /**
  * Pair the Cognia browser extension with this Host.
  *
@@ -100,7 +101,7 @@ export function BrowserCompanionCard({
   now = Date.now,
   loadHistory = summarizeBrowserSubmissions,
   clearHistory = clearBrowserSubmissions,
-  pruneHistory = pruneBrowserSubmissions,
+  pruneHistory = defaultPruneHistory,
   pairedBrowsers,
 }: BrowserCompanionCardProps = {}) {
   const t = useTranslations("mobile.companion.browserCompanion")

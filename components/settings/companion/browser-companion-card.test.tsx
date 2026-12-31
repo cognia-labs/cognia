@@ -418,19 +418,22 @@ describe("BrowserCompanionCard history, against the real table", () => {
       )
     )
     await act(async () => {
-      await putBrowserSubmission({
-        submissionId: "live-1",
-        deviceId: "browser-a",
-        sessionId: "session-1",
-        title: "A guide",
-        sourceHost: "example.com",
-        captureMode: "selection",
-        contentBytes: 1,
-        truncated: false,
-        status: "queued",
-        submittedAt: Date.now(),
-        updatedAt: Date.now(),
-      })
+      await putBrowserSubmission(
+        {
+          submissionId: "live-1",
+          deviceId: "browser-a",
+          sessionId: "session-1",
+          title: "A guide",
+          sourceHost: "example.com",
+          captureMode: "selection",
+          contentBytes: 1,
+          truncated: false,
+          status: "queued",
+          submittedAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        { liveIds: async () => new Set() }
+      )
     })
     await waitFor(() =>
       expect(screen.getByTestId("browser-companion-history-count")).toHaveTextContent(

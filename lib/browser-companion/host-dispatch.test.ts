@@ -3,14 +3,23 @@ jest.mock("@/lib/chat/start-session", () => ({
   startNewSession: jest.fn(async () => ({ id: "browser-created" })),
 }))
 import type { StoredMessage } from "@cognia/agent-config-types"
+import type { HostStateAction } from "@cognia/agent-config-types/host-state"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import { saveSettings } from "@/lib/db/settings"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listBrowserAgentBindings, putBrowserAgentBinding } from "@/lib/db/browser-agent-bindings"
 import { putBrowserSubmission } from "@/lib/db/browser-submissions"
 import { extensionBindingStateFor, resetExtensionBindings } from "@/lib/browser/extension-engine"
+import {
+  clearActiveRuntimeTargetContext,
+  setActiveRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import { hostStateRunId } from "@/lib/work-submission/host-adapter"
+import { beginPairedTurnAdmission } from "@/lib/work-submission/paired-turn-admissions"
 import { useSettingsStore } from "@/stores/settings"
 import * as statusNotifier from "./status-notifier"
+import { submissionActionId } from "./submission-turns"
 
 jest.mock("./status-notifier", () => {
   const actual = jest.requireActual("./status-notifier")
@@ -103,7 +112,7 @@ describe("browser companion runtime startup and teardown", () => {
         submittedAt: Date.now(),
         updatedAt: Date.now(),
       },
-      Date.now()
+      { liveIds: async () => new Set() }
     )
     let stop: (() => void) | undefined
     try {
@@ -350,34 +359,144 @@ describe("createBrowserCompanionDeps", () => {
     expect(ids).not.toContain("session:session-deleted")
   })
 
-  it("finds the latest assistant answer beyond one page of newer rows", async () => {
+  it("finds the answer beyond one page of newer rows of the same turn", async () => {
     const sessionId = "answer-paging-session"
+    await getDb().executionRuns.put(submissionRun("paged", sessionId, { startedAt: 0 }))
     const messages: StoredMessage[] = [
-      {
-        id: "answer",
-        sessionId,
-        role: "assistant",
-        parts: [{ type: "text", text: "the durable answer" }],
-        createdAt: 1,
-      } as StoredMessage,
-      ...Array.from(
-        { length: 55 },
-        (_, index) =>
-          ({
-            id: `newer-${index}`,
-            sessionId,
-            role: "user",
-            parts: [{ type: "text", text: `follow-up ${index}` }],
-            createdAt: index + 2,
-          }) as StoredMessage
-      ),
+      message("answer", sessionId, 1, "the durable answer"),
+      ...Array.from({ length: 55 }, (_, index) => ({
+        ...message(`newer-${index}`, sessionId, index + 2, `follow-up ${index}`),
+        role: "user" as const,
+      })),
     ]
     await getDb().messages.bulkAdd(messages)
     const deps = createBrowserCompanionDeps({}, async () => {
       throw new Error("unused")
     })
 
-    expect(await deps.latestAnswer(sessionId)).toEqual({ text: "the durable answer", at: 1 })
+    expect(await deps.latestAnswer({ submissionId: "paged", sessionId })).toEqual({
+      text: "the durable answer",
+      at: 1,
+    })
+  })
+})
+
+function message(id: string, sessionId: string, createdAt: number, text: string): StoredMessage {
+  return { id, sessionId, role: "assistant", parts: [{ type: "text", text }], createdAt }
+}
+
+function submissionRun(
+  submissionId: string,
+  sessionId: string,
+  overrides: Partial<ExecutionRun> = {}
+): ExecutionRun {
+  const id = hostStateRunId(submissionActionId(submissionId))
+  return {
+    id,
+    kind: "agent-turn",
+    sourceId: `work:${id}`,
+    sessionId,
+    title: "Chat run",
+    status: "running",
+    currentRevision: 0,
+    startedAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+describe("stopping one submission of a conversation (B12)", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(async () => {
+    await fixture.restore()
+    setActiveRuntimeTargetContext("local-account", "local-host")
+  })
+  afterEach(() => clearActiveRuntimeTargetContext())
+  afterAll(fixture.dispose)
+
+  function host(activeTurnId: string | null, receipt: Record<string, unknown> = {}) {
+    const submit = jest.fn(async (_request: { actions: HostStateAction[] }) => ({
+      results: [{ outcome: "applied", ...receipt }],
+    }))
+    const service = {
+      status: async () => ({ hostId: "host", hostGeneration: 1 }),
+      snapshot: async () => ({
+        state: {
+          kind: "session",
+          activeTurn: activeTurnId ? { turnId: activeTurnId, startedAt: 1 } : null,
+        },
+      }),
+      submit,
+    }
+    const deps = createBrowserCompanionDeps({}, async () => service as never)
+    const stop = (submissionId: string) => deps.abortTurn({ submissionId, sessionId: "s1" })
+    return { submit, stop }
+  }
+  const runOf = (submissionId: string) => hostStateRunId(submissionActionId(submissionId))
+
+  it("leaves the conversation alone when the submission's turn is over", async () => {
+    await getDb().executionRuns.bulkPut([
+      submissionRun("a", "s1", { status: "completed", endedAt: 5 }),
+      submissionRun("b", "s1"),
+    ])
+    const { stop, submit } = host(runOf("b"))
+    await expect(stop("a")).resolves.toEqual({ stopped: true })
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it("aborts its own turn, fenced to that turn", async () => {
+    await getDb().executionRuns.put(submissionRun("a", "s1"))
+    const { stop, submit } = host(runOf("a"))
+    await expect(stop("a")).resolves.toEqual({ stopped: true })
+    expect(submit.mock.calls[0]![0].actions[0]!.action).toEqual({
+      kind: "turn.abort",
+      expectedTurnId: runOf("a"),
+    })
+  })
+
+  it("takes only its own waiting message out of the line", async () => {
+    await getDb().executionRuns.bulkPut([
+      submissionRun("a", "s1"),
+      submissionRun("b", "s1", { status: "queued" }),
+    ])
+    const waiting = beginPairedTurnAdmission(submissionActionId("b"), "s1")
+    waiting.setWaiting(true)
+    try {
+      const { stop, submit } = host(runOf("a"))
+      await expect(stop("b")).resolves.toEqual({ stopped: true })
+      expect(waiting.signal.aborted).toBe(true)
+      expect(submit).not.toHaveBeenCalled()
+    } finally {
+      waiting.end()
+    }
+  })
+
+  it("refuses rather than stopping somebody else's turn", async () => {
+    await getDb().executionRuns.put(submissionRun("a", "s1", { status: "queued" }))
+    const { stop, submit } = host("typed-on-the-desktop")
+    await expect(stop("a")).resolves.toEqual({
+      stopped: false,
+      reasonCode: "host_state_turn_superseded",
+    })
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it("counts a turn that ended first as stopped, and keeps other refusals", async () => {
+    await getDb().executionRuns.put(submissionRun("a", "s1"))
+    const ended = host(runOf("a"), {
+      outcome: "rejected",
+      rejection: { code: "host_state_turn_superseded" },
+    })
+    await expect(ended.stop("a")).resolves.toEqual({ stopped: true })
+    const elsewhere = host(runOf("a"), {
+      outcome: "rejected",
+      rejection: { code: "host_state_not_controller" },
+    })
+    await expect(elsewhere.stop("a")).resolves.toEqual({
+      stopped: false,
+      reasonCode: "host_state_not_controller",
+    })
   })
 })
 

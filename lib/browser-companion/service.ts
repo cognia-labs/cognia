@@ -62,6 +62,7 @@ import { sha256Hex } from "@/lib/share/hash"
 
 import {
   buildBrowserContextPrompt,
+  buildBrowserIssueDescription,
   sourceHostOf,
   type BrowserPromptAttachment,
 } from "./build-prompt"
@@ -189,21 +190,19 @@ export interface BrowserCompanionDeps {
   recordSubmission: (row: BrowserSubmissionRow) => Promise<void>
   /** Read one side-note row back. */
   readSubmission: (submissionId: string) => Promise<BrowserSubmissionRow | undefined>
-  /** This device's submissions, newest first. */
-  listSubmissions: (deviceId: string, limit: number) => Promise<BrowserSubmissionRow[]>
+  /** Every submission this Host keeps for the device, newest first. */
+  listSubmissions: (deviceId: string) => Promise<BrowserSubmissionRow[]>
   /**
-   * The live status of the session a submission created, or `null` when that
-   * session has no run at all — which is what an enqueue that never happened
-   * looks like from here.
+   * Where the turn each submission started is now, by submission id.
+   *
+   * The submission's own turn, never its conversation's latest: two pages sent
+   * to one conversation are two turns, and the first must not answer with the
+   * second. A submission is absent when it has no run, which is what an enqueue
+   * that never happened looks like from here.
    */
-  sessionStatus: (sessionId: string) => Promise<BrowserSubmissionStatus | null>
-  /**
-   * Optional batched counterpart to `sessionStatus` so listing a page of
-   * submissions executes one query instead of N per-row queries.
-   */
-  sessionStatuses?: (
-    sessionIds: readonly string[]
-  ) => Promise<Record<string, BrowserSubmissionStatus | null>>
+  submissionTurns: (
+    submissionIds: readonly string[]
+  ) => Promise<ReadonlyMap<string, BrowserSubmissionTurn>>
   /**
    * A digest of what {@link browserCompanionCapability} would answer right now.
    *
@@ -231,15 +230,16 @@ export interface BrowserCompanionDeps {
     issueProjectId: string
     workspaceId: string
     title: string
+    /** The instruction, the addresses and the captured text, as reviewed. */
     description: string
     sourceHost: string
-    url: string
   }) => Promise<{ id: string }>
   /** Create an agent task for a character the Host offered. */
   createAgentTask: (input: {
     agentId: string
     workspaceId: string
     title: string
+    /** What the agent is given: the same fenced prompt a conversation gets. */
     description: string
   }) => Promise<{ id: string }>
   /**
@@ -249,15 +249,18 @@ export interface BrowserCompanionDeps {
    */
   startAgentTask: (taskId: string) => Promise<void>
   /**
-   * The last thing the assistant said in a session, or `null` while it has not
-   * said anything yet.
+   * The last thing the assistant said in the submission's own turn, or `null`
+   * while it has not said anything yet.
    *
    * The last message rather than the transcript: the panel is a side panel, and
    * the conversation is what the deep link is for.
    */
-  latestAnswer: (sessionId: string) => Promise<{ text: string; at: number } | null>
+  latestAnswer: (
+    submission: BrowserConversationSubmission
+  ) => Promise<{ text: string; at: number } | null>
   /**
-   * Stop the turn running on a session.
+   * Stop the turn a submission started, and only that turn: one that has ended
+   * is left as it ended, whatever else the conversation is doing now.
    *
    * Answers WHY when it did not stop, not just that it did not. A bare boolean
    * made every refusal look like the one refusal that has its own remedy —
@@ -267,7 +270,22 @@ export interface BrowserCompanionDeps {
    * rejection code, and {@link SECOND_CLAIMANT_CODE} is the only one that means
    * somebody else is holding the wheel.
    */
-  abortTurn: (sessionId: string) => Promise<{ stopped: boolean; reasonCode?: string }>
+  abortTurn: (
+    submission: BrowserConversationSubmission
+  ) => Promise<{ stopped: boolean; reasonCode?: string }>
+}
+
+/** A submission that takes a turn, and the conversation it takes it in. */
+export interface BrowserConversationSubmission {
+  submissionId: string
+  sessionId: string
+}
+
+/** Where a submission's own turn is. */
+export interface BrowserSubmissionTurn {
+  status: BrowserSubmissionStatus
+  /** When it ended, once it has. */
+  endedAt?: number
 }
 
 /** An attachment the Host staged, as `message.enqueue` carries it. */
@@ -493,7 +511,7 @@ export async function submitBrowserContext(
 
   if (request.attachments?.length) {
     // Attachments only ride a turn. A filed issue and an agent task carry the
-    // instruction as text, and dropping the screenshot the user attached would
+    // capture as text, and dropping the screenshot the user attached would
     // be a quiet loss of the very thing they pointed at.
     if (!deps.resolveAttachments) {
       throw new BrowserCompanionError(
@@ -511,7 +529,11 @@ export async function submitBrowserContext(
 
   // Titled from the page and the instruction alone; the attachment names are
   // only known once they are resolved against the conversation below.
-  const { derivedTitle } = buildBrowserContextPrompt(pages, instruction, request.suggestedTitle)
+  const { derivedTitle, prompt: promptWithoutFiles } = buildBrowserContextPrompt(
+    pages,
+    instruction,
+    request.suggestedTitle
+  )
   const now = deps.now()
   // Where the work goes, decided in one place. The three conversation kinds
   // differ only in whether they create the conversation; the other two do not
@@ -520,9 +542,10 @@ export async function submitBrowserContext(
   const placement = await placeWork(deps, target, {
     title: derivedTitle,
     instruction,
+    pages,
+    prompt: promptWithoutFiles,
     workspaceId: request.workspaceId,
     sourceHost: sourceHostOf(request.context.url),
-    url: request.context.url,
     deviceId,
     ...(request.browserAgent ? { tabId: request.browserAgent.tabId } : {}),
   })
@@ -603,9 +626,10 @@ async function placeWork(
   work: {
     title: string
     instruction: string
+    pages: readonly BrowserPageContextV1[]
+    prompt: string
     workspaceId: string
     sourceHost: string
-    url: string
     deviceId: string
     tabId?: number
   }
@@ -616,9 +640,8 @@ async function placeWork(
       issueProjectId,
       workspaceId: work.workspaceId,
       title: work.title,
-      description: work.instruction,
+      description: buildBrowserIssueDescription(work.pages, work.instruction),
       sourceHost: work.sourceHost,
-      url: work.url,
     })
     return { row: { workKind: "issue", workId: issue.id } }
   }
@@ -629,7 +652,7 @@ async function placeWork(
       agentId,
       workspaceId: work.workspaceId,
       title: work.title,
-      description: work.instruction,
+      description: work.prompt,
     })
     return { row: { workKind: "agent-task", workId: task.id } }
   }
@@ -723,7 +746,7 @@ async function settleWithoutTurn(
   deps: BrowserCompanionDeps,
   row: BrowserSubmissionRow
 ): Promise<BrowserSubmissionStatus> {
-  const status = await currentStatus(deps, row)
+  const { status } = await currentState(deps, row, new Map())
   if (status === row.status) return status
   await deps.recordSubmission({ ...row, status, updatedAt: deps.now() })
   return status
@@ -872,14 +895,6 @@ async function enqueueAndSettle(
   return "queued"
 }
 
-/**
- * Rows a device keeps, and therefore the most a list can page through.
- *
- * `lib/db/browser-submissions.ts` prunes to this many per device, so reading
- * them all and paging in memory is a bounded read rather than a scan.
- */
-const LIST_SCAN_ROWS = 100
-
 export async function listBrowserContextSubmissions(
   deps: BrowserCompanionDeps,
   deviceId: string,
@@ -892,10 +907,11 @@ export async function listBrowserContextSubmissions(
   const limit = Math.min(50, Math.max(1, Math.trunc(payload.limit ?? 20)))
   const offset = Math.max(0, Math.trunc(payload.offset ?? 0))
   const query = typeof payload.query === "string" ? payload.query.trim().toLowerCase() : ""
-  // A device's ledger is pruned to `LIST_SCAN_ROWS`, so reading all of it and
+  // Retention (`lib/db/browser-submissions.ts`) bounds a device's ledger to
+  // its newest rows plus whatever is still running, so reading all of it and
   // paging in memory is a bounded read — and the only way a title search can
   // page without an index on titles.
-  const rows = await deps.listSubmissions(deviceId, LIST_SCAN_ROWS)
+  const rows = await deps.listSubmissions(deviceId)
   const matching = query
     ? rows.filter(
         (row) =>
@@ -904,43 +920,19 @@ export async function listBrowserContextSubmissions(
     : rows
   const pageRows = matching.slice(offset, offset + limit)
   const capabilityRevision = await deps.capabilityRevision(deviceId)
-  // Batch live session-status lookups in one query when the host provides it,
-  // eliminating N+1 per-row Dexie queries when listing up to 50 submissions.
-  let batchedSessionStatuses: Record<string, BrowserSubmissionStatus | null> | null = null
-  if (deps.sessionStatuses) {
-    const sessionIds = [
-      ...new Set(
-        pageRows
-          .filter((row) => (!row.workKind || row.workKind === "session") && Boolean(row.sessionId))
-          .map((row) => row.sessionId!)
-      ),
-    ]
-    if (sessionIds.length > 0) {
-      batchedSessionStatuses = await deps.sessionStatuses(sessionIds).catch(() => null)
-    }
-  }
+  const turns = await submissionTurnsOf(deps, pageRows)
   const items = await Promise.all(
-    pageRows.map(async (row) => {
-      const status =
-        batchedSessionStatuses &&
-        (!row.workKind || row.workKind === "session") &&
-        row.sessionId &&
-        Object.hasOwn(batchedSessionStatuses, row.sessionId)
-          ? (batchedSessionStatuses[row.sessionId] ?? row.status)
-          : await currentStatus(deps, row)
-      return {
-        submissionId: row.submissionId,
-        title: row.title,
-        sourceHost: row.sourceHost,
-        captureMode: row.captureMode,
-        ...(row.pageCount && row.pageCount > 1 ? { pageCount: row.pageCount } : {}),
-        ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}),
-        status,
-        submittedAt: row.submittedAt,
-        updatedAt: row.updatedAt,
-        ...workReference(row),
-      }
-    })
+    pageRows.map(async (row) => ({
+      submissionId: row.submissionId,
+      title: row.title,
+      sourceHost: row.sourceHost,
+      captureMode: row.captureMode,
+      ...(row.pageCount && row.pageCount > 1 ? { pageCount: row.pageCount } : {}),
+      ...(row.attachmentCount ? { attachmentCount: row.attachmentCount } : {}),
+      submittedAt: row.submittedAt,
+      ...(await currentState(deps, row, turns)),
+      ...workReference(row),
+    }))
   )
   return { items, capabilityRevision }
 }
@@ -963,8 +955,7 @@ export async function getBrowserContextSubmission(
   }
   return {
     submissionId: row.submissionId,
-    status: await currentStatus(deps, row),
-    updatedAt: row.updatedAt,
+    ...(await currentState(deps, row, await submissionTurnsOf(deps, [row]))),
     ...(row.errorCode ? { errorCode: row.errorCode } : {}),
     ...workReference(row),
   }
@@ -994,7 +985,10 @@ export async function getBrowserContextResult(
   // issue and a queued agent task answer the status alone, and the panel shows
   // "no answer yet" — which is true, rather than an error about a shape.
   if (!status.sessionId) return status
-  const answer = await deps.latestAnswer(status.sessionId)
+  const answer = await deps.latestAnswer({
+    submissionId: status.submissionId,
+    sessionId: status.sessionId,
+  })
   if (!answer) return status
   // The shared cut, the same one the side panel applies to a capture: a
   // binary search on a codepoint boundary, so an answer that ends mid-emoji is
@@ -1036,7 +1030,10 @@ export async function cancelBrowserContext(
       "this submission did not start a conversation"
     )
   }
-  const abort = await deps.abortTurn(status.sessionId)
+  const abort = await deps.abortTurn({
+    submissionId: status.submissionId,
+    sessionId: status.sessionId,
+  })
   if (!abort.stopped) {
     // Only the second-claimant refusal gets the second-claimant sentence. Every
     // other outcome — a stale host generation, a run that is not accepting an
@@ -1060,34 +1057,50 @@ export async function cancelBrowserContext(
   return getBrowserContextSubmission(deps, deviceId, payload)
 }
 
-/**
- * The session's live state wins over the recorded one — when there is one.
- *
- * The row records what was true when it was written; the run has moved on
- * since. Two cases fall back to the row instead: the session cannot be read
- * (a temporarily unreachable runtime must not rewrite history as `failed`),
- * and the session has no run (`null`), which is exactly the shape of a
- * submission whose enqueue was refused or had no runtime to accept it.
- */
-async function currentStatus(
+/** The live turns of the rows that take one. A read that fails answers none. */
+async function submissionTurnsOf(
   deps: BrowserCompanionDeps,
-  row: BrowserSubmissionRow
-): Promise<BrowserSubmissionStatus> {
-  try {
-    if (row.workKind && row.workKind !== "session") {
-      // The work has its own lifecycle and its own reader. The recorded status
-      // still stands when that reader has nothing to say, for the same reason
-      // it does for a session: a plane that cannot be read must not rewrite
-      // history as a failure.
-      const status = row.workId ? await deps.workStatus(row.workKind, row.workId) : null
-      // A task nobody started reads as queued on its own board. The refused
-      // start is what the panel has to say until somebody starts it.
-      if (status === "queued" && row.errorCode === START_REFUSED) return row.status
-      return status ?? row.status
-    }
-    return (row.sessionId ? await deps.sessionStatus(row.sessionId) : null) ?? row.status
-  } catch {
-    return row.status
+  rows: readonly BrowserSubmissionRow[]
+): Promise<ReadonlyMap<string, BrowserSubmissionTurn>> {
+  const ids = rows.flatMap((row) => (row.sessionId ? [row.submissionId] : []))
+  if (ids.length === 0) return new Map()
+  // A temporarily unreachable runtime must not rewrite history as `failed`;
+  // the recorded rows stand until it can be read again.
+  return deps.submissionTurns(ids).catch(() => new Map())
+}
+
+/**
+ * The live state of the submission's own work wins over the recorded one —
+ * when there is one.
+ *
+ * The row records what was true when it was written; the work has moved on
+ * since. Two cases fall back to the row instead: the work cannot be read, and
+ * the submission has no turn, which is exactly the shape of one whose enqueue
+ * was refused or had no runtime to accept it. `updatedAt` moves once more when
+ * the turn ends, so a reader comparing it sees that there is a final answer.
+ */
+async function currentState(
+  deps: BrowserCompanionDeps,
+  row: BrowserSubmissionRow,
+  turns: ReadonlyMap<string, BrowserSubmissionTurn>
+): Promise<{ status: BrowserSubmissionStatus; updatedAt: number }> {
+  if (row.workKind && row.workKind !== "session") {
+    // The work has its own lifecycle and its own reader. The recorded status
+    // still stands when that reader has nothing to say, for the same reason
+    // it does for a session: a plane that cannot be read must not rewrite
+    // history as a failure.
+    const status = row.workId
+      ? await deps.workStatus(row.workKind, row.workId).catch(() => null)
+      : null
+    // A task nobody started reads as queued on its own board. The refused
+    // start is what the panel has to say until somebody starts it.
+    const stands = !status || (status === "queued" && row.errorCode === START_REFUSED)
+    return { status: stands ? row.status : status, updatedAt: row.updatedAt }
+  }
+  const turn = turns.get(row.submissionId)
+  return {
+    status: turn?.status ?? row.status,
+    updatedAt: Math.max(row.updatedAt, turn?.endedAt ?? 0),
   }
 }
 

@@ -214,6 +214,36 @@ export function buildBrowserContextPrompt(
   }
 }
 
+/**
+ * Captured text an issue keeps. A board can be published to a tracker whose
+ * issue body is capped (GitHub: 65,536 characters), and a longer description
+ * would make the issue unpublishable.
+ */
+export const BROWSER_ISSUE_CONTENT_CHARS = 60_000
+
+/**
+ * What a filed issue says: the instruction, where the pages are, and the
+ * captured text the person reviewed.
+ *
+ * The addresses stand outside the fence so a person can follow them; the page
+ * text stays inside one, because an issue may be handed to an agent and the
+ * page is no more trusted there than in a conversation.
+ */
+export function buildBrowserIssueDescription(
+  pages: readonly BrowserPageContextV1[],
+  instruction: string
+): string {
+  const blocks: string[] = []
+  let left = BROWSER_ISSUE_CONTENT_CHARS
+  for (const page of pages) {
+    const text = contextBlock(page)
+    const kept = text.length > left ? `${text.slice(0, left)}\n[captured text cut here]` : text
+    left = Math.max(0, left - text.length)
+    blocks.push(page.url, wrapUntrusted(kept))
+  }
+  return [instruction.trim(), ...blocks].filter(Boolean).join("\n\n")
+}
+
 /** Longest a generated session title may be before it is elided. */
 const TITLE_MAX = 50
 

@@ -21,6 +21,8 @@ import {
   getBrowserSubmission,
   listBrowserAgentSubmissions,
   listBrowserSubmissions,
+  listBrowserSubmissionsSince,
+  pruneBrowserSubmissions,
   putBrowserSubmission,
 } from "@/lib/db/browser-submissions"
 import {
@@ -33,10 +35,11 @@ import {
   extensionBindingStateFor,
   markExtensionBindingUnavailable,
 } from "@/lib/browser/extension-engine"
-import { listExecutionRuns } from "@/lib/db/execution-runs"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { getSettings } from "@/lib/db/settings"
 import type { HostStateService } from "@/lib/sync/host-state-service"
+import { hostStateRunId } from "@/lib/work-submission/host-adapter"
+import { stopPairedTurnAdmissions } from "@/lib/work-submission/paired-turn-admissions"
 import type { HostStateAction } from "@cognia/agent-config-types/host-state"
 import { sessionStateChannel } from "@cognia/agent-config-types/host-state"
 
@@ -57,7 +60,7 @@ import {
 } from "./host-transport"
 import { BROWSER_AGENT_TARGET_ID, listDeliveryTargets } from "./targets"
 import { startBrowserStatusNotifier } from "./status-notifier"
-import { browserStatusForAgentTask, browserStatusForIssue, browserStatusForRun } from "./run-status"
+import { browserStatusForAgentTask, browserStatusForIssue } from "./run-status"
 import {
   BrowserCompanionError,
   browserCompanionCapability,
@@ -67,8 +70,19 @@ import {
   listBrowserContextSubmissions,
   submitBrowserContext,
   type BrowserCompanionDeps,
+  type BrowserConversationSubmission,
   type BrowserStagedAttachment,
+  type BrowserSubmissionTurn,
 } from "./service"
+import {
+  browserEnqueueActionId,
+  isLiveSubmissionRun,
+  liveSubmissionIds,
+  readSubmissionRuns,
+  submissionActionId,
+  submissionReplyWindow,
+  submissionTurnOf,
+} from "./submission-turns"
 
 /** The commands this module answers. */
 export const BROWSER_COMPANION_COMMANDS: readonly string[] = [
@@ -173,58 +187,16 @@ export function createBrowserCompanionDeps(
     startAgentTask: startHostAgentTask,
     workStatus: hostWorkStatus,
     latestAnswer: latestAssistantAnswer,
-    abortTurn: (sessionId) => abortOnHostAuthority(payload, resolveHostState, sessionId),
-    recordSubmission: putBrowserSubmission,
+    abortTurn: (submission) => stopSubmissionTurn(payload, resolveHostState, submission),
+    recordSubmission: (row) => putBrowserSubmission(row, { liveIds: liveSubmissionIds }),
     readSubmission: getBrowserSubmission,
     listSubmissions: listBrowserSubmissions,
-    // `null` means "this session has no run", which is not the same as "the run
-    // is queued". A submission whose enqueue was refused has a session and no
-    // run, and answering `queued` there overwrote the recorded failure with a
-    // reassuring lie on the very next poll.
-    sessionStatus: async (sessionId) => {
-      const runs = await listExecutionRuns({ sessionId, limit: 1 })
-      const latest = runs[0]
-      return latest ? browserStatusForRun(latest.status) : null
-    },
-    sessionStatuses: async (sessionIds) => {
-      const unique = [...new Set(sessionIds.filter(Boolean))]
-      const result: Record<string, BrowserSubmissionStatus | null> = Object.fromEntries(
-        unique.map((id) => [id, null])
-      )
-      if (unique.length === 0) return result
-      try {
-        const { getDb } = await import("@/lib/db/schema")
-        const rows = await getDb().executionRuns.where("sessionId").anyOf(unique).toArray()
-        const latestBySession = new Map<
-          string,
-          { startedAt: number; status: BrowserSubmissionStatus }
-        >()
-        for (const run of rows) {
-          if (!run.sessionId) continue
-          const startedAt = run.startedAt ?? 0
-          const prev = latestBySession.get(run.sessionId)
-          if (!prev || startedAt >= prev.startedAt) {
-            latestBySession.set(run.sessionId, {
-              startedAt,
-              status: browserStatusForRun(run.status),
-            })
-          }
-        }
-        for (const [id, entry] of latestBySession) {
-          result[id] = entry.status
-        }
-        return result
-      } catch {
-        // Fallback for tests or hosts without indexed `executionRuns` table.
-        await Promise.all(
-          unique.map(async (sessionId) => {
-            const runs = await listExecutionRuns({ sessionId, limit: 1 })
-            const latest = runs[0]
-            result[sessionId] = latest ? browserStatusForRun(latest.status) : null
-          })
-        )
-        return result
+    submissionTurns: async (submissionIds) => {
+      const turns = new Map<string, BrowserSubmissionTurn>()
+      for (const [id, run] of await readSubmissionRuns(submissionIds)) {
+        turns.set(id, submissionTurnOf(run))
       }
+      return turns
     },
   }
 }
@@ -344,7 +316,7 @@ async function enqueueOnHostAuthority(
     clientSeq: Date.now(),
     // Stable, and derived from the submission: a redrive after a crash must
     // resolve to the same action rather than appending a second message.
-    actionId: `browser:${input.messageId}`,
+    actionId: browserEnqueueActionId(input.messageId),
     createdAt: Date.now(),
     action: {
       kind: "message.enqueue",
@@ -378,6 +350,9 @@ async function enqueueOnHostAuthority(
   }
 }
 
+/** HostState's refusal of a live control whose turn is no longer the running one. */
+const TURN_SUPERSEDED_CODE = "host_state_turn_superseded"
+
 /**
  * How many rows to deserialize at once while looking for the assistant's last
  * words.
@@ -389,7 +364,7 @@ async function enqueueOnHostAuthority(
 const LATEST_ANSWER_PAGE_SIZE = 50
 
 /**
- * The last thing the assistant said in a session.
+ * The last thing the assistant said in a submission's own turn.
  *
  * Text parts only. A tool call, a file part or a reasoning block is not an
  * answer, and concatenating them would hand the panel a wall of machinery
@@ -402,16 +377,19 @@ const LATEST_ANSWER_PAGE_SIZE = 50
  * `null` rather than an empty string when there is nothing yet, so the caller
  * can tell "the task has not answered" from "the task answered with nothing".
  */
-async function latestAssistantAnswer(
-  sessionId: string
-): Promise<{ text: string; at: number } | null> {
+async function latestAssistantAnswer({
+  submissionId,
+  sessionId,
+}: BrowserConversationSubmission): Promise<{ text: string; at: number } | null> {
+  const window = await submissionReplyWindow(submissionId, sessionId)
+  if (!window) return null
   const { getDb } = await import("@/lib/db/schema")
   // Newest first, so the first hit is the answer and the first page handles the
   // common case. Further pages preserve correctness for machinery-heavy turns.
   for (let offset = 0; ; offset += LATEST_ANSWER_PAGE_SIZE) {
     const rows = await getDb()
       .messages.where("[sessionId+createdAt]")
-      .between([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER])
+      .between([sessionId, window.after], [sessionId, window.until], true, true)
       .reverse()
       .offset(offset)
       .limit(LATEST_ANSWER_PAGE_SIZE)
@@ -437,13 +415,18 @@ async function latestAssistantAnswer(
 }
 
 /**
- * Abort the turn running on a session, on the **Host's** authority.
+ * Stop the turn a submission started, on the **Host's** authority.
  *
  * Same argument as the enqueue above, and the same constructed caller: the
  * action is built here, for a session the caller has already been proved to own
  * (`getBrowserContextSubmission` answers a submission belonging to another
  * device exactly as it answers a missing one), with a fixed intent kind and a
  * batch of one.
+ *
+ * A conversation can hold several submissions, and the desktop can be typing in
+ * it too, so the stop is aimed: the submission's turn when that is the one
+ * running (`expectedTurnId`, checked again by the Host as it applies), its
+ * waiting message when it has not started, and nothing when it is over.
  *
  * `turn.abort` is a live-control intent, so `isSecondClaimant` refuses it while
  * another device holds the attach lease. That refusal is returned rather than
@@ -456,11 +439,14 @@ async function latestAssistantAnswer(
  * refusal, so the panel told people to go stop the task on a device that was
  * not driving it.
  */
-async function abortOnHostAuthority(
+async function stopSubmissionTurn(
   payload: Record<string, unknown>,
   resolveHostState: HostStateResolver,
-  sessionId: string
+  { submissionId, sessionId }: BrowserConversationSubmission
 ): Promise<{ stopped: boolean; reasonCode?: string }> {
+  const run = (await readSubmissionRuns([submissionId])).get(submissionId)
+  if (!run) return { stopped: false, reasonCode: "run_not_found" }
+  if (!isLiveSubmissionRun(run)) return { stopped: true }
   const active = getActiveRuntimeTargetContext()
   if (!active) {
     throw new BrowserCompanionError(
@@ -469,9 +455,23 @@ async function abortOnHostAuthority(
     )
   }
   const service = await resolveHostState({ ...payload, runtimeTargetId: active.targetId })
-  const status = await service.status()
+  const channel = sessionStateChannel(active.targetId, sessionId)
+  const [status, { state }] = await Promise.all([
+    service.status(),
+    service.snapshot({ accountId: active.accountId, runtimeTargetId: active.targetId, channel }),
+  ])
+  const runningTurnId = state.kind === "session" ? state.activeTurn?.turnId : undefined
+  const enqueueActionId = submissionActionId(submissionId)
+  // Which of these names the turn depends on the rail that ran it.
+  const ownTurn =
+    runningTurnId !== undefined &&
+    [run.id, hostStateRunId(enqueueActionId), enqueueActionId].includes(runningTurnId)
+  if (!ownTurn) {
+    if (stopPairedTurnAdmissions({ runId: enqueueActionId })) return { stopped: true }
+    if (runningTurnId !== undefined) return { stopped: false, reasonCode: TURN_SUPERSEDED_CODE }
+  }
   const action: HostStateAction = {
-    channel: sessionStateChannel(active.targetId, sessionId),
+    channel,
     accountId: active.accountId,
     runtimeTargetId: active.targetId,
     hostId: status.hostId,
@@ -482,16 +482,23 @@ async function abortOnHostAuthority(
     // Not derived from a submission id: a person may stop the same task twice,
     // and the second press must reach the runtime rather than replay the first
     // receipt.
-    actionId: `browser-abort:${sessionId}:${Date.now()}`,
+    actionId: `browser-abort:${submissionId}:${Date.now()}`,
     createdAt: Date.now(),
-    action: { kind: "turn.abort" },
+    // Unfenced only while the runtime has not named the turn it was just handed.
+    action: { kind: "turn.abort", ...(ownTurn ? { expectedTurnId: runningTurnId } : {}) },
   }
   const response = await service.submit(
     { accountId: active.accountId, runtimeTargetId: active.targetId, actions: [action] },
     { deviceId: "host:browser-companion", grants: ["workspace.write"] }
   )
   const receipt = response.results[0]
-  if (receipt?.outcome === "applied" || receipt?.outcome === "duplicate") {
+  // Superseded: the turn ended between the look and the stop, which is what
+  // the stop asked for. The status read back says how it ended.
+  if (
+    receipt?.outcome === "applied" ||
+    receipt?.outcome === "duplicate" ||
+    receipt?.rejection?.code === TURN_SUPERSEDED_CODE
+  ) {
     return { stopped: true }
   }
   return {
@@ -585,6 +592,11 @@ function targetDeps() {
   }
 }
 
+/** Trim what browsers sent long ago, for a Host no browser writes to any more. */
+export function pruneBrowserCompanionHistory(): Promise<number> {
+  return pruneBrowserSubmissions({ liveIds: liveSubmissionIds })
+}
+
 interface BindBrowserAgentInput {
   sessionId: string
   deviceId: string
@@ -637,10 +649,7 @@ export async function startBrowserCompanionAgentRuntime(): Promise<() => void> {
         markExtensionBindingUnavailable(sessionId, "drive-not-allowed"),
     }).catch(() => undefined)
   await reconcile()
-  const [{ default: Dexie }, { getDb }] = await Promise.all([
-    import("dexie"),
-    import("@/lib/db/schema"),
-  ])
+  const { default: Dexie } = await import("dexie")
   const stop = startBrowserStatusNotifier({
     observe: (read, onResult) => {
       const subscription = Dexie.liveQuery(read).subscribe({
@@ -649,15 +658,9 @@ export async function startBrowserCompanionAgentRuntime(): Promise<() => void> {
       })
       return () => subscription.unsubscribe()
     },
-    listSubmissions: () => getDb().browserSubmissions.toArray(),
-    latestRunStatuses: async (sessionIds) => {
-      const statuses = new Map<string, string>()
-      for (const sessionId of sessionIds) {
-        const [latest] = await listExecutionRuns({ sessionId, limit: 1 })
-        if (latest) statuses.set(sessionId, latest.status)
-      }
-      return statuses
-    },
+    listSubmissions: listBrowserSubmissionsSince,
+    runStatuses: async (submissionIds) =>
+      new Map([...(await readSubmissionRuns(submissionIds))].map(([id, run]) => [id, run.status])),
     notify: notifyBrowserSocket,
   })
   const reconcileTimer = setInterval(() => void reconcile(), AGENT_BINDING_RECONCILE_MS)
@@ -831,16 +834,13 @@ async function fileHostIssue(input: {
   title: string
   description: string
   sourceHost: string
-  url: string
 }): Promise<{ id: string }> {
   const { createIssueRecord } = await import("@/lib/issues/service")
   const issue = await createIssueRecord({
     projectId: input.workspaceId,
     issueProjectId: input.issueProjectId,
     title: input.title,
-    // The address goes in the body rather than only in `origin`, because the
-    // board renders a description and not a provenance record.
-    description: `${input.description}\n\n${input.url}`.trim(),
+    description: input.description,
     by: { kind: "human" },
     origin: { kind: "browser", sourceHost: input.sourceHost },
   })

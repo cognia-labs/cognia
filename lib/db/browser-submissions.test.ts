@@ -7,6 +7,7 @@ import {
   clearBrowserSubmissions,
   getBrowserSubmission,
   listBrowserSubmissions,
+  listBrowserSubmissionsSince,
   pruneBrowserSubmissions,
   putBrowserSubmission,
   summarizeBrowserSubmissions,
@@ -32,7 +33,9 @@ afterAll(dbFixture.dispose)
  */
 const NOW = 1_800_000_000_000
 const at = (offset: number) => NOW - 1_000_000 + offset
-const put = (entry: BrowserSubmissionRow) => putBrowserSubmission(entry, NOW)
+const settled = async () => new Set<string>()
+const put = (entry: BrowserSubmissionRow) =>
+  putBrowserSubmission(entry, { now: NOW, liveIds: settled })
 
 function row(overrides: Partial<BrowserSubmissionRow> = {}): BrowserSubmissionRow {
   return {
@@ -104,6 +107,43 @@ describe("browserSubmissions", () => {
     expect(remaining).toHaveLength(MAX_BROWSER_SUBMISSIONS_PER_DEVICE)
     expect(remaining.some((entry) => entry.submissionId === "sub-0")).toBe(false)
     expect(remaining.some((entry) => entry.submissionId === "sub-104")).toBe(true)
+  })
+
+  it("keeps a running submission past a hundred newer ones (B18)", async () => {
+    const liveIds = jest.fn(
+      async (rows: readonly BrowserSubmissionRow[]) =>
+        new Set(rows.map((entry) => entry.submissionId).filter((id) => id === "long-task"))
+    )
+    await putBrowserSubmission(row({ submissionId: "long-task", submittedAt: at(0) }), {
+      now: NOW,
+      liveIds,
+    })
+    // Nothing is over a cap yet, so nobody is asked.
+    expect(liveIds).not.toHaveBeenCalled()
+    for (let index = 1; index <= MAX_BROWSER_SUBMISSIONS_PER_DEVICE + 3; index += 1) {
+      await putBrowserSubmission(row({ submissionId: `sub-${index}`, submittedAt: at(index) }), {
+        now: NOW,
+        liveIds,
+      })
+    }
+    const kept = (await listBrowserSubmissions("browser-a")).map((entry) => entry.submissionId)
+    // The newest hundred, and the running one beside them.
+    expect(kept.at(-1)).toBe("long-task")
+    expect(kept).toHaveLength(MAX_BROWSER_SUBMISSIONS_PER_DEVICE + 1)
+    // Once it has settled it goes like any other row.
+    await putBrowserSubmission(row({ submissionId: "after", submittedAt: at(9_999) }), {
+      now: NOW,
+      liveIds: settled,
+    })
+    expect(await getBrowserSubmission("long-task")).toBeUndefined()
+  })
+
+  it("reads the recent submissions of every device", async () => {
+    await put(row({ submissionId: "older", submittedAt: at(1) }))
+    await put(row({ submissionId: "newer", deviceId: "browser-b", submittedAt: at(5) }))
+    expect((await listBrowserSubmissionsSince(at(1))).map((entry) => entry.submissionId)).toEqual([
+      "newer",
+    ])
   })
 
   it("does not trim another device's rows", async () => {
@@ -196,9 +236,9 @@ describe("browserSubmissions", () => {
       row({ submissionId: "stale", submittedAt: old, updatedAt: old }),
       row({ submissionId: "fresh", submittedAt: at(1) }),
     ])
-    expect(await pruneBrowserSubmissions(NOW)).toBe(1)
+    expect(await pruneBrowserSubmissions({ now: NOW, liveIds: settled })).toBe(1)
     expect(await getBrowserSubmission("stale")).toBeUndefined()
     expect(await getBrowserSubmission("fresh")).toBeDefined()
-    expect(await pruneBrowserSubmissions(NOW)).toBe(0)
+    expect(await pruneBrowserSubmissions({ now: NOW, liveIds: settled })).toBe(0)
   })
 })

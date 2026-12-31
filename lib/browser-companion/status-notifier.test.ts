@@ -28,28 +28,28 @@ function row(overrides: Partial<BrowserSubmissionRow>): BrowserSubmissionRow {
 }
 
 describe("readDeviceStatusDigests", () => {
-  it("digests each device's recent submissions with their live run state", async () => {
+  it("digests each device's recent submissions with the state of their own runs", async () => {
+    const listSubmissions = jest.fn(async (_since: number) => [
+      row({}),
+      // Another submission to the same conversation, with a run of its own.
+      row({ submissionId: "sub-1b" }),
+      row({ submissionId: "sub-2", deviceId: "browser-b", sessionId: undefined }),
+    ])
     const digests = await readDeviceStatusDigests(
       {
-        listSubmissions: async () => [
-          row({}),
-          row({ submissionId: "sub-2", deviceId: "browser-b", sessionId: undefined }),
-          row({
-            submissionId: "old",
-            submittedAt: NOW - STATUS_WATCH_WINDOW_MS - 1,
-            updatedAt: NOW - STATUS_WATCH_WINDOW_MS - 1,
-          }),
-        ],
-        latestRunStatuses: async (ids) => new Map(ids.map((id) => [id, "running"])),
+        listSubmissions,
+        runStatuses: async (ids) =>
+          new Map(ids.map((id) => [id, id === "sub-1" ? "completed" : "running"])),
       },
       NOW
     )
     expect(digests).toEqual(
       new Map([
-        ["browser-a", "sub-1:queued:running"],
+        ["browser-a", "sub-1:queued:completed|sub-1b:queued:running"],
         ["browser-b", "sub-2:queued:-"],
       ])
     )
+    expect(listSubmissions).toHaveBeenCalledWith(NOW - STATUS_WATCH_WINDOW_MS)
   })
 })
 
@@ -79,7 +79,7 @@ describe("startBrowserStatusNotifier", () => {
         return () => undefined
       },
       listSubmissions: async () => [],
-      latestRunStatuses: async () => new Map(),
+      runStatuses: async () => new Map(),
       notify: async (deviceId) => {
         notified.push(deviceId)
       },
@@ -104,7 +104,7 @@ describe("startBrowserStatusNotifier", () => {
         return () => undefined
       },
       listSubmissions: async () => [],
-      latestRunStatuses: async () => new Map(),
+      runStatuses: async () => new Map(),
       notify: async () => {
         throw new Error("offline")
       },

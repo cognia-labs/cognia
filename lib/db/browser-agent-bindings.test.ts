@@ -47,7 +47,7 @@ describe("browser agent bindings", () => {
         submittedAt: 1_000,
         updatedAt: 1_000,
       },
-      1_000
+      { now: 1_000, liveIds: async () => new Set() }
     )
     await putBrowserAgentBinding({ sessionId: "s1", deviceId: "browser-a", tabId: 7 }, 1_000)
     await clearBrowserSubmissions("browser-a")

@@ -18,7 +18,7 @@ import type { BrowserSubmissionRow } from "./browser-submissions-types"
 import { getDb } from "./schema"
 
 /**
- * How many rows one device keeps.
+ * How many rows one device keeps, besides those whose work is still going.
  *
  * The panel shows 20. Keeping a few multiples of that means a user can scroll
  * back through a week without the table growing without bound on a machine
@@ -53,7 +53,8 @@ export async function getBrowserSubmission(
 }
 
 /**
- * One device's submissions, newest first.
+ * One device's submissions, newest first; all it keeps unless `limit` says
+ * fewer.
  *
  * `deviceId` is a parameter rather than an option with a default: a call that
  * forgets it would return every device's history, and a default would make
@@ -61,7 +62,7 @@ export async function getBrowserSubmission(
  */
 export async function listBrowserSubmissions(
   deviceId: string,
-  limit = 20
+  limit = Number.POSITIVE_INFINITY
 ): Promise<BrowserSubmissionRow[]> {
   const rows = await getDb().browserSubmissions.where("deviceId").equals(deviceId).toArray()
   return rows
@@ -70,6 +71,11 @@ export async function listBrowserSubmissions(
         right.submittedAt - left.submittedAt || left.submissionId.localeCompare(right.submissionId)
     )
     .slice(0, Math.max(1, limit))
+}
+
+/** Every device's submissions sent after `since`, off the `submittedAt` index. */
+export async function listBrowserSubmissionsSince(since: number): Promise<BrowserSubmissionRow[]> {
+  return getDb().browserSubmissions.where("submittedAt").above(since).toArray()
 }
 
 /**
@@ -89,6 +95,16 @@ export async function listBrowserAgentSubmissions(
   return rows.sort((left, right) => right.submittedAt - left.submittedAt)
 }
 
+export interface BrowserSubmissionRetention {
+  now?: number
+  /**
+   * Which of these rows' work is still going. Those are kept whatever their
+   * age or number: the row is the only thing the browser can follow or stop
+   * that work by. Asked only about rows retention would otherwise drop.
+   */
+  liveIds: (rows: readonly BrowserSubmissionRow[]) => Promise<ReadonlySet<string>>
+}
+
 /**
  * Record a submission, and apply retention: this device's cap, then the age
  * ceiling and the table-wide cap.
@@ -98,31 +114,18 @@ export async function listBrowserAgentSubmissions(
  * that case, and a constraint error here would turn a correct replay into a
  * failure.
  *
- * Retention runs here, in the same transaction, because this is the only
- * writer: a separate sweep would need a schedule, and a Host that is rarely
- * open would rarely run it. The row being written is never pruned by its own
- * write, even when it is old — a redrive rewrites a row with its original
- * `submittedAt`, and deleting it mid-redrive would lose the record the retry
- * exists to finish.
+ * Retention runs here because this is the only writer: a separate sweep would
+ * need a schedule, and a Host that is rarely open would rarely run it. The row
+ * being written is never pruned by its own write, even when it is old — a
+ * redrive rewrites a row with its original `submittedAt`, and deleting it
+ * mid-redrive would lose the record the retry exists to finish.
  */
 export async function putBrowserSubmission(
   row: BrowserSubmissionRow,
-  now: number = Date.now()
+  retention: BrowserSubmissionRetention
 ): Promise<void> {
-  const db = getDb()
-  await db.transaction("rw", db.browserSubmissions, async () => {
-    await db.browserSubmissions.put(row)
-    const existing = await db.browserSubmissions.where("deviceId").equals(row.deviceId).toArray()
-    if (existing.length > MAX_BROWSER_SUBMISSIONS_PER_DEVICE) {
-      const doomed = existing
-        .sort((left, right) => left.submittedAt - right.submittedAt)
-        .slice(0, existing.length - MAX_BROWSER_SUBMISSIONS_PER_DEVICE)
-        .map((candidate) => candidate.submissionId)
-        .filter((submissionId) => submissionId !== row.submissionId)
-      await db.browserSubmissions.bulkDelete(doomed)
-    }
-    await pruneWithin(db, now, row.submissionId)
-  })
+  await getDb().browserSubmissions.put(row)
+  await applyRetention(retention, row)
 }
 
 /**
@@ -132,46 +135,52 @@ export async function putBrowserSubmission(
  * the prune inside {@link putBrowserSubmission} never reaches. Answers how many
  * rows went.
  */
-export async function pruneBrowserSubmissions(now: number = Date.now()): Promise<number> {
-  const db = getDb()
-  return db.transaction("rw", db.browserSubmissions, () => pruneWithin(db, now))
+export async function pruneBrowserSubmissions(
+  retention: BrowserSubmissionRetention
+): Promise<number> {
+  return applyRetention(retention)
 }
 
 /**
- * The retention rules, inside a transaction the caller already holds.
+ * Drop what is past the caps and has settled.
  *
- * Age first, then count: an old row is gone whatever the count, and the count
- * then only ever has to trim rows that are still inside the window. Both walk
- * the `submittedAt` index, so neither reads the whole table to find the few
- * rows it drops.
+ * Whether work is still going lives in other tables, so the rows are chosen
+ * first, asked about, and then deleted, rather than all in one transaction.
+ * Nothing makes a settled row live again except its own redrive, which writes
+ * the row and is kept by the same call.
  */
-async function pruneWithin(
-  db: ReturnType<typeof getDb>,
-  now: number,
-  keep?: string
+async function applyRetention(
+  { now = Date.now(), liveIds }: BrowserSubmissionRetention,
+  written?: BrowserSubmissionRow
 ): Promise<number> {
+  const table = getDb().browserSubmissions
+  const candidates = new Map<string, BrowserSubmissionRow>()
   const cutoff = now - BROWSER_SUBMISSION_MAX_AGE_MS
-  const stale = (await db.browserSubmissions.where("submittedAt").below(cutoff).toArray())
+  for (const row of await table.where("submittedAt").below(cutoff).toArray()) {
     // A row redriven recently is not stale, whenever it was first submitted.
-    .filter((candidate) => Math.max(candidate.submittedAt, candidate.updatedAt) < cutoff)
-    .map((candidate) => candidate.submissionId)
-    .filter((submissionId) => submissionId !== keep)
-  if (stale.length > 0) await db.browserSubmissions.bulkDelete(stale)
-
-  const total = await db.browserSubmissions.count()
-  let trimmed = 0
-  if (total > MAX_BROWSER_SUBMISSIONS_TOTAL) {
-    const oldest = (await db.browserSubmissions
-      .orderBy("submittedAt")
-      .limit(total - MAX_BROWSER_SUBMISSIONS_TOTAL + 1)
-      .primaryKeys()) as string[]
-    const doomed = oldest
-      .filter((submissionId) => submissionId !== keep)
-      .slice(0, total - MAX_BROWSER_SUBMISSIONS_TOTAL)
-    await db.browserSubmissions.bulkDelete(doomed)
-    trimmed = doomed.length
+    if (Math.max(row.submittedAt, row.updatedAt) < cutoff) candidates.set(row.submissionId, row)
   }
-  return stale.length + trimmed
+  if (written) {
+    const own = await listBrowserSubmissions(written.deviceId)
+    for (const row of own.slice(MAX_BROWSER_SUBMISSIONS_PER_DEVICE)) {
+      candidates.set(row.submissionId, row)
+    }
+  }
+  const excess = (await table.count()) - candidates.size - MAX_BROWSER_SUBMISSIONS_TOTAL
+  if (excess > 0) {
+    const oldest = await table
+      .orderBy("submittedAt")
+      .filter((row) => !candidates.has(row.submissionId))
+      .limit(excess)
+      .toArray()
+    for (const row of oldest) candidates.set(row.submissionId, row)
+  }
+  if (written) candidates.delete(written.submissionId)
+  if (candidates.size === 0) return 0
+  const live = await liveIds([...candidates.values()])
+  const doomed = [...candidates.keys()].filter((submissionId) => !live.has(submissionId))
+  await table.bulkDelete(doomed)
+  return doomed.length
 }
 
 /**

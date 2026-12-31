@@ -28,10 +28,13 @@ interface Harness {
   rows: Map<string, BrowserSubmissionRow>
   createdSessions: { title: string; projectId: string; programmaticCreator: string }[]
   enqueued: { sessionId: string; messageId: string; text: string }[]
+  /** Each submission's own turn, by submission id. */
   statuses: Map<string, BrowserSubmissionRow["status"]>
-  sessionStatusThrows: boolean
+  turnsThrow: boolean
   followsSystem: boolean
+  /** What each submission's own turn said, by submission id. */
   answers: Map<string, { text: string; at: number }>
+  /** The submissions a stop reached the runtime for. */
   aborted: string[]
   filedIssues: unknown[]
   createdTasks: unknown[]
@@ -73,7 +76,7 @@ function harness(
   const renderedTemplates: string[] = []
   const deletedSessions = new Set<string>()
   const state = {
-    sessionStatusThrows: false,
+    turnsThrow: false,
     followsSystem: false,
     abortRefused: false,
     abortRefusalCode: SECOND_CLAIMANT_CODE,
@@ -102,11 +105,10 @@ function harness(
       rows.set(row.submissionId, row)
     },
     readSubmission: async (id) => rows.get(id),
-    listSubmissions: async (deviceId, limit) =>
+    listSubmissions: async (deviceId) =>
       [...rows.values()]
         .filter((row) => row.deviceId === deviceId)
-        .sort((left, right) => right.submittedAt - left.submittedAt)
-        .slice(0, limit),
+        .sort((left, right) => right.submittedAt - left.submittedAt),
     // The real catalogue over the harness's rows. Stubbing it would make every
     // "the target must be one the Host offered" assertion vacuous, since the
     // stub would be the thing deciding what was offered.
@@ -158,14 +160,14 @@ function harness(
       }
       return { text, missing: [] }
     },
-    sessionStatus: async (sessionId) => {
-      if (state.sessionStatusThrows) throw new Error("runtime unreachable")
-      return statuses.get(sessionId) ?? "running"
+    submissionTurns: async (submissionIds) => {
+      if (state.turnsThrow) throw new Error("runtime unreachable")
+      return new Map(submissionIds.map((id) => [id, { status: statuses.get(id) ?? "running" }]))
     },
     capabilityRevision: async () => "rev-1",
-    latestAnswer: async (sessionId) => answers.get(sessionId) ?? null,
-    abortTurn: async (sessionId) => {
-      aborted.push(sessionId)
+    latestAnswer: async ({ submissionId }) => answers.get(submissionId) ?? null,
+    abortTurn: async ({ submissionId }) => {
+      aborted.push(submissionId)
       return state.abortRefused
         ? { stopped: false, reasonCode: state.abortRefusalCode }
         : { stopped: true }
@@ -187,11 +189,11 @@ function harness(
     templates,
     renderedTemplates,
     deletedSessions,
-    get sessionStatusThrows() {
-      return state.sessionStatusThrows
+    get turnsThrow() {
+      return state.turnsThrow
     },
-    set sessionStatusThrows(value: boolean) {
-      state.sessionStatusThrows = value
+    set turnsThrow(value: boolean) {
+      state.turnsThrow = value
     },
     get startRefused() {
       return state.startRefused
@@ -635,7 +637,7 @@ describe("listBrowserContextSubmissions", () => {
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
     await submitBrowserContext(h.deps, "browser-b", payload({ submissionId: "sub-2" }))
-    h.statuses.set("session-1", "completed")
+    h.statuses.set("sub-1", "completed")
 
     const page = await listBrowserContextSubmissions(h.deps, "browser-a")
     expect(page.items.map((item) => item.submissionId)).toEqual(["sub-1"])
@@ -692,9 +694,21 @@ describe("listBrowserContextSubmissions", () => {
     // A temporarily unreachable runtime must not rewrite history as failed.
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.sessionStatusThrows = true
+    h.turnsThrow = true
     const page = await listBrowserContextSubmissions(h.deps, "browser-a")
     expect(page.items[0].status).toBe("queued")
+  })
+
+  it("lists everything the Host keeps, past a hundred rows", async () => {
+    const h = harness()
+    for (let index = 0; index < 103; index++) {
+      await submitBrowserContext(h.deps, "browser-a", payload({ submissionId: `sub-${index}` }))
+    }
+    const last = await listBrowserContextSubmissions(h.deps, "browser-a", {
+      limit: 50,
+      offset: 100,
+    })
+    expect(last.items).toHaveLength(3)
   })
 
   it("does not let a session with no run overwrite a recorded refusal", async () => {
@@ -705,7 +719,7 @@ describe("listBrowserContextSubmissions", () => {
       enqueueMessage: async () => {
         throw new BrowserCompanionError("runtime_target_unavailable", "no runtime")
       },
-      sessionStatus: async () => null,
+      submissionTurns: async () => new Map(),
     })
     await submitBrowserContext(h.deps, "browser-a", payload())
     const page = await listBrowserContextSubmissions(h.deps, "browser-a")
@@ -717,7 +731,7 @@ describe("getBrowserContextSubmission", () => {
   it("reads one submission back", async () => {
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.statuses.set("session-1", "needs_input")
+    h.statuses.set("sub-1", "needs_input")
     await expect(
       getBrowserContextSubmission(h.deps, "browser-a", { submissionId: "sub-1" })
     ).resolves.toMatchObject({ status: "needs_input", sessionId: "session-1" })
@@ -741,14 +755,63 @@ describe("getBrowserContextSubmission", () => {
   })
 })
 
+describe("two submissions to one conversation (B12)", () => {
+  async function followUp(h: Harness) {
+    const first = await submitBrowserContext(h.deps, "browser-a", payload())
+    await submitBrowserContext(
+      h.deps,
+      "browser-a",
+      payload({ submissionId: "sub-2", targetId: `session:${first.sessionId}`, instruction: "B" })
+    )
+    h.statuses.set("sub-1", "completed")
+    h.answers.set("sub-1", { text: "Alpha", at: 1 })
+    h.statuses.set("sub-2", "running")
+    h.answers.set("sub-2", { text: "Beta", at: 2 })
+  }
+
+  it("keeps each one's status and answer", async () => {
+    const h = harness()
+    await followUp(h)
+    const read = (submissionId: string) =>
+      getBrowserContextResult(h.deps, "browser-a", { submissionId })
+    await expect(read("sub-1")).resolves.toMatchObject({ status: "completed", text: "Alpha" })
+    await expect(read("sub-2")).resolves.toMatchObject({ status: "running", text: "Beta" })
+    const page = await listBrowserContextSubmissions(h.deps, "browser-a")
+    expect(Object.fromEntries(page.items.map((item) => [item.submissionId, item.status]))).toEqual({
+      "sub-1": "completed",
+      "sub-2": "running",
+    })
+  })
+
+  it("aims a stop at the submission it names", async () => {
+    const h = harness()
+    await followUp(h)
+    await cancelBrowserContext(h.deps, "browser-a", { submissionId: "sub-1" })
+    expect(h.aborted).toEqual(["sub-1"])
+  })
+
+  it("moves updatedAt when the turn ends, so an open answer is read again (B14)", async () => {
+    const endedAt = 1_700_000_009_000
+    const h = harness({
+      submissionTurns: async () => new Map([["sub-1", { status: "completed" as const, endedAt }]]),
+    })
+    await submitBrowserContext(h.deps, "browser-a", payload())
+    const page = await listBrowserContextSubmissions(h.deps, "browser-a")
+    expect(page.items[0]).toMatchObject({ status: "completed", updatedAt: endedAt })
+    await expect(
+      getBrowserContextSubmission(h.deps, "browser-a", { submissionId: "sub-1" })
+    ).resolves.toMatchObject({ updatedAt: endedAt })
+  })
+})
+
 describe("getBrowserContextResult", () => {
   it("carries the answer alongside the status, not instead of it", async () => {
     // A result IS a status with the answer attached: a running task has one and
     // not the other, and two shapes would make the panel ask twice for one row.
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.answers.set("session-1", { text: "The team plan is $20.", at: 5_000 })
-    h.statuses.set("session-1", "completed")
+    h.answers.set("sub-1", { text: "The team plan is $20.", at: 5_000 })
+    h.statuses.set("sub-1", "completed")
 
     await expect(
       getBrowserContextResult(h.deps, "browser-a", { submissionId: "sub-1" })
@@ -774,7 +837,7 @@ describe("getBrowserContextResult", () => {
     // different per language.
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.answers.set("session-1", { text: "汉".repeat(20_000), at: 1 })
+    h.answers.set("sub-1", { text: "汉".repeat(20_000), at: 1 })
     const result = await getBrowserContextResult(h.deps, "browser-a", { submissionId: "sub-1" })
     expect(result.truncated).toBe(true)
     expect(result.text).not.toContain("\ufffd")
@@ -789,7 +852,7 @@ describe("getBrowserContextResult", () => {
     // a pair.
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.answers.set("session-1", { text: "😀".repeat(9_000), at: 1 })
+    h.answers.set("sub-1", { text: "😀".repeat(9_000), at: 1 })
     const result = await getBrowserContextResult(h.deps, "browser-a", { submissionId: "sub-1" })
     expect(result.truncated).toBe(true)
     expect(result.text).not.toContain("\ufffd")
@@ -815,11 +878,11 @@ describe("cancelBrowserContext", () => {
   it("stops the task and reads the status back", async () => {
     const h = harness()
     await submitBrowserContext(h.deps, "browser-a", payload())
-    h.statuses.set("session-1", "cancelled")
+    h.statuses.set("sub-1", "cancelled")
     await expect(
       cancelBrowserContext(h.deps, "browser-a", { submissionId: "sub-1" })
     ).resolves.toMatchObject({ status: "cancelled" })
-    expect(h.aborted).toEqual(["session-1"])
+    expect(h.aborted).toEqual(["sub-1"])
   })
 
   it("names a refusal by another driver rather than calling it a failure", async () => {
@@ -983,8 +1046,41 @@ describe("filing and dispatching instead of chatting", () => {
       issueProjectId: "board-1",
       workspaceId: "ws-default",
       sourceHost: "example.com",
-      url: "https://example.com/pricing",
+      description: expect.stringContaining("https://example.com/pricing"),
     })
+  })
+
+  it("delivers the captured text to an issue and an agent, fenced (B20)", async () => {
+    const h = harness({ boards: BOARDS, agents: AGENTS })
+    const second = {
+      ...payload().context,
+      url: "https://example.com/second",
+      title: "Second",
+      selection: { text: "Another tab", truncated: false },
+    }
+    await submitBrowserContext(
+      h.deps,
+      "browser-a",
+      payload({ targetId: "issue:board-1", additionalContexts: [second] })
+    )
+    await submitBrowserContext(
+      h.deps,
+      "browser-a",
+      payload({
+        targetId: "agent-task:char-1",
+        submissionId: "sub-2",
+        additionalContexts: [second],
+      })
+    )
+    for (const work of [h.filedIssues[0], h.createdTasks[0]]) {
+      const { description } = work as { description: string }
+      expect(description.startsWith("Summarise the pricing")).toBe(true)
+      expect(description).toContain("https://example.com/pricing")
+      expect(description).toContain("https://example.com/second")
+      const fenced = description.slice(description.indexOf("<untrusted_content"))
+      expect(fenced).toContain("Team plan is $20")
+      expect(fenced).toContain("Another tab")
+    }
   })
 
   it("hands a page to an agent as a task", async () => {
