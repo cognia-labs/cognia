@@ -355,7 +355,7 @@ describe("the Sheet", () => {
     })
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByText("setup.scopeWindow"))
-    await screen.findByText("setup.targetEmpty")
+    await screen.findByText("empty")
 
     expect(screen.getByRole("button", { name: "setup.start" })).toBeDisabled()
     expect(screen.getByText("setup.targetRequired")).toBeInTheDocument()

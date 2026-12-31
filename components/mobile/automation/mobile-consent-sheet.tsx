@@ -55,10 +55,8 @@ import {
   CONSENT_GRANT_DURATIONS_MS,
   grantDurationMinutes,
 } from "@/lib/automation/consent-durations"
-import {
-  useAutomationConsent,
-  type PendingConsent,
-} from "@/hooks/automation/use-automation-consent"
+import { useAutomationConsent } from "@/hooks/automation/use-automation-consent"
+import type { PendingConsent } from "@/lib/automation/consent-stream"
 
 export function MobileConsentSheet() {
   const t = useTranslations("automation.consent")

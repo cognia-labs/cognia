@@ -321,7 +321,7 @@ describe("useAutomationConsent", () => {
     await act(async () => {})
     act(() => handler!(evt()))
     const { queue, respond } = result.current
-    let answered!: Promise<void>
+    let answered!: Promise<unknown>
     act(() => {
       answered = respond(queue[0], true, false)
       void respond(queue[0], false, false)

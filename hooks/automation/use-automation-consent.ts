@@ -3,15 +3,9 @@
 /**
  * Automation HITL consent stream (transport-agnostic).
  *
- * Subscribes to the `automation:consent-request` channel — emitted host-side by
- * `ConsentBroker::request` (`src-tauri/src/automation/consent.rs`) when a
- * computer-use action hits the `PerCall` permission tier, and forwarded to
- * paired devices over `/ws/events` (`companion_api/commands.rs`
- * `register_tauri_event`). Each prompt is queued (dedupe by broker id, since a
- * WS reconnect can replay a frame) with a renderer-side countdown, and
- * resolved through `desktop.consentRespond` → `automation_consent_respond`.
- * The host says when a prompt is over (`automation:consent-settled`), so one
- * that another device answered or a stop withdrew closes here too.
+ * The queue itself (subscribe, dedupe, expiry, answer) is
+ * `lib/automation/consent-stream.ts`. This adds what a card needs: the countdown,
+ * the switch to another host, and hiding what another window answers.
  *
  * `transport.subscribe` / `transport.call` route over Tauri IPC on desktop and
  * the companion WS / `/api/_rpc/*` on mobile, so this hook is platform
@@ -33,18 +27,13 @@ import {
   subscribeActiveRemoteTransport,
 } from "@/lib/tauri/transport-routing"
 import {
-  desktop,
-  type ConsentRequestEvent,
-  type ConsentSettledEvent,
-} from "@/lib/automation/client"
+  openConsentStream,
+  type ConsentStream,
+  type PendingConsent,
+} from "@/lib/automation/consent-stream"
 import {
-  CONSENT_REQUEST_EVENT,
-  CONSENT_SETTLED_EVENT,
-  consentPromptOf,
   getConsentRoutingVersion,
   isConsentRoutedElsewhere,
-  isConsentSettled,
-  markConsentSettled,
   subscribeConsentRouting,
 } from "@/lib/automation/consent-routing"
 
@@ -61,13 +50,6 @@ function subscribeConsentSource(listener: () => void) {
   }
 }
 
-export interface PendingConsent extends ConsentRequestEvent {
-  /** Wall-clock deadline for the renderer-side countdown. */
-  expiresAt: number
-  /** Where this device's own answer stands. Absent until one is given. */
-  answer?: { state: "sending" } | { state: "failed"; error: string }
-}
-
 export interface AutomationConsentStream {
   /** Queued prompts awaiting a decision, oldest first. */
   queue: PendingConsent[]
@@ -75,18 +57,7 @@ export interface AutomationConsentStream {
   now: number
   /** The prompts come from another computer than the one this window runs on. */
   remoteHost: boolean
-  /**
-   * Resolve a prompt. It stays in the queue until the host has the answer, and
-   * stays answerable if the answer did not arrive. `persist` = "don't ask again for this tuple", bounded by
-   * `grantDurationMs` (the broker defaults and clamps it — see
-   * `lib/automation/consent-durations.ts`).
-   */
-  respond: (
-    event: PendingConsent,
-    allow: boolean,
-    persist: boolean,
-    grantDurationMs?: number
-  ) => Promise<void>
+  respond: ConsentStream["respond"]
 }
 
 export function useAutomationConsent({
@@ -103,8 +74,7 @@ export function useAutomationConsent({
 }): AutomationConsentStream {
   const source = useSyncExternalStore(subscribeConsentSource, consentSource, consentSource)
   const binding = useMemo(() => ({ source, enabled }), [source, enabled])
-  const activeBinding = useRef<typeof binding | null>(null)
-  const sending = useRef(new Set<string>())
+  const open = useRef<{ binding: typeof binding; stream: ConsentStream } | null>(null)
   const [state, setState] = useState<{ binding: typeof binding | null; queue: PendingConsent[] }>({
     binding: null,
     queue: [],
@@ -119,63 +89,18 @@ export function useAutomationConsent({
 
   useEffect(() => {
     if (!enabled) return
-    activeBinding.current = binding
-    let disposed = false
-    const current = () => !disposed && consentSource() === source
-    const receive = (events: ConsentRequestEvent[], budgetStartedAt: number) => {
-      if (!current() || events.length === 0) return
-      const receivedAt = Date.now()
-      setNow(receivedAt)
-      setState((prev) => {
-        const next = prev.binding === binding ? [...prev.queue] : []
-        for (const payload of events) {
-          if (isConsentSettled(payload.id)) continue
-          const expiresAt = budgetStartedAt + payload.timeoutMs
-          const index = next.findIndex((prompt) => prompt.id === payload.id)
-          if (index >= 0) {
-            next[index] = { ...next[index], expiresAt: Math.min(next[index].expiresAt, expiresAt) }
-          } else if (expiresAt > receivedAt) {
-            next.push({ ...payload, expiresAt })
-          }
-        }
-        return {
-          binding,
-          queue: next.filter(
-            (prompt) => prompt.expiresAt > receivedAt && !isConsentSettled(prompt.id)
-          ),
-        }
-      })
-    }
-    // Subscribe before reading the snapshot: neither side of the async listen
-    // boundary can lose the first request. This reads; it never retries actions.
-    const unsubRequest = source.subscribe<ConsentRequestEvent>(CONSENT_REQUEST_EVENT, (payload) =>
-      receive([payload], Date.now())
-    )
-    const unsubSettled = source.subscribe<ConsentSettledEvent>(CONSENT_SETTLED_EVENT, ({ id }) => {
-      if (!current()) return
-      markConsentSettled(id)
-      setState((prev) =>
-        prev.binding === binding ? { binding, queue: prev.queue.filter((p) => p.id !== id) } : prev
-      )
+    const stream = openConsentStream({
+      source,
+      isCurrent: () => consentSource() === source,
+      onQueue: (queue) => {
+        setNow(Date.now())
+        setState({ binding, queue })
+      },
     })
-    void (async () => {
-      try {
-        await source.whenSubscribed?.([CONSENT_REQUEST_EVENT])
-        if (!current()) return
-        const startedAt = Date.now()
-        const pending = await desktop.consentPending()
-        // The broker returns remaining time. Anchor before the RPC so transit
-        // time cannot extend its deadline.
-        receive(pending, startedAt)
-      } catch (err) {
-        if (current()) console.warn("automation_consent_pending failed", err)
-      }
-    })()
+    open.current = { binding, stream }
     return () => {
-      disposed = true
-      if (activeBinding.current === binding) activeBinding.current = null
-      unsubRequest()
-      unsubSettled()
+      stream.close()
+      if (open.current?.stream === stream) open.current = null
     }
   }, [enabled, source, binding])
 
@@ -187,66 +112,16 @@ export function useAutomationConsent({
     const id = window.setInterval(() => {
       const ts = Date.now()
       setNow(ts)
-      setState((prev) =>
-        prev.binding === binding
-          ? { binding, queue: prev.queue.filter((p) => p.expiresAt > ts - 1000) }
-          : prev
-      )
+      open.current?.stream.sweep(ts)
     }, 500)
     return () => window.clearInterval(id)
   }, [queue.length, binding])
 
-  const respond = useCallback(
-    async (event: PendingConsent, allow: boolean, persist: boolean, grantDurationMs?: number) => {
-      if (
-        !enabled ||
-        activeBinding.current !== binding ||
-        consentSource() !== source ||
-        isConsentSettled(event.id) ||
-        sending.current.has(event.id) ||
-        event.expiresAt <= Date.now()
-      )
-        return
-      const settle = () => {
-        markConsentSettled(event.id)
-        setState((prev) =>
-          prev.binding === binding
-            ? { binding, queue: prev.queue.filter((p) => p.id !== event.id) }
-            : prev
-        )
-      }
-      const show = (answer: PendingConsent["answer"]) =>
-        setState((prev) =>
-          prev.binding === binding
-            ? { binding, queue: prev.queue.map((p) => (p.id === event.id ? { ...p, answer } : p)) }
-            : prev
-        )
-      sending.current.add(event.id)
-      show({ state: "sending" })
-      try {
-        await desktop.consentRespond({
-          id: event.id,
-          allow,
-          persist,
-          prompt: persist ? consentPromptOf(event) : undefined,
-          grantDurationMs: persist ? grantDurationMs : undefined,
-        })
-        settle()
-      } catch (err) {
-        // The answer may still have arrived and only its receipt been lost. The
-        // host knows: a request it no longer lists needs no second answer.
-        const waiting = await desktop
-          .consentPending()
-          .then((pending) => pending.some((prompt) => prompt.id === event.id))
-          .catch(() => true)
-        if (waiting) {
-          show({ state: "failed", error: err instanceof Error ? err.message : String(err) })
-        } else settle()
-      } finally {
-        sending.current.delete(event.id)
-      }
-    },
-    [enabled, binding, source]
+  const respond = useCallback<ConsentStream["respond"]>(
+    // A card of the host before this one answers nothing.
+    async (...answer) =>
+      open.current?.binding === binding ? open.current.stream.respond(...answer) : "gone",
+    [binding]
   )
 
   const visible = useMemo(

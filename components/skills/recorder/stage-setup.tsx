@@ -17,10 +17,10 @@
  *   denied" and stops has told the user nothing they can use.
  */
 
-import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
-import { AlertTriangle, MonitorSmartphone, AppWindow, Layers, RefreshCw } from "lucide-react"
+import { AlertTriangle, MonitorSmartphone, AppWindow, Layers } from "lucide-react"
 
+import { CaptureTargetList } from "@/components/automation/capture-target-list"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -28,8 +28,6 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
-import { isTauri } from "@/lib/tauri"
-import { recordListCaptureTargets } from "@/lib/skills/recording/recorder-client"
 import {
   blockerCode,
   blockerDetail,
@@ -74,62 +72,6 @@ export function StageSetup({
   const error = useRecorderError()
   const options = useRecorderOptions()
   const setOptions = useRecorderStore((state) => state.setOptions)
-
-  /**
-   * The enumeration result, stamped with the request it answered.
-   *
-   * One state object rather than three, and written only from the async
-   * callbacks: a synchronous `setLoading(true)` in the effect body is a
-   * cascading render, and "loading" is derivable anyway — it is exactly "the
-   * newest request has not landed yet".
-   */
-  const [loaded, setLoaded] = useState<{
-    token: number
-    targets: CaptureTarget[] | null
-    failed: boolean
-  }>({ token: -1, targets: null, failed: false })
-  const [reloadToken, setReloadToken] = useState(0)
-
-  const needsTarget = scopeKind !== "desktop"
-  const targets = loaded.targets
-  const targetsError = loaded.failed
-  const loadingTargets = needsTarget && loaded.token !== reloadToken
-
-  // Enumerated on demand rather than on mount: the list is a live snapshot of
-  // the user's desktop, and one fetched when the Sheet opened would be stale by
-  // the time they pick from it.
-  useEffect(() => {
-    if (!needsTarget || !isTauri()) return
-    let cancelled = false
-    void recordListCaptureTargets().then(
-      (list) => {
-        if (cancelled) return
-        setLoaded({ token: reloadToken, targets: list, failed: false })
-        // Preselect the focused window so the common case is one click, but
-        // keep an existing choice if it is still open — re-listing must not
-        // silently retarget a recording the user was about to start.
-        onTargetChange(
-          list.find((candidate) => candidate.windowId === target?.windowId) ??
-            list.find((candidate) => candidate.focused) ??
-            list[0] ??
-            null
-        )
-      },
-      () => {
-        if (cancelled) return
-        // Fail closed: a null target disables Start, where a silent fallback
-        // would have recorded the whole desktop instead.
-        setLoaded({ token: reloadToken, targets: [], failed: true })
-        onTargetChange(null)
-      }
-    )
-    return () => {
-      cancelled = true
-    }
-    // `target` is read but deliberately not a dependency: including it would
-    // re-enumerate on every selection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsTarget, reloadToken, onTargetChange])
 
   const checking = phase === "preflight" || phase === "starting"
 
@@ -181,87 +123,19 @@ export function StageSetup({
         <p className="text-xs text-muted-foreground">{t("setup.scopeHint")}</p>
       </section>
 
-      {needsTarget ? (
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <Label className="text-sm font-medium">
-              {t(scopeKind === "window" ? "setup.targetWindow" : "setup.targetApplication")}
-            </Label>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => setReloadToken((token) => token + 1)}
-              disabled={loadingTargets}
-            >
-              <RefreshCw className={cn("size-3.5", loadingTargets && "animate-spin")} aria-hidden />
-              {t("setup.targetRefresh")}
-            </Button>
-          </div>
-
-          {loadingTargets && targets === null ? (
-            <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner className="size-4" />
-              {t("setup.targetLoading")}
-            </p>
-          ) : null}
-
-          {targetsError ? (
-            <Alert variant="destructive">
-              <AlertTriangle className="size-4" aria-hidden />
-              <AlertDescription className="text-xs">{t("setup.targetFailed")}</AlertDescription>
-            </Alert>
-          ) : null}
-
-          {targets && targets.length === 0 && !targetsError ? (
-            <p className="text-xs text-muted-foreground">{t("setup.targetEmpty")}</p>
-          ) : null}
-
-          {targets && targets.length > 0 ? (
-            <RadioGroup
-              value={target ? String(target.windowId) : undefined}
-              onValueChange={(value) => {
-                const candidate = targets.find((item) => String(item.windowId) === value)
-                if (candidate) onTargetChange(candidate)
-              }}
-              className="max-h-56 gap-0 overflow-y-auto border-y"
-              aria-label={t(
-                scopeKind === "window" ? "setup.targetWindow" : "setup.targetApplication"
-              )}
-            >
-              {targets.map((candidate) => {
-                const selected = candidate.windowId === target?.windowId
-                return (
-                  <Label
-                    key={candidate.windowId}
-                    className={cn(
-                      "flex w-full cursor-pointer items-start gap-2 border-b px-2 py-2 text-left transition-colors last:border-b-0",
-                      selected ? "bg-accent" : "hover:bg-accent/40"
-                    )}
-                  >
-                    <RadioGroupItem value={String(candidate.windowId)} className="mt-0.5" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm">{candidate.appName}</span>
-                      {scopeKind === "window" && candidate.title ? (
-                        <span className="block w-full truncate text-xs text-muted-foreground">
-                          {candidate.title}
-                        </span>
-                      ) : null}
-                      {candidate.minimized ? (
-                        <span className="block text-xs text-destructive">
-                          {t("setup.targetMinimized")}
-                        </span>
-                      ) : null}
-                    </span>
-                  </Label>
-                )
-              })}
-            </RadioGroup>
-          ) : null}
-
-          <p className="text-xs text-muted-foreground">
-            {t(scopeKind === "window" ? "setup.targetWindowHint" : "setup.targetApplicationHint")}
-          </p>
-        </section>
+      {scopeKind !== "desktop" ? (
+        // Listed on demand rather than with the Sheet: the list is a live
+        // snapshot of the user's desktop, and an earlier one would be stale by
+        // the time they pick from it.
+        <CaptureTargetList
+          label={t(scopeKind === "window" ? "setup.targetWindow" : "setup.targetApplication")}
+          hint={t(
+            scopeKind === "window" ? "setup.targetWindowHint" : "setup.targetApplicationHint"
+          )}
+          byApplication={scopeKind === "application"}
+          target={target}
+          onTargetChange={onTargetChange}
+        />
       ) : null}
 
       <section className="space-y-3">

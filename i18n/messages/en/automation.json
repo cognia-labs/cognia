@@ -1131,6 +1131,16 @@
     },
     "activeStatus": "Active engine status: {status}"
   },
+  "takeover": {
+    "paused": "You took over, so \"{title}\" is paused",
+    "pausedHelp": "It keeps what it has done. Continue it from the task board when you are ready.",
+    "notPaused": "The task could not be paused",
+    "notPausedHelp": "It can no longer use the desktop in this run. Stop it on the task board.",
+    "stopping": "You took over, so \"{title}\" is stopping",
+    "stoppingHelp": "It no longer uses the desktop, and pauses as soon as its agent has stopped.",
+    "byHand": "You took the desktop back",
+    "byHandHelp": "The agent can use the window again when you send the next message."
+  },
   "executionStop": {
     "stopping": "Stopping local automation",
     "stopped": "Local automation stopped",
@@ -1138,5 +1148,31 @@
     "stoppedHelp": "No new local actions can start. Session grants have been cleared. Re-enable automation from Settings.",
     "notSaved": "The stop could not be saved",
     "notSavedHelp": "Automation is stopped now, but it may be on again after Cognia restarts. Turn it off again in Settings, or check it after the restart. {error}"
+  },
+  "captureTargets": {
+    "refresh": "Refresh",
+    "loading": "Looking for open windows…",
+    "failed": "Couldn't list open windows. Refresh to try again.",
+    "empty": "No open windows.",
+    "minimized": "Minimized",
+    "minimizedUnusable": "Minimized. Restore it first, then refresh."
+  },
+  "windowChoice": {
+    "callTitle": "Window for desktop tasks",
+    "callDescription": "Tasks from this call click and type only in this window, one task at a time. Move the mouse or press Esc twice to take over. The task then pauses until you continue it.",
+    "taskTitle": "Another window for \"{title}\"",
+    "taskDescription": "The window it worked in, in {app}, is not open any more. The task goes on in the one you choose, and clicks and types only there.",
+    "list": "Open windows",
+    "listHint": "Other windows stay out of reach, also those of the same application. If one is missing, bring it to this desktop first, then refresh.",
+    "use": "Use this window",
+    "chooseNone": "Use no window",
+    "cancel": "Cancel",
+    "automationOff": "Desktop automation is switched off, so no desktop task can start. You can switch it on in Settings, under UI Automation.",
+    "missing": {
+      "screenRecording": "Without Screen Recording, a task cannot see the window.",
+      "accessibility": "Without Accessibility, a task cannot click or type.",
+      "uiAutomation": "Windows UI Automation does not answer, so a task cannot read the window.",
+      "inputMonitoring": "Without Input Monitoring, Cognia does not notice your mouse and Esc, so a task may not click or type."
+    }
   }
 }

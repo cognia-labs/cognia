@@ -3613,7 +3613,45 @@
     },
     "approvalLabel": "验收方式",
     "approvalRiskHint": "改动了文件、向外发送了内容、检查没有通过，或者运行没有正常结束时会问你。",
+    "assistantRequest": {
+      "arguments": "原始参数",
+      "effect": {
+        "giveUp": "如果 Agent 正在工作会先停下，然后彻底取消任务。",
+        "retry": "会接着上一次再执行一次。",
+        "rework": "Agent 会再执行一次来返工。",
+        "steer": "正在执行这个任务的 Agent 会立即读到它。",
+        "steerNext": "下一次执行开始时会带上它，不会因此开始执行。",
+        "stop": "Agent 会停下，已经做的内容会保留，之后可以继续。"
+      },
+      "gone": "任务已不存在。",
+      "result": "目前的结果",
+      "text": {
+        "retry": "补充说明",
+        "rework": "需要改什么",
+        "steer": "指令"
+      },
+      "verb": {
+        "giveUp": "放弃这个任务",
+        "retry": "重试这个任务",
+        "rework": "退回这个结果",
+        "steer": "向这个任务追加指令",
+        "stop": "停止这个任务"
+      },
+      "why": {
+        "elsewhere": "这个任务不是由这个对话派发的，所以助手先来问你。",
+        "limit": "助手已经连续退回 {count} 次，所以这次先来问你。"
+      }
+    },
     "attempt": "第 {number} 次：{status}",
+    "attemptError": {
+      "deliveryUncertain": "指令已发送，但不知道结果。再次运行前，请先检查 Agent 做了什么。",
+      "interrupted": "应用在工作结束前关闭了。",
+      "resultNotSaved": "工作已完成，但保存失败。再次运行前，请先检查改动。",
+      "stopUnconfirmed": "已要求 Agent 停下，但无法确认它是否停下。再次开始前，请先查看执行记录。",
+      "timedOut": "任务超出了时间限制。",
+      "turnIncomplete": "Agent 没有做完就停下了。"
+    },
+    "attemptFailed": "执行失败，没有给出原因。",
     "attemptStatus": {
       "cancelled": "已取消",
       "completed": "已完成",
@@ -3625,6 +3663,7 @@
       "running": "执行中"
     },
     "cancel": "取消",
+    "continue": "继续",
     "create": "添加任务",
     "createElsewhere": "任务保存在 {host} 上，请在那里添加。",
     "createdNotScheduled": "「{title}」已创建，但计划时间没有生效，请在卡片上重新设置。",
@@ -3642,36 +3681,73 @@
     "emptyDescription": "在上方添加任务，建立此 Agent 的任务队列。",
     "emptyTitle": "暂无任务",
     "error": "任务操作失败：{message}",
+    "leaveQueue": "退出排队",
+    "message": {
+      "agent": {
+        "hint": "正在执行这个任务的 Agent 会在工作中读到它。",
+        "option": "现在发给 Agent",
+        "placeholder": "告诉 Agent…",
+        "submit": "发送"
+      },
+      "fromAssistant": "来自助手",
+      "next": {
+        "hint": "下一次执行开始时会带上它，不会因此开始执行。",
+        "option": "排到下一次",
+        "placeholder": "写给下一次执行…",
+        "submit": "排入"
+      },
+      "note": {
+        "hint": "备注只留在任务上，不会发给 Agent。",
+        "option": "留作备注",
+        "placeholder": "写一条备注…",
+        "submit": "添加备注"
+      },
+      "state": {
+        "agent": "已发给 Agent",
+        "taken": "已交给执行",
+        "waiting": "等待下一次执行"
+      },
+      "to": "用途"
+    },
+    "next": {
+      "continue": "下一次会从停下的地方接着做。",
+      "reopen": "下一次会在已通过的结果上继续做。",
+      "rework": "下一次会按意见返工。"
+    },
+    "noUnfinished": "没有未做完的任务",
     "notScheduled": "计划时间没有生效，到时不会自动开始。",
     "notes": "备注和指令",
+    "onlyUnfinished": "没有做完（{count}）",
+    "openRun": "执行记录",
     "orderElsewhere": "请在 {host} 上调整顺序。",
     "pause": "暂停",
+    "pauseRequested": "正在停下，Agent 还在运行。",
     "placement": {
-      "label": "运行位置",
-      "device": "设备：",
-      "workspace": "工作区：",
-      "model": "模型：",
-      "thisComputer": "这台电脑",
-      "otherComputer": "另一台电脑",
-      "noWorkspace": "不使用工作区",
-      "unknownWorkspace": "未知工作区",
+      "anotherComputer": "另一台电脑",
       "autoModel": "自动选择",
-      "noModel": "没有设置模型",
+      "device": "设备：",
       "hostDefault": "那台电脑的默认模型",
+      "label": "运行位置",
+      "model": "模型：",
+      "noModel": "没有设置模型",
+      "noWorkspace": "不使用工作区",
+      "otherComputer": "另一台电脑",
+      "thisComputer": "这台电脑",
+      "unknownWorkspace": "未知工作区",
       "why": {
         "device": "任务在保存它的电脑上运行。",
-        "workspace": "创建任务时选定。",
-        "workspaceDelivery": "由任务所属的交付指定。",
-        "noWorkspace": "没有选择工作区，任务不会在任何工作区里运行。",
         "model": {
           "agent": "由这个 Agent 的设置决定。",
           "app": "你的默认模型。",
           "auto": "按你的默认设置，每次运行时自动选择。",
           "host": "这台设备不知道具体是哪个模型。",
           "unset": "请先在设置里选择默认模型。"
-        }
+        },
+        "noWorkspace": "没有选择工作区，任务不会在任何工作区里运行。",
+        "workspace": "创建任务时选定。",
+        "workspaceDelivery": "由任务所属的交付指定。"
       },
-      "anotherComputer": "另一台电脑"
+      "workspace": "工作区："
     },
     "priority": {
       "critical": "紧急",
@@ -3679,34 +3755,34 @@
       "low": "低",
       "normal": "普通"
     },
-    "priorityLabel": "优先级",
     "priorityHint": "多个任务等待空位时，优先级高的先开始。每等待半小时，优先级提高一级。",
+    "priorityLabel": "优先级",
     "refused": {
+      "assignee-changed": "负责人在那次运行后变了，请重新开始一次运行。",
       "consent": "需要先在 {host} 上允许这个操作。",
       "consentCode": "需要先在 {host} 上允许这个操作，代码：{code}",
       "delivery-owned": "这个结果会随它所属的交付一起验收。",
+      "did-not-start": "任务没有开始，请重试。",
+      "ended-first": "停下之前，工作已经结束。",
       "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
       "failed": "任务没有改变，请重试。",
       "host-changed": "你切换到了另一台电脑，所以没有发送。",
+      "issue-owned": "这个任务属于一个议题，请重新运行那个议题。",
+      "issue-refused": "这个任务所属的议题现在不能运行，请打开议题查看原因。",
+      "no-running-attempt": "现在没有 Agent 能接收这条消息，可以排到下一次。",
+      "not-delivered": "Agent 没有接收这条消息，可以排到下一次。",
       "not-startable": "任务现在是「{status}」，不能开始。",
+      "not-started": "你的决定已保存，但下一次执行没有开始，请从卡片上再次开始。",
       "offline": "连接不上 {host}，没有做任何改动。",
       "permission-denied": "这台设备没有在 {host} 上执行此操作的权限。",
       "person-required": "只有人可以验收结果。",
       "reason-required": "请说明结果哪里不符合要求。",
+      "schedule-refused": "定时计划没有接受这次改动，请重试。",
       "start-refused": "任务没有开始，请到运行它的电脑上查看。",
+      "still-running": "Agent 还没有停下，停下后任务状态才会改变。",
       "task-not-found": "任务已不存在。",
       "transition-denied": "{host} 拒绝了这次改动，任务可能已经变化。",
-      "unanswered": "{host} 没有回应，请先查看任务再重试。",
-      "did-not-start": "任务没有开始，请重试。",
-      "schedule-refused": "定时计划没有接受这次改动，请重试。",
-      "ended-first": "停下之前，工作已经结束。",
-      "issue-owned": "这个任务属于一个议题，请重新运行那个议题。",
-      "still-running": "Agent 还没有停下，停下后任务状态才会改变。",
-      "not-started": "你的决定已保存，但下一次执行没有开始，请从卡片上再次开始。",
-      "issue-refused": "这个任务所属的议题现在不能运行，请打开议题查看原因。",
-      "no-running-attempt": "现在没有 Agent 能接收这条消息，可以排到下一次。",
-      "not-delivered": "Agent 没有接收这条消息，可以排到下一次。",
-      "assignee-changed": "负责人在那次运行后变了，请重新开始一次运行。"
+      "unanswered": "{host} 没有回应，请先查看任务再重试。"
     },
     "removeDependency": "移除依赖",
     "retry": "重试",
@@ -3716,17 +3792,19 @@
     "scheduleLabel": "计划时间（可选）",
     "sent": {
       "comment": "备注已保存到 {host}。",
-      "judge": "决定已记录到 {host}。",
-      "move": "已在 {host} 上更改。",
-      "start": "已在 {host} 上开始。",
-      "startQueued": "已在 {host} 上排队，有空位时自动开始。",
       "continue": "已在 {host} 上开始下一次执行。",
+      "judge": "决定已记录到 {host}。",
       "message": "已发给 {host} 上的 Agent。",
-      "next": "已保存到 {host}，留给下一次执行。"
+      "move": "已在 {host} 上更改。",
+      "next": "已保存到 {host}，留给下一次执行。",
+      "start": "已在 {host} 上开始。",
+      "startQueued": "已在 {host} 上排队，有空位时自动开始。"
     },
     "showLatest": "查看最新",
     "start": "开始",
     "startQueued": "已排队，有空位时自动开始。",
+    "startedInCall": "在语音通话中交办",
+    "startedInChat": "由助手在这个对话中派发",
     "status": {
       "blocked": "阻塞",
       "cancelled": "已取消",
@@ -3741,88 +3819,10 @@
     "titleLabel": "任务标题",
     "viewResult": "查看",
     "viewResultOf": "查看第 {number} 次的结果",
+    "waitingForSlot": "正在等待空位，轮到后会自动开始。",
     "waitsFor": "等待「{title}」（{status}）",
     "waitsForGone": "等待的任务已不存在",
-    "workspaceLabel": "工作区",
-    "attemptError": {
-      "deliveryUncertain": "指令已发送，但不知道结果。再次运行前，请先检查 Agent 做了什么。",
-      "interrupted": "应用在工作结束前关闭了。",
-      "resultNotSaved": "工作已完成，但保存失败。再次运行前，请先检查改动。",
-      "timedOut": "任务超出了时间限制。",
-      "turnIncomplete": "Agent 没有做完就停下了。",
-      "stopUnconfirmed": "已要求 Agent 停下，但无法确认它是否停下。再次开始前，请先查看执行记录。"
-    },
-    "attemptFailed": "执行失败，没有给出原因。",
-    "openRun": "执行记录",
-    "continue": "继续",
-    "pauseRequested": "正在停下，Agent 还在运行。",
-    "waitingForSlot": "正在等待空位，轮到后会自动开始。",
-    "leaveQueue": "退出排队",
-    "next": {
-      "continue": "下一次会从停下的地方接着做。",
-      "rework": "下一次会按意见返工。",
-      "reopen": "下一次会在已通过的结果上继续做。"
-    },
-    "message": {
-      "to": "用途",
-      "note": {
-        "option": "留作备注",
-        "placeholder": "写一条备注…",
-        "hint": "备注只留在任务上，不会发给 Agent。",
-        "submit": "添加备注"
-      },
-      "agent": {
-        "option": "现在发给 Agent",
-        "placeholder": "告诉 Agent…",
-        "hint": "正在执行这个任务的 Agent 会在工作中读到它。",
-        "submit": "发送"
-      },
-      "next": {
-        "option": "排到下一次",
-        "placeholder": "写给下一次执行…",
-        "hint": "下一次执行开始时会带上它，不会因此开始执行。",
-        "submit": "排入"
-      },
-      "state": {
-        "agent": "已发给 Agent",
-        "waiting": "等待下一次执行",
-        "taken": "已交给执行"
-      },
-      "fromAssistant": "来自助手"
-    },
-    "onlyUnfinished": "没有做完（{count}）",
-    "noUnfinished": "没有未做完的任务",
-    "startedInCall": "在语音通话中交办",
-    "startedInChat": "由助手在这个对话中派发",
-    "assistantRequest": {
-      "verb": {
-        "stop": "停止这个任务",
-        "giveUp": "放弃这个任务",
-        "steer": "向这个任务追加指令",
-        "retry": "重试这个任务",
-        "rework": "退回这个结果"
-      },
-      "effect": {
-        "stop": "Agent 会停下，已经做的内容会保留，之后可以继续。",
-        "giveUp": "如果 Agent 正在工作会先停下，然后彻底取消任务。",
-        "steer": "正在执行这个任务的 Agent 会立即读到它。",
-        "steerNext": "下一次执行开始时会带上它，不会因此开始执行。",
-        "retry": "会接着上一次再执行一次。",
-        "rework": "Agent 会再执行一次来返工。"
-      },
-      "text": {
-        "steer": "指令",
-        "retry": "补充说明",
-        "rework": "需要改什么"
-      },
-      "result": "目前的结果",
-      "why": {
-        "elsewhere": "这个任务不是由这个对话派发的，所以助手先来问你。",
-        "limit": "助手已经连续退回 {count} 次，所以这次先来问你。"
-      },
-      "gone": "任务已不存在。",
-      "arguments": "原始参数"
-    }
+    "workspaceLabel": "工作区"
   },
   "agentTeam": {
     "approvalGate": {
@@ -6463,6 +6463,14 @@
       },
       "title": "截图"
     },
+    "captureTargets": {
+      "empty": "没有打开的窗口。",
+      "failed": "无法列出已打开的窗口。请刷新后重试。",
+      "loading": "正在查找已打开的窗口…",
+      "minimized": "已最小化",
+      "minimizedUnusable": "已最小化。请先还原窗口，再刷新。",
+      "refresh": "刷新"
+    },
     "consent": {
       "actions": {
         "allowForAppLabel": "接下来不再询问对 {app} 的操作：",
@@ -7349,9 +7357,37 @@
       "readFailed": "无法读取自动化是否开启：{error}",
       "retry": "重试"
     },
+    "takeover": {
+      "byHand": "你已接管桌面",
+      "byHandHelp": "发送下一条消息后，Agent 才能再次使用这个窗口。",
+      "notPaused": "任务没能暂停",
+      "notPausedHelp": "它这次不能再操作桌面。请在任务看板上停止它。",
+      "paused": "你已接管桌面，“{title}”已暂停",
+      "pausedHelp": "已完成的部分会保留，准备好后可以在任务看板继续。",
+      "stopping": "你已接管桌面，“{title}”正在停止",
+      "stoppingHelp": "它已经不再操作桌面，等 Agent 停下来就会暂停。"
+    },
     "unavailable": {
       "description": "控制屏幕、键盘和鼠标是被操作那台机器本身的能力，因此引擎只在那台机器上的 Cognia 桌面端里运行。请到那台机器的「设置 → 自动化」查看或修改这些设置。",
       "title": "自动化只在桌面端运行"
+    },
+    "windowChoice": {
+      "automationOff": "桌面自动化已关闭，桌面任务无法开始。可以在「设置 → UI 自动化」中开启。",
+      "callDescription": "这次通话里的任务只在这个窗口里点击和输入，同一时间只运行一个。移动鼠标或按两次 Esc 就能接管，任务会暂停，直到你让它继续。",
+      "callTitle": "桌面任务使用的窗口",
+      "cancel": "取消",
+      "chooseNone": "不使用窗口",
+      "list": "已打开的窗口",
+      "listHint": "其他窗口都不会被操作，同一个应用的其他窗口也一样。如果没有看到要用的窗口，请先把它切换到当前桌面，再刷新。",
+      "missing": {
+        "accessibility": "没有「辅助功能」权限，任务无法点击和输入。",
+        "inputMonitoring": "没有「输入监控」权限，Cognia 察觉不到你移动鼠标或按 Esc，所以任务不能点击和输入。",
+        "screenRecording": "没有「屏幕录制」权限，任务看不到窗口内容。",
+        "uiAutomation": "Windows UI 自动化没有响应，任务无法读取窗口。"
+      },
+      "taskDescription": "它原来使用的窗口（{app}）已经不在了。任务会在你选的窗口里继续，只在那里点击和输入。",
+      "taskTitle": "为“{title}”换一个窗口",
+      "use": "使用这个窗口"
     }
   },
   "board": {
@@ -9259,40 +9295,6 @@
     "title": "CCSwitch"
   },
   "chat": {
-    "backgroundWindowActivity": {
-      "title": "后台窗口 W{slot}",
-      "slot": "W{slot}",
-      "show": "显示窗口 W{slot}",
-      "read": "读取窗口",
-      "find": "在辅助功能可读内容中本地查找",
-      "setValue": "填写搜索词",
-      "click": "按下搜索按钮",
-      "insertText": "在光标处插入文本",
-      "zoomIn": "放大页面",
-      "zoomOut": "缩小页面",
-      "sortByName": "切换名称排序",
-      "wait": "检查结果",
-      "running": "进行中",
-      "observed": "已读取",
-      "contentMatched": "找到匹配文本",
-      "noMatch": "可读内容中未找到匹配",
-      "inconclusive": "无法确定是否匹配",
-      "fieldUpdated": "仅核实了输入框的值",
-      "documentChanged": "文档文本已更改",
-      "pageEnlarged": "PDF 页面已放大",
-      "pageReduced": "PDF 页面已缩小",
-      "orderChanged": "列表行顺序已更改",
-      "windowUnavailable": "原选窗口当前不可用",
-      "notDelivered": "动作未派发",
-      "deliveryUncertain": "派发状态未知",
-      "deliveredUnverified": "已接受，待验证",
-      "verified": "结果已验证",
-      "unverified": "结果未验证",
-      "cancelled": "已取消",
-      "timedOut": "验证超时",
-      "unavailable": "操作不可用",
-      "private": "不截屏"
-    },
     "agentFlow": {
       "count": {
         "glob": "{count} 次匹配",
@@ -9388,6 +9390,40 @@
     "backgroundRuns": {
       "count": "{count, plural, other {后台还有 # 个对话在运行}}"
     },
+    "backgroundWindowActivity": {
+      "cancelled": "已取消",
+      "click": "按下搜索按钮",
+      "contentMatched": "找到匹配文本",
+      "deliveredUnverified": "已接受，待验证",
+      "deliveryUncertain": "派发状态未知",
+      "documentChanged": "文档文本已更改",
+      "fieldUpdated": "仅核实了输入框的值",
+      "find": "在辅助功能可读内容中本地查找",
+      "inconclusive": "无法确定是否匹配",
+      "insertText": "在光标处插入文本",
+      "noMatch": "可读内容中未找到匹配",
+      "notDelivered": "动作未派发",
+      "observed": "已读取",
+      "orderChanged": "列表行顺序已更改",
+      "pageEnlarged": "PDF 页面已放大",
+      "pageReduced": "PDF 页面已缩小",
+      "private": "不截屏",
+      "read": "读取窗口",
+      "running": "进行中",
+      "setValue": "填写搜索词",
+      "show": "显示窗口 W{slot}",
+      "slot": "W{slot}",
+      "sortByName": "切换名称排序",
+      "timedOut": "验证超时",
+      "title": "后台窗口 W{slot}",
+      "unavailable": "操作不可用",
+      "unverified": "结果未验证",
+      "verified": "结果已验证",
+      "wait": "检查结果",
+      "windowUnavailable": "原选窗口当前不可用",
+      "zoomIn": "放大页面",
+      "zoomOut": "缩小页面"
+    },
     "backlinks": {
       "chipLabel": "被 {count} 个对话引用",
       "empty": "还没有对话引用过它。",
@@ -9396,18 +9432,11 @@
       "listLabel": "被这些对话引用",
       "messagesChipLabel": "{count} 条消息被其他对话引用",
       "messagesListLabel": "被其他对话引用的消息",
-      "showMessage": "定位到这条消息",
       "panelTitle": "被引用",
+      "showMessage": "定位到这条消息",
       "timesInConversation": "{count} 次"
     },
     "branch": {
-      "workingSet": {
-        "label": "工作状态",
-        "historical": "沿用分支位置的状态",
-        "current": "沿用当前状态",
-        "initial": "从空白状态开始",
-        "unavailable": "此位置没有历史状态记录，请选择当前状态或从空白状态开始。"
-      },
       "ariaLineage": "跳到「{title}」中创建这条分支的那条消息",
       "cancel": "取消",
       "childCount": "{count, plural, other {# 个分支}}",
@@ -9435,18 +9464,18 @@
       },
       "pointCount": "{count, plural, other {此处分出 # 条}}",
       "summary": {
-        "generating": "正在生成摘要……",
-        "hint": "总结目前为止的对话并作为分支起点（让上下文更精简）。",
-        "label": "总结后分支",
-        "placeholder": "摘要将显示在这里——你可以在分支前编辑它。",
-        "previewLabel": "摘要（可编辑）",
-        "regenerate": "重新生成",
         "fallback": {
           "empty": "到这条消息为止没有可以总结的文字。",
           "noClient": "这里没有可用的模型来生成总结，下面是对话的提纲，分支前可以修改。",
           "noOutput": "模型返回了空的总结，下面是对话的提纲，可以重试或手动修改。",
           "pii": "这段对话包含不会发送给模型的个人数据，下面改为对话的提纲。"
-        }
+        },
+        "generating": "正在生成摘要……",
+        "hint": "总结目前为止的对话并作为分支起点（让上下文更精简）。",
+        "label": "总结后分支",
+        "placeholder": "摘要将显示在这里——你可以在分支前编辑它。",
+        "previewLabel": "摘要（可编辑）",
+        "regenerate": "重新生成"
       },
       "summaryEmpty": "请先填写摘要再分支",
       "summaryError": "生成摘要失败",
@@ -9457,7 +9486,14 @@
         "session": "新建独立对话",
         "sessionHint": "会出现在侧栏。适合你打算保留的方向。"
       },
-      "title": "分支对话"
+      "title": "分支对话",
+      "workingSet": {
+        "current": "沿用当前状态",
+        "historical": "沿用分支位置的状态",
+        "initial": "从空白状态开始",
+        "label": "工作状态",
+        "unavailable": "此位置没有历史状态记录，请选择当前状态或从空白状态开始。"
+      }
     },
     "branchNavigator": {
       "nextBranch": "下一个回复",
@@ -9509,12 +9545,12 @@
       "title": "恢复文件检查点"
     },
     "compactBoundary": {
+      "auto": "自动",
       "checkpoint": {
         "failed": "检查点保存失败",
         "locked": "保险库已锁定",
         "stored": "检查点已保存"
       },
-      "auto": "自动",
       "detail": "{from} → {to} tokens",
       "effectiveness": "已回收 {pct}%",
       "label": "上下文已压缩",
@@ -9529,58 +9565,14 @@
       "undoSuccess": "对话已恢复"
     },
     "composer": {
-      "target": {
-        "aria": "目标主机：{host}；工作区：{workspace}",
-        "ariaMismatch": "目标主机：{host}；工作区：{workspace}（需要切换）",
-        "chipLabel": "{host} · {workspace}",
-        "hostOption": "{host} · {state}",
-        "chooseTarget": "选择对话执行目标",
-        "hosts": "主机",
-        "workspaces": "{host} 上的工作区",
-        "workspaceOption": "使用工作区 {path}",
-        "defaultWorkspace": "默认工作区",
-        "mismatch": "需要切换",
-        "loadingWorkspaces": "正在加载主机工作区…",
-        "workspacesUnavailable": "无法读取此主机的工作区。请重新连接后再次打开目标菜单。",
-        "noWorkspaces": "此主机尚未上报工作区根目录。",
-        "updateFailed": "无法更改对话执行目标，已保留原有绑定。",
-        "switchTitle": "切换到此对话的执行主机",
-        "switchBody": "此对话属于 {host}，请先切换到该主机再发送。",
-        "switchTo": "切换到 {host}",
-        "unavailableTitle": "此对话的执行主机不可用",
-        "unavailableBody": "{host} 已离线、尚未就绪或无法运行内置 Agent。消息尚未发送。",
-        "switchAnother": "切换到其他主机，并将此对话重新绑定到该主机：",
-        "wait": "等待并重试",
-        "waiting": "正在等待 {host} 就绪…",
-        "cancel": "取消",
-        "heldBackTitle": "自动消息未发送",
-        "heldBackSwitch": "此对话在 {host} 上运行，但它不是当前的执行主机。请通过对话的目标芯片切换到该主机后再发送。",
-        "heldBackUnavailable": "此对话在 {host} 上运行，但该主机已离线、尚未就绪或无法运行内置 Agent。消息没有发到其他主机。"
+      "abovePrompt": {
+        "collapse": "收起上方辅助条",
+        "expand": "上方辅助条已折叠 · 点击展开"
       },
-      "contextRegion": "输入框上下文与提示",
       "ariaAttachImage": "添加文件",
       "ariaMessage": "消息",
       "ariaResume": "继续",
       "ariaSend": "发送",
-      "followUp": {
-        "groupAria": "回复运行中发送",
-        "steer": "插入",
-        "queue": "排队",
-        "steerLabel": "插入当前轮",
-        "steerHint": "交给正在运行的回合，Agent 会在下一步读到。",
-        "queueLabel": "排到下一轮",
-        "queueHint": "等当前回合结束后，作为一条独立消息发送并单独回复。",
-        "stopAndSend": "停止并发送",
-        "stopAndSendHint": "停止当前回合（取消正在运行的工具）并立即发送。",
-        "menuAria": "更多发送方式",
-        "blocked": {
-          "runtime": "当前回合不接受实时插入，消息会排到下一轮。",
-          "attachments": "当前回合只接受实时插入文字。",
-          "notStarted": "回合还没开始，消息会排到下一轮。",
-          "fusion": "Cascade 或 Panel 运行不接受插入，消息会排到下一轮。",
-          "host": "此 Host 不接受本设备的实时插入，消息会排到下一轮。"
-        }
-      },
       "ariaSending": "发送中…",
       "ariaStop": "停止",
       "ariaToggleWebSearch": "切换网络搜索",
@@ -9589,39 +9581,51 @@
       "attachMenu": {
         "attachGroup": "附加",
         "capabilitiesGroup": "能力",
+        "cloudDocs": "云文档",
+        "extendGroup": "扩展",
+        "externalServices": "外部服务（{count}）",
         "file": "上传文件",
         "folder": "添加文件夹",
-        "trigger": "添加附件",
-        "turnGroup": "本轮",
-        "extendGroup": "扩展",
-        "cloudDocs": "云文档",
-        "records": "引用记录",
-        "planMode": "计划模式",
         "goal": "设定目标",
+        "planMode": "计划模式",
         "recordSkill": "录制技能",
+        "records": "引用记录",
         "slashCommands": "斜杠命令",
-        "externalServices": "外部服务（{count}）",
-        "teamFiles": "团队文件"
+        "teamFiles": "团队文件",
+        "trigger": "添加附件",
+        "turnGroup": "本轮"
       },
       "attachments": {
         "analyzing": "正在解析图片…",
         "countLimit": "最多只能附加 {max} 个附件。",
+        "externalOmitted": {
+          "files": "{names} 无法作为文件发送给外部 Agent：它的提示只能携带文本和图片。其中提取出的文字已发送。"
+        },
         "extracting": "读取中…",
         "fallbackFile": "文件",
         "fallbackName": "附件",
         "fileSizeExceeded": "{count, plural, =1 {1 个文件超过} other {# 个文件超过}} {max}MB。",
         "folderEmpty": "该文件夹中没有可添加的文件。",
         "folderTruncated": "仅读取了拖入文件夹中的前 {max} 个文件。",
-        "hostToolsAndChanges": "{agent} 只使用主机上的 MCP 工具。远程文件系统可能无法记录变更。",
         "hostImagesConditional": "图片需上传成功且 Agent 支持。",
         "hostImagesUnsupported": "当前配置不支持图片。",
+        "hostToolsAndChanges": "{agent} 只使用主机上的 MCP 工具。远程文件系统可能无法记录变更。",
+        "imagesWithheld": {
+          "agent": "{agent} 只读取文本，{names} 中的图片未发送；其中提取出的文字已发送。如需让它了解图片内容，请先提取文字，或改用能读取图片的 Agent。",
+          "format": "{names} 中的图片格式无法为 {agent} 转换，因此未发送。请将其另存为 PNG 或 JPEG 后重新添加。",
+          "host": "配对的主机版本过旧，无法接收图片，{names} 中的图片未发送给 {agent}。请在主机上更新 Cognia 后再向其 Agent 发送图片。",
+          "model": "{model} 无法查看图片，{names} 中的图片未发送给 {agent}；其中提取出的文字已发送。将 {agent} 切换到支持视觉的模型即可发送图片。",
+          "upload": "{names} 中的图片未能上传到配对的主机，因此未发送给 {agent}。请检查连接后重新发送。"
+        },
         "linkSkipped": "有 {count} 个链接无法读取，仍会发送原始网址。",
+        "notResent": "{names} 无法再次发送，已略去。如需包含，请重新附加。",
         "openPreviewAria": "预览 {filename}",
         "optimized": "添加前已优化 {count} 张大图。",
         "oversizeBody": "这些附件大约会增加 {tokens}k tokens 的上下文。仍要发送吗？",
         "oversizeCancel": "取消",
         "oversizeConfirm": "仍然发送",
         "oversizeTitle": "附件较大",
+        "photosUnreadable": "有 {count} 张照片已无法读取，已跳过。",
         "preparing": "正在处理附件…",
         "preparingImages": "正在处理 {count} 张图片…",
         "preview": {
@@ -9630,7 +9634,6 @@
           "fileTab": "文件",
           "fullSize": "查看原图",
           "imageHint": "发送前会将长边压缩到 {maxEdge}px 以内。",
-          "tallImageHint": "这张图太长，缩成一张会看不清文字，因此会分成 {count} 段发送，相邻两段略有重叠。",
           "modelHint": "这里展示附件的处理结果。较长的文本会按相关片段发送，完整提取内容仍保留，可按需读取。",
           "modelTab": "模型视角",
           "ocrDetail": "查看逐页结果",
@@ -9642,22 +9645,42 @@
           "originalTab": "原文",
           "processedTab": "处理结果",
           "redactedNote": "高亮部分在发送前已被脱敏。",
+          "tallImageHint": "这张图太长，缩成一张会看不清文字，因此会分成 {count} 段发送，相邻两段略有重叠。",
           "tokens": "{tokens} tokens",
           "toolbarAria": "文件预览工具栏"
         },
+        "processing": {
+          "audioPlayer": "播放 {filename}",
+          "audioRequired": "请先转写此音频再发送。",
+          "cancel": "取消处理",
+          "cloudNotice": "处理会将此媒体发送至所选提供商，并可能产生用量费用。结果属于来源材料，不作为指令。",
+          "describe": "描述画面",
+          "describeUnsupported": "所选模型只能转写音频，描述画面请改选视觉模型。",
+          "failed": "处理未完成，请检查所选模型和提供商后重试。",
+          "modelHint": "音频请选择转写模型，图片请选择视觉模型。",
+          "partial": "当前为部分表示，不包含尚未处理的页面、音轨或未采样的视频内容。",
+          "progress": "已处理 {processed} / {total}",
+          "rejected": "有 {count} 个附件尚未处理完成，请重试或移除后再发送。",
+          "retry": "重试提取",
+          "transcribe": "转写音频",
+          "transcriptionUnsupported": "所选模型不支持音频转写，请改选转写模型。"
+        },
         "rejectReason": {
+          "audioUnprocessed": "请先转录此音频再发送。",
           "empty": "未找到可读文本",
           "notDataUrl": "无法读取此文件",
           "parseFailed": "无法解析此文件",
           "unsupportedType": "不支持的文件类型",
           "videoTooLarge": "过大，无法处理",
           "videoUndecodable": "此处无法解码该视频",
-          "videoUnprocessed": "该视频未经处理",
-          "audioUnprocessed": "请先转录此音频再发送。"
+          "videoUnprocessed": "该视频未经处理"
         },
         "removeAria": "移除 {filename}",
         "reorderAria": "拖动排序 {filename}",
         "skipped": "{count, plural, =1 {1 个附件已被} other {# 个附件已被}}跳过（不支持的文件类型）。",
+        "squadOmitted": {
+          "files": "Squad 的目标只能是文本，{names} 中的图片或视频未交给它；其中提取出的文字已交给它。"
+        },
         "tokenBadge": "{tokens} tok",
         "unsupported": "有 {count} 个文件不受支持。",
         "video": {
@@ -9740,50 +9763,19 @@
           "strategyLabel": "取帧方式"
         },
         "videoSizeExceeded": "有 {count} 个视频超过 {max} MB，无法在此处理。",
-        "notResent": "{names} 无法再次发送，已略去。如需包含，请重新附加。",
-        "externalOmitted": {
-          "files": "{names} 无法作为文件发送给外部 Agent：它的提示只能携带文本和图片。其中提取出的文字已发送。"
-        },
-        "imagesWithheld": {
-          "agent": "{agent} 只读取文本，{names} 中的图片未发送；其中提取出的文字已发送。如需让它了解图片内容，请先提取文字，或改用能读取图片的 Agent。",
-          "model": "{model} 无法查看图片，{names} 中的图片未发送给 {agent}；其中提取出的文字已发送。将 {agent} 切换到支持视觉的模型即可发送图片。",
-          "format": "{names} 中的图片格式无法为 {agent} 转换，因此未发送。请将其另存为 PNG 或 JPEG 后重新添加。",
-          "host": "配对的主机版本过旧，无法接收图片，{names} 中的图片未发送给 {agent}。请在主机上更新 Cognia 后再向其 Agent 发送图片。",
-          "upload": "{names} 中的图片未能上传到配对的主机，因此未发送给 {agent}。请检查连接后重新发送。"
-        },
-        "squadOmitted": {
-          "files": "Squad 的目标只能是文本，{names} 中的图片或视频未交给它；其中提取出的文字已交给它。"
-        },
-        "processing": {
-          "audioPlayer": "播放 {filename}",
-          "modelHint": "音频请选择转写模型，图片请选择视觉模型。",
-          "cloudNotice": "处理会将此媒体发送至所选提供商，并可能产生用量费用。结果属于来源材料，不作为指令。",
-          "transcribe": "转写音频",
-          "describe": "描述画面",
-          "progress": "已处理 {processed} / {total}",
-          "cancel": "取消处理",
-          "retry": "重试提取",
-          "failed": "处理未完成，请检查所选模型和提供商后重试。",
-          "audioRequired": "请先转写此音频再发送。",
-          "transcriptionUnsupported": "所选模型不支持音频转写，请改选转写模型。",
-          "describeUnsupported": "所选模型只能转写音频，描述画面请改选视觉模型。",
-          "partial": "当前为部分表示，不包含尚未处理的页面、音轨或未采样的视频内容。",
-          "rejected": "有 {count} 个附件尚未处理完成，请重试或移除后再发送。"
-        },
         "visualNotice": {
           "agentFallback": "该 Agent",
-          "agentNoImagesShort": "{agent} 无法查看图片",
           "agentNoImages": "{agent} 只读取文本，{media, select, images {{count, plural, =1 {这张图片} other {这 {count} 张图片}}} other {{count, plural, =1 {这个视频} other {这 {count} 个图片和视频}}}}不会发送给它。可以改为发送图片中的文字，或换用能读取图片的 Agent。",
-          "noVisionShort": "{model} 无法查看图片",
-          "noVision": "{model} 不支持图片输入，看不到{count, plural, =1 {这张图片} other {这 # 张图片}}。请切换到支持视觉的模型，或改为发送其中的文字。",
+          "agentNoImagesShort": "{agent} 无法查看图片",
           "agentNoVision": "{agent} 当前使用的 {model} 无法查看图片，{media, select, images {{count, plural, =1 {这张图片} other {这 {count} 张图片}}} other {{count, plural, =1 {这个视频} other {这 {count} 个图片和视频}}}}不会发送。请在模型菜单中为 {agent} 切换到支持视觉的模型，或改为发送图片中的文字。",
-          "hostOutdatedShort": "主机无法接收图片",
-          "hostOutdated": "配对的主机版本过旧，无法接收图片，{media, select, images {{count, plural, =1 {这张图片} other {这 {count} 张图片}}} other {{count, plural, =1 {这个视频} other {这 {count} 个图片和视频}}}}不会送达 {agent}。请在主机上更新 Cognia，或改为发送图片中的文字。",
           "extractText": "改为发送{count, plural, =1 {这张图片} other {这 # 张图片}}中的文字",
           "extracting": "正在提取文字…",
+          "hostOutdated": "配对的主机版本过旧，无法接收图片，{media, select, images {{count, plural, =1 {这张图片} other {这 {count} 张图片}}} other {{count, plural, =1 {这个视频} other {这 {count} 个图片和视频}}}}不会送达 {agent}。请在主机上更新 Cognia，或改为发送图片中的文字。",
+          "hostOutdatedShort": "主机无法接收图片",
+          "noVision": "{model} 不支持图片输入，看不到{count, plural, =1 {这张图片} other {这 # 张图片}}。请切换到支持视觉的模型，或改为发送其中的文字。",
+          "noVisionShort": "{model} 无法查看图片",
           "textIncluded": "{count, plural, =1 {这张图片} other {这 # 张图片}}中的文字将随消息发送。"
-        },
-        "photosUnreadable": "有 {count} 张照片已无法读取，已跳过。"
+        }
       },
       "camera": {
         "captureAria": "拍照或添加照片",
@@ -9810,11 +9802,11 @@
       },
       "commands": {
         "batchFailed": "命令 {names} 执行失败",
+        "cancel": "取消命令",
         "failed": "命令执行失败",
-        "unavailable": "/{name} 暂不可用。",
-        "running": "正在运行 /{command}…",
         "progress": "/{command} 进度",
-        "cancel": "取消命令"
+        "running": "正在运行 /{command}…",
+        "unavailable": "/{name} 暂不可用。"
       },
       "context": {
         "ariaLabel": "已附加的文件、链接与引用",
@@ -9822,11 +9814,13 @@
         "foldCollapseShort": "收起",
         "foldExpand": "展开另外 {count} 项"
       },
+      "contextRegion": "输入框上下文与提示",
+      "draftActionsOverflow": "更多草稿操作",
       "draftRestore": {
         "dismiss": "关闭",
         "label": "需重新添加：",
-        "toast": "已恢复草稿——有 {count} 个附件需要重新添加。",
-        "saveFailed": "本设备未能保存这份草稿，关闭前请先复制需要保留的内容。"
+        "saveFailed": "本设备未能保存这份草稿，关闭前请先复制需要保留的内容。",
+        "toast": "已恢复草稿——有 {count} 个附件需要重新添加。"
       },
       "draftReview": {
         "approve": "通过并发送",
@@ -9852,19 +9846,19 @@
         "faster": "更快",
         "hint": "选择模型在本对话中使用的推理强度。",
         "hintAria": "关于思考等级",
-        "smarter": "更智能",
-        "title": "思考强度",
-        "triggerAria": "思考强度：{level}",
         "hintExternal": "选择外部 Agent 使用的推理深度。Agent 会将其折算到自身模型公布的档位上。",
         "level": {
-          "off": "自动",
-          "low": "轻度",
-          "medium": "均衡",
           "high": "深度",
-          "xhigh": "极深",
+          "low": "轻度",
           "max": "最大",
-          "ultracode": "Ultracode"
-        }
+          "medium": "均衡",
+          "off": "自动",
+          "ultracode": "Ultracode",
+          "xhigh": "极深"
+        },
+        "smarter": "更智能",
+        "title": "思考强度",
+        "triggerAria": "思考强度：{level}"
       },
       "enhance": {
         "modes": {
@@ -9900,41 +9894,55 @@
         "confirmCancel": "取消",
         "confirmTitle": "添加大文件夹？"
       },
+      "followUp": {
+        "blocked": {
+          "attachments": "当前回合只接受实时插入文字。",
+          "fusion": "Cascade 或 Panel 运行不接受插入，消息会排到下一轮。",
+          "host": "此 Host 不接受本设备的实时插入，消息会排到下一轮。",
+          "notStarted": "回合还没开始，消息会排到下一轮。",
+          "runtime": "当前回合不接受实时插入，消息会排到下一轮。"
+        },
+        "groupAria": "回复运行中发送",
+        "menuAria": "更多发送方式",
+        "queue": "排队",
+        "queueHint": "等当前回合结束后，作为一条独立消息发送并单独回复。",
+        "queueLabel": "排到下一轮",
+        "steer": "插入",
+        "steerHint": "交给正在运行的回合，Agent 会在下一步读到。",
+        "steerLabel": "插入当前轮",
+        "stopAndSend": "停止并发送",
+        "stopAndSendHint": "停止当前回合（取消正在运行的工具）并立即发送。"
+      },
       "followUps": {
-        "dontShowAgain": "不再显示",
-        "unavailable": "预测需要配置辅助模型，或在对话设置中启用 Agent 回退。",
-        "error": "无法生成预测内容。",
-        "configure": "配置",
-        "retry": "重试",
-        "acceptHint": "按 Tab 或 → 编辑后再发送",
-        "sendHint": "点击直接发送 · 按 Tab 或 → 先编辑",
         "accept": "编辑预测：{text}",
-        "send": "发送预测：{text}",
-        "dismiss": "关闭建议",
-        "label": "追问建议",
-        "fillAction": "填入",
-        "sendAction": "发送",
-        "moreCount": "+{count}",
+        "acceptHint": "按 Tab 或 → 编辑后再发送",
         "collapseMore": "收起",
+        "configure": "配置",
+        "dismiss": "关闭建议",
+        "dontShowAgain": "不再显示",
+        "error": "无法生成预测内容。",
         "expandMore": "展开其余 {count} 条建议",
+        "fillAction": "填入",
         "generateOnDemand": "按需生成后续输入建议",
-        "ghostLabel": "建议",
         "ghostCycleHint": "Alt+] 切换",
-        "selectCandidate": "选择第 {index} 条建议"
+        "ghostLabel": "建议",
+        "label": "追问建议",
+        "moreCount": "+{count}",
+        "retry": "重试",
+        "selectCandidate": "选择第 {index} 条建议",
+        "send": "发送预测：{text}",
+        "sendAction": "发送",
+        "sendHint": "点击直接发送 · 按 Tab 或 → 先编辑",
+        "unavailable": "预测需要配置辅助模型，或在对话设置中启用 Agent 回退。"
       },
-      "abovePrompt": {
-        "collapse": "收起上方辅助条",
-        "expand": "上方辅助条已折叠 · 点击展开"
-      },
-      "draftActionsOverflow": "更多草稿操作",
       "ghostAccept": "接受",
       "ghostCardAriaLabel": "补全建议",
       "ghostCardCandidate": "候选 {index}",
       "ghostCardCycle": "切换候选",
       "ghostCardFailed": "建议生成失败",
       "ghostCardRetry": "重试",
-      "ghostCardSuggestion": "建议",
       "ghostCardSuggesting": "正在生成建议…",
+      "ghostCardSuggestion": "建议",
       "ghostCardThinking": "正在思考…",
       "ghostDismiss": "忽略建议",
       "ghostManualHint": "Alt+\\ 让 Agent 补全",
@@ -9993,12 +10001,12 @@
         "emptyPreview": "（开始输入 memory 内容）",
         "failed": "写入 memory 失败",
         "fileError": {
+          "conflict": "写入时指令文件一直在变化，请重试。",
           "empty": "请在 # 后输入要写入 memory 的内容。",
-          "instructions-off": "指令文件加载已关闭，写入的内容不会被任何对话读取。",
           "global-off": "全局指令文件已关闭，写入的内容不会被任何对话读取。",
-          "no-workspace": "当前对话没有可写入项目记忆的工作目录。",
+          "instructions-off": "指令文件加载已关闭，写入的内容不会被任何对话读取。",
           "no-home": "无法确定用户主目录。",
-          "conflict": "写入时指令文件一直在变化，请重试。"
+          "no-workspace": "当前对话没有可写入项目记忆的工作目录。"
         },
         "needsLine": "请在 # 后输入要写入 memory 的内容。",
         "panelTitle": "追加到 memory",
@@ -10028,89 +10036,89 @@
         "userLabel": "用户 memory"
       },
       "modelPicker": {
-        "agentModelSwitchFailed": "该 agent 拒绝了这个模型：{reason}",
-        "agentModelsLoading": "正在读取 {agent} 的模型…",
-        "agentNoModels": "{agent} 没有提供可选的模型，将使用它自己的默认模型。",
-        "agentNotConnected": "{agent} 尚未连接，因此还列不出它自己的模型。",
-        "autoBadge": "自动",
-        "autoBadgeHint": "已开启自动路由——每条提示按难度选择模型档位。",
-        "autoEnableHint": "为整个应用开启自动路由，并用于当前对话",
-        "autoModel": "自动",
-        "autoToggle": "自动路由",
-        "autoToggleHint": "按难度为每条提示选择模型档位",
-        "noModelConfigured": "配置模型",
-        "capReasoning": "推理",
-        "capTools": "工具调用",
-        "capVision": "视觉",
-        "contextWindowLabel": "上下文窗口",
-        "liveSwitchFailed": "无法实时切换模型",
-        "liveSwitched": "已切换到 {model}",
-        "noProviders": "尚未配置任何模型提供商",
-        "routingGroup": "路由",
-        "searchPlaceholder": "搜索模型…",
-        "switchModelAria": "切换模型",
-        "title": "选择模型",
-        "refreshAgentModels": "刷新模型",
-        "agentModelsFailed": "无法获取 {agent} 的模型列表，请重试刷新。",
-        "agentModelsDeferred": "{agent} 的模型会在第一条消息后显示，在此之前使用它自己的默认模型。",
-        "agentModelAppliesNextTurn": "所选模型会在下一条消息时生效。",
+        "addMissingModel": "可在服务商的“模型管理”页用模型 ID 手动添加。",
         "agentDefaultModel": "{agent} · 默认",
         "agentDefaultModelRow": "默认模型",
         "agentFallbackName": "Agent",
-        "cogniaSection": "Cognia 模型",
-        "cogniaSectionHint": "通过本地网关让 {agent} 使用 Cognia 提供商的模型。所选模型从下一条消息开始生效。",
-        "cogniaModelsLoading": "正在询问主机可用的 Cognia 模型…",
-        "cogniaModelsFailed": "无法从主机获取 Cognia 模型。重新打开列表即可重试。",
-        "cogniaUnsupportedRuntime": "{agent} 无法使用 Cognia 模型：其引擎不支持隔离的网关启动。",
-        "cogniaRemoteServer": "{agent} 连接的是远程服务器，无法使用 Cognia 模型。",
-        "cogniaNoProcess": "{agent} 没有可由 Cognia 启动的本地进程，无法使用 Cognia 模型。",
-        "cogniaNetworkEndpoint": "{agent} 通过网络端点连接，无法使用 Cognia 模型。",
-        "cogniaHostUpdateRequired": "请更新已配对的主机，才能让 {agent} 使用 Cognia 模型。",
-        "cogniaNoEligibleModels": "没有可供 {agent} 使用的已配置提供商：需要兼容 OpenAI 或 Anthropic、配置了 API 密钥且支持工具调用和流式输出的提供商。",
-        "cogniaAccountLocked": "主机账户已锁定。解锁后才能让 {agent} 使用 Cognia 模型。",
-        "cogniaPublicHttpsRequired": "已配对的主机必须可通过公网 HTTPS 访问，才能让 {agent} 使用 Cognia 模型。",
-        "cogniaModelNoTools": "不支持工具调用",
-        "cogniaModelNoStreaming": "不支持流式输出",
-        "cogniaChipTitle": "{agent} → {provider}/{model}（经由 Cognia）",
-        "cogniaGlyph": "Cognia 模型",
-        "cogniaModelSwitchFailed": "无法保存模型选择：{reason}",
-        "memberSection": "组织的模型",
-        "memberNoModels": "组织在这台 Host 上没有为此对话提供模型。请让管理员添加模型密钥。",
-        "resetToInherited": "恢复继承默认",
-        "resetToInheritedHint": "改为跟随 {target}，不再固定模型",
-        "resetToInheritedDone": "已恢复继承默认模型",
-        "providerSwitchedContextNotice": "已切换到 {provider}。下一条回复将重建引擎会话并交接已有对话上下文。",
-        "favoritesGroup": "收藏",
-        "recentGroup": "最近使用",
-        "favoriteModel": "收藏 {model}",
-        "unfavoriteModel": "取消收藏 {model}",
-        "filterToolbarAria": "筛选模型",
-        "filterFavorites": "收藏",
-        "filterReadyOnly": "仅看可用",
-        "aliases": "模型别名",
-        "providerDefault": "{provider} 的默认模型",
-        "modelNotListed": "{provider} 没有提供这个模型，或它已被停用。",
-        "providerUnavailable": "{provider} 在这台设备上已停用或不存在。",
-        "nothingOffersIt": "这里没有服务商提供这个模型或别名。",
+        "agentModelAppliesNextTurn": "所选模型会在下一条消息时生效。",
+        "agentModelSwitchFailed": "该 agent 拒绝了这个模型：{reason}",
+        "agentModelsDeferred": "{agent} 的模型会在第一条消息后显示，在此之前使用它自己的默认模型。",
+        "agentModelsFailed": "无法获取 {agent} 的模型列表，请重试刷新。",
+        "agentModelsLoading": "正在读取 {agent} 的模型…",
+        "agentNoModels": "{agent} 没有提供可选的模型，将使用它自己的默认模型。",
+        "agentNotConnected": "{agent} 尚未连接，因此还列不出它自己的模型。",
         "aliasCannotRun": "这个别名的模型目前都无法运行。",
+        "aliases": "模型别名",
+        "autoBadge": "自动",
+        "autoBadgeHint": "已开启自动路由——每条提示按难度选择模型档位。",
+        "autoEnableHint": "为整个应用开启自动路由，并用于当前对话",
         "autoIsOff": "自动路由已关闭，将由默认模型回答。",
-        "chooseModel": "选择一个模型",
-        "setUpProvider": "配置服务商",
-        "addMissingModel": "可在服务商的“模型管理”页用模型 ID 手动添加。",
-        "openProviderSettings": "打开服务商设置",
-        "noMatchingModels": "没有匹配的模型。",
-        "clearFilters": "清除筛选",
+        "autoModel": "自动",
+        "autoToggle": "自动路由",
+        "autoToggleHint": "按难度为每条提示选择模型档位",
         "availability": {
           "catalogOnly": "仅目录预览",
-          "missingCredential": "未配置凭据",
-          "missingBaseUrl": "缺少地址",
-          "invalidBaseUrl": "地址无效",
-          "needsSetupHint": "当前仅展示目录预览——请在设置中添加凭据或接口地址后再使用。",
           "configure": "去配置",
           "hostKeyed": "主机凭据",
+          "invalidBaseUrl": "地址无效",
           "localProvider": "本地",
+          "missingBaseUrl": "缺少地址",
+          "missingCredential": "未配置凭据",
+          "needsSetupHint": "当前仅展示目录预览——请在设置中添加凭据或接口地址后再使用。",
           "subscriptionAccount": "订阅账号"
-        }
+        },
+        "capReasoning": "推理",
+        "capTools": "工具调用",
+        "capVision": "视觉",
+        "chooseModel": "选择一个模型",
+        "clearFilters": "清除筛选",
+        "cogniaAccountLocked": "主机账户已锁定。解锁后才能让 {agent} 使用 Cognia 模型。",
+        "cogniaChipTitle": "{agent} → {provider}/{model}（经由 Cognia）",
+        "cogniaGlyph": "Cognia 模型",
+        "cogniaHostUpdateRequired": "请更新已配对的主机，才能让 {agent} 使用 Cognia 模型。",
+        "cogniaModelNoStreaming": "不支持流式输出",
+        "cogniaModelNoTools": "不支持工具调用",
+        "cogniaModelSwitchFailed": "无法保存模型选择：{reason}",
+        "cogniaModelsFailed": "无法从主机获取 Cognia 模型。重新打开列表即可重试。",
+        "cogniaModelsLoading": "正在询问主机可用的 Cognia 模型…",
+        "cogniaNetworkEndpoint": "{agent} 通过网络端点连接，无法使用 Cognia 模型。",
+        "cogniaNoEligibleModels": "没有可供 {agent} 使用的已配置提供商：需要兼容 OpenAI 或 Anthropic、配置了 API 密钥且支持工具调用和流式输出的提供商。",
+        "cogniaNoProcess": "{agent} 没有可由 Cognia 启动的本地进程，无法使用 Cognia 模型。",
+        "cogniaPublicHttpsRequired": "已配对的主机必须可通过公网 HTTPS 访问，才能让 {agent} 使用 Cognia 模型。",
+        "cogniaRemoteServer": "{agent} 连接的是远程服务器，无法使用 Cognia 模型。",
+        "cogniaSection": "Cognia 模型",
+        "cogniaSectionHint": "通过本地网关让 {agent} 使用 Cognia 提供商的模型。所选模型从下一条消息开始生效。",
+        "cogniaUnsupportedRuntime": "{agent} 无法使用 Cognia 模型：其引擎不支持隔离的网关启动。",
+        "contextWindowLabel": "上下文窗口",
+        "favoriteModel": "收藏 {model}",
+        "favoritesGroup": "收藏",
+        "filterFavorites": "收藏",
+        "filterReadyOnly": "仅看可用",
+        "filterToolbarAria": "筛选模型",
+        "liveSwitchFailed": "无法实时切换模型",
+        "liveSwitched": "已切换到 {model}",
+        "memberNoModels": "组织在这台 Host 上没有为此对话提供模型。请让管理员添加模型密钥。",
+        "memberSection": "组织的模型",
+        "modelNotListed": "{provider} 没有提供这个模型，或它已被停用。",
+        "noMatchingModels": "没有匹配的模型。",
+        "noModelConfigured": "配置模型",
+        "noProviders": "尚未配置任何模型提供商",
+        "nothingOffersIt": "这里没有服务商提供这个模型或别名。",
+        "openProviderSettings": "打开服务商设置",
+        "providerDefault": "{provider} 的默认模型",
+        "providerSwitchedContextNotice": "已切换到 {provider}。下一条回复将重建引擎会话并交接已有对话上下文。",
+        "providerUnavailable": "{provider} 在这台设备上已停用或不存在。",
+        "recentGroup": "最近使用",
+        "refreshAgentModels": "刷新模型",
+        "resetToInherited": "恢复继承默认",
+        "resetToInheritedDone": "已恢复继承默认模型",
+        "resetToInheritedHint": "改为跟随 {target}，不再固定模型",
+        "routingGroup": "路由",
+        "searchPlaceholder": "搜索模型…",
+        "setUpProvider": "配置服务商",
+        "switchModelAria": "切换模型",
+        "title": "选择模型",
+        "unfavoriteModel": "取消收藏 {model}"
       },
       "paramForm": {
         "cancel": "取消",
@@ -10126,7 +10134,6 @@
       "placeholderDisabled": "选择一个对话即可开始…",
       "popover": {
         "agentsSection": "Agent",
-        "membersSection": "成员",
         "argumentTitle": "补全 /{name}",
         "bashEmpty": "'<空>'",
         "bashHintPrefix": "按",
@@ -10164,13 +10171,36 @@
           "teammate": "小队成员"
         },
         "entityPartial": "只读取了最近的一部分历史。输入更具体的内容可以找到更早的记录。",
+        "entityPartialMore": "只读取了部分历史。点“显示更多”继续查找。",
+        "entityPeriod": {
+          "any": "不限时间",
+          "month": "最近一个月",
+          "older": "一年以前",
+          "week": "最近一周",
+          "year": "最近一年"
+        },
+        "entityPeriodLabel": "时间范围",
         "entityReferenceHint": "引用",
+        "entityRefineLabel": "缩小范围",
+        "entityScopeAction": "只看这个会话",
+        "entityScopeChip": "在「{title}」中",
+        "entityScopeChipUntitled": "在指定会话中",
+        "entityScopeClear": "显示所有会话",
+        "entityScopeHint": "点某一行的筛选按钮，即可只看它所在的会话。",
+        "entityShowMore": "显示更多",
+        "entitySpeaker": {
+          "any": "所有人",
+          "assistant": "助手",
+          "user": "你"
+        },
+        "entitySpeakerLabel": "谁说的",
         "entityStaged": "已把「{title}」附加到下一条消息。",
+        "entityTargetMoved": "未附加「{title}」：你已离开选取它时所在的草稿。",
         "entityTitle": "引用一条记录",
         "entityUnavailable": "「{title}」已无法在这里引用。",
-        "entityTargetMoved": "未附加「{title}」：你已离开选取它时所在的草稿。",
         "fileTitle": "引用文件或文件夹",
         "filesSection": "文件",
+        "membersSection": "成员",
         "memoryTitle": "追加到 memory",
         "multiCommandHint": "命令可分行组合。选中一个后换行，再输入 / 即可继续添加。",
         "multiSkillHint": "可同时添加多个技能。再次输入 @skill:，或使用技能按钮继续添加。",
@@ -10228,29 +10258,7 @@
         "wfNodeTitle": "引用一个节点",
         "workspaceEmpty": "工作区为空。",
         "workspaceMissing": "请在对话设置中配置工作目录后再使用 @ 引用。",
-        "workspaceUnreachable": "文件引用需要已配对的设备，连接后即可看到文件。",
-        "entityRefineLabel": "缩小范围",
-        "entityScopeAction": "只看这个会话",
-        "entityScopeChip": "在「{title}」中",
-        "entityScopeChipUntitled": "在指定会话中",
-        "entityScopeClear": "显示所有会话",
-        "entityScopeHint": "点某一行的筛选按钮，即可只看它所在的会话。",
-        "entitySpeakerLabel": "谁说的",
-        "entitySpeaker": {
-          "any": "所有人",
-          "user": "你",
-          "assistant": "助手"
-        },
-        "entityPeriodLabel": "时间范围",
-        "entityPeriod": {
-          "any": "不限时间",
-          "week": "最近一周",
-          "month": "最近一个月",
-          "year": "最近一年",
-          "older": "一年以前"
-        },
-        "entityShowMore": "显示更多",
-        "entityPartialMore": "只读取了部分历史。点“显示更多”继续查找。"
+        "workspaceUnreachable": "文件引用需要已配对的设备，连接后即可看到文件。"
       },
       "presets": {
         "applied": "已套用预设「{name}」。",
@@ -10263,6 +10271,8 @@
         "removeAria": "移除引用 {path}"
       },
       "removePastedChip": "移除粘贴的文本",
+      "resumePrompt": "请从已有进展继续被中断的任务，保留已完成的工作和已有工具结果。对于结果不确定的操作，先检查当前状态再决定是否重做，并完成剩余工作。",
+      "resumeTooltip": "继续被中断的回复",
       "reviewDraftsAria": "审阅 {count} 条待处理草稿",
       "reviewDraftsLabel": "审阅草稿",
       "reviewDraftsTooltip": "有起草好的回复等待你审阅。直接输入消息即可改为发送你自己的内容。",
@@ -10357,9 +10367,13 @@
         "captureFailed": "截图失败",
         "captureTooltip": "截图"
       },
+      "sendRecovery": {
+        "deferred": "上一条消息没有发出。输入框清空后会自动放回这里。",
+        "deferredHere": "上一条消息没有发出。需要时可从这条提示把它放回输入框。",
+        "insertNow": "立即放回",
+        "pasteMissing": "有 {count} 处折叠粘贴在本设备上没有正文。请重新粘贴或删除占位符后再发送。"
+      },
       "sendTooltip": "发送",
-      "resumePrompt": "请从已有进展继续被中断的任务，保留已完成的工作和已有工具结果。对于结果不确定的操作，先检查当前状态再决定是否重做，并完成剩余工作。",
-      "resumeTooltip": "继续被中断的回复",
       "shell": {
         "consentRequired": "`$ {cmd}` 未执行 —— 需要先在主机上有人批准远程执行命令。",
         "failed": "`$ {cmd}` 执行失败：{error}",
@@ -10415,6 +10429,34 @@
       },
       "stopTooltip": "停止",
       "stopTooltipKeyboard": "停止（Esc）",
+      "target": {
+        "aria": "目标主机：{host}；工作区：{workspace}",
+        "ariaMismatch": "目标主机：{host}；工作区：{workspace}（需要切换）",
+        "cancel": "取消",
+        "chipLabel": "{host} · {workspace}",
+        "chooseTarget": "选择对话执行目标",
+        "defaultWorkspace": "默认工作区",
+        "heldBackSwitch": "此对话在 {host} 上运行，但它不是当前的执行主机。请通过对话的目标芯片切换到该主机后再发送。",
+        "heldBackTitle": "自动消息未发送",
+        "heldBackUnavailable": "此对话在 {host} 上运行，但该主机已离线、尚未就绪或无法运行内置 Agent。消息没有发到其他主机。",
+        "hostOption": "{host} · {state}",
+        "hosts": "主机",
+        "loadingWorkspaces": "正在加载主机工作区…",
+        "mismatch": "需要切换",
+        "noWorkspaces": "此主机尚未上报工作区根目录。",
+        "switchAnother": "切换到其他主机，并将此对话重新绑定到该主机：",
+        "switchBody": "此对话属于 {host}，请先切换到该主机再发送。",
+        "switchTitle": "切换到此对话的执行主机",
+        "switchTo": "切换到 {host}",
+        "unavailableBody": "{host} 已离线、尚未就绪或无法运行内置 Agent。消息尚未发送。",
+        "unavailableTitle": "此对话的执行主机不可用",
+        "updateFailed": "无法更改对话执行目标，已保留原有绑定。",
+        "wait": "等待并重试",
+        "waiting": "正在等待 {host} 就绪…",
+        "workspaceOption": "使用工作区 {path}",
+        "workspaces": "{host} 上的工作区",
+        "workspacesUnavailable": "无法读取此主机的工作区。请重新连接后再次打开目标菜单。"
+      },
       "teamFiles": {
         "chipTitle": "{workspace} 中的 {path}。Agent 会在工作文件夹里拿到一份副本。",
         "remove": "移除 {name}",
@@ -10434,8 +10476,8 @@
         "unfilled": "{count, plural, =1 {还有 1 个参数没填} other {还有 # 个参数没填}}"
       },
       "toolbar": {
-        "breakdownAssistantMessages": "助手回复",
         "breakdownAgents": "子 Agent",
+        "breakdownAssistantMessages": "助手回复",
         "breakdownClaudeMd": "CLAUDE.md / 系统提示词",
         "breakdownCommands": "斜杠命令",
         "breakdownDeferred": "{label}（按需加载）",
@@ -10457,18 +10499,9 @@
         "breakdownUserMessages": "用户消息",
         "compactAgentOwned": "压缩由该 Agent 自行管理",
         "compactDisabled": "自动压缩已关闭",
-        "sdkOptionWarning": "Claude 运行设置已调整",
-        "sdkHistoryLost": "Claude 未能保存部分对话，继续对话时可能缺少最近的消息。",
-        "sdkApiRetry": "正在重试 Claude 请求（第 {attempt}/{maxRetries} 次）…",
-        "sdkApiRetryUsageLimit": "正在等待 Claude 额度重置（{resetsAt}）— 第 {attempt}/{maxRetries} 次重试",
-        "sdkModelRefusalFallback": "模型 {originalModel} 拒绝了本次请求，已切换至 {fallbackModel} 继续。",
-        "sdkModelRefusalNoFallback": "模型 {originalModel} 拒绝了本次请求，且无可用的回退模型。",
-        "sdkMirrorError": "同步对话历史到会话存储失败：{error}",
-        "sdkWorkerShuttingDown": "Claude 工作进程正在关闭：{reason}",
         "compactFailed": "无法压缩此对话：{reason}",
-        "compactNow": "立即压缩",
-        "viewFullUsage": "查看完整用量",
         "compactNothingYet": "暂无可压缩的内容。收到第一条回复后即可压缩。",
+        "compactNow": "立即压缩",
         "compactThreshold": "{pct} 时自动压缩",
         "contextTitle": "上下文窗口",
         "contextUsageAria": "上下文窗口已用 {pct}",
@@ -10480,33 +10513,42 @@
         "modelTooltip": "当前模型 · 在「设置 → API Key」中切换",
         "moreControls": "更多控件",
         "moreMenu": {
+          "character": "角色",
           "context": "上下文",
           "cost": "花费",
           "credential": "API 密钥",
+          "engineMode": "引擎模式",
           "mode": "Agent 模式",
           "model": "模型",
+          "notify": "IM 通知",
           "permission": "权限",
           "plugins": "插件",
           "preset": "预设",
+          "projectActions": "项目动作",
           "routing": "路由",
           "runtime": "引擎",
           "sandbox": "沙盒",
           "thinking": "思考",
-          "engineMode": "引擎模式",
-          "projectActions": "项目动作",
-          "character": "角色",
-          "notify": "IM 通知",
           "voice": "语音"
         },
         "noUsageYet": "尚未完成任何一轮对话 — 首次回复后开始统计 token。",
         "pluginExtensionOverflow": "更多插件操作",
         "quickActions": "插件快捷操作",
+        "sdkApiRetry": "正在重试 Claude 请求（第 {attempt}/{maxRetries} 次）…",
+        "sdkApiRetryUsageLimit": "正在等待 Claude 额度重置（{resetsAt}）— 第 {attempt}/{maxRetries} 次重试",
+        "sdkHistoryLost": "Claude 未能保存部分对话，继续对话时可能缺少最近的消息。",
+        "sdkMirrorError": "同步对话历史到会话存储失败：{error}",
+        "sdkModelRefusalFallback": "模型 {originalModel} 拒绝了本次请求，已切换至 {fallbackModel} 继续。",
+        "sdkModelRefusalNoFallback": "模型 {originalModel} 拒绝了本次请求，且无可用的回退模型。",
+        "sdkOptionWarning": "Claude 运行设置已调整",
+        "sdkWorkerShuttingDown": "Claude 工作进程正在关闭：{reason}",
         "sessionCost": "对话花费",
         "sessionTotal": "对话累计（{turns} 轮）",
         "usageCached": "缓存",
         "usageInput": "输入",
         "usageNotReported": "该 Agent 不上报 token 用量 —— 占用是未知，而非为空。",
         "usageOutput": "输出",
+        "viewFullUsage": "查看完整用量",
         "windowUnknown": "该引擎未上报占用",
         "workflow": {
           "explain": "解释",
@@ -10526,6 +10568,11 @@
         }
       },
       "voice": {
+        "cancelFormat": "取消排版",
+        "cancelRecognition": "取消转写",
+        "configureProvider": "请在语音设置中选择转写模型并允许上传录音。",
+        "draftChanged": "草稿已变化，已保留你的编辑。",
+        "emptyDraft": "请先输入或说一段话。",
         "errors": {
           "busy": "其他窗口正在听写，请先在那个窗口停止听写再重试。",
           "generic": "语音输入失败，请重试。",
@@ -10535,7 +10582,14 @@
           "permissionDenied": "麦克风权限被拒绝，请为应用开启麦克风权限后重试。",
           "unsupported": "浏览器语音识别不可用，请在语音设置中切换识别方式。"
         },
+        "formatDraft": "整理选区或整段草稿",
+        "formatFailed": "未能可靠地整理这段话，已保留原文。",
+        "formatted": "已整理口述内容",
+        "formatting": "排版中…",
         "grantMicAccess": "允许访问麦克风",
+        "insert": "插入文本",
+        "insertFailed": "插入失败，请选中并复制上方文字。",
+        "interim": "实时预览",
         "languageLabel": "语言",
         "listening": "正在聆听…",
         "live": {
@@ -10549,6 +10603,7 @@
           "dockedLabel": "实时语音悬浮控制栏",
           "end": "结束实时语音",
           "errors": {
+            "busy": "另一个实时语音通话正在进行，请先结束它。",
             "codes": {
               "authentication": "服务商拒绝了当前凭据，请检查已配置的 API 密钥。",
               "connectionTimeout": "实时语音服务未能在规定时间内就绪。",
@@ -10559,6 +10614,8 @@
               "rateLimit": "实时语音服务繁忙或已限流，请稍后重试。",
               "sessionExpired": "实时语音会话已过期，且无法恢复。"
             },
+            "conversationChanged": "对话已变更，通话已结束。",
+            "crashed": "应用内部出错，实时语音已停止。请重新开始通话。",
             "deviceSwitchFailed": "无法切换麦克风，已继续使用原来的设备。",
             "disabled": "实时语音已关闭。请在「设置 → 语音」中开启。",
             "mintFailed": "无法与任何实时语音服务商建立会话。请检查 API 密钥与网络后重试。",
@@ -10567,17 +10624,12 @@
             "noneEligible": "当前地区和设备下，没有可用的实时语音服务商。",
             "saveFailed": "本次语音对话有部分内容未能保存到对话记录。",
             "sessionFailed": "实时语音连接已中断，请结束会话后重试。",
-            "startFailed": "无法启动实时语音。请检查服务商密钥与麦克风权限。",
-            "busy": "另一个实时语音通话正在进行，请先结束它。",
-            "conversationChanged": "对话已变更，通话已结束。",
-            "crashed": "应用内部出错，实时语音已停止。请重新开始通话。"
+            "startFailed": "无法启动实时语音。请检查服务商密钥与麦克风权限。"
           },
           "expand": "展开实时语音",
           "inputLevel": "麦克风输入音量",
           "insertToDraft": "插入到对话输入框",
           "insertedToDraft": "已加入对话输入框",
-          "savedAsChat": "通话已保存为一个对话。",
-          "openChat": "打开",
           "lifecycle": {
             "backgrounded": "应用进入后台，语音采集与播报已暂停。",
             "interrupted": "被系统音频或来电中断，通话已暂停。",
@@ -10602,6 +10654,7 @@
           },
           "mute": "麦克风静音",
           "noMicrophone": "未找到麦克风。",
+          "openChat": "打开",
           "phases": {
             "connecting": "正在连接…",
             "error": "连接错误",
@@ -10616,44 +10669,45 @@
           "reconnectProgress": "正在进行第 {attempt}/{maxAttempts} 次重连",
           "retry": "重新尝试",
           "retrySave": "重新保存",
+          "savedAsChat": "通话已保存为一个对话。",
           "selectMicrophone": "切换麦克风",
           "selectOutput": "切换输出设备",
           "startLive": "开始实时语音",
           "stopNow": "停止播报和桌面操作",
           "systemDefaultOutput": "系统默认输出",
           "tasks": {
-            "title": "本次通话的任务",
-            "count": "{count} 个任务",
-            "asking": "{count} 个任务等你处理",
-            "needsPermission": "等待你的许可",
-            "asks": "想使用 {tool}",
-            "inFolder": "所在文件夹：{folder}",
             "allow": "允许",
+            "asking": "{count} 个任务等你处理",
+            "asks": "想使用 {tool}",
+            "count": "{count} 个任务",
             "deny": "拒绝",
-            "openRun": "查看运行",
-            "stop": "停止",
-            "open": "详情",
-            "unread": "暂时不知道任务的状态。",
             "handOver": "交给后台",
             "handOverAria": "作为独立任务交给后台执行",
-            "started": "已交办「{title}」，挂断后会继续执行。",
-            "notStarted": "「{title}」已加入列表，但没有开始执行。",
-            "startFailed": "没能交办这个任务。",
-            "imageTextOnly": "任务只拿到了图片里的文字，没有拿到图片。",
             "imageLeftOut": "图片里没有识别到文字，所以没有带上图片。",
+            "imageTextOnly": "任务只拿到了图片里的文字，没有拿到图片。",
+            "inFolder": "所在文件夹：{folder}",
+            "needsPermission": "等待你的许可",
+            "notStarted": "「{title}」已加入列表，但没有开始执行。",
+            "open": "详情",
+            "openRun": "查看运行",
             "refused": {
-              "private": "内容包含个人信息或密钥，没有交办。请修改后重试。",
-              "empty": "还没有可以交办的内容。",
+              "branch-waiting": "文件夹还没有切换到你选的分支，没有开始任务。请先切换分支，或直接在对话里写下第一条消息。",
               "chat-gone": "本次通话所在的对话已被删除，没有开始任务。",
-              "other-computer": "这个对话在另一台电脑上运行，请在那边写下任务。",
-              "needs-app": "任务要在 Cognia 桌面应用里运行。在这里请直接写进对话。",
-              "ssh-folder": "这个对话使用 SSH 机器上的文件夹，任务无法在那里独立运行。请直接在对话里写下它。",
-              "team-chat": "这个对话由多人或多个 Agent 一起回答，而任务只由一个 Agent 执行。请直接写进对话。",
-              "other-folder": "这个对话使用的文件夹不属于它所在的工作区，没有开始任务。请先把文件夹加入工作区，或直接写进对话。",
+              "empty": "还没有可以交办的内容。",
               "folder-gone": "这个对话使用的文件夹已不在工作区里，没有开始任务。",
               "folder-unreadable": "无法读取这个对话使用的文件夹，没有开始任务。",
-              "branch-waiting": "文件夹还没有切换到你选的分支，没有开始任务。请先切换分支，或直接在对话里写下第一条消息。"
-            }
+              "needs-app": "任务要在 Cognia 桌面应用里运行。在这里请直接写进对话。",
+              "other-computer": "这个对话在另一台电脑上运行，请在那边写下任务。",
+              "other-folder": "这个对话使用的文件夹不属于它所在的工作区，没有开始任务。请先把文件夹加入工作区，或直接写进对话。",
+              "private": "内容包含个人信息或密钥，没有交办。请修改后重试。",
+              "ssh-folder": "这个对话使用 SSH 机器上的文件夹，任务无法在那里独立运行。请直接在对话里写下它。",
+              "team-chat": "这个对话由多人或多个 Agent 一起回答，而任务只由一个 Agent 执行。请直接写进对话。"
+            },
+            "startFailed": "没能交办这个任务。",
+            "started": "已交办「{title}」，挂断后会继续执行。",
+            "stop": "停止",
+            "title": "本次通话的任务",
+            "unread": "暂时不知道任务的状态。"
           },
           "title": "实时语音",
           "transparency": {
@@ -10693,39 +10747,27 @@
           },
           "unmute": "取消麦克风静音"
         },
-        "interim": "实时预览",
-        "formatDraft": "整理选区或整段草稿",
-        "formatting": "排版中…",
-        "cancelFormat": "取消排版",
-        "undo": "恢复原文",
-        "formatted": "已整理口述内容",
-        "unchanged": "无需调整",
-        "draftChanged": "草稿已变化，已保留你的编辑。",
-        "emptyDraft": "请先输入或说一段话。",
-        "privacyBlocked": "检测到敏感信息，未发送排版请求，已保留原文。",
-        "noModel": "请在输入辅助中配置可用模型，已保留原文。",
-        "timedOut": "排版超时，已保留原文。",
-        "formatFailed": "未能可靠地整理这段话，已保留原文。",
-        "configureProvider": "请在语音设置中选择转写模型并允许上传录音。",
-        "modelFailed": "本地语音模型加载或运行失败，请检查首次下载和可用空间。",
-        "providerFailed": "转写失败，请检查所选模型及服务商凭据。",
-        "tooLong": "录音已超过五分钟上限。",
-        "preparing": "准备中…",
-        "transcribing": "转写中…",
-        "cancelRecognition": "取消转写",
-        "microphoneDictation": "用于听写与实时语音。",
-        "transcript": "听写文本",
-        "transcriptHint": "开始听写，然后在这里核对或编辑。",
-        "insert": "插入文本",
-        "insertFailed": "插入失败，请选中并复制上方文字。",
         "micPermissionDenied": "麦克风访问已被禁止——请在系统或浏览器设置中开启。",
+        "microphoneDictation": "用于听写与实时语音。",
         "microphoneLabel": "麦克风",
         "microphoneLiveOnly": "仅用于实时语音。语音输入使用系统默认麦克风。",
+        "modelFailed": "本地语音模型加载或运行失败，请检查首次下载和可用空间。",
         "noMicFound": "未找到麦克风。",
+        "noModel": "请在输入辅助中配置可用模型，已保留原文。",
         "openSettings": "打开设置",
+        "preparing": "准备中…",
+        "privacyBlocked": "检测到敏感信息，未发送排版请求，已保留原文。",
+        "providerFailed": "转写失败，请检查所选模型及服务商凭据。",
         "selectMicAria": "选择麦克风",
         "startListening": "开始语音输入",
         "stopListening": "停止录音",
+        "timedOut": "排版超时，已保留原文。",
+        "tooLong": "录音已超过五分钟上限。",
+        "transcribing": "转写中…",
+        "transcript": "听写文本",
+        "transcriptHint": "开始听写，然后在这里核对或编辑。",
+        "unchanged": "无需调整",
+        "undo": "恢复原文",
         "voiceSettings": "语音设置"
       },
       "webLabel": "Web",
@@ -10741,12 +10783,6 @@
       },
       "workflowRefs": {
         "removeAria": "移除对 {label} 的引用"
-      },
-      "sendRecovery": {
-        "pasteMissing": "有 {count} 处折叠粘贴在本设备上没有正文。请重新粘贴或删除占位符后再发送。",
-        "deferred": "上一条消息没有发出。输入框清空后会自动放回这里。",
-        "deferredHere": "上一条消息没有发出。需要时可从这条提示把它放回输入框。",
-        "insertNow": "立即放回"
       }
     },
     "concurrent": {
@@ -10758,26 +10794,6 @@
       "success": "已复制到剪贴板"
     },
     "diagnostics": {
-      "cache": "缓存",
-      "cacheValue": "写入 {write} · 读取 {read}",
-      "compactHint": "运行 /compact 可总结较早的对话并释放窗口空间。",
-      "contextTitle": "上下文",
-      "cost": "费用",
-      "costTitle": "费用与用量",
-      "duration": "耗时",
-      "durationValue": "{seconds} 秒",
-      "estimated": "估算",
-      "fallback": "回退缓冲",
-      "freshWindow": "暂无用量指标 —— 上下文窗口是空的。",
-      "inputTokens": "输入（含缓存）",
-      "messages": "消息",
-      "messagesValue": "{user} 条用户 · {assistant} 条助手",
-      "outputTokens": "输出",
-      "overageDisabled": "超额已停用",
-      "turns": "轮次",
-      "turnsValue": "{assistant} 轮助手（{metrics} 轮含指标）",
-      "usageFooter": "在「设置 → 订阅 → 用量」查看图表与历史。",
-      "usageTitle": "订阅用量",
       "active": "活跃时长",
       "attributionMore": "{count, plural, other {另有 # 项未显示}}",
       "attributionTitle": "用量来源",
@@ -10787,12 +10803,26 @@
       },
       "axisLabel": "分组方式",
       "bucketDetail": "{turns, plural, other {# 轮}} · {tokens} tokens",
+      "cache": "缓存",
       "cacheHit": "缓存命中",
+      "cacheValue": "写入 {write} · 读取 {read}",
       "capturedAt": "抓取于 {time}",
+      "compactHint": "运行 /compact 可总结较早的对话并释放窗口空间。",
+      "contextTitle": "上下文",
       "copy": "复制用量报告",
       "copyFailed": "复制失败：{error}",
       "copySuccess": "用量报告已复制",
+      "cost": "费用",
+      "costTitle": "费用与用量",
+      "duration": "耗时",
+      "durationValue": "{seconds} 秒",
+      "estimated": "估算",
+      "fallback": "回退缓冲",
+      "freshWindow": "暂无用量指标 —— 上下文窗口是空的。",
+      "inputTokens": "输入（含缓存）",
       "inputTokensRaw": "输入",
+      "messages": "消息",
+      "messagesValue": "{user} 条用户 · {assistant} 条助手",
       "noWindows": "该账号尚未上报任何额度窗口。",
       "note": {
         "localSpendUnavailable": "本机用量历史不可用，无法进行归因。",
@@ -10804,6 +10834,8 @@
         "stale": "额度读数已超过 5 分钟。",
         "webMode": "额度窗口需要桌面端——浏览器版本无法读取账号密钥串。"
       },
+      "outputTokens": "输出",
+      "overageDisabled": "超额已停用",
       "planLimits": "套餐额度",
       "reasoning": "思考",
       "representative": "代表窗口",
@@ -10828,10 +10860,14 @@
         "rate_limited": "已限流",
         "unknown": "未知"
       },
+      "turns": "轮次",
+      "turnsValue": "{assistant} 轮助手（{metrics} 轮含指标）",
       "unpricedTurns": "{turns, plural, other {有 # 轮无法定价，费用为下限值。}}",
       "updatedAt": "更新于 {time}",
       "updatedJustNow": "刚刚更新",
-      "updatedMinutes": "{minutes} 分钟前更新"
+      "updatedMinutes": "{minutes} 分钟前更新",
+      "usageFooter": "在「设置 → 订阅 → 用量」查看图表与历史。",
+      "usageTitle": "订阅用量"
     },
     "empty": {
       "brandAlt": "Cognia",
@@ -10843,20 +10879,22 @@
         "branch": "分支",
         "branchOnSend": "发送第一条消息时才切换检出。",
         "checkoutBusy": {
-          "title": "把检出切换到 {branch}？",
           "description": "这个检出里有 {count} 个对话正在运行。切换分支会改动它们正在用的文件。",
           "field": "这个对话从哪里开始",
-          "worktree": "在基于 {branch} 的新工作树中",
-          "worktreeHint": "检出和正在运行的对话保持不变。",
           "switch": "仍然切换检出",
           "switchHint": "把检出从 {current} 切换到 {branch}。",
-          "switchHintDetached": "把检出切换到 {branch}。"
+          "switchHintDetached": "把检出切换到 {branch}。",
+          "title": "把检出切换到 {branch}？",
+          "worktree": "在基于 {branch} 的新工作树中",
+          "worktreeHint": "检出和正在运行的对话保持不变。"
         },
         "checkoutFailed": "无法把检出切换到 {branch}",
         "currentTag": "当前",
         "envDefault": "工作区默认",
         "envDefaultNamed": "默认 · {name}",
+        "envDisabledNamed": "{name}（已停用）",
         "envLabel": "环境",
+        "envMissing": "已删除的环境",
         "envNone": "无环境",
         "moreOptions": "更多上下文选项",
         "notifyChannel": "通知渠道",
@@ -10872,12 +10910,9 @@
           "error": "失败时"
         },
         "notifyWhen": "通知时机",
-        "repoLabel": "仓库",
-        "envDisabledNamed": "{name}（已停用）",
-        "envMissing": "已删除的环境"
+        "repoLabel": "仓库"
       },
       "dismiss": "隐藏此区块",
-      "moreSamples": "更多建议",
       "execution": {
         "baseLabel": "基准",
         "bases": {
@@ -10926,11 +10961,15 @@
         "h7": "把收件箱未读消息整理成优先级清单。",
         "h8": "搭一个每天早上汇总新 issue 的工作流。"
       },
+      "moreSamples": "更多建议",
       "newChat": "新建对话",
       "roomSamples": {
         "approach": "@{name} 这件事你会怎么做？开始前先列一下步骤。",
         "research": "@{name} 调研一下这件事，把要点整理出来。",
         "review": "@{name} 审一下最新的改动，指出有风险的地方。"
+      },
+      "roomScope": {
+        "label": "在「{name}」群聊里开始"
       },
       "samples": {
         "draftPrompt": "查看暂存区改动（`git diff --cached`），按 Conventional Commits 提一条提交信息。",
@@ -10954,39 +10993,36 @@
         "minimal": "精简",
         "rich": "丰富",
         "toggleLabel": "切换欢迎页布局"
-      },
-      "roomScope": {
-        "label": "在「{name}」群聊里开始"
       }
     },
     "filePreview": {
-      "extractedChars": "已提取 {count} 字符",
-      "loading": "正在加载 {name}…",
-      "pdfFallback": "无法预览此 PDF。",
-      "preview": "预览",
-      "sourceTab": "源码",
-      "source": {
-        "download": "下载原文件",
-        "remove": "移除来源",
-        "removeTitle": "移除此附件来源？",
-        "removeDescription": "这会移除本对话中保存的原文件和可检索的提取内容，并使基于它的记忆失效。消息中的文字和预览仍保留在历史记录中。",
-        "cancel": "取消",
-        "confirm": "移除来源",
-        "unavailable": "此设备上没有原文件",
-        "removed": "来源已移除",
-        "failed": "无法访问附件来源，请重试。"
-      },
       "download": "下载 {name}",
-      "toggle": "显示或隐藏 {name} 的预览",
+      "extractedChars": "已提取 {count} 字符",
       "kind": {
-        "pdf": "PDF 文档",
-        "video": "视频",
         "audio": "音频",
         "html": "网页",
         "markdown": "Markdown 文档",
-        "text": "文本文件"
+        "pdf": "PDF 文档",
+        "text": "文本文件",
+        "video": "视频"
       },
-      "previewUnavailable": "无法预览，请使用上方的下载按钮。"
+      "loading": "正在加载 {name}…",
+      "pdfFallback": "无法预览此 PDF。",
+      "preview": "预览",
+      "previewUnavailable": "无法预览，请使用上方的下载按钮。",
+      "source": {
+        "cancel": "取消",
+        "confirm": "移除来源",
+        "download": "下载原文件",
+        "failed": "无法访问附件来源，请重试。",
+        "remove": "移除来源",
+        "removeDescription": "这会移除本对话中保存的原文件和可检索的提取内容，并使基于它的记忆失效。消息中的文字和预览仍保留在历史记录中。",
+        "removeTitle": "移除此附件来源？",
+        "removed": "来源已移除",
+        "unavailable": "此设备上没有原文件"
+      },
+      "sourceTab": "源码",
+      "toggle": "显示或隐藏 {name} 的预览"
     },
     "grounding": {
       "supported": "检索证据支持本次回答中的陈述。",
@@ -10999,48 +11035,16 @@
         "effective": "当前生效账号",
         "error": "无法切换账号。",
         "inheritedToast": "正在使用继承账号 {label}",
+        "manualApiKey": "API 设置中的 Key",
         "noOverride": "继承",
         "switchFailed": "无法切换账号：{error}",
         "toast": "下一条消息将使用账号 {label}",
         "toastInherited": "正在使用继承的账号。",
         "unavailable": "账号切换当前不可用。",
         "unavailableWithId": "账号 {id} 当前不可用。",
-        "useInherited": "使用继承账号",
-        "manualApiKey": "API 设置中的 Key"
+        "useInherited": "使用继承账号"
       },
       "ariaSettings": "对话设置",
-      "environment": {
-        "aria": "{mode}执行环境",
-        "base": "基准",
-        "bases": {
-          "gitRef": "Git 引用 {ref}",
-          "localHead": "本地 HEAD",
-          "pullRequest": "{provider} PR #{number}",
-          "remoteDefault": "远端默认分支",
-          "workingState": "当前工作状态"
-        },
-        "branch": "分支",
-        "execution": "执行位置",
-        "isolation": "隔离级别",
-        "manage": "管理环境",
-        "manageDevices": "设备与主机",
-        "modes": {
-          "local": "本地",
-          "managed": "工作树",
-          "permanent": "永久环境",
-          "ssh": "SSH 工作区"
-        },
-        "placement": {
-          "lightweightSsh": "轻量 SSH · {label}"
-        },
-        "tiers": {
-          "osSandbox": "系统沙箱",
-          "fullHost": "完整主机权限",
-          "noSandboxSsh": "无沙箱 · 等价 Shell"
-        },
-        "state": "状态",
-        "restricted": "受限"
-      },
       "bareMode": "极简模式",
       "bareModeHint": "跳过磁盘上的自动发现（CLAUDE.md、hooks、插件、MCP）。冷启动更快；但 agent 看不到你的项目设置。",
       "branchAria": "分支对话",
@@ -11068,6 +11072,38 @@
       "debugMode": "调试模式",
       "debugModeHint": "为 SDK 和派生的 MCP / 子进程开启详细日志。",
       "description": "为本对话覆盖默认值，留空则继承全局设置。",
+      "environment": {
+        "aria": "{mode}执行环境",
+        "base": "基准",
+        "bases": {
+          "gitRef": "Git 引用 {ref}",
+          "localHead": "本地 HEAD",
+          "pullRequest": "{provider} PR #{number}",
+          "remoteDefault": "远端默认分支",
+          "workingState": "当前工作状态"
+        },
+        "branch": "分支",
+        "execution": "执行位置",
+        "isolation": "隔离级别",
+        "manage": "管理环境",
+        "manageDevices": "设备与主机",
+        "modes": {
+          "local": "本地",
+          "managed": "工作树",
+          "permanent": "永久环境",
+          "ssh": "SSH 工作区"
+        },
+        "placement": {
+          "lightweightSsh": "轻量 SSH · {label}"
+        },
+        "restricted": "受限",
+        "state": "状态",
+        "tiers": {
+          "fullHost": "完整主机权限",
+          "noSandboxSsh": "无沙箱 · 等价 Shell",
+          "osSandbox": "系统沙箱"
+        }
+      },
       "execution": {
         "addEnv": "添加变量",
         "effort": "执行思考强度",
@@ -11105,10 +11141,13 @@
         "summaryPlan": "规划",
         "summaryUtility": "辅助"
       },
+      "externalCredentialsRequired": "需要配置 Agent 凭证",
+      "findInConversation": "在对话中查找",
       "forkAria": "派生对话",
       "forkSuccess": "已派生新对话，已切换到该分支。",
       "forkTooltip": "派生对话 — 从当前对话的历史新建一条分支",
       "forkUnsupported": "此 Agent 不支持派生对话。",
+      "gatewayUnavailable": "所选 Agent 网关路由不可用",
       "groups": {
         "default": "默认",
         "favorites": "收藏",
@@ -11130,8 +11169,12 @@
       },
       "memoryScopeNone": "无",
       "memoryUse": "在此对话使用记忆",
-      "externalCredentialsRequired": "需要配置 Agent 凭证",
-      "gatewayUnavailable": "所选 Agent 网关路由不可用",
+      "modeToggle": {
+        "inheritOff": "继承（关闭）",
+        "inheritOn": "继承（开启）",
+        "off": "关闭",
+        "on": "开启"
+      },
       "noApiKey": "未配置 API Key",
       "openBrowser": "打开浏览器面板",
       "openInCodexApp": "在 Codex App 中打开",
@@ -11143,15 +11186,15 @@
       "pickDirAria": "选择目录",
       "pickDirTitle": "为本对话选择工作目录",
       "presetConflict": {
-        "fields": {
-          "systemPrompt": "系统提示",
-          "model": "模型",
-          "permissionMode": "权限模式",
-          "workingDir": "工作目录",
-          "skillIds": "当前会话附加的技能"
-        },
         "apply": "应用",
         "cancel": "取消",
+        "fields": {
+          "model": "模型",
+          "permissionMode": "权限模式",
+          "skillIds": "当前会话附加的技能",
+          "systemPrompt": "系统提示",
+          "workingDir": "工作目录"
+        },
         "fillEmptyBody": "保留你已经填写的内容，只在对话当前为空时套用预设。最安全的默认。",
         "fillEmptyTitle": "仅填充空字段",
         "mergeBody": "保留已有设置，填充空字段，并合并当前会话与预设中的技能。",
@@ -11174,6 +11217,14 @@
         "searchAriaLabel": "搜索预设",
         "searchPlaceholder": "搜索预设…"
       },
+      "provenanceBacklinks": "被以下对话引用",
+      "provenanceChildren": "已派生的子分支",
+      "provenanceCitedMessages": "被引用的消息",
+      "provenanceDivergedAria": "溯源 · {count}（外部源已分叉）",
+      "provenanceLabel": "溯源 · {count}",
+      "provenanceOrigin": "会话来源",
+      "provenanceParent": "分叉来源",
+      "provenanceTitle": "分支与溯源关系",
       "providerUndoAria": "提供商撤销",
       "providerUndoConfirm": "继续执行提供商撤销",
       "providerUndoFailure": "提供商撤销失败：{error}",
@@ -11183,6 +11234,7 @@
       "providerUndoWarningDescription": "提供商可能会还原对话状态和文件更改。这是提供商原生撤销，并非恢复压缩前上下文。系统会针对当前外部 Agent 配置记住此确认。",
       "providerUndoWarningTitle": "提供商撤销可能会更改文件",
       "save": "保存",
+      "sessionActions": "对话操作",
       "sessionCommunication": "对话通信",
       "sheet": {
         "addKey": "添加 API 密钥",
@@ -11204,13 +11256,19 @@
           "overrides": "{count} 项覆盖"
         },
         "workspaceMove": {
+          "bulk": {
+            "more": "另有 {count} 个",
+            "rowFailed": "{title}：移动失败（{error}）",
+            "rowRefused": "{title}：{reason}",
+            "summary": "已移动 {moved} 个对话{sentToHost, plural, =0 {} other {，# 个已交给你的 Host}}{refused, plural, =0 {} other {，# 个未移动}}",
+            "untitled": "未命名对话"
+          },
           "failed": "迁移对话失败：{error}",
           "hint": "对话会重新绑定到新工作区。它在旧工作树里留下的内容仍保留在磁盘上。",
           "label": "工作区",
           "moved": "对话已迁移",
           "notOffered": "这台共享 Host 不允许成员在工作区之间移动对话。",
           "placeholder": "选择工作区",
-          "sentToHost": "已发送到主机，将由主机迁移对话",
           "refused": {
             "same-workspace": "对话已经在该工作区了。",
             "session-archived": "已归档的对话固定在原工作区，请先取消归档。",
@@ -11218,13 +11276,7 @@
             "session-running": "请先停止正在进行的回合再迁移对话。",
             "unknown-workspace": "该工作区已不存在。"
           },
-          "bulk": {
-            "summary": "已移动 {moved} 个对话{sentToHost, plural, =0 {} other {，# 个已交给你的 Host}}{refused, plural, =0 {} other {，# 个未移动}}",
-            "rowRefused": "{title}：{reason}",
-            "rowFailed": "{title}：移动失败（{error}）",
-            "more": "另有 {count} 个",
-            "untitled": "未命名对话"
-          }
+          "sentToHost": "已发送到主机，将由主机迁移对话"
         }
       },
       "showArtifacts": "展开产物面板",
@@ -11246,32 +11298,16 @@
       "tokensLabel": "{input} in / {output} out",
       "unreadArtifacts": "有新产物 · 展开面板",
       "untitledSession": "（未命名）",
-      "provenanceLabel": "溯源 · {count}",
-      "provenanceDivergedAria": "溯源 · {count}（外部源已分叉）",
-      "provenanceTitle": "分支与溯源关系",
-      "provenanceParent": "分叉来源",
-      "provenanceChildren": "已派生的子分支",
-      "provenanceOrigin": "会话来源",
-      "provenanceBacklinks": "被以下对话引用",
-      "provenanceCitedMessages": "被引用的消息",
-      "sessionActions": "对话操作",
-      "findInConversation": "在对话中查找",
       "workingDirLabel": "工作目录",
       "workingDirPlaceholder": "/path/to/project",
-      "workingDirSsh": "在 SSH 机器上的 {path} 中工作。此对话在这台电脑上没有工作目录。",
-      "modeToggle": {
-        "inheritOn": "继承（开启）",
-        "inheritOff": "继承（关闭）",
-        "on": "开启",
-        "off": "关闭"
-      }
+      "workingDirSsh": "在 SSH 机器上的 {path} 中工作。此对话在这台电脑上没有工作目录。"
     },
     "history": {
       "cachedOfflineNotice": "离线状态下仅显示本地已缓存消息，重新连接后可加载完整 Host 历史。",
       "loadError": "无法加载此对话。",
+      "loading": "正在加载对话…",
       "loadingEarlier": "正在加载更早的消息…",
       "opening": "正在打开对话…",
-      "loading": "正在加载对话…",
       "retry": "重试",
       "sendWaiting": "正在载入完整对话，载入后立即发送你的消息…"
     },
@@ -11291,20 +11327,25 @@
       },
       "toggle": "展开/折叠 Hook 详情"
     },
+    "imNotify": {
+      "attention": "{title} 需要你的输入",
+      "done": "{title} 已完成",
+      "error": "{title} 出错了"
+    },
     "imageWorkbench": {
       "adjust": {
-        "exposure": "曝光",
+        "blur": "模糊",
         "brightness": "亮度",
         "contrast": "对比度",
+        "exposure": "曝光",
         "gamma": "伽马",
+        "hue": "色相",
+        "reset": "重置调整",
+        "saturation": "饱和度",
+        "sharpen": "锐化",
         "temperature": "色温",
         "tint": "色调",
-        "saturation": "饱和度",
-        "vibrance": "自然饱和度",
-        "hue": "色相",
-        "blur": "模糊",
-        "sharpen": "锐化",
-        "reset": "重置调整"
+        "vibrance": "自然饱和度"
       },
       "ai": {
         "billingNotice": "每次执行都会向所选服务商发起一次计费请求。",
@@ -11334,15 +11375,15 @@
         "retry": "重试",
         "running": "生成中",
         "unavailable": {
-          "no-provider": "尚未配置可用于图像编辑的服务商，请先在设置中添加。",
           "needs-auth": "图像编辑服务商还缺少 API Key。",
-          "needs-config": "图像编辑服务商还缺少模型或 Base URL。"
+          "needs-config": "图像编辑服务商还缺少模型或 Base URL。",
+          "no-provider": "尚未配置可用于图像编辑的服务商，请先在设置中添加。"
         }
       },
       "blocked": {
         "cors": "该图片托管在其他站点，无法读取像素，因此可以查看和下载但无法编辑。",
-        "unsupported": "当前设备无法在浏览器中处理图片，编辑功能不可用。",
-        "decode": "无法解码这张图片以进行编辑。"
+        "decode": "无法解码这张图片以进行编辑。",
+        "unsupported": "当前设备无法在浏览器中处理图片，编辑功能不可用。"
       },
       "close": "关闭",
       "compare": "与原图对比",
@@ -11353,11 +11394,11 @@
         "apply": "应用裁剪",
         "aspect": {
           "free": "自由",
-          "square": "1:1",
+          "landscape16x9": "16:9",
           "landscape4x3": "4:3",
           "portrait3x4": "3:4",
-          "landscape16x9": "16:9",
-          "portrait9x16": "9:16"
+          "portrait9x16": "9:16",
+          "square": "1:1"
         },
         "clear": "清除",
         "sizeReadout": "{width} x {height}",
@@ -11365,10 +11406,10 @@
       },
       "dialogDescription": "查看、编辑并管理这张图片的版本，原图始终保留。",
       "discard": {
-        "title": "放弃编辑",
         "body": "现在关闭将丢弃尚未保存的编辑。",
+        "cancel": "继续编辑",
         "confirm": "放弃",
-        "cancel": "继续编辑"
+        "title": "放弃编辑"
       },
       "download": "下载",
       "downloadAs": "下载为 {format}",
@@ -11398,9 +11439,9 @@
         "blockedReadOnly": "该对话为只读，无法在此保存版本。",
         "blockedStreaming": "该回合仍在生成，生成结束后即可保存。",
         "error": {
+          "lineage-missing": "这张图片已不属于这条消息。",
           "locked": "该对话正在迁移到另一台设备并被锁定，无法保存版本。",
           "message-missing": "这条消息已不在当前对话中。",
-          "lineage-missing": "这张图片已不属于这条消息。",
           "too-large": "编辑后的图片过大，无法保存。可以先裁剪或缩小尺寸。",
           "unknown": "版本保存失败。"
         },
@@ -11409,18 +11450,18 @@
       },
       "selectionOverlayAria": "已选区域",
       "tools": {
-        "view": "查看",
-        "transform": "裁剪",
         "adjust": "调整",
-        "ai": "AI"
+        "ai": "AI",
+        "transform": "裁剪",
+        "view": "查看"
       },
       "toolsLabel": "编辑工具",
       "transform": {
-        "title": "旋转与翻转",
+        "flipHorizontal": "水平翻转",
+        "flipVertical": "垂直翻转",
         "rotateLeft": "向左旋转",
         "rotateRight": "向右旋转",
-        "flipHorizontal": "水平翻转",
-        "flipVertical": "垂直翻转"
+        "title": "旋转与翻转"
       },
       "undo": "撤销",
       "untitled": "图片",
@@ -11429,35 +11470,30 @@
       "zoomIn": "放大",
       "zoomOut": "缩小"
     },
-    "imNotify": {
-      "attention": "{title} 需要你的输入",
-      "done": "{title} 已完成",
-      "error": "{title} 出错了"
-    },
     "imported": {
+      "canonicalState": "已保留 {count} 项任务、计划、历史或 Agent 事件",
       "diverged": "{source} 已另有改动",
       "divergedHint": "自 Cognia 接管以来，该对话在 {source} 一侧也发生了变化。Cognia 不会合并两边——你看到的是 Cognia 这一份。点击可忽略此提示。",
       "origin": "来自 {source}",
       "originHint": "该对话从 {source} 导入。在这里继续之后由 Cognia 接管，{source} 一侧之后的改动不再同步过来。",
-      "unknownSource": "其他助手",
-      "canonicalState": "已保留 {count} 项任务、计划、历史或 Agent 事件",
       "resume": "原生恢复",
       "resumeChooseAgent": "使用哪个 Agent 恢复？",
       "resumeErrors": {
-        "runtime-ambiguous": "有多个已连接的 Agent 与此来源匹配。请选择用哪一个恢复。",
         "binding-missing": "来源未提供原生会话 ID。",
+        "bound-runtime-unavailable": "上次恢复此会话所用的 Agent 未连接。请重新连接它，或选择另一个 Agent，以该 Agent 的账号继续。",
         "cwd-missing": "原始工作目录已不存在。",
         "handshake-failed": "原 Agent 无法恢复此会话。",
         "preset-missing": "导入记录中没有兼容的引擎预设。",
         "preset-not-configured": "请先配置匹配的外部 Agent 预设。",
         "resume-unverified": "已连接的 Agent 尚未验证 session/resume 能力。",
-        "runtime-unavailable": "匹配的外部 Agent 未连接或当前不可执行。",
+        "runtime-ambiguous": "有多个已连接的 Agent 与此来源匹配。请选择用哪一个恢复。",
         "runtime-isolated": "所有匹配的 Agent 都使用独立的引擎状态，无法读取此会话。请使用与引擎共享状态的 Agent 恢复。",
-        "bound-runtime-unavailable": "上次恢复此会话所用的 Agent 未连接。请重新连接它，或选择另一个 Agent，以该 Agent 的账号继续。",
+        "runtime-unavailable": "匹配的外部 Agent 未连接或当前不可执行。",
         "session-locked": "该对话正在交接到另一台设备，期间为只读。请在交接结束后重试。"
       },
       "resumeNative": "验证原 Agent，并恢复这一原生会话",
-      "resumeReady": "原生会话已恢复；下一轮将使用该外部 Agent。"
+      "resumeReady": "原生会话已恢复；下一轮将使用该外部 Agent。",
+      "unknownSource": "其他助手"
     },
     "inlineError": {
       "dismiss": "忽略",
@@ -11466,10 +11502,12 @@
       "managedWorktreeUnavailable": "托管 Worktree 不可用。此任务未在本地目录中运行。",
       "noSession": "当前没有打开的对话，请先新建一个再发送。",
       "openSettings": "打开设置",
-      "providerConcurrencyCapReached": "该服务商的并发轮次已达上限。请等待其中一轮结束后重试，或更换服务商。",
       "pendingPromptPiiBlocked": "自动提示词可能包含隐私或凭据类数据，已阻止发送。请新建普通对话，并只提供你明确希望发送的内容。",
+      "providerConcurrencyCapReached": "该服务商的并发轮次已达上限。请等待其中一轮结束后重试，或更换服务商。",
       "retry": "重试",
       "sidecarExited": "AI 进程意外停止，本轮已中断。点击重试可继续。",
+      "squadWorkspaceUnreadable": "无法读取此对话以确定其小队应在何处工作，因此未启动任何内容。请重试。",
+      "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。",
       "teamFileInputs": {
         "aFile": "某个团队文件",
         "digestMismatch": "{path} 已不是你选的那个版本，请重新选择。",
@@ -11494,15 +11532,22 @@
       "title": "发送失败",
       "unflushedEditorBuffers": "本回合开始前有 {count} 个打开的文件未能保存，agent 可能读到过期内容：{files}",
       "workspaceBusy": "另一个回合仍在占用该对话的工作副本。请等它结束，或在正在运行它的设备上发送。",
-      "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。",
-      "sshWorkspaceBuiltinOnly": "此对话通过 SSH 在另一台机器上的文件夹中工作，只有内置智能体可以在那里工作。请切换回内置智能体，或在那台机器上安装 Cognia Host 以使用其他引擎。",
-      "squadWorkspaceUnreadable": "无法读取此对话以确定其小队应在何处工作，因此未启动任何内容。请重试。"
+      "workspaceStopUnconfirmed": "此文件夹中较早的一次运行从未被确认停止，它的 Agent 可能仍在这里写入。请在运行它的设备上确认其已停止，然后重试。"
     },
     "jump": {
       "back": "返回原处",
       "newMessages": "{count} 条新消息",
       "notFound": "该消息已不在此对话中。",
       "toBottom": "回到最新"
+    },
+    "linkPreview": {
+      "browserOnly": "完整预览仅在桌面端和移动端可用。",
+      "copied": "已复制",
+      "copy": "复制链接",
+      "label": "{host} 的预览",
+      "loading": "正在加载预览",
+      "open": "打开",
+      "unavailable": "此页面没有可用的预览。"
     },
     "list": {
       "clear": "清空",
@@ -11560,19 +11605,29 @@
       ]
     },
     "mcp": {
+      "applyPatch": {
+        "binary": "二进制文件，无文本差异",
+        "change": {
+          "added": "新增",
+          "deleted": "删除",
+          "modified": "修改",
+          "renamed": "重命名"
+        },
+        "noTextChanges": "无文本改动（仅重命名或权限变更）"
+      },
       "computerUse": {
         "actionFallback": "操作",
         "frameAlt": "{tool} 画面",
         "matches": "{count} 处匹配",
         "nodes": "{count} 个节点",
-        "region": "区域（{x}, {y}）{width}×{height}",
-        "screenUnchanged": "画面与上一修订版本相比没有变化。",
         "outcome": {
-          "verified": "已执行并确认",
+          "notSent": "未发出",
           "sent": "已发出",
           "uncertain": "可能已发出",
-          "notSent": "未发出"
-        }
+          "verified": "已执行并确认"
+        },
+        "region": "区域（{x}, {y}）{width}×{height}",
+        "screenUnchanged": "画面与上一修订版本相比没有变化。"
       },
       "edit": {
         "editCount": "{count} 处修改",
@@ -11620,16 +11675,6 @@
         "lineCount": "{count} 行",
         "title": "写入",
         "truncated": "预览已截断 — 完整内容已写入磁盘。"
-      },
-      "applyPatch": {
-        "change": {
-          "added": "新增",
-          "deleted": "删除",
-          "renamed": "重命名",
-          "modified": "修改"
-        },
-        "binary": "二进制文件，无文本差异",
-        "noTextChanges": "无文本改动（仅重命名或权限变更）"
       }
     },
     "mcpContent": {
@@ -11661,10 +11706,7 @@
       "undone": "已撤销"
     },
     "message": {
-      "collapseUserMessage": "收起消息",
-      "expandUserMessage": "展开完整消息",
       "attachmentAlt": "附件",
-      "tallImagePart": "{name}（第 {index} 段，共 {count} 段）",
       "bookmarkLabel": "切换收藏",
       "bookmarkRemoveTooltip": "取消收藏",
       "bookmarkTooltip": "收藏",
@@ -11672,14 +11714,11 @@
       "branchLabel": "分支对话",
       "branchStreamingTooltip": "等这条回复结束后再分支",
       "branchTooltip": "从这里分支",
-      "sendToMainLabel": "发送到主对话",
-      "sendToMainDone": "已发送",
-      "sendToMainDraft": "未发送，已添加到主对话草稿。",
-      "bringBackDraft": "已添加到主对话草稿",
-      "quoteDraft": "已添加到对话草稿",
       "bringBackDone": "已添加到主对话的输入框",
+      "bringBackDraft": "已添加到主对话草稿",
       "bringBackLabel": "带回主对话",
       "bringBackTooltip": "引用到主对话",
+      "collapseUserMessage": "收起消息",
       "continueInNewChat": "在新对话中继续",
       "copyDone": "已复制！",
       "copyLabel": "复制消息",
@@ -11691,6 +11730,7 @@
       "editTooltip": "编辑并重发",
       "editingCancel": "取消",
       "editingSubmit": "发送（⌘/Ctrl+Enter）",
+      "editingSubmitTouch": "发送",
       "errorCategory": {
         "brokenPipe": "管道中断",
         "connectionRefused": "连接被拒绝",
@@ -11741,6 +11781,7 @@
         "timeout": "请求耗时过长——请重试，或调高超时时间。",
         "unauthorized": "身份验证失败——请在设置中检查 API 密钥或令牌。"
       },
+      "expandUserMessage": "展开完整消息",
       "imPicker": {
         "description": "选择这条消息要发往的平台对话。",
         "empty": "没有匹配的对话。",
@@ -11749,6 +11790,7 @@
         "title": "发送到 IM 对话"
       },
       "moreLabel": "更多消息操作",
+      "quoteDraft": "已添加到对话草稿",
       "quoteLabel": "引用到输入框",
       "readAloud": "朗读",
       "reasoning": {
@@ -11759,13 +11801,21 @@
       },
       "regenerateLabel": "重新生成",
       "regenerateTooltip": "重新生成",
-      "regenerateWithOriginalModel": "用原模型重试（{model}）",
       "regenerateWithModel": "指定模型重试…",
+      "regenerateWithOriginalModel": "用原模型重试（{model}）",
+      "replyLabel": "回复",
+      "replyTooltip": "回复这条消息",
       "rerunTemplateLabel": "重跑这条消息",
       "rerunTemplateTooltip": "换个参数重跑",
       "resendLabel": "重新发送",
       "resendTooltip": "重新发送这条消息",
       "restorePointLabel": "恢复到这里…",
+      "saveAsIssueDone": "已在追踪器中创建 {identifier}。",
+      "saveAsIssueEmpty": "这条回复里没有可记录的内容。",
+      "saveAsIssueFailed": "创建失败：{reason}",
+      "saveAsIssueLabel": "存为事项",
+      "saveAsIssueOpen": "打开事项",
+      "saveAsIssueTooltip": "把这条回复记为一个追踪事项",
       "saveAsMemoryDone": "已把“{title}”存为待审记忆草稿。",
       "saveAsMemoryEmpty": "这条回复里没有可保存的内容。",
       "saveAsMemoryFailed": "保存失败：{reason}",
@@ -11776,14 +11826,21 @@
       "sendToImDone": "已发送到 IM 对话。",
       "sendToImFailed": "无法发送到 IM 对话。",
       "sendToImOpen": "在收件箱打开",
+      "sendToMainDone": "已发送",
+      "sendToMainDraft": "未发送，已添加到主对话草稿。",
+      "sendToMainLabel": "发送到主对话",
       "shareCardLabel": "分享为卡片",
       "shareCardTooltip": "分享为卡片",
+      "shareCopiedFallback": "此处无法调用系统分享，已将消息复制到剪贴板。",
       "shareDone": "已分享！",
+      "shareFailed": "无法分享这条消息。",
       "shareLabel": "分享消息",
       "shareTooltip": "分享",
+      "sharedWithheld": "这部分回复可能含有个人或机密信息，已对共享成员隐藏。",
       "showParsed": "查看解析",
       "showRaw": "查看原文",
       "stopReading": "停止朗读",
+      "tallImagePart": "{name}（第 {index} 段，共 {count} 段）",
       "toolCallFailed": "工具调用失败",
       "truncateFromLabel": "从这里删除",
       "truncateFromTooltip": "删除这条消息以及其后的全部内容",
@@ -11800,14 +11857,6 @@
       "usageInput": "输入：{n}",
       "usageOutput": "输出：{n}",
       "usageReasoning": "推理：{n}",
-      "saveAsIssueLabel": "存为事项",
-      "saveAsIssueTooltip": "把这条回复记为一个追踪事项",
-      "saveAsIssueDone": "已在追踪器中创建 {identifier}。",
-      "saveAsIssueOpen": "打开事项",
-      "saveAsIssueEmpty": "这条回复里没有可记录的内容。",
-      "saveAsIssueFailed": "创建失败：{reason}",
-      "replyLabel": "回复",
-      "replyTooltip": "回复这条消息",
       "videoCard": {
         "gif": "GIF",
         "notStored": "原文件未保存。",
@@ -11818,11 +11867,7 @@
         "summaryNative": "以原视频发送",
         "summaryStoryboard": "{count} 帧故事板（{strategy}）",
         "video": "视频"
-      },
-      "shareCopiedFallback": "此处无法调用系统分享，已将消息复制到剪贴板。",
-      "shareFailed": "无法分享这条消息。",
-      "editingSubmitTouch": "发送",
-      "sharedWithheld": "这部分回复可能含有个人或机密信息，已对共享成员隐藏。"
+      }
     },
     "messageDisplay": {
       "assistant": "助手",
@@ -11911,6 +11956,41 @@
       },
       "shiftTabHint": "按 Shift+Tab 可循环切换。"
     },
+    "petDelivery": {
+      "failed": "没有成功，请重试。",
+      "from": {
+        "agent": "来自对话「{name}」",
+        "plugin": "来自插件「{name}」",
+        "workflow": "来自工作流「{name}」"
+      },
+      "link": "打开链接",
+      "menu": "更多操作",
+      "open": "前往「{name}」",
+      "stop": "不再接收「{name}」的消息",
+      "stopped": "「{name}」不能再留言。可在设置 → 桌宠 → 投递里恢复。",
+      "truncated": "后面的内容已截断。"
+    },
+    "petPush": {
+      "kind": {
+        "brief": "兴趣简报 · 自动",
+        "briefTopic": "关注：{topic} · 自动",
+        "greeting-evening": "晚间问候 · 自动",
+        "greeting-morning": "早间问候 · 自动",
+        "offer": "可关注的话题 · 自动",
+        "offerTopic": "要关注「{topic}」吗？· 自动",
+        "reminder": "日程提醒 · 自动"
+      },
+      "offer": {
+        "decline": "不用了",
+        "declined": "未关注",
+        "failed": "没有成功，请重试。",
+        "full": "关注列表已满",
+        "manage": "编辑列表",
+        "watch": "关注",
+        "watching": "已在关注列表"
+      },
+      "openSettings": "打开桌宠主动消息的设置"
+    },
     "planMode": {
       "banner": "计划模式——只读调研；Agent 将在修改前先提出计划。",
       "hint": "Shift+Tab"
@@ -11918,10 +11998,10 @@
     "promptPreamble": {
       "combinedTitle": "{title}（{count} 条消息）",
       "derived": {
-        "summary": "{title} 的摘要",
         "explanation": "{title} 的解释",
-        "translation": "{title} 的翻译",
-        "generated": "由 {title} 生成"
+        "generated": "由 {title} 生成",
+        "summary": "{title} 的摘要",
+        "translation": "{title} 的翻译"
       },
       "generic": "附加的上下文",
       "hideText": "收起发给模型的原文",
@@ -11950,6 +12030,13 @@
       "palette": "表情回应",
       "pick": "用 {emoji} 回应",
       "toggle": "{emoji} {count}"
+    },
+    "refusedHostMessages": {
+      "attachments": "附件",
+      "failure": "未发送：{reason}",
+      "keptLocally": "已保留在此设备上。可复制文字后重试。",
+      "notSent": "消息未发送",
+      "unknownReason": "Host 拒绝了这条消息。"
     },
     "renderers": {
       "a2ui": {
@@ -12026,13 +12113,13 @@
         "defaultSummary": "详情"
       },
       "diff": {
+        "binary": "二进制文件，无文本差异",
         "copy": "复制",
         "defaultName": "diff",
-        "splitView": "分栏视图",
-        "unifiedView": "统一视图",
         "fileCount": "{count} 个文件",
-        "binary": "二进制文件，无文本差异",
-        "noTextChanges": "无文本改动（仅重命名或权限变更）"
+        "noTextChanges": "无文本改动（仅重命名或权限变更）",
+        "splitView": "分栏视图",
+        "unifiedView": "统一视图"
       },
       "errorBoundary": {
         "retry": "重试",
@@ -12187,17 +12274,18 @@
         "none": "这条消息之后没有记录到文件改动。",
         "notReverted": "已撤销 {undone} 轮后停止：有一处改动已不再处于应用状态。",
         "restored": "文件已恢复：撤销了 {turns} 轮。",
-        "undoAction": "撤销文件改动",
-        "undoable": "这条消息之后的 {turns} 条回复改动了 {files} 个文件。",
+        "scopeAccount": "账号：{account}",
+        "scopeFiles": "{root} 中的文件",
         "scopeHeading": "将按顺序撤销的目录与文件",
         "scopeHost": "Host：{host}",
         "scopeLocal": "本机",
-        "scopeAccount": "账号：{account}",
-        "scopeFiles": "{root} 中的文件"
+        "undoAction": "撤销文件改动",
+        "undoable": "这条消息之后的 {turns} 条回复改动了 {files} 个文件。"
       },
       "title": "恢复到这条消息之前"
     },
     "runPanel": {
+      "activityPluginOverflow": "更多运行状态项",
       "ariaDiscardQueue": "丢弃排队的消息",
       "ariaEditQueued": "修改这条排队的消息",
       "ariaLocateSteer": "跳到第一条未送达的消息",
@@ -12223,7 +12311,6 @@
       "sectionQueue": "待发送",
       "sectionSubagents": "子 Agent",
       "sectionSummary": "概要",
-      "activityPluginOverflow": "更多运行状态项",
       "sectionTools": "工具",
       "steerNowConfirmAccept": "中断并发送",
       "steerNowConfirmBody": "这会停止当前回合、取消正在运行的工具调用，并立即开始你排队的消息，每条单独成一轮。已经完成的工作会保留。",
@@ -12245,6 +12332,84 @@
       "steerNowHint": "停止当前回合、取消正在运行的工具，并立即开始你排队的消息，每条单独成一轮",
       "waitingApproval": "等待审批",
       "working": "运行中"
+    },
+    "scheduleTools": {
+      "consequences": {
+        "cancelRun": "停止这次运行，任务保留计划，之后仍会运行。",
+        "create": "之后它会按这些时间自动运行，直到你暂停或删除它。",
+        "delete": "删除该任务及其全部运行记录，此操作不可撤销。",
+        "runNow": "本次执行计入累计次数，失败也计入。如果用完最后一次执行机会，启用中的任务将过期。",
+        "setStatus": "任务仍保留在列表中，按新状态决定是否运行。",
+        "stopProcess": "结束任务启动的进程，任务保留计划。",
+        "update": "只修改列出的字段；新的载荷会整体替换原有载荷。"
+      },
+      "deleted": "已删除「{name}」",
+      "gone": "已删除",
+      "listEmpty": "没有匹配的定时任务。",
+      "listMore": "{count, plural, other {还有 # 项}}",
+      "newName": "新名称",
+      "newSchedule": "新计划",
+      "newStatus": "新状态",
+      "nextRun": "下次 {when}",
+      "openInScheduler": "在定时任务中打开",
+      "openSettings": "定时任务设置",
+      "outcomes": {
+        "alreadyFinished": "已经结束",
+        "cancelRun": "已请求停止",
+        "cancelled": "已停止",
+        "notApplicable": "这个任务没有可停止的进程",
+        "notFound": "没有这次运行",
+        "requested": "已向正在运行它的窗口发出停止请求",
+        "runNow": "已开始",
+        "stopProcess": "进程已停止",
+        "stopped": "进程已停止",
+        "unavailable": "这台主机无法报告它的进程",
+        "unreachable": "这里没有持有这次运行",
+        "unsupported": "无法在这里停止配对主机上的运行"
+      },
+      "payloadKeys": {
+        "agentId": "Agent",
+        "command": "命令",
+        "objective": "目标",
+        "planId": "计划",
+        "prompt": "提示词",
+        "skillId": "技能",
+        "teamId": "小队",
+        "text": "消息",
+        "workflowId": "工作流"
+      },
+      "rawArguments": "原始参数",
+      "refusalDetail": "详情",
+      "refusals": {
+        "declined": "你拒绝了这次改动。",
+        "denied": "请求被拒绝。",
+        "failed": "这次操作没有完成。",
+        "invalidArgs": "助手的请求格式有误，没有做任何改动。",
+        "notAllowedHere": "当前对话不允许此操作。",
+        "piiBlocked": "已拦截：请求中包含个人信息。"
+      },
+      "run": "运行",
+      "runs": "运行内容",
+      "schedule": "计划",
+      "starts": "开始",
+      "startsPaused": "先暂停，等你开启后运行",
+      "taskMissing": "本设备上没有 id 为 {id} 的定时任务。",
+      "untitled": "未命名任务",
+      "verbs": {
+        "cancelRun": "停止正在运行的任务",
+        "create": "新建定时任务",
+        "delete": "删除定时任务",
+        "runNow": "立即运行定时任务",
+        "setStatus": "更改任务状态",
+        "stopProcess": "停止任务的进程",
+        "update": "修改定时任务"
+      },
+      "viewRun": "查看运行"
+    },
+    "scheduledOrigin": {
+      "goneHint": "由定时任务「{name}」打开，该任务已被删除。",
+      "hint": "由定时任务「{name}」打开。点击在定时任务中查看。",
+      "label": "定时任务 · {name}"
     },
     "search": {
       "close": "关闭搜索",
@@ -12364,7 +12529,6 @@
     },
     "sessionCost": {
       "byModelTitle": "按模型拆分",
-      "viewFullUsage": "查看完整用量",
       "cache": "缓存",
       "cacheHit": "缓存命中",
       "cacheReadShort": "读",
@@ -12374,15 +12538,16 @@
       "duration": "生成耗时",
       "input": "输入",
       "noModelData": "尚无持久化用量记录——上面的汇总来自内存中已加载的轮次。",
-      "partialModelData": "模型明细仅包含已有用量记录的轮次，汇总同时包含更早的轮次。",
       "output": "输出",
+      "partialModelData": "模型明细仅包含已有用量记录的轮次，汇总同时包含更早的轮次。",
       "reasoning": "推理",
       "speed": "速度",
       "title": "对话成本",
       "tokPerSec": "{value} tok/s",
       "tokensTitle": "输入：{input} · 输出：{output}",
       "trigger": "对话成本",
-      "turns": "轮次"
+      "turns": "轮次",
+      "viewFullUsage": "查看完整用量"
     },
     "sessionNotice": {
       "contextPruned": "模型已整理上下文，约 {before, number} → {after, number} tokens（减少 {percent}%）。",
@@ -12411,14 +12576,14 @@
     "sessionWrite": {
       "actionFailed": {
         "archive": "无法归档该对话。",
-        "delete": "无法删除该对话。",
         "branch": "无法分支该对话。",
+        "delete": "无法删除该对话。",
         "folderCreate": "无法创建文件夹。",
         "folderDelete": "无法删除该文件夹。",
         "folderRename": "无法重命名该文件夹。",
+        "markHandled": "无法将出错标记为已处理。",
         "markRead": "无法将该对话标为已读。",
         "markUnread": "无法将该对话标为未读。",
-        "markHandled": "无法将出错标记为已处理。",
         "move": "无法移动该对话。",
         "moveWorkspace": "无法将该对话移动到该工作区。",
         "pin": "无法置顶该对话。",
@@ -12439,6 +12604,8 @@
     "sourcesPart": {
       "agentKnowledgeHeader": "Agent 知识库片段（{count}）",
       "archiveMemory": "归档记忆",
+      "archiveShort": "归档",
+      "citationExpired": "引用的文档版本已不可用。",
       "citationsLabel": "{count, plural, other {# 个网页来源}}",
       "degradedNotice": "数字分身检索不可用 — 本次回复未使用其资料。",
       "editMemory": "纠正记忆",
@@ -12447,17 +12614,26 @@
       "editMemorySave": "保存",
       "feedbackFailed": "未能记录反馈",
       "feedbackHelpful": "这条有帮助",
+      "feedbackHelpfulShort": "有帮助",
       "feedbackOutdated": "这条已过时",
+      "feedbackOutdatedShort": "已过时",
       "feedbackRecorded": "已记录，将用于排序",
       "feedbackWrong": "这条不适用",
+      "feedbackWrongShort": "不适用",
       "inspectMemory": "在记忆控制台打开",
+      "jumpMissing": "该消息已不存在。",
       "memoryArchiveFailed": "无法归档记忆",
       "memoryArchived": "已归档",
+      "memoryChanged": "编辑期间这条记忆被修改过，现在的内容是：",
+      "memoryChangedSaveAgain": "再次保存会用你的版本替换它。",
       "memoryDeleted": "记忆已删除",
+      "memoryGone": "这条记忆已不再使用",
+      "memoryLoadFailed": "无法打开完整记忆",
       "memoryRestoreFailed": "无法恢复记忆",
       "memoryRestored": "已恢复记忆",
       "memorySaveFailed": "无法更新记忆",
       "memorySaved": "记忆已更新",
+      "openSourcesPanel": "在右侧展开",
       "originLabel": {
         "agentKnowledgeBase": "Agent 知识库",
         "anthropic": "网络",
@@ -12470,33 +12646,22 @@
         "twinRag": "数字分身",
         "twinStyle": "风格"
       },
-      "recalledMemoriesHeader": "召回的记忆（{count}）",
-      "projectKnowledgeHeader": "项目知识片段（{count}）",
-      "retrievedChunksHeader": "检索片段（{count}）",
-      "styleSamplesHeader": "风格样本（{count}）",
-      "undoArchiveMemory": "撤销归档",
-      "usedSources": "{count, plural, =0 {未引用来源} =1 {引用 1 项来源} other {引用 # 项来源}}",
-      "viewSource": "查看原文",
       "projectClaimsHeader": "项目上下文（{count}）",
       "projectHistoryHeader": "来自本项目历史（{count}）",
-      "viewInChat": "在对话中查看",
-      "jumpMissing": "该消息已不存在。",
-      "citationExpired": "引用的文档版本已不可用。",
-      "sourceUnavailable": "此来源已不可用或访问权限已被撤销。",
+      "projectKnowledgeHeader": "项目知识片段（{count}）",
+      "recalledMemoriesHeader": "召回的记忆（{count}）",
+      "restoreShort": "恢复",
+      "retrievedChunksHeader": "检索片段（{count}）",
       "sourceLoadFailed": "无法打开原文，请重试。",
       "sourceLoading": "正在打开来源…",
-      "toolbarTrigger": "{count} 来源",
+      "sourceUnavailable": "此来源已不可用或访问权限已被撤销。",
+      "styleSamplesHeader": "风格样本（{count}）",
       "toolbarPopoverTitle": "引用了 {count} 条来源",
-      "openSourcesPanel": "在右侧展开",
-      "feedbackHelpfulShort": "有帮助",
-      "feedbackOutdatedShort": "已过时",
-      "feedbackWrongShort": "不适用",
-      "archiveShort": "归档",
-      "restoreShort": "恢复",
-      "memoryLoadFailed": "无法打开完整记忆",
-      "memoryGone": "这条记忆已不再使用",
-      "memoryChanged": "编辑期间这条记忆被修改过，现在的内容是：",
-      "memoryChangedSaveAgain": "再次保存会用你的版本替换它。"
+      "toolbarTrigger": "{count} 来源",
+      "undoArchiveMemory": "撤销归档",
+      "usedSources": "{count, plural, =0 {未引用来源} =1 {引用 1 项来源} other {引用 # 项来源}}",
+      "viewInChat": "在对话中查看",
+      "viewSource": "查看原文"
     },
     "steer": {
       "accepted": "已送达",
@@ -12507,25 +12672,36 @@
       "discard": "删除",
       "failed": "未送达",
       "failedHint": "这一轮在它发出前就结束了",
+      "fallback": {
+        "attachments": "正在运行的回合只接受实时插入文字，这条带文件的消息会作为下一轮运行。",
+        "fusion": "Cascade 或 Panel 运行不接受插入，这条会作为下一轮运行。",
+        "notStarted": "回合当时还没开始，这条会作为下一轮运行。",
+        "runtime": "正在运行的回合没有接受实时插入，这条会作为下一轮运行。"
+      },
+      "fallbackLabel": "未插入 · 下一轮",
+      "heldHint": "已由 Squad 暂存，下一位开始行动的成员会读到",
+      "next": "下一轮",
+      "nextHint": "前面的回合结束后，作为一条独立消息发送并单独回复",
       "position": "{index}/{total}",
       "positionHint": "发送顺序中的位置 —— 可在运行面板里调整",
       "putBack": "放回输入框",
       "queued": "排队中",
       "queuedHint": "会在当前回合结束后发送",
-      "heldHint": "已由 Squad 暂存，下一位开始行动的成员会读到",
       "restoredOnStop": "{count, plural, =1 {已停止。排队的追加消息已放回输入框。} other {已停止。# 条排队的追加消息已放回输入框。}}",
       "sendInOrder": "依次发送",
       "sendInOrderChanged": "追加消息放回之后，输入框的内容已经改动，所以没有依次发送。",
-      "sendInOrderStopping": "停止的这一轮还没有真正结束，追加消息仍在输入框里。",
-      "next": "下一轮",
-      "nextHint": "前面的回合结束后，作为一条独立消息发送并单独回复",
-      "fallbackLabel": "未插入 · 下一轮",
-      "fallback": {
-        "runtime": "正在运行的回合没有接受实时插入，这条会作为下一轮运行。",
-        "attachments": "正在运行的回合只接受实时插入文字，这条带文件的消息会作为下一轮运行。",
-        "notStarted": "回合当时还没开始，这条会作为下一轮运行。",
-        "fusion": "Cascade 或 Panel 运行不接受插入，这条会作为下一轮运行。"
-      }
+      "sendInOrderStopping": "停止的这一轮还没有真正结束，追加消息仍在输入框里。"
+    },
+    "storeless": {
+      "kinds": {
+        "projectThread": "项目线程",
+        "spawnTask": "已发起的任务",
+        "squadRun": "Squad 运行",
+        "subagent": "子代理运行",
+        "suggestedThreads": "建议的线程",
+        "videoJob": "视频生成"
+      },
+      "openInMain": "在主窗口打开"
     },
     "subagentPart": {
       "abort": "停止子 Agent",
@@ -12577,11 +12753,13 @@
     "toolApproval": {
       "actionsTitle": "审批操作",
       "allowAlways": "始终允许",
+      "allowForRequest": "本次请求内允许",
       "allowOnce": "仅本次允许",
-      "standingAllowOnly": "该 Agent 只提供会记住的批准，有效期由它决定。",
       "askedBySubagent": "由子 Agent {subagent} 请求（运行 {runId}）",
       "cancelRun": "取消运行",
+      "collapseDock": "收起",
       "deny": "拒绝",
+      "denyFencesNotice": "拒绝后，在你发出新指令之前，它也不会再向这些收件人发送。",
       "denyReasonCancel": "取消",
       "denyReasonLabel": "告诉 Agent 原因，或改为怎么做",
       "denyReasonPlaceholder": "例如：不要删除，先备份。",
@@ -12589,118 +12767,116 @@
       "denyWithReason": "拒绝并说明原因…",
       "destructiveHint": "破坏性操作",
       "dismiss": "关闭",
+      "dockRegionLabel": "待处理会话决策",
+      "expandDock": "展开",
+      "fromNotification": "你点的通知",
       "inputLabel": "输入",
-      "noInputDetails": "Agent 未提供此次调用的参数，仅给出了名称。",
       "interruptedNotice": "该请求已被中断——工具调用已被拒绝。重新发送消息可重试。",
+      "linkedSettled": "通知里的请求已处理或已超时。",
+      "linkedUnconfirmed": "没有读到通知里的请求。它可能已处理或已超时，也可能只是这台设备没收到。",
+      "noInputDetails": "Agent 未提供此次调用的参数，仅给出了名称。",
       "observeRedacted": "此设备仅在观察——参数已隐藏，且无法作答。",
-      "supersededNotice": "已被新指令取代——工具调用已被拒绝。",
-      "titleFallback": "允许执行 {tool}？",
-      "toolLabel": "工具",
-      "allowForRequest": "本次请求内允许",
-      "denyFencesNotice": "拒绝后，在你发出新指令之前，它也不会再向这些收件人发送。",
+      "parametersLabel": "调用参数",
+      "queuedCount": "{current} / {total}",
       "recipientConversation": "会话 {id}（经 {channel}）",
       "recipientMail": "邮箱 {address}",
       "recipientPerson": "成员 {id}（经 {channel}）",
+      "recipientPublic": "公开链接（{tool}）",
       "recipientRepository": "仓库 {id}",
       "recipientRepositoryThread": "仓库 {id} #{thread}",
       "recipientSite": "网站 {origin}",
-      "recipientWorkspace": "工作区 {id} 的团队文件",
-      "recipientPublic": "公开链接（{tool}）",
       "recipientUnknown": "无法识别的收件人",
+      "recipientWorkspace": "工作区 {id} 的团队文件",
       "recipientsLabel": "发送给",
-      "parametersLabel": "调用参数",
       "showJson": "JSON",
       "showParameters": "参数表",
-      "collapseDock": "收起",
-      "expandDock": "展开",
-      "waitingForApproval": "等待审批",
-      "fromNotification": "你点的通知",
-      "linkedSettled": "通知里的请求已处理或已超时。",
-      "linkedUnconfirmed": "没有读到通知里的请求。它可能已处理或已超时，也可能只是这台设备没收到。",
-      "dockRegionLabel": "待处理会话决策",
-      "queuedCount": "{current} / {total}",
       "sourceMcp": "{server} · MCP",
-      "sourcePluginTools": "插件工具 · MCP"
+      "sourcePluginTools": "插件工具 · MCP",
+      "standingAllowOnly": "该 Agent 只提供会记住的批准，有效期由它决定。",
+      "supersededNotice": "已被新指令取代——工具调用已被拒绝。",
+      "titleFallback": "允许执行 {tool}？",
+      "toolLabel": "工具",
+      "waitingForApproval": "等待审批"
     },
     "toolCards": {
-      "webSearch": {
-        "via": "来自 {provider}",
-        "failed": "搜索失败。",
-        "noResults": "没有结果。",
-        "answerCleared": "部分参考来源已被策略过滤，已隐藏服务商摘要。",
-        "degradedControls": "当前服务商忽略了不支持的筛选条件：{controls}",
-        "credibilityHeuristicNote": "基于域名的启发式估计，并非事实核查。",
-        "credibility": {
-          "high": "高可信",
-          "medium": "中可信",
-          "low": "低可信",
-          "unknown": "未知"
-        }
-      },
-      "webFetch": {
-        "empty": "无返回内容。",
-        "failed": "抓取失败。",
-        "content": "正文",
-        "redirectedTo": "→ 跳转至 {url}",
-        "truncatedChars": "仅显示前 {shown} 个字符，共 {total} 个字符。",
-        "chars": "{count} 个字符"
-      },
-      "screenshot": {
-        "title": "截图",
-        "alt": "屏幕截图"
-      },
       "clipboardHistory": {
-        "title": "剪贴板历史",
+        "copy": "复制该条",
         "count": "{count} 条",
         "empty": "暂无剪贴板记录。",
-        "copy": "复制该条",
         "showAll": "显示全部 {count} 条",
-        "showLess": "收起"
+        "showLess": "收起",
+        "title": "剪贴板历史"
+      },
+      "screenshot": {
+        "alt": "屏幕截图",
+        "title": "截图"
+      },
+      "webFetch": {
+        "chars": "{count} 个字符",
+        "content": "正文",
+        "empty": "无返回内容。",
+        "failed": "抓取失败。",
+        "redirectedTo": "→ 跳转至 {url}",
+        "truncatedChars": "仅显示前 {shown} 个字符，共 {total} 个字符。"
+      },
+      "webSearch": {
+        "answerCleared": "部分参考来源已被策略过滤，已隐藏服务商摘要。",
+        "credibility": {
+          "high": "高可信",
+          "low": "低可信",
+          "medium": "中可信",
+          "unknown": "未知"
+        },
+        "credibilityHeuristicNote": "基于域名的启发式估计，并非事实核查。",
+        "degradedControls": "当前服务商忽略了不支持的筛选条件：{controls}",
+        "failed": "搜索失败。",
+        "noResults": "没有结果。",
+        "via": "来自 {provider}"
       }
     },
     "toolRow": {
-      "verb": {
-        "read": "读取",
-        "write": "写入",
-        "edit": "编辑",
-        "grep": "搜索",
-        "glob": "匹配",
-        "ls": "列目录",
-        "notebook": "编辑笔记本",
-        "fetch": "抓取",
-        "search": "搜索",
-        "plan": "计划",
-        "task": "子任务",
-        "query": "查询",
-        "computer": "界面操作",
-        "workflow": "工作流",
-        "think": "思考",
-        "video": "视频",
-        "patch": "补丁"
-      },
-      "copyTarget": "复制目标",
+      "bashRowAria": "Bash 命令 {command} — {status}",
       "copyCommand": "复制命令",
       "copyInput": "复制输入",
       "copyOutput": "复制输出",
+      "copyTarget": "复制目标",
       "errorLabel": "错误",
-      "input": "输入",
-      "output": "输出",
-      "proposedChange": "变更预览",
-      "rowAria": "{verb} {target} — {status}",
-      "bashRowAria": "Bash 命令 {command} — {status}",
-      "stdout": "stdout",
-      "stderr": "stderr",
       "exitCode": "exit {code}",
-      "outputLines": "{count} 行",
-      "moreLines": "+{count} 行",
+      "input": "输入",
       "meta": {
         "httpStatus": "HTTP {status}",
         "ops": "{count} 个操作",
         "unchanged": "无变化"
       },
+      "moreLines": "+{count} 行",
+      "output": "输出",
+      "outputLines": "{count} 行",
       "preview": {
-        "truncated": "仅显示前 {shown} 条，共 {total} 条。",
-        "showAll": "显示全部"
+        "showAll": "显示全部",
+        "truncated": "仅显示前 {shown} 条，共 {total} 条。"
+      },
+      "proposedChange": "变更预览",
+      "rowAria": "{verb} {target} — {status}",
+      "stderr": "stderr",
+      "stdout": "stdout",
+      "verb": {
+        "computer": "界面操作",
+        "edit": "编辑",
+        "fetch": "抓取",
+        "glob": "匹配",
+        "grep": "搜索",
+        "ls": "列目录",
+        "notebook": "编辑笔记本",
+        "patch": "补丁",
+        "plan": "计划",
+        "query": "查询",
+        "read": "读取",
+        "search": "搜索",
+        "task": "子任务",
+        "think": "思考",
+        "video": "视频",
+        "workflow": "工作流",
+        "write": "写入"
       }
     },
     "transcript": {
@@ -12724,18 +12900,18 @@
       "copyEmpty": "所选消息里没有可复制的内容。",
       "copyFailed": "无法复制到剪贴板。",
       "count": "{count, plural, =0 {未选择消息} other {已选 # 条}}",
-      "overBudget": "约 {tokens, number} token，过长",
-      "overBudgetHint": "单轮约 {limit, number} token 以内可直接发送。请减少勾选，或改用「总结」。",
       "exit": "退出多选",
       "exitHint": "退出多选（Esc）",
       "memoryEmpty": "所选消息里没有可保存的内容。",
       "memoryFailed": "无法存为记忆：{reason}",
       "memorySaved": "已保存记忆草稿：「{title}」",
+      "overBudget": "约 {tokens, number} token，过长",
+      "overBudgetHint": "单轮约 {limit, number} token 以内可直接发送。请减少勾选，或改用「总结」。",
       "referenceEmpty": "所选消息里没有可引用的内容。",
       "referenceFailed": "无法引用这些消息。",
+      "referenced": "{count, plural, =1 {已把 1 条消息加入输入框。} other {已把 # 条消息作为一个引用加入输入框。}}",
       "referencedPartial": "已将 {count} 条消息加入输入框；另有 {skipped} 条无法读取，未加入。",
       "referencedPartialKept": "未加入的消息仍保持勾选：它们没有可引用的内容。",
-      "referenced": "{count, plural, =1 {已把 1 条消息加入输入框。} other {已把 # 条消息作为一个引用加入输入框。}}",
       "selectAll": "全选",
       "selectMessage": "选择这条消息",
       "sourceLabel": "{count, plural, other {来自选中的 # 条消息}}",
@@ -12779,10 +12955,10 @@
       "interrupted": "未发送 — 等待期间应用已关闭",
       "interruptedHint": "应用关闭或重新加载时这个回合仍在排队，因此从未运行。",
       "outcomeCheckFailed": "无法联系 Host 核对原任务状态",
+      "outcomeInterrupted": "主机中断，无法确认运行结果。重试前请检查原会话。",
       "outcomeNotFoundOnHost": "Host 未找到原任务记录（Host 可能已重启）",
       "outcomeStillRunning": "原任务仍在 Host 上运行",
       "outcomeTooLarge": "主机只保留了部分回复。请在原 Agent 会话中查看完整记录。",
-      "outcomeInterrupted": "主机中断，无法确认运行结果。重试前请检查原会话。",
       "outcomeUnknown": "Host 执行结果未确认 — 请先查询状态再重试",
       "outcomeUnknownHint": "发送后连接中断。Host 可能已执行或完成此回合，为避免重复执行副作用，已阻止盲目重试。",
       "queued": "排队中 — {reason}",
@@ -12796,6 +12972,47 @@
         "slotNamed": "正在等待{holder}“{label}”在此工作副本中结束"
       }
     },
+    "turnChanges": {
+      "cancel": "取消",
+      "changed": "本轮变更了 {count} 个文件",
+      "edited": "已修改 {count} 个文件",
+      "historyUnavailable": "这一轮的历史变更已不可用。",
+      "partialLineCounts": "行数合计不包含未记录行数的文件。",
+      "reverted": "已撤销 {count} 个文件的修改",
+      "showAll": "再显示 {count} 个文件",
+      "statsUnavailable": "无行数统计",
+      "trackingUnavailable": "当前执行环境无法记录这一轮的文件变更。",
+      "truncated": "仅记录了这一轮修改的前若干个文件。",
+      "unattributedContribution": "修改来源未知",
+      "undo": "撤销",
+      "undoAppliedFiles": "将撤销已应用变更的文件",
+      "undoAppliedHunks": "已应用的 {count} 处变更",
+      "undoConfirm": "撤销修改",
+      "undoConfirmDescription": "这会撤销下方列出的本轮 {count} 个文件已应用的变更。之后对相同行的编辑会保留；如有冲突，不会覆盖任何内容并会报告冲突。",
+      "undoConfirmTitle": "撤销这一轮的修改？",
+      "undoConflict": "无法干净地撤销：{count} 个文件存在后续编辑冲突",
+      "undoFailed": "无法撤销这一轮：{error}",
+      "undoNotApplied": "没有可撤销的内容：这一轮的改动不在工作区中。",
+      "undoRoot": "撤销 {root} 中的变更",
+      "undoRootAction": "撤销此根目录",
+      "undoRootConfirmDescription": "这会撤销下方列出的 {root} 中 {count} 个文件已应用的变更，保留其他根目录。后续修改会保留；如有冲突，不会覆盖任何内容。",
+      "undoRootConfirmTitle": "撤销此根目录中的变更？",
+      "undoSuccess": "已撤销这一轮对 {count} 个文件的修改",
+      "undoUnattributedContributions": "这包括文件列表中显示的 {count} 个修改来源未知的文件。",
+      "undoUserContributions": "这包括文件列表中显示的 {count} 个用户修改。",
+      "userContribution": "用户修改",
+      "view": "查看更改"
+    },
+    "turnFold": {
+      "collapse": "收起此回答的过程：{label}",
+      "expand": "展开此回答的过程：{label}",
+      "failed": "{count} 个失败",
+      "sources": "{count} 个来源",
+      "toolUse": "{name} ×{count}",
+      "worked": "共 {count} 个步骤",
+      "workedFor": "已工作 {duration}",
+      "working": "进行中 · 已完成 {count} 个步骤"
+    },
     "twinBadge": {
       "fewShotOff": "风格少样本已关闭",
       "fewShotOn": "风格少样本已启用（{k} 条）",
@@ -12807,174 +13024,6 @@
     },
     "unreadDivider": {
       "label": "新消息"
-    },
-    "welcomeDemo": {
-      "analyze": "分析",
-      "codeReview": "代码评审",
-      "dialogDescription": "实时 A2UI 演示 —— 选择建议、调整设置并就地渲染。",
-      "dialogTitle": "A2UI 交互式演示",
-      "explainConcept": "解释概念",
-      "generateIdeas": "生成想法",
-      "length": "长度",
-      "openDemo": "试用交互式演示",
-      "quickActions": "快捷操作",
-      "refresh": "刷新演示",
-      "responseSettings": "响应设置",
-      "selectLengthPlaceholder": "选择长度",
-      "selectTonePlaceholder": "选择语气",
-      "summarize": "总结",
-      "tone": "语气",
-      "translate": "翻译"
-    },
-    "workSubmission": {
-      "queued": {
-        "title": "等待开始",
-        "body": "消息已保存，等到有空闲引擎就会开始。"
-      },
-      "blocked": {
-        "title": "等待重新连接",
-        "body": "消息已保存。设备重新连上执行主机后会自动开始。"
-      },
-      "recoveryRequired": {
-        "title": "需要你处理",
-        "compactToolPause": "工具执行中途中断，已暂停自动重试",
-        "compactToolPauseMobile": "工具执行中断",
-        "compactResumeHint": "点 ▷ 续跑",
-        "branch": "从上一个完整轮次分支",
-        "branchHint": "新开一个对话，保留到上一个完整轮次为止的内容。当前对话不变，被中断的轮次改过的文件也不会还原。",
-        "branchNoFinishedTurn": "在这一轮之前没有完整的轮次，无法分支。",
-        "inspect": "核对",
-        "inspectDetails": "详情",
-        "inlineConfirm": "已运行的工具操作可能被重复触发，确认从中断处继续？",
-        "body": "应用无法安全恢复这一轮，因此没有自动重试。请先查看对话和执行详情，再决定是否重新发送。",
-        "resume": "从中断处重试",
-        "resuming": "正在继续…",
-        "resumeConfirm": {
-          "title": "继续这一轮？",
-          "body": "这一轮在中断前可能已经调用过工具。继续可能会重复它们的效果，例如再次写入文件或再次发送消息。继续之前，请先在对话中确认已经发生了什么。",
-          "confirm": "继续",
-          "cancel": "取消"
-        },
-        "reasons": {
-          "toolActivity": "这一轮在已经开始调用工具之后中断，因此没有自动重试——重放可能重复执行无法撤销的操作。请先确认发生了什么，再决定是否重新发送。",
-          "unconfirmedAttempt": "这一轮在汇报结果前被中断，无法确认它当时是否已经开始执行，因此没有自动重试。请先检查对话，再决定是否重新发送。",
-          "uncertainEffects": "应用无法确认此前的工具操作是否完成，因此没有自动重试这一轮。请先检查操作结果，再决定是否重新发送，以免重复执行。",
-          "corruptLog": "已保存的对话日志已损坏，无法安全恢复这一轮。请先查看对话和执行详情，再决定是否重新发送。",
-          "unreadableJournal": "应用无法读取已保存的执行日志，无法确认这一轮已经做过什么，因此没有自动重试。请先查看执行详情，再决定是否重新发送。",
-          "missingHistory": "没有找到可用于恢复的对话历史，因此没有自动重试这一轮。请先检查对话和执行详情，再决定是否重新发送。",
-          "conflictingHistory": "已保存的多个对话版本存在冲突，应用未选择其中一个版本，也未自动重试这一轮。请先核对对话历史，再继续操作。",
-          "ambiguousHistory": "应用无法确定一份完整且一致的对话历史用于恢复，因此没有自动重试这一轮。请先核对已保存的历史，再继续操作。",
-          "missingInput": "已保存的消息输入缺失，无法恢复原始请求。请先检查消息、附件和执行详情，再决定是否重新发送。",
-          "incompleteContext": "已保存的执行上下文不完整，无法按原有设置恢复这一轮。请先检查对话设置和执行详情，再决定是否重新发送。",
-          "invalidInput": "已保存的消息输入无效，无法恢复原始请求。请先检查消息、附件和执行详情，再决定是否重新发送。",
-          "unreadablePayload": "应用无法打开已保存的消息或执行上下文，因此没有自动重试这一轮。请先查看对话和执行详情，再决定是否重新发送。",
-          "integrityMismatch": "已保存的消息或执行上下文未通过完整性校验，应用未使用无法验证的数据重试。请先核对原始消息、设置和执行详情，再继续操作。",
-          "previousRuntime": "应用无法确认上一执行进程已经停止，因此没有启动新的尝试。请先在执行主机上检查这一轮是否仍在运行，再继续操作。",
-          "unverifiedHost": "应用无法验证这份已保存对话对应的执行主机，因此没有自动重试这一轮。请先检查主机连接并核对对话，再继续操作。",
-          "authoritativeHost": "这一轮需要在持有其对话历史的主机上恢复。请在该主机上打开对话并查看执行详情，再继续操作。",
-          "missingSession": "执行主机上未找到已保存的对话，因此没有自动重试这一轮。请先确认对应主机和对话可用，再继续操作。",
-          "changedHistory": "这一轮保存后，对话历史发生了变化，应用未基于不同的历史自动重试。请先核对当前对话，再继续操作。"
-        }
-      }
-    },
-    "workspaceRestricted": {
-      "body": "此工作区尚未受信任。Agent 以只读方式运行——Bash、编辑、写入与计算机操作已禁用。",
-      "rootsLabel": "未受信任的文件夹",
-      "title": "受限模式",
-      "trust": "信任此工作区"
-    },
-    "workspaceTrust": {
-      "aboutToRunLabel": "即将执行",
-      "actions": {
-        "hooks": "工作区 .claude/settings.json 的 hooks 与命令",
-        "tools": "Bash、编辑、写入与计算机操作工具"
-      },
-      "description": "该项目附带可在你机器上执行命令的配置。仅在你自己编写或确认来源可信时才信任。",
-      "dontRun": "不运行",
-      "revokeHint": "可在「设置 → 工作区信任」中随时撤销该信任。CLI 和此 Host 上的所有 Agent 都遵循同一份信任。",
-      "saving": "保存中…",
-      "title": "信任此工作区？",
-      "trust": "信任工作区",
-      "saveFailed": "无法在主机上保存工作区信任，请重试。",
-      "workspaceLabel": "工作区"
-    },
-    "scheduleTools": {
-      "verbs": {
-        "create": "新建定时任务",
-        "update": "修改定时任务",
-        "setStatus": "更改任务状态",
-        "runNow": "立即运行定时任务",
-        "cancelRun": "停止正在运行的任务",
-        "stopProcess": "停止任务的进程",
-        "delete": "删除定时任务"
-      },
-      "consequences": {
-        "create": "之后它会按这些时间自动运行，直到你暂停或删除它。",
-        "update": "只修改列出的字段；新的载荷会整体替换原有载荷。",
-        "setStatus": "任务仍保留在列表中，按新状态决定是否运行。",
-        "runNow": "本次执行计入累计次数，失败也计入。如果用完最后一次执行机会，启用中的任务将过期。",
-        "cancelRun": "停止这次运行，任务保留计划，之后仍会运行。",
-        "stopProcess": "结束任务启动的进程，任务保留计划。",
-        "delete": "删除该任务及其全部运行记录，此操作不可撤销。"
-      },
-      "payloadKeys": {
-        "prompt": "提示词",
-        "objective": "目标",
-        "text": "消息",
-        "command": "命令",
-        "workflowId": "工作流",
-        "planId": "计划",
-        "teamId": "小队",
-        "agentId": "Agent",
-        "skillId": "技能"
-      },
-      "untitled": "未命名任务",
-      "runs": "运行内容",
-      "newName": "新名称",
-      "schedule": "计划",
-      "newSchedule": "新计划",
-      "newStatus": "新状态",
-      "run": "运行",
-      "starts": "开始",
-      "startsPaused": "先暂停，等你开启后运行",
-      "taskMissing": "本设备上没有 id 为 {id} 的定时任务。",
-      "rawArguments": "原始参数",
-      "nextRun": "下次 {when}",
-      "gone": "已删除",
-      "openSettings": "定时任务设置",
-      "listEmpty": "没有匹配的定时任务。",
-      "listMore": "{count, plural, other {还有 # 项}}",
-      "openInScheduler": "在定时任务中打开",
-      "viewRun": "查看运行",
-      "outcomes": {
-        "runNow": "已开始",
-        "cancelRun": "已请求停止",
-        "stopProcess": "进程已停止",
-        "cancelled": "已停止",
-        "notFound": "没有这次运行",
-        "alreadyFinished": "已经结束",
-        "requested": "已向正在运行它的窗口发出停止请求",
-        "unsupported": "无法在这里停止配对主机上的运行",
-        "unreachable": "这里没有持有这次运行",
-        "stopped": "进程已停止",
-        "notApplicable": "这个任务没有可停止的进程",
-        "unavailable": "这台主机无法报告它的进程"
-      },
-      "deleted": "已删除「{name}」",
-      "refusals": {
-        "declined": "你拒绝了这次改动。",
-        "invalidArgs": "助手的请求格式有误，没有做任何改动。",
-        "piiBlocked": "已拦截：请求中包含个人信息。",
-        "notAllowedHere": "当前对话不允许此操作。",
-        "denied": "请求被拒绝。",
-        "failed": "这次操作没有完成。"
-      },
-      "refusalDetail": "详情"
-    },
-    "scheduledOrigin": {
-      "label": "定时任务 · {name}",
-      "hint": "由定时任务「{name}」打开。点击在定时任务中查看。",
-      "goneHint": "由定时任务「{name}」打开，该任务已被删除。"
     },
     "videoGeneration": {
       "cancel": "取消",
@@ -13016,62 +13065,82 @@
       "stopWaitingHint": "{provider} 不支持取消已开始的任务。这里只会停止查询，提供商仍可能完成生成并计费。",
       "tryAgain": "重新生成"
     },
-    "linkPreview": {
-      "browserOnly": "完整预览仅在桌面端和移动端可用。",
-      "copied": "已复制",
-      "copy": "复制链接",
-      "label": "{host} 的预览",
-      "loading": "正在加载预览",
-      "open": "打开",
-      "unavailable": "此页面没有可用的预览。"
+    "welcomeDemo": {
+      "analyze": "分析",
+      "codeReview": "代码评审",
+      "dialogDescription": "实时 A2UI 演示 —— 选择建议、调整设置并就地渲染。",
+      "dialogTitle": "A2UI 交互式演示",
+      "explainConcept": "解释概念",
+      "generateIdeas": "生成想法",
+      "length": "长度",
+      "openDemo": "试用交互式演示",
+      "quickActions": "快捷操作",
+      "refresh": "刷新演示",
+      "responseSettings": "响应设置",
+      "selectLengthPlaceholder": "选择长度",
+      "selectTonePlaceholder": "选择语气",
+      "summarize": "总结",
+      "tone": "语气",
+      "translate": "翻译"
     },
-    "turnFold": {
-      "workedFor": "已工作 {duration}",
-      "working": "进行中 · 已完成 {count} 个步骤",
-      "worked": "共 {count} 个步骤",
-      "expand": "展开此回答的过程：{label}",
-      "collapse": "收起此回答的过程：{label}",
-      "failed": "{count} 个失败",
-      "toolUse": "{name} ×{count}",
-      "sources": "{count} 个来源"
+    "welcomeNotice": {
+      "quota": {
+        "resetUnknown": "服务方没有给出恢复时间",
+        "resets": "{when}恢复",
+        "switchModel": "换个模型",
+        "title": "{account} 的额度已用完"
+      }
     },
-    "turnChanges": {
-      "changed": "本轮变更了 {count} 个文件",
-      "edited": "已修改 {count} 个文件",
-      "reverted": "已撤销 {count} 个文件的修改",
-      "undo": "撤销",
-      "view": "查看更改",
-      "historyUnavailable": "这一轮的历史变更已不可用。",
-      "trackingUnavailable": "当前执行环境无法记录这一轮的文件变更。",
-      "statsUnavailable": "无行数统计",
-      "partialLineCounts": "行数合计不包含未记录行数的文件。",
-      "userContribution": "用户修改",
-      "unattributedContribution": "修改来源未知",
-      "undoRoot": "撤销 {root} 中的变更",
-      "undoRootAction": "撤销此根目录",
-      "undoAppliedFiles": "将撤销已应用变更的文件",
-      "undoAppliedHunks": "已应用的 {count} 处变更",
-      "undoRootConfirmTitle": "撤销此根目录中的变更？",
-      "undoRootConfirmDescription": "这会撤销下方列出的 {root} 中 {count} 个文件已应用的变更，保留其他根目录。后续修改会保留；如有冲突，不会覆盖任何内容。",
-      "undoUserContributions": "这包括文件列表中显示的 {count} 个用户修改。",
-      "undoUnattributedContributions": "这包括文件列表中显示的 {count} 个修改来源未知的文件。",
-      "showAll": "再显示 {count} 个文件",
-      "truncated": "仅记录了这一轮修改的前若干个文件。",
-      "undoConfirmTitle": "撤销这一轮的修改？",
-      "undoConfirmDescription": "这会撤销下方列出的本轮 {count} 个文件已应用的变更。之后对相同行的编辑会保留；如有冲突，不会覆盖任何内容并会报告冲突。",
-      "undoConfirm": "撤销修改",
-      "cancel": "取消",
-      "undoSuccess": "已撤销这一轮对 {count} 个文件的修改",
-      "undoConflict": "无法干净地撤销：{count} 个文件存在后续编辑冲突",
-      "undoFailed": "无法撤销这一轮：{error}",
-      "undoNotApplied": "没有可撤销的内容：这一轮的改动不在工作区中。"
-    },
-    "refusedHostMessages": {
-      "attachments": "附件",
-      "failure": "未发送：{reason}",
-      "keptLocally": "已保留在此设备上。可复制文字后重试。",
-      "notSent": "消息未发送",
-      "unknownReason": "Host 拒绝了这条消息。"
+    "workSubmission": {
+      "blocked": {
+        "body": "消息已保存。设备重新连上执行主机后会自动开始。",
+        "title": "等待重新连接"
+      },
+      "queued": {
+        "body": "消息已保存，等到有空闲引擎就会开始。",
+        "title": "等待开始"
+      },
+      "recoveryRequired": {
+        "body": "应用无法安全恢复这一轮，因此没有自动重试。请先查看对话和执行详情，再决定是否重新发送。",
+        "branch": "从上一个完整轮次分支",
+        "branchHint": "新开一个对话，保留到上一个完整轮次为止的内容。当前对话不变，被中断的轮次改过的文件也不会还原。",
+        "branchNoFinishedTurn": "在这一轮之前没有完整的轮次，无法分支。",
+        "compactResumeHint": "点 ▷ 续跑",
+        "compactToolPause": "工具执行中途中断，已暂停自动重试",
+        "compactToolPauseMobile": "工具执行中断",
+        "inlineConfirm": "已运行的工具操作可能被重复触发，确认从中断处继续？",
+        "inspect": "核对",
+        "inspectDetails": "详情",
+        "reasons": {
+          "ambiguousHistory": "应用无法确定一份完整且一致的对话历史用于恢复，因此没有自动重试这一轮。请先核对已保存的历史，再继续操作。",
+          "authoritativeHost": "这一轮需要在持有其对话历史的主机上恢复。请在该主机上打开对话并查看执行详情，再继续操作。",
+          "changedHistory": "这一轮保存后，对话历史发生了变化，应用未基于不同的历史自动重试。请先核对当前对话，再继续操作。",
+          "conflictingHistory": "已保存的多个对话版本存在冲突，应用未选择其中一个版本，也未自动重试这一轮。请先核对对话历史，再继续操作。",
+          "corruptLog": "已保存的对话日志已损坏，无法安全恢复这一轮。请先查看对话和执行详情，再决定是否重新发送。",
+          "incompleteContext": "已保存的执行上下文不完整，无法按原有设置恢复这一轮。请先检查对话设置和执行详情，再决定是否重新发送。",
+          "integrityMismatch": "已保存的消息或执行上下文未通过完整性校验，应用未使用无法验证的数据重试。请先核对原始消息、设置和执行详情，再继续操作。",
+          "invalidInput": "已保存的消息输入无效，无法恢复原始请求。请先检查消息、附件和执行详情，再决定是否重新发送。",
+          "missingHistory": "没有找到可用于恢复的对话历史，因此没有自动重试这一轮。请先检查对话和执行详情，再决定是否重新发送。",
+          "missingInput": "已保存的消息输入缺失，无法恢复原始请求。请先检查消息、附件和执行详情，再决定是否重新发送。",
+          "missingSession": "执行主机上未找到已保存的对话，因此没有自动重试这一轮。请先确认对应主机和对话可用，再继续操作。",
+          "previousRuntime": "应用无法确认上一执行进程已经停止，因此没有启动新的尝试。请先在执行主机上检查这一轮是否仍在运行，再继续操作。",
+          "toolActivity": "这一轮在已经开始调用工具之后中断，因此没有自动重试——重放可能重复执行无法撤销的操作。请先确认发生了什么，再决定是否重新发送。",
+          "uncertainEffects": "应用无法确认此前的工具操作是否完成，因此没有自动重试这一轮。请先检查操作结果，再决定是否重新发送，以免重复执行。",
+          "unconfirmedAttempt": "这一轮在汇报结果前被中断，无法确认它当时是否已经开始执行，因此没有自动重试。请先检查对话，再决定是否重新发送。",
+          "unreadableJournal": "应用无法读取已保存的执行日志，无法确认这一轮已经做过什么，因此没有自动重试。请先查看执行详情，再决定是否重新发送。",
+          "unreadablePayload": "应用无法打开已保存的消息或执行上下文，因此没有自动重试这一轮。请先查看对话和执行详情，再决定是否重新发送。",
+          "unverifiedHost": "应用无法验证这份已保存对话对应的执行主机，因此没有自动重试这一轮。请先检查主机连接并核对对话，再继续操作。"
+        },
+        "resume": "从中断处重试",
+        "resumeConfirm": {
+          "body": "这一轮在中断前可能已经调用过工具。继续可能会重复它们的效果，例如再次写入文件或再次发送消息。继续之前，请先在对话中确认已经发生了什么。",
+          "cancel": "取消",
+          "confirm": "继续",
+          "title": "继续这一轮？"
+        },
+        "resuming": "正在继续…",
+        "title": "需要你处理"
+      }
     },
     "workspaceLayout": {
       "flat": "任务副本把这些仓库平铺放置，因为{reason}。仓库之间的相对路径（例如 file:../sdk）在副本里可能无法解析。",
@@ -13082,59 +13151,26 @@
         "unportableName": "路径上有目录名无法在副本中重建，或有两个仓库路径仅大小写不同"
       }
     },
-    "welcomeNotice": {
-      "quota": {
-        "title": "{account} 的额度已用完",
-        "resets": "{when}恢复",
-        "resetUnknown": "服务方没有给出恢复时间",
-        "switchModel": "换个模型"
-      }
+    "workspaceRestricted": {
+      "body": "此工作区尚未受信任。Agent 以只读方式运行——Bash、编辑、写入与计算机操作已禁用。",
+      "rootsLabel": "未受信任的文件夹",
+      "title": "受限模式",
+      "trust": "信任此工作区"
     },
-    "storeless": {
-      "openInMain": "在主窗口打开",
-      "kinds": {
-        "subagent": "子代理运行",
-        "squadRun": "Squad 运行",
-        "spawnTask": "已发起的任务",
-        "projectThread": "项目线程",
-        "suggestedThreads": "建议的线程",
-        "videoJob": "视频生成"
-      }
-    },
-    "petPush": {
-      "kind": {
-        "greeting-morning": "早间问候 · 自动",
-        "greeting-evening": "晚间问候 · 自动",
-        "brief": "兴趣简报 · 自动",
-        "briefTopic": "关注：{topic} · 自动",
-        "offer": "可关注的话题 · 自动",
-        "offerTopic": "要关注「{topic}」吗？· 自动",
-        "reminder": "日程提醒 · 自动"
+    "workspaceTrust": {
+      "aboutToRunLabel": "即将执行",
+      "actions": {
+        "hooks": "工作区 .claude/settings.json 的 hooks 与命令",
+        "tools": "Bash、编辑、写入与计算机操作工具"
       },
-      "openSettings": "打开桌宠主动消息的设置",
-      "offer": {
-        "watch": "关注",
-        "decline": "不用了",
-        "watching": "已在关注列表",
-        "declined": "未关注",
-        "full": "关注列表已满",
-        "manage": "编辑列表",
-        "failed": "没有成功，请重试。"
-      }
-    },
-    "petDelivery": {
-      "from": {
-        "plugin": "来自插件「{name}」",
-        "workflow": "来自工作流「{name}」",
-        "agent": "来自对话「{name}」"
-      },
-      "open": "前往「{name}」",
-      "link": "打开链接",
-      "menu": "更多操作",
-      "stop": "不再接收「{name}」的消息",
-      "stopped": "「{name}」不能再留言。可在设置 → 桌宠 → 投递里恢复。",
-      "truncated": "后面的内容已截断。",
-      "failed": "没有成功，请重试。"
+      "description": "该项目附带可在你机器上执行命令的配置。仅在你自己编写或确认来源可信时才信任。",
+      "dontRun": "不运行",
+      "revokeHint": "可在「设置 → 工作区信任」中随时撤销该信任。CLI 和此 Host 上的所有 Agent 都遵循同一份信任。",
+      "saveFailed": "无法在主机上保存工作区信任，请重试。",
+      "saving": "保存中…",
+      "title": "信任此工作区？",
+      "trust": "信任工作区",
+      "workspaceLabel": "工作区"
     }
   },
   "chatCollaboration": {
@@ -71796,11 +71832,6 @@
         "storage": "录制已占用 {used}，上限 {limit}",
         "targetApplication": "要录制的应用",
         "targetApplicationHint": "会录制该应用的所有窗口。",
-        "targetEmpty": "没有可录制的窗口。",
-        "targetFailed": "无法列出已打开的窗口。请刷新后重试。",
-        "targetLoading": "正在查找已打开的窗口…",
-        "targetMinimized": "已最小化",
-        "targetRefresh": "刷新",
         "targetRequired": "请选择要录制的目标。",
         "targetWindow": "要录制的窗口",
         "targetWindowHint": "只录制这个窗口，它弹出的对话框也算在内。"

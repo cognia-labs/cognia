@@ -6,10 +6,8 @@ import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { MobileConsentSheet } from "./mobile-consent-sheet"
-import type {
-  AutomationConsentStream,
-  PendingConsent,
-} from "@/hooks/automation/use-automation-consent"
+import type { AutomationConsentStream } from "@/hooks/automation/use-automation-consent"
+import type { PendingConsent } from "@/lib/automation/consent-stream"
 import type { ControlCapability } from "@/hooks/data/use-can-control"
 
 let canControl: ControlCapability = true

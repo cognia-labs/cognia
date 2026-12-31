@@ -1131,6 +1131,16 @@
     },
     "activeStatus": "当前引擎状态：{status}"
   },
+  "takeover": {
+    "paused": "你已接管桌面，“{title}”已暂停",
+    "pausedHelp": "已完成的部分会保留，准备好后可以在任务看板继续。",
+    "notPaused": "任务没能暂停",
+    "notPausedHelp": "它这次不能再操作桌面。请在任务看板上停止它。",
+    "stopping": "你已接管桌面，“{title}”正在停止",
+    "stoppingHelp": "它已经不再操作桌面，等 Agent 停下来就会暂停。",
+    "byHand": "你已接管桌面",
+    "byHandHelp": "发送下一条消息后，Agent 才能再次使用这个窗口。"
+  },
   "executionStop": {
     "stopping": "正在停止本机自动化",
     "stopped": "本机自动化已停止",
@@ -1138,5 +1148,31 @@
     "stoppedHelp": "不会启动新的本机操作，会话授权已清除。可从设置中重新启用自动化。",
     "notSaved": "停止状态没有保存成功",
     "notSavedHelp": "自动化现在已经停止，但重启 Cognia 后可能会重新开启。请在设置中再关闭一次，或在重启后检查。{error}"
+  },
+  "captureTargets": {
+    "refresh": "刷新",
+    "loading": "正在查找已打开的窗口…",
+    "failed": "无法列出已打开的窗口。请刷新后重试。",
+    "empty": "没有打开的窗口。",
+    "minimized": "已最小化",
+    "minimizedUnusable": "已最小化。请先还原窗口，再刷新。"
+  },
+  "windowChoice": {
+    "callTitle": "桌面任务使用的窗口",
+    "callDescription": "这次通话里的任务只在这个窗口里点击和输入，同一时间只运行一个。移动鼠标或按两次 Esc 就能接管，任务会暂停，直到你让它继续。",
+    "taskTitle": "为“{title}”换一个窗口",
+    "taskDescription": "它原来使用的窗口（{app}）已经不在了。任务会在你选的窗口里继续，只在那里点击和输入。",
+    "list": "已打开的窗口",
+    "listHint": "其他窗口都不会被操作，同一个应用的其他窗口也一样。如果没有看到要用的窗口，请先把它切换到当前桌面，再刷新。",
+    "use": "使用这个窗口",
+    "chooseNone": "不使用窗口",
+    "cancel": "取消",
+    "automationOff": "桌面自动化已关闭，桌面任务无法开始。可以在「设置 → UI 自动化」中开启。",
+    "missing": {
+      "screenRecording": "没有「屏幕录制」权限，任务看不到窗口内容。",
+      "accessibility": "没有「辅助功能」权限，任务无法点击和输入。",
+      "uiAutomation": "Windows UI 自动化没有响应，任务无法读取窗口。",
+      "inputMonitoring": "没有「输入监控」权限，Cognia 察觉不到你移动鼠标或按 Esc，所以任务不能点击和输入。"
+    }
   }
 }

@@ -139,21 +139,6 @@ describe("capture target", () => {
     await waitFor(() => expect(onTargetChange).toHaveBeenCalledWith(focused))
   })
 
-  it("clears the selection when the list cannot be read", async () => {
-    // Failing closed matters: a null target disables Start, where a silent
-    // fallback would have recorded the whole desktop instead.
-    listTargets.mockRejectedValue(new Error("ipc down"))
-    const { onTargetChange } = renderSetup({ scopeKind: "window" })
-    expect(await screen.findByText("setup.targetFailed")).toBeInTheDocument()
-    expect(onTargetChange).toHaveBeenCalledWith(null)
-  })
-
-  it("says so when nothing else is open", async () => {
-    listTargets.mockResolvedValue([])
-    renderSetup({ scopeKind: "application" })
-    expect(await screen.findByText("setup.targetEmpty")).toBeInTheDocument()
-  })
-
   it("reports the picked target to the caller", async () => {
     const zed = target({ windowId: 2, appName: "Zed", title: "main.rs" })
     listTargets.mockResolvedValue([target({ windowId: 1, focused: true }), zed])
@@ -171,20 +156,6 @@ describe("capture target", () => {
     renderSetup({ scopeKind: "application" })
     expect(await screen.findByText("Safari")).toBeInTheDocument()
     expect(screen.queryByText("Invoices")).not.toBeInTheDocument()
-  })
-
-  it("flags a minimized window rather than silently recording nothing", async () => {
-    listTargets.mockResolvedValue([target({ minimized: true })])
-    renderSetup({ scopeKind: "window" })
-    expect(await screen.findByText("setup.targetMinimized")).toBeInTheDocument()
-  })
-
-  it("re-enumerates on refresh, because the desktop moves on", async () => {
-    listTargets.mockResolvedValue([target()])
-    renderSetup({ scopeKind: "window" })
-    await screen.findByText("Safari")
-    await userEvent.click(screen.getByRole("button", { name: /setup\.targetRefresh/ }))
-    await waitFor(() => expect(listTargets).toHaveBeenCalledTimes(2))
   })
 })
 

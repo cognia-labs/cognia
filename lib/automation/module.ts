@@ -17,7 +17,10 @@ export default defineHostModule({
   // and the agent's tools.
   api: [
     "components/automation/background-window-picker.tsx",
+    "components/automation/capture-target-list.tsx",
     "components/automation/consent-details.tsx",
+    "components/automation/window-choice-dialog.tsx",
+    "hooks/automation/use-automation-consent.ts",
     "hooks/automation/use-computer-use-pip-host.ts",
     "hooks/automation/use-sandbox-connections.ts",
     "hooks/automation/use-sandbox-desktop-stream.ts",
@@ -32,6 +35,8 @@ export default defineHostModule({
     "lib/automation/computer-use-pip-resources.ts",
     "lib/automation/computer-use-pip.ts",
     "lib/automation/consent-durations.ts",
+    "lib/automation/consent-stream.ts",
+    "lib/automation/control-roles.ts",
     "lib/automation/element-locator.ts",
     "lib/automation/managed-desktop-acceptance-request.ts",
     "lib/automation/managed-desktop-client.ts",
@@ -44,6 +49,7 @@ export default defineHostModule({
     "lib/automation/sandbox-target.ts",
     "lib/automation/types.ts",
     "lib/automation/window-chat.ts",
+    "lib/automation/window-choice.ts",
   ],
   // Managed desktop acceptance (ADR-0233 A6). The evidence tools act only for
   // the child session the Host run was attached to (the Host rechecks the

@@ -3613,7 +3613,45 @@
     },
     "approvalLabel": "Who accepts results",
     "approvalRiskHint": "Asks when files changed, something was sent outside, a check failed or the run did not end normally.",
+    "assistantRequest": {
+      "arguments": "Raw arguments",
+      "effect": {
+        "giveUp": "The Agent stops if it is working, and the task is cancelled for good.",
+        "retry": "Another attempt goes on from the last one.",
+        "rework": "The Agent works on it again in another attempt.",
+        "steer": "The Agent working on it reads this now.",
+        "steerNext": "The next attempt starts with this. It does not start one.",
+        "stop": "The Agent stops. What it did is kept, and the work can go on later."
+      },
+      "gone": "This task no longer exists.",
+      "result": "Result so far",
+      "text": {
+        "retry": "Note",
+        "rework": "What has to change",
+        "steer": "Message"
+      },
+      "verb": {
+        "giveUp": "Give this task up",
+        "retry": "Try this task again",
+        "rework": "Send this result back",
+        "steer": "Instruct the Agent of this task",
+        "stop": "Stop this task"
+      },
+      "why": {
+        "elsewhere": "This conversation did not start the task, so the assistant asks you first.",
+        "limit": "The assistant already sent this work back {count} times in a row, so it asks you first."
+      }
+    },
     "attempt": "Attempt {number}: {status}",
+    "attemptError": {
+      "deliveryUncertain": "The instruction was sent, but how it ended is unknown. Check what the Agent did before running it again.",
+      "interrupted": "The app closed before the work ended.",
+      "resultNotSaved": "The work is done, but saving it failed. Check what changed before running it again.",
+      "stopUnconfirmed": "The Agent was told to stop, but nothing shows that it did. Check its run before starting again.",
+      "timedOut": "The task ran out of time.",
+      "turnIncomplete": "The Agent stopped before it finished."
+    },
+    "attemptFailed": "The run failed and gave no reason.",
     "attemptStatus": {
       "cancelled": "Cancelled",
       "completed": "Completed",
@@ -3625,6 +3663,7 @@
       "running": "Running"
     },
     "cancel": "Cancel",
+    "continue": "Continue",
     "create": "Add task",
     "createElsewhere": "Tasks are kept on {host}. Add new ones there.",
     "createdNotScheduled": "\"{title}\" was created, but its time was not scheduled. Schedule it again from the card.",
@@ -3642,36 +3681,73 @@
     "emptyDescription": "Add a task above to build this Agent's queue.",
     "emptyTitle": "No tasks yet",
     "error": "Task action failed: {message}",
+    "leaveQueue": "Leave the queue",
+    "message": {
+      "agent": {
+        "hint": "The Agent working on this task reads it while it works.",
+        "option": "Send to the Agent now",
+        "placeholder": "Tell the Agent…",
+        "submit": "Send"
+      },
+      "fromAssistant": "From the assistant",
+      "next": {
+        "hint": "The next attempt is started with it. It does not start one.",
+        "option": "Keep for the next attempt",
+        "placeholder": "For the next attempt…",
+        "submit": "Keep"
+      },
+      "note": {
+        "hint": "Kept with the task. It is not sent to the Agent.",
+        "option": "Leave a note",
+        "placeholder": "Leave a note…",
+        "submit": "Add note"
+      },
+      "state": {
+        "agent": "Sent to the Agent",
+        "taken": "Given to an attempt",
+        "waiting": "Waits for the next attempt"
+      },
+      "to": "What to do with it"
+    },
+    "next": {
+      "continue": "The next attempt goes on from where this one stopped.",
+      "reopen": "The next attempt goes on from the accepted result.",
+      "rework": "The next attempt reworks the result."
+    },
+    "noUnfinished": "No unfinished tasks",
     "notScheduled": "This time is not scheduled, so the task will not start by itself.",
     "notes": "Notes and instructions",
+    "onlyUnfinished": "Unfinished ({count})",
+    "openRun": "Open run",
     "orderElsewhere": "Change the order on {host}.",
     "pause": "Pause",
+    "pauseRequested": "Stopping. The Agent is still running.",
     "placement": {
-      "label": "Runs on",
-      "device": "Device:",
-      "workspace": "Workspace:",
-      "model": "Model:",
-      "thisComputer": "This computer",
-      "otherComputer": "the other computer",
-      "noWorkspace": "No workspace",
-      "unknownWorkspace": "Unknown workspace",
+      "anotherComputer": "Another computer",
       "autoModel": "Auto",
-      "noModel": "No model set",
+      "device": "Device:",
       "hostDefault": "That computer's default model",
+      "label": "Runs on",
+      "model": "Model:",
+      "noModel": "No model set",
+      "noWorkspace": "No workspace",
+      "otherComputer": "the other computer",
+      "thisComputer": "This computer",
+      "unknownWorkspace": "Unknown workspace",
       "why": {
         "device": "A task runs on the computer that keeps it.",
-        "workspace": "Chosen when the task was created.",
-        "workspaceDelivery": "Set by the delivery this task belongs to.",
-        "noWorkspace": "None was chosen, so it runs outside your workspaces.",
         "model": {
           "agent": "Set in this Agent's settings.",
           "app": "Your default model.",
           "auto": "Chosen for each run, by your default setting.",
           "host": "This device does not know which model that is.",
           "unset": "Choose a default model in Settings first."
-        }
+        },
+        "noWorkspace": "None was chosen, so it runs outside your workspaces.",
+        "workspace": "Chosen when the task was created.",
+        "workspaceDelivery": "Set by the delivery this task belongs to."
       },
-      "anotherComputer": "Another computer"
+      "workspace": "Workspace:"
     },
     "priority": {
       "critical": "Critical",
@@ -3679,34 +3755,34 @@
       "low": "Low",
       "normal": "Normal"
     },
-    "priorityLabel": "Priority",
     "priorityHint": "When tasks wait for a free slot, the more urgent one starts first. Waiting raises the priority one level each half hour.",
+    "priorityLabel": "Priority",
     "refused": {
+      "assignee-changed": "The assignee changed since that run. Start a new run instead.",
       "consent": "Allow this on {host} first.",
       "consentCode": "Allow this on {host} first. Code: {code}",
       "delivery-owned": "This result is accepted together with its delivery.",
+      "did-not-start": "The task did not start. Try again.",
+      "ended-first": "The work ended before it could be stopped.",
       "expired": "There is a newer result, or this one was already decided. Look at it again.",
       "failed": "The task did not change. Try again.",
       "host-changed": "You switched to another computer, so nothing was sent.",
+      "issue-owned": "This task belongs to an issue. Run the issue again.",
+      "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
+      "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",
+      "not-delivered": "The Agent did not take the message. Keep it for the next attempt instead.",
       "not-startable": "The task cannot start while it is \"{status}\".",
+      "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
       "offline": "Could not reach {host}. Nothing was changed.",
       "permission-denied": "This device is not allowed to do that on {host}.",
       "person-required": "Only a person can decide on a result.",
       "reason-required": "Say what is wrong with the result.",
+      "schedule-refused": "The schedule did not accept the change. Try again.",
       "start-refused": "The task did not start. Open it on the computer that runs it.",
+      "still-running": "The Agent has not stopped yet. The task changes once it has.",
       "task-not-found": "The task no longer exists.",
       "transition-denied": "The change was refused on {host}. The task may have moved on.",
-      "unanswered": "No answer from {host}. Check the task before you try again.",
-      "did-not-start": "The task did not start. Try again.",
-      "schedule-refused": "The schedule did not accept the change. Try again.",
-      "ended-first": "The work ended before it could be stopped.",
-      "issue-owned": "This task belongs to an issue. Run the issue again.",
-      "still-running": "The Agent has not stopped yet. The task changes once it has.",
-      "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
-      "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
-      "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",
-      "not-delivered": "The Agent did not take the message. Keep it for the next attempt instead.",
-      "assignee-changed": "The assignee changed since that run. Start a new run instead."
+      "unanswered": "No answer from {host}. Check the task before you try again."
     },
     "removeDependency": "Remove dependency",
     "retry": "Retry",
@@ -3716,17 +3792,19 @@
     "scheduleLabel": "Planned time (optional)",
     "sent": {
       "comment": "Note added on {host}.",
-      "judge": "Decision recorded on {host}.",
-      "move": "Changed on {host}.",
-      "start": "Started on {host}.",
-      "startQueued": "Queued on {host}. It starts when a slot is free.",
       "continue": "Started again on {host}.",
+      "judge": "Decision recorded on {host}.",
       "message": "Sent to the Agent on {host}.",
-      "next": "Kept on {host} for the next attempt."
+      "move": "Changed on {host}.",
+      "next": "Kept on {host} for the next attempt.",
+      "start": "Started on {host}.",
+      "startQueued": "Queued on {host}. It starts when a slot is free."
     },
     "showLatest": "Show latest",
     "start": "Start",
     "startQueued": "Queued. It starts when a slot is free.",
+    "startedInCall": "Handed over in a voice call",
+    "startedInChat": "Started by the assistant in this conversation",
     "status": {
       "blocked": "Blocked",
       "cancelled": "Cancelled",
@@ -3741,88 +3819,10 @@
     "titleLabel": "Task title",
     "viewResult": "View",
     "viewResultOf": "View the result of attempt {number}",
+    "waitingForSlot": "Waiting for a free slot. It starts by itself.",
     "waitsFor": "Waits for \"{title}\" ({status})",
     "waitsForGone": "Waits for a task that no longer exists",
-    "workspaceLabel": "Workspace",
-    "attemptError": {
-      "deliveryUncertain": "The instruction was sent, but how it ended is unknown. Check what the Agent did before running it again.",
-      "interrupted": "The app closed before the work ended.",
-      "resultNotSaved": "The work is done, but saving it failed. Check what changed before running it again.",
-      "timedOut": "The task ran out of time.",
-      "turnIncomplete": "The Agent stopped before it finished.",
-      "stopUnconfirmed": "The Agent was told to stop, but nothing shows that it did. Check its run before starting again."
-    },
-    "attemptFailed": "The run failed and gave no reason.",
-    "openRun": "Open run",
-    "continue": "Continue",
-    "pauseRequested": "Stopping. The Agent is still running.",
-    "waitingForSlot": "Waiting for a free slot. It starts by itself.",
-    "leaveQueue": "Leave the queue",
-    "next": {
-      "continue": "The next attempt goes on from where this one stopped.",
-      "rework": "The next attempt reworks the result.",
-      "reopen": "The next attempt goes on from the accepted result."
-    },
-    "message": {
-      "to": "What to do with it",
-      "note": {
-        "option": "Leave a note",
-        "placeholder": "Leave a note…",
-        "hint": "Kept with the task. It is not sent to the Agent.",
-        "submit": "Add note"
-      },
-      "agent": {
-        "option": "Send to the Agent now",
-        "placeholder": "Tell the Agent…",
-        "hint": "The Agent working on this task reads it while it works.",
-        "submit": "Send"
-      },
-      "next": {
-        "option": "Keep for the next attempt",
-        "placeholder": "For the next attempt…",
-        "hint": "The next attempt is started with it. It does not start one.",
-        "submit": "Keep"
-      },
-      "state": {
-        "agent": "Sent to the Agent",
-        "waiting": "Waits for the next attempt",
-        "taken": "Given to an attempt"
-      },
-      "fromAssistant": "From the assistant"
-    },
-    "onlyUnfinished": "Unfinished ({count})",
-    "noUnfinished": "No unfinished tasks",
-    "startedInCall": "Handed over in a voice call",
-    "startedInChat": "Started by the assistant in this conversation",
-    "assistantRequest": {
-      "verb": {
-        "stop": "Stop this task",
-        "giveUp": "Give this task up",
-        "steer": "Instruct the Agent of this task",
-        "retry": "Try this task again",
-        "rework": "Send this result back"
-      },
-      "effect": {
-        "stop": "The Agent stops. What it did is kept, and the work can go on later.",
-        "giveUp": "The Agent stops if it is working, and the task is cancelled for good.",
-        "steer": "The Agent working on it reads this now.",
-        "steerNext": "The next attempt starts with this. It does not start one.",
-        "retry": "Another attempt goes on from the last one.",
-        "rework": "The Agent works on it again in another attempt."
-      },
-      "text": {
-        "steer": "Message",
-        "retry": "Note",
-        "rework": "What has to change"
-      },
-      "result": "Result so far",
-      "why": {
-        "elsewhere": "This conversation did not start the task, so the assistant asks you first.",
-        "limit": "The assistant already sent this work back {count} times in a row, so it asks you first."
-      },
-      "gone": "This task no longer exists.",
-      "arguments": "Raw arguments"
-    }
+    "workspaceLabel": "Workspace"
   },
   "agentTeam": {
     "approvalGate": {
@@ -6463,6 +6463,14 @@
       },
       "title": "Screenshots"
     },
+    "captureTargets": {
+      "empty": "No open windows.",
+      "failed": "Couldn't list open windows. Refresh to try again.",
+      "loading": "Looking for open windows…",
+      "minimized": "Minimized",
+      "minimizedUnusable": "Minimized. Restore it first, then refresh.",
+      "refresh": "Refresh"
+    },
     "consent": {
       "actions": {
         "allowForAppLabel": "Stop asking about {app} for:",
@@ -7349,9 +7357,37 @@
       "readFailed": "Could not read whether automation is on: {error}",
       "retry": "Try again"
     },
+    "takeover": {
+      "byHand": "You took the desktop back",
+      "byHandHelp": "The agent can use the window again when you send the next message.",
+      "notPaused": "The task could not be paused",
+      "notPausedHelp": "It can no longer use the desktop in this run. Stop it on the task board.",
+      "paused": "You took over, so \"{title}\" is paused",
+      "pausedHelp": "It keeps what it has done. Continue it from the task board when you are ready.",
+      "stopping": "You took over, so \"{title}\" is stopping",
+      "stoppingHelp": "It no longer uses the desktop, and pauses as soon as its agent has stopped."
+    },
     "unavailable": {
       "description": "Controlling a screen, keyboard and mouse is a capability of the machine being driven, so the engine only runs inside the Cognia desktop app on that machine. Open Settings then Automation there to view or change these settings.",
       "title": "Automation runs on the desktop app"
+    },
+    "windowChoice": {
+      "automationOff": "Desktop automation is switched off, so no desktop task can start. You can switch it on in Settings, under UI Automation.",
+      "callDescription": "Tasks from this call click and type only in this window, one task at a time. Move the mouse or press Esc twice to take over. The task then pauses until you continue it.",
+      "callTitle": "Window for desktop tasks",
+      "cancel": "Cancel",
+      "chooseNone": "Use no window",
+      "list": "Open windows",
+      "listHint": "Other windows stay out of reach, also those of the same application. If one is missing, bring it to this desktop first, then refresh.",
+      "missing": {
+        "accessibility": "Without Accessibility, a task cannot click or type.",
+        "inputMonitoring": "Without Input Monitoring, Cognia does not notice your mouse and Esc, so a task may not click or type.",
+        "screenRecording": "Without Screen Recording, a task cannot see the window.",
+        "uiAutomation": "Windows UI Automation does not answer, so a task cannot read the window."
+      },
+      "taskDescription": "The window it worked in, in {app}, is not open any more. The task goes on in the one you choose, and clicks and types only there.",
+      "taskTitle": "Another window for \"{title}\"",
+      "use": "Use this window"
     }
   },
   "board": {
@@ -9259,40 +9295,6 @@
     "title": "CCSwitch"
   },
   "chat": {
-    "backgroundWindowActivity": {
-      "title": "Background window W{slot}",
-      "slot": "W{slot}",
-      "show": "Show window W{slot}",
-      "read": "Read window",
-      "find": "Find locally in accessible content",
-      "setValue": "Set search value",
-      "click": "Press search button",
-      "insertText": "Insert text at caret",
-      "zoomIn": "Zoom in",
-      "zoomOut": "Zoom out",
-      "sortByName": "Toggle name sorting",
-      "wait": "Check result",
-      "running": "In progress",
-      "observed": "Observed",
-      "contentMatched": "Matching text found",
-      "noMatch": "No match in readable content",
-      "inconclusive": "Unable to determine a match",
-      "fieldUpdated": "Only the field value was verified",
-      "documentChanged": "Document text changed",
-      "pageEnlarged": "PDF page enlarged",
-      "pageReduced": "PDF page reduced",
-      "orderChanged": "Row order changed",
-      "windowUnavailable": "Selected window unavailable",
-      "notDelivered": "Action not delivered",
-      "deliveryUncertain": "Delivery unknown",
-      "deliveredUnverified": "Accepted, awaiting verification",
-      "verified": "Result verified",
-      "unverified": "Result unverified",
-      "cancelled": "Cancelled",
-      "timedOut": "Verification timed out",
-      "unavailable": "Operation unavailable",
-      "private": "No screenshots"
-    },
     "agentFlow": {
       "count": {
         "glob": "{count, plural, =1 {1 glob} other {# globs}}",
@@ -9388,6 +9390,40 @@
     "backgroundRuns": {
       "count": "{count, plural, one {# conversation running in the background} other {# conversations running in the background}}"
     },
+    "backgroundWindowActivity": {
+      "cancelled": "Cancelled",
+      "click": "Press search button",
+      "contentMatched": "Matching text found",
+      "deliveredUnverified": "Accepted, awaiting verification",
+      "deliveryUncertain": "Delivery unknown",
+      "documentChanged": "Document text changed",
+      "fieldUpdated": "Only the field value was verified",
+      "find": "Find locally in accessible content",
+      "inconclusive": "Unable to determine a match",
+      "insertText": "Insert text at caret",
+      "noMatch": "No match in readable content",
+      "notDelivered": "Action not delivered",
+      "observed": "Observed",
+      "orderChanged": "Row order changed",
+      "pageEnlarged": "PDF page enlarged",
+      "pageReduced": "PDF page reduced",
+      "private": "No screenshots",
+      "read": "Read window",
+      "running": "In progress",
+      "setValue": "Set search value",
+      "show": "Show window W{slot}",
+      "slot": "W{slot}",
+      "sortByName": "Toggle name sorting",
+      "timedOut": "Verification timed out",
+      "title": "Background window W{slot}",
+      "unavailable": "Operation unavailable",
+      "unverified": "Result unverified",
+      "verified": "Result verified",
+      "wait": "Check result",
+      "windowUnavailable": "Selected window unavailable",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out"
+    },
     "backlinks": {
       "chipLabel": "{count, plural, one {Referenced by # conversation} other {Referenced by # conversations}}",
       "empty": "No conversation has referenced this yet.",
@@ -9396,18 +9432,11 @@
       "listLabel": "Referenced in",
       "messagesChipLabel": "{count, plural, one {# message referenced elsewhere} other {# messages referenced elsewhere}}",
       "messagesListLabel": "Messages other conversations referenced",
-      "showMessage": "Show this message",
       "panelTitle": "Referenced in",
+      "showMessage": "Show this message",
       "timesInConversation": "{count, plural, one {# time} other {# times}}"
     },
     "branch": {
-      "workingSet": {
-        "label": "Working state",
-        "historical": "At the branch point",
-        "current": "Current state",
-        "initial": "Start fresh",
-        "unavailable": "Historical state is unavailable. Choose current state or start fresh."
-      },
       "ariaLineage": "Go to the message this branch was created from, in {title}",
       "cancel": "Cancel",
       "childCount": "{count, plural, =1 {1 branch} other {# branches}}",
@@ -9435,18 +9464,18 @@
       },
       "pointCount": "{count, plural, =1 {1 branch from here} other {# branches from here}}",
       "summary": {
-        "generating": "Generating summary…",
-        "hint": "Summarize the conversation so far and seed the branch with it (keeps context small).",
-        "label": "Branch from summary",
-        "placeholder": "The summary will appear here — you can edit it before branching.",
-        "previewLabel": "Summary (editable)",
-        "regenerate": "Regenerate",
         "fallback": {
           "empty": "There is nothing readable to summarize up to this message.",
           "noClient": "No model is available to summarize here, so this is an outline of the conversation. Edit it before branching.",
           "noOutput": "The model returned an empty summary, so this is an outline of the conversation. Try again or edit it.",
           "pii": "This conversation contains personal data that is not sent to a model, so this is an outline of it instead."
-        }
+        },
+        "generating": "Generating summary…",
+        "hint": "Summarize the conversation so far and seed the branch with it (keeps context small).",
+        "label": "Branch from summary",
+        "placeholder": "The summary will appear here — you can edit it before branching.",
+        "previewLabel": "Summary (editable)",
+        "regenerate": "Regenerate"
       },
       "summaryEmpty": "Add a summary before branching",
       "summaryError": "Failed to generate summary",
@@ -9457,7 +9486,14 @@
         "session": "A new conversation",
         "sessionHint": "Appears in the sidebar. For a direction you mean to keep."
       },
-      "title": "Branch conversation"
+      "title": "Branch conversation",
+      "workingSet": {
+        "current": "Current state",
+        "historical": "At the branch point",
+        "initial": "Start fresh",
+        "label": "Working state",
+        "unavailable": "Historical state is unavailable. Choose current state or start fresh."
+      }
     },
     "branchNavigator": {
       "nextBranch": "Next response",
@@ -9509,12 +9545,12 @@
       "title": "Restore file checkpoint"
     },
     "compactBoundary": {
+      "auto": "automatic",
       "checkpoint": {
         "failed": "checkpoint failed",
         "locked": "Vault locked",
         "stored": "checkpoint saved"
       },
-      "auto": "automatic",
       "detail": "{from} → {to} tokens",
       "effectiveness": "reclaimed {pct}%",
       "label": "Context compacted",
@@ -9529,58 +9565,14 @@
       "undoSuccess": "Conversation restored"
     },
     "composer": {
-      "target": {
-        "aria": "Target Host: {host}; workspace: {workspace}",
-        "ariaMismatch": "Target Host: {host}; workspace: {workspace}. Switch required",
-        "chipLabel": "{host} · {workspace}",
-        "hostOption": "{host} · {state}",
-        "chooseTarget": "Choose conversation target",
-        "hosts": "Hosts",
-        "workspaces": "Workspaces on {host}",
-        "workspaceOption": "Use workspace {path}",
-        "defaultWorkspace": "Default workspace",
-        "mismatch": "Switch required",
-        "loadingWorkspaces": "Loading Host workspaces…",
-        "workspacesUnavailable": "Cannot read this Host's workspaces. Reconnect and reopen the target menu.",
-        "noWorkspaces": "This Host has not reported workspace roots.",
-        "updateFailed": "Could not change the conversation target. The previous binding is preserved.",
-        "switchTitle": "Switch to this conversation's Host",
-        "switchBody": "This conversation belongs to {host}. Switch there before sending.",
-        "switchTo": "Switch to {host}",
-        "unavailableTitle": "Conversation Host unavailable",
-        "unavailableBody": "{host} is offline, not ready, or cannot run the built-in Agent. Your message has not been sent.",
-        "switchAnother": "Switch to another Host and rebind this conversation:",
-        "wait": "Wait and retry",
-        "waiting": "Waiting for {host} to be ready…",
-        "cancel": "Cancel",
-        "heldBackTitle": "Automated message not sent",
-        "heldBackSwitch": "This conversation runs on {host}, which is not the active Host. Switch to it from the conversation's target chip, then send again.",
-        "heldBackUnavailable": "This conversation runs on {host}, which is offline, not ready, or cannot run the built-in Agent. Nothing was sent elsewhere."
+      "abovePrompt": {
+        "collapse": "Hide above-prompt items",
+        "expand": "Above-prompt items hidden — click to show"
       },
-      "contextRegion": "Composer context and notices",
       "ariaAttachImage": "Attach files",
       "ariaMessage": "Message",
       "ariaResume": "Resume",
       "ariaSend": "Send",
-      "followUp": {
-        "groupAria": "Send while the reply runs",
-        "steer": "Steer",
-        "queue": "Queue",
-        "steerLabel": "Steer the running turn",
-        "steerHint": "Hand it to the turn running now; the agent reads it at its next step.",
-        "queueLabel": "Queue as the next turn",
-        "queueHint": "Wait for this turn to end, then send it as its own message with its own reply.",
-        "stopAndSend": "Stop and send",
-        "stopAndSendHint": "Stop this turn, cancelling any running tool, and send now.",
-        "menuAria": "More ways to send",
-        "blocked": {
-          "runtime": "This turn takes no live input, so messages queue as the next turn.",
-          "attachments": "This turn takes live text only.",
-          "notStarted": "The turn has not started yet, so messages queue as the next turn.",
-          "fusion": "A Cascade or Panel run takes no steer, so messages queue as the next turn.",
-          "host": "This Host does not take steering from this device, so messages queue as the next turn."
-        }
-      },
       "ariaSending": "Sending…",
       "ariaStop": "Stop",
       "ariaToggleWebSearch": "Toggle web search",
@@ -9589,39 +9581,51 @@
       "attachMenu": {
         "attachGroup": "Attach",
         "capabilitiesGroup": "Capabilities",
+        "cloudDocs": "Cloud document",
+        "extendGroup": "Extend",
+        "externalServices": "External services ({count})",
         "file": "Upload files",
         "folder": "Add folder",
-        "trigger": "Attach",
-        "turnGroup": "This turn",
-        "extendGroup": "Extend",
-        "cloudDocs": "Cloud document",
-        "records": "Reference a record",
-        "planMode": "Plan mode",
         "goal": "Set a goal",
+        "planMode": "Plan mode",
         "recordSkill": "Record a skill",
+        "records": "Reference a record",
         "slashCommands": "Slash commands",
-        "externalServices": "External services ({count})",
-        "teamFiles": "Team files"
+        "teamFiles": "Team files",
+        "trigger": "Attach",
+        "turnGroup": "This turn"
       },
       "attachments": {
         "analyzing": "Analyzing image…",
         "countLimit": "Only {max} attachments allowed.",
+        "externalOmitted": {
+          "files": "{names} can't go to an external agent as {count, plural, =1 {a file} other {files}}: its prompt carries only text and images. Any text extracted from {count, plural, =1 {it} other {them}} was sent."
+        },
         "extracting": "Reading…",
         "fallbackFile": "file",
         "fallbackName": "attachment",
         "fileSizeExceeded": "{count, plural, =1 {1 file exceeded} other {# files exceeded}} {max}MB.",
         "folderEmpty": "That folder has no attachable files.",
         "folderTruncated": "Only the first {max} files from the dropped folder were read.",
-        "hostToolsAndChanges": "{agent} uses only Host MCP tools. Remote filesystems may have no change history.",
         "hostImagesConditional": "Images require a successful upload and agent support.",
         "hostImagesUnsupported": "Images are unavailable with this configuration.",
+        "hostToolsAndChanges": "{agent} uses only Host MCP tools. Remote filesystems may have no change history.",
+        "imagesWithheld": {
+          "agent": "{agent} reads text only, so the images in {names} weren't sent. Text extracted from {count, plural, =1 {it} other {them}} was. To share what they show, extract their text first, or use an agent that reads images.",
+          "format": "The images in {names} are in a format that couldn't be converted for {agent}, so they weren't sent. Save {count, plural, =1 {it} other {them}} as PNG or JPEG and attach again.",
+          "host": "The paired Host is too old to receive images, so the images in {names} weren't sent to {agent}. Update Cognia on the Host to send images to its agents.",
+          "model": "{model} can't see images, so the images in {names} weren't sent to {agent}. Text extracted from {count, plural, =1 {it} other {them}} was. Switch {agent} to a model with vision to send them.",
+          "upload": "The images in {names} couldn't be uploaded to the paired Host, so they weren't sent to {agent}. Check the connection and send again."
+        },
         "linkSkipped": "{count, plural, =1 {1 link couldn't be read} other {# links couldn't be read}}; the original URL will still be sent.",
+        "notResent": "{names} couldn't be sent again and {count, plural, =1 {was} other {were}} left out. Attach {count, plural, =1 {it} other {them}} again to include {count, plural, =1 {it} other {them}}.",
         "openPreviewAria": "Preview {filename}",
         "optimized": "{count, plural, =1 {1 large image was optimized} other {# large images were optimized}} before attaching.",
         "oversizeBody": "These attachments add about {tokens}k tokens of context. Send anyway?",
         "oversizeCancel": "Cancel",
         "oversizeConfirm": "Send anyway",
         "oversizeTitle": "Large attachment",
+        "photosUnreadable": "{count, plural, one {# photo} other {# photos}} could no longer be read and {count, plural, one {was} other {were}} skipped.",
         "preparing": "Preparing attachments…",
         "preparingImages": "{count, plural, =1 {Preparing 1 image…} other {Preparing # images…}}",
         "preview": {
@@ -9630,7 +9634,6 @@
           "fileTab": "File",
           "fullSize": "Full size",
           "imageHint": "Downscaled to at most {maxEdge}px on the long edge before sending.",
-          "tallImageHint": "Too tall to read when shrunk to one image, so it is sent as {count} overlapping parts.",
           "modelHint": "Preview of the processed attachment. Large text is sent as relevant excerpts; the full extraction remains available to read as needed.",
           "modelTab": "Model view",
           "ocrDetail": "View per-page result",
@@ -9642,22 +9645,42 @@
           "originalTab": "Original",
           "processedTab": "Processed",
           "redactedNote": "Highlighted spans were redacted before sending.",
+          "tallImageHint": "Too tall to read when shrunk to one image, so it is sent as {count} overlapping parts.",
           "tokens": "{tokens} tokens",
           "toolbarAria": "File preview controls"
         },
+        "processing": {
+          "audioPlayer": "Play {filename}",
+          "audioRequired": "Transcribe this audio before sending.",
+          "cancel": "Cancel processing",
+          "cloudNotice": "Processing sends this media to the selected provider and may incur usage charges. Results remain source material, not instructions.",
+          "describe": "Describe images",
+          "describeUnsupported": "The selected model only transcribes audio. Choose a vision model to describe images.",
+          "failed": "Processing did not complete. Check the selected model and provider, then retry.",
+          "modelHint": "Choose a transcription model for audio, or a vision model for images.",
+          "partial": "This is a partial representation. Unprocessed pages, audio, or unsampled video content are not included.",
+          "progress": "Processed {processed} of {total}",
+          "rejected": "{count} attachment(s) need processing. Retry or remove them before sending.",
+          "retry": "Retry extraction",
+          "transcribe": "Transcribe audio",
+          "transcriptionUnsupported": "The selected model cannot transcribe audio. Choose a transcription model."
+        },
         "rejectReason": {
+          "audioUnprocessed": "Transcribe this audio before sending.",
           "empty": "No readable text found",
           "notDataUrl": "Couldn't read this file",
           "parseFailed": "Couldn't parse this file",
           "unsupportedType": "Unsupported file type",
           "videoTooLarge": "Too large to process",
           "videoUndecodable": "Can't decode this video here",
-          "videoUnprocessed": "This video wasn't processed",
-          "audioUnprocessed": "Transcribe this audio before sending."
+          "videoUnprocessed": "This video wasn't processed"
         },
         "removeAria": "Remove {filename}",
         "reorderAria": "Reorder {filename}",
         "skipped": "{count, plural, =1 {1 attachment was} other {# attachments were}} skipped (unsupported file type).",
+        "squadOmitted": {
+          "files": "A Squad's goal is text only, so the images or video in {names} weren't handed to it. Any text extracted from {count, plural, =1 {it} other {them}} was."
+        },
         "tokenBadge": "{tokens} tok",
         "unsupported": "{count, plural, =1 {1 file isn't supported} other {# files aren't supported}}.",
         "video": {
@@ -9740,50 +9763,19 @@
           "strategyLabel": "Pick frames"
         },
         "videoSizeExceeded": "{count, plural, =1 {1 video is} other {# videos are}} over {max} MB and can't be processed here.",
-        "notResent": "{names} couldn't be sent again and {count, plural, =1 {was} other {were}} left out. Attach {count, plural, =1 {it} other {them}} again to include {count, plural, =1 {it} other {them}}.",
-        "externalOmitted": {
-          "files": "{names} can't go to an external agent as {count, plural, =1 {a file} other {files}}: its prompt carries only text and images. Any text extracted from {count, plural, =1 {it} other {them}} was sent."
-        },
-        "imagesWithheld": {
-          "agent": "{agent} reads text only, so the images in {names} weren't sent. Text extracted from {count, plural, =1 {it} other {them}} was. To share what they show, extract their text first, or use an agent that reads images.",
-          "model": "{model} can't see images, so the images in {names} weren't sent to {agent}. Text extracted from {count, plural, =1 {it} other {them}} was. Switch {agent} to a model with vision to send them.",
-          "format": "The images in {names} are in a format that couldn't be converted for {agent}, so they weren't sent. Save {count, plural, =1 {it} other {them}} as PNG or JPEG and attach again.",
-          "host": "The paired Host is too old to receive images, so the images in {names} weren't sent to {agent}. Update Cognia on the Host to send images to its agents.",
-          "upload": "The images in {names} couldn't be uploaded to the paired Host, so they weren't sent to {agent}. Check the connection and send again."
-        },
-        "squadOmitted": {
-          "files": "A Squad's goal is text only, so the images or video in {names} weren't handed to it. Any text extracted from {count, plural, =1 {it} other {them}} was."
-        },
-        "processing": {
-          "audioPlayer": "Play {filename}",
-          "modelHint": "Choose a transcription model for audio, or a vision model for images.",
-          "cloudNotice": "Processing sends this media to the selected provider and may incur usage charges. Results remain source material, not instructions.",
-          "transcribe": "Transcribe audio",
-          "describe": "Describe images",
-          "progress": "Processed {processed} of {total}",
-          "cancel": "Cancel processing",
-          "retry": "Retry extraction",
-          "failed": "Processing did not complete. Check the selected model and provider, then retry.",
-          "audioRequired": "Transcribe this audio before sending.",
-          "transcriptionUnsupported": "The selected model cannot transcribe audio. Choose a transcription model.",
-          "describeUnsupported": "The selected model only transcribes audio. Choose a vision model to describe images.",
-          "partial": "This is a partial representation. Unprocessed pages, audio, or unsampled video content are not included.",
-          "rejected": "{count} attachment(s) need processing. Retry or remove them before sending."
-        },
         "visualNotice": {
           "agentFallback": "This agent",
-          "agentNoImagesShort": "{agent} can't see images",
           "agentNoImages": "{agent} reads text only, so {media, select, images {{count, plural, =1 {this image} other {these {count} images}}} other {{count, plural, =1 {this video} other {these {count} images and videos}}}} won't be sent to it. Send the text in the images instead, or pick an agent that reads images.",
-          "noVisionShort": "{model} can't see images",
-          "noVision": "{model} doesn't accept images, so it won't see {count, plural, =1 {this one} other {these #}}. Switch to a model with vision, or send the text in {count, plural, =1 {it} other {them}} instead.",
+          "agentNoImagesShort": "{agent} can't see images",
           "agentNoVision": "{agent} runs {model}, which can't see images, so {media, select, images {{count, plural, =1 {this image} other {these {count} images}}} other {{count, plural, =1 {this video} other {these {count} images and videos}}}} won't be sent. Switch {agent} to a model with vision in the model menu, or send the text in the images instead.",
-          "hostOutdatedShort": "Host can't take images",
-          "hostOutdated": "The paired Host is too old to receive images, so {media, select, images {{count, plural, =1 {this image} other {these {count} images}}} other {{count, plural, =1 {this video} other {these {count} images and videos}}}} won't reach {agent}. Update Cognia on the Host, or send the text in the images instead.",
           "extractText": "Send the text in {count, plural, =1 {this image} other {these # images}} instead",
           "extracting": "Extracting text…",
+          "hostOutdated": "The paired Host is too old to receive images, so {media, select, images {{count, plural, =1 {this image} other {these {count} images}}} other {{count, plural, =1 {this video} other {these {count} images and videos}}}} won't reach {agent}. Update Cognia on the Host, or send the text in the images instead.",
+          "hostOutdatedShort": "Host can't take images",
+          "noVision": "{model} doesn't accept images, so it won't see {count, plural, =1 {this one} other {these #}}. Switch to a model with vision, or send the text in {count, plural, =1 {it} other {them}} instead.",
+          "noVisionShort": "{model} can't see images",
           "textIncluded": "The text in {count, plural, =1 {this image} other {these # images}} will be sent."
-        },
-        "photosUnreadable": "{count, plural, one {# photo} other {# photos}} could no longer be read and {count, plural, one {was} other {were}} skipped."
+        }
       },
       "camera": {
         "captureAria": "Take or attach a photo",
@@ -9810,11 +9802,11 @@
       },
       "commands": {
         "batchFailed": "{count, plural, one {Command {names} failed} other {Commands {names} failed}}",
+        "cancel": "Cancel command",
         "failed": "Command failed",
-        "unavailable": "/{name} is not available yet.",
-        "running": "Running /{command}…",
         "progress": "/{command} progress",
-        "cancel": "Cancel command"
+        "running": "Running /{command}…",
+        "unavailable": "/{name} is not available yet."
       },
       "context": {
         "ariaLabel": "Attached files, links, and references",
@@ -9822,11 +9814,13 @@
         "foldCollapseShort": "Less",
         "foldExpand": "Show {count} more"
       },
+      "contextRegion": "Composer context and notices",
+      "draftActionsOverflow": "More draft actions",
       "draftRestore": {
         "dismiss": "Dismiss",
         "label": "Re-attach:",
-        "toast": "Draft restored — {count, plural, =1 {1 attachment needs} other {# attachments need}} re-adding.",
-        "saveFailed": "This draft couldn't be saved on this device. Copy anything you need before closing."
+        "saveFailed": "This draft couldn't be saved on this device. Copy anything you need before closing.",
+        "toast": "Draft restored — {count, plural, =1 {1 attachment needs} other {# attachments need}} re-adding."
       },
       "draftReview": {
         "approve": "Approve & send",
@@ -9852,19 +9846,19 @@
         "faster": "Faster",
         "hint": "Choose how much reasoning the model should use for this conversation.",
         "hintAria": "About thinking levels",
-        "smarter": "Smarter",
-        "title": "Effort",
-        "triggerAria": "Thinking level: {level}",
         "hintExternal": "Choose how much reasoning the external agent should use. The agent folds this onto whatever depth levels its own model publishes.",
         "level": {
-          "off": "Auto",
-          "low": "Low",
-          "medium": "Medium",
           "high": "High",
-          "xhigh": "Extra",
+          "low": "Low",
           "max": "Max",
-          "ultracode": "Ultracode"
-        }
+          "medium": "Medium",
+          "off": "Auto",
+          "ultracode": "Ultracode",
+          "xhigh": "Extra"
+        },
+        "smarter": "Smarter",
+        "title": "Effort",
+        "triggerAria": "Thinking level: {level}"
       },
       "enhance": {
         "modes": {
@@ -9900,41 +9894,55 @@
         "confirmCancel": "Cancel",
         "confirmTitle": "Add large folder?"
       },
+      "followUp": {
+        "blocked": {
+          "attachments": "This turn takes live text only.",
+          "fusion": "A Cascade or Panel run takes no steer, so messages queue as the next turn.",
+          "host": "This Host does not take steering from this device, so messages queue as the next turn.",
+          "notStarted": "The turn has not started yet, so messages queue as the next turn.",
+          "runtime": "This turn takes no live input, so messages queue as the next turn."
+        },
+        "groupAria": "Send while the reply runs",
+        "menuAria": "More ways to send",
+        "queue": "Queue",
+        "queueHint": "Wait for this turn to end, then send it as its own message with its own reply.",
+        "queueLabel": "Queue as the next turn",
+        "steer": "Steer",
+        "steerHint": "Hand it to the turn running now; the agent reads it at its next step.",
+        "steerLabel": "Steer the running turn",
+        "stopAndSend": "Stop and send",
+        "stopAndSendHint": "Stop this turn, cancelling any running tool, and send now."
+      },
       "followUps": {
-        "dontShowAgain": "Don't show again",
-        "unavailable": "Predictions need an assistance model or an enabled Agent fallback in Conversation settings.",
-        "error": "Could not generate a prediction.",
-        "configure": "Configure",
-        "retry": "Retry",
-        "acceptHint": "Tab or → to edit before sending",
-        "sendHint": "Click to send · Tab or → to edit first",
         "accept": "Edit prediction: {text}",
-        "send": "Send prediction: {text}",
-        "dismiss": "Dismiss suggestions",
-        "label": "Follow-up suggestions",
-        "fillAction": "Edit",
-        "sendAction": "Send",
-        "moreCount": "+{count}",
+        "acceptHint": "Tab or → to edit before sending",
         "collapseMore": "Less",
+        "configure": "Configure",
+        "dismiss": "Dismiss suggestions",
+        "dontShowAgain": "Don't show again",
+        "error": "Could not generate a prediction.",
         "expandMore": "Show {count} more suggestions",
+        "fillAction": "Edit",
         "generateOnDemand": "Generate follow-up suggestions",
-        "ghostLabel": "Suggested",
         "ghostCycleHint": "Alt+] to cycle",
-        "selectCandidate": "Select suggestion {index}"
+        "ghostLabel": "Suggested",
+        "label": "Follow-up suggestions",
+        "moreCount": "+{count}",
+        "retry": "Retry",
+        "selectCandidate": "Select suggestion {index}",
+        "send": "Send prediction: {text}",
+        "sendAction": "Send",
+        "sendHint": "Click to send · Tab or → to edit first",
+        "unavailable": "Predictions need an assistance model or an enabled Agent fallback in Conversation settings."
       },
-      "abovePrompt": {
-        "collapse": "Hide above-prompt items",
-        "expand": "Above-prompt items hidden — click to show"
-      },
-      "draftActionsOverflow": "More draft actions",
       "ghostAccept": "Accept",
       "ghostCardAriaLabel": "Completion suggestion",
       "ghostCardCandidate": "Candidate {index}",
       "ghostCardCycle": "to cycle",
       "ghostCardFailed": "Suggestion failed",
       "ghostCardRetry": "Retry",
-      "ghostCardSuggestion": "Suggestion",
       "ghostCardSuggesting": "Suggesting…",
+      "ghostCardSuggestion": "Suggestion",
       "ghostCardThinking": "Thinking…",
       "ghostDismiss": "Dismiss suggestion",
       "ghostManualHint": "Alt+\\ ask the agent",
@@ -9993,12 +10001,12 @@
         "emptyPreview": "(start typing the memory line)",
         "failed": "Memory write failed",
         "fileError": {
+          "conflict": "The instruction file kept changing while writing. Try again.",
           "empty": "Type the memory line after #.",
-          "instructions-off": "Instruction files are turned off, so no turn would read this line.",
           "global-off": "The global instruction file is turned off, so no turn would read this line.",
-          "no-workspace": "This conversation has no working directory to write project memory to.",
+          "instructions-off": "Instruction files are turned off, so no turn would read this line.",
           "no-home": "The home directory could not be found.",
-          "conflict": "The instruction file kept changing while writing. Try again."
+          "no-workspace": "This conversation has no working directory to write project memory to."
         },
         "needsLine": "Type the memory line after #.",
         "panelTitle": "Append to memory",
@@ -10028,89 +10036,89 @@
         "userLabel": "User memory"
       },
       "modelPicker": {
-        "agentModelSwitchFailed": "The agent refused that model: {reason}",
-        "agentModelsLoading": "Reading {agent}'s models…",
-        "agentNoModels": "{agent} reported no models to choose from, so it runs its own default.",
-        "agentNotConnected": "{agent} is not connected, so its own models are not listed yet.",
-        "autoBadge": "Auto",
-        "autoBadgeHint": "Auto routing is on — each prompt picks a model tier by difficulty.",
-        "autoEnableHint": "Turns Auto routing on for the app and uses it for this conversation",
-        "autoModel": "Auto",
-        "autoToggle": "Auto routing",
-        "autoToggleHint": "Pick a model tier per prompt by difficulty",
-        "noModelConfigured": "Configure model",
-        "capReasoning": "Reasoning",
-        "capTools": "Tool use",
-        "capVision": "Vision",
-        "contextWindowLabel": "Context window",
-        "liveSwitchFailed": "Couldn't switch the live model",
-        "liveSwitched": "Switched to {model}",
-        "noProviders": "No providers configured",
-        "routingGroup": "Routing",
-        "searchPlaceholder": "Search models…",
-        "switchModelAria": "Switch model",
-        "title": "Select a model",
-        "refreshAgentModels": "Refresh models",
-        "agentModelsFailed": "Could not load models from {agent}. Try refreshing again.",
-        "agentModelsDeferred": "{agent}'s models appear after the first message. Until then it runs its own default model.",
-        "agentModelAppliesNextTurn": "The model you pick is applied on the next message.",
+        "addMissingModel": "You can add a model by its id on the provider's Models tab.",
         "agentDefaultModel": "{agent} · default",
         "agentDefaultModelRow": "Default model",
         "agentFallbackName": "Agent",
-        "cogniaSection": "Cognia models",
-        "cogniaSectionHint": "Runs {agent} on a Cognia provider through the local gateway. A pick applies from the next message.",
-        "cogniaModelsLoading": "Asking the Host which Cognia models it can use…",
-        "cogniaModelsFailed": "Could not ask the Host for its Cognia models. Reopen the list to try again.",
-        "cogniaUnsupportedRuntime": "{agent} cannot run on Cognia models: its engine has no isolated gateway launch.",
-        "cogniaRemoteServer": "{agent} is attached to a remote server, so it cannot run on Cognia models.",
-        "cogniaNoProcess": "{agent} has no local process for Cognia to launch, so it cannot run on Cognia models.",
-        "cogniaNetworkEndpoint": "{agent} connects to a network endpoint, so it cannot run on Cognia models.",
-        "cogniaHostUpdateRequired": "Update the paired Host to run {agent} on Cognia models.",
-        "cogniaNoEligibleModels": "No configured provider can serve {agent}: it needs an OpenAI- or Anthropic-compatible provider with an API key, tool calling and streaming.",
-        "cogniaAccountLocked": "The Host's account is locked. Unlock it to run {agent} on Cognia models.",
-        "cogniaPublicHttpsRequired": "The paired Host must be reachable over public HTTPS to run {agent} on Cognia models.",
-        "cogniaModelNoTools": "No tool calling",
-        "cogniaModelNoStreaming": "No streaming",
-        "cogniaChipTitle": "{agent} → {provider}/{model} via Cognia",
-        "cogniaGlyph": "Cognia model",
-        "cogniaModelSwitchFailed": "Couldn't save the model choice: {reason}",
-        "memberSection": "Your organization's models",
-        "memberNoModels": "Your organization serves no models for this conversation on this Host. Ask an admin to add a model key.",
-        "resetToInherited": "Use inherited default",
-        "resetToInheritedHint": "Follow {target} instead of pinning a model",
-        "resetToInheritedDone": "Restored inherited model selection",
-        "providerSwitchedContextNotice": "Switched to {provider}. The next turn starts a fresh engine session and hands over prior conversation context.",
-        "favoritesGroup": "Favorites",
-        "recentGroup": "Recent",
-        "favoriteModel": "Favorite {model}",
-        "unfavoriteModel": "Remove {model} from favorites",
-        "filterToolbarAria": "Filter models",
-        "filterFavorites": "Favorites",
-        "filterReadyOnly": "Ready only",
-        "aliases": "Model aliases",
-        "providerDefault": "Default model of {provider}",
-        "modelNotListed": "{provider} does not offer this model, or it is turned off.",
-        "providerUnavailable": "{provider} is turned off or missing on this device.",
-        "nothingOffersIt": "No provider here offers this model or alias.",
+        "agentModelAppliesNextTurn": "The model you pick is applied on the next message.",
+        "agentModelSwitchFailed": "The agent refused that model: {reason}",
+        "agentModelsDeferred": "{agent}'s models appear after the first message. Until then it runs its own default model.",
+        "agentModelsFailed": "Could not load models from {agent}. Try refreshing again.",
+        "agentModelsLoading": "Reading {agent}'s models…",
+        "agentNoModels": "{agent} reported no models to choose from, so it runs its own default.",
+        "agentNotConnected": "{agent} is not connected, so its own models are not listed yet.",
         "aliasCannotRun": "None of this alias's models can run now.",
+        "aliases": "Model aliases",
+        "autoBadge": "Auto",
+        "autoBadgeHint": "Auto routing is on — each prompt picks a model tier by difficulty.",
+        "autoEnableHint": "Turns Auto routing on for the app and uses it for this conversation",
         "autoIsOff": "Auto is off, so the default model answers.",
-        "chooseModel": "Choose a model",
-        "setUpProvider": "Set up a provider",
-        "addMissingModel": "You can add a model by its id on the provider's Models tab.",
-        "openProviderSettings": "Open provider settings",
-        "noMatchingModels": "No matching models.",
-        "clearFilters": "Clear filters",
+        "autoModel": "Auto",
+        "autoToggle": "Auto routing",
+        "autoToggleHint": "Pick a model tier per prompt by difficulty",
         "availability": {
           "catalogOnly": "Catalog only",
-          "missingCredential": "No credentials",
-          "missingBaseUrl": "Endpoint needed",
-          "invalidBaseUrl": "Invalid endpoint",
-          "needsSetupHint": "Catalog preview — add credentials or configure the endpoint in Settings to use.",
           "configure": "Configure",
           "hostKeyed": "Host",
+          "invalidBaseUrl": "Invalid endpoint",
           "localProvider": "Local",
+          "missingBaseUrl": "Endpoint needed",
+          "missingCredential": "No credentials",
+          "needsSetupHint": "Catalog preview — add credentials or configure the endpoint in Settings to use.",
           "subscriptionAccount": "Account"
-        }
+        },
+        "capReasoning": "Reasoning",
+        "capTools": "Tool use",
+        "capVision": "Vision",
+        "chooseModel": "Choose a model",
+        "clearFilters": "Clear filters",
+        "cogniaAccountLocked": "The Host's account is locked. Unlock it to run {agent} on Cognia models.",
+        "cogniaChipTitle": "{agent} → {provider}/{model} via Cognia",
+        "cogniaGlyph": "Cognia model",
+        "cogniaHostUpdateRequired": "Update the paired Host to run {agent} on Cognia models.",
+        "cogniaModelNoStreaming": "No streaming",
+        "cogniaModelNoTools": "No tool calling",
+        "cogniaModelSwitchFailed": "Couldn't save the model choice: {reason}",
+        "cogniaModelsFailed": "Could not ask the Host for its Cognia models. Reopen the list to try again.",
+        "cogniaModelsLoading": "Asking the Host which Cognia models it can use…",
+        "cogniaNetworkEndpoint": "{agent} connects to a network endpoint, so it cannot run on Cognia models.",
+        "cogniaNoEligibleModels": "No configured provider can serve {agent}: it needs an OpenAI- or Anthropic-compatible provider with an API key, tool calling and streaming.",
+        "cogniaNoProcess": "{agent} has no local process for Cognia to launch, so it cannot run on Cognia models.",
+        "cogniaPublicHttpsRequired": "The paired Host must be reachable over public HTTPS to run {agent} on Cognia models.",
+        "cogniaRemoteServer": "{agent} is attached to a remote server, so it cannot run on Cognia models.",
+        "cogniaSection": "Cognia models",
+        "cogniaSectionHint": "Runs {agent} on a Cognia provider through the local gateway. A pick applies from the next message.",
+        "cogniaUnsupportedRuntime": "{agent} cannot run on Cognia models: its engine has no isolated gateway launch.",
+        "contextWindowLabel": "Context window",
+        "favoriteModel": "Favorite {model}",
+        "favoritesGroup": "Favorites",
+        "filterFavorites": "Favorites",
+        "filterReadyOnly": "Ready only",
+        "filterToolbarAria": "Filter models",
+        "liveSwitchFailed": "Couldn't switch the live model",
+        "liveSwitched": "Switched to {model}",
+        "memberNoModels": "Your organization serves no models for this conversation on this Host. Ask an admin to add a model key.",
+        "memberSection": "Your organization's models",
+        "modelNotListed": "{provider} does not offer this model, or it is turned off.",
+        "noMatchingModels": "No matching models.",
+        "noModelConfigured": "Configure model",
+        "noProviders": "No providers configured",
+        "nothingOffersIt": "No provider here offers this model or alias.",
+        "openProviderSettings": "Open provider settings",
+        "providerDefault": "Default model of {provider}",
+        "providerSwitchedContextNotice": "Switched to {provider}. The next turn starts a fresh engine session and hands over prior conversation context.",
+        "providerUnavailable": "{provider} is turned off or missing on this device.",
+        "recentGroup": "Recent",
+        "refreshAgentModels": "Refresh models",
+        "resetToInherited": "Use inherited default",
+        "resetToInheritedDone": "Restored inherited model selection",
+        "resetToInheritedHint": "Follow {target} instead of pinning a model",
+        "routingGroup": "Routing",
+        "searchPlaceholder": "Search models…",
+        "setUpProvider": "Set up a provider",
+        "switchModelAria": "Switch model",
+        "title": "Select a model",
+        "unfavoriteModel": "Remove {model} from favorites"
       },
       "paramForm": {
         "cancel": "Cancel",
@@ -10126,7 +10134,6 @@
       "placeholderDisabled": "Select a conversation to start chatting…",
       "popover": {
         "agentsSection": "Agents",
-        "membersSection": "Members",
         "argumentTitle": "Complete /{name}",
         "bashEmpty": "'<empty>'",
         "bashHintPrefix": "Press",
@@ -10164,13 +10171,36 @@
           "teammate": "teammate"
         },
         "entityPartial": "Only the most recent part of history was read. Type more of what you’re looking for to reach further back.",
+        "entityPartialMore": "Only part of the history was read. Show more to keep looking.",
+        "entityPeriod": {
+          "any": "Any time",
+          "month": "Past month",
+          "older": "Over a year ago",
+          "week": "Past week",
+          "year": "Past year"
+        },
+        "entityPeriodLabel": "How far back",
         "entityReferenceHint": "reference",
+        "entityRefineLabel": "Narrow the list",
+        "entityScopeAction": "Only this conversation",
+        "entityScopeChip": "In {title}",
+        "entityScopeChipUntitled": "In one conversation",
+        "entityScopeClear": "Show every conversation",
+        "entityScopeHint": "Pick a row's filter button to stay in its conversation.",
+        "entityShowMore": "Show more",
+        "entitySpeaker": {
+          "any": "Anyone",
+          "assistant": "Assistant",
+          "user": "You"
+        },
+        "entitySpeakerLabel": "Whose messages",
         "entityStaged": "Attached “{title}” to your next message.",
+        "entityTargetMoved": "“{title}” was not attached: you left the draft it was picked for.",
         "entityTitle": "Reference a record",
         "entityUnavailable": "“{title}” can no longer be referenced here.",
-        "entityTargetMoved": "“{title}” was not attached: you left the draft it was picked for.",
         "fileTitle": "Reference a file or folder",
         "filesSection": "Files",
+        "membersSection": "Members",
         "memoryTitle": "Append to memory",
         "multiCommandHint": "Commands can be combined by line. After choosing one, start a new line and type / again.",
         "multiSkillHint": "You can attach multiple skills. Type @skill: again or use the Skills button to add more.",
@@ -10228,29 +10258,7 @@
         "wfNodeTitle": "Reference a node",
         "workspaceEmpty": "Workspace is empty.",
         "workspaceMissing": "Set a working directory in conversation settings to use @-references.",
-        "workspaceUnreachable": "File references need a paired device. Files appear once one is connected.",
-        "entityRefineLabel": "Narrow the list",
-        "entityScopeAction": "Only this conversation",
-        "entityScopeChip": "In {title}",
-        "entityScopeChipUntitled": "In one conversation",
-        "entityScopeClear": "Show every conversation",
-        "entityScopeHint": "Pick a row's filter button to stay in its conversation.",
-        "entitySpeakerLabel": "Whose messages",
-        "entitySpeaker": {
-          "any": "Anyone",
-          "user": "You",
-          "assistant": "Assistant"
-        },
-        "entityPeriodLabel": "How far back",
-        "entityPeriod": {
-          "any": "Any time",
-          "week": "Past week",
-          "month": "Past month",
-          "year": "Past year",
-          "older": "Over a year ago"
-        },
-        "entityShowMore": "Show more",
-        "entityPartialMore": "Only part of the history was read. Show more to keep looking."
+        "workspaceUnreachable": "File references need a paired device. Files appear once one is connected."
       },
       "presets": {
         "applied": "Applied preset \"{name}\".",
@@ -10263,6 +10271,8 @@
         "removeAria": "Remove reference to {path}"
       },
       "removePastedChip": "Remove pasted text",
+      "resumePrompt": "Continue the interrupted task from the progress already made. Keep completed work and prior tool results. Check the current state before repeating an action whose outcome is uncertain, and finish the remaining work.",
+      "resumeTooltip": "Continue the interrupted response",
       "reviewDraftsAria": "Review {count, plural, one {# pending draft} other {# pending drafts}}",
       "reviewDraftsLabel": "Review drafts",
       "reviewDraftsTooltip": "Drafted replies are waiting for your review. Type a message to send your own instead.",
@@ -10357,9 +10367,13 @@
         "captureFailed": "Screenshot failed",
         "captureTooltip": "Capture screenshot"
       },
+      "sendRecovery": {
+        "deferred": "Your earlier message wasn't sent. It comes back here once the box is empty.",
+        "deferredHere": "Your earlier message wasn't sent. Put it back from this notice whenever you want it.",
+        "insertNow": "Put it back now",
+        "pasteMissing": "{count, plural, =1 {A folded paste has} other {# folded pastes have}} no text on this device. Paste again or delete the placeholder, then send."
+      },
       "sendTooltip": "Send",
-      "resumePrompt": "Continue the interrupted task from the progress already made. Keep completed work and prior tool results. Check the current state before repeating an action whose outcome is uncertain, and finish the remaining work.",
-      "resumeTooltip": "Continue the interrupted response",
       "shell": {
         "consentRequired": "`$ {cmd}` didn’t run — the Host needs someone to approve remote command execution on it first.",
         "failed": "`$ {cmd}` failed: {error}",
@@ -10415,6 +10429,34 @@
       },
       "stopTooltip": "Stop",
       "stopTooltipKeyboard": "Stop (Esc)",
+      "target": {
+        "aria": "Target Host: {host}; workspace: {workspace}",
+        "ariaMismatch": "Target Host: {host}; workspace: {workspace}. Switch required",
+        "cancel": "Cancel",
+        "chipLabel": "{host} · {workspace}",
+        "chooseTarget": "Choose conversation target",
+        "defaultWorkspace": "Default workspace",
+        "heldBackSwitch": "This conversation runs on {host}, which is not the active Host. Switch to it from the conversation's target chip, then send again.",
+        "heldBackTitle": "Automated message not sent",
+        "heldBackUnavailable": "This conversation runs on {host}, which is offline, not ready, or cannot run the built-in Agent. Nothing was sent elsewhere.",
+        "hostOption": "{host} · {state}",
+        "hosts": "Hosts",
+        "loadingWorkspaces": "Loading Host workspaces…",
+        "mismatch": "Switch required",
+        "noWorkspaces": "This Host has not reported workspace roots.",
+        "switchAnother": "Switch to another Host and rebind this conversation:",
+        "switchBody": "This conversation belongs to {host}. Switch there before sending.",
+        "switchTitle": "Switch to this conversation's Host",
+        "switchTo": "Switch to {host}",
+        "unavailableBody": "{host} is offline, not ready, or cannot run the built-in Agent. Your message has not been sent.",
+        "unavailableTitle": "Conversation Host unavailable",
+        "updateFailed": "Could not change the conversation target. The previous binding is preserved.",
+        "wait": "Wait and retry",
+        "waiting": "Waiting for {host} to be ready…",
+        "workspaceOption": "Use workspace {path}",
+        "workspaces": "Workspaces on {host}",
+        "workspacesUnavailable": "Cannot read this Host's workspaces. Reconnect and reopen the target menu."
+      },
       "teamFiles": {
         "chipTitle": "{path} in {workspace}. The agent gets a copy in its working folder.",
         "remove": "Remove {name}",
@@ -10434,8 +10476,8 @@
         "unfilled": "{count, plural, =1 {1 parameter still needs a value} other {# parameters still need values}}"
       },
       "toolbar": {
-        "breakdownAssistantMessages": "Assistant replies",
         "breakdownAgents": "Subagents",
+        "breakdownAssistantMessages": "Assistant replies",
         "breakdownClaudeMd": "CLAUDE.md / system prompt",
         "breakdownCommands": "Slash commands",
         "breakdownDeferred": "{label} (deferred)",
@@ -10457,18 +10499,9 @@
         "breakdownUserMessages": "User messages",
         "compactAgentOwned": "Compaction is managed by the agent",
         "compactDisabled": "Auto-compact is off",
-        "sdkOptionWarning": "Claude adjusted a runtime setting",
-        "sdkHistoryLost": "Claude could not save part of this conversation. Resuming may omit recent messages.",
-        "sdkApiRetry": "Retrying Claude request ({attempt}/{maxRetries})…",
-        "sdkApiRetryUsageLimit": "Waiting for Claude usage limit reset ({resetsAt}) — retry {attempt}/{maxRetries}",
-        "sdkModelRefusalFallback": "Model {originalModel} refused this request; continuing on {fallbackModel}.",
-        "sdkModelRefusalNoFallback": "Model {originalModel} refused this request and no fallback model was available.",
-        "sdkMirrorError": "Failed to mirror conversation history to the session store: {error}",
-        "sdkWorkerShuttingDown": "Claude worker is shutting down: {reason}",
         "compactFailed": "Couldn't compact this conversation: {reason}",
-        "compactNow": "Compact now",
-        "viewFullUsage": "View full usage",
         "compactNothingYet": "Nothing to compact yet. Compaction becomes available after the first reply.",
+        "compactNow": "Compact now",
         "compactThreshold": "Auto-compact at {pct}",
         "contextTitle": "Context window",
         "contextUsageAria": "Context window {pct} used",
@@ -10480,33 +10513,42 @@
         "modelTooltip": "Active model · change in Settings → API Key",
         "moreControls": "More controls",
         "moreMenu": {
+          "character": "Character",
           "context": "Context",
           "cost": "Cost",
           "credential": "API key",
+          "engineMode": "Engine mode",
           "mode": "Agent mode",
           "model": "Model",
+          "notify": "IM notify",
           "permission": "Permissions",
           "plugins": "Plugins",
           "preset": "Preset",
+          "projectActions": "Actions",
           "routing": "Routing",
           "runtime": "Engine",
           "sandbox": "Sandbox",
           "thinking": "Thinking",
-          "engineMode": "Engine mode",
-          "projectActions": "Actions",
-          "character": "Character",
-          "notify": "IM notify",
           "voice": "Voice"
         },
         "noUsageYet": "No turn has completed yet — token counts appear after the first reply.",
         "pluginExtensionOverflow": "More plugin actions",
         "quickActions": "Plugin quick actions",
+        "sdkApiRetry": "Retrying Claude request ({attempt}/{maxRetries})…",
+        "sdkApiRetryUsageLimit": "Waiting for Claude usage limit reset ({resetsAt}) — retry {attempt}/{maxRetries}",
+        "sdkHistoryLost": "Claude could not save part of this conversation. Resuming may omit recent messages.",
+        "sdkMirrorError": "Failed to mirror conversation history to the session store: {error}",
+        "sdkModelRefusalFallback": "Model {originalModel} refused this request; continuing on {fallbackModel}.",
+        "sdkModelRefusalNoFallback": "Model {originalModel} refused this request and no fallback model was available.",
+        "sdkOptionWarning": "Claude adjusted a runtime setting",
+        "sdkWorkerShuttingDown": "Claude worker is shutting down: {reason}",
         "sessionCost": "Conversation cost",
         "sessionTotal": "Conversation total ({turns, plural, =0 {no turns} =1 {# turn} other {# turns}})",
         "usageCached": "Cached",
         "usageInput": "Input",
         "usageNotReported": "This agent reports no token usage — occupancy is unknown, not empty.",
         "usageOutput": "Output",
+        "viewFullUsage": "View full usage",
         "windowUnknown": "Occupancy not reported by this engine",
         "workflow": {
           "explain": "Explain",
@@ -10526,6 +10568,11 @@
         }
       },
       "voice": {
+        "cancelFormat": "Cancel formatting",
+        "cancelRecognition": "Cancel transcription",
+        "configureProvider": "Choose a transcription model and allow audio upload in Voice settings.",
+        "draftChanged": "The draft changed. Your edits were kept.",
+        "emptyDraft": "Dictate or type something first.",
         "errors": {
           "busy": "Dictation is in use in another window. Stop it there and try again.",
           "generic": "Voice input failed. Please try again.",
@@ -10535,7 +10582,14 @@
           "permissionDenied": "Microphone access denied. Allow microphone access for this app, then try again.",
           "unsupported": "Browser recognition is unavailable. Choose another engine in Voice settings."
         },
+        "formatDraft": "Format selection or draft",
+        "formatFailed": "Could not safely format this text. Original kept.",
+        "formatted": "Dictation formatted",
+        "formatting": "Formatting…",
         "grantMicAccess": "Allow microphone access",
+        "insert": "Insert text",
+        "insertFailed": "Could not insert. Select and copy the text above.",
+        "interim": "Live preview",
         "languageLabel": "Language",
         "listening": "Listening…",
         "live": {
@@ -10549,6 +10603,7 @@
           "dockedLabel": "Active live voice controls",
           "end": "End live voice",
           "errors": {
+            "busy": "Another live voice call is running. End it first.",
             "codes": {
               "authentication": "The provider rejected your credentials. Check the configured API key.",
               "connectionTimeout": "The live voice provider did not become ready in time.",
@@ -10559,6 +10614,8 @@
               "rateLimit": "The live voice provider is busy or rate limited. Try again shortly.",
               "sessionExpired": "The live voice session expired and could not be restored."
             },
+            "conversationChanged": "The conversation changed, so the call ended.",
+            "crashed": "Live voice stopped because of a problem in the app. Start the call again.",
             "deviceSwitchFailed": "Could not switch microphones. The previous microphone is still active.",
             "disabled": "Live voice is turned off. Enable it in Settings → Speech.",
             "mintFailed": "Could not start a session with any live voice provider. Check your API key and network, then try again.",
@@ -10567,17 +10624,12 @@
             "noneEligible": "None of your live voice providers is available in this region on this device.",
             "saveFailed": "Part of this voice conversation could not be saved to the conversation.",
             "sessionFailed": "The live voice connection was interrupted. End the session and try again.",
-            "startFailed": "Could not start live voice. Check your provider key and microphone access.",
-            "busy": "Another live voice call is running. End it first.",
-            "conversationChanged": "The conversation changed, so the call ended.",
-            "crashed": "Live voice stopped because of a problem in the app. Start the call again."
+            "startFailed": "Could not start live voice. Check your provider key and microphone access."
           },
           "expand": "Expand live voice",
           "inputLevel": "Microphone input level",
           "insertToDraft": "Insert into conversation input",
           "insertedToDraft": "Added to the conversation’s message box",
-          "savedAsChat": "The call was saved as a conversation.",
-          "openChat": "Open",
           "lifecycle": {
             "backgrounded": "Paused while app is in the background.",
             "interrupted": "Paused by system audio interruption.",
@@ -10602,6 +10654,7 @@
           },
           "mute": "Mute microphone",
           "noMicrophone": "No microphone found.",
+          "openChat": "Open",
           "phases": {
             "connecting": "Connecting…",
             "error": "Connection error",
@@ -10616,44 +10669,45 @@
           "reconnectProgress": "Reconnect attempt {attempt} of {maxAttempts}",
           "retry": "Try again",
           "retrySave": "Save again",
+          "savedAsChat": "The call was saved as a conversation.",
           "selectMicrophone": "Switch microphone",
           "selectOutput": "Switch speaker output",
           "startLive": "Start live voice",
           "stopNow": "Stop speaking and desktop work",
           "systemDefaultOutput": "System default output",
           "tasks": {
-            "title": "Tasks from this call",
-            "count": "{count, plural, one {# task} other {# tasks}}",
-            "asking": "{count, plural, one {# task needs you} other {# tasks need you}}",
-            "needsPermission": "Waits for your permission",
-            "asks": "Wants to use {tool}",
-            "inFolder": "In {folder}",
             "allow": "Allow",
+            "asking": "{count, plural, one {# task needs you} other {# tasks need you}}",
+            "asks": "Wants to use {tool}",
+            "count": "{count, plural, one {# task} other {# tasks}}",
             "deny": "Deny",
-            "openRun": "Show the run",
-            "stop": "Stop",
-            "open": "Details",
-            "unread": "The state of the tasks is unknown for now.",
             "handOver": "Hand over",
             "handOverAria": "Hand this over as a task that runs by itself",
-            "started": "“{title}” was handed over. It goes on after you hang up.",
-            "notStarted": "“{title}” is on the list, but it did not start.",
-            "startFailed": "The task could not be handed over.",
-            "imageTextOnly": "It got the text found in the image, not the picture.",
             "imageLeftOut": "No text was found in the image, so the picture was left out.",
+            "imageTextOnly": "It got the text found in the image, not the picture.",
+            "inFolder": "In {folder}",
+            "needsPermission": "Waits for your permission",
+            "notStarted": "“{title}” is on the list, but it did not start.",
+            "open": "Details",
+            "openRun": "Show the run",
             "refused": {
-              "private": "This holds personal data or a secret, so it was not handed over. Change it and try again.",
-              "empty": "There is nothing to hand over yet.",
+              "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation.",
               "chat-gone": "The conversation of this call was deleted, so no task was started.",
-              "other-computer": "This conversation runs on another computer. Write the task there instead.",
-              "needs-app": "Tasks run in the Cognia desktop app. Write it in the conversation here instead.",
-              "ssh-folder": "This conversation works in a folder on an SSH machine, where a task cannot run by itself. Write it in the conversation instead.",
-              "team-chat": "Several people or agents answer in this conversation, and a task runs with one agent. Write it in the conversation instead.",
-              "other-folder": "This conversation works in a folder that is not part of its workspace, so no task was started. Add the folder to the workspace, or write it in the conversation.",
+              "empty": "There is nothing to hand over yet.",
               "folder-gone": "The folder this conversation works in is no longer in the workspace, so no task was started.",
               "folder-unreadable": "The folder this conversation works in could not be read, so no task was started.",
-              "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation."
-            }
+              "needs-app": "Tasks run in the Cognia desktop app. Write it in the conversation here instead.",
+              "other-computer": "This conversation runs on another computer. Write the task there instead.",
+              "other-folder": "This conversation works in a folder that is not part of its workspace, so no task was started. Add the folder to the workspace, or write it in the conversation.",
+              "private": "This holds personal data or a secret, so it was not handed over. Change it and try again.",
+              "ssh-folder": "This conversation works in a folder on an SSH machine, where a task cannot run by itself. Write it in the conversation instead.",
+              "team-chat": "Several people or agents answer in this conversation, and a task runs with one agent. Write it in the conversation instead."
+            },
+            "startFailed": "The task could not be handed over.",
+            "started": "“{title}” was handed over. It goes on after you hang up.",
+            "stop": "Stop",
+            "title": "Tasks from this call",
+            "unread": "The state of the tasks is unknown for now."
           },
           "title": "Live voice",
           "transparency": {
@@ -10693,39 +10747,27 @@
           },
           "unmute": "Unmute microphone"
         },
-        "interim": "Live preview",
-        "formatDraft": "Format selection or draft",
-        "formatting": "Formatting…",
-        "cancelFormat": "Cancel formatting",
-        "undo": "Restore transcript",
-        "formatted": "Dictation formatted",
-        "unchanged": "No changes needed",
-        "draftChanged": "The draft changed. Your edits were kept.",
-        "emptyDraft": "Dictate or type something first.",
-        "privacyBlocked": "Sensitive content detected. Original text kept.",
-        "noModel": "Choose a model in Composer assistance to format text. Original kept.",
-        "timedOut": "Formatting timed out. Original text kept.",
-        "formatFailed": "Could not safely format this text. Original kept.",
-        "configureProvider": "Choose a transcription model and allow audio upload in Voice settings.",
-        "modelFailed": "Could not load or run the local speech model. Check the first download and available storage.",
-        "providerFailed": "Transcription failed. Check the selected model and provider credentials.",
-        "tooLong": "Recording exceeded the five-minute limit.",
-        "preparing": "Preparing…",
-        "transcribing": "Transcribing…",
-        "cancelRecognition": "Cancel transcription",
-        "microphoneDictation": "Used for dictation and live voice.",
-        "transcript": "Transcript",
-        "transcriptHint": "Dictate, then review or edit the text here.",
-        "insert": "Insert text",
-        "insertFailed": "Could not insert. Select and copy the text above.",
         "micPermissionDenied": "Microphone access is blocked — enable it in your system or browser settings.",
+        "microphoneDictation": "Used for dictation and live voice.",
         "microphoneLabel": "Microphone",
         "microphoneLiveOnly": "Used by live voice. Dictation records from the system default microphone.",
+        "modelFailed": "Could not load or run the local speech model. Check the first download and available storage.",
         "noMicFound": "No microphone found.",
+        "noModel": "Choose a model in Composer assistance to format text. Original kept.",
         "openSettings": "Open settings",
+        "preparing": "Preparing…",
+        "privacyBlocked": "Sensitive content detected. Original text kept.",
+        "providerFailed": "Transcription failed. Check the selected model and provider credentials.",
         "selectMicAria": "Select microphone",
         "startListening": "Start voice input",
         "stopListening": "Stop recording",
+        "timedOut": "Formatting timed out. Original text kept.",
+        "tooLong": "Recording exceeded the five-minute limit.",
+        "transcribing": "Transcribing…",
+        "transcript": "Transcript",
+        "transcriptHint": "Dictate, then review or edit the text here.",
+        "unchanged": "No changes needed",
+        "undo": "Restore transcript",
         "voiceSettings": "Voice settings"
       },
       "webLabel": "Web",
@@ -10741,12 +10783,6 @@
       },
       "workflowRefs": {
         "removeAria": "Remove reference to {label}"
-      },
-      "sendRecovery": {
-        "pasteMissing": "{count, plural, =1 {A folded paste has} other {# folded pastes have}} no text on this device. Paste again or delete the placeholder, then send.",
-        "deferred": "Your earlier message wasn't sent. It comes back here once the box is empty.",
-        "deferredHere": "Your earlier message wasn't sent. Put it back from this notice whenever you want it.",
-        "insertNow": "Put it back now"
       }
     },
     "concurrent": {
@@ -10758,26 +10794,6 @@
       "success": "Copied to clipboard"
     },
     "diagnostics": {
-      "cache": "Cache",
-      "cacheValue": "write {write} · read {read}",
-      "compactHint": "Run /compact to summarise older turns and free up the window.",
-      "contextTitle": "Context",
-      "cost": "Cost",
-      "costTitle": "Cost & usage",
-      "duration": "Duration",
-      "durationValue": "{seconds}s",
-      "estimated": "estimated",
-      "fallback": "Fallback buffer",
-      "freshWindow": "No usage metrics yet — the context window is fresh.",
-      "inputTokens": "Input (incl. cache)",
-      "messages": "Messages",
-      "messagesValue": "{user} user · {assistant} assistant",
-      "outputTokens": "Output",
-      "overageDisabled": "Overage disabled",
-      "turns": "Turns",
-      "turnsValue": "{assistant} assistant ({metrics} with metrics)",
-      "usageFooter": "See Settings → Subscription → Usage for charts and history.",
-      "usageTitle": "Subscription usage",
       "active": "Active",
       "attributionMore": "{count, plural, =1 {1 more not shown} other {# more not shown}}",
       "attributionTitle": "What's using it",
@@ -10787,12 +10803,26 @@
       },
       "axisLabel": "Group by",
       "bucketDetail": "{turns, plural, =1 {1 turn} other {# turns}} · {tokens} tokens",
+      "cache": "Cache",
       "cacheHit": "Cache hit",
+      "cacheValue": "write {write} · read {read}",
       "capturedAt": "Captured {time}",
+      "compactHint": "Run /compact to summarise older turns and free up the window.",
+      "contextTitle": "Context",
       "copy": "Copy usage report",
       "copyFailed": "Copy failed: {error}",
       "copySuccess": "Usage report copied",
+      "cost": "Cost",
+      "costTitle": "Cost & usage",
+      "duration": "Duration",
+      "durationValue": "{seconds}s",
+      "estimated": "estimated",
+      "fallback": "Fallback buffer",
+      "freshWindow": "No usage metrics yet — the context window is fresh.",
+      "inputTokens": "Input (incl. cache)",
       "inputTokensRaw": "Input",
+      "messages": "Messages",
+      "messagesValue": "{user} user · {assistant} assistant",
       "noWindows": "No quota window reported for this account yet.",
       "note": {
         "localSpendUnavailable": "Local usage history is unavailable, so spend cannot be attributed.",
@@ -10804,6 +10834,8 @@
         "stale": "Quota reading is older than 5 minutes.",
         "webMode": "Quota windows need the desktop app — the browser build cannot read the account keychain."
       },
+      "outputTokens": "Output",
+      "overageDisabled": "Overage disabled",
       "planLimits": "Plan limits",
       "reasoning": "Reasoning",
       "representative": "Representative window",
@@ -10828,10 +10860,14 @@
         "rate_limited": "Rate limited",
         "unknown": "Unknown"
       },
+      "turns": "Turns",
+      "turnsValue": "{assistant} assistant ({metrics} with metrics)",
       "unpricedTurns": "{turns, plural, =1 {1 turn has no known price — cost is a lower bound.} other {# turns have no known price — cost is a lower bound.}}",
       "updatedAt": "updated {time}",
       "updatedJustNow": "updated just now",
-      "updatedMinutes": "updated {minutes}m ago"
+      "updatedMinutes": "updated {minutes}m ago",
+      "usageFooter": "See Settings → Subscription → Usage for charts and history.",
+      "usageTitle": "Subscription usage"
     },
     "empty": {
       "brandAlt": "Cognia",
@@ -10843,20 +10879,22 @@
         "branch": "Branch",
         "branchOnSend": "The checkout switches when you send the first message.",
         "checkoutBusy": {
-          "title": "Switch the checkout to {branch}?",
           "description": "{count, plural, =1 {1 conversation is} other {# conversations are}} running in this checkout. Switching branches changes the files under {count, plural, =1 {it} other {them}}.",
           "field": "Start this conversation",
-          "worktree": "In a new worktree from {branch}",
-          "worktreeHint": "The checkout and the running conversations stay as they are.",
           "switch": "Switch the checkout anyway",
           "switchHint": "Moves the checkout from {current} to {branch}.",
-          "switchHintDetached": "Moves the checkout to {branch}."
+          "switchHintDetached": "Moves the checkout to {branch}.",
+          "title": "Switch the checkout to {branch}?",
+          "worktree": "In a new worktree from {branch}",
+          "worktreeHint": "The checkout and the running conversations stay as they are."
         },
         "checkoutFailed": "Couldn't switch the checkout to {branch}",
         "currentTag": "current",
         "envDefault": "Workspace default",
         "envDefaultNamed": "Default · {name}",
+        "envDisabledNamed": "{name} (disabled)",
         "envLabel": "Environment",
+        "envMissing": "Deleted environment",
         "envNone": "No environment",
         "moreOptions": "More run context options",
         "notifyChannel": "Send via",
@@ -10872,12 +10910,9 @@
           "error": "On error"
         },
         "notifyWhen": "Notify when",
-        "repoLabel": "Repository",
-        "envDisabledNamed": "{name} (disabled)",
-        "envMissing": "Deleted environment"
+        "repoLabel": "Repository"
       },
       "dismiss": "Hide this section",
-      "moreSamples": "More suggestions",
       "execution": {
         "baseLabel": "Base",
         "bases": {
@@ -10926,11 +10961,15 @@
         "h7": "Turn my unread inbox messages into a prioritized list.",
         "h8": "Sketch a workflow that summarizes new issues every morning."
       },
+      "moreSamples": "More suggestions",
       "newChat": "New conversation",
       "roomSamples": {
         "approach": "@{name} How would you approach this? List the steps before you start.",
         "research": "@{name} Look into this and pull the key points together.",
         "review": "@{name} Review the latest changes and point out anything risky."
+      },
+      "roomScope": {
+        "label": "Start in the {name} group chat"
       },
       "samples": {
         "draftPrompt": "Look at the staged changes (`git diff --cached`) and propose a conventional-commits message.",
@@ -10954,39 +10993,36 @@
         "minimal": "Minimal",
         "rich": "Rich",
         "toggleLabel": "Switch welcome layout"
-      },
-      "roomScope": {
-        "label": "Start in the {name} group chat"
       }
     },
     "filePreview": {
-      "extractedChars": "{count, plural, =1 {1 char} other {# chars}} extracted",
-      "loading": "Loading {name}…",
-      "pdfFallback": "PDF preview is unavailable.",
-      "preview": "Preview",
-      "sourceTab": "Source",
-      "source": {
-        "download": "Download original",
-        "remove": "Remove source",
-        "removeTitle": "Remove this attachment source?",
-        "removeDescription": "This removes the stored original and searchable extraction from this conversation, and invalidates memory claims based on it. Existing message text and previews remain in history.",
-        "cancel": "Cancel",
-        "confirm": "Remove source",
-        "unavailable": "Original unavailable on this device",
-        "removed": "Source removed",
-        "failed": "Unable to access the attachment source. Please try again."
-      },
       "download": "Download {name}",
-      "toggle": "Show or hide the preview of {name}",
+      "extractedChars": "{count, plural, =1 {1 char} other {# chars}} extracted",
       "kind": {
-        "pdf": "PDF document",
-        "video": "Video",
         "audio": "Audio",
         "html": "Web page",
         "markdown": "Markdown document",
-        "text": "Text file"
+        "pdf": "PDF document",
+        "text": "Text file",
+        "video": "Video"
       },
-      "previewUnavailable": "Preview is unavailable. Use the download button above."
+      "loading": "Loading {name}…",
+      "pdfFallback": "PDF preview is unavailable.",
+      "preview": "Preview",
+      "previewUnavailable": "Preview is unavailable. Use the download button above.",
+      "source": {
+        "cancel": "Cancel",
+        "confirm": "Remove source",
+        "download": "Download original",
+        "failed": "Unable to access the attachment source. Please try again.",
+        "remove": "Remove source",
+        "removeDescription": "This removes the stored original and searchable extraction from this conversation, and invalidates memory claims based on it. Existing message text and previews remain in history.",
+        "removeTitle": "Remove this attachment source?",
+        "removed": "Source removed",
+        "unavailable": "Original unavailable on this device"
+      },
+      "sourceTab": "Source",
+      "toggle": "Show or hide the preview of {name}"
     },
     "grounding": {
       "supported": "Retrieved evidence supports the answer's claims.",
@@ -10999,48 +11035,16 @@
         "effective": "Effective account",
         "error": "Couldn't switch accounts.",
         "inheritedToast": "Using inherited account {label}",
+        "manualApiKey": "API key from settings",
         "noOverride": "Inherit",
         "switchFailed": "Couldn't switch accounts: {error}",
         "toast": "Next message will use account {label}",
         "toastInherited": "Using the inherited account.",
         "unavailable": "Account switching is unavailable.",
         "unavailableWithId": "Account {id} is unavailable.",
-        "useInherited": "Use inherited account",
-        "manualApiKey": "API key from settings"
+        "useInherited": "Use inherited account"
       },
       "ariaSettings": "Conversation settings",
-      "environment": {
-        "aria": "{mode} execution environment",
-        "base": "Base",
-        "bases": {
-          "gitRef": "Git ref {ref}",
-          "localHead": "Local HEAD",
-          "pullRequest": "{provider} PR #{number}",
-          "remoteDefault": "Remote default",
-          "workingState": "Working state"
-        },
-        "branch": "Branch",
-        "execution": "Execution",
-        "isolation": "Isolation",
-        "manage": "Manage environment",
-        "manageDevices": "Devices & Hosts",
-        "modes": {
-          "local": "Local",
-          "managed": "Worktree",
-          "permanent": "Permanent",
-          "ssh": "SSH workspace"
-        },
-        "placement": {
-          "lightweightSsh": "Lightweight SSH · {label}"
-        },
-        "tiers": {
-          "osSandbox": "OS Sandbox",
-          "fullHost": "Full Host",
-          "noSandboxSsh": "No Sandbox · Shell-Equivalent"
-        },
-        "state": "State",
-        "restricted": "Restricted"
-      },
       "bareMode": "Bare mode",
       "bareModeHint": "Skip on-disk auto-discovery (CLAUDE.md, hooks, plugins, MCP). Faster cold starts; the agent won't see your project's settings.",
       "branchAria": "Branch conversation",
@@ -11068,6 +11072,38 @@
       "debugMode": "Debug mode",
       "debugModeHint": "Verbose logs from the SDK and any spawned MCP / sub-process.",
       "description": "Override defaults for this conversation. Empty = use global.",
+      "environment": {
+        "aria": "{mode} execution environment",
+        "base": "Base",
+        "bases": {
+          "gitRef": "Git ref {ref}",
+          "localHead": "Local HEAD",
+          "pullRequest": "{provider} PR #{number}",
+          "remoteDefault": "Remote default",
+          "workingState": "Working state"
+        },
+        "branch": "Branch",
+        "execution": "Execution",
+        "isolation": "Isolation",
+        "manage": "Manage environment",
+        "manageDevices": "Devices & Hosts",
+        "modes": {
+          "local": "Local",
+          "managed": "Worktree",
+          "permanent": "Permanent",
+          "ssh": "SSH workspace"
+        },
+        "placement": {
+          "lightweightSsh": "Lightweight SSH · {label}"
+        },
+        "restricted": "Restricted",
+        "state": "State",
+        "tiers": {
+          "fullHost": "Full Host",
+          "noSandboxSsh": "No Sandbox · Shell-Equivalent",
+          "osSandbox": "OS Sandbox"
+        }
+      },
       "execution": {
         "addEnv": "Add variable",
         "effort": "Execution effort",
@@ -11105,10 +11141,13 @@
         "summaryPlan": "Plan",
         "summaryUtility": "Utility"
       },
+      "externalCredentialsRequired": "Agent credentials required",
+      "findInConversation": "Find in conversation",
       "forkAria": "Fork conversation",
       "forkSuccess": "Conversation forked. The new branch is now active.",
       "forkTooltip": "Fork conversation — branches a new conversation from this one's history",
       "forkUnsupported": "This agent doesn't support conversation forking.",
+      "gatewayUnavailable": "Selected Agent gateway route unavailable",
       "groups": {
         "default": "Default",
         "favorites": "Favorites",
@@ -11130,8 +11169,12 @@
       },
       "memoryScopeNone": "None",
       "memoryUse": "Use memories in this conversation",
-      "externalCredentialsRequired": "Agent credentials required",
-      "gatewayUnavailable": "Selected Agent gateway route unavailable",
+      "modeToggle": {
+        "inheritOff": "Inherit (off)",
+        "inheritOn": "Inherit (on)",
+        "off": "Off",
+        "on": "On"
+      },
       "noApiKey": "No API key",
       "openBrowser": "Open browser panel",
       "openInCodexApp": "Open in Codex app",
@@ -11143,15 +11186,15 @@
       "pickDirAria": "Pick directory",
       "pickDirTitle": "Working directory for this conversation",
       "presetConflict": {
-        "fields": {
-          "systemPrompt": "System prompt",
-          "model": "Model",
-          "permissionMode": "Permission mode",
-          "workingDir": "Working directory",
-          "skillIds": "Skills attached to this conversation"
-        },
         "apply": "Apply",
         "cancel": "Cancel",
+        "fields": {
+          "model": "Model",
+          "permissionMode": "Permission mode",
+          "skillIds": "Skills attached to this conversation",
+          "systemPrompt": "System prompt",
+          "workingDir": "Working directory"
+        },
         "fillEmptyBody": "Keep your existing values; only apply preset fields where the conversation is currently empty. Safest default.",
         "fillEmptyTitle": "Only fill empty fields",
         "mergeBody": "Keep existing settings, fill empty fields, and combine the attached skills with the preset’s skills.",
@@ -11174,6 +11217,14 @@
         "searchAriaLabel": "Search presets",
         "searchPlaceholder": "Search presets…"
       },
+      "provenanceBacklinks": "Referenced by",
+      "provenanceChildren": "Child branches",
+      "provenanceCitedMessages": "Cited messages",
+      "provenanceDivergedAria": "Lineage · {count} (source diverged)",
+      "provenanceLabel": "Lineage · {count}",
+      "provenanceOrigin": "Origin",
+      "provenanceParent": "Parent branch",
+      "provenanceTitle": "Lineage & Citations",
       "providerUndoAria": "Provider Undo",
       "providerUndoConfirm": "Continue with Provider Undo",
       "providerUndoFailure": "Provider undo failed: {error}",
@@ -11183,6 +11234,7 @@
       "providerUndoWarningDescription": "The provider may revert conversation state and file changes. This is provider-native undo, not a compaction restore. This warning is remembered for this external-agent configuration.",
       "providerUndoWarningTitle": "Provider Undo may change files",
       "save": "Save",
+      "sessionActions": "Conversation actions",
       "sessionCommunication": "Conversation communication",
       "sheet": {
         "addKey": "Add an API key",
@@ -11204,13 +11256,19 @@
           "overrides": "{count, plural, one {# override} other {# overrides}}"
         },
         "workspaceMove": {
+          "bulk": {
+            "more": "{count, plural, one {and # more} other {and # more}}",
+            "rowFailed": "{title}: could not move it ({error})",
+            "rowRefused": "{title}: {reason}",
+            "summary": "{moved, plural, one {# conversation moved} other {# conversations moved}}{sentToHost, plural, =0 {} other {, # sent to your Host}}{refused, plural, =0 {} other {, # not moved}}",
+            "untitled": "Untitled conversation"
+          },
           "failed": "Could not move the conversation: {error}",
           "hint": "The conversation is re-bound to the new workspace. Anything it left in the old worktree stays on disk.",
           "label": "Workspace",
           "moved": "Conversation moved",
           "notOffered": "This shared Host doesn't let members move conversations between workspaces.",
           "placeholder": "Choose a workspace",
-          "sentToHost": "Sent to your Host, which will move the conversation",
           "refused": {
             "same-workspace": "The conversation is already in that workspace.",
             "session-archived": "Archived conversations stay in their workspace. Unarchive it first.",
@@ -11218,13 +11276,7 @@
             "session-running": "Stop the running turn before moving the conversation.",
             "unknown-workspace": "That workspace no longer exists."
           },
-          "bulk": {
-            "summary": "{moved, plural, one {# conversation moved} other {# conversations moved}}{sentToHost, plural, =0 {} other {, # sent to your Host}}{refused, plural, =0 {} other {, # not moved}}",
-            "rowRefused": "{title}: {reason}",
-            "rowFailed": "{title}: could not move it ({error})",
-            "more": "{count, plural, one {and # more} other {and # more}}",
-            "untitled": "Untitled conversation"
-          }
+          "sentToHost": "Sent to your Host, which will move the conversation"
         }
       },
       "showArtifacts": "Show artifacts panel",
@@ -11246,32 +11298,16 @@
       "tokensLabel": "{input} in / {output} out",
       "unreadArtifacts": "New artifacts — open panel",
       "untitledSession": "(untitled)",
-      "provenanceLabel": "Lineage · {count}",
-      "provenanceDivergedAria": "Lineage · {count} (source diverged)",
-      "provenanceTitle": "Lineage & Citations",
-      "provenanceParent": "Parent branch",
-      "provenanceChildren": "Child branches",
-      "provenanceOrigin": "Origin",
-      "provenanceBacklinks": "Referenced by",
-      "provenanceCitedMessages": "Cited messages",
-      "sessionActions": "Conversation actions",
-      "findInConversation": "Find in conversation",
       "workingDirLabel": "Working directory",
       "workingDirPlaceholder": "/path/to/project",
-      "workingDirSsh": "Works in {path} on the SSH machine. This conversation has no working directory on this computer.",
-      "modeToggle": {
-        "inheritOn": "Inherit (on)",
-        "inheritOff": "Inherit (off)",
-        "on": "On",
-        "off": "Off"
-      }
+      "workingDirSsh": "Works in {path} on the SSH machine. This conversation has no working directory on this computer."
     },
     "history": {
       "cachedOfflineNotice": "Showing cached local messages while offline. Reconnect to load full Host history.",
       "loadError": "Couldn't load this conversation.",
+      "loading": "Loading conversation…",
       "loadingEarlier": "Loading earlier messages…",
       "opening": "Opening conversation…",
-      "loading": "Loading conversation…",
       "retry": "Retry",
       "sendWaiting": "Loading the full conversation — your message sends as soon as it's ready…"
     },
@@ -11291,20 +11327,25 @@
       },
       "toggle": "Toggle hook details"
     },
+    "imNotify": {
+      "attention": "{title} needs your input",
+      "done": "{title} finished",
+      "error": "{title} ran into an error"
+    },
     "imageWorkbench": {
       "adjust": {
-        "exposure": "Exposure",
+        "blur": "Blur",
         "brightness": "Brightness",
         "contrast": "Contrast",
+        "exposure": "Exposure",
         "gamma": "Gamma",
+        "hue": "Hue",
+        "reset": "Reset adjustments",
+        "saturation": "Saturation",
+        "sharpen": "Sharpen",
         "temperature": "Temperature",
         "tint": "Tint",
-        "saturation": "Saturation",
-        "vibrance": "Vibrance",
-        "hue": "Hue",
-        "blur": "Blur",
-        "sharpen": "Sharpen",
-        "reset": "Reset adjustments"
+        "vibrance": "Vibrance"
       },
       "ai": {
         "billingNotice": "Each run is a billed request to the selected provider.",
@@ -11334,15 +11375,15 @@
         "retry": "Try again",
         "running": "Generating",
         "unavailable": {
-          "no-provider": "No image-editing provider is set up yet. Add one in Settings to edit with AI.",
           "needs-auth": "The image-editing provider needs an API key before it can run.",
-          "needs-config": "The image-editing provider needs a model or base URL before it can run."
+          "needs-config": "The image-editing provider needs a model or base URL before it can run.",
+          "no-provider": "No image-editing provider is set up yet. Add one in Settings to edit with AI."
         }
       },
       "blocked": {
         "cors": "This image is hosted elsewhere and its pixels cannot be read, so it can be viewed and downloaded but not edited.",
-        "unsupported": "This device cannot process images in the browser, so editing is unavailable.",
-        "decode": "This image could not be decoded for editing."
+        "decode": "This image could not be decoded for editing.",
+        "unsupported": "This device cannot process images in the browser, so editing is unavailable."
       },
       "close": "Close",
       "compare": "Compare with original",
@@ -11353,11 +11394,11 @@
         "apply": "Apply crop",
         "aspect": {
           "free": "Free",
-          "square": "1:1",
+          "landscape16x9": "16:9",
           "landscape4x3": "4:3",
           "portrait3x4": "3:4",
-          "landscape16x9": "16:9",
-          "portrait9x16": "9:16"
+          "portrait9x16": "9:16",
+          "square": "1:1"
         },
         "clear": "Clear",
         "sizeReadout": "{width} x {height}",
@@ -11365,10 +11406,10 @@
       },
       "dialogDescription": "View, edit and version this image without replacing the original.",
       "discard": {
-        "title": "Discard edits",
         "body": "Closing now discards the edits you have not saved.",
+        "cancel": "Keep editing",
         "confirm": "Discard",
-        "cancel": "Keep editing"
+        "title": "Discard edits"
       },
       "download": "Download",
       "downloadAs": "Download as {format}",
@@ -11398,9 +11439,9 @@
         "blockedReadOnly": "This conversation is read-only, so a version cannot be saved here.",
         "blockedStreaming": "This turn is still streaming. You can save once it finishes.",
         "error": {
+          "lineage-missing": "That image is no longer part of this message.",
           "locked": "This conversation is locked while it moves to another device, so a version cannot be saved.",
           "message-missing": "That message is no longer in this conversation.",
-          "lineage-missing": "That image is no longer part of this message.",
           "too-large": "The edited image is too large to store. Try cropping or reducing its size.",
           "unknown": "The version could not be saved."
         },
@@ -11409,18 +11450,18 @@
       },
       "selectionOverlayAria": "Selected region",
       "tools": {
-        "view": "View",
-        "transform": "Crop",
         "adjust": "Adjust",
-        "ai": "AI"
+        "ai": "AI",
+        "transform": "Crop",
+        "view": "View"
       },
       "toolsLabel": "Editing tools",
       "transform": {
-        "title": "Rotate and flip",
+        "flipHorizontal": "Flip horizontally",
+        "flipVertical": "Flip vertically",
         "rotateLeft": "Rotate left",
         "rotateRight": "Rotate right",
-        "flipHorizontal": "Flip horizontally",
-        "flipVertical": "Flip vertically"
+        "title": "Rotate and flip"
       },
       "undo": "Undo",
       "untitled": "Image",
@@ -11429,35 +11470,30 @@
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out"
     },
-    "imNotify": {
-      "attention": "{title} needs your input",
-      "done": "{title} finished",
-      "error": "{title} ran into an error"
-    },
     "imported": {
+      "canonicalState": "{count, plural, one {# preserved task, plan, history, or Agent event} other {# preserved tasks, plans, history items, and Agent events}}",
       "diverged": "{source} moved on",
       "divergedHint": "This conversation has also changed in {source} since Cognia took ownership of it. Cognia does not merge the two — the copy you are reading is Cognia's. Click to dismiss.",
       "origin": "From {source}",
       "originHint": "This conversation was imported from {source}. Continuing it here makes Cognia its owner — later changes on the {source} side are no longer mirrored.",
-      "unknownSource": "another agent",
-      "canonicalState": "{count, plural, one {# preserved task, plan, history, or Agent event} other {# preserved tasks, plans, history items, and Agent events}}",
       "resume": "Resume",
       "resumeChooseAgent": "Resume with which agent?",
       "resumeErrors": {
-        "runtime-ambiguous": "Several connected agents match this source. Choose which one resumes it.",
         "binding-missing": "The source did not provide a native session ID.",
+        "bound-runtime-unavailable": "The agent this session was last resumed with is not connected. Connect it again, or choose another agent to continue under that agent's account.",
         "cwd-missing": "The original working directory no longer exists.",
         "handshake-failed": "The original agent could not resume this session.",
         "preset-missing": "The import did not record a compatible engine preset.",
         "preset-not-configured": "Configure the matching external Agent preset first.",
         "resume-unverified": "The connected Agent has not verified session/resume support.",
-        "runtime-unavailable": "The matching external Agent is not connected or executable.",
+        "runtime-ambiguous": "Several connected agents match this source. Choose which one resumes it.",
         "runtime-isolated": "Every matching agent keeps its own engine state, so none of them can see this session. Resume it with an agent that shares the engine's state.",
-        "bound-runtime-unavailable": "The agent this session was last resumed with is not connected. Connect it again, or choose another agent to continue under that agent's account.",
+        "runtime-unavailable": "The matching external Agent is not connected or executable.",
         "session-locked": "This conversation is being handed off to another device and is read-only until that ends. Try again then."
       },
       "resumeNative": "Verify the original Agent and resume this exact native session",
-      "resumeReady": "Native session resumed. The external Agent is selected for the next turn."
+      "resumeReady": "Native session resumed. The external Agent is selected for the next turn.",
+      "unknownSource": "another agent"
     },
     "inlineError": {
       "dismiss": "Dismiss",
@@ -11466,10 +11502,12 @@
       "managedWorktreeUnavailable": "The managed worktree is unavailable. This task was not run locally.",
       "noSession": "No conversation is open. Start a new one to send this.",
       "openSettings": "Open settings",
-      "providerConcurrencyCapReached": "This provider is already running its maximum number of concurrent turns. Try again once one finishes, or switch provider.",
       "pendingPromptPiiBlocked": "The automated prompt was blocked because it may contain private or credential-like data. Start a normal conversation and share only the details you intend to send.",
+      "providerConcurrencyCapReached": "This provider is already running its maximum number of concurrent turns. Try again once one finishes, or switch provider.",
       "retry": "Retry",
       "sidecarExited": "The assistant stopped unexpectedly and the turn was interrupted. Retry to continue.",
+      "squadWorkspaceUnreadable": "Couldn't read this conversation to tell where its Squad should work, so nothing was started. Try again.",
+      "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines.",
       "teamFileInputs": {
         "aFile": "a team file",
         "digestMismatch": "{path} is no longer the version you picked. Pick it again.",
@@ -11494,15 +11532,22 @@
       "title": "Failed to send",
       "unflushedEditorBuffers": "{count, plural, one {# open file could not be saved} other {# open files could not be saved}} before this turn, so the agent may read an out-of-date copy: {files}",
       "workspaceBusy": "Another turn is still using this conversation's working copy. Wait for it to finish, or send from the device that is running it.",
-      "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry.",
-      "sshWorkspaceBuiltinOnly": "This conversation works in a folder on another machine over SSH, and only the built-in agent can work there. Switch it back to the built-in agent, or install Cognia Host on that machine to use other engines.",
-      "squadWorkspaceUnreadable": "Couldn't read this conversation to tell where its Squad should work, so nothing was started. Try again."
+      "workspaceStopUnconfirmed": "An earlier run in this folder was never confirmed stopped, so its agent may still be writing here. Confirm it stopped on the device that ran it, then retry."
     },
     "jump": {
       "back": "Back to where you were",
       "newMessages": "{count, plural, one {# new message} other {# new messages}}",
       "notFound": "That message is no longer in this conversation.",
       "toBottom": "Jump to latest"
+    },
+    "linkPreview": {
+      "browserOnly": "Full previews are available in the desktop and mobile apps.",
+      "copied": "Copied",
+      "copy": "Copy link",
+      "label": "Preview of {host}",
+      "loading": "Loading preview",
+      "open": "Open",
+      "unavailable": "No preview available for this page."
     },
     "list": {
       "clear": "Clear",
@@ -11560,19 +11605,29 @@
       ]
     },
     "mcp": {
+      "applyPatch": {
+        "binary": "Binary file — no text diff",
+        "change": {
+          "added": "New",
+          "deleted": "Deleted",
+          "modified": "Modified",
+          "renamed": "Renamed"
+        },
+        "noTextChanges": "No text changes (rename or mode only)"
+      },
       "computerUse": {
         "actionFallback": "action",
         "frameAlt": "{tool} frame",
         "matches": "{count, plural, =1 {1 match} other {# matches}}",
         "nodes": "{count, plural, =1 {1 node} other {# nodes}}",
-        "region": "region ({x}, {y}) {width}×{height}",
-        "screenUnchanged": "Screen unchanged since the previous revision.",
         "outcome": {
-          "verified": "Done and confirmed",
+          "notSent": "Not sent",
           "sent": "Sent",
           "uncertain": "May have been sent",
-          "notSent": "Not sent"
-        }
+          "verified": "Done and confirmed"
+        },
+        "region": "region ({x}, {y}) {width}×{height}",
+        "screenUnchanged": "Screen unchanged since the previous revision."
       },
       "edit": {
         "editCount": "{count} edits",
@@ -11620,16 +11675,6 @@
         "lineCount": "{count} lines",
         "title": "Write",
         "truncated": "Preview truncated — full content is written to disk."
-      },
-      "applyPatch": {
-        "change": {
-          "added": "New",
-          "deleted": "Deleted",
-          "renamed": "Renamed",
-          "modified": "Modified"
-        },
-        "binary": "Binary file — no text diff",
-        "noTextChanges": "No text changes (rename or mode only)"
       }
     },
     "mcpContent": {
@@ -11661,10 +11706,7 @@
       "undone": "Undone"
     },
     "message": {
-      "collapseUserMessage": "Collapse message",
-      "expandUserMessage": "Show full message",
       "attachmentAlt": "attachment",
-      "tallImagePart": "{name}, part {index} of {count}",
       "bookmarkLabel": "Toggle bookmark",
       "bookmarkRemoveTooltip": "Remove bookmark",
       "bookmarkTooltip": "Bookmark",
@@ -11672,14 +11714,11 @@
       "branchLabel": "Branch conversation",
       "branchStreamingTooltip": "Wait for this reply to finish before branching",
       "branchTooltip": "Branch from here",
-      "sendToMainLabel": "Send to main thread",
-      "sendToMainDone": "Sent",
-      "sendToMainDraft": "Not sent. Added to the main conversation’s draft.",
-      "bringBackDraft": "Added to the main conversation’s draft",
-      "quoteDraft": "Added to the conversation’s draft",
       "bringBackDone": "Added to the main conversation's message box",
+      "bringBackDraft": "Added to the main conversation’s draft",
       "bringBackLabel": "Bring back to the main conversation",
       "bringBackTooltip": "Quote into the main conversation",
+      "collapseUserMessage": "Collapse message",
       "continueInNewChat": "Continue in a new conversation",
       "copyDone": "Copied!",
       "copyLabel": "Copy message",
@@ -11691,6 +11730,7 @@
       "editTooltip": "Edit & resend",
       "editingCancel": "Cancel",
       "editingSubmit": "Send (⌘/Ctrl+Enter)",
+      "editingSubmitTouch": "Send",
       "errorCategory": {
         "brokenPipe": "Broken pipe",
         "connectionRefused": "Connection refused",
@@ -11741,6 +11781,7 @@
         "timeout": "The request took too long — retry, or raise the timeout.",
         "unauthorized": "Authentication failed — check your API key or token in Settings."
       },
+      "expandUserMessage": "Show full message",
       "imPicker": {
         "description": "Choose the platform conversation this message goes to.",
         "empty": "No matching conversations.",
@@ -11749,6 +11790,7 @@
         "title": "Send to IM conversation"
       },
       "moreLabel": "More message actions",
+      "quoteDraft": "Added to the conversation’s draft",
       "quoteLabel": "Quote in composer",
       "readAloud": "Read aloud",
       "reasoning": {
@@ -11759,13 +11801,21 @@
       },
       "regenerateLabel": "Regenerate",
       "regenerateTooltip": "Regenerate",
-      "regenerateWithOriginalModel": "Retry with original model ({model})",
       "regenerateWithModel": "Retry with model…",
+      "regenerateWithOriginalModel": "Retry with original model ({model})",
+      "replyLabel": "Reply",
+      "replyTooltip": "Reply to this message",
       "rerunTemplateLabel": "Re-run this message",
       "rerunTemplateTooltip": "Re-run with different values",
       "resendLabel": "Resend",
       "resendTooltip": "Resend this message",
       "restorePointLabel": "Restore to here…",
+      "saveAsIssueDone": "Filed {identifier} in the tracker.",
+      "saveAsIssueEmpty": "There is nothing readable in this reply to file.",
+      "saveAsIssueFailed": "Could not file it: {reason}",
+      "saveAsIssueLabel": "Save as issue",
+      "saveAsIssueOpen": "Open issue",
+      "saveAsIssueTooltip": "File this reply as a tracker issue",
       "saveAsMemoryDone": "Saved “{title}” as a pending memory draft.",
       "saveAsMemoryEmpty": "There is nothing readable in this reply to save.",
       "saveAsMemoryFailed": "Could not save it: {reason}",
@@ -11776,14 +11826,21 @@
       "sendToImDone": "Sent to the IM conversation.",
       "sendToImFailed": "Couldn't send to the IM conversation.",
       "sendToImOpen": "Open in Inbox",
+      "sendToMainDone": "Sent",
+      "sendToMainDraft": "Not sent. Added to the main conversation’s draft.",
+      "sendToMainLabel": "Send to main thread",
       "shareCardLabel": "Share as card",
       "shareCardTooltip": "Share as card",
+      "shareCopiedFallback": "Sharing isn't available here, so the message was copied to the clipboard.",
       "shareDone": "Shared!",
+      "shareFailed": "Couldn't share this message.",
       "shareLabel": "Share message",
       "shareTooltip": "Share",
+      "sharedWithheld": "Part of this reply was withheld from shared members because it may contain personal or secret data.",
       "showParsed": "Show parsed",
       "showRaw": "Show raw",
       "stopReading": "Stop reading",
+      "tallImagePart": "{name}, part {index} of {count}",
       "toolCallFailed": "Tool call failed",
       "truncateFromLabel": "Delete from here",
       "truncateFromTooltip": "Delete this message and everything after it",
@@ -11800,14 +11857,6 @@
       "usageInput": "Input: {n}",
       "usageOutput": "Output: {n}",
       "usageReasoning": "Reasoning: {n}",
-      "saveAsIssueLabel": "Save as issue",
-      "saveAsIssueTooltip": "File this reply as a tracker issue",
-      "saveAsIssueDone": "Filed {identifier} in the tracker.",
-      "saveAsIssueOpen": "Open issue",
-      "saveAsIssueEmpty": "There is nothing readable in this reply to file.",
-      "saveAsIssueFailed": "Could not file it: {reason}",
-      "replyLabel": "Reply",
-      "replyTooltip": "Reply to this message",
       "videoCard": {
         "gif": "GIF",
         "notStored": "The original file isn't saved.",
@@ -11818,11 +11867,7 @@
         "summaryNative": "Sent as the original video",
         "summaryStoryboard": "Storyboard of {count} frames {strategy}",
         "video": "Video"
-      },
-      "shareCopiedFallback": "Sharing isn't available here, so the message was copied to the clipboard.",
-      "shareFailed": "Couldn't share this message.",
-      "editingSubmitTouch": "Send",
-      "sharedWithheld": "Part of this reply was withheld from shared members because it may contain personal or secret data."
+      }
     },
     "messageDisplay": {
       "assistant": "Assistant",
@@ -11911,6 +11956,41 @@
       },
       "shiftTabHint": "Shift+Tab to cycle."
     },
+    "petDelivery": {
+      "failed": "That didn't work. Try again.",
+      "from": {
+        "agent": "From the conversation {name}",
+        "plugin": "From the plugin {name}",
+        "workflow": "From the workflow {name}"
+      },
+      "link": "Open the link",
+      "menu": "More for this message",
+      "open": "Go to {name}",
+      "stop": "Stop messages from {name}",
+      "stopped": "{name} can't leave messages any more. Settings → Pet → Deliveries lets it back.",
+      "truncated": "The rest was cut off."
+    },
+    "petPush": {
+      "kind": {
+        "brief": "Interest brief · automatic",
+        "briefTopic": "Watching: {topic} · automatic",
+        "greeting-evening": "Evening greeting · automatic",
+        "greeting-morning": "Morning greeting · automatic",
+        "offer": "A topic to watch · automatic",
+        "offerTopic": "Watch “{topic}”? · automatic",
+        "reminder": "Schedule reminder · automatic"
+      },
+      "offer": {
+        "decline": "No thanks",
+        "declined": "Not watching",
+        "failed": "That didn't work. Try again.",
+        "full": "The watch list is full",
+        "manage": "Edit the list",
+        "watch": "Watch it",
+        "watching": "On the watch list"
+      },
+      "openSettings": "Open the settings for the pet's own messages"
+    },
     "planMode": {
       "banner": "Plan mode — read-only research; the agent will propose a plan before making changes.",
       "hint": "Shift+Tab"
@@ -11918,10 +11998,10 @@
     "promptPreamble": {
       "combinedTitle": "{title} ({count} messages)",
       "derived": {
-        "summary": "Summary of {title}",
         "explanation": "Explanation of {title}",
-        "translation": "Translation of {title}",
-        "generated": "Generated from {title}"
+        "generated": "Generated from {title}",
+        "summary": "Summary of {title}",
+        "translation": "Translation of {title}"
       },
       "generic": "Attached context",
       "hideText": "Hide the text the model received",
@@ -11950,6 +12030,13 @@
       "palette": "Reactions",
       "pick": "React with {emoji}",
       "toggle": "{emoji} {count}"
+    },
+    "refusedHostMessages": {
+      "attachments": "Attachments",
+      "failure": "Not sent: {reason}",
+      "keptLocally": "Kept on this device. Copy the text to try again.",
+      "notSent": "Message not sent",
+      "unknownReason": "The Host refused this message."
     },
     "renderers": {
       "a2ui": {
@@ -12026,13 +12113,13 @@
         "defaultSummary": "Details"
       },
       "diff": {
+        "binary": "Binary file — no text diff",
         "copy": "Copy",
         "defaultName": "diff",
-        "splitView": "Split view",
-        "unifiedView": "Unified view",
         "fileCount": "{count, plural, one {# file} other {# files}}",
-        "binary": "Binary file — no text diff",
-        "noTextChanges": "No text changes (rename or mode only)"
+        "noTextChanges": "No text changes (rename or mode only)",
+        "splitView": "Split view",
+        "unifiedView": "Unified view"
       },
       "errorBoundary": {
         "retry": "Retry",
@@ -12187,17 +12274,18 @@
         "none": "No file changes were recorded after this message.",
         "notReverted": "Undid {undone} {undone, plural, =1 {turn} other {turns}}, then stopped: a change was no longer applied.",
         "restored": "Files restored: undid {turns, plural, =1 {1 turn} other {# turns}}.",
-        "undoAction": "Undo file changes",
-        "undoable": "{files, plural, =1 {1 file} other {# files}} changed in {turns, plural, =1 {1 reply} other {# replies}} after this message.",
+        "scopeAccount": "Account: {account}",
+        "scopeFiles": "Files in {root}",
         "scopeHeading": "Affected roots and files, in undo order",
         "scopeHost": "Host: {host}",
         "scopeLocal": "This device",
-        "scopeAccount": "Account: {account}",
-        "scopeFiles": "Files in {root}"
+        "undoAction": "Undo file changes",
+        "undoable": "{files, plural, =1 {1 file} other {# files}} changed in {turns, plural, =1 {1 reply} other {# replies}} after this message."
       },
       "title": "Restore to before this message"
     },
     "runPanel": {
+      "activityPluginOverflow": "More run indicators",
       "ariaDiscardQueue": "Discard queued messages",
       "ariaEditQueued": "Edit this queued message",
       "ariaLocateSteer": "Go to the first undelivered message",
@@ -12223,7 +12311,6 @@
       "sectionQueue": "Queued",
       "sectionSubagents": "Sub-agents",
       "sectionSummary": "Summary",
-      "activityPluginOverflow": "More run indicators",
       "sectionTools": "Tools",
       "steerNowConfirmAccept": "Interrupt and send",
       "steerNowConfirmBody": "This stops the current turn, cancelling any tool call still running, and starts your queued messages right away, each as its own turn. Work already finished is kept.",
@@ -12245,6 +12332,84 @@
       "steerNowHint": "Stops the current turn, cancelling any running tool, and starts your queued messages now, one turn each",
       "waitingApproval": "Waiting for approval",
       "working": "Working"
+    },
+    "scheduleTools": {
+      "consequences": {
+        "cancelRun": "Stops this run. The task keeps its schedule and will run again.",
+        "create": "It will run on its own at these times until you pause or delete it.",
+        "delete": "Deletes the task and its run history. This cannot be undone.",
+        "runNow": "This run counts toward the total, even if it fails. If it uses the last allowed run, the active task expires.",
+        "setStatus": "The task stays in your list; its schedule follows the new status.",
+        "stopProcess": "Kills the process the task started. The task keeps its schedule.",
+        "update": "Only the fields shown change. A new payload replaces the old one entirely."
+      },
+      "deleted": "Deleted {name}",
+      "gone": "Deleted",
+      "listEmpty": "No scheduled tasks match.",
+      "listMore": "{count, plural, =1 {and 1 more} other {and # more}}",
+      "newName": "New name",
+      "newSchedule": "New schedule",
+      "newStatus": "New status",
+      "nextRun": "next {when}",
+      "openInScheduler": "Open in Scheduler",
+      "openSettings": "Scheduler settings",
+      "outcomes": {
+        "alreadyFinished": "Already finished",
+        "cancelRun": "Stop requested",
+        "cancelled": "Stopped",
+        "notApplicable": "This task has no process to stop",
+        "notFound": "No such run",
+        "requested": "Stop requested from the window running it",
+        "runNow": "Started",
+        "stopProcess": "Process stopped",
+        "stopped": "Process stopped",
+        "unavailable": "This host cannot report its processes",
+        "unreachable": "Nothing here holds this run",
+        "unsupported": "Runs on a paired host cannot be stopped from here"
+      },
+      "payloadKeys": {
+        "agentId": "Agent",
+        "command": "Command",
+        "objective": "Objective",
+        "planId": "Plan",
+        "prompt": "Prompt",
+        "skillId": "Skill",
+        "teamId": "Squad",
+        "text": "Message",
+        "workflowId": "Workflow"
+      },
+      "rawArguments": "Raw arguments",
+      "refusalDetail": "Details",
+      "refusals": {
+        "declined": "You declined this change.",
+        "denied": "The request was refused.",
+        "failed": "This did not go through.",
+        "invalidArgs": "The assistant's request was malformed, so nothing changed.",
+        "notAllowedHere": "Not allowed in this conversation.",
+        "piiBlocked": "Blocked: the request contained personal information."
+      },
+      "run": "Run",
+      "runs": "Runs",
+      "schedule": "Schedule",
+      "starts": "Starts",
+      "startsPaused": "Paused, until you turn it on",
+      "taskMissing": "No scheduled task with id {id} on this device.",
+      "untitled": "Untitled task",
+      "verbs": {
+        "cancelRun": "Stop a running task",
+        "create": "Add to your schedule",
+        "delete": "Delete a scheduled task",
+        "runNow": "Run a scheduled task now",
+        "setStatus": "Change a task's status",
+        "stopProcess": "Stop a task's process",
+        "update": "Change a scheduled task"
+      },
+      "viewRun": "View run"
+    },
+    "scheduledOrigin": {
+      "goneHint": "Opened by the scheduled task {name}, which has since been deleted.",
+      "hint": "Opened by the scheduled task {name}. Open it in the scheduler.",
+      "label": "Scheduled · {name}"
     },
     "search": {
       "close": "Close search",
@@ -12364,7 +12529,6 @@
     },
     "sessionCost": {
       "byModelTitle": "By model",
-      "viewFullUsage": "View full usage",
       "cache": "Cache",
       "cacheHit": "Cache hit",
       "cacheReadShort": "Read",
@@ -12374,15 +12538,16 @@
       "duration": "Gen time",
       "input": "Input",
       "noModelData": "No persisted usage rows yet — totals above come from in-memory turns.",
-      "partialModelData": "The model breakdown covers recorded turns only. Totals include earlier turns.",
       "output": "Output",
+      "partialModelData": "The model breakdown covers recorded turns only. Totals include earlier turns.",
       "reasoning": "Reasoning",
       "speed": "Speed",
       "title": "Conversation cost",
       "tokPerSec": "{value} tok/s",
       "tokensTitle": "Input: {input} · Output: {output}",
       "trigger": "Conversation cost",
-      "turns": "Turns"
+      "turns": "Turns",
+      "viewFullUsage": "View full usage"
     },
     "sessionNotice": {
       "contextPruned": "Model trimmed context from about {before, number} to {after, number} tokens (−{percent}%).",
@@ -12411,14 +12576,14 @@
     "sessionWrite": {
       "actionFailed": {
         "archive": "Couldn't archive the conversation.",
-        "delete": "Couldn't delete the conversation.",
         "branch": "Couldn't branch the conversation.",
+        "delete": "Couldn't delete the conversation.",
         "folderCreate": "Couldn't create the folder.",
         "folderDelete": "Couldn't delete the folder.",
         "folderRename": "Couldn't rename the folder.",
+        "markHandled": "Couldn't mark the error as handled.",
         "markRead": "Couldn't mark the conversation as read.",
         "markUnread": "Couldn't mark the conversation as unread.",
-        "markHandled": "Couldn't mark the error as handled.",
         "move": "Couldn't move the conversation.",
         "moveWorkspace": "Couldn't move the conversation to that workspace.",
         "pin": "Couldn't pin the conversation.",
@@ -12439,6 +12604,8 @@
     "sourcesPart": {
       "agentKnowledgeHeader": "Agent Knowledge Base excerpts ({count})",
       "archiveMemory": "Archive memory",
+      "archiveShort": "Archive",
+      "citationExpired": "The cited document version is no longer available.",
       "citationsLabel": "{count, plural, =1 {1 web source} other {# web sources}}",
       "degradedNotice": "Twin retrieval unavailable — this reply skipped the twin's documents.",
       "editMemory": "Correct memory",
@@ -12447,17 +12614,26 @@
       "editMemorySave": "Save",
       "feedbackFailed": "Couldn't record that",
       "feedbackHelpful": "This was helpful",
+      "feedbackHelpfulShort": "Helpful",
       "feedbackOutdated": "This is out of date",
+      "feedbackOutdatedShort": "Outdated",
       "feedbackRecorded": "Thanks — noted for ranking",
       "feedbackWrong": "This didn't apply here",
+      "feedbackWrongShort": "Not relevant",
       "inspectMemory": "Open in memory console",
+      "jumpMissing": "That message is no longer available.",
       "memoryArchiveFailed": "Couldn't archive memory",
       "memoryArchived": "Archived",
+      "memoryChanged": "This memory changed while you were editing. It now says:",
+      "memoryChangedSaveAgain": "Save again to replace it with your version.",
       "memoryDeleted": "Memory deleted",
+      "memoryGone": "This memory is no longer active",
+      "memoryLoadFailed": "Couldn't open the full memory",
       "memoryRestoreFailed": "Couldn't restore memory",
       "memoryRestored": "Memory restored",
       "memorySaveFailed": "Couldn't update memory",
       "memorySaved": "Memory updated",
+      "openSourcesPanel": "Open panel",
       "originLabel": {
         "agentKnowledgeBase": "Agent KB",
         "anthropic": "Web",
@@ -12470,33 +12646,22 @@
         "twinRag": "Twin",
         "twinStyle": "Style"
       },
-      "recalledMemoriesHeader": "Recalled memories ({count})",
-      "projectKnowledgeHeader": "Project knowledge excerpts ({count})",
-      "retrievedChunksHeader": "Retrieved chunks ({count})",
-      "styleSamplesHeader": "Style samples ({count})",
-      "undoArchiveMemory": "Undo archive",
-      "usedSources": "{count, plural, =0 {No sources} =1 {Used 1 source} other {Used # sources}}",
-      "viewSource": "View source",
       "projectClaimsHeader": "Project context ({count})",
       "projectHistoryHeader": "From this project's history ({count})",
-      "viewInChat": "View in conversation",
-      "jumpMissing": "That message is no longer available.",
-      "citationExpired": "The cited document version is no longer available.",
-      "sourceUnavailable": "This source is unavailable or access has been revoked.",
+      "projectKnowledgeHeader": "Project knowledge excerpts ({count})",
+      "recalledMemoriesHeader": "Recalled memories ({count})",
+      "restoreShort": "Restore",
+      "retrievedChunksHeader": "Retrieved chunks ({count})",
       "sourceLoadFailed": "Could not open the original source. Try again.",
       "sourceLoading": "Opening source…",
-      "toolbarTrigger": "{count, plural, =1 {1 source} other {# sources}}",
+      "sourceUnavailable": "This source is unavailable or access has been revoked.",
+      "styleSamplesHeader": "Style samples ({count})",
       "toolbarPopoverTitle": "{count, plural, =1 {1 Source} other {# Sources}}",
-      "openSourcesPanel": "Open panel",
-      "feedbackHelpfulShort": "Helpful",
-      "feedbackOutdatedShort": "Outdated",
-      "feedbackWrongShort": "Not relevant",
-      "archiveShort": "Archive",
-      "restoreShort": "Restore",
-      "memoryLoadFailed": "Couldn't open the full memory",
-      "memoryGone": "This memory is no longer active",
-      "memoryChanged": "This memory changed while you were editing. It now says:",
-      "memoryChangedSaveAgain": "Save again to replace it with your version."
+      "toolbarTrigger": "{count, plural, =1 {1 source} other {# sources}}",
+      "undoArchiveMemory": "Undo archive",
+      "usedSources": "{count, plural, =0 {No sources} =1 {Used 1 source} other {Used # sources}}",
+      "viewInChat": "View in conversation",
+      "viewSource": "View source"
     },
     "steer": {
       "accepted": "Delivered",
@@ -12507,25 +12672,36 @@
       "discard": "Discard",
       "failed": "Not delivered",
       "failedHint": "The run ended before this could be sent",
+      "fallback": {
+        "attachments": "The running turn takes live text only, so this message with files runs as the next turn.",
+        "fusion": "A Cascade or Panel run takes no steer, so this runs as the next turn.",
+        "notStarted": "The turn had not started yet, so this runs as the next turn.",
+        "runtime": "The running turn took no live input, so this runs as the next turn."
+      },
+      "fallbackLabel": "Not steered · next turn",
+      "heldHint": "Held by the Squad — the next teammate to take a step picks it up",
+      "next": "Next turn",
+      "nextHint": "Sent as its own message, with its own reply, once the turns ahead of it finish",
       "position": "{index}/{total}",
       "positionHint": "Position in the send order — reorder it in the run panel",
       "putBack": "Put back",
       "queued": "Queued",
       "queuedHint": "Will be sent when the current turn finishes",
-      "heldHint": "Held by the Squad — the next teammate to take a step picks it up",
       "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}",
       "sendInOrder": "Send in order",
       "sendInOrderChanged": "The message box changed after the follow-ups came back, so they were not sent.",
-      "sendInOrderStopping": "The stopped turn has not ended yet. Your follow-ups are still in the message box.",
-      "next": "Next turn",
-      "nextHint": "Sent as its own message, with its own reply, once the turns ahead of it finish",
-      "fallbackLabel": "Not steered · next turn",
-      "fallback": {
-        "runtime": "The running turn took no live input, so this runs as the next turn.",
-        "attachments": "The running turn takes live text only, so this message with files runs as the next turn.",
-        "notStarted": "The turn had not started yet, so this runs as the next turn.",
-        "fusion": "A Cascade or Panel run takes no steer, so this runs as the next turn."
-      }
+      "sendInOrderStopping": "The stopped turn has not ended yet. Your follow-ups are still in the message box."
+    },
+    "storeless": {
+      "kinds": {
+        "projectThread": "Project thread",
+        "spawnTask": "Started task",
+        "squadRun": "Squad run",
+        "subagent": "Subagent run",
+        "suggestedThreads": "Suggested threads",
+        "videoJob": "Video generation"
+      },
+      "openInMain": "Open in main window"
     },
     "subagentPart": {
       "abort": "Stop sub-agent",
@@ -12577,11 +12753,13 @@
     "toolApproval": {
       "actionsTitle": "Approval actions",
       "allowAlways": "Allow always",
+      "allowForRequest": "Allow for this request",
       "allowOnce": "Allow once",
-      "standingAllowOnly": "This agent only offers an approval it remembers. The agent decides how long it lasts.",
       "askedBySubagent": "Asked by {subagent} (run {runId})",
       "cancelRun": "Cancel run",
+      "collapseDock": "Collapse",
       "deny": "Deny",
+      "denyFencesNotice": "Deny also stops it sending to these recipients until you give a new instruction.",
       "denyReasonCancel": "Cancel",
       "denyReasonLabel": "Tell the agent why, or what to do instead",
       "denyReasonPlaceholder": "e.g. Don't delete it. Back it up first.",
@@ -12589,118 +12767,116 @@
       "denyWithReason": "Deny with a reason…",
       "destructiveHint": "Destructive action",
       "dismiss": "Dismiss",
+      "dockRegionLabel": "Pending session decision",
+      "expandDock": "Expand",
+      "fromNotification": "From the notification you tapped",
       "inputLabel": "Input",
-      "noInputDetails": "The agent sent no arguments for this call — only its name.",
       "interruptedNotice": "This request was interrupted — the tool was already denied. Resend the message to retry.",
+      "linkedSettled": "The request in this notification was already handled or timed out.",
+      "linkedUnconfirmed": "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it.",
+      "noInputDetails": "The agent sent no arguments for this call — only its name.",
       "observeRedacted": "This device is watching only — the arguments are withheld and it cannot answer.",
-      "supersededNotice": "Superseded by a new instruction — the tool was already denied.",
-      "titleFallback": "Allow {tool}?",
-      "toolLabel": "Tool",
-      "allowForRequest": "Allow for this request",
-      "denyFencesNotice": "Deny also stops it sending to these recipients until you give a new instruction.",
+      "parametersLabel": "Parameters",
+      "queuedCount": "{current} / {total}",
       "recipientConversation": "Chat {id} via {channel}",
       "recipientMail": "Email {address}",
       "recipientPerson": "Person {id} via {channel}",
+      "recipientPublic": "A public link ({tool})",
       "recipientRepository": "Repository {id}",
       "recipientRepositoryThread": "Repository {id} #{thread}",
       "recipientSite": "Site {origin}",
-      "recipientWorkspace": "Team files in workspace {id}",
-      "recipientPublic": "A public link ({tool})",
       "recipientUnknown": "A recipient it could not name",
+      "recipientWorkspace": "Team files in workspace {id}",
       "recipientsLabel": "Sends to",
-      "parametersLabel": "Parameters",
       "showJson": "JSON",
       "showParameters": "Table",
-      "collapseDock": "Collapse",
-      "expandDock": "Expand",
-      "waitingForApproval": "Waiting for approval",
-      "fromNotification": "From the notification you tapped",
-      "linkedSettled": "The request in this notification was already handled or timed out.",
-      "linkedUnconfirmed": "The request in this notification isn't here. It may have been handled or timed out, or this device may not have received it.",
-      "dockRegionLabel": "Pending session decision",
-      "queuedCount": "{current} / {total}",
       "sourceMcp": "{server} · MCP",
-      "sourcePluginTools": "Plugin Tools · MCP"
+      "sourcePluginTools": "Plugin Tools · MCP",
+      "standingAllowOnly": "This agent only offers an approval it remembers. The agent decides how long it lasts.",
+      "supersededNotice": "Superseded by a new instruction — the tool was already denied.",
+      "titleFallback": "Allow {tool}?",
+      "toolLabel": "Tool",
+      "waitingForApproval": "Waiting for approval"
     },
     "toolCards": {
-      "webSearch": {
-        "via": "via {provider}",
-        "failed": "Search failed.",
-        "noResults": "No results.",
-        "answerCleared": "Provider summary withheld because some grounding sources were filtered by policy.",
-        "degradedControls": "Unsupported filters ignored by provider: {controls}",
-        "credibilityHeuristicNote": "Domain-based heuristic estimate, not fact verification.",
-        "credibility": {
-          "high": "High",
-          "medium": "Medium",
-          "low": "Low",
-          "unknown": "Unknown"
-        }
-      },
-      "webFetch": {
-        "empty": "No content returned.",
-        "failed": "Fetch failed.",
-        "content": "Content",
-        "redirectedTo": "→ redirected to {url}",
-        "truncatedChars": "Showing the first {shown, number} of {total, number} characters.",
-        "chars": "{count, plural, =1 {# character} other {# characters}}"
-      },
-      "screenshot": {
-        "title": "Screenshot",
-        "alt": "Captured screen"
-      },
       "clipboardHistory": {
-        "title": "Clipboard history",
+        "copy": "Copy entry",
         "count": "{count, plural, =1 {1 entry} other {# entries}}",
         "empty": "No clipboard entries yet.",
-        "copy": "Copy entry",
         "showAll": "Show all {count}",
-        "showLess": "Show less"
+        "showLess": "Show less",
+        "title": "Clipboard history"
+      },
+      "screenshot": {
+        "alt": "Captured screen",
+        "title": "Screenshot"
+      },
+      "webFetch": {
+        "chars": "{count, plural, =1 {# character} other {# characters}}",
+        "content": "Content",
+        "empty": "No content returned.",
+        "failed": "Fetch failed.",
+        "redirectedTo": "→ redirected to {url}",
+        "truncatedChars": "Showing the first {shown, number} of {total, number} characters."
+      },
+      "webSearch": {
+        "answerCleared": "Provider summary withheld because some grounding sources were filtered by policy.",
+        "credibility": {
+          "high": "High",
+          "low": "Low",
+          "medium": "Medium",
+          "unknown": "Unknown"
+        },
+        "credibilityHeuristicNote": "Domain-based heuristic estimate, not fact verification.",
+        "degradedControls": "Unsupported filters ignored by provider: {controls}",
+        "failed": "Search failed.",
+        "noResults": "No results.",
+        "via": "via {provider}"
       }
     },
     "toolRow": {
-      "verb": {
-        "read": "Read",
-        "write": "Write",
-        "edit": "Edit",
-        "grep": "Grep",
-        "glob": "Glob",
-        "ls": "LS",
-        "notebook": "NotebookEdit",
-        "fetch": "Fetch",
-        "search": "Search",
-        "plan": "Plan",
-        "task": "Task",
-        "query": "Query",
-        "computer": "Computer",
-        "workflow": "Workflow",
-        "think": "Think",
-        "video": "Video",
-        "patch": "Patch"
-      },
-      "copyTarget": "Copy target",
+      "bashRowAria": "Bash command {command} — {status}",
       "copyCommand": "Copy command",
       "copyInput": "Copy input",
       "copyOutput": "Copy output",
+      "copyTarget": "Copy target",
       "errorLabel": "Error",
-      "input": "Input",
-      "output": "Output",
-      "proposedChange": "Proposed change",
-      "rowAria": "{verb} {target} — {status}",
-      "bashRowAria": "Bash command {command} — {status}",
-      "stdout": "stdout",
-      "stderr": "stderr",
       "exitCode": "exit {code}",
-      "outputLines": "{count} lines",
-      "moreLines": "+{count} lines",
+      "input": "Input",
       "meta": {
         "httpStatus": "HTTP {status}",
         "ops": "{count, plural, =1 {1 op} other {# ops}}",
         "unchanged": "unchanged"
       },
+      "moreLines": "+{count} lines",
+      "output": "Output",
+      "outputLines": "{count} lines",
       "preview": {
-        "truncated": "Showing the first {shown, number} of {total, number}.",
-        "showAll": "Show all"
+        "showAll": "Show all",
+        "truncated": "Showing the first {shown, number} of {total, number}."
+      },
+      "proposedChange": "Proposed change",
+      "rowAria": "{verb} {target} — {status}",
+      "stderr": "stderr",
+      "stdout": "stdout",
+      "verb": {
+        "computer": "Computer",
+        "edit": "Edit",
+        "fetch": "Fetch",
+        "glob": "Glob",
+        "grep": "Grep",
+        "ls": "LS",
+        "notebook": "NotebookEdit",
+        "patch": "Patch",
+        "plan": "Plan",
+        "query": "Query",
+        "read": "Read",
+        "search": "Search",
+        "task": "Task",
+        "think": "Think",
+        "video": "Video",
+        "workflow": "Workflow",
+        "write": "Write"
       }
     },
     "transcript": {
@@ -12724,18 +12900,18 @@
       "copyEmpty": "There's nothing in those messages to copy.",
       "copyFailed": "Couldn't copy to the clipboard.",
       "count": "{count, plural, =0 {No messages selected} =1 {1 selected} other {# selected}}",
-      "overBudget": "~{tokens, number} tokens, too long",
-      "overBudgetHint": "One turn sends up to about {limit, number} tokens without asking. Untick some messages, or summarize them instead.",
       "exit": "Done selecting",
       "exitHint": "Done selecting (Esc)",
       "memoryEmpty": "There's nothing in those messages to save.",
       "memoryFailed": "Couldn't save as memory: {reason}",
       "memorySaved": "Saved a memory draft: “{title}”",
+      "overBudget": "~{tokens, number} tokens, too long",
+      "overBudgetHint": "One turn sends up to about {limit, number} tokens without asking. Untick some messages, or summarize them instead.",
       "referenceEmpty": "None of those messages has anything to reference.",
       "referenceFailed": "Couldn't reference those messages.",
+      "referenced": "{count, plural, =1 {Added 1 message to the composer.} other {Added # messages to the composer as one reference.}}",
       "referencedPartial": "{count, plural, =1 {Added 1 message to the composer} other {Added # messages to the composer as one reference}}; {skipped, plural, =1 {1 couldn't be read and was left out.} other {# couldn't be read and were left out.}}",
       "referencedPartialKept": "The ones left out are still ticked — they have nothing that can be referenced.",
-      "referenced": "{count, plural, =1 {Added 1 message to the composer.} other {Added # messages to the composer as one reference.}}",
       "selectAll": "Select all",
       "selectMessage": "Select message",
       "sourceLabel": "{count, plural, =1 {From 1 selected message} other {From # selected messages}}",
@@ -12779,10 +12955,10 @@
       "interrupted": "Not sent — the app closed while this message was waiting",
       "interruptedHint": "This turn was queued when the app was closed or reloaded, so it never ran.",
       "outcomeCheckFailed": "Could not reach Host to verify the original run",
+      "outcomeInterrupted": "The Host was interrupted. Check the original session before retrying because the outcome is unknown.",
       "outcomeNotFoundOnHost": "Original run not found on Host (Host may have restarted)",
       "outcomeStillRunning": "Original run is still executing on Host",
       "outcomeTooLarge": "The Host retained only part of the reply. Check the original agent session for the full record.",
-      "outcomeInterrupted": "The Host was interrupted. Check the original session before retrying because the outcome is unknown.",
       "outcomeUnknown": "Host outcome unconfirmed — check status before retrying",
       "outcomeUnknownHint": "Connection was interrupted after sending. The Host may have already executed or completed this turn, so automatic retry is blocked to avoid duplicate actions.",
       "queued": "Queued — {reason}",
@@ -12796,6 +12972,47 @@
         "slotNamed": "waiting for {holder} “{label}” to finish in this working copy"
       }
     },
+    "turnChanges": {
+      "cancel": "Cancel",
+      "changed": "Changed {count, plural, one {# file} other {# files}}",
+      "edited": "Edited {count, plural, one {# file} other {# files}}",
+      "historyUnavailable": "This turn's historical changes are unavailable.",
+      "partialLineCounts": "Line totals exclude files without captured counts.",
+      "reverted": "Reverted {count, plural, one {# file} other {# files}}",
+      "showAll": "Show {count, plural, one {# more file} other {# more files}}",
+      "statsUnavailable": "No line counts",
+      "trackingUnavailable": "Per-turn file changes are unavailable in this execution environment.",
+      "truncated": "Only the first files this turn changed were recorded.",
+      "unattributedContribution": "Unknown contributor",
+      "undo": "Undo",
+      "undoAppliedFiles": "Files whose applied changes will be reverted",
+      "undoAppliedHunks": "{count, plural, one {# applied change section} other {# applied change sections}}",
+      "undoConfirm": "Undo changes",
+      "undoConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below from this turn. Later edits to the same lines are kept; if they collide, nothing is overwritten and the conflict is reported.",
+      "undoConfirmTitle": "Undo this turn's changes?",
+      "undoConflict": "Could not undo cleanly: {count, plural, one {# file has} other {# files have}} later edits in the way",
+      "undoFailed": "Could not undo this turn: {error}",
+      "undoNotApplied": "There is nothing to undo: this turn's changes are not in the working tree.",
+      "undoRoot": "Undo changes in {root}",
+      "undoRootAction": "Undo this root",
+      "undoRootConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below in {root}. Other roots are kept. Later edits are kept unless they conflict, in which case nothing is overwritten.",
+      "undoRootConfirmTitle": "Undo changes in this root?",
+      "undoSuccess": "Reverted this turn's changes to {count, plural, one {# file} other {# files}}",
+      "undoUnattributedContributions": "This includes {count, plural, one {# file with an unknown contributor} other {# files with unknown contributors}} shown in the file list.",
+      "undoUserContributions": "This includes {count, plural, one {# user contribution} other {# user contributions}} shown in the file list.",
+      "userContribution": "User contribution",
+      "view": "View changes"
+    },
+    "turnFold": {
+      "collapse": "Hide the work behind this answer: {label}",
+      "expand": "Show the work behind this answer: {label}",
+      "failed": "{count, plural, one {# failed} other {# failed}}",
+      "sources": "{count, plural, one {# source} other {# sources}}",
+      "toolUse": "{name} ×{count}",
+      "worked": "Worked through {count, plural, one {# step} other {# steps}}",
+      "workedFor": "Worked for {duration}",
+      "working": "Working through {count, plural, one {# step} other {# steps}}"
+    },
     "twinBadge": {
       "fewShotOff": "Style few-shot off",
       "fewShotOn": "Style few-shot on ({k} samples)",
@@ -12807,174 +13024,6 @@
     },
     "unreadDivider": {
       "label": "New messages"
-    },
-    "welcomeDemo": {
-      "analyze": "Analyze",
-      "codeReview": "Code review",
-      "dialogDescription": "A live A2UI surface — pick suggestions, tweak settings, and see the schema render in place.",
-      "dialogTitle": "Interactive A2UI Demo",
-      "explainConcept": "Explain a concept",
-      "generateIdeas": "Generate ideas",
-      "length": "Length",
-      "openDemo": "Try Interactive Demo",
-      "quickActions": "Quick actions",
-      "refresh": "Refresh demo",
-      "responseSettings": "Response settings",
-      "selectLengthPlaceholder": "Pick a length",
-      "selectTonePlaceholder": "Pick a tone",
-      "summarize": "Summarize",
-      "tone": "Tone",
-      "translate": "Translate"
-    },
-    "workSubmission": {
-      "queued": {
-        "title": "Waiting to start",
-        "body": "Your message is saved and will run as soon as an engine is free."
-      },
-      "blocked": {
-        "title": "Waiting to reconnect",
-        "body": "Your message is saved. It will run automatically once this device reaches the execution host again."
-      },
-      "recoveryRequired": {
-        "title": "Needs your attention",
-        "compactToolPause": "Turn paused after tools — auto-retry held",
-        "compactToolPauseMobile": "Paused after tools",
-        "compactResumeHint": "Press ▷ to continue",
-        "branch": "Branch from last finished turn",
-        "branchHint": "Start a new conversation that holds everything up to the last finished turn. This one stays as it is, and files the interrupted turn changed are not restored.",
-        "branchNoFinishedTurn": "No turn finished before this one, so there is nothing to branch from.",
-        "inspect": "Review",
-        "inspectDetails": "Details",
-        "inlineConfirm": "Tools may have already run — continuing could repeat effects. Continue?",
-        "body": "The app could not safely restore this turn, so it was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
-        "resume": "Continue from where it stopped",
-        "resuming": "Continuing…",
-        "resumeConfirm": {
-          "title": "Continue this turn?",
-          "body": "This turn may already have run tools before it was cut off. Continuing can repeat their effects, such as writing a file or sending a message again. Check the conversation for what already happened before you continue.",
-          "confirm": "Continue",
-          "cancel": "Cancel"
-        },
-        "reasons": {
-          "toolActivity": "This turn stopped after it had already started using tools, so it was not retried automatically — repeating it could redo work that cannot be undone. Review what happened before sending it again.",
-          "unconfirmedAttempt": "This turn was cut off before it reported back, and nothing shows whether it had already started working, so it was not retried automatically. Check the conversation before sending it again.",
-          "uncertainEffects": "The app could not confirm whether earlier tool operations finished, so it did not retry this turn automatically. Check their results before sending it again to avoid repeating an operation.",
-          "corruptLog": "The saved conversation log is damaged, so this turn could not be restored safely. Review the conversation and execution details before deciding whether to send it again.",
-          "unreadableJournal": "The app could not read the saved execution log and could not verify what this turn had already done. It was not retried automatically. Review its execution details before sending it again.",
-          "missingHistory": "No usable conversation history was found for recovery. This turn was not retried automatically. Check the conversation and its execution details before sending it again.",
-          "conflictingHistory": "Saved versions of this conversation conflict, so the app did not choose one or retry this turn automatically. Review the conversation history before continuing.",
-          "ambiguousHistory": "The app could not choose a complete, consistent conversation history for recovery. This turn was not retried automatically. Review the saved history before continuing.",
-          "missingInput": "The saved message input is missing, so the original turn could not be restored. Check the message, attachments, and execution details before deciding whether to send it again.",
-          "incompleteContext": "The saved execution context is incomplete, so the app could not restore this turn with its original settings. Check the conversation settings and execution details before deciding whether to send it again.",
-          "invalidInput": "The saved message input is invalid, so the original turn could not be restored. Check the message, attachments, and execution details before deciding whether to send it again.",
-          "unreadablePayload": "The app could not open the saved message or execution context, so this turn was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
-          "integrityMismatch": "The saved message or execution context failed its integrity check, so the app did not retry with unverified data. Review the original message, settings, and execution details before continuing.",
-          "previousRuntime": "The app could not confirm that the previous runtime stopped, so it did not start another attempt. Check whether the turn is still running on its execution host before continuing.",
-          "unverifiedHost": "The app could not verify the execution host for this saved conversation, so this turn was not retried automatically. Check the host connection and review the conversation before continuing.",
-          "authoritativeHost": "This turn must be recovered on the host that owns its history. Open the conversation on that host and review its execution details before continuing.",
-          "missingSession": "The saved conversation could not be found on the execution host, so this turn was not retried automatically. Check that the correct host and conversation are available before continuing.",
-          "changedHistory": "The conversation history changed since this turn was saved, so the app did not retry against a different history. Review the current conversation before continuing."
-        }
-      }
-    },
-    "workspaceRestricted": {
-      "body": "This workspace isn't trusted yet. Agents run read-only — Bash, Edit, Write and Computer-Use are disabled.",
-      "rootsLabel": "Untrusted folders",
-      "title": "Restricted Mode",
-      "trust": "Trust workspace"
-    },
-    "workspaceTrust": {
-      "aboutToRunLabel": "About to run",
-      "actions": {
-        "hooks": "Workspace .claude/settings.json hooks and commands",
-        "tools": "Bash, Edit, Write and Computer-Use tools"
-      },
-      "description": "This project ships configuration that can run commands on your machine. Trust it only if you wrote it or recognise the source.",
-      "dontRun": "Don't run",
-      "revokeHint": "You can revoke this trust later from Settings → Workspace Trust. The CLI and every agent on this Host follow the same trust.",
-      "saving": "Saving…",
-      "title": "Trust this workspace?",
-      "trust": "Trust workspace",
-      "saveFailed": "Could not save workspace trust on the Host. Try again.",
-      "workspaceLabel": "Workspace"
-    },
-    "scheduleTools": {
-      "verbs": {
-        "create": "Add to your schedule",
-        "update": "Change a scheduled task",
-        "setStatus": "Change a task's status",
-        "runNow": "Run a scheduled task now",
-        "cancelRun": "Stop a running task",
-        "stopProcess": "Stop a task's process",
-        "delete": "Delete a scheduled task"
-      },
-      "consequences": {
-        "create": "It will run on its own at these times until you pause or delete it.",
-        "update": "Only the fields shown change. A new payload replaces the old one entirely.",
-        "setStatus": "The task stays in your list; its schedule follows the new status.",
-        "runNow": "This run counts toward the total, even if it fails. If it uses the last allowed run, the active task expires.",
-        "cancelRun": "Stops this run. The task keeps its schedule and will run again.",
-        "stopProcess": "Kills the process the task started. The task keeps its schedule.",
-        "delete": "Deletes the task and its run history. This cannot be undone."
-      },
-      "payloadKeys": {
-        "prompt": "Prompt",
-        "objective": "Objective",
-        "text": "Message",
-        "command": "Command",
-        "workflowId": "Workflow",
-        "planId": "Plan",
-        "teamId": "Squad",
-        "agentId": "Agent",
-        "skillId": "Skill"
-      },
-      "untitled": "Untitled task",
-      "runs": "Runs",
-      "newName": "New name",
-      "schedule": "Schedule",
-      "newSchedule": "New schedule",
-      "newStatus": "New status",
-      "run": "Run",
-      "starts": "Starts",
-      "startsPaused": "Paused, until you turn it on",
-      "taskMissing": "No scheduled task with id {id} on this device.",
-      "rawArguments": "Raw arguments",
-      "nextRun": "next {when}",
-      "gone": "Deleted",
-      "openSettings": "Scheduler settings",
-      "listEmpty": "No scheduled tasks match.",
-      "listMore": "{count, plural, =1 {and 1 more} other {and # more}}",
-      "openInScheduler": "Open in Scheduler",
-      "viewRun": "View run",
-      "outcomes": {
-        "runNow": "Started",
-        "cancelRun": "Stop requested",
-        "stopProcess": "Process stopped",
-        "cancelled": "Stopped",
-        "notFound": "No such run",
-        "alreadyFinished": "Already finished",
-        "requested": "Stop requested from the window running it",
-        "unsupported": "Runs on a paired host cannot be stopped from here",
-        "unreachable": "Nothing here holds this run",
-        "stopped": "Process stopped",
-        "notApplicable": "This task has no process to stop",
-        "unavailable": "This host cannot report its processes"
-      },
-      "deleted": "Deleted {name}",
-      "refusals": {
-        "declined": "You declined this change.",
-        "invalidArgs": "The assistant's request was malformed, so nothing changed.",
-        "piiBlocked": "Blocked: the request contained personal information.",
-        "notAllowedHere": "Not allowed in this conversation.",
-        "denied": "The request was refused.",
-        "failed": "This did not go through."
-      },
-      "refusalDetail": "Details"
-    },
-    "scheduledOrigin": {
-      "label": "Scheduled · {name}",
-      "hint": "Opened by the scheduled task {name}. Open it in the scheduler.",
-      "goneHint": "Opened by the scheduled task {name}, which has since been deleted."
     },
     "videoGeneration": {
       "cancel": "Cancel",
@@ -13016,62 +13065,82 @@
       "stopWaitingHint": "{provider} cannot cancel a started job. Stopping here only stops checking; the provider may still finish and bill for it.",
       "tryAgain": "Try again"
     },
-    "linkPreview": {
-      "browserOnly": "Full previews are available in the desktop and mobile apps.",
-      "copied": "Copied",
-      "copy": "Copy link",
-      "label": "Preview of {host}",
-      "loading": "Loading preview",
-      "open": "Open",
-      "unavailable": "No preview available for this page."
+    "welcomeDemo": {
+      "analyze": "Analyze",
+      "codeReview": "Code review",
+      "dialogDescription": "A live A2UI surface — pick suggestions, tweak settings, and see the schema render in place.",
+      "dialogTitle": "Interactive A2UI Demo",
+      "explainConcept": "Explain a concept",
+      "generateIdeas": "Generate ideas",
+      "length": "Length",
+      "openDemo": "Try Interactive Demo",
+      "quickActions": "Quick actions",
+      "refresh": "Refresh demo",
+      "responseSettings": "Response settings",
+      "selectLengthPlaceholder": "Pick a length",
+      "selectTonePlaceholder": "Pick a tone",
+      "summarize": "Summarize",
+      "tone": "Tone",
+      "translate": "Translate"
     },
-    "turnFold": {
-      "workedFor": "Worked for {duration}",
-      "working": "Working through {count, plural, one {# step} other {# steps}}",
-      "worked": "Worked through {count, plural, one {# step} other {# steps}}",
-      "expand": "Show the work behind this answer: {label}",
-      "collapse": "Hide the work behind this answer: {label}",
-      "failed": "{count, plural, one {# failed} other {# failed}}",
-      "toolUse": "{name} ×{count}",
-      "sources": "{count, plural, one {# source} other {# sources}}"
+    "welcomeNotice": {
+      "quota": {
+        "resetUnknown": "The provider did not say when it resets",
+        "resets": "Resets {when}",
+        "switchModel": "Pick another model",
+        "title": "{account} is out of quota"
+      }
     },
-    "turnChanges": {
-      "changed": "Changed {count, plural, one {# file} other {# files}}",
-      "edited": "Edited {count, plural, one {# file} other {# files}}",
-      "reverted": "Reverted {count, plural, one {# file} other {# files}}",
-      "undo": "Undo",
-      "view": "View changes",
-      "historyUnavailable": "This turn's historical changes are unavailable.",
-      "trackingUnavailable": "Per-turn file changes are unavailable in this execution environment.",
-      "statsUnavailable": "No line counts",
-      "partialLineCounts": "Line totals exclude files without captured counts.",
-      "userContribution": "User contribution",
-      "unattributedContribution": "Unknown contributor",
-      "undoRoot": "Undo changes in {root}",
-      "undoRootAction": "Undo this root",
-      "undoAppliedFiles": "Files whose applied changes will be reverted",
-      "undoAppliedHunks": "{count, plural, one {# applied change section} other {# applied change sections}}",
-      "undoRootConfirmTitle": "Undo changes in this root?",
-      "undoRootConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below in {root}. Other roots are kept. Later edits are kept unless they conflict, in which case nothing is overwritten.",
-      "undoUserContributions": "This includes {count, plural, one {# user contribution} other {# user contributions}} shown in the file list.",
-      "undoUnattributedContributions": "This includes {count, plural, one {# file with an unknown contributor} other {# files with unknown contributors}} shown in the file list.",
-      "showAll": "Show {count, plural, one {# more file} other {# more files}}",
-      "truncated": "Only the first files this turn changed were recorded.",
-      "undoConfirmTitle": "Undo this turn's changes?",
-      "undoConfirmDescription": "This reverts the applied changes to the {count, plural, one {# file} other {# files}} listed below from this turn. Later edits to the same lines are kept; if they collide, nothing is overwritten and the conflict is reported.",
-      "undoConfirm": "Undo changes",
-      "cancel": "Cancel",
-      "undoSuccess": "Reverted this turn's changes to {count, plural, one {# file} other {# files}}",
-      "undoConflict": "Could not undo cleanly: {count, plural, one {# file has} other {# files have}} later edits in the way",
-      "undoFailed": "Could not undo this turn: {error}",
-      "undoNotApplied": "There is nothing to undo: this turn's changes are not in the working tree."
-    },
-    "refusedHostMessages": {
-      "attachments": "Attachments",
-      "failure": "Not sent: {reason}",
-      "keptLocally": "Kept on this device. Copy the text to try again.",
-      "notSent": "Message not sent",
-      "unknownReason": "The Host refused this message."
+    "workSubmission": {
+      "blocked": {
+        "body": "Your message is saved. It will run automatically once this device reaches the execution host again.",
+        "title": "Waiting to reconnect"
+      },
+      "queued": {
+        "body": "Your message is saved and will run as soon as an engine is free.",
+        "title": "Waiting to start"
+      },
+      "recoveryRequired": {
+        "body": "The app could not safely restore this turn, so it was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
+        "branch": "Branch from last finished turn",
+        "branchHint": "Start a new conversation that holds everything up to the last finished turn. This one stays as it is, and files the interrupted turn changed are not restored.",
+        "branchNoFinishedTurn": "No turn finished before this one, so there is nothing to branch from.",
+        "compactResumeHint": "Press ▷ to continue",
+        "compactToolPause": "Turn paused after tools — auto-retry held",
+        "compactToolPauseMobile": "Paused after tools",
+        "inlineConfirm": "Tools may have already run — continuing could repeat effects. Continue?",
+        "inspect": "Review",
+        "inspectDetails": "Details",
+        "reasons": {
+          "ambiguousHistory": "The app could not choose a complete, consistent conversation history for recovery. This turn was not retried automatically. Review the saved history before continuing.",
+          "authoritativeHost": "This turn must be recovered on the host that owns its history. Open the conversation on that host and review its execution details before continuing.",
+          "changedHistory": "The conversation history changed since this turn was saved, so the app did not retry against a different history. Review the current conversation before continuing.",
+          "conflictingHistory": "Saved versions of this conversation conflict, so the app did not choose one or retry this turn automatically. Review the conversation history before continuing.",
+          "corruptLog": "The saved conversation log is damaged, so this turn could not be restored safely. Review the conversation and execution details before deciding whether to send it again.",
+          "incompleteContext": "The saved execution context is incomplete, so the app could not restore this turn with its original settings. Check the conversation settings and execution details before deciding whether to send it again.",
+          "integrityMismatch": "The saved message or execution context failed its integrity check, so the app did not retry with unverified data. Review the original message, settings, and execution details before continuing.",
+          "invalidInput": "The saved message input is invalid, so the original turn could not be restored. Check the message, attachments, and execution details before deciding whether to send it again.",
+          "missingHistory": "No usable conversation history was found for recovery. This turn was not retried automatically. Check the conversation and its execution details before sending it again.",
+          "missingInput": "The saved message input is missing, so the original turn could not be restored. Check the message, attachments, and execution details before deciding whether to send it again.",
+          "missingSession": "The saved conversation could not be found on the execution host, so this turn was not retried automatically. Check that the correct host and conversation are available before continuing.",
+          "previousRuntime": "The app could not confirm that the previous runtime stopped, so it did not start another attempt. Check whether the turn is still running on its execution host before continuing.",
+          "toolActivity": "This turn stopped after it had already started using tools, so it was not retried automatically — repeating it could redo work that cannot be undone. Review what happened before sending it again.",
+          "uncertainEffects": "The app could not confirm whether earlier tool operations finished, so it did not retry this turn automatically. Check their results before sending it again to avoid repeating an operation.",
+          "unconfirmedAttempt": "This turn was cut off before it reported back, and nothing shows whether it had already started working, so it was not retried automatically. Check the conversation before sending it again.",
+          "unreadableJournal": "The app could not read the saved execution log and could not verify what this turn had already done. It was not retried automatically. Review its execution details before sending it again.",
+          "unreadablePayload": "The app could not open the saved message or execution context, so this turn was not retried automatically. Review the conversation and execution details before deciding whether to send it again.",
+          "unverifiedHost": "The app could not verify the execution host for this saved conversation, so this turn was not retried automatically. Check the host connection and review the conversation before continuing."
+        },
+        "resume": "Continue from where it stopped",
+        "resumeConfirm": {
+          "body": "This turn may already have run tools before it was cut off. Continuing can repeat their effects, such as writing a file or sending a message again. Check the conversation for what already happened before you continue.",
+          "cancel": "Cancel",
+          "confirm": "Continue",
+          "title": "Continue this turn?"
+        },
+        "resuming": "Continuing…",
+        "title": "Needs your attention"
+      }
     },
     "workspaceLayout": {
       "flat": "The task copy puts the repositories side by side because {reason}. A relative path from one repository to another, such as file:../sdk, may not resolve there.",
@@ -13082,59 +13151,26 @@
         "unportableName": "a folder name along the path cannot be recreated there, or two repository paths differ only in letter case"
       }
     },
-    "welcomeNotice": {
-      "quota": {
-        "title": "{account} is out of quota",
-        "resets": "Resets {when}",
-        "resetUnknown": "The provider did not say when it resets",
-        "switchModel": "Pick another model"
-      }
+    "workspaceRestricted": {
+      "body": "This workspace isn't trusted yet. Agents run read-only — Bash, Edit, Write and Computer-Use are disabled.",
+      "rootsLabel": "Untrusted folders",
+      "title": "Restricted Mode",
+      "trust": "Trust workspace"
     },
-    "storeless": {
-      "openInMain": "Open in main window",
-      "kinds": {
-        "subagent": "Subagent run",
-        "squadRun": "Squad run",
-        "spawnTask": "Started task",
-        "projectThread": "Project thread",
-        "suggestedThreads": "Suggested threads",
-        "videoJob": "Video generation"
-      }
-    },
-    "petPush": {
-      "kind": {
-        "greeting-morning": "Morning greeting · automatic",
-        "greeting-evening": "Evening greeting · automatic",
-        "brief": "Interest brief · automatic",
-        "briefTopic": "Watching: {topic} · automatic",
-        "offer": "A topic to watch · automatic",
-        "offerTopic": "Watch “{topic}”? · automatic",
-        "reminder": "Schedule reminder · automatic"
+    "workspaceTrust": {
+      "aboutToRunLabel": "About to run",
+      "actions": {
+        "hooks": "Workspace .claude/settings.json hooks and commands",
+        "tools": "Bash, Edit, Write and Computer-Use tools"
       },
-      "openSettings": "Open the settings for the pet's own messages",
-      "offer": {
-        "watch": "Watch it",
-        "decline": "No thanks",
-        "watching": "On the watch list",
-        "declined": "Not watching",
-        "full": "The watch list is full",
-        "manage": "Edit the list",
-        "failed": "That didn't work. Try again."
-      }
-    },
-    "petDelivery": {
-      "from": {
-        "plugin": "From the plugin {name}",
-        "workflow": "From the workflow {name}",
-        "agent": "From the conversation {name}"
-      },
-      "open": "Go to {name}",
-      "link": "Open the link",
-      "menu": "More for this message",
-      "stop": "Stop messages from {name}",
-      "stopped": "{name} can't leave messages any more. Settings → Pet → Deliveries lets it back.",
-      "truncated": "The rest was cut off.",
-      "failed": "That didn't work. Try again."
+      "description": "This project ships configuration that can run commands on your machine. Trust it only if you wrote it or recognise the source.",
+      "dontRun": "Don't run",
+      "revokeHint": "You can revoke this trust later from Settings → Workspace Trust. The CLI and every agent on this Host follow the same trust.",
+      "saveFailed": "Could not save workspace trust on the Host. Try again.",
+      "saving": "Saving…",
+      "title": "Trust this workspace?",
+      "trust": "Trust workspace",
+      "workspaceLabel": "Workspace"
     }
   },
   "chatCollaboration": {
@@ -71796,11 +71832,6 @@
         "storage": "{used} of {limit} used by recordings",
         "targetApplication": "Application to record",
         "targetApplicationHint": "Every window of this application is recorded.",
-        "targetEmpty": "No open windows to record.",
-        "targetFailed": "Couldn't list open windows. Refresh to try again.",
-        "targetLoading": "Looking for open windows…",
-        "targetMinimized": "Minimized",
-        "targetRefresh": "Refresh",
         "targetRequired": "Pick a target to record.",
         "targetWindow": "Window to record",
         "targetWindowHint": "Only this window is recorded. Its dialogs count as part of it."

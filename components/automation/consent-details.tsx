@@ -17,59 +17,17 @@ import {
   DecisionKeyValueRow,
   DecisionSurfaceBox,
 } from "@/components/shared/decision-dialog-shell"
-import type { PendingConsent } from "@/hooks/automation/use-automation-consent"
+import type { PendingConsent } from "@/lib/automation/consent-stream"
 import type { ConsentAction, ConsentRequestEvent } from "@/lib/automation/client"
+import { controlKindOf } from "@/lib/automation/control-roles"
 
 type Translate = ReturnType<typeof useTranslations<"automation.consent">>
-
-/** macOS, Windows and Linux name the same control differently. */
-const ROLES = {
-  button: ["button", "pushbutton", "splitbutton", "togglebutton", "disclosuretriangle"],
-  checkbox: ["checkbox"],
-  radio: ["radiobutton"],
-  textField: ["textfield", "textarea", "searchfield", "edit", "entry"],
-  comboBox: ["combobox", "popupbutton"],
-  menu: ["menu", "menubar"],
-  menuItem: ["menuitem", "menubaritem", "menubutton"],
-  link: ["link", "hyperlink"],
-  image: ["image", "icon"],
-  text: ["statictext", "text", "label"],
-  slider: ["slider", "incrementor", "spinner", "spinbutton"],
-  tab: ["tab", "tabitem", "pagetab"],
-  list: ["list", "listbox", "outline", "tree"],
-  listItem: ["listitem", "row", "outlinerow", "treeitem", "dataitem"],
-  table: ["table", "datagrid"],
-  cell: ["cell", "tablecell"],
-  window: ["window", "frame", "dialog", "sheet"],
-  document: ["document", "webarea", "documentweb"],
-  area: [
-    "group",
-    "pane",
-    "panel",
-    "scrollarea",
-    "scrollpane",
-    "splitgroup",
-    "toolbar",
-    "layoutarea",
-  ],
-} as const
-
-type RoleKey = keyof typeof ROLES
-
-const ROLE_KEYS = new Map<string, RoleKey>(
-  (Object.keys(ROLES) as RoleKey[]).flatMap((key) => ROLES[key].map((name) => [name, key] as const))
-)
 
 /** An unknown role is shown as the platform calls it rather than guessed. */
 function roleLabel(t: Translate, role: string | undefined): string {
   if (!role) return t("roles.control")
-  const key = ROLE_KEYS.get(
-    role
-      .toLowerCase()
-      .replace(/^ax/, "")
-      .replace(/[\s_-]/g, "")
-  )
-  return key ? t(`roles.${key}`) : role
+  const kind = controlKindOf(role)
+  return kind ? t(`roles.${kind}`) : role
 }
 
 function verbLabel(t: Translate, action: ConsentAction): string {
@@ -96,7 +54,7 @@ function targetLabel(t: Translate, target: NonNullable<ConsentAction["target"]>)
   const role = roleLabel(t, target.role)
   if (target.name) return t("details.named", { name: target.name, role })
   // The host leaves out a text field's name when it may be its content.
-  return ROLES.textField.some((name) => target.role?.toLowerCase().endsWith(name))
+  return controlKindOf(target.role) === "textField"
     ? t("details.unnamedText", { role })
     : t("details.unnamed", { role })
 }

@@ -33,6 +33,7 @@
 
 import { useTranslations } from "next-intl"
 import { ShieldAlertIcon, XIcon } from "lucide-react"
+import { DismissableLayer } from "radix-ui/internal"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -79,7 +80,9 @@ export function ConsentOverlay() {
   const progressPct = Math.min(100, Math.max(0, (secondsLeft / totalSeconds) * 100))
 
   return (
-    <div
+    // A click here is no click outside an open dialog, which would close it: a
+    // voice call would end on the answer it waits for.
+    <DismissableLayer.Branch
       role="dialog"
       aria-label={t("ariaLabel")}
       className="pointer-events-none fixed right-4 bottom-4 z-[100] w-[calc(100vw-2rem)] max-w-sm sm:right-6 sm:bottom-6"
@@ -176,6 +179,6 @@ export function ConsentOverlay() {
           </div>
         </div>
       </Card>
-    </div>
+    </DismissableLayer.Branch>
   )
 }

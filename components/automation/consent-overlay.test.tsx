@@ -2,6 +2,7 @@
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { ConsentOverlay } from "./consent-overlay"
 import { __resetConsentRouting } from "@/lib/automation/consent-routing"
 import { isTauri } from "@/lib/tauri"
@@ -427,4 +428,33 @@ describe("ConsentOverlay", () => {
       )
     )
   })
+})
+
+it("answers beside an open dialog without closing it", async () => {
+  mockedIsTauri.mockReturnValue(true)
+  const { fire } = setupListener()
+  const onOpenChange = jest.fn()
+  render(
+    <>
+      <ConsentOverlay />
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>A call</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+  fire(request({ id: "a" }))
+  // The dialog hides the page from the accessibility tree, not from the mouse.
+  const allow = screen.getByRole("button", { name: "Allow once", hidden: true })
+  // Radix listens for a press outside from the next task on.
+  await act(async () => void (await new Promise((resolve) => setTimeout(resolve))))
+  fireEvent.pointerDown(allow)
+  fireEvent.click(allow)
+  await waitFor(() => expect(answeredIds()).toEqual(["a"]))
+  expect(onOpenChange).not.toHaveBeenCalled()
+
+  fireEvent.pointerDown(document.body)
+  fireEvent.click(document.body)
+  expect(onOpenChange).toHaveBeenCalledWith(false)
 })
