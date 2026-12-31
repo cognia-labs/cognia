@@ -353,4 +353,96 @@ describe("personal-sources health-probe (F7)", () => {
     expect(res.detail).not.toContain("ya29.a0AfH6SMB_real_google_oauth_token_123456")
     expect(res.detail).not.toContain("t-g1041234567890abcdef1234567890")
   })
+
+  const VERSION = {
+    stdout: "lark-cli version 1.0.98",
+    stderr: "",
+    exitCode: 0,
+    notFound: false,
+    timedOut: false,
+  }
+
+  // B04: "sign in again" does not help when it is the caller who may not use the login.
+  it("tells a login the caller may not use from one that expired", async () => {
+    const found = await probePersonalDataSource("lark", {
+      runLarkCli: async () => VERSION,
+      resolveLarkAuth: async () => ({
+        ok: false,
+        reason: "personal_access_refused",
+        message: "refused",
+        adapterId: "lark-main",
+      }),
+    })
+    expect(found).toMatchObject({ status: "access_refused", detail: "refused" })
+  })
+
+  // B13
+  it("reads nothing of the person's to see whether Lark is set up", async () => {
+    const execLarkCli = jest.fn()
+    const resolveLarkAuth = jest.fn()
+    const look = (selection: object) =>
+      probePersonalDataSource("lark", {
+        passive: true,
+        runLarkCli: async () => VERSION,
+        resolveLarkAdapter: async () => selection as never,
+        resolveLarkAuth,
+        execLarkCli,
+      })
+    expect(await look({ ok: true, adapter: {} })).toMatchObject({
+      status: "unverified",
+      detectedVersion: "1.0.98",
+    })
+    expect(await look({ ok: false, reason: "no_adapter", message: "none" })).toMatchObject({
+      status: "unconfigured",
+    })
+    expect(resolveLarkAuth).not.toHaveBeenCalled()
+    expect(execLarkCli).not.toHaveBeenCalled()
+  })
+
+  // B05
+  it("is not ready when Lark answers with something that cannot be read", async () => {
+    const found = await probePersonalDataSource("lark", {
+      runLarkCli: async () => VERSION,
+      resolveLarkAuth: async () => ({ ok: true, adapterId: "a", identity: "user", env: {} }),
+      execLarkCli: async () => ({
+        status: "ok",
+        adapterId: "a",
+        identity: "user",
+        data: "Update available",
+        stderr: "",
+        durationMs: 1,
+      }),
+    })
+    expect(found).toMatchObject({
+      status: "unreachable",
+      missingTools: ["lark.calendar.agenda_today", "lark.task.list_my_tasks"],
+    })
+  })
+
+  // B08: found is not allowed. A report cannot answer a question either.
+  it.each(["deny", "ask"] as const)("is not ready when a rule says %s", async (decision) => {
+    const server = await upsertPersonalSourceMcpServer({ sourceId: "gmail" })
+    await getDb().mcpServers.update(server.id, {
+      toolPermissionRules: [{ name: "search_emails", decision }],
+    })
+    const found = await probePersonalDataSource("gmail", {
+      discoverMcpServer: async () => ({
+        ok: true,
+        tools: [{ name: "search_emails" }, { name: "read_email" }],
+        toolCount: 2,
+        resources: [],
+        prompts: [],
+        durationMs: 1,
+      }),
+      persistCapabilities: async () => undefined,
+    })
+    expect(found).toMatchObject({
+      status: "read_blocked",
+      detail: expect.stringContaining("search_emails"),
+    })
+    // Finding out does not relax the rule.
+    expect((await getDb().mcpServers.get(server.id))?.toolPermissionRules).toEqual([
+      { name: "search_emails", decision },
+    ])
+  })
 })

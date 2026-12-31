@@ -1,10 +1,11 @@
 /**
  * Tells the person a scheduled briefing has suggestions for them, or that the
- * schedule stopped because nothing is left open. The notice is content-free: what the model wrote stays out of lock screens and paired
- * device feeds (F6, B8). It opens the report's own suggestions.
+ * schedule stopped because nothing is left open. The notice is content-free:
+ * what the model wrote stays out of lock screens and paired device feeds (F6,
+ * B8). It opens the report's own suggestions.
  */
 
-import { getRadarReport } from "@/lib/db/radar-reports"
+import { getRadarReport, markRadarReportTold } from "@/lib/db/radar-reports"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
@@ -24,7 +25,9 @@ type BriefingChannels = readonly ("desktop" | "toast")[]
 async function sendNotice(
   taskId: string,
   compose: (t: RuntimeTranslator) => Promise<Notice | string>,
-  targets?: BriefingChannels
+  targets?: BriefingChannels,
+  /** Called once it got to where the person wants such notices. */
+  onArrived?: () => Promise<void>
 ): Promise<TaskExecutionDeliverySummary> {
   const scope = captureDatabaseScope()
   const at = Date.now()
@@ -66,19 +69,25 @@ async function sendNotice(
     )
     const recorded =
       targets ?? (channels.toast ? (["desktop", "toast"] as const) : (["desktop"] as const))
-    return summary(
-      recorded.map((channel) =>
-        channelRecord(
-          channel,
-          channels[channel === "desktop" ? "os" : "toast"] ?? {
-            status: "skipped",
-            reason: "preferences",
-          },
-          "complete",
-          at
-        )
+    const records = recorded.map((channel) =>
+      channelRecord(
+        channel,
+        channels[channel === "desktop" ? "os" : "toast"] ?? {
+          status: "skipped",
+          reason: "preferences",
+        },
+        "complete",
+        at
       )
     )
+    // Who keeps such notices to the list is told there. Quiet hours only put it off.
+    const listed =
+      channels.center?.status === "delivered" &&
+      records.every((row) => row.status === "skipped" && row.reason === "preferences")
+    if (listed || records.some((row) => row.status === "delivered")) {
+      await onArrived?.().catch(() => undefined)
+    }
+    return summary(records)
   } catch (error) {
     return summary(
       rows.map((row) => ({
@@ -93,8 +102,9 @@ async function sendNotice(
 
 /**
  * Send the notice of a stored report, and say what became of it as the ledger
- * entry of the run that made it. A suggestion that already waits from an
- * earlier report is not announced twice.
+ * entry of the run that made it. A suggestion the person already knows of from
+ * an earlier report is not announced twice. One whose notice never got through
+ * is.
  */
 export function sendBriefingNotice(
   reportId: string,
@@ -109,7 +119,7 @@ export function sendBriefingNotice(
       if (!report || waiting.length === 0) return "nothing-to-decide"
       const asked = await askedBefore(report.generatedAt)
       const count = waiting.filter(
-        (row) => asked.get(suggestionKey(report, row.actionIndex) ?? "") !== "open"
+        (row) => asked.get(suggestionKey(report, row.actionIndex) ?? "") !== "told"
       ).length
       if (count === 0) return "already-told"
       return {
@@ -120,7 +130,8 @@ export function sendBriefingNotice(
         sourceRef: { kind: "radar-report", id: reportId },
       }
     },
-    targets
+    targets,
+    () => markRadarReportTold(reportId)
   )
 }
 

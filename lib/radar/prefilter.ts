@@ -70,10 +70,6 @@ export function bySalience(a: RadarDataItem, b: RadarDataItem): number {
   return computeImportance(b) - computeImportance(a) || b.at - a.at
 }
 
-export function isCommitment(item: RadarDataItem): boolean {
-  return item.source === "obligation" || item.source === "external"
-}
-
 /**
  * The best `budget` knowledge items, near-duplicates left out in favour of the
  * better one. `admit` is the privacy gate: it returns the item as it may be

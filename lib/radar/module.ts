@@ -26,9 +26,15 @@ export default defineHostModule({
     "components/radar/radar-suggestions.tsx",
     "components/radar/source-last-read.tsx",
     "lib/radar/briefing-link.ts",
+    "lib/radar/paired-suggestions.ts",
     "lib/radar/source-reads.ts",
     "lib/radar/suggestions.ts",
   ],
+  // A paired device's view of the open suggestions, and its person's decision.
+  hostWriteCommands: {
+    commands: ["radar_suggestion_list", "radar_suggestion_get", "radar_suggestion_decide"],
+    load: () => import("./host-writes"),
+  },
   // The report's system prompt, for the Prompt Center.
   prompts: () => import("./prompts"),
   messages: "radar",

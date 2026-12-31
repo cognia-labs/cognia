@@ -4,14 +4,17 @@
  * Collects transient summaries from explicitly opted-in personal data sources
  * (Lark Calendar & Tasks, Gmail, Google Calendar, Outlook / Microsoft 365):
  *  - Only runs for sources enabled in `attentionRadar.externalSources`.
- *  - Bounded by the caller's `AbortSignal` and a per-source timeout budget so
- *    an offline or expired source never blocks local Radar generation.
+ *  - Bounded by the caller's `AbortSignal` and one deadline for each source, all
+ *    its calls together, so an offline or expired source never blocks local
+ *    Radar generation. What answers after it is not waited for or used.
  *  - Every extracted summary is scrubbed via `@cognia/redact` (`redactText` +
  *    `hasNoLeakingPii`). Raw email/calendar bodies are never persisted into
  *    `radarReports.sources` (only `{ id, source: "external", at }`, matching B1).
  */
 
 import { sha256Hex } from "@cognia/agent"
+import { boundedFanOut } from "@cognia/primitives/bounded-fan-out"
+import { raceWithAbortSignal } from "@cognia/primitives/with-timeout"
 import { hasNoLeakingPii, normalizeForRedaction, redactText } from "@cognia/redact"
 import { runtimeFingerprint } from "@/lib/mcp/runtime-gateway"
 import {
@@ -20,6 +23,10 @@ import {
   type LarkCliResult,
 } from "@/lib/auth-providers/feishu/cli/exec-lark-cli"
 import { invokeMcpTool, type InvokeMcpToolInput, type InvokeMcpToolResult } from "@/lib/mcp/invoke"
+import {
+  PersonalCredentialRefusedError,
+  type PersonalCredentialContext,
+} from "@/lib/execution/personal-credential"
 import type { McpServer } from "@cognia/agent-config-types"
 import type {
   RadarCoverageReason,
@@ -30,6 +37,7 @@ import type {
 import { getDb } from "@/lib/db/schema"
 import { deviceTimeZone } from "@/lib/profile/timezone"
 import {
+  isEventRow,
   overdueFrom,
   parseCalendarEvents,
   parseMoment,
@@ -39,9 +47,11 @@ import {
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
+  isUsableMcpServer,
   normalizePersonalToolName,
   type PersonalDataSourceId,
 } from "./presets"
+import { readAnswer, readToolAnswer, saysSignIn, toolText, type SourceAnswer } from "./read-answer"
 
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000
 const CALENDAR_LOOKAHEAD_MS = 48 * 60 * 60 * 1_000
@@ -50,6 +60,10 @@ const EVENTS_PER_READ = 50
 const MAILS_PER_READ = 20
 const TASK_LISTS_PER_READ = 20
 const TASKS_PER_READ = 20
+/** On the desktop each call starts and ends a server process of its own. */
+const TASK_LISTS_AT_ONCE = 4
+/** lark-cli counts pages here, and reads them one after the other. */
+const LARK_TASK_PAGES = 5
 /** What reaches the briefing; the rest is counted, not dropped in silence. */
 const MAX_EVENTS = 12
 const MAX_MAILS_PER_SOURCE = 8
@@ -111,53 +125,33 @@ function alternateSeparatorName(name: string): string | null {
 
 function isUnknownToolError(res: InvokeMcpToolResult | undefined): boolean {
   if (!res?.isError) return false
-  const text = (res.content ?? [])
-    .map((part) => {
-      const rec =
-        part && typeof part === "object" && !Array.isArray(part)
-          ? (part as Record<string, unknown>)
-          : undefined
-      return typeof rec?.text === "string" ? rec.text : ""
-    })
-    .join(" ")
-  return /unknown tool|tool.*not found|unrecognized tool|invalid tool|method not found/i.test(text)
+  return /unknown tool|tool.*not found|unrecognized tool|invalid tool|method not found/i.test(
+    toolText(res)
+  )
 }
 
-async function invokeResolvedMcpTool(
-  invoke: (input: InvokeMcpToolInput) => Promise<InvokeMcpToolResult>,
-  server: McpServer,
+/** What became of one call: an answer, or the error it ended with. */
+interface ToolOutcome {
+  res?: InvokeMcpToolResult
+  error?: unknown
+}
+
+type CallTool = (toolName: string, args: Record<string, unknown>) => Promise<ToolOutcome>
+
+async function callResolvedTool(
+  call: CallTool,
   advertisedTools: readonly string[],
   candidates: readonly string[],
   args: Record<string, unknown>,
-  signal: AbortSignal,
-  timeoutMs: number
-): Promise<{ res: InvokeMcpToolResult | undefined; toolName: string }> {
+  signal: AbortSignal
+): Promise<ToolOutcome> {
   const resolved = resolveAdvertisedToolName(advertisedTools, candidates)
-  const first = await invoke({
-    serverId: server.id,
-    toolName: resolved.toolName,
-    args,
-    signal,
-    surface: "workflow",
-    interactive: false,
-    deadlineMs: timeoutMs,
-  }).catch(() => undefined)
-  if (!signal.aborted && !resolved.matchedFromCache && isUnknownToolError(first)) {
+  const first = await call(resolved.toolName, args)
+  if (!signal.aborted && !resolved.matchedFromCache && isUnknownToolError(first.res)) {
     const alt = alternateSeparatorName(resolved.toolName)
-    if (alt && alt !== resolved.toolName) {
-      const retry = await invoke({
-        serverId: server.id,
-        toolName: alt,
-        args,
-        signal,
-        surface: "workflow",
-        interactive: false,
-        deadlineMs: timeoutMs,
-      }).catch(() => undefined)
-      return { res: retry, toolName: alt }
-    }
+    if (alt && alt !== resolved.toolName) return call(alt, args)
   }
-  return { res: first, toolName: resolved.toolName }
+  return first
 }
 
 export interface CollectExternalRadarOptions {
@@ -167,6 +161,8 @@ export interface CollectExternalRadarOptions {
   timeoutMs?: number
   /** The person's zone, for the times a summary names. Defaults to the device's. */
   timeZone?: string
+  /** On whose behalf it reads. A source behind a person's own login gives nothing without it. */
+  credentialContext?: PersonalCredentialContext
   deps?: ExternalRadarSignalDeps
 }
 
@@ -188,11 +184,19 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw err
 }
 
-function createTimedSignal(
+/** The time one source has for everything it is asked. */
+interface SourceBudget {
+  signal: AbortSignal
+  /** For a call that takes a duration: what is left, not the whole of it again. */
+  leftMs: () => number
+}
+
+function createSourceBudget(
   parent: AbortSignal | undefined,
   timeoutMs: number
-): { signal: AbortSignal; dispose: () => void } {
+): SourceBudget & { dispose: () => void } {
   const controller = new AbortController()
+  const deadline = Date.now() + timeoutMs
   const timer = setTimeout(() => {
     const err = new Error("External personal source timed out")
     err.name = "TimeoutError"
@@ -209,6 +213,7 @@ function createTimedSignal(
   }
   return {
     signal: controller.signal,
+    leftMs: () => Math.max(1, deadline - Date.now()),
     dispose: () => {
       clearTimeout(timer)
       parent?.removeEventListener("abort", onParentAbort)
@@ -236,101 +241,24 @@ function toRfc3339Seconds(ms: number): string {
 }
 
 /**
- * Parse plain-text blocks returned by `@gongrzhe/server-gmail-autoauth-mcp`
- * (`ID: ...\nSubject: ...\nFrom: ...\nDate: ...`, A3.2).
+ * Messages from the text `@gongrzhe/server-gmail-autoauth-mcp` answers with:
+ * a block of `ID:`, `Subject:`, `From:` and `Date:` lines for each, and no text
+ * at all for a search without a hit. It writes its errors as ordinary text
+ * too, so text with a block that is no message is `null`.
  */
-function extractGmailTextRecords(text: string): Record<string, unknown>[] {
-  const blocks = text.split(/\n\s*\n+/)
-  const out: Record<string, unknown>[] = []
-  for (const block of blocks) {
+function readGmailText(text: string): Record<string, unknown>[] | null {
+  if (!text) return []
+  const mails = text.split(/\n\s*\n+/).map((block) => {
     const rec: Record<string, unknown> = {}
     for (const line of block.split(/\r?\n/)) {
-      const match = /^\s*(ID|Subject|Date|Received)\s*:\s*(.+?)\s*$/i.exec(line)
+      const match = /^\s*(ID|Subject|Date|Received)\s*:\s*(.*?)\s*$/i.exec(line)
       if (!match) continue
       const key = match[1].toLowerCase()
-      const val = match[2].trim()
-      if (key === "id") rec.id = val
-      else if (key === "subject") rec.subject = val
-      else if (key === "date" || key === "received") rec.date = val
+      rec[key === "received" ? "date" : key] ??= match[2]
     }
-    if (typeof rec.subject === "string" && rec.subject) out.push(rec)
-  }
-  return out
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-
-const NOTHING_FOUND = /^(?:no\b|0 |none\b|there are no\b)/i
-
-/**
- * The rows of one answer, or `null` for an answer this reader cannot make out:
- * a shape it does not know is not an empty calendar.
- */
-function readRows(result: InvokeMcpToolResult | undefined): Record<string, unknown>[] | null {
-  if (!result || result.isError) return null
-  const payload = parseMcpToolPayload(result)
-  if (typeof payload === "string" && !NOTHING_FOUND.test(payload)) return null
-  return extractRecords(payload)
-}
-
-/** Whether the service says there is more than it returned. */
-function hasMore(result: InvokeMcpToolResult | undefined): boolean {
-  if (!result) return false
-  const payload = asRecord(parseMcpToolPayload(result))
-  if (!payload) return false
-  return (
-    Boolean(payload["@odata.nextLink"] ?? payload.nextPageToken) ||
-    (Array.isArray(payload.partialFailures) && payload.partialFailures.length > 0)
-  )
-}
-
-function extractRecords(data: unknown): Record<string, unknown>[] {
-  if (Array.isArray(data)) {
-    return data.map(asRecord).filter((row): row is Record<string, unknown> => Boolean(row))
-  }
-  const obj = asRecord(data)
-  if (!obj) return []
-  for (const key of ["items", "events", "messages", "threads", "tasks", "value", "data", "list"]) {
-    const nested = obj[key]
-    if (Array.isArray(nested)) {
-      return nested.map(asRecord).filter((row): row is Record<string, unknown> => Boolean(row))
-    }
-    const nestedObj = asRecord(nested)
-    if (nestedObj) {
-      for (const innerKey of ["items", "events", "messages", "tasks", "value", "list"]) {
-        if (Array.isArray(nestedObj[innerKey])) {
-          return (nestedObj[innerKey] as unknown[])
-            .map(asRecord)
-            .filter((row): row is Record<string, unknown> => Boolean(row))
-        }
-      }
-    }
-  }
-  return []
-}
-
-function parseMcpToolPayload(result: InvokeMcpToolResult): unknown {
-  if (result.structuredContent !== undefined) return result.structuredContent
-  for (const block of result.content) {
-    const rec = asRecord(block)
-    if (!rec) continue
-    if (typeof rec.text === "string") {
-      const trimmed = rec.text.trim()
-      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-        try {
-          return JSON.parse(trimmed)
-        } catch {
-          return trimmed
-        }
-      }
-      if (trimmed) return trimmed
-    }
-  }
-  return null
+    return rec
+  })
+  return mails.every((mail) => mail.id && mail.subject !== undefined) ? mails : null
 }
 
 function pickString(rec: Record<string, unknown>, keys: readonly string[]): string {
@@ -345,30 +273,73 @@ function pickString(rec: Record<string, unknown>, keys: readonly string[]): stri
 interface SourceRead {
   events: CalendarEvent[]
   items: RadarDataItem[]
-  /** One entry per read the source needed; `false` when that read failed. */
-  reads: boolean[]
+  /** One entry per read the source needed: why it gave nothing, or `null` when it answered. */
+  reads: (RadarCoverageReason | null)[]
+  /** Things to do that were read and are not listed. */
   omitted: number
+  /** The same for unread mail. */
+  omittedMails: number
+  /** It holds more than was read. */
   truncated: boolean
+  moreMails: boolean
 }
 
 class SourceNotConnectedError extends Error {}
 
 function emptyRead(): SourceRead {
-  return { events: [], items: [], reads: [], omitted: 0, truncated: false }
+  return {
+    events: [],
+    items: [],
+    reads: [],
+    omitted: 0,
+    omittedMails: 0,
+    truncated: false,
+    moreMails: false,
+  }
+}
+
+function whyFailed(error: unknown): RadarCoverageReason {
+  if (error instanceof PersonalCredentialRefusedError) return "not-allowed"
+  const message = error instanceof Error ? error.message : String(error ?? "")
+  if (/^MCP execution (?:deny|ask)\b/.test(message)) return "not-allowed"
+  if (saysSignIn(message)) return "sign-in"
+  return /\btimed? ?out\b/i.test(message) ? "timeout" : "failed"
+}
+
+/** Enter one tool call into the read; `null` when it gave no answer that can be made out. */
+function enter(
+  into: SourceRead,
+  { res, error }: ToolOutcome,
+  readText?: Parameters<typeof readToolAnswer>[1]
+): SourceAnswer | null {
+  const answer = readToolAnswer(res, readText)
+  into.reads.push(answer ? null : whyFailed(error ?? toolText(res)))
+  return answer
+}
+
+function addEvents(
+  into: SourceRead,
+  sourceId: PersonalDataSourceId,
+  answer: SourceAnswer | null
+): void {
+  if (!answer) return
+  into.events.push(...parseCalendarEvents(sourceId, answer.rows))
+  into.truncated ||= answer.partial || !answer.rows.every(isEventRow)
 }
 
 function addMails(
   into: SourceRead,
   sourceId: PersonalDataSourceId,
   sourceLabel: string,
-  rows: readonly Record<string, unknown>[],
+  answer: SourceAnswer | null,
   now: number
 ): void {
-  const mails = rows.flatMap((row, idx) => {
+  if (!answer) return
+  const mails = answer.rows.flatMap((row, idx) => {
     // Never fall back to raw message body `snippet`.
     const subject = pickString(row, ["subject", "title", "name"])
     if (!subject) return []
-    const text = scrubExternalSummary(`Unread email awaiting reply (${sourceLabel}): ${subject}`)
+    const text = scrubExternalSummary(`Unread email (${sourceLabel}): ${subject}`)
     if (!text) return []
     const id = pickString(row, ["id", "threadId", "messageId"]) || `mail${idx}`
     const received = parseMoment(
@@ -379,28 +350,32 @@ function addMails(
       text,
       source: "external",
       at: received?.at ?? now,
-      importance: 8,
+      importance: 5,
       kind: "external-email",
       rev: "unread",
     }
     return [item]
   })
-  into.items.push(...mails.slice(0, MAX_MAILS_PER_SOURCE))
-  into.omitted += Math.max(0, mails.length - MAX_MAILS_PER_SOURCE)
+  const listed = mails.slice(0, MAX_MAILS_PER_SOURCE)
+  into.items.push(...listed)
+  into.omittedMails += answer.rows.length - listed.length
+  into.moreMails ||= answer.partial || answer.rows.length >= MAILS_PER_READ
 }
 
 function addTasks(
   into: SourceRead,
   sourceId: PersonalDataSourceId,
   sourceLabel: string,
-  rows: readonly Record<string, unknown>[],
-  now: number
+  answer: SourceAnswer | null,
+  now: number,
+  timeZone: string
 ): void {
-  const tasks = rows.flatMap((row, idx) => {
+  if (!answer) return
+  const tasks = answer.rows.flatMap((row, idx) => {
     const summary = pickString(row, ["summary", "title", "subject", "name"])
     if (!summary) return []
     const due = parseMoment(row.due ?? row.dueDateTime ?? row.due_time ?? row.due_at ?? row.dueAt)
-    const overdueAt = overdueFrom(due)
+    const overdueAt = overdueFrom(due, timeZone)
     const overdue = overdueAt !== undefined && overdueAt < now
     const label = overdue ? "Overdue external task" : "Pending external task"
     const text = scrubExternalSummary(
@@ -415,50 +390,79 @@ function addTasks(
       at: overdue ? overdueAt : now,
       importance: overdue ? 9 : 8,
       kind: "external-task",
-      rev: stableExternalItemKey(`${overdue}|${due?.raw ?? ""}`),
+      rev: stableExternalItemKey(JSON.stringify([overdue, due?.raw, summary])),
     }
     return [{ item, dueAt: overdueAt ?? Infinity }]
   })
   // The most overdue first, then the soonest due.
   tasks.sort((a, b) => a.dueAt - b.dueAt)
-  into.items.push(...tasks.slice(0, MAX_TASKS_PER_SOURCE).map((task) => task.item))
-  into.omitted += Math.max(0, tasks.length - MAX_TASKS_PER_SOURCE)
+  const listed = tasks.slice(0, MAX_TASKS_PER_SOURCE).map((task) => task.item)
+  into.items.push(...listed)
+  into.omitted += answer.rows.length - listed.length
+  into.truncated ||= answer.partial
 }
 
-function isUsableMcpServer(server: McpServer | undefined): server is McpServer {
-  if (!server || !server.enabled) return false
-  const trustState = server.trust?.state ?? "legacy"
-  return trustState === "trusted" || trustState === "legacy"
+function whyLarkFailed(res: Extract<LarkCliResult, { status: "error" }>): RadarCoverageReason {
+  switch (res.reason) {
+    case "timeout":
+      return "timeout"
+    case "binary_not_found":
+      return "not-connected"
+    case "auth_unavailable":
+      switch (res.authReason) {
+        case "personal_access_refused":
+          return "not-allowed"
+        case "no_adapter":
+        case "invalid_adapter":
+        case "ambiguous_adapter":
+        case "adapter_disabled":
+          return "not-connected"
+        default:
+          return "sign-in"
+      }
+    default:
+      return saysSignIn(`${res.message} ${res.stderr ?? ""}`) ? "sign-in" : "failed"
+  }
 }
 
 async function readLark(
   now: number,
-  timeoutMs: number,
+  budget: SourceBudget,
+  timeZone: string,
+  credentialContext: PersonalCredentialContext | undefined,
   deps: ExternalRadarSignalDeps
 ): Promise<SourceRead> {
   const exec = deps.execLarkCli ?? execLarkCli
   const read = emptyRead()
-  const [agenda, tasks] = await Promise.all(
-    [
-      // `+agenda` covers today only unless it is given both ends.
-      [
-        "calendar",
-        "+agenda",
-        "--start",
-        toRfc3339Seconds(now),
-        "--end",
-        toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
-      ],
-      ["task", "+get-my-tasks", "--complete=false", "--page-limit", String(TASKS_PER_READ)],
-    ].map((args) => exec({ args, identity: "user", timeoutMs }).catch(() => undefined))
-  )
-  read.reads.push(agenda?.status === "ok", tasks?.status === "ok")
-  if (agenda?.status === "ok") {
-    read.events.push(...parseCalendarEvents("lark", extractRecords(agenda.data)))
+  const ask = async (args: readonly string[]): Promise<SourceAnswer | null> => {
+    const res = await raceWithAbortSignal(
+      exec({
+        args,
+        identity: "user",
+        timeoutMs: budget.leftMs(),
+        signal: budget.signal,
+        credentialContext,
+      }),
+      budget.signal
+    ).catch(() => undefined)
+    const answer = res?.status === "ok" ? readAnswer(res.data) : null
+    read.reads.push(answer ? null : res?.status === "error" ? whyLarkFailed(res) : "failed")
+    return answer
   }
-  if (tasks?.status === "ok") {
-    addTasks(read, "lark", "Lark", extractRecords(tasks.data), now)
-  }
+  const [agenda, tasks] = await Promise.all([
+    // `+agenda` covers today only unless it is given both ends.
+    ask([
+      "calendar",
+      "+agenda",
+      "--start",
+      toRfc3339Seconds(now),
+      "--end",
+      toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
+    ]),
+    ask(["task", "+get-my-tasks", "--complete=false", "--page-limit", String(LARK_TASK_PAGES)]),
+  ])
+  addEvents(read, "lark", agenda)
+  addTasks(read, "lark", "Lark", tasks, now, timeZone)
   return read
 }
 
@@ -466,8 +470,8 @@ async function readLark(
 async function openMcpSource(
   sourceId: PersonalDataSourceId,
   now: number,
-  timeoutMs: number,
-  signal: AbortSignal,
+  { signal, leftMs }: SourceBudget,
+  credentialContext: PersonalCredentialContext | undefined,
   deps: ExternalRadarSignalDeps
 ) {
   const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
@@ -476,10 +480,25 @@ async function openMcpSource(
   const server = await findServer(sourceId)
   if (!isUsableMcpServer(server)) throw new SourceNotConnectedError()
   const advertised = await listTools(server).catch(() => [])
-  const call = (candidates: readonly string[], args: Record<string, unknown>) =>
-    invokeResolvedMcpTool(invoke, server, advertised, candidates, args, signal, timeoutMs).then(
-      ({ res }) => res
+  const callTool: CallTool = (toolName, args) =>
+    raceWithAbortSignal(
+      invoke({
+        serverId: server.id,
+        toolName,
+        args,
+        signal,
+        surface: "workflow",
+        interactive: false,
+        deadlineMs: leftMs(),
+        credentialContext,
+      }),
+      signal
+    ).then(
+      (res) => ({ res }),
+      (error: unknown) => ({ error })
     )
+  const call = (candidates: readonly string[], args: Record<string, unknown>) =>
+    callResolvedTool(callTool, advertised, candidates, args, signal)
   return { advertised, call }
 }
 
@@ -487,38 +506,29 @@ type McpSource = Awaited<ReturnType<typeof openMcpSource>>
 
 async function readGmail(source: McpSource, now: number): Promise<SourceRead> {
   const read = emptyRead()
-  const res = await source.call(["search_emails"], {
+  const outcome = await source.call(["search_emails"], {
     query: "is:unread newer_than:7d",
     maxResults: MAILS_PER_READ,
   })
-  const text = res && !res.isError ? parseMcpToolPayload(res) : undefined
-  // This server writes its errors as ordinary text, so text without a single
-  // message in it is not an empty inbox.
-  const written = typeof text === "string" ? extractGmailTextRecords(text) : []
-  const rows = written.length > 0 ? written : readRows(res)
-  read.reads.push(rows !== null)
-  addMails(read, "gmail", "Gmail", rows ?? [], now)
-  read.truncated = (rows?.length ?? 0) >= MAILS_PER_READ
+  addMails(read, "gmail", "Gmail", enter(read, outcome, readGmailText), now)
   return read
 }
 
 async function readGoogleCalendar(source: McpSource, now: number): Promise<SourceRead> {
   const read = emptyRead()
-  const res = await source.call(["list-events"], {
+  const outcome = await source.call(["list-events"], {
     calendarId: "primary",
     timeMin: toRfc3339Seconds(now),
     timeMax: toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
   })
-  const rows = readRows(res)
-  read.reads.push(rows !== null)
-  read.events.push(...parseCalendarEvents("google-calendar", rows ?? []))
-  read.truncated = hasMore(res)
+  addEvents(read, "google-calendar", enter(read, outcome))
   return read
 }
 
 async function readOutlook(
   source: McpSource,
   now: number,
+  timeZone: string,
   signal: AbortSignal
 ): Promise<SourceRead> {
   const read = emptyRead()
@@ -536,12 +546,14 @@ async function readOutlook(
     })
   const readCalendar = async () => {
     if (normalizePersonalToolName(view.toolName) !== "get_calendar_view") return listEvents()
-    const res = await source.call(["get-calendar-view"], {
+    const outcome = await source.call(["get-calendar-view"], {
       startDateTime: startIso,
       endDateTime: endIso,
       top: EVENTS_PER_READ,
     })
-    return !signal.aborted && !view.matchedFromCache && isUnknownToolError(res) ? listEvents() : res
+    return !signal.aborted && !view.matchedFromCache && isUnknownToolError(outcome.res)
+      ? listEvents()
+      : outcome
   }
 
   const [calendar, mail, lists] = await Promise.all([
@@ -549,38 +561,44 @@ async function readOutlook(
     source.call(["list-mail-messages"], { filter: "isRead eq false", top: MAILS_PER_READ }),
     source.call(["list-todo-task-lists"], { top: TASK_LISTS_PER_READ }),
   ])
+  addEvents(read, "outlook", enter(read, calendar))
+  addMails(read, "outlook", "Outlook", enter(read, mail), now)
 
-  const events = readRows(calendar)
-  const mails = readRows(mail)
-  const taskLists = readRows(lists)
-  read.reads.push(events !== null, mails !== null, taskLists !== null)
-  read.events.push(...parseCalendarEvents("outlook", events ?? []))
-  addMails(read, "outlook", "Outlook", mails ?? [], now)
-
-  const listIds = (taskLists ?? [])
+  const taskLists = enter(read, lists)
+  read.truncated ||= taskLists?.partial === true
+  const listIds = (taskLists?.rows ?? [])
     .map((row) => pickString(row, ["id", "todoTaskListId"]))
     .filter(Boolean)
-  const perList = signal.aborted
-    ? []
-    : await Promise.all(
-        listIds.map((todoTaskListId) =>
-          source.call(["list-todo-tasks"], {
-            todoTaskListId,
-            filter: "status ne 'completed'",
-            top: TASKS_PER_READ,
-          })
-        )
-      )
-  const tasks = perList.map(readRows)
-  if (tasks.length > 0) read.reads.push(tasks.every((rows) => rows !== null))
+    // The service may answer with more than it was asked for.
+    .slice(0, TASK_LISTS_PER_READ)
+  // Without its id a list's tasks cannot be asked for.
+  read.truncated ||= listIds.length < (taskLists?.rows.length ?? 0)
+  if (listIds.length === 0) return read
+  const perList = await boundedFanOut(
+    listIds,
+    (todoTaskListId) =>
+      source.call(["list-todo-tasks"], {
+        todoTaskListId,
+        filter: "status ne 'completed'",
+        top: TASKS_PER_READ,
+      }),
+    { concurrency: TASK_LISTS_AT_ONCE, signal }
+  )
+  const tasks = perList.flatMap((list) => {
+    if (list.status === "fulfilled") return enter(read, list.value) ?? []
+    // The time was up before this list was read.
+    read.reads.push("timeout")
+    return []
+  })
+  // Together, so the most pressing of all lists come first.
   addTasks(
     read,
     "outlook",
     "Outlook",
-    tasks.flatMap((rows) => rows ?? []),
-    now
+    { rows: tasks.flatMap(({ rows }) => rows), partial: tasks.some(({ partial }) => partial) },
+    now,
+    timeZone
   )
-  read.truncated = [calendar, mail, lists, ...perList].some(hasMore)
   return read
 }
 
@@ -590,11 +608,13 @@ function agendaItems(
   timeZone: string
 ): { items: RadarDataItem[]; omitted: Map<PersonalDataSourceId, number> } {
   const omitted = new Map<PersonalDataSourceId, number>()
+  const leaveOut = (sourceId: PersonalDataSourceId) =>
+    omitted.set(sourceId, (omitted.get(sourceId) ?? 0) + 1)
   const items: RadarDataItem[] = []
   for (const event of planAgenda(events, now, timeZone)) {
     const [sourceId] = event.sources
     if (items.length >= MAX_EVENTS) {
-      omitted.set(sourceId, (omitted.get(sourceId) ?? 0) + 1)
+      leaveOut(sourceId)
       continue
     }
     const conflict = event.overlaps.length > 0
@@ -606,7 +626,10 @@ function agendaItems(
         (event.when ? ` at ${event.when}` : "") +
         (conflict ? `, overlaps ${others}${more > 0 ? ` and ${more} more` : ""}` : "")
     )
-    if (!text) continue
+    if (!text) {
+      leaveOut(sourceId)
+      continue
+    }
     items.push({
       id: `ext:${sourceId}:calendar:${stableExternalItemKey(event.id)}`,
       text,
@@ -614,31 +637,47 @@ function agendaItems(
       at: event.startsAt !== undefined && event.startsAt <= now ? event.startsAt : now,
       importance: conflict ? 9 : 7,
       kind: conflict ? "external-calendar-conflict" : "external-calendar",
-      rev: stableExternalItemKey(JSON.stringify([event.when, event.overlaps])),
+      rev: stableExternalItemKey(JSON.stringify([event.when, event.overlaps, event.title])),
     })
   }
   return { items, omitted }
 }
 
+/** Of several failures the one the person can do something about is named. */
+const REASON_ORDER: readonly RadarCoverageReason[] = [
+  "not-allowed",
+  "sign-in",
+  "not-connected",
+  "timeout",
+  "failed",
+]
+
 function coverageOf(
   source: PersonalDataSourceId,
   read: SourceRead,
-  omitted: number,
+  omittedEvents: number,
   timedOut: boolean
 ): RadarSourceCoverage {
-  const failed = read.reads.filter((ok) => !ok).length
-  const reason: RadarCoverageReason | undefined =
-    failed > 0 ? (timedOut ? "timeout" : "failed") : read.truncated ? "truncated" : undefined
+  const failures = read.reads.flatMap((why) =>
+    why === null ? [] : [why === "failed" && timedOut ? "timeout" : why]
+  )
+  const missesWork = failures.length > 0 || read.truncated || read.omitted + omittedEvents > 0
+  const reason =
+    REASON_ORDER.find((why) => failures.includes(why)) ??
+    (read.truncated || read.moreMails ? "truncated" : undefined)
+  const omitted = read.omitted + read.omittedMails + omittedEvents
+  const partial = Boolean(reason) || omitted > 0
   return {
     source,
     status:
-      failed > 0 && failed === read.reads.length
+      failures.length > 0 && failures.length === read.reads.length
         ? "unavailable"
-        : reason || omitted > 0
+        : partial
           ? "partial"
           : "ok",
     ...(reason ? { reason } : {}),
     ...(omitted > 0 ? { omitted } : {}),
+    ...(partial && !missesWork ? { onlyMail: true as const } : {}),
   }
 }
 
@@ -657,23 +696,27 @@ export async function collectExternalRadarSignals(
   )
   const now = options.now ?? Date.now()
   const timeoutMs = options.timeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS
-  const deps = options.deps ?? {}
+  const timeZone = options.timeZone ?? deviceTimeZone()
+  const { credentialContext, deps = {} } = options
 
   const results = await Promise.all(
     activeSources.map(async (sourceId) => {
-      const timed = createTimedSignal(options.signal, timeoutMs)
+      const timed = createSourceBudget(options.signal, timeoutMs)
       try {
         let read: SourceRead
         if (sourceId === "lark") {
-          read = await readLark(now, timeoutMs, deps)
+          read = await readLark(now, timed, timeZone, credentialContext, deps)
         } else {
-          const source = await openMcpSource(sourceId, now, timeoutMs, timed.signal, deps)
+          const source = await raceWithAbortSignal(
+            openMcpSource(sourceId, now, timed, credentialContext, deps),
+            timed.signal
+          )
           read =
             sourceId === "gmail"
               ? await readGmail(source, now)
               : sourceId === "google-calendar"
                 ? await readGoogleCalendar(source, now)
-                : await readOutlook(source, now, timed.signal)
+                : await readOutlook(source, now, timeZone, timed.signal)
         }
         return { sourceId, read, timedOut: timed.signal.aborted }
       } catch (err) {
@@ -696,18 +739,13 @@ export async function collectExternalRadarSignals(
   const agenda = agendaItems(
     reads.flatMap((read) => read.events),
     now,
-    options.timeZone ?? deviceTimeZone()
+    timeZone
   )
   return {
     items: [...agenda.items, ...reads.flatMap((read) => read.items)],
     sources: results.map(({ sourceId, read, timedOut, failure }) =>
       read
-        ? coverageOf(
-            sourceId,
-            read,
-            read.omitted + (agenda.omitted.get(sourceId) ?? 0),
-            timedOut === true
-          )
+        ? coverageOf(sourceId, read, agenda.omitted.get(sourceId) ?? 0, timedOut === true)
         : { source: sourceId, status: "unavailable", reason: failure }
     ),
   }

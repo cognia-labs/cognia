@@ -5,13 +5,14 @@
  */
 
 import "fake-indexeddb/auto"
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RadarPanel } from "./radar-panel"
 import { getLatestRadarReport, listRadarReportHistory } from "@/lib/db/radar-reports"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
 import { getSettings } from "@/lib/db/settings"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { toast } from "sonner"
 import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
@@ -19,6 +20,7 @@ jest.mock("@/lib/db/radar-reports", () => ({
   getLatestRadarReport: jest.fn(),
   getRadarReport: jest.fn(),
   listRadarReportHistory: jest.fn(),
+  markRadarReportTold: jest.fn(async () => undefined),
 }))
 jest.mock("@/lib/radar/radar-runner", () => {
   class NoRadarModelError extends Error {}
@@ -61,7 +63,10 @@ beforeEach(() => {
   mockLatest.mockResolvedValue(undefined)
   mockGetSettings.mockResolvedValue({})
   mockHistory.mockResolvedValue({ rows: [], total: 0 })
-  mockSave.mockResolvedValue({ action: "created" })
+  mockSave.mockResolvedValue({
+    action: "created",
+    settings: { enabled: false, windowDays: 14 },
+  })
 })
 
 describe("RadarPanel", () => {
@@ -97,6 +102,7 @@ describe("RadarPanel", () => {
     await waitFor(() =>
       expect(mockRun).toHaveBeenCalledWith({
         trigger: "manual",
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
         signal: expect.any(AbortSignal),
       })
     )
@@ -110,6 +116,7 @@ describe("RadarPanel", () => {
     await waitFor(() =>
       expect(mockRun).toHaveBeenCalledWith({
         trigger: "manual",
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
         fresh: true,
         signal: expect.any(AbortSignal),
       })
@@ -192,22 +199,66 @@ describe("RadarPanel", () => {
     expect(screen.queryByTestId("radar-coverage")).toBeNull()
   })
 
-  it("saves the settings and their schedule in one call", async () => {
+  const save = async () => {
+    await waitFor(() => expect(screen.getByTestId("radar-settings-save")).toBeEnabled())
+    await userEvent.click(screen.getByTestId("radar-settings-save"))
+  }
+
+  it("saves the settings and their schedule in one call, as the person", async () => {
     render(<RadarPanel />)
-    await userEvent.click(await screen.findByTestId("radar-settings-save"))
+    await save()
     await waitFor(() =>
       expect(mockSave).toHaveBeenCalledWith(
-        { enabled: false, windowDays: 14 },
-        expect.objectContaining({ assertActive: expect.any(Function) })
+        {},
+        expect.objectContaining({ assertActive: expect.any(Function) }),
+        { localAuthorization: LOCAL_PERSON_RUN }
       )
     )
     expect(toast.success).toHaveBeenCalled()
   })
 
+  // B03: what another window switched off came back with the next save here.
+  it("saves only what was changed here, and then shows what is stored", async () => {
+    const externalSources = { gmail: true, lark: true }
+    mockGetSettings.mockResolvedValue({
+      attentionRadar: { enabled: true, windowDays: 14, externalSources },
+    })
+    mockSave.mockResolvedValue({
+      action: "updated",
+      settings: {
+        enabled: true,
+        windowDays: 14,
+        onlyWhenNew: false,
+        externalSources: { gmail: false, lark: true },
+      },
+    })
+    render(<RadarPanel />)
+    const gmail = await screen.findByTestId("radar-external-source-gmail")
+    await waitFor(() => expect(gmail).toBeChecked())
+    await userEvent.click(screen.getByRole("switch", { name: "Only when something is new" }))
+    await save()
+    await waitFor(() => expect(gmail).not.toBeChecked())
+    expect(mockSave.mock.calls[0][0]).toEqual({ onlyWhenNew: false })
+    await save()
+    expect(mockSave.mock.calls[1][0]).toEqual({})
+  })
+
+  it("lets nothing be changed or saved until the settings were read", async () => {
+    mockGetSettings.mockRejectedValueOnce(new Error("blocked"))
+    render(<RadarPanel />)
+    const unread = await screen.findByTestId("radar-settings-unread")
+    expect(screen.getByTestId("radar-settings-save")).toBeDisabled()
+    expect(screen.getByRole("switch", { name: /scheduled reports/i })).toBeDisabled()
+    await userEvent.click(within(unread).getByRole("button"))
+    await waitFor(() => expect(screen.getByTestId("radar-settings-save")).toBeEnabled())
+    expect(screen.queryByTestId("radar-settings-unread")).toBeNull()
+    expect(mockSave).not.toHaveBeenCalled()
+  })
+
   it("reports a schedule that was refused", async () => {
     mockSave.mockResolvedValue({ action: "invalid", invalidExpression: "every day" })
     render(<RadarPanel />)
-    await userEvent.click(await screen.findByTestId("radar-settings-save"))
+    await save()
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("every day"))
     )
@@ -217,11 +268,14 @@ describe("RadarPanel", () => {
   // R15: switched on without a schedule, the radar never ran.
   it("gives a radar that is switched on a schedule", async () => {
     render(<RadarPanel />)
-    await userEvent.click(await screen.findByRole("switch", { name: /scheduled reports/i }))
+    const enabled = await screen.findByRole("switch", { name: /scheduled reports/i })
+    await waitFor(() => expect(enabled).toBeEnabled())
+    await userEvent.click(enabled)
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() =>
       expect(mockSave).toHaveBeenCalledWith(
-        { enabled: true, windowDays: 14, schedule: { mode: "daily" } },
+        { enabled: true, schedule: { mode: "daily" } },
+        expect.anything(),
         expect.anything()
       )
     )
@@ -234,12 +288,14 @@ describe("RadarPanel", () => {
     const stop = screen.getByRole("switch", { name: "Stop when nothing is left open" })
     expect(onlyNew).toBeChecked()
     expect(stop).not.toBeChecked()
+    await waitFor(() => expect(onlyNew).toBeEnabled())
     await userEvent.click(onlyNew)
     await userEvent.click(stop)
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() =>
       expect(mockSave).toHaveBeenCalledWith(
-        expect.objectContaining({ onlyWhenNew: false, stopWhenClear: true }),
+        { onlyWhenNew: false, stopWhenClear: true },
+        expect.anything(),
         expect.anything()
       )
     )
@@ -290,14 +346,14 @@ describe("RadarPanel", () => {
     render(<RadarPanel />)
     const larkSwitch = await screen.findByTestId("radar-external-source-lark")
     const gmailSwitch = screen.getByTestId("radar-external-source-gmail")
+    await waitFor(() => expect(larkSwitch).toBeEnabled())
     await userEvent.click(larkSwitch)
     await userEvent.click(gmailSwitch)
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() =>
       expect(mockSave).toHaveBeenCalledWith(
-        expect.objectContaining({
-          externalSources: expect.objectContaining({ lark: true, gmail: true }),
-        }),
+        { externalSources: { lark: true, gmail: true } },
+        expect.anything(),
         expect.anything()
       )
     )

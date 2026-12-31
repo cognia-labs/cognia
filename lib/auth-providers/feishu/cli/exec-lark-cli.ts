@@ -52,6 +52,8 @@ export interface ExecLarkCliInput {
   args: readonly string[]
   /** Per-call timeout (clamped to MAX_TIMEOUT_MS). */
   timeoutMs?: number
+  /** Ends the process early, or keeps it from starting. The result is a `timeout`. */
+  signal?: AbortSignal
   /**
    * Pass `--yes` when set. The dispatcher sets this on the HITL-bypass
    * re-fire path so lark-cli's own confirmation gate is satisfied.
@@ -94,6 +96,8 @@ export type LarkCliResult =
         | "output_truncated"
         | "invalid_account_selection"
       message: string
+      /** Why there is no login to use, for `auth_unavailable`. */
+      authReason?: Extract<LarkAuthBridgeResult, { ok: false }>["reason"]
       exitCode?: number
       stderr?: string
       adapterId?: string
@@ -130,6 +134,7 @@ export async function execLarkCli(input: ExecLarkCliInput): Promise<LarkCliResul
     return {
       status: "error",
       reason: "auth_unavailable",
+      authReason: auth.reason,
       message: auth.message,
       adapterId: "adapterId" in auth ? auth.adapterId : undefined,
     }
@@ -157,6 +162,7 @@ export async function execLarkCli(input: ExecLarkCliInput): Promise<LarkCliResul
     env: auth.env,
     timeoutMs,
     maxOutputBytes: MAX_STDOUT_BYTES,
+    ...(input.signal ? { signal: input.signal } : {}),
   })
   if (auth.connection)
     await getConnectionManager().getConnection(

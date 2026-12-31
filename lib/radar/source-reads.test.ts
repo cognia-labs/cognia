@@ -14,7 +14,7 @@ beforeEach(async () => {
 afterEach(() => jest.restoreAllMocks())
 
 // R08: "ready" says the tools were found, not that a read ever worked.
-it("tells the last read that worked from a later one that failed", async () => {
+it("tells the last read of everything from a later one that failed or got a part", async () => {
   await getDb().radarReports.bulkPut([
     report("a", 100, [
       { source: "gmail", status: "ok" },
@@ -23,7 +23,8 @@ it("tells the last read that worked from a later one that failed", async () => {
     ]),
     report("b", 200, [
       { source: "gmail", status: "ok" },
-      { source: "outlook", status: "ok" },
+      // Cut from the list, but read.
+      { source: "outlook", status: "partial", omitted: 3 },
       { source: "obligation", status: "ok" },
     ]),
     report("old-format", 50),
@@ -40,8 +41,8 @@ it("tells the last read that worked from a later one that failed", async () => {
     },
   ] as never)
   expect(await lastSourceReads()).toEqual({
-    gmail: { readAt: 200, failure: { at: 300, reason: "timeout" } },
-    lark: { readAt: 100 },
+    gmail: { readAt: 200, gap: { at: 300, reason: "timeout", partial: false } },
+    lark: { gap: { at: 100, reason: "failed", partial: true } },
     outlook: { readAt: 200 },
   })
 })

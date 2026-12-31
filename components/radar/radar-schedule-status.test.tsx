@@ -4,6 +4,7 @@ import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { RadarScheduleStatus } from "./radar-schedule-status"
 
 jest.mock("@/lib/scheduler/scheduler-db", () => ({
@@ -12,6 +13,10 @@ jest.mock("@/lib/scheduler/scheduler-db", () => ({
 const mockResume = jest.fn()
 jest.mock("@/lib/scheduler/task-scheduler", () => ({
   getTaskScheduler: () => ({ resumeTask: mockResume }),
+}))
+const mockShowScheduleOf = jest.fn()
+jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
+  showScheduleOf: (...args: unknown[]) => mockShowScheduleOf(...args),
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 const mockPaired = { getTask: jest.fn(), getTaskExecutions: jest.fn(), resumeTask: jest.fn() }
@@ -68,7 +73,9 @@ it("says that it stopped because nothing was left, and turns on again", async ()
   mockResume.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("runs elsewhere"))
   const button = await screen.findByRole("button", { name: "Turn on again" })
   await userEvent.click(button)
-  expect(mockResume).toHaveBeenCalledWith("radar-report::singleton")
+  expect(mockResume).toHaveBeenCalledWith("radar-report::singleton", undefined, {
+    localAuthorization: LOCAL_PERSON_RUN,
+  })
   expect(toast.error).not.toHaveBeenCalled()
   await userEvent.click(button)
   await waitFor(() =>
@@ -82,6 +89,10 @@ it("names what a run without a report could not read", async () => {
     { ...run, output: { skipped: true, reason: "unchanged", coverage } },
   ])
   expect(text).toContain("nothing was new since the last report")
+  const failed = { ...run, status: "failed", error: "gmail (sign-in)" }
+  expect(
+    await show(task, [{ ...failed, output: { skipped: true, reason: "sources-unavailable" } }])
+  ).toContain("made no report: some sources could not be read in full")
   expect(text).toContain("Gmail could not be read: it is not connected")
 })
 
@@ -103,4 +114,18 @@ it("says that the Host could not be asked", async () => {
   mockPaired.getTask.mockRejectedValueOnce(new Error("offline"))
   render(<RadarScheduleStatus epoch={1} remote />)
   expect(await screen.findByText(/host.s schedule could not be read/)).toBeInTheDocument()
+})
+
+// D08
+it.each([
+  [false, "local"],
+  [true, "paired"],
+])("opens the schedule that holds it (of the Host: %s)", async (remote, target) => {
+  mockTask.mockResolvedValue(task)
+  mockRuns.mockResolvedValue([])
+  mockPaired.getTask.mockResolvedValue(task)
+  mockPaired.getTaskExecutions.mockResolvedValue([])
+  render(<RadarScheduleStatus epoch={1} remote={remote} />)
+  await userEvent.click(await screen.findByRole("link"))
+  expect(mockShowScheduleOf).toHaveBeenLastCalledWith(target)
 })

@@ -33,7 +33,10 @@ export function RadarCoverageNotice({
               )
             else if (row.reason)
               lines.push(t("partial", { source, reason: t(`reasons.${row.reason}`) }))
-            if (row.omitted) lines.push(t("omitted", { source, count: row.omitted }))
+            if (row.omitted)
+              lines.push(
+                t(row.onlyMail ? "omittedMail" : "omitted", { source, count: row.omitted })
+              )
             return lines.map((line) => <li key={line}>{line}</li>)
           })}
         </ul>

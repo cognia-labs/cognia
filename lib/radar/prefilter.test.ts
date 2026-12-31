@@ -1,11 +1,4 @@
-import {
-  alike,
-  bySalience,
-  computeImportance,
-  isCommitment,
-  ngrams,
-  selectKnowledge,
-} from "./prefilter"
+import { alike, bySalience, computeImportance, ngrams, selectKnowledge } from "./prefilter"
 import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 function item(id: string, text: string, over: Partial<RadarDataItem> = {}): RadarDataItem {
@@ -57,16 +50,6 @@ describe("bySalience", () => {
       item("new", "c", { importance: 5, at: 2 }),
     ]
     expect(rows.sort(bySalience).map((row) => row.id)).toEqual(["top", "new", "old"])
-  })
-})
-
-describe("isCommitment", () => {
-  it("separates what is owed from what was saved", () => {
-    const sources = ["memory", "capture", "obligation", "external"] as const
-    expect(sources.filter((source) => isCommitment(item("x", "x", { source })))).toEqual([
-      "obligation",
-      "external",
-    ])
   })
 })
 

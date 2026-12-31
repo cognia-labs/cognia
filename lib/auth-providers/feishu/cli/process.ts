@@ -11,6 +11,8 @@ export interface LarkCliProcessOptions {
   env?: Record<string, string>
   timeoutMs: number
   maxOutputBytes: number
+  /** Ends the process before its time is up. The result says `timedOut`. */
+  signal?: AbortSignal
 }
 
 export interface LarkCliProcessResult {
@@ -40,6 +42,7 @@ export async function runLarkCliProcess(
   args: readonly string[],
   options: LarkCliProcessOptions
 ): Promise<LarkCliProcessResult> {
+  if (options.signal?.aborted) return { stdout: "", stderr: "", timedOut: true }
   if (runnerOverride) return runnerOverride(binary, args, options)
   if (isTauri()) return runTauriProcess(binary, args, options)
   return {
@@ -68,9 +71,14 @@ async function runTauriProcess(
     return { stdout: "", stderr: String(error), notFound: true }
   }
 
+  const { signal } = options
+  // Ends the wait below too: it then answers without an exit code, or throws.
+  const kill = () => void acpTerminalKill(terminalId).catch(() => undefined)
   try {
     let timedOut = false
     let exitCode: number | undefined
+    if (signal?.aborted) kill()
+    else signal?.addEventListener("abort", kill, { once: true })
     try {
       const timeoutSeconds = options.timeoutMs <= 0 ? 0 : Math.ceil(options.timeoutMs / 1000)
       const wait = await acpTerminalWaitForExit(terminalId, timeoutSeconds)
@@ -79,6 +87,7 @@ async function runTauriProcess(
       timedOut = true
       await acpTerminalKill(terminalId).catch(() => undefined)
     }
+    timedOut ||= signal?.aborted === true
     const output = await acpTerminalOutput(terminalId, options.maxOutputBytes)
     return {
       stdout: output.output,
@@ -88,6 +97,7 @@ async function runTauriProcess(
       ...(output.truncated ? { truncated: true } : {}),
     }
   } finally {
+    signal?.removeEventListener("abort", kill)
     await acpTerminalRelease(terminalId).catch(() => undefined)
   }
 }

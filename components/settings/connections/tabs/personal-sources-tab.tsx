@@ -30,16 +30,18 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
-  probeAllPersonalDataSources,
   probePersonalDataSource,
   type PersonalDataSourceHealth,
   type PersonalDataSourceStatus,
 } from "@/lib/integrations/personal-sources/health-probe"
+import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
 import { lastSourceReads } from "@/lib/radar/source-reads"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
+  formatCommandArgsLine,
   parseCommandArgsLine,
   setPersonalSourceEnabled,
   upsertPersonalSourceMcpServer,
@@ -50,12 +52,9 @@ import {
 } from "@/lib/integrations/personal-sources/presets"
 import { isMcpSecretRef } from "@/lib/mcp/credentials"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
-import { captureDatabaseScope, getDb } from "@/lib/db/schema"
-import { getSettings, saveSettings } from "@/lib/db/settings"
-import {
-  DEFAULT_RADAR_SETTINGS,
-  type RadarExternalSourcesSettings,
-} from "@cognia/plugin-contract/types/radar/index"
+import { captureDatabaseScope } from "@/lib/db/schema"
+import { getSettings } from "@/lib/db/settings"
+import type { RadarExternalSourcesSettings } from "@cognia/plugin-contract/types/radar/index"
 
 export interface PersonalSourcesTabProps {
   hostAvailable?: boolean
@@ -68,11 +67,14 @@ function statusBadgeVariant(
     case "ready":
       return "secondary"
     case "reauth_required":
+    case "access_refused":
     case "unreachable":
     case "missing_tools":
+    case "read_blocked":
       return "destructive"
     case "disabled":
     case "unconfigured":
+    case "unverified":
     case "desktop_required":
       return "outline"
   }
@@ -105,7 +107,6 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
   const [radarSources, setRadarSources] = useState<RadarExternalSourcesSettings>({})
   const reads = useLiveQuery(() => lastSourceReads(), [])
   const dirtyIdsRef = useRef<Set<Exclude<PersonalDataSourceId, "lark">>>(new Set())
-  const radarSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const [drafts, setDrafts] = useState<
     Record<Exclude<PersonalDataSourceId, "lark">, McpDraftState>
   >(() => ({
@@ -142,16 +143,39 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
     dirtyIdsRef.current.add(id)
   }
 
+  /** The latest check, or change, of each source: what an earlier check still finds is out of date. */
+  const latestRef = useRef<Partial<Record<PersonalDataSourceId, number>>>({})
+  const outdateChecks = (id: PersonalDataSourceId) =>
+    (latestRef.current[id] = (latestRef.current[id] ?? 0) + 1)
+
+  /** `passive` only looks whether the source is set up; the person's data is read on their click. */
+  const check = useCallback(
+    async (id: PersonalDataSourceId, { passive = false } = {}) => {
+      const turn = outdateChecks(id)
+      const found = await probePersonalDataSource(id, {
+        hostAvailable,
+        ...(passive
+          ? { passive }
+          : { credentialContext: { localAuthorization: LOCAL_PERSON_RUN } }),
+      }).catch((): PersonalDataSourceHealth => ({
+        sourceId: id,
+        status: "unreachable",
+        checkedAt: Date.now(),
+      }))
+      if (latestRef.current[id] === turn) setHealthMap((prev) => ({ ...prev, [id]: found }))
+    },
+    [hostAvailable]
+  )
+
   // Refresh health statuses only — never clobber unsaved form drafts (B6).
   const refreshAll = useCallback(async () => {
     setProbingId("all")
     try {
-      const results = await probeAllPersonalDataSources({ hostAvailable })
-      setHealthMap(results)
+      await Promise.all(PERSONAL_DATA_SOURCE_PRESETS.map(({ id }) => check(id)))
     } finally {
       setProbingId(null)
     }
-  }, [hostAvailable])
+  }, [check])
 
   useEffect(() => {
     let cancelled = false
@@ -183,7 +207,7 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
             env?: Record<string, unknown>
           }
           const argsStr = Array.isArray(cfg.args)
-            ? cfg.args.filter((a): a is string => typeof a === "string").join(" ")
+            ? formatCommandArgsLine(cfg.args.filter((a): a is string => typeof a === "string"))
             : prev[id].argsLine
           const savedPath =
             preset?.configEnvKey && typeof cfg.env?.[preset.configEnvKey] === "string"
@@ -206,23 +230,26 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
         return next
       })
     })
-    void probeAllPersonalDataSources({ hostAvailable }).then((results) => {
-      if (!cancelled) setHealthMap(results)
-    })
+    for (const { id } of PERSONAL_DATA_SOURCE_PRESETS) {
+      void check(id, { passive: true })
+    }
     return () => {
       cancelled = true
     }
-  }, [hostAvailable])
+  }, [check])
 
   const handleProbeOne = async (id: PersonalDataSourceId) => {
     setProbingId(id)
     try {
-      const res = await probePersonalDataSource(id, { hostAvailable })
-      setHealthMap((prev) => ({ ...prev, [id]: res }))
+      await check(id)
     } finally {
       setProbingId(null)
     }
   }
+
+  /** An account switch ended it. This page is another account's by then, so a toast says so. */
+  const notSaved = (id: PersonalDataSourceId) =>
+    toast.error(t("toasts.accountChanged", { name: t(`sources.${id}.title`) }))
 
   const handleSaveMcpSource = async (
     preset: PersonalDataSourcePreset,
@@ -233,24 +260,24 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
     const draft = drafts[id]
     const scope = captureDatabaseScope()
     setSavingId(id)
+    outdateChecks(id)
     try {
       if (preset.configEnvKey) {
         validatePersonalSourcePathValue(draft.configEnvValue)
       }
-      if (!scope.isActive()) return
       const saved = await upsertPersonalSourceMcpServer({
         sourceId: id,
         displayName: t(`sources.${id}.title`),
         command: draft.command,
-        ...(draft.argsModified || !healthMap[id]?.serverId
-          ? { args: parseCommandArgsLine(draft.argsLine) }
-          : {}),
+        // A server that is set up keeps its arguments as they are unless they
+        // were edited here; the line shown may not say all there is to them.
+        ...(draft.argsModified ? { args: parseCommandArgsLine(draft.argsLine) } : {}),
         ...(preset.configEnvKey ? { configEnvValue: draft.configEnvValue } : {}),
         ...(preset.secretEnvKey && !options.clearSecret ? { secretValue: draft.secretValue } : {}),
         ...(options.clearSecret ? { clearSecret: true } : {}),
         enabled: draft.enabled,
+        scope,
       })
-      if (!scope.isActive()) return
       dirtyIdsRef.current.delete(id)
       const savedEnv = (saved.config as { env?: Record<string, unknown> } | undefined)?.env
       const hasSavedSecret = Boolean(
@@ -260,13 +287,12 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
         ...prev,
         [id]: { ...prev[id], secretValue: "", hasSavedSecret, argsModified: false },
       }))
-      const probed = await probePersonalDataSource(id, { hostAvailable })
-      if (!scope.isActive()) return
-      setHealthMap((prev) => ({ ...prev, [id]: probed }))
       toast.success(t("toasts.saved", { name: t(`sources.${id}.title`) }))
+      // It is saved; a server may take a while to start.
+      void handleProbeOne(id)
     } catch (err) {
-      if (!scope.isActive()) return
-      if (err instanceof PersonalSourcePathError) {
+      if (!scope.isActive()) notSaved(id)
+      else if (err instanceof PersonalSourcePathError) {
         const key =
           err.code === "multiline"
             ? "toasts.invalidPathMultiline"
@@ -289,16 +315,13 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
     const previous = drafts[id].enabled
     const scope = captureDatabaseScope()
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], enabled } }))
+    outdateChecks(id)
     try {
-      if (!scope.isActive()) return
-      const updated = await setPersonalSourceEnabled(id, enabled)
-      if (!scope.isActive()) return
-      if (updated) {
-        const probed = await probePersonalDataSource(id, { hostAvailable })
-        if (scope.isActive()) setHealthMap((prev) => ({ ...prev, [id]: probed }))
+      if (await setPersonalSourceEnabled(id, enabled, scope)) {
+        await check(id)
       }
     } catch {
-      if (!scope.isActive()) return
+      if (!scope.isActive()) return notSaved(id)
       setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], enabled: previous } }))
       toast.error(t("toasts.saveFailed"))
     }
@@ -306,38 +329,22 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
 
   const handleToggleRadarInclusion = async (id: PersonalDataSourceId, enabled: boolean) => {
     const scope = captureDatabaseScope()
-    let previousValue: boolean | undefined
-    setRadarSources((prev) => {
-      previousValue = prev[id]
-      return { ...prev, [id]: enabled }
-    })
-    const job = radarSaveChainRef.current.then(async () => {
+    setRadarSources((prev) => ({ ...prev, [id]: enabled }))
+    try {
+      await saveRadarSettings({ externalSources: { [id]: enabled } }, scope, {
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+    } catch {
+      if (!scope.isActive()) return notSaved(id)
+      // Show what is stored: the switch may have been saved and only the schedule not.
+      const stored = await getSettings().then(
+        (settings) => settings?.attentionRadar?.externalSources?.[id] === true,
+        () => !enabled
+      )
       if (!scope.isActive()) return
-      try {
-        const current = await getSettings().catch(() => undefined)
-        if (!scope.isActive()) return
-        const currentRadar = current?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
-        const settingsScope = { db: getDb(), assertActive: () => scope.assertActive() }
-        await saveSettings(
-          {
-            attentionRadar: {
-              ...currentRadar,
-              externalSources: {
-                ...(currentRadar.externalSources ?? {}),
-                [id]: enabled,
-              },
-            },
-          },
-          { scope: settingsScope }
-        )
-      } catch {
-        if (!scope.isActive()) return
-        setRadarSources((prev) => ({ ...prev, [id]: previousValue }))
-        toast.error(t("toasts.saveFailed"))
-      }
-    })
-    radarSaveChainRef.current = job.catch(() => undefined)
-    await job
+      setRadarSources((prev) => ({ ...prev, [id]: stored }))
+      toast.error(t("toasts.saveFailed"))
+    }
   }
 
   return (

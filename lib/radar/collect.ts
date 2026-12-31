@@ -17,6 +17,7 @@
 import { listMemories } from "@/lib/db/memories"
 import { listCapturedItemsSince } from "@/lib/db/captured-items"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import {
   awaitsApproval,
@@ -36,7 +37,10 @@ import {
   type ExternalRadarSignals,
 } from "@/lib/integrations/personal-sources/radar-signals"
 import { formatDateKeyInTimezone } from "@/lib/scheduler/runtime-policy"
-import { bySalience, selectKnowledge } from "./prefilter"
+import { isUnreadMail } from "./item-kinds"
+import { captureText, contentRev, obligationRev } from "./live-sources"
+import { sourceRefKey } from "./news"
+import { bySalience, computeImportance, selectKnowledge } from "./prefilter"
 import { radarItemPromptText } from "./prompts"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type {
@@ -47,7 +51,7 @@ import type {
 } from "@cognia/plugin-contract/types/radar/index"
 
 const DAY_MS = 86_400_000
-/** How much of a report's budget commitments may take; knowledge keeps the rest. */
+/** How much of a report's budget is kept for commitments; they also get what knowledge leaves. */
 const COMMITMENT_SHARE = 2 / 3
 /**
  * How much of a saved text is looked at. The model reads its first 400
@@ -64,10 +68,14 @@ export interface CollectRadarOptions {
   now?: number
   /** The person's zone, for the times an item names. */
   timeZone?: string
+  /** What did not fit the last report (`RadarReport.unlisted`), and goes before its equals now. */
+  passedOver?: readonly string[]
   /** Optional seam for obligation loading in unit tests. */
   loadObligations?: (cutoff: number, now: number) => Promise<ObligationItems>
   /** Per-source opt-in switches for read-only external signals (Lark, Gmail, Calendar, Outlook, F6). */
   externalSources?: RadarExternalSourcesSettings
+  /** On whose behalf the external sources are read. */
+  credentialContext?: PersonalCredentialContext
   /** Optional seam for external signal loading in unit tests. */
   loadExternalSignals?: (
     enabledSources: RadarExternalSourcesSettings,
@@ -80,6 +88,8 @@ export interface CollectRadarOptions {
 
 export interface RadarCollection {
   items: RadarDataItem[]
+  /** What waits as well, and did not fit. */
+  unlisted: RadarDataItem[]
   /** What the obligations and each enabled external source gave. */
   coverage: RadarSourceCoverage[]
   /** When each thing the person saved or learned in the window was, chosen for the report or not. */
@@ -155,7 +165,11 @@ export async function collectLocalObligations(
   now: number
 ): Promise<ObligationItems> {
   if (typeof indexedDB === "undefined") {
-    return { items: [], coverage: { source: "obligation", status: "ok" } }
+    // Nothing could be looked up, which is not the same as nothing being open.
+    return {
+      items: [],
+      coverage: { source: "obligation", status: "unavailable", reason: "failed" },
+    }
   }
   const reads = await Promise.allSettled([
     listOverdueConversations(now).then((rows) =>
@@ -174,7 +188,7 @@ export async function collectLocalObligations(
         at: draft.updatedAt ?? draft.createdAt,
         importance: 8,
         kind: "pending-draft",
-        rev: "open",
+        rev: obligationRev({ kind: "draft", row: draft }),
       }))
     ),
     listStalledGoals().then((rows) =>
@@ -183,13 +197,15 @@ export async function collectLocalObligations(
         text: describe(
           goal.awaitingAcceptance
             ? "Finished goal waiting for the user to accept its result"
-            : `Goal requires attention (${goal.status})`,
+            : goal.awaitingInstruction && goal.status === "active"
+              ? "Resumed goal waiting for the user's next message"
+              : `Goal requires attention (${goal.status})`,
           goalDetail(goal)
         ),
         at: goal.updatedAt ?? goal.createdAt,
         importance: 8,
         kind: `goal-${goal.status}`,
-        rev: goal.awaitingAcceptance ? "acceptance" : goal.status,
+        rev: obligationRev({ kind: "goal", row: goal }),
       }))
     ),
     listFailedTasks().then((rows) =>
@@ -202,7 +218,7 @@ export async function collectLocalObligations(
         at: taskUpdatedAt(task) || now,
         importance: 8,
         kind: awaitsApproval(task) ? "task-needs-approval" : "failed-task",
-        rev: awaitsApproval(task) ? "approval" : "failed",
+        rev: obligationRev({ kind: "task", row: task }),
       }))
     ),
   ])
@@ -266,24 +282,12 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
             enabledSources: externalSources,
             now,
             ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+            ...(opts.credentialContext ? { credentialContext: opts.credentialContext } : {}),
             signal: opts.signal,
           })
       : { items: [], sources: [] },
   ])
   throwIfAborted(opts.signal)
-
-  const commitments = [...obligations.items, ...external.items]
-    .flatMap((item) => admit(item) ?? [])
-    .sort(bySalience)
-  const seated = commitments.slice(0, Math.floor(maxItems * COMMITMENT_SHARE))
-  const cut = new Map<RadarSourceCoverage["source"], number>()
-  for (const item of commitments.slice(seated.length)) {
-    const source =
-      item.source === "obligation"
-        ? "obligation"
-        : (item.id.split(":")[1] as RadarSourceCoverage["source"])
-    cut.set(source, (cut.get(source) ?? 0) + 1)
-  }
 
   // Align Radar memory intake with standard recall governance (B2): exclude
   // expired, quarantined, conflict, and unverified procedural rows, then apply
@@ -304,21 +308,61 @@ export async function collectRadarItems(opts: CollectRadarOptions = {}): Promise
     // raw text/URL.
     ...captures.map((c) => ({
       id: c.id,
-      text: (c.enrichment?.markdown || c.text || c.sourceUrl || "").slice(0, MAX_ITEM_CHARS),
+      text: captureText(c).slice(0, MAX_ITEM_CHARS),
       source: "capture" as const,
       at: c.capturedAt,
       kind: c.kind,
     })),
   ]
 
+  // What is owed and what the other services hold, unread mail last. Among
+  // equals, what the last report had no room for comes first, so that nothing
+  // is passed over each time.
+  const waiting = [...obligations.items, ...external.items]
+  const passedOver = new Set(opts.passedOver)
+  const turn = (item: RadarDataItem) => (passedOver.has(sourceRefKey(item)) ? 0 : 1)
+  const admitted = waiting
+    .flatMap((item) => admit(item) ?? [])
+    .sort(
+      (a, b) => computeImportance(b) - computeImportance(a) || turn(a) - turn(b) || bySalience(a, b)
+    )
+  const kept = Math.min(admitted.length, Math.floor(maxItems * COMMITMENT_SHARE))
+  const fullText = new Map<string, string>([
+    ...memories.map((m) => [`memory:${m.id}`, m.text] as const),
+    ...captures.map((c) => [`capture:${c.id}`, captureText(c)] as const),
+  ])
+  const saved = selectKnowledge(knowledge, maxItems - kept, admit).map((item) => ({
+    ...item,
+    rev: contentRev(fullText.get(`${item.source}:${item.id}`)),
+  }))
+  const seated = admitted.slice(0, maxItems - saved.length)
+  const seatedIds = new Set(seated.map((item) => item.id))
+  const cut = new Map<RadarSourceCoverage["source"], RadarDataItem[]>()
+  for (const item of waiting) {
+    if (seatedIds.has(item.id)) continue
+    const source =
+      item.source === "obligation"
+        ? "obligation"
+        : (item.id.split(":")[1] as RadarSourceCoverage["source"])
+    cut.set(source, [...(cut.get(source) ?? []), item])
+  }
+
   return {
-    items: [...seated, ...selectKnowledge(knowledge, maxItems - seated.length, admit)],
+    items: [...seated, ...saved],
+    unlisted: admitted.slice(seated.length),
     activity: knowledge.map((item) => item.at),
-    coverage: [obligations.coverage, ...external.sources].map((row) => {
-      const omitted = (row.omitted ?? 0) + (cut.get(row.source) ?? 0)
-      return omitted > 0
-        ? { ...row, omitted, status: row.status === "ok" ? "partial" : row.status }
-        : row
+    coverage: [obligations.coverage, ...external.sources].map((row): RadarSourceCoverage => {
+      const left = cut.get(row.source)
+      if (!left) return row
+      const { onlyMail, ...rest } = row
+      return {
+        ...rest,
+        omitted: (row.omitted ?? 0) + left.length,
+        status: row.status === "ok" ? "partial" : row.status,
+        ...((row.status === "ok" || onlyMail) && left.every(isUnreadMail)
+          ? { onlyMail: true as const }
+          : {}),
+      }
     }),
   }
 }

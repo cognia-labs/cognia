@@ -43,6 +43,7 @@ import {
   WEB_READER_IDS,
 } from "@cognia/agent-config-types"
 import { parseHTML } from "@cognia/document/parsers/html-parser"
+import { raceWithAbortSignal } from "@cognia/primitives/with-timeout"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { isPrivateOrLocalHost } from "@cognia/network-guard"
 import {
@@ -77,12 +78,7 @@ import { fetchCacheKey, representationSize, type FetchCacheLike } from "@/lib/we
 import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 import { platformReaderFor, readPlatform } from "./dispatch"
-import {
-  fetchGuardedRedirects,
-  isBlockedTargetError,
-  raceWithAbortSignal,
-  sameNormalizedUrl,
-} from "./guarded-http"
+import { fetchGuardedRedirects, isBlockedTargetError, sameNormalizedUrl } from "./guarded-http"
 import { readViaJina } from "./jina"
 import { classifyVendorStatus, readWithVendor } from "./vendor-readers"
 import {

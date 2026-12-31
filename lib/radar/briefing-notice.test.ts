@@ -1,10 +1,13 @@
 import { sendAllClearNotice, sendBriefingNotice } from "./briefing-notice"
 import { askedBefore } from "./suggestions"
-import { getRadarReport } from "@/lib/db/radar-reports"
+import { getRadarReport, markRadarReportTold } from "@/lib/db/radar-reports"
 import { captureDatabaseScope } from "@/lib/db/schema"
 import { notifyWithReceipt } from "@/lib/notifications/runtime"
 
-jest.mock("@/lib/db/radar-reports", () => ({ getRadarReport: jest.fn() }))
+jest.mock("@/lib/db/radar-reports", () => ({
+  getRadarReport: jest.fn(),
+  markRadarReportTold: jest.fn(async () => undefined),
+}))
 jest.mock("@/lib/db/schema", () => ({ captureDatabaseScope: jest.fn() }))
 jest.mock("@/lib/i18n/runtime-translator", () => ({
   getRuntimeTranslator: jest.fn(
@@ -121,7 +124,13 @@ it("does not announce what already waits from an earlier report", async () => {
     actionEvidence: [[0], [1], [2]],
     sources: ["a", "b", "c"].map((id) => ({ id, source: "obligation", at: 1 })),
   })
-  jest.mocked(askedBefore).mockResolvedValue(new Map([["obligation|a|1", "open"]]))
+  // The notice of `b` never got through (C08).
+  jest.mocked(askedBefore).mockResolvedValue(
+    new Map([
+      ["obligation|a|1", "told"],
+      ["obligation|b|1", "untold"],
+    ])
+  )
   await sendBriefingNotice("r/1", "t1")
   expect(mockNotify.mock.calls[0][0].title).toBe("notify.briefingTitle:1")
   expect(askedBefore).toHaveBeenCalledWith(9)
@@ -129,8 +138,8 @@ it("does not announce what already waits from an earlier report", async () => {
   mockNotify.mockClear()
   jest.mocked(askedBefore).mockResolvedValue(
     new Map([
-      ["obligation|a|1", "open"],
-      ["obligation|b|1", "open"],
+      ["obligation|a|1", "told"],
+      ["obligation|b|1", "told"],
     ])
   )
   expect(await sendBriefingNotice("r/1", "t1")).toMatchObject({
@@ -138,6 +147,22 @@ it("does not announce what already waits from an earlier report", async () => {
     channels: [{ reason: "already-told" }],
   })
   expect(mockNotify).not.toHaveBeenCalled()
+})
+
+// C08: a suggestion counts as told once the notice got to where the person wants it.
+it.each([
+  ["the desktop showed it", true, { os: { status: "delivered" } }],
+  ["they keep such notices to the list", true, { center: { status: "delivered" } }],
+  [
+    "quiet hours hold it back",
+    false,
+    { center: { status: "delivered" }, os: { status: "skipped", reason: "quiet-hours" } },
+  ],
+  ["it failed", false, { center: { status: "delivered" }, os: { status: "failed" } }],
+])("notes whether the person knows when %s", async (_, told, channels) => {
+  mockNotify.mockResolvedValueOnce({ id: "n", channels })
+  await sendBriefingNotice("r/1", "t1")
+  expect(jest.mocked(markRadarReportTold).mock.calls).toEqual(told ? [["r/1"]] : [])
 })
 
 it("says that the schedule stopped, where it is turned on again", async () => {

@@ -23,6 +23,7 @@ import {
   reviewMcpServer,
   updateMcpServer,
 } from "@/lib/db/mcp-servers"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { externalizeMcpSecrets, isMcpSecretRef } from "@/lib/mcp/credentials"
 import { normalizeMcpNamespace } from "@/lib/mcp/server-definition"
 
@@ -248,22 +249,51 @@ export function getPersonalDataSourcePreset(id: PersonalDataSourceId): PersonalD
   return found
 }
 
+/** Arguments typed on one line. Quotes keep one together; a backslash is a path's own. */
 export function parseCommandArgsLine(raw: string): string[] {
-  return raw
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
+  return [...raw.matchAll(/(?:"[^"]*"|'[^']*'|[^\s])+/g)].map(([part]) =>
+    part.replace(/"([^"]*)"|'([^']*)'/g, (_, double?: string, single?: string) =>
+      String(double ?? single)
+    )
+  )
+}
+
+/** The line {@link parseCommandArgsLine} reads back as the same arguments. */
+export function formatCommandArgsLine(args: readonly string[]): string {
+  return args
+    .map((arg) =>
+      arg !== "" && !/[\s"']/.test(arg)
+        ? arg
+        : arg.includes('"')
+          ? `'${arg.split("'").join(`'"'"'`)}'`
+          : `"${arg}"`
+    )
+    .join(" ")
+}
+
+/** The server a source goes through, among the ones that are set up. */
+export function serverOfSource(
+  servers: readonly McpServer[],
+  sourceId: PersonalDataSourceId
+): McpServer | undefined {
+  const { mcpServerName } = getPersonalDataSourcePreset(sourceId)
+  if (!mcpServerName) return undefined
+  const targetNs = normalizeMcpNamespace(mcpServerName)
+  return servers.find((row) => normalizeMcpNamespace(row.name) === targetNs)
 }
 
 export async function findPersonalSourceMcpServer(
   sourceId: PersonalDataSourceId
 ): Promise<McpServer | undefined> {
-  const preset = getPersonalDataSourcePreset(sourceId)
-  if (!preset.mcpServerName) return undefined
-  const targetNs = normalizeMcpNamespace(preset.mcpServerName)
-  const servers = await listMcpServers()
-  return servers.find((row) => normalizeMcpNamespace(row.name) === targetNs)
+  if (!getPersonalDataSourcePreset(sourceId).mcpServerName) return undefined
+  return serverOfSource(await listMcpServers(), sourceId)
+}
+
+/** Switched on, and reviewed by the person. */
+export function isUsableMcpServer(server: McpServer | undefined): server is McpServer {
+  if (!server?.enabled) return false
+  const trustState = server.trust?.state ?? "legacy"
+  return trustState === "trusted" || trustState === "legacy"
 }
 
 export interface UpsertPersonalSourceMcpInput {
@@ -279,12 +309,16 @@ export interface UpsertPersonalSourceMcpInput {
   clearSecret?: boolean
   enabled?: boolean
   credentialStore?: KeyringStore
+  /** The account the person saved it in; the one that is active now unless given. */
+  scope?: DatabaseScopeSnapshot
 }
 
 /**
  * Create or update the canonical MCP server row for a personal data source.
  * Any provided `secretValue` is externalized to the keyring store before
- * persisting, leaving only `{ secretRef }` in IndexedDB.
+ * persisting, leaving only `{ secretRef }` in IndexedDB. An account switch
+ * before it is done ends it with `DatabaseScopeChangedError`, and the other
+ * account gets nothing.
  */
 export async function upsertPersonalSourceMcpServer(
   input: UpsertPersonalSourceMcpInput
@@ -293,8 +327,11 @@ export async function upsertPersonalSourceMcpServer(
   if (preset.kind !== "mcp-stdio" || !preset.mcpServerName) {
     throw new Error(`Preset ${input.sourceId} does not use an MCP stdio server`)
   }
+  const scope = input.scope ?? captureDatabaseScope()
+  scope.assertActive()
 
   const existing = await findPersonalSourceMcpServer(input.sourceId)
+  scope.assertActive()
   const existingCfg =
     existing?.config && typeof existing.config === "object"
       ? (existing.config as Record<string, unknown>)
@@ -387,13 +424,17 @@ export async function upsertPersonalSourceMcpServer(
         { ...created, config: baseConfig },
         input.credentialStore
       )
+      scope.assertActive()
       await updateMcpServer(created.id, {
         config: migrated.server.config,
       })
     }
+    scope.assertActive()
     await reviewMcpServer(created.id, true)
+    scope.assertActive()
     await updateMcpServer(created.id, { enabled })
     await deleteOrphanSecrets()
+    scope.assertActive()
     created = (await findPersonalSourceMcpServer(input.sourceId)) ?? created
     return created
   }
@@ -406,25 +447,33 @@ export async function upsertPersonalSourceMcpServer(
     ? Math.max((existing.credentialVersion ?? 0) + 1, migrated?.server.credentialVersion ?? 0)
     : undefined
 
+  scope.assertActive()
   await updateMcpServer(existing.id, {
     ...(input.displayName?.trim() ? { displayName: input.displayName.trim() } : {}),
     config: configForUpdate,
     ...(nextCredentialVersion !== undefined ? { credentialVersion: nextCredentialVersion } : {}),
   })
+  scope.assertActive()
   await reviewMcpServer(existing.id, true)
+  scope.assertActive()
   await updateMcpServer(existing.id, { enabled })
   await deleteOrphanSecrets()
+  scope.assertActive()
   return (await findPersonalSourceMcpServer(input.sourceId))!
 }
 
 export async function setPersonalSourceEnabled(
   sourceId: Exclude<PersonalDataSourceId, "lark">,
-  enabled: boolean
+  enabled: boolean,
+  scope: DatabaseScopeSnapshot = captureDatabaseScope()
 ): Promise<boolean> {
+  scope.assertActive()
   const existing = await findPersonalSourceMcpServer(sourceId)
+  scope.assertActive()
   if (!existing) return false
   if (enabled && existing.trust?.state !== "trusted" && existing.trust?.state !== "legacy") {
     await reviewMcpServer(existing.id, true)
+    scope.assertActive()
   }
   await updateMcpServer(existing.id, { enabled })
   return true

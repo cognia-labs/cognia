@@ -4,6 +4,7 @@ import {
   computeHeatmap,
   readRadarObligation,
 } from "./collect"
+import { sourceRefKey } from "./news"
 import * as obligations from "@/lib/db/obligations"
 import { listCapturedItemsSince } from "@/lib/db/captured-items"
 import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
@@ -188,6 +189,7 @@ describe("collectRadarItems", () => {
       now: NOW,
       externalSources: { gmail: true, lark: false },
       loadExternalSignals,
+      loadObligations: owed([]),
     })
     expect(loadExternalSignals).toHaveBeenCalledWith({ gmail: true, lark: false }, NOW, undefined)
     expect(enabled.items.map((i) => i.id)).toEqual(["ext:gmail:email:m1"])
@@ -282,12 +284,72 @@ describe("what a report is made of (R01, R02)", () => {
       "draft:2",
       "ext:gmail:email:a",
       "ext:gmail:email:b",
+      // One memory was saved, so the rest of its share is theirs again.
+      "ext:gmail:email:c",
       "m",
     ])
     expect(coverage).toEqual([
       { source: "obligation", status: "partial", omitted: 1 },
-      { source: "gmail", status: "partial", omitted: 3 },
+      { source: "gmail", status: "partial", omitted: 2 },
     ])
+  })
+})
+
+// C10
+describe("what does not fit", () => {
+  const drafts = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `draft:${i}`,
+      text: `subject ${i}`,
+      at: NOW - i,
+      importance: 8,
+    }))
+  const collect = (n: number, passedOver?: string[]) =>
+    collectRadarItems({ now: NOW, maxItems: 6, passedOver, loadObligations: owed(drafts(n)) })
+
+  it("is named, and goes before its equals the next time", async () => {
+    const first = await collect(8)
+    expect(first.items.map((item) => item.id)).toEqual(
+      ["0", "1", "2", "3", "4", "5"].map((i) => `draft:${i}`)
+    )
+    expect(first.unlisted.map((item) => item.id)).toEqual(["draft:6", "draft:7"])
+    const second = await collect(8, first.unlisted.map(sourceRefKey))
+    expect(second.items.slice(0, 2).map((item) => item.id)).toEqual(["draft:6", "draft:7"])
+  })
+
+  it("never goes before what matters more", async () => {
+    const { items } = await collectRadarItems({
+      now: NOW,
+      maxItems: 1,
+      passedOver: [sourceRefKey({ ...drafts(1)[0], source: "obligation" })],
+      loadObligations: owed([
+        ...drafts(1),
+        { id: "sla:c", text: "Overdue", at: NOW - 5, importance: 10 },
+      ]),
+    })
+    expect(items.map((item) => item.id)).toEqual(["sla:c"])
+  })
+})
+
+// C05
+it("tells a memory by what it says, also past what the report reads of it", async () => {
+  const long = "word ".repeat(1_000)
+  const revOf = async (text: string, updatedAt = NOW) => {
+    mockList.mockResolvedValue([mem("m", text, updatedAt)])
+    return (await collected({ now: NOW }))[0].rev
+  }
+  const rev = await revOf(long)
+  expect(rev).toBe(await revOf(long, NOW - 1_000))
+  expect(rev).not.toBe(await revOf(`${long}corrected`))
+  expect(rev).not.toContain("word")
+})
+
+// C13
+it("does not call what it could not look up empty", async () => {
+  expect((await collectLocalObligations(0, NOW)).coverage).toEqual({
+    source: "obligation",
+    status: "unavailable",
+    reason: "failed",
   })
 })
 
@@ -340,15 +402,10 @@ describe("collectLocalObligations", () => {
       ["task:t1", "Scheduled task failed: Nightly — no disk"],
       ["task:t2", "Scheduled task stopped for an approval: Digest"],
     ])
-    // What a report tells a change by (G03): the state, not a text or time that moves on.
-    expect(items.map((item) => item.rev)).toEqual([
-      undefined,
-      "open",
-      "paused",
-      "acceptance",
-      "failed",
-      "approval",
-    ])
+    // What a report tells a change by (G03, C05): the state, not a time that moves on.
+    const [sla, ...revs] = items.map((item) => item.rev)
+    expect(sla).toBeUndefined()
+    expect(new Set(revs).size).toBe(5)
     expect(coverage).toEqual({ source: "obligation", status: "ok" })
   })
 

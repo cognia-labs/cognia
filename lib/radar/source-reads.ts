@@ -17,10 +17,10 @@ import {
 const RECENT = 20
 
 export interface RadarSourceRead {
-  /** The last time it answered, in full or in part. */
+  /** The last time all it holds was read. */
   readAt?: number
-  /** The latest attempt, when that one gave nothing. */
-  failure?: { at: number; reason: RadarCoverageReason }
+  /** The latest attempt, when that one gave nothing or only a part. */
+  gap?: { at: number; reason: RadarCoverageReason; partial: boolean }
 }
 
 export async function lastSourceReads(): Promise<
@@ -44,8 +44,15 @@ export async function lastSourceReads(): Promise<
       if (row.source === "obligation") continue
       const read = (reads[row.source] ??= {})
       if (read.readAt !== undefined) continue
-      if (row.status !== "unavailable") read.readAt = at
-      else read.failure ??= { at, reason: row.reason ?? "failed" }
+      // Items cut from the list were read all the same; only a reason says otherwise.
+      if (row.status !== "unavailable" && !row.reason) read.readAt = at
+      else {
+        read.gap ??= {
+          at,
+          reason: row.reason ?? "failed",
+          partial: row.status !== "unavailable",
+        }
+      }
     }
   }
   return reads

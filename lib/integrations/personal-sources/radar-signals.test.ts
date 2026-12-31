@@ -1,4 +1,9 @@
 import type { McpServer } from "@cognia/agent-config-types"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  PersonalCredentialRefusedError,
+  type PersonalCredentialContext,
+} from "@/lib/execution/personal-credential"
 import { collectExternalRadarSignals, parseExternalRadarSource } from "./radar-signals"
 
 const NOW = Date.UTC(2026, 10, 28, 9, 0, 0)
@@ -540,7 +545,7 @@ describe("what a source gave, and what it did not (R03-R07)", () => {
   })
 
   // G03: a report is made for what is new, and the time of an item alone is not.
-  it("gives a meeting the same state until its time or its conflicts change", async () => {
+  it("gives a meeting the same state until its name, its time or its conflicts change", async () => {
     const read = async (events: unknown[], now = NOW) =>
       (
         await collectExternalRadarSignals({
@@ -553,7 +558,8 @@ describe("what a source gave, and what it did not (R03-R07)", () => {
     const call = { id: "g1", summary: "Board call", start: at(11), end: at(13) }
     const [before] = await read([call])
     expect(before).toEqual(expect.any(String))
-    expect(await read([{ ...call, summary: "Renamed" }], NOW + 60_000)).toEqual([before])
+    expect(await read([call], NOW + 60_000)).toEqual([before])
+    expect(await read([{ ...call, summary: "Renamed" }])).not.toEqual([before])
     expect(await read([{ ...call, end: at(14) }])).not.toEqual([before])
     const other = { id: "g2", summary: "Clash", start: at(12), end: at(14) }
     expect((await read([call, other]))[0]).not.toBe(before)
@@ -634,7 +640,7 @@ describe("what a source gave, and what it did not (R03-R07)", () => {
           }),
         },
       })
-    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "failed" }]])
+    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "sign-in" }]])
     expect(
       await read({
         timeoutMs: 5,
@@ -672,5 +678,258 @@ describe("what a source gave, and what it did not (R03-R07)", () => {
     })
     expect(items).toHaveLength(1)
     expect(sources).toEqual([{ source: "outlook", status: "partial", reason: "failed" }])
+  })
+
+  // E03
+  it("reads a few task lists at a time, and no more than it asked for", async () => {
+    let running = 0
+    let most = 0
+    const asked: unknown[] = []
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { outlook: true },
+      now: NOW,
+      deps: {
+        findMcpServer: async () => makeMcpServer("srv", "personal-outlook"),
+        listCachedTools: async () => ["get-calendar-view"],
+        invokeMcpTool: async ({ toolName, args }) => {
+          if (toolName === "list-todo-task-lists") {
+            return ok({ value: Array.from({ length: 23 }, (_, i) => ({ id: `l${i}` })) })
+          }
+          if (toolName !== "list-todo-tasks") return ok({ value: [] })
+          asked.push(args?.todoTaskListId)
+          most = Math.max(most, ++running)
+          await new Promise((resolve) => setTimeout(resolve, 1))
+          running -= 1
+          return ok({
+            value: args?.todoTaskListId === "l0" ? [{ id: "t", title: "Pay the bill" }] : [],
+          })
+        },
+      },
+    })
+    expect(most).toBe(4)
+    expect(asked).toEqual(Array.from({ length: 20 }, (_, i) => `l${i}`))
+    expect(items).toHaveLength(1)
+    expect(sources).toEqual([{ source: "outlook", status: "partial", reason: "truncated" }])
+  })
+
+  it("keeps the lists it read when the time is up, and says that some are missing", async () => {
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { outlook: true },
+      now: NOW,
+      timeoutMs: 40,
+      deps: {
+        findMcpServer: async () => makeMcpServer("srv", "personal-outlook"),
+        listCachedTools: async () => ["get-calendar-view"],
+        invokeMcpTool: async ({ toolName, args }) => {
+          if (toolName === "list-todo-task-lists") {
+            return ok({ value: Array.from({ length: 9 }, (_, i) => ({ id: `l${i}` })) })
+          }
+          if (args?.todoTaskListId === "l0") return ok({ value: [{ id: "t", title: "Pay" }] })
+          return toolName === "list-todo-tasks" ? new Promise(() => {}) : ok({ value: [] })
+        },
+      },
+    })
+    expect(items.map(({ text }) => text)).toEqual([expect.stringContaining("Pay")])
+    expect(sources).toEqual([{ source: "outlook", status: "partial", reason: "timeout" }])
+  })
+
+  const larkAnswers =
+    (agenda: unknown, tasks: unknown) =>
+    async ({ args }: { args: readonly string[] }) => ({
+      status: "ok" as const,
+      adapterId: "a",
+      identity: "user" as const,
+      data: args[0] === "calendar" ? agenda : tasks,
+      stderr: "",
+      durationMs: 1,
+    })
+  // E04: each call had the whole time to itself, and one that ignored it had no end.
+  it("gives a source one deadline, and leaves out what answers after it", async () => {
+    const given: { timeoutMs?: number; signal?: AbortSignal }[] = []
+    const answer = larkAnswers([{ event_id: "e", summary: "Sync", start_time: at(10) }], [])
+    const started = Date.now()
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { lark: true },
+      now: NOW,
+      timeoutMs: 30,
+      deps: {
+        execLarkCli: (async (input: { args: readonly string[]; signal: AbortSignal }) => {
+          given.push(input)
+          await new Promise((resolve) =>
+            setTimeout(resolve, input.args[0] === "calendar" ? 0 : 1_000)
+          )
+          return answer(input)
+        }) as never,
+      },
+    })
+    expect(Date.now() - started).toBeLessThan(500)
+    expect(items).toHaveLength(1)
+    expect(sources).toEqual([{ source: "lark", status: "partial", reason: "timeout" }])
+    expect(given.every(({ timeoutMs }) => timeoutMs! <= 30)).toBe(true)
+    // What still ran was told to stop.
+    expect(given[1].signal?.aborted).toBe(true)
+  })
+
+  it("does not wait for a server that cannot even be looked up in time", async () => {
+    const { sources } = await collectExternalRadarSignals({
+      enabledSources: { gmail: true },
+      now: NOW,
+      timeoutMs: 5,
+      deps: { findMcpServer: () => new Promise(() => {}) },
+    })
+    expect(sources).toEqual([{ source: "gmail", status: "unavailable", reason: "timeout" }])
+  })
+
+  const readLark = async (execLarkCli: unknown) =>
+    (
+      await collectExternalRadarSignals({
+        enabledSources: { lark: true },
+        now: NOW,
+        deps: { execLarkCli: execLarkCli as never },
+      })
+    ).sources
+
+  // B05, B06
+  it("believes Lark that nothing is there only from its own whole answer", async () => {
+    const nothing = { ok: true, data: [] }
+    const noTasks = { ok: true, data: { items: null, has_more: false } }
+    expect(await readLark(larkAnswers(nothing, noTasks))).toEqual([
+      { source: "lark", status: "ok" },
+    ])
+    expect(await readLark(larkAnswers("Update available: 1.1.0", noTasks))).toEqual([
+      { source: "lark", status: "partial", reason: "failed" },
+    ])
+    expect(
+      await readLark(larkAnswers(nothing, { ok: true, data: { items: [], has_more: true } }))
+    ).toEqual([{ source: "lark", status: "partial", reason: "truncated" }])
+  })
+
+  // B04: a login nobody let this run use is not one that expired.
+  it("passes on who it reads for, and tells a refused login from a missing one", async () => {
+    const execLarkCli = jest.fn(async () => ({
+      status: "error" as const,
+      reason: "auth_unavailable" as const,
+      authReason: "personal_access_refused" as const,
+      message: "refused",
+    }))
+    const credentialContext: PersonalCredentialContext = {
+      localAuthorization: LOCAL_PERSON_RUN,
+    }
+    const { sources } = await collectExternalRadarSignals({
+      enabledSources: { lark: true },
+      now: NOW,
+      credentialContext,
+      deps: { execLarkCli },
+    })
+    expect(execLarkCli).toHaveBeenCalledWith(expect.objectContaining({ credentialContext }))
+    expect(sources).toEqual([{ source: "lark", status: "unavailable", reason: "not-allowed" }])
+
+    const why = async (error: object) =>
+      (await readLark(async () => ({ status: "error", message: "", ...error })))[0].reason
+    expect(await why({ reason: "auth_unavailable", authReason: "user_not_authorized" })).toBe(
+      "sign-in"
+    )
+    expect(await why({ reason: "auth_unavailable", authReason: "adapter_disabled" })).toBe(
+      "not-connected"
+    )
+    expect(await why({ reason: "timeout" })).toBe("timeout")
+    expect(await why({ reason: "non_zero_exit", stderr: "missing scope" })).toBe("sign-in")
+  })
+
+  it("names the rule or the login that keeps a tool from answering", async () => {
+    const why = async (error: Error) => {
+      const invokeMcpTool = jest.fn(async () => Promise.reject(error))
+      const { sources } = await collectExternalRadarSignals({
+        enabledSources: { "google-calendar": true },
+        now: NOW,
+        credentialContext: { executionRunId: "run" },
+        deps: { ...gcalEvents([]), invokeMcpTool },
+      })
+      expect(invokeMcpTool).toHaveBeenCalledWith(
+        expect.objectContaining({ credentialContext: { executionRunId: "run" } })
+      )
+      return sources[0].reason
+    }
+    expect(await why(new Error("MCP execution deny: tool list-events is denied"))).toBe(
+      "not-allowed"
+    )
+    expect(
+      await why(
+        new PersonalCredentialRefusedError({
+          ok: false,
+          source: "mcp-oauth",
+          reason: "missing-identity",
+        })
+      )
+    ).toBe("not-allowed")
+    expect(await why(new Error("HTTP 401 unauthorized"))).toBe("sign-in")
+  })
+
+  const mails = (...blocks: string[]) => ({
+    findMcpServer: async () => makeMcpServer("srv", "personal-gmail"),
+    listCachedTools: async () => ["search_emails"],
+    invokeMcpTool: async () => ({
+      ...ok(undefined),
+      content: blocks.map((text) => ({ type: "text", text })),
+    }),
+  })
+  const mail = (id: number) => `ID: m${id}\nSubject: Receipt ${id}\nFrom: shop\nDate: 2026-11-28`
+  const readMail = (deps: ReturnType<typeof mails>) =>
+    collectExternalRadarSignals({ enabledSources: { gmail: true }, now: NOW, deps })
+
+  // B10: a receipt nobody opened used to be a reply that was owed.
+  it("says of unread mail that it is unread, from every block of the answer", async () => {
+    const { items, sources } = await readMail(mails(`${mail(1)}\n\n${mail(2)}`, mail(3)))
+    expect(items.map((item) => item.text)).toEqual([
+      "Unread email (Gmail): Receipt 1",
+      "Unread email (Gmail): Receipt 2",
+      "Unread email (Gmail): Receipt 3",
+    ])
+    expect(sources).toEqual([{ source: "gmail", status: "ok" }])
+  })
+
+  it("knows an empty inbox from an error the server wrote as text", async () => {
+    expect((await readMail(mails(""))).sources).toEqual([{ source: "gmail", status: "ok" }])
+    expect((await readMail(mails("Error: invalid_grant"))).sources).toEqual([
+      { source: "gmail", status: "unavailable", reason: "sign-in" },
+    ])
+  })
+
+  it("says when all it left out is unread mail", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => mail(i)).join("\n\n")
+    expect((await readMail(mails(many))).sources).toEqual([
+      { source: "gmail", status: "partial", reason: "truncated", omitted: 12, onlyMail: true },
+    ])
+  })
+
+  it("does not take rows without a time for a calendar", async () => {
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { "google-calendar": true },
+      now: NOW,
+      deps: gcalEvents([{ name: "Work" }, { id: "g", start: at(10), end: at(11) }]),
+    })
+    expect(items.map((item) => item.text)).toEqual([
+      expect.stringContaining("Untitled event at 2026-11-28"),
+    ])
+    expect(sources).toEqual([{ source: "google-calendar", status: "partial", reason: "truncated" }])
+  })
+
+  // B11
+  it("counts a task overdue from the end of its day where the person is", async () => {
+    const tasks = {
+      ok: true,
+      data: { items: [{ guid: "t", summary: "Report", due: "2026-11-28" }] },
+    }
+    const label = async (timeZone: string) => {
+      const { items } = await collectExternalRadarSignals({
+        enabledSources: { lark: true },
+        now: Date.UTC(2026, 10, 28, 17),
+        timeZone,
+        deps: { execLarkCli: larkAnswers({ ok: true, data: [] }, tasks) as never },
+      })
+      return items[0].text
+    }
+    expect(await label("Asia/Shanghai")).toContain("Overdue external task")
+    expect(await label("America/New_York")).toContain("Pending external task")
   })
 })

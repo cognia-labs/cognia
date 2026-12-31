@@ -10,6 +10,7 @@ it("gives every gap a line of its own, with what it means", () => {
         { source: "gmail", status: "unavailable", reason: "not-connected" },
         { source: "outlook", status: "partial", reason: "truncated", omitted: 2 },
         { source: "obligation", status: "partial", omitted: 4 },
+        { source: "gmail", status: "partial", omitted: 3, onlyMail: true },
       ]}
     />
   )
@@ -18,6 +19,7 @@ it("gives every gap a line of its own, with what it means", () => {
     "Outlook: it holds more than one read returns.",
     "Outlook: 2 more open items are not listed here.",
     "Your drafts, replies, goals and tasks: 4 more open items are not listed here.",
+    "Gmail: 3 more unread emails are not listed here.",
   ])
 })
 

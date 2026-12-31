@@ -4,12 +4,20 @@ jest.mock("@/lib/mcp/sync-coordinator", () => ({
 }))
 
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
+import {
+  activateAccountDatabase,
+  captureDatabaseScope,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+  getDb,
+} from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { isMcpSecretRef } from "@/lib/mcp/credentials"
 import { isOutboundToolId } from "@/lib/policy/risk/outbound-tools"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
+  formatCommandArgsLine,
   getPersonalDataSourcePreset,
   parseCommandArgsLine,
   setPersonalSourceEnabled,
@@ -227,5 +235,50 @@ describe("personal-sources presets (F7)", () => {
     expect(validatePersonalSourcePathValue("/Users/1234567890/gcp-oauth.keys.json")).toBe(
       "/Users/1234567890/gcp-oauth.keys.json"
     )
+  })
+
+  // B12
+  it("reads back the arguments it wrote on one line", () => {
+    for (const args of [
+      ["-y", "@cocal/google-calendar-mcp"],
+      ["/My Tools/mail.js", "--name", "it's", 'say "hi"', "", `both ' and "`],
+      ["C:\\Users\\me\\mail.js"],
+    ])
+      expect(parseCommandArgsLine(formatCommandArgsLine(args))).toEqual(args)
+    expect(formatCommandArgsLine(["-y", "@cocal/google-calendar-mcp"])).toBe(
+      "-y @cocal/google-calendar-mcp"
+    )
+  })
+
+  // B01: the server of the first account appeared in the second, switched on.
+  it("does not carry a save over into another account", async () => {
+    const { store } = makeMemoryKeyring()
+    const db = getDb()
+    const first = await upsertPersonalSourceMcpServer({ sourceId: "outlook" })
+    try {
+      const switching: KeyringStore = {
+        ...store,
+        save: async (key, value) => {
+          await store.save(key, value)
+          activateAccountDatabase("acct_sources_b")
+        },
+      }
+      await expect(
+        upsertPersonalSourceMcpServer({
+          sourceId: "outlook",
+          secretValue: "bearer-token-of-the-first",
+          credentialStore: switching,
+        })
+      ).rejects.toThrow(DatabaseScopeChangedError)
+      expect(await getDb().mcpServers.toArray()).toEqual([])
+      const scope = captureDatabaseScope()
+      clearAccountDatabaseSelection()
+      await expect(setPersonalSourceEnabled("outlook", false, scope)).rejects.toThrow(
+        DatabaseScopeChangedError
+      )
+      expect((await getDb().mcpServers.get(first.id))?.enabled).toBe(true)
+    } finally {
+      if (getDb() !== db) clearAccountDatabaseSelection()
+    }
   })
 })

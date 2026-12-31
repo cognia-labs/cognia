@@ -6,9 +6,11 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import type { RadarSkipReason } from "@/lib/radar/radar-runner"
 import { pairedSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { showScheduleOf } from "@/lib/scheduler/scheduler-host-target"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import type { TaskExecution } from "@/types/scheduler"
 import {
@@ -55,8 +57,11 @@ export function RadarScheduleStatus({
   }, [epoch, remote, reads])
   const resume = async () => {
     try {
-      const scheduler = remote ? pairedSchedulerDataSource : getTaskScheduler()
-      await scheduler.resumeTask(RADAR_REPORT_TASK_ID)
+      await (remote
+        ? pairedSchedulerDataSource.resumeTask(RADAR_REPORT_TASK_ID)
+        : getTaskScheduler().resumeTask(RADAR_REPORT_TASK_ID, undefined, {
+            localAuthorization: LOCAL_PERSON_RUN,
+          }))
       if (remote) setReads((n) => n + 1)
     } catch (error) {
       toast.error(
@@ -87,10 +92,10 @@ export function RadarScheduleStatus({
       ? null
       : run.status === "running" || run.status === "pending"
         ? t("running")
-        : run.status !== "completed"
-          ? t("failed", { date: at!, error: run.error ?? "" })
-          : skipped
-            ? t("skipped", { date: at!, reason: tSkip(skipped) })
+        : skipped
+          ? t("skipped", { date: at!, reason: tSkip(skipped) })
+          : run.status !== "completed"
+            ? t("failed", { date: at!, error: run.error ?? "" })
             : t("made", { date: at! })
 
   return (
@@ -113,6 +118,7 @@ export function RadarScheduleStatus({
           <Link
             className="underline"
             href={`/scheduler?taskId=${encodeURIComponent(RADAR_REPORT_TASK_ID)}`}
+            onClick={() => showScheduleOf(remote ? "paired" : "local")}
           >
             {t("open")}
           </Link>

@@ -37,7 +37,12 @@ import {
   type McpImportDraft,
 } from "./mcp-servers"
 import { resolveMcpSecrets } from "@/lib/mcp/credentials"
-import { getDb } from "./schema"
+import {
+  activateAccountDatabase,
+  clearAccountDatabaseSelection,
+  DatabaseScopeChangedError,
+  getDb,
+} from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 
 const dbFixture = createDbTestFixture()
@@ -64,6 +69,23 @@ function createReviewed(
 }
 
 describe("createMcpServer", () => {
+  // B01: another account could be active by the time the credentials were stored.
+  it("writes nothing to an account that became active meanwhile", async () => {
+    const creating = createMcpServer({
+      name: "of-the-first",
+      transport: "stdio",
+      config: { command: "npx", env: { API_TOKEN: "secret-of-the-first" } },
+    })
+    activateAccountDatabase("acct_mcp_b")
+    try {
+      await expect(creating).rejects.toThrow(DatabaseScopeChangedError)
+      expect(await listMcpServers()).toEqual([])
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+    expect(await listMcpServers()).toEqual([])
+  })
+
   it("creates a server with sane defaults", async () => {
     const server = await createMcpServer({
       name: "filesystem",

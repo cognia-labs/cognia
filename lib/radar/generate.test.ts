@@ -20,6 +20,21 @@ describe("normalizeRadarOutput", () => {
     )
     expect(result.actions).toEqual(["Read", "Legacy"])
     expect(result.actionEvidence).toEqual([[0], []])
+    expect(result).not.toHaveProperty("actionIntents")
+  })
+  // C03
+  it("keeps what each action asks for, and nothing it made up", () => {
+    const result = normalizeRadarOutput(
+      {
+        actions: [
+          { text: "Answer Lee", sourceIndexes: [0], intent: "reply" },
+          { text: "Dance", sourceIndexes: [1], intent: "dance" },
+          "Legacy",
+        ],
+      },
+      3
+    )
+    expect(result.actionIntents).toEqual(["reply", null, null])
   })
   it("fills defaults for a malformed payload", () => {
     const out = normalizeRadarOutput({}, 3)

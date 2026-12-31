@@ -4,9 +4,8 @@
  * Settings → Attention Radar through `useLiveQuery`.
  */
 
-import Dexie from "dexie"
-import { isMemoryEligibleForRetrieval } from "@cognia/memory/retrieve"
-import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
+import Dexie, { type Table } from "dexie"
+import type { RadarDismissal, RadarReport } from "@cognia/plugin-contract/types/radar/index"
 import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
 
 export class RadarAccountChangedError extends Error {
@@ -24,14 +23,12 @@ export interface RadarDatabaseGuard {
   expectDatabase?: string
   expectEpoch?: number
   /**
-   * Re-verify `report.sources` inside the commit transaction (B1): refuse to
-   * persist (`return null`) when any verified memory or capture source was
-   * deleted, tombstoned, or rendered ineligible while the model ran, so prose
-   * (`verdict`, `atAGlance`, `infoDiet`, `subconscious`, `blindSpots`) and
-   * proposals derived from forgotten data never land in storage.
+   * Checked in the transaction that stores the report, over `tables`: refuse to
+   * persist (`return null`) when what it was written from was deleted or
+   * changed, or may no longer be read. Its prose and proposals derive from that
+   * and must not land in storage (B1).
    */
-  verifyLiveSources?: boolean
-  now?: number
+  stillHolds?: { tables: readonly Table[]; check: () => Promise<boolean> }
 }
 
 function assertRadarDatabase(db: { name: string }, guard?: RadarDatabaseGuard): void {
@@ -45,12 +42,34 @@ function assertRadarDatabase(db: { name: string }, guard?: RadarDatabaseGuard): 
   }
 }
 
-function hasRetainedSuggestion(row: RadarReport): boolean {
-  if (row.suggestions !== undefined) {
-    return row.suggestions.some((suggestion) => suggestion.status !== "dismissed")
-  }
+/** Tells that two reports suggest the same thing; `null` for a suggestion like no other. */
+export type RadarSuggestionKey = (report: RadarReport, actionIndex: number) => string | null
+
+/** The actions the person has not said anything to. */
+function undecidedActions(row: RadarReport): number[] {
   // A report without `suggestions` has one `pending` suggestion per action.
-  return row.actions.length > 0
+  if (row.suggestions === undefined) return row.actions.map((_, index) => index)
+  return row.suggestions.flatMap((suggestion) =>
+    suggestion.status === "pending" ? [suggestion.actionIndex] : []
+  )
+}
+
+/**
+ * Whether a report still leads somewhere: to an accepted commitment, or to an
+ * undecided suggestion that no newer report made again. One that was made again
+ * is listed and decided there.
+ */
+function isStillNeeded(
+  row: RadarReport,
+  newer: ReadonlyMap<string, { told: boolean }>,
+  keyOf: RadarSuggestionKey
+): boolean {
+  if (row.suggestions?.some((suggestion) => suggestion.status === "accepted")) return true
+  return undecidedActions(row).some((index) => {
+    const again = newer.get(keyOf(row, index) ?? "")
+    // Only the older report may know that the person was told of it.
+    return !again || (row.toldAt !== undefined && !again.told)
+  })
 }
 
 export async function saveRadarReport(
@@ -62,66 +81,23 @@ export async function saveRadarReport(
   }
   const db = getDb()
   assertRadarDatabase(db, guard)
-  if (!guard?.verifyLiveSources || !report.sources || report.sources.length === 0) {
-    await db.transaction("rw", db.radarReports, async () => {
-      assertRadarDatabase(db, guard)
-      await db.radarReports.put(report)
-    })
+  const { stillHolds } = guard ?? {}
+  return db.transaction("rw", [db.radarReports, ...(stillHolds?.tables ?? [])], async () => {
+    assertRadarDatabase(db, guard)
+    // `null`, so the caller can regenerate cleanly from what is left (B1).
+    if (stillHolds && !(await stillHolds.check())) return null
+    await db.radarReports.put(report)
     return report
-  }
+  })
+}
 
-  const now = guard.now ?? Date.now()
-  return db.transaction(
-    "rw",
-    [db.radarReports, db.memories, db.syncTombstones, db.capturedItems],
-    async () => {
-      assertRadarDatabase(db, guard)
-      const sources = report.sources ?? []
-      const memoryIds = sources.filter((s) => s.source === "memory").map((s) => s.id)
-      const captureIds = sources.filter((s) => s.source === "capture").map((s) => s.id)
-      const [memoryRows, tombstoneRows, captureRows] = await Promise.all([
-        memoryIds.length > 0 ? db.memories.bulkGet(memoryIds) : Promise.resolve([]),
-        memoryIds.length > 0
-          ? db.syncTombstones.bulkGet(memoryIds.map((id): ["memories", string] => ["memories", id]))
-          : Promise.resolve([]),
-        captureIds.length > 0 ? db.capturedItems.bulkGet(captureIds) : Promise.resolve([]),
-      ])
-
-      const liveMemoryIds = new Set<string>()
-      memoryIds.forEach((id, idx) => {
-        const mem = memoryRows[idx]
-        const tombstoned = tombstoneRows[idx] !== undefined
-        if (mem && !tombstoned && isMemoryEligibleForRetrieval(mem, now)) {
-          liveMemoryIds.add(id)
-        }
-      })
-      const liveCaptureIds = new Set<string>()
-      captureIds.forEach((id, idx) => {
-        if (captureRows[idx] !== undefined) {
-          liveCaptureIds.add(id)
-        }
-      })
-
-      const allSourcesSurvive = sources.every((source) =>
-        source.source === "memory"
-          ? liveMemoryIds.has(source.id)
-          : source.source === "capture"
-            ? liveCaptureIds.has(source.id)
-            : true
-      )
-
-      // Any deleted, tombstoned, or ineligible source taints free-text fields
-      // (`verdict`, `atAGlance`, `infoDiet`, `subconscious`, `blindSpots`) and
-      // action proposals generated from that corpus. Discard at commit (`null`)
-      // so the caller can regenerate cleanly from surviving sources alone (B1).
-      if (!allSourcesSurvive) {
-        return null
-      }
-
-      await db.radarReports.put(report)
-      return report
-    }
-  )
+/** Note that the person knows of the report's suggestions, the first time they do. */
+export async function markRadarReportTold(id: string, at = Date.now()): Promise<void> {
+  await getDb()
+    .radarReports.where("id")
+    .equals(id)
+    .filter((report) => report.toldAt === undefined)
+    .modify({ toldAt: at })
 }
 
 export async function getRadarReport(id: string): Promise<RadarReport | undefined> {
@@ -170,8 +146,35 @@ export async function listRadarReportHistory(limit: number): Promise<RadarReport
   }
 }
 
-/** Trim to the newest `keep` reports (called after each write). */
-export async function pruneRadarReports(keep = 20, guard?: RadarDatabaseGuard): Promise<number> {
+/** A dismissal is forgotten after this long, or earlier when what it was about changes. */
+const DISMISSAL_KEPT_MS = 180 * 86_400_000
+
+/** The dismissals of reports about to go, with those `newest` keeps already. */
+function carriedDismissals(
+  newest: RadarReport,
+  leaving: readonly RadarReport[],
+  now: number
+): RadarDismissal[] {
+  const kept = new Map<string, number>()
+  for (const report of [newest, ...leaving]) {
+    for (const { key, at } of [
+      ...(report.dismissals ?? []),
+      ...(report === newest ? [] : (report.suggestions ?? [])).flatMap((row) =>
+        row.status === "dismissed" && row.key ? [{ key: row.key, at: row.decidedAt ?? now }] : []
+      ),
+    ]) {
+      if (now - at <= DISMISSAL_KEPT_MS) kept.set(key, Math.max(at, kept.get(key) ?? 0))
+    }
+  }
+  return [...kept].map(([key, at]) => ({ key, at }))
+}
+
+/** Trim to the newest `keep` reports and those still needed (called after each write). */
+export async function pruneRadarReports(
+  keyOf: RadarSuggestionKey,
+  keep = 20,
+  guard?: RadarDatabaseGuard
+): Promise<number> {
   if (guard) {
     assertRadarDatabase({ name: activeDatabaseName() }, guard)
   }
@@ -179,12 +182,27 @@ export async function pruneRadarReports(keep = 20, guard?: RadarDatabaseGuard): 
   assertRadarDatabase(db, guard)
   return db.transaction("rw", db.radarReports, async () => {
     assertRadarDatabase(db, guard)
-    const rows = await db.radarReports.orderBy("generatedAt").reverse().offset(keep).toArray()
-    // Decisions and accepted commitments remain reachable after newer reports,
-    // including legacy reports whose actions synthesize pending suggestions.
-    const ids = rows.filter((row) => !hasRetainedSuggestion(row)).map((row) => row.id)
-    if (ids.length === 0) return 0
-    await db.radarReports.bulkDelete(ids as string[])
-    return ids.length
+    const [newest, ...older] = await db.radarReports.orderBy("generatedAt").reverse().toArray()
+    const newer = new Map<string, { told: boolean }>()
+    const note = (row: RadarReport) => {
+      for (const index of row.actions.keys()) {
+        const key = keyOf(row, index)
+        if (key !== null) {
+          newer.set(key, { told: row.toldAt !== undefined || newer.get(key)?.told === true })
+        }
+      }
+    }
+    note(newest)
+    const leaving = older.filter((row, index) => {
+      if (index >= keep - 1 && !isStillNeeded(row, newer, keyOf)) return true
+      note(row)
+      return false
+    })
+    if (leaving.length === 0) return 0
+    // The text of a report goes; that the person said no to something does not.
+    const dismissals = carriedDismissals(newest, leaving, Date.now())
+    if (dismissals.length > 0) await db.radarReports.update(newest.id, { dismissals })
+    await db.radarReports.bulkDelete(leaving.map((row) => row.id))
+    return leaving.length
   })
 }

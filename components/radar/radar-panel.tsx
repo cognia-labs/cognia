@@ -32,6 +32,7 @@ import {
   FieldDescription,
   FieldGroup,
   FieldLabel,
+  FieldSet,
   FieldTitle,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -58,6 +59,8 @@ import { RadarSource, RadarSuggestions } from "./radar-suggestions"
 import { RadarReportSkeleton } from "./radar-report-skeleton"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
+import { applyRadarEdit, radarSettingsEdit } from "@/lib/radar/settings-edit"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
@@ -97,6 +100,10 @@ export function RadarPanel() {
   })
   const [busy, setBusy] = useState(false)
   const [settings, setSettings] = useState<RadarSettings>(DEFAULT_RADAR_SETTINGS)
+  /** The settings the edits here started from; until they are read, there is nothing to edit. */
+  const [stored, setStored] = useState<RadarSettings | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const loadSettingsRef = useRef<() => void>(() => undefined)
   const [saving, setSaving] = useState(false)
   const runAbortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
@@ -132,16 +139,21 @@ export function RadarPanel() {
     const reloadSettings = () => {
       const seq = ++loadSeq
       const scope = captureDatabaseScope()
+      const isCurrent = () => mountedRef.current && seq === loadSeq && scope.isActive()
+      setStored(null)
+      setLoadFailed(false)
       void (async () => {
         try {
-          const row = await getSettings()
-          if (!mountedRef.current || seq !== loadSeq || !scope.isActive()) return
-          setSettings(row?.attentionRadar ?? DEFAULT_RADAR_SETTINGS)
+          const radar = (await getSettings())?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
+          if (!isCurrent()) return
+          setSettings(radar)
+          setStored(radar)
         } catch {
-          // Best-effort — keep defaults.
+          if (isCurrent()) setLoadFailed(true)
         }
       })()
     }
+    loadSettingsRef.current = reloadSettings
     reloadSettings()
     const stopDbWatch = onActiveDatabaseChange(() => {
       runAbortRef.current?.abort()
@@ -172,6 +184,7 @@ export function RadarPanel() {
       try {
         const outcome = await runRadarReport({
           trigger: "manual",
+          credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
           ...(fresh ? { fresh: true } : {}),
           signal: controller.signal,
         })
@@ -186,7 +199,8 @@ export function RadarPanel() {
         ) {
           return
         }
-        if (err instanceof NoRadarModelError) toast.error(t("toast.noModel"))
+        if (err instanceof NoRadarModelError)
+          toast.error(t(err.refusal === "data-policy" ? "toast.modelBarred" : "toast.noModel"))
         else
           toast.error(
             t("toast.failed", { message: err instanceof Error ? err.message : String(err) })
@@ -203,12 +217,20 @@ export function RadarPanel() {
     [t]
   )
 
-  const onSaveSettings = useCallback(async () => {
+  const onSaveSettings = async () => {
+    if (!stored) return
     const scope = captureDatabaseScope()
     setSaving(true)
     try {
-      const action = await saveRadarSettings(settings, scope)
+      const action = await saveRadarSettings(radarSettingsEdit(stored, settings), scope, {
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
       if (!mountedRef.current || !scope.isActive()) return
+      if (action.action !== "invalid") {
+        setStored(action.settings)
+        // With what was changed elsewhere, and what was changed here meanwhile.
+        setSettings((now) => applyRadarEdit(action.settings, radarSettingsEdit(settings, now)))
+      }
       if (action.action === "invalid") {
         toast.error(
           t("settings.scheduleInvalidCron", { expression: action.invalidExpression ?? "" })
@@ -228,7 +250,7 @@ export function RadarPanel() {
         setSaving(false)
       }
     }
-  }, [settings, t])
+  }
 
   const scheduleMode = settings.schedule?.mode ?? "off"
 
@@ -330,7 +352,7 @@ export function RadarPanel() {
               size="sm"
               variant="outline"
               onClick={() => void onSaveSettings()}
-              disabled={saving}
+              disabled={saving || !stored}
               aria-label={t("settings.scheduleSaveAria")}
               data-testid="radar-settings-save"
             >
@@ -339,174 +361,186 @@ export function RadarPanel() {
             </Button>
           }
         >
-          <FieldGroup>
-            <Field orientation="responsive">
-              <FieldContent>
-                <FieldLabel htmlFor="radar-enabled">{t("settings.enabled")}</FieldLabel>
-                <FieldDescription>{t("settings.enabledDesc")}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="radar-enabled"
-                checked={settings.enabled}
-                onCheckedChange={(enabled) =>
-                  setSettings({
-                    ...settings,
-                    enabled,
-                    // On without a schedule would make no report at all.
-                    ...(enabled && scheduleMode === "off"
-                      ? { schedule: { ...settings.schedule, mode: "daily" } }
-                      : {}),
-                  })
-                }
-              />
-            </Field>
-
-            <RadarScheduleStatus epoch={dbEpoch} />
-
-            <Field orientation="responsive">
-              <FieldLabel htmlFor="radar-window-days">{t("settings.windowDays")}</FieldLabel>
-              <Input
-                id="radar-window-days"
-                type="number"
-                min={1}
-                value={settings.windowDays}
-                onChange={(e) =>
-                  setSettings({ ...settings, windowDays: Number(e.target.value) || 1 })
-                }
-                className="w-full @md/field-group:w-52"
-              />
-            </Field>
-
-            <Field>
-              <FieldTitle id="radar-schedule-mode-label">
-                {t("settings.scheduleModeLabel")}
-              </FieldTitle>
-              <ToggleGroup
-                type="single"
-                value={scheduleMode}
-                variant="outline"
-                size="sm"
-                className="flex-wrap justify-start"
-                aria-labelledby="radar-schedule-mode-label"
-                onValueChange={(mode) => {
-                  if (!mode) return
-                  const nextMode = mode as RadarScheduleMode
-                  setSettings({
-                    ...settings,
-                    schedule: { ...settings.schedule, mode: nextMode },
-                  })
-                }}
-              >
-                {(["off", "daily", "weekly", "custom"] as RadarScheduleMode[]).map((mode) => (
-                  <ToggleGroupItem key={mode} value={mode}>
-                    {t(`settings.scheduleMode.${mode}`)}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            </Field>
-
-            {scheduleMode === "custom" ? (
-              <Field>
-                <FieldLabel htmlFor="radar-custom-cron">
-                  {t("settings.scheduleCustomCronLabel")}
-                </FieldLabel>
-                <Input
-                  id="radar-custom-cron"
-                  value={settings.schedule?.customCron ?? ""}
-                  onChange={(e) =>
+          {loadFailed ? (
+            <Alert variant="destructive" data-testid="radar-settings-unread">
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{t("settings.loadFailed")}</span>
+                <Button size="xs" variant="outline" onClick={() => loadSettingsRef.current()}>
+                  {t("settings.loadRetry")}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          <FieldSet disabled={!stored}>
+            <FieldGroup>
+              <Field orientation="responsive">
+                <FieldContent>
+                  <FieldLabel htmlFor="radar-enabled">{t("settings.enabled")}</FieldLabel>
+                  <FieldDescription>{t("settings.enabledDesc")}</FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="radar-enabled"
+                  checked={settings.enabled}
+                  onCheckedChange={(enabled) =>
                     setSettings({
                       ...settings,
-                      schedule: {
-                        mode: "custom",
-                        ...settings.schedule,
-                        customCron: e.target.value,
-                      },
+                      enabled,
+                      // On without a schedule would make no report at all.
+                      ...(enabled && scheduleMode === "off"
+                        ? { schedule: { ...settings.schedule, mode: "daily" } }
+                        : {}),
                     })
                   }
-                  placeholder="0 9 * * *"
-                  className="font-mono"
                 />
               </Field>
-            ) : null}
 
-            <Field orientation="responsive">
-              <FieldContent>
-                <FieldLabel htmlFor="radar-only-when-new">{t("settings.onlyWhenNew")}</FieldLabel>
-                <FieldDescription>{t("settings.onlyWhenNewDesc")}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="radar-only-when-new"
-                checked={settings.onlyWhenNew !== false}
-                onCheckedChange={(onlyWhenNew) => setSettings({ ...settings, onlyWhenNew })}
-              />
-            </Field>
-            <Field orientation="responsive">
-              <FieldContent>
-                <FieldLabel htmlFor="radar-stop-when-clear">
-                  {t("settings.stopWhenClear")}
-                </FieldLabel>
-                <FieldDescription>{t("settings.stopWhenClearDesc")}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="radar-stop-when-clear"
-                checked={settings.stopWhenClear === true}
-                onCheckedChange={(stopWhenClear) => setSettings({ ...settings, stopWhenClear })}
-              />
-            </Field>
-            <RadarNewsPreview key={dbEpoch} settings={settings} />
+              <RadarScheduleStatus epoch={dbEpoch} />
 
-            <Field orientation="responsive">
-              <FieldContent>
-                <FieldLabel>{t("settings.personalSourcesLabel")}</FieldLabel>
-                <FieldDescription>{t("settings.personalSourcesDesc")}</FieldDescription>
-              </FieldContent>
-              <Button asChild size="sm" variant="outline">
-                <Link
-                  href={connectionsHref({ tab: "sources" })}
-                  data-testid="radar-open-personal-sources"
+              <Field orientation="responsive">
+                <FieldLabel htmlFor="radar-window-days">{t("settings.windowDays")}</FieldLabel>
+                <Input
+                  id="radar-window-days"
+                  type="number"
+                  min={1}
+                  value={settings.windowDays}
+                  onChange={(e) =>
+                    setSettings({ ...settings, windowDays: Number(e.target.value) || 1 })
+                  }
+                  className="w-full @md/field-group:w-52"
+                />
+              </Field>
+
+              <Field>
+                <FieldTitle id="radar-schedule-mode-label">
+                  {t("settings.scheduleModeLabel")}
+                </FieldTitle>
+                <ToggleGroup
+                  type="single"
+                  value={scheduleMode}
+                  variant="outline"
+                  size="sm"
+                  className="flex-wrap justify-start"
+                  aria-labelledby="radar-schedule-mode-label"
+                  onValueChange={(mode) => {
+                    if (!mode) return
+                    const nextMode = mode as RadarScheduleMode
+                    setSettings({
+                      ...settings,
+                      schedule: { ...settings.schedule, mode: nextMode },
+                    })
+                  }}
                 >
-                  {t("settings.personalSourcesAction")}
-                </Link>
-              </Button>
-            </Field>
+                  {(["off", "daily", "weekly", "custom"] as RadarScheduleMode[]).map((mode) => (
+                    <ToggleGroupItem key={mode} value={mode}>
+                      {t(`settings.scheduleMode.${mode}`)}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              </Field>
 
-            <Surface className="space-y-2 rounded-md border bg-muted/20 p-3">
-              <p className="text-xs font-medium">{t("settings.externalSourcesTitle")}</p>
-              <p className="text-xs text-muted-foreground">{t("settings.externalSourcesDesc")}</p>
-              <div className="grid gap-2 pt-1 sm:grid-cols-2">
-                {RADAR_EXTERNAL_SOURCE_IDS.map((sourceId) => {
-                  const checked = settings.externalSources?.[sourceId] === true
-                  return (
-                    <div
-                      key={sourceId}
-                      className="flex items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5"
-                    >
-                      <label
-                        htmlFor={`radar-external-source-${sourceId}`}
-                        className="text-xs font-medium"
+              {scheduleMode === "custom" ? (
+                <Field>
+                  <FieldLabel htmlFor="radar-custom-cron">
+                    {t("settings.scheduleCustomCronLabel")}
+                  </FieldLabel>
+                  <Input
+                    id="radar-custom-cron"
+                    value={settings.schedule?.customCron ?? ""}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        schedule: {
+                          mode: "custom",
+                          ...settings.schedule,
+                          customCron: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="0 9 * * *"
+                    className="font-mono"
+                  />
+                </Field>
+              ) : null}
+
+              <Field orientation="responsive">
+                <FieldContent>
+                  <FieldLabel htmlFor="radar-only-when-new">{t("settings.onlyWhenNew")}</FieldLabel>
+                  <FieldDescription>{t("settings.onlyWhenNewDesc")}</FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="radar-only-when-new"
+                  checked={settings.onlyWhenNew !== false}
+                  onCheckedChange={(onlyWhenNew) => setSettings({ ...settings, onlyWhenNew })}
+                />
+              </Field>
+              <Field orientation="responsive">
+                <FieldContent>
+                  <FieldLabel htmlFor="radar-stop-when-clear">
+                    {t("settings.stopWhenClear")}
+                  </FieldLabel>
+                  <FieldDescription>{t("settings.stopWhenClearDesc")}</FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="radar-stop-when-clear"
+                  checked={settings.stopWhenClear === true}
+                  onCheckedChange={(stopWhenClear) => setSettings({ ...settings, stopWhenClear })}
+                />
+              </Field>
+              <RadarNewsPreview key={dbEpoch} settings={settings} />
+
+              <Field orientation="responsive">
+                <FieldContent>
+                  <FieldLabel>{t("settings.personalSourcesLabel")}</FieldLabel>
+                  <FieldDescription>{t("settings.personalSourcesDesc")}</FieldDescription>
+                </FieldContent>
+                <Button asChild size="sm" variant="outline">
+                  <Link
+                    href={connectionsHref({ tab: "sources" })}
+                    data-testid="radar-open-personal-sources"
+                  >
+                    {t("settings.personalSourcesAction")}
+                  </Link>
+                </Button>
+              </Field>
+
+              <Surface className="space-y-2 rounded-md border bg-muted/20 p-3">
+                <p className="text-xs font-medium">{t("settings.externalSourcesTitle")}</p>
+                <p className="text-xs text-muted-foreground">{t("settings.externalSourcesDesc")}</p>
+                <div className="grid gap-2 pt-1 sm:grid-cols-2">
+                  {RADAR_EXTERNAL_SOURCE_IDS.map((sourceId) => {
+                    const checked = settings.externalSources?.[sourceId] === true
+                    return (
+                      <div
+                        key={sourceId}
+                        className="flex items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5"
                       >
-                        {t(`settings.externalSourceNames.${sourceId}`)}
-                      </label>
-                      <Switch
-                        id={`radar-external-source-${sourceId}`}
-                        checked={checked}
-                        onCheckedChange={(next) =>
-                          setSettings((prev) => ({
-                            ...prev,
-                            externalSources: {
-                              ...prev.externalSources,
-                              [sourceId]: next,
-                            },
-                          }))
-                        }
-                        data-testid={`radar-external-source-${sourceId}`}
-                      />
-                    </div>
-                  )
-                })}
-              </div>
-            </Surface>
-          </FieldGroup>
+                        <label
+                          htmlFor={`radar-external-source-${sourceId}`}
+                          className="text-xs font-medium"
+                        >
+                          {t(`settings.externalSourceNames.${sourceId}`)}
+                        </label>
+                        <Switch
+                          id={`radar-external-source-${sourceId}`}
+                          checked={checked}
+                          onCheckedChange={(next) =>
+                            setSettings((prev) => ({
+                              ...prev,
+                              externalSources: {
+                                ...prev.externalSources,
+                                [sourceId]: next,
+                              },
+                            }))
+                          }
+                          data-testid={`radar-external-source-${sourceId}`}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+              </Surface>
+            </FieldGroup>
+          </FieldSet>
         </SettingsBlock>
       </SettingsStack>
     </div>

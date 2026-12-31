@@ -7,13 +7,18 @@
  *  - `unconfigured`     — CLI/adapter missing or MCP preset not added yet
  *  - `disabled`         — adapter/MCP server exists locally but is switched off or untrusted
  *  - `reauth_required`  — user OAuth / keyring secret missing or rejected (401/403/scope)
+ *  - `access_refused`   — the caller may not use the person's login, which may be in order
  *  - `unreachable`      — binary spawn, MCP handshake, or read probe failed (e.g. ENOENT/timeout)
  *  - `missing_tools`    — MCP handshake succeeded but required read-only tools are absent
+ *  - `read_blocked`     — the tools are there, but a rule keeps a scheduled run from calling them
+ *  - `unverified`       — set up; nothing of the person's was read to find out more
  *  - `ready`            — live handshake / auth + required read-only capabilities verified
  */
 
 import {
+  resolveLarkAdapter,
   resolveLarkAuth,
+  type LarkAuthBridgeError,
   type LarkAuthBridgeResult,
 } from "@/lib/auth-providers/feishu/cli/auth-bridge"
 import {
@@ -27,6 +32,8 @@ import {
   type LarkCliProcessResult,
 } from "@/lib/auth-providers/feishu/cli/process"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
+import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
+import { gatewayDenial } from "@/lib/mcp/policy"
 import {
   createMcpCredentialStore,
   hasMcpSecretRefs,
@@ -47,14 +54,18 @@ import {
   normalizePersonalToolName,
   type PersonalDataSourceId,
 } from "./presets"
+import { readAnswer, saysSignIn } from "./read-answer"
 
 export type PersonalDataSourceStatus =
   | "ready"
   | "unconfigured"
   | "disabled"
   | "reauth_required"
+  | "access_refused"
   | "unreachable"
   | "missing_tools"
+  | "read_blocked"
+  | "unverified"
   | "desktop_required"
 
 export interface PersonalDataSourceHealth {
@@ -73,9 +84,14 @@ export interface ProbePersonalSourceOptions {
   hostAvailable?: boolean
   now?: number
   signal?: AbortSignal
+  /** On whose behalf the person's login is used. Without it, it is refused. */
+  credentialContext?: PersonalCredentialContext
+  /** Only look whether it is set up. Reading calendars and tasks takes the person's own click. */
+  passive?: boolean
   credentialStore?: KeyringStore
   runLarkCli?: (args: readonly string[]) => Promise<LarkCliProcessResult>
   resolveLarkAuth?: () => Promise<LarkAuthBridgeResult>
+  resolveLarkAdapter?: typeof resolveLarkAdapter
   execLarkCli?: (input: ExecLarkCliInput) => Promise<LarkCliResult>
   discoverMcpServer?: (
     server: McpServer,
@@ -87,12 +103,6 @@ export interface ProbePersonalSourceOptions {
     tools: readonly { name: string; description?: string; inputSchema?: unknown }[]
   ) => Promise<void>
 }
-
-// Word-bounded auth failure detector so package names like
-// `@gongrzhe/server-gmail-autoauth-mcp` (`autoauth`) or filesystem `EACCES:
-// permission denied` never misclassify as `reauth_required` (B5).
-const AUTH_FAILURE_RE =
-  /\b(?:unauthorized|unauthenticated|auth(?:entication|orization)?\s*(?:failed|error|required|rejected|expired)|401|403|forbidden|invalid_grant|token\s*(?:expired|invalid|revoked|rejected)|expired\s*token|invalid\s*credential|missing\s*(?:scope|token|credential)|login\s*required|scope|permission\s*(?:denied|required|missing)\s*for\s*(?:scope|api|calendar|task|mail)|99991672|99991668)\b/i
 
 function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true
@@ -154,6 +164,21 @@ function matchRequiredReadTools(
   return { verifiedTools, missingTools }
 }
 
+function larkAuthStatus(reason: LarkAuthBridgeError["reason"]): PersonalDataSourceStatus {
+  switch (reason) {
+    case "adapter_disabled":
+      return "disabled"
+    case "no_adapter":
+    case "invalid_adapter":
+    case "ambiguous_adapter":
+      return "unconfigured"
+    case "personal_access_refused":
+      return "access_refused"
+    default:
+      return "reauth_required"
+  }
+}
+
 const LARK_READ_PROBES: ReadonlyArray<{
   capability: string
   args: readonly string[]
@@ -188,7 +213,9 @@ async function probePersonalDataSourceRaw(
 
   if (sourceId === "lark") {
     const runner = options.runLarkCli ?? defaultRunLarkCli
-    const resolveAuth = options.resolveLarkAuth ?? (() => resolveLarkAuth({ identity: "user" }))
+    const resolveAuth =
+      options.resolveLarkAuth ??
+      (() => resolveLarkAuth({ identity: "user", credentialContext: options.credentialContext }))
     const execLark = options.execLarkCli ?? execLarkCli
     try {
       throwIfAborted(options.signal)
@@ -203,7 +230,7 @@ async function probePersonalDataSourceRaw(
         }
       }
       const combined = `${versionRes.stdout}\n${versionRes.stderr}`.trim()
-      if (versionRes.exitCode !== 0 && AUTH_FAILURE_RE.test(combined)) {
+      if (versionRes.exitCode !== 0 && saysSignIn(combined)) {
         return {
           sourceId,
           status: "reauth_required",
@@ -222,20 +249,23 @@ async function probePersonalDataSourceRaw(
       const versionMatch = /(\d+\.\d+\.\d+)/.exec(combined)
       const detectedVersion = versionMatch ? versionMatch[1] : undefined
 
+      if (options.passive) {
+        const selection = await (options.resolveLarkAdapter ?? resolveLarkAdapter)()
+        return {
+          sourceId,
+          status: selection.ok ? "unverified" : larkAuthStatus(selection.reason),
+          ...(detectedVersion ? { detectedVersion } : {}),
+          ...(selection.ok ? {} : { detail: selection.message }),
+          checkedAt,
+        }
+      }
+
       // Step 2: verify Lark user OAuth bridge rather than stopping at `--version`.
       const auth = await resolveAuth()
       if (!auth.ok) {
-        const status: PersonalDataSourceStatus =
-          auth.reason === "adapter_disabled"
-            ? "disabled"
-            : auth.reason === "no_adapter" ||
-                auth.reason === "invalid_adapter" ||
-                auth.reason === "ambiguous_adapter"
-              ? "unconfigured"
-              : "reauth_required"
         return {
           sourceId,
-          status,
+          status: larkAuthStatus(auth.reason),
           ...(detectedVersion ? { detectedVersion } : {}),
           ...("adapterId" in auth && auth.adapterId ? { accountLabel: auth.adapterId } : {}),
           detail: auth.message,
@@ -258,7 +288,12 @@ async function probePersonalDataSourceRaw(
           __authOverride: auth,
         })
         if (res.status === "ok") {
-          verifiedTools.push(probe.capability)
+          if (readAnswer(res.data)) {
+            verifiedTools.push(probe.capability)
+          } else {
+            missingTools.push(probe.capability)
+            firstUnreachableFailure ??= `${probe.capability} gave an answer that could not be read`
+          }
           continue
         }
         missingTools.push(probe.capability)
@@ -273,7 +308,7 @@ async function probePersonalDataSourceRaw(
             checkedAt,
           }
         }
-        if (res.reason === "auth_unavailable" || AUTH_FAILURE_RE.test(errorText)) {
+        if (res.reason === "auth_unavailable" || saysSignIn(errorText)) {
           firstAuthFailure ??= errorText || `${probe.capability} requires Lark authorization`
         } else {
           firstUnreachableFailure ??= errorText || `${probe.capability} read probe failed`
@@ -318,7 +353,7 @@ async function probePersonalDataSourceRaw(
       const message = err instanceof Error ? err.message : String(err)
       return {
         sourceId,
-        status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
+        status: saysSignIn(message) ? "reauth_required" : "unreachable",
         detail: message,
         checkedAt,
       }
@@ -373,7 +408,7 @@ async function probePersonalDataSourceRaw(
     const message = err instanceof Error ? err.message : String(err)
     return {
       sourceId,
-      status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
+      status: saysSignIn(message) ? "reauth_required" : "unreachable",
       serverId: server.id,
       detail: message,
       checkedAt,
@@ -384,7 +419,7 @@ async function probePersonalDataSourceRaw(
     const message = discovery.error?.trim() || "MCP handshake failed"
     return {
       sourceId,
-      status: AUTH_FAILURE_RE.test(message) ? "reauth_required" : "unreachable",
+      status: saysSignIn(message) ? "reauth_required" : "unreachable",
       serverId: server.id,
       detail: message,
       checkedAt,
@@ -425,6 +460,27 @@ async function probePersonalDataSourceRaw(
       ...(verifiedTools.length > 0 ? { verifiedTools } : {}),
       missingTools,
       detail: `Missing required read-only tools: ${missingTools.join(", ")}`,
+      checkedAt,
+    }
+  }
+
+  // A tool that is there may still be denied, or need a person to approve each
+  // call. A report reads without anyone present, by the same rules as here.
+  const blocked = verifiedTools.flatMap((toolName) => {
+    const denial = gatewayDenial(
+      { server, surface: "workflow", interactive: false, toolName },
+      true,
+      checkedAt
+    )
+    return denial ? [denial.message] : []
+  })
+  if (blocked.length > 0) {
+    return {
+      sourceId,
+      status: "read_blocked",
+      serverId: server.id,
+      verifiedTools,
+      detail: blocked.join("\n"),
       checkedAt,
     }
   }

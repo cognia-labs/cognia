@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { previewRadarReport, type RadarPreview } from "@/lib/radar/radar-runner"
 import type { RadarSettings } from "@cognia/plugin-contract/types/radar/index"
+import { sameValue } from "@/lib/utils/stable-json"
 import { RadarCoverageNotice } from "./radar-coverage"
 
 /**
@@ -16,28 +18,35 @@ export function RadarNewsPreview({ settings }: { settings: RadarSettings }) {
   const t = useTranslations("radar.preview")
   const tSkip = useTranslations("radar.skip")
   const tSource = useTranslations("radar.coverage.sources")
-  const [busy, setBusy] = useState(false)
-  const [found, setFound] = useState<{ preview?: RadarPreview; error?: string } | null>(null)
+  /** The settings an answer is for, or is being looked up for. Other settings have none yet. */
+  const [asked, setAsked] = useState<RadarSettings | null>(null)
+  const [answer, setAnswer] = useState<{ preview?: RadarPreview; error?: string } | null>(null)
   const running = useRef<AbortController | null>(null)
 
   useEffect(() => () => running.current?.abort(), [])
 
   const look = async () => {
+    running.current?.abort()
     const controller = new AbortController()
     running.current = controller
-    setBusy(true)
+    setAsked(settings)
+    setAnswer(null)
     try {
-      const preview = await previewRadarReport(settings, controller.signal)
-      if (!controller.signal.aborted) setFound({ preview })
+      const preview = await previewRadarReport(settings, {
+        signal: controller.signal,
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      })
+      if (!controller.signal.aborted) setAnswer({ preview })
     } catch (error) {
       if (!controller.signal.aborted) {
-        setFound({ error: error instanceof Error ? error.message : String(error) })
+        setAnswer({ error: error instanceof Error ? error.message : String(error) })
       }
-    } finally {
-      if (!controller.signal.aborted) setBusy(false)
     }
   }
 
+  const current = asked !== null && sameValue(asked, settings)
+  const busy = current && answer === null
+  const found = current ? answer : null
   const preview = found?.preview
   return (
     <div className="space-y-2">

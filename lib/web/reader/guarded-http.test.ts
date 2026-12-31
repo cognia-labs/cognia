@@ -4,7 +4,6 @@ import {
   fetchGuardedRedirects,
   isBlockedTargetError,
   isRedirectStatus,
-  raceWithAbortSignal,
   sanitizeReportedFinalUrl,
 } from "./guarded-http"
 
@@ -186,16 +185,6 @@ describe("guarded-http", () => {
         credFinalRes as unknown as typeof fetch
       )
       expect(credBlocked).toMatchObject({ ok: false, reason: "blocked" })
-    })
-  })
-
-  describe("raceWithAbortSignal", () => {
-    it("rejects promptly when signal aborts without leaving unhandled rejections", async () => {
-      const controller = new AbortController()
-      const hung = new Promise<string>(() => {})
-      const p = raceWithAbortSignal(hung, controller.signal)
-      controller.abort(new DOMException("stop", "AbortError"))
-      await expect(p).rejects.toThrow("stop")
     })
   })
 })

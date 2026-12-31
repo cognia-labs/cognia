@@ -4,7 +4,11 @@ import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/d
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { DEFAULT_EXECUTION_CONFIG, type ScheduledTask } from "@/types/scheduler"
 import type { RadarReport, RadarSuggestion } from "@cognia/plugin-contract/types/radar/index"
+import { readSuggestionGrounds, type RadarSourceRef, type SuggestionGrounds } from "./live-sources"
 import { sourceRefKey } from "./news"
+
+export type { RadarSourceRef, SuggestionGrounds }
+export { readSuggestionGrounds }
 
 export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
   return (
@@ -17,35 +21,48 @@ export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
   )
 }
 
-export type RadarSourceRef = NonNullable<RadarReport["sources"]>[number]
+type Actions = Pick<RadarReport, "actions" | "actionEvidence" | "actionIntents" | "sources">
 
-/**
- * What tells two reports' suggestions about the same thing: what they rest on,
- * as it stood. `null` for one without a source, which is like no other.
- */
-export function suggestionKey(
-  report: Pick<RadarReport, "actionEvidence" | "sources">,
-  actionIndex: number
-): string | null {
+/** What an action rests on, as it stood, and what it asks for. */
+function groundsAndIntent(report: Actions, actionIndex: number): string | null {
   const keys = suggestionSources(report, actionIndex).map(sourceRefKey)
-  return keys.length > 0 ? [...new Set(keys)].sort().join("\n") : null
+  if (keys.length === 0) return null
+  const intent = report.actionIntents?.[actionIndex]
+  return [...[...new Set(keys)].sort(), ...(intent ? [`intent|${intent}`] : [])].join("\n")
 }
 
 /**
- * What the person was already asked, by {@link suggestionKey}, as the newest
- * report that asked left it: `open` while one of its suggestions waits.
+ * What tells that two reports suggest the same thing: what it rests on, as that
+ * stood, and what it asks for. A model words it anew each time, so the text
+ * counts only where one report has two suggestions that are otherwise alike.
+ * `null` for one without a source, which is like no other.
  */
-export async function askedBefore(at: number): Promise<ReadonlyMap<string, "open" | "decided">> {
+export function suggestionKey(report: Actions, actionIndex: number): string | null {
+  const key = groundsAndIntent(report, actionIndex)
+  if (key === null) return null
+  const alike = report.actions.filter((_, index) => groundsAndIntent(report, index) === key)
+  if (alike.length < 2) return key
+  const text = report.actions[actionIndex].toLowerCase().replace(/\s+/g, " ").trim()
+  return `${key}\ntext|${text}`
+}
+
+/** What became of a suggestion in the reports before: `told` waits, and the person knows of it. */
+export type AskedState = "decided" | "told" | "untold"
+
+/** What was suggested before, by {@link suggestionKey}, as the newest report that did so left it. */
+export async function askedBefore(at: number): Promise<ReadonlyMap<string, AskedState>> {
   const reports = await getDb().radarReports.where("generatedAt").below(at).sortBy("generatedAt")
-  const asked = new Map<string, "open" | "decided">()
+  const asked = new Map<string, AskedState>()
   for (const report of reports.reverse()) {
-    const here = new Map<string, "open" | "decided">()
     for (const { actionIndex, status } of radarSuggestions(report)) {
       const key = suggestionKey(report, actionIndex)
       if (key === null) continue
-      here.set(key, status === "pending" || here.get(key) === "open" ? "open" : "decided")
+      const known = asked.get(key)
+      const here =
+        status !== "pending" ? "decided" : report.toldAt === undefined ? "untold" : "told"
+      if (known === undefined || (known === "untold" && here === "told")) asked.set(key, here)
     }
-    for (const [key, state] of here) if (!asked.has(key)) asked.set(key, state)
+    for (const { key } of report.dismissals ?? []) if (!asked.has(key)) asked.set(key, "decided")
   }
   return asked
 }
@@ -82,6 +99,8 @@ export interface OpenRadarSuggestion {
   suggestionId: string
   text: string
   sources: RadarSourceRef[]
+  /** The task an accepted one runs as. */
+  taskId?: string
   /**
    * `pending` waits for a decision. `dispatch-failed` was accepted, but its
    * task could not be started: accepting it again retries that same task.
@@ -91,38 +110,36 @@ export interface OpenRadarSuggestion {
 
 /**
  * Every suggestion that still wants something of the person, newest report
- * first. One a newer report made again, on the same grounds, is listed there.
+ * first. One a newer report made again is listed there. A task that could not
+ * be started stays until it is dealt with, whatever was suggested since.
  */
 export async function listOpenRadarSuggestions(): Promise<OpenRadarSuggestion[]> {
   const reports = await getDb().radarReports.orderBy("generatedAt").toArray()
-  const newer = new Set<string>()
-  return reports.reverse().flatMap((report) => {
-    const keys = radarSuggestions(report).map((row) => suggestionKey(report, row.actionIndex))
-    const open = radarSuggestions(report).flatMap((suggestion, index): OpenRadarSuggestion[] => {
-      const key = keys[index]
-      if (key !== null && newer.has(key)) return []
-      const state =
-        suggestion.status === "pending"
-          ? "pending"
-          : suggestion.status === "accepted" && suggestion.dispatchError
-            ? "dispatch-failed"
-            : null
-      const text = report.actions[suggestion.actionIndex]?.trim()
-      if (!state || !text) return []
+  const seen = new Set<string>()
+  const first = (key: string) => !seen.has(key) && Boolean(seen.add(key))
+  return reports.reverse().flatMap((report) =>
+    radarSuggestions(report).flatMap((suggestion): OpenRadarSuggestion[] => {
+      const { actionIndex, status, taskId } = suggestion
+      const key = suggestionKey(report, actionIndex)
+      const isLatest = key === null || first(`suggestion:${key}`)
+      const failed = status === "accepted" && Boolean(suggestion.dispatchError)
+      const text = report.actions[actionIndex]?.trim()
+      if (!text || !(failed ? first(`task:${taskId}`) : status === "pending" && isLatest)) {
+        return []
+      }
       return [
         {
           reportId: report.id,
           generatedAt: report.generatedAt,
           suggestionId: suggestion.id,
           text,
-          sources: suggestionSources(report, suggestion.actionIndex),
-          state,
+          sources: suggestionSources(report, actionIndex),
+          ...(taskId ? { taskId } : {}),
+          state: failed ? "dispatch-failed" : "pending",
         },
       ]
     })
-    for (const key of keys) if (key !== null) newer.add(key)
-    return open
-  })
+  )
 }
 
 /** Leaves out what was settled since the report, and what a restart started after all. */
@@ -133,7 +150,8 @@ export async function dropSettledSuggestions(
     suggestions.map(async (row) =>
       row.state === "pending"
         ? isSuggestionSettled(row.sources)
-        : ((await getDb().scheduledTasks.get(radarTaskId(row.suggestionId)))?.runCount ?? 0) > 0
+        : ((await getDb().scheduledTasks.get(row.taskId ?? radarTaskId(row.suggestionId)))
+            ?.runCount ?? 0) > 0
     )
   )
   return suggestions.filter((_, index) => !done[index])
@@ -151,22 +169,46 @@ export class RadarSuggestionSettledError extends Error {
   }
 }
 
-/** The report names no source for the action, so the person has to say what to do. */
+/** What the action rests on is not there to back it any more, so the person has to say what to do. */
 export class RadarSuggestionNeedsReviewError extends Error {
-  constructor() {
-    super("This suggestion has no verified source. Review its instruction before running it")
+  constructor(readonly grounds: SuggestionGrounds) {
+    super(
+      `What this suggestion rests on is not verified (${grounds}). Review its instruction before running it`
+    )
     this.name = "RadarSuggestionNeedsReviewError"
   }
 }
 
 export interface DecideRadarSuggestionOptions {
   /**
-   * What to run, as the person reviewed it. Required for a suggestion without a
-   * source, whose text is the model's guess.
+   * What to run, as the person reviewed it. Required unless everything the
+   * suggestion rests on is as the report found it.
    */
   instruction?: string
 }
 
+interface StoredSuggestion {
+  report: RadarReport
+  suggestions: RadarSuggestion[]
+  suggestion: RadarSuggestion
+}
+
+/** The same suggestion in every other report. Runs in the caller's transaction. */
+async function sameSuggestions(own: RadarSuggestion, key: string): Promise<StoredSuggestion[]> {
+  const reports = await getDb().radarReports.toArray()
+  return reports.flatMap((report) => {
+    const suggestions = radarSuggestions(report)
+    const suggestion = suggestions.find(
+      (row) => row.id !== own.id && suggestionKey(report, row.actionIndex) === key
+    )
+    return suggestion ? [{ report, suggestions, suggestion }] : []
+  })
+}
+
+/**
+ * Decide on a suggestion, for every report that makes it. One that is accepted
+ * runs once: accepting it again, here or in another report, leads to that task.
+ */
 export async function decideRadarSuggestion(
   reportId: string,
   suggestionId: string,
@@ -185,10 +227,12 @@ export async function decideRadarSuggestion(
     const report = await getDb().radarReports.get(reportId)
     const suggestion = report && radarSuggestions(report).find((row) => row.id === suggestionId)
     if (suggestion?.status === "pending") {
-      const sources = suggestionSources(report!, suggestion.actionIndex)
-      if (await isSuggestionSettled(sources)) throw new RadarSuggestionSettledError()
-      if (sources.length === 0 && !options.instruction?.trim()) {
-        throw new RadarSuggestionNeedsReviewError()
+      const grounds = await readSuggestionGrounds(
+        suggestionSources(report!, suggestion.actionIndex)
+      )
+      if (grounds === "settled") throw new RadarSuggestionSettledError()
+      if (grounds !== "open" && !options.instruction?.trim()) {
+        throw new RadarSuggestionNeedsReviewError(grounds)
       }
     }
   }
@@ -207,7 +251,20 @@ export async function decideRadarSuggestion(
       return suggestion
     }
     const now = new Date()
-    if (decision === "accepted") {
+    const key = suggestionKey(report, suggestion.actionIndex)
+    const others = key === null ? [] : await sameSuggestions(suggestion, key)
+    const running = (
+      await Promise.all(
+        others.map(async ({ suggestion: { status, taskId, dispatchError } }) =>
+          status === "accepted" && taskId && (await db.scheduledTasks.get(taskId))
+            ? { taskId, dispatchError }
+            : undefined
+        )
+      )
+    ).find(Boolean)
+    if (decision === "accepted" && running) {
+      Object.assign(suggestion, running)
+    } else if (decision === "accepted") {
       const text = options.instruction?.trim() || report.actions[suggestion.actionIndex]?.trim()
       if (!text) throw new Error("Radar suggestion has no instruction")
       const taskId = radarTaskId(suggestion.id)
@@ -249,7 +306,14 @@ export async function decideRadarSuggestion(
     }
     suggestion.status = decision
     suggestion.decidedAt = now.getTime()
+    if (key !== null) suggestion.key = key
     await db.radarReports.update(reportId, { suggestions })
+    const { status, decidedAt, taskId, dispatchError } = suggestion
+    for (const other of others) {
+      if (other.suggestion.status !== "pending") continue
+      Object.assign(other.suggestion, { status, decidedAt, key, taskId, dispatchError })
+      await db.radarReports.update(other.report.id, { suggestions: other.suggestions })
+    }
     return suggestion
   })
   if (result.taskId && scope.isActive()) {
@@ -261,11 +325,11 @@ export async function decideRadarSuggestion(
       const task = await getTaskScheduler().updateTask(result.taskId, {})
       if (!task) throw new Error("Radar task no longer exists")
       if (scope.isActive()) {
-        await setDispatchError(reportId, suggestionId, undefined, scope)
+        await setDispatchError(result.taskId, undefined, scope)
       }
     } catch (error) {
       if (scope.isActive()) {
-        await setDispatchError(reportId, suggestionId, String(error), scope)
+        await setDispatchError(result.taskId, String(error), scope)
       }
       throw error
     }
@@ -273,9 +337,37 @@ export async function decideRadarSuggestion(
   return result
 }
 
+/**
+ * Take back that a suggestion was dismissed, for every report that makes it. It
+ * waits for a decision again, and later reports may make it again.
+ */
+export async function reopenRadarSuggestion(reportId: string, suggestionId: string): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.radarReports, async () => {
+    const report = await db.radarReports.get(reportId)
+    const actionIndex = report?.suggestions?.find((row) => row.id === suggestionId)?.actionIndex
+    if (!report || actionIndex === undefined) return
+    const key = suggestionKey(report, actionIndex)
+    for (const row of await db.radarReports.toArray()) {
+      const suggestions = row.suggestions?.map((suggestion) => {
+        const same =
+          suggestion.id === suggestionId ||
+          (key !== null && suggestionKey(row, suggestion.actionIndex) === key)
+        return same && suggestion.status === "dismissed"
+          ? { id: suggestion.id, actionIndex: suggestion.actionIndex, status: "pending" as const }
+          : suggestion
+      })
+      await db.radarReports.update(row.id, {
+        suggestions,
+        dismissals: row.dismissals?.filter((dismissal) => dismissal.key !== key),
+      })
+    }
+  })
+}
+
+/** Note on every suggestion the task was accepted for whether it could be started. */
 async function setDispatchError(
-  reportId: string,
-  suggestionId: string,
+  taskId: string,
   error: string | undefined,
   scope: DatabaseScopeSnapshot
 ): Promise<void> {
@@ -284,11 +376,12 @@ async function setDispatchError(
   if (!scope.isActive()) return
   await db.transaction("rw", db.radarReports, async () => {
     scope.assertActive()
-    const report = await db.radarReports.get(reportId)
-    if (!report?.suggestions) return
-    const suggestions = report.suggestions.map((row) =>
-      row.id === suggestionId ? { ...row, dispatchError: error } : row
-    )
-    await db.radarReports.update(reportId, { suggestions })
+    for (const report of await db.radarReports.toArray()) {
+      if (!report.suggestions?.some((row) => row.taskId === taskId)) continue
+      const suggestions = report.suggestions.map((row) =>
+        row.taskId === taskId ? { ...row, dispatchError: error } : row
+      )
+      await db.radarReports.update(report.id, { suggestions })
+    }
   })
 }

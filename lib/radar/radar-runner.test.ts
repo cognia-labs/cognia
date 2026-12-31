@@ -7,9 +7,10 @@ import {
 import { askedBefore } from "./suggestions"
 import { readOpenObligation } from "@/lib/db/obligations"
 import { getSettings } from "@/lib/db/settings"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import { buildUtilityLlmClient, utilityCallRefusal } from "@/lib/ai/generation/utility-client"
 import { collectRadarItems } from "./collect"
 import { generateRadarReport } from "./generate"
+import { reportSourcesHold } from "./live-sources"
 import { getLatestRadarReport, saveRadarReport, pruneRadarReports } from "@/lib/db/radar-reports"
 import type {
   RadarDataItem,
@@ -23,7 +24,26 @@ jest.mock("@/lib/db/obligations", () => ({
 }))
 
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
-jest.mock("@/lib/ai/generation/utility-client", () => ({ buildUtilityLlmClient: jest.fn() }))
+jest.mock("@/lib/ai/generation/utility-client", () => ({
+  buildUtilityLlmClient: jest.fn(),
+  utilityCallRefusal: jest.fn(),
+}))
+jest.mock("./live-sources", () => ({
+  ...jest.requireActual("./live-sources"),
+  reportSourceTables: () => [],
+  reportSourcesHold: jest.fn(),
+}))
+const mockGrants = jest.fn()
+jest.mock("@/lib/integrations/personal-sources/grants", () => ({
+  personalSourceGrantTables: () => [],
+  readPersonalSourceGrants: () => mockGrants(),
+  holdsPersonalSourceGrants: async (_db: unknown, before: unknown) =>
+    JSON.stringify(before) === JSON.stringify(await mockGrants()),
+}))
+jest.mock("@/lib/db/schema", () => ({
+  ...jest.requireActual("@/lib/db/schema"),
+  getDb: () => ({}),
+}))
 jest.mock("./collect", () => ({
   ...jest.requireActual("./collect"),
   collectRadarItems: jest.fn(),
@@ -64,8 +84,13 @@ function items(n: number): RadarDataItem[] {
   }))
 }
 
-const collection = (rows: RadarDataItem[], coverage: RadarSourceCoverage[] = []) => ({
+const collection = (
+  rows: RadarDataItem[],
+  coverage: RadarSourceCoverage[] = [],
+  unlisted: RadarDataItem[] = []
+) => ({
   items: rows,
+  unlisted,
   coverage,
   activity: rows.map((row) => row.at),
 })
@@ -94,7 +119,9 @@ beforeEach(() => {
   mockGenerate.mockResolvedValue(output())
   jest.mocked(askedBefore).mockResolvedValue(new Map())
   mockSave.mockImplementation(async (report) => report)
+  jest.mocked(reportSourcesHold).mockResolvedValue(true)
   mockCollect.mockResolvedValue(collection(items(6)))
+  mockGrants.mockResolvedValue({ sources: {}, connections: {} })
 })
 
 describe("runRadarReport", () => {
@@ -199,8 +226,14 @@ describe("runRadarReport", () => {
     })
 
     it("shows what a scheduled run would find, without a model or a report", async () => {
-      const mail = { ...draft, id: "ext:gmail:email:1", source: "external" as const, at: NOW }
-      mockCollect.mockResolvedValue(collection([draft, mail, ...items(2)], ok))
+      const mail = {
+        ...draft,
+        id: "ext:gmail:email:1",
+        source: "external" as const,
+        kind: "external-email",
+        at: NOW,
+      }
+      mockCollect.mockResolvedValue(collection([draft, mail, ...items(4)], ok))
       expect(await previewRadarReport(DAILY as never)).toEqual({
         reason: null,
         news: [
@@ -209,7 +242,7 @@ describe("runRadarReport", () => {
         ],
         coverage: ok,
       })
-      mockCollect.mockResolvedValue({ ...collection([draft], ok), activity: [] })
+      mockCollect.mockResolvedValue(collection([draft], ok))
       expect(await previewRadarReport(DAILY as never)).toEqual({
         reason: "unchanged",
         news: [],
@@ -225,7 +258,7 @@ describe("runRadarReport", () => {
       jest.mocked(askedBefore).mockResolvedValue(
         new Map([
           ["obligation|draft:1|open", "decided"],
-          ["obligation|draft:2|open", "open"],
+          ["obligation|draft:2|open", "told"],
         ])
       )
       mockGenerate.mockResolvedValue(
@@ -316,12 +349,17 @@ describe("runRadarReport", () => {
     ])
   })
 
-  it("throws NoRadarModelError when no client resolves", async () => {
-    mockCollect.mockResolvedValue(collection(items(6)))
+  it.each([
+    ["not-configured", null, /Add a provider/],
+    ["not-configured", "not-configured", /Add a provider/],
+    // C12: a policy that bars them all is not a missing key.
+    ["data-policy", "data-policy", /data policy allows none/],
+  ] as const)("says why no model can write it: %s", async (refusal, answered, message) => {
     mockBuildClient.mockReturnValue(null)
-    await expect(runRadarReport({ trigger: "schedule", now: NOW })).rejects.toBeInstanceOf(
-      NoRadarModelError
-    )
+    jest.mocked(utilityCallRefusal).mockReturnValue(answered)
+    const failure = await runRadarReport({ trigger: "schedule", now: NOW }).catch((e) => e)
+    expect(failure).toBeInstanceOf(NoRadarModelError)
+    expect(failure).toMatchObject({ refusal, message: expect.stringMatching(message) })
   })
 
   it("aborts and refuses to persist into account B when active database switches mid-generation (F11)", async () => {
@@ -431,7 +469,7 @@ describe("runRadarReport", () => {
     expect(saved(await freshFlight).verdict).toBe("fresh-report")
   })
 
-  it("discards the report without pruning when verifyLiveSources rejects deleted sources at commit (B1)", async () => {
+  it("discards the report without pruning when its sources are gone at commit (B1)", async () => {
     mockCollect.mockResolvedValue(collection(items(6)))
     mockSave.mockResolvedValueOnce(null)
     const res = await runRadarReport({ trigger: "manual", now: NOW })
@@ -475,24 +513,158 @@ describe("runRadarReport", () => {
     expect(mockPrune).toHaveBeenCalledTimes(1)
   })
 
-  it("forwards per-source external Radar toggles from settings into collectRadarItems (F6)", async () => {
-    mockGetSettings.mockResolvedValue({
-      attentionRadar: {
-        enabled: true,
-        windowDays: 14,
-        externalSources: { lark: true, gmail: true, outlook: false },
-      },
-    })
-    mockCollect.mockResolvedValue(collection(items(6)))
-    mockSave.mockImplementationOnce(async (r) => r)
+  const gmailOn = { sources: { gmail: true, lark: true }, connections: { gmail: "g@1" } }
+  const gmailOff = { sources: { lark: true }, connections: {} }
 
-    await runRadarReport({ trigger: "manual", now: NOW })
+  it("reads the sources that are on now, for whoever asked (F6, B04)", async () => {
+    mockGrants.mockResolvedValue(gmailOn)
+    const credentialContext = { executionRunId: "run" }
+    await runRadarReport({ trigger: "manual", now: NOW, credentialContext })
     expect(mockCollect).toHaveBeenCalledWith(
       expect.objectContaining({
         windowDays: 14,
         now: NOW,
-        externalSources: { lark: true, gmail: true, outlook: false },
+        externalSources: { gmail: true, lark: true },
+        credentialContext,
       })
     )
+  })
+
+  // B02: a source switched off while it was read still reached the model and the store.
+  describe("when a source is switched off meanwhile", () => {
+    it("does not send what was read of it, and reads again without it", async () => {
+      mockGrants.mockResolvedValueOnce(gmailOn).mockResolvedValue(gmailOff)
+      const report = saved(await runRadarReport({ trigger: "manual", now: NOW }))
+      expect(mockCollect.mock.calls.map(([call]) => call.externalSources)).toEqual([
+        { gmail: true, lark: true },
+        { lark: true },
+      ])
+      expect(mockGenerate).toHaveBeenCalledTimes(1)
+      expect(report.itemCount).toBe(6)
+    })
+
+    it("makes no report when they keep changing", async () => {
+      let turn = 0
+      mockGrants.mockImplementation(async () => ({
+        sources: {},
+        connections: { gmail: `${++turn}` },
+      }))
+      expect(await runRadarReport({ trigger: "manual", now: NOW })).toEqual({
+        status: "skipped",
+        reason: "sources-changed",
+      })
+      expect(mockGenerate).not.toHaveBeenCalled()
+      expect(mockSave).not.toHaveBeenCalled()
+    })
+
+    it("has the store check once more, after the model wrote", async () => {
+      mockGrants.mockResolvedValue(gmailOn)
+      mockSave.mockImplementationOnce(async (report, guard) => {
+        expect(await guard.stillHolds.check()).toBe(true)
+        mockGrants.mockResolvedValue(gmailOff)
+        return (await guard.stillHolds.check()) ? report : null
+      })
+      saved(await runRadarReport({ trigger: "manual", now: NOW }))
+      expect(mockGenerate).toHaveBeenCalledTimes(2)
+      expect(mockCollect.mock.calls[1][0].externalSources).toEqual({ lark: true })
+    })
+  })
+
+  // C05
+  it("does not store a report whose sources say something else by now", async () => {
+    mockSave.mockImplementation(async (report, guard) =>
+      (await guard.stillHolds.check()) ? report : null
+    )
+    jest.mocked(reportSourcesHold).mockResolvedValueOnce(false)
+    mockCollect
+      .mockResolvedValueOnce(collection(items(6)))
+      .mockResolvedValueOnce(collection(items(5)))
+    expect(saved(await runRadarReport({ trigger: "manual", now: NOW })).itemCount).toBe(5)
+    expect(mockGenerate).toHaveBeenCalledTimes(2)
+  })
+
+  // C10
+  it("remembers what did not fit, and lets it go first the next time", async () => {
+    const left: RadarDataItem = { id: "draft:9", text: "x", source: "obligation", at: 5 }
+    mockCollect.mockResolvedValue(collection(items(6), [], [left]))
+    const report = saved(await runRadarReport({ trigger: "manual", now: NOW }))
+    expect(report.unlisted).toEqual(["obligation|draft:9|5"])
+    mockLatest.mockResolvedValue({ ...report, generatedAt: NOW - 86_400_000 })
+    await runRadarReport({ trigger: "manual", now: NOW })
+    expect(mockCollect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ passedOver: ["obligation|draft:9|5"] })
+    )
+  })
+
+  // C04: a report the person asked for used to answer for the schedule too.
+  describe("a scheduled run that meets one the person asked for", () => {
+    const personsRun = async () => {
+      let finish!: (value: unknown) => void
+      mockGenerate.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      const asked = runRadarReport({ trigger: "manual", now: NOW })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return { asked, finish: () => finish(output()) }
+    }
+
+    it("still answers to the settings", async () => {
+      const { asked, finish } = await personsRun()
+      mockGetSettings.mockResolvedValue({ attentionRadar: { ...DAILY, enabled: false } })
+      expect(await runRadarReport({ trigger: "schedule", now: NOW })).toMatchObject({
+        reason: "disabled",
+      })
+      finish()
+      expect((await asked).status).toBe("saved")
+    })
+
+    it("waits for it, and does not repeat it", async () => {
+      const { asked, finish } = await personsRun()
+      const cron = runRadarReport({ trigger: "schedule", now: NOW })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      mockLatest.mockResolvedValue({ generatedAt: NOW })
+      finish()
+      expect((await asked).status).toBe("saved")
+      expect(await cron).toMatchObject({ reason: "recent-report" })
+      expect(mockGenerate).toHaveBeenCalledTimes(1)
+    })
+
+    it("makes its own when that one failed, and can be cancelled while it waits", async () => {
+      let fail!: (error: Error) => void
+      mockGenerate.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+      const asked = runRadarReport({ trigger: "manual", now: NOW })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const cron = runRadarReport({ trigger: "schedule", now: NOW })
+      const cancel = new AbortController()
+      const cancelled = runRadarReport({ trigger: "schedule", now: NOW, signal: cancel.signal })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      cancel.abort("stopped")
+      await expect(cancelled).rejects.toThrow("stopped")
+      fail(new Error("no answer"))
+      await expect(asked).rejects.toThrow("no answer")
+      expect((await cron).status).toBe("saved")
+    })
+  })
+
+  // C11: the preview promised a report the schedule was not going to make.
+  it.each([
+    ["disabled", { ...DAILY, enabled: false }, undefined],
+    ["schedule-off", { ...DAILY, schedule: { mode: "off" } }, undefined],
+    ["recent-report", DAILY, { generatedAt: Date.now() }],
+  ])("previews that the schedule rests: %s", async (reason, radar, last) => {
+    mockLatest.mockResolvedValue(last)
+    expect((await previewRadarReport(radar as never)).reason).toBe(reason)
+  })
+
+  // B09
+  it("does not say that nothing is there of a source that was read only in part", async () => {
+    const skip = async (coverage: RadarSourceCoverage[], n = 0) => {
+      mockCollect.mockResolvedValue(collection(items(n), coverage))
+      const outcome = await runRadarReport({ trigger: "schedule", now: NOW })
+      return outcome.status === "skipped" ? outcome.reason : outcome.status
+    }
+    const gmail = { source: "gmail", status: "partial" } as const
+    expect(await skip([{ ...gmail, reason: "timeout" }])).toBe("sources-unavailable")
+    expect(await skip([{ ...gmail, reason: "truncated" }], 2)).toBe("sources-unavailable")
+    expect(await skip([{ ...gmail, reason: "truncated", onlyMail: true }], 2)).toBe("too-few-items")
+    expect(await skip([{ source: "gmail", status: "ok" }])).toBe("nothing-to-report")
   })
 })

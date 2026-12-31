@@ -6,6 +6,7 @@
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
 import { definePrompt } from "@/lib/prompts/types"
 import { formatDateKeyInTimezone } from "@/lib/scheduler/runtime-policy"
+import { isCommitment, isUnreadMail } from "./item-kinds"
 import type { RadarDataItem, RadarSourceCoverage } from "@cognia/plugin-contract/types/radar/index"
 
 export const RADAR_SYSTEM_PROMPT = definePrompt({
@@ -43,7 +44,7 @@ export const RADAR_SYSTEM_PROMPT = definePrompt({
     '  "subconscious": string,       // interests you may not realize, with evidence\n' +
     '  "graveyard": [{ "index": number, "reason": string }],  // forgotten high-value items to revisit\n' +
     '  "blindSpots": string,         // neglected angles or contradictions\n' +
-    '  "actions": [{ "text": string, "sourceIndexes": number[] }], // 3 concrete suggestions with supporting input indexes; [] if no source supports one. Never invent evidence.\n' +
+    '  "actions": [{ "text": string, "intent": "reply" | "decide" | "fix" | "finish" | "prepare" | "read" | "explore", "sourceIndexes": number[] }], // 3 concrete suggestions, what each asks the user to do, and the supporting input indexes; [] if no source supports one. Never invent evidence.\n' +
     '  "topicCloud": [{ "topic": string, "weight": number }]  // weight in 0..1\n' +
     "}",
 })
@@ -81,7 +82,9 @@ function coverageLines(coverage: readonly RadarSourceCoverage[]): string[] {
     if (row.status === "ok") return []
     const parts = [
       ...(row.reason ? ["was read only in part"] : []),
-      ...(row.omitted ? [`${row.omitted} more open items are not listed`] : []),
+      ...(row.omitted
+        ? [`${row.omitted} more ${row.onlyMail ? "unread emails" : "open items"} are not listed`]
+        : []),
     ]
     return [`- ${name}: ${parts.join("; ")}.`]
   })
@@ -100,9 +103,7 @@ export function buildRadarUserMessage(
   items: readonly RadarDataItem[],
   { locale, now, timeZone, coverage = [] }: RadarUserMessageOptions = {}
 ): string {
-  const hasActionableSignals = items.some(
-    (item) => item.source === "obligation" || item.source === "external"
-  )
+  const hasActionableSignals = items.some(isCommitment)
   const header = [
     ...(locale ? [`UI locale: ${locale}`] : []),
     ...(now !== undefined
@@ -120,6 +121,11 @@ export function buildRadarUserMessage(
     `Here are ${items.length} recent items (index in brackets):`,
     items.map((item, i) => formatItem(item, i, timeZone)).join("\n"),
     ...(gaps.length > 0 ? [`What this list does not cover:\n${gaps.join("\n")}`] : []),
+    ...(items.some(isUnreadMail)
+      ? [
+          "An unread email is only unread. Do not call it a pending or overdue reply unless its subject asks for one.",
+        ]
+      : []),
     closing,
   ].join("\n\n")
 }

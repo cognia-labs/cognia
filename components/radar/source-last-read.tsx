@@ -4,7 +4,7 @@ import { useLocale, useTranslations } from "next-intl"
 import type { RadarSourceRead } from "@/lib/radar/source-reads"
 import type { RadarExternalSourceId } from "@cognia/plugin-contract/types/radar/index"
 
-/** Whether a report really got anything from the source, next to whether its tools were found. */
+/** When a report last read all of the source, next to whether its tools were found. */
 export function SourceLastRead({
   id,
   read,
@@ -22,11 +22,11 @@ export function SourceLastRead({
       className="space-y-0.5 text-[11px] text-muted-foreground"
       data-testid={`personal-source-last-read-${id}`}
     >
-      {read?.failure ? (
-        <p className="text-destructive">
-          {t("failed", {
-            date: format(read.failure.at),
-            reason: tReason(read.failure.reason),
+      {read?.gap ? (
+        <p className={read.gap.partial ? undefined : "text-destructive"}>
+          {t(read.gap.partial ? "partial" : "failed", {
+            date: format(read.gap.at),
+            reason: tReason(read.gap.reason),
           })}
         </p>
       ) : null}

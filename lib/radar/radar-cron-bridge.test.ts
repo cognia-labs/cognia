@@ -8,6 +8,8 @@ import {
   RADAR_REPORT_TASK_ID,
 } from "./radar-cron-bridge"
 import { getSettings, saveSettings } from "@/lib/db/settings"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { RadarSettings } from "@cognia/plugin-contract/types/radar/index"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 import { evaluateMonitorOutcome } from "@/lib/scheduler/runtime-policy"
@@ -107,7 +109,8 @@ describe("syncRadarCronToScheduler", () => {
           missedRunPolicy: "latest",
           maxMissedRuns: 1,
         }),
-      })
+      }),
+      {}
     )
     expect(mockArmRadar).not.toHaveBeenCalled()
   })
@@ -191,11 +194,15 @@ describe("stopping when nothing is left open", () => {
     const stopped = { status: "paused", lastTerminalReason: "condition-met" }
     row({ ...stopped, config: { stopCondition: ours } })
     await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
-    expect(mockResumeRadar).toHaveBeenCalledWith(RADAR_REPORT_TASK_ID, {
-      ...radarTarget,
-      expectedUpdatedAt: new Date(14).toISOString(),
-      expectedDefinitionRevision: "radar-v2",
-    })
+    expect(mockResumeRadar).toHaveBeenCalledWith(
+      RADAR_REPORT_TASK_ID,
+      {
+        ...radarTarget,
+        expectedUpdatedAt: new Date(14).toISOString(),
+        expectedDefinitionRevision: "radar-v2",
+      },
+      {}
+    )
     mockResumeRadar.mockClear()
     row({ status: "paused", config: { stopCondition: ours } })
     await syncRadarCronToScheduler({ schedule, stopWhenClear: true })
@@ -231,14 +238,69 @@ const settings = (mode: "off" | "daily" | "weekly", enabled = true) => ({
 })
 
 describe("saveRadarSettings", () => {
+  /** What is stored; `saveSettings` works out the patch from it, as the real one does. */
+  let storedRadar: RadarSettings | undefined
+  beforeEach(() => {
+    storedRadar = undefined
+    jest.mocked(saveSettings).mockImplementation(async (input) => {
+      const patch =
+        typeof input === "function" ? input({ attentionRadar: storedRadar } as never) : input
+      if (patch?.attentionRadar) storedRadar = patch.attentionRadar
+      return {} as never
+    })
+  })
+
+  // B03: a window that was open for a while wrote back all it showed.
+  it("writes what was changed over what is stored now", async () => {
+    storedRadar = { ...settings("daily"), externalSources: { gmail: false, lark: true } }
+    db.getTask.mockResolvedValue(radarTask as never)
+    const { settings: after } = await saveRadarSettings({ windowDays: 7 })
+    expect(after).toEqual({ ...storedRadar, windowDays: 7 })
+    expect(storedRadar.externalSources).toEqual({ gmail: false, lark: true })
+    // The schedule follows what is stored, not what the window thought it was.
+    expect(mockArmRadar).toHaveBeenCalledTimes(1)
+  })
+
+  // B04
+  it("lets the task read as the person only when they save it themselves", async () => {
+    db.getTask.mockResolvedValue(null)
+    await saveRadarSettings(settings("daily"), undefined, { localAuthorization: LOCAL_PERSON_RUN })
+    expect(mockCreateRadar).toHaveBeenLastCalledWith(expect.anything(), {
+      localAuthorization: LOCAL_PERSON_RUN,
+    })
+    db.getTask.mockResolvedValue(radarTask as never)
+    await saveRadarSettings({}, undefined, { localAuthorization: LOCAL_PERSON_RUN })
+    expect(mockArmRadar).toHaveBeenLastCalledWith(
+      radarTask.id,
+      expect.anything(),
+      expect.objectContaining({ localAuthorization: LOCAL_PERSON_RUN })
+    )
+  })
+
+  it("takes saves one after the other", async () => {
+    storedRadar = settings("daily")
+    let running = 0
+    db.getTask.mockImplementation(async () => {
+      expect(++running).toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      running -= 1
+      return radarTask as never
+    })
+    await Promise.all([
+      saveRadarSettings({ externalSources: { gmail: true } }),
+      saveRadarSettings({ externalSources: { lark: true } }),
+    ])
+    expect(storedRadar?.externalSources).toEqual({ gmail: true, lark: true })
+  })
+
   // R11: the panel used to save first and sync only while it was still mounted.
   it("saves and brings the schedule in line as one operation", async () => {
     db.getTask.mockResolvedValue(null)
     expect((await saveRadarSettings(settings("daily"))).action).toBe("created")
-    expect(saveSettings).toHaveBeenCalledWith(
-      { attentionRadar: settings("daily") },
-      { scope: expect.objectContaining({ assertActive: expect.any(Function) }) }
-    )
+    expect(saveSettings).toHaveBeenCalledWith(expect.any(Function), {
+      scope: expect.objectContaining({ assertActive: expect.any(Function) }),
+    })
+    expect(storedRadar).toEqual(settings("daily"))
     expect(mockCreateRadar).toHaveBeenCalledTimes(1)
 
     db.getTask.mockResolvedValue(radarTask as never)
@@ -254,8 +316,8 @@ describe("saveRadarSettings", () => {
         windowDays: 14,
         schedule: { mode: "custom", customCron: " every day " },
       })
-    ).toEqual({ action: "invalid", invalidExpression: "every day" })
-    expect(saveSettings).not.toHaveBeenCalled()
+    ).toMatchObject({ action: "invalid", invalidExpression: "every day" })
+    expect(storedRadar).toBeUndefined()
   })
 
   it("reports a scheduler that refuses, rather than calling it saved", async () => {

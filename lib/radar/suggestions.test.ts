@@ -1,13 +1,17 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
+import { markRadarReportTold, pruneRadarReports } from "@/lib/db/radar-reports"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { contentRev } from "./live-sources"
 import {
   askedBefore,
   decideRadarSuggestion,
   dropSettledSuggestions,
   listOpenRadarSuggestions,
   radarSuggestions,
+  readSuggestionGrounds,
+  reopenRadarSuggestion,
   RadarSuggestionNeedsReviewError,
   RadarSuggestionSettledError,
   suggestionKey,
@@ -43,11 +47,16 @@ const fromDraft = (over: Partial<RadarReport> = {}): RadarReport => ({
   ...over,
 })
 
+const memory = (text: string, updatedAt = 1) =>
+  ({ id: "m", type: "semantic", status: "active", text, tags: [], updatedAt }) as never
+
 beforeEach(async () => {
   mockArm.mockReset().mockResolvedValue({ id: "task" })
   await getDb().radarReports.clear()
   await getDb().scheduledTasks.clear()
   await getDb().connectorDrafts.clear()
+  await getDb().memories.clear()
+  await getDb().memories.put(memory("What the report read"))
   await getDb().radarReports.put(report)
 })
 
@@ -148,12 +157,83 @@ describe("a suggestion a newer report made again", () => {
   it("counts as asked, as the newest report before that time left it", async () => {
     const key = suggestionKey(report, 0)!
     expect(await askedBefore(1)).toEqual(new Map())
-    expect(await askedBefore(2)).toEqual(new Map([[key, "open"]]))
+    expect(await askedBefore(2)).toEqual(new Map([[key, "untold"]]))
+    // C08: a newer report nobody was told of does not undo that they know.
+    await markRadarReportTold("r")
     await again("r2", 2)
+    expect(await askedBefore(3)).toEqual(new Map([[key, "told"]]))
     await decideRadarSuggestion("r2", "r2:action:0", "accepted")
     expect(await askedBefore(3)).toEqual(new Map([[key, "decided"]]))
-    expect(await askedBefore(2)).toEqual(new Map([[key, "open"]]))
   })
+
+  // C03: the same memory can give reason for two different things.
+  it("is another one when it asks for something else", async () => {
+    await getDb().radarReports.put({ ...report, actionIntents: ["read"] })
+    await again("r2", 2, { actionIntents: ["read"] })
+    await again("r3", 3, { actionIntents: ["decide"] })
+    expect((await listOpenRadarSuggestions()).map((row) => row.reportId)).toEqual(["r3", "r2"])
+  })
+
+  it("does not take two suggestions of one report for one", async () => {
+    await getDb().radarReports.put({
+      ...report,
+      actions: ["Read it", "Tell Lee"],
+      actionEvidence: [[0], [0]],
+    })
+    expect(await listOpenRadarSuggestions()).toHaveLength(2)
+    await decideRadarSuggestion("r", "r:action:0", "dismissed")
+    expect((await listOpenRadarSuggestions()).map((row) => row.text)).toEqual(["Tell Lee"])
+  })
+
+  // C01: accepting the copy in an old report started a second task.
+  it("is decided for every report that makes it, and runs once", async () => {
+    await again("r2", 2)
+    const accepted = await decideRadarSuggestion("r", "r:action:0", "accepted")
+    expect((await getDb().radarReports.get("r2"))?.suggestions?.[0]).toMatchObject({
+      id: "r2:action:0",
+      status: "accepted",
+      taskId: accepted.taskId,
+    })
+    await again("r3", 3)
+    expect((await decideRadarSuggestion("r3", "r3:action:0", "accepted")).taskId).toBe(
+      accepted.taskId
+    )
+    expect(await getDb().scheduledTasks.count()).toBe(1)
+  })
+
+  it("tells every one of them whether the task could be started", async () => {
+    await again("r2", 2)
+    mockArm.mockRejectedValueOnce(new Error("host unavailable"))
+    await expect(decideRadarSuggestion("r2", "r2:action:0", "accepted")).rejects.toThrow()
+    expect(await listOpenRadarSuggestions()).toEqual([
+      expect.objectContaining({ reportId: "r2", state: "dispatch-failed" }),
+    ])
+    await decideRadarSuggestion("r", "r:action:0", "accepted")
+    expect(await listOpenRadarSuggestions()).toEqual([])
+  })
+
+  // C02
+  it("stays dismissed after the report it was dismissed in is gone, until taken back", async () => {
+    await decideRadarSuggestion("r", "r:action:0", "dismissed")
+    await getDb().radarReports.put({ ...report, id: "r2", generatedAt: 2, actions: [] })
+    expect(await pruneRadarReports(suggestionKey, 1)).toBe(1)
+    const key = suggestionKey(report, 0)!
+    expect(await askedBefore(3)).toEqual(new Map([[key, "decided"]]))
+
+    await again("r3", 3)
+    await decideRadarSuggestion("r3", "r3:action:0", "dismissed")
+    await reopenRadarSuggestion("r3", "r3:action:0")
+    expect(await askedBefore(4)).toEqual(new Map([[key, "untold"]]))
+    expect((await listOpenRadarSuggestions()).map((row) => row.reportId)).toEqual(["r3"])
+    await decideRadarSuggestion("r3", "r3:action:0", "accepted")
+    expect(await getDb().scheduledTasks.count()).toBe(1)
+  })
+})
+
+it("does not take back what runs already", async () => {
+  await decideRadarSuggestion("r", "r:action:0", "accepted")
+  await reopenRadarSuggestion("r", "r:action:0")
+  expect((await getDb().radarReports.get("r"))?.suggestions?.[0].status).toBe("accepted")
 })
 
 // N10: an accepted suggestion whose task never started still needs the person.
@@ -210,6 +290,47 @@ describe("a suggestion about something the person owes (R09)", () => {
     expect(await dropSettledSuggestions(await listOpenRadarSuggestions())).toHaveLength(1)
     get.mockRestore()
   })
+})
+
+// C06: "Accept" ran an instruction whose grounds had changed since the report.
+describe("a suggestion whose grounds are not as the report found them", () => {
+  const from = (...sources: NonNullable<RadarReport["sources"]>) =>
+    getDb().radarReports.put({ ...report, actionEvidence: [sources.map((_, i) => i)], sources })
+  const accept = (instruction?: string) =>
+    decideRadarSuggestion("r", "r:action:0", "accepted", { instruction })
+
+  it("wants a look before it runs", async () => {
+    await getDb().memories.put(memory("Corrected since", 2))
+    await expect(accept()).rejects.toMatchObject({ grounds: "changed" })
+    expect(await getDb().scheduledTasks.count()).toBe(0)
+    expect((await accept("Read the corrected one")).status).toBe("accepted")
+  })
+
+  it("runs at once while a memory says what it said, whenever it was touched", async () => {
+    await from({ id: "m", source: "memory", at: 1, rev: contentRev("What the report read") })
+    await getDb().memories.put(memory("What the report read", 9))
+    expect((await accept()).status).toBe("accepted")
+  })
+
+  it("wants a look when part of it cannot be checked here", async () => {
+    await from({ id: "m", source: "memory", at: 1 }, { id: "ext:g:1", source: "external", at: 1 })
+    await expect(accept()).rejects.toMatchObject({ grounds: "unchecked" })
+  })
+})
+
+it("knows a draft that was edited from one that is as it was", async () => {
+  await getDb().connectorDrafts.put({
+    id: "d",
+    status: "pending",
+    segments: [{ type: "text", text: "a" }],
+    createdAt: 1,
+  } as never)
+  const ref = { id: "draft:d", source: "obligation" as const, at: 1 }
+  const rev = contentRev([{ type: "text", text: "a" }])
+  expect(await readSuggestionGrounds([{ ...ref, rev }])).toBe("open")
+  expect(await readSuggestionGrounds([{ ...ref, rev: contentRev([]) }])).toBe("changed")
+  expect(await readSuggestionGrounds([{ ...ref, id: "draft:gone" }])).toBe("settled")
+  expect(await readSuggestionGrounds([])).toBe("none")
 })
 
 // R10: an action the model could not back with a source is its own guess.

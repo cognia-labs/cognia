@@ -141,6 +141,59 @@ describe("planAgenda", () => {
     expect(agenda[0]).toMatchObject({ sources: ["google-calendar", "outlook"], overlaps: [] })
   })
 
+  // B07: title and time used to be enough, and the conflict was gone.
+  it("keeps two meetings apart that only look alike, and each occurrence of one", () => {
+    const slot = ["2026-11-28T10:00:00Z", "2026-11-28T11:00:00Z"] as const
+    const plan = (...sources: [Parameters<typeof parseCalendarEvents>[0], object[]][]) =>
+      planAgenda(
+        sources.flatMap(([id, rows]) => parseCalendarEvents(id, rows as never)),
+        NOW,
+        "UTC"
+      )
+    const twins = plan(
+      ["google-calendar", [google("1:1", ...slot, { iCalUID: "a" })]],
+      ["outlook", [google("1:1", ...slot, { iCalUId: "b" })]]
+    )
+    expect(twins.map((event) => event.overlaps.length)).toEqual([1, 1])
+    // One calendar without UIDs has two of them as well.
+    const lark = [
+      { ...google("1:1", ...slot), id: "l1" },
+      { ...google("1:1", ...slot), id: "l2" },
+    ]
+    expect(plan(["lark", lark])).toHaveLength(2)
+    const series = { iCalUID: "daily" }
+    expect(
+      plan([
+        "google-calendar",
+        [
+          google("Daily", ...slot, series),
+          google("Daily", "2026-11-29T10:00:00Z", "2026-11-29T11:00:00Z", series),
+        ],
+      ])
+    ).toHaveLength(2)
+  })
+
+  it("knows an invitation again under the id Exchange gives it", () => {
+    const slot = ["2026-11-28T10:00:00Z", "2026-11-28T11:00:00Z"] as const
+    const uid = "7kukuqrfedlm2f9t0vr42q8b9c@google.com"
+    const hex = Buffer.from(uid).toString("hex").toUpperCase()
+    const wrapped =
+      "040000008200E00074C5B7101A82E008" + "0".repeat(40) + `7643616C2D55696401000000${hex}00`
+    const own = (date: string) => `040000008200E00074C5B7101A82E008${date}B0C1D2E3F4A5B6C7`
+    const merged = (google_: string, outlook: string) =>
+      planAgenda(
+        [
+          ...parseCalendarEvents("google-calendar", [google("A", ...slot, { iCalUID: google_ })]),
+          ...parseCalendarEvents("outlook", [google("B", ...slot, { iCalUId: outlook })]),
+        ],
+        NOW,
+        "UTC"
+      ).length
+    expect(merged(uid, wrapped)).toBe(1)
+    expect(merged(own("00000000"), own("07EA0B1C"))).toBe(1)
+    expect(merged("other@google.com", wrapped)).toBe(2)
+  })
+
   it("leaves out what is already over", () => {
     const over = google("Breakfast", "2026-11-28T06:00:00Z", "2026-11-28T07:00:00Z")
     expect(planAgenda(parseCalendarEvents("lark", [over]), NOW, "UTC")).toEqual([])
@@ -149,13 +202,21 @@ describe("planAgenda", () => {
 
 describe("overdueFrom", () => {
   it("lets a task due on a day have the whole day", () => {
-    const endOfDay = new Date(2026, 10, 28).getTime() + 86_400_000
-    expect(overdueFrom(parseMoment("2026-11-28"))).toBe(endOfDay)
+    const endOfDay = Date.parse("2026-11-28T16:00:00Z")
+    const zone = "Asia/Shanghai"
+    expect(overdueFrom(parseMoment("2026-11-28"), zone)).toBe(endOfDay)
     expect(
-      overdueFrom(parseMoment({ dateTime: "2026-11-28T00:00:00.0000000", timeZone: "UTC" }))
+      overdueFrom(parseMoment({ dateTime: "2026-11-28T00:00:00.0000000", timeZone: "UTC" }), zone)
     ).toBe(endOfDay)
-    expect(overdueFrom(parseMoment("2026-11-28T09:30:00Z"))).toBe(
+    expect(overdueFrom(parseMoment("2026-11-28T09:30:00Z"), zone)).toBe(
       Date.parse("2026-11-28T09:30:00Z")
     )
+  })
+
+  // B11: a day was always 24 hours, on the device's clock.
+  it("ends the day at the next midnight there, on a day that is an hour shorter or longer", () => {
+    const end = (day: string) => overdueFrom(parseMoment(day), "America/New_York")
+    expect(end("2026-03-08")).toBe(Date.parse("2026-03-09T04:00:00Z"))
+    expect(end("2026-11-01")).toBe(Date.parse("2026-11-02T05:00:00Z"))
   })
 })

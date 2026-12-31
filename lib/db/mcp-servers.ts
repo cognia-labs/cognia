@@ -19,6 +19,8 @@ import { MCP_AGENT_ADAPTERS } from "@/lib/mcp/config-adapters"
 import {
   activeMcpCredentialAccount,
   adoptForeignMcpSecretRefs,
+  createMcpCredentialStore,
+  deleteMcpCredentials,
   externalizeMcpSecrets,
   hasMcpSecretRefs,
   resolveMcpSecrets,
@@ -42,7 +44,7 @@ import {
   resolveDeniedToolNames,
 } from "@/lib/mcp/tool-rules"
 import { applyCapabilityOverlay } from "@/lib/workspace/capability-overlay"
-import { getDb } from "./schema"
+import { captureDatabaseScope, getDb } from "./schema"
 import { filterActiveMcpConnections } from "./external-services"
 import { recordTombstones } from "./tombstones"
 import {
@@ -113,6 +115,9 @@ export async function createMcpServer(
     disallowedToolPatterns?: string[]
   }
 ): Promise<McpServer> {
+  // The row belongs to the account that is active now. Its credentials are
+  // stored first, and another account may be active by the time that is done.
+  const scope = captureDatabaseScope()
   const now = Date.now()
   const origin = partial.origin ?? (partial.pluginId ? "plugin" : "manual")
   const trust = partial.trust ?? { state: "pending" as const }
@@ -148,11 +153,16 @@ export async function createMcpServer(
     updatedAt: now,
   }
   validateMcpDefinition(server)
+  const credentials = createMcpCredentialStore()
   assertUniqueMcpNamespace(server.name, await listMcpServers())
+  scope.assertActive()
   server = await vaultMcpSecrets(server)
+  if (!scope.isActive()) await deleteMcpCredentials(server, credentials).catch(() => undefined)
+  scope.assertActive()
 
   const db = getDb()
   await db.transaction("rw", db.mcpServers, db.mcpServerSummaries, db.mcpSyncJobs, async () => {
+    scope.assertActive()
     assertUniqueMcpNamespace(server.name, await db.mcpServers.toArray())
     await db.mcpServers.add(server)
     await db.mcpServerSummaries.put(toMcpServerSummary(server))
@@ -224,6 +234,7 @@ export async function updateMcpServer(
     >
   >
 ): Promise<void> {
+  const scope = captureDatabaseScope()
   const db = getDb()
   const prev = await db.mcpServers.get(id)
   if (!prev) return
@@ -283,6 +294,7 @@ export async function updateMcpServer(
     next.trust = { state: "pending" }
     next.enabled = false
   }
+  scope.assertActive()
   next = await vaultMcpSecrets(next)
 
   const affectedApps = mergeAffectedApps(prev.appsEnabled, next.appsEnabled)
@@ -293,6 +305,7 @@ export async function updateMcpServer(
     db.mcpSyncJobs,
     db.mcpCapabilityCache,
     async () => {
+      scope.assertActive()
       assertUniqueMcpNamespace(next.name, await db.mcpServers.toArray(), id)
       await db.mcpServers.put(next)
       await db.mcpServerSummaries.put(toMcpServerSummary(next, knownTools))

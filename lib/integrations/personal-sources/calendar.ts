@@ -13,7 +13,6 @@
 
 import type { PersonalDataSourceId } from "./presets"
 
-const DAY_MS = 86_400_000
 const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/
 const HAS_OFFSET = /(?:z|[+-]\d{2}:?\d{2})$/i
 const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/
@@ -137,17 +136,36 @@ function isFree(row: Row): boolean {
   )
 }
 
+/**
+ * One spelling of a meeting's UID. Exchange keeps a UID it was sent inside its
+ * own hex id, after `vCal-Uid`, and writes the date of one occurrence into the
+ * ids it makes itself; every other calendar shows both without that.
+ */
+function meetingUid(uid: string): string {
+  if (!/^040000008200E00074C5B7101A82E008[0-9A-F]+$/i.test(uid)) return uid
+  const foreign = /7643616C2D55696401000000((?:[0-9A-F]{2})+?)(?:00)?$/i.exec(uid)
+  if (foreign)
+    return foreign[1].replace(/../g, (byte) => String.fromCharCode(Number.parseInt(byte, 16)))
+  return `${uid.slice(0, 32)}00000000${uid.slice(40)}`.toUpperCase()
+}
+
+/** Whether a row is an event at all: every calendar says when one starts. */
+export function isEventRow(row: Row): boolean {
+  return parseMoment(row.start ?? row.start_time ?? row.startTime) !== undefined
+}
+
 /** The events of one source's answer the person still expects: neither cancelled nor declined. */
 export function parseCalendarEvents(
   sourceId: PersonalDataSourceId,
   rows: readonly Row[]
 ): CalendarEvent[] {
   return rows.flatMap((row, index) => {
-    const title = text(row, ["summary", "subject", "title", "name"])
-    if (!title || isDropped(row)) return []
+    if (!isEventRow(row) || isDropped(row)) return []
+    // A calendar leaves the title out of an event it does not show in full.
+    const title = text(row, ["summary", "subject", "title", "name"]) || "Untitled event"
     const start = parseMoment(row.start ?? row.start_time ?? row.startTime)
     const end = parseMoment(row.end ?? row.end_time ?? row.endTime)
-    const uid = text(row, ["iCalUID", "iCalUId"])
+    const uid = meetingUid(text(row, ["iCalUID", "iCalUId"]))
     return [
       {
         sourceId,
@@ -205,11 +223,30 @@ function describeWhen(event: CalendarEvent, timeZone: string): string {
     : `${start.day} ${start.time} - ${end.day} ${end.time}`
 }
 
-/** One meeting invited to two calendars is one meeting. */
-function sameMeetingKey(event: CalendarEvent): string {
-  const start = event.start?.at ?? event.start?.day ?? event.start?.raw ?? ""
-  const end = event.end?.at ?? event.end?.day ?? ""
-  return `${event.title.toLowerCase().replace(/\s+/g, " ")}|${start}|${end}`
+interface MergedEvent {
+  event: CalendarEvent
+  uid?: string
+  sources: PersonalDataSourceId[]
+  busy: boolean
+}
+
+const startOf = (event: CalendarEvent) =>
+  event.start?.at ?? event.start?.day ?? event.start?.raw ?? ""
+const titleOf = (event: CalendarEvent) => event.title.toLowerCase().replace(/\s+/g, " ")
+
+/**
+ * Whether an event is the meeting another calendar already gave. Its UID says
+ * so, for one occurrence. A calendar that gives none is matched by title and
+ * time, though never with another event of the same calendar: two meetings may
+ * share both, and then they do conflict.
+ */
+function sameMeeting(known: MergedEvent, event: CalendarEvent): boolean {
+  if (startOf(known.event) !== startOf(event)) return false
+  if (known.uid && event.uid) return known.uid === event.uid
+  if (known.sources.includes(event.sourceId))
+    return known.event.sourceId === event.sourceId && known.event.id === event.id
+  const end = ({ end }: CalendarEvent) => end?.at ?? end?.day ?? ""
+  return titleOf(known.event) === titleOf(event) && end(known.event) === end(event)
 }
 
 /**
@@ -222,22 +259,22 @@ export function planAgenda(
   now: number,
   timeZone: string
 ): PlannedEvent[] {
-  const merged: Array<{ event: CalendarEvent; sources: PersonalDataSourceId[]; busy: boolean }> = []
-  const known = new Map<string, (typeof merged)[number]>()
+  const merged: MergedEvent[] = []
   for (const event of events) {
     if (event.end?.at !== undefined && event.end.at <= now) continue
-    const keys = [sameMeetingKey(event)]
-    if (event.uid) keys.push(`uid:${event.uid}|${event.start?.at ?? event.start?.day ?? ""}`)
-    const hit = keys.map((key) => known.get(key)).find(Boolean)
+    const hit = merged.find((known) => sameMeeting(known, event))
     if (hit) {
       if (!hit.sources.includes(event.sourceId)) hit.sources.push(event.sourceId)
+      hit.uid ??= event.uid
       hit.busy ||= event.busy
-      for (const key of keys) known.set(key, hit)
       continue
     }
-    const entry = { event, sources: [event.sourceId], busy: event.busy }
-    merged.push(entry)
-    for (const key of keys) known.set(key, entry)
+    merged.push({
+      event,
+      ...(event.uid ? { uid: event.uid } : {}),
+      sources: [event.sourceId],
+      busy: event.busy,
+    })
   }
 
   const overlaps = new Map<CalendarEvent, CalendarEvent[]>()
@@ -275,14 +312,17 @@ export function planAgenda(
 
 /**
  * When a task due at `due` becomes overdue. A due DATE runs to the end of that
- * day: Google and Lark give the bare day, and Microsoft To Do gives the day's
- * midnight.
+ * day on the person's clock, however long the day is: Google and Lark give the
+ * bare day, and Microsoft To Do gives the day's midnight.
  */
-export function overdueFrom(due: Moment | undefined): number | undefined {
+export function overdueFrom(due: Moment | undefined, timeZone: string): number | undefined {
   if (!due) return undefined
   const midnight = /T00:00(?::00(?:\.0+)?)?(?=\s|$)/.exec(due.raw)
   const day = due.day ?? (midnight ? due.raw.slice(0, 10) : undefined)
   if (!day) return due.at
   const [year, month, date] = day.split("-").map(Number)
-  return new Date(year, month - 1, date).getTime() + DAY_MS
+  return (
+    instantInZone(Date.UTC(year, month - 1, date + 1), timeZone) ??
+    new Date(year, month - 1, date + 1).getTime()
+  )
 }

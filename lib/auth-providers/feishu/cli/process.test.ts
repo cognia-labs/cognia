@@ -12,6 +12,7 @@ jest.mock("@/lib/native/external-agent", () => ({
 import { isTauri } from "@/lib/native/utils"
 import {
   acpTerminalCreate,
+  acpTerminalKill,
   acpTerminalOutput,
   acpTerminalRelease,
   acpTerminalWaitForExit,
@@ -72,4 +73,42 @@ it("supports a deterministic runner override", async () => {
     stdout: "ok",
   })
   expect(runner).toHaveBeenCalledWith("custom", ["x"], options)
+})
+
+describe("a caller that stops waiting", () => {
+  it("ends the process and says that its time was up", async () => {
+    jest.mocked(isTauri).mockReturnValue(true)
+    jest.mocked(acpTerminalCreate).mockResolvedValue("terminal-1")
+    let ended!: () => void
+    jest
+      .mocked(acpTerminalWaitForExit)
+      .mockReturnValue(
+        new Promise(
+          (resolve) =>
+            (ended = () => resolve({ exitStatus: { exitCode: null, signal: "SIGKILL" } }))
+        )
+      )
+    jest.mocked(acpTerminalKill).mockImplementation(async () => ended())
+    jest.mocked(acpTerminalOutput).mockResolvedValue({
+      output: "half",
+      truncated: false,
+    } as never)
+    jest.mocked(acpTerminalRelease).mockResolvedValue(undefined)
+    const controller = new AbortController()
+    const result = runLarkCliProcess("lark-cli", ["x"], { ...options, signal: controller.signal })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(acpTerminalKill).not.toHaveBeenCalled()
+    controller.abort()
+    await expect(result).resolves.toMatchObject({ timedOut: true })
+    expect(acpTerminalKill).toHaveBeenCalledTimes(1)
+    expect(acpTerminalRelease).toHaveBeenCalledWith("terminal-1")
+  })
+
+  it("starts nothing once it has stopped", async () => {
+    jest.mocked(isTauri).mockReturnValue(true)
+    await expect(
+      runLarkCliProcess("lark-cli", ["x"], { ...options, signal: AbortSignal.abort() })
+    ).resolves.toMatchObject({ timedOut: true })
+    expect(acpTerminalCreate).not.toHaveBeenCalled()
+  })
 })

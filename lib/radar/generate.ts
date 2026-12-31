@@ -9,7 +9,27 @@ import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage, type RadarUserMessageOptions } from "./prompts"
-import type { RadarDataItem, RadarLlmOutput } from "@cognia/plugin-contract/types/radar/index"
+import type {
+  RadarActionIntent,
+  RadarDataItem,
+  RadarLlmOutput,
+} from "@cognia/plugin-contract/types/radar/index"
+
+const INTENTS: Record<RadarActionIntent, true> = {
+  reply: true,
+  decide: true,
+  fix: true,
+  finish: true,
+  prepare: true,
+  read: true,
+  explore: true,
+}
+
+function asIntent(value: unknown): RadarActionIntent | null {
+  return typeof value === "string" && Object.hasOwn(INTENTS, value)
+    ? (value as RadarActionIntent)
+    : null
+}
 
 /** Thrown when the radar request still carries PII; nothing was sent. */
 export class RadarPiiBlockedError extends Error {
@@ -31,7 +51,9 @@ export function normalizeRadarOutput(raw: unknown, itemCount: number): RadarLlmO
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []
   const actions = (Array.isArray(o.actions) ? o.actions : [])
     .flatMap((action) => {
-      if (typeof action === "string") return [{ text: action, evidence: [] as number[] }]
+      if (typeof action === "string") {
+        return [{ text: action, evidence: [] as number[], intent: null }]
+      }
       if (!action || typeof action !== "object" || typeof action.text !== "string") return []
       const evidence = Array.isArray(action.sourceIndexes)
         ? [
@@ -46,7 +68,7 @@ export function normalizeRadarOutput(raw: unknown, itemCount: number): RadarLlmO
             ),
           ]
         : []
-      return [{ text: action.text, evidence }]
+      return [{ text: action.text, evidence, intent: asIntent(action.intent) }]
     })
     .filter((action) => action.text.trim())
   const graveyard = Array.isArray(o.graveyard)
@@ -81,6 +103,9 @@ export function normalizeRadarOutput(raw: unknown, itemCount: number): RadarLlmO
     actions: actions.map((action) => action.text),
     ...(actions.some((action) => action.evidence.length)
       ? { actionEvidence: actions.map((action) => action.evidence) }
+      : {}),
+    ...(actions.some((action) => action.intent)
+      ? { actionIntents: actions.map((action) => action.intent) }
       : {}),
     topicCloud,
   }

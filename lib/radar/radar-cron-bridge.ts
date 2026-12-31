@@ -6,6 +6,8 @@
 
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
+import type { LocalPersonRun } from "@/lib/execution/acting-authority"
+import { applyRadarEdit, type RadarSettingsEdit } from "./settings-edit"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { deleteManagedTask, saveManagedTask } from "@/lib/scheduler/managed-tasks"
@@ -19,6 +21,7 @@ import type {
   TaskStopCondition,
 } from "@/types/scheduler"
 import {
+  DEFAULT_RADAR_SETTINGS,
   RADAR_REPORT_TASK_ID,
   type RadarScheduleSettings,
   type RadarSettings,
@@ -126,13 +129,19 @@ export interface SyncRadarCronResult {
 
 type RadarCronSettings = Pick<RadarSettings, "schedule" | "stopWhenClear">
 
+interface PersonSaves {
+  /** The local person is saving these settings, so the task may read their own accounts. */
+  localAuthorization?: LocalPersonRun
+}
+
 export function syncRadarCronToScheduler(
   settings: RadarCronSettings,
   enabled = true,
   scope: DatabaseScopeSnapshot = captureDatabaseScope(),
-  isCurrent: () => boolean = () => true
+  isCurrent: () => boolean = () => true,
+  options: PersonSaves = {}
 ): Promise<SyncRadarCronResult> {
-  return applyRadarSchedule(settings, enabled, scope, isCurrent, "save")
+  return applyRadarSchedule(settings, enabled, scope, isCurrent, "save", options)
 }
 
 async function applyRadarSchedule(
@@ -140,7 +149,8 @@ async function applyRadarSchedule(
   enabled: boolean,
   scope: DatabaseScopeSnapshot,
   isCurrent: () => boolean,
-  source: "save" | "startup"
+  source: "save" | "startup",
+  options: PersonSaves = {}
 ): Promise<SyncRadarCronResult> {
   scope.assertActive()
   const db = schedulerDb.pinned(scope.databaseName, scope.databaseEpoch)
@@ -163,10 +173,10 @@ async function applyRadarSchedule(
   }
   const next = buildTask(cronExpression, { schedule, stopWhenClear }, existing)
   const scheduler = getTaskScheduler()
-  const saved = await saveManagedTask(scheduler, next, existing)
+  const saved = await saveManagedTask(scheduler, next, existing, options)
   if (existing && stoppedWhenClear(existing) && isCurrent()) {
     scope.assertActive()
-    const resumed = await scheduler.resumeTask(saved.id, taskActionTarget(saved))
+    const resumed = await scheduler.resumeTask(saved.id, taskActionTarget(saved), options)
     if (!resumed) {
       throw new SchedulerError(
         "SCHEDULE_FAILED",
@@ -180,24 +190,58 @@ async function applyRadarSchedule(
   return { action: existing ? "updated" : "created" }
 }
 
+export interface SaveRadarSettingsResult extends SyncRadarCronResult {
+  /** The settings as they are stored now, with what was changed elsewhere. */
+  settings: RadarSettings
+}
+
 /**
- * Save the radar's settings and bring its schedule in line, as one operation
- * that does not depend on the panel it was started from staying open. An
- * invalid cron expression saves nothing.
+ * Save what the person changed in the radar's settings and bring its schedule
+ * in line, as one operation that does not depend on the page it was started
+ * from staying open. Only what they changed is written: another window may have
+ * switched a source off since this one was opened. An invalid cron expression
+ * saves nothing.
  */
-export async function saveRadarSettings(
-  settings: RadarSettings,
-  scope: DatabaseScopeSnapshot = captureDatabaseScope()
-): Promise<SyncRadarCronResult> {
-  const { schedule } = settings
-  if (settings.enabled && schedule?.mode === "custom" && resolveRadarCron(schedule) === null) {
-    return { action: "invalid", invalidExpression: schedule.customCron?.trim() ?? "" }
-  }
+export function saveRadarSettings(
+  edit: RadarSettingsEdit,
+  scope: DatabaseScopeSnapshot = captureDatabaseScope(),
+  options: PersonSaves = {}
+): Promise<SaveRadarSettingsResult> {
+  const save = lastSave.then(() => saveOne(edit, scope, options))
+  lastSave = save.catch(() => undefined)
+  return save
+}
+
+/** The task is updated against the revision it was read at, so saves take turns. */
+let lastSave: Promise<unknown> = Promise.resolve()
+
+async function saveOne(
+  edit: RadarSettingsEdit,
+  scope: DatabaseScopeSnapshot,
+  options: PersonSaves
+): Promise<SaveRadarSettingsResult> {
+  let settings = DEFAULT_RADAR_SETTINGS
+  let invalidExpression: string | undefined
   await saveSettings(
-    { attentionRadar: settings },
+    ({ attentionRadar: current = DEFAULT_RADAR_SETTINGS }) => {
+      const next = applyRadarEdit(current, edit)
+      const { enabled, schedule } = next
+      const invalid = enabled && schedule?.mode === "custom" && resolveRadarCron(schedule) === null
+      invalidExpression = invalid ? (schedule.customCron?.trim() ?? "") : undefined
+      settings = invalid ? current : next
+      return invalid || Object.keys(edit).length === 0 ? null : { attentionRadar: next }
+    },
     { scope: { db: getDb(), assertActive: () => scope.assertActive() } }
   )
-  return syncRadarCronToScheduler(settings, settings.enabled, scope)
+  if (invalidExpression !== undefined) return { action: "invalid", invalidExpression, settings }
+  const synced = await syncRadarCronToScheduler(
+    settings,
+    settings.enabled,
+    scope,
+    () => true,
+    options
+  )
+  return { ...synced, settings }
 }
 
 function builtFrom(row: ScheduledTask, { schedule, stopWhenClear }: RadarCronSettings): boolean {
