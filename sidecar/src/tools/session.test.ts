@@ -110,6 +110,33 @@ test("session contexts own separate read trackers, tasks and process registries"
   await Promise.all([a.dispose(), b.dispose()])
 })
 
+test("a session rebuilt from its conversation goes on numbering its tasks", async () => {
+  const context = createToolSessionContext({
+    sessionId: "chat",
+    sendOptions: {
+      initialConversation: [
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "a",
+              toolName: "TaskList",
+              output: {
+                type: "json",
+                value: { tasks: [{ id: "4", subject: "Ship", status: "in_progress" }] },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  })
+  assert.equal(context.taskStore.get("4")?.status, "in_progress")
+  assert.equal(context.taskStore.create({ subject: "Next", description: "" }).id, "5")
+  await context.dispose()
+})
+
 test("paused lease refresh replaces resolvers but preserves the session state", async () => {
   const { events, dependencies } = fixture()
   const context = createToolSessionContext(

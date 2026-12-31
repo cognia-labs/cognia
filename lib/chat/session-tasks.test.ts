@@ -5,6 +5,7 @@ import {
   diffTaskSnapshots,
   parseCreatedTaskId,
   parseTaskListOutput,
+  taskCallRefused,
   taskToolKind,
 } from "./session-tasks"
 
@@ -198,6 +199,167 @@ describe("deriveSessionTasks", () => {
     expect(current?.items.map((i) => i.title)).toEqual(["a"])
   })
 
+  const created = (id: string, subject: string, call = `create-${id}`) =>
+    tool("TaskCreate", { subject }, { id: call, output: JSON.stringify({ task: { id, subject } }) })
+
+  it.each(["input-streaming", "input-available", "approval-requested", "output-denied"])(
+    "leaves the list alone while an update is %s",
+    (state) => {
+      const { current, byToolCallId } = deriveSessionTasks([
+        assistant(
+          created("1", "Ship"),
+          tool("TaskUpdate", { taskId: "1", status: "completed" }, { id: "u", state })
+        ),
+      ])
+      expect(current?.items).toEqual([{ id: "1", title: "Ship", status: "pending" }])
+      expect(current?.lastToolCallId).toBe("create-1")
+      expect(byToolCallId.has("u")).toBe(false)
+    }
+  )
+
+  it("does not add a task whose creation was denied, or a list still being written", () => {
+    expect(
+      deriveSessionTasks([
+        assistant(
+          tool("TaskCreate", { subject: "No" }, { state: "output-denied" }),
+          tool("TodoWrite", todos(["a", "completed"]), { state: "approval-requested" })
+        ),
+      ]).current
+    ).toBeNull()
+  })
+
+  it.each([
+    "Task not found",
+    "Interrupted: the task was not changed.",
+    JSON.stringify({ success: false, taskId: "1", updatedFields: [], error: "Task not found" }),
+  ])("ignores an update the tool refused without an error flag: %s", (output) => {
+    const refused = tool("TaskUpdate", { taskId: "1", status: "completed" }, { output })
+    const { current } = deriveSessionTasks([assistant(created("1", "Ship"), refused)])
+    expect(current?.items[0]?.status).toBe("pending")
+    expect(taskCallRefused(refused)).toBe(true)
+  })
+
+  it("keeps owners and prerequisites from lists, updates and their results", () => {
+    const task = (extra: object) => JSON.stringify({ task: { subject: "Ship", ...extra } })
+    const read = (...parts: unknown[]) =>
+      deriveSessionTasks([assistant(...parts)]).current?.items ?? []
+    const listed = tool(
+      "TaskList",
+      {},
+      {
+        output: JSON.stringify({
+          tasks: [
+            { id: "1", subject: "Build", status: "in_progress", owner: "ana", blockedBy: [] },
+            { id: "2", subject: "Ship", status: "pending", blockedBy: ["1"] },
+          ],
+        }),
+      }
+    )
+    expect(read(listed)).toEqual([
+      { id: "1", title: "Build", status: "in_progress", owner: "ana" },
+      { id: "2", title: "Ship", status: "pending", blockedBy: ["1"] },
+    ])
+    // The sidecar answers with the whole task.
+    expect(
+      read(
+        listed,
+        tool(
+          "TaskUpdate",
+          { taskId: "2", owner: "bo", removeBlockedBy: ["1"] },
+          { output: task({ id: "2", status: "pending", owner: "bo", blockedBy: [] }) }
+        )
+      )[1]
+    ).toEqual({ id: "2", title: "Ship", status: "pending", owner: "bo" })
+    // The Agent SDK only says that it did it.
+    expect(
+      read(
+        listed,
+        created("3", "Announce"),
+        tool(
+          "TaskUpdate",
+          { taskId: "3", addBlockedBy: ["2"], owner: "cy" },
+          { output: "Updated task #3 owner, blockedBy" }
+        ),
+        tool(
+          "TaskUpdate",
+          { taskId: "1", owner: null, addBlocks: ["3"], removeBlocks: ["2"] },
+          { output: "Updated task #1" }
+        )
+      )
+    ).toEqual([
+      { id: "1", title: "Build", status: "in_progress" },
+      { id: "2", title: "Ship", status: "pending" },
+      { id: "3", title: "Announce", status: "pending", owner: "cy", blockedBy: ["2", "1"] },
+    ])
+  })
+
+  it("does not record a dependency the tool says it could not add", () => {
+    const { current } = deriveSessionTasks([
+      assistant(
+        created("1", "Ship"),
+        tool(
+          "TaskUpdate",
+          { taskId: "1", status: "in_progress", addBlockedBy: ["9"] },
+          { output: "Updated task #1 status. No dependency added between #9 and #1" }
+        )
+      ),
+    ])
+    expect(current?.items).toEqual([{ id: "1", title: "Ship", status: "in_progress" }])
+  })
+
+  it("forgets a deleted prerequisite", () => {
+    const { current } = deriveSessionTasks([
+      assistant(
+        created("1", "Build"),
+        created("2", "Ship"),
+        tool("TaskUpdate", { taskId: "2", addBlockedBy: ["1"] }),
+        tool("TaskUpdate", { taskId: "1", status: "deleted" })
+      ),
+    ])
+    expect(current?.items).toEqual([{ id: "2", title: "Ship", status: "pending" }])
+  })
+
+  it("tells an owner from a title that ends in brackets", () => {
+    const listed = tool(
+      "TaskList",
+      {},
+      { output: "#1 [pending] Ship (ana) [blocked by #2, #3]\n#2 [pending] Fix (part 2)" }
+    )
+    const { current } = deriveSessionTasks([assistant(created("1", "Ship"), listed)])
+    expect(current?.items).toEqual([
+      { id: "1", title: "Ship", status: "pending", owner: "ana", blockedBy: ["2", "3"] },
+      { id: "2", title: "Fix (part 2)", status: "pending" },
+    ])
+  })
+
+  it("begins a new list when an id is handed out again", () => {
+    const { current, byToolCallId } = deriveSessionTasks([
+      assistant(created("1", "Old one", "a"), created("2", "Old two", "b")),
+      assistant(created("1", "New one", "c"), created("2", "New two", "d")),
+    ])
+    expect(current?.items.map((item) => item.title)).toEqual(["New one", "New two"])
+    expect(byToolCallId.get("b")?.after.map((item) => item.title)).toEqual(["Old one", "Old two"])
+    expect(byToolCallId.get("c")?.before).toEqual([])
+    expect(byToolCallId.get("d")?.before.map((item) => item.title)).toEqual(["New one"])
+  })
+
+  it("builds a snapshot only when it is read", () => {
+    const count = 400
+    const messages = Array.from({ length: count }, (_, i) =>
+      assistant(created(`${i + 1}`, `task ${i + 1}`))
+    )
+    const values = jest.spyOn(Map.prototype, "values")
+    const { byToolCallId, current } = deriveSessionTasks(messages)
+    // One walk for the current list, none per call.
+    const walks = values.mock.calls.length
+    values.mockRestore()
+    expect(walks).toBeLessThan(5)
+    expect(current?.items).toHaveLength(count)
+    expect(byToolCallId.get("create-3")?.before).toHaveLength(2)
+    expect(byToolCallId.get("create-3")?.after).toHaveLength(3)
+    expect(byToolCallId.get("create-400")?.after).toEqual(current?.items)
+  })
+
   it("records before/after per tool call", () => {
     const first = tool("TodoWrite", todos(["a", "in_progress"]), { id: "t1" })
     const second = tool("TodoWrite", todos(["a", "completed"]), { id: "t2" })
@@ -248,5 +410,33 @@ describe("diffTaskSnapshots", () => {
     const diff = diffTaskSnapshots(before, after, "todo")
     expect(diff.completed.map((i) => i.title)).toEqual(["b"])
     expect(diff.added).toEqual([])
+  })
+  it("counts items that share a title", () => {
+    const item = (index: number, status: "pending" | "completed") => ({
+      id: `todo-${index}`,
+      title: "Review",
+      status,
+    })
+    const one = diffTaskSnapshots(
+      [item(0, "completed"), item(1, "pending")],
+      [item(0, "pending")],
+      "todo"
+    )
+    expect(one.removed.map((i) => i.status)).toEqual(["completed"])
+    expect([one.added, one.completed, one.started]).toEqual([[], [], []])
+    const more = diffTaskSnapshots(
+      [item(0, "pending"), item(1, "pending")],
+      [item(0, "completed"), item(1, "pending"), item(2, "pending")],
+      "todo"
+    )
+    expect(more.completed).toHaveLength(1)
+    expect(more.added).toHaveLength(1)
+    expect(more.removed).toEqual([])
+    const reordered = diffTaskSnapshots(
+      [item(0, "completed"), item(1, "pending")],
+      [item(0, "pending"), item(1, "completed")],
+      "todo"
+    )
+    expect([reordered.completed, reordered.added, reordered.removed]).toEqual([[], [], []])
   })
 })

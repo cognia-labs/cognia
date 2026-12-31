@@ -4,18 +4,19 @@
  * The shared task checklist. Draws {@link TaskViewItem}s from any producer
  * (agent todos, plan steps, ACP entries) the same way: status glyph, the
  * active form while an item runs, a struck-through title once done, and an
- * optional detail line (e.g. why a plan step failed).
+ * optional detail line (e.g. why a plan step failed). An unfinished item also
+ * names what it waits for and whose name the agent put on it.
  *
  * Long lists fold their completed items into one "N completed" row so the
  * open work stays in view; the row expands them in place.
  */
 
-import { useState, type ReactNode } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { ChevronRightIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
-import { taskItemLabel, type TaskViewItem } from "@/lib/tasks/task-view"
+import { openPrerequisites, taskItemLabel, type TaskViewItem } from "@/lib/tasks/task-view"
 import { TaskStatusIcon } from "@/components/shared/task-status-icon"
 
 /** Lists longer than this fold their completed items by default. */
@@ -45,6 +46,7 @@ export function TaskListView({
 }: TaskListViewProps) {
   const t = useTranslations("tasks")
   const [showCompleted, setShowCompleted] = useState(false)
+  const waits = useMemo(() => openPrerequisites(items), [items])
   const completedCount = items.filter((item) => item.status === "completed").length
   const foldable = foldThreshold > 0 && items.length > foldThreshold && completedCount > 0
   const folded = foldable && !showCompleted
@@ -77,6 +79,7 @@ export function TaskListView({
       )}
       {visible.map((item) => {
         const current = currentId != null && item.id === currentId
+        const waitsFor = waits.get(item.id)
         return (
           <li
             key={item.id}
@@ -107,6 +110,23 @@ export function TaskListView({
                   data-testid="task-list-item-detail"
                 >
                   {item.detail}
+                </span>
+              )}
+              {waitsFor && (
+                <span
+                  className="mt-0.5 block text-[11px] font-normal text-muted-foreground"
+                  data-testid="task-list-item-waits-for"
+                >
+                  {t("waitsFor", { titles: waitsFor.join(t("titleSeparator")) })}
+                </span>
+              )}
+              {item.owner && (
+                <span
+                  className="mt-0.5 block text-[11px] font-normal text-muted-foreground"
+                  title={t("ownerHint")}
+                  data-testid="task-list-item-owner"
+                >
+                  {t("owner", { name: item.owner })}
                 </span>
               )}
             </span>

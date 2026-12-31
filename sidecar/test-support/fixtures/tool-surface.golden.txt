@@ -151,7 +151,7 @@ apply_patch desc=c4550ccde322 schema=420a2486d3b1 meta={"anthropic/alwaysLoad":t
 TaskCreate desc=85933eefe500 schema=7ffa9db9d765
 TaskGet desc=0228efcf91f5 schema=6945b4716bb7
 TaskList desc=25dfd032c99b schema=7a014b717a77
-TaskUpdate desc=39d3b499aaa7 schema=58a4868babdc
+TaskUpdate desc=9992034b4258 schema=30bab1e32e3e
 list_shells desc=78b6cecc09ba schema=7a014b717a77 meta={"anthropic/alwaysLoad":true}
 Monitor desc=d6984bedf8fd schema=141e5cdcca49
 monitor_cancel desc=1c4d587f0b41 schema=6f3fe33d1f04
@@ -192,7 +192,7 @@ NotebookEdit desc=9b2dab768743 schema=38e78d4cebab
 TaskCreate desc=85933eefe500 schema=cb3be064ee1e
 TaskGet desc=0228efcf91f5 schema=d3b83710c536
 TaskList desc=25dfd032c99b schema=f973399805c1
-TaskUpdate desc=39d3b499aaa7 schema=e762cfb7279c
+TaskUpdate desc=9992034b4258 schema=e06a447db293
 TodoWrite desc=929c53e641b3 schema=8ce34f8faae3
 apply_patch desc=c4550ccde322 schema=055d5a93c598
 ast_grep_replace desc=612e484480f0 schema=23277fd6308d
@@ -282,7 +282,7 @@ NotebookEdit desc=9b2dab768743 schema=38e78d4cebab
 TaskCreate desc=85933eefe500 schema=cb3be064ee1e
 TaskGet desc=0228efcf91f5 schema=d3b83710c536
 TaskList desc=25dfd032c99b schema=f973399805c1
-TaskUpdate desc=39d3b499aaa7 schema=e762cfb7279c
+TaskUpdate desc=9992034b4258 schema=e06a447db293
 TodoWrite desc=929c53e641b3 schema=8ce34f8faae3
 apply_patch desc=c4550ccde322 schema=055d5a93c598
 ast_grep_replace desc=612e484480f0 schema=23277fd6308d
@@ -445,7 +445,7 @@ apply_patch desc=c4550ccde322 schema=10d6ec263c9b
 TaskCreate desc=85933eefe500 schema=fdbed30e3f46
 TaskGet desc=0228efcf91f5 schema=2ab841bc4d7f
 TaskList desc=25dfd032c99b schema=93ab7499dc3c
-TaskUpdate desc=39d3b499aaa7 schema=bc397461b001
+TaskUpdate desc=9992034b4258 schema=549dc073b7c1
 list_shells desc=78b6cecc09ba schema=93ab7499dc3c
 
 ## bridge · plugin tools

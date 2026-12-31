@@ -6,7 +6,8 @@ import { reportFileChanges } from "../services/code-graph/index-registry.ts"
 import { makeLazyCodeGraphResolver } from "../services/code-graph/lazy-resolver.ts"
 import { onFileUnlocked } from "./state/file-lock.ts"
 import { createReadTracker } from "./state/read-tracker.ts"
-import { createSessionTaskStore } from "./state/tasks.ts"
+import { createSessionTaskStore, restoreSessionTasks } from "./state/tasks.ts"
+import type { ConversationMessage } from "../shared/wire/conversation.ts"
 import { createSessionBgShellRegistry } from "./state/host-background-shells.ts"
 import {
   disposeTerminalRepls,
@@ -34,6 +35,7 @@ export type ToolSessionSendOptions = Parameters<typeof makeLazyLspResolver>[0]["
     backgroundProcessHost?: string | undefined
     processOrigin?: { childRunId: string; dispatchEpoch: number } | undefined
     execution?: { identity?: { runId?: string | undefined } | undefined } | undefined
+    initialConversation?: ConversationMessage[] | undefined
   }
 
 export interface ToolSessionOptions {
@@ -90,7 +92,9 @@ export function createToolSessionContext(
   const sessionId = executorId
   const delivery = backgroundDeliveryFor(conversationId, sendOptions)
   const readTracker = dependencies.createReadTracker()
-  const taskStore = dependencies.createSessionTaskStore()
+  const taskStore = dependencies.createSessionTaskStore({
+    restored: restoreSessionTasks(sendOptions.initialConversation),
+  })
   const bgShells = dependencies.createSessionBgShellRegistry({
     hostRpc,
     sessionId,

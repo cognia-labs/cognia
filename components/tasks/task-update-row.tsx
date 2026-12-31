@@ -24,6 +24,7 @@ import { revealSessionPanel } from "@/lib/artifacts/reveal"
 import { SESSION_TASKS_PANEL_ID } from "@/lib/artifacts/session-workbench-scope-key"
 import {
   diffTaskSnapshots,
+  taskCallRefused,
   taskToolKind,
   type SessionTaskTimeline,
   type TaskSnapshotChange,
@@ -39,6 +40,7 @@ interface TaskToolPartLike {
   toolCallId?: string
   state?: string
   input?: unknown
+  output?: unknown
 }
 
 export interface TaskUpdateRowProps {
@@ -65,7 +67,7 @@ export function resolveTaskRunChange(
   }
   for (let i = parts.length - 1; i >= 0; i--) {
     const part = parts[i]!
-    if (taskToolKind(part) !== "todo_write") continue
+    if (taskToolKind(part) !== "todo_write" || taskCallRefused(part)) continue
     const todos = parseTodoInput(part.input)
     if (!todos) continue
     return {
@@ -97,6 +99,7 @@ export function TaskUpdateRow({ sessionId, parts, className }: TaskUpdateRowProp
   const streaming = typedParts.some(
     (part) => part.state === "input-streaming" || part.state === "input-available"
   )
+  const refused = !change && typedParts.some(taskCallRefused)
   const lastToolCallId = timeline.current?.lastToolCallId
   const latest =
     Boolean(sessionId && lastToolCallId) &&
@@ -127,14 +130,16 @@ export function TaskUpdateRow({ sessionId, parts, className }: TaskUpdateRowProp
       if (summary.length === 0) summary.push(t("unchanged"))
     }
   } else {
-    summary.push(t("viewed"))
+    summary.push(t(refused ? "notApplied" : "viewed"))
   }
 
   const dot: ToolDotStatus = streaming
     ? "running"
-    : total > 0 && done === total
-      ? "complete"
-      : "pending"
+    : refused
+      ? "warning"
+      : total > 0 && done === total
+        ? "complete"
+        : "pending"
   const text = summary.join(" · ")
   const items = change?.after ?? []
 

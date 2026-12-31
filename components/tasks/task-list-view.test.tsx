@@ -36,6 +36,23 @@ describe("TaskListView", () => {
     expect(screen.getByTestId("task-list-item-detail")).toHaveTextContent("exit 1")
   })
 
+  it("names what an open item waits for and whose name is on it", () => {
+    render(
+      <TaskListView
+        items={[
+          { id: "1", title: "Build", status: "in_progress", owner: "ana" },
+          { id: "2", title: "Test", status: "completed", blockedBy: ["1"] },
+          { id: "3", title: "Ship", status: "pending", blockedBy: ["1", "2", "9"] },
+        ]}
+      />
+    )
+    const waits = screen.getAllByTestId("task-list-item-waits-for")
+    expect(waits).toHaveLength(1)
+    expect(waits[0]).toHaveTextContent('waitsFor:{"titles":"BuildtitleSeparator#9"}')
+    expect(screen.getByTestId("task-list-item-owner")).toHaveTextContent('owner:{"name":"ana"}')
+    expect(screen.getByTestId("task-list-item-owner")).toHaveAttribute("title", "ownerHint")
+  })
+
   it("marks the current item and renders trailing content", () => {
     render(
       <TaskListView

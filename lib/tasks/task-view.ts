@@ -53,6 +53,10 @@ export interface TaskViewItem {
   status: TaskViewStatus
   /** Secondary line, e.g. why a plan step failed. */
   detail?: string
+  /** A name the agent wrote on the task. A label: nobody was sent the work. */
+  owner?: string
+  /** Ids of the items to finish first. */
+  blockedBy?: readonly string[]
 }
 
 /** Statuses that count as done for progress (nothing left to do on them). */
@@ -92,6 +96,28 @@ export function summarizeTasks(items: readonly TaskViewItem[]): TaskProgress {
 /** The label a row shows: the active form while the item runs. */
 export function taskItemLabel(item: TaskViewItem): string {
   return item.status === "in_progress" && item.activeForm ? item.activeForm : item.title
+}
+
+/**
+ * What each unfinished item still waits for, by title. A prerequisite outside
+ * the list shows as its id.
+ */
+export function openPrerequisites(
+  items: readonly TaskViewItem[]
+): ReadonlyMap<string, readonly string[]> {
+  const waits = new Map<string, readonly string[]>()
+  if (!items.some((item) => item.blockedBy?.length)) return waits
+  const byId = new Map(items.map((item) => [item.id, item]))
+  for (const item of items) {
+    if (!item.blockedBy || isSettledTaskStatus(item.status)) continue
+    const open = item.blockedBy.flatMap((id) => {
+      const prerequisite = byId.get(id)
+      if (!prerequisite) return [`#${id}`]
+      return isSettledTaskStatus(prerequisite.status) ? [] : [prerequisite.title]
+    })
+    if (open.length > 0) waits.set(item.id, open)
+  }
+  return waits
 }
 
 /**

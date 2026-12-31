@@ -117,6 +117,15 @@ describe("TaskUpdateRow", () => {
     expect(screen.getByTestId("task-update-row")).toHaveAttribute("data-status", "running")
   })
 
+  it.each(["output-denied", "output-error"])("says that a %s call changed nothing", (state) => {
+    const refused = todo("t1", [["a", "completed"]], state)
+    seed(refused)
+    render(<TaskUpdateRow sessionId={SID} parts={[refused]} />)
+    expect(screen.getByTestId("task-update-row")).toHaveTextContent("notApplied")
+    expect(screen.getByTestId("task-update-row")).toHaveAttribute("data-status", "warning")
+    expect(screen.queryByTestId("task-update-progress")).not.toBeInTheDocument()
+  })
+
   it("falls back to the TodoWrite snapshot outside its session", () => {
     render(<TaskUpdateRow parts={[todo("x", [["solo", "pending"]])]} />)
     expect(screen.getByTestId("task-update-row")).toHaveTextContent('created:{"total":1}')

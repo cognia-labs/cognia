@@ -67,7 +67,9 @@ export const taskUpdateShape = {
   owner: z
     .union([z.string().min(1), z.null()])
     .optional()
-    .describe("Optional owner id or name; null clears it."),
+    .describe(
+      "A name noted on the task, shown to the user as a label. It sends the work to nobody. null clears it."
+    ),
   metadata: metadataSchema.optional().describe("Replacement structured metadata."),
 }
 
@@ -114,7 +116,7 @@ export function createSessionTaskTools(store = createSessionTaskStore()) {
 
   const updateTool = tool(
     "TaskUpdate",
-    "Patch one session task. Supports lifecycle state, details, owner, metadata, dependency edges, and deletion. A blocked task cannot be completed until every prerequisite is completed.",
+    "Patch one session task. Supports lifecycle state, details, owner, metadata, dependency edges, and deletion. A blocked task cannot be completed until every prerequisite is completed, and a completed task cannot be left with an unfinished prerequisite.",
     taskUpdateShape,
     async (args) => {
       try {

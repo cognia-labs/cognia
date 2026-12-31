@@ -15,9 +15,14 @@
  * merged, because their ids cannot be matched up. The list is session-level:
  * a later turn that writes no tasks does not clear it.
  *
+ * Only a call that ran and was not refused counts. A call still running,
+ * waiting for approval, denied or failed changed nothing; the one exception is
+ * a running `TaskCreate`, which shows its row while the id is on its way.
+ *
  * Every task tool call also gets a before/after snapshot, so the transcript
  * can render one line saying what that call changed instead of redrawing the
- * whole list each time.
+ * whole list each time. Snapshots are built when they are read: copying the
+ * list at every call grows with the square of its length.
  *
  * Pure. Per-message extraction is memoized on the message object: a streamed
  * frame replaces only the message being written, so a long history is not
@@ -72,7 +77,31 @@ interface TaskToolEvent {
   messageId: string
   input: unknown
   output: unknown
-  failed: boolean
+  /** `done` ran and applied, `open` has no result yet, `refused` changed nothing. */
+  outcome: "done" | "open" | "refused"
+}
+
+/** The Agent SDK answers a refused `TaskUpdate` in prose, without an error flag. */
+const UPDATE_REFUSED = /^\s*(?:task\b.*\bnot found|interrupted\b.*\bnot changed)/i
+
+function callOutcome(
+  kind: TaskToolKind,
+  state: unknown,
+  output: unknown
+): TaskToolEvent["outcome"] {
+  if (state === "output-error" || state === "output-denied") return "refused"
+  if (state !== "output-available") return "open"
+  if (kind !== "task_update") return "done"
+  const text = outputText(output)
+  const refused =
+    parseJsonObject(text ?? output)?.success === false || UPDATE_REFUSED.test(text ?? "")
+  return refused ? "refused" : "done"
+}
+
+/** Whether a task tool call ran into a refusal or failure and changed nothing. */
+export function taskCallRefused(part: { state?: unknown; output?: unknown }): boolean {
+  const kind = taskToolKind(part)
+  return kind !== null && callOutcome(kind, part.state, part.output) === "refused"
 }
 
 const eventCache = new WeakMap<UIMessage, TaskToolEvent[]>()
@@ -100,7 +129,7 @@ function extractEvents(message: UIMessage): TaskToolEvent[] {
         messageId: message.id,
         input: p.input,
         output: p.output,
-        failed: p.state === "output-error",
+        outcome: callOutcome(kind, p.state, p.output),
       })
     })
   }
@@ -169,28 +198,56 @@ interface ListedTask {
   id: string
   subject: string
   status: TaskViewStatus
+  owner?: string
+  blockedBy?: string[]
 }
 
-/** A `TaskList` result: `{tasks:[…]}` JSON, or SDK lines like "#1 [completed] Subject". */
+function idList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((id): id is string | number => typeof id === "string" || typeof id === "number")
+    .map(String)
+}
+
+function listedTask(raw: unknown): ListedTask | null {
+  if (!raw || typeof raw !== "object") return null
+  const t = raw as Record<string, unknown>
+  const id = typeof t.id === "number" ? String(t.id) : t.id
+  if (typeof id !== "string" || typeof t.subject !== "string") return null
+  const blockedBy = idList(t.blockedBy)
+  return {
+    id,
+    subject: t.subject,
+    status: taskStatusFrom(t.status) ?? "pending",
+    ...(typeof t.owner === "string" && t.owner ? { owner: t.owner } : {}),
+    ...(blockedBy.length > 0 ? { blockedBy } : {}),
+  }
+}
+
+/**
+ * A `TaskList` result: `{tasks:[…]}` JSON, or SDK lines like
+ * "#2 [pending] Subject (owner) [blocked by #1]". The owner stays in the
+ * subject here: "Subject (part 2)" reads the same.
+ */
 export function parseTaskListOutput(output: unknown): ListedTask[] | null {
   const text = outputText(output)
   const json = parseJsonObject(text ?? output)
   if (json && Array.isArray(json.tasks)) {
-    const out: ListedTask[] = []
-    for (const raw of json.tasks) {
-      if (!raw || typeof raw !== "object") continue
-      const t = raw as { id?: unknown; subject?: unknown; status?: unknown }
-      const id = typeof t.id === "number" ? String(t.id) : t.id
-      if (typeof id !== "string" || typeof t.subject !== "string") continue
-      out.push({ id, subject: t.subject, status: taskStatusFrom(t.status) ?? "pending" })
-    }
-    return out
+    return json.tasks.map(listedTask).filter((task) => task !== null)
   }
   if (!text) return null
   const out: ListedTask[] = []
   for (const line of text.split("\n")) {
     const match = /^\s*#?([\w-]+)\.?\s*\[(pending|in_progress|completed)\]\s*(.+?)\s*$/.exec(line)
-    if (match) out.push({ id: match[1]!, status: match[2] as TaskViewStatus, subject: match[3]! })
+    if (!match) continue
+    const blocked = /\s*\[blocked by ([^\]]+)\]$/.exec(match[3]!)
+    const blockedBy = blocked?.[1]!.split(/[\s,#]+/).filter(Boolean) ?? []
+    out.push({
+      id: match[1]!,
+      status: match[2] as TaskViewStatus,
+      subject: blocked ? match[3]!.slice(0, blocked.index) : match[3]!,
+      ...(blockedBy.length > 0 ? { blockedBy } : {}),
+    })
   }
   return out.length > 0 ? out : /no tasks/i.test(text) ? [] : null
 }
@@ -219,20 +276,136 @@ export interface SessionTaskTimeline {
 
 const EMPTY: readonly TaskViewItem[] = []
 
+/** One change to the incremental list. Insertion order is the creation order. */
+type TaskStep =
+  | { kind: "set"; items: readonly TaskViewItem[] }
+  | { kind: "remove"; id: string }
+  | { kind: "replace"; items: readonly TaskViewItem[] }
+
+function applyStep(list: Map<string, TaskViewItem>, step: TaskStep): void {
+  if (step.kind === "remove") {
+    list.delete(step.id)
+    for (const item of list.values()) {
+      if (item.blockedBy?.includes(step.id)) {
+        list.set(
+          item.id,
+          withBlockers(
+            item,
+            item.blockedBy.filter((id) => id !== step.id)
+          )
+        )
+      }
+    }
+    return
+  }
+  if (step.kind === "replace") list.clear()
+  for (const item of step.items) list.set(item.id, item)
+}
+
+/** The list as it stood after its first `count` steps, replayed when asked for. */
+function stepSnapshots(steps: readonly TaskStep[]): (count: number) => readonly TaskViewItem[] {
+  const cache = new Map<number, readonly TaskViewItem[]>()
+  return (count) => {
+    const cached = cache.get(count)
+    if (cached) return cached
+    const list = new Map<string, TaskViewItem>()
+    let from = count
+    while (from > 0 && steps[from - 1]!.kind !== "replace") from -= 1
+    for (let i = Math.max(0, from - 1); i < count; i++) applyStep(list, steps[i]!)
+    const snapshot = [...list.values()]
+    cache.set(count, snapshot)
+    return snapshot
+  }
+}
+
+function withBlockers(item: TaskViewItem, blockedBy: readonly string[]): TaskViewItem {
+  const { blockedBy: _replaced, ...rest } = item
+  return blockedBy.length > 0 ? { ...rest, blockedBy } : rest
+}
+
+function fromListed(task: ListedTask, prior: TaskViewItem | undefined): TaskViewItem {
+  let title = task.subject
+  let owner = task.owner
+  // An SDK line reads "Subject (owner)". Only a title already known tells the
+  // owner from a subject that ends in brackets itself.
+  if (!owner && prior && title.startsWith(`${prior.title} (`) && title.endsWith(")")) {
+    owner = title.slice(prior.title.length + 2, -1)
+    title = prior.title
+  }
+  return {
+    id: task.id,
+    title,
+    status: task.status,
+    ...(prior?.activeForm ? { activeForm: prior.activeForm } : {}),
+    ...(owner ? { owner } : {}),
+    ...(task.blockedBy ? { blockedBy: task.blockedBy } : {}),
+  }
+}
+
+/** The rows one `TaskUpdate` leaves behind: the task, and the tasks it now blocks. */
+function updatedItems(
+  list: ReadonlyMap<string, TaskViewItem>,
+  id: string,
+  input: Record<string, unknown>,
+  output: unknown
+): TaskViewItem[] {
+  const subject = typeof input.subject === "string" ? input.subject.trim() : ""
+  const status = taskStatusFrom(input.status)
+  // A task created before the loaded history: keep it visible by id.
+  const base: TaskViewItem = list.get(id) ?? { id, title: subject || `#${id}`, status: "pending" }
+  let next: TaskViewItem = {
+    ...base,
+    ...(subject ? { title: subject } : {}),
+    ...(status ? { status } : {}),
+  }
+  if (input.activeForm === null) delete next.activeForm
+  else if (typeof input.activeForm === "string") next.activeForm = input.activeForm
+  if (input.owner === null) delete next.owner
+  else if (typeof input.owner === "string" && input.owner) next.owner = input.owner
+
+  // The sidecar answers with the whole task; the SDK only names it.
+  const text = outputText(output)
+  const result = listedTask(parseJsonObject(text ?? output)?.task)
+  // The SDK applies the rest of an update whose dependency it could not add.
+  const linked = !/no dependency added/i.test(text ?? "")
+  const edges = (key: string) => (linked ? idList(input[key]).filter((other) => other !== id) : [])
+  if (result?.id === id) {
+    next = fromListed(result, next)
+  } else {
+    const removed = new Set(idList(input.removeBlockedBy))
+    next = withBlockers(next, [
+      ...new Set([
+        ...(next.blockedBy ?? []).filter((other) => !removed.has(other)),
+        ...edges("addBlockedBy"),
+      ]),
+    ])
+  }
+
+  const items = [next]
+  const blocks = new Set(edges("addBlocks"))
+  for (const other of new Set([...blocks, ...idList(input.removeBlocks)])) {
+    const item = list.get(other)
+    if (!item || other === id) continue
+    const rest = (item.blockedBy ?? []).filter((blocker) => blocker !== id)
+    items.push(withBlockers(item, blocks.has(other) ? [...rest, id] : rest))
+  }
+  return items
+}
+
 /** Fold every task tool call of the transcript, oldest first. */
 export function deriveSessionTasks(messages: readonly UIMessage[]): SessionTaskTimeline {
   let todoItems: readonly TaskViewItem[] = EMPTY
-  // Insertion order of a Map is the creation order the list renders in.
-  let taskItems = new Map<string, TaskViewItem>()
+  const taskItems = new Map<string, TaskViewItem>()
+  const steps: TaskStep[] = []
+  const snapshot = stepSnapshots(steps)
   let family: TaskFamily | null = null
   let last: { toolCallId: string; messageId: string } | null = null
   const byToolCallId = new Map<string, TaskSnapshotChange>()
 
-  const taskList = (): readonly TaskViewItem[] => [...taskItems.values()]
-
   for (const message of messages) {
     for (const event of extractEvents(message)) {
-      if (event.failed) continue
+      const creating = event.kind === "task_create" && event.outcome === "open"
+      if (event.outcome !== "done" && !creating) continue
       if (event.kind === "todo_write") {
         const parsed = parseTodoInput(event.input)
         if (!parsed) continue
@@ -249,9 +422,8 @@ export function deriveSessionTasks(messages: readonly UIMessage[]): SessionTaskT
         continue
       }
 
-      const before = taskList()
       const input = (event.input ?? {}) as Record<string, unknown>
-      let changed = false
+      let step: TaskStep
       if (event.kind === "task_create") {
         const subject = typeof input.subject === "string" ? input.subject.trim() : ""
         if (!subject) continue
@@ -259,13 +431,17 @@ export function deriveSessionTasks(messages: readonly UIMessage[]): SessionTaskT
         // next derivation (output arrived) replaces it with the real id.
         const id = parseCreatedTaskId(event.output) ?? `pending:${event.toolCallId}`
         const activeForm = typeof input.activeForm === "string" ? input.activeForm : undefined
-        taskItems.set(id, {
-          id,
-          title: subject,
-          status: "pending",
-          ...(activeForm ? { activeForm } : {}),
-        })
-        changed = true
+        const items = [
+          {
+            id,
+            title: subject,
+            status: "pending" as const,
+            ...(activeForm ? { activeForm } : {}),
+          },
+        ]
+        // An id handed out twice comes from a task store that started over: the
+        // agent no longer has the earlier list, so this call begins a new one.
+        step = taskItems.has(id) ? { kind: "replace", items } : { kind: "set", items }
       } else if (event.kind === "task_update") {
         const id =
           typeof input.taskId === "string"
@@ -275,55 +451,38 @@ export function deriveSessionTasks(messages: readonly UIMessage[]): SessionTaskT
               : null
         if (!id) continue
         if (input.status === "deleted") {
-          changed = taskItems.delete(id)
+          if (!taskItems.has(id)) continue
+          step = { kind: "remove", id }
         } else {
-          const existing = taskItems.get(id)
-          const subject = typeof input.subject === "string" ? input.subject.trim() : ""
-          const status = taskStatusFrom(input.status)
-          // A task created before the loaded history: keep it visible by id.
-          const base: TaskViewItem = existing ?? {
-            id,
-            title: subject || `#${id}`,
-            status: "pending",
-          }
-          const next: TaskViewItem = {
-            ...base,
-            ...(subject ? { title: subject } : {}),
-            ...(status ? { status } : {}),
-          }
-          if (input.activeForm === null) delete next.activeForm
-          else if (typeof input.activeForm === "string") next.activeForm = input.activeForm
-          taskItems.set(id, next)
-          changed = true
+          step = { kind: "set", items: updatedItems(taskItems, id, input, event.output) }
         }
       } else {
         const listed = parseTaskListOutput(event.output)
         if (!listed) continue
-        const previous = taskItems
-        taskItems = new Map(
-          listed.map((t) => {
-            const prior = previous.get(t.id)
-            return [
-              t.id,
-              {
-                id: t.id,
-                title: t.subject,
-                status: t.status,
-                ...(prior?.activeForm ? { activeForm: prior.activeForm } : {}),
-              },
-            ]
-          })
-        )
-        changed = true
+        step = {
+          kind: "replace",
+          items: listed.map((task) => fromListed(task, taskItems.get(task.id))),
+        }
       }
-      if (!changed) continue
+      const restarted = event.kind === "task_create" && step.kind === "replace"
+      const before = steps.length
+      steps.push(step)
+      applyStep(taskItems, step)
       family = "tasks"
       last = { toolCallId: event.toolCallId, messageId: event.messageId }
-      byToolCallId.set(event.toolCallId, { before, after: taskList(), family: "tasks" })
+      byToolCallId.set(event.toolCallId, {
+        get before() {
+          return restarted ? EMPTY : snapshot(before)
+        },
+        get after() {
+          return snapshot(before + 1)
+        },
+        family: "tasks",
+      })
     }
   }
 
-  const items = family === "todo" ? todoItems : family === "tasks" ? taskList() : EMPTY
+  const items = family === "todo" ? todoItems : family === "tasks" ? [...taskItems.values()] : EMPTY
   return {
     current:
       family && last && items.length > 0
@@ -348,7 +507,8 @@ export interface TaskListDiff {
 /**
  * What changed between two snapshots. Items are matched by id for the
  * incremental family and by title for `TodoWrite` (its ids are positional,
- * and a rewritten list reorders freely).
+ * and a rewritten list reorders freely). Items sharing a title pair up one to
+ * one.
  */
 export function diffTaskSnapshots(
   before: readonly TaskViewItem[],
@@ -356,26 +516,38 @@ export function diffTaskSnapshots(
   family: TaskFamily
 ): TaskListDiff {
   const key = (item: TaskViewItem) => (family === "todo" ? item.title : item.id)
-  const prior = new Map(before.map((item) => [key(item), item]))
-  const nextKeys = new Set(after.map(key))
-  const completed: TaskViewItem[] = []
-  const started: TaskViewItem[] = []
-  const added: TaskViewItem[] = []
-  for (const item of after) {
-    const old = prior.get(key(item))
-    if (!old) {
-      added.push(item)
-      continue
-    }
-    if (item.status === old.status) continue
-    if (item.status === "completed") completed.push(item)
-    else if (item.status === "in_progress") started.push(item)
+  const unmatched = new Map<string, TaskViewItem[]>()
+  for (const item of before) {
+    const same = unmatched.get(key(item))
+    if (same) same.push(item)
+    else unmatched.set(key(item), [item])
   }
+  const take = (item: TaskViewItem, sameStatus: boolean): TaskViewItem | undefined => {
+    const same = unmatched.get(key(item)) ?? []
+    const index = sameStatus ? same.findIndex((old) => old.status === item.status) : 0
+    return index < 0 ? undefined : same.splice(index, 1)[0]
+  }
+  // What was already done or running stays so. Then the finished ones claim an
+  // earlier item before the pending ones do, which are what a list grows by.
+  const settled = new Set(after.filter((item) => item.status !== "pending" && take(item, true)))
+  const rank = (item: TaskViewItem) =>
+    item.status === "completed" ? 0 : item.status === "in_progress" ? 1 : 2
+  const known = new Set(
+    after
+      .filter((item) => !settled.has(item))
+      .sort((a, b) => rank(a) - rank(b))
+      .filter((item) => take(item, true) ?? take(item, false))
+  )
+  const changed = after.filter((item) => !settled.has(item))
+  const completed = changed.filter((item) => known.has(item) && item.status === "completed")
+  const started = changed.filter((item) => known.has(item) && item.status === "in_progress")
+  const added = changed.filter((item) => !known.has(item))
+  const removed = new Set([...unmatched.values()].flat())
   return {
     completed,
     started,
     added,
-    removed: before.filter((item) => !nextKeys.has(key(item))),
+    removed: before.filter((item) => removed.has(item)),
     done: after.filter((item) => item.status === "completed").length,
     total: after.length,
   }

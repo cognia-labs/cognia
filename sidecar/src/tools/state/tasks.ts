@@ -3,7 +3,10 @@
 //
 // Tasks carry stable ids, reciprocal dependency edges (`blocks` /
 // `blockedBy`), an owner and metadata. One store is created per Agent session
-// and survives the tool map being rebuilt between turns.
+// and survives the tool map being rebuilt between turns. A session rebuilt from
+// its saved conversation reads its tasks back from it (`restoreSessionTasks`).
+
+import type { ConversationMessage } from "../../shared/wire/conversation.ts"
 
 export type TaskStatus = "pending" | "in_progress" | "completed"
 
@@ -72,12 +75,161 @@ function unique(values: readonly string[] | undefined): string[] {
   return [...new Set(values ?? [])]
 }
 
+/** The tasks a saved conversation left behind, for a rebuilt session's store. */
+export interface RestoredTasks {
+  tasks: SessionTask[]
+  /** Above every id the conversation has seen, so none is handed out twice. */
+  nextId: number
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+/** A tool result's JSON body, or its text when it is prose. Null for an error. */
+function resultBody(output: unknown): { json: Record<string, unknown>; text: string } | null {
+  const { type, value } = asRecord(output)
+  if (typeof type === "string" && type.startsWith("error")) return null
+  if (type === "execution-denied") return null
+  if (type === "json") return { json: asRecord(value), text: "" }
+  const text = Array.isArray(value)
+    ? value.map((part) => String(asRecord(part).text ?? "")).join("\n")
+    : typeof value === "string"
+      ? value
+      : typeof output === "string"
+        ? output
+        : ""
+  try {
+    return { json: asRecord(JSON.parse(text)), text }
+  } catch {
+    return { json: {}, text }
+  }
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []
+}
+
+function storedTask(value: unknown): SessionTask | null {
+  const raw = asRecord(value)
+  if (typeof raw.id !== "string" || typeof raw.subject !== "string") return null
+  const status = raw.status
+  const updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : 0
+  return {
+    id: raw.id,
+    subject: raw.subject,
+    description: typeof raw.description === "string" ? raw.description : "",
+    status: status === "in_progress" || status === "completed" ? status : "pending",
+    blocks: strings(raw.blocks),
+    blockedBy: strings(raw.blockedBy),
+    createdAt: typeof raw.createdAt === "number" ? raw.createdAt : updatedAt,
+    updatedAt,
+    ...(typeof raw.activeForm === "string" ? { activeForm: raw.activeForm } : {}),
+    ...(typeof raw.owner === "string" ? { owner: raw.owner } : {}),
+    ...(raw.metadata && typeof raw.metadata === "object"
+      ? { metadata: { ...asRecord(raw.metadata) } }
+      : {}),
+  }
+}
+
+const TASK_TOOL = /(?:^|__)(TaskCreate|TaskGet|TaskList|TaskUpdate)$/
+
+/**
+ * Read the task graph back from a saved conversation's tool results. Without
+ * it a rebuilt session numbers its tasks from 1 again, so the ids the model
+ * can still read in its history name other tasks. The Agent SDK's own tools
+ * answer in prose, so for those the call's input says what changed.
+ */
+export function restoreSessionTasks(
+  messages: readonly ConversationMessage[] | undefined
+): RestoredTasks | undefined {
+  const calls = new Map<string, Record<string, unknown>>()
+  const tasks = new Map<string, SessionTask>()
+  let highest = 0
+  const sawId = (id: unknown) => {
+    const n = Number(id)
+    if (Number.isSafeInteger(n) && n > highest) highest = n
+  }
+  for (const message of messages ?? []) {
+    if (!Array.isArray(message?.content)) continue
+    for (const part of message.content.map(asRecord)) {
+      const name = typeof part.toolName === "string" ? TASK_TOOL.exec(part.toolName)?.[1] : null
+      if (!name || typeof part.toolCallId !== "string") continue
+      if (part.type === "tool-call") {
+        calls.set(part.toolCallId, asRecord(part.input))
+        continue
+      }
+      if (part.type !== "tool-result") continue
+      const body = resultBody(part.output)
+      if (!body) continue
+      const input = calls.get(part.toolCallId) ?? {}
+      if (name === "TaskList") {
+        if (!Array.isArray(body.json.tasks)) continue
+        tasks.clear()
+        for (const task of body.json.tasks.map(storedTask)) if (task) tasks.set(task.id, task)
+      } else if (name === "TaskCreate") {
+        const id = asRecord(body.json.task).id ?? /#(\d+)/.exec(body.text)?.[1]
+        sawId(id)
+        const task = storedTask({ ...input, id, status: "pending" })
+        if (task) tasks.set(task.id, task)
+      } else {
+        const stated = asRecord(body.json.task)
+        const known = tasks.get(String(input.taskId))
+        const applied = known && /^updated task/i.test(body.text) ? known : undefined
+        if (stated.deleted === true) tasks.delete(String(stated.id))
+        else if (applied && input.status === "deleted") tasks.delete(applied.id)
+        else {
+          const task = storedTask(applied ? patched(applied, input) : stated)
+          if (!task) continue
+          tasks.set(task.id, task)
+          relink(tasks, task)
+        }
+      }
+      for (const id of tasks.keys()) sawId(id)
+    }
+  }
+  if (highest === 0) return undefined
+  // An edge to a task the conversation no longer shows would block forever.
+  for (const task of tasks.values()) {
+    task.blocks = task.blocks.filter((id) => tasks.has(id))
+    task.blockedBy = task.blockedBy.filter((id) => tasks.has(id))
+  }
+  return { tasks: [...tasks.values()], nextId: highest + 1 }
+}
+
+function patched(task: SessionTask, input: Record<string, unknown>): Record<string, unknown> {
+  const { addBlocks, addBlockedBy, taskId: _taskId, ...fields } = input
+  return {
+    ...task,
+    ...fields,
+    status: input.status ?? task.status,
+    blocks: unique([...task.blocks, ...strings(addBlocks)]),
+    blockedBy: unique([...task.blockedBy, ...strings(addBlockedBy)]),
+  }
+}
+
+/** Make the other ends of `task`'s edges agree with it. */
+function relink(tasks: Map<string, SessionTask>, task: SessionTask): void {
+  const keep = (ids: string[], linked: boolean) => {
+    const rest = ids.filter((id) => id !== task.id)
+    return linked ? [...rest, task.id] : rest
+  }
+  for (const other of tasks.values()) {
+    if (other.id === task.id) continue
+    other.blockedBy = keep(other.blockedBy, task.blocks.includes(other.id))
+    other.blocks = keep(other.blocks, task.blockedBy.includes(other.id))
+  }
+}
+
 /** Create an isolated task graph for one Agent session. */
 export function createSessionTaskStore({
   now = Date.now,
-}: { now?: () => number } = {}): SessionTaskStore {
-  const tasks = new Map<string, SessionTask>()
-  let nextId = 1
+  restored,
+}: { now?: () => number; restored?: RestoredTasks | undefined } = {}): SessionTaskStore {
+  const tasks = new Map((restored?.tasks ?? []).map((task) => [task.id, cloneTask(task)]))
+  let nextId = restored?.nextId ?? 1
 
   function requireTask(taskId: string): SessionTask {
     const task = tasks.get(String(taskId))
@@ -121,12 +273,27 @@ export function createSessionTaskStore({
       }
       graph.get(blocker.id)!.add(blocked.id)
     }
-    if (input.status === "completed") {
+    // A completed task has no unfinished prerequisite, whichever side changed.
+    const completed = (id: string) =>
+      (id === task.id && input.status ? input.status : tasks.get(id)?.status) === "completed"
+    if (completed(task.id)) {
       const incomplete = [...graph]
-        .filter(([id, blocked]) => blocked.has(task.id) && tasks.get(id)?.status !== "completed")
+        .filter(([id, blocked]) => blocked.has(task.id) && !completed(id))
         .map(([id]) => id)
       if (incomplete.length > 0) {
-        throw new Error(`task ${task.id} is still blocked by task ${incomplete.join(", ")}`)
+        throw new Error(
+          input.status === "completed"
+            ? `task ${task.id} is still blocked by task ${incomplete.join(", ")}`
+            : `task ${task.id} is completed and cannot start waiting for unfinished task ${incomplete.join(", ")}; set task ${task.id} back to in_progress in the same update`
+        )
+      }
+    } else {
+      const finished = [...(graph.get(task.id) ?? [])].filter(completed)
+      if (finished.length > 0) {
+        const ids = finished.join(", ")
+        throw new Error(
+          `task ${ids} was completed on the condition that task ${task.id} is; set task ${ids} back to pending or in_progress first, or drop the dependency`
+        )
       }
     }
   }
