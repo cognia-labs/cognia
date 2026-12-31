@@ -234,6 +234,8 @@ export interface BrowserRecordedStep {
     | "hover"
     | "fill"
     | "select"
+    /** Files were chosen; `values` has their names, as a page never learns where they are. */
+    | "set_files"
     | "press_key"
     | "scroll"
     | "assert"
@@ -247,7 +249,7 @@ export interface BrowserRecordedStep {
   target?: { locators: string[]; ambiguous?: string[]; role?: string; name?: string }
   /** Typed text, a chosen option, a key chord, `checked`/`unchecked`. Never set for a secret field. */
   value?: string
-  /** Every option chosen in a list that takes several, none included. */
+  /** Every option chosen in a list that takes several, or file by name; none included. */
   values?: string[]
   /** The whole length of a value, address, text or list of which only the beginning is here. */
   truncated?: number
