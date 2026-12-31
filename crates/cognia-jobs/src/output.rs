@@ -111,41 +111,28 @@ impl JobOutput {
     /// pretending otherwise would hand out offsets that can never be read.
     pub fn open(dir: &Path, job_id: &str, now: Instant) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let current_path = dir.join(format!("{job_id}.log"));
-        let previous_path = dir.join(format!("{job_id}.log.1"));
         let current_file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&current_path)?;
+            .open(dir.join(format!("{job_id}.log")))?;
+        let mut out = Self::existing(dir, job_id);
+        out.current_file = Some(current_file);
+        out.limiter = RateLimiter::new(now);
+        Ok(out)
+    }
 
-        let len_of = |p: &PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        let previous_len = len_of(&previous_path);
-        let current_len = len_of(&current_path);
-        let (previous_segment_start, current_segment_start) = if previous_len > 0 {
-            (Some(0), previous_len)
-        } else {
-            (None, 0)
-        };
-
-        Ok(Self {
-            ring: VecDeque::new(),
-            ring_bytes: 0,
-            ring_capacity: RING_CAPACITY_BYTES,
-            // An empty ring sits at the high-water mark: everything already on
-            // disk is served from disk, and new appends extend from here.
-            ring_start_offset: current_segment_start + current_len,
-            total_bytes: current_segment_start + current_len,
-            dropped_bytes: 0,
-            current_path,
-            previous_path,
-            current_file: Some(current_file),
-            current_segment_start,
-            previous_segment_start,
-            segment_cap: MAX_LOG_BYTES_PER_JOB / 2,
-            limiter: RateLimiter::new(now),
-            shedding: false,
-            memory_only: false,
-        })
+    /// What is on disk of the log of `job_id`, to read or to remove. Creates
+    /// nothing: the log of an ended job may be gone already.
+    pub(crate) fn existing(dir: &Path, job_id: &str) -> Self {
+        let mut out = Self::in_memory(RING_CAPACITY_BYTES);
+        out.memory_only = false;
+        out.segment_cap = MAX_LOG_BYTES_PER_JOB / 2;
+        out.current_path = dir.join(format!("{job_id}.log"));
+        out.previous_path = dir.join(format!("{job_id}.log.1"));
+        // The empty ring sits at the end: what is on disk is served from disk,
+        // and new appends extend from here.
+        out.refresh_from_disk();
+        out
     }
 
     /// Keep the last `capacity` bytes in memory, without a log on disk.
@@ -477,11 +464,12 @@ impl JobOutput {
             .map(|m| slice.from_offset + m.end() as u64)
     }
 
-    /// Delete both segments. Called when a job's history is evicted.
-    pub fn remove_files(&mut self) {
+    /// Delete both segments. Called when a job's history is evicted. `Ok` means
+    /// that nothing of them is left.
+    pub fn remove_files(&mut self) -> std::io::Result<()> {
         self.current_file = None;
-        let _ = fs::remove_file(&self.current_path);
-        let _ = fs::remove_file(&self.previous_path);
+        let current = remove_if_there(&self.current_path);
+        remove_if_there(&self.previous_path).and(current)
     }
 
     /// Bytes currently on disk across both segments.
@@ -495,6 +483,50 @@ impl JobOutput {
             let _ = file.flush();
         }
     }
+}
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Remove the logs in `dir` whose job `is_known` denies: a crash between the
+/// log and its row leaves one. Only names that a job log has are looked at, and
+/// none that changed after `before`, because a second host on the same data
+/// also creates the log first.
+pub(crate) fn remove_ownerless_logs(
+    dir: &Path,
+    before: std::time::SystemTime,
+    is_known: impl Fn(&str) -> bool,
+) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(job_id) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".log").or(name.strip_suffix(".log.1")))
+            .filter(|id| uuid::Uuid::try_parse(id).is_ok() && !is_known(id))
+        else {
+            continue;
+        };
+        let settled = entry
+            .metadata()
+            .and_then(|meta| Ok(meta.is_file() && meta.modified()? < before))
+            .unwrap_or(false);
+        if !settled {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => removed += 1,
+            Err(error) => log::warn!("jobs: the log of the unknown job {job_id} stays: {error}"),
+        }
+    }
+    removed
 }
 
 /// `read` until the buffer is full or EOF. `Read::read` may return short.
@@ -847,7 +879,7 @@ mod tests {
             o.append(&[b'k'; 20], now);
         }
         assert!(o.disk_bytes() > 0);
-        o.remove_files();
+        o.remove_files().unwrap();
         assert_eq!(o.disk_bytes(), 0);
     }
 

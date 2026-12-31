@@ -18107,6 +18107,7 @@
           "running": "运行中"
         },
         "jobs": "后台任务",
+        "leftoverProcesses": "子进程仍在运行",
         "monitorStatus": {
           "cancelled": "已取消",
           "expired": "已过期",
@@ -44015,7 +44016,8 @@
         "openPreview": "在侧边浏览器中打开",
         "restart": "重新启动",
         "start": "启动",
-        "stop": "停止"
+        "stop": "停止",
+        "stopAgain": "再次停止"
       },
       "approval": {
         "declinesIn": "{seconds} 秒后自动拒绝",
@@ -44084,6 +44086,7 @@
         "ofApp": "这台电脑上一个",
         "port": "{name} {port}",
         "title": "插件进程",
+        "unsaved": "Cognia 还没能保存这个状态，会继续重试。",
         "waiting": "等待所属插件"
       },
       "output": {

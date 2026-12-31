@@ -303,6 +303,7 @@ fn row_to_process(row: &Row<'_>) -> std::result::Result<ProcessRecord, String> {
         output_offset: get::<i64>(row, "output_offset")?.max(0) as u64,
         released_until: get(row, "released_until_ms")?,
         revision: get::<i64>(row, "revision")?.max(0) as u64,
+        unsaved: false,
     })
 }
 
@@ -351,6 +352,7 @@ pub(crate) mod tests {
             output_offset: 7,
             released_until: None,
             revision: 3,
+            unsaved: false,
         }
     }
 

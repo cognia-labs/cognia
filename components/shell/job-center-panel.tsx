@@ -33,15 +33,17 @@ import { resolveScheduledTaskNames } from "@/lib/scheduler/task-processes"
 import { clearSettledBackgroundTasks, listBackgroundTaskRecords } from "@/lib/db/background-tasks"
 import {
   cancelBackgroundMonitor,
+  hasLeftoverProcesses,
   killBackgroundJob,
   listBackgroundJobs,
   listBackgroundMonitors,
+  mayStopBackgroundJob,
   readBackgroundJobTail,
   type BackgroundJobRecord,
   type BackgroundMonitorRecord,
 } from "@/lib/jobs/background-jobs"
 import {
-  isLiveProcessState,
+  mayStopProcess,
   type PersistentProcessRecord,
 } from "@/lib/plugin/persistent-processes/client"
 import { refreshPersistentProcesses } from "@/lib/plugin/persistent-processes/store"
@@ -145,12 +147,13 @@ export function JobCenterPanel({
     () =>
       persistentProcesses.filter(
         (record) =>
-          isLiveProcessState(record.state) ||
+          mayStopProcess(record) ||
           now - (record.endedAt ?? record.startedAt) < ENDED_PROCESS_SHOWN_MS
       ),
     [persistentProcesses, now]
   )
-  const liveProcesses = processes.filter((record) => isLiveProcessState(record.state)).length
+  // One whose stop is unconfirmed may still run, so it counts until it is gone.
+  const liveProcesses = processes.filter(mayStopProcess).length
   // This panel lives in the status bar (and the mobile shell), so it is mounted
   // for the whole life of the app while its sheet is shut almost all of it.
   // Both timers below are scoped to that fact.
@@ -164,7 +167,7 @@ export function JobCenterPanel({
 
   const anyRunning =
     records.some((record) => record.status === "running") ||
-    jobs.some((job) => job.status === "running") ||
+    jobs.some(mayStopBackgroundJob) ||
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
     liveProcesses > 0
@@ -237,7 +240,7 @@ export function JobCenterPanel({
   const hasAttention =
     active.length > 0 ||
     runningCount > 0 ||
-    jobs.some((job) => job.status === "running") ||
+    jobs.some(mayStopBackgroundJob) ||
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
     liveProcesses > 0 ||
@@ -249,7 +252,7 @@ export function JobCenterPanel({
     onIdleChange?.(idle)
   }, [idle, onIdleChange])
   const defaultTab =
-    jobs.some((job) => job.status === "running") ||
+    jobs.some(mayStopBackgroundJob) ||
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
     liveProcesses > 0
@@ -586,6 +589,9 @@ function SupervisorList({
                       <Badge variant={job.status === "running" ? "secondary" : "outline"}>
                         {t(`supervisor.jobStatus.${job.status}`)}
                       </Badge>
+                      {hasLeftoverProcesses(job) ? (
+                        <Badge variant="secondary">{t("supervisor.leftoverProcesses")}</Badge>
+                      ) : null}
                       {displayOwner(job.owner)}
                     </div>
                     <p className="mt-1 truncate text-xs text-muted-foreground">{job.cwd}</p>
@@ -605,7 +611,7 @@ function SupervisorList({
                       <EyeIcon data-icon="inline-start" />
                       {t("actions.logTail")}
                     </Button>
-                    {job.status === "running" ? (
+                    {mayStopBackgroundJob(job) ? (
                       <Button
                         type="button"
                         variant="destructive"

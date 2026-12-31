@@ -21,13 +21,17 @@
 
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::limits::{clamp_poll_interval, next_poll_interval, MAX_MONITORS_GLOBAL};
+use crate::limits::{
+    clamp_poll_interval, next_poll_interval, next_save_retry, MAX_MONITORS_GLOBAL,
+    MIN_POLL_INTERVAL, SAVE_RETRY_MIN,
+};
 use crate::store::JobStore;
 use crate::supervisor::JobSupervisor;
 use crate::types::{
@@ -46,9 +50,16 @@ const JOB_POLL_CEILING: Duration = Duration::from_secs(1);
 /// How long a shell predicate may run before it is treated as a miss.
 const PREDICATE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long the end of a predicate's process group is waited for once it was
+/// killed.
+const PREDICATE_KILL_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct LiveMonitor {
     notify: Arc<Notify>,
     cancel: Arc<Notify>,
+    /// For a watch on an upstream: its source and id, and what its evaluator
+    /// waits for when the completion could not be stored at once.
+    upstream: Option<(String, String, Arc<Notify>)>,
 }
 
 /// Fired-monitor listener, used by the Tauri layer to emit `monitor:fired` and
@@ -63,6 +74,29 @@ pub struct MonitorRegistry {
     /// Blocking agent waits in flight per monitor. A monitor that settles
     /// while one is waiting is returned inline by that wait (ADR-0249 §5).
     inline_waiters: Mutex<HashMap<String, usize>>,
+    /// Set by [`Self::shutdown`]: nothing is watched from then on.
+    closing: AtomicBool,
+    /// Evaluator tasks that have not returned.
+    evaluators: tokio::sync::watch::Sender<usize>,
+    /// Runs once, after a wait has read its watch and before it waits.
+    #[cfg(test)]
+    after_look: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// Counts one evaluator for as long as its task runs.
+struct RunningEvaluator(tokio::sync::watch::Sender<usize>);
+
+impl RunningEvaluator {
+    fn new(count: &tokio::sync::watch::Sender<usize>) -> Self {
+        count.send_modify(|count| *count += 1);
+        Self(count.clone())
+    }
+}
+
+impl Drop for RunningEvaluator {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 /// Counts one blocking agent wait for as long as it is in flight, including
@@ -84,7 +118,19 @@ impl Drop for InlineWait<'_> {
     }
 }
 
+/// The process group of a predicate that runs. Dropping it kills the group.
 struct PredicateGroup(Option<u32>);
+
+/// Wait until nothing is left of a predicate's group that was killed.
+#[cfg(unix)]
+async fn predicate_ended(pid: u32) {
+    let deadline = Instant::now() + PREDICATE_KILL_TIMEOUT;
+    // SAFETY: signal 0 only asks whether the group exists.
+    while unsafe { libc::kill(-(pid as i32), 0) } == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 impl Drop for PredicateGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
@@ -107,6 +153,31 @@ impl MonitorRegistry {
             live: Mutex::new(HashMap::new()),
             listeners: Mutex::new(Vec::new()),
             inline_waiters: Mutex::new(HashMap::new()),
+            closing: AtomicBool::new(false),
+            evaluators: tokio::sync::watch::Sender::new(0),
+            #[cfg(test)]
+            after_look: Mutex::new(None),
+        }
+    }
+
+    /// Stop watching, together with the commands that predicates run, and wait
+    /// for their end. The watches stay `waiting`: the next host goes on with
+    /// them.
+    pub async fn shutdown(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        for (_, monitor) in self.live.lock().drain() {
+            monitor.cancel.notify_one();
+            monitor.notify.notify_waiters();
+        }
+        let ended = async {
+            // The sender lives in `self`, so this cannot fail.
+            let _ = self.evaluators.subscribe().wait_for(|n| *n == 0).await;
+        };
+        if tokio::time::timeout(PREDICATE_KILL_TIMEOUT * 2, ended)
+            .await
+            .is_err()
+        {
+            log::warn!("monitors: a watch did not stop in time");
         }
     }
 
@@ -122,11 +193,16 @@ impl MonitorRegistry {
                 .expires_at_ms
                 .is_some_and(|deadline| deadline <= now_ms())
             {
-                self.settle(
+                let expired = self.settle(
                     &record.id,
                     MonitorStatus::Expired,
                     "deadline passed while the host was offline",
-                )?;
+                );
+                if let Err(error) = expired {
+                    // Its evaluator finds the deadline passed and tries again.
+                    log::warn!("monitors: {} could not expire yet: {error}", record.id);
+                    self.start_evaluator(record);
+                }
                 continue;
             }
             resumed.push(record.id.clone());
@@ -160,6 +236,9 @@ impl MonitorRegistry {
         label: Option<String>,
         delivery: Option<MonitorDelivery>,
     ) -> Result<MonitorRecord> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(JobError::Store("the host is shutting down".into()));
+        }
         if self.store.count_waiting_monitors()? >= MAX_MONITORS_GLOBAL {
             return Err(JobError::LimitReached(format!(
                 "at most {MAX_MONITORS_GLOBAL} monitors may wait at once; \
@@ -190,18 +269,34 @@ impl MonitorRegistry {
     fn start_evaluator(self: &Arc<Self>, record: MonitorRecord) {
         let notify = Arc::new(Notify::new());
         let cancel = Arc::new(Notify::new());
-        self.live.lock().insert(
-            record.id.clone(),
-            LiveMonitor {
-                notify: Arc::clone(&notify),
-                cancel: Arc::clone(&cancel),
-            },
-        );
+        let completed = Arc::new(Notify::new());
+        let upstream = match &record.condition {
+            MonitorCondition::Upstream { source, id } => {
+                Some((source.clone(), id.clone(), Arc::clone(&completed)))
+            }
+            _ => None,
+        };
+        let running = RunningEvaluator::new(&self.evaluators);
+        {
+            let mut live = self.live.lock();
+            // Under the lock: a shutdown either sees this watch or stops it here.
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            live.insert(
+                record.id.clone(),
+                LiveMonitor {
+                    notify: Arc::clone(&notify),
+                    cancel: Arc::clone(&cancel),
+                    upstream,
+                },
+            );
+        }
 
         let this = Arc::clone(self);
-        let spawned = record.clone();
         tokio::spawn(async move {
-            this.run_evaluator(spawned, cancel).await;
+            this.run_evaluator(record, cancel, completed).await;
+            drop(running);
         });
     }
 
@@ -211,6 +306,15 @@ impl MonitorRegistry {
     pub async fn wait(&self, monitor_id: &str, wait: Duration) -> Result<MonitorRecord> {
         let deadline = Instant::now() + wait;
         loop {
+            // Listen BEFORE reading: `notify_waiters` wakes only who listens
+            // already, so a settle between the read and the wait would be
+            // missed and the whole wait would pass.
+            let notify = self
+                .live
+                .lock()
+                .get(monitor_id)
+                .map(|monitor| Arc::clone(&monitor.notify));
+            let settled = notify.as_ref().map(|notify| notify.notified());
             let record = self
                 .store
                 .get_monitor(monitor_id)?
@@ -222,18 +326,18 @@ impl MonitorRegistry {
             if remaining.is_zero() {
                 return Ok(record);
             }
-            let notify = match self.live.lock().get(monitor_id) {
-                Some(m) => Arc::clone(&m.notify),
-                // A failed settlement can leave a waiting row without a live evaluator.
-                // Return the latest persisted record instead of spinning until the deadline.
-                None => {
-                    return self
-                        .store
-                        .get_monitor(monitor_id)?
-                        .ok_or_else(|| JobError::NotFound(monitor_id.to_string()))
+            #[cfg(test)]
+            if let Some(hook) = self.after_look.lock().take() {
+                hook();
+            }
+            match settled {
+                Some(settled) => {
+                    let _ = tokio::time::timeout(remaining, settled).await;
                 }
-            };
-            let _ = tokio::time::timeout(remaining, notify.notified()).await;
+                // Nothing evaluates it here: the host shuts down, or another
+                // host has it. Nothing would wake this wait.
+                None => return Ok(record),
+            }
         }
     }
 
@@ -340,31 +444,38 @@ impl MonitorRegistry {
     /// `(source, id)`; returns how many fired.
     ///
     /// This is the scheduler-linkage entry point: the renderer calls it when a
-    /// background subagent settles or a scheduled task's run finishes.
-    pub fn signal_upstream(&self, source: &str, id: &str) -> Result<usize> {
-        let waiting: Vec<MonitorRecord> = self
-            .store
-            .list_monitors(None)?
-            .into_iter()
-            .filter(|m| m.status == MonitorStatus::Waiting)
-            .filter(|m| {
-                matches!(
-                    &m.condition,
-                    MonitorCondition::Upstream { source: s, id: i } if s == source && i == id
-                )
+    /// background subagent settles or a scheduled task's run finishes. It says
+    /// so once, so a watch whose outcome cannot be stored now keeps it and
+    /// stores it later.
+    pub fn signal_upstream(&self, source: &str, id: &str) -> usize {
+        let waiting: Vec<(String, Arc<Notify>)> = self
+            .live
+            .lock()
+            .iter()
+            .filter_map(|(monitor_id, monitor)| match &monitor.upstream {
+                Some((s, i, completed)) if s == source && i == id => {
+                    Some((monitor_id.clone(), Arc::clone(completed)))
+                }
+                _ => None,
             })
             .collect();
         let mut fired = 0;
-        for m in waiting {
-            if self.settle(
-                &m.id,
+        for (monitor_id, completed) in waiting {
+            match self.settle(
+                &monitor_id,
                 MonitorStatus::Fired,
-                &format!("{source} {id} completed"),
-            )? {
-                fired += 1;
+                &upstream_completed(source, id),
+            ) {
+                Ok(true) => fired += 1,
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("monitors: {monitor_id} fired, stored later: {error}");
+                    completed.notify_one();
+                    fired += 1;
+                }
             }
         }
-        Ok(fired)
+        fired
     }
 
     /// Write the terminal verdict, wake waiters, stop the evaluator, and
@@ -411,8 +522,15 @@ impl MonitorRegistry {
         }
     }
 
-    async fn run_evaluator(self: Arc<Self>, record: MonitorRecord, cancel: Arc<Notify>) {
+    async fn run_evaluator(
+        self: Arc<Self>,
+        record: MonitorRecord,
+        cancel: Arc<Notify>,
+        completed: Arc<Notify>,
+    ) {
         let id = record.id.clone();
+        // The predicate that runs now, or ran last.
+        let predicate = Mutex::new(None);
         let deadline = record
             .expires_at_ms
             .map(|ms| Duration::from_millis((ms - now_ms()).max(0) as u64));
@@ -431,22 +549,29 @@ impl MonitorRegistry {
                     interval_ms,
                     ..
                 } => {
-                    self.watch_shell_predicate(program, args, cwd, env, *interval_ms)
+                    self.watch_shell_predicate(program, args, cwd, env, *interval_ms, &predicate)
                         .await
                 }
-                // Fired externally by `signal_upstream`; nothing to poll.
-                MonitorCondition::Upstream { .. } => std::future::pending().await,
+                // Fired externally by `signal_upstream`, which comes here only
+                // when it could not store the outcome itself.
+                MonitorCondition::Upstream { source, id } => {
+                    completed.notified().await;
+                    (MonitorStatus::Fired, upstream_completed(source, id))
+                }
             }
         };
 
         let outcome = match deadline {
             Some(d) => tokio::select! {
-                out = evaluate => Some(out),
+                // A deadline that passed while the host was offline counts
+                // before anything is looked at.
+                biased;
                 _ = cancel.notified() => None,
                 _ = tokio::time::sleep(d) => Some((
                     MonitorStatus::Expired,
                     "deadline passed before the condition held".to_string(),
                 )),
+                out = evaluate => Some(out),
             },
             None => tokio::select! {
                 out = evaluate => Some(out),
@@ -454,15 +579,53 @@ impl MonitorRegistry {
             },
         };
 
-        if let Some((status, detail)) = outcome {
-            if let Err(error) = self.settle(&id, status, &detail) {
-                log::error!("Could not save monitor {id} outcome: {error}");
-                self.retire_evaluator(&id);
+        // Whatever ended the watch dropped the command that it ran.
+        let stopped = predicate.lock().take();
+        #[cfg(unix)]
+        if let Some(pid) = stopped {
+            predicate_ended(pid).await;
+        }
+        #[cfg(not(unix))]
+        let _ = stopped;
+
+        // An outcome that is not stored is not told either, so it is kept until
+        // it is. Cancelling settles the watch as well and ends this.
+        let Some((status, detail)) = outcome else {
+            return;
+        };
+        let mut pause = SAVE_RETRY_MIN;
+        while let Err(error) = self.settle(&id, status, &detail) {
+            log::error!(
+                "monitors: the outcome of {id} is not stored, trying again in {pause:?}: {error}"
+            );
+            tokio::select! {
+                _ = cancel.notified() => return,
+                _ = tokio::time::sleep(pause) => {}
             }
+            pause = next_save_retry(pause);
         }
     }
 
+    /// Wait until something about `job_id` may have changed. A job that this
+    /// host does not run reports nothing, so it is looked at ever less often.
+    async fn job_changed(&self, job_id: &str, offset: u64, idle: &mut Duration) {
+        if self.supervisor.is_followed(job_id) {
+            *idle = MIN_POLL_INTERVAL;
+            // Output and the end both wake it; the ceiling only bounds idle.
+            let waited = self
+                .supervisor
+                .wait_for_output(job_id, offset, 1, JOB_POLL_CEILING)
+                .await;
+            if waited.is_ok() {
+                return;
+            }
+        }
+        tokio::time::sleep(*idle).await;
+        *idle = next_poll_interval(*idle);
+    }
+
     async fn watch_job_exit(&self, job_id: &str) -> (MonitorStatus, String) {
+        let mut idle = MIN_POLL_INTERVAL;
         loop {
             match self.supervisor.get(job_id) {
                 Ok(Some(rec)) if rec.status.is_terminal() => {
@@ -482,13 +645,10 @@ impl MonitorRegistry {
                         format!("job {job_id} no longer exists"),
                     )
                 }
-                Err(e) => return (MonitorStatus::Unsatisfiable, e.to_string()),
+                // Not known now. That says nothing about the job.
+                Err(error) => log::warn!("monitors: {job_id} could not be read: {error}"),
             }
-            // Returns as soon as the job settles; the ceiling only bounds idle.
-            let _ = self
-                .supervisor
-                .wait_for_output(job_id, u64::MAX, 1, JOB_POLL_CEILING)
-                .await;
+            self.job_changed(job_id, u64::MAX, &mut idle).await;
         }
     }
 
@@ -504,10 +664,18 @@ impl MonitorRegistry {
         };
         let mut offset = 0u64;
         let mut window = String::new();
+        let mut idle = MIN_POLL_INTERVAL;
         loop {
             let slice = match self.supervisor.read(job_id, offset, MATCH_WINDOW_BYTES) {
                 Ok(s) => s,
-                Err(e) => return (MonitorStatus::Unsatisfiable, e.to_string()),
+                Err(e @ JobError::NotFound(_)) => {
+                    return (MonitorStatus::Unsatisfiable, e.to_string())
+                }
+                Err(error) => {
+                    log::warn!("monitors: {job_id} could not be read: {error}");
+                    self.job_changed(job_id, offset, &mut idle).await;
+                    continue;
+                }
             };
             offset = slice.next_offset;
             if !slice.data.is_empty() {
@@ -537,10 +705,7 @@ impl MonitorRegistry {
                     format!("job {job_id} ended without matching /{pattern}/"),
                 );
             }
-            let _ = self
-                .supervisor
-                .wait_for_output(job_id, offset, 1, JOB_POLL_CEILING)
-                .await;
+            self.job_changed(job_id, offset, &mut idle).await;
         }
     }
 
@@ -551,6 +716,7 @@ impl MonitorRegistry {
         cwd: &std::path::Path,
         env: &std::collections::BTreeMap<String, String>,
         interval_ms: Option<u64>,
+        running: &Mutex<Option<u32>>,
     ) -> (MonitorStatus, String) {
         let mut interval = clamp_poll_interval(
             interval_ms
@@ -580,7 +746,11 @@ impl MonitorRegistry {
             let run = async {
                 let mut child = cmd.spawn()?;
                 let _cleanup = PredicateGroup(child.id());
-                child.wait().await
+                *running.lock() = child.id();
+                let status = child.wait().await;
+                // Reaped: the number may soon name another group.
+                *running.lock() = None;
+                status
             };
             let status = match tokio::time::timeout(PREDICATE_TIMEOUT, run).await {
                 Ok(Ok(s)) => Some(s),
@@ -604,6 +774,10 @@ impl MonitorRegistry {
             interval = next_poll_interval(interval);
         }
     }
+}
+
+fn upstream_completed(source: &str, id: &str) -> String {
+    format!("{source} {id} completed")
 }
 
 #[cfg(test)]
@@ -906,7 +1080,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(reg.signal_upstream("scheduledTask", "nightly").unwrap(), 1);
+        assert_eq!(reg.signal_upstream("scheduledTask", "nightly"), 1);
         assert_eq!(
             reg.get(&target.id).unwrap().unwrap().status,
             MonitorStatus::Fired
@@ -931,8 +1105,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(reg.signal_upstream("subagent", "run-1").unwrap(), 1);
-        assert_eq!(reg.signal_upstream("subagent", "run-1").unwrap(), 0);
+        assert_eq!(reg.signal_upstream("subagent", "run-1"), 1);
+        assert_eq!(reg.signal_upstream("subagent", "run-1"), 0);
     }
 
     #[tokio::test]
@@ -1036,6 +1210,197 @@ mod tests {
         assert!(!reg.live.lock().contains_key(&mon.id));
     }
 
+    fn read_only(reg: &MonitorRegistry, on: bool) {
+        let state = if on { "ON" } else { "OFF" };
+        reg.store
+            .conn
+            .lock()
+            .execute_batch(&format!("PRAGMA query_only = {state}"))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_outcome_that_cannot_be_stored_is_kept_until_it_is() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        reg.on_fired(Arc::new(move |record| sink.lock().push(record)));
+        let signalled = reg
+            .register(upstream("kept"), session("s1"), None, None)
+            .unwrap();
+        let overdue = reg
+            .register(upstream("never"), session("s1"), Some(now_ms() + 100), None)
+            .unwrap();
+        read_only(&reg, true);
+        // The upstream says so once.
+        assert_eq!(reg.signal_upstream("test", "kept"), 1);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for monitor in [&signalled, &overdue] {
+            assert!(reg.live.lock().contains_key(&monitor.id));
+            assert_eq!(
+                reg.get(&monitor.id).unwrap().unwrap().status,
+                MonitorStatus::Waiting
+            );
+        }
+        assert!(told.lock().is_empty());
+        read_only(&reg, false);
+        let limit = Duration::from_secs(5);
+        assert_eq!(
+            reg.wait(&signalled.id, limit).await.unwrap().status,
+            MonitorStatus::Fired
+        );
+        assert_eq!(
+            reg.wait(&overdue.id, limit).await.unwrap().status,
+            MonitorStatus::Expired
+        );
+        assert_eq!(told.lock().len(), 2);
+        assert!(reg.live.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_outcome_that_waits_to_be_stored_can_still_be_cancelled() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let mon = reg
+            .register(upstream("kept"), session("s1"), None, None)
+            .unwrap();
+        read_only(&reg, true);
+        assert_eq!(reg.signal_upstream("test", "kept"), 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        read_only(&reg, false);
+        assert_eq!(
+            reg.cancel(&mon.id, None).unwrap().status,
+            MonitorStatus::Cancelled
+        );
+        tokio::time::sleep(SAVE_RETRY_MIN * 2).await;
+        assert_eq!(*reg.evaluators.borrow(), 0);
+        assert_eq!(
+            reg.get(&mon.id).unwrap().unwrap().status,
+            MonitorStatus::Cancelled
+        );
+    }
+
+    /// On one thread: a watch that never pauses would keep the test itself from
+    /// going on.
+    #[tokio::test]
+    async fn a_job_that_nobody_here_runs_is_looked_at_with_pauses() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        reg.store
+            .insert(&crate::types::JobRecord {
+                id: "elsewhere".into(),
+                command: "make".into(),
+                cwd: "/tmp".into(),
+                owner: session("s1"),
+                status: crate::types::JobStatus::Running,
+                exit_code: None,
+                pid: Some(1),
+                started_at_ms: 1,
+                ended_at_ms: None,
+                total_output_bytes: 0,
+                dropped_output_bytes: 0,
+                label: None,
+            })
+            .unwrap();
+        let job_id = || "elsewhere".to_string();
+        let on_exit = MonitorCondition::JobExit { job_id: job_id() };
+        let on_output = MonitorCondition::JobOutput {
+            job_id: job_id(),
+            pattern: "ready".into(),
+        };
+        let ends = reg
+            .register(on_exit.clone(), session("s1"), None, None)
+            .unwrap();
+        let cancelled = reg.register(on_output, session("s1"), None, None).unwrap();
+        let expires = reg
+            .register(on_exit, session("s1"), Some(now_ms() + 100), None)
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            reg.get(&expires.id).unwrap().unwrap().status,
+            MonitorStatus::Expired
+        );
+        reg.cancel(&cancelled.id, None).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(*reg.evaluators.borrow(), 1);
+        // A store that cannot be read says nothing about the job either.
+        let rename = |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            reg.store.conn.lock().execute_batch(&sql).unwrap();
+        };
+        rename("jobs", "out_of_reach");
+        tokio::time::sleep(MIN_POLL_INTERVAL).await;
+        rename("out_of_reach", "jobs");
+        reg.store
+            .settle("elsewhere", crate::types::JobStatus::Exited, Some(0), 2)
+            .unwrap();
+        let fired = reg.wait(&ends.id, Duration::from_secs(10)).await.unwrap();
+        assert_eq!(fired.status, MonitorStatus::Fired);
+    }
+
+    #[tokio::test]
+    async fn a_settle_right_after_the_look_at_a_watch_wakes_the_wait() {
+        let dir = TempDir::new().unwrap();
+        let (_sup, reg) = setup(&dir);
+        let mon = reg
+            .register(upstream("late"), session("s1"), None, None)
+            .unwrap();
+        let settles = Arc::downgrade(&reg);
+        *reg.after_look.lock() = Some(Box::new(move || {
+            settles.upgrade().unwrap().signal_upstream("test", "late");
+        }));
+        let wait = reg.wait(&mon.id, Duration::from_secs(60));
+        let woken = tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the wait missed the settle");
+        assert_eq!(woken.unwrap().status, MonitorStatus::Fired);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_shutdown_ends_the_predicate_and_keeps_the_watch() {
+        let dir = TempDir::new().unwrap();
+        let (sup, reg) = setup(&dir);
+        let marker = dir.path().join("predicate.pid");
+        let mon = reg
+            .register(
+                predicate(&format!(
+                    "echo $$ > '{}'; sleep 60; exit 0",
+                    marker.display()
+                )),
+                session("s1"),
+                None,
+                None,
+            )
+            .unwrap();
+        let pid = loop {
+            let text = std::fs::read_to_string(&marker).unwrap_or_default();
+            match text.trim().parse::<i32>() {
+                Ok(pid) => break pid,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        reg.shutdown().await;
+        assert_eq!(
+            unsafe { libc::kill(-pid, 0) },
+            -1,
+            "the predicate's group outlived the shutdown"
+        );
+        assert_eq!(*reg.evaluators.borrow(), 0);
+        assert_eq!(
+            reg.get(&mon.id).unwrap().unwrap().status,
+            MonitorStatus::Waiting
+        );
+        assert!(reg
+            .register(upstream("late"), session("s1"), None, None)
+            .is_err());
+
+        let next = Arc::new(MonitorRegistry::new(Arc::clone(&reg.store), sup));
+        assert_eq!(next.reconcile_on_boot().unwrap(), vec![mon.id]);
+        next.shutdown().await;
+    }
+
     #[tokio::test]
     async fn an_agent_cannot_cancel_another_sessions_monitor() {
         let dir = TempDir::new().unwrap();
@@ -1101,8 +1466,8 @@ mod tests {
                 None,
             )
             .unwrap();
-        reg.signal_upstream("s", "1").unwrap();
-        reg.signal_upstream("s", "1").unwrap();
+        reg.signal_upstream("s", "1");
+        reg.signal_upstream("s", "1");
 
         assert_eq!(seen.lock().as_slice(), &[mon.id]);
     }
@@ -1199,7 +1564,7 @@ mod tests {
         let reg = Arc::new(MonitorRegistry::new(Arc::clone(&store), sup));
         assert_eq!(reg.reconcile_on_boot().unwrap(), vec!["ghost".to_string()]);
 
-        assert_eq!(reg.signal_upstream("s", "1").unwrap(), 1);
+        assert_eq!(reg.signal_upstream("s", "1"), 1);
         let row = reg.wait("ghost", Duration::from_secs(1)).await.unwrap();
         assert_eq!(row.status, MonitorStatus::Fired);
         assert!(row.detail.as_deref().unwrap_or("").contains("completed"));
@@ -1417,7 +1782,7 @@ mod tests {
             tokio::spawn(async move { reg.wait_inline(&id, Duration::from_secs(5)).await })
         };
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(reg.signal_upstream("test", "b").unwrap(), 1);
+        assert_eq!(reg.signal_upstream("test", "b"), 1);
         let returned = waiter.await.unwrap().unwrap();
         assert_eq!(returned.status, MonitorStatus::Fired);
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Inline));
@@ -1449,7 +1814,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(still.status, MonitorStatus::Waiting);
-        reg.signal_upstream("test", "c").unwrap();
+        reg.signal_upstream("test", "c");
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Pending));
         let settled = reg.settlements(Some("s1"), None).unwrap();
         assert_eq!(settled.len(), 1);
@@ -1471,7 +1836,7 @@ mod tests {
                 agent_delivery("s1"),
             )
             .unwrap();
-        reg.signal_upstream("test", "d").unwrap();
+        reg.signal_upstream("test", "d");
         assert_eq!(state_of(&reg, &mon.id), Some(MonitorDeliveryState::Pending));
         let returned = reg
             .wait_inline(&mon.id, Duration::from_millis(20))
@@ -1502,7 +1867,7 @@ mod tests {
             !reg.claim_delivery(&watched.id, "brain").unwrap(),
             "still waiting"
         );
-        reg.signal_upstream("test", "c").unwrap();
+        reg.signal_upstream("test", "c");
         assert!(reg.claim_delivery(&watched.id, "brain").unwrap());
         assert!(!reg.claim_delivery(&watched.id, "window").unwrap());
         assert!(reg.claim_delivery(&watched.id, "brain").unwrap());
@@ -1528,7 +1893,7 @@ mod tests {
                 agent_delivery("s1"),
             )
             .unwrap();
-        reg.signal_upstream("test", "d").unwrap();
+        reg.signal_upstream("test", "d");
         assert!(reg.store.mark_monitor_delivered_inline(&inline.id).unwrap());
         assert!(!reg.claim_delivery(&inline.id, "brain").unwrap());
     }
@@ -1548,7 +1913,7 @@ mod tests {
         let plain = reg
             .register(upstream("f"), session("s1"), None, None)
             .unwrap();
-        reg.signal_upstream("test", "f").unwrap();
+        reg.signal_upstream("test", "f");
         assert!(reg.get(&plain.id).unwrap().unwrap().status.is_terminal());
         assert!(reg.settlements(Some("s1"), None).unwrap().is_empty());
     }

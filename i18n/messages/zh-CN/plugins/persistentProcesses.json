@@ -3,7 +3,8 @@
     "openPreview": "在侧边浏览器中打开",
     "restart": "重新启动",
     "start": "启动",
-    "stop": "停止"
+    "stop": "停止",
+    "stopAgain": "再次停止"
   },
   "approval": {
     "declinesIn": "{seconds} 秒后自动拒绝",
@@ -72,7 +73,8 @@
     "port": "{name} {port}",
     "title": "插件进程",
     "waiting": "等待所属插件",
-    "ofApp": "这台电脑上一个"
+    "ofApp": "这台电脑上一个",
+    "unsaved": "Cognia 还没能保存这个状态，会继续重试。"
   },
   "output": {
     "earlier": "更早的输出已被清除。",

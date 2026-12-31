@@ -65,6 +65,22 @@ pub const MAX_RETIRED_OWNER_RECORDS: usize = 4096;
 /// Longest pause between completion-reap checks of a finished job's group.
 pub const COMPLETION_REAP_MAX_INTERVAL: Duration = Duration::from_secs(2);
 
+/// First pause before a record that could not be stored is stored again.
+pub const SAVE_RETRY_MIN: Duration = Duration::from_millis(500);
+
+/// Longest pause between two such tries.
+pub const SAVE_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// Age at which a log that belongs to no job is removed at the start. The log
+/// of a job is created a moment before its row.
+pub const OWNERLESS_LOG_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Walk the pause between two tries to store a record up to
+/// [`SAVE_RETRY_MAX`].
+pub fn next_save_retry(current: Duration) -> Duration {
+    current.saturating_mul(2).min(SAVE_RETRY_MAX)
+}
+
 /// Marker written into the log when the rate limiter drops bytes. Readers and
 /// tests match on this exact prefix.
 pub const TRUNCATION_MARKER_PREFIX: &str = "\n[cognia: output truncated —";

@@ -57,6 +57,21 @@ describe("PersistentProcessList", () => {
     expect(row.queryByText("/data/demo")).not.toBeInTheDocument()
   })
 
+  it("does not call an unconfirmed stop an end, and says what is not stored", () => {
+    show(
+      processRecord({
+        state: "failed",
+        reason: "stop_unconfirmed",
+        endedAt: 3_000,
+        unsaved: true,
+      })
+    )
+    expect(screen.getByText(/^Started /)).toBeInTheDocument()
+    expect(screen.queryByText(/^Ended /)).not.toBeInTheDocument()
+    expect(screen.getByTestId("process-unsaved")).toHaveTextContent("It keeps trying.")
+    expect(screen.getByRole("button", { name: "Stop again: API" })).toBeInTheDocument()
+  })
+
   it("shows a process that still waits for its plugin after a restart", () => {
     show(processRecord({ releasedUntil: 90_000 }))
     expect(screen.getByText("Waiting for its plugin")).toBeInTheDocument()

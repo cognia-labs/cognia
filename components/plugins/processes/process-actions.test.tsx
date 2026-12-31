@@ -53,6 +53,20 @@ describe("ProcessActions", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0)
   })
 
+  it("offers to stop again what may still run", async () => {
+    const user = userEvent.setup()
+    const record = processRecord({ state: "failed", reason: "stop_unconfirmed" })
+    render(<ProcessActions record={record} label="API" />)
+    mockControls.stopProcess.mockRejectedValueOnce(
+      new PersistentProcessError("stop_unconfirmed", "pid 77")
+    )
+    await user.click(button("Stop again")!)
+    expect(mockControls.stopProcess).toHaveBeenCalledWith(record)
+    expect(mockError).toHaveBeenCalledWith(
+      "Could not stop API: Cognia could not confirm that it ended. It may still be running."
+    )
+  })
+
   it("waits for a stop that is under way", () => {
     render(<ProcessActions record={processRecord({ state: "stopping" })} label="API" />)
     expect(button("Stop")).toBeDisabled()

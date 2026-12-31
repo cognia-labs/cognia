@@ -16,7 +16,12 @@
 //! - Nothing is restarted. The one exception is a start whose port another
 //!   program took in between, which is tried again with another port.
 //! - Every change of a record goes through [`PersistentProcesses::apply`], which
-//!   raises the revision, stores the record and reports it.
+//!   raises the revision, stores the record and reports it. A record that could
+//!   not be stored says so and is stored later. A start and a handover are only
+//!   valid once they are stored: without that the next Host would not know the
+//!   process.
+//! - A process whose end could not be proven keeps its place, is looked at until
+//!   it is gone, and can be stopped again, also after a restart of the Host.
 //! - Lock order: the instance's `lock`, then `admission`. No other lock is held
 //!   across an await.
 
@@ -46,7 +51,7 @@ pub use self::types::{
     ProcessScope, ProcessState, ReadyCheck, StartPlan, Stdin, StopSignal, Template,
 };
 use crate::identity;
-use crate::limits::MAX_LOG_BYTES_PER_JOB;
+use crate::limits::{next_poll_interval, next_save_retry, MAX_LOG_BYTES_PER_JOB};
 use crate::pipes::JobPipes;
 use crate::store::JobStore;
 use crate::supervisor::{self, JobSupervisor, StopPolicy};
@@ -94,6 +99,10 @@ struct Timing {
     log_segment: u64,
     /// Output between two looks that stops the process.
     log_flood: u64,
+    /// First pause before a record that could not be stored is stored again.
+    save_retry: Duration,
+    /// First pause between two looks at a process whose stop is unconfirmed.
+    leftover: Duration,
 }
 
 impl Default for Timing {
@@ -107,6 +116,8 @@ impl Default for Timing {
             sleep_gap: Duration::from_secs(30),
             log_segment: MAX_LOG_BYTES_PER_JOB / 2,
             log_flood: MAX_LOG_BYTES_PER_JOB,
+            save_retry: crate::limits::SAVE_RETRY_MIN,
+            leftover: crate::limits::MIN_POLL_INTERVAL,
         }
     }
 }
@@ -140,6 +151,10 @@ struct Instance {
     pipes: Mutex<Option<Arc<JobPipes>>>,
     /// Given up for the next Host: nothing here touches the process any more.
     released: AtomicBool,
+    /// A task tries to store the record again.
+    saving: AtomicBool,
+    /// A task looks whether a process with an unconfirmed stop is gone.
+    following: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -158,6 +173,8 @@ impl Instance {
             reading: Mutex::new(()),
             pipes: Mutex::new(None),
             released: AtomicBool::new(false),
+            saving: AtomicBool::new(false),
+            following: AtomicBool::new(false),
         }
     }
 
@@ -214,6 +231,7 @@ impl Watch {
 }
 
 pub struct PersistentProcesses {
+    this: std::sync::Weak<Self>,
     jobs: Arc<JobSupervisor>,
     store: Arc<JobStore>,
     instances: Mutex<HashMap<InstanceKey, Arc<Instance>>>,
@@ -244,7 +262,8 @@ impl PersistentProcesses {
             .into_iter()
             .map(|record| (record.key.clone(), Arc::new(Instance::new(Some(record)))))
             .collect();
-        let this = Arc::new(Self {
+        let this = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             jobs: Arc::clone(&jobs),
             store,
             instances: Mutex::new(instances),
@@ -333,8 +352,7 @@ impl PersistentProcesses {
             record.revision += 1;
             record.clone()
         };
-        self.report(&changed);
-        Some(changed)
+        Some(self.report(instance, changed))
     }
 
     /// As [`Self::apply`], unless the watched process is no longer `job_id`.
@@ -357,21 +375,75 @@ impl PersistentProcesses {
                 _ => return false,
             }
         };
-        self.report(&changed);
+        self.report(instance, changed);
         true
     }
 
-    fn report(&self, record: &ProcessRecord) {
-        if let Err(error) = self.store.save_process(record) {
+    /// Store a change and tell the listeners. Returns the record with what
+    /// became of that.
+    fn report(&self, instance: &Instance, mut record: ProcessRecord) -> ProcessRecord {
+        let saved = self.store.save_process(&record);
+        record.unsaved = saved.is_err();
+        if let Some(current) = instance.record.lock().as_mut() {
+            if current.revision == record.revision {
+                current.unsaved = record.unsaved;
+            }
+        }
+        if let Err(error) = saved {
             log::error!(
                 "persistent processes: {} could not be stored: {error}",
                 record.instance_id
             );
+            self.save_later(&record.key);
         }
+        self.tell(&record);
+        record
+    }
+
+    fn tell(&self, record: &ProcessRecord) {
         let listeners = self.listeners.lock().clone();
         for listener in listeners {
             listener(record.clone());
         }
+    }
+
+    /// Store the record of `key` until that works.
+    fn save_later(&self, key: &InstanceKey) {
+        let instance = self.instances.lock().get(key).cloned();
+        let (Some(this), Some(instance)) = (self.this.upgrade(), instance) else {
+            return;
+        };
+        if instance.saving.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tokio::spawn(async move {
+            let mut pause = this.timing.save_retry;
+            loop {
+                tokio::time::sleep(pause).await;
+                pause = next_save_retry(pause);
+                let stored = {
+                    // Held while storing, so that no newer change comes between.
+                    let mut slot = instance.record.lock();
+                    let Some(record) = slot.as_mut().filter(|record| record.unsaved) else {
+                        instance.saving.store(false, Ordering::SeqCst);
+                        return;
+                    };
+                    let mut next = record.clone();
+                    next.revision += 1;
+                    next.unsaved = false;
+                    match this.store.save_process(&next) {
+                        Ok(()) => {
+                            *record = next.clone();
+                            instance.saving.store(false, Ordering::SeqCst);
+                            next
+                        }
+                        Err(_) => continue,
+                    }
+                };
+                this.tell(&stored);
+                return;
+            }
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -439,12 +511,61 @@ impl PersistentProcesses {
 
     /// An ended instance whose process may still run.
     fn is_leftover(&self, record: &ProcessRecord) -> bool {
-        !record.state.is_live()
-            && record.reason == Some(ProcessReason::StopUnconfirmed)
-            && record
-                .job_id
-                .as_deref()
-                .is_some_and(|job| self.jobs.process_group_running(job) != Some(false))
+        is_unconfirmed(record) && self.leftover_running(record) != Some(false)
+    }
+
+    /// Whether anything still runs of a process whose stop is unconfirmed. Holds
+    /// its group again if an earlier Host held it. `None` when that cannot be
+    /// told.
+    fn leftover_running(&self, record: &ProcessRecord) -> Option<bool> {
+        let job_id = record.job_id.as_deref()?;
+        #[cfg(unix)]
+        return self.jobs.regain_group(
+            job_id,
+            record.pid,
+            record.ended_at,
+            supervisor::persistent_group(&record.instance_id),
+        );
+        #[cfg(not(unix))]
+        self.jobs.process_group_running(job_id)
+    }
+
+    /// Look at a process whose stop is unconfirmed until it is gone.
+    fn follow_leftover(&self, key: &InstanceKey) {
+        let instance = self.instances.lock().get(key).cloned();
+        let (Some(this), Some(instance)) = (self.this.upgrade(), instance) else {
+            return;
+        };
+        if instance.following.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tokio::spawn(async move {
+            let mut pause = this.timing.leftover;
+            loop {
+                tokio::time::sleep(pause).await;
+                pause = next_poll_interval(pause);
+                // Waits for a stop or a start that is under way.
+                let _guard = instance.lock.lock().await;
+                let left = instance.record().filter(is_unconfirmed);
+                if left.is_some_and(|record| this.is_leftover(&record)) {
+                    continue;
+                }
+                instance.following.store(false, Ordering::SeqCst);
+                this.confirm_ended(&instance);
+                return;
+            }
+        });
+    }
+
+    /// Clear up an unconfirmed stop whose process turned out to be gone. The
+    /// caller holds the instance lock.
+    fn confirm_ended(&self, instance: &Instance) {
+        if instance
+            .record()
+            .is_some_and(|record| is_unconfirmed(&record))
+        {
+            self.set_ended(instance, ProcessState::Stopped, None, None, None);
+        }
     }
 
     /// Check the limits, assign the ports and record the start.
@@ -545,9 +666,13 @@ impl PersistentProcesses {
             output_offset: earlier.map_or(0, |record| record.output_offset),
             released_until: None,
             revision: earlier.map_or(1, |record| record.revision + 1),
+            unsaved: false,
         };
+        // Stored before anything starts, so that a crash in between leaves a
+        // process whose instance is known.
+        self.store.save_process(&record)?;
         *instance.record.lock() = Some(record.clone());
-        self.report(&record);
+        self.tell(&record);
         Ok(record)
     }
 
@@ -575,6 +700,16 @@ impl PersistentProcesses {
                     if let Err(error) = self.jobs.forget_direct(&earlier) {
                         log::warn!("persistent processes: old output of {earlier} stays: {error}");
                     }
+                }
+                if started.unsaved {
+                    let detail = "the start could not be stored".to_string();
+                    let ended = self
+                        .stop_locked(instance, ProcessState::Failed, None, Some(detail.clone()))
+                        .await;
+                    return match ended.filter(is_unconfirmed) {
+                        Some(left) => Ok(left),
+                        None => Err(JobError::Store(detail).into()),
+                    };
                 }
                 tokio::spawn(Arc::clone(self).watch(Arc::clone(instance), job_id, Watch::new()));
                 Ok(started)
@@ -647,7 +782,7 @@ impl PersistentProcesses {
             .spawn_direct(
                 request,
                 stop_policy(&plan.rules),
-                format!("persistent-process:{}", record.instance_id),
+                supervisor::persistent_group(&record.instance_id),
                 pipes,
             )
             .await
@@ -1080,7 +1215,7 @@ impl PersistentProcesses {
             };
             // The instance stays `starting`, because it still is: whoever
             // follows it must not take this for its end.
-            if let Err(error) = self.stop_job(record.job_id.as_deref()).await {
+            if let Err(error) = self.stop_job(&record).await {
                 self.set_unconfirmed(instance, &error.to_string());
                 return;
             }
@@ -1116,23 +1251,31 @@ impl PersistentProcesses {
         detail: Option<String>,
     ) -> Option<ProcessRecord> {
         *instance.attempt.lock() = None;
-        let record = self.apply(instance, |record| {
+        let before = instance.record()?;
+        self.apply(instance, |record| {
             record.state = ProcessState::Stopping;
             record.reason = reason;
             record.detail = detail.clone();
         })?;
-        if let Err(error) = self.stop_job(record.job_id.as_deref()).await {
+        if let Err(error) = self.stop_job(&before).await {
             return self.set_unconfirmed(instance, &error.to_string());
         }
         self.set_ended(instance, state, reason, detail, None)
     }
 
     /// Stop what an instance runs, and prove that nothing of it is left.
-    async fn stop_job(&self, job_id: Option<&str>) -> crate::types::Result<()> {
-        if let Some(job_id) = job_id {
-            if !(self.job_ended(job_id) && self.jobs.process_group_running(job_id) != Some(true)) {
-                self.jobs.stop_direct(job_id).await?;
-            }
+    async fn stop_job(&self, record: &ProcessRecord) -> crate::types::Result<()> {
+        let Some(job_id) = record.job_id.as_deref() else {
+            return Ok(());
+        };
+        let ended = if is_unconfirmed(record) {
+            // Not knowing is why it is unconfirmed.
+            self.leftover_running(record) == Some(false)
+        } else {
+            self.job_ended(job_id) && self.jobs.process_group_running(job_id) != Some(true)
+        };
+        if !ended {
+            self.jobs.stop_direct(job_id).await?;
         }
         Ok(())
     }
@@ -1161,16 +1304,26 @@ impl PersistentProcesses {
     /// end it, and its port stays taken.
     fn set_unconfirmed(&self, instance: &Instance, error: &str) -> Option<ProcessRecord> {
         *instance.attempt.lock() = None;
-        self.apply(instance, |record| {
+        let left = self.apply(instance, |record| {
             record.state = ProcessState::Failed;
             record.reason = Some(ProcessReason::StopUnconfirmed);
             record.detail = Some(match record.pid {
                 Some(pid) => format!("pid {pid}: {error}"),
                 None => error.to_string(),
             });
-            record.ended_at = Some(now_ms());
+            // The next Host recognises the process by this time, so it must be
+            // one at which this Host still held the group.
+            let held = record
+                .job_id
+                .as_deref()
+                .is_some_and(|job_id| self.jobs.holds_group(job_id));
+            if held || record.ended_at.is_none() {
+                record.ended_at = Some(now_ms());
+            }
             record.released_until = None;
-        })
+        })?;
+        self.follow_leftover(&left.key);
+        Some(left)
     }
 
     /// Stop an instance. One that has ended is returned as it is, unless its
@@ -1195,10 +1348,12 @@ impl PersistentProcesses {
     ) -> Option<ProcessRecord> {
         let _guard = instance.lock.lock().await;
         let record = instance.record()?;
-        if instance.released.load(Ordering::SeqCst)
-            || !(record.state.is_live() || self.is_leftover(&record))
-        {
+        if instance.released.load(Ordering::SeqCst) {
             return Some(record);
+        }
+        if !record.state.is_live() && !self.is_leftover(&record) {
+            self.confirm_ended(instance);
+            return instance.record();
         }
         self.stop_locked(instance, ProcessState::Stopped, reason, None)
             .await
@@ -1268,18 +1423,21 @@ impl PersistentProcesses {
             if record.state.is_live() || self.is_leftover(&record) || !selects(&record) {
                 return true;
             }
-            if let Some(job_id) = &record.job_id {
-                if let Err(error) = self.jobs.forget_direct(job_id) {
-                    log::warn!("persistent processes: output of {job_id} stays: {error}");
-                }
+            // The row of the instance goes last: it names the output.
+            let gone = match &record.job_id {
+                Some(job_id) => self.jobs.forget_direct(job_id),
+                None => Ok(()),
             }
-            if let Err(error) = self.store.delete_process(&record.instance_id) {
+            .and_then(|()| self.store.delete_process(&record.instance_id));
+            if let Err(error) = gone {
                 log::warn!(
                     "persistent processes: {} stays: {error}",
                     record.instance_id
                 );
                 return true;
             }
+            // Nothing may store it again.
+            *instance.record.lock() = None;
             forgotten.push(record.instance_id);
             false
         });
@@ -1563,8 +1721,12 @@ impl PersistentProcesses {
         deadline_ms: i64,
     ) -> bool {
         // The deadline first: a process without one would be stopped at the
-        // next start as the remains of a crash.
-        self.apply(instance, |record| record.released_until = Some(deadline_ms));
+        // next start as the remains of a crash. One that is not stored is the
+        // same as none.
+        let marked = self.apply(instance, |record| record.released_until = Some(deadline_ms));
+        if marked.is_none_or(|record| record.unsaved) {
+            return false;
+        }
         instance.released.store(true, Ordering::SeqCst);
         if let Err(error) = self.jobs.release_direct(&process.job_id) {
             log::warn!(
@@ -1583,16 +1745,35 @@ impl PersistentProcesses {
     /// - A process that was released goes on and waits for [`Self::confirm`].
     /// - Any other one that still runs is what a crash left behind. It is
     ///   stopped.
+    /// - One whose stop was unconfirmed is stopped again.
     /// - A process of another Host that still runs is left to it.
     pub async fn reconcile_on_boot(self: &Arc<Self>) {
         let now = now_ms();
         let mut last_deadline = None;
         let mut left_to_another = false;
         let mut stops = tokio::task::JoinSet::new();
+        self.attach_unknown_jobs().await;
         for instance in self.all() {
-            let Some(record) = instance.record().filter(|record| record.state.is_live()) else {
+            let Some(record) = instance.record() else {
                 continue;
             };
+            if is_unconfirmed(&record) {
+                match self.leftover_running(&record) {
+                    Some(true) => {
+                        let this = Arc::clone(self);
+                        stops.spawn(async move { this.stop_instance(&instance, None).await });
+                    }
+                    Some(false) => {
+                        let _guard = instance.lock.lock().await;
+                        self.confirm_ended(&instance);
+                    }
+                    None => self.follow_leftover(&record.key),
+                }
+                continue;
+            }
+            if !record.state.is_live() {
+                continue;
+            }
             let running = record
                 .job_id
                 .clone()
@@ -1647,6 +1828,40 @@ impl PersistentProcesses {
         }
     }
 
+    /// Give processes that this Host holds back to their instances. A crash
+    /// after the start and before the record named the process leaves one that
+    /// no record names.
+    async fn attach_unknown_jobs(&self) {
+        for (job, instance_id) in self.jobs.held_persistent_jobs() {
+            let Some(instance) = self.instance(&instance_id) else {
+                log::warn!("persistent processes: {} belongs to no instance", job.id);
+                if let Err(error) = self.jobs.stop_direct(&job.id).await {
+                    log::error!("persistent processes: {} may still run: {error}", job.id);
+                }
+                continue;
+            };
+            let _guard = instance.lock.lock().await;
+            let named = instance.record().and_then(|record| record.job_id);
+            if named.as_deref() == Some(&job.id) {
+                continue;
+            }
+            if let Some(earlier) = named {
+                if let Err(error) = self.jobs.forget_direct(&earlier) {
+                    log::warn!("persistent processes: old output of {earlier} stays: {error}");
+                }
+            }
+            self.apply(&instance, |record| {
+                record.state = ProcessState::Starting;
+                record.reason = None;
+                record.job_id = Some(job.id);
+                record.pid = job.pid;
+                record.started_at = job.started_at_ms;
+                record.output_offset = 0;
+                record.released_until = None;
+            });
+        }
+    }
+
     /// Stop the processes of an earlier Host that nobody confirmed in time.
     async fn stop_unconfirmed(self: &Arc<Self>) {
         let now = now_ms();
@@ -1669,6 +1884,11 @@ impl PersistentProcesses {
             .filter_map(|instance| self.apply(instance, |record| record.released_until = None))
             .collect()
     }
+}
+
+/// Whether the end of this instance's process could not be proven.
+fn is_unconfirmed(record: &ProcessRecord) -> bool {
+    !record.state.is_live() && record.reason == Some(ProcessReason::StopUnconfirmed)
 }
 
 /// Whether the process can go on without this Host. With an open input it
@@ -1920,6 +2140,8 @@ mod tests {
             sleep_gap: Duration::from_secs(30),
             log_segment: 64 * 1024,
             log_flood: 1024 * 1024,
+            save_retry: Duration::from_millis(50),
+            leftover: Duration::from_millis(50),
         }
     }
 
@@ -2740,6 +2962,234 @@ mod tests {
         assert_eq!(found.state, ProcessState::Stopped, "{found:?}");
         assert_eq!(found.reason, Some(ProcessReason::Interrupted));
         assert_eq!(ask(ready.ports["http"], "/"), "");
+    }
+
+    /// Refuse every change of a stored instance, or allow it again. A first
+    /// record can still be stored.
+    fn refuse_changes(rig: &Rig, on: bool) {
+        let sql = if on {
+            "CREATE TRIGGER refuse BEFORE UPDATE ON persistent_processes
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        } else {
+            "DROP TRIGGER refuse"
+        };
+        rig.processes.store.conn.lock().execute_batch(sql).unwrap();
+    }
+
+    fn stored(rig: &Rig, instance_id: &str) -> ProcessRecord {
+        let rows = rig.processes.store.list_processes().unwrap();
+        rows.into_iter()
+            .find(|record| record.instance_id == instance_id)
+            .unwrap()
+    }
+
+    /// Lose the process as a crash does: nothing here touches it any more.
+    fn lose(rig: &Rig, record: &ProcessRecord) {
+        let instance = rig.processes.instance(&record.instance_id).unwrap();
+        instance.released.store(true, Ordering::SeqCst);
+        rig.jobs
+            .release_direct(record.job_id.as_deref().unwrap())
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_that_cannot_be_stored_fails_and_leaves_no_process() {
+        let rig = Rig::new().await;
+        let query_only = |on: &str| {
+            let sql = format!("PRAGMA query_only = {on}");
+            rig.processes.store.conn.lock().execute_batch(&sql).unwrap();
+        };
+        query_only("ON");
+        let refused = rig.processes.start(rig.plan("serve")).await;
+        assert!(
+            matches!(refused, Err(PersistentError::Job(_))),
+            "{refused:?}"
+        );
+        query_only("OFF");
+        assert!(rig.processes.list().is_empty(), "nothing was recorded");
+
+        // The process exists already when its record cannot name it.
+        refuse_changes(&rig, true);
+        let refused = rig.processes.start(rig.plan("serve")).await;
+        assert!(
+            matches!(refused, Err(PersistentError::Job(_))),
+            "{refused:?}"
+        );
+        let failed = rig.processes.list().remove(0);
+        assert_eq!(failed.state, ProcessState::Failed);
+        assert!(failed.unsaved);
+        assert_eq!(rig.jobs.running_count(), 0);
+        assert!(rig.jobs.list_live().unwrap().is_empty());
+        refuse_changes(&rig, false);
+        let saved = rig
+            .until(&failed.instance_id, |record| !record.unsaved)
+            .await;
+        assert_eq!(stored(&rig, &failed.instance_id), saved);
+        assert_eq!(saved.state, ProcessState::Failed);
+        assert!(rig.settled(rig.plan("serve")).await.state == ProcessState::Ready);
+        rig.processes.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_process_goes_on_while_its_changes_cannot_be_stored() {
+        let rig = Rig::new().await;
+        let ready = rig.settled(rig.plan("serve")).await;
+        refuse_changes(&rig, true);
+        ask(ready.ports["http"], "/break");
+        let shown = rig
+            .until(&ready.instance_id, |record| {
+                record.state == ProcessState::Unhealthy
+            })
+            .await;
+        assert!(shown.unsaved);
+        assert!(runs(ready.pid.unwrap()));
+        assert_eq!(stored(&rig, &ready.instance_id).state, ProcessState::Ready);
+        refuse_changes(&rig, false);
+        rig.until(&ready.instance_id, |record| !record.unsaved)
+            .await;
+        assert_eq!(
+            stored(&rig, &ready.instance_id).state,
+            ProcessState::Unhealthy
+        );
+        // Whoever shows it hears of both, in the order of the revisions.
+        let told: Vec<_> = rig
+            .changes
+            .lock()
+            .iter()
+            .filter(|record| record.state == ProcessState::Unhealthy)
+            .map(|record| (record.revision, record.unsaved))
+            .collect();
+        assert!(
+            told.first().unwrap().1 && !told.last().unwrap().1,
+            "{told:?}"
+        );
+        assert!(told.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        rig.processes.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handover_that_cannot_be_stored_stops_the_process_instead() {
+        let rig = Rig::new().await;
+        let ready = rig.settled(rig.plan("serve")).await;
+        refuse_changes(&rig, true);
+        assert_eq!(rig.processes.hand_over().await, 0);
+        let stopped = rig.processes.get(&ready.instance_id).unwrap();
+        assert_eq!(stopped.state, ProcessState::Stopped);
+        assert!(!runs(ready.pid.unwrap()));
+        refuse_changes(&rig, false);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_process_that_no_record_names_is_found_after_a_crash() {
+        let rig = Rig::new().await;
+        let ready = rig.settled(rig.plan("serve")).await;
+        lose(&rig, &ready);
+        // The crash came after the start and before its record.
+        rig.processes
+            .store
+            .conn
+            .lock()
+            .execute_batch(
+                "UPDATE persistent_processes SET state = 'starting', job_id = NULL, pid = NULL",
+            )
+            .unwrap();
+        let rig = Rig::on(rig.dir).await;
+        let found = rig.processes.get(&ready.instance_id).unwrap();
+        assert_eq!(found.state, ProcessState::Stopped, "{found:?}");
+        assert_eq!(found.reason, Some(ProcessReason::Interrupted));
+        assert!(!runs(ready.pid.unwrap()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unconfirmed_stop_is_tried_again_by_the_next_host() {
+        let rig = Rig::new().await;
+        let ready = rig.settled(rig.plan("serve")).await;
+        let instance = rig.processes.instance(&ready.instance_id).unwrap();
+        rig.processes
+            .set_unconfirmed(&instance, "no answer")
+            .unwrap();
+        let second = rig.processes.start(rig.plan("serve")).await;
+        assert_eq!(reason_of(second), ProcessReason::StopUnconfirmed);
+        lose(&rig, &ready);
+
+        let rig = Rig::on(rig.dir).await;
+        let found = rig.processes.get(&ready.instance_id).unwrap();
+        assert_eq!((found.state, found.reason), (ProcessState::Stopped, None));
+        assert!(!runs(ready.pid.unwrap()));
+        assert_eq!(ask(ready.ports["http"], "/"), "");
+    }
+
+    /// The leader ends, and a descendant in its group goes on.
+    async fn leaves_a_descendant(rig: &Rig) -> (ProcessRecord, u32) {
+        let mut plan = without_port(rig.plan("family"), ReadyCheck::Alive { after_ms: 1 });
+        plan.program = "/bin/sh".into();
+        plan.args = ["-c", "sleep 60 & echo child $!; wait"]
+            .map(|arg| Template::Text(arg.into()))
+            .to_vec();
+        let ready = rig.settled(plan).await;
+        let child = loop {
+            let said = rig.output(&ready).await;
+            if let Some(pid) = said
+                .strip_prefix("child ")
+                .and_then(|pid| pid.trim().parse().ok())
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        lose(rig, &ready);
+        // SAFETY: a process that this test started.
+        unsafe { libc::kill(ready.pid.unwrap() as libc::pid_t, libc::SIGKILL) };
+        (ready, child)
+    }
+
+    fn mark_unconfirmed(rig: &Rig, seen_at: i64) {
+        rig.processes
+            .store
+            .conn
+            .lock()
+            .execute(
+                "UPDATE persistent_processes
+                    SET state = 'failed', reason = 'stop_unconfirmed', ended_at_ms = ?1",
+                [seen_at],
+            )
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_descendant_of_an_unconfirmed_stop_is_stopped_after_a_restart() {
+        let rig = Rig::new().await;
+        let (ready, child) = leaves_a_descendant(&rig).await;
+        // Later than the start of the descendant, so it was in the group.
+        mark_unconfirmed(&rig, now_ms() + 5_000);
+        let rig = Rig::on(rig.dir).await;
+        let found = rig.processes.get(&ready.instance_id).unwrap();
+        assert_eq!((found.state, found.reason), (ProcessState::Stopped, None));
+        assert!(!runs(child));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_group_that_cannot_be_recognised_is_kept_in_the_list_and_not_signalled() {
+        let rig = Rig::new().await;
+        let (ready, child) = leaves_a_descendant(&rig).await;
+        // Everything in the group is younger: it may be another program's.
+        mark_unconfirmed(&rig, ready.started_at - 60_000);
+        let rig = Rig::on(rig.dir).await;
+        let found = rig.processes.get(&ready.instance_id).unwrap();
+        assert_eq!(found.reason, Some(ProcessReason::StopUnconfirmed));
+        let again = rig.processes.stop(&ready.instance_id, None).await.unwrap();
+        assert_eq!(again.reason, Some(ProcessReason::StopUnconfirmed));
+        assert_eq!(again.ended_at, found.ended_at);
+        assert!(runs(child));
+        assert_eq!(rig.processes.shutdown().await.len(), 1);
+
+        // Its end clears it up without anybody asking.
+        // SAFETY: a process that this test started.
+        unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+        let gone = rig
+            .until(&ready.instance_id, |record| record.reason.is_none())
+            .await;
+        assert_eq!(gone.state, ProcessState::Stopped);
     }
 
     #[test]

@@ -54,6 +54,7 @@ const readBackgroundJobTail = jest.fn()
 const killBackgroundJob = jest.fn()
 const cancelBackgroundMonitor = jest.fn()
 jest.mock("@/lib/jobs/background-jobs", () => ({
+  ...jest.requireActual("@/lib/jobs/background-jobs"),
   listBackgroundJobs: (...args: unknown[]) => listBackgroundJobs(...args),
   listBackgroundMonitors: (...args: unknown[]) => listBackgroundMonitors(...args),
   readBackgroundJobTail: (...args: unknown[]) => readBackgroundJobTail(...args),
@@ -977,6 +978,37 @@ it("waits for durable cancellation before showing a success toast", async () => 
   expect(toastError).toHaveBeenCalled()
 })
 
+it("shows and stops what an ended background job left running", async () => {
+  const user = userEvent.setup()
+  useClientLiveQuery.mockReturnValue([])
+  const job = {
+    id: "job-1",
+    command: "pnpm dev",
+    cwd: "/work",
+    owner: { kind: "app" },
+    status: "exited",
+    exitCode: 0,
+    startedAtMs: 1_000,
+    endedAtMs: 2_000,
+    totalOutputBytes: 0,
+    droppedOutputBytes: 0,
+  }
+  listBackgroundJobs.mockResolvedValue([
+    { ...job, processGroupRunning: true },
+    { ...job, id: "job-2", command: "make", processGroupRunning: false },
+  ])
+  listBackgroundMonitors.mockResolvedValue([])
+  killBackgroundJob.mockResolvedValue({ ...job, stopInitiated: true })
+  render(<JobCenterPanel />)
+  await waitFor(() => expect(screen.getByTestId("status-job-center")).toHaveTextContent("2"))
+  await user.click(screen.getByTestId("status-job-center"))
+  await user.click(screen.getByRole("tab", { name: /Processes/ }))
+  expect(screen.getAllByText("Child processes still running")).toHaveLength(1)
+  // Only the first has something to stop.
+  await user.click(screen.getByRole("button", { name: "Stop" }))
+  expect(killBackgroundJob).toHaveBeenCalledWith("job-1")
+})
+
 describe("persistent processes of plugins", () => {
   afterEach(() => {
     usePersistentProcessStore.setState({ records: {} })
@@ -998,6 +1030,23 @@ describe("persistent processes of plugins", () => {
     // A process that runs is what the user most likely came for.
     expect(screen.getByRole("tab", { name: /Processes/ })).toHaveAttribute("data-state", "active")
     expect(screen.getByRole("article", { name: "API" })).toBeInTheDocument()
+  })
+
+  it("stay listed and counted while their stop is unconfirmed", async () => {
+    const user = userEvent.setup()
+    useClientLiveQuery.mockReturnValue([])
+    put(
+      processRecord({
+        state: "failed",
+        reason: "stop_unconfirmed",
+        endedAt: Date.now() - 25 * 60 * 60_000,
+      })
+    )
+    render(<JobCenterPanel />)
+    const trigger = screen.getByTestId("status-job-center")
+    expect(trigger).toHaveTextContent("1")
+    await user.click(trigger)
+    expect(screen.getByRole("button", { name: "Stop again: API" })).toBeInTheDocument()
   })
 
   it("stay for a day after their end, without a count", async () => {

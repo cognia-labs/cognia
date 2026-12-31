@@ -121,6 +121,16 @@ const MONITOR_SELECT: &str =
      monitor_deliveries.claimed_by AS delivery_claimed_by \
      FROM monitors LEFT JOIN monitor_deliveries ON monitor_deliveries.monitor_id = monitors.id";
 
+/// How a job ended, for [`JobStore::record_end`].
+pub(crate) struct JobEnd {
+    pub(crate) status: JobStatus,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) ended_at_ms: i64,
+    pub(crate) stopped_by: Option<JobStopCause>,
+    pub(crate) total_output_bytes: u64,
+    pub(crate) dropped_output_bytes: u64,
+}
+
 pub struct JobStore {
     pub(crate) conn: Mutex<Connection>,
     #[cfg(test)]
@@ -132,8 +142,8 @@ impl JobStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let conn =
-            sqlite::open_configured(&path, SqliteOpenProfile::BalancedNormal).map_err(map_sql_err)?;
+        let conn = sqlite::open_configured(&path, SqliteOpenProfile::BalancedNormal)
+            .map_err(map_sql_err)?;
         conn.execute_batch(SCHEMA).map_err(map_sql_err)?;
         conn.execute_batch(crate::persistent::store::SCHEMA)
             .map_err(map_sql_err)?;
@@ -196,11 +206,8 @@ impl JobStore {
             return Ok(0);
         }
         for id in &doomed {
-            tx.execute(
-                "DELETE FROM monitor_deliveries WHERE monitor_id = ?1",
-                [id],
-            )
-            .map_err(map_sql_err)?;
+            tx.execute("DELETE FROM monitor_deliveries WHERE monitor_id = ?1", [id])
+                .map_err(map_sql_err)?;
             tx.execute("DELETE FROM monitors WHERE id = ?1", [id])
                 .map_err(map_sql_err)?;
         }
@@ -209,13 +216,21 @@ impl JobStore {
     }
 
     pub(crate) fn origin_session(&self, job_id: &str) -> Result<Option<String>> {
-        self.conn.lock().query_row("SELECT session_id FROM job_origins WHERE job_id = ?1", [job_id], |row| row.get(0))
-            .optional().map_err(map_sql_err)
+        self.conn
+            .lock()
+            .query_row(
+                "SELECT session_id FROM job_origins WHERE job_id = ?1",
+                [job_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_sql_err)
     }
 
     #[cfg(test)]
     pub(crate) fn fail_next_insert(&self) {
-        self.fail_next_insert.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.fail_next_insert
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn insert(&self, rec: &JobRecord) -> Result<()> {
@@ -242,7 +257,10 @@ impl JobStore {
         process: Option<&JobProcess>,
     ) -> Result<()> {
         #[cfg(test)]
-        if self.fail_next_insert.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self
+            .fail_next_insert
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             return Err(JobError::Store("injected journal write failure".into()));
         }
         let mut conn = self.conn.lock();
@@ -461,6 +479,71 @@ impl JobStore {
         )
         .map_err(map_sql_err)?;
         Ok(())
+    }
+
+    /// Record the end of a job with everything that belongs to it, in one
+    /// transaction, and return the row and its delivery as they are now. The
+    /// first verdict wins, as in [`Self::settle`]. `stopped_by` fills in a cause
+    /// that could not be stored when the stop began.
+    pub(crate) fn record_end(
+        &self,
+        id: &str,
+        end: &JobEnd,
+    ) -> Result<(Option<JobRecord>, Option<JobDelivery>)> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        if let Some(cause) = end.stopped_by {
+            tx.execute(
+                "UPDATE job_deliveries SET stopped_by = ?2 WHERE job_id = ?1 AND stopped_by IS NULL",
+                params![id, cause.as_str()],
+            )
+            .map_err(map_sql_err)?;
+        }
+        tx.execute(
+            "UPDATE jobs SET total_output_bytes = ?2, dropped_output_bytes = ?3 WHERE id = ?1",
+            params![
+                id,
+                end.total_output_bytes as i64,
+                end.dropped_output_bytes as i64
+            ],
+        )
+        .map_err(map_sql_err)?;
+        tx.execute(
+            r#"
+            UPDATE jobs
+               SET status = ?2, exit_code = ?3, ended_at_ms = ?4, pid = NULL
+             WHERE id = ?1 AND status = 'running'
+            "#,
+            params![id, end.status.as_str(), end.exit_code, end.ended_at_ms],
+        )
+        .map_err(map_sql_err)?;
+        let record = tx
+            .query_row("SELECT * FROM jobs WHERE id = ?1", [id], row_to_job)
+            .optional()
+            .map_err(map_sql_err)?;
+        let delivery = tx
+            .query_row(
+                "SELECT session_id, run_id, notify, stopped_by, claimed_by FROM job_deliveries \
+                 WHERE job_id = ?1",
+                [id],
+                row_to_job_delivery,
+            )
+            .optional()
+            .map_err(map_sql_err)?;
+        tx.commit().map_err(map_sql_err)?;
+        Ok((record, delivery))
+    }
+
+    /// The id of every job that has a row.
+    pub(crate) fn job_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare("SELECT id FROM jobs").map_err(map_sql_err)?;
+        let ids = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(ids)
     }
 
     pub fn update_output_counters(&self, id: &str, total: u64, dropped: u64) -> Result<()> {

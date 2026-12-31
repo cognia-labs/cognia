@@ -9,6 +9,7 @@ import {
   __resetPersistentProcessSupportForTesting,
   declarePersistentProcesses,
   isLiveProcessState,
+  mayStopProcess,
   listNativePersistentProcesses,
   PersistentProcessError,
   persistentProcessesSupported,
@@ -135,5 +136,8 @@ describe("a snapshot", () => {
       (["starting", "ready", "unhealthy", "stopping"] as const).every(isLiveProcessState)
     ).toBe(true)
     expect((["stopped", "exited", "failed"] as const).some(isLiveProcessState)).toBe(false)
+    expect(mayStopProcess({ state: "failed", reason: "stop_unconfirmed" })).toBe(true)
+    expect(mayStopProcess({ state: "failed", reason: "port_in_use" })).toBe(false)
+    expect(mayStopProcess({ state: "ready" })).toBe(true)
   })
 })

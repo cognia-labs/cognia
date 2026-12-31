@@ -109,24 +109,46 @@ pub async fn release_root(root: &Path, forget: bool) {
     }
 }
 
-/// Stop everything at the end of the host. Persistent processes go first: they
-/// have their own way to be stopped, and [`JobSupervisor::shutdown`] would end
-/// them without a word in their records. Released ones are left alone.
+/// Stop everything at the end of the host. Persistent processes go before the
+/// jobs: they have their own way to be stopped, and [`JobSupervisor::shutdown`]
+/// would end them without a word in their records. Released ones are left alone.
+///
+/// `Err` names everything that may still run.
 pub async fn shutdown() -> Result<Vec<String>, String> {
-    if let Some(processes) = persistent() {
+    shutdown_of(monitors(), persistent(), supervisor()).await
+}
+
+async fn shutdown_of(
+    monitors: Option<Arc<MonitorRegistry>>,
+    persistent: Option<Arc<PersistentProcesses>>,
+    supervisor: Option<Arc<JobSupervisor>>,
+) -> Result<Vec<String>, String> {
+    if let Some(monitors) = monitors {
+        monitors.shutdown().await;
+    }
+    let mut unconfirmed = Vec::new();
+    if let Some(processes) = persistent {
         for record in processes.shutdown().await {
             if record.reason == Some(crate::persistent::ProcessReason::StopUnconfirmed) {
-                log::warn!(
-                    "jobs: {} may still run: {}",
+                unconfirmed.push(format!(
+                    "{} may still run: {}",
                     record.label,
                     record.detail.unwrap_or_default()
-                );
+                ));
             }
         }
     }
-    match supervisor() {
-        Some(supervisor) => supervisor.shutdown().await.map_err(|e| e.to_string()),
-        None => Ok(Vec::new()),
+    let mut stopped = Vec::new();
+    if let Some(supervisor) = supervisor {
+        match supervisor.shutdown().await {
+            Ok(ids) => stopped = ids,
+            Err(error) => unconfirmed.push(error.to_string()),
+        }
+    }
+    if unconfirmed.is_empty() {
+        Ok(stopped)
+    } else {
+        Err(unconfirmed.join("; "))
     }
 }
 
@@ -453,10 +475,7 @@ async fn dispatch_with_supervisor(
             let reg = require_monitors()?;
             let source = str_field(params, "source")?;
             let id = str_field(params, "id")?;
-            let fired = reg
-                .signal_upstream(&source, &id)
-                .map_err(|e| e.to_string())?;
-            Ok(json!({ "fired": fired }))
+            Ok(json!({ "fired": reg.signal_upstream(&source, &id) }))
         }
         other => Err(format!("unknown host_rpc method `{other}`")),
     }
@@ -508,6 +527,29 @@ mod tests {
                 "{method}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_end_of_the_host_names_what_may_still_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JobStore::new_in_memory().unwrap());
+        let sup = Arc::new(JobSupervisor::new(
+            Arc::clone(&store),
+            dir.path().join("logs"),
+        ));
+        let processes = PersistentProcesses::new(Arc::clone(&sup), Arc::clone(&store)).unwrap();
+        let end = || shutdown_of(None, Some(Arc::clone(&processes)), Some(Arc::clone(&sup)));
+        assert_eq!(end().await, Ok(Vec::new()));
+
+        // A process of which only the pid is known, and that pid is taken.
+        let mut left = crate::persistent::store::tests::record("i1", "/tmp");
+        left.state = crate::persistent::ProcessState::Failed;
+        left.reason = Some(crate::persistent::ProcessReason::StopUnconfirmed);
+        store.save_process(&left).unwrap();
+        let processes = PersistentProcesses::new(Arc::clone(&sup), store).unwrap();
+        let end = shutdown_of(None, Some(processes), Some(sup)).await;
+        assert!(end.unwrap_err().contains("Web may still run"));
     }
 
     #[cfg(unix)]

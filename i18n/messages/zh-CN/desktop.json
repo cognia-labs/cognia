@@ -439,6 +439,7 @@
         "running": "运行中"
       },
       "jobs": "后台任务",
+      "leftoverProcesses": "子进程仍在运行",
       "monitorStatus": {
         "cancelled": "已取消",
         "expired": "已过期",

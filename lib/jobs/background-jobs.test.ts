@@ -7,10 +7,12 @@ import {
   cancelBackgroundMonitor,
   chatShellJobOwner,
   claimBackgroundJobDelivery,
+  hasLeftoverProcesses,
   killBackgroundJob,
   listBackgroundJobSettlements,
   listBackgroundJobs,
   listBackgroundMonitors,
+  mayStopBackgroundJob,
   readBackgroundJobOutput,
   readBackgroundJobTail,
   registerScheduledBackgroundMonitor,
@@ -283,4 +285,18 @@ it("claims a delivery for one consumer and reads the verdict", async () => {
   await expect(
     claimBackgroundJobDelivery({ kind: "monitor", id: "mon-1", consumer: "renderer:a" })
   ).resolves.toBe(false)
+})
+
+it("offers a stop for what runs and for what an ended job left running", () => {
+  const job = (status: "running" | "exited", processGroupRunning?: boolean) => ({
+    status,
+    processGroupRunning,
+  })
+  expect(mayStopBackgroundJob(job("running", true))).toBe(true)
+  expect(hasLeftoverProcesses(job("running", true))).toBe(false)
+  expect(hasLeftoverProcesses(job("exited", true))).toBe(true)
+  expect(mayStopBackgroundJob(job("exited", true))).toBe(true)
+  // A Host that cannot tell says nothing.
+  expect(mayStopBackgroundJob(job("exited"))).toBe(false)
+  expect(mayStopBackgroundJob(job("exited", false))).toBe(false)
 })

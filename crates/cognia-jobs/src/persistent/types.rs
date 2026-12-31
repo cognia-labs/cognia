@@ -359,6 +359,10 @@ pub struct ProcessRecord {
     pub released_until: Option<i64>,
     /// Grows with every change, so that a reader can drop an older event.
     pub revision: u64,
+    /// This state is not stored yet, so a crash now would forget it. It is
+    /// stored again and again until that works.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsaved: bool,
 }
 
 /// A slice of an instance's output, addressed by byte offset.

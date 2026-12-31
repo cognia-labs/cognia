@@ -13,7 +13,7 @@ import {
 } from "@/hooks/plugins/use-persistent-processes"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import {
-  isLiveProcessState,
+  mayStopProcess,
   type PersistentProcessRecord,
 } from "@/lib/plugin/persistent-processes/client"
 import { cn } from "@/lib/utils"
@@ -53,7 +53,8 @@ function Row({ record, now }: { record: PersistentProcessRecord; now: number }) 
   const plugin = usePluginDisplayName(record.ownerId)
   const [open, setOpen] = useState(false)
   const outputId = useId()
-  const live = isLiveProcessState(record.state)
+  // An unconfirmed stop is no end yet.
+  const live = mayStopProcess(record)
   // The clock of the list ticks, and an event can be newer than its last tick.
   const ago = (at: number) => format.relativeTime(Math.min(at, now), now)
 
@@ -110,6 +111,11 @@ function Row({ record, now }: { record: PersistentProcessRecord; now: number }) 
               title={record.detail}
             >
               {describe.reason(record.reason)}
+            </p>
+          ) : null}
+          {record.unsaved ? (
+            <p className="text-xs break-words text-destructive" data-testid="process-unsaved">
+              {t("list.unsaved")}
             </p>
           ) : null}
         </div>

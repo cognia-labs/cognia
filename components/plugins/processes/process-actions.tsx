@@ -9,7 +9,8 @@ import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
 import { useProcessReasonText } from "@/hooks/plugins/use-persistent-processes"
 import {
-  isLiveProcessState,
+  isUnconfirmedStop,
+  mayStopProcess,
   processFailureReason,
   type PersistentProcessRecord,
 } from "@/lib/plugin/persistent-processes/client"
@@ -41,7 +42,7 @@ export function ProcessActions({ record, label, onRestart }: ProcessActionsProps
   // What is possible depends on whether the plugin is on.
   usePluginStore((state) => state.plugins[record.ownerId]?.status)
   const page = processPageUrl(record)
-  const live = isLiveProcessState(record.state)
+  const stopName = isUnconfirmedStop(record) ? "stopAgain" : "stop"
   const stopping = record.state === "stopping"
 
   const run = async (action: "restart" | "stop", work: () => Promise<unknown>) => {
@@ -58,9 +59,9 @@ export function ProcessActions({ record, label, onRestart }: ProcessActionsProps
   }
   const icon = (action: Action, Icon: typeof SquareIcon) =>
     busy === action ? <Spinner className="size-3.5" /> : <Icon aria-hidden className="size-3.5" />
-  const names = (action: Action) => ({
-    "aria-label": `${t(`actions.${action}`)}: ${label}`,
-    title: t(`actions.${action}`),
+  const names = (action: Action, name: Action | "stopAgain" = action) => ({
+    "aria-label": `${t(`actions.${name}`)}: ${label}`,
+    title: t(`actions.${name}`),
     "data-testid": `process-${action}`,
   })
 
@@ -89,13 +90,13 @@ export function ProcessActions({ record, label, onRestart }: ProcessActionsProps
           {icon("restart", RotateCwIcon)}
         </Button>
       ) : null}
-      {live ? (
+      {mayStopProcess(record) ? (
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           disabled={busy !== undefined || stopping}
-          {...names("stop")}
+          {...names("stop", stopName)}
           onClick={() => void run("stop", () => stopProcess(record))}
         >
           {icon("stop", SquareIcon)}

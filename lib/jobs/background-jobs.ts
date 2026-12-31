@@ -58,6 +58,25 @@ export interface BackgroundJobRecord {
   totalOutputBytes: number
   droppedOutputBytes: number
   label?: string
+  /**
+   * Whether anything of the job's process group still runs. Can be true after
+   * the job itself has ended. Absent when the Host cannot tell.
+   */
+  processGroupRunning?: boolean
+}
+
+/** The job has ended, and what it started still runs. */
+export function hasLeftoverProcesses(
+  job: Pick<BackgroundJobRecord, "status" | "processGroupRunning">
+): boolean {
+  return job.status !== "running" && job.processGroupRunning === true
+}
+
+/** Whether there is something of the job to stop. */
+export function mayStopBackgroundJob(
+  job: Pick<BackgroundJobRecord, "status" | "processGroupRunning">
+): boolean {
+  return job.status === "running" || hasLeftoverProcesses(job)
 }
 
 export interface BackgroundJobOutput {

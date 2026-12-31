@@ -18107,6 +18107,7 @@
           "running": "Running"
         },
         "jobs": "Background jobs",
+        "leftoverProcesses": "Child processes still running",
         "monitorStatus": {
           "cancelled": "Cancelled",
           "expired": "Expired",
@@ -44015,7 +44016,8 @@
         "openPreview": "Open in the side browser",
         "restart": "Restart",
         "start": "Start",
-        "stop": "Stop"
+        "stop": "Stop",
+        "stopAgain": "Stop again"
       },
       "approval": {
         "declinesIn": "Declines in {seconds}s",
@@ -44084,6 +44086,7 @@
         "ofApp": "One for this computer",
         "port": "{name} {port}",
         "title": "Plugin processes",
+        "unsaved": "Cognia could not store this state yet. It keeps trying.",
         "waiting": "Waiting for its plugin"
       },
       "output": {

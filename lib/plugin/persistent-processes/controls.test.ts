@@ -69,6 +69,19 @@ describe("the Host's controls", () => {
     expect(mockStop).not.toHaveBeenCalled()
   })
 
+  it("tries an unconfirmed stop again, and starts no second one while it stays that way", async () => {
+    const left = processRecord({ state: "failed", reason: "stop_unconfirmed", detail: "pid 77" })
+    mockStop.mockResolvedValue({ ...left, revision: 9 })
+    await expect(stopProcess(left)).rejects.toMatchObject({ reason: "stop_unconfirmed" })
+    expect(usePersistentProcessStore.getState().records.i1.revision).toBe(9)
+    await expect(restartProcess(left)).rejects.toMatchObject({ reason: "stop_unconfirmed" })
+    expect(mockRepeat).not.toHaveBeenCalled()
+
+    mockStop.mockResolvedValue(processRecord({ state: "stopped", revision: 10 }))
+    await restartProcess(left)
+    expect(mockRepeat).toHaveBeenCalledTimes(1)
+  })
+
   it("starts nothing for a plugin that is off", async () => {
     expect(mayRestartProcess(processRecord())).toBe(true)
     mockPlugins.demo = { status: "disabled", manifest, path: "/plugins/demo" }

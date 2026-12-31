@@ -66,6 +66,8 @@ export interface PersistentProcessRecord {
   releasedUntil?: number
   /** Grows with every change of the instance. */
   revision: number
+  /** The Host could not store this state yet and keeps trying. */
+  unsaved?: boolean
 }
 
 /** One argument of a start: text, or the number of a port that the Host assigns. */
@@ -270,6 +272,18 @@ export function releasePersistentProcesses(pluginId: string, forget: boolean): P
 
 export function isLiveProcessState(state: PersistentProcessState): boolean {
   return state !== "stopped" && state !== "exited" && state !== "failed"
+}
+
+/** Whether its stop could not be proven: it may still run, and it keeps its place. */
+export function isUnconfirmedStop(
+  record: Pick<PersistentProcessRecord, "state" | "reason">
+): boolean {
+  return record.state === "failed" && record.reason === "stop_unconfirmed"
+}
+
+/** Whether there is something to stop. The Host tries an unconfirmed stop again. */
+export function mayStopProcess(record: Pick<PersistentProcessRecord, "state" | "reason">): boolean {
+  return isLiveProcessState(record.state) || isUnconfirmedStop(record)
 }
 
 /** The part of a record that a plugin sees. */

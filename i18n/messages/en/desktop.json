@@ -439,6 +439,7 @@
         "running": "Running"
       },
       "jobs": "Background jobs",
+      "leftoverProcesses": "Child processes still running",
       "monitorStatus": {
         "cancelled": "Cancelled",
         "expired": "Expired",

@@ -7,7 +7,8 @@ import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 
 import {
-  isLiveProcessState,
+  isUnconfirmedStop,
+  mayStopProcess,
   PersistentProcessError,
   stopNativePersistentProcess,
   type PersistentProcessRecord,
@@ -24,11 +25,15 @@ export function processPluginOf(pluginId: string): ProcessPlugin | undefined {
     : undefined
 }
 
+/** Rejects when the end of the process could not be proven. */
 export async function stopProcess(
   record: PersistentProcessRecord
 ): Promise<PersistentProcessRecord> {
   const stopped = await stopNativePersistentProcess(record.instanceId)
   noteProcessRecord(stopped)
+  if (isUnconfirmedStop(stopped)) {
+    throw new PersistentProcessError("stop_unconfirmed", stopped.detail ?? "")
+  }
   return stopped
 }
 
@@ -37,13 +42,13 @@ export function mayRestartProcess(record: PersistentProcessRecord): boolean {
   return plugin !== undefined && mayRepeatStart(plugin, record)
 }
 
-/** Stop the process if it runs, and start it with the options it had. */
+/** Stop the process if it may run, and start it with the options it had. */
 export async function restartProcess(
   record: PersistentProcessRecord
 ): Promise<PersistentProcessRecord> {
   const plugin = processPluginOf(record.ownerId)
   if (!plugin) throw new PersistentProcessError("owner_removed", `${record.ownerId} is not on`)
-  if (isLiveProcessState(record.state)) await stopProcess(record)
+  if (mayStopProcess(record)) await stopProcess(record)
   return repeatPersistentProcess(plugin, record)
 }
 
