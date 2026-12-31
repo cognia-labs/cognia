@@ -1366,6 +1366,8 @@ export interface ReadyEvent {
 
 export interface SidecarExitedEvent {
   type: "sidecar_exited"
+  /** Sessions whose turn had not started yet. The next process runs it. */
+  waitingSessionIds?: string[]
 }
 
 export interface LogEvent {

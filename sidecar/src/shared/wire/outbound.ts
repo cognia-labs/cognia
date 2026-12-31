@@ -56,3 +56,8 @@ export type OutboundFrame =
       unavailable?: { destination: string; error: string }[]
       error?: string
     }
+  /**
+   * An uncaught exception left this process in an unknown state. It ends once
+   * its running turns have; the host supervisor holds new ones for the next.
+   */
+  | { type: "host_retiring" }

@@ -392,7 +392,7 @@ test("native PostToolUse starts LSP with host ports before the first tool reques
   const hostRpc = {
     async call(method: string, params?: unknown) {
       if (method === "jobs.killOwnedBy") return { killed: [] }
-      if (method === "jobs.list") return { jobs: [] }
+      if (method === "jobs.list" || method === "jobs.return") return { jobs: [] }
       hostCalls.push(method)
       assert.equal(method, "workspace.portEnv")
       assert.deepEqual(params, { cwd: fs.realpathSync(root) })
@@ -640,6 +640,7 @@ test("mandatory PreToolUse asks the Host about trust and denies a preallowed mut
     {
       hostRpc: {
         async call(method: string, params: unknown) {
+          if (method === "jobs.return") return { jobs: [] }
           asked.push({ method, params })
           return { restricted: true, folders: [{ path: "/untrusted/repo", restricted: true }] }
         },

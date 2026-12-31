@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod process;
 pub mod runtime;
 pub mod sampler;
+pub mod teardown;
 pub mod trace;
 
 pub fn now_ms() -> i64 {
@@ -56,6 +57,8 @@ pub enum ManagedStatus {
     Stopping,
     Stopped,
     Error,
+    /// It was told to stop, and nobody knows whether it has.
+    Unconfirmed,
 }
 
 /// One row in the unified managed-process view. Joined to the OS process by

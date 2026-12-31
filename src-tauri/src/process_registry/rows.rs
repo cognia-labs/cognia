@@ -117,7 +117,11 @@ pub(super) fn vscode_sidecar_host_row(info: &VscodeSidecarManagedInfo) -> Manage
         id: info.id.clone(),
         name: format!("{} ({})", info.kind, info.label),
         pid: Some(info.pid),
-        status: ManagedStatus::Running,
+        status: if info.stop_unconfirmed {
+            ManagedStatus::Unconfirmed
+        } else {
+            ManagedStatus::Running
+        },
         can_kill: true,
         can_restart: false,
         detail: info.detail.clone(),
@@ -170,6 +174,12 @@ pub(super) fn background_job_row(job: &cognia_jobs::JobRecord) -> ManagedProcess
         cognia_jobs::JobOwner::ScheduledTask { task_id } => format!("scheduled task {task_id}"),
         cognia_jobs::JobOwner::App => "detached".to_string(),
         cognia_jobs::JobOwner::PersistentProcess { .. } => "persistent process".to_string(),
+    };
+    // Its own process has ended, and what it started still runs.
+    let detail = if job.status.is_terminal() {
+        format!("{detail}, descendants only")
+    } else {
+        detail
     };
     ManagedProcess {
         subsystem: ManagedSubsystem::BackgroundJob,
@@ -515,6 +525,15 @@ mod tests {
 
         let detached = background_job_row(&job(cognia_jobs::JobOwner::App));
         assert_eq!(detached.detail.as_deref(), Some("detached"));
+
+        let mut ended = job(cognia_jobs::JobOwner::App);
+        ended.status = cognia_jobs::JobStatus::Exited;
+        let leftover = background_job_row(&ended);
+        assert_eq!(
+            leftover.detail.as_deref(),
+            Some("detached, descendants only")
+        );
+        assert!(leftover.can_kill);
     }
 
     #[test]
@@ -598,17 +617,27 @@ mod tests {
         assert_eq!(py.pid, Some(9001));
         assert!(py.can_kill && !py.can_restart);
 
-        let vs = vscode_sidecar_host_row(&VscodeSidecarManagedInfo {
+        let host = VscodeSidecarManagedInfo {
             id: "vscode:esbenp.prettier-vscode".into(),
             kind: "vscode",
             label: "esbenp.prettier-vscode".into(),
             pid: 9002,
             detail: Some("esbenp.prettier-vscode".into()),
-        });
+            stop_unconfirmed: false,
+        };
+        let vs = vscode_sidecar_host_row(&host);
+        assert_eq!(vs.status, ManagedStatus::Running);
         assert_eq!(vs.subsystem, ManagedSubsystem::PluginHost);
         assert_eq!(vs.id, "vscode:esbenp.prettier-vscode");
         assert_eq!(vs.name, "vscode (esbenp.prettier-vscode)");
         assert_eq!(vs.pid, Some(9002));
         assert!(vs.can_kill && !vs.can_restart);
+
+        let left = vscode_sidecar_host_row(&VscodeSidecarManagedInfo {
+            stop_unconfirmed: true,
+            ..host
+        });
+        assert_eq!(left.status, ManagedStatus::Unconfirmed);
+        assert!(left.can_kill);
     }
 }

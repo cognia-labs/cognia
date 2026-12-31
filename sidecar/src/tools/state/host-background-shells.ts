@@ -35,6 +35,9 @@ const READ_CHUNK_BYTES = 30_000
 /** Longest a single long-poll may block, mirroring the tool schema's cap. */
 export const MAX_WAIT_MS = 30_000
 
+/** The end of a turn waits for the answer, so this is shorter than for other calls. */
+const RETURN_TIMEOUT_MS = 5_000
+
 /** Who owns a host job: the session that started it, or the app (detached). */
 export type JobOwner = { kind: "session"; sessionId: string } | { kind: "app" }
 
@@ -145,6 +148,12 @@ export function applyLineFilter(text: string, filter: string | undefined): strin
   return createOutputScanner({ filter, maxChars: Math.max(1, text.length) }).scan(text).data
 }
 
+/**
+ * Conversations that were asked for the jobs an earlier agent process left. Only
+ * their first executor in this process asks: no other one can own those then.
+ */
+const askedForJobs = new Set<string>()
+
 export function createHostBgShellRegistry({
   hostRpc,
   sessionId,
@@ -161,14 +170,35 @@ export function createHostBgShellRegistry({
 }): HostBgShellRegistry {
   /** shellId → next unread absolute byte offset. */
   const cursors = new Map<string, number>()
-  /** shellId → the command line, for `list` output before the host answers. */
-  const known = new Set<string>()
   let closing = false
   // Set before the RPC: a lost spawn response may still have admitted a job.
   let admittedSpawn = false
   const pendingSpawns = new Set<Promise<HostJobRecord>>()
 
   const sessionOwner: JobOwner = { kind: "session", sessionId }
+  // A child run's jobs end with it (ADR-0244), so they are never returned.
+  const returned = processOrigin || !delivery ? undefined : takeBackJobs(delivery.sessionId)
+
+  /**
+   * Own the jobs that the conversation left running when its agent process
+   * ended, so that it can list and stop them, and its end stops them.
+   */
+  async function takeBackJobs(conversationId: string): Promise<void> {
+    if (askedForJobs.has(conversationId)) return
+    askedForJobs.add(conversationId)
+    try {
+      const { jobs } = (await hostRpc.call(
+        "jobs.return",
+        { owner: sessionOwner, conversationId },
+        { timeoutMs: RETURN_TIMEOUT_MS }
+      )) as { jobs: HostJobRecord[] }
+      if (jobs.length > 0) admittedSpawn = true
+    } catch {
+      // The Host still stops them when the conversation closes or their time
+      // is up. The next executor asks again.
+      askedForJobs.delete(conversationId)
+    }
+  }
   /** `detach` promotes a job past the session that started it. */
   const ownerFor = (detach: boolean | undefined): JobOwner =>
     detach ? { kind: "app" } : sessionOwner
@@ -217,7 +247,6 @@ export function createHostBgShellRegistry({
         : {}),
     })) as HostJobRecord
     cursors.set(record.id, 0)
-    known.add(record.id)
     return record
   }
 
@@ -313,6 +342,7 @@ export function createHostBgShellRegistry({
   }
 
   async function kill(id: string): Promise<HostKillResult> {
+    await returned
     try {
       const record = (await hostRpc.call("jobs.kill", {
         jobId: id,
@@ -334,6 +364,7 @@ export function createHostBgShellRegistry({
    * instead of refusing to act on a process we simply do not own.
    */
   async function killByPid(pid: number): Promise<HostKillByPidResult> {
+    await returned
     try {
       const res = (await hostRpc.call("jobs.killByPid", { pid, requester: sessionOwner })) as {
         matched?: boolean
@@ -354,7 +385,7 @@ export function createHostBgShellRegistry({
     closing = true
     // A spawn already sent to the Host can complete after teardown starts.
     // Reap only after those admissions settle, and refuse every later spawn.
-    await Promise.allSettled([...pendingSpawns])
+    await Promise.allSettled([...pendingSpawns, returned])
     if (!admittedSpawn) return
     try {
       await hostRpc.call("jobs.killOwnedBy", {
@@ -366,7 +397,6 @@ export function createHostBgShellRegistry({
       // timer, and everything is killed at app exit regardless.
     }
     cursors.clear()
-    known.clear()
   }
 
   async function list(): Promise<HostBgShellRow[]> {
@@ -378,6 +408,7 @@ export function createHostBgShellRegistry({
    * answers it even when this executor's stop proof is unconfirmed (ADR-0244).
    */
   async function listInScope(includeOrigin: boolean, lifecycle = false): Promise<HostJobRecord[]> {
+    await returned
     // Admission is owned exclusively by this registry. Once closed, absence
     // of even an attempted spawn is a local proof, independent of Host health.
     if (closing && !admittedSpawn) return []
@@ -418,11 +449,13 @@ export function createHostBgShellRegistry({
     killAll,
     list,
     async hasRunningProcesses() {
+      await returned
       return (
         admittedSpawn && (await listInScope(true, true)).some((job) => job.status === "running")
       )
     },
     async hasLiveProcesses() {
+      await returned
       if (!admittedSpawn) return false
       if (!groupProofSupported) return true
       return (await listInScope(Boolean(processOrigin))).some(

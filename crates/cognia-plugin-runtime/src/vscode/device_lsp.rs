@@ -196,6 +196,7 @@ impl DeviceLspHosts {
                     label: tenant_id.clone(),
                     pid: host.as_ref()?.sidecar.pid,
                     detail: Some(device_id.clone()),
+                    stop_unconfirmed: false,
                 })
             })
             .collect()

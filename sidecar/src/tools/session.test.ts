@@ -233,6 +233,7 @@ test("host cleanup waits for the supervisor to reap a job after its kill acknowl
       async call(method) {
         if (method === "jobs.spawn") return { id: "job", startedAtMs: 1 }
         if (method === "jobs.killOwnedBy") return { killed: ["job"] }
+        if (method === "jobs.return") return { jobs: [] }
         reads++
         return {
           originSessionId: "reaping",
@@ -266,7 +267,7 @@ test("a closed channel is unnecessary only when this session never admitted a sp
     },
   })
   await context.disposeProcesses()
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, ["jobs.return"], "nothing is stopped or listed")
 })
 
 test("an ordinary turn with no admitted processes needs no Host wake snapshot", async () => {

@@ -55,6 +55,10 @@ jest.mock("@/lib/jobs/background-jobs", () => ({
   listBackgroundJobSettlements: jest.fn(),
   listBackgroundJobs: () => listBackgroundJobs(),
 }))
+const listUnconfirmedProcesses = jest.fn(async (): Promise<{ id: string }[]> => [])
+jest.mock("@/lib/perf/backend/commands", () => ({
+  listUnconfirmedProcesses: () => listUnconfirmedProcesses(),
+}))
 jest.mock("@/lib/tauri", () => ({ isTauri: () => tauri, onTauriEvent: jest.fn() }))
 jest.mock("@/lib/tauri/transport-routing", () => ({ isRemoteHostActive: () => remoteHost }))
 jest.mock("@/lib/notifications/runtime", () => ({
@@ -141,6 +145,34 @@ describe("background job ends (ADR-0249)", () => {
     expect(strings.wakeDeferredBody({ reason: "cap" })).toBe("wakeDeferredBodyCap")
     expect(strings.wakeDeferredBody({ reason: "budget" })).toBe("wakeDeferredBodyBudget")
     expect(strings.wakeDeferredBody({ reason: "age" })).toBe("wakeDeferredBodyAge")
+  })
+})
+
+describe("processes that the last run of the app left", () => {
+  it("are told once, whatever order they are listed in", async () => {
+    listUnconfirmedProcesses.mockResolvedValueOnce([{ id: "left:9" }, { id: "left:12" }])
+    render(<BackgroundTaskInitializer />)
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1))
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'leftProcessesTitle:{"count":2}',
+        body: "leftProcessesBody",
+        dedupeKey: "left-processes:left:12,left:9",
+      }),
+      expect.anything()
+    )
+  })
+
+  it("raise no notice when there are none, and are not looked for off the desktop", async () => {
+    render(<BackgroundTaskInitializer />).unmount()
+    await waitFor(() => expect(listUnconfirmedProcesses).toHaveBeenCalledTimes(1))
+    tauri = false
+    render(<BackgroundTaskInitializer />)
+    vaultState = "locked"
+    tauri = true
+    render(<BackgroundTaskInitializer />)
+    expect(listUnconfirmedProcesses).toHaveBeenCalledTimes(1)
+    expect(notify).not.toHaveBeenCalled()
   })
 })
 

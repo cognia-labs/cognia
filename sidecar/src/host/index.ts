@@ -11,6 +11,7 @@ import {
   turnRefOf,
   restartReason,
   createSessionSendQueue,
+  isTurnRunning,
   routeSendIntoLiveLoop,
   routeRestore,
   routeClose,
@@ -35,7 +36,11 @@ import {
 import { buildPermissionResult, routeCallReserveDecision } from "./commands/responses.ts"
 import { dropDuplicateCommand } from "./commands/ledger.ts"
 import { blockUnsupportedCommand, routeCommand } from "./router.ts"
-import { createUncaughtErrorGuard, installProcessShutdownGuards } from "./lifecycle.ts"
+import {
+  createRetirement,
+  createUncaughtErrorGuard,
+  installProcessShutdownGuards,
+} from "./lifecycle.ts"
 import {
   SMOKE_DEFAULT_TIMEOUT_MS,
   smokeCredentialGap,
@@ -112,6 +117,9 @@ export {
  * Bounded: a slow exporter load delays a turn, never blocks it.
  */
 export const TELEMETRY_ADMISSION_WAIT_MS = 3_000
+
+/** How long a shutdown after an uncaught exception may take. */
+const SHUTDOWN_LIMIT_MS = 10_000
 
 /** Paired turns whose device ids are kept; far more than run at one time. */
 const MAX_CLIENT_TURN_IDS = 512
@@ -272,6 +280,9 @@ export function createAgentHost({
   // A stop applies to sends already received, including those queued behind
   // another send or awaiting telemetry. A later send gets its own admission.
   const preparing = new Set<HostMessage>()
+  // Conversations with a turn that has not settled. The settling comes after
+  // the turn's end, once the runtime has put away what the turn had started.
+  const unsettled = new Set<string>()
   function cancelPreparing(sessionId: string | undefined) {
     let cancelled = false
     for (const send of preparing) {
@@ -313,6 +324,7 @@ export function createAgentHost({
         ) {
           checkpoints.set(sessionId, checkpointLocation(frame.sdkSessionId, sendOptions))
         }
+        if (frame.type === "turn_settled") unsettled.delete(sessionId)
         baseEmit(frame)
       },
       sessions,
@@ -338,6 +350,7 @@ export function createAgentHost({
     session.turnRef = turnRef
     session.runtimeAdapterId = emitterParams?.runtime
     sessions.set(sessionId, session)
+    unsettled.add(sessionId)
     return session
   }
 
@@ -491,7 +504,7 @@ export function createAgentHost({
             ? { transcriptInvalidationId: options.transcriptInvalidationId }
             : {}),
         })
-      }
+      } else unsettled.add(sessionId)
     } else {
       startSession(sessionId, prompt, options, eventStream)
     }
@@ -827,16 +840,34 @@ export function createAgentHost({
 
   function installUncaughtErrorGuards() {
     const guard = createUncaughtErrorGuard({ log, exit: (code) => process.exit(code) })
-    process.on("uncaughtException", (err) => guard("uncaughtException", err))
+    const retire = createRetirement({
+      tellHost: () => emit({ type: "host_retiring" }),
+      hasRunningTurns: () =>
+        preparing.size > 0 ||
+        unsettled.size > 0 ||
+        [...sessions.values()].some(isTurnRunning) ||
+        featureCalls.isBusy(),
+      end: () => {
+        // What threw may also keep the shutdown from finishing.
+        setTimeout(() => process.exit(1), SHUTDOWN_LIMIT_MS)
+        return shutdownHost("the agent process had an uncaught exception", 1)
+      },
+    })
+    process.on("uncaughtException", (err) => {
+      guard("uncaughtException", err)
+      retire()
+    })
     process.on("unhandledRejection", (err) => guard("unhandledRejection", err))
   }
 
   let activeReadline: readline.Interface | null = null
   let shutdownPromise: Promise<never> | null = null
 
-  function shutdownHost(reason: string): Promise<never> {
+  /** Background jobs of the conversations go on: they run in the Host, which is not asked any more. */
+  function shutdownHost(reason: string, exitCode = 0): Promise<never> {
     if (shutdownPromise) return shutdownPromise
-    shutdownPromise = (async () => {
+    // Assigned before anything runs: closing the reader asks for a shutdown too.
+    shutdownPromise = Promise.resolve().then(async () => {
       activeReadline?.close()
       preparing.clear()
       for (const controller of recovery.values()) controller.abort()
@@ -849,8 +880,8 @@ export function createAgentHost({
       resetWarmPool()
       await finishTelemetry()
       await draining
-      process.exit(sessionCleanupFailed ? 1 : 0)
-    })()
+      process.exit(sessionCleanupFailed ? 1 : exitCode)
+    })
     return shutdownPromise
   }
 

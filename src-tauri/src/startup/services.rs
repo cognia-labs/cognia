@@ -220,6 +220,16 @@ pub(crate) fn jobs_supervisor(app: &App) {
     }
 }
 
+/// Child processes that the last run could not stop. The process registry lists
+/// them, so that the user can.
+pub(crate) fn left_processes(app: &App) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        app.manage(crate::process_registry::load_left_processes(
+            &cognia_data_dir(&dir),
+        ));
+    }
+}
+
 /// Where the Claude Agent SDK session mirror lives (ADR-0090 Stage 4). Only
 /// the PATH is set here: the database is opened on the first
 /// `sessionStore.*` host_rpc, so a user who never runs an agent session never

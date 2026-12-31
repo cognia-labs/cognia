@@ -629,6 +629,7 @@ export function createFeatureCallHandler({
     abort,
     handleProtocolAdapterMessage,
     activeCount: () => active.size,
+    isBusy: () => active.size > 0 || toolHosts.isServing(),
     close: () => toolHosts.close(),
   }
 }

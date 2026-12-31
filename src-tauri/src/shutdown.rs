@@ -38,6 +38,9 @@ use tauri::Manager;
 const QUESTION_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long an end of the event loop waits for a cleanup that already runs.
 const RUNNING_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a quit waits for connections and listeners. Less than the child
+/// processes get, so that these never make it longer.
+const OTHER_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A signal asked for the exit, so nobody may be there to answer.
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
@@ -174,25 +177,6 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
     log::info!("starting graceful app cleanup");
     let state = app_handle.state::<crate::cli_bridge::CliBridgeServerState>();
     crate::cli_bridge::shutdown(state.inner());
-    // ADR-0201 — release the loopback file server's listeners. It
-    // is an in-process axum server, not a child, so it is not in
-    // `process_registry` (the local Chromium runtime is).
-    if let Some(local_content) =
-        app_handle.try_state::<crate::browser::local_content::LocalContentState>()
-    {
-        local_content.inner().shutdown().await;
-    }
-    // ADR-0020 remote-target. Drop the cached driver connections
-    // and leave the containers running. A sandbox the user started
-    // is a machine they expect to still be there next launch, and
-    // `start` adopts it by its deterministic name rather than
-    // creating a second one. Stopping here would silently discard
-    // whatever the machine was in the middle of.
-    let cua = app_handle
-        .state::<crate::cua_sandbox::CuaSandboxRegistry>()
-        .inner()
-        .clone();
-    cua.disconnect_all().await;
     // ADR-0233 — stop the managed desktop worker between journal
     // transactions. Provider TTLs and the next start's reconcile own any
     // desktop still alive; nothing is destroyed or extended here.
@@ -205,12 +189,39 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
         .state::<crate::automation::commands::AutomationState>()
         .recorder
         .interrupt_blocking(crate::automation::record::journal::InterruptReason::AppShutdown);
-    // Stop every cognia-spawned child process — external agents,
-    // ACP terminals, chat sidecar, integrated terminal PTYs, the
-    // MCP server, code-server instances, and the cloudflared
-    // tunnel. `process_registry::teardown` is the single
-    // exhaustive list; do NOT add subsystems here instead.
-    crate::process_registry::teardown(app_handle).await;
+    // Together with everything else that takes time, so that the user waits
+    // for the slowest and not for the sum, 15 seconds at the most.
+    let (accounted_for, _, _) = tokio::join!(
+        // Stop every cognia-spawned child process — external agents,
+        // ACP terminals, chat sidecar, integrated terminal PTYs, the
+        // MCP server, code-server instances, and the cloudflared
+        // tunnel. `process_registry::teardown` is the single
+        // exhaustive list; do NOT add subsystems here instead.
+        crate::process_registry::teardown(app_handle),
+        // ADR-0201 — release the loopback file server's listeners. It
+        // is an in-process axum server, not a child, so it is not in
+        // `process_registry` (the local Chromium runtime is).
+        tokio::time::timeout(OTHER_CLEANUP_TIMEOUT, async {
+            if let Some(local_content) =
+                app_handle.try_state::<crate::browser::local_content::LocalContentState>()
+            {
+                local_content.inner().shutdown().await;
+            }
+        }),
+        // ADR-0020 remote-target. Drop the cached driver connections
+        // and leave the containers running. A sandbox the user started
+        // is a machine they expect to still be there next launch, and
+        // `start` adopts it by its deterministic name rather than
+        // creating a second one. Stopping here would silently discard
+        // whatever the machine was in the middle of.
+        tokio::time::timeout(OTHER_CLEANUP_TIMEOUT, async {
+            let cua = app_handle
+                .state::<crate::cua_sandbox::CuaSandboxRegistry>()
+                .inner()
+                .clone();
+            cua.disconnect_all().await;
+        }),
+    );
     // Flush the recovery audit spool before the sentinel clears —
     // a shutdown that loses the audit trail loses the only record
     // of why this session entered recovery.
@@ -221,9 +232,12 @@ async fn cleanup(app_handle: &tauri::AppHandle) {
     }
 
     // Graceful shutdown — clear the crash sentinel so the next
-    // launch doesn't mistake this clean exit for a crash.
-    crate::crash::sentinel::mark_clean_exit();
-    log::info!("graceful app cleanup complete");
+    // launch doesn't mistake this clean exit for a crash. It was none
+    // when a process may still run that the next launch knows nothing of.
+    if accounted_for {
+        crate::crash::sentinel::mark_clean_exit();
+    }
+    log::info!("graceful app cleanup complete, every process accounted for: {accounted_for}");
 }
 
 /// Spawn the shutdown-signal listener. Best-effort — a failure to hook the

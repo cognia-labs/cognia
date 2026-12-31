@@ -5,6 +5,7 @@ import type {
   SDKMessage,
   SDKResultMessage,
   SendOptions,
+  SidecarExitedEvent,
 } from "@cognia/agent-config-types"
 import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 
@@ -21,6 +22,7 @@ import {
 import { turnReplyOf, unansweredTurnUsageId, writesTurnReply } from "@/lib/chat/turn-reply"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
+import { endedWithSidecar } from "@/lib/ai/agent/execution/sidecar-exit"
 import { listMessages, persistMessages } from "@/lib/db/messages"
 import { resultUsageRow, type recordResultUsage } from "@/lib/db/session-usage"
 import { getSession } from "@/lib/db/sessions"
@@ -100,6 +102,7 @@ async function lastSendOf(
 }
 
 async function settleSidecarExit(
+  event: SidecarExitedEvent,
   deps: WorkSubmissionTerminalEventDeps,
   mirrors: Map<string, UIMessage[]>,
   load: typeof listMessages,
@@ -110,6 +113,7 @@ async function settleSidecarExit(
   const settle = deps.settleSubmission ?? settleWorkSubmission
   await Promise.all(
     rows.map(async (row) => {
+      if (row.sessionId && !endedWithSidecar(event, row.sessionId)) return
       const messages = row.sessionId
         ? (mirrors.get(row.sessionId) ?? (await load(row.sessionId)))
         : undefined
@@ -438,14 +442,14 @@ export function startWorkSubmissionTerminalEvents(
         .then(() => {
           results.clear()
           repliedTurns.clear()
-          return settleSidecarExit(deps, mirrors, load, persistMirror)
+          return settleSidecarExit(event, deps, mirrors, load, persistMirror)
         })
         .catch((error) => deps.onError?.(error))
         .finally(() => {
           // No turn the runtime held will report its end now.
           if (personChatCapability().chat !== "tool-less") return
           void import("@/lib/ai/agent/execution/person-chat-turn")
-            .then((personChat) => personChat.endAllPersonChatTurns())
+            .then((personChat) => personChat.endAllPersonChatTurns(event.waitingSessionIds))
             .catch((error) => deps.onError?.(error))
         })
     }

@@ -3,6 +3,7 @@
 import { useCallback, useRef } from "react"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { closeSession, onClaudeMessage, sendPrompt } from "@/lib/ai/agent/execution/sidecar-client"
+import { endedWithSidecar } from "@/lib/ai/agent/execution/sidecar-exit"
 import { isTauri } from "@/lib/tauri"
 import { buildAiSystemPrompt, buildAiUserPrompt, type AiIntent } from "@/lib/skills/ai-prompts"
 import { useSettingsStore } from "@/stores/settings"
@@ -95,7 +96,7 @@ export function useSkillAi(): UseSkillAi {
       if (!("sessionId" in evt) || evt.sessionId !== sessionId) {
         // The "ready" / "log" / "sidecar_exited" envelopes don't carry
         // sessionId — ignore them here.
-        if (evt.type === "sidecar_exited") {
+        if (endedWithSidecar(evt, sessionId)) {
           clearTimeout(timeout)
           cleanup()
           reject(new Error("Sidecar exited before responding."))

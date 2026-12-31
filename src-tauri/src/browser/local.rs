@@ -478,6 +478,7 @@ async fn ensure_started(
     app: &AppHandle,
     state: &LocalBrowserState,
 ) -> Result<Arc<LocalCore>, String> {
+    cognia_core::process_starts::check().map_err(|error| error.to_string())?;
     let core = core(app, state)?;
     core.supervisor
         .start()

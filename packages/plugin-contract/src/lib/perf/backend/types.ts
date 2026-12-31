@@ -198,8 +198,13 @@ export type ManagedSubsystem =
    */
   | "fileShare"
 
-/** Normalized lifecycle state of a managed process (matches Rust `ManagedStatus`). */
-export type ManagedStatus = "starting" | "running" | "stopping" | "stopped" | "error"
+/**
+ * Normalized lifecycle state of a managed process (matches Rust
+ * `ManagedStatus`). One that is `unconfirmed` was told to stop, by this run of
+ * the app or an earlier one, and nobody knows whether it has.
+ */
+export type ManagedStatus =
+  "starting" | "running" | "stopping" | "stopped" | "error" | "unconfirmed"
 
 /** A lifecycle action requestable on a managed process (matches Rust `ManagedControlAction`). */
 export type ManagedControlAction = "kill" | "restart"

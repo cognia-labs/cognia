@@ -33,9 +33,14 @@ import type { ManagedControlAction, ManagedProcess } from "./types"
  * the underlying operation fails so callers can surface a toast.
  */
 export async function controlManaged(
-  target: Pick<ManagedProcess, "subsystem" | "id">,
+  target: Pick<ManagedProcess, "subsystem" | "id"> & Partial<Pick<ManagedProcess, "status">>,
   action: ManagedControlAction
 ): Promise<void> {
+  // Its owner has given it up already, so none has a state to keep in step.
+  if (target.status === "unconfirmed") {
+    await controlManagedProcess(target.subsystem, target.id, action)
+    return
+  }
   if (target.subsystem === "externalAgent") {
     const manager = getExternalAgentManager()
     if (action === "restart") {

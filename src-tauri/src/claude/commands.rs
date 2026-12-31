@@ -107,7 +107,9 @@ pub async fn agent_close_session(
     session_id: String,
     command_id: Option<String>,
 ) -> Result<(), String> {
-    claude_close_session_impl_with_id(&state, session_id, command_id).await
+    let closed = claude_close_session_impl_with_id(&state, session_id.clone(), command_id).await;
+    cognia_jobs::host::conversation_closed(&session_id);
+    closed
 }
 
 #[tauri::command]

@@ -767,7 +767,8 @@ impl ExternalAgentProcessManager {
         if registered_processes.contains_key(&id) {
             return Err(format!("Agent {} is already running", id));
         }
-        let mut child = cmd.spawn().map_err(|e| {
+        let started = cognia_core::process_starts::check().and_then(|()| cmd.spawn());
+        let mut child = started.map_err(|e| {
             log::error!("Failed to spawn external agent {}: {}", id, e);
             format!("Failed to spawn process: {}", e)
         })?;

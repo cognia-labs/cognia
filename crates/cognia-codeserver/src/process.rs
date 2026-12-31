@@ -1986,8 +1986,8 @@ fn spawn_child(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-        .spawn()
+    let mut child = cognia_core::process_starts::check()
+        .and_then(|()| cmd.spawn())
         .map_err(|e| coded(CodeServerErrorCode::SpawnFailed, e))?;
 
     // Drain stdout/stderr so a full pipe buffer can't block code-server. These

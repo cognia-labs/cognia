@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { BackgroundTaskJournalRecord } from "@/lib/background-tasks/registry-core"
@@ -73,6 +73,12 @@ jest.mock("@/lib/tauri", () => ({
 const listSshExecJobs = jest.fn()
 const readSshExecJobTail = jest.fn()
 const cancelSshExec = jest.fn()
+const listUnconfirmedProcesses = jest.fn()
+const controlManagedProcess = jest.fn()
+jest.mock("@/lib/perf/backend/commands", () => ({
+  listUnconfirmedProcesses: () => listUnconfirmedProcesses(),
+  controlManagedProcess: (...args: unknown[]) => controlManagedProcess(...args),
+}))
 jest.mock("@/lib/terminal/ssh-exec-jobs", () => ({
   listSshExecJobs: (...args: unknown[]) => listSshExecJobs(...args),
   readSshExecJobTail: (...args: unknown[]) => readSshExecJobTail(...args),
@@ -183,6 +189,8 @@ beforeEach(() => {
   killBackgroundJob.mockResolvedValue({ status: "killed", stopInitiated: true })
   cancelBackgroundMonitor.mockResolvedValue({ status: "cancelled", stopInitiated: true })
   tauriDesktop = false
+  listUnconfirmedProcesses.mockReset().mockResolvedValue([])
+  controlManagedProcess.mockReset().mockResolvedValue(undefined)
   listSshExecJobs.mockReset().mockResolvedValue([])
   readSshExecJobTail.mockReset().mockResolvedValue({ data: "tick-1\n" })
   cancelSshExec.mockReset().mockResolvedValue(true)
@@ -636,6 +644,63 @@ describe("commands on SSH hosts", () => {
 // The Job Center is the only surface that can stop these processes, and its
 // owner label was a bare task id. "scheduledTask xR9k2…" is not something a
 // user can act on, and there was no way back to the schedule that started it.
+describe("processes that did not stop", () => {
+  const left = {
+    subsystem: "codeServer",
+    id: "left:4242",
+    name: "code-server 127.0.0.1:43117",
+    pid: 4242,
+    status: "unconfirmed",
+    canKill: true,
+    canRestart: false,
+    detail: "/work/proj",
+  }
+
+  it("lists one of the last run and stops it", async () => {
+    const user = userEvent.setup()
+    tauriDesktop = true
+    listUnconfirmedProcesses.mockResolvedValue([left])
+    render(<JobCenterPanel />)
+    // Counted with the three runs while the sheet is shut.
+    await waitFor(() => expect(screen.getByTestId("status-job-center")).toHaveTextContent("4"))
+    await user.click(screen.getByTestId("status-job-center"))
+    const section = screen.getByRole("region", { name: "Processes that may still run" })
+    expect(section).toHaveTextContent("code-server 127.0.0.1:43117")
+    expect(section).toHaveTextContent("Pro IDE (code-server)")
+    expect(section).toHaveTextContent("/work/proj")
+    expect(section).toHaveTextContent("Process ID: 4242")
+
+    listUnconfirmedProcesses.mockResolvedValue([])
+    await user.click(within(section).getByRole("button", { name: "Stop" }))
+    expect(controlManagedProcess).toHaveBeenCalledWith("codeServer", "left:4242", "kill")
+    expect(toastSuccess).toHaveBeenCalledWith('"code-server 127.0.0.1:43117" has ended.')
+    await waitFor(() => expect(screen.queryByTestId("left-process-row")).not.toBeInTheDocument())
+  })
+
+  it("keeps one that still runs, and says so", async () => {
+    const user = userEvent.setup()
+    tauriDesktop = true
+    listUnconfirmedProcesses.mockResolvedValue([left])
+    controlManagedProcess.mockRejectedValue(new Error("process 4242 still runs"))
+    render(<JobCenterPanel />)
+    await user.click(screen.getByTestId("status-job-center"))
+    const row = await screen.findByTestId("left-process-row")
+    await user.click(within(row).getByRole("button", { name: "Stop" }))
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining("still runs"))
+    expect(screen.getByTestId("left-process-row")).toBeInTheDocument()
+    expect(within(row).getByRole("button", { name: "Stop" })).toBeEnabled()
+  })
+
+  it("leaves the other rows alone when they cannot be read", async () => {
+    tauriDesktop = true
+    listUnconfirmedProcesses.mockRejectedValue(new Error("no registry"))
+    listSshExecJobs.mockResolvedValue([])
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listUnconfirmedProcesses).toHaveBeenCalled())
+    expect(screen.getByTestId("status-job-center")).toHaveTextContent("3")
+  })
+})
+
 it("names a scheduled task that owns a job, and links back to its schedule", async () => {
   const user = userEvent.setup()
   resolveScheduledTaskNames.mockResolvedValue(

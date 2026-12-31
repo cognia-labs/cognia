@@ -283,6 +283,11 @@ export function restartReason(existing: HostSession, options?: SendOptions) {
   return null
 }
 
+/** Whether a turn of `session` is under way. A single-turn runtime is one. */
+export function isTurnRunning(session: HostSession): boolean {
+  return session.multiTurn !== true || session.turnPending === true || session.q?.active === true
+}
+
 /**
  * Value-free digest of the turn's provider credential tuple. Returns
  * `"none"` when no credentials were supplied so dropping credentials (e.g.

@@ -38,8 +38,9 @@ pub const MAX_POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// Max simultaneously-registered monitors across the host.
 pub const MAX_MONITORS_GLOBAL: usize = 32;
 
-/// How long a `detach`ed (app-owned) job may live before it is stopped. Its
-/// user may let it go on for as long again, any number of times.
+/// How long a job may live that no conversation will stop: a `detach`ed
+/// (app-owned) one, or one whose agent process has ended. Its user may let it
+/// go on for as long again, any number of times.
 pub const DETACHED_JOB_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long before that its user is told.
@@ -55,8 +56,8 @@ pub const HISTORY_ROWS: usize = 2_000;
 /// before that counts as lost and is delivered into the conversation.
 pub const MONITOR_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Grace period between a session closing and its jobs being killed, so a
-/// reload or a brief disconnect does not destroy in-flight work.
+/// How long after a conversation was asked to close the Host stops the jobs
+/// that its agent process has not stopped.
 pub const SESSION_CLOSE_GRACE: Duration = Duration::from_secs(30);
 
 /// Output tail an agent-started job's end carries into its session

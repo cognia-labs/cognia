@@ -303,9 +303,7 @@ impl PythonRuntimeState {
                 })
                 .collect()
         };
-        for host in to_kill {
-            host.kill().await;
-        }
+        futures_util::future::join_all(to_kill.iter().map(|host| host.kill())).await;
     }
 
     /// Clone the renderer event sink (guard dropped before any await).

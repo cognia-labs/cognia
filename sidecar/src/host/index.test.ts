@@ -787,3 +787,111 @@ test("queued write failure releases subsequent frames", async () => {
   assert.equal(writes, 3)
   assert.equal(output.listenerCount("close"), 0)
 })
+
+test(
+  "an uncaught exception ends the process, but only after the turn that runs",
+  { timeout: 45_000 },
+  async () => {
+    const { spawn } = await import("node:child_process")
+    const { createServer } = await import("node:http")
+    const { once } = await import("node:events")
+    let finishReply = () => {}
+    const replyStarted = Promise.withResolvers<void>()
+    const model = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain the request body
+      }
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ id: "slow", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.write(chunk({ content: "half" }, null))
+      finishReply = () => res.end(chunk({ content: " done" }, "stop") + "data: [DONE]\n\n")
+      replyStarted.resolve()
+    })
+    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve))
+    const hook = `process.on("SIGUSR2", () => { throw new Error("escaped") })`
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        `data:text/javascript,${encodeURIComponent(hook)}`,
+        new URL("../../agent-host.mjs", import.meta.url).pathname,
+      ],
+      {
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...process.env, COGNIA_SIDECAR_ENGINES: "ai-sdk" },
+      }
+    )
+    const exited = once(child, "exit")
+    const frames: FixtureFrame[] = []
+    let buffer = ""
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (!line) continue
+        const frame = JSON.parse(line) as FixtureFrame
+        frames.push(frame)
+        if (frame.type === "host_rpc")
+          child.stdin.write(
+            JSON.stringify({
+              type: "host_rpc_result",
+              rpcId: frame.rpcId,
+              ok: true,
+              result: { jobs: [] },
+            }) + "\n"
+          )
+      }
+    })
+    const seen = async (type: string) => {
+      const deadline = Date.now() + 20_000
+      while (!frames.some((frame) => frame.type === type)) {
+        assert.ok(Date.now() < deadline, `no ${type} in ${JSON.stringify(frames)}`)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    try {
+      await seen("ready")
+      child.stdin.write(
+        JSON.stringify({
+          type: "send",
+          sessionId: "slow",
+          prompt: "hello",
+          options: {
+            turnId: "turn-1",
+            provider: "scripted",
+            model: "scripted",
+            toolSurface: "none",
+            execution: { specVersion: 2, runtimeAdapter: "ai-sdk", identity: { runId: "r1" } },
+            providerCredentials: {
+              apiKey: "fixture",
+              protocol: "openai",
+              baseURL: `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`,
+            },
+          },
+        }) + "\n"
+      )
+      await Promise.race([replyStarted.promise, seen("session_ended")])
+      child.kill("SIGUSR2")
+      await seen("host_retiring")
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      assert.equal(child.exitCode, null, "the turn was cut off")
+      finishReply()
+      assert.deepEqual(await exited, [1, null])
+      const ended = frames.filter((frame) => frame.type === "session_ended")
+      assert.equal(ended.length, 1)
+      assert.equal(ended[0]?.error, undefined)
+      assert.ok(frames.some((frame) => frame.type === "turn_settled"))
+      assert.deepEqual(
+        frames.flatMap((frame) => (frame.type === "host_rpc" ? [frame.method] : [])),
+        ["jobs.return"],
+        "the process left the jobs of the conversation alone"
+      )
+    } finally {
+      child.kill("SIGKILL")
+      model.closeAllConnections()
+      model.close()
+    }
+  }
+)

@@ -707,6 +707,15 @@ describe("useRemoteSessionStream", () => {
     expect(result.current.sessionEnded).toBe(true)
   })
 
+  it("goes on when its turn waits for the process after the one that exited", async () => {
+    const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
+    await waitFor(() => expect(streamHandler).toBeTruthy())
+    act(() => {
+      streamHandler?.({ type: "sidecar_exited", waitingSessionIds: ["sess-1"] })
+    })
+    expect(result.current.sessionEnded).toBe(false)
+  })
+
   it("leaves the live turn alone on a resync_required frame", async () => {
     const { result } = renderHook(() => useRemoteSessionStream("sess-1"))
     await waitFor(() => expect(streamHandler).toBeTruthy())

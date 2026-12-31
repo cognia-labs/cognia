@@ -65,7 +65,8 @@ pub(crate) async fn spawn_streaming_node(
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
-    let mut child = cmd.spawn().map_err(|e| {
+    let started = cognia_core::process_starts::check().and_then(|()| cmd.spawn());
+    let mut child = started.map_err(|e| {
         McpServerError::SidecarSpawn(format!("failed to spawn streaming sidecar: {e}"))
     })?;
     let stdin = child

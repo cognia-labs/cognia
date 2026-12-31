@@ -939,6 +939,8 @@ export function createToolHostManager({
     start,
     stop,
     reply,
+    /** Whether an external agent works with its tools now. Between two turns a lease is paused. */
+    isServing: () => [...leases.values()].some((lease) => !lease.paused && !lease.closing),
     close: () => Promise.all([...leases.values()].map((lease) => destroy(lease))),
   }
 }

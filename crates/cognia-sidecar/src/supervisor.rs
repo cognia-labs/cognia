@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex as ParkingMutex;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 use super::host::SidecarHost;
+use cognia_core::bounded_lines::{BoundedLines, MAX_LOG_LINE_BYTES};
 use cognia_core::host_runtime::{RuntimeConfig, RuntimeKind, RuntimeRole};
 use cognia_core::plain_path::plain_path;
 use cognia_core::supervision_backoff::CrashBackoff;
@@ -42,6 +43,19 @@ pub const AGENT_EVENT: &str = "agent://message";
 /// kill a healthy-but-slow cold start (large `node_modules`, cold disk) — the
 /// same false-positive class that ruled out a blanket reader-inactivity timeout.
 const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the agent process may leave a write without progress. It reads
+/// nothing while it starts, so this is longer than [`SIDECAR_READY_TIMEOUT`].
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// How long a process that takes no new turns may live. It gives its running
+/// turns two minutes and then ends by itself (`sidecar/src/host/lifecycle.ts`).
+/// The rest is for the case that it cannot.
+const RETIREMENT_LIMIT: Duration = Duration::from_secs(120 + 15);
+
+/// Why a turn was not written: the process takes no new ones. The next process
+/// does, see [`spawn_for_turn`].
+pub(crate) const PROCESS_RETIRING: &str = "the agent process takes no new turns";
 
 /// Minimum Node.js major version the chat sidecar requires. Matches the repo's
 /// `engines.node` (>= 26): the code index and the brain's storage run on Node's
@@ -226,10 +240,12 @@ fn handle_active_run_event(state: &SidecarState, generation: u64, value: &Value)
         value.get("type").and_then(Value::as_str),
         Some("turn_settled" | "session_ended")
     ) {
-        if let (Some(session), Some(turn)) =
-            (session_id, value.get("turnId").and_then(Value::as_str))
-        {
-            state.finish_automation_turn(generation, session, turn);
+        if let Some(session) = session_id {
+            let turn = value.get("turnId").and_then(Value::as_str);
+            state.note_turn_ended(generation, session, turn);
+            if let Some(turn) = turn {
+                state.finish_automation_turn(generation, session, turn);
+            }
         }
     }
     match value.get("type").and_then(Value::as_str) {
@@ -345,7 +361,14 @@ pub struct SidecarState {
     /// `inner` so a slow control-message write never blocks state reads
     /// (`is_ready`). Mirrors the owned-stdin
     /// shape in `external_agent/process.rs`.
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    stdin: Arc<Mutex<Option<AgentStdin>>>,
+    /// The newest generation whose process is being stopped or has ended. A
+    /// write to it gives up, which frees the `stdin` lock, so that a stop never
+    /// waits for a process that does not read.
+    stopping: Arc<watch::Sender<u64>>,
+    /// The newest generation that takes no new turns. Its process had an
+    /// uncaught exception and ends once its running turns have.
+    retiring_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Held for the entire `spawn` body so concurrent callers serialize: the
     /// second one blocks, then sees the live child and no-ops. Mirrors the
     /// `materialize_lock` idiom in `plugin_api/python/mod.rs`.
@@ -381,6 +404,24 @@ pub struct SidecarState {
     telemetry_lock: Arc<Mutex<()>>,
 }
 
+struct AgentStdin {
+    /// The spawn generation of the process that reads it.
+    generation: u64,
+    pipe: ChildStdin,
+}
+
+/// What a line for the agent process belongs to.
+enum Delivery<'a> {
+    /// A command, for whichever process runs.
+    Command,
+    /// A turn, which starts with it.
+    Turn(&'a ActiveRunToken),
+    /// The answer to a request the process of this generation made. Each
+    /// process numbers its requests from one, so another process could take it
+    /// for the answer to a request of its own.
+    Answer(u64),
+}
+
 #[derive(Debug)]
 struct ActiveRunHold {
     automation_epoch: Option<u64>,
@@ -389,7 +430,10 @@ struct ActiveRunHold {
     generation: Option<u64>,
     command_id: Option<String>,
     turn_id: Option<String>,
+    run_id: Option<String>,
     executor_id: Option<String>,
+    /// The turn has ended. What it left in the background may still run.
+    turn_ended: bool,
     wake_held: bool,
 }
 
@@ -438,6 +482,37 @@ struct Inner {
     /// ready time (ADR-0268 §14: the start-up budget's sidecar leg; the
     /// replay harness reads it from the native log).
     spawn_started: Option<Instant>,
+}
+
+enum WriteFailure {
+    /// The process is being stopped.
+    Stopping,
+    /// It reads nothing.
+    Stalled,
+    Pipe(std::io::Error),
+}
+
+/// Write one line, and fail once no part of it was taken for `stall`.
+async fn write_line(
+    pipe: &mut (impl AsyncWrite + Unpin),
+    line: &[u8],
+    stall: Duration,
+) -> Result<(), WriteFailure> {
+    let mut rest = line;
+    while !rest.is_empty() {
+        let written = tokio::time::timeout(stall, pipe.write(rest))
+            .await
+            .map_err(|_| WriteFailure::Stalled)?
+            .map_err(WriteFailure::Pipe)?;
+        if written == 0 {
+            return Err(WriteFailure::Pipe(std::io::ErrorKind::WriteZero.into()));
+        }
+        rest = &rest[written..];
+    }
+    tokio::time::timeout(stall, pipe.flush())
+        .await
+        .map_err(|_| WriteFailure::Stalled)?
+        .map_err(WriteFailure::Pipe)
 }
 
 impl SidecarState {
@@ -659,6 +734,9 @@ impl SidecarState {
                 .get("options")
                 .and_then(|options| options.get("turnId"))
                 .and_then(Value::as_str);
+            let run = message
+                .pointer("/options/execution/identity/runId")
+                .and_then(Value::as_str);
             let command_id = holds
                 .iter()
                 .find(|hold| hold.token_id == token.token_id)
@@ -694,6 +772,7 @@ impl SidecarState {
             }
             hold.generation = Some(self.current_epoch());
             hold.turn_id = turn.map(str::to_owned);
+            hold.run_id = run.map(str::to_owned);
             (hold.turn_id.clone(), hold.automation_epoch, duplicate)
         };
         if let (Some(turn), Some(epoch), false) = (turn, automation_epoch, duplicate) {
@@ -736,7 +815,9 @@ impl SidecarState {
                 generation,
                 command_id: command_id.map(str::to_string),
                 turn_id: None,
+                run_id: None,
                 executor_id: None,
+                turn_ended: false,
                 wake_held: true,
             });
         ActiveRunToken {
@@ -766,6 +847,64 @@ impl SidecarState {
             .any(|hold| match hold.generation {
                 None => true,
                 Some(bound) => bound == generation && hold.wake_held,
+            })
+    }
+
+    fn note_turn_ended(&self, generation: u64, session: &str, turn: Option<&str>) {
+        for hold in self
+            .active_runs
+            .lock()
+            .by_session
+            .get_mut(session)
+            .into_iter()
+            .flatten()
+        {
+            // Without a turn id the process runs one turn at a time for it.
+            if hold.generation == Some(generation)
+                && (turn.is_none() || hold.turn_id.as_deref() == turn)
+            {
+                hold.turn_ended = true;
+            }
+        }
+    }
+
+    /// Sessions whose turn waits for the next process. The end of `generation`
+    /// does not concern them, unless it also cut a turn of theirs off.
+    fn sessions_waiting_past(&self, generation: u64) -> Vec<String> {
+        let registry = self.active_runs.lock();
+        let mut waiting: Vec<_> = registry
+            .by_session
+            .iter()
+            .filter(|(_, holds)| {
+                holds.iter().any(|hold| hold.generation.is_none())
+                    && !holds
+                        .iter()
+                        .any(|hold| hold.generation == Some(generation) && !hold.turn_ended)
+            })
+            .map(|(session, _)| session.clone())
+            .collect();
+        waiting.sort();
+        waiting
+    }
+
+    /// Whether the turn in `message` was started by one that runs on
+    /// `generation` and waits for it. Holding it back would block both.
+    fn serves_running_turn(&self, generation: u64, message: &Value) -> bool {
+        let Some(parent) = message
+            .pointer("/options/execution/identity/parentRunId")
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        self.active_runs
+            .lock()
+            .by_session
+            .values()
+            .flatten()
+            .any(|hold| {
+                hold.generation == Some(generation)
+                    && !hold.turn_ended
+                    && hold.run_id.as_deref() == Some(parent)
             })
     }
 
@@ -888,7 +1027,7 @@ impl SidecarState {
     /// reads; the `stdin` lock still serializes concurrent writers, preserving
     /// line ordering.
     pub async fn write_command(&self, msg: &Value) -> Result<(), String> {
-        self.write_command_inner(msg, None).await
+        self.write_command_inner(msg, Delivery::Command).await
     }
 
     pub async fn write_pending_run_command(
@@ -896,14 +1035,10 @@ impl SidecarState {
         msg: &Value,
         token: &ActiveRunToken,
     ) -> Result<(), String> {
-        self.write_command_inner(msg, Some(token)).await
+        self.write_command_inner(msg, Delivery::Turn(token)).await
     }
 
-    async fn write_command_inner(
-        &self,
-        msg: &Value,
-        token: Option<&ActiveRunToken>,
-    ) -> Result<(), String> {
+    async fn write_command_inner(&self, msg: &Value, delivery: Delivery<'_>) -> Result<(), String> {
         match msg.get("type").and_then(Value::as_str) {
             Some("interrupt" | "close") => {
                 if let Some(session) = msg.get("sessionId").and_then(Value::as_str) {
@@ -913,23 +1048,86 @@ impl SidecarState {
             Some("close_all") => self.revoke_automation_all(),
             _ => {}
         }
-        let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        let mut line = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        line.push(b'\n');
         let mut guard = self.stdin.lock().await;
-        let stdin = guard
+        let AgentStdin { generation, pipe } = guard
             .as_mut()
             .ok_or_else(|| "sidecar not running".to_string())?;
-        // The exit path also needs stdin's lock before generation cleanup.
-        // Until this lock is held, a pending writer must survive that cleanup.
-        if let Some(token) = token {
-            self.activate_pending_run(token, msg)?;
+        let generation = *generation;
+        match delivery {
+            Delivery::Command => {}
+            Delivery::Turn(token) => {
+                if self.is_retiring(generation) && !self.serves_running_turn(generation, msg) {
+                    return Err(PROCESS_RETIRING.into());
+                }
+                // The exit path also needs stdin's lock before generation cleanup.
+                // Until this lock is held, a pending writer must survive that cleanup.
+                self.activate_pending_run(token, msg)?;
+            }
+            Delivery::Answer(asked) if asked != generation => {
+                return Err("the process that asked has ended".into());
+            }
+            Delivery::Answer(_) => {}
         }
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        stdin.write_all(b"\n").await.map_err(|e| e.to_string())?;
-        stdin.flush().await.map_err(|e| e.to_string())?;
-        Ok(())
+        let mut stopping = self.stopping.subscribe();
+        let failure = tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopped| *stopped >= generation) => WriteFailure::Stopping,
+            written = write_line(pipe, &line, WRITE_STALL_TIMEOUT) => match written {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            },
+        };
+        match failure {
+            WriteFailure::Pipe(error) => return Err(error.to_string()),
+            WriteFailure::Stopping => {
+                // Half a line may have been written. Nothing can follow it.
+                guard.take();
+                return Err("the agent process is being stopped".into());
+            }
+            WriteFailure::Stalled => {}
+        }
+        guard.take();
+        drop(guard);
+        log::error!(
+            "the agent process has read nothing for {}s; stopping it",
+            WRITE_STALL_TIMEOUT.as_secs()
+        );
+        // Not here: the caller may be a spawn, which holds the lock this needs.
+        tokio::spawn(end_generation(self.clone(), generation));
+        Err("the agent process does not read its input and is being stopped".into())
+    }
+
+    /// Let every write to `generation` give up, and so release the `stdin` lock.
+    fn give_up_writes(&self, generation: u64) {
+        self.stopping.send_if_modified(|stopped| {
+            let newer = *stopped < generation;
+            *stopped = generation.max(*stopped);
+            newer
+        });
+    }
+
+    fn is_retiring(&self, generation: u64) -> bool {
+        generation != 0
+            && self
+                .retiring_generation
+                .load(std::sync::atomic::Ordering::SeqCst)
+                >= generation
+    }
+
+    /// Wait while the live process takes no new turns: for its end, or for a stop.
+    async fn wait_until_retired(&self) {
+        loop {
+            {
+                let inner = self.inner.lock().await;
+                match inner.exit_pending {
+                    Some(generation) if inner.child.is_some() && self.is_retiring(generation) => {}
+                    _ => return,
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// Mark the sidecar ready and reset the crash-loop counter. Called when the
@@ -1091,10 +1289,28 @@ pub async fn spawn(host: Arc<dyn SidecarHost>, state: SidecarState) -> Result<()
 /// that still carries the old route: turns already running finish on it, new
 /// ones are refused. A child that is merely `restart-pending` keeps accepting,
 /// since its policy was valid and the user can restart it when it suits them.
+///
+/// A process that takes no new turns is waited for, and the work goes to the one
+/// that replaces it.
 pub async fn spawn_for_new_work(
     host: Arc<dyn SidecarHost>,
     state: SidecarState,
 ) -> Result<(), String> {
+    cognia_net::proxy_config::current().map_err(|error| error.to_string())?;
+    state.wait_until_retired().await;
+    spawn(host, state).await
+}
+
+/// [`spawn_for_new_work`] for the turn that `message` starts. One that a running
+/// turn waits for goes to the process of that turn, whatever its state.
+pub async fn spawn_for_turn(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+    message: &Value,
+) -> Result<(), String> {
+    if !state.serves_running_turn(state.current_epoch(), message) {
+        return spawn_for_new_work(host, state).await;
+    }
     cognia_net::proxy_config::current().map_err(|error| error.to_string())?;
     spawn(host, state).await
 }
@@ -1114,6 +1330,7 @@ async fn spawn_with_runtime(
     if state.inner.lock().await.child.is_some() {
         return Ok(());
     }
+    cognia_core::process_starts::check().map_err(|error| error.to_string())?;
     let spawn_started = Instant::now();
 
     // Recovery is holding the sidecar back — either its restart budget ran out
@@ -1262,12 +1479,7 @@ async fn spawn_with_runtime(
         if bun.is_some() {
             // Nothing is published in state yet: no command can reach a failed Bun.
             // Drain stderr concurrently so a full pipe cannot stall the ready frame.
-            let stderr_task = tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    relay_sidecar_stderr_line(&line);
-                }
-            });
+            let stderr_task = tokio::spawn(relay_sidecar_stderr(stderr));
             let readiness = tokio::time::timeout(ready_timeout, async {
                 let mut bytes = 0;
                 loop {
@@ -1333,7 +1545,10 @@ async fn spawn_with_runtime(
         // leaves the process group owned by the startup guard at this point.
         let mut stdin_slot = state.stdin.lock().await;
         let mut guard = state.inner.lock().await;
-        *stdin_slot = Some(stdin);
+        *stdin_slot = Some(AgentStdin {
+            generation: my_epoch,
+            pipe: stdin,
+        });
         guard.child = Some(child);
         guard.exit_pending = Some(my_epoch);
         guard.proxy_owner = Some(cognia_net::proxy_config::application::register(
@@ -1412,11 +1627,17 @@ async fn spawn_with_runtime(
                                     state.note_telemetry_applied(&value);
                                     continue;
                                 }
+                                if value.get("type").and_then(|t| t.as_str())
+                                    == Some("host_retiring")
+                                {
+                                    retire_generation(&state, my_epoch);
+                                    continue;
+                                }
                                 if value.get("type").and_then(|t| t.as_str()) == Some("host_rpc") {
                                     let host = Arc::clone(&host);
                                     let state = state.clone();
                                     tokio::spawn(async move {
-                                        answer_host_rpc(host, state, value).await;
+                                        answer_host_rpc(host, state, my_epoch, value).await;
                                     });
                                     continue;
                                 }
@@ -1460,12 +1681,7 @@ async fn spawn_with_runtime(
 
     // Forward stderr to the parent log so users can debug install issues.
     if let Some(stderr) = stderr {
-        tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                relay_sidecar_stderr_line(&line);
-            }
-        });
+        tokio::spawn(relay_sidecar_stderr(stderr));
     }
 
     // Ready watchdog: a child that never announces `ready` (e.g. Node hung on a
@@ -1535,6 +1751,8 @@ async fn spawn_with_runtime(
 /// crash loop, and tell the clients. Only the first report of a generation
 /// counts; see [`SidecarState::note_exit`].
 async fn record_exit(host: &dyn SidecarHost, state: &SidecarState, generation: u64) {
+    let waiting = state.sessions_waiting_past(generation);
+    state.give_up_writes(generation);
     state.finish_generation_active_runs(generation);
     let Some(unexpected) = state.note_exit(generation, Instant::now()).await else {
         return;
@@ -1547,10 +1765,52 @@ async fn record_exit(host: &dyn SidecarHost, state: &SidecarState, generation: u
         host.report_failure();
     }
     log::warn!("sidecar process ended");
+    // Its background jobs run in the Host and go on without it.
+    if let Err(error) = host
+        .dispatch_host_rpc("jobs.ownersEnded", &Value::Null)
+        .await
+    {
+        log::warn!("sidecar: its background jobs stay unlimited: {error}");
+    }
     host.emit(
         SIDECAR_EVENT,
-        &serde_json::json!({ "type": "sidecar_exited" }),
+        &serde_json::json!({ "type": "sidecar_exited", "waitingSessionIds": waiting }),
     );
+}
+
+/// The process of `generation` had an uncaught exception. Its running turns may
+/// finish, and new ones wait for the process that replaces it.
+fn retire_generation(state: &SidecarState, generation: u64) {
+    let before = state
+        .retiring_generation
+        .fetch_max(generation, std::sync::atomic::Ordering::SeqCst);
+    if before >= generation {
+        return;
+    }
+    log::warn!("the agent process takes no new turns and ends when its running ones have");
+    let state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(RETIREMENT_LIMIT).await;
+        end_generation(state, generation).await;
+    });
+}
+
+/// Stop the process of `generation` if it still runs. Its exit counts as a
+/// failure, since nobody asked for it.
+async fn end_generation(state: SidecarState, generation: u64) {
+    state.give_up_writes(generation);
+    let _spawn_guard = state.spawn_lock.lock().await;
+    state
+        .stdin
+        .lock()
+        .await
+        .take_if(|stdin| stdin.generation == generation);
+    if state.inner.lock().await.exit_pending != Some(generation) {
+        return;
+    }
+    if let Err(error) = reap_sidecar_child(&state).await {
+        log::warn!("the agent process could not be stopped: {error}");
+    }
 }
 
 /// Answer one `host_rpc` frame and write the result back down the sidecar's
@@ -1564,7 +1824,15 @@ async fn record_exit(host: &dyn SidecarHost, state: &SidecarState, generation: u
 /// A failed dispatch still writes a frame — an unanswered `rpcId` would leave
 /// the sidecar's caller hanging until its own timeout, turning a clean error
 /// into a stall.
-async fn answer_host_rpc(host: Arc<dyn SidecarHost>, state: SidecarState, value: Value) {
+///
+/// `generation` is the process that asked. When it was replaced in the
+/// meantime, the answer is dropped: see [`Delivery::Answer`].
+async fn answer_host_rpc(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+    generation: u64,
+    value: Value,
+) {
     let Some(rpc_id) = value.get("rpcId").and_then(|v| v.as_str()) else {
         log::warn!("host_rpc frame without an rpcId; dropping");
         return;
@@ -1598,7 +1866,10 @@ async fn answer_host_rpc(host: Arc<dyn SidecarHost>, state: SidecarState, value:
             })
         }
     };
-    if let Err(e) = state.write_command(&reply).await {
+    if let Err(e) = state
+        .write_command_inner(&reply, Delivery::Answer(generation))
+        .await
+    {
         // The sidecar is gone; its pending calls are rejected on its own side
         // when stdin closes, so there is nothing further to do here.
         log::warn!("could not deliver host_rpc_result for {method}: {e}");
@@ -1655,6 +1926,8 @@ pub async fn shutdown_sidecar(state: SidecarState) -> Result<(), String> {
     state
         .stop_epoch
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Before the spawn lock: whoever holds it may be writing too.
+    state.give_up_writes(state.current_epoch());
     let _spawn_guard = state.spawn_lock.lock().await;
     shutdown_sidecar_locked(&state).await?;
     state.wait_automation_settled(None).await
@@ -1665,6 +1938,7 @@ async fn shutdown_sidecar_locked(state: &SidecarState) -> Result<(), String> {
     // Closing stdin first lets the sidecar exit cleanly (its stdin EOF handler
     // tears down active sessions). stdin lives behind its own lock; take it
     // before touching `inner` (stdin→inner order, never nested).
+    state.give_up_writes(state.current_epoch());
     state.stdin.lock().await.take();
     reap_sidecar_child(state).await
 }
@@ -3110,8 +3384,11 @@ mod tests {
             .kill_on_drop(true);
         cognia_exec_sandbox::proc_group::apply_process_group(&mut command);
         let mut child = command.spawn().expect("spawn test sidecar");
-        *state.stdin.lock().await = child.stdin.take();
-        start_generation(state).await;
+        let generation = start_generation(state).await;
+        *state.stdin.lock().await = child
+            .stdin
+            .take()
+            .map(|pipe| AgentStdin { generation, pipe });
         let mut inner = state.inner.lock().await;
         inner.child = Some(child);
         inner.proxy_owner = Some(owner);
@@ -3449,11 +3726,16 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        *state.stdin.lock().await = child.stdin.take();
+        let generation = start_generation(&state).await;
+        *state.stdin.lock().await = child
+            .stdin
+            .take()
+            .map(|pipe| AgentStdin { generation, pipe });
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         answer_host_rpc(
             host.clone(),
             state.clone(),
+            generation,
             serde_json::json!({
                 "rpcId": "rpc-1", "method": "sessionStore.append", "params": { "sessionId": "s1" }
             }),
@@ -3472,6 +3754,321 @@ mod tests {
         assert!(host.events.lock().is_empty());
         state.stdin.lock().await.take();
         child.wait().await.unwrap();
+    }
+
+    /// Answers a request only when told to, so that a restart can come first.
+    #[derive(Default)]
+    struct SlowHost {
+        answer: tokio::sync::Notify,
+        script: Option<PathBuf>,
+        events: ParkingMutex<Vec<Value>>,
+        failures: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl SidecarHost for SlowHost {
+        fn resolve_script(&self) -> Result<PathBuf, String> {
+            self.script.clone().ok_or_else(|| "no script".into())
+        }
+        fn emit(&self, _: &str, payload: &Value) {
+            self.events.lock().push(payload.clone());
+        }
+        async fn inject_env(&self, _: &mut Command) {}
+        async fn telemetry_config(&self) -> Result<Value, String> {
+            Ok(serde_json::json!({}))
+        }
+        fn is_disabled(&self) -> bool {
+            false
+        }
+        fn report_failure(&self) {
+            self.failures
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        async fn dispatch_host_rpc(&self, method: &str, _: &Value) -> Result<Value, String> {
+            if method == "slow" {
+                self.answer.notified().await;
+            }
+            Ok(serde_json::json!(method))
+        }
+        fn kind(&self) -> &'static str {
+            "slow-test"
+        }
+    }
+
+    /// Publish `program` as the live process, and return what it prints.
+    #[cfg(unix)]
+    async fn publish_process(
+        state: &SidecarState,
+        program: &str,
+    ) -> (
+        u64,
+        tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    ) {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        cognia_exec_sandbox::proc_group::apply_process_group(&mut command);
+        let mut child = command.spawn().expect("spawn test sidecar");
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let generation = start_generation(state).await;
+        *state.stdin.lock().await = child
+            .stdin
+            .take()
+            .map(|pipe| AgentStdin { generation, pipe });
+        state.inner.lock().await.child = Some(child);
+        (generation, lines)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_answer_to_an_ended_process_never_reaches_its_successor() {
+        let host = Arc::new(SlowHost::default());
+        let state = SidecarState::new();
+        let request = |method: &str| serde_json::json!({ "rpcId": "rpc-1", "method": method });
+        let (old, _) = publish_process(&state, "exec cat").await;
+        let late = tokio::spawn(answer_host_rpc(
+            host.clone(),
+            state.clone(),
+            old,
+            request("slow"),
+        ));
+        shutdown_sidecar(state.clone()).await.expect("shutdown");
+        record_exit(host.as_ref(), &state, old).await;
+        let (new, mut lines) = publish_process(&state, "exec cat").await;
+
+        // The new process numbers its requests from one again.
+        host.answer.notify_one();
+        late.await.unwrap();
+        answer_host_rpc(host, state.clone(), new, request("own")).await;
+
+        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["result"], "own", "the stale answer was written");
+        shutdown_sidecar(state).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_reads_nothing_is_stopped_without_waiting_for_its_writers() {
+        let state = SidecarState::new();
+        let _output = publish_process(&state, "trap '' TERM; while :; do sleep 1; done").await;
+        // More than a pipe holds.
+        let line = serde_json::json!({ "type": "send", "prompt": "x".repeat(1024 * 1024) });
+        let writer = {
+            let state = state.clone();
+            tokio::spawn(async move { state.write_command(&line).await })
+        };
+        while state.stdin.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waiting = {
+            let state = state.clone();
+            tokio::spawn(async move {
+                state
+                    .write_command(&serde_json::json!({ "type": "set_mode" }))
+                    .await
+            })
+        };
+
+        tokio::time::timeout(Duration::from_secs(8), shutdown_sidecar(state.clone()))
+            .await
+            .expect("the stop waited for the writer")
+            .unwrap();
+
+        assert!(writer.await.unwrap().is_err());
+        assert!(waiting.await.unwrap().is_err());
+        assert!(state.inner.lock().await.child.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_write_fails_only_when_nothing_is_taken_for_the_whole_limit() {
+        use tokio::io::AsyncReadExt;
+        let limit = Duration::from_millis(200);
+        let (mut pipe, mut reader) = tokio::io::duplex(4);
+        assert!(matches!(
+            write_line(&mut pipe, b"more than four bytes", limit).await,
+            Err(WriteFailure::Stalled)
+        ));
+
+        // A slow reader takes much longer than the limit, but never stops.
+        let (mut slow, mut slow_reader) = tokio::io::duplex(4);
+        let reading = tokio::spawn(async move {
+            let mut all = Vec::new();
+            let mut part = [0u8; 4];
+            while all.len() < 24 {
+                tokio::time::sleep(limit / 3).await;
+                let read = slow_reader.read(&mut part).await.unwrap();
+                all.extend_from_slice(&part[..read]);
+            }
+            all
+        });
+        assert!(write_line(&mut slow, &[b'x'; 24], limit).await.is_ok());
+        assert_eq!(reading.await.unwrap(), [b'x'; 24]);
+        assert_eq!(reader.read(&mut [0u8; 4]).await.unwrap(), 4);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_had_to_be_ended_counts_as_a_failure() {
+        let state = SidecarState::new();
+        let (generation, _) = publish_process(&state, "exec sleep 30").await;
+        end_generation(state.clone(), generation).await;
+        assert!(state.inner.lock().await.child.is_none());
+        assert_eq!(
+            state.note_exit(generation, Instant::now()).await,
+            Some(true)
+        );
+        // Its successor is not the one that was meant.
+        let (next, _) = publish_process(&state, "exec sleep 30").await;
+        end_generation(state.clone(), generation).await;
+        assert_eq!(state.inner.lock().await.exit_pending, Some(next));
+        assert!(state.inner.lock().await.child.is_some());
+        assert!(state.stdin.lock().await.is_some());
+        shutdown_sidecar(state).await.unwrap();
+    }
+
+    #[test]
+    fn only_turns_that_the_exit_did_not_cut_off_are_reported_as_waiting() {
+        let _guard = cognia_power::ASSERTION_TEST_LOCK.lock();
+        let state = SidecarState::new();
+        let generation = state.next_epoch();
+        let turn = |id: &str| serde_json::json!({ "options": { "turnId": id } });
+        let start = |session: &str, id: &str| {
+            let run = state.begin_pending_run(session, None);
+            state.activate_pending_run(&run, &turn(id)).unwrap();
+            run
+        };
+        let running = start("cut", "t1");
+        let ended = start("ended", "t2");
+        // Its background job keeps the wake hold, but the turn is over.
+        handle_active_run_event(
+            &state,
+            generation,
+            &serde_json::json!({
+                "type": "turn_settled", "sessionId": "ended", "turnId": "t2",
+                "backgroundProcessesRunning": true
+            }),
+        );
+        let waiting: Vec<_> = ["cut", "ended", "new"]
+            .into_iter()
+            .map(|session| state.begin_pending_run(session, None))
+            .collect();
+        assert_eq!(state.sessions_waiting_past(generation), ["ended", "new"]);
+        for run in waiting.into_iter().chain([running, ended]) {
+            state.cancel_active_run(run);
+        }
+    }
+
+    /// The whole way: an uncaught exception, a turn that waits, the restart.
+    #[cfg(unix)]
+    #[tokio::test]
+    // The power test lock must cover the whole test: the run holds it takes
+    // are process-global. Nothing awaited here takes that lock.
+    #[allow(clippy::await_holding_lock)]
+    async fn new_turns_wait_for_the_process_after_one_with_an_uncaught_exception() {
+        let _guard = cognia_power::ASSERTION_TEST_LOCK.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("host.mjs");
+        std::fs::write(
+            &script,
+            r#"
+import { existsSync, writeFileSync } from "node:fs"
+import readline from "node:readline"
+const marker = new URL("./started", import.meta.url)
+const second = existsSync(marker)
+writeFileSync(marker, "")
+const say = (frame) => console.log(JSON.stringify(frame))
+say({ type: "ready" })
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const { type, sessionId, options } = JSON.parse(line)
+  if (type !== "send") return
+  say({ type: "got", process: second ? 2 : 1, sessionId })
+  if (second || sessionId !== "first") return
+  say({ type: "host_retiring" })
+  setTimeout(() => {
+    say({ type: "turn_settled", sessionId, turnId: options.turnId, backgroundProcessesRunning: true })
+    process.exit(1)
+  }, 1500)
+})
+"#,
+        )
+        .unwrap();
+        let host = Arc::new(SlowHost {
+            script: Some(script),
+            ..Default::default()
+        });
+        let state = SidecarState::new();
+        let send = |session: &str, turn: &str, identity: Value| {
+            let options: crate::commands::SendOptions = serde_json::from_value(serde_json::json!({
+                "turnId": turn, "execution": { "specVersion": 2, "identity": identity }
+            }))
+            .unwrap();
+            crate::commands::claude_send_with_host_and_id(
+                host.clone(),
+                state.clone(),
+                session.into(),
+                serde_json::json!("work"),
+                Some(options),
+                None,
+            )
+        };
+        send("first", "t1", serde_json::json!({ "runId": "r1" }))
+            .await
+            .unwrap();
+        while !state.is_retiring(state.current_epoch()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The running turn waits for this one, so it cannot wait for its end.
+        send(
+            "child",
+            "t2",
+            serde_json::json!({ "runId": "r2", "parentRunId": "r1" }),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            send("second", "t3", serde_json::json!({ "runId": "r3" })),
+        )
+        .await
+        .expect("the turn never started")
+        .unwrap();
+        let got = |events: &[Value]| {
+            events
+                .iter()
+                .filter(|event| event["type"] == "got")
+                .map(|event| (event["sessionId"].clone(), event["process"].clone()))
+                .collect::<Vec<_>>()
+        };
+        let started = Instant::now();
+        while got(&host.events.lock()).len() < 3 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let events = host.events.lock().clone();
+        assert_eq!(
+            got(&events),
+            [("first", 1), ("child", 1), ("second", 2)]
+                .map(|(session, process)| (session.into(), process.into()))
+        );
+        let exits: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "sidecar_exited")
+            .collect();
+        assert_eq!(exits.len(), 1);
+        assert_eq!(exits[0]["waitingSessionIds"], serde_json::json!(["second"]));
+        assert!(!events.iter().any(|event| event["type"] == "host_retiring"));
+        assert_eq!(host.failures.load(std::sync::atomic::Ordering::SeqCst), 1);
+        shutdown_sidecar(state).await.unwrap();
     }
 
     #[test]
@@ -3499,6 +4096,13 @@ fn has_negative_error_phrase(lower: &str) -> bool {
 /// severity (verbose/debug chatter stays at `debug`, warnings at `warn`,
 /// errors at `error`, ordinary diagnostics at `info`) and basic credential
 /// scrubbing instead of elevating every line to `log::warn!`.
+async fn relay_sidecar_stderr(stderr: impl tokio::io::AsyncRead + Unpin) {
+    let mut lines = BoundedLines::new(stderr, MAX_LOG_LINE_BYTES);
+    while let Ok(Some(piece)) = lines.next_piece().await {
+        relay_sidecar_stderr_line(&piece.text);
+    }
+}
+
 fn relay_sidecar_stderr_line(line: &str) {
     let trimmed = line.trim();
     if trimmed.is_empty() {

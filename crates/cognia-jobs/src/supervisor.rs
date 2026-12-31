@@ -411,8 +411,14 @@ async fn reap_completed_group(
                         }
                         map.remove(&job_id);
                         if confirmed_empty {
-                            if let Some(owner) = &proof_owner {
-                                reaped.lock().insert(job_id.clone(), owner.clone());
+                            // A returned job has another one than it started with.
+                            let owner = origins
+                                .lock()
+                                .get(&job_id)
+                                .map(|origin| origin.session_id.clone())
+                                .or_else(|| proof_owner.clone());
+                            if let Some(owner) = owner {
+                                reaped.lock().insert(job_id.clone(), owner);
                             }
                         }
                     }
@@ -1782,6 +1788,92 @@ impl JobSupervisor {
         let live = self.live.lock().get(job_id).cloned();
         let _reading = live.as_ref().map(|job| job.output.lock());
         crate::output::cut_direct_log(&self.log_dir, job_id).map_err(JobError::from)
+    }
+
+    /// Session jobs of `conversation` of which anything still runs.
+    fn live_jobs_of(&self, conversation: &str) -> Result<Vec<JobRecord>> {
+        let mut jobs = self.store.session_jobs_of(conversation)?;
+        let live: HashSet<String> = self.list_live()?.into_iter().map(|job| job.id).collect();
+        jobs.retain(|job| live.contains(&job.id));
+        Ok(jobs)
+    }
+
+    /// Give the jobs that `conversation` left running when its agent process
+    /// ended to `session_id`, the executor that goes on with it. The caller
+    /// knows that no other executor of the conversation runs.
+    pub(crate) async fn return_jobs(
+        &self,
+        conversation: &str,
+        session_id: &str,
+    ) -> Result<Vec<JobRecord>> {
+        // Between starts and stops, which go by the owner.
+        let _admission = self.admission.write().await;
+        let mut jobs = self.live_jobs_of(conversation)?;
+        let owner = JobOwner::Session {
+            session_id: session_id.to_string(),
+        };
+        jobs.retain(|job| job.owner != owner);
+        if jobs.is_empty() {
+            return Ok(jobs);
+        }
+        let ids: Vec<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+        self.store.give_to_session(&ids, session_id)?;
+        for job in &mut jobs {
+            job.owner = owner.clone();
+            if let Some(origin) = self.origins.lock().get_mut(&job.id) {
+                origin.session_id = session_id.to_string();
+            }
+            if let Some(pending) = self.pending_records.lock().get_mut(&job.id) {
+                pending.owner = owner.clone();
+            }
+        }
+        log::info!("jobs: {} job(s) returned to their conversation", jobs.len());
+        Ok(jobs)
+    }
+
+    /// The agent process ended, and with it every executor that owns jobs. They
+    /// go on, but no longer without a limit: the conversation may never return.
+    pub(crate) fn limit_session_jobs(&self) {
+        match self.store.limit_session_jobs(now_ms()) {
+            Ok(0) => {}
+            Ok(count) => log::info!("jobs: {count} job(s) go on without their agent process"),
+            Err(error) => log::warn!("jobs: jobs without an agent process stay unlimited: {error}"),
+        }
+    }
+
+    /// Stop what `conversation` runs now and still runs after `grace`. Its agent
+    /// process stops the jobs at once when it is asked to close the conversation,
+    /// but one that restarted in the meantime does not know them.
+    pub(crate) async fn stop_left_running(&self, conversation: &str, grace: Duration) {
+        let left = match self.live_jobs_of(conversation) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                log::warn!("jobs: the jobs of a closed conversation are unknown: {error}");
+                return;
+            }
+        };
+        if left.is_empty() {
+            return;
+        }
+        // An executor never comes back. When the conversation does, its jobs get
+        // another owner and are no longer meant.
+        let owners: HashSet<String> = left
+            .iter()
+            .filter_map(|job| job.owner.owner_id().map(str::to_string))
+            .collect();
+        tokio::time::sleep(grace).await;
+        for session_id in owners {
+            match self.kill_owned_by(&JobOwner::Session { session_id }).await {
+                Ok(stopped) if stopped.is_empty() => {}
+                Ok(stopped) => log::info!(
+                    "jobs: stopped {} job(s) that a closed conversation had left",
+                    stopped.len()
+                ),
+                Err(error) => {
+                    log::warn!("jobs: a job of a closed conversation may still run: {error}")
+                }
+            }
+        }
     }
 
     /// Kill every job belonging to `owner`. Returns the ids killed.

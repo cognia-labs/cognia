@@ -19,8 +19,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum JobOwner {
-    /// Default. Killed after [`crate::limits::SESSION_CLOSE_GRACE`] once the
-    /// chat session closes — the grace period survives a webview reload.
+    /// Default. The id is that of the executor, not of the conversation. The
+    /// agent process stops the job when the conversation closes, or the Host
+    /// after [`crate::limits::SESSION_CLOSE_GRACE`]. When the agent process
+    /// ends first, the job goes on and returns to the conversation, whose next
+    /// executor owns it then.
     #[serde(rename_all = "camelCase")]
     Session { session_id: String },
     /// Lives until the owning scheduled task fires again or is deleted.

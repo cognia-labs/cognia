@@ -29,6 +29,7 @@ import {
   subscribeSessionEvents,
   type ExecutionRoute,
 } from "./execution-route"
+import { endedWithSidecar } from "./sidecar-exit"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import type {
   ApprovalDecision,
@@ -871,8 +872,12 @@ async function reserveTurnBudget(
       turnId?: string
       executorId?: string
       backgroundProcessesRunning?: boolean
+      waitingSessionIds?: string[]
     }
-    if (lifecycle.type === "sidecar_exited") return void settle(usage, false)
+    if (lifecycle.type === "sidecar_exited") {
+      if (endedWithSidecar(lifecycle, sessionId)) void settle(usage, false)
+      return
+    }
     if (lifecycle.sessionId !== sessionId) return
     const ours = !options?.turnId || lifecycle.turnId === options.turnId
     if (lifecycle.type === "executor_started" && ours) executorId = lifecycle.executorId

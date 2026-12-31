@@ -38,6 +38,7 @@ import {
   rememberRemoteApprovalContext,
   sendPrompt,
 } from "@/lib/ai/agent/execution/sidecar-client"
+import { endedWithSidecar } from "@/lib/ai/agent/execution/sidecar-exit"
 import { isRemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import type {
   ApprovalDecision,
@@ -254,10 +255,6 @@ function isTurnResult(event: SDKEventEnvelope["event"]): boolean {
     event?.type === "result" &&
     !(event as { __cogniaIntermediateSteerResult?: boolean }).__cogniaIntermediateSteerResult
   )
-}
-
-function frameType(evt: unknown): string | undefined {
-  return (evt as { type?: string } | null)?.type
 }
 
 function errReason(err: unknown): string {
@@ -552,7 +549,8 @@ export function useRemoteSessionStream(
         if (isResyncNotice(evt)) return
         // `sidecar_exited` is also non-session-scoped but terminal for every
         // host session — treat it as an end for the one we're watching.
-        if (frameType(evt) === "sidecar_exited") {
+        if (evt.type === "sidecar_exited") {
+          if (!endedWithSidecar(evt, sessionId)) return
           setSessionEnded(true)
           setStatusBoth("idle")
           setApprovals(NO_APPROVALS)

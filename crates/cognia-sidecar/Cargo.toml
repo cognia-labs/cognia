@@ -13,7 +13,7 @@ test-support = []
 [dependencies]
 cognia-hooks = { path = "../cognia-hooks" }
 cognia-instrument = { path = "../cognia-instrument" }
-cognia-core = { path = "../cognia-core" }
+cognia-core = { path = "../cognia-core", features = ["bounded-lines"] }
 log.workspace = true
 cognia-secrets = { path = "../cognia-secrets" }
 cognia-companion-security = { path = "../cognia-companion-security" }

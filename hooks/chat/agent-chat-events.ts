@@ -82,6 +82,7 @@ import {
   approveTool as dispatchApproveTool,
   toolResultDecision,
 } from "@/lib/ai/agent/execution/sidecar-client"
+import { endedWithSidecar } from "@/lib/ai/agent/execution/sidecar-exit"
 import { answerPermission } from "./permission-answer-span"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import { releaseSkillLoadContext } from "@/lib/skills/runtime-loader"
@@ -603,6 +604,7 @@ export async function handleEvent(
       const chat = useChatStore.getState()
       for (const [sid, slice] of Object.entries(chat.sessions)) {
         if (slice.status !== "streaming" && slice.status !== "awaiting_approval") continue
+        if (!endedWithSidecar(evt, sid)) continue
         const activeRail = chatTurnPerformance.getRail(sid)
         if (
           sessionExternalLane(sid) !== null ||

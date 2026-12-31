@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::limits::SESSION_CLOSE_GRACE;
 use crate::persistent::{PersistentProcesses, RootHold, StillRunning};
 use crate::{
     JobDelivery, JobOwner, JobStore, JobSupervisor, MonitorCondition, MonitorDelivery,
@@ -50,6 +51,8 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<JobSupervisor>, String> {
         Ok(_) => {}
         Err(e) => log::warn!("jobs: boot reconcile failed: {e}"),
     }
+    // Those that were taken over had their agent process in that run.
+    supervisor.limit_session_jobs();
     // A racing installer wins harmlessly — both built an equivalent supervisor.
     let _ = SUPERVISOR.set(Arc::clone(&supervisor));
     let installed = Arc::clone(SUPERVISOR.get().unwrap_or(&supervisor));
@@ -154,6 +157,20 @@ async fn shutdown_of(
     } else {
         Err(unconfirmed.join("; "))
     }
+}
+
+/// The conversation `session_id` was asked to close. Its jobs are stopped after
+/// [`SESSION_CLOSE_GRACE`] if its agent process has not done that by then.
+pub fn conversation_closed(session_id: &str) {
+    let Some(supervisor) = supervisor() else {
+        return;
+    };
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        supervisor
+            .stop_left_running(&session_id, SESSION_CLOSE_GRACE)
+            .await;
+    });
 }
 
 /// The installed supervisor, or `None` before boot has run.
@@ -396,6 +413,23 @@ async fn dispatch_with_supervisor(
             }
             .map_err(|e| e.to_string())?;
             Ok(json!({ "claimed": claimed }))
+        }
+        // The first executor of a conversation in a new agent process takes
+        // back what the conversation left running when the previous one ended.
+        "jobs.return" => {
+            let JobOwner::Session { session_id } = owner_from(params)? else {
+                return Err("only a session gets jobs back".into());
+            };
+            let jobs = sup
+                .return_jobs(&str_field(params, "conversationId")?, &session_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "jobs": jobs }))
+        }
+        // From the supervisor of the agent process, once that has ended.
+        "jobs.ownersEnded" => {
+            sup.limit_session_jobs();
+            Ok(Value::Null)
         }
         "jobs.killOwnedBy" => {
             let owner = owner_from(params)?;
@@ -846,6 +880,129 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "job never settled");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// A job that `executor` started for conversation `conversation`.
+    async fn spawn_for(sup: &JobSupervisor, dir: &Path, executor: &str, child: bool) -> Value {
+        let mut origin = json!({ "sessionId": executor });
+        if child {
+            origin["childRunId"] = json!("run-1");
+            origin["dispatchEpoch"] = json!(1);
+        }
+        dispatch_with_supervisor(
+            sup,
+            "jobs.spawn",
+            &json!({
+                "command": "sleep 30", "program": "/bin/sh", "args": ["-c", "echo hi; exec sleep 30"],
+                "cwd": dir, "env": { "PATH": "/usr/bin:/bin" },
+                "owner": { "kind": "session", "sessionId": executor },
+                "origin": origin,
+                "delivery": { "sessionId": "chat" }
+            }),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn jobs_go_on_without_their_agent_process_and_return_to_the_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = JobSupervisor::new(
+            Arc::new(JobStore::new_in_memory().unwrap()),
+            dir.path().join("logs"),
+        );
+        let job = spawn_for(&sup, dir.path(), "old", false).await;
+        let of_child = spawn_for(&sup, dir.path(), "child", true).await;
+        let owner = |id: &str| json!({ "owner": { "kind": "session", "sessionId": id } });
+        let listed = |params: Value| {
+            let sup = &sup;
+            async move {
+                let list = dispatch_with_supervisor(sup, "jobs.list", &params)
+                    .await
+                    .unwrap();
+                list["jobs"].as_array().unwrap().clone()
+            }
+        };
+        assert!(listed(owner("old")).await[0].get("expiresAtMs").is_none());
+
+        dispatch_with_supervisor(&sup, "jobs.ownersEnded", &Value::Null)
+            .await
+            .unwrap();
+        let left = listed(owner("old")).await;
+        assert_eq!(left[0]["status"], "running");
+        assert_eq!(
+            left[0]["expiresAtMs"].as_i64().unwrap() - job["startedAtMs"].as_i64().unwrap(),
+            24 * 60 * 60 * 1000
+        );
+
+        let mut request = owner("new");
+        request["conversationId"] = json!("another");
+        let returned = dispatch_with_supervisor(&sup, "jobs.return", &request)
+            .await
+            .unwrap();
+        assert_eq!(returned["jobs"], json!([]), "not its conversation");
+        request["conversationId"] = json!("chat");
+        let returned = dispatch_with_supervisor(&sup, "jobs.return", &request)
+            .await
+            .unwrap();
+        // The child run's job ends with that run (ADR-0244).
+        assert_eq!(returned["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(returned["jobs"][0]["id"], job["id"]);
+
+        assert!(listed(owner("old")).await.is_empty());
+        let mut with_origin = owner("new");
+        with_origin["includeOrigin"] = json!(true);
+        for params in [owner("new"), with_origin] {
+            let own = listed(params).await;
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0]["id"], job["id"]);
+            assert_eq!(own[0]["processGroupRunning"], true);
+            assert!(own[0].get("expiresAtMs").is_none(), "limited no more");
+        }
+        let read = json!({ "jobId": job["id"], "waitMs": 5_000 });
+        let output = dispatch_with_supervisor(&sup, "jobs.wait", &read)
+            .await
+            .unwrap();
+        assert_eq!(output["data"], "hi\n");
+        let kill = |executor: &str| json!({ "jobId": job["id"], "requester": { "kind": "session", "sessionId": executor } });
+        assert!(dispatch_with_supervisor(&sup, "jobs.kill", &kill("old"))
+            .await
+            .is_err());
+        dispatch_with_supervisor(&sup, "jobs.kill", &kill("new"))
+            .await
+            .unwrap();
+        // The stop is proven for the executor that owns the job now.
+        dispatch_with_supervisor(&sup, "jobs.killOwnedBy", &owner("new"))
+            .await
+            .unwrap();
+        assert_eq!(listed(owner("child")).await[0]["id"], of_child["id"]);
+        sup.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_closed_conversation_leaves_no_job_unless_it_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = JobSupervisor::new(
+            Arc::new(JobStore::new_in_memory().unwrap()),
+            dir.path().join("logs"),
+        );
+        let running = || sup.running_count();
+        let grace = Duration::from_millis(300);
+        spawn_for(&sup, dir.path(), "old", false).await;
+        spawn_for(&sup, dir.path(), "child", true).await;
+
+        let (_, ()) = tokio::join!(sup.stop_left_running("chat", grace), async {
+            tokio::time::sleep(grace / 3).await;
+            assert_eq!(running(), 2, "stopped before its time");
+            sup.return_jobs("chat", "new").await.unwrap();
+        });
+        assert_eq!(running(), 2, "the job of a conversation that goes on");
+
+        sup.stop_left_running("another", Duration::ZERO).await;
+        assert_eq!(running(), 2);
+        sup.stop_left_running("chat", Duration::ZERO).await;
+        assert_eq!(running(), 1, "only the job of the child run is left");
+        sup.shutdown().await.unwrap();
     }
 
     #[cfg(unix)]

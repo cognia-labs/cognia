@@ -124,17 +124,70 @@ test("spawnBackground passes the delivery contract into the start itself", async
   }
   await reg.spawnBackground(spawnOptions)
   await reg.spawnBackground({ ...spawnOptions, notify: "none" })
-  assert.deepEqual(nth(calls, 0).params.owner, { kind: "session", sessionId: "executor-1" })
-  assert.deepEqual(nth(calls, 0).params.delivery, {
+  const spawns = calls.filter((call) => call.method === "jobs.spawn")
+  assert.deepEqual(nth(spawns, 0).params.owner, { kind: "session", sessionId: "executor-1" })
+  assert.deepEqual(nth(spawns, 0).params.delivery, {
     sessionId: "chat-1",
     runId: "execution:agent:r1",
     notify: "on_exit",
   })
-  assert.deepEqual(nth(calls, 1).params.delivery, {
+  assert.deepEqual(nth(spawns, 1).params.delivery, {
     sessionId: "chat-1",
     runId: "execution:agent:r1",
     notify: "none",
   })
+})
+
+// The previous agent process ended and left a job running. This one's first
+// executor of the conversation owns it from then on.
+test("a conversation gets back the jobs its previous agent process left running", async () => {
+  const job = { id: "job-1", command: "pnpm dev", status: "running", startedAtMs: 1 }
+  const { hostRpc, calls } = fakeHost({
+    "jobs.return": () => ({ jobs: [job] }),
+    "jobs.list": () => ({ jobs: [job], originSessionId: "executor-2" }),
+    "jobs.killOwnedBy": () => ({ killed: ["job-1"] }),
+  })
+  const delivery = { sessionId: "chat-restarted" }
+  const first = createHostBgShellRegistry({ hostRpc, sessionId: "executor-2", delivery })
+  assert.equal(await first.hasRunningProcesses(), true)
+  assert.equal(nth(calls, 0).method, "jobs.return")
+  assert.deepEqual(nth(calls, 0).params, {
+    owner: { kind: "session", sessionId: "executor-2" },
+    conversationId: "chat-restarted",
+  })
+  assert.deepEqual(
+    (await first.list()).map((row) => row.id),
+    ["job-1"]
+  )
+  await first.killAll()
+  assert.equal(nth(calls, calls.length - 1).method, "jobs.killOwnedBy")
+
+  // Whatever a later executor finds belongs to one of this process.
+  createHostBgShellRegistry({ hostRpc, sessionId: "executor-3", delivery })
+  assert.equal(calls.filter((call) => call.method === "jobs.return").length, 1)
+})
+
+test("a child run gets no jobs back, and a refusal is asked again by the next executor", async () => {
+  let answers = 0
+  const { hostRpc, calls } = fakeHost({
+    "jobs.return": () => {
+      if (answers++ === 0) throw new Error("the host is busy")
+      return { jobs: [] }
+    },
+  })
+  const delivery = { sessionId: "chat-refused" }
+  const processOrigin = { childRunId: "child", dispatchEpoch: 1 }
+  createHostBgShellRegistry({ hostRpc, sessionId: "e1", delivery, processOrigin })
+  assert.equal(calls.length, 0)
+  for (const sessionId of ["e2", "e3", "e4"])
+    assert.equal(
+      await createHostBgShellRegistry({ hostRpc, sessionId, delivery }).hasRunningProcesses(),
+      false
+    )
+  assert.deepEqual(
+    calls.map((call) => (call.params.owner as { sessionId: string }).sessionId),
+    ["e2", "e3"]
+  )
 })
 
 test("a registry with no conversation starts jobs without a delivery contract", async () => {

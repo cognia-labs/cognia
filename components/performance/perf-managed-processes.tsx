@@ -83,6 +83,7 @@ const STATUS_BADGE: Record<ManagedStatus, string> = {
   stopping: "bg-warning/15 text-warning",
   stopped: "bg-muted text-muted-foreground",
   error: "bg-destructive/15 text-destructive",
+  unconfirmed: "bg-warning/15 text-warning",
 }
 
 /** Restart is not offered for this process (unsupported, or it has exited). */

@@ -14,6 +14,7 @@ import {
   PERF_FRAME_EVENT,
   controlManagedProcess,
   listManagedProcesses,
+  listUnconfirmedProcesses,
   perfHotspots,
   perfListTraces,
   perfOpenTraceDir,
@@ -110,6 +111,14 @@ describe("when in Tauri", () => {
     const result = subscribePerfFrame(handler)
     expect(subscribeMock).toHaveBeenCalledWith(PERF_FRAME_EVENT, handler)
     expect(result).toBe(unsub)
+  })
+
+  it("lists only the processes that did not confirm their stop", async () => {
+    callMock.mockResolvedValueOnce([
+      { subsystem: "chatSidecar", id: "chat-sidecar", status: "running" },
+      { subsystem: "tunnel", id: "left:7", status: "unconfirmed" },
+    ])
+    expect((await listUnconfirmedProcesses()).map(({ id }) => id)).toEqual(["left:7"])
   })
 
   it("listManagedProcesses calls the command", async () => {

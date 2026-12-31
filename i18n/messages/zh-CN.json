@@ -18147,6 +18147,7 @@
       "fields": {
         "elapsed": "耗时：{value}",
         "expiresAt": "停止时间：{value}",
+        "pid": "进程 ID：{value}",
         "startedAt": "开始：{value}",
         "tokens": "Tokens：{value}",
         "toolCalls": "工具：{value}"
@@ -18170,6 +18171,8 @@
         "handoffLostTitle": "小队“{squadName}”已完成，但交给它任务的对话已被删除",
         "jobExpiringBody": "后台命令最多运行 24 小时。如需继续运行，请在任务中心延长。",
         "jobExpiringTitle": "“{name}”将在 {time} 停止",
+        "leftProcessesBody": "Cognia 无法确认它启动的进程都已停止。请在任务中心停止剩下的进程。",
+        "leftProcessesTitle": "{count, plural, other {# 个进程可能仍在运行}}",
         "wakeDeferredBodyAge": "它们在 6 小时前就已结束，因此没有为它们启动对话，结果会在对话的下一轮送达。",
         "wakeDeferredBodyBudget": "已达到花费上限，因此没有为它们启动对话。",
         "wakeDeferredBodyCap": "这个对话在一小时内已被唤醒多次，结果会在它的下一轮送达。",
@@ -18191,6 +18194,8 @@
           "running": "运行中"
         },
         "jobs": "后台任务",
+        "leftProcesses": "可能仍在运行的进程",
+        "leftProcessesHint": "Cognia 已要求这些进程停止，但无法确认它们已经结束。",
         "leftoverProcesses": "子进程仍在运行",
         "monitorStatus": {
           "cancelled": "已取消",
@@ -18230,6 +18235,8 @@
         "jobExtended": "这个任务可以运行到 {time}。",
         "jobStopFailed": "无法停止后台任务：{error}",
         "jobStopped": "后台任务已停止。",
+        "leftProcessEnded": "“{name}”已结束。",
+        "leftProcessStillRuns": "“{name}”仍在运行。请重试，或使用系统自带的工具结束它。",
         "logFailed": "无法读取任务输出：{error}",
         "monitorCancelFailed": "无法取消 Monitor：{error}",
         "monitorCancelled": "Monitor 已取消。",
@@ -39928,7 +39935,8 @@
         "running": "运行中",
         "starting": "启动中",
         "stopped": "已停止",
-        "stopping": "停止中"
+        "stopping": "停止中",
+        "unconfirmed": "未确认停止"
       },
       "subsystems": {
         "acpTerminal": "Agent 终端",

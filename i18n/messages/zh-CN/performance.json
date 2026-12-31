@@ -264,7 +264,8 @@
       "running": "运行中",
       "starting": "启动中",
       "stopped": "已停止",
-      "stopping": "停止中"
+      "stopping": "停止中",
+      "unconfirmed": "未确认停止"
     },
     "subsystems": {
       "acpTerminal": "Agent 终端",

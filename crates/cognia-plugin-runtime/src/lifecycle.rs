@@ -1018,8 +1018,13 @@ pub async fn stop_node_plugin(state: &PluginRuntimeState, plugin_id: &str) -> Re
 /// long-lived children with no other shutdown path.
 pub async fn stop_all_node_plugins(state: &PluginRuntimeState) {
     let ids: Vec<String> = state.node_plugin_processes.lock().keys().cloned().collect();
-    for id in ids {
-        let _ = stop_node_plugin_process(state, &id, None).await;
+    let stops = ids
+        .iter()
+        .map(|id| stop_node_plugin_process(state, id, None));
+    for (id, stopped) in ids.iter().zip(futures_util::future::join_all(stops).await) {
+        if let Err(error) = stopped {
+            log::warn!("Node plugin {id} may still run: {error}");
+        }
     }
 }
 
@@ -1190,7 +1195,7 @@ fn spawn_reserved_node_process(
             ));
         }
     };
-    let spawned =
+    let spawned = cognia_core::process_starts::check().and_then(|()| {
         tokio::process::Command::from(cognia_core::process_probe::background_command(command))
             .args(argv)
             .current_dir(root)
@@ -1202,7 +1207,8 @@ fn spawn_reserved_node_process(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn();
+            .spawn()
+    });
     let child = match spawned {
         Ok(child) => child,
         Err(error) => {

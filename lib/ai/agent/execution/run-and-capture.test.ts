@@ -954,6 +954,14 @@ describe("runAndCaptureAssistantReply", () => {
     })
   })
 
+  it("goes on when the sidecar that exits is not the one that will run it", async () => {
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 1_000 })
+    await Promise.resolve()
+    fire({ type: "sidecar_exited", waitingSessionIds: [SESSION] })
+    fire({ type: "sidecar_exited", waitingSessionIds: ["another"] })
+    await expect(promise).rejects.toMatchObject({ code: "sidecar_exited" })
+  })
+
   it("withdraws a prompt that never left on abort, without touching the session", async () => {
     const ac = new AbortController()
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {

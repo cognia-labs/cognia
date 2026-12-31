@@ -775,7 +775,8 @@ impl PluginHost {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let started = cognia_core::process_starts::check().and_then(|()| cmd.spawn());
+        let mut child = started.map_err(|e| {
             PluginError::PythonHost(format!(
                 "failed to spawn python host ({}): {e}",
                 interpreter.argv_prefix.join(" ")

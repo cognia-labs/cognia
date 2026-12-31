@@ -49,6 +49,8 @@ import {
   type PersistentProcessRecord,
 } from "@/lib/plugin/persistent-processes/client"
 import { refreshPersistentProcesses } from "@/lib/plugin/persistent-processes/store"
+import { controlManagedProcess, listUnconfirmedProcesses } from "@/lib/perf/backend/commands"
+import type { ManagedProcess } from "@/lib/perf/backend/types"
 import { isTauri } from "@/lib/tauri"
 import {
   cancelSshExec,
@@ -144,6 +146,8 @@ export function JobCenterPanel({
   // `!` lines run on lightweight SSH workspace hosts: this desktop's own
   // registry (`lib/terminal/ssh-exec-jobs.ts`), not the Host's supervisor.
   const [sshJobs, setSshJobs] = useState<SshExecJobRecord[]>([])
+  // What the app told to stop, in this run or the last one, and may still run.
+  const [leftProcesses, setLeftProcesses] = useState<ManagedProcess[]>([])
   const persistentProcesses = usePersistentProcesses()
   const processes = useMemo(
     () =>
@@ -199,17 +203,18 @@ export function JobCenterPanel({
       setJobs([])
       setMonitors([])
     }
-    // Only a desktop has an SSH job registry and persistent processes; their
-    // failure leaves the Host's rows alone.
+    // Only a desktop has an SSH job registry, persistent processes and child
+    // processes of its own; their failure leaves the Host's rows alone.
     if (!isTauri()) return
     // Changes arrive as events. A row that is gone does not.
     void refreshPersistentProcesses().catch(() => undefined)
-    try {
-      const nextSshJobs = await listSshExecJobs()
-      if (current()) setSshJobs(nextSshJobs)
-    } catch {
-      if (current()) setSshJobs([])
-    }
+    const [nextSshJobs, nextLeft] = await Promise.all([
+      listSshExecJobs().catch(() => []),
+      listUnconfirmedProcesses().catch(() => []),
+    ])
+    if (!current()) return
+    setSshJobs(nextSshJobs)
+    setLeftProcesses(nextLeft)
   }, [])
 
   // The closed sheet still needs a badge while visible. Refresh it immediately
@@ -246,8 +251,10 @@ export function JobCenterPanel({
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
     liveProcesses > 0 ||
+    leftProcesses.length > 0 ||
     history.some((record) => record.status === "interrupted")
-  const supervisorCount = jobs.length + sshJobs.length + monitors.length + liveProcesses
+  const supervisorCount =
+    jobs.length + sshJobs.length + monitors.length + liveProcesses + leftProcesses.length
   const badgeCount = records.length + runningCount + supervisorCount
   const idle = badgeCount === 0
   useEffect(() => {
@@ -257,7 +264,8 @@ export function JobCenterPanel({
     jobs.some(mayStopBackgroundJob) ||
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
-    liveProcesses > 0
+    liveProcesses > 0 ||
+    leftProcesses.length > 0
       ? "supervisor"
       : runningCount > 0
         ? "running"
@@ -390,6 +398,7 @@ export function JobCenterPanel({
             <SupervisorList
               jobs={jobs}
               sshJobs={sshJobs}
+              leftProcesses={leftProcesses}
               monitors={monitors}
               processes={processes}
               now={now}
@@ -405,6 +414,7 @@ export function JobCenterPanel({
 function SupervisorList({
   jobs,
   sshJobs,
+  leftProcesses,
   monitors,
   processes,
   now,
@@ -414,6 +424,8 @@ function SupervisorList({
   jobs: BackgroundJobRecord[]
   /** `!` lines on lightweight SSH workspace hosts, from this desktop's registry. */
   sshJobs: SshExecJobRecord[]
+  /** Child processes of the app that were told to stop and may still run. */
+  leftProcesses: ManagedProcess[]
   monitors: BackgroundMonitorRecord[]
   /** Long-lived processes that plugins run on this computer (ADR-0277). */
   processes: readonly PersistentProcessRecord[]
@@ -425,8 +437,10 @@ function SupervisorList({
   const t = useTranslations("desktop.jobCenter")
   const router = useRouter()
   const format = useFormatter()
+  const tKind = useTranslations("performance.managed.subsystems")
   const [tails, setTails] = useState<Record<string, string>>({})
   const [extending, setExtending] = useState<string>()
+  const [ending, setEnding] = useState<string>()
 
   const epoch = useActiveDatabaseEpoch()
   const requestStop = useProcessStop(epoch)
@@ -506,7 +520,8 @@ function SupervisorList({
       : t("duration.seconds", { seconds: elapsed.seconds })
   }
 
-  if (jobs.length + sshJobs.length + monitors.length + processes.length === 0) {
+  const rows = [jobs, sshJobs, leftProcesses, monitors, processes]
+  if (rows.every(({ length }) => length === 0)) {
     return (
       <div className="flex min-h-[22rem] p-4">
         <Empty className="min-h-0 border">
@@ -585,6 +600,19 @@ function SupervisorList({
     } catch (error) {
       toast.error(t("toast.jobStopFailed", { error: errorMessage(error) }))
     }
+  }
+
+  const endLeftProcess = async (process: ManagedProcess) => {
+    setEnding(process.id)
+    try {
+      await controlManagedProcess(process.subsystem, process.id, "kill")
+      toast.success(t("toast.leftProcessEnded", { name: process.name }))
+    } catch {
+      toast.error(t("toast.leftProcessStillRuns", { name: process.name }))
+    } finally {
+      setEnding(undefined)
+    }
+    await onChanged()
   }
 
   const stopMonitor = async (monitorId: string) => {
@@ -671,6 +699,49 @@ function SupervisorList({
                     {tails[job.id]}
                   </pre>
                 ) : null}
+              </article>
+            ))}
+          </section>
+        ) : null}
+
+        {leftProcesses.length > 0 ? (
+          <section className="space-y-2" aria-label={t("supervisor.leftProcesses")}>
+            <h3 className="text-sm font-semibold">{t("supervisor.leftProcesses")}</h3>
+            <p className="text-xs text-muted-foreground">{t("supervisor.leftProcessesHint")}</p>
+            {leftProcesses.map((process) => (
+              <article
+                key={process.id}
+                data-testid="left-process-row"
+                className="flex items-start justify-between gap-3 rounded-md border bg-background p-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-sm font-medium" title={process.name}>
+                      {process.name}
+                    </span>
+                    <Badge variant="outline">{tKind(process.subsystem)}</Badge>
+                  </div>
+                  {process.detail ? (
+                    <p className="truncate text-xs text-muted-foreground" title={process.detail}>
+                      {process.detail}
+                    </p>
+                  ) : null}
+                  {process.pid != null ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t("fields.pid", { value: String(process.pid) })}
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  disabled={ending === process.id}
+                  onClick={() => void endLeftProcess(process)}
+                >
+                  <SquareIcon data-icon="inline-start" />
+                  {t("actions.stop")}
+                </Button>
               </article>
             ))}
           </section>

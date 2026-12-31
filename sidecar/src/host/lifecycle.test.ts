@@ -2,7 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import {
+  RETIREMENT_LIMIT_MS,
   UNCAUGHT_ERROR_BUDGET,
+  createRetirement,
   createUncaughtErrorGuard,
   installProcessShutdownGuards,
   isBrokenPipeError,
@@ -76,4 +78,34 @@ test("installProcessShutdownGuards routes broken stdout pipe and SIGTERM/SIGINT 
   assert.equal(proc.listenerCount("SIGINT"), 0)
   proc.emit("SIGTERM")
   assert.equal(signals.length, 2)
+})
+
+test("after an uncaught exception the process ends once its running turns have", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] })
+  const done: string[] = []
+  let running = true
+  const retire = createRetirement({
+    tellHost: () => done.push("told"),
+    hasRunningTurns: () => running,
+    end: () => done.push("ended"),
+  })
+  retire()
+  retire()
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(done, ["told"], "the running turn goes on, and the Host is told once")
+  running = false
+  t.mock.timers.tick(1_000)
+  assert.deepEqual(done, ["told", "ended"])
+  t.mock.timers.tick(RETIREMENT_LIMIT_MS)
+  assert.deepEqual(done, ["told", "ended"])
+})
+
+test("a turn that never ends holds the process no longer than the limit", (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"] })
+  let ended = 0
+  createRetirement({ tellHost: () => {}, hasRunningTurns: () => true, end: () => ended++ })()
+  t.mock.timers.tick(RETIREMENT_LIMIT_MS - 1_000)
+  assert.equal(ended, 0)
+  t.mock.timers.tick(2_000)
+  assert.equal(ended, 1)
 })

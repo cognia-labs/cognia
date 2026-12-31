@@ -648,6 +648,8 @@ describe("connector approval review settlement", () => {
         turnId: "budget-lost",
         result: { usage: { input_tokens: 10, output_tokens: 5 } },
       })
+      host.emit({ type: "sidecar_exited", waitingSessionIds: ["budget-session"] })
+      expect((await spent())?.tokens ?? 0).toBe(0)
       host.emit({ type: "sidecar_exited" })
       await waitFor(async () => expect((await spent())?.tokens).toBe(1000))
     })

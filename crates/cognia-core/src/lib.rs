@@ -23,6 +23,7 @@ pub mod plain_path;
 #[cfg(feature = "process-group")]
 pub mod process_group;
 pub mod process_probe;
+pub mod process_starts;
 #[cfg(feature = "rt")]
 pub mod rt;
 pub mod sandbox_home;

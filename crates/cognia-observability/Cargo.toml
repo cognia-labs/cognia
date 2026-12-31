@@ -58,6 +58,7 @@ perf-host = [
   "dep:parking_lot",
   "dep:tokio",
   "cognia-core/rt",
+  "cognia-core/process-group",
   "dep:cognia-instrument",
 ]
 # ADR-0196 E3b — the tauri-free slice of the host the companion core and the

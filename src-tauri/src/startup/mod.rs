@@ -129,6 +129,10 @@ pub(crate) const STEPS: &[Step] = &[
         run: services::jobs_supervisor,
     },
     Step {
+        name: "left_processes",
+        run: services::left_processes,
+    },
+    Step {
         name: "agent_session_store",
         run: services::agent_session_store,
     },
@@ -270,6 +274,7 @@ mod tests {
                 "main_window",
                 "a2ui_bridge",
                 "jobs_supervisor",
+                "left_processes",
                 "agent_session_store",
                 "managed_desktops",
                 "remote_sandboxes",

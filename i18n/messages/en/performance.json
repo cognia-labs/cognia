@@ -264,7 +264,8 @@
       "running": "Running",
       "starting": "Starting",
       "stopped": "Stopped",
-      "stopping": "Stopping"
+      "stopping": "Stopping",
+      "unconfirmed": "Stop unconfirmed"
     },
     "subsystems": {
       "acpTerminal": "Agent terminals",

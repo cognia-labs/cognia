@@ -593,13 +593,15 @@ describe("work submission terminal events", () => {
         [
           { id: "submission-1", sessionId: "session-1" },
           { id: "submission-2", sessionId: "session-2" },
+          { id: "submission-3", sessionId: "session-3" },
         ] as never,
       loadMessages: async () => [],
       settleSubmission,
     })
     await Promise.resolve()
 
-    handler?.({ type: "sidecar_exited" })
+    // The turn of session-3 waits for the next process.
+    handler?.({ type: "sidecar_exited", waitingSessionIds: ["session-3"] })
     for (let attempt = 0; attempt < 20 && settleSubmission.mock.calls.length < 2; attempt += 1) {
       await Promise.resolve()
     }
@@ -876,10 +878,14 @@ it("frees a member's queued tool-less turns when the sidecar exits", async () =>
     personChat.admitPersonChatTurn("exited-session", async () => {})
     const next = jest.fn(async () => {})
     const queued = personChat.admitPersonChatTurn("exited-session", next)
+    personChat.admitPersonChatTurn("waiting-session", async () => {})
+    const later = jest.fn(async () => {})
+    personChat.admitPersonChatTurn("waiting-session", later)
     await Promise.resolve()
-    handler?.({ type: "sidecar_exited" })
+    handler?.({ type: "sidecar_exited", waitingSessionIds: ["waiting-session"] })
     await queued.started
     expect(next).toHaveBeenCalledTimes(1)
+    expect(later).not.toHaveBeenCalled()
   } finally {
     stop()
     initializePersonChat("brain", {})

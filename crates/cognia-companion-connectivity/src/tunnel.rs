@@ -196,7 +196,8 @@ fn spawn_tunnel(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| {
+    let started = cognia_core::process_starts::check().and_then(|()| cmd.spawn());
+    let mut child = started.map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             TunnelError::NotInstalled
         } else {

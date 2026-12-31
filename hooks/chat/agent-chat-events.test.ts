@@ -1673,6 +1673,13 @@ describe("sidecar log frames", () => {
     expect(useChatStore.getState().sessions.s1!.errorDiagnostic?.code).toBe("sidecarExited")
   })
 
+  it("leaves a turn alone that waits for the next process", async () => {
+    await dispatch({ type: "sidecar_exited", waitingSessionIds: ["s1"] })
+    const session = useChatStore.getState().sessions.s1!
+    expect(session.errorDiagnostic).toBeNull()
+    expect(session.status).toBe("streaming")
+  })
+
   it("does not let an info-level line become a crash cause", async () => {
     await dispatch({ type: "log", level: "info", message: "listening on 3000" })
     await dispatch({ type: "sidecar_exited", code: 1 })

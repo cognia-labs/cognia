@@ -131,6 +131,12 @@ export async function listManagedProcesses(): Promise<ManagedProcess[]> {
   return transport.call<ManagedProcess[]>("list_managed_processes")
 }
 
+/** The processes that were told to stop and may still run. */
+export async function listUnconfirmedProcesses(): Promise<ManagedProcess[]> {
+  const managed = await listManagedProcesses()
+  return managed.filter((process) => process.status === "unconfirmed")
+}
+
 /**
  * Control a Rust-supervised managed process (kill / restart). External agents
  * are NOT routed here — the renderer controls them through

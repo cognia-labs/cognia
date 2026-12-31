@@ -119,6 +119,8 @@ pub struct VscodeSidecarManagedInfo {
     pub label: String,
     pub pid: u32,
     pub detail: Option<String>,
+    /// Its host has ended and could not stop it.
+    pub stop_unconfirmed: bool,
 }
 
 pub struct VscodeExtensionState {
@@ -342,6 +344,7 @@ impl VscodeExtensionState {
                 label: extension_id.clone(),
                 pid: sidecar.pid,
                 detail: Some(extension_id.clone()),
+                stop_unconfirmed: false,
             });
         }
         out.extend(self.device_lsp_hosts.managed_snapshot());
@@ -352,7 +355,8 @@ impl VscodeExtensionState {
                 kind: "vscode",
                 label: left.extension_id,
                 pid,
-                detail: Some("stop unconfirmed".to_string()),
+                detail: None,
+                stop_unconfirmed: true,
             });
         }
         out

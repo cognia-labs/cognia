@@ -18147,6 +18147,7 @@
       "fields": {
         "elapsed": "Elapsed: {value}",
         "expiresAt": "Stops: {value}",
+        "pid": "Process ID: {value}",
         "startedAt": "Started: {value}",
         "tokens": "Tokens: {value}",
         "toolCalls": "Tools: {value}"
@@ -18170,6 +18171,8 @@
         "handoffLostTitle": "Squad \"{squadName}\" finished, but the chat it worked for was deleted",
         "jobExpiringBody": "A background command can run for 24 hours. To keep it running, extend it in the Job Center.",
         "jobExpiringTitle": "\"{name}\" will be stopped at {time}",
+        "leftProcessesBody": "Cognia could not confirm that everything it had started was stopped. Open the Job Center to stop the rest.",
+        "leftProcessesTitle": "{count, plural, one {A process may still be running} other {# processes may still be running}}",
         "wakeDeferredBodyAge": "They ended more than 6 hours ago, so the conversation was not started for them. They will reach it with its next turn.",
         "wakeDeferredBodyBudget": "The spending limit is reached, so the conversation was not started for them.",
         "wakeDeferredBodyCap": "The conversation has been woken often this hour. They will reach it with its next turn.",
@@ -18191,6 +18194,8 @@
           "running": "Running"
         },
         "jobs": "Background jobs",
+        "leftProcesses": "Processes that may still run",
+        "leftProcessesHint": "Cognia told these processes to stop and could not confirm that they did.",
         "leftoverProcesses": "Child processes still running",
         "monitorStatus": {
           "cancelled": "Cancelled",
@@ -18230,6 +18235,8 @@
         "jobExtended": "The job can run until {time}.",
         "jobStopFailed": "Could not stop background job: {error}",
         "jobStopped": "Background job stopped.",
+        "leftProcessEnded": "\"{name}\" has ended.",
+        "leftProcessStillRuns": "\"{name}\" still runs. Try again, or end it with your system's own tools.",
         "logFailed": "Could not read job output: {error}",
         "monitorCancelFailed": "Could not cancel monitor: {error}",
         "monitorCancelled": "Monitor cancelled.",
@@ -39928,7 +39935,8 @@
         "running": "Running",
         "starting": "Starting",
         "stopped": "Stopped",
-        "stopping": "Stopping"
+        "stopping": "Stopping",
+        "unconfirmed": "Stop unconfirmed"
       },
       "subsystems": {
         "acpTerminal": "Agent terminals",

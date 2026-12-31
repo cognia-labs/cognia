@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::identity::{JobProcess, ProcessIdentity};
-use crate::limits::DETACHED_JOB_TTL;
+use crate::limits::{DETACHED_JOB_NOTICE, DETACHED_JOB_TTL};
 use crate::types::{
     JobDelivery, JobError, JobNotify, JobOrigin, JobOwner, JobRecord, JobStatus, JobStopCause,
     MonitorDelivery, MonitorDeliveryState, MonitorRecord, MonitorStatus, Result, SettledAt,
@@ -332,6 +332,63 @@ impl JobStore {
             .collect::<rusqlite::Result<_>>()
             .map_err(map_sql_err)?;
         Ok(deadlines)
+    }
+
+    /// Limit the time of every running session job, except of those that have a
+    /// limit already: the agent process that owned them has ended. Counted from
+    /// their start, but nobody loses a job without being told in time.
+    pub(crate) fn limit_session_jobs(&self, now_ms: i64) -> Result<usize> {
+        self.conn
+            .lock()
+            .execute(
+                "INSERT INTO job_deadlines (job_id, due_at_ms) \
+                 SELECT id, MAX(started_at_ms + ?1, ?2) FROM jobs \
+                  WHERE status = 'running' AND owner_kind = 'session' \
+                    AND id NOT IN (SELECT job_id FROM job_deadlines)",
+                params![
+                    DETACHED_JOB_TTL.as_millis() as i64,
+                    now_ms + DETACHED_JOB_NOTICE.as_millis() as i64
+                ],
+            )
+            .map_err(map_sql_err)
+    }
+
+    /// The session jobs that report into `conversation`, without those of a
+    /// delegated child run: they end with their run and never return.
+    pub(crate) fn session_jobs_of(&self, conversation: &str) -> Result<Vec<JobRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT jobs.* FROM job_deliveries \
+                 JOIN jobs ON jobs.id = job_deliveries.job_id AND jobs.owner_kind = 'session' \
+                 LEFT JOIN job_origins ON job_origins.job_id = jobs.id \
+                 WHERE job_deliveries.session_id = ?1 AND job_origins.child_run_id IS NULL",
+            )
+            .map_err(map_sql_err)?;
+        let jobs = stmt
+            .query_map([conversation], row_to_job)
+            .map_err(map_sql_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(map_sql_err)?;
+        Ok(jobs)
+    }
+
+    /// Make `session_id` the owner of these session jobs, and end their limit.
+    pub(crate) fn give_to_session(&self, ids: &[&str], session_id: &str) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(map_sql_err)?;
+        for id in ids {
+            for statement in [
+                "UPDATE jobs SET owner_id = ?2 WHERE id = ?1",
+                "UPDATE job_origins SET session_id = ?2 WHERE job_id = ?1",
+            ] {
+                tx.execute(statement, params![id, session_id])
+                    .map_err(map_sql_err)?;
+            }
+            tx.execute("DELETE FROM job_deadlines WHERE job_id = ?1", [id])
+                .map_err(map_sql_err)?;
+        }
+        tx.commit().map_err(map_sql_err)
     }
 
     /// Running jobs that are due at `at_ms`. With `unreminded` only those
@@ -1709,6 +1766,35 @@ mod tests {
         assert!(store.claim_job_delivery("owed", "window", 1).unwrap());
         assert_eq!(store.expired_history(200, 100).unwrap(), ["owed"]);
         assert_eq!(store.origin_sessions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn jobs_without_their_agent_process_end_a_day_after_their_start_but_not_at_once() {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let now = 100 * HOUR;
+        let store = JobStore::new_in_memory().unwrap();
+        for (id, owner, status, age) in [
+            ("fresh", session("s"), JobStatus::Running, 2),
+            ("old", session("s"), JobStatus::Running, 30),
+            ("ended", session("s"), JobStatus::Exited, 2),
+            ("detached", JobOwner::App, JobStatus::Running, 2),
+        ] {
+            store
+                .insert(&rec(id, owner, status, now - age * HOUR))
+                .unwrap();
+        }
+        assert_eq!(store.limit_session_jobs(now).unwrap(), 2);
+        let expected = HashMap::from([
+            ("fresh".to_string(), now + 22 * HOUR),
+            // Its day is over, but its user is told an hour before.
+            ("old".to_string(), now + HOUR),
+            // Has had one from its start.
+            ("detached".to_string(), now + 22 * HOUR),
+        ]);
+        assert_eq!(store.deadlines().unwrap(), expected);
+        // The next restart does not move them.
+        assert_eq!(store.limit_session_jobs(now + HOUR).unwrap(), 0);
+        assert_eq!(store.deadlines().unwrap(), expected);
     }
 
     #[test]

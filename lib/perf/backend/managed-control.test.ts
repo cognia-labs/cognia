@@ -44,6 +44,19 @@ describe("controlManaged", () => {
     expect(mockControl).not.toHaveBeenCalled()
   })
 
+  it("ends a process that did not stop without its former owner", async () => {
+    const left = { id: "left:42", status: "unconfirmed" } as const
+    await controlManaged({ subsystem: "externalAgent", ...left }, "kill")
+    await controlManaged({ subsystem: "codeServer", ...left }, "kill")
+    expect(mockControl.mock.calls).toEqual([
+      ["externalAgent", "left:42", "kill"],
+      ["codeServer", "left:42", "kill"],
+    ])
+    expect(manager.disconnect).not.toHaveBeenCalled()
+    // It may show an instance that runs now.
+    expect(mockDestroyPane).not.toHaveBeenCalled()
+  })
+
   it("routes a chat-sidecar kill through the native command", async () => {
     await controlManaged({ subsystem: "chatSidecar", id: "chat-sidecar" }, "kill")
     expect(mockControl).toHaveBeenCalledWith("chatSidecar", "chat-sidecar", "kill")

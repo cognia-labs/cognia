@@ -13,6 +13,7 @@ import {
 } from "@/hooks/chat/background-result-runtime"
 import { startJobSettlementConsumer } from "@/lib/background-tasks/job-settlement-consumer"
 import { listBackgroundJobs, listBackgroundJobSettlements } from "@/lib/jobs/background-jobs"
+import { listUnconfirmedProcesses } from "@/lib/perf/backend/commands"
 import { isTauri, onTauriEvent } from "@/lib/tauri"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
@@ -30,7 +31,8 @@ import { useAccountStore } from "@/stores/account/account-store"
  *  5. consume background shell and monitor ends (ADR-0249): the supervisor's
  *     events plus reconciliation at start and after missed events, for
  *     whichever supervisor this window reaches (its own, or a paired Host's);
- *     the same consumer says which detached jobs are about to be stopped.
+ *     the same consumer says which detached jobs are about to be stopped,
+ *  6. say once that the last run of the desktop app left processes running.
  */
 export function BackgroundTaskInitializer() {
   const t = useTranslations("desktop.jobCenter.notify")
@@ -93,6 +95,32 @@ export function BackgroundTaskInitializer() {
       stop()
     }
   }, [accountRevision, targetId, vaultState, t])
+
+  useEffect(() => {
+    if (vaultState !== "unlocked" || !isTauri()) return
+    let disposed = false
+    void (async () => {
+      const left = await listUnconfirmedProcesses()
+      if (disposed || left.length === 0) return
+      const { notify } = await import("@/lib/notifications/runtime")
+      if (disposed) return
+      const ids = left.map(({ id }) => id).sort()
+      await notify(
+        {
+          source: "session",
+          level: "warning",
+          title: t("leftProcessesTitle", { count: left.length }),
+          body: t("leftProcessesBody"),
+          channels: ["center", "toast"],
+          dedupeKey: `left-processes:${ids.join()}`,
+        },
+        { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
+      )
+    })().catch((error) => console.warn("looking for processes that were left failed", error))
+    return () => {
+      disposed = true
+    }
+  }, [accountRevision, vaultState, t])
 
   useEffect(() => {
     if (vaultState !== "unlocked" || !targetId) return

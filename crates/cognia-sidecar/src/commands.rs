@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::host::SidecarHost;
-use super::supervisor::{spawn as spawn_sidecar, spawn_for_new_work, SidecarState};
+use super::supervisor::{
+    spawn as spawn_sidecar, spawn_for_new_work, spawn_for_turn, SidecarState, PROCESS_RETIRING,
+};
 use cognia_hooks as hooks;
 
 /// Options the frontend can pass per-send. Mirrors a subset of the SDK's
@@ -493,7 +495,6 @@ pub async fn claude_send_with_host_and_id(
     // Pending holds are not owned by the old process generation being replaced.
     let token = state.begin_pending_run(&session_id, command_id.as_deref());
     let result = async {
-        spawn_for_new_work(Arc::clone(&host), state.clone()).await?;
         let person_tool_less = options
             .as_ref()
             .is_some_and(|options| options.person_tool_less);
@@ -533,7 +534,15 @@ pub async fn claude_send_with_host_and_id(
             }),
             command_id,
         );
-        state.write_pending_run_command(&msg, &token).await
+        loop {
+            spawn_for_turn(Arc::clone(&host), state.clone(), &msg).await?;
+            match state.write_pending_run_command(&msg, &token).await {
+                // It had an uncaught exception just now. The turn has not
+                // started, so the next process can take it.
+                Err(error) if error == PROCESS_RETIRING => continue,
+                written => break written,
+            }
+        }
     }
     .await;
     if result.is_err() {

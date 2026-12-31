@@ -342,14 +342,14 @@ pub(super) async fn dispatch(
                     .map_err(crate::person_model::person_partition_refusal)?;
             }
             let command_id: Option<String> = optional_aliased(&args, "command_id", "commandId")?;
-            claude_commands::claude_close_session_impl_with_id(
+            let closed = claude_commands::claude_close_session_impl_with_id(
                 &host.sidecar_state(),
-                session_id,
+                session_id.clone(),
                 command_id,
             )
-            .await
-            .map(|_| Value::Null)
-            .map_err(RpcError::internal)
+            .await;
+            cognia_jobs::host::conversation_closed(&session_id);
+            closed.map(|_| Value::Null).map_err(RpcError::internal)
         }
 
         "claude_plugin_tool_response" => {

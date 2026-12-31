@@ -23,11 +23,17 @@
 //!   renderer (`ExternalAgentManager`) so the JS connection state stays in
 //!   sync, so this native command rejects them.
 
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use cognia_observability::perf::teardown::{self, ProcessKinds};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::browser::local::{LocalBrowserManagedInfo, LocalBrowserManagedPhase};
-use crate::claude::sidecar::{kill_sidecar, shutdown_sidecar, SidecarState};
+use crate::claude::sidecar::{shutdown_sidecar, SidecarState};
 use crate::codeserver::process::{CodeServerManagedInfo, CodeServerState};
 use crate::external_agent::commands::{AcpTerminalState, ExternalAgentState};
 use crate::external_agent::process::ExternalAgentProcessState;
@@ -48,6 +54,7 @@ const MCP_SINGLETON_ID: &str = "mcp-server";
 /// Singleton logical id for the one-per-app chat sidecar row.
 const SIDECAR_SINGLETON_ID: &str = "chat-sidecar";
 
+pub use cognia_observability::perf::teardown::LeftProcesses;
 pub use cognia_observability::perf::{ManagedProcess, ManagedStatus, ManagedSubsystem};
 
 /// A lifecycle action the performance panel can request on a managed process.
@@ -65,113 +72,123 @@ use rows::*;
 // Aggregation + control
 // ---------------------------------------------------------------------------
 
-/// Snapshot every in-scope subsystem's live processes. Runs on the perf
-/// sampler tick (which owns the `AppHandle`); each accessor is non-blocking
-/// and never holds a lock across an `.await`.
+/// Snapshot every in-scope subsystem's live processes, and what an earlier run
+/// has left. Runs on the perf sampler tick (which owns the `AppHandle`); each
+/// accessor is non-blocking and never holds a lock across an `.await`.
 pub async fn collect(app: &AppHandle) -> Vec<ManagedProcess> {
     let mut out = Vec::new();
+    for subsystem in ALL_SUBSYSTEMS {
+        out.extend(collect_subsystem(app, subsystem).await);
+    }
+    if let Some(left) = app.try_state::<LeftProcesses>() {
+        out.extend(left.rows());
+    }
+    out
+}
 
-    // External agents (Codex / Claude Code / OpenCode CLIs) running as this
-    // host's own processes. An agent the sandbox router placed in a container
-    // or a remote sandbox (ADR-0182, ADR-0221) has no process here to sample
-    // or signal, so it is read from the local manager, not the router; its
-    // placement badge is where it shows.
-    if let Some(st) = app.try_state::<ExternalAgentState>() {
-        let mgr = st.inner().0.clone();
-        for id in mgr.list().await {
-            if let Some(p) = mgr.get(&id).await {
-                out.push(external_row(
-                    p.get_config().id.clone(),
-                    p.get_config().command.clone(),
-                    p.get_pid(),
-                    &p.get_state(),
-                ));
+async fn collect_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) -> Vec<ManagedProcess> {
+    let mut out = Vec::new();
+    match subsystem {
+        // Codex / Claude Code / OpenCode CLIs running as this host's own
+        // processes. An agent the sandbox router placed in a container or a
+        // remote sandbox (ADR-0182, ADR-0221) has no process here to sample or
+        // signal, so it is read from the local manager, not the router; its
+        // placement badge is where it shows.
+        ManagedSubsystem::ExternalAgent => {
+            if let Some(st) = app.try_state::<ExternalAgentState>() {
+                let mgr = st.inner().0.clone();
+                for id in mgr.list().await {
+                    if let Some(p) = mgr.get(&id).await {
+                        out.push(external_row(
+                            p.get_config().id.clone(),
+                            p.get_config().command.clone(),
+                            p.get_pid(),
+                            &p.get_state(),
+                        ));
+                    }
+                }
+            }
+        }
+        // Agent-run shells.
+        ManagedSubsystem::AcpTerminal => {
+            if let Some(st) = app.try_state::<AcpTerminalState>() {
+                out.extend(st.inner().0.managed_snapshot().await.iter().map(acp_row));
+            }
+        }
+        // One row for the listener; its Node children are transient.
+        ManagedSubsystem::McpServer => {
+            if let Some(st) = app.try_state::<McpServerState>() {
+                out.extend(st.inner().managed_snapshot().as_ref().map(mcp_row));
+            }
+        }
+        ManagedSubsystem::ChatSidecar => {
+            if let Some(st) = app.try_state::<SidecarState>() {
+                if let Some((pid, ready)) = st.inner().managed_snapshot().await {
+                    out.push(sidecar_row(pid, ready));
+                }
+            }
+        }
+        // One per project root. These outlive the pane that opened them, so
+        // this row is the user's only way to see and stop them short of
+        // quitting the app.
+        ManagedSubsystem::CodeServer => {
+            if let Some(st) = app.try_state::<CodeServerState>() {
+                let instances = st.inner().managed_snapshot().await;
+                out.extend(instances.iter().map(codeserver_row));
+            }
+        }
+        // Long-lived Node, Python, and VS Code extension/LSP children.
+        ManagedSubsystem::PluginHost => {
+            if let Some(st) = app.try_state::<PluginRuntimeState>() {
+                out.extend(node_plugin_snapshot(st.inner()).iter().map(plugin_host_row));
+            }
+            if let Some(st) = app.try_state::<PythonRuntimeState>() {
+                let hosts = st.inner().managed_snapshot();
+                out.extend(hosts.iter().map(python_plugin_host_row));
+            }
+            if let Some(st) = app.try_state::<VscodeExtensionState>() {
+                let hosts = st.inner().managed_snapshot();
+                out.extend(hosts.iter().map(vscode_sidecar_host_row));
+            }
+        }
+        // Agent/automation shells.
+        ManagedSubsystem::HeadlessTerminal => {
+            if let Some(st) = app.try_state::<HeadlessTerminalState>() {
+                out.extend(st.inner().managed_snapshot().iter().map(headless_row));
+            }
+        }
+        ManagedSubsystem::Tunnel => {
+            if let Some(st) = app.try_state::<crate::companion_api::CompanionServerState>() {
+                out.extend(
+                    st.inner()
+                        .tunnel
+                        .managed_snapshot()
+                        .as_ref()
+                        .map(tunnel_row),
+                );
+            }
+        }
+        // ADR-0201, when running or failed.
+        ManagedSubsystem::LocalBrowser => {
+            let runtime = crate::browser::local::managed_snapshot(app).await;
+            out.extend(runtime.as_ref().map(local_browser_row));
+        }
+        // ADR-0222, when serving.
+        ManagedSubsystem::FileShare => {
+            if let Some(service) = cognia_file_share::service::get() {
+                out.extend(file_share_rows(&service.listener_status().await));
+            }
+        }
+        // Read from the process-global supervisor rather than Tauri state,
+        // because the same registry has to work under the headless binary where
+        // there is no `AppHandle` to hang state off. With the jobs of which only
+        // descendants are left: they are stopped by the same id.
+        ManagedSubsystem::BackgroundJob => {
+            if let Some(Ok(jobs)) = crate::jobs::supervisor().map(|sup| sup.list_live()) {
+                out.extend(jobs.iter().map(background_job_row));
             }
         }
     }
-
-    // ACP terminals (agent-run shells).
-    if let Some(st) = app.try_state::<AcpTerminalState>() {
-        for info in st.inner().0.managed_snapshot().await {
-            out.push(acp_row(&info));
-        }
-    }
-
-    // MCP server (one row for its Node sidecar).
-    if let Some(st) = app.try_state::<McpServerState>() {
-        if let Some(info) = st.inner().managed_snapshot() {
-            out.push(mcp_row(&info));
-        }
-    }
-
-    // Chat sidecar.
-    if let Some(st) = app.try_state::<SidecarState>() {
-        if let Some((pid, ready)) = st.inner().managed_snapshot().await {
-            out.push(sidecar_row(pid, ready));
-        }
-    }
-
-    // Pro IDE code-server instances (one per project root). These outlive the
-    // pane that opened them, so this row is the user's only way to see and stop
-    // them short of quitting the app.
-    if let Some(st) = app.try_state::<CodeServerState>() {
-        for info in st.inner().managed_snapshot().await {
-            out.push(codeserver_row(&info));
-        }
-    }
-
-    // Plugin hosts — long-lived Node, Python, and VS Code extension/LSP children.
-    if let Some(st) = app.try_state::<PluginRuntimeState>() {
-        for info in node_plugin_snapshot(st.inner()) {
-            out.push(plugin_host_row(&info));
-        }
-    }
-    if let Some(st) = app.try_state::<PythonRuntimeState>() {
-        for info in st.inner().managed_snapshot() {
-            out.push(python_plugin_host_row(&info));
-        }
-    }
-    if let Some(st) = app.try_state::<VscodeExtensionState>() {
-        for info in st.inner().managed_snapshot() {
-            out.push(vscode_sidecar_host_row(&info));
-        }
-    }
-
-    // Headless PTYs (agent/automation shells).
-    if let Some(st) = app.try_state::<HeadlessTerminalState>() {
-        for info in st.inner().managed_snapshot() {
-            out.push(headless_row(&info));
-        }
-    }
-
-    // The cloudflared tunnel, when one is up.
-    if let Some(st) = app.try_state::<crate::companion_api::CompanionServerState>() {
-        if let Some(info) = st.inner().tunnel.managed_snapshot() {
-            out.push(tunnel_row(&info));
-        }
-    }
-
-    // The local Chromium runtime (ADR-0201), when running or failed.
-    if let Some(info) = crate::browser::local::managed_snapshot(app).await {
-        out.push(local_browser_row(&info));
-    }
-
-    // The live file-share listeners (ADR-0222), when serving.
-    if let Some(service) = cognia_file_share::service::get() {
-        out.extend(file_share_rows(&service.listener_status().await));
-    }
-
-    // Background jobs. Read from the process-global supervisor rather than
-    // Tauri state, because the same registry has to work under the headless
-    // binary where there is no `AppHandle` to hang state off.
-    if let Some(sup) = crate::jobs::supervisor() {
-        if let Ok(jobs) = sup.list(None) {
-            for job in jobs.iter().filter(|j| !j.status.is_terminal()) {
-                out.push(background_job_row(job));
-            }
-        }
-    }
-
     out
 }
 
@@ -182,6 +199,13 @@ async fn kill_subsystem(
     subsystem: ManagedSubsystem,
     id: &str,
 ) -> Result<(), String> {
+    // Whatever once owned it knows nothing about it any more.
+    if LeftProcesses::is_id(id) {
+        return match app.try_state::<LeftProcesses>() {
+            Some(left) => left.stop(id).await,
+            None => Err(format!("process {id} is unknown")),
+        };
+    }
     match subsystem {
         // The panel is a user surface, so it may kill across owners — passing
         // `None` as the requester deliberately bypasses the per-session scoping
@@ -226,7 +250,9 @@ async fn kill_subsystem(
                 if st.inner().stop_managed_sidecar(id).await {
                     Ok(())
                 } else {
-                    Err(format!("vscode sidecar {id} not running"))
+                    Err(format!(
+                        "{id} was not running, or a process of it did not stop"
+                    ))
                 }
             } else {
                 let st = app.state::<PluginRuntimeState>();
@@ -363,8 +389,9 @@ const fn subsystem_index(subsystem: ManagedSubsystem) -> usize {
 }
 
 /// Stop every process owned by one subsystem. Each arm calls that subsystem's
-/// own teardown path; missing state (mobile, a failed init) is a no-op.
-async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
+/// own teardown path; missing state (mobile, a failed init) is a no-op. An
+/// error says what may still run.
+async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) -> Result<(), String> {
     match subsystem {
         ManagedSubsystem::ExternalAgent => {
             // Revoke SIWC listeners/callbacks before reaping their children;
@@ -375,21 +402,22 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
             if let Some(st) = app.try_state::<ExternalAgentState>() {
                 // Through the router when one is installed, so agents in
                 // remote sandboxes stop too (ADR-0221).
-                let _ = st.inner().exec().kill_all().await;
+                st.inner().exec().kill_all().await?;
             }
         }
         ManagedSubsystem::AcpTerminal => {
             if let Some(st) = app.try_state::<AcpTerminalState>() {
-                let _ = st.inner().0.clone().kill_all().await;
+                st.inner().0.clone().kill_all().await?;
             }
         }
         ManagedSubsystem::ChatSidecar => {
             if let Some(st) = app.try_state::<SidecarState>() {
-                kill_sidecar(st.inner().clone()).await;
+                shutdown_sidecar(st.inner().clone()).await?;
             }
         }
         ManagedSubsystem::McpServer => {
             if let Some(st) = app.try_state::<McpServerState>() {
+                // Fails only when it is not running.
                 let _ = st.inner().stop();
             }
         }
@@ -404,15 +432,26 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
             }
         }
         ManagedSubsystem::PluginHost => {
-            if let Some(st) = app.try_state::<PluginRuntimeState>() {
-                stop_all_node_plugins(st.inner()).await;
-            }
-            if let Some(st) = app.try_state::<PythonRuntimeState>() {
-                st.inner().stop_all_hosts().await;
-            }
-            if let Some(st) = app.try_state::<VscodeExtensionState>() {
-                st.inner().stop_all_sidecars().await;
-            }
+            let node = app.try_state::<PluginRuntimeState>();
+            let python = app.try_state::<PythonRuntimeState>();
+            let vscode = app.try_state::<VscodeExtensionState>();
+            tokio::join!(
+                async {
+                    if let Some(st) = node {
+                        stop_all_node_plugins(st.inner()).await;
+                    }
+                },
+                async {
+                    if let Some(st) = python {
+                        st.inner().stop_all_hosts().await;
+                    }
+                },
+                async {
+                    if let Some(st) = vscode {
+                        st.inner().stop_all_sidecars().await;
+                    }
+                },
+            );
         }
         ManagedSubsystem::Tunnel => {
             if let Some(st) = app.try_state::<crate::companion_api::CompanionServerState>() {
@@ -428,7 +467,7 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
                 log::info!("jobs: killed {} background job(s) on exit", ids.len());
             }
             Ok(_) => {}
-            Err(e) => log::warn!("jobs: shutdown failed: {e}"),
+            Err(left) => return Err(left),
         },
         // Stops the Node runtime so it closes Chromium cleanly; a no-op when
         // the state is not managed or the runtime never started.
@@ -442,6 +481,39 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
             }
         }
     }
+    Ok(())
+}
+
+/// The registry as [`teardown::stop_all`] sees it.
+struct Owners(AppHandle);
+
+impl ProcessKinds for Owners {
+    fn list(
+        &self,
+        kind: ManagedSubsystem,
+    ) -> Pin<Box<dyn Future<Output = Vec<ManagedProcess>> + Send + '_>> {
+        Box::pin(async move {
+            match kind {
+                // The job store knows what it could not stop and takes it over
+                // at the next start.
+                ManagedSubsystem::BackgroundJob => Vec::new(),
+                _ => collect_subsystem(&self.0, kind).await,
+            }
+        })
+    }
+
+    fn stop(
+        &self,
+        kind: ManagedSubsystem,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(teardown_subsystem(&self.0, kind))
+    }
+}
+
+/// Look for the processes that the last run could not stop. `data_dir` is
+/// where this and the next run keep the list of them.
+pub(crate) fn load_left_processes(data_dir: &Path) -> LeftProcesses {
+    LeftProcesses::load(data_dir.join("unconfirmed-processes.json"))
 }
 
 /// Stop every cognia-spawned child process on app exit.
@@ -450,11 +522,26 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
 /// have no registry row yet (the cloudflared tunnel). `kill_on_drop` is *not* a
 /// fallback here: on macOS the Tauri event loop never returns, so managed state
 /// is never dropped and every one of these needs an explicit call.
-pub async fn teardown(app: &AppHandle) {
-    for subsystem in ALL_SUBSYSTEMS {
-        log::info!("stopping managed subsystem: {subsystem:?}");
-        teardown_subsystem(app, subsystem).await;
-        log::info!("stopped managed subsystem: {subsystem:?}");
+///
+/// Returns whether all of them have ended or are saved for the next start.
+pub async fn teardown(app: &AppHandle) -> bool {
+    cognia_core::process_starts::end();
+    let state = app.try_state::<LeftProcesses>();
+    let earlier = state.as_ref().map(|left| left.list()).unwrap_or_default();
+    let owners = Arc::new(Owners(app.clone()));
+    let left = teardown::stop_all(owners, &ALL_SUBSYSTEMS, earlier, teardown::LIMITS).await;
+    for process in &left {
+        log::error!("this process did not stop: {process:?}");
+    }
+    match state {
+        Some(state) => match state.replace(left) {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!("the processes that did not stop were not saved: {error}");
+                false
+            }
+        },
+        None => left.is_empty(),
     }
 }
 

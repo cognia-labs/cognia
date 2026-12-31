@@ -59,9 +59,10 @@ export function endPersonChatTurn(sessionId: string, release?: () => void): void
   holder?.()
 }
 
-/** The runtime is gone: no running turn will report its end. */
-export function endAllPersonChatTurns(): void {
-  for (const sessionId of [...holders.keys()]) endPersonChatTurn(sessionId)
+/** The runtime is gone: no turn will report its end, but for those that wait for the next one. */
+export function endAllPersonChatTurns(waiting: readonly string[] = []): void {
+  for (const sessionId of [...holders.keys()])
+    if (!waiting.includes(sessionId)) endPersonChatTurn(sessionId)
 }
 
 export async function sendPersonChatTurn(

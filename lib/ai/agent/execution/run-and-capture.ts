@@ -56,6 +56,7 @@ import type {
 } from "@cognia/agent-config-types"
 import { isAgentTraceSpanEvent } from "@cognia/agent-config-types"
 import { modelCallFromSidecarEvent } from "@/lib/ai/agent/execution/model-call-frame"
+import { endedWithSidecar } from "@/lib/ai/agent/execution/sidecar-exit"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
 import type { RemoteRunFrame } from "@/lib/ai/agent/external/runtimes/remote/remote-run-client"
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
@@ -1220,6 +1221,7 @@ async function captureAssistantReplyCore(
         return
       }
       if (evt.type === "sidecar_exited") {
+        if (!endedWithSidecar(evt, sessionId)) return
         // Distinct from `session_error`: the sidecar PROCESS died, so the
         // in-process session is unrecoverable and the caller must respawn from
         // scratch. A plain `session_error` (timeout / idle / provider error)

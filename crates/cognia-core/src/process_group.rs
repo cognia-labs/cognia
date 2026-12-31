@@ -6,13 +6,15 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 /// Seconds two readings of one process's start time may differ by. Linux
 /// derives it from the boot time, which it rounds.
 const START_TIME_SLACK_SECS: u64 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProcessIdentity {
     pub pid: u32,
     /// Seconds since the Unix epoch.
@@ -81,7 +83,8 @@ const POLL: Duration = Duration::from_millis(20);
 ///
 /// Windows has no groups. There it is the leader with the tree below it, which
 /// can only be found while the leader runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProcessGroup {
     leader: ProcessIdentity,
     known_until: u64,

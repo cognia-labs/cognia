@@ -562,6 +562,7 @@ pub fn spawn_headless(
     sandboxed: bool,
     exit_notify: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) -> Result<HeadlessSession, String> {
+    cognia_core::process_starts::check().map_err(|error| error.to_string())?;
     let shell = shell
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(default_headless_shell);

@@ -558,8 +558,8 @@ impl AcpTerminalManager {
         let mut terminals = self.terminals.write().await;
         let mut owners = self.owners.write().await;
         // Spawn the process
-        let mut child = cmd
-            .spawn()
+        let mut child = cognia_core::process_starts::check()
+            .and_then(|()| cmd.spawn())
             .map_err(|e| format!("Failed to spawn terminal: {}", e))?;
 
         // Take ownership of stdin
