@@ -169,8 +169,27 @@ describe("selectLiveVoiceCandidates — dial details", () => {
     })
 
     const [candidate] = selectLiveVoiceCandidates(s, selectDeps())
-    expect(candidate.modelOrResource).toBe("qwen-audio-3.0-realtime-plus")
+    expect(candidate.modelOrResource).toBe("qwen-audio-3.1-realtime-plus")
+    expect(candidate.voice).toBe("longanqian_v3.1")
     expect(candidate.deployment.workspaceId).toBe("workspace-42")
+  })
+
+  it("dials the Qwen model that a chosen voice belongs to", () => {
+    const s = settings({
+      region: "cn",
+      deployments: [
+        deployment({
+          provider: "qwen",
+          region: "cn",
+          workspaceId: "ws-1",
+          voice: "longanlingxin",
+        }),
+      ],
+    })
+
+    const [candidate] = selectLiveVoiceCandidates(s, selectDeps())
+    expect(candidate.modelOrResource).toBe("qwen-audio-3.0-realtime-plus")
+    expect(candidate.voice).toBe("longanlingxin")
   })
 
   it("omits the voice for a provider with no default so the vendor picks", () => {
@@ -398,14 +417,14 @@ describe("resolveLiveVoiceSession", () => {
     expect(mintToken).not.toHaveBeenCalled()
     expect(createAdapter).toHaveBeenCalledWith({
       provider: "qwen",
-      modelId: "qwen-audio-3.0-realtime-plus",
+      modelId: "qwen-audio-3.1-realtime-plus",
     })
     expect(resolved.session).toMatchObject({
       connection: "host-keyring",
       provider: "qwen",
       deployment: {
         workspaceId: "workspace-1",
-        model: "qwen-audio-3.0-realtime-plus",
+        model: "qwen-audio-3.1-realtime-plus",
       },
     })
     expect(resolved.session).not.toHaveProperty("token")

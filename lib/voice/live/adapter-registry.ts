@@ -144,17 +144,44 @@ export function getLiveVoiceCapabilities(provider: LiveVoiceProviderId): LiveVoi
 /**
  * Model to dial when a deployment names none.
  *
- * Sourced from provider documentation and the AI SDK's model-id unions.
+ * The model each provider's documentation recommends for a spoken conversation
+ * over the protocol its adapter speaks.
  */
-export const LIVE_VOICE_DEFAULT_MODELS: Readonly<Record<LiveVoiceProviderId, string | null>> = {
+const LIVE_VOICE_DEFAULT_MODELS: Readonly<Record<LiveVoiceProviderId, string>> = {
   openai: "gpt-realtime-2.1",
-  // "latest" tracks the stable native-audio release rather than pinning a
-  // preview date that silently disappears.
-  google: "gemini-2.5-flash-native-audio-latest",
+  google: "gemini-live-1",
   xai: "grok-voice-latest",
-  qwen: "qwen-audio-3.0-realtime-plus",
+  qwen: "qwen-audio-3.1-realtime-plus",
   doubao: "service-selected",
   baidu: "audio-realtime-near",
+}
+
+/** The voices Qwen 3.0 realtime ships with. The 3.1 models refuse them. */
+const QWEN_3_0_VOICES: ReadonlySet<string> = new Set([
+  "longanqian",
+  "longanlingxin",
+  "longanlingxi",
+  "longanxiaoxin",
+  "longanlufeng",
+])
+
+/**
+ * Model to dial when a deployment names none, given the voice it names.
+ *
+ * A Qwen voice belongs to one model: a built-in one to its generation, a cloned
+ * one to the model its id starts with. The server refuses any other pairing.
+ */
+export function resolveDefaultLiveModel(
+  provider: LiveVoiceProviderId,
+  voice?: string | null
+): string {
+  if (provider === "qwen") {
+    const name = voice?.trim().toLowerCase() ?? ""
+    const clonedFor = /^(qwen-audio-\d+(?:\.\d+)?-realtime-(?:plus|flash))-/.exec(name)?.[1]
+    if (clonedFor) return clonedFor
+    if (QWEN_3_0_VOICES.has(name)) return "qwen-audio-3.0-realtime-plus"
+  }
+  return LIVE_VOICE_DEFAULT_MODELS[provider]
 }
 
 /**
@@ -166,11 +193,11 @@ export const LIVE_VOICE_DEFAULT_MODELS: Readonly<Record<LiveVoiceProviderId, str
  * session config and the vendor applies its own default — inventing voice names
  * would fail the session outright.
  */
-export const LIVE_VOICE_DEFAULT_VOICES: Readonly<Record<LiveVoiceProviderId, string | null>> = {
+const LIVE_VOICE_DEFAULT_VOICES: Readonly<Record<LiveVoiceProviderId, string | null>> = {
   openai: "marin",
   google: null,
   xai: null,
-  qwen: "longanqian",
+  qwen: "longanqian_v3.1",
   doubao: "zh_female_vv_jupiter_bigtts",
   baidu: null,
 }
@@ -187,7 +214,7 @@ export function resolveDefaultLiveVoice(
   modelOrResource?: string | null
 ): string | null {
   if (provider !== "qwen") return LIVE_VOICE_DEFAULT_VOICES[provider]
-  const normalized = (modelOrResource?.trim() || LIVE_VOICE_DEFAULT_MODELS.qwen || "").toLowerCase()
+  const normalized = (modelOrResource?.trim() || LIVE_VOICE_DEFAULT_MODELS.qwen).toLowerCase()
   if (/3\.1(?:\b|[-_])/.test(normalized)) return "longanqian_v3.1"
   if (/3\.0(?:\b|[-_])/.test(normalized)) return "longanqian"
   return null
@@ -333,15 +360,9 @@ export function wrapGoogleRealtimeAdapter(
     buildSessionConfig: (config) => adapter.buildSessionConfig(config),
     serializeClientEvent: (event: Experimental_RealtimeModelV4ClientEvent) => {
       if (event.type === "conversation-item-create" && event.item.type === "text-message") {
-        const itemRole: string = event.item.role
         return {
           clientContent: {
-            turns: [
-              {
-                role: itemRole === "assistant" ? "model" : "user",
-                parts: [{ text: event.item.text }],
-              },
-            ],
+            turns: [{ role: "user", parts: [{ text: event.item.text }] }],
             turnComplete: false,
           },
         }

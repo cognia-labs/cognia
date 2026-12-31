@@ -20,8 +20,8 @@ import { speechSettingsView, useSpeechSettingsView } from "@/lib/speech/settings
 import { DEFAULT_LIVE_VOICE_SETTINGS, type LiveVoiceSettings } from "@cognia/agent-config-types"
 import {
   IMPLEMENTED_LIVE_VOICE_PROVIDERS,
-  LIVE_VOICE_DEFAULT_MODELS,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
 } from "@/lib/voice/live/adapter-registry"
 import { isLiveVoiceProviderEnabled } from "@/lib/voice/live/feature-flags"
@@ -255,7 +255,7 @@ export function LiveVoiceCard() {
                                 model: event.target.value.trim() ? event.target.value : undefined,
                               })
                             }
-                            placeholder={LIVE_VOICE_DEFAULT_MODELS[provider] ?? ""}
+                            placeholder={resolveDefaultLiveModel(provider, deployment.voice)}
                             value={deployment.model ?? ""}
                           />
                         </div>

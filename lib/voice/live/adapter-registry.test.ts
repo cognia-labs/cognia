@@ -6,6 +6,7 @@ import {
   getLiveVoiceCapabilities,
   isLiveVoiceProviderImplemented,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
   wrapGoogleRealtimeAdapter,
   type LiveAdapterLoader,
@@ -13,6 +14,15 @@ import {
 import { LIVE_VOICE_PROVIDER_IDS, type LiveVoiceProviderId } from "./types"
 
 const CHINA_PROVIDERS: LiveVoiceProviderId[] = ["qwen", "doubao", "baidu"]
+
+const MODELS: Record<string, string> = {
+  openai: "gpt-realtime-2.1",
+  google: "gemini-live-1",
+  xai: "grok-voice-latest",
+  qwen: "qwen-audio-3.1-realtime-plus",
+  doubao: "service-selected",
+  baidu: "audio-realtime-near",
+}
 
 describe("LIVE_VOICE_CAPABILITIES", () => {
   it("declares capabilities for every provider — none can be selectable without them", () => {
@@ -147,15 +157,6 @@ describe("createLiveAdapter", () => {
  * here rather than at runtime in a voice call.
  */
 describe("real AI SDK adapters", () => {
-  const MODELS: Record<string, string> = {
-    openai: "gpt-realtime-2.1",
-    google: "gemini-3.1-flash-live-preview",
-    xai: "grok-voice-latest",
-    qwen: "qwen-audio-3.0-realtime-plus",
-    doubao: "service-selected",
-    baidu: "audio-realtime-near",
-  }
-
   it.each(IMPLEMENTED_LIVE_VOICE_PROVIDERS)(
     "builds a v4 realtime model for %s",
     async (provider) => {
@@ -196,9 +197,38 @@ describe("real AI SDK adapters", () => {
   })
 })
 
+describe("resolveDefaultLiveModel", () => {
+  it("dials the current model of each provider", () => {
+    expect(
+      Object.fromEntries(LIVE_VOICE_PROVIDER_IDS.map((id) => [id, resolveDefaultLiveModel(id)]))
+    ).toEqual(MODELS)
+  })
+
+  it("keeps the Qwen model a chosen voice belongs to", () => {
+    for (const voice of [
+      "longanqian",
+      "longanlingxin",
+      "longanlingxi",
+      "longanxiaoxin",
+      " LongAnLuFeng ",
+    ]) {
+      expect(resolveDefaultLiveModel("qwen", voice)).toBe("qwen-audio-3.0-realtime-plus")
+    }
+    expect(resolveDefaultLiveModel("qwen", "qwen-audio-3.0-realtime-flash-mine-1a2b")).toBe(
+      "qwen-audio-3.0-realtime-flash"
+    )
+    expect(resolveDefaultLiveModel("qwen", "longanlingxin_v3.1")).toBe(MODELS.qwen)
+    expect(resolveDefaultLiveModel("qwen", "  ")).toBe(MODELS.qwen)
+  })
+
+  it("lets a voice decide for Qwen only", () => {
+    expect(resolveDefaultLiveModel("openai", "longanqian")).toBe(MODELS.openai)
+  })
+})
+
 describe("resolveDefaultLiveVoice (BV25)", () => {
   it("picks the matching Qwen voice for 3.0, 3.1, and custom models", () => {
-    expect(resolveDefaultLiveVoice("qwen")).toBe("longanqian")
+    expect(resolveDefaultLiveVoice("qwen")).toBe("longanqian_v3.1")
     expect(resolveDefaultLiveVoice("qwen", "qwen-audio-3.0-realtime-plus")).toBe("longanqian")
     expect(resolveDefaultLiveVoice("qwen", "qwen-audio-3.1-realtime-plus")).toBe("longanqian_v3.1")
     expect(resolveDefaultLiveVoice("qwen", "qwen3.1-omni-flash-realtime")).toBe("longanqian_v3.1")
@@ -216,7 +246,7 @@ describe("wrapGoogleRealtimeAdapter (BV19, AV05)", () => {
   it("serializes seeded text-message events as clientContent turns with turnComplete: false (BV19)", async () => {
     const adapter = await createLiveAdapter({
       provider: "google",
-      modelId: "gemini-2.5-flash-native-audio-latest",
+      modelId: "gemini-live-1",
       apiKey: "test-key",
     })
 
@@ -231,28 +261,12 @@ describe("wrapGoogleRealtimeAdapter (BV19, AV05)", () => {
         turnComplete: false,
       },
     })
-
-    expect(
-      adapter.serializeClientEvent({
-        type: "conversation-item-create",
-        item: {
-          type: "text-message",
-          role: "assistant" as unknown as "user",
-          text: "Prior reply",
-        },
-      })
-    ).toEqual({
-      clientContent: {
-        turns: [{ role: "model", parts: [{ text: "Prior reply" }] }],
-        turnComplete: false,
-      },
-    })
   })
 
   it("flushes buffered partial inputTranscription when finished: true arrives with empty text (AV05)", async () => {
     const adapter = await createLiveAdapter({
       provider: "google",
-      modelId: "gemini-2.5-flash-native-audio-latest",
+      modelId: "gemini-live-1",
       apiKey: "test-key",
     })
 

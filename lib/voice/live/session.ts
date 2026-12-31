@@ -30,8 +30,8 @@ import {
   createLiveAdapter,
   getLiveVoiceCapabilities,
   isLiveVoiceProviderImplemented,
-  LIVE_VOICE_DEFAULT_MODELS,
   LIVE_VOICE_PROVIDER_DESCRIPTORS,
+  resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
 } from "./adapter-registry"
 import { isLiveVoiceProviderEnabled } from "./feature-flags"
@@ -217,13 +217,9 @@ export function selectLiveVoiceCandidates(
     // Trim whitespace-only overrides so clearing a custom model/voice cleanly
     // falls back to the provider default (AV24).
     const trimmedModel = normalizedField(deployment.model)
-    const modelOrResource =
-      trimmedModel ?? LIVE_VOICE_DEFAULT_MODELS[deployment.provider] ?? undefined
-    // A provider whose ids are account-scoped has no safe default; dialling a
-    // guessed one produces an opaque vendor error rather than a clear setup one.
-    if (!modelOrResource) continue
-
     const trimmedVoice = normalizedField(deployment.voice)
+    const modelOrResource =
+      trimmedModel ?? resolveDefaultLiveModel(deployment.provider, trimmedVoice)
     const voice =
       trimmedVoice ?? resolveDefaultLiveVoice(deployment.provider, modelOrResource) ?? undefined
     const normalizedDeployment: LiveVoiceDeployment = {

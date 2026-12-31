@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-const QWEN_DEFAULT_MODEL: &str = "qwen-audio-3.0-realtime-plus";
+const QWEN_DEFAULT_MODEL: &str = "qwen-audio-3.1-realtime-plus";
 const DOUBAO_ENDPOINT: &str = "wss://openspeech.bytedance.com/api/v3/realtime/dialogue";
 const DOUBAO_RESOURCE_ID: &str = "volc.speech.dialog";
 const DOUBAO_APP_KEY: &str = "PlgvMymc7f3tQnJ6";
@@ -181,7 +181,7 @@ mod tests {
 
         assert_eq!(
             route.url,
-            "wss://workspace-1.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.0-realtime-plus"
+            "wss://workspace-1.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-plus"
         );
         assert_eq!(route.headers["Authorization"], "Bearer dashscope-secret");
     }

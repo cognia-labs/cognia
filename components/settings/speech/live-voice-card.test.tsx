@@ -224,7 +224,7 @@ describe("LiveVoiceCard — providers", () => {
     expect(screen.getByLabelText("workspaceId")).toBeInTheDocument()
     expect(screen.getByLabelText("model")).toHaveAttribute(
       "placeholder",
-      "qwen-audio-3.0-realtime-plus"
+      "qwen-audio-3.1-realtime-plus"
     )
     expect(screen.queryByLabelText("appId")).not.toBeInTheDocument()
 
@@ -279,6 +279,23 @@ describe("LiveVoiceCard — providers", () => {
     render(<LiveVoiceCard />)
 
     expect(screen.getByLabelText("voice")).toHaveAttribute("placeholder", "longanqian_v3.1")
+  })
+})
+
+describe("LiveVoiceCard — the model of a chosen voice", () => {
+  it("shows the Qwen 3.0 model for a voice that only it speaks with", () => {
+    mockIsTauri.mockReturnValue(true)
+    currentLiveVoice = {
+      enabled: true,
+      region: "cn",
+      deployments: [{ ...enabledDeployment("qwen", "cn"), voice: "longanlingxin" }],
+    }
+    render(<LiveVoiceCard />)
+
+    expect(screen.getByLabelText("model")).toHaveAttribute(
+      "placeholder",
+      "qwen-audio-3.0-realtime-plus"
+    )
   })
 })
 
