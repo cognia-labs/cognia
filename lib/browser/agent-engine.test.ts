@@ -1044,6 +1044,23 @@ describe("EmbeddedEngine.screenshot", () => {
     expect(shot.bytes).toBe("AAAA")
   })
 
+  it("says which badges are in the picture, not that some were asked for", async () => {
+    setActivePaneRect({ x: 1, y: 2, width: 3, height: 4 })
+    const engine = new EmbeddedEngine()
+    mockClient.embedEvaluate.mockResolvedValueOnce({ ok: true, value: { ok: true, count: 3 } })
+    expect(await engine.screenshot({ annotate: true })).toMatchObject({
+      annotated: true,
+      markCount: 3,
+    })
+    mockClient.embedEvaluate.mockRejectedValueOnce(new Error("no page yet"))
+    expect(await engine.screenshot({ annotate: true })).toMatchObject({
+      bytes: "AAAA",
+      annotated: false,
+      markCount: 0,
+    })
+    expect(await engine.screenshot()).not.toHaveProperty("annotated")
+  })
+
   it("rejects when no preview is open", async () => {
     setActivePaneRect(null)
     await expect(new EmbeddedEngine().screenshot()).rejects.toThrow(/not open/)

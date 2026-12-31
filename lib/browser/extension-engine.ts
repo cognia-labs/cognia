@@ -19,7 +19,6 @@
  * frame as `session`, and the extension keeps that conversation's tabs apart
  * from the user's own — its tab group, its active tab, its site decisions.
  */
-import type { Screenshot } from "@/lib/automation/types"
 import { emitAgentActivity } from "@/lib/browser/agent-activity"
 import { callBrowserSocket } from "@/lib/browser-companion/host-transport"
 import { isTauri } from "@/lib/platform/detect"
@@ -39,9 +38,11 @@ import {
 } from "@/lib/browser/session-types"
 
 import type {
+  BrowserCookieClearResult,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
+  BrowserDownloadDeleteResult,
   BrowserEmulateOptions,
   BrowserEmulateResult,
   BrowserEngine,
@@ -54,8 +55,10 @@ import type {
   BrowserPdfResult,
   BrowserRecordingsArgs,
   BrowserRecordingsResult,
+  BrowserScreenshot,
   BrowserStorageArea,
   BrowserStorageResult,
+  BrowserTabsFinalizeResult,
   BrowserZoomResult,
   EvaluateOptions,
   FindOptions,
@@ -381,7 +384,7 @@ export class ExtensionBrowserEngine implements BrowserEngine {
   waitForLoad(options?: WaitForLoadOptions): Promise<WaitForResult> {
     return this.op("wait_for_load", options ? { options } : {}, waitBudget(options))
   }
-  screenshot(options?: ScreenshotOptions): Promise<Screenshot> {
+  screenshot(options?: ScreenshotOptions): Promise<BrowserScreenshot> {
     return this.op("screenshot", options ? { options } : {}, 60_000)
   }
   setZoom(zoom: number): Promise<BrowserZoomResult> {
@@ -402,7 +405,7 @@ export class ExtensionBrowserEngine implements BrowserEngine {
   listCookies(domain?: string): Promise<BrowserCookieMeta[]> {
     return this.op("list_cookies", domain ? { domain } : {})
   }
-  clearCookies(domain?: string): Promise<{ removed: number }> {
+  clearCookies(domain?: string): Promise<BrowserCookieClearResult> {
     return this.op("clear_cookies", domain ? { domain } : {})
   }
   getStorage(area: BrowserStorageArea, key?: string): Promise<BrowserStorageResult> {
@@ -459,13 +462,13 @@ export class ExtensionBrowserEngine implements BrowserEngine {
   ): Promise<BrowserPageSummary | BrowserActionResult> {
     throw extensionUnsupported("extensions")
   }
-  finalizeTabs(): Promise<{ closed: number }> {
+  finalizeTabs(): Promise<BrowserTabsFinalizeResult> {
     return this.op("finalize_tabs")
   }
   cancelDownload(downloadId: string): Promise<BrowserDownloadSummary> {
     return this.op("cancel_download", { downloadId })
   }
-  deleteDownload(downloadId: string): Promise<{ deleted: boolean; id: string }> {
+  deleteDownload(downloadId: string): Promise<BrowserDownloadDeleteResult> {
     return this.op("delete_download", { downloadId })
   }
   async saveDownload(_downloadId: string, _targetPath?: string): Promise<BrowserDownloadSummary> {

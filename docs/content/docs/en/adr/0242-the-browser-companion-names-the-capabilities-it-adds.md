@@ -44,6 +44,8 @@ The agent tools are registered on every backend. Their engine methods are option
 
 A rule has a `match` (`*` wildcards, `/regex/flags`, or part of the URL), an optional `method`, and an `action`: `fail`, `respond`, `modify`, `delay`, `redirect`, `request_headers` or `response_headers`, with that action's fields. `list_network_rules` returns each rule with its `coverage` and its `hits`. Header rewrites, blocking and redirects apply to every request of the tab (`all-requests`). Made-up and modified bodies, holds, and any rule limited by `times` apply only to the page's own `fetch` and XHR (`page-requests`). `hits` is `null` for an `all-requests` rule: the browser applies it, and it cannot count matches without a permission that reads the person's history.
 
+Being saved is not being in effect, so each returned rule also says its `state`: `applied`, `waiting_for_page` (the session has no page yet), `permission_required`, `unsupported` (the browser cannot run the expression), `next_load` (the open page did not take it; its next load will) or `not_applied` (the browser refused the last change). `set_network_rules` and `clear_network_rules` answer only after the browser's installed rules were read back. A clear the browser did not take is an error, `browser_network_rules_not_cleared`, and pages still running the old rules are listed in `reloadToFinish`.
+
 An agent's rules apply only to the tabs its session holds. The side panel shows them, and the person can remove them. They are cleared when the session is released, stopped or taken over, and they are never written into the person's own rule library.
 
 ### `recording-v1`
@@ -55,7 +57,7 @@ An agent's rules apply only to the tabs its session holds. The side panel shows 
 | `list_recordings` | read | — |
 | `get_recording` | read | `id`, optional `format`: `steps` or `playwright` |
 
-A step uses the agent's own action names (`click`, `fill`, `select`, `press_key`, `navigate`, …, plus `assert`) and carries its target's locators, best first. A secret field's value is never recorded; the step says it is secret, and a generated test reads it from the environment. `get_recording` with `format: "playwright"` also returns a Playwright test the extension generated. Recordings and the generated test are page-derived data, and the tools frame them as untrusted content.
+A step uses the agent's own action names (`click`, `fill`, `select`, `press_key`, `navigate`, …, plus `assert`) and carries its target's locators, best first. A secret field's value is never recorded; the step says it is secret, and a generated test reads it from the environment. A locator is kept only if it found that element and no other by the rules the test will search with. What is missing is said where it is missing: a `gap` step with its `reason`, `truncated` with the whole length of a value that was cut, and a target without locators where none was unique. `get_recording` with `format: "playwright"` also returns a Playwright test the extension generated. Recordings and the generated test are page-derived data, and the tools frame them as untrusted content.
 
 An agent records only in the tabs its session holds. The page and the side panel show that it is recording and offer to stop it, and the recording stops when the session ends.
 

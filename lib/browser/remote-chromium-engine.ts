@@ -1,4 +1,3 @@
-import type { Screenshot } from "@/lib/automation/types"
 import type {
   BrowserActionResult,
   BrowserSelection,
@@ -25,25 +24,29 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import type {
   BrowserActAtAction,
   BrowserActAtArgs,
+  BrowserCookieClearResult,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
+  BrowserDownloadDeleteResult,
   BrowserEmulateOptions,
   BrowserEmulateResult,
   BrowserEngine,
-  BrowserPdfResult,
   BrowserLoginForm,
+  BrowserMutationResult,
   BrowserNetworkRequestDetail,
   BrowserPdfOptions,
+  BrowserPdfResult,
+  BrowserScreenshot,
   BrowserStorageArea,
   BrowserStorageResult,
-  BrowserMutationResult,
+  BrowserTabsFinalizeResult,
   BrowserZoomResult,
   FindOptions,
   HandleDialogArgs,
   NetworkIdleOptions,
-  ScrollArgs,
   ScreenshotOptions,
+  ScrollArgs,
   WaitForLoadOptions,
   WaitForOptions,
   WaitForResult,
@@ -239,7 +242,7 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   waitForLoad(options?: WaitForLoadOptions): Promise<WaitForResult> {
     return this.call("browser_wait_for_load", { options })
   }
-  screenshot(options?: ScreenshotOptions): Promise<Screenshot> {
+  screenshot(options?: ScreenshotOptions): Promise<BrowserScreenshot> {
     return this.call("browser_screenshot", options ? { options } : {})
   }
   setZoom(zoom: number): Promise<BrowserZoomResult> {
@@ -265,7 +268,7 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   async listCookies(_domain?: string): Promise<BrowserCookieMeta[]> {
     throw remoteUnsupported("cookies")
   }
-  async clearCookies(_domain?: string): Promise<{ removed: number }> {
+  async clearCookies(_domain?: string): Promise<BrowserCookieClearResult> {
     throw remoteUnsupported("cookies")
   }
   async getStorage(_area: BrowserStorageArea, _key?: string): Promise<BrowserStorageResult> {
@@ -299,13 +302,13 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   ): Promise<BrowserPageSummary | BrowserActionResult> {
     throw remoteUnsupported("extensions")
   }
-  async finalizeTabs(): Promise<{ closed: number }> {
+  async finalizeTabs(): Promise<BrowserTabsFinalizeResult> {
     throw remoteUnsupported("finalizeTabs")
   }
   async cancelDownload(_downloadId: string): Promise<BrowserDownloadSummary> {
     throw remoteUnsupported("downloadControl")
   }
-  async deleteDownload(_downloadId: string): Promise<{ deleted: boolean; id: string }> {
+  async deleteDownload(_downloadId: string): Promise<BrowserDownloadDeleteResult> {
     throw remoteUnsupported("downloadControl")
   }
   async saveDownload(_downloadId: string, _targetPath: string): Promise<BrowserDownloadSummary> {

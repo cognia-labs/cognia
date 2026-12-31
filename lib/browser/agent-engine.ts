@@ -8,7 +8,6 @@
  */
 import { withTimeout } from "@cognia/primitives"
 
-import type { Screenshot } from "@/lib/automation/types"
 import { emitAgentActivity } from "@/lib/browser/agent-activity"
 import { browserClient } from "@/lib/browser/client"
 import { bestLocalDesktopBackend } from "@/lib/browser/backend-availability"
@@ -55,9 +54,11 @@ import {
 import type {
   BrowserActAtAction,
   BrowserActAtArgs,
+  BrowserCookieClearResult,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
+  BrowserDownloadDeleteResult,
   BrowserEmulateOptions,
   BrowserEmulateResult,
   BrowserEngine,
@@ -67,8 +68,10 @@ import type {
   BrowserNetworkRequestDetail,
   BrowserPdfOptions,
   BrowserPdfResult,
+  BrowserScreenshot,
   BrowserStorageArea,
   BrowserStorageResult,
+  BrowserTabsFinalizeResult,
   EngineBackendPreference,
   EvaluateOptions,
   FindOptions,
@@ -83,9 +86,11 @@ import type {
 export type {
   BrowserActAtAction,
   BrowserActAtArgs,
+  BrowserCookieClearResult,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
+  BrowserDownloadDeleteResult,
   BrowserEmulateOptions,
   BrowserEmulateResult,
   BrowserEngine,
@@ -94,17 +99,19 @@ export type {
   BrowserMutationResult,
   BrowserNetworkRequestDetail,
   BrowserNetworkRule,
-  BrowserNetworkRuleState,
   BrowserNetworkRulesArgs,
   BrowserNetworkRulesResult,
+  BrowserNetworkRuleState,
   BrowserPdfOptions,
   BrowserPdfResult,
   BrowserRecordedStep,
-  BrowserRecordingSummary,
   BrowserRecordingsArgs,
   BrowserRecordingsResult,
+  BrowserRecordingSummary,
+  BrowserScreenshot,
   BrowserStorageArea,
   BrowserStorageResult,
+  BrowserTabsFinalizeResult,
   BrowserZoomResult,
   EngineBackendPreference,
   EvaluateOptions,
@@ -579,7 +586,7 @@ export class EmbeddedEngine implements BrowserEngine {
       await new Promise((resolve) => setTimeout(resolve, intervalMs))
     }
   }
-  async screenshot(options: ScreenshotOptions = {}): Promise<Screenshot> {
+  async screenshot(options: ScreenshotOptions = {}): Promise<BrowserScreenshot> {
     if ((options.scope ?? "viewport") !== "viewport" || options.ref) {
       throw new BrowserSessionError(
         "browser_feature_unsupported",
@@ -592,13 +599,15 @@ export class EmbeddedEngine implements BrowserEngine {
     if (options.annotate !== true) {
       return browserClient.embedCapture(rect)
     }
-    await browserClient
+    const placed = await browserClient
       .embedEvaluate(
         "typeof window.__cogniaSetOfMark === 'function' ? window.__cogniaSetOfMark(true) : { count: 0 }"
       )
       .catch(() => undefined)
+    const markCount = Number((placed?.value as { count?: unknown } | null)?.count) || 0
     try {
-      return await browserClient.embedCapture(rect)
+      const shot = await browserClient.embedCapture(rect)
+      return { ...shot, annotated: markCount > 0, markCount }
     } finally {
       await browserClient
         .embedEvaluate(
@@ -632,7 +641,7 @@ export class EmbeddedEngine implements BrowserEngine {
    * domain), or every public site when no domain is given. Local development
    * hosts and the app's own origin are left alone by Rust.
    */
-  async clearCookies(domain?: string): Promise<{ removed: number }> {
+  async clearCookies(domain?: string): Promise<BrowserCookieClearResult> {
     emitAgentActivity(domain ? `clear cookies ${domain}` : "clear cookies")
     invalidateEmbeddedSnapshot()
     if (domain) {
@@ -708,13 +717,13 @@ export class EmbeddedEngine implements BrowserEngine {
   ): Promise<BrowserPageSummary | BrowserActionResult> {
     throw embeddedUnsupported("extensions")
   }
-  async finalizeTabs(): Promise<{ closed: number }> {
+  async finalizeTabs(): Promise<BrowserTabsFinalizeResult> {
     throw embeddedUnsupported("finalizeTabs")
   }
   async cancelDownload(_downloadId: string): Promise<BrowserDownloadSummary> {
     throw embeddedUnsupported("downloadControl")
   }
-  async deleteDownload(_downloadId: string): Promise<{ deleted: boolean; id: string }> {
+  async deleteDownload(_downloadId: string): Promise<BrowserDownloadDeleteResult> {
     throw embeddedUnsupported("downloadControl")
   }
   async saveDownload(_downloadId: string, _targetPath: string): Promise<BrowserDownloadSummary> {

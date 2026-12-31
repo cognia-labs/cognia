@@ -1831,6 +1831,12 @@ test("screenshot with annotate=true overlays Set-of-Mark labels and removes them
   assert.equal(shot.markCount, 1)
   assert.equal(shot.generation, snap.generation)
   assert.deepEqual(somCalls, [{ e1: snap.nodes[0].ref }, false])
+
+  page.evaluate = async (fn, arg) =>
+    String(fn).includes("__cogniaSetOfMark") ? { ok: true, count: 0 } : origEvaluate(fn, arg)
+  const bare = await service.screenshot("som-session", { annotate: true })
+  assert.equal(bare.annotated, false)
+  assert.equal(bare.markCount, 0)
 })
 
 test("actAt dispatches mouse actions with modifiers and blocks secret fields", async (t) => {

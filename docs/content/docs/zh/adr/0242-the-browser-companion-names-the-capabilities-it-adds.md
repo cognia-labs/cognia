@@ -44,6 +44,8 @@ Agent 工具在所有后端上都会注册。对应的引擎方法是可选的�
 
 一条规则包含 `match`（`*` 通配、`/regex/flags`，或 URL 的一部分）、可选的 `method` 和 `action`。`action` 取 `fail`、`respond`、`modify`、`delay`、`redirect`、`request_headers` 或 `response_headers` 之一，并带上该动作需要的字段。`list_network_rules` 返回每条规则及其 `coverage` 和 `hits`。改写请求头、拦截和重定向作用于标签页的所有请求（`all-requests`）；伪造响应体、修改响应体、延迟，以及受 `times` 限制的规则，只作用于页面自己发起的 `fetch` 和 XHR（`page-requests`）。`all-requests` 规则的 `hits` 为 `null`：这类规则由浏览器直接应用，不申请读取浏览记录的权限就无法统计匹配次数。
 
+规则保存成功不等于已经生效，因此返回的每条规则还带有 `state`：`applied`（已生效）、`waiting_for_page`（会话还没有页面）、`permission_required`（缺少权限）、`unsupported`（浏览器无法执行该表达式）、`next_load`（当前打开的页面没有接受规则，下次加载时生效）或 `not_applied`（浏览器拒绝了上一次改动）。`set_network_rules` 和 `clear_network_rules` 会先读回浏览器实际安装的规则再返回。如果浏览器没有完成清除，操作返回错误 `browser_network_rules_not_cleared`；仍在使用旧规则的页面列在 `reloadToFinish` 中。
+
 Agent 的规则只作用于其会话持有的标签页。侧边栏会显示这些规则，用户可以删除。会话被释放、停止或被用户接管时，规则会被清除，也不会写入用户自己的规则库。
 
 ### `recording-v1`
@@ -55,7 +57,7 @@ Agent 的规则只作用于其会话持有的标签页。侧边栏会显示这�
 | `list_recordings` | read | — |
 | `get_recording` | read | `id`，可选 `format`：`steps` 或 `playwright` |
 
-每个步骤使用 Agent 自己的动作名称（`click`、`fill`、`select`、`press_key`、`navigate` 等，外加 `assert`），并附带目标元素的定位器，按优先级从高到低排列。敏感字段的值永远不会被录制：步骤只标明该字段是敏感字段，生成的测试从环境变量读取它的值。`get_recording` 指定 `format: "playwright"` 时，还会返回扩展生成的 Playwright 测试。录制内容和生成的测试都属于来自页面的数据，工具会把它们标记为不可信内容。
+每个步骤使用 Agent 自己的动作名称（`click`、`fill`、`select`、`press_key`、`navigate` 等，外加 `assert`），并附带目标元素的定位器，按优先级从高到低排列。敏感字段的值永远不会被录制：步骤只标明该字段是敏感字段，生成的测试从环境变量读取它的值。只有按测试将使用的查找规则唯一找到该元素的定位器才会保留。缺失的内容会在缺失处说明：`gap` 步骤及其 `reason`、被截断的值用 `truncated` 给出完整长度；找不到唯一定位器时，目标不带定位器。`get_recording` 指定 `format: "playwright"` 时，还会返回扩展生成的 Playwright 测试。录制内容和生成的测试都属于来自页面的数据，工具会把它们标记为不可信内容。
 
 Agent 只能在其会话持有的标签页中录制。页面和侧边栏都会显示正在录制，并提供停止按钮；会话结束时录制随之停止。
 

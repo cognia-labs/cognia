@@ -83,7 +83,7 @@ export interface BrowserEngine {
   waitForNetworkIdle(opts?: NetworkIdleOptions): Promise<WaitForResult>
   /** Wait for a just-triggered navigation to land (document loaded). */
   waitForLoad(opts?: WaitForLoadOptions): Promise<WaitForResult>
-  screenshot(options?: ScreenshotOptions): Promise<Screenshot>
+  screenshot(options?: ScreenshotOptions): Promise<BrowserScreenshot>
   setZoom(zoom: number): Promise<BrowserZoomResult>
   find(query: string, options?: FindOptions): Promise<{ matches: number; index: number }>
   findClear(): Promise<void>
@@ -97,7 +97,7 @@ export interface BrowserEngine {
   emulate(options: BrowserEmulateOptions): Promise<BrowserEmulateResult>
   /** Cookie METADATA (never values), optionally for one domain. */
   listCookies(domain?: string): Promise<BrowserCookieMeta[]>
-  clearCookies(domain?: string): Promise<{ removed: number }>
+  clearCookies(domain?: string): Promise<BrowserCookieClearResult>
   getStorage(area: BrowserStorageArea, key?: string): Promise<BrowserStorageResult>
   setStorage(area: BrowserStorageArea, key: string, value: string): Promise<BrowserMutationResult>
   clearStorage(area: BrowserStorageArea): Promise<BrowserMutationResult>
@@ -120,10 +120,10 @@ export interface BrowserEngine {
     extensionId: string,
     page: "popup" | "options"
   ): Promise<BrowserPageSummary | BrowserActionResult>
-  /** `user-chrome`: close the tabs this session opened, leave the user's alone. */
-  finalizeTabs(): Promise<{ closed: number }>
+  /** Close the tabs this session opened, leave the user's alone. */
+  finalizeTabs(): Promise<BrowserTabsFinalizeResult>
   cancelDownload(downloadId: string): Promise<BrowserDownloadSummary>
-  deleteDownload(downloadId: string): Promise<{ deleted: boolean; id: string }>
+  deleteDownload(downloadId: string): Promise<BrowserDownloadDeleteResult>
   /**
    * Copy a finished download. Local Chromium / user Chrome ignore
    * `targetPath`: the user picks the destination in a native save dialog.
@@ -181,6 +181,24 @@ export interface BrowserNetworkRuleState extends BrowserNetworkRule {
    * modified bodies).
    */
   coverage: "all-requests" | "page-requests"
+  /**
+   * Whether it is in effect now, or what it waits for:
+   * - `applied`: the browser holds it, or the open pages took it.
+   * - `waiting_for_page`: the conversation has no page yet.
+   * - `permission_required`: the person has not granted what it needs.
+   * - `unsupported`: the browser cannot run its expression.
+   * - `next_load`: the page open now did not take it; its next load will.
+   * - `not_applied`: the browser refused the last change.
+   *
+   * Absent from an extension that does not say, which is not "applied".
+   */
+  state?:
+    | "applied"
+    | "waiting_for_page"
+    | "permission_required"
+    | "unsupported"
+    | "next_load"
+    | "not_applied"
 }
 
 export type BrowserNetworkRulesArgs =
@@ -188,6 +206,10 @@ export type BrowserNetworkRulesArgs =
 
 export interface BrowserNetworkRulesResult {
   rules: BrowserNetworkRuleState[]
+  /** `set`: how many of them are saved but not in effect. */
+  notice?: string
+  /** `clear`: page ids still under the old rules until they are loaded again. */
+  reloadToFinish?: string[]
 }
 
 export interface BrowserRecordingSummary {
@@ -199,6 +221,8 @@ export interface BrowserRecordingSummary {
   stepCount: number
   /** Recorded in an agent's tab rather than by the person. */
   byAgent: boolean
+  /** Something is missing from the steps, or one has no locator of its own. */
+  incomplete?: boolean
 }
 
 /** One recorded step, in the agent's own action vocabulary. */
@@ -213,15 +237,37 @@ export interface BrowserRecordedStep {
     | "press_key"
     | "scroll"
     | "assert"
-  /** Locators best first: test id, role and name, label, placeholder, text, CSS. */
-  target?: { locators: string[]; role?: string; name?: string }
-  /** Typed text, a chosen option, a key chord. Never set for a secret field. */
+    /** Steps are missing here; `reason` says why. */
+    | "gap"
+  /**
+   * Locators best first: test id, role and name, label, placeholder, text,
+   * row, CSS. Each found this element and no other; when none did, the list is
+   * empty and `ambiguous` has ones that find others too.
+   */
+  target?: { locators: string[]; ambiguous?: string[]; role?: string; name?: string }
+  /** Typed text, a chosen option, a key chord, `checked`/`unchecked`. Never set for a secret field. */
   value?: string
+  /** Every option chosen in a list that takes several, none included. */
+  values?: string[]
+  /** The whole length of a value, address, text or list of which only the beginning is here. */
+  truncated?: number
+  /**
+   * `gap`: the recorder could not be put in the page (`page`), got in after
+   * the page had been used (`late`), could not be saved (`storage`), or the
+   * recording was full (`limit`).
+   */
+  reason?: "page" | "late" | "storage" | "limit"
   /** A secret field: the value was not recorded; a test reads it from its environment. */
   secret?: boolean
   url?: string
-  /** `assert`: what is checked — visible, text, value, count or url. */
-  assertion?: { kind: "visible" | "text" | "value" | "count" | "url"; expected?: string | number }
+  /**
+   * `assert`: what is checked. `checked` expects `checked`, `unchecked` or
+   * `mixed`; `values` expects the step's `values`.
+   */
+  assertion?: {
+    kind: "visible" | "text" | "value" | "values" | "checked" | "count" | "url"
+    expected?: string | number
+  }
   at: number
 }
 
@@ -322,6 +368,35 @@ export interface BrowserCookieMeta {
   size?: number
 }
 
+/** What became of the cookies that were asked to go. */
+export interface BrowserCookieClearResult {
+  /** Confirmed removed. */
+  removed: number
+  /** The domain it was limited to, when the engine says. */
+  domain?: string | null
+  /** Listed, but no longer there when it came to removing them. */
+  alreadyGone?: number
+  /** Still there: the browser did not remove them. */
+  kept?: number
+}
+
+export interface BrowserTabsFinalizeResult {
+  /** Tabs that are gone. */
+  closed: number
+  /** Page ids of tabs that would not close, still the session's own. */
+  stillOpen?: string[]
+}
+
+export interface BrowserDownloadDeleteResult {
+  /** The file, or the part of it that had arrived, was removed from disk. */
+  deleted: boolean
+  id: string
+  /** There was no file any more; only the entry was left. */
+  alreadyGone?: boolean
+  /** The browser would not drop its entry. */
+  stillListed?: boolean
+}
+
 export type BrowserStorageArea = "local" | "session"
 
 export interface BrowserStorageResult {
@@ -411,6 +486,17 @@ export interface ScreenshotOptions {
   ref?: string
   /** Overlay Set-of-Mark ref badges on interactive elements before capture. */
   annotate?: boolean
+}
+
+/** A picture, and how much of what was asked for is in it. */
+export interface BrowserScreenshot extends Screenshot {
+  /** With `annotate`: whether any badge is in the picture. */
+  annotated?: boolean
+  markCount?: number
+  /** The snapshot generation the badges' refs belong to. */
+  generation?: number
+  /** It does not show all of the page or element asked for. */
+  truncated?: boolean
 }
 
 export interface ScrollArgs {

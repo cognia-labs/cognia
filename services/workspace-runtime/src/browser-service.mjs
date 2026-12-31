@@ -3514,7 +3514,7 @@ export class RemoteChromiumService {
       height: viewport.height,
       capturedAt: Date.now(),
       format: "png",
-      ...(annotate ? { annotated: true, markCount, generation: annotatedGeneration } : {}),
+      ...(annotate ? { annotated: markCount > 0, markCount, generation: annotatedGeneration } : {}),
     }
   }
 

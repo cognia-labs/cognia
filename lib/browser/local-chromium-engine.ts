@@ -9,7 +9,6 @@
  * the companion `browser_*` RPCs onto (see
  * `crates/cognia-companion/src/browser_gateway.rs`), plus the local-only ops.
  */
-import type { Screenshot } from "@/lib/automation/types"
 import { emitAgentActivity } from "@/lib/browser/agent-activity"
 import { saveDownloadAs } from "@/lib/browser/downloads-client"
 import { listExtensions, type BrowserExtension } from "@/lib/browser/extensions-client"
@@ -42,19 +41,23 @@ import {
 import type {
   BrowserActAtAction,
   BrowserActAtArgs,
+  BrowserCookieClearResult,
   BrowserCookieMeta,
   BrowserCredentialFillArgs,
   BrowserCredentialFillResult,
+  BrowserDownloadDeleteResult,
   BrowserEmulateOptions,
   BrowserEmulateResult,
   BrowserEngine,
-  BrowserPdfResult,
   BrowserLoginForm,
   BrowserMutationResult,
   BrowserNetworkRequestDetail,
   BrowserPdfOptions,
+  BrowserPdfResult,
+  BrowserScreenshot,
   BrowserStorageArea,
   BrowserStorageResult,
+  BrowserTabsFinalizeResult,
   BrowserZoomResult,
   EvaluateOptions,
   FindOptions,
@@ -362,7 +365,7 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
   waitForLoad(options?: WaitForLoadOptions): Promise<WaitForResult> {
     return this.op("browser.wait.load", { options })
   }
-  screenshot(options?: ScreenshotOptions): Promise<Screenshot> {
+  screenshot(options?: ScreenshotOptions): Promise<BrowserScreenshot> {
     emitAgentActivity("screenshot")
     return this.op("browser.screenshot", options ? { options } : {})
   }
@@ -434,7 +437,7 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
       expires: typeof meta.expires === "number" && meta.expires >= 0 ? meta.expires : null,
     }))
   }
-  async clearCookies(domain?: string): Promise<{ removed: number }> {
+  async clearCookies(domain?: string): Promise<BrowserCookieClearResult> {
     emitAgentActivity(domain ? `clear cookies ${domain}` : "clear cookies")
     const result = await this.op<{ cleared?: number; removed?: number }>(
       "browser.cookies.clear",
@@ -544,14 +547,14 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
     emitAgentActivity(`extension ${page}`)
     return this.op("browser.extension.open", { extensionId, page, path, ...options })
   }
-  finalizeTabs(): Promise<{ closed: number }> {
+  finalizeTabs(): Promise<BrowserTabsFinalizeResult> {
     emitAgentActivity("finalize tabs")
     return this.op("browser.tabs.finalize")
   }
   cancelDownload(downloadId: string): Promise<BrowserDownloadSummary> {
     return this.op("browser.download.cancel", { downloadId })
   }
-  deleteDownload(downloadId: string): Promise<{ deleted: boolean; id: string }> {
+  deleteDownload(downloadId: string): Promise<BrowserDownloadDeleteResult> {
     return this.op("browser.download.delete", { downloadId })
   }
   /**
