@@ -282,6 +282,30 @@ That choice binds the **whole** page. The unified `app` and `plugin` sources res
 
 A task can also fire on app events (e.g., "every time a new chat is created"). `event-integration.ts` subscribes to the event bus and triggers the matching tasks.
 
+Events that report the end of a run carry its outcome: `success`, `failure` or `cancelled`. A trigger matches `success` unless `trigger.outcomes` names others. The event also carries what caused it, so a schedule cannot start itself through its own result.
+
+## Run conditions
+
+`config.conditions` is asked when an automatic start is due, before it takes a slot, a workspace or a model. When several are set, all must hold.
+
+| Condition         | Holds when                                                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `new-commits`     | The current branch of the task's workspace has a commit the last successful run did not see. The first run has nothing to compare and starts. |
+| `matching-issues` | The workspace has an open issue in the chosen view, narrowed by the filter the view had when it was chosen.                          |
+
+- Both read this device only. Nothing is fetched.
+- A start that does not run is recorded as `skipped` with a reason: `no-new-commits`, `no-matching-issues`, `condition-unknown` or `condition-timeout`. The last two mean that the answer could not be read, which is not the same as "nothing changed". After three of those in a row the person gets a notification.
+- A skipped start gives its run back, so it does not use up `maxRuns`, and it starts none of the tasks that follow.
+- A run a person starts, a backfill and a retry go ahead. They still note the newest commit, and a successful one counts as having seen it.
+
+`lib/scheduler/run-conditions.ts` decides, `new-commits.ts` reads the repository and `lib/issues/matching-issues.ts` reads the board.
+
+## Waiting and late runs
+
+When the host is at its limit, a start whose task asked to queue waits, and so does every start of a task board card. The next free slot goes to the most urgent one. A task without a priority counts as normal, equal priority is first come first served, and each half hour of waiting raises a start by one level, so nothing waits for ever (`waiting-order.ts`).
+
+A run that begins at least a minute after its planned time, or on another day, tells the model so: the planned time, the time zone and when it really began (`planned-time.ts`). This covers chat, agent, skill, external agent and goal tasks. A run a person starts is about the present and says nothing.
+
 ## Workbench UI
 
 Route: `app/(app)/scheduler/`. Components: `components/scheduler/`. Tabs:
