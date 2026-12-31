@@ -138,6 +138,31 @@ export function spokenAnswerAllowed(
   )
 }
 
+/** The words alone, so that quotes, dots and hyphens do not matter. */
+const spoken = (text: string) =>
+  text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+
+function timesNamed(name: string, text: string): number {
+  const words = spoken(name)
+  if (!words) return 0
+  // A voice may join or part the words of a name. It may not leave one out.
+  const whole = new RegExp(`(?:^|[^a-z0-9])${words.replaceAll(" ", " ?")}(?![a-z0-9])`, "gu")
+  return spoken(text).match(whole)?.length ?? 0
+}
+
+/**
+ * Whether the voice named the one thing the answer depends on. Unlike a path,
+ * that is a short name, so all of it has to be heard, and as often as it stands
+ * in what was to be read: the application or the task may be called the same.
+ */
+export function wasNamed(name: string, asked: string, said: string): boolean {
+  return timesNamed(name, said) >= Math.max(1, timesNamed(name, asked))
+}
+
 /**
  * Whether the voice read out what is asked for, going by the provider's own
  * transcript. A voice says a path or a flag in its own way, so half of the words

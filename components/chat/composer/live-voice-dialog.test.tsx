@@ -43,7 +43,8 @@ const toastErrorMock = jest.fn()
 const toastSuccessMock = jest.fn()
 const startVoiceTaskMock = jest.fn()
 const openChatMock = jest.fn()
-let currentTasks: CallTasks = { tasks: [], unread: false }
+const NO_TASKS: CallTasks = { tasks: [], asking: 0, unread: false, answerStep: jest.fn() }
+let currentTasks = NO_TASKS
 const loadQuotableSessionMessagesMock = jest.fn()
 const prepareLiveVoiceImageAttachmentMock = jest.fn()
 const screenLiveVoiceTextMock = jest.fn((text: string) =>
@@ -143,18 +144,14 @@ jest.mock("@/lib/voice/live/call-desk", () => ({
   },
 }))
 
-jest.mock("@/lib/voice/live/task-start", () => {
-  class VoiceTaskRefusedError extends Error {
-    constructor(readonly reason: string) {
-      super(reason)
-    }
-  }
-  return {
-    VoiceTaskRefusedError,
-    startVoiceTask: (...args: unknown[]) => startVoiceTaskMock(...args),
-  }
-})
+jest.mock("@/lib/voice/live/task-start", () => ({
+  startVoiceTask: (...args: unknown[]) => startVoiceTaskMock(...args),
+}))
 
+let mockDesktopWorks = false
+jest.mock("@/lib/automation/client", () => ({
+  localComputerUseToolSupport: async () => () => mockDesktopWorks,
+}))
 const useCallTasksMock = jest.fn((..._args: unknown[]) => currentTasks)
 jest.mock("@/hooks/voice/use-call-tasks", () => ({
   useCallTasks: (...args: unknown[]) => useCallTasksMock(...args),
@@ -363,7 +360,9 @@ jest.mock("@/components/ai-elements/persona", () => ({
 }))
 
 import { LiveVoiceUnavailableError } from "@/lib/voice/live/session"
-import { VoiceTaskRefusedError } from "@/lib/voice/live/task-start"
+import { useWindowQuestion } from "@/lib/automation/window-choice"
+import { useDesktopChoice } from "@/lib/voice/live/desktop-choice"
+import { VoiceTaskRefusedError } from "@/lib/voice/live/task-refusal"
 
 import { LiveVoiceButton } from "./live-voice/live-voice-button"
 import { LiveVoiceDialog } from "./live-voice-dialog"
@@ -413,7 +412,8 @@ beforeEach(() => {
   useComposerIntentStore.setState({ pendingBySession: {}, queuedBySession: {} })
   currentState = IDLE
   currentPlace = { path: "/", query: "" }
-  currentTasks = { tasks: [], unread: false }
+  currentTasks = NO_TASKS
+  mockDesktopWorks = false
   notify = undefined
   startMock.mockResolvedValue(undefined)
   stopMock.mockResolvedValue(undefined)
@@ -1834,6 +1834,41 @@ describe("LiveVoiceDialog — handing work over (ADR-0290)", () => {
     expect(sendTextMessageMock).not.toHaveBeenCalled()
   })
 
+  it("has the window for desktop tasks chosen in a call that runs, and in no other", async () => {
+    mockDesktopWorks = true
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "connecting" }))
+    expect(screen.queryByTestId("live-voice-desktop")).not.toBeInTheDocument()
+    act(() => publish({ phase: "listening" }))
+    const choose = await screen.findByRole("button", { name: "desktop.choose desktop.title" })
+    await user.click(choose)
+    const { question } = useWindowQuestion.getState()
+    expect(question?.purpose).toEqual({ kind: "call", window: null })
+    await act(async () =>
+      question!.answer({ processId: 1, windowId: 2, appName: "Notes", title: "" })
+    )
+    expect(screen.getByTestId("live-voice-desktop")).toHaveTextContent("Notes")
+    act(() => useDesktopChoice.getState().reset())
+  })
+
+  it("hands work on the desktop over once its window was chosen", async () => {
+    const user = await callWith()
+    await write(user, "Fill the form")
+    expect(screen.queryByLabelText(/^desktop\.handOver/)).not.toBeInTheDocument()
+    act(() =>
+      useDesktopChoice
+        .getState()
+        .choose({ processId: 1, windowId: 2, appName: "Notes", title: "Groceries" })
+    )
+    await user.click(screen.getByLabelText(/^desktop\.handOver/))
+    expect(startVoiceTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Fill the form", desktop: true })
+    )
+    act(() => useDesktopChoice.getState().reset())
+  })
+
   it("gives the text of an image to the task and says that the picture stays", async () => {
     const user = await callWith()
     const file = document.querySelector<HTMLInputElement>('input[type="file"]')!
@@ -2009,7 +2044,7 @@ describe("LiveVoiceDialog — handing work over (ADR-0290)", () => {
 
   it("lists the tasks, and makes room for the result of one", async () => {
     currentTasks = {
-      unread: false,
+      ...NO_TASKS,
       tasks: [
         { number: 1, approvals: [], queued: false, task: { id: "task-1", title: "Tidy up" } },
       ] as never,
@@ -2029,7 +2064,7 @@ describe("LiveVoiceDialog — handing work over (ADR-0290)", () => {
 
   it("closes the result when a link in it leads to a page", async () => {
     currentTasks = {
-      unread: false,
+      ...NO_TASKS,
       tasks: [
         { number: 1, approvals: [], queued: false, task: { id: "task-1", title: "Tidy up" } },
       ] as never,

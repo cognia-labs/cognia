@@ -28,12 +28,19 @@ jest.mock("@/lib/agent-tasks/runtime", () => ({
 let mockCopy = false
 jest.mock("@/lib/execution/dispatch-transport", () => ({ isHostCopy: () => mockCopy }))
 
+const renewWindow = jest.fn(async (_task: unknown) => undefined)
+jest.mock("./desktop-task", () => ({
+  renewDesktopWindow: (task: unknown) => renewWindow(task),
+}))
+
 import {
   keepOffDesktop,
   listCallTasks,
   matchTasks,
+  type NumberedTask,
   runVoiceTaskTool,
   stopCallTask,
+  taskAtWorkIn,
   tasksOfCall,
   VOICE_TASK_TOOLS,
   type VoiceTaskCall,
@@ -227,6 +234,20 @@ it("tells apart what matters during a call from what was over before it", () => 
   expect(kept.map(({ task }) => task.id)).toEqual(["works", "waits", "new"])
 })
 
+it("knows the task that works in a conversation now", () => {
+  const entry = (id: string, status: string, conversationId?: string) =>
+    ({ number: 1, task: { id, status, conversationId } }) as NumberedTask
+  const tasks = [
+    entry("over", "review", "work"),
+    entry("now", "in_progress", "work"),
+    entry("bare", "in_progress"),
+  ]
+  expect(taskAtWorkIn(tasks, "work")?.task.id).toBe("now")
+  for (const none of ["elsewhere", undefined, null]) {
+    expect(taskAtWorkIn(tasks, none)).toBeUndefined()
+  }
+})
+
 it("takes work that never began off the open work, and only stops what did", () => {
   expect(stopCallTask({ task: { latestAttemptNo: 0 }, queued: true })).toEqual({
     kind: "move",
@@ -319,6 +340,40 @@ describe("looking", () => {
     await expect(use("check_tasks", { task: "2" })).resolves.toMatchObject({
       state: "failed",
       error: "No such file",
+    })
+  })
+})
+
+describe("work on the desktop", () => {
+  it("is marked as that, and other work is not", async () => {
+    await make("Fix it")
+    startVoiceTask.mockResolvedValue({ task: await getAgentTask("Fix it"), start: { ok: true } })
+    await run("start_task", { title: "Fix it", task: "Fix it", desktop: true })
+    expect(startVoiceTask).toHaveBeenLastCalledWith(expect.objectContaining({ desktop: true }))
+    await run("start_task", { title: "Fix it", task: "Fix it", desktop: "yes" })
+    expect(startVoiceTask.mock.calls.at(-1)![0]).not.toHaveProperty("desktop")
+  })
+
+  it("has its window looked for before it goes on, not while it works", async () => {
+    await working("Fill the form")
+    await use("tell_task", { task: "1", message: "Use the short name" })
+    expect(renewWindow).not.toHaveBeenCalled()
+
+    await finished("Book it", { text: "" }, "failed")
+    await use("tell_task", { task: "2" })
+    expect(renewWindow).toHaveBeenCalledWith(expect.objectContaining({ id: "Book it" }))
+
+    gesture.mockClear()
+    renewWindow.mockRejectedValueOnce(new Error("The window that was chosen is closed."))
+    await expect(run("tell_task", { task: "2" })).rejects.toThrow("is closed")
+    expect(gesture).not.toHaveBeenCalled()
+  })
+
+  it("says that another task has the desktop", async () => {
+    await finished("Book it", { text: "" }, "failed")
+    gesture.mockResolvedValueOnce({ ok: false, reason: "desktop-busy", message: "Fill the form" })
+    expect(await use("tell_task", { task: "1" })).toMatchObject({
+      say: expect.stringContaining("Another task uses the desktop"),
     })
   })
 })

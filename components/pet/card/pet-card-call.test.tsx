@@ -15,6 +15,7 @@ const callOf = (state: Partial<LiveVoiceState>, over: Partial<Call> = {}): Call 
   inputLevel: 0,
   missing: null,
   tasks: null,
+  desktop: null,
   start: jest.fn(),
   hangUp: jest.fn(),
   toggleMute: jest.fn(),
@@ -24,9 +25,16 @@ const callOf = (state: Partial<LiveVoiceState>, over: Partial<Call> = {}): Call 
   ...over,
 })
 const openTasks = jest.fn()
+const chooseWindow = jest.fn()
 const tree = (call: Call) => (
   <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
-    <PetCardCall call={call} pet={pet} approval={<p>approval here</p>} onOpenTasks={openTasks} />
+    <PetCardCall
+      call={call}
+      pet={pet}
+      approval={<p>approval here</p>}
+      onOpenTasks={openTasks}
+      onChooseWindow={chooseWindow}
+    />
   </NextIntlClientProvider>
 )
 
@@ -130,4 +138,16 @@ it("tells in one line how the call's tasks stand, and opens them in the main win
   expect(line).toHaveTextContent(/1 tasks? needs? you/)
   fireEvent.click(line)
   expect(openTasks).toHaveBeenCalledTimes(1)
+})
+
+it("shows where desktop tasks work, and lets the person choose", () => {
+  const { rerender } = render(tree(callOf({})))
+  expect(screen.queryByTestId("pet-card-call-window")).not.toBeInTheDocument()
+  rerender(tree(callOf({}, { desktop: { window: null } })))
+  fireEvent.click(screen.getByRole("button", { name: "Desktop tasks: Choose a window" }))
+  expect(chooseWindow).toHaveBeenCalledTimes(1)
+  rerender(tree(callOf({}, { desktop: { window: "Notes: Groceries" } })))
+  expect(
+    screen.getByRole("button", { name: "Desktop tasks: Notes: Groceries" })
+  ).toBeInTheDocument()
 })

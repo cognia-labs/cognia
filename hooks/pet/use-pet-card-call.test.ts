@@ -192,3 +192,17 @@ it("follows the call's tasks while it lasts", async () => {
   await act(async () => t.call().hangUp())
   expect(t.call().tasks).toBeNull()
 })
+
+it("knows the window for desktop tasks for as long as the call goes on", async () => {
+  const { view, call, publish, set } = setup()
+  act(() => view.result.current.start())
+  await waitFor(() => expect(call().active).toBe(true))
+  act(() => set({ phase: "listening" }))
+  expect(call().desktop).toBeNull()
+  act(() => publish({ kind: "desktop", window: null }))
+  expect(call().desktop).toEqual({ window: null })
+  act(() => publish({ kind: "desktop", window: "Notes" }))
+  expect(call().desktop).toEqual({ window: "Notes" })
+  act(() => call().hangUp())
+  expect(call().desktop).toBeNull()
+})

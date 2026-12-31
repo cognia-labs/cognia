@@ -15,7 +15,7 @@ import type { DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { newChatExecutionPickFor } from "@/stores/chat/new-chat-execution-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
-import { VoiceTaskRefusedError } from "./task-start"
+import { VoiceTaskRefusedError } from "./task-refusal"
 
 export interface NewCallChat {
   draft: NewChatDraftSeed

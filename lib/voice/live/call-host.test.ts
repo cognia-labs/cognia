@@ -48,6 +48,11 @@ const buildBindings = jest.fn()
 jest.mock("./runtime-bindings", () => ({
   buildLiveVoiceRuntimeBindings: (options: unknown) => buildBindings(options),
 }))
+let desktopPossible = true
+jest.mock("./desktop-choice", () => ({
+  ...jest.requireActual("./desktop-choice"),
+  desktopTasksPossible: async () => desktopPossible,
+}))
 const resolveSession = jest.fn()
 jest.mock("./session", () => ({
   ...jest.requireActual("./session"),
@@ -86,7 +91,7 @@ jest.mock("./usage", () => ({ recordLiveVoiceUsageLedger: (input: unknown) => re
 
 let desk: {
   voice: CallVoice
-  onTasks(tasks: unknown[]): void
+  onTasks(tasks: unknown[], atDesktop: ReadonlySet<string>): void
   at: jest.Mock
   heard: jest.Mock
   stop: jest.Mock
@@ -109,12 +114,21 @@ jest.mock("./call-desk", () => ({
 
 import type { CallVoice } from "./call-desk"
 import { createLiveVoiceCallHost } from "./call-host"
+import { useDesktopChoice } from "./desktop-choice"
 
 const emit = jest.fn()
 const onPhase = jest.fn()
 const onTaskPage = jest.fn()
-const newHost = () =>
-  createLiveVoiceCallHost({ emit, onPhase, onSaved, onTaskPage, permissionMode: () => "plan" })
+const hosts: ReturnType<typeof createLiveVoiceCallHost>[] = []
+const newHost = () => {
+  hosts.push(
+    createLiveVoiceCallHost({ emit, onPhase, onSaved, onTaskPage, permissionMode: () => "plan" })
+  )
+  return hosts.at(-1)!
+}
+afterEach(() => {
+  for (const host of hosts.splice(0)) host.drop()
+})
 const conversation = { sessionId: "s1", persona: "You are Pebble, a stone." }
 const turns = [{ id: "t1", role: "user" as const, text: "Hi" }]
 const session = { provider: "openai", modelOrResource: "gpt-realtime", region: "global" }
@@ -125,6 +139,7 @@ beforeEach(() => {
   persisters.length = 0
   keys = { openai: "k", google: "k" }
   willPrompt = true
+  desktopPossible = true
   buildBindings.mockResolvedValue({
     tools: [{ type: "function", name: "search", parameters: {} }],
     toolExecution: { sessionId: "s1", policy: {}, allowedToolNames: new Set(["search"]), execute },
@@ -435,21 +450,55 @@ describe("the desk for the call's tasks", () => {
       task: { id, agentId: "pebble", status: "in_progress", updatedAt: 0, ...over },
     })
     // What was over before the call is not its business.
-    desk.onTasks([entry("old", { status: "completed" }), entry("t1")])
+    desk.onTasks([entry("old", { status: "completed" }), entry("t1")], new Set())
     expect(emit).toHaveBeenLastCalledWith("call-1", {
       kind: "tasks",
       tasks: { total: 1, asking: 0 },
     })
     expect(onTaskPage).toHaveBeenLastCalledWith("/agents?id=pebble&mode=tasks&task=t1")
 
-    desk.onTasks([entry("t1"), entry("t2")])
+    desk.onTasks([entry("t1"), entry("t2")], new Set())
     expect(onTaskPage).toHaveBeenLastCalledWith("/agents?id=pebble&mode=tasks")
 
-    desk.onTasks([entry("t1"), entry("t2", {}, [{ runId: "execution:a2" }])])
+    desk.onTasks([entry("t1"), entry("t2", {}, [{ runId: "execution:a2" }])], new Set(["t1"]))
     expect(emit).toHaveBeenLastCalledWith("call-1", {
       kind: "tasks",
-      tasks: { total: 2, asking: 1 },
+      // The desktop asks for the other one.
+      tasks: { total: 2, asking: 2 },
     })
     expect(onTaskPage).toHaveBeenLastCalledWith("/agent-runs?run=execution%3Aa2")
+  })
+
+  describe("the window for desktop tasks", () => {
+    const window = { processId: 1, windowId: 2, appName: "Notes", title: "Groceries" }
+    const tick = async () => {
+      for (let turn = 0; turn < 5; turn++) await Promise.resolve()
+    }
+    const told = () =>
+      emit.mock.calls.map(([, update]) => update).filter(({ kind }) => kind === "desktop")
+
+    it("is told to the card, now and when another one is chosen", async () => {
+      useDesktopChoice.getState().choose(window)
+      const host = await listening()
+      await tick()
+      useDesktopChoice.getState().ask()
+      useDesktopChoice.getState().choose(null)
+      expect(told()).toEqual([
+        { kind: "desktop", window: "Notes: Groceries" },
+        { kind: "desktop", window: null },
+      ])
+
+      host.drop()
+      useDesktopChoice.getState().choose(window)
+      expect(told()).toHaveLength(2)
+      useDesktopChoice.getState().reset()
+    })
+
+    it("is not offered where nothing can work on the desktop", async () => {
+      desktopPossible = false
+      await listening()
+      await tick()
+      expect(told()).toEqual([])
+    })
   })
 })

@@ -35,6 +35,17 @@ jest.mock("./api-key-input", () => ({
   ),
 }))
 
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({ label, model, onChange }: ModelFieldProps) => (
+    <>
+      <output aria-label={label}>{model ?? "none"}</output>
+      <button onClick={() => onChange({ providerId: "openai", modelId: "seer" })}>pick</button>
+      <button onClick={() => onChange(null)}>empty</button>
+    </>
+  ),
+}))
+
+import type { ModelFieldProps } from "@/components/shared/model-field"
 import { LiveVoiceCard } from "./live-voice-card"
 import { isTauri } from "@/lib/platform/detect"
 
@@ -311,5 +322,31 @@ describe("LiveVoiceCard — primary provider", () => {
     render(<LiveVoiceCard />)
 
     expect(screen.getByLabelText("preferred")).not.toBeDisabled()
+  })
+})
+
+describe("LiveVoiceCard — the model for desktop tasks", () => {
+  it("is kept with the other settings, and emptied without a trace", () => {
+    mockIsTauri.mockReturnValue(true)
+    currentLiveVoice = { enabled: true, instructions: "be brief" }
+    const { rerender } = render(<LiveVoiceCard />)
+    expect(screen.getByRole("status", { name: "desktopModel" })).toHaveTextContent("none")
+    fireEvent.click(screen.getByText("pick"))
+    expect(savedLiveVoice()).toMatchObject({
+      instructions: "be brief",
+      desktopModel: { providerId: "openai", modelId: "seer" },
+    })
+
+    currentLiveVoice = savedLiveVoice()
+    rerender(<LiveVoiceCard />)
+    expect(screen.getByRole("status", { name: "desktopModel" })).toHaveTextContent("seer")
+    fireEvent.click(screen.getByText("empty"))
+    expect(savedLiveVoice()).not.toHaveProperty("desktopModel")
+    expect(savedLiveVoice().instructions).toBe("be brief")
+  })
+
+  it("is not offered where no desktop task can run", () => {
+    render(<LiveVoiceCard />)
+    expect(screen.queryByLabelText("desktopModel")).not.toBeInTheDocument()
   })
 })

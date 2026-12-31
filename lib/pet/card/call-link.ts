@@ -35,6 +35,8 @@ export interface PetCardCallLink extends LiveVoiceCallLink {
   /** The main window ended the call by itself. */
   onEnded(listener: (error: LiveVoiceCallError) => void): () => void
   onTasks(listener: (tasks: LiveVoiceCallTaskCount) => void): () => void
+  /** Desktop tasks are possible, in this window once one was chosen. */
+  onDesktop(listener: (window: string | null) => void): () => void
 }
 
 function callFailure(error: unknown): unknown {
@@ -109,6 +111,10 @@ export function createPetCardCallLink(deps: PetCardCallLinkDeps): PetCardCallLin
     onTasks: (listener) =>
       onUpdate((update) => {
         if (update.kind === "tasks") listener(update.tasks)
+      }),
+    onDesktop: (listener) =>
+      onUpdate((update) => {
+        if (update.kind === "desktop") listener(update.window)
       }),
   }
 }

@@ -98,6 +98,9 @@ describe("decodePetCardRequest", () => {
       decodePetCardRequest({ ...base, kind: "openInMain", target: "call-tasks" })
     ).not.toBeNull()
     expect(
+      decodePetCardRequest({ ...base, kind: "openInMain", target: "call-window" })
+    ).not.toBeNull()
+    expect(
       decodePetCardRequest({ ...base, kind: "openInMain", target: "pet-settings" })
     ).toMatchObject({
       kind: "openInMain",
@@ -644,6 +647,8 @@ describe("a voice call on the wire", () => {
       { kind: "skip-reply" },
       { kind: "silence" },
       { kind: "tasks", tasks: { total: 2, asking: 1 } },
+      { kind: "desktop", window: null },
+      { kind: "desktop", window: "Notes" },
     ]) {
       expect(event(update)).toMatchObject({ update })
     }
@@ -653,6 +658,8 @@ describe("a voice call on the wire", () => {
       { kind: "withdraw" },
       { kind: "tasks", tasks: { total: "2", asking: 1 } },
       { kind: "tasks" },
+      { kind: "desktop" },
+      { kind: "desktop", window: 2 },
     ]) {
       expect(event(bad)).toBeNull()
     }

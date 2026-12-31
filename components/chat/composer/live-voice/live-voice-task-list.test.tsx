@@ -24,8 +24,12 @@ jest.mock("@/hooks/use-host-profile", () => ({ useHostProfile: () => "tauri-desk
 const toastError = jest.fn()
 jest.mock("sonner", () => ({ toast: { error: (text: string) => toastError(text) } }))
 jest.mock("next-intl", () => ({
-  useTranslations: (namespace: string) => (key: string, values?: object) =>
-    `${namespace}.${key}${values ? `:${JSON.stringify(values)}` : ""}`,
+  useTranslations: (namespace: string) =>
+    Object.assign(
+      (key: string, values?: object) =>
+        `${namespace}.${key}${values ? `:${JSON.stringify(values)}` : ""}`,
+      { has: () => true }
+    ),
 }))
 
 const t = (key: string, values?: object) => (values ? `${key}:${JSON.stringify(values)}` : key)
@@ -42,8 +46,19 @@ const entry = (task: object = {}, over: Partial<CallTask> = {}): CallTask =>
 function show(...tasks: CallTask[]) {
   const onOpen = jest.fn()
   const onLeave = jest.fn()
-  render(<LiveVoiceTaskList onLeave={onLeave} onOpen={onOpen} t={t} tasks={tasks} unread={false} />)
-  return { onOpen, onLeave }
+  const answerStep = jest.fn(async () => "answered" as const)
+  const list = (shown: CallTask[]) => (
+    <LiveVoiceTaskList
+      answerStep={answerStep}
+      onLeave={onLeave}
+      onOpen={onOpen}
+      t={t}
+      tasks={shown}
+      unread={false}
+    />
+  )
+  const { rerender } = render(list(tasks))
+  return { onOpen, onLeave, answerStep, showNow: (...next: CallTask[]) => rerender(list(next)) }
 }
 const row = (number: number) => within(screen.getByTestId(`live-voice-task-${number}`))
 
@@ -52,7 +67,7 @@ beforeEach(() => {
 })
 
 it("says that it does not know instead of showing none", () => {
-  render(<LiveVoiceTaskList onOpen={jest.fn()} t={t} tasks={[]} unread />)
+  render(<LiveVoiceTaskList answerStep={jest.fn()} onOpen={jest.fn()} t={t} tasks={[]} unread />)
   expect(screen.getByRole("status")).toHaveTextContent("tasks.unread")
   expect(screen.queryByTestId("live-voice-tasks")).not.toBeInTheDocument()
 })
@@ -75,6 +90,55 @@ it.each<[string, CallTask, string]>([
   show(task)
   expect(row(1).getByText("#1 Tidy the docs")).toBeInTheDocument()
   expect(row(1).getByRole("status")).toHaveTextContent(text)
+})
+
+describe("a step the desktop asks about", () => {
+  const step = (id: string, over: object = {}) =>
+    ({
+      id,
+      command: "perform_action",
+      surface: "computerUse",
+      action: {
+        verb: "click",
+        app: "Notes",
+        windowTitle: "Groceries",
+        target: { role: "AXButton", name: "Next page" },
+      },
+      ...over,
+    }) as unknown as CallTask["step"]
+
+  it("is answered in the row of its task, also from the keyboard", async () => {
+    const user = userEvent.setup()
+    const { answerStep } = show(
+      entry(),
+      entry({ id: "t2", title: "Fill the form" }, { number: 2, step: step("one") })
+    )
+    expect(row(1).queryByTestId("live-voice-task-step")).not.toBeInTheDocument()
+    expect(row(2).getAllByRole("status")[0]).toHaveTextContent("tasks.needsPermission")
+    expect(row(2).getByTestId("consent-target")).toHaveTextContent("Next page")
+    row(2).getByRole("button", { name: "tasks.allow tasks.asksStep" }).focus()
+    await user.keyboard("{Enter}")
+    expect(answerStep).toHaveBeenCalledWith(step("one"), true)
+    await user.click(row(2).getByRole("button", { name: "tasks.deny tasks.asksStep" }))
+    expect(answerStep).toHaveBeenLastCalledWith(step("one"), false)
+  })
+
+  it("takes no second answer while the first is on its way, and says when it failed", () => {
+    const { showNow } = show(entry({}, { step: step("one", { answer: { state: "sending" } }) }))
+    expect(row(1).getByRole("button", { name: "tasks.allow tasks.asksStep" })).toBeDisabled()
+    showNow(entry({}, { step: step("one", { answer: { state: "failed", error: "closed" } }) }))
+    expect(row(1).getByRole("button", { name: "tasks.allow tasks.asksStep" })).toBeEnabled()
+    expect(row(1).getByRole("alert")).toHaveTextContent("closed")
+  })
+
+  it("does not take the click meant for the one before", async () => {
+    const user = userEvent.setup()
+    const { showNow } = show(entry({}, { step: step("one") }))
+    showNow(entry({}, { step: step("two") }))
+    expect(row(1).getByRole("button", { name: "tasks.allow tasks.asksStep" })).toBeDisabled()
+    await user.click(row(1).getByTestId("consent-review"))
+    expect(row(1).getByRole("button", { name: "tasks.allow tasks.asksStep" })).toBeEnabled()
+  })
 })
 
 it("stops one task and leaves the others", async () => {

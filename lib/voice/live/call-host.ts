@@ -9,6 +9,7 @@
  */
 
 import { agentTaskBoardHref } from "@/lib/agents/routes"
+import { desktopWindowLabel, type DesktopWindow } from "@/lib/automation/desktop-window"
 import { acquireLiveVoiceFocus, isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
 import { ensureSpeechProviderKeys, speechProviderKeys } from "@/lib/speech/provider-keys"
@@ -37,6 +38,7 @@ import type {
 } from "./call"
 import { openCallDesk, type CallDesk, type CallVoice } from "./call-desk"
 import type { AnnouncementOutcome } from "./controller"
+import { desktopTasksPossible, useDesktopChoice } from "./desktop-choice"
 import { createLiveVoiceTurnPersister, type LiveVoiceTurnPersister } from "./persist-turns"
 import { classifyLiveVoiceError, screenLiveVoiceText, type LiveVoicePhase } from "./reducer"
 import { buildLiveVoiceRuntimeBindings, type LiveVoiceRuntimeBindings } from "./runtime-bindings"
@@ -100,6 +102,8 @@ interface Call {
   voice: RemoteVoice
   /** Works for the call's tasks once somebody can be talked to. */
   desk: CallDesk | null
+  /** Stop telling the other window where desktop tasks work. */
+  leaveDesktop: () => void
 }
 
 interface RemoteVoice extends CallVoice {
@@ -184,6 +188,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
     if (current === call) current = null
     for (const toolCallId of [...call.toolCalls.keys()]) cancelToolCall(call, toolCallId)
     call.releaseFocus()
+    call.leaveDesktop()
     call.desk?.close()
     deps.onTaskPage(null)
     deps.onPhase(null)
@@ -193,14 +198,25 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
     call.desk = openCallDesk({
       voice: call.voice,
       answerAt: "in the Cognia window, which the line about the tasks on the call card opens",
-      onTasks: (all) => {
+      onTasks: (all, atDesktop) => {
         const tasks = tasksOfCall(all, call.startedAt)
-        const asking = tasks.filter(({ approvals }) => approvals.length > 0).length
+        const asking = tasks.filter(
+          ({ task, approvals }) => approvals.length > 0 || atDesktop.has(task.id)
+        ).length
         deps.onTaskPage(taskPageOf(tasks))
         deps.emit(call.id, { kind: "tasks", tasks: { total: tasks.length, asking } })
       },
     })
     call.desk.at(call.sessionId)
+    void desktopTasksPossible().then((possible) => {
+      if (!possible || current !== call) return
+      const tell = ({ window }: { window: DesktopWindow | null }) =>
+        deps.emit(call.id, { kind: "desktop", window: window && desktopWindowLabel(window) })
+      tell(useDesktopChoice.getState())
+      call.leaveDesktop = useDesktopChoice.subscribe((next, before) => {
+        if (next.window !== before.window) tell(next)
+      })
+    })
   }
 
   const flush = async (
@@ -290,6 +306,7 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
           startedAt: Date.now(),
           voice: remoteVoice((order) => deps.emit(callId, order)),
           desk: null,
+          leaveDesktop: () => {},
         }
         deps.onPhase("connecting")
         return {

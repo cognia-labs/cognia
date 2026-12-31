@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef } from "react"
-import { ImageIcon, QuoteIcon, SendIcon, XIcon } from "lucide-react"
+import { AppWindowIcon, ImageIcon, QuoteIcon, SendIcon, XIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -31,7 +31,9 @@ export interface LiveVoiceMixedInputProps {
   onSelectQuote: (message: LiveVoiceQuotableMessage) => void
   onSendMixedInput: () => void
   /** Start a task from what is written, or from what was said last. */
-  onHandOver: () => void
+  onHandOver: (options?: { desktop: boolean }) => void
+  /** The window desktop tasks work in, once the person chose one. */
+  desktopWindow?: string
   t: LiveVoiceTranslate
 }
 
@@ -53,6 +55,7 @@ export function LiveVoiceMixedInput({
   onSelectQuote,
   onSendMixedInput,
   onHandOver,
+  desktopWindow,
   t,
 }: LiveVoiceMixedInputProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
@@ -194,13 +197,27 @@ export function LiveVoiceMixedInput({
           aria-label={t("tasks.handOverAria")}
           className="h-8 shrink-0 px-2 text-xs"
           disabled={!canHandOver}
-          onClick={onHandOver}
+          onClick={() => onHandOver()}
           size="sm"
           type="button"
           variant="outline"
         >
           {t("tasks.handOver")}
         </Button>
+        {desktopWindow && (
+          <Button
+            aria-label={t("desktop.handOver", { window: desktopWindow })}
+            className="size-8 shrink-0"
+            disabled={!canHandOver}
+            onClick={() => onHandOver({ desktop: true })}
+            size="icon"
+            title={t("desktop.handOver", { window: desktopWindow })}
+            type="button"
+            variant="outline"
+          >
+            <AppWindowIcon className="size-3.5" />
+          </Button>
+        )}
       </div>
     </div>
   )

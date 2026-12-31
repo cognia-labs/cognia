@@ -97,4 +97,11 @@ it("passes on what the voice is to do, and how the tasks stand", () => {
   publish("c1", { kind: "silence" })
   publish("c1", { kind: "tasks", tasks: { total: 2, asking: 1 } })
   expect(counted.mock.calls).toEqual([[{ total: 2, asking: 1 }]])
+
+  const placed = jest.fn()
+  call.onDesktop(placed)
+  publish("c1", { kind: "tasks", tasks: { total: 2, asking: 1 } })
+  publish("c1", { kind: "desktop", window: null })
+  publish("c1", { kind: "desktop", window: "Notes" })
+  expect(placed.mock.calls).toEqual([[null], ["Notes"]])
 })

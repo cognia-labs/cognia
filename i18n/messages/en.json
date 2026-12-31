@@ -10602,6 +10602,13 @@
             "tools": "Tools are unavailable in this call — they could not be loaded."
           },
           "description": "Talk naturally, interrupt at any time, and keep the conversation moving hands-free.",
+          "desktop": {
+            "change": "Change",
+            "choose": "Choose a window",
+            "handOver": "Hand this over as a desktop task in {window}",
+            "none": "No window chosen",
+            "title": "Desktop tasks"
+          },
           "dockedLabel": "Active live voice controls",
           "end": "End live voice",
           "errors": {
@@ -10681,6 +10688,7 @@
             "allow": "Allow",
             "asking": "{count, plural, one {# task needs you} other {# tasks need you}}",
             "asks": "Wants to use {tool}",
+            "asksStep": "Wants to do this in the window",
             "count": "{count, plural, one {# task} other {# tasks}}",
             "deny": "Deny",
             "handOver": "Hand over",
@@ -10693,13 +10701,19 @@
             "open": "Details",
             "openRun": "Show the run",
             "refused": {
+              "agent-needs-model": "The agent of this conversation brings its own tools and cannot use the desktop. Choose a model for desktop tasks in the live voice settings.",
+              "agent-without-desktop": "The agent of this conversation cannot use your windows: it may not use the computer, or it works on a display of its own. You can change that in the agent's settings.",
               "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation.",
               "chat-gone": "The conversation of this call was deleted, so no task was started.",
+              "desktop-busy": "Another task is using the desktop. Wait for it, or stop it first.",
               "empty": "There is nothing to hand over yet.",
               "folder-gone": "The folder this conversation works in is no longer in the workspace, so no task was started.",
               "folder-unreadable": "The folder this conversation works in could not be read, so no task was started.",
               "needs-app": "Tasks run in the Cognia desktop app. Write it in the conversation here instead.",
+              "no-desktop": "Nothing can use the desktop from here. That needs the Cognia desktop app with desktop automation switched on.",
+              "no-window": "Choose the window first, then hand it over again.",
               "other-computer": "This conversation runs on another computer. Write the task there instead.",
+              "other-desktop": "This conversation uses the desktop of another machine, and desktop tasks from a call only work on this one.",
               "other-folder": "This conversation works in a folder that is not part of its workspace, so no task was started. Add the folder to the workspace, or write it in the conversation.",
               "private": "This holds personal data or a secret, so it was not handed over. Change it and try again.",
               "ssh-folder": "This conversation works in a folder on an SSH machine, where a task cannot run by itself. Write it in the conversation instead.",
@@ -68421,6 +68435,9 @@
           "apiKey": "API key"
         },
         "description": "Low-latency, full-duplex speech with automatic turn detection and interruption, across several providers.",
+        "desktopModel": "Model for desktop tasks",
+        "desktopModelHint": "Clicking and typing in a window asks more of a model than talking does. Left empty, a desktop task uses the model of its chat.",
+        "desktopModelSame": "Same as the chat",
         "enabled": "Enable live voice",
         "enabledHint": "Adds the live voice button to the composer.",
         "fallback": "Try other providers on failure",

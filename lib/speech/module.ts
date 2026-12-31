@@ -29,12 +29,14 @@ export default defineHostModule({
   // The settings section's drafts and the settings view are the settings
   // store's. (Live voice tool approvals wait in the kernel's HITL registry.)
   // A call hands work over as board tasks, which run where the workspace puts
-  // threads, and shows them with what they ask for (ADR-0290).
+  // threads, and shows them with what they ask for (ADR-0290). Work on the
+  // desktop gets a window the person picks.
   dependsOn: [
     "agent",
     "agent-runs",
     "agent-tasks",
     "ai",
+    "automation",
     "git",
     "project-coordinator",
     "settings-store",
@@ -48,6 +50,8 @@ export default defineHostModule({
     "components/chat/composer/live-voice-dialog.tsx",
     "components/chat/composer/live-voice/live-voice-button.tsx",
     "lib/voice/live/call-request.ts",
+    // The pet card asks the main window for its window picker.
+    "lib/voice/live/desktop-choice.ts",
     "components/settings/speech/dictation-settings.tsx",
     "components/settings/speech/microphone-selector.tsx",
     "components/settings/speech/test-tts-button.tsx",

@@ -138,6 +138,10 @@ A call looks things up by itself and hands everything else over
   voice may give.
 - `call-desk.ts`: says results and approvals when nobody speaks, for a call in
   the window and one on the pet card alike.
+- `desktop-choice.ts`, `desktop-task.ts` and `desktop-model.ts`: the window the
+  person picked for the call, a task that works in it, and the model such tasks
+  use. `spoken-click.ts` decides which clicks a spoken yes may allow. The limits
+  of that window are in [Computer Use](./computer-use#one-window-for-one-conversation).
 
 A provider's default model is in `adapter-registry.ts`. A Qwen voice belongs to
 one generation of models, so a deployment that names a voice and no model gets

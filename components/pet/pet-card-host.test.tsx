@@ -171,6 +171,9 @@ import { useChatStore } from "@/stores/chat/chat-store"
 import { livePetCardServiceDeps, PetCardHost } from "./pet-card-host"
 import { NO_PET_ACTIVITY } from "@/lib/pet/activity/tray"
 import type { PetCardCalls } from "@/lib/pet/card/call-host"
+import { useWindowQuestion } from "@/lib/automation/window-choice"
+import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
+import { useDesktopChoice } from "@/lib/voice/live/desktop-choice"
 
 const pet = { id: "pet", name: "Pebble", avatarColor: "red" } as Character
 const copy = { defaultName: "Buddy", description: "A pet" }
@@ -521,6 +524,15 @@ describe("livePetCardServiceDeps", () => {
     await deps().openInMain("call-tasks")
     expect(showMainWindow).toHaveBeenCalledTimes(2)
     expect(navigate).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks for the window of the call's desktop tasks here", async () => {
+    const hangUp = acquireLiveVoiceFocus("call")
+    await deps().openInMain("call-window")
+    expect(showMainWindow).toHaveBeenCalledTimes(1)
+    expect(useWindowQuestion.getState().question?.purpose.kind).toBe("call")
+    useDesktopChoice.getState().reset()
+    hangUp()
   })
 
   it("records the answer to the shortcut offer and opens where the shortcut is set", async () => {

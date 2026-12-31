@@ -1367,6 +1367,7 @@
           "asking": "{count, plural, one {# task needs you} other {# tasks need you}}",
           "needsPermission": "Waits for your permission",
           "asks": "Wants to use {tool}",
+          "asksStep": "Wants to do this in the window",
           "inFolder": "In {folder}",
           "allow": "Allow",
           "deny": "Deny",
@@ -1392,8 +1393,21 @@
             "other-folder": "This conversation works in a folder that is not part of its workspace, so no task was started. Add the folder to the workspace, or write it in the conversation.",
             "folder-gone": "The folder this conversation works in is no longer in the workspace, so no task was started.",
             "folder-unreadable": "The folder this conversation works in could not be read, so no task was started.",
-            "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation."
+            "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation.",
+            "no-desktop": "Nothing can use the desktop from here. That needs the Cognia desktop app with desktop automation switched on.",
+            "agent-without-desktop": "The agent of this conversation cannot use your windows: it may not use the computer, or it works on a display of its own. You can change that in the agent's settings.",
+            "agent-needs-model": "The agent of this conversation brings its own tools and cannot use the desktop. Choose a model for desktop tasks in the live voice settings.",
+            "other-desktop": "This conversation uses the desktop of another machine, and desktop tasks from a call only work on this one.",
+            "no-window": "Choose the window first, then hand it over again.",
+            "desktop-busy": "Another task is using the desktop. Wait for it, or stop it first."
           }
+        },
+        "desktop": {
+          "title": "Desktop tasks",
+          "none": "No window chosen",
+          "choose": "Choose a window",
+          "change": "Change",
+          "handOver": "Hand this over as a desktop task in {window}"
         },
         "title": "Live voice",
         "transparency": {

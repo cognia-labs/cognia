@@ -105,6 +105,8 @@ export type PetCardOpenTarget =
   | "pet-deliveries"
   /** What the voice call handed over: the task that asks for something first. */
   | "call-tasks"
+  /** The list to choose the window for the voice call's desktop tasks from. */
+  | "call-window"
 
 /** What the card offers in the picker when there is no pet. */
 export interface PetCardPickerOption {
@@ -543,7 +545,8 @@ function isOpenTarget(value: unknown): value is PetCardOpenTarget {
     value === "pet-settings" ||
     value === "pet-pushes" ||
     value === "pet-deliveries" ||
-    value === "call-tasks"
+    value === "call-tasks" ||
+    value === "call-window"
   )
 }
 
@@ -710,6 +713,11 @@ function decodeCallUpdate(value: unknown): LiveVoiceCallUpdate | null {
       const { tasks } = value
       if (!isRecord(tasks) || !isCallNumber(tasks.total) || !isCallNumber(tasks.asking)) return null
       return { kind: "tasks", tasks: { total: tasks.total, asking: tasks.asking } }
+    }
+    case "desktop": {
+      const { window } = value
+      if (window !== null && typeof window !== "string") return null
+      return { kind: "desktop", window }
     }
     default:
       return null

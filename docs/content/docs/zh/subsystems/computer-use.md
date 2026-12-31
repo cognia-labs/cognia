@@ -115,6 +115,18 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 
 `Character.computerUseSettings.screenOffMode` 把角色在本机上的操作移到虚拟显示器上（[ADR-0242](../adr/0242-macos-screen-off-virtual-display)）。`automation-api.ts` 在该会话自己的本机调用上写入这个标记。每次调用时，`virtual_display/screen_use.rs` 负责启用显示器，确认截图和输入都在它上面，并且不让任何使用主屏的调用同时执行。显示器无法使用时，调用会失败并说明原因，绝不退回主屏。显示器会为同一次运行的下一个调用保留，并在别人使用主屏之前撤除。目标在沙箱或托管桌面时不受影响。
 
+## 一个会话只用一个窗口
+
+可以让一个会话只使用这台电脑上的一个窗口（[ADR-0290](../adr/0290-a-call-talks-and-tasks-do-the-work) 第 7 条）。用户在实时语音通话里交办的桌面任务就是这样运行的。
+
+- 窗口记在会话上（`desktopWindow`，`lib/automation/desktop-window.ts`）。值为 `null` 表示没有选窗口，不能使用桌面；没有这个字段时一切照旧。它只留在这台设备上。
+- 应用在每次桌面调用上附上 `onlyWindow`。`automation/execution.rs` 的 `OnlyWindow` 拒绝超出这个窗口的调用，包括别的窗口、别的应用、整个屏幕和切换应用的快捷键。窗口不在了，也不会自动换成别的窗口。
+- 在窗口里动手的每一步都由桌面询问，聊天不再重复询问（`leaveAskingToDesktop`，`lib/claude/computer-use-tools.ts`）。读取窗口不需要询问。
+- 会话启动的帮手 Agent 和工作流都不能使用桌面。
+- 这样的运行工作时，`automation/takeover.rs` 读取用户的输入。移动鼠标或者按两次 Esc 会撤销这次运行，并发出 `automation:takeover`，渲染端随后暂停看板任务，并告诉用户结果（`lib/agent-tasks/takeover.ts`）。任务自己发送的输入不算。
+- 正在询问用户时，用户的手是去回答的，不算接管。主机知道自己的提示，其他提问由应用通过 `automation_ask_person` 告诉它（`lib/automation/ask-person.ts`）。
+- `lib/agent-tasks/desktop.ts` 保证同一时间只有一个看板任务使用桌面。`lib/agent-tasks/task-window.ts` 检查任务的窗口是否还开着；不在时，用户在 `WindowChoiceDialog`（`lib/automation/window-choice.ts`）里另选一个。
+
 ## 代码位置
 
 ```
@@ -122,6 +134,7 @@ crates/cognia-automation/src/
   automation/
     permission.rs  consent.rs  policy.rs  audit.rs     # 关卡
     backend.rs  dispatcher.rs  worker.rs  execution.rs # 执行
+    takeover.rs                                        # 用户拿回桌面
     cua_route.rs  model_view.rs  events.rs  persist.rs
     platform/  record/  virtual_display/
   sandbox.rs                # crates/cognia-exec-sandbox 的命令外壳
@@ -138,7 +151,8 @@ lib/automation/
   policy.ts
   ocr-screen.ts  ocr-click.ts        # 按屏幕文字点击
   audit.ts  audit-retention.ts       # 镜像 + 保留策略
-  consent-durations.ts
+  consent-durations.ts  consent-stream.ts
+  desktop-window.ts  ask-person.ts  window-choice.ts   # 一个会话只用一个窗口
   sandbox-client.ts  sandbox-target.ts
   computer-use-pip.ts  picture-in-picture-layout.ts
 

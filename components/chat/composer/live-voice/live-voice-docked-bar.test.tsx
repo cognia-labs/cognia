@@ -22,14 +22,15 @@ jest.mock("./live-voice-task-list", () => ({
   ),
 }))
 
-const NONE: CallTasks = { tasks: [], unread: false }
-const tasksWith = (...approvals: number[]) =>
+const NONE: CallTasks = { tasks: [], asking: 0, unread: false, answerStep: jest.fn() }
+const tasksWith = (count: number, asking = 0) =>
   ({
-    unread: false,
-    tasks: approvals.map((count, index) => ({
+    ...NONE,
+    asking,
+    tasks: Array.from({ length: count }, (_, index) => ({
       number: index + 1,
       task: { id: `task-${index + 1}` },
-      approvals: Array.from({ length: count }, () => ({})),
+      approvals: [],
       queued: false,
     })),
   }) as unknown as CallTasks
@@ -107,20 +108,20 @@ describe("LiveVoiceDockedBar", () => {
   })
 
   it("counts the tasks, and first of all those that need the person", () => {
-    bar({ tasks: tasksWith(0, 0) })
+    bar({ tasks: tasksWith(2) })
     expect(screen.getByRole("button", { name: 'tasks.count:{"count":2}' })).toBeInTheDocument()
-    bar({ tasks: tasksWith(0, 2) })
+    bar({ tasks: tasksWith(2, 1) })
     expect(screen.getByRole("button", { name: 'tasks.asking:{"count":1}' })).toBeInTheDocument()
   })
 
   it("does not count tasks it could not read", () => {
-    bar({ tasks: { tasks: [], unread: true } })
+    bar({ tasks: { ...NONE, unread: true } })
     expect(screen.getByRole("button", { name: "tasks.title" })).toBeInTheDocument()
   })
 
   it("shows the list, which makes room for what it opens", async () => {
     const user = userEvent.setup()
-    const props = bar({ tasks: tasksWith(0) })
+    const props = bar({ tasks: tasksWith(1) })
     const button = screen.getByRole("button", { name: 'tasks.count:{"count":1}' })
 
     await user.click(button)

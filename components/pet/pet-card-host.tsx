@@ -254,6 +254,11 @@ export function livePetCardServiceDeps(
       }
       // The main window may be hidden behind the card: bring it forward.
       void showMainWindow()
+      if (target === "call-window") {
+        const { useDesktopChoice } = await import("@/lib/voice/live/desktop-choice")
+        useDesktopChoice.getState().ask()
+        return
+      }
       if (target === "call-tasks") {
         const page = callTaskPage()
         if (page) activity.navigate(page)

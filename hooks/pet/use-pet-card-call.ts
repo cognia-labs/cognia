@@ -35,6 +35,8 @@ export interface PetCardCall {
   missing: LiveVoiceCallMissing | null
   /** The work this call is about, or none. */
   tasks: LiveVoiceCallTaskCount | null
+  /** The window desktop tasks work in, or none yet. Null where they are not possible. */
+  desktop: { window: string | null } | null
   start(): void
   hangUp(): void
   toggleMute(): void
@@ -86,6 +88,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
   const [controller, setController] = useState<LiveVoiceController | null>(null)
   const [missing, setMissing] = useState<LiveVoiceCallMissing | null>(null)
   const [tasks, setTasks] = useState<LiveVoiceCallTaskCount | null>(null)
+  const [desktop, setDesktop] = useState<PetCardCall["desktop"]>(null)
   const state = useLiveVoiceState(controller)
   const inputLevel = useLiveVoiceInputLevel(controller)
 
@@ -102,6 +105,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     setController(null)
     setMissing(null)
     setTasks(null)
+    setDesktop(null)
     if (!tellMain) return
     const transcript = transcriptOf(live)
     const save = () =>
@@ -133,9 +137,11 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
       optionsRef.current.onFailed(code)
     })
     const stopTasks = link.onTasks((next) => setTasks(next.total > 0 ? next : null))
+    const stopDesktop = link.onDesktop((window) => setDesktop({ window }))
     running.stopListening = () => {
       stopEnded()
       stopTasks()
+      stopDesktop()
       releaseFocus()
     }
     runningRef.current = running
@@ -214,6 +220,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     inputLevel,
     missing,
     tasks,
+    desktop,
     start,
     hangUp,
     toggleMute,

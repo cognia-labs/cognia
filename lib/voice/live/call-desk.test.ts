@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
+import type { PendingConsent } from "@/lib/automation/consent-stream"
+import type { Takeover } from "@/lib/agent-tasks/takeover"
 import type { AgentTask } from "@/types/agent/agent-task"
 import type { AnnouncementEnd, AnnouncementOutcome, HeardUtterance } from "./controller"
 import type { NumberedTask } from "./tasks"
@@ -22,6 +24,8 @@ type Tell = (entry: NumberedTask, fact: string) => void
 const pauseDesktop = jest.fn(async (_chatId: string, _tell: Tell) => {})
 let mockListed: NumberedTask[] = []
 jest.mock("./tasks", () => ({
+  taskAtWorkIn: (tasks: NumberedTask[], conversation: string) =>
+    tasks.find(({ task }) => task.conversationId === conversation),
   listCallTasks: async () => mockListed,
   keepOffDesktop: (chatId: string, tell: Tell) => pauseDesktop(chatId, tell),
 }))
@@ -46,11 +50,35 @@ jest.mock("@/lib/db/settings", () => ({ getSettings: async () => ({}) }))
 jest.mock("@/lib/chat/session-effective-cwd", () => ({
   resolveEffectiveCwdForSession: async () => "/repo",
 }))
+/** The desktop's own questions, and its events. */
+type DesktopQuestions = {
+  onQueue(queue: Partial<PendingConsent>[]): void
+  onExpired(prompt: Partial<PendingConsent>): void
+}
+let mockDesktop: (DesktopQuestions & { close: jest.Mock }) | undefined
+const answerDesktop = jest.fn(async (..._args: unknown[]) => "answered")
+jest.mock("@/lib/automation/consent-stream", () => ({
+  openConsentStream: ({ onQueue, onExpired }: DesktopQuestions) => {
+    mockDesktop = { onQueue, onExpired, close: jest.fn() }
+    return { respond: (...args: unknown[]) => answerDesktop(...args), close: mockDesktop.close }
+  },
+}))
+jest.mock("@/lib/automation/client", () => ({ localComputerUseToolSupport: jest.fn() }))
+let mockTakenOver: ((taken: Omit<Takeover, "task">) => void) | undefined
+jest.mock("@/lib/agent-tasks/takeover", () => ({
+  onTakeover: (listener: typeof mockTakenOver) => {
+    mockTakenOver = listener
+    return () => (mockTakenOver = undefined)
+  },
+}))
+let mockIsDesktop = false
+jest.mock("@/lib/tauri", () => ({ isTauri: () => mockIsDesktop, transport: {} }))
 let attempts: { errorMessage?: string }[] = []
 jest.mock("@/lib/db/agent-tasks", () => ({ listAgentTaskAttempts: async () => attempts }))
 
 import { isOnLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import { openCallDesk, type CallDesk } from "./call-desk"
+import { useDesktopChoice } from "./desktop-choice"
 
 /** What is waiting to be said, or was, with the way it ends. */
 let lines: { id: string; text: string; end(end: AnnouncementEnd, said?: string): Promise<void> }[] =
@@ -123,7 +151,10 @@ const hears = async (
 }
 
 let desk: CallDesk
+const onTasks = jest.fn()
 beforeEach(() => {
+  mockIsDesktop = false
+  mockDesktop = undefined
   jest.clearAllMocks()
   lines = []
   attempts = []
@@ -131,7 +162,8 @@ beforeEach(() => {
   requests.clear()
   lowRisk.mockResolvedValue(true)
   dispatch.mockResolvedValue({ accepted: true })
-  desk = openCallDesk({ voice, answerAt: "in the list" })
+  answerDesktop.mockResolvedValue("answered")
+  desk = openCallDesk({ voice, answerAt: "in the list", onTasks })
   desk.at("chat-1")
 })
 afterEach(() => desk.close())
@@ -388,6 +420,142 @@ describe("several permissions", () => {
     await show(asking(2, "ls"))
     expect(lastLine()).toMatchObject({ id: "approval:ask-2" })
     expect(lastLine().text).toContain('"Bash: ls"')
+  })
+})
+
+describe("a step on the desktop", () => {
+  /** What the desktop asks about a click of the first task. */
+  const click = (label: string, over: object = {}): Partial<PendingConsent> =>
+    ({
+      id: "step-1",
+      sessionKey: "work-1",
+      command: "perform_action",
+      action: { verb: "click", app: "Notes", target: { role: "AXButton", name: label } },
+      ...over,
+    }) as Partial<PendingConsent>
+  const ask = async (...prompts: Partial<PendingConsent>[]) => {
+    mockDesktop!.onQueue(prompts)
+    await settled()
+  }
+
+  beforeEach(async () => {
+    mockIsDesktop = true
+    desk.close()
+    desk = openCallDesk({ voice, answerAt: "in the list", onTasks })
+    desk.at("chat-1")
+    await show(task(1, { conversationId: "work-1" }), task(2, { conversationId: "work-2" }))
+    onTasks.mockClear()
+  })
+
+  it("is read out, and a yes to it lets the desktop go on", async () => {
+    await ask(click("Next page"))
+    expect(lastLine().text).toContain('Task 1 "Title 1" asks for permission')
+    expect(lastLine().text).toContain("Next page")
+    await lastLine().end("told")
+    await hears("yes", { answers: "approval:step-1" })
+    expect(answerDesktop).toHaveBeenCalledWith(expect.objectContaining({ id: "step-1" }), true)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(lastLine().text).toContain("The user allowed it")
+  })
+
+  it("needs a yes to the control, so its name has to have been heard", async () => {
+    await ask(click("Next page"))
+    await lastLine().end("told", "Task 1 wants to click something. May it?")
+    await hears("yes", { answers: "approval:step-1" })
+    expect(answerDesktop).not.toHaveBeenCalled()
+  })
+
+  it("is not allowed by hearing the application, which is called the same", async () => {
+    await ask(click("Notes"))
+    await lastLine().end("told", "Task 1 wants to click something in Notes. May it?")
+    await hears("yes", { answers: "approval:step-1" })
+    expect(answerDesktop).not.toHaveBeenCalled()
+  })
+
+  it("is told once when nobody answered it in time", async () => {
+    await ask(click("Next page"))
+    await ask()
+    mockDesktop!.onExpired(click("Next page"))
+    expect(lastLine()).toMatchObject({ id: "expired:task-1" })
+    expect(lastLine().text).toContain("so that step was not made")
+    const said = lines.length
+    mockDesktop!.onExpired(click("Next page", { sessionKey: "elsewhere" }))
+    expect(lines).toHaveLength(said)
+  })
+
+  it.each(["Send", "删除", ""])("is left for a click on the card: %j", async (label) => {
+    await ask(click(label))
+    expect(lastLine().text).toContain("in the corner of the Cognia window")
+    await lastLine().end("told")
+    await hears("yes", { answers: "approval:step-1" })
+    expect(answerDesktop).not.toHaveBeenCalled()
+  })
+
+  it("can always be refused aloud", async () => {
+    await ask(click("Send"))
+    await lastLine().end("told")
+    await hears("no", { answers: "approval:step-1" })
+    expect(answerDesktop).toHaveBeenCalledWith(expect.anything(), false)
+  })
+
+  it("says so when the answer came too late, or did not arrive", async () => {
+    answerDesktop.mockResolvedValueOnce("gone").mockResolvedValueOnce("failed")
+    for (const [id, told] of [
+      ["step-1", "too late"],
+      ["step-2", "did not reach it"],
+    ]) {
+      await ask(click("Next page", { id }))
+      await lastLine().end("told")
+      await hears("yes", { answers: `approval:${id}` })
+      expect(lastLine().text).toContain(told)
+    }
+  })
+
+  it("is not asked again once the desktop has its answer from elsewhere", async () => {
+    await ask(click("Next page"))
+    await ask()
+    expect(voice.withdrawAnnouncement).toHaveBeenCalledWith("approval:step-1")
+    await hears("yes", { answers: "approval:step-1" })
+    expect(answerDesktop).not.toHaveBeenCalled()
+  })
+
+  it("of other work is none of this call's business", async () => {
+    await ask(click("Next page", { sessionKey: "elsewhere" }))
+    expect(lines).toEqual([])
+    expect(onTasks).toHaveBeenLastCalledWith(expect.anything(), new Set())
+  })
+
+  it("counts for the task it belongs to", async () => {
+    await ask(click("Next page"))
+    expect(onTasks).toHaveBeenLastCalledWith(expect.anything(), new Set(["task-1"]))
+  })
+
+  it.each([
+    ["paused", " and is paused. It goes on when they say so."],
+    ["stopping", ". Its agent has not stopped yet"],
+    ["not-paused", ". It could not be paused"],
+  ] as const)("says that a task is %s after the person took over", (now, how) => {
+    mockTakenOver!({ conversationId: "work-2", cause: "escape", now })
+    expect(lastLine().text).toContain(
+      `The user pressed Escape twice, so Task 2 "Title 2" took its hands off the desktop${how}`
+    )
+  })
+
+  it("says nothing of a task that had ended, or of other work", () => {
+    const said = lines.length
+    mockTakenOver!({ conversationId: "work-2", cause: "pointer", now: "ended" })
+    mockTakenOver!({ conversationId: "elsewhere", cause: "pointer", now: "paused" })
+    mockTakenOver!({ conversationId: "chat-1", cause: "pointer" })
+    expect(lines).toHaveLength(said)
+  })
+
+  it("is no longer followed after the call, and the window is chosen anew for the next", () => {
+    useDesktopChoice.getState().choose({ processId: 1, windowId: 2, appName: "Notes", title: "" })
+    const { close } = mockDesktop!
+    desk.close()
+    expect(close).toHaveBeenCalled()
+    expect(mockTakenOver).toBeUndefined()
+    expect(useDesktopChoice.getState().window).toBeNull()
   })
 })
 

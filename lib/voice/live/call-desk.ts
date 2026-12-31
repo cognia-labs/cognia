@@ -9,6 +9,7 @@
 import Dexie from "dexie"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import { attemptEnding, type AttemptEnding } from "@/lib/agent-tasks/attempt-result"
+import { onTakeover, type Takeover } from "@/lib/agent-tasks/takeover"
 import { isLowRiskCommand } from "@/lib/ai/agent/execution/permissions/session-review"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { bareToolName } from "@/lib/chat/tool-summary"
@@ -20,18 +21,27 @@ import { dispatchInterruptApproval } from "@/lib/execution/run-control-dispatch"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { enterLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import type { AgentTask } from "@/types/agent/agent-task"
+import {
+  openConsentStream,
+  type ConsentStream,
+  type PendingConsent,
+} from "@/lib/automation/consent-stream"
+import { isTauri, transport } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
 
 import type { HeardUtterance, LiveVoiceController } from "./controller"
+import { useDesktopChoice } from "./desktop-choice"
 import { screenLiveVoiceText } from "./reducer"
 import {
   approvalContent,
   commandToRate,
   spokenAnswerAllowed,
   SPOKEN_CONTENT_MAX,
+  wasNamed,
   wasReadOut,
 } from "./spoken-approval"
-import { keepOffDesktop, listCallTasks, type NumberedTask } from "./tasks"
+import { desktopStepOf } from "./spoken-click"
+import { keepOffDesktop, listCallTasks, taskAtWorkIn, type NumberedTask } from "./tasks"
 
 const log = loggers.chat
 
@@ -52,9 +62,19 @@ export interface CallDesk {
   close(): void
 }
 
-interface OpenApproval {
-  row: ExecutionRunInterrupt
+/** Something a task waits for the person to allow: a tool of its agent, or a step on the desktop. */
+interface Question {
+  id: string
   task: NumberedTask
+  /** The tool, for a question that cannot be read out. */
+  toolName?: string
+  /** Where the person can answer by hand, in words for the voice. */
+  where: string
+  look(): Promise<ApprovalFacts>
+  answer(action: "approve" | "deny"): Promise<"taken" | "gone" | "failed">
+}
+
+interface OpenApproval extends Question {
   /** Absent until it was looked into. */
   facts?: ApprovalFacts
   /** What the person was told about it last. */
@@ -74,6 +94,8 @@ interface ApprovalFacts {
   tool?: string
   /** What it wants to do. Absent where that may not go to the voice provider, or is too long. */
   detail?: string
+  /** The control whose name has to be heard. */
+  control?: string
 }
 
 /** What was not heard or not clear is said again, but not for ever. */
@@ -81,7 +103,7 @@ const MAX_TIMES = 3
 const ERROR_MAX = 300
 
 const SEVERAL = "approvals"
-const lineOf = ({ row }: OpenApproval) => `approval:${row.id}`
+const lineOf = ({ id }: Question) => `approval:${id}`
 const contentOf = ({ tool, detail }: ApprovalFacts) => (detail ? `${tool}: ${detail}` : tool)
 const nameOf = ({ number, task }: NumberedTask) => `Task ${number} ${JSON.stringify(task.title)}`
 
@@ -97,6 +119,14 @@ const ENDINGS: Record<AttemptEnding, string> = {
   deliveryUncertain: "It is not certain whether what it sent arrived.",
   stopUnconfirmed: "It was told to stop, and whether it did is not known.",
   resultNotSaved: "It finished, but its result could not be saved.",
+}
+
+/** How it goes on after the person took the desktop back. One that has ended says so itself. */
+const TAKEN: Partial<Record<NonNullable<Takeover["now"]>, string>> = {
+  paused: " and is paused. It goes on when they say so.",
+  stopping: ". Its agent has not stopped yet, and it is paused as soon as it has.",
+  "not-paused":
+    ". It could not be paused and may go on with other work. The user can stop it on the task board.",
 }
 
 /** The attempt whose result the person can hear about. */
@@ -148,6 +178,56 @@ async function factsOf(row: ExecutionRunInterrupt): Promise<ApprovalFacts> {
   return { spoken: spokenAnswerAllowed(request, { cwd, lowRiskCommand }), tool, detail: what }
 }
 
+/** A request the agent parked, answered here or where the work is shown. */
+const parkedQuestion = (
+  row: ExecutionRunInterrupt,
+  task: NumberedTask,
+  where: string
+): Question => ({
+  id: row.id,
+  task,
+  ...(row.toolName ? { toolName: row.toolName } : {}),
+  where,
+  look: () => factsOf(row),
+  async answer(action) {
+    const { accepted, reason } = await dispatchInterruptApproval({
+      runId: row.runId,
+      interruptId: row.id,
+      action,
+      surface: "live-voice",
+      hostProfile: detectHostProfile(),
+    })
+    if (accepted) return "taken"
+    return reason === "interrupt_resolved" || reason === "interrupt_expired" ? "gone" : "failed"
+  },
+})
+
+/** A step the desktop asks about itself, since only it can name the control. */
+const desktopQuestion = (
+  prompt: PendingConsent,
+  task: NumberedTask,
+  respond: ConsentStream["respond"]
+): Question => ({
+  id: prompt.id,
+  task,
+  where: "on the card that asks about the desktop, in the corner of the Cognia window",
+  async look() {
+    const { what, name } = desktopStepOf(prompt)
+    // A name the voice provider may not have makes it a question for the screen.
+    if (screenLiveVoiceText(what) !== what) return { spoken: false }
+    return {
+      spoken: name !== undefined,
+      tool: "a step on the desktop",
+      detail: what,
+      ...(name ? { control: name } : {}),
+    }
+  },
+  async answer(action) {
+    const receipt = await respond(prompt, action === "approve")
+    return receipt === "answered" ? "taken" : receipt
+  },
+})
+
 /** The person hears by a system notification what the call did not get to say. */
 async function notifyUntold(
   chatId: string,
@@ -175,8 +255,8 @@ export function openCallDesk({
   voice: CallVoice
   /** Where the person can answer by hand, in words for the voice. */
   answerAt: string
-  /** The tasks of the chat, now and whenever one changes. */
-  onTasks?(tasks: readonly NumberedTask[]): void
+  /** The tasks of the chat, now and whenever one changes, with those the desktop asks about. */
+  onTasks?(tasks: readonly NumberedTask[], atDesktop: ReadonlySet<string>): void
 }): CallDesk {
   const approvals = new Map<string, OpenApproval>()
   /** The attempt of each task whose end is known to the person. */
@@ -184,6 +264,10 @@ export function openCallDesk({
   /** The attempt of each task that ended in the call and was not told yet. */
   let untold = new Map<string, number>()
   let chat: { id: string; leave(): void } | null = null
+  let tasks: readonly NumberedTask[] = []
+  /** What the desktop asks, for whatever works there. */
+  let prompts: readonly PendingConsent[] = []
+  let desktop: ConsentStream | undefined
   /** The question the person began to speak into. */
   let cutOff: OpenApproval | undefined
 
@@ -195,15 +279,19 @@ export function openCallDesk({
     const time = (open.asked += 1)
     open.told = false
     voice.withdrawAnnouncement(lineOf(open))
+    const { control, detail = "" } = open.facts!
     void say(
       lineOf(open),
       `${nameOf(open.task)} asks for permission. This is what it wants to do: ${JSON.stringify(contentOf(open.facts!))}.`,
       "Read out what it wants to do, complete and unchanged, and ask the user whether it may. The app takes the answer, so do nothing else."
     ).then(({ end, said }) => {
       // Taken back for another question, or its permission is gone.
-      if (open.asked !== time || open.said !== "question" || !approvals.has(open.row.id)) return
-      if (end === "told") open.told = wasReadOut(open.facts!.detail ?? "", said)
-      else if (end === "interrupted") cutOff = open
+      if (open.asked !== time || open.said !== "question" || !approvals.has(open.id)) return
+      if (end === "told") {
+        // The task and the application may be called what the control is.
+        const asked = `${open.task.task.title} ${detail}`
+        open.told = control ? wasNamed(control, asked, said) : wasReadOut(detail, said)
+      } else if (end === "interrupted") cutOff = open
       else if (end === "unsaid") askAgain(open)
     })
   }
@@ -214,7 +302,7 @@ export function openCallDesk({
   const sendToScreen = (open: OpenApproval) => {
     open.said = "on-screen"
     voice.withdrawAnnouncement(lineOf(open))
-    const { toolName } = open.row
+    const { toolName } = open
     const content = open.facts && contentOf(open.facts)
     const what = content
       ? ` to do this: ${JSON.stringify(content)}`
@@ -223,7 +311,7 @@ export function openCallDesk({
         : ""
     void say(
       lineOf(open),
-      `${nameOf(open.task)} waits for the user's permission${what}. It can only be given on the screen, ${answerAt}.`
+      `${nameOf(open.task)} waits for the user's permission${what}. It can only be given on the screen, ${open.where}.`
     )
   }
 
@@ -234,10 +322,12 @@ export function openCallDesk({
       open.said = "among-others"
       open.told = false
     }
-    const names = [...new Set([...approvals.values()].map(({ task }) => nameOf(task)))]
+    const all = [...approvals.values()]
+    const names = [...new Set(all.map(({ task }) => nameOf(task)))]
+    const places = [...new Set(all.map(({ where }) => where))]
     void say(
       SEVERAL,
-      `${approvals.size} permissions are asked for, by ${names.join(" and ")}. Nothing was allowed. Each has to be answered on the screen, ${answerAt}.`
+      `${approvals.size} permissions are asked for, by ${names.join(" and ")}. Nothing was allowed. Each has to be answered on the screen, ${places.join(", or ")}.`
     )
   }
 
@@ -258,21 +348,32 @@ export function openCallDesk({
     }
   }
 
-  const followApprovals = (tasks: readonly NumberedTask[]) => {
-    const rows = new Map(
-      tasks.flatMap((task) => task.approvals.map((row) => [row.id, { row, task }] as const))
+  const followApprovals = () => {
+    const atDesktop = prompts.flatMap((prompt) => {
+      const task = taskAtWorkIn(tasks, prompt.sessionKey)
+      return task ? desktopQuestion(prompt, task, desktop!.respond) : []
+    })
+    onTasks?.(tasks, new Set(atDesktop.map(({ task }) => task.task.id)))
+    const questions = new Map(
+      [
+        ...tasks.flatMap((task) =>
+          task.approvals.map((row) => parkedQuestion(row, task, answerAt))
+        ),
+        ...atDesktop,
+      ].map((question) => [question.id, question])
     )
     for (const [id, open] of approvals) {
-      if (rows.has(id)) continue
+      if (questions.has(id)) continue
       approvals.delete(id)
       voice.withdrawAnnouncement(lineOf(open))
     }
     if (!approvals.size) voice.withdrawAnnouncement(SEVERAL)
-    for (const [id, { row, task }] of rows) {
+    for (const [id, question] of questions) {
       if (approvals.has(id)) continue
-      const open: OpenApproval = { row, task, asked: 0, told: false }
+      const open: OpenApproval = { ...question, asked: 0, told: false }
       approvals.set(id, open)
-      void factsOf(row)
+      void question
+        .look()
         .catch((error): ApprovalFacts => {
           log.warn("live-voice.approval-unread", { error: String(error) })
           return { spoken: false }
@@ -317,27 +418,21 @@ export function openCallDesk({
 
   const answer = async (open: OpenApproval, action: "approve" | "deny") => {
     open.answering = true
-    const { accepted, reason } = await dispatchInterruptApproval({
-      runId: open.row.runId,
-      interruptId: open.row.id,
-      action,
-      surface: "live-voice",
-      hostProfile: detectHostProfile(),
-    }).catch((error) => {
+    const became = await open.answer(action).catch((error) => {
       log.error("live-voice.answer-failed", error)
-      return { accepted: false, reason: undefined }
+      return "failed" as const
     })
     open.answering = false
-    const gone = reason === "interrupt_resolved" || reason === "interrupt_expired"
-    if (accepted) approvals.delete(open.row.id)
-    const outcome = accepted
-      ? action === "approve"
-        ? "The user allowed it, and it goes on."
-        : "The user refused it. It goes on without that."
-      : gone
-        ? "The answer came too late: that permission is no longer asked for."
-        : `The answer did not reach it. The user has to answer on the screen, ${answerAt}.`
-    void say(`answer:${open.row.id}`, `${nameOf(open.task)}: ${outcome}`)
+    if (became === "taken") approvals.delete(open.id)
+    const outcome = {
+      taken:
+        action === "approve"
+          ? "The user allowed it, and it goes on."
+          : "The user refused it. It goes on without that.",
+      gone: "The answer came too late: that permission is no longer asked for.",
+      failed: `The answer did not reach it. The user has to answer on the screen, ${open.where}.`,
+    }[became]
+    void say(`answer:${open.id}`, `${nameOf(open.task)}: ${outcome}`)
     askWhatWaits()
   }
 
@@ -356,6 +451,41 @@ export function openCallDesk({
     })
   }
 
+  /** The desktop's own questions, and the person taking it back. */
+  const followDesktop = () => {
+    const stream = openConsentStream({
+      source: transport,
+      onQueue: (queue) => {
+        prompts = queue
+        followApprovals()
+      },
+      onExpired: (prompt) => {
+        const entry = taskAtWorkIn(tasks, prompt.sessionKey)
+        if (!entry) return
+        void say(
+          `expired:${entry.task.id}`,
+          `Nobody answered what ${nameOf(entry)} asked about the desktop in time, so that step was not made. It may ask again.`
+        )
+      },
+    })
+    desktop = stream
+    const taken = onTakeover(({ conversationId, cause, now }) => {
+      const entry = tasks.find(({ task }) => task.conversationId === conversationId)
+      const became = now && TAKEN[now]
+      if (!entry || !became) return
+      const how = cause === "escape" ? "pressed Escape twice" : "used the mouse"
+      void say(
+        `taken:${entry.task.id}`,
+        `The user ${how}, so ${nameOf(entry)} took its hands off the desktop${became}`
+      )
+    })
+    return () => {
+      stream.close()
+      taken()
+      if (desktop === stream) desktop = undefined
+    }
+  }
+
   const leave = () => {
     if (chat) {
       chat.leave()
@@ -364,6 +494,8 @@ export function openCallDesk({
       )
     }
     chat = null
+    tasks = []
+    prompts = []
     known = null
     untold = new Map()
     approvals.clear()
@@ -382,16 +514,18 @@ export function openCallDesk({
           log.warn("live-voice.tasks-unread", { error: String(error) })
           return null
         })
-      ).subscribe((tasks) => {
-        if (!tasks || chat?.id !== chatId) return
-        onTasks?.(tasks)
-        followEndings(tasks)
-        followApprovals(tasks)
+      ).subscribe((now) => {
+        if (!now || chat?.id !== chatId) return
+        tasks = now
+        followEndings(now)
+        followApprovals()
       })
+      const leaveDesktop = isTauri() ? followDesktop() : undefined
       chat = {
         id: chatId,
         leave: () => {
           subscription.unsubscribe()
+          leaveDesktop?.()
           out()
         },
       }
@@ -434,6 +568,9 @@ export function openCallDesk({
       pause()
     },
 
-    close: leave,
+    close() {
+      leave()
+      useDesktopChoice.getState().reset()
+    },
   }
 }

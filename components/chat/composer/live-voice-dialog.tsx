@@ -46,6 +46,7 @@ import { useAgentTaskGesture } from "@/hooks/agents/use-agent-task-gesture"
 import { useCallTasks } from "@/hooks/voice/use-call-tasks"
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
 import { useLiveVoiceCandidates } from "@/hooks/voice/use-live-voice-candidates"
+import { desktopWindowLabel } from "@/lib/automation/desktop-window"
 import { HOME_COMPOSER_DRAFT_KEY } from "@/lib/db/chat-drafts"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
@@ -53,6 +54,7 @@ import { acquireLiveVoiceFocus, isLiveVoiceFocusActive } from "@/lib/runtime/aud
 import type { CallDesk } from "@/lib/voice/live/call-desk"
 import { useLiveVoiceCallRequests } from "@/lib/voice/live/call-request"
 import type { LiveVoiceController } from "@/lib/voice/live/controller"
+import { useDesktopChoice } from "@/lib/voice/live/desktop-choice"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
 import {
   composeLiveVoiceMixedPrompt,
@@ -92,7 +94,8 @@ import {
   type LiveVoiceTurnMode,
   type PushToTalkAction,
 } from "@/lib/voice/live/turn-control"
-import { startVoiceTask, VoiceTaskRefusedError } from "@/lib/voice/live/task-start"
+import { VoiceTaskRefusedError } from "@/lib/voice/live/task-refusal"
+import { startVoiceTask } from "@/lib/voice/live/task-start"
 import type { LiveVoiceProviderId } from "@/lib/voice/live/types"
 import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
 import { DEFAULT_LIVE_VOICE_SETTINGS } from "@cognia/agent-config-types"
@@ -114,6 +117,7 @@ import {
 } from "./live-voice/live-voice-controls-panel"
 import { LiveVoiceDockedBar } from "./live-voice/live-voice-docked-bar"
 import { LIVE_VOICE_CALL_MESSAGE_KEYS, LIVE_VOICE_ERROR_MESSAGE_KEYS } from "./live-voice/messages"
+import { LiveVoiceDesktopRow } from "./live-voice/live-voice-desktop-row"
 import { LiveVoiceMixedInput } from "./live-voice/live-voice-mixed-input"
 import { LiveVoiceTaskList } from "./live-voice/live-voice-task-list"
 import {
@@ -211,6 +215,7 @@ export function LiveVoiceDialog() {
     setOpenTaskId(null)
   }
   const callTasks = useCallTasks(callSessionId, callStartedAt)
+  const desktopWindow = useDesktopChoice((state) => state.window)
   const { send: sendTaskGesture, remote: tasksElsewhere, hostName } = useAgentTaskGesture()
 
   const activeCallIdRef = useRef<string | null>(null)
@@ -1115,56 +1120,60 @@ export function LiveVoiceDialog() {
     else controllerRef.current?.silence()
   }, [])
 
-  const handOver = useCallback(async () => {
-    const callId = activeCallIdRef.current
-    if (handingOver || !callId) return
-    const prompt = composeLiveVoiceMixedPrompt({
-      text: mixedText,
-      quote: quotedMessage,
-      image: attachedImage,
-    })
-    if (prompt.kind === "refused") {
-      toast.error(t("mixedInput.refused"))
-      return
-    }
-    // With nothing written, the task is what was said last.
-    const instructions =
-      prompt.kind === "text"
-        ? prompt.text
-        : state.turns.findLast((turn) => turn.role === "user")?.text.trim()
-    if (!instructions) return
-
-    setHandingOver(true)
-    try {
-      const { task, start } = await startVoiceTask({
-        chatId: await ensureChat(),
-        callId,
-        requestId: crypto.randomUUID(),
-        title: mixedText.trim() || instructions,
-        instructions,
+  const handOver = useCallback(
+    async ({ desktop = false } = {}) => {
+      const callId = activeCallIdRef.current
+      if (handingOver || !callId) return
+      const prompt = composeLiveVoiceMixedPrompt({
+        text: mixedText,
+        quote: quotedMessage,
+        image: attachedImage,
       })
-      setMixedText("")
-      setAttachedImage(null)
-      setQuotedMessage(null)
-      const more = attachedImage
-        ? {
-            description: t(
-              attachedImage.extractedText ? "tasks.imageTextOnly" : "tasks.imageLeftOut"
-            ),
-          }
-        : undefined
-      if (start && !start.ok) toast.error(t("tasks.notStarted", { title: task.title }), more)
-      else toast.success(t("tasks.started", { title: task.title }), more)
-    } catch (error) {
-      toast.error(
-        error instanceof VoiceTaskRefusedError
-          ? t(`tasks.refused.${error.reason}`)
-          : t("tasks.startFailed")
-      )
-    } finally {
-      setHandingOver(false)
-    }
-  }, [attachedImage, ensureChat, handingOver, mixedText, quotedMessage, state.turns, t])
+      if (prompt.kind === "refused") {
+        toast.error(t("mixedInput.refused"))
+        return
+      }
+      // With nothing written, the task is what was said last.
+      const instructions =
+        prompt.kind === "text"
+          ? prompt.text
+          : state.turns.findLast((turn) => turn.role === "user")?.text.trim()
+      if (!instructions) return
+
+      setHandingOver(true)
+      try {
+        const { task, start } = await startVoiceTask({
+          chatId: await ensureChat(),
+          callId,
+          requestId: crypto.randomUUID(),
+          title: mixedText.trim() || instructions,
+          instructions,
+          ...(desktop ? { desktop } : {}),
+        })
+        setMixedText("")
+        setAttachedImage(null)
+        setQuotedMessage(null)
+        const more = attachedImage
+          ? {
+              description: t(
+                attachedImage.extractedText ? "tasks.imageTextOnly" : "tasks.imageLeftOut"
+              ),
+            }
+          : undefined
+        if (start && !start.ok) toast.error(t("tasks.notStarted", { title: task.title }), more)
+        else toast.success(t("tasks.started", { title: task.title }), more)
+      } catch (error) {
+        toast.error(
+          error instanceof VoiceTaskRefusedError
+            ? t(`tasks.refused.${error.reason}`)
+            : t("tasks.startFailed")
+        )
+      } finally {
+        setHandingOver(false)
+      }
+    },
+    [attachedImage, ensureChat, handingOver, mixedText, quotedMessage, state.turns, t]
+  )
 
   const insertToDraft = useCallback(
     (text: string) => {
@@ -1518,6 +1527,11 @@ export function LiveVoiceDialog() {
               </div>
             )}
 
+            {/* Chosen for a call that runs, so one that never begins leaves no window behind. */}
+            {!tasksElsewhere && controller && phase !== "connecting" && (
+              <LiveVoiceDesktopRow t={t} />
+            )}
+
             {controller && phase !== "connecting" && (
               <LiveVoiceMixedInput
                 attachedImage={attachedImage}
@@ -1526,7 +1540,8 @@ export function LiveVoiceDialog() {
                 canSendMixedText={canSendMixedText}
                 mixedText={mixedText}
                 onAttachImage={(file) => void handleAttachImage(file)}
-                onHandOver={() => void handOver()}
+                desktopWindow={desktopWindow ? desktopWindowLabel(desktopWindow) : undefined}
+                onHandOver={(options) => void handOver(options)}
                 onMixedTextChange={setMixedText}
                 onQuotePickerOpenChange={openQuotePicker}
                 onRemoveImage={() => setAttachedImage(null)}

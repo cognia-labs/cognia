@@ -738,6 +738,7 @@ export function PetCardConversation({
           pet={pet}
           approval={approvalNotice}
           onOpenTasks={() => void request("openInMain", { target: "call-tasks" }).catch(report)}
+          onChooseWindow={() => void request("openInMain", { target: "call-window" }).catch(report)}
         />
       ) : null}
       <div className={cn("flex min-h-0 flex-1 flex-col", call.active && "hidden")}>

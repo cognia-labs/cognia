@@ -36,8 +36,14 @@ jest.mock("@/lib/chat/start-session", () => ({
   startNewSession: (input: object) => startNewSession(input),
 }))
 
+const desktopSettings = jest.fn()
+jest.mock("./desktop-task", () => ({
+  desktopTaskSettings: (chat: ChatSession) => desktopSettings(chat),
+}))
+
 import { useAgentRuntimeStore } from "@/stores/agent/agent-runtime-store"
-import { startVoiceTask, type VoiceTaskRefusal, type VoiceTaskRequest } from "./task-start"
+import type { VoiceTaskRefusal } from "./task-refusal"
+import { startVoiceTask, type VoiceTaskRequest } from "./task-start"
 
 const fixture = createDbTestFixture()
 beforeAll(fixture.initialize)
@@ -286,4 +292,47 @@ it("leaves no conversation behind when the card cannot be made", async () => {
   })
   await expect(startVoiceTask(request(chatId))).rejects.toThrow("quota")
   await expect(getDb().sessions.count()).resolves.toBe(1)
+})
+
+describe("the desktop", () => {
+  const window = { processId: 1, windowId: 2, appName: "Notes", title: "" }
+
+  it("is closed to work that was not started for it", async () => {
+    const { task } = await startVoiceTask(request(await openChat()))
+    expect(await conversationOf(task.id)).toHaveProperty("desktopWindow", null)
+    expect(desktopSettings).not.toHaveBeenCalled()
+  })
+
+  it("is one window for work that needs it, on the model that was set for that", async () => {
+    desktopSettings.mockResolvedValue({
+      desktopWindow: window,
+      model: "seer",
+      providerOverride: "openai",
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+      accountId: undefined,
+    })
+    const chatId = await openChat({
+      model: "big",
+      providerOverride: "anthropic",
+      accountId: "mine",
+      runtimeRef: { kind: "external", agentId: "codex" },
+    })
+    const { task } = await startVoiceTask(request(chatId, { desktop: true }))
+    const conversation = await conversationOf(task.id)
+    expect(conversation).toMatchObject({
+      desktopWindow: window,
+      model: "seer",
+      providerOverride: "openai",
+      runtimeRef: { kind: "builtin", engine: "ai-sdk" },
+    })
+    expect(conversation.accountId).toBeUndefined()
+  })
+
+  it("makes nothing when no window may be used", async () => {
+    desktopSettings.mockRejectedValue(new Error("no window"))
+    const chatId = await openChat()
+    await expect(startVoiceTask(request(chatId, { desktop: true }))).rejects.toThrow("no window")
+    expect(startNewSession).not.toHaveBeenCalled()
+    expect(await listAgentTasksStartedFrom(chatId)).toEqual([])
+  })
 })

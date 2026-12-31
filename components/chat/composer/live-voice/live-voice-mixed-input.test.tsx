@@ -52,6 +52,18 @@ describe("LiveVoiceMixedInput", () => {
     expect(props.onHandOver).toHaveBeenCalledTimes(1)
   })
 
+  it("offers the desktop once a window was chosen for it", async () => {
+    const props = { ...baseProps(), mixedText: "Fill the form", canHandOver: true }
+    const user = userEvent.setup()
+    const { rerender } = render(<LiveVoiceMixedInput {...props} />)
+    expect(screen.queryByLabelText("desktop.handOver")).not.toBeInTheDocument()
+    rerender(<LiveVoiceMixedInput {...props} desktopWindow="Notes" />)
+    await user.click(screen.getByLabelText("desktop.handOver"))
+    expect(props.onHandOver).toHaveBeenCalledWith({ desktop: true })
+    rerender(<LiveVoiceMixedInput {...props} canHandOver={false} desktopWindow="Notes" />)
+    expect(screen.getByLabelText("desktop.handOver")).toBeDisabled()
+  })
+
   it("renders OCR image and quote badges with removal controls", async () => {
     const props = {
       ...baseProps(),

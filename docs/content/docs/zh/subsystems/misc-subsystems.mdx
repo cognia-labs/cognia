@@ -106,6 +106,7 @@ interface TTSProviderInfo {
 - `new-chat.ts`：从首页发起的通话所用的会话，沿用首页选好的设置。它不会自己切到前台。
 - `spoken-commands.ts` 和 `spoken-approval.ts`：由程序直接处理的话，包括单独的“停”和对审批的回答，以及哪些审批可以口头通过。
 - `call-desk.ts`：没有人说话时播报结果和审批。窗口里的通话和宠物卡的通话共用这一份。
+- `desktop-choice.ts`、`desktop-task.ts` 和 `desktop-model.ts`：用户为通话选定的窗口、在这个窗口里工作的任务，以及这类任务使用的模型。`spoken-click.ts` 决定哪些点击可以口头通过。窗口的限制见 [Computer Use](./computer-use#一个会话只用一个窗口)。
 
 各服务商的默认模型在 `adapter-registry.ts`。通义千问的音色只属于某一代模型，所以只填了音色、没填模型时，使用该音色对应的模型。
 

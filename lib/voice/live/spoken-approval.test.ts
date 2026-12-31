@@ -4,6 +4,7 @@ import {
   commandToRate,
   SPOKEN_CONTENT_MAX,
   spokenAnswerAllowed,
+  wasNamed,
   wasReadOut,
 } from "./spoken-approval"
 
@@ -123,6 +124,34 @@ describe("approvalContent", () => {
     [ask("mystery", {}), { tool: "mystery", detail: "" }],
   ])("tells the whole of it", (request, content) => {
     expect(approvalContent(request)).toMatchObject(content)
+  })
+})
+
+describe("wasNamed", () => {
+  const asked = (name: string, app = "Notes") => `click "${name}" in ${app}`
+  it.each([
+    ["Next page", "Task 1 wants to click “Next page” in Notes. May it?"],
+    ["E-mail list", "It would click email list. Okay?"],
+    ["下一步", "任务一想点击“下一步”，可以吗？"],
+    ["Next", "它想点击Next按钮，可以吗？"],
+  ])("hears %s in %s", (name, said) => {
+    expect(wasNamed(name, asked(name), said)).toBe(true)
+  })
+
+  it.each([
+    ["Next page", "Task 1 wants to click the next one in Notes. May it?"],
+    ["Next page", "It opens a page, and next it goes on. May it?"],
+    ["Open", "The task is still opening Notes. May it?"],
+    ["Next", ""],
+    ["→", "It clicks an arrow."],
+  ])("does not hear %s in %s", (name, said) => {
+    expect(wasNamed(name, asked(name), said)).toBe(false)
+  })
+
+  it("does not take the application's name for the control's", () => {
+    const question = asked("Notes", "Notes")
+    expect(wasNamed("Notes", question, "It wants to click something in Notes.")).toBe(false)
+    expect(wasNamed("Notes", question, "It wants to click Notes in Notes.")).toBe(true)
   })
 })
 

@@ -52,7 +52,7 @@ export function LiveVoiceDockedBar({
   microphoneHeld = false,
   turnMode,
   pushToTalkActive,
-  tasks,
+  tasks: { asking, ...tasks },
   onOpenTask,
   onPushToTalk,
   onStop,
@@ -65,7 +65,6 @@ export function LiveVoiceDockedBar({
   const [listOpen, setListOpen] = useState(false)
   // On the talk button the space bar goes on talking.
   const canHold = turnMode === "push-to-talk" && !muted && !microphoneHeld
-  const asking = tasks.tasks.filter(({ approvals }) => approvals.length > 0).length
 
   return (
     <Surface

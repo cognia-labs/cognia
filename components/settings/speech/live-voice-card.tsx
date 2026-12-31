@@ -5,6 +5,7 @@ import { AudioWaveformIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Surface } from "@/components/surface/surface"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
+import { ModelField } from "@/components/shared/model-field"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
@@ -24,6 +25,7 @@ import {
   resolveDefaultLiveModel,
   resolveDefaultLiveVoice,
 } from "@/lib/voice/live/adapter-registry"
+import { readDesktopTaskModel, withDesktopTaskModel } from "@/lib/voice/live/desktop-model"
 import { isLiveVoiceProviderEnabled } from "@/lib/voice/live/feature-flags"
 import { isTauri } from "@/lib/platform/detect"
 import type {
@@ -103,6 +105,7 @@ export function LiveVoiceCard() {
     [liveVoice.deployments, liveVoice.region, patch]
   )
 
+  const desktopModel = readDesktopTaskModel(liveVoice)
   const enabledDeployments = available.filter((provider) => deploymentFor(provider)?.enabled)
 
   return (
@@ -304,6 +307,22 @@ export function LiveVoiceCard() {
           onCheckedChange={(checked) => patch({ fallbackEnabled: checked })}
         />
       </div>
+
+      {isTauri() && (
+        <div className="space-y-2">
+          <Label htmlFor="live-voice-desktop-model">{t("desktopModel")}</Label>
+          <ModelField
+            emptyLabel={t("desktopModelSame")}
+            id="live-voice-desktop-model"
+            label={t("desktopModel")}
+            model={desktopModel?.modelId}
+            onChange={(choice) => void save({ liveVoice: withDesktopTaskModel(liveVoice, choice) })}
+            provider={desktopModel?.providerId}
+            testId="live-voice-desktop-model"
+          />
+          <p className="text-xs text-muted-foreground">{t("desktopModelHint")}</p>
+        </div>
+      )}
 
       <div className="space-y-2">
         <Label htmlFor="live-voice-instructions">{t("instructions")}</Label>

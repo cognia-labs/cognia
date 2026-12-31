@@ -68,7 +68,7 @@ export const VOICE_TASK_TOOLS: readonly PluginToolEntry[] = [
     pluginId: OWNER,
     access: "write",
     description:
-      "Hand work over to the chat's assistant: anything that changes files, runs commands, operates the computer, sends something, or takes more than a quick lookup. It runs in the background and goes on after the call. Start it without asking first, once the request is clear, and say what you started. The same request again starts another task.",
+      "Hand work over to the chat's assistant: anything that changes files, runs commands, operates an application on the user's screen, sends something, or takes more than a quick lookup. It runs in the background and goes on after the call. Start it without asking first, once the request is clear, and say what you started. The same request again starts another task.",
     jsonSchema: {
       type: "object",
       properties: {
@@ -77,6 +77,11 @@ export const VOICE_TASK_TOOLS: readonly PluginToolEntry[] = [
           type: "string",
           description:
             "What to do, complete and in the user's own terms, with every name, file and condition they gave. Whoever does it also gets the last things said here.",
+        },
+        desktop: {
+          type: "boolean",
+          description:
+            "True when it has to look at or operate an application on the user's screen. It then works in the one window the user chose for this, and one such task runs at a time. Leave out for anything files, commands or the web can do.",
         },
       },
       required: ["title", "task"],
@@ -159,6 +164,17 @@ export async function listCallTasks(chatId: string): Promise<NumberedTask[]> {
     task,
     approvals: open.filter(({ runId }) => runId === runOf(task)),
   }))
+}
+
+/** The task whose agent works in this conversation now. The desktop asks for its work. */
+export function taskAtWorkIn<T extends NumberedTask>(
+  tasks: readonly T[],
+  conversation: string | null | undefined
+): T | undefined {
+  if (!conversation) return undefined
+  return tasks.find(
+    ({ task }) => task.status === "in_progress" && task.conversationId === conversation
+  )
 }
 
 /**
@@ -262,6 +278,10 @@ async function oneOf(
 
 /** What to say about a refusal. Any other is told by its name. */
 const REFUSED: Partial<Record<AgentTaskGestureDenial, string>> = {
+  "desktop-busy":
+    "Another task uses the desktop, and one works there at a time. The user can wait for it, or have it stopped.",
+  "window-gone":
+    "The window it works in was closed in this moment. Nothing was started. Tell it to go on again, and the user can choose another window.",
   "still-running": "It was told to stop and has not stopped yet. Do not say that it stopped.",
   "ended-first": "It ended before the stop reached it.",
   "not-delivered":
@@ -303,6 +323,7 @@ async function start(call: VoiceTaskCall, { callId, args, signal }: RealtimeTool
     requestId: callId,
     title: text(args.title) || text(args.task),
     instructions: text(args.task),
+    ...(args.desktop === true ? { desktop: true } : {}),
     signal,
   })
   const number = (await listCallTasks(chatId)).find((entry) => entry.task.id === task.id)?.number
@@ -371,9 +392,10 @@ async function tell(call: VoiceTaskCall, reference: string | undefined, spoken: 
     return { ...(await summaryOf(found.entry)), status: "not-done", say: request.say }
   }
   const { id } = found.entry.task
+  const delivered = request !== "withdraw" && request.kind === "comment"
+  if (!delivered) await (await import("./desktop-task")).renewDesktopWindow(found.entry.task)
   const outcome = await carryOut(id, request, { by: VOICE_ACTOR })
   if (outcome.ok) for (const { attempts } of holds.values()) attempts.delete(id)
-  const delivered = request !== "withdraw" && request.kind === "comment"
   return told(found.entry, outcome, delivered ? "delivered" : "works on it again")
 }
 

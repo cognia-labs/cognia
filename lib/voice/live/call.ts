@@ -115,6 +115,8 @@ export interface LiveVoiceCallTaskCount {
 export type LiveVoiceCallUpdate =
   | LiveVoiceCallOrder
   | { kind: "tasks"; tasks: LiveVoiceCallTaskCount }
+  /** Desktop tasks are possible, and this is the window they work in. */
+  | { kind: "desktop"; window: string | null }
   /** The person is being asked about this tool call: hold the audio. */
   | { kind: "prompt"; toolCallId: string }
   /** The call must end; nothing more is saved. */

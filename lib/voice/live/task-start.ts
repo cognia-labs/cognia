@@ -14,7 +14,9 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { sessionComposition, sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import type { AgentTaskGestureOutcome } from "@/lib/agent-tasks/dispatch"
 import { PLAIN_ASSISTANT_ID, type AgentTask } from "@/types/agent/agent-task"
+import type { DesktopTaskSettings } from "./desktop-task"
 import { screenLiveVoiceText } from "./reducer"
+import { VoiceTaskRefusedError } from "./task-refusal"
 
 /** How much of the chat goes with a task: the last things that were said. */
 const CONTEXT_MESSAGES = 8
@@ -28,6 +30,8 @@ export interface VoiceTaskRequest {
   requestId: string
   title: string
   instructions: string
+  /** It has to work in the window the person chose for the call. */
+  desktop?: boolean
   /** Taken back by the call. Counts until the task has its card. */
   signal?: AbortSignal
 }
@@ -36,33 +40,6 @@ export interface StartedVoiceTask {
   task: AgentTask
   /** Absent when this very request made the task before. */
   start?: AgentTaskGestureOutcome
-}
-
-export type VoiceTaskRefusal =
-  | "private"
-  | "empty"
-  | "chat-gone"
-  | "other-computer"
-  | "needs-app"
-  | "ssh-folder"
-  | "team-chat"
-  | "other-folder"
-  | "folder-gone"
-  | "folder-unreadable"
-  | "branch-waiting"
-
-/**
- * Why nothing was started: `reason` for the screen, the message in words the
- * voice model can pass on.
- */
-export class VoiceTaskRefusedError extends Error {
-  constructor(
-    readonly reason: VoiceTaskRefusal,
-    message: string
-  ) {
-    super(message)
-    this.name = "VoiceTaskRefusedError"
-  }
 }
 
 /** Words the voice model hands to a task. Refuses what may not leave the call. */
@@ -176,7 +153,8 @@ async function placeOf(chat: ChatSession, title: string) {
 /** The conversation the task works in, with the chat's settings and last words. */
 async function openConversation(
   chat: ChatSession,
-  task: { id: string; title: string }
+  task: { id: string; title: string },
+  desktop: DesktopTaskSettings
 ): Promise<ChatSession> {
   const [
     { startNewSession },
@@ -199,7 +177,7 @@ async function openConversation(
   ])
   const said = seed && screenLiveVoiceText(seed.content)
   // What the chat runs on now, also when its row does not say.
-  const runtimeRef = sessionRuntimeRef(chat)
+  const runtimeRef = desktop.runtimeRef ?? sessionRuntimeRef(chat)
   const composition = inheritableComposition(sessionComposition(chat))
   const session = await startNewSession({
     ...place,
@@ -219,6 +197,7 @@ async function openConversation(
   } = inheritableSessionConfig(chat, "aside")
   const patch: Partial<ChatSession> = {
     ...config,
+    ...desktop,
     ...(chat.projectId ? {} : { workingDir }),
     runtimeRef,
     composition,
@@ -263,8 +242,12 @@ export async function startVoiceTask(request: VoiceTaskRequest): Promise<Started
     throw new VoiceTaskRefusedError("chat-gone", "The chat this call belongs to was deleted.")
   }
   await assertCanHandOver(chat)
+  // Without a window of its own it may not use the desktop at all.
+  const desktop: DesktopTaskSettings = request.desktop
+    ? await (await import("./desktop-task")).desktopTaskSettings(chat)
+    : { desktopWindow: null }
 
-  const conversation = await openConversation(chat, { id, title })
+  const conversation = await openConversation(chat, { id, title }, desktop)
   let task: AgentTask
   try {
     request.signal?.throwIfAborted()

@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
+  AppWindowIcon,
   ListChecksIcon,
   MicIcon,
   MicOffIcon,
@@ -57,12 +58,20 @@ export interface PetCardCallProps {
   approval?: ReactNode
   /** Show the call's tasks in the main window, where what they ask for is allowed. */
   onOpenTasks(): void
+  /** Show the windows to choose from in the main window. */
+  onChooseWindow(): void
 }
 
-export function PetCardCall({ call, pet, approval, onOpenTasks }: PetCardCallProps) {
+export function PetCardCall({
+  call,
+  pet,
+  approval,
+  onOpenTasks,
+  onChooseWindow,
+}: PetCardCallProps) {
   const t = useTranslations("pet.card.call")
   const tLive = useTranslations("chat.composer.voice.live")
-  const { state, missing, tasks } = call
+  const { state, missing, tasks, desktop } = call
   const phase = state.phase === "idle" ? "connecting" : state.phase
   const responding = phase === "responding"
   const levels = useLevels(call.inputLevel, phase !== "error" && !state.muted)
@@ -175,6 +184,21 @@ export function PetCardCall({ call, pet, approval, onOpenTasks }: PetCardCallPro
           </p>
         ))}
       </div>
+
+      {desktop ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="mx-3 mb-1 h-7 min-w-0 gap-1.5 text-xs"
+          onClick={onChooseWindow}
+          data-testid="pet-card-call-window"
+        >
+          <AppWindowIcon className="size-3.5" aria-hidden />
+          <span className="truncate">
+            {tLive("desktop.title")}: {desktop.window ?? tLive("desktop.choose")}
+          </span>
+        </Button>
+      ) : null}
 
       {tasks ? (
         <Button

@@ -5,7 +5,7 @@ description: "A live voice model looks things up by itself and hands everything 
 
 # ADR 0290 — A call talks, and tasks do the work
 
-**Status:** Accepted. Calls and their tasks are built (§1 to §6 and §8 to §10, and the pet card in §11). The desktop parts (§7, a model of its own for desktop tasks, clicks that can be approved by voice) and providers without tools (§11) follow. `docs/plans/2026-12-31-live-voice-agent.md` is the plan.
+**Status:** Accepted. Calls, their tasks and the work on the desktop are built (§1 to §10, and the pet card in §11). Providers without tools (§11) follow. `docs/plans/2026-12-31-live-voice-agent.md` is the plan.
 **Date:** 2026-12-31
 **Amends:** [ADR-0288](./0288-a-person-accepts-the-attempt-they-saw) (§11 and §13, what counts as a person's start)
 **Related:** [ADR-0075](./0075-voice-tts-subsystem) (voice), [ADR-0204](./0204-a-project-coordinator-runs-threads-in-the-background) (where a thread runs), [ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings) (unattended runs), [ADR-0273](./0273-the-desktop-pet-is-an-agent-you-talk-to-in-one-conversation) (§11, a call from the pet card)
@@ -44,8 +44,16 @@ One model could also do all of it in one conversation. In a public benchmark of 
 
    The commands are a closed list on top of the existing check, whose "low risk" also covers what runs any code or cannot be undone. A command the list does not know needs a click.
 
-   A spoken yes counts only when exactly one approval is open, its content was read out or shown, and the voice has stopped playing. A control without a readable name, or whose name says send, delete or pay, always needs a click.
-7. **The person can take the desktop back at any time.** Moving the mouse or pressing Esc twice pauses the desktop work. "Go on" looks at the screen again before the next step.
+   A spoken yes counts only when exactly one approval is open, its content was read out or shown, and the voice has stopped playing. The yes has to follow the name of the control. A control without a readable name, one whose name says that it sends, deletes, pays or agrees to something, and one that shares its name with another always need a click. So do names in a script the word lists do not cover.
+
+   The desktop asks about every step that does something in the window, because only it knows which control is meant. The chat does not ask about the same step again. Reading the window asks nobody.
+7. **A desktop task gets one window, and the person can take the desktop back at any time.**
+   - The person picks the window on the call. The task's conversation keeps it, and the desktop refuses every call that reaches out of it: another window, another application, the whole screen, a key that switches applications. A window that is gone stops the work. Another one never takes its place by itself. When the person continues such a task, they choose another one.
+   - One such task works at a time, because there is one mouse. A second is refused with the name of the first. The agents a task hands parts to get no desktop, and neither do the workflows it starts.
+   - Moving the mouse or pressing Esc twice ends the run at once and pauses the task. When its agent has not stopped yet, the task is shown as stopping and is paused as soon as it has. The mouse counts from the first step the task takes with its own hands, and not while the person is asked something, because the hand is then on its way to the answer.
+   - "Go on" looks at the window again before the next step. The person may have worked there since.
+   - A step whose effect nobody saw is not reported as done. A task that used the desktop asks the person to look at the result.
+   - An external agent and an agent without Computer Use cannot take a desktop task, and neither can an agent whose desktop is another computer. The call gives the reason.
 8. **A result is told once.** One sentence is spoken when nobody is speaking, and the full text is on the task's card. After the call a system notification tells it. An announcement that was interrupted is not repeated. A result the call did not get to tell is notified when the person hangs up.
 9. **Hanging up stops no task.** A task that a restart of the app cut off is marked as interrupted and is never sent again by itself.
 10. **There is one way out to the provider.** The result of a tool, the state of a task and an error all pass the same check. It reads the output as a whole, with the names of its fields, because a secret may be spread over several values. It redacts personal data and secrets or withholds the text, leaves out images and other bytes, and cuts what is too long. What the person typed and the check refused is reported to them. Nothing else is sent in its place.
@@ -68,4 +76,6 @@ One model could also do all of it in one conversation. In a public benchmark of 
 - A task from a call starts on this computer. A conversation on another computer or in an SSH folder, and a call in a browser or on a phone, start none, and the call says why.
 - The call belongs to the window and not to a message box. It goes on while the person opens another conversation or page.
 - A short question that needs a tool with an effect takes longer, because a task has to start first.
+- Work that needs two windows takes two tasks, one after the other.
+- Desktop tasks need the system permission to watch the input, because without it nobody could take the desktop back. The window picker says what is missing before a task starts.
 - The board has to say that a task came from a call, and a task has to be able to carry the model of the chat.

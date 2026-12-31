@@ -8,9 +8,15 @@ import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execut
 
 import { interruptTitleOf } from "@/components/agent-runs/interrupt-title"
 import { runHref } from "@/components/agent-runs/run-evidence"
+import {
+  ConsentAnswerState,
+  ConsentDetails,
+  ConsentHoldNotice,
+} from "@/components/automation/consent-details"
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import { useAgentTaskGesture } from "@/hooks/agents/use-agent-task-gesture"
+import { useDecisionHold, type DecisionHold } from "@/hooks/ui/use-decision-hold"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import type { CallTask, CallTasks } from "@/hooks/voice/use-call-tasks"
 import { attemptEnding } from "@/lib/agent-tasks/attempt-result"
@@ -32,6 +38,86 @@ function useRowNames() {
       "aria-labelledby": `${id}-${button} ${titleId}`,
     }),
   }
+}
+
+function Decision({
+  disabled,
+  onAnswer,
+  named,
+  t,
+}: {
+  disabled: boolean
+  onAnswer: (allow: boolean) => void
+  named: ReturnType<typeof useRowNames>["named"]
+  t: LiveVoiceTranslate
+}) {
+  return (
+    <>
+      <Button
+        className="h-6 px-2 text-[11px]"
+        disabled={disabled}
+        onClick={() => onAnswer(true)}
+        size="sm"
+        type="button"
+        {...named("allow")}
+      >
+        {t("tasks.allow")}
+      </Button>
+      <Button
+        className="h-6 px-2 text-[11px]"
+        disabled={disabled}
+        onClick={() => onAnswer(false)}
+        size="sm"
+        type="button"
+        variant="outline"
+        {...named("deny")}
+      >
+        {t("tasks.deny")}
+      </Button>
+    </>
+  )
+}
+
+/**
+ * A step the desktop asks about. The same prompt is on the card in the corner,
+ * which the keyboard and a screen reader do not reach while the call's dialog
+ * is open.
+ */
+function StepQuestion({
+  step,
+  hold: { held, release, cardRef },
+  onAnswer,
+  t,
+}: {
+  step: NonNullable<CallTask["step"]>
+  hold: DecisionHold<HTMLDivElement>
+  onAnswer: CallTasks["answerStep"]
+  t: LiveVoiceTranslate
+}) {
+  const { titleId, named } = useRowNames()
+  return (
+    <div
+      className="space-y-1.5 border-t pt-1.5 outline-none"
+      data-testid="live-voice-task-step"
+      ref={cardRef}
+      tabIndex={-1}
+    >
+      {held && <ConsentHoldNotice onReview={release} />}
+      <p className="font-medium" id={titleId}>
+        {t("tasks.asksStep")}
+      </p>
+      <ConsentDetails place="here" request={step} />
+      <ConsentAnswerState answer={step.answer} />
+      <div className="flex flex-wrap items-center gap-1">
+        <Decision
+          disabled={held || step.answer?.state === "sending"}
+          named={named}
+          onAnswer={(allow) => void onAnswer(step, allow)}
+          t={t}
+        />
+      </div>
+    </div>
+  )
 }
 
 /** What a task asks for, whole, with the click that allows it. */
@@ -84,29 +170,12 @@ function Approval({
       )}
       <div className="flex flex-wrap items-center gap-1">
         {row.type === "tool_approval" && (
-          <>
-            <Button
-              className="h-6 px-2 text-[11px]"
-              disabled={answering}
-              onClick={() => void answer("approve")}
-              size="sm"
-              type="button"
-              {...named("allow")}
-            >
-              {t("tasks.allow")}
-            </Button>
-            <Button
-              className="h-6 px-2 text-[11px]"
-              disabled={answering}
-              onClick={() => void answer("deny")}
-              size="sm"
-              type="button"
-              variant="outline"
-              {...named("deny")}
-            >
-              {t("tasks.deny")}
-            </Button>
-          </>
+          <Decision
+            disabled={answering}
+            named={named}
+            onAnswer={(allow) => void answer(allow ? "approve" : "deny")}
+            t={t}
+          />
         )}
         <Button asChild className="h-6 px-2 text-[11px]" size="sm" variant="ghost">
           <Link href={runHref(row.runId)} onClick={onLeave} {...named("run")}>
@@ -119,12 +188,14 @@ function Approval({
 }
 
 function TaskRow({
-  entry: { number, task, approvals, queued },
+  entry: { number, task, approvals, queued, step },
+  answerStep,
   onOpen,
   onLeave,
   t,
 }: {
   entry: CallTask
+  answerStep: CallTasks["answerStep"]
   onOpen: (taskId: string) => void
   onLeave?: () => void
   t: LiveVoiceTranslate
@@ -133,13 +204,14 @@ function TaskRow({
   const { send } = useAgentTaskGesture()
   const [busy, setBusy] = useState(false)
   const { titleId, named } = useRowNames()
+  const hold = useDecisionHold(step?.id, step?.answer?.state === "sending" ? step.id : undefined)
   const ending = task.status === "failed" ? attemptEnding(task.lastErrorCode) : undefined
   const status =
     task.pauseRequestedAt !== undefined
       ? tBoard("pauseRequested")
       : queued
         ? tBoard("waitingForSlot")
-        : approvals.length
+        : approvals.length || step
           ? t("tasks.needsPermission")
           : ending
             ? tBoard(`attemptError.${ending}`)
@@ -220,6 +292,7 @@ function TaskRow({
         {task.resultPreview && (task.status === "review" || task.status === "completed") && (
           <p className="line-clamp-2 break-words text-muted-foreground">{task.resultPreview}</p>
         )}
+        {step && <StepQuestion hold={hold} onAnswer={answerStep} step={step} t={t} />}
         {approvals.map((row) => (
           <Approval key={row.id} onLeave={onLeave} row={row} t={t} />
         ))}
@@ -228,7 +301,7 @@ function TaskRow({
   )
 }
 
-export interface LiveVoiceTaskListProps extends CallTasks {
+export interface LiveVoiceTaskListProps extends Pick<CallTasks, "tasks" | "unread" | "answerStep"> {
   onOpen: (taskId: string) => void
   /** The person goes to another page from here. */
   onLeave?: () => void
@@ -236,7 +309,14 @@ export interface LiveVoiceTaskListProps extends CallTasks {
 }
 
 /** The work a call handed over, with what it asks for (ADR-0290 §2, §6). */
-export function LiveVoiceTaskList({ tasks, unread, onOpen, onLeave, t }: LiveVoiceTaskListProps) {
+export function LiveVoiceTaskList({
+  tasks,
+  unread,
+  answerStep,
+  onOpen,
+  onLeave,
+  t,
+}: LiveVoiceTaskListProps) {
   if (unread) {
     return (
       <p className="text-xs text-muted-foreground" role="status">
@@ -247,7 +327,14 @@ export function LiveVoiceTaskList({ tasks, unread, onOpen, onLeave, t }: LiveVoi
   return (
     <ul aria-label={t("tasks.title")} className="space-y-1.5" data-testid="live-voice-tasks">
       {tasks.map((entry) => (
-        <TaskRow entry={entry} key={entry.task.id} onLeave={onLeave} onOpen={onOpen} t={t} />
+        <TaskRow
+          answerStep={answerStep}
+          entry={entry}
+          key={entry.task.id}
+          onLeave={onLeave}
+          onOpen={onOpen}
+          t={t}
+        />
       ))}
     </ul>
   )
