@@ -15,6 +15,7 @@
  *   4. Apply the initial settings snapshot once on bootstrap.
  *   5. Decide crash restarts here: a server whose project the Host no longer
  *      trusts stays down instead of coming back with its old parameters.
+ *   6. Start the host of the servers again when it crashes.
  *
  * The bootstrap is idempotent — repeated calls return the same
  * disposer. Production code calls it once during app init; tests
@@ -44,6 +45,7 @@ import { onHostTrustChange } from "@/lib/workspace/host-trust"
 import type { LspServerConfig } from "@cognia/plugin-contract/types/lsp/config"
 import { fileUriToPath } from "@/lib/files/path-uri"
 import { configureLspRegistry, type LspBridgeAdapter, type LspClientAdapter } from "./lsp-registry"
+import { superviseLspHost } from "./lsp-host-recovery"
 import { editorEligibleServers, syncUserLspServers } from "./lsp-user-servers"
 import {
   configureLspRestartAuthorizer,
@@ -171,6 +173,7 @@ export function bootstrapLspRegistry(deps: BootstrapDeps = {}): () => void {
   }
 
   refreshServers = applyEditorServers
+  disposers.push(superviseLspHost())
   disposers.push(configureLspRestartAuthorizer(deps.authorizeRestart ?? defaultAuthorizeRestart))
   void applyEditorServers()
 

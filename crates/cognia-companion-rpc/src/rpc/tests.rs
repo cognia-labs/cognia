@@ -1408,6 +1408,29 @@ fn lsp_facade_is_control_gated_but_not_service_only() {
 }
 
 #[test]
+fn a_busy_extension_host_is_unavailable_and_can_be_asked_again() {
+    let answer = |code: &str, retryable| {
+        let (status, body) = vscode_rpc_error(
+            cognia_plugin_runtime::vscode::commands::VscodeCommandError {
+                code: code.into(),
+                message: "m".into(),
+                retryable,
+            },
+        );
+        (status, body.0.retryable)
+    };
+    assert_eq!(
+        answer("host_busy", true),
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
+    // The host may have done the work of a request that was sent.
+    assert_eq!(
+        answer("timeout", false),
+        (StatusCode::GATEWAY_TIMEOUT, false)
+    );
+}
+
+#[test]
 fn plugin_api_facade_is_control_gated_and_capabilities_are_read_only() {
     for command in ["plugin_api_invoke", "plugin_api_batch_invoke"] {
         assert!(CONTROL_COMMANDS.contains(&command));

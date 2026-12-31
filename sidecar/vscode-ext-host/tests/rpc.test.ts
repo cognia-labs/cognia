@@ -78,6 +78,25 @@ test("Notifications dispatch to registered handlers", async () => {
   conn.close()
 })
 
+test("a frame that is too large is refused where it is written", async () => {
+  const { incoming, outgoing, outgoingChunks } = makeStreams()
+  const conn = new RpcConnection(incoming, outgoing, 200)
+  const large = "é".repeat(150)
+  conn.onRequest("large", () => large)
+  await assert.rejects(
+    conn.sendRequest("ping", large),
+    (error: any) => error.code === ErrorCode.InternalError && /too large/.test(error.message)
+  )
+  conn.sendNotification("note", large)
+  incoming.push(JSON.stringify({ jsonrpc: "2.0", id: 5, method: "large" }) + "\n")
+  await new Promise((r: any) => setTimeout(r, 10))
+  const frames = readFrames(outgoingChunks)
+  assert.equal(frames.length, 1, "only the answer, as an error")
+  assert.equal(frames[0].id, 5)
+  assert.match(frames[0].error.message, /too large/)
+  conn.close()
+})
+
 test("Malformed JSON produces a parse error frame", async () => {
   const { incoming, outgoing, outgoingChunks } = makeStreams()
   const conn = new RpcConnection(incoming, outgoing)

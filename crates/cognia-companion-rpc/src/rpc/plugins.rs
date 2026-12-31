@@ -1433,9 +1433,8 @@ pub(super) async fn dispatch(
                 .map_err(RpcError::service_unavailable)
         }
         "lsp_host_ensure" => {
-            use cognia_plugin_runtime::vscode::commands::{
-                ensure_device_lsp_host, ensure_system_lsp_host_for_state,
-            };
+            use cognia_plugin_runtime::vscode::commands::ensure_system_lsp_host_for_state;
+            use cognia_plugin_runtime::vscode::device_lsp::ensure_device_lsp_host;
             if cognia_companion::jwt::is_service_scope(scope) {
                 ensure_system_lsp_host_for_state(host.vscode_plugins()).await
             } else {
@@ -1515,7 +1514,7 @@ pub(super) async fn dispatch(
                     tenant_id.ok_or_else(|| RpcError::forbidden("device tenant required"))?;
                 let payload = serde_json::from_str(&payload_json)
                     .map_err(|_| RpcError::malformed("invalid LSP payload JSON".into()))?;
-                cognia_plugin_runtime::vscode::commands::invoke_device_lsp_host(
+                cognia_plugin_runtime::vscode::device_lsp::invoke_device_lsp_host(
                     host.vscode_plugins(),
                     tenant,
                     device_id,

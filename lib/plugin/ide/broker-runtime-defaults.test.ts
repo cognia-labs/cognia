@@ -274,7 +274,13 @@ describe("managed IDE broker default dependencies", () => {
       .mockRejectedValueOnce(new Error("dispatch failed"))
     const cancel = jest.fn()
     const disconnect = jest.fn()
-    const runtime = { dispatch, cancel, disconnect } as unknown as ManagedIdeBrokerRuntime
+    const disposeRuntime = jest.fn()
+    const runtime = {
+      dispatch,
+      cancel,
+      disconnect,
+      dispose: disposeRuntime,
+    } as unknown as ManagedIdeBrokerRuntime
     const dispose = await attachManagedIdeBroker(runtime)
     const request = {
       root: "/work/project",
@@ -309,5 +315,6 @@ describe("managed IDE broker default dependencies", () => {
     expect(disconnect).toHaveBeenCalledWith("/work/project")
     dispose()
     for (const unlisten of unlisteners) expect(unlisten).toHaveBeenCalledTimes(1)
+    expect(disposeRuntime).toHaveBeenCalledTimes(1)
   })
 })

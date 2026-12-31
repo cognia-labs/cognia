@@ -342,6 +342,7 @@ describeReal.each(["managed", "native"] as const)(SUITE, (profile) => {
           removeState()
         }
       },
+      onHostCrash: () => () => undefined,
       readSetting: () => undefined,
     })
     const store = new Map<string, unknown>()

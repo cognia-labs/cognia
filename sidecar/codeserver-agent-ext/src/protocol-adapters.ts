@@ -40,6 +40,54 @@ export async function registerManagedProtocols(
 }
 
 /**
+ * How often a held session is renewed. The Host ends one that it has not heard
+ * of for five minutes.
+ */
+export const SESSION_RENEWAL_MS = 2 * 60_000
+
+const isEnded = (error: any) =>
+  String(error?.message).startsWith("IDE_PROTOCOL_SESSION_NOT_RUNNING")
+
+/**
+ * A session this extension uses, from its start until `stop()`.
+ *
+ * The Host sees only the calls that pass through the broker. VS Code talks to
+ * the endpoint of a debug adapter or an MCP server directly, and nobody may ask
+ * a language server anything for a while, so each session says that it is in
+ * use. When the renewals stop, the Host ends the process by itself.
+ */
+function holdSession(
+  broker: ProtocolBroker,
+  family: string,
+  server: ProtocolDescriptor,
+  capabilityTicket: string,
+  consumerId: string
+) {
+  /** False once the Host has no such session any more. Other failures can pass. */
+  const renew = () =>
+    broker.renewProtocol(family, server, capabilityTicket, consumerId).then(
+      () => true,
+      (error: any) => {
+        if (!isEnded(error)) return true
+        clearInterval(timer)
+        return false
+      }
+    )
+  const timer = setInterval(() => void renew(), SESSION_RENEWAL_MS)
+  timer.unref?.()
+  return {
+    renew,
+    /** Its process has ended by itself. */
+    release: () => clearInterval(timer),
+    stop() {
+      clearInterval(timer)
+      // Without a connection the Host ends the session itself.
+      broker.stopProtocol(family, server, capabilityTicket, consumerId).catch(() => {})
+    },
+  }
+}
+
+/**
  * Which server capability each VS Code registration needs. The client tells
  * the server `dynamicRegistration: false`, so the capabilities `initialize`
  * returned are the whole truth: a feature the server did not claim is never
@@ -86,6 +134,7 @@ async function registerLsp(vscode: any, server: ProtocolDescriptor, broker: Prot
   const consumerId = "pro-ide"
   const started = await broker.startProtocol("lsp", server, consumerId)
   const ticket = started.capabilityTicket
+  const session = holdSession(broker, "lsp", server, ticket, consumerId)
   // A host too old to report capabilities gets every feature, as before.
   const capabilities = started.connection?.capabilities
   const selector = (server.languages?.length ? server.languages : ["*"]).map((language: any) => ({
@@ -601,7 +650,7 @@ async function registerLsp(vscode: any, server: ProtocolDescriptor, broker: Prot
     dispose() {
       for (const registration of registrations.splice(0).reverse()) registration.dispose()
       progress.dispose()
-      void broker.stopProtocol("lsp", server, ticket, consumerId)
+      session.stop()
     },
   }
 }
@@ -740,6 +789,7 @@ async function registerDap(vscode: any, server: ProtocolDescriptor, broker: Prot
       const consumerId = debugSession.id
       const started = await broker.startProtocol("dap", server, consumerId)
       const ticket = started.capabilityTicket
+      const held = holdSession(broker, "dap", server, ticket, consumerId)
       const endpoint = started.connection?.endpoint
       if (endpoint) {
         const uri = new URL(endpoint)
@@ -752,7 +802,7 @@ async function registerDap(vscode: any, server: ProtocolDescriptor, broker: Prot
             session.disposed = true
             active.delete(session)
             sessionsById.delete(consumerId)
-            void broker.stopProtocol("dap", server, ticket, consumerId)
+            held.stop()
           },
         }
         active.add(session)
@@ -779,7 +829,7 @@ async function registerDap(vscode: any, server: ProtocolDescriptor, broker: Prot
           emitter.dispose()
           active.delete(session)
           sessionsById.delete(consumerId)
-          void broker.stopProtocol("dap", server, ticket, consumerId)
+          held.stop()
         },
       }
       active.add(session)
@@ -824,29 +874,64 @@ async function registerMcp(vscode: any, server: ProtocolDescriptor, broker: Prot
       "Code 1.128 lm.registerMcpServerDefinitionProvider"
     )
   }
-  let active: any
   const consumerId = "pro-ide"
+  type RunningServer = { started: any; held: ReturnType<typeof holdSession> }
+  let active: Promise<RunningServer> | undefined
+  /** The running server. Callers that ask together share one start. */
+  const running = (): Promise<RunningServer> => {
+    if (active) return active
+    const start = broker.startProtocol("mcp", server, consumerId).then((started: any) => ({
+      started,
+      held: holdSession(broker, "mcp", server, started.capabilityTicket, consumerId),
+    }))
+    active = start
+    start.catch(() => forget(start))
+    return start
+  }
+  const forget = (ended: Promise<RunningServer>) => {
+    if (active === ended) active = undefined
+  }
+  const events = broker.onEvent((message: any) => {
+    if (message?.providerId !== server.id || message?.consumerId !== consumerId) return
+    if (message.event !== "state" || message.payload?.state !== "stopped" || !active) return
+    const current = active
+    void current.then(
+      ({ started, held }) => {
+        // The late end of an earlier process says nothing about this one.
+        if (started.connection?.processGeneration !== message.payload.processGeneration) return
+        held.release()
+        forget(current)
+      },
+      () => {}
+    )
+  })
+  const definition = ({ started }: RunningServer) => {
+    const endpoint = started.connection?.endpoint
+    if (!endpoint) {
+      throw compatibilityError(
+        "IDE_MCP_ENDPOINT_UNAVAILABLE",
+        `MCP server ${server.id} did not expose a supervised endpoint`
+      )
+    }
+    return new vscode.McpHttpServerDefinition(
+      server.id,
+      vscode.Uri.parse(endpoint),
+      started.connection?.headers ?? {},
+      started.sessionId
+    )
+  }
   const definitions = {
     async provideMcpServerDefinitions() {
-      active ??= await broker.startProtocol("mcp", server, consumerId)
-      const endpoint = active.connection?.endpoint
-      if (!endpoint) {
-        throw compatibilityError(
-          "IDE_MCP_ENDPOINT_UNAVAILABLE",
-          `MCP server ${server.id} did not expose a supervised endpoint`
-        )
-      }
-      return [
-        new vscode.McpHttpServerDefinition(
-          server.id,
-          vscode.Uri.parse(endpoint),
-          active.connection?.headers ?? {},
-          active.sessionId
-        ),
-      ]
+      return [definition(await running())]
     },
-    resolveMcpServerDefinition(definition: any) {
-      return definition
+    /**
+     * Called right before VS Code connects. The process may have ended since
+     * the definition was handed out, and a new one has another endpoint.
+     */
+    async resolveMcpServerDefinition() {
+      const current = active
+      if (current && !(await current.then(({ held }) => held.renew()))) forget(current)
+      return definition(await running())
     },
   }
   const registration = vscode.lm.registerMcpServerDefinitionProvider(server.id, definitions)
@@ -854,9 +939,11 @@ async function registerMcp(vscode: any, server: ProtocolDescriptor, broker: Prot
   return {
     dispose() {
       registration.dispose()
-      if (active?.capabilityTicket) {
-        void broker.stopProtocol("mcp", server, active.capabilityTicket, consumerId)
-      }
+      events.dispose()
+      void active?.then(
+        ({ held }) => held.stop(),
+        () => {}
+      )
       active = undefined
     },
   }

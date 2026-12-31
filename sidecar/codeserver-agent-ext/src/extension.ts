@@ -265,6 +265,14 @@ async function registerProxy(
             ...(consumerId ? { consumerId } : {}),
           })
         ),
+      renewProtocol: (family: any, server: any, capabilityTicket: any, consumerId: any) =>
+        bridge!.request(
+          "cognia/protocol/renew",
+          protocolParams(family, server, {
+            capabilityTicket,
+            ...(consumerId ? { consumerId } : {}),
+          })
+        ),
       stopProtocol: (family: any, server: any, capabilityTicket: any, consumerId: any) =>
         bridge!.request(
           "cognia/protocol/stop",

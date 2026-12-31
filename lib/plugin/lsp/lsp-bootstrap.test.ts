@@ -36,6 +36,10 @@ jest.mock("./lsp-client-adapter-tauri", () => {
   }
 })
 
+const stopSupervising = jest.fn()
+const superviseLspHostMock = jest.fn(() => stopSupervising)
+jest.mock("./lsp-host-recovery", () => ({ superviseLspHost: () => superviseLspHostMock() }))
+
 jest.mock("@/lib/plugin/vscode-shim/monaco-bridge", () => ({
   setDiagnostics: jest.fn(),
 }))
@@ -100,6 +104,17 @@ beforeEach(() => {
 })
 
 describe("bootstrapLspRegistry", () => {
+  it("keeps the host of the servers running until it is disposed", () => {
+    const dispose = bootstrapLspRegistry({
+      subscribeChanges: () => () => {},
+      resolveEditorServers: async () => [],
+    })
+    expect(superviseLspHostMock).toHaveBeenCalledTimes(1)
+    expect(stopSupervising).not.toHaveBeenCalled()
+    dispose()
+    expect(stopSupervising).toHaveBeenCalledTimes(1)
+  })
+
   it("configures the registry with a client and a bridge", () => {
     bootstrapLspRegistry({
       subscribeChanges: () => () => {},

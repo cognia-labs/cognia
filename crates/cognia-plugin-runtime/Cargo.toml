@@ -32,7 +32,7 @@ tauri-host = [
 ]
 
 [dependencies]
-cognia-core = { path = "../cognia-core", features = ["sqlite"] }
+cognia-core = { path = "../cognia-core", features = ["sqlite", "bounded-lines", "process-group"] }
 cognia-sidecar = { path = "../cognia-sidecar" }
 # Persistent processes (ADR-0277): the process layer below the plugin rules, and
 # the canonical form whose digest an agreement is bound to.

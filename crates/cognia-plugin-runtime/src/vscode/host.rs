@@ -8,12 +8,15 @@
 //! [`super::commands`]. This module wraps `tokio::process::Command` into a
 //! typed handle and classifies every stdout line:
 //!
-//! - **Response** (`{ id, result|error }`): completes a pending oneshot
-//!   registered by `register_pending`.
+//! - **Response** (`{ id, result|error }`): completes the [`PendingRequest`]
+//!   with that id.
 //! - **Request** (`{ id, method, params }`) / **Notification**
 //!   (`{ method, params }`): forwarded to the renderer via `notify_tx`
 //!   so the renderer's RPC dispatcher (`lib/plugin/vscode-shim/rpc-dispatcher.ts`)
 //!   can handle it.
+//!
+//! A host starts processes of its own. [`super::processes`] ends those that are
+//! left when the host is gone.
 //!
 //! `dead_code` is silenced module-wide: the `Sidecar` struct's fields are
 //! mutated through methods rather than read directly, and the
@@ -23,18 +26,24 @@
 //! described in that module.
 #![allow(dead_code)]
 
-use cognia_core::process_probe::background_command;
 use std::collections::HashMap;
-use std::process::Stdio;
-use std::sync::Arc;
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
+use cognia_core::bounded_lines::{BoundedLines, MAX_LOG_LINE_BYTES};
+use cognia_core::process_group::ProcessGroup;
+use cognia_core::process_probe::background_command;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::timeout;
 
 use super::memento::MementoSession;
+use super::outbox::Outbox;
+use super::processes::{LeftProcess, LeftProcesses, StartedProcesses, END_LIMIT};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SidecarError {
@@ -46,6 +55,8 @@ pub enum SidecarError {
     StdioNotPiped,
     #[error("sidecar already exited")]
     AlreadyExited,
+    #[error("the extension host does not read its input; too many messages are waiting")]
+    QueueFull,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,11 +84,11 @@ pub struct Sidecar {
     pub extension_path: String,
     pub generation: String,
     pub pid: u32,
-    /// Tx for outgoing frames written to the sidecar's stdin.
-    pub stdin_tx: mpsc::UnboundedSender<String>,
+    /// Frames on their way to the sidecar's stdin.
+    outbox: Arc<Outbox>,
     /// Pending oneshot map: `id -> sender`. When a response frame with
     /// matching `id` lands on stdout, the value is popped and fired.
-    pub pending: Arc<Mutex<HashMap<i64, oneshot::Sender<String>>>>,
+    pending: PendingReplies,
     /// Inbound frame sink for sidecar-initiated requests/notifications.
     /// `commands::plugin_load_vscode` wires this to a Tauri event emitter.
     pub notify_tx: Arc<Mutex<Option<mpsc::UnboundedSender<InboundFrame>>>>,
@@ -91,7 +102,39 @@ pub struct Sidecar {
     /// Asks the waiter task (which owns the child) to kill it.
     kill_tx: Mutex<Option<oneshot::Sender<()>>>,
     /// How the process ended, once it has.
-    exit_rx: watch::Receiver<Option<SidecarExit>>,
+    exit_rx: ExitWatch,
+    /// The process itself, to recognise it by more than its pid.
+    process: Option<ProcessGroup>,
+}
+
+type PendingReplies = Arc<Mutex<HashMap<i64, oneshot::Sender<String>>>>;
+
+/// A request to the host. Dropped, it is forgotten here and, when the host has
+/// not read it yet, never sent.
+pub struct PendingRequest<'a> {
+    sidecar: &'a Sidecar,
+    id: i64,
+    reply: oneshot::Receiver<String>,
+}
+
+impl PendingRequest<'_> {
+    /// The response frame.
+    pub async fn reply(&mut self) -> Result<String, oneshot::error::RecvError> {
+        (&mut self.reply).await
+    }
+
+    /// Give the request up. Returns whether it was never sent, so that asking
+    /// again cannot do the work twice.
+    pub fn withdraw(self) -> bool {
+        self.sidecar.outbox.withdraw(self.id)
+    }
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.sidecar.pending.lock().remove(&self.id);
+        self.sidecar.outbox.withdraw(self.id);
+    }
 }
 
 /// How a sidecar process ended.
@@ -102,11 +145,18 @@ pub struct SidecarExit {
     pub signal: Option<i32>,
     /// Killed by the host (unload, replacement), not a crash.
     pub intentional: bool,
+    /// Something of it could not be stopped; see [`LeftProcesses`].
+    #[serde(skip)]
+    pub left_running: bool,
 }
+
+/// Longest frame that is read from a host. It never writes a longer one
+/// (`MAX_FRAME_BYTES` in `rpc.ts`).
+pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// How long the stdout reader may drain after the process ended. Only a
 /// descendant that kept the pipe open uses it up.
-const STDOUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
+const STDOUT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Longest stderr line forwarded to the renderer; the rest is cut.
 pub const MAX_STDERR_LINE: usize = 4096;
@@ -131,21 +181,27 @@ fn forward(
 
 /// How long a host may take to end its extensions and language servers. It
 /// allows itself three seconds (`shutdown` in `host.ts`).
-const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+const STOP_GRACE: Duration = Duration::from_secs(4);
 
-/// Let the host end what it started, then end it. Killed outright, it would
-/// leave its language servers and protocol processes running.
-async fn stop_host(
-    child: &mut tokio::process::Child,
-    pid: u32,
-) -> std::io::Result<std::process::ExitStatus> {
+/// How long to wait for the end of a host that was killed.
+const KILL_CONFIRM: Duration = Duration::from_secs(1);
+
+/// The longest a stop takes: all the waits above and what the host has left.
+const STOP_LIMIT: Duration = STOP_GRACE
+    .saturating_add(KILL_CONFIRM)
+    .saturating_add(STDOUT_DRAIN)
+    .saturating_add(END_LIMIT)
+    .saturating_add(Duration::from_secs(1));
+
+/// Let the host end what it started, then end it. `None` when it did not end.
+async fn stop_host(child: &mut tokio::process::Child, pid: u32) -> Option<ExitStatus> {
     #[cfg(unix)]
     // SAFETY: `child` has not been waited for, so the pid is still its own.
     unsafe {
         libc::kill(pid as i32, libc::SIGTERM);
     }
-    if let Ok(status) = tokio::time::timeout(STOP_GRACE, child.wait()).await {
-        return status;
+    if let Ok(status) = timeout(STOP_GRACE, child.wait()).await {
+        return status.ok();
     }
     log::warn!("VS Code extension host {pid} did not stop in time");
     #[cfg(windows)]
@@ -154,25 +210,59 @@ async fn stop_host(
     })
     .await;
     let _ = child.start_kill();
-    child.wait().await
+    let status = timeout(KILL_CONFIRM, child.wait()).await.ok()?;
+    status.ok()
+}
+
+/// Reject every request that still waits, so that no caller waits for a dead
+/// host.
+fn reject_pending(pending: &PendingReplies) {
+    let waiting = std::mem::take(&mut *pending.lock());
+    for (id, sender) in waiting {
+        let _ = sender.send(
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32099, "message": "sidecar terminated" },
+            })
+            .to_string(),
+        );
+    }
+}
+
+/// Shorten a stderr line for the renderer.
+fn cut_stderr_line(mut line: String) -> String {
+    if line.len() > MAX_STDERR_LINE {
+        let mut cut = MAX_STDERR_LINE;
+        while !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        line.truncate(cut);
+        line.push('…');
+    }
+    line
 }
 
 #[cfg(unix)]
-fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+fn exit_signal(status: &ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
     status.signal()
 }
 
 #[cfg(not(unix))]
-fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+fn exit_signal(_status: &ExitStatus) -> Option<i32> {
     None
 }
 
 impl Sidecar {
     /// Spawn the Node sidecar. `node_binary` defaults to `node` from the
     /// `PATH`; `sidecar_script` must be supplied by the caller (the
-    /// production binary path is resolved by Tauri's sidecar bundling).
-    pub async fn spawn(req: SpawnRequest) -> Result<Self, SidecarError> {
+    /// production binary path is resolved by Tauri's sidecar bundling). What
+    /// cannot be stopped at its end goes to `left`.
+    pub(super) async fn spawn(
+        req: SpawnRequest,
+        left: Arc<LeftProcesses>,
+    ) -> Result<Self, SidecarError> {
         let node = req.node_binary.as_deref().unwrap_or("node");
         let script = req
             .sidecar_script
@@ -194,37 +284,38 @@ impl Sidecar {
             .spawn()
             .map_err(|e| SidecarError::SpawnFailed(format!("{e}")))?;
         let pid = child.id().ok_or(SidecarError::PidUnavailable)?;
-        let stdin = child.stdin.take().ok_or(SidecarError::StdioNotPiped)?;
+        let process = ProcessGroup::led_by(pid);
+        let mut stdin = child.stdin.take().ok_or(SidecarError::StdioNotPiped)?;
         let stdout = child.stdout.take().ok_or(SidecarError::StdioNotPiped)?;
         let stderr = child.stderr.take().ok_or(SidecarError::StdioNotPiped)?;
         let mementos: Arc<Mutex<Option<MementoSession>>> = Arc::new(Mutex::new(None));
 
-        let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<String>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let outbox = Arc::new(Outbox::default());
+        let pending = PendingReplies::default();
+        let started = Arc::new(Mutex::new(StartedProcesses::new(pid)));
         let notify_tx: Arc<Mutex<Option<mpsc::UnboundedSender<InboundFrame>>>> =
             Arc::new(Mutex::new(None));
 
         // Stdin writer task.
-        tokio::spawn(async move {
-            let mut stdin: ChildStdin = stdin;
-            while let Some(frame) = stdin_rx.recv().await {
-                let mut payload = frame;
+        let outbox_for_writer = Arc::clone(&outbox);
+        let stdin_writer = tokio::spawn(async move {
+            while let Some(mut payload) = outbox_for_writer.next().await {
                 if !payload.ends_with('\n') {
                     payload.push('\n');
                 }
-                if stdin.write_all(payload.as_bytes()).await.is_err() {
-                    break;
-                }
-                if stdin.flush().await.is_err() {
+                if stdin.write_all(payload.as_bytes()).await.is_err()
+                    || stdin.flush().await.is_err()
+                {
                     break;
                 }
             }
+            outbox_for_writer.close();
         });
 
         // Stdout reader task — classify each line:
         //   * Has `id` and (`result` xor `error`) but no `method` → response
         //     → fire the matching pending oneshot.
+        //   * A report about a process of the host, or a memento → handled here.
         //   * Has `method` (with or without `id`) → forward to notify_tx so
         //     the renderer can handle/reply.
         //   * Anything else → discarded with a debug log (banner lines etc).
@@ -232,14 +323,22 @@ impl Sidecar {
         let notify_for_reader = notify_tx.clone();
         let extension_id_for_reader = req.extension_id.clone();
         let mementos_for_reader = mementos.clone();
-        let stdout_reader = tokio::spawn(async move {
-            let stdout: ChildStdout = stdout;
-            let mut lines = BufReader::new(stdout).lines();
+        let started_for_reader = Arc::clone(&started);
+        let mut stdout_reader = tokio::spawn(async move {
+            let mut lines = BoundedLines::new(stdout, MAX_FRAME_BYTES);
             while let Ok(Some(line)) = lines.next_line().await {
+                if line.cut {
+                    log::warn!(
+                        "VS Code extension {extension_id_for_reader} wrote a frame that is too long; dropped"
+                    );
+                    continue;
+                }
+                let line = line.text;
                 let parsed: serde_json::Value = match serde_json::from_str(&line) {
                     Ok(v) => v,
                     Err(_) => continue,
                 };
+                let method = parsed.get("method").and_then(|value| value.as_str());
                 let has_method = parsed.get("method").is_some();
                 let id_value = parsed.get("id").and_then(|v| v.as_i64());
                 let has_result_or_error =
@@ -248,15 +347,19 @@ impl Sidecar {
                 if !has_method && has_result_or_error {
                     if let Some(id) = id_value {
                         if let Some(sender) = pending_for_reader.lock().remove(&id) {
-                            let _ = sender.send(line.clone());
+                            let _ = sender.send(line);
                         }
                     }
                     continue;
                 }
 
-                if parsed.get("method").and_then(|value| value.as_str()) == Some("memento:write")
-                    && id_value.is_none()
-                {
+                if let (Some(method), None) = (method, id_value) {
+                    if started_for_reader.lock().note(method, parsed.get("params")) {
+                        continue;
+                    }
+                }
+
+                if method == Some("memento:write") && id_value.is_none() {
                     // Persisted here, never forwarded: the renderer has no
                     // part in an extension's own state.
                     let params = parsed.get("params").cloned().unwrap_or_default();
@@ -276,23 +379,7 @@ impl Sidecar {
                 }
 
                 if has_method {
-                    forward(&notify_for_reader, &extension_id_for_reader, line.clone());
-                }
-            }
-
-            // Stream ended → reject every pending future so callers don't
-            // wait forever for a dead sidecar.
-            let drained: Vec<i64> = pending_for_reader.lock().keys().copied().collect();
-            for id in drained {
-                if let Some(sender) = pending_for_reader.lock().remove(&id) {
-                    let _ = sender.send(
-                        serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32099, "message": "sidecar terminated" },
-                        })
-                        .to_string(),
-                    );
+                    forward(&notify_for_reader, &extension_id_for_reader, line);
                 }
             }
         });
@@ -303,16 +390,9 @@ impl Sidecar {
         let notify_for_stderr = notify_tx.clone();
         let extension_id_for_stderr = req.extension_id.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(mut line)) = lines.next_line().await {
-                if line.len() > MAX_STDERR_LINE {
-                    let mut cut = MAX_STDERR_LINE;
-                    while !line.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    line.truncate(cut);
-                    line.push('…');
-                }
+            let mut lines = BoundedLines::new(stderr, MAX_LOG_LINE_BYTES);
+            while let Ok(Some(piece)) = lines.next_piece().await {
+                let line = cut_stderr_line(piece.text);
                 log::debug!("[vscode-ext {extension_id_for_stderr}] {line}");
                 forward(
                     &notify_for_stderr,
@@ -324,22 +404,64 @@ impl Sidecar {
 
         // Waiter: owns the child, kills it on request, and reports how it
         // ended, so a crash is visible instead of a silent dead entry. The
-        // end is published only once the extension's state is on disk:
-        // whoever sees it may restart the extension or exit the app.
-        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        // end is published only once the host's processes are stopped and the
+        // extension's state is on disk: whoever sees it may restart the
+        // extension or exit the app.
+        let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
         let (exit_tx, exit_rx) = watch::channel::<Option<SidecarExit>>(None);
         let notify_for_waiter = notify_tx.clone();
         let extension_id_for_waiter = req.extension_id.clone();
         let mementos_for_waiter = mementos.clone();
+        let outbox_for_waiter = Arc::clone(&outbox);
+        let pending_for_waiter = Arc::clone(&pending);
         tokio::spawn(async move {
+            let mut drained = false;
             let (status, intentional) = tokio::select! {
-                status = child.wait() => (status, false),
-                _ = kill_rx => (stop_host(&mut child, pid).await, true),
+                status = child.wait() => (status.ok(), false),
+                _ = &mut kill_rx => (stop_host(&mut child, pid).await, true),
+                // A host that closed its output can answer nobody.
+                _ = &mut stdout_reader => {
+                    drained = true;
+                    let status = match timeout(STDOUT_DRAIN, child.wait()).await {
+                        Ok(status) => status.ok(),
+                        Err(_) => stop_host(&mut child, pid).await,
+                    };
+                    (status, kill_rx.try_recv().is_ok())
+                }
             };
+            let mut processes = started.lock().take();
+            outbox_for_waiter.close();
+            stdin_writer.abort();
+            if !drained && timeout(STDOUT_DRAIN, &mut stdout_reader).await.is_err() {
+                stdout_reader.abort();
+            }
+            reject_pending(&pending_for_waiter);
+            processes.extend(started.lock().take());
+            if status.is_none() {
+                processes.extend(process);
+            }
+            let session = mementos_for_waiter.lock().take();
+            let (all_gone, ()) = tokio::join!(
+                left.end(
+                    processes
+                        .into_iter()
+                        .map(|group| LeftProcess {
+                            extension_id: extension_id_for_waiter.clone(),
+                            group,
+                        })
+                        .collect(),
+                ),
+                async {
+                    if let Some(session) = session {
+                        session.close().await;
+                    }
+                }
+            );
             let exit = SidecarExit {
-                code: status.as_ref().ok().and_then(|status| status.code()),
-                signal: status.as_ref().ok().and_then(exit_signal),
+                code: status.and_then(|status| status.code()),
+                signal: status.as_ref().and_then(exit_signal),
                 intentional,
+                left_running: !all_gone,
             };
             if !intentional {
                 log::warn!(
@@ -347,11 +469,6 @@ impl Sidecar {
                     exit.code,
                     exit.signal
                 );
-            }
-            let _ = tokio::time::timeout(STDOUT_DRAIN, stdout_reader).await;
-            let session = mementos_for_waiter.lock().take();
-            if let Some(session) = session {
-                session.close().await;
             }
             forward(
                 &notify_for_waiter,
@@ -369,36 +486,34 @@ impl Sidecar {
             extension_path: req.extension_path,
             generation: req.generation,
             pid,
-            stdin_tx,
+            outbox,
             pending,
             notify_tx,
             mementos,
             activation: tokio::sync::Mutex::new(()),
             kill_tx: Mutex::new(Some(kill_tx)),
             exit_rx,
+            process,
         })
     }
 
     /// Send a single JSON-RPC frame to the sidecar's stdin.
     pub fn send(&self, frame: &str) -> Result<(), SidecarError> {
-        self.stdin_tx
-            .send(frame.to_string())
-            .map_err(|_| SidecarError::AlreadyExited)
+        self.outbox.push(None, frame.to_string())
     }
 
-    /// Register a pending receiver for an outbound request id. The future
-    /// completes when a matching response lands on stdout. Caller is
-    /// responsible for picking unique ids.
-    pub fn register_pending(&self, id: i64) -> oneshot::Receiver<String> {
-        let (tx, rx) = oneshot::channel::<String>();
+    /// Send the request `frame`, which carries `id`. Caller is responsible for
+    /// picking unique ids.
+    pub fn request(&self, id: i64, frame: String) -> Result<PendingRequest<'_>, SidecarError> {
+        let (tx, reply) = oneshot::channel::<String>();
         self.pending.lock().insert(id, tx);
-        rx
-    }
-
-    /// Drop a pending registration (e.g. on timeout) so the map doesn't
-    /// grow unbounded.
-    pub fn drop_pending(&self, id: i64) {
-        self.pending.lock().remove(&id);
+        let request = PendingRequest {
+            sidecar: self,
+            id,
+            reply,
+        };
+        self.outbox.push(Some(id), frame)?;
+        Ok(request)
     }
 
     /// Wire the sidecar's inbound (notify/request) frames to a renderer-
@@ -409,20 +524,17 @@ impl Sidecar {
     }
 
     /// End the process with everything it started, and wait (briefly) for it
-    /// to be gone.
-    pub async fn kill(&self) {
+    /// to be gone. Returns whether it is; what is not stays noted to be stopped
+    /// again.
+    pub async fn kill(&self) -> bool {
         if let Some(kill) = self.kill_tx.lock().take() {
             // Windows has no signal a process can answer.
             #[cfg(windows)]
-            let _ = self.send(r#"{"jsonrpc":"2.0","method":"host:shutdown"}"#);
+            self.outbox
+                .push_first(r#"{"jsonrpc":"2.0","method":"host:shutdown"}"#.to_string());
             let _ = kill.send(());
         }
-        let mut exit = self.exit_rx.clone();
-        let _ = tokio::time::timeout(
-            STOP_GRACE + std::time::Duration::from_secs(3),
-            exit.wait_for(|exit| exit.is_some()),
-        )
-        .await;
+        wait_for_stop(self.exit_rx.clone(), self.process).await
     }
 
     /// How the process ended, or `None` while it runs.
@@ -430,19 +542,66 @@ impl Sidecar {
         self.exit_rx.borrow().clone()
     }
 
-    /// Resolves when the process ends, however it ends.
-    pub async fn exited(&self) -> SidecarExit {
+    /// Resolves when the process ends, however it ends. Does not keep it alive.
+    pub fn exited(&self) -> impl std::future::Future<Output = SidecarExit> + Send + 'static {
         let mut exit = self.exit_rx.clone();
-        let ended = exit
-            .wait_for(|exit| exit.is_some())
-            .await
-            .ok()
-            .and_then(|exit| exit.clone());
-        ended.unwrap_or(SidecarExit {
-            code: None,
-            signal: None,
-            intentional: false,
-        })
+        async move {
+            let ended = exit
+                .wait_for(|exit| exit.is_some())
+                .await
+                .ok()
+                .and_then(|exit| exit.clone());
+            ended.unwrap_or(SidecarExit {
+                code: None,
+                signal: None,
+                intentional: false,
+                left_running: false,
+            })
+        }
+    }
+}
+
+type ExitWatch = watch::Receiver<Option<SidecarExit>>;
+
+/// Wait for the end of a host that was told to stop. Returns whether nothing of
+/// it runs any more.
+async fn wait_for_stop(mut exit: ExitWatch, process: Option<ProcessGroup>) -> bool {
+    let ended = timeout(STOP_LIMIT, exit.wait_for(|exit| exit.is_some())).await;
+    match ended {
+        Ok(Ok(exit)) => exit.as_ref().is_some_and(|exit| !exit.left_running),
+        // The state is still being written, or the waiter is gone.
+        _ => process.is_none_or(|process| process.is_gone()),
+    }
+}
+
+/// A host until its process has ended, which is later than the drop of its last
+/// handle.
+#[derive(Clone)]
+pub(super) struct RunningHost {
+    sidecar: Weak<Sidecar>,
+    exit: ExitWatch,
+    process: Option<ProcessGroup>,
+}
+
+impl RunningHost {
+    pub fn of(sidecar: &Arc<Sidecar>) -> Self {
+        Self {
+            sidecar: Arc::downgrade(sidecar),
+            exit: sidecar.exit_rx.clone(),
+            process: sidecar.process,
+        }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.exit.borrow().is_some() || self.exit.has_changed().is_err()
+    }
+
+    /// See [`Sidecar::kill`].
+    pub async fn stop(self) -> bool {
+        match self.sidecar.upgrade() {
+            Some(sidecar) => sidecar.kill().await,
+            None => wait_for_stop(self.exit, self.process).await,
+        }
     }
 }
 
@@ -463,15 +622,207 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_rejects_when_script_is_missing() {
-        let result = Sidecar::spawn(SpawnRequest {
-            extension_id: "x".to_string(),
-            extension_path: "/tmp/x".to_string(),
-            generation: "test-generation".to_string(),
-            node_binary: Some("node".to_string()),
-            sidecar_script: None,
-        })
+        let result = Sidecar::spawn(
+            SpawnRequest {
+                extension_id: "x".to_string(),
+                extension_path: "/tmp/x".to_string(),
+                generation: "test-generation".to_string(),
+                node_binary: Some("node".to_string()),
+                sidecar_script: None,
+            },
+            Arc::default(),
+        )
         .await;
         assert!(matches!(result, Err(SidecarError::SpawnFailed(_))));
+    }
+
+    /// A host that runs `script`, and the frames it passes on.
+    #[cfg(unix)]
+    struct FakeHost {
+        sidecar: Sidecar,
+        frames: mpsc::UnboundedReceiver<InboundFrame>,
+        left: Arc<LeftProcesses>,
+        _dir: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl FakeHost {
+        /// The script waits for the first request before it prints anything.
+        async fn start(script: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("host.cjs");
+            let body = format!(
+                r#"
+const {{ spawn }} = require("node:child_process");
+const {{ closeSync }} = require("node:fs");
+const send = (frame) => process.stdout.write(JSON.stringify({{ jsonrpc: "2.0", ...frame }}) + "\n");
+setInterval(() => {{}}, 1000);
+process.stdin.once("data", () => {{
+  process.stdin.pause();
+  {script}
+}});
+"#
+            );
+            std::fs::write(&path, body).unwrap();
+            let left = Arc::new(LeftProcesses::default());
+            let request = SpawnRequest {
+                extension_id: "acme.tools".to_string(),
+                extension_path: "/".to_string(),
+                generation: "test-generation".to_string(),
+                node_binary: None,
+                sidecar_script: Some(path.to_string_lossy().into_owned()),
+            };
+            let sidecar = Sidecar::spawn(request, Arc::clone(&left)).await.unwrap();
+            let (tx, frames) = mpsc::unbounded_channel();
+            sidecar.set_notify_sink(tx);
+            sidecar.send("{}").unwrap();
+            Self {
+                sidecar,
+                frames,
+                left,
+                _dir: dir,
+            }
+        }
+
+        async fn frame(&mut self) -> serde_json::Value {
+            let frame = timeout(Duration::from_secs(10), self.frames.recv()).await;
+            serde_json::from_str(&frame.unwrap().unwrap().raw_frame).unwrap()
+        }
+
+        async fn end_by_force(&self) -> SidecarExit {
+            // SAFETY: the host has not been waited for, so the pid is its own.
+            unsafe {
+                libc::kill(self.sidecar.pid as i32, libc::SIGKILL);
+            }
+            timeout(Duration::from_secs(10), self.sidecar.exited())
+                .await
+                .unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    fn is_running(pid: u64) -> bool {
+        cognia_core::process_group::ProcessIdentity::of(pid as u32).is_some()
+    }
+
+    /// The process ignores the request to end, as a stuck language server does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_killed_host_has_started_ends_with_it() {
+        let mut host = FakeHost::start(
+            r#"
+const server = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.log('up')"], { detached: true });
+send({ method: "host:processStarted", params: { pid: server.pid } });
+server.stdout.once("data", () => send({ method: "test:up", params: { pid: server.pid } }));
+"#,
+        )
+        .await;
+        let up = host.frame().await;
+        assert_eq!(up["method"], "test:up", "reports of processes stay here");
+        let pid = up["params"]["pid"].as_u64().unwrap();
+        assert!(is_running(pid));
+        let exit = host.end_by_force().await;
+        assert!(!exit.intentional && !exit.left_running, "{exit:?}");
+        assert!(!is_running(pid));
+        assert!(host.left.list().is_empty());
+        assert_eq!(host.frame().await["method"], "host:exited");
+    }
+
+    /// An extension can write to the output of its host too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_is_not_of_the_host_is_never_ended() {
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut host = FakeHost::start(&format!(
+            r#"send({{ method: "host:processStarted", params: {{ pid: {} }} }}); send({{ method: "test:up" }});"#,
+            other.id()
+        ))
+        .await;
+        assert_eq!(host.frame().await["method"], "test:up");
+        host.end_by_force().await;
+        let still_running = other.try_wait().unwrap().is_none();
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(still_running);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_that_does_not_read_gets_no_more_than_it_can_hold() {
+        let host = FakeHost::start("").await;
+        // More than the pipe takes, so the writer is stuck with it.
+        let sent = host.sidecar.request(1, "x".repeat(1 << 20)).unwrap();
+        while host.sidecar.outbox.len() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut given_up = host.sidecar.request(2, "{}".into()).unwrap();
+        assert!(timeout(Duration::from_millis(50), given_up.reply())
+            .await
+            .is_err());
+        assert!(given_up.withdraw(), "it was never sent");
+        assert!(!sent.withdraw(), "part of it was");
+        assert!(host.sidecar.pending.lock().is_empty());
+
+        let mut waiting = Vec::new();
+        let refused = loop {
+            match host
+                .sidecar
+                .request(100 + waiting.len() as i64, "{}".into())
+            {
+                Ok(request) => waiting.push(request),
+                Err(error) => break error,
+            }
+        };
+        assert!(matches!(refused, SidecarError::QueueFull), "{refused:?}");
+        assert_eq!(waiting.len(), host.sidecar.pending.lock().len());
+
+        // The end of the host reaches everyone who waits, and new callers.
+        assert!(host.sidecar.kill().await);
+        let mut last = waiting.pop().unwrap();
+        assert!(last.reply().await.unwrap().contains("sidecar terminated"));
+        let late = host.sidecar.request(3, "{}".into());
+        assert!(matches!(late, Err(SidecarError::AlreadyExited)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_without_line_ends_or_text_does_not_stop_the_readers() {
+        let mut host = FakeHost::start(
+            r#"
+process.stdout.write(Buffer.from([0x7b, 0xff, 0x0a]));
+process.stderr.write("x".repeat(3 * 1024 * 1024), () => {
+  process.stderr.write("\nlast\n", () => send({ method: "test:done" }));
+});
+"#,
+        )
+        .await;
+        let mut lines = Vec::new();
+        let mut done = false;
+        while !done || lines.last().is_none_or(|line| line != "last") {
+            let frame = host.frame().await;
+            match frame["method"].as_str() {
+                Some("host:stderr") => {
+                    lines.push(frame["params"]["line"].as_str().unwrap().to_owned())
+                }
+                Some("test:done") => done = true,
+                other => panic!("{other:?}"),
+            }
+        }
+        // Three pieces, and the last line.
+        assert_eq!(lines.len(), 4);
+        assert!(lines.iter().all(|line| line.len() <= MAX_STDERR_LINE + 3));
+        assert!(host.sidecar.kill().await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_host_that_closes_its_output_is_ended_as_crashed() {
+        let host = FakeHost::start("closeSync(1);").await;
+        let exit = timeout(Duration::from_secs(10), host.sidecar.exited()).await;
+        assert!(!exit.unwrap().intentional);
     }
 
     #[test]

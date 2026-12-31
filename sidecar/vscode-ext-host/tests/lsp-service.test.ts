@@ -8,8 +8,10 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { fileURLToPath } from "node:url"
 
 const { LspService } = await import("../dist/lsp-service.js")
+const { CogniaLspClient } = await import("../dist/lsp-client.js")
 
 function makeFakeClientCtor() {
   const created: any[] = []
@@ -547,6 +549,14 @@ test("list() reflects every active server", async () => {
   assert.ok(items.find((i: any) => i.key === "pub.lsp:b"))
 })
 
+test("stopAll() stops a server whose owner id has a colon", async () => {
+  const { service, created } = makeService()
+  await service.start({ ownerId: "managed-pro:acme.tools:/work", serverId: "a", command: "/x" })
+  await service.stopAll()
+  assert.equal(created[0].stopped, true)
+  assert.equal(service.list().length, 0)
+})
+
 test("start() failure cleans up the half-registered entry so retries can reattempt", async () => {
   const { service, created } = makeService()
   // First start throws; verify a subsequent start with the same key
@@ -735,6 +745,31 @@ test("supervisor: repeated failures end in 'broken'; manual start recovers", asy
   assert.equal(service.status()[0].state, "running")
 })
 
+test("supervisor: a start while a restart is due starts a fresh client instead of waiting for it", async () => {
+  const { service, created, fireTimers } = makeSupervisedHarness()
+  await service.start({ ownerId: "agent", serverId: "ts", command: "/x" })
+  created[0].crash()
+  const result = await service.start({ ownerId: "agent", serverId: "ts", command: "/y" })
+  assert.equal(result.state, "running")
+  assert.equal(created.length, 2)
+  assert.equal(created[1].opts.command, "/y")
+  await fireTimers()
+  assert.equal(created.length, 2, "the restart that was due is cancelled")
+  assert.equal(service.status()[0].state, "running")
+})
+
+test("supervisor: starts that arrive together after a crash leave one client", async () => {
+  const { service, created } = makeSupervisedHarness()
+  await service.start({ ownerId: "agent", serverId: "ts", command: "/x" })
+  created[0].crash()
+  await Promise.all([
+    service.start({ ownerId: "agent", serverId: "ts", command: "/x" }),
+    service.start({ ownerId: "agent", serverId: "ts", command: "/x" }),
+  ])
+  assert.equal(created.filter((client) => client.state === "running").length, 1)
+  assert.equal(service.status()[0].state, "running")
+})
+
 test("supervisor: a gated server asks the client before a crash restart, and restarts on a yes", async () => {
   const { service, created, fireTimers, notifications } = makeSupervisedHarness()
   await service.start({
@@ -806,6 +841,36 @@ test("supervisor: an ungated server restarts without asking", async () => {
   await fireTimers()
   assert.equal(created.length, 2)
   assert.ok(!notifications.some((n: any) => n.method === "lsp:serverRequest"))
+})
+
+test("supervisor: a server that ends with code 0 is started again", async () => {
+  const states: string[] = []
+  const service = new LspService(
+    (method: any, params: any) => method === "lsp:state" && states.push(params.state),
+    {},
+    CogniaLspClient,
+    // Restarts are due at once.
+    { setTimeout: (cb) => setTimeout(cb, 0), clearTimeout: (timer: any) => clearTimeout(timer) }
+  )
+  const server = { ownerId: "user", serverId: "real" }
+  await service.start({
+    ...server,
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fixtures/language-server.ts", import.meta.url))],
+  })
+  try {
+    await service
+      .request({ ...server, method: "workspace/executeCommand", payload: { command: "exit" } })
+      .catch(() => undefined)
+    const deadline = Date.now() + 10_000
+    while (service.status()[0].restarts !== 1 || service.status()[0].state !== "running") {
+      assert.ok(Date.now() < deadline, `not restarted: ${JSON.stringify(service.status())}`)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.ok(states.includes("crashed"))
+  } finally {
+    await service.stopAll()
+  }
 })
 
 test("supervisor: stop() cancels a pending restart timer", async () => {

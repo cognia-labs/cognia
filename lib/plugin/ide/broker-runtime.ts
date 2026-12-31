@@ -175,6 +175,8 @@ export interface ManagedIdeBrokerDependencies {
     protocolId: string
     consumerId?: string
   }): Promise<void>
+  /** Release what the protocol sessions hold besides their processes. */
+  protocolDispose?(): Promise<void>
   getUserId(): string
   stateGet(pluginId: string, scope: ManagedIdeStateScope, key: string): Promise<unknown>
   stateSet(
@@ -302,6 +304,37 @@ interface InflightProtocolInvocation {
   consumerId?: string
 }
 
+/** How long a call ticket is valid after it was issued or last used. */
+const PROTOCOL_TICKET_MS = 5 * 60_000
+const PROTOCOL_SWEEP_MS = 60_000
+const PROTOCOL_IDLE_SWEEPS = PROTOCOL_TICKET_MS / PROTOCOL_SWEEP_MS
+
+/**
+ * A protocol process that was started for one plugin over one connection.
+ *
+ * The extension stops it when it is done. When that request never comes, the
+ * sweep ends it: every call and every `cognia/protocol/renew` starts the wait
+ * anew, and a session that saw neither for longer than a ticket lives is
+ * nobody's. The renewal is for an endpoint the extension uses directly, since
+ * those calls do not pass through here.
+ */
+interface ProtocolSession {
+  root: string
+  generation: number
+  pluginId: string
+  protocolId: string
+  consumerId?: string
+  tickets: Set<string>
+  /**
+   * Sweeps since the last use. Counted and not timed, because the sessions of a
+   * computer that slept for an hour have not been idle for an hour.
+   */
+  idleSweeps: number
+  /** Nothing uses it any more; its process still has to end. */
+  retired: boolean
+  stopping?: Promise<void>
+}
+
 function managedProviderActivation(
   provider: PluginIdeProviderDeclaration,
   operation: string
@@ -326,6 +359,8 @@ export class ManagedIdeBrokerRuntime {
   private readonly circuits = new Map<string, CircuitState>()
   private readonly tickets = new Map<string, { scope: string; expiresAt: number }>()
   private readonly protocolTickets = new Map<string, { scope: string; expiresAt: number }>()
+  private readonly protocolSessions = new Map<string, ProtocolSession>()
+  private protocolSweep: ReturnType<typeof setInterval> | null = null
   private readonly inflight = new Map<string, InflightInvocation>()
   private readonly inflightProtocols = new Map<string, InflightProtocolInvocation>()
   /**
@@ -721,6 +756,9 @@ export class ManagedIdeBrokerRuntime {
   private async dispatchProtocol(request: CodeServerBrokerRequest): Promise<unknown> {
     const params = validateProtocolParams(request.params)
     this.acceptGeneration(request.root, request.generation)
+    if (request.method === "cognia/protocol/stop") {
+      return this.stopProtocol(request, params)
+    }
     const { plugin, server, executable } = await this.validateProtocolScope(request, params)
     const permission: PluginPermission = params.family === "dap" ? "debug:control" : "process:spawn"
     if (!(plugin.manifest.permissions ?? []).includes(permission)) {
@@ -743,6 +781,8 @@ export class ManagedIdeBrokerRuntime {
       ) {
         throw brokerError(-32003, "IDE_CONTEXTUAL_CONFIRMATION_DENIED", permission)
       }
+      // The user may have taken longer to answer than the connection lived.
+      this.assertCurrentGeneration(request)
       const result = await this.dependencies.protocolStart({
         root: request.root,
         generation: request.generation,
@@ -754,17 +794,37 @@ export class ManagedIdeBrokerRuntime {
         server,
         executable,
       })
+      const session = this.registerProtocolSession(request, params)
+      try {
+        this.assertCurrentGeneration(request)
+      } catch (error) {
+        // Whoever asked for it is gone, and nobody else would stop it.
+        await this.retireProtocolSession(session)
+        throw error
+      }
       const capabilityTicket = crypto.randomUUID()
       this.protocolTickets.set(capabilityTicket, {
         scope,
-        expiresAt: this.dependencies.now() + 5 * 60_000,
+        expiresAt: this.dependencies.now() + PROTOCOL_TICKET_MS,
       })
+      session.tickets.add(capabilityTicket)
       return { ...result, capabilityTicket }
     }
 
+    const session = this.protocolSessions.get(protocolSessionKey(request, params))
+    if (request.method === "cognia/protocol/renew") {
+      if (!session || session.retired) {
+        throw brokerError(-32004, "IDE_PROTOCOL_SESSION_NOT_RUNNING", params.protocolId)
+      }
+      session.idleSweeps = 0
+      // As any other call would: a ticket that has expired stays expired.
+      if (params.capabilityTicket) this.validateProtocolTicket(params.capabilityTicket, scope)
+      return null
+    }
     if (!params.capabilityTicket || !this.validateProtocolTicket(params.capabilityTicket, scope)) {
       throw brokerError(-32003, "IDE_CAPABILITY_TICKET_INVALID", params.protocolId)
     }
+    if (session) session.idleSweeps = 0
     if (request.method === "cognia/protocol/request") {
       if (typeof params.method !== "string" || params.method.length === 0) {
         throw brokerError(-32602, "IDE_PROTOCOL_METHOD_REQUIRED")
@@ -831,18 +891,109 @@ export class ManagedIdeBrokerRuntime {
       })
       return null
     }
-    if (request.method === "cognia/protocol/stop") {
-      await this.dependencies.protocolStop({
-        root: request.root,
-        generation: request.generation,
-        pluginId: params.pluginId,
-        protocolId: params.protocolId,
-        consumerId: params.consumerId,
-      })
-      this.protocolTickets.delete(params.capabilityTicket)
+    throw brokerError(-32601, "IDE_BROKER_METHOD_NOT_FOUND", request.method)
+  }
+
+  /**
+   * Ending a session asks for less than calling it: only that the plugin owns
+   * it. An expired ticket, a disabled plugin or a workspace that is no longer
+   * trusted are reasons to end a process, not to keep it.
+   */
+  private async stopProtocol(
+    request: CodeServerBrokerRequest,
+    params: ProtocolParams
+  ): Promise<null> {
+    if (params.workspaceRoot !== request.root) {
+      throw brokerError(-32002, "IDE_WORKSPACE_SCOPE_MISMATCH", params.workspaceRoot)
+    }
+    const session = this.protocolSessions.get(protocolSessionKey(request, params))
+    if (session) {
+      await this.retireProtocolSession(session)
       return null
     }
-    throw brokerError(-32601, "IDE_BROKER_METHOD_NOT_FOUND", request.method)
+    const foreign = [...this.protocolSessions.values()].some(
+      (entry) =>
+        entry.root === request.root &&
+        entry.protocolId === params.protocolId &&
+        entry.pluginId !== params.pluginId
+    )
+    if (foreign) throw brokerError(-32003, "IDE_PROTOCOL_SESSION_NOT_OWNED", params.protocolId)
+    // It ended before the request arrived.
+    return null
+  }
+
+  private assertCurrentGeneration(request: CodeServerBrokerRequest): void {
+    if (this.generations.get(request.root) !== request.generation) {
+      throw brokerError(-32005, "IDE_STALE_GENERATION", String(request.generation))
+    }
+  }
+
+  private registerProtocolSession(
+    request: CodeServerBrokerRequest,
+    params: ProtocolParams
+  ): ProtocolSession {
+    const key = protocolSessionKey(request, params)
+    const existing = this.protocolSessions.get(key)
+    if (existing && !existing.retired) {
+      existing.idleSweeps = 0
+      return existing
+    }
+    const session: ProtocolSession = {
+      root: request.root,
+      generation: request.generation,
+      pluginId: params.pluginId,
+      protocolId: params.protocolId,
+      consumerId: params.consumerId,
+      tickets: new Set(),
+      idleSweeps: 0,
+      retired: false,
+    }
+    this.protocolSessions.set(key, session)
+    if (!this.protocolSweep) {
+      this.protocolSweep = setInterval(() => this.sweepProtocolSessions(), PROTOCOL_SWEEP_MS)
+      // In the headless host it must not keep the process alive.
+      ;(this.protocolSweep as { unref?: () => void }).unref?.()
+    }
+    return session
+  }
+
+  /** Revoke the tickets of a session and end its process. A failed attempt is repeated by the sweep. */
+  private retireProtocolSession(session: ProtocolSession): Promise<void> {
+    session.retired = true
+    for (const ticket of session.tickets) this.protocolTickets.delete(ticket)
+    session.tickets.clear()
+    session.stopping ??= this.dependencies
+      .protocolStop({
+        root: session.root,
+        generation: session.generation,
+        pluginId: session.pluginId,
+        protocolId: session.protocolId,
+        consumerId: session.consumerId,
+      })
+      .then(
+        () => {
+          const key = protocolSessionKey(session, session)
+          if (this.protocolSessions.get(key) === session) this.protocolSessions.delete(key)
+          if (this.protocolSessions.size === 0 && this.protocolSweep) {
+            clearInterval(this.protocolSweep)
+            this.protocolSweep = null
+          }
+        },
+        (error: unknown) => {
+          session.stopping = undefined
+          throw error
+        }
+      )
+    return session.stopping
+  }
+
+  private sweepProtocolSessions(): void {
+    for (const session of this.protocolSessions.values()) {
+      session.idleSweeps += 1
+      if (session.retired || session.idleSweeps > PROTOCOL_IDLE_SWEEPS) {
+        void this.retireProtocolSession(session).catch(() => undefined)
+      }
+    }
   }
 
   private async validateProtocolScope(
@@ -895,7 +1046,7 @@ export class ManagedIdeBrokerRuntime {
       this.protocolTickets.delete(ticket)
       return false
     }
-    value.expiresAt = this.dependencies.now() + 5 * 60_000
+    value.expiresAt = this.dependencies.now() + PROTOCOL_TICKET_MS
     return true
   }
 
@@ -1153,6 +1304,12 @@ export class ManagedIdeBrokerRuntime {
     this.generations.delete(root)
   }
 
+  /** Nothing calls this runtime any more: end everything it started. */
+  dispose(): void {
+    for (const root of [...this.generations.keys()]) this.disconnect(root)
+    void this.dependencies.protocolDispose?.()
+  }
+
   private recordTrace(
     request: CodeServerBrokerRequest,
     startedAt: number,
@@ -1278,6 +1435,10 @@ export class ManagedIdeBrokerRuntime {
     for (const [ticket, value] of this.protocolTickets) {
       if (value.scope.startsWith(`${root}:`)) this.protocolTickets.delete(ticket)
     }
+    for (const session of this.protocolSessions.values()) {
+      if (session.root !== root) continue
+      void this.retireProtocolSession(session).catch(() => undefined)
+    }
   }
 
   private async authorizeProvider(
@@ -1371,6 +1532,7 @@ export async function attachManagedIdeBroker(
     unlistenExit()
     unlistenNotification()
     unlistenRequest()
+    runtime.dispose()
   }
 }
 
@@ -1411,7 +1573,21 @@ export function attachManagedIdeBrokerTransport(
     unsubscribeExit()
     unsubscribeNotification()
     unsubscribeRequest()
+    runtime.dispose()
   }
+}
+
+function protocolSessionKey(
+  connection: { root: string; generation: number },
+  protocol: { pluginId: string; protocolId: string; consumerId?: string }
+): string {
+  return [
+    connection.root,
+    connection.generation,
+    protocol.pluginId,
+    protocol.protocolId,
+    protocol.consumerId ?? "shared",
+  ].join("\0")
 }
 
 export async function hashIdeManifest(manifest: unknown): Promise<string> {
@@ -1517,6 +1693,7 @@ export function createManagedIdeBrokerDependencies(): ManagedIdeBrokerDependenci
     protocolCancel: (input) => protocols.cancel(input),
     protocolDocument: (input) => protocols.document(input),
     protocolStop: (input) => protocols.stop(input),
+    protocolDispose: () => protocols.dispose(),
     getUserId: () =>
       process.env.COGNIA_ACCOUNT_ID ??
       useAccountStore.getState().activeAccountId ??

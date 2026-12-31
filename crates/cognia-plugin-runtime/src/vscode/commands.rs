@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::mpsc;
 
-use super::host::{InboundFrame, Sidecar, SpawnRequest};
+use super::host::{InboundFrame, Sidecar, SidecarError, SpawnRequest};
 use super::installer::{install_vsix, InstallError, InstallResult};
 use super::VscodeExtensionState;
 use crate::PluginRuntimeState;
@@ -111,13 +111,12 @@ fn granted_node_modules(runtime: &PluginRuntimeState, plugin_id: &str) -> Vec<&'
         .collect()
 }
 
-async fn request_sidecar(
+pub(super) async fn request_sidecar(
     sidecar: &Sidecar,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, VscodeCommandError> {
     let id = next_rpc_id();
-    let rx = sidecar.register_pending(id);
     let frame = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -125,12 +124,9 @@ async fn request_sidecar(
         "params": params,
     })
     .to_string();
-    if let Err(error) = sidecar.send(&frame) {
-        sidecar.drop_pending(id);
-        return Err(VscodeCommandError::new("send_failed", error.to_string()));
-    }
+    let mut request = sidecar.request(id, frame)?;
 
-    let response_text = match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+    let response_text = match tokio::time::timeout(RPC_TIMEOUT, request.reply()).await {
         Ok(Ok(text)) => text,
         Ok(Err(_)) => {
             return Err(VscodeCommandError::new(
@@ -139,11 +135,10 @@ async fn request_sidecar(
             ));
         }
         Err(_) => {
-            sidecar.drop_pending(id);
-            return Err(VscodeCommandError::new(
-                "timeout",
-                format!("{method} timed out after 30s"),
-            ));
+            return Err(VscodeCommandError {
+                retryable: request.withdraw(),
+                ..VscodeCommandError::new("timeout", format!("{method} timed out after 30s"))
+            });
         }
     };
 
@@ -193,6 +188,19 @@ impl VscodeCommandError {
             code: code.to_string(),
             message: message.into(),
             retryable: false,
+        }
+    }
+}
+
+impl From<SidecarError> for VscodeCommandError {
+    fn from(value: SidecarError) -> Self {
+        let message = value.to_string();
+        match value {
+            SidecarError::QueueFull => Self {
+                retryable: true,
+                ..Self::new("host_busy", message)
+            },
+            _ => Self::new("send_failed", message),
         }
     }
 }
@@ -559,25 +567,34 @@ pub async fn plugin_load_vscode_for_state(
         .sidecars
         .write()
         .insert(plugin_id, Arc::clone(&sidecar));
-    // A crashed host leaves the table, so the renderer's restart spawns a
-    // fresh one instead of addressing a dead process.
+    forget_after_crash(state, &sidecar);
+    Ok(VscodeLoadResult { generation })
+}
+
+/// A crashed host leaves the table, so a restart spawns a fresh one instead of
+/// addressing a dead process.
+fn forget_after_crash(state: &VscodeExtensionState, sidecar: &Arc<Sidecar>) {
     let sidecars = Arc::clone(&state.sidecars);
     let runtimes = Arc::clone(&state.runtimes);
+    let exited = sidecar.exited();
+    // Held weakly: whoever drops the last handle ends the host by that.
+    let sidecar = Arc::downgrade(sidecar);
     tokio::spawn(async move {
-        let exit = sidecar.exited().await;
-        if exit.intentional {
+        if exited.await.intentional {
             return;
         }
+        let Some(sidecar) = sidecar.upgrade() else {
+            return;
+        };
         let mut table = sidecars.write();
         if table
             .get(&sidecar.extension_id)
-            .is_some_and(|current| current.generation == sidecar.generation)
+            .is_some_and(|current| Arc::ptr_eq(current, &sidecar))
         {
             table.remove(&sidecar.extension_id);
             runtimes.write().remove(&sidecar.extension_id);
         }
     });
-    Ok(VscodeLoadResult { generation })
 }
 
 /// Fixed sidecar key for the system LSP host. MUST equal the renderer's
@@ -662,162 +679,14 @@ pub async fn ensure_system_lsp_host_for_state(
         .get(LSP_HOST_KEY)
         .is_none_or(|current| current.exit().is_some())
     {
-        sidecars.insert(LSP_HOST_KEY.to_string(), sidecar);
+        sidecars.insert(LSP_HOST_KEY.to_string(), Arc::clone(&sidecar));
+        drop(sidecars);
+        forget_after_crash(state, &sidecar);
     }
     Ok(())
 }
 
-/// Evict idle or over-capacity paired-device LSP hosts so disconnected remote
-/// devices do not accumulate orphaned Node sidecar processes indefinitely.
-async fn evict_stale_device_lsp_hosts(
-    state: &VscodeExtensionState,
-    preserve_key: &(String, String),
-) {
-    let entries: Vec<((String, String), super::DeviceLspSlot)> = state
-        .device_lsp_hosts
-        .read()
-        .iter()
-        .map(|(k, v)| (k.clone(), Arc::clone(v)))
-        .collect();
-    let now = super::now_epoch_ms();
-    let mut live: Vec<((String, String), u64, super::DeviceLspSlot)> = Vec::new();
-    let mut to_remove: Vec<((String, String), Option<Arc<Sidecar>>)> = Vec::new();
-    for (key, slot) in entries {
-        let mut guard = slot.lock().await;
-        let remove_reason = match guard.as_ref() {
-            None => key != *preserve_key,
-            Some(host) => {
-                if host.sidecar.exit().is_some() {
-                    key != *preserve_key
-                } else {
-                    let last = host
-                        .last_used_ms
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    key != *preserve_key && now.saturating_sub(last) > super::DEVICE_LSP_IDLE_TTL_MS
-                }
-            }
-        };
-        if remove_reason {
-            let sidecar = guard.take().map(|h| h.sidecar);
-            to_remove.push((key, sidecar));
-        } else if let Some(host) = guard.as_ref() {
-            let last = host
-                .last_used_ms
-                .load(std::sync::atomic::Ordering::Relaxed);
-            drop(guard);
-            live.push((key, last, slot));
-        }
-    }
-    // Enforce LRU capacity ceiling across remaining live hosts.
-    if live.len() >= super::MAX_DEVICE_LSP_HOSTS {
-        live.sort_by_key(|(_, last, _)| *last);
-        let overflow = live.len().saturating_sub(super::MAX_DEVICE_LSP_HOSTS - 1);
-        for (key, _, slot) in live.into_iter().take(overflow) {
-            if key == *preserve_key {
-                continue;
-            }
-            let sidecar = slot.lock().await.take().map(|h| h.sidecar);
-            to_remove.push((key, sidecar));
-        }
-    }
-    if !to_remove.is_empty() {
-        let mut to_kill = Vec::new();
-        {
-            let mut hosts = state.device_lsp_hosts.write();
-            for (key, sidecar) in to_remove {
-                hosts.remove(&key);
-                if let Some(sidecar) = sidecar {
-                    to_kill.push(sidecar);
-                }
-            }
-        }
-        for sidecar in to_kill {
-            sidecar.kill().await;
-        }
-    }
-}
-
-/// Start the caller's private system host. The Companion dispatcher supplies
-/// both the authenticated device identity and the device-targeted sink.
-pub async fn ensure_device_lsp_host(
-    state: &VscodeExtensionState,
-    tenant_id: &str,
-    device_id: &str,
-    event_sink: super::VscodeEventSink,
-) -> Result<(), VscodeCommandError> {
-    let key = (tenant_id.to_owned(), device_id.to_owned());
-    evict_stale_device_lsp_hosts(state, &key).await;
-    let slot = {
-        let mut hosts = state.device_lsp_hosts.write();
-        Arc::clone(hosts.entry(key).or_default())
-    };
-    let mut host = slot.lock().await;
-    if let Some(current) = host
-        .as_ref()
-        .filter(|current| current.sidecar.exit().is_none())
-    {
-        current
-            .last_used_ms
-            .store(super::now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
-        *current.events.write() = event_sink;
-        return Ok(());
-    }
-    let events = Arc::new(parking_lot::RwLock::new(event_sink));
-    let forward = Arc::clone(&events);
-    let sidecar = spawn_lsp_host(
-        state,
-        Arc::new(move |event, frame| {
-            let sink = forward.read().clone();
-            sink(event, frame);
-        }),
-    )
-    .await?;
-    *host = Some(super::DeviceLspHost {
-        sidecar,
-        events,
-        last_used_ms: std::sync::atomic::AtomicU64::new(super::now_epoch_ms()),
-    });
-    Ok(())
-}
-
-pub async fn invoke_device_lsp_host(
-    state: &VscodeExtensionState,
-    tenant_id: &str,
-    device_id: &str,
-    method: &str,
-    payload: serde_json::Value,
-) -> Result<String, VscodeCommandError> {
-    let slot = state
-        .device_lsp_hosts
-        .read()
-        .get(&(tenant_id.to_owned(), device_id.to_owned()))
-        .cloned()
-        .ok_or_else(|| VscodeCommandError::new("not_loaded", "device LSP host not loaded"))?;
-    let sidecar = {
-        let guard = slot.lock().await;
-        match guard
-            .as_ref()
-            .filter(|host| host.sidecar.exit().is_none())
-        {
-            Some(host) => {
-                host.last_used_ms
-                    .store(super::now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
-                Arc::clone(&host.sidecar)
-            }
-            None => {
-                return Err(VscodeCommandError::new(
-                    "not_loaded",
-                    "device LSP host not loaded",
-                ));
-            }
-        }
-    };
-    request_sidecar(sidecar.as_ref(), method, payload)
-        .await
-        .map(|result| result.to_string())
-}
-
-async fn spawn_lsp_host(
+pub(super) async fn spawn_lsp_host(
     state: &VscodeExtensionState,
     event_sink: super::VscodeEventSink,
 ) -> Result<Arc<Sidecar>, VscodeCommandError> {
@@ -1288,9 +1157,7 @@ pub fn plugin_vscode_send_response_generation_for_state(
     // line-delimited JSON so a malformed frame would desync the parser.
     serde_json::from_str::<serde_json::Value>(&response_json)
         .map_err(|e| VscodeCommandError::new("bad_response", e.to_string()))?;
-    sidecar
-        .send(&response_json)
-        .map_err(|e| VscodeCommandError::new("send_failed", e.to_string()))?;
+    sidecar.send(&response_json)?;
     Ok(())
 }
 
@@ -2048,6 +1915,54 @@ rl.on("line", (line) => {
         let (_, torn_down, ()) = tokio::join!(recorder.try_load(&install), teardown, release);
         torn_down.unwrap();
         assert!(recorder.state.sidecars.read().is_empty());
+    }
+
+    /// The time limit of a caller ends the wait, not the stop.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unload_that_is_given_up_still_ends_the_host() {
+        let recorder = Recorder::new();
+        let generation = recorder.start().await;
+        let _hold = Recorder::hold(&recorder.state.extension_dir(Recorder::ID), "unload");
+        let unload = plugin_unload_vscode_generation_for_state(
+            &recorder.state,
+            Recorder::ID.to_string(),
+            generation,
+        );
+        assert!(tokio::time::timeout(Duration::from_millis(300), unload)
+            .await
+            .is_err());
+        assert!(recorder.state.sidecars.read().is_empty());
+        wait_until(|| recorder.state.running_hosts() == 0).await;
+    }
+
+    #[tokio::test]
+    async fn a_crashed_system_lsp_host_is_not_loaded_until_it_is_started_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("host.cjs");
+        std::fs::write(&script, RECORDING_HOST).unwrap();
+        let state = VscodeExtensionState::new(temp.path().join("vscode-extensions"));
+        state.configure_host(script, Some("node".into()), Arc::new(|_, _| {}));
+        let ask = |method: &str| {
+            plugin_invoke_vscode_rpc_for_state(
+                &state,
+                LSP_HOST_KEY.to_string(),
+                method.to_string(),
+                "{}".to_string(),
+            )
+        };
+
+        ensure_system_lsp_host_for_state(&state).await.unwrap();
+        ask("lsp:status").await.unwrap();
+        // The request the host dies of fails at once.
+        let died = tokio::time::timeout(Duration::from_secs(10), ask("test:crash")).await;
+        assert_eq!(died.unwrap().unwrap_err().code, "sidecar_error");
+        wait_until(|| !state.sidecars.read().contains_key(LSP_HOST_KEY)).await;
+        assert_eq!(ask("lsp:status").await.unwrap_err().code, "not_loaded");
+
+        ensure_system_lsp_host_for_state(&state).await.unwrap();
+        ask("lsp:status").await.unwrap();
+        state.stop_all_sidecars().await;
     }
 
     /// Minimal valid `.vsix` for the staged-install path.

@@ -4016,14 +4016,23 @@ fn vscode_rpc_error(
         | "decode_error" => StatusCode::BAD_REQUEST,
         "not_loaded" => StatusCode::NOT_FOUND,
         "timeout" => StatusCode::GATEWAY_TIMEOUT,
-        "host_script_missing"
+        "host_busy"
+        | "host_script_missing"
         | "event_sink_missing"
         | "spawn_failed"
         | "lsp_host_script_missing"
         | "lsp_host_spawn_failed" => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, Json(RpcError::new(error.code, error.message)))
+    let body = RpcError::new(error.code, error.message);
+    (
+        status,
+        Json(if error.retryable {
+            body.retryable()
+        } else {
+            body
+        }),
+    )
 }
 
 fn remote_lsp_method_allowed(method: &str) -> bool {

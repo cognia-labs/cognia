@@ -8,7 +8,9 @@ import {
   type TauriLspClientAdapter,
   type LspDetectResultEntry,
 } from "@/lib/plugin/lsp/lsp-client-adapter-tauri"
+import { onLspHostCrash } from "@/lib/plugin/lsp/lsp-host-recovery"
 import { registerMethod } from "@/lib/plugin/vscode-shim/rpc-dispatcher"
+import { parseInvokeError } from "@/lib/tauri/command-error"
 import { useSettingsStore } from "@/stores/settings"
 import type {
   PluginIdeExecutableResource,
@@ -74,10 +76,14 @@ export interface ManagedProtocolRuntimeDependencies {
   ): Promise<void>
   invokeHost(method: string, payload: unknown): Promise<unknown>
   onHostMessage(listener: (method: string, params: unknown) => void): () => void
+  /** The process that runs every session is gone, and so are the sessions. */
+  onHostCrash(listener: () => void): () => void
   readSetting(path: string): unknown
 }
 
 interface SessionConnection {
+  /** Names the process behind a DAP or MCP session; its end carries the same name. */
+  processGeneration?: string
   endpoint?: string
   headers?: Record<string, string>
   capabilities?: unknown
@@ -97,43 +103,59 @@ interface Session {
    * capabilities and dials the MCP endpoint again.
    */
   connection?: SessionConnection
+  /**
+   * Its end was asked for, so nothing uses it any more. It stays registered
+   * until the Host has confirmed, so that a stop that failed can be repeated.
+   */
+  stopRequested?: boolean
+  stopping?: Promise<void>
 }
+
+type StartedSession = { sessionId: string; connection?: SessionConnection }
 
 export class ManagedProtocolRuntime {
   private readonly sessions = new Map<string, Session>()
+  private readonly starts = new Map<string, Promise<StartedSession>>()
+  /**
+   * Processes that ended while the Host's answer to their start was still on
+   * its way: the answer and the notification take different paths.
+   */
+  private readonly endedWhileStarting = new Map<string, Set<string>>()
   private readonly lsp: LspAdapter
-  private removeHostMessageListener: (() => void) | null
+  private removeHostListeners: Array<() => void>
 
   constructor(
     private readonly dependencies: ManagedProtocolRuntimeDependencies = defaultDependencies()
   ) {
     this.lsp = dependencies.createLspAdapter()
-    this.removeHostMessageListener = dependencies.onHostMessage((method, params) =>
-      this.onHostMessage(method, params)
-    )
+    this.removeHostListeners = [
+      dependencies.onHostMessage((method, params) => this.onHostMessage(method, params)),
+      dependencies.onHostCrash(() => this.onHostCrash()),
+    ]
   }
 
-  async start(input: ManagedProtocolStart): Promise<{
-    sessionId: string
-    connection?: SessionConnection
-  }> {
+  start(input: ManagedProtocolStart): Promise<StartedSession> {
+    const sessionId = sessionKey(input)
+    const running = this.starts.get(sessionId)
+    if (running) return running
+    const start = this.startSession(sessionId, input).finally(() => this.starts.delete(sessionId))
+    this.starts.set(sessionId, start)
+    return start
+  }
+
+  private async startSession(
+    sessionId: string,
+    input: ManagedProtocolStart
+  ): Promise<StartedSession> {
     await this.dependencies.ensureHost()
     const command = await this.resolveExecutable(input)
-    const sessionId = sessionKey(input)
     const ownerId = `managed-pro:${input.pluginId}:${input.root}${input.consumerId ? `:${input.consumerId}` : ""}`
     await this.stopOlderGenerations(input.root, input.pluginId, input.generation)
     const running = this.sessions.get(sessionId)
-    if (running) {
+    if (running && !running.stopRequested) {
       return { sessionId, ...(running.connection ? { connection: running.connection } : {}) }
     }
-    let connection:
-      | {
-          state?: unknown
-          endpoint?: string
-          headers?: Record<string, string>
-          capabilities?: unknown
-        }
-      | undefined
+    let connection: SessionConnection | undefined
     if (input.family === "lsp") {
       const lspStart = await this.lsp.start({
         ownerId,
@@ -185,7 +207,7 @@ export class ManagedProtocolRuntime {
         connection = { capabilities: lspStart.capabilities }
       }
     } else {
-      connection = (await this.dependencies.invokeHost("protocol:start", {
+      connection = await this.startProcess({
         ownerId,
         serverId: input.server.id,
         family: input.family,
@@ -198,10 +220,13 @@ export class ManagedProtocolRuntime {
         endpoint: input.server.endpoint,
         startupTimeoutMs: input.executable.timeoutMs,
         memoryLimitMb: input.executable.memoryLimitMb,
-      })) as typeof connection
+      })
     }
     const sessionConnection: SessionConnection | undefined = connection
       ? {
+          ...(connection.processGeneration
+            ? { processGeneration: connection.processGeneration }
+            : {}),
           endpoint: connection.endpoint,
           headers: connection.headers,
           capabilities: connection.capabilities,
@@ -220,16 +245,40 @@ export class ManagedProtocolRuntime {
     return { sessionId, ...(sessionConnection ? { connection: sessionConnection } : {}) }
   }
 
+  private async startProcess(input: {
+    ownerId: string
+    serverId: string
+    [option: string]: unknown
+  }): Promise<SessionConnection | undefined> {
+    const key = processKey(input)
+    const ended = new Set<string>()
+    this.endedWhileStarting.set(key, ended)
+    try {
+      const connection = (await this.dependencies.invokeHost("protocol:start", input)) as
+        SessionConnection | undefined
+      if (connection?.processGeneration && ended.has(connection.processGeneration)) {
+        throw protocolError("IDE_PROTOCOL_PROCESS_EXITED", input.serverId)
+      }
+      return connection
+    } finally {
+      if (this.endedWhileStarting.get(key) === ended) this.endedWhileStarting.delete(key)
+    }
+  }
+
+  /** The session that can be used now. */
+  private runningSession(input: {
+    root: string
+    generation: number
+    pluginId: string
+    protocolId: string
+    consumerId?: string
+  }): Session | undefined {
+    const session = this.sessions.get(sessionKey({ ...input, server: { id: input.protocolId } }))
+    return session?.stopRequested ? undefined : session
+  }
+
   async request(input: ManagedProtocolRequest): Promise<unknown> {
-    const session = this.sessions.get(
-      sessionKey({
-        root: input.root,
-        generation: input.generation,
-        pluginId: input.pluginId,
-        server: { id: input.protocolId },
-        consumerId: input.consumerId,
-      })
-    )
+    const session = this.runningSession(input)
     if (!session || session.family !== input.family) {
       throw protocolError("IDE_PROTOCOL_SESSION_NOT_RUNNING", input.protocolId)
     }
@@ -306,15 +355,7 @@ export class ManagedProtocolRuntime {
     consumerId?: string
     invocationId: string
   }): Promise<boolean> {
-    const session = this.sessions.get(
-      sessionKey({
-        root: input.root,
-        generation: input.generation,
-        pluginId: input.pluginId,
-        server: { id: input.protocolId },
-        consumerId: input.consumerId,
-      })
-    )
+    const session = this.runningSession(input)
     if (!session) return false
     const result = (await this.dependencies.invokeHost(
       session.family === "lsp" ? "lsp:cancel" : "protocol:cancel",
@@ -335,15 +376,7 @@ export class ManagedProtocolRuntime {
       text?: string
     }
   ): Promise<void> {
-    const session = this.sessions.get(
-      sessionKey({
-        root: input.root,
-        generation: input.generation,
-        pluginId: input.pluginId,
-        server: { id: input.protocolId },
-        consumerId: input.consumerId,
-      })
-    )
+    const session = this.runningSession(input)
     if (!session || session.family !== "lsp") {
       throw protocolError("IDE_PROTOCOL_SESSION_NOT_RUNNING", input.protocolId)
     }
@@ -382,33 +415,56 @@ export class ManagedProtocolRuntime {
       consumerId: input.consumerId,
     })
     const session = this.sessions.get(key)
-    if (!session) return
-    this.sessions.delete(key)
+    if (session) await this.stopSession(key, session)
+  }
+
+  private stopSession(key: string, session: Session): Promise<void> {
+    session.stopRequested = true
+    session.stopping ??= this.stopOnHost(session).then(
+      () => {
+        if (this.sessions.get(key) === session) this.sessions.delete(key)
+      },
+      (error: unknown) => {
+        session.stopping = undefined
+        throw error
+      }
+    )
+    return session.stopping
+  }
+
+  private async stopOnHost(session: Session): Promise<void> {
+    // The Host knows a process by its owner and server only. When it answered a
+    // newer session with the process that still ran, that session owns it now.
+    const takenOver = [...this.sessions.values()].some(
+      (entry) =>
+        entry !== session && !entry.stopRequested && processKey(entry) === processKey(session)
+    )
+    if (takenOver) return
+    // The one that is starting may be answered with this very process.
+    if (this.endedWhileStarting.has(processKey(session))) {
+      throw protocolError("IDE_PROTOCOL_START_IN_PROGRESS", session.serverId)
+    }
     if (session.family === "lsp") {
       await this.lsp.stop(session.ownerId, session.serverId)
-    } else {
+      return
+    }
+    try {
       await this.dependencies.invokeHost("protocol:stop", {
         ownerId: session.ownerId,
         serverId: session.serverId,
       })
+    } catch (error) {
+      // Its host is not running, so neither is the process.
+      if (parseInvokeError(error).code !== "not_loaded") throw error
     }
   }
 
   async dispose(): Promise<void> {
-    const sessions = [...this.sessions.values()]
-    this.sessions.clear()
-    for (const session of sessions) {
-      if (session.family === "lsp") {
-        await this.lsp.stop(session.ownerId, session.serverId)
-      } else {
-        await this.dependencies.invokeHost("protocol:stop", {
-          ownerId: session.ownerId,
-          serverId: session.serverId,
-        })
-      }
-    }
-    this.removeHostMessageListener?.()
-    this.removeHostMessageListener = null
+    await Promise.allSettled(
+      [...this.sessions].map(([key, session]) => this.stopSession(key, session))
+    )
+    for (const remove of this.removeHostListeners) remove()
+    this.removeHostListeners = []
   }
 
   private async resolveExecutable(input: ManagedProtocolStart): Promise<string> {
@@ -453,34 +509,65 @@ export class ManagedProtocolRuntime {
     generation: number
   ): Promise<void> {
     const prefix = `${root}\0${pluginId}\0`
-    for (const [key, session] of [...this.sessions]) {
-      if (!key.startsWith(prefix) || key.startsWith(`${prefix}${generation}\0`)) continue
-      this.sessions.delete(key)
-      if (session.family === "lsp") {
-        await this.lsp.stop(session.ownerId, session.serverId)
-      } else {
-        await this.dependencies.invokeHost("protocol:stop", {
-          ownerId: session.ownerId,
-          serverId: session.serverId,
-        })
-      }
-    }
+    // One that cannot be stopped does not hold up the new generation: whoever
+    // asked for its stop asks again.
+    await Promise.allSettled(
+      [...this.sessions]
+        .filter(([key]) => key.startsWith(prefix) && !key.startsWith(`${prefix}${generation}\0`))
+        .map(([key, session]) => this.stopSession(key, session))
+    )
   }
 
   private onHostMessage(method: string, params: unknown): void {
     if (!["protocol:message", "protocol:state"].includes(method)) return
-    const value = params as { ownerId?: unknown; serverId?: unknown }
+    const value = params as {
+      ownerId?: unknown
+      serverId?: unknown
+      state?: unknown
+      processGeneration?: string
+    }
     if (typeof value.ownerId !== "string" || typeof value.serverId !== "string") return
-    const session = [...this.sessions.values()].find(
-      (entry) => entry.ownerId === value.ownerId && entry.serverId === value.serverId
+    const process = processKey({ ownerId: value.ownerId, serverId: value.serverId })
+    const ended = method === "protocol:state" && value.state === "stopped"
+    if (ended && value.processGeneration) {
+      this.endedWhileStarting.get(process)?.add(value.processGeneration)
+    }
+    const entry = [...this.sessions].find(
+      ([, session]) => !session.stopRequested && processKey(session) === process
     )
-    if (!session) return
+    if (!entry) return
+    const [key, session] = entry
+    if (ended) {
+      // The late end of an earlier process says nothing about this one.
+      if (value.processGeneration !== session.connection?.processGeneration) return
+      this.sessions.delete(key)
+    }
+    this.forward(session, method === "protocol:message" ? "message" : "state", params)
+  }
+
+  private onHostCrash(): void {
+    const sessions = [...this.sessions.values()]
+    this.sessions.clear()
+    for (const session of sessions) {
+      if (session.stopRequested) continue
+      this.forward(session, "state", {
+        ownerId: session.ownerId,
+        serverId: session.serverId,
+        family: session.family,
+        processGeneration: session.connection?.processGeneration,
+        state: "stopped",
+        error: "IDE_PROTOCOL_HOST_EXITED",
+      })
+    }
+  }
+
+  private forward(session: Session, event: "message" | "state", payload: unknown): void {
     void this.dependencies.notify(session.root, session.generation, {
       pluginId: session.pluginId,
       providerId: session.serverId,
       consumerId: session.consumerId,
-      event: method === "protocol:message" ? "message" : "state",
-      payload: params,
+      event,
+      payload,
     })
   }
 }
@@ -504,6 +591,7 @@ function defaultDependencies(): ManagedProtocolRuntimeDependencies {
         removeMessage()
       }
     },
+    onHostCrash: onLspHostCrash,
     readSetting: (path) => readDotted(useSettingsStore.getState().settings, path),
   }
 }
@@ -520,6 +608,10 @@ function sessionKey(input: {
   consumerId?: string
 }): string {
   return `${input.root}\0${input.pluginId}\0${input.generation}\0${input.server.id}\0${input.consumerId ?? "shared"}`
+}
+
+function processKey(process: { ownerId: string; serverId: string }): string {
+  return `${process.ownerId}\0${process.serverId}`
 }
 
 function readDotted(value: unknown, path: string): unknown {

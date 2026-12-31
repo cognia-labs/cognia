@@ -77,6 +77,7 @@ function dependencies(
     notify: jest.fn(async () => undefined),
     invokeHost: jest.fn(async () => ({ state: "running" })),
     onHostMessage: jest.fn(() => () => undefined),
+    onHostCrash: jest.fn(() => () => undefined),
     readSetting: jest.fn(),
     ...overrides,
   }
@@ -761,6 +762,199 @@ describe("ManagedProtocolRuntime", () => {
       startInput.generation,
       expect.objectContaining({ event: "state", consumerId: "chat" })
     )
+  })
+
+  describe("when a protocol process ends", () => {
+    const mcp = {
+      ...startInput,
+      family: "mcp" as const,
+      consumerId: "chat",
+      server: { ...startInput.server, id: "cognia.acme.mcp" },
+    }
+    const session = {
+      root: mcp.root,
+      generation: mcp.generation,
+      pluginId: mcp.pluginId,
+      protocolId: mcp.server.id,
+      consumerId: mcp.consumerId,
+    }
+    const process = { ownerId: "managed-pro:acme:/work/project:chat", serverId: mcp.server.id }
+
+    /** A runtime whose Host starts `process-1`, `process-2`, … */
+    function withHost(
+      overrides: { invokeHost?: (method: string, payload: unknown) => Promise<unknown> } = {}
+    ) {
+      let hostListener: ((method: string, params: unknown) => void) | undefined
+      let hostExit: (() => void) | undefined
+      let started = 0
+      const notify = jest.fn(async (..._args: unknown[]) => undefined)
+      const invokeHost = jest.fn(
+        overrides.invokeHost ??
+          (async (method: string) => {
+            if (method !== "protocol:start") return { removed: true }
+            started += 1
+            return {
+              state: "running",
+              processGeneration: `process-${started}`,
+              endpoint: `http://127.0.0.1:${started}/mcp`,
+            }
+          })
+      )
+      const runtime = new ManagedProtocolRuntime(
+        dependencies({
+          notify,
+          invokeHost,
+          onHostMessage: (listener) => {
+            hostListener = listener
+            return () => undefined
+          },
+          onHostCrash: (listener) => {
+            hostExit = listener
+            return () => undefined
+          },
+        })
+      )
+      const ends = (processGeneration: string) =>
+        hostListener?.("protocol:state", {
+          ...process,
+          family: "mcp",
+          processGeneration,
+          state: "stopped",
+          error: "IDE_PROTOCOL_PROCESS_EXITED",
+        })
+      return {
+        runtime,
+        notify,
+        invokeHost,
+        ends,
+        hostCrashes: () => hostExit?.(),
+        starts: () => invokeHost.mock.calls.filter(([method]) => method === "protocol:start"),
+        stops: () => invokeHost.mock.calls.filter(([method]) => method === "protocol:stop"),
+      }
+    }
+
+    it("starts a new one for the next start instead of returning the dead endpoint", async () => {
+      const { runtime, notify, ends, starts } = withHost()
+      await expect(runtime.start(mcp)).resolves.toMatchObject({
+        connection: { processGeneration: "process-1", endpoint: "http://127.0.0.1:1/mcp" },
+      })
+      ends("process-1")
+      expect(notify).toHaveBeenCalledWith(
+        mcp.root,
+        mcp.generation,
+        expect.objectContaining({
+          event: "state",
+          payload: expect.objectContaining({ processGeneration: "process-1", state: "stopped" }),
+        })
+      )
+      await expect(runtime.start(mcp)).resolves.toMatchObject({
+        connection: { processGeneration: "process-2", endpoint: "http://127.0.0.1:2/mcp" },
+      })
+      expect(starts()).toHaveLength(2)
+    })
+
+    it("ignores the late end of an earlier process", async () => {
+      const { runtime, notify, ends, starts } = withHost()
+      await runtime.start(mcp)
+      ends("process-1")
+      await runtime.start(mcp)
+      notify.mockClear()
+      ends("process-1")
+      expect(notify).not.toHaveBeenCalled()
+      await expect(runtime.start(mcp)).resolves.toMatchObject({
+        connection: { processGeneration: "process-2" },
+      })
+      expect(starts()).toHaveLength(2)
+    })
+
+    it("fails a start whose process ended before the Host's answer arrived", async () => {
+      const host = withHost({
+        invokeHost: async () => {
+          host.ends("process-9")
+          return { state: "running", processGeneration: "process-9" }
+        },
+      })
+      await expect(host.runtime.start(mcp)).rejects.toThrow("IDE_PROTOCOL_PROCESS_EXITED")
+    })
+
+    it("shares one start between callers that ask together", async () => {
+      const { runtime, starts } = withHost()
+      const [first, second] = await Promise.all([runtime.start(mcp), runtime.start(mcp)])
+      expect(second).toEqual(first)
+      expect(starts()).toHaveLength(1)
+    })
+
+    it("drops every session when the host that ran them crashed", async () => {
+      const { runtime, notify, hostCrashes } = withHost()
+      await runtime.start(mcp)
+      hostCrashes()
+      expect(notify).toHaveBeenCalledWith(
+        mcp.root,
+        mcp.generation,
+        expect.objectContaining({
+          event: "state",
+          providerId: mcp.server.id,
+          payload: expect.objectContaining({ processGeneration: "process-1", state: "stopped" }),
+        })
+      )
+      await expect(runtime.start(mcp)).resolves.toMatchObject({
+        connection: { processGeneration: "process-2" },
+      })
+    })
+
+    it("keeps a session whose stop failed, so that the stop can be tried again", async () => {
+      let refuse = true
+      const { runtime, stops } = withHost({
+        invokeHost: async (method) => {
+          if (method === "protocol:stop" && refuse) throw new Error("queue full")
+          return { state: "running", processGeneration: "process-1" }
+        },
+      })
+      await runtime.start(mcp)
+      await expect(runtime.stop(session)).rejects.toThrow("queue full")
+      await expect(
+        runtime.request({ ...session, family: "mcp", invocationId: "1", method: "m", payload: {} })
+      ).rejects.toThrow("IDE_PROTOCOL_SESSION_NOT_RUNNING")
+      refuse = false
+      await runtime.stop(session)
+      expect(stops()).toHaveLength(2)
+      await runtime.stop(session)
+      expect(stops()).toHaveLength(2)
+    })
+
+    it("does not end a process that a newer session has taken over", async () => {
+      let refuse = true
+      const { runtime, stops } = withHost({
+        invokeHost: async (method) => {
+          if (method === "protocol:stop" && refuse) throw new Error("queue full")
+          return { state: "running", processGeneration: "process-1" }
+        },
+      })
+      await runtime.start(mcp)
+      // The stop of the older generation fails, and the Host answers with the
+      // process that still runs.
+      await runtime.start({ ...mcp, generation: 8 })
+      refuse = false
+      await runtime.stop(session)
+      expect(stops()).toHaveLength(1)
+      await runtime.stop({ ...session, generation: 8 })
+      expect(stops()).toHaveLength(2)
+    })
+
+    it("counts a process as ended when its host is not running", async () => {
+      const { runtime, stops } = withHost({
+        invokeHost: async (method) => {
+          if (method === "protocol:stop") {
+            throw { code: "not_loaded", message: "extension not loaded", retryable: false }
+          }
+          return { state: "running", processGeneration: "process-1" }
+        },
+      })
+      await runtime.start(mcp)
+      await runtime.stop(session)
+      await runtime.stop(session)
+      expect(stops()).toHaveLength(1)
+    })
   })
 
   it("disposes every session and unregisters the host listener exactly once", async () => {

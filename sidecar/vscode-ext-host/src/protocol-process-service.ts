@@ -5,10 +5,10 @@ import {
 } from "node:http"
 import { connect as connectTcp } from "node:net"
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { isAbsolute } from "node:path"
 import { monitorProcessResources } from "./process-resource-monitor"
-import { killProcessTree } from "./process-tree"
+import { hasEnded, killProcessTree, superviseProcessTree } from "./process-tree"
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const MAX_PENDING = 256
@@ -39,9 +39,27 @@ interface Pending {
   correlation: string
 }
 
+export interface ProtocolProcessConnection {
+  state: "running"
+  /**
+   * Names this one process among all that run under the same owner and server.
+   * `protocol:state` carries it, so that the late end of an earlier process is
+   * not taken for the end of the current one.
+   */
+  processGeneration: string
+  endpoint?: string
+  headers?: Record<string, string>
+}
+
 interface TrackedProcess {
   input: ProtocolProcessStart
+  processGeneration: string
   child: ChildProcessWithoutNullStreams
+  /** Resolves when the process can be used. Later starts of the same key share it. */
+  ready: Promise<ProtocolProcessConnection>
+  /** Rejects when the process ends, also while it is still starting. */
+  ended: Promise<never>
+  fail: (error: Error) => void
   pending: Map<string, Pending>
   buffer: Buffer
   mcpRelay?: {
@@ -61,15 +79,11 @@ export class ProtocolProcessService {
     private readonly spawnProcess = spawn
   ) {}
 
-  async start(input: ProtocolProcessStart): Promise<{
-    state: "running"
-    endpoint?: string
-    headers?: Record<string, string>
-  }> {
+  async start(input: ProtocolProcessStart): Promise<ProtocolProcessConnection> {
     validateStart(input)
     const key = processKey(input.ownerId, input.serverId)
     const existing = this.processes.get(key)
-    if (existing) return this.connection(existing)
+    if (existing) return existing.ready
     const child = this.spawnProcess(input.command, [...(input.args ?? [])], {
       cwd: input.cwd,
       env: sanitizedEnvironment(input),
@@ -78,9 +92,18 @@ export class ProtocolProcessService {
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     })
+    superviseProcessTree(child)
+    let fail: TrackedProcess["fail"] = () => {}
+    const ended = new Promise<never>((_, reject) => (fail = reject))
+    // Nobody waits for the end of a process that is up.
+    ended.catch(() => {})
     const tracked: TrackedProcess = {
       input,
+      processGeneration: randomUUID(),
       child,
+      ready: ended,
+      ended,
+      fail,
       pending: new Map(),
       buffer: Buffer.alloc(0),
     }
@@ -110,6 +133,9 @@ export class ProtocolProcessService {
         message: chunk.toString("utf8").slice(0, 8_192),
       })
     })
+    // Its end is reported by `exit`; a write that comes too late is not an
+    // error of this host.
+    child.stdin.on("error", () => {})
     child.once("error", (error) => this.onExit(key, tracked, error))
     child.once("exit", (code, signal) =>
       this.onExit(
@@ -118,14 +144,30 @@ export class ProtocolProcessService {
         new Error(`IDE_PROTOCOL_PROCESS_EXITED: code=${String(code)} signal=${String(signal)}`)
       )
     )
+    tracked.ready = this.connect(key, tracked)
+    return tracked.ready
+  }
+
+  private async connect(key: string, tracked: TrackedProcess): Promise<ProtocolProcessConnection> {
+    const { input, child } = tracked
     try {
+      // Without a pid it never ran; the reason follows as an `error` event.
+      if (!child.pid) await tracked.ended
       if (input.family === "mcp" && input.transport === "stdio") {
         tracked.mcpRelay = await this.createMcpRelay(tracked)
       } else if (input.transport !== "stdio") {
-        await waitForEndpoint(input.endpoint!, input.startupTimeoutMs)
+        await Promise.race([
+          waitForEndpoint(
+            input.endpoint!,
+            input.startupTimeoutMs,
+            () => this.processes.get(key) === tracked
+          ),
+          tracked.ended,
+        ])
       }
+      if (this.processes.get(key) !== tracked) await tracked.ended
     } catch (error) {
-      this.processes.delete(key)
+      if (this.processes.get(key) === tracked) this.processes.delete(key)
       await this.terminate(tracked, error instanceof Error ? error : new Error(String(error)))
       throw error
     }
@@ -153,7 +195,7 @@ export class ProtocolProcessService {
     if (tracked.pending.has(correlation)) {
       throw new Error(`IDE_PROTOCOL_DUPLICATE_ID: ${correlation}`)
     }
-    const promise = new Promise<unknown>((resolve, reject) => {
+    const settled = new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         tracked.pending.delete(correlation)
         reject(new Error(`IDE_PROTOCOL_REQUEST_TIMEOUT: ${correlation}`))
@@ -166,8 +208,15 @@ export class ProtocolProcessService {
         correlation,
       })
     })
-    this.write(tracked, input.message)
-    return promise
+    try {
+      this.write(tracked, input.message)
+    } catch (error) {
+      const pending = tracked.pending.get(correlation)
+      tracked.pending.delete(correlation)
+      clearTimeout(pending?.timer)
+      throw error
+    }
+    return settled
   }
 
   cancel(ownerId: string, serverId: string, requestId: string): boolean {
@@ -223,20 +272,19 @@ export class ProtocolProcessService {
     }))
   }
 
-  private connection(tracked: TrackedProcess): {
-    state: "running"
-    endpoint?: string
-    headers?: Record<string, string>
-  } {
+  private connection(tracked: TrackedProcess): ProtocolProcessConnection {
+    const { processGeneration } = tracked
     if (tracked.mcpRelay) {
       return {
         state: "running",
+        processGeneration,
         endpoint: tracked.mcpRelay.endpoint,
         headers: { Authorization: `Bearer ${tracked.mcpRelay.token}` },
       }
     }
     return {
       state: "running",
+      processGeneration,
       ...(tracked.input.endpoint ? { endpoint: tracked.input.endpoint } : {}),
     }
   }
@@ -260,7 +308,7 @@ export class ProtocolProcessService {
     if (this.processes.get(key) !== tracked) return
     tracked.buffer = Buffer.concat([tracked.buffer, chunk])
     if (tracked.buffer.length > MAX_FRAME_BYTES + 8_192) {
-      void this.stop(tracked.input.ownerId, tracked.input.serverId)
+      this.onExit(key, tracked, new Error("IDE_PROTOCOL_FRAME_TOO_LARGE"))
       return
     }
     let messages: Record<string, unknown>[]
@@ -308,12 +356,14 @@ export class ProtocolProcessService {
       ownerId: tracked.input.ownerId,
       serverId: tracked.input.serverId,
       family: tracked.input.family,
+      processGeneration: tracked.processGeneration,
       state: "stopped",
       error: error.message,
     })
   }
 
   private async terminate(tracked: TrackedProcess, error: Error): Promise<void> {
+    tracked.fail(error)
     tracked.disposeResourceMonitor?.()
     tracked.disposeResourceMonitor = undefined
     for (const pending of tracked.pending.values()) {
@@ -321,24 +371,29 @@ export class ProtocolProcessService {
       pending.reject(error)
     }
     tracked.pending.clear()
-    if (tracked.mcpRelay) {
-      for (const subscriber of tracked.mcpRelay.subscribers) subscriber.end()
-      tracked.mcpRelay.subscribers.clear()
-      await new Promise<void>((resolve) => tracked.mcpRelay!.server.close(() => resolve()))
-    }
-    if (tracked.child.exitCode !== null || tracked.child.killed) return
-    const { child } = tracked
-    await new Promise<void>((resolve) => {
-      const force = setTimeout(() => {
-        killProcessTree(child, "SIGKILL")
-        resolve()
-      }, 2_000)
-      child.once("exit", () => {
-        clearTimeout(force)
-        resolve()
+    const { child, mcpRelay } = tracked
+    for (const subscriber of mcpRelay?.subscribers ?? []) subscriber.end()
+    mcpRelay?.subscribers.clear()
+    if (child.pid && !hasEnded(child)) {
+      await new Promise<void>((resolve) => {
+        const force = setTimeout(() => {
+          killProcessTree(child, "SIGKILL")
+          resolve()
+        }, 2_000)
+        child.once("exit", () => {
+          clearTimeout(force)
+          resolve()
+        })
+        killProcessTree(child, "SIGTERM")
       })
-      killProcessTree(child, "SIGTERM")
-    })
+    }
+    if (mcpRelay) {
+      // After the process, which must end even when a client keeps its
+      // connection to the relay busy.
+      const closed = new Promise<void>((resolve) => mcpRelay.server.close(() => resolve()))
+      mcpRelay.server.closeAllConnections()
+      await closed
+    }
   }
 
   private require(ownerId: string, serverId: string): TrackedProcess {
@@ -541,11 +596,15 @@ function decodeContentLength(tracked: TrackedProcess): Array<Record<string, unkn
   return messages
 }
 
-async function waitForEndpoint(endpoint: string, timeoutMs = 10_000): Promise<void> {
+async function waitForEndpoint(
+  endpoint: string,
+  timeoutMs = 10_000,
+  isWanted: () => boolean
+): Promise<void> {
   const url = new URL(endpoint)
   const port = Number(url.port)
   const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
+  while (isWanted() && Date.now() - started < timeoutMs) {
     const ready = await new Promise<boolean>((resolve) => {
       const socket = connectTcp({ host: url.hostname, port })
       socket.once("connect", () => {

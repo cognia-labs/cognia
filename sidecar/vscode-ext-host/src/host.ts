@@ -21,7 +21,9 @@
 
 import * as nodePath from "node:path"
 
+import { reportProcessesTo } from "./process-tree"
 import { ErrorCode, RpcConnection, RpcResponseError } from "./rpc"
+import { createUncaughtErrorGuard } from "./uncaught-errors"
 import {
   createExtensionResolver,
   installRequireHook,
@@ -102,18 +104,21 @@ const PENDING_CALLS = new Map<string, CancellationTokenSource>()
 
 const connection = new RpcConnection(process.stdin, process.stdout)
 
-// An extension's stray rejection or throw is its bug, not the host's: log it
-// (stderr reaches the plugin's log stream) and keep serving, as VS Code's
-// extension host does. Node would otherwise exit, and the renderer would
-// restart the host into the same error.
-process.on("unhandledRejection", (reason) => {
-  process.stderr.write(
-    `[extension-host] Unhandled rejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}\n`
-  )
+let shuttingDown = false
+
+// The Rust host stops the processes this host started when it has to end this
+// host by force. It takes these messages out of the stream; the renderer never
+// sees them.
+reportProcessesTo((method, params) => connection.sendNotification(method, params))
+
+// Node would exit at the first stray rejection or throw of an extension, and
+// the renderer would restart the host into the same error.
+const onUncaughtError = createUncaughtErrorGuard({
+  log: (line) => process.stderr.write(`[extension-host] ${line}\n`),
+  exit: (code) => shutdown(code),
 })
-process.on("uncaughtException", (error) => {
-  process.stderr.write(`[extension-host] Uncaught exception: ${error.stack ?? error.message}\n`)
-})
+process.on("unhandledRejection", (reason) => onUncaughtError("Unhandled rejection", reason))
+process.on("uncaughtException", (error) => onUncaughtError("Uncaught exception", error))
 
 /**
  * The open documents and editors every extension in this host sees. Saving
@@ -692,18 +697,16 @@ function serializeExports(exports: unknown): unknown {
 // Tell the renderer we're ready.
 connection.sendNotification("sidecar:ready", { pid: process.pid })
 
-let shuttingDown = false
-
 /**
  * Deactivate every extension and end every language server and protocol
  * process, then exit. Capped at three seconds: the Rust host ends this process
  * by force after four (`STOP_GRACE` in `vscode/host.rs`), and what it started
  * would then stay.
  */
-function shutdown(): void {
+function shutdown(exitCode = 0): void {
   if (shuttingDown) return
   shuttingDown = true
-  const hardExit = setTimeout(() => process.exit(0), 3_000)
+  const hardExit = setTimeout(() => process.exit(exitCode), 3_000)
   hardExit.unref?.()
   void (async () => {
     const tasks: Promise<unknown>[] = []
@@ -724,12 +727,12 @@ function shutdown(): void {
     if (protocolService) tasks.push(protocolService.stopAll())
     await Promise.allSettled(tasks)
     clearTimeout(hardExit)
-    process.exit(0)
+    process.exit(exitCode)
   })()
 }
 
-process.on("SIGTERM", shutdown)
+process.on("SIGTERM", () => shutdown())
 // Windows delivers no signals, so the Rust host asks for the shutdown there.
-connection.onNotification("host:shutdown", shutdown)
+connection.onNotification("host:shutdown", () => shutdown())
 // The app ended without asking: it crashed or was ended by force.
-process.stdin.on("end", shutdown)
+process.stdin.on("end", () => shutdown())

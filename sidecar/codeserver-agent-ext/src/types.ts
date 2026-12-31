@@ -65,6 +65,8 @@ export interface ProtocolBroker {
   startProtocol(...args: any[]): Promise<any>
   requestProtocol(...args: any[]): Promise<any>
   documentProtocol(...args: any[]): Promise<any>
+  /** Tells the Host that a session is still in use. */
+  renewProtocol(...args: any[]): Promise<any>
   stopProtocol(...args: any[]): Promise<any>
   onEvent(listener: (event: any) => void): vscode.Disposable
 }

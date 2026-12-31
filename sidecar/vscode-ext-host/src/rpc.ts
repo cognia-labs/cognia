@@ -78,6 +78,14 @@ export const ErrorCode = {
   NotSupported: -32002,
 } as const
 
+/**
+ * The largest frame the Rust host reads from this one (`MAX_FRAME_BYTES` in
+ * `crates/cognia-plugin-runtime/src/vscode/host.rs`). It drops a longer one, and
+ * whoever waits for it would wait until the timeout. Refusing it here gives
+ * them an error instead.
+ */
+const MAX_FRAME_BYTES = 64 * 1024 * 1024
+
 export class RpcConnection {
   private nextId = 1
   private pendingRequests = new Map<
@@ -94,7 +102,8 @@ export class RpcConnection {
 
   constructor(
     private readonly input: Readable,
-    private readonly output: Writable
+    private readonly output: Writable,
+    private readonly maxFrameBytes = MAX_FRAME_BYTES
   ) {
     input.setEncoding("utf-8")
     input.on("data", (chunk: string) => this.onData(chunk))
@@ -130,7 +139,11 @@ export class RpcConnection {
         reject,
       })
     })
-    this.write(request)
+    const refused = this.write(request)
+    if (refused) {
+      this.pendingRequests.get(id)?.reject(refused)
+      this.pendingRequests.delete(id)
+    }
     return promise
   }
 
@@ -213,7 +226,8 @@ export class RpcConnection {
     }
     try {
       const result = await handler(request.params)
-      this.write({ jsonrpc: "2.0", id: request.id, result })
+      const refused = this.write({ jsonrpc: "2.0", id: request.id, result })
+      if (refused) this.write({ jsonrpc: "2.0", id: request.id, error: refused })
     } catch (err) {
       const error: RpcError = isRpcError(err)
         ? {
@@ -246,15 +260,22 @@ export class RpcConnection {
     }
   }
 
-  private write(message: RpcRequest | RpcResponse | RpcNotification): void {
+  /** Writes one frame, or returns why it could not be written. */
+  private write(message: RpcRequest | RpcResponse | RpcNotification): RpcError | null {
     try {
-      this.output.write(`${JSON.stringify(message)}\n`)
+      const frame = JSON.stringify(message)
+      // At most three bytes per UTF-16 unit, so most frames need no count.
+      if (frame.length * 3 > this.maxFrameBytes) {
+        const bytes = Buffer.byteLength(frame)
+        if (bytes > this.maxFrameBytes) throw new Error(`the message is too large (${bytes} bytes)`)
+      }
+      this.output.write(`${frame}\n`)
+      return null
     } catch (err) {
-      process.stderr.write(
-        `[vscode-ext-host] failed to write RPC: ${
-          err instanceof Error ? err.message : String(err)
-        }\n`
-      )
+      const reason = err instanceof Error ? err.message : String(err)
+      const name = "method" in message ? message.method : `response ${message.id}`
+      process.stderr.write(`[vscode-ext-host] failed to write RPC (${name}): ${reason}\n`)
+      return { code: ErrorCode.InternalError, message: `RPC message not sent: ${reason}` }
     }
   }
 }

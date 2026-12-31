@@ -45,7 +45,7 @@ const net = require("node:net") as typeof import("node:net")
 import type { ChildProcessWithoutNullStreams } from "node:child_process"
 import type { Socket } from "node:net"
 import { monitorProcessResources } from "./process-resource-monitor"
-import { killProcessTree } from "./process-tree"
+import { killProcessTree, superviseProcessTree } from "./process-tree"
 
 /** Subset of LSP `ClientCapabilities` cognia advertises. */
 const DEFAULT_CLIENT_CAPABILITIES = {
@@ -304,6 +304,8 @@ type DiagnosticsListener = (params: PublishDiagnosticsParams) => void
 
 /**
  * State machine for the client: created → starting → running → stopped.
+ * Only `stop()` leads to `stopped`. A server that ends in any other way, with
+ * whatever exit code, or that closes its connection has `crashed`.
  * Calls outside the running state either queue (when starting) or throw.
  */
 export type ClientState = "stopped" | "starting" | "running" | "crashed"
@@ -311,6 +313,31 @@ export type ClientState = "stopped" | "starting" | "running" | "crashed"
 export interface LspClientLogEntry {
   level: "info" | "warn" | "error"
   message: string
+}
+
+/**
+ * A server that has just ended cannot be written to. Its end is reported by the
+ * process and by the connection, which also ends the requests that wait. The
+ * failed write itself would only be a rejection nobody handles, as in the
+ * library's own answers to requests of the server.
+ */
+class ServerWriter extends jsonrpc.StreamMessageWriter {
+  override async write(
+    message: Parameters<InstanceType<typeof jsonrpc.StreamMessageWriter>["write"]>[0]
+  ) {
+    try {
+      await super.write(message)
+    } catch {
+      // Passed to `onError` already.
+    }
+  }
+}
+
+/** One start of the server. The late end of an earlier run must not touch the current one. */
+interface Run {
+  /** Rejects when the run ends, so that a start still waiting for the server fails at once. */
+  ended: Promise<never>
+  fail: (error: Error) => void
 }
 
 /** Default budget for the `initialize` handshake. */
@@ -331,6 +358,8 @@ export class CogniaLspClient {
   private stateListeners = new Set<(state: ClientState) => void>()
   private logListeners = new Set<(entry: LspClientLogEntry) => void>()
   private disposeResourceMonitor: (() => void) | null = null
+  private run: Run | null = null
+  private stopRequested = false
 
   constructor(
     private readonly opts: LspClientOptions,
@@ -411,12 +440,17 @@ export class CogniaLspClient {
   start(): Promise<void> {
     if (this.startPromise) return this.startPromise
     if (this.state === "running") return Promise.resolve()
+    let fail: Run["fail"] = () => {}
+    const ended = new Promise<never>((_, reject) => (fail = reject))
+    // Nobody waits for the end of a run that is already up.
+    ended.catch(() => {})
+    const run = { ended, fail }
+    this.run = run
+    this.stopRequested = false
     this.setState("starting")
-    this.startPromise = this.doStart().catch((err) => {
-      this.cleanup()
-      this.setState("crashed")
-      this.startPromise = null
+    this.startPromise = this.doStart(run).catch((err) => {
       this.emitLog("error", `start failed: ${err instanceof Error ? err.message : String(err)}`)
+      if (this.run === run) this.finish()
       throw err
     })
     return this.startPromise
@@ -424,7 +458,7 @@ export class CogniaLspClient {
 
   private testDispose: (() => void) | null = null
 
-  private async doStart(): Promise<void> {
+  private async doStart(run: Run): Promise<void> {
     if (
       this.opts.memoryLimitMb !== undefined &&
       (!Number.isInteger(this.opts.memoryLimitMb) ||
@@ -450,15 +484,21 @@ export class CogniaLspClient {
         stdio: ["pipe", "pipe", "pipe"],
       })
       this.process = proc
+      superviseProcessTree(proc)
+      proc.on("error", (error) => {
+        // Without a pid it never ran, and there will be no `exit`.
+        if (!proc.pid) this.serverEnded(run, error)
+      })
+      // Its end is reported by `exit`; a write that comes too late is not an
+      // error of this host.
+      proc.stdin.on("error", () => {})
       if (proc.pid) {
         this.disposeResourceMonitor = monitorProcessResources({
           pid: proc.pid,
           memoryLimitMb: this.opts.memoryLimitMb,
           onLimitExceeded: (error) => {
             this.emitLog("error", error.message)
-            this.cleanup()
-            this.setState("crashed")
-            this.startPromise = null
+            this.serverEnded(run, error)
           },
           onUnavailable: (error) => this.emitLog("warn", error.message),
         })
@@ -471,24 +511,25 @@ export class CogniaLspClient {
       })
       proc.on("exit", (code, signal) => {
         this.opts.logger?.info?.(`[lsp:${this.opts.serverId}] child exited`, { code, signal })
-        this.emitLog(
-          code === 0 || code === null ? "info" : "error",
-          `child exited (code ${code ?? "null"}, signal ${signal ?? "null"})`
-        )
-        this.setState(code === 0 || code === null ? "stopped" : "crashed")
-        this.startPromise = null
+        const message = `child exited (code ${code ?? "null"}, signal ${signal ?? "null"})`
+        this.emitLog(this.stopRequested ? "info" : "error", message)
+        this.serverEnded(run, new Error(message))
       })
 
       const stream =
         this.opts.transport === "socket"
-          ? await connectLoopbackSocket(
-              this.opts.endpoint,
-              this.opts.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS
-            )
+          ? await Promise.race([
+              connectLoopbackSocket(
+                this.opts.endpoint,
+                this.opts.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS,
+                () => this.run === run
+              ),
+              run.ended,
+            ])
           : null
       this.socket = stream
       const reader = new jsonrpc.StreamMessageReader(stream ?? proc.stdout)
-      const writer = new jsonrpc.StreamMessageWriter(stream ?? proc.stdin)
+      const writer = new ServerWriter(stream ?? proc.stdin)
       this.connection = jsonrpc.createMessageConnection(reader, writer) as unknown as LspConnection
     }
 
@@ -542,10 +583,7 @@ export class CogniaLspClient {
     this.connection.onClose(() => {
       this.opts.logger?.info?.(`[lsp:${this.opts.serverId}] connection closed`)
       this.emitLog("info", "connection closed")
-      if (this.state === "running") {
-        this.setState("stopped")
-        this.startPromise = null
-      }
+      this.serverEnded(run, new Error("connection closed"))
     })
 
     this.connection.listen()
@@ -573,12 +611,9 @@ export class CogniaLspClient {
             startupTimeout
           )
         }),
+        run.ended,
       ])
       this.serverCapabilities = result.capabilities
-    } catch (err) {
-      // Kill the (possibly hung) child so it doesn't linger.
-      this.cleanup()
-      throw err
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle)
     }
@@ -847,17 +882,26 @@ export class CogniaLspClient {
    * the server fails to acknowledge within 5s we SIGKILL the child.
    */
   async stop(): Promise<void> {
-    if (this.state === "stopped" || this.state === "crashed") {
-      this.cleanup()
+    this.stopRequested = true
+    const { run } = this
+    if (!run) {
+      this.setState("stopped")
       return
     }
+    // A server that is not up yet cannot answer `shutdown`.
+    if (this.state !== "running") {
+      this.finish()
+      return
+    }
+    let timeout: ReturnType<typeof setTimeout> | undefined
     try {
       if (this.connection) {
         await Promise.race([
           this.connection.sendRequest<null>("shutdown", null),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error("shutdown timeout")), 5_000)
-          ),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(new Error("shutdown timeout")), 5_000)
+          }),
+          run.ended,
         ])
         this.connection.sendNotification("exit", null)
         if (this.socket) {
@@ -869,11 +913,23 @@ export class CogniaLspClient {
     } catch (err) {
       this.opts.logger?.warn?.(`[lsp:${this.opts.serverId}] shutdown failed`, { err })
     } finally {
-      this.cleanup()
+      clearTimeout(timeout)
+      if (this.run === run) this.finish()
     }
   }
 
-  private cleanup(): void {
+  /** The server of `run` is gone or cannot be reached any more. */
+  private serverEnded(run: Run, error: Error): void {
+    if (this.run !== run) return
+    run.fail(error)
+    // While it starts, `start()` hears of it through `run.ended` and finishes.
+    if (this.state === "running") this.finish()
+  }
+
+  /** Release everything the current run holds and report how it ended. */
+  private finish(): void {
+    this.run?.fail(new Error("the language server was stopped"))
+    this.run = null
     this.disposeResourceMonitor?.()
     this.disposeResourceMonitor = null
     try {
@@ -894,15 +950,12 @@ export class CogniaLspClient {
       }
       this.testDispose = null
     }
-    if (this.process && !this.process.killed) killProcessTree(this.process, "SIGKILL")
+    if (this.process) killProcessTree(this.process, "SIGKILL")
     this.process = null
     this.openDocuments.clear()
     this.diagnosticsListeners.clear()
-    // Direct assignment, not setState: cleanup runs inside failure paths
-    // whose callers set the FINAL state ("crashed") right after — emitting a
-    // transient "stopped" would confuse the supervisor.
-    this.state = "stopped"
     this.startPromise = null
+    this.setState(this.stopRequested ? "stopped" : "crashed")
   }
 
   private assertRunning(): void {
@@ -916,7 +969,8 @@ export class CogniaLspClient {
 
 async function connectLoopbackSocket(
   endpoint: string | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  isWanted: () => boolean
 ): Promise<Socket> {
   let url: URL
   try {
@@ -934,7 +988,7 @@ async function connectLoopbackSocket(
     throw new Error("LSP_SOCKET_ENDPOINT_INVALID")
   }
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  while (isWanted() && Date.now() < deadline) {
     const socket = await new Promise<Socket | null>((resolve) => {
       const candidate = net.createConnection({
         host: url.hostname,
@@ -946,7 +1000,8 @@ async function connectLoopbackSocket(
         resolve(null)
       })
     })
-    if (socket) return socket
+    if (socket && isWanted()) return socket
+    socket?.destroy()
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   throw new Error(`LSP_SOCKET_ENDPOINT_TIMEOUT: ${url.origin}`)

@@ -1409,6 +1409,178 @@ describe("ManagedIdeBrokerRuntime", () => {
     await expect(runtime.dispatch(documentRequest)).rejects.toThrow("IDE_CAPABILITY_TICKET_INVALID")
   })
 
+  describe("protocol sessions the extension no longer looks after", () => {
+    const MINUTE = 60_000
+    const session = {
+      root: ROOT,
+      generation: 7,
+      pluginId: "acme.tools",
+      protocolId: "cognia.acme.tools.language",
+      consumerId: undefined,
+    }
+
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    /** A runtime with one running session, on the clock of the fake timers. */
+    async function running(overrides: Partial<ManagedIdeBrokerDependencies> = {}) {
+      const plugin = makeProtocolPlugin()
+      const other = { ...makeProtocolPlugin(), manifest: { ...plugin.manifest, id: "other.tools" } }
+      const protocolStop = jest.fn(async (_input: unknown) => undefined)
+      const runtime = new ManagedIdeBrokerRuntime(
+        dependencies(plugin, {
+          getPlugin: (id) =>
+            id === "acme.tools" ? plugin : id === "other.tools" ? other : undefined,
+          protocolStop,
+          now: () => Date.now(),
+          ...overrides,
+        })
+      )
+      const { common, capabilityTicket } = await startProtocol(runtime, plugin, 7)
+      let calls = 0
+      const call = (method: string, params: Record<string, unknown> = {}, generation = 7) =>
+        runtime.dispatch({
+          root: ROOT,
+          generation,
+          id: `call-${(calls += 1)}`,
+          method: `cognia/protocol/${method}`,
+          params: { ...common, invocationId: `call-${calls}`, ...params },
+        })
+      return { runtime, plugin, protocolStop, common, capabilityTicket, call }
+    }
+
+    it("stops a session although its call ticket has expired", async () => {
+      const { protocolStop, capabilityTicket, call } = await running()
+      jest.setSystemTime(Date.now() + 5 * MINUTE + 1)
+      await expect(
+        call("request", { capabilityTicket, method: "textDocument/hover" })
+      ).rejects.toThrow("IDE_CAPABILITY_TICKET_INVALID")
+      await expect(call("stop", { capabilityTicket })).resolves.toBeNull()
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+      expect(protocolStop).toHaveBeenCalledWith(session)
+      // Its end is no news the second time.
+      await expect(call("stop")).resolves.toBeNull()
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+    })
+
+    it("stops a session of a plugin that was disabled meanwhile", async () => {
+      const { plugin, protocolStop, call } = await running()
+      plugin.status = "disabled"
+      await expect(call("stop")).resolves.toBeNull()
+      expect(protocolStop).toHaveBeenCalledWith(session)
+    })
+
+    it("refuses to stop or renew the session of another plugin", async () => {
+      const { protocolStop, capabilityTicket, call } = await running()
+      await expect(call("stop", { pluginId: "other.tools", capabilityTicket })).rejects.toThrow(
+        "IDE_PROTOCOL_SESSION_NOT_OWNED"
+      )
+      await expect(call("renew", { pluginId: "other.tools", capabilityTicket })).rejects.toThrow()
+      await expect(call("stop", { workspaceRoot: "/work/other" })).rejects.toThrow(
+        "IDE_WORKSPACE_SCOPE_MISMATCH"
+      )
+      expect(protocolStop).not.toHaveBeenCalled()
+      await expect(call("request", { capabilityTicket, method: "m" })).resolves.toBeNull()
+    })
+
+    it("ends a session that nobody used until its ticket had expired", async () => {
+      const { protocolStop, capabilityTicket, call } = await running()
+      await jest.advanceTimersByTimeAsync(4 * MINUTE)
+      await call("request", { capabilityTicket, method: "textDocument/hover" })
+      await jest.advanceTimersByTimeAsync(5 * MINUTE)
+      expect(protocolStop).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+      expect(protocolStop).toHaveBeenCalledWith(session)
+      await expect(call("renew", { capabilityTicket })).rejects.toThrow(
+        "IDE_PROTOCOL_SESSION_NOT_RUNNING"
+      )
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it("keeps a session its extension renews, without reviving an expired ticket", async () => {
+      const { protocolStop, capabilityTicket, call } = await running()
+      for (let round = 0; round < 10; round += 1) {
+        await jest.advanceTimersByTimeAsync(2 * MINUTE)
+        await expect(call("renew", { capabilityTicket })).resolves.toBeNull()
+      }
+      await expect(call("request", { capabilityTicket, method: "m" })).resolves.toBeNull()
+
+      // The computer slept: the clock moved on and no timer ran.
+      jest.setSystemTime(Date.now() + 60 * MINUTE)
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(protocolStop).not.toHaveBeenCalled()
+      await expect(call("renew", { capabilityTicket })).resolves.toBeNull()
+      await expect(call("request", { capabilityTicket, method: "m" })).rejects.toThrow(
+        "IDE_CAPABILITY_TICKET_INVALID"
+      )
+      await jest.advanceTimersByTimeAsync(4 * MINUTE)
+      expect(protocolStop).not.toHaveBeenCalled()
+    })
+
+    it("ends every session when code-server disconnects or exits", async () => {
+      const { runtime, protocolStop } = await running()
+      runtime.disconnect(ROOT)
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+      expect(protocolStop).toHaveBeenCalledWith(session)
+      runtime.disconnect(ROOT)
+      await jest.advanceTimersByTimeAsync(10 * MINUTE)
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+    })
+
+    it("ends the sessions of a connection that a newer one replaced", async () => {
+      const { protocolStop, call } = await running()
+      await call("start", {}, 8)
+      expect(protocolStop).toHaveBeenCalledTimes(1)
+      expect(protocolStop).toHaveBeenCalledWith(session)
+    })
+
+    it.each(["disconnect", "replaced"])(
+      "ends a process whose start was overtaken (%s)",
+      async (change) => {
+        let answer!: (value: { sessionId: string }) => void
+        const protocolStart = jest
+          .fn<Promise<{ sessionId: string }>, []>()
+          .mockResolvedValueOnce({ sessionId: "first" })
+          .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+          .mockResolvedValue({ sessionId: "later" })
+        const { runtime, protocolStop, call } = await running({ protocolStart })
+        const late = call("start", { consumerId: "late" })
+        while (protocolStart.mock.calls.length < 2) await jest.advanceTimersByTimeAsync(0)
+        if (change === "disconnect") runtime.disconnect(ROOT)
+        else await call("start", {}, 8)
+        protocolStop.mockClear()
+        answer({ sessionId: "late" })
+        await expect(late).rejects.toThrow("IDE_STALE_GENERATION")
+        expect(protocolStop).toHaveBeenCalledTimes(1)
+        expect(protocolStop).toHaveBeenCalledWith({ ...session, consumerId: "late" })
+      }
+    )
+
+    it("repeats a stop that failed until it is confirmed", async () => {
+      const protocolStop = jest
+        .fn<Promise<void>, [unknown]>()
+        .mockRejectedValueOnce(new Error("queue full"))
+        .mockRejectedValueOnce(new Error("queue full"))
+        .mockResolvedValue(undefined)
+      const { runtime } = await running({ protocolStop })
+      runtime.disconnect(ROOT)
+      await jest.advanceTimersByTimeAsync(5 * MINUTE)
+      expect(protocolStop).toHaveBeenCalledTimes(3)
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it("ends every session when it is disposed", async () => {
+      const protocolDispose = jest.fn(async () => undefined)
+      const { runtime, protocolStop } = await running({ protocolDispose })
+      runtime.dispose()
+      expect(protocolStop).toHaveBeenCalledWith(session)
+      expect(protocolDispose).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(jest.getTimerCount()).toBe(0)
+    })
+  })
+
   it("rejects forged protocol scopes, undeclared servers, permissions, and confirmations", async () => {
     const plugin = makeProtocolPlugin()
     const common = await protocolCommon(plugin)
@@ -1869,7 +2041,13 @@ describe("ManagedIdeBrokerRuntime", () => {
       .mockRejectedValueOnce(new Error("provider unavailable"))
     const cancel = jest.fn()
     const disconnect = jest.fn()
-    const runtime = { dispatch, cancel, disconnect } as unknown as ManagedIdeBrokerRuntime
+    const disposeRuntime = jest.fn()
+    const runtime = {
+      dispatch,
+      cancel,
+      disconnect,
+      dispose: disposeRuntime,
+    } as unknown as ManagedIdeBrokerRuntime
     const respond = jest.spyOn(codeServerClient, "respondToBroker").mockResolvedValue()
     const dispose = attachManagedIdeBrokerTransport(transport, runtime)
     const successful = await request(makePlugin("editor:read"), 31, "transport-success")
@@ -1897,8 +2075,10 @@ describe("ManagedIdeBrokerRuntime", () => {
     expect(cancel).toHaveBeenCalledWith(notification)
     expect(disconnect).toHaveBeenCalledWith(ROOT)
 
+    expect(disposeRuntime).not.toHaveBeenCalled()
     dispose()
     for (const unsubscribe of unsubscribers) expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(disposeRuntime).toHaveBeenCalledTimes(1)
   })
 })
 

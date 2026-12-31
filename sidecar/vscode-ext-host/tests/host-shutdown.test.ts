@@ -47,6 +47,8 @@ for (const [reason, stop] of [
       }
       rmSync(pidFile)
       assert.equal(running(pid), true)
+      const reported = host.notifications.find((n) => n.method === "host:processStarted")
+      assert.deepEqual(reported?.params, { pid }, "the Rust host is told what it may have to end")
 
       const started = Date.now()
       stop(host)

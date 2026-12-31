@@ -20,6 +20,7 @@ import { invokeVscodeRpc, isVscodeHostAvailable } from "@/lib/plugin/core/vscode
 import { transport } from "@/lib/tauri"
 import { getRemoteLspTransport, waitForLspEventStream } from "@/lib/lsp/host-transport"
 import type { createInteractiveApprovalScope } from "@/lib/tauri/interactive-approval"
+import { parseInvokeError } from "@/lib/tauri/command-error"
 import { fileUriToPath } from "@/lib/files/path-uri"
 import { registerMethod } from "@/lib/plugin/vscode-shim/rpc-dispatcher"
 import { lspPublishDiagnosticsToBridgePayload } from "@/lib/plugin/vscode-shim/lsp-protocol-adapter"
@@ -105,6 +106,22 @@ export async function callLspHost<T>(command: string, args?: Record<string, unkn
   return approval.call<T>(command, args)
 }
 
+/** Requests that end something. Without a host there is nothing left to end. */
+const ENDING_METHODS: ReadonlySet<string> = new Set(["lsp:stop", "lsp:didClose", "protocol:stop"])
+
+const missingHostListeners = new Set<() => void>()
+
+/**
+ * Calls `listener` when the paired Host answers that it runs no language-server
+ * host for this device any more. It ends one that was not used for a while.
+ */
+export function onRemoteLspHostMissing(listener: () => void): () => void {
+  missingHostListeners.add(listener)
+  return () => {
+    missingHostListeners.delete(listener)
+  }
+}
+
 export async function invokeActiveLspHost(
   pluginId: string,
   method: string,
@@ -117,6 +134,11 @@ export async function invokeActiveLspHost(
   const raw = await callLspHost<string>("lsp_host_request", {
     method,
     payloadJson: JSON.stringify(payload ?? null),
+  }).catch((error: unknown) => {
+    if (parseInvokeError(error).code === "not_loaded" && !ENDING_METHODS.has(method)) {
+      for (const listener of missingHostListeners) listener()
+    }
+    throw error
   })
   return raw ? JSON.parse(raw) : null
 }

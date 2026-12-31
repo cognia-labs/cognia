@@ -23,8 +23,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use cognia_core::bounded_lines::BoundedLines;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::AbortHandle;
@@ -35,58 +36,6 @@ const MAX_STDERR_LINE_BYTES: usize = 64 * 1024; // 64 KiB cap per log line
 /// One deadline for the whole graceful stop: sending `shutdown`, the plugin's
 /// `on_shutdown` (including the host calls it makes) and reading the reply.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-
-/// Read a single `\n`-terminated line up to `max_bytes`, discarding any excess
-/// bytes until `\n` or EOF so an unbounded line cannot OOM the host process.
-async fn read_line_capped<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> std::io::Result<Option<(String, bool)>> {
-    let mut collected = Vec::new();
-    let mut truncated = false;
-    loop {
-        let buf = reader.fill_buf().await?;
-        if buf.is_empty() {
-            if collected.is_empty() && !truncated {
-                return Ok(None);
-            }
-            break;
-        }
-        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let chunk = &buf[..pos];
-            if !truncated {
-                let remaining = max_bytes.saturating_sub(collected.len());
-                if chunk.len() <= remaining {
-                    collected.extend_from_slice(chunk);
-                } else {
-                    collected.extend_from_slice(&chunk[..remaining]);
-                    truncated = true;
-                }
-            }
-            reader.consume(pos + 1);
-            break;
-        } else {
-            if !truncated {
-                let remaining = max_bytes.saturating_sub(collected.len());
-                if buf.len() <= remaining {
-                    collected.extend_from_slice(buf);
-                } else {
-                    collected.extend_from_slice(&buf[..remaining]);
-                    truncated = true;
-                }
-            }
-            let len = buf.len();
-            reader.consume(len);
-        }
-    }
-    if collected.ends_with(b"\r") {
-        collected.pop();
-    }
-    Ok(Some((
-        String::from_utf8_lossy(&collected).into_owned(),
-        truncated,
-    )))
-}
 
 use super::discover::Interpreter;
 use super::events::{EventSink, HostRequestSink, PythonEvent, PythonHostRequest};
@@ -894,18 +843,18 @@ impl PluginHost {
             let ended_host = Arc::downgrade(&host);
             let host = Weak::clone(&ended_host);
             let reader = tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout);
+                let mut lines = BoundedLines::new(stdout, MAX_STDOUT_LINE_BYTES);
                 loop {
-                    match read_line_capped(&mut reader, MAX_STDOUT_LINE_BYTES).await {
-                        Ok(Some((line, truncated))) => {
-                            if truncated {
+                    match lines.next_line().await {
+                        Ok(Some(line)) => {
+                            if line.cut {
                                 log::warn!(
                                     "[python.{plugin_id}] stdout protocol line exceeded {} bytes; dropping",
                                     MAX_STDOUT_LINE_BYTES
                                 );
                                 continue;
                             }
-                            let trimmed = line.trim();
+                            let trimmed = line.text.trim();
                             if trimmed.is_empty() {
                                 continue;
                             }
@@ -981,14 +930,12 @@ impl PluginHost {
             let plugin_id = host.plugin_id.clone();
             let generation = generation.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr);
-                while let Ok(Some((line, truncated))) =
-                    read_line_capped(&mut reader, MAX_STDERR_LINE_BYTES).await
-                {
-                    let display_line = if truncated {
-                        format!("{line} [truncated]")
+                let mut lines = BoundedLines::new(stderr, MAX_STDERR_LINE_BYTES);
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let display_line = if line.cut {
+                        format!("{} [truncated]", line.text)
                     } else {
-                        line
+                        line.text
                     };
                     log::info!("[python.{plugin_id}] {display_line}");
                     if let Some(sink) = &sink {

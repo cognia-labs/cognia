@@ -17,6 +17,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createServer } from "node:net"
+import { fileURLToPath } from "node:url"
 import { CancellationTokenSource } from "vscode-jsonrpc/node"
 
 const { CogniaLspClient, selectConfigurationSection } = await import("../dist/lsp-client.js")
@@ -747,6 +748,112 @@ test("onStateChange + onLog fire through the normal lifecycle", async () => {
   offState()
   await client.stop()
   assert.deepEqual(states, ["starting", "running"], "unsubscribed listener stays quiet")
+})
+
+/** A client of a real server process, with the states it went through. */
+async function startRealClient(opts: any = {}) {
+  const client = new CogniaLspClient({
+    serverId: "real",
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fixtures/language-server.ts", import.meta.url))],
+    ...opts,
+  })
+  const states: any[] = []
+  client.onStateChange((state: any) => states.push(state))
+  await client.start()
+  return {
+    client,
+    states,
+    run: (command: string) => client.requestRaw("workspace/executeCommand", { command }),
+  }
+}
+
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Waits until `done`, and fails with `what` after ten seconds. */
+async function until(what: string, done: () => boolean) {
+  const deadline = Date.now() + 10_000
+  while (!done()) {
+    assert.ok(Date.now() < deadline, what)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+for (const command of ["exit", "kill", "disconnect"]) {
+  test(`a server that ends by itself (${command}) has crashed, and everything of it is released`, async () => {
+    const { client, states, run } = await startRealClient({ memoryLimitMb: 4_096 })
+    const pid = (await run("pid")) as number
+    const pending = assert.rejects(run(command))
+    await until("the client reports the end", () => client.getState() !== "running")
+    assert.equal(client.getState(), "crashed")
+    assert.deepEqual(states, ["starting", "running", "crashed"])
+    assert.equal((client as any).disposeResourceMonitor, null, "the memory sampler is off")
+    assert.equal((client as any).connection, null)
+    await pending
+    await until("the process is gone", () => !isRunning(pid))
+    // A crashed client can be started again.
+    await client.start()
+    assert.equal(client.getState(), "running")
+    await client.stop()
+    assert.equal(client.getState(), "stopped")
+  })
+}
+
+test("a requested stop is a normal end", async () => {
+  const { client, states } = await startRealClient()
+  await client.stop()
+  // The end of the process arrives later and changes nothing.
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(states, ["starting", "running", "stopped"])
+})
+
+test("a command that does not exist fails the start at once", async () => {
+  const client = new CogniaLspClient({ serverId: "missing", command: "/nonexistent/server" })
+  const started = Date.now()
+  await assert.rejects(client.start(), /ENOENT/)
+  assert.ok(Date.now() - started < 5_000)
+  assert.equal(client.getState(), "crashed")
+})
+
+test("a server that ends while it starts fails the start at once", async () => {
+  const client = new CogniaLspClient({
+    serverId: "early",
+    command: process.execPath,
+    args: ["-e", "process.exit(0)"],
+  })
+  const started = Date.now()
+  await assert.rejects(client.start(), /exited|closed/)
+  assert.ok(Date.now() - started < 5_000)
+  assert.equal(client.getState(), "crashed")
+})
+
+test("stopping a client that is still starting ends its start", async () => {
+  const client = new CogniaLspClient({
+    serverId: "silent",
+    command: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+  })
+  const states: any[] = []
+  client.onStateChange((state: any) => states.push(state))
+  const start = assert.rejects(client.start(), /stopped/)
+  await client.stop()
+  await start
+  assert.deepEqual(states, ["starting", "stopped"])
+})
+
+test("what a server started ends with it", { skip: process.platform === "win32" }, async () => {
+  const { run } = await startRealClient()
+  const descendant = (await run("descendant")) as number
+  assert.equal(isRunning(descendant), true)
+  await assert.rejects(run("exit"))
+  await until("the descendant is gone", () => !isRunning(descendant))
 })
 
 test("sandbox LSP clients do not re-inherit the parent environment", async () => {

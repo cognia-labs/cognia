@@ -9,6 +9,9 @@
 //! Module layout mirrors `src-tauri/src/plugin_api/wasm/`:
 //!
 //! - [`host`]              — sidecar lifecycle (spawn / kill / health).
+//! - [`outbox`]            — frames that wait for a sidecar to read them.
+//! - [`processes`]         — what a sidecar started, ended after it.
+//! - [`device_lsp`]        — the language-server hosts of paired devices.
 //! - [`installer`]         — `.vsix` extraction + checksum.
 //! - [`openvsx_download`]  — Open VSX `.vsix` fetch + SHA-256 verification.
 //! - [`commands`]          — `tauri::generate_handler!` entry points.
@@ -20,10 +23,13 @@
 #![allow(dead_code)]
 
 pub mod commands;
+pub mod device_lsp;
 pub mod host;
 pub mod installer;
 pub mod memento;
 pub mod openvsx_download;
+mod outbox;
+mod processes;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -98,11 +104,15 @@ pub struct ExtensionRuntime {
     pub registered_language_providers: Vec<String>,
 }
 
-/// Live process metadata for one running VS Code extension or device-LSP sidecar.
+/// Prefix of the managed id of a process that an ended host has left running.
+const LEFT_PROCESS_PREFIX: &str = "vscode:process:";
+
+/// Live process metadata for one running VS Code extension or device-LSP
+/// sidecar, or for a process one of them has left running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VscodeSidecarManagedInfo {
-    /// Namespaced id routed by the managed-process registry (`vscode:<id>` or
-    /// `vscode-lsp:<device>:<workspace>`).
+    /// Namespaced id routed by the managed-process registry (`vscode:<id>`,
+    /// `vscode:process:<pid>` or `vscode-lsp:<tenant>:<device>`).
     pub id: String,
     /// Display label prefix (`vscode` or `vscode-lsp`).
     pub kind: &'static str,
@@ -114,9 +124,7 @@ pub struct VscodeSidecarManagedInfo {
 pub struct VscodeExtensionState {
     /// One spawned sidecar per loaded extension.
     pub sidecars: Arc<RwLock<HashMap<String, Arc<host::Sidecar>>>>,
-    /// Paired-device LSP hosts never share documents or pending callbacks with
-    /// extensions, the local system host, or another device.
-    device_lsp_hosts: RwLock<HashMap<(String, String), DeviceLspSlot>>,
+    device_lsp_hosts: Arc<device_lsp::DeviceLspHosts>,
     pub runtimes: Arc<RwLock<HashMap<String, ExtensionRuntime>>>,
     pub extension_install_dir: PathBuf,
     /// Server-owned host executable configuration. The desktop wrapper fills
@@ -136,31 +144,15 @@ pub struct VscodeExtensionState {
     load_turns: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Every host process, from its start; see [`Self::spawn_host`].
     hosts: parking_lot::Mutex<HostProcesses>,
+    /// What ended hosts have left running.
+    left_processes: Arc<processes::LeftProcesses>,
 }
 
 #[derive(Default)]
 struct HostProcesses {
-    alive: Vec<std::sync::Weak<host::Sidecar>>,
+    running: Vec<host::RunningHost>,
     /// The app is exiting and starts no more hosts.
     stopped: bool,
-}
-
-type DeviceLspSlot = Arc<tokio::sync::Mutex<Option<DeviceLspHost>>>;
-
-struct DeviceLspHost {
-    sidecar: Arc<host::Sidecar>,
-    events: Arc<RwLock<VscodeEventSink>>,
-    last_used_ms: std::sync::atomic::AtomicU64,
-}
-
-pub(crate) const MAX_DEVICE_LSP_HOSTS: usize = 8;
-pub(crate) const DEVICE_LSP_IDLE_TTL_MS: u64 = 30 * 60 * 1000;
-
-pub(crate) fn now_epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// A staged `.vsix` as its download verified it.
@@ -174,7 +166,7 @@ impl VscodeExtensionState {
     pub fn new(install_dir: PathBuf) -> Self {
         Self {
             sidecars: Arc::new(RwLock::new(HashMap::new())),
-            device_lsp_hosts: RwLock::new(HashMap::new()),
+            device_lsp_hosts: Arc::default(),
             runtimes: Arc::new(RwLock::new(HashMap::new())),
             extension_install_dir: install_dir,
             sidecar_script: RwLock::new(None),
@@ -184,6 +176,7 @@ impl VscodeExtensionState {
             state_leases: parking_lot::Mutex::new(HashMap::new()),
             load_turns: parking_lot::Mutex::new(HashMap::new()),
             hosts: parking_lot::Mutex::default(),
+            left_processes: Arc::default(),
         }
     }
 
@@ -193,11 +186,17 @@ impl VscodeExtensionState {
         &self,
         request: host::SpawnRequest,
     ) -> Result<Arc<host::Sidecar>, host::SidecarError> {
-        let sidecar = Arc::new(host::Sidecar::spawn(request).await?);
+        // What the last host of this extension left running would do the same
+        // work twice.
+        self.left_processes
+            .retry(|left| left.extension_id == request.extension_id)
+            .await;
+        let left = Arc::clone(&self.left_processes);
+        let sidecar = Arc::new(host::Sidecar::spawn(request, left).await?);
         let stopped = {
             let mut hosts = self.hosts.lock();
-            hosts.alive.retain(|host| host.strong_count() > 0);
-            hosts.alive.push(Arc::downgrade(&sidecar));
+            hosts.running.retain(|host| !host.has_ended());
+            hosts.running.push(host::RunningHost::of(&sidecar));
             hosts.stopped
         };
         if stopped {
@@ -211,12 +210,11 @@ impl VscodeExtensionState {
 
     #[cfg(test)]
     pub(crate) fn running_hosts(&self) -> usize {
-        self.hosts
-            .lock()
-            .alive
+        let hosts = self.hosts.lock();
+        hosts
+            .running
             .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .filter(|host| host.exit().is_none())
+            .filter(|host| !host.has_ended())
             .count()
     }
 
@@ -332,8 +330,9 @@ impl VscodeExtensionState {
         Ok(paths)
     }
 
-    /// Non-blocking snapshot of all live VS Code extension sidecars and
-    /// paired-device LSP sidecars for the managed-process registry.
+    /// Non-blocking snapshot of all live VS Code extension sidecars,
+    /// paired-device LSP sidecars and processes that could not be stopped, for
+    /// the managed-process registry.
     pub fn managed_snapshot(&self) -> Vec<VscodeSidecarManagedInfo> {
         let mut out = Vec::new();
         for (extension_id, sidecar) in self.sidecars.read().iter() {
@@ -345,72 +344,68 @@ impl VscodeExtensionState {
                 detail: Some(extension_id.clone()),
             });
         }
-        let slots: Vec<((String, String), DeviceLspSlot)> = self
-            .device_lsp_hosts
-            .read()
-            .iter()
-            .map(|(k, v)| (k.clone(), Arc::clone(v)))
-            .collect();
-        for ((device_id, workspace_root), slot) in slots {
-            if let Ok(guard) = slot.try_lock() {
-                if let Some(host) = guard.as_ref() {
-                    out.push(VscodeSidecarManagedInfo {
-                        id: format!("vscode-lsp:{device_id}:{workspace_root}"),
-                        kind: "vscode-lsp",
-                        label: device_id.clone(),
-                        pid: host.sidecar.pid,
-                        detail: Some(workspace_root),
-                    });
-                }
-            }
+        out.extend(self.device_lsp_hosts.managed_snapshot());
+        for left in self.left_processes.list() {
+            let pid = left.group.leader().pid;
+            out.push(VscodeSidecarManagedInfo {
+                id: format!("{LEFT_PROCESS_PREFIX}{pid}"),
+                kind: "vscode",
+                label: left.extension_id,
+                pid,
+                detail: Some("stop unconfirmed".to_string()),
+            });
         }
         out
     }
 
-    /// Kill a single managed VS Code sidecar by its registry id (`vscode:<id>`
-    /// or `vscode-lsp:<device>:<workspace>`). Returns `true` if one was stopped.
+    /// Stop what one registry id names (see [`VscodeSidecarManagedInfo::id`]).
+    /// Returns whether something was stopped and nothing of it runs any more.
     pub async fn stop_managed_sidecar(&self, managed_id: &str) -> bool {
+        if let Some(pid) = managed_id.strip_prefix(LEFT_PROCESS_PREFIX) {
+            let Ok(pid) = pid.parse::<u32>() else {
+                return false;
+            };
+            return self
+                .left_processes
+                .retry(|left| left.group.leader().pid == pid)
+                .await
+                .unwrap_or(false);
+        }
         if let Some(ext_id) = managed_id.strip_prefix("vscode:") {
             let sidecar = self.sidecars.write().remove(ext_id);
             self.runtimes.write().remove(ext_id);
-            if let Some(sidecar) = sidecar {
-                sidecar.kill().await;
-                return true;
-            }
-            return false;
+            return match sidecar {
+                Some(sidecar) => sidecar.kill().await,
+                None => false,
+            };
         }
-        if let Some(rest) = managed_id.strip_prefix("vscode-lsp:") {
-            if let Some((device_id, workspace_root)) = rest.split_once(':') {
-                let key = (device_id.to_string(), workspace_root.to_string());
-                let slot = self.device_lsp_hosts.write().remove(&key);
-                if let Some(slot) = slot {
-                    let host = slot.lock().await.take();
-                    if let Some(host) = host {
-                        host.sidecar.kill().await;
-                        return true;
-                    }
-                }
-            }
+        match managed_id
+            .strip_prefix("vscode-lsp:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            Some((tenant_id, device_id)) => self.device_lsp_hosts.stop(tenant_id, device_id).await,
+            None => false,
         }
-        false
     }
 
     /// End every host process for good (app exit), also one that is still
-    /// loading its extension.
-    pub async fn stop_all_sidecars(&self) {
-        let hosts: Vec<Arc<host::Sidecar>> = {
+    /// loading its extension. Returns whether everything has ended; what has not
+    /// is in [`Self::managed_snapshot`].
+    pub async fn stop_all_sidecars(&self) -> bool {
+        let running = {
             let mut hosts = self.hosts.lock();
             hosts.stopped = true;
-            hosts
-                .alive
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .collect()
+            hosts.running.clone()
         };
+        // Dropping the last handle of a host tells it to stop too.
         self.sidecars.write().clear();
         self.runtimes.write().clear();
-        self.device_lsp_hosts.write().clear();
-        futures_util::future::join_all(hosts.iter().map(|host| host.kill())).await;
+        self.device_lsp_hosts.clear();
+        let (left_gone, hosts_gone) = tokio::join!(
+            self.left_processes.retry(|_| true),
+            futures_util::future::join_all(running.into_iter().map(|host| host.stop())),
+        );
+        left_gone.unwrap_or(true) && hosts_gone.into_iter().all(|gone| gone)
     }
 }
 
@@ -507,13 +502,63 @@ mod tests {
         assert_eq!(state.node_binary.read().as_deref(), Some("node22"));
     }
 
+    /// What a host could not stop is listed under an id of its own, and can be
+    /// stopped by it, by the next start of the extension, or at the end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_left_running_is_listed_until_it_is_stopped() {
+        use cognia_core::process_group::ProcessGroup;
+
+        let state = VscodeExtensionState::new(PathBuf::from("/tmp"));
+        let leave_one = || {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("60")
+                .spawn()
+                .unwrap();
+            let left = processes::LeftProcess {
+                extension_id: "acme.tools".into(),
+                group: ProcessGroup::led_by(child.id()).unwrap(),
+            };
+            state.left_processes.note(left, false);
+            let id = format!("{LEFT_PROCESS_PREFIX}{}", child.id());
+            std::thread::spawn(move || child.wait());
+            id
+        };
+
+        let id = leave_one();
+        let listed = state.managed_snapshot();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (&listed[0].id, listed[0].label.as_str()),
+            (&id, "acme.tools")
+        );
+        assert!(!state.stop_managed_sidecar("vscode:process:1").await);
+        assert!(state.stop_managed_sidecar(&id).await);
+        assert!(!state.stop_managed_sidecar(&id).await);
+
+        leave_one();
+        let start = state.spawn_host(host::SpawnRequest {
+            extension_id: "acme.tools".into(),
+            extension_path: "/".into(),
+            generation: "next".into(),
+            node_binary: None,
+            sidecar_script: None,
+        });
+        assert!(start.await.is_err(), "there is no script");
+        assert!(state.managed_snapshot().is_empty());
+
+        leave_one();
+        assert!(state.stop_all_sidecars().await);
+        assert!(state.managed_snapshot().is_empty());
+    }
+
     #[tokio::test]
     async fn managed_snapshot_and_stop_are_noop_when_empty() {
         let state = VscodeExtensionState::new(PathBuf::from("/tmp"));
         assert!(state.managed_snapshot().is_empty());
         assert!(!state.stop_managed_sidecar("vscode:missing").await);
         assert!(!state.stop_managed_sidecar("vscode-lsp:dev1:/work").await);
-        state.stop_all_sidecars().await;
+        assert!(state.stop_all_sidecars().await);
         assert!(state.managed_snapshot().is_empty());
     }
 }

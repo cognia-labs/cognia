@@ -9,6 +9,8 @@
 //! Nothing here may take a `tauri` dependency: eight crates link `cognia-core`,
 //! several of them deliberately headless.
 
+#[cfg(feature = "bounded-lines")]
+pub mod bounded_lines;
 pub mod command_error;
 #[cfg(feature = "deployment")]
 pub mod deployment;
@@ -18,6 +20,8 @@ pub mod host_runtime;
 pub mod installed;
 pub mod node_runtime;
 pub mod plain_path;
+#[cfg(feature = "process-group")]
+pub mod process_group;
 pub mod process_probe;
 #[cfg(feature = "rt")]
 pub mod rt;

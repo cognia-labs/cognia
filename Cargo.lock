@@ -2375,6 +2375,7 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "wait-timeout",

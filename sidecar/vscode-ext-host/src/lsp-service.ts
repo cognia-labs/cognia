@@ -582,6 +582,7 @@ export class LspService {
       }
       this.emitState(k, next)
     } catch (err) {
+      if (next.stopping) return
       next.lastError = err instanceof Error ? err.message : String(err)
       // start() failure flips the client to "crashed" before the supervisor
       // listener exists on the OLD client — drive the backoff explicitly so
@@ -593,8 +594,9 @@ export class LspService {
 
   /**
    * Spawn an LSP server. Idempotent: if a server with the same key is
-   * already running, returns its current state without restarting it. A
-   * `broken` server is reset and given a fresh start (manual recovery).
+   * already running or starting, returns its current state without restarting
+   * it. Anything else that is still registered under the key (`broken`, or
+   * waiting for a restart after a crash) is dropped and started fresh.
    */
   async start(params: LspStartParams): Promise<{
     state: "running" | "starting"
@@ -602,16 +604,12 @@ export class LspService {
     capabilities: unknown
   }> {
     const k = this.key(params.ownerId, params.serverId)
-    const existing = this.servers.get(k)
-    if (existing && !existing.broken) {
-      return {
-        state: existing.client.getState() === "running" ? "running" : "starting",
-        key: k,
-        capabilities: existing.client.getServerCapabilities(),
+    // Again after each stop: another start may have come first meanwhile.
+    for (let existing = this.servers.get(k); existing; existing = this.servers.get(k)) {
+      const state = existing.client.getState()
+      if (!existing.broken && !existing.stopping && (state === "running" || state === "starting")) {
+        return { state, key: k, capabilities: existing.client.getServerCapabilities() }
       }
-    }
-    if (existing) {
-      // Manual recovery of a broken server: drop the old tracking entirely.
       await this.stop(params.ownerId, params.serverId)
     }
 
@@ -638,7 +636,7 @@ export class LspService {
         }
       }
       if (tracked.restartTimer) this.timers.clearTimeout(tracked.restartTimer)
-      this.servers.delete(k)
+      if (this.servers.get(k) === tracked) this.servers.delete(k)
       const message = err instanceof Error ? err.message : String(err)
       this.pushLog(k, params.serverId, "error", `start failed: ${message}`)
       this.logger.warn?.("lsp-service: start failed", { key: k, err: message })
@@ -652,6 +650,8 @@ export class LspService {
     const tracked = this.servers.get(k)
     if (!tracked) return { removed: false }
     tracked.stopping = true
+    // It ends as asked now, whatever was wrong with it before.
+    tracked.broken = false
     if (tracked.restartTimer) {
       this.timers.clearTimeout(tracked.restartTimer)
       tracked.restartTimer = undefined
@@ -678,7 +678,7 @@ export class LspService {
         /* swallow */
       }
     }
-    this.servers.delete(k)
+    if (this.servers.get(k) === tracked) this.servers.delete(k)
     this.pushLog(k, serverId, "info", "stopped")
     return { removed: true }
   }
@@ -687,10 +687,7 @@ export class LspService {
   async stopAll(): Promise<void> {
     // Together: each server may take up to its own shutdown timeout.
     await Promise.allSettled(
-      [...this.servers.keys()].map((key) => {
-        const [ownerId, serverId] = key.split(":", 2) as [string, string]
-        return this.stop(ownerId, serverId)
-      })
+      [...this.servers.values()].map(({ params }) => this.stop(params.ownerId, params.serverId))
     )
     this.diagnosticsBuffer.dispose()
   }

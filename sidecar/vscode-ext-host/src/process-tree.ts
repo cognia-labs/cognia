@@ -13,7 +13,9 @@ export function killProcessTree(
   signal: "SIGTERM" | "SIGKILL",
   platform: NodeJS.Platform = process.platform
 ): void {
-  if (!child.pid) return
+  // The pid of a process that ended may belong to another one by now.
+  // `superviseProcessTree` ends what the child left behind.
+  if (!child.pid || hasEnded(child)) return
   if (platform === "win32") {
     const kill = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       stdio: "ignore",
@@ -28,6 +30,50 @@ export function killProcessTree(
   } catch {
     child.kill("SIGKILL")
   }
+}
+
+/** Whether the end of `child` has been seen. A signal leaves no exit code. */
+export function hasEnded(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+
+/** The notifications that tell the Rust host which processes this host runs. */
+export type ProcessReport = (
+  method: "host:processStarted" | "host:processEnded",
+  params: { pid: number }
+) => void
+
+let report: ProcessReport = () => {}
+
+export function reportProcessesTo(next: ProcessReport): void {
+  report = next
+}
+
+/**
+ * Look after a child that leads its own process group, right after `spawn`.
+ *
+ * The Rust host is told about it: when this host is ended by force it cannot
+ * stop its children, and on POSIX they are outside its own group. When the
+ * child ends, the rest of its group ends too. This is the only moment to do
+ * that, because once the group is empty its id can be given to another one.
+ */
+export function superviseProcessTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform = process.platform
+): void {
+  const { pid } = child
+  if (!pid) return
+  report("host:processStarted", { pid })
+  child.once("exit", () => {
+    if (platform !== "win32") {
+      try {
+        process.kill(-pid, "SIGKILL")
+      } catch {
+        // Nothing was left.
+      }
+    }
+    report("host:processEnded", { pid })
+  })
 }
 
 /** One process of the Windows process table. */

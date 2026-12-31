@@ -46,7 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncRead;
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 
@@ -54,6 +54,7 @@ use cognia_companion::bridge_transport::BridgeTransport as _;
 use cognia_companion::host_startup::{self, HostBrainStartup, HostStartupStatus};
 use cognia_companion::jwt::issue_service_jwt;
 use cognia_companion::{ws_bridge, SharedState};
+use cognia_core::bounded_lines::{BoundedLines, MAX_LOG_LINE_BYTES};
 use cognia_core::supervision_backoff::CrashBackoff;
 use cognia_core::host_runtime::{RuntimeConfig, RuntimeError, RuntimeRole};
 use cognia_host_service::recovery_socket::{BrainParkReason, BrainRecoveryStatus};
@@ -444,6 +445,25 @@ fn classify_brain_line(line: &str, default_level: log::Level) -> (log::Level, Co
         Cow::Owned(text) => Cow::Owned(text[start..].trim_start().to_owned()),
     };
     (level, message)
+}
+
+/// Pass what the child prints to `write`, at the level each line claims.
+async fn relay_brain_output(
+    output: impl AsyncRead + Unpin,
+    default_level: log::Level,
+    write: impl Fn(log::Level, &str),
+) {
+    let mut lines = BoundedLines::new(output, MAX_LOG_LINE_BYTES);
+    // A line that is too long arrives in pieces, and only the first has the tag.
+    let mut continued = None;
+    while let Ok(Some(piece)) = lines.next_piece().await {
+        let (level, message) = match continued {
+            Some(level) => (level, strip_ansi(&piece.text)),
+            None => classify_brain_line(&piece.text, default_level),
+        };
+        write(level, &message);
+        continued = piece.continues.then_some(level);
+    }
 }
 
 impl BrainSupervisor {
@@ -1128,24 +1148,22 @@ impl BrainSupervisor {
         // Pipe child output to the server log, keeping the level the child
         // claimed instead of flattening every line to INFO.
         if let Some(stdout) = child.stdout.take() {
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let (level, message) = classify_brain_line(&line, log::Level::Info);
-                    log::log!(level, "[brain] {message}");
-                }
-            });
+            tokio::spawn(relay_brain_output(
+                stdout,
+                log::Level::Info,
+                |level, message| log::log!(level, "[brain] {message}"),
+            ));
         }
         if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    // Anything on stderr is a warning at minimum even when the
-                    // child left it untagged; a tagged ERROR still lands as one.
-                    let (level, message) = classify_brain_line(&line, log::Level::Warn);
-                    log::log!(level.min(log::Level::Warn), "[brain.stderr] {message}");
-                }
-            });
+            // Anything on stderr is a warning at minimum even when the child
+            // left it untagged; a tagged ERROR still lands as one.
+            tokio::spawn(relay_brain_output(
+                stderr,
+                log::Level::Warn,
+                |level, message| {
+                    log::log!(level.min(log::Level::Warn), "[brain.stderr] {message}")
+                },
+            ));
         }
 
         let mut ready_rx = ws_bridge::subscribe_bridge_ready();
@@ -2048,6 +2066,29 @@ pub(crate) mod tests {
         assert_eq!(info.min(log::Level::Warn), log::Level::Warn);
         let (error, _) = classify_brain_line("[ERROR] spawn failed", log::Level::Warn);
         assert_eq!(error.min(log::Level::Warn), log::Level::Error);
+    }
+
+    #[tokio::test]
+    async fn output_is_relayed_in_pieces_that_keep_the_level_and_survives_bad_bytes() {
+        let mut output = b"[ERROR] ".to_vec();
+        output.extend(std::iter::repeat_n(b'x', 2 * MAX_LOG_LINE_BYTES));
+        output.extend(b"\n\xff[WARN] odd bytes\nplain\n");
+        let relayed = std::sync::Mutex::new(Vec::new());
+        relay_brain_output(output.as_slice(), log::Level::Info, |level, message| {
+            relayed.lock().unwrap().push((level, message.to_owned()));
+        })
+        .await;
+        let relayed = relayed.into_inner().unwrap();
+        let long: Vec<_> = relayed.iter().take(3).collect();
+        assert!(long.iter().all(|(level, message)| {
+            *level == log::Level::Error && message.len() <= MAX_LOG_LINE_BYTES
+        }));
+        let length: usize = long.iter().map(|(_, message)| message.len()).sum();
+        assert_eq!(length, 2 * MAX_LOG_LINE_BYTES);
+        assert_eq!(relayed[3..], [
+            (log::Level::Warn, "odd bytes".to_owned()),
+            (log::Level::Info, "plain".to_owned()),
+        ]);
     }
 
     // ── ADR-0260 §5: the restart budget, with real child processes ──────

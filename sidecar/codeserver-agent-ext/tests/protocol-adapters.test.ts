@@ -10,6 +10,7 @@ import {
   applyLspWorkspaceEdit,
   createDiagnosticPuller,
   registerManagedProtocols,
+  SESSION_RENEWAL_MS,
 } from "../src/protocol-adapters.ts"
 
 function disposable() {
@@ -306,14 +307,223 @@ test("LSP semantic-token capabilities are projected with the server legend", asy
 
 test("DAP and MCP declarations register native surfaces without launching plugin code", async () => {
   const { vscode } = fakeVscode()
+  const { broker, calls } = fakeBroker()
   await assert.doesNotReject(
-    registerManagedProtocols(vscode, {
-      protocols: {
-        lsp: [] as any[],
-        dap: [{ id: "cognia.acme.debug" }],
-        mcp: [{ id: "cognia.acme.tools" }],
+    registerManagedProtocols(
+      vscode,
+      {
+        protocols: {
+          lsp: [] as any[],
+          dap: [{ id: "cognia.acme.debug" }],
+          mcp: [{ id: "cognia.acme.tools" }],
+        },
       },
-    })
+      broker
+    )
+  )
+  assert.deepEqual(calls, [])
+})
+
+const server = { id: "cognia.acme.server" }
+
+/** A broker that starts `ticket-1`, `ticket-2`, … and records what it was asked. */
+function fakeBroker(overrides: any = {}) {
+  const calls: any[] = []
+  const listeners = new Set<(event: any) => void>()
+  let started = 0
+  const record =
+    (name: string, answer: (...args: any[]) => any) =>
+    async (...args: any[]) => {
+      calls.push([name, ...args])
+      return answer(...args)
+    }
+  const broker = {
+    startProtocol: record("start", () => {
+      started += 1
+      return {
+        capabilityTicket: `ticket-${started}`,
+        sessionId: "session",
+        connection: {
+          processGeneration: `process-${started}`,
+          endpoint: `http://127.0.0.1:${started}/mcp`,
+          headers: { Authorization: `Bearer key-${started}` },
+        },
+      }
+    }),
+    requestProtocol: record("request", () => null),
+    documentProtocol: record("document", () => null),
+    renewProtocol: record("renew", () => null),
+    stopProtocol: record("stop", () => null),
+    onEvent(listener: (event: any) => void) {
+      listeners.add(listener)
+      return { dispose: () => void listeners.delete(listener) }
+    },
+    ...overrides,
+  }
+  return {
+    broker,
+    calls,
+    listeners,
+    named: (name: string) => calls.filter(([method]) => method === name),
+    ends: (processGeneration: string) => {
+      for (const listener of listeners) {
+        listener({
+          pluginId: "acme",
+          providerId: server.id,
+          consumerId: "pro-ide",
+          event: "state",
+          payload: { state: "stopped", processGeneration },
+        })
+      }
+    },
+  }
+}
+
+/** Registers one MCP server and returns what VS Code would call. */
+async function registerMcp(broker: any) {
+  const { vscode } = fakeVscode()
+  let provider: any
+  vscode.lm.registerMcpServerDefinitionProvider = ((_id: string, value: any) => {
+    provider = value
+    return disposable()
+  }) as any
+  vscode.McpHttpServerDefinition = function (label: string, uri: any, headers: any) {
+    return { label, uri, headers }
+  } as any
+  const registration = await registerManagedProtocols(
+    vscode,
+    { protocols: { mcp: [server] } } as any,
+    broker
+  )
+  return { provider, registration }
+}
+
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+test("a session is renewed for as long as the extension holds it", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] })
+  const { vscode } = fakeVscode()
+  let factory: any
+  vscode.debug.registerDebugAdapterDescriptorFactory = ((_id: string, value: any) => {
+    factory = value
+    return disposable()
+  }) as any
+  const { broker, named } = fakeBroker()
+  const registration = await registerManagedProtocols(
+    vscode,
+    { protocols: { lsp: [server], dap: [server], mcp: [server] } } as any,
+    broker
+  )
+  await factory.createDebugAdapterDescriptor({ id: "debug-1" })
+  t.mock.timers.tick(SESSION_RENEWAL_MS)
+  await settle()
+  assert.deepEqual(
+    named("renew").map(([, family, , ticket, consumer]) => [family, ticket, consumer]),
+    [
+      ["lsp", "ticket-1", "pro-ide"],
+      ["dap", "ticket-2", "debug-1"],
+    ]
+  )
+  registration.dispose()
+  assert.deepEqual(
+    named("stop")
+      .map(([, family]) => family)
+      .sort(),
+    ["dap", "lsp"]
+  )
+  t.mock.timers.tick(10 * SESSION_RENEWAL_MS)
+  await settle()
+  assert.equal(named("renew").length, 2)
+})
+
+test("a renewal goes on after a failed one, and ends with the session", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] })
+  const answers = ["Managed IDE broker is not ready", "IDE_PROTOCOL_SESSION_NOT_RUNNING: x"]
+  let renewals = 0
+  const { broker } = fakeBroker({
+    renewProtocol: async () => {
+      throw new Error(answers[renewals++])
+    },
+  })
+  const { provider } = await registerMcp(broker)
+  await provider.provideMcpServerDefinitions()
+  for (let round = 0; round < 5; round += 1) {
+    t.mock.timers.tick(SESSION_RENEWAL_MS)
+    await settle()
+  }
+  assert.equal(renewals, 2)
+})
+
+test("an MCP server whose process ended gets a new process and its endpoint", async () => {
+  const { broker, named, ends, listeners } = fakeBroker()
+  const { provider, registration } = await registerMcp(broker)
+  const [[definition]] = await Promise.all([
+    provider.provideMcpServerDefinitions(),
+    provider.provideMcpServerDefinitions(),
+  ])
+  assert.equal(named("start").length, 1, "callers that ask together share one start")
+  assert.equal(String(definition.uri), "http://127.0.0.1:1/mcp")
+  assert.equal(
+    String((await provider.resolveMcpServerDefinition(definition)).uri),
+    "http://127.0.0.1:1/mcp"
+  )
+  assert.equal(named("start").length, 1)
+
+  ends("process-1")
+  await settle()
+  const resolved = await provider.resolveMcpServerDefinition(definition)
+  assert.equal(String(resolved.uri), "http://127.0.0.1:2/mcp")
+  assert.deepEqual(resolved.headers, { Authorization: "Bearer key-2" })
+  assert.equal(resolved.label, definition.label)
+
+  ends("process-1")
+  await settle()
+  await provider.resolveMcpServerDefinition(definition)
+  assert.equal(named("start").length, 2, "the late end of the first changes nothing")
+
+  registration.dispose()
+  assert.equal(listeners.size, 0)
+  await settle()
+  assert.deepEqual(
+    named("stop").map(([, , , ticket]) => ticket),
+    ["ticket-2"]
+  )
+})
+
+test("an MCP server the Host has ended is started again before it is used", async () => {
+  let ended = false
+  const { broker, named } = fakeBroker({
+    renewProtocol: async () => {
+      if (ended) throw new Error("IDE_PROTOCOL_SESSION_NOT_RUNNING: cognia.acme.server")
+      return null
+    },
+  })
+  const { provider } = await registerMcp(broker)
+  const [definition] = await provider.provideMcpServerDefinitions()
+  await provider.resolveMcpServerDefinition(definition)
+  assert.equal(named("start").length, 1)
+  ended = true
+  const resolved = await provider.resolveMcpServerDefinition(definition)
+  assert.equal(String(resolved.uri), "http://127.0.0.1:2/mcp")
+})
+
+test("a failed MCP start is not kept, and one that is disposed of meanwhile is stopped", async () => {
+  let answer!: (value: any) => void
+  const starts = [
+    () => Promise.reject(new Error("no")),
+    () => new Promise((resolve) => (answer = resolve)),
+  ]
+  const { broker, named } = fakeBroker({ startProtocol: () => starts.shift()!() })
+  const { provider, registration } = await registerMcp(broker)
+  await assert.rejects(provider.provideMcpServerDefinitions(), /no/)
+  const pending = provider.provideMcpServerDefinitions()
+  registration.dispose()
+  answer({ capabilityTicket: "late", connection: { endpoint: "http://127.0.0.1:9/mcp" } })
+  await pending
+  await settle()
+  assert.deepEqual(
+    named("stop").map(([, , , ticket]) => ticket),
+    ["late"]
   )
 })
 
