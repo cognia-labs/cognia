@@ -1,4 +1,4 @@
-import { classifyRisk, isComputerUseTool, type RiskInput } from "./classify-risk"
+import { classifyRisk, isComputerUseTool, operatesDesktop, type RiskInput } from "./classify-risk"
 import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
 import type { RiskSurfaceId } from "./risk-surfaces"
 
@@ -262,5 +262,26 @@ describe("classifyRisk", () => {
   it("names the tripped surfaces in reason", () => {
     const a = classifyRisk(input({ toolIds: ["connector_send", "computer_use"] }))
     expect(a.reason).toBe("high — external-send, computer-use")
+  })
+})
+
+describe("operatesDesktop", () => {
+  it.each(["perform_action", "mcp__cognia-plugin-tools__click_text", "computer"])(
+    "is so for %s",
+    (toolId) => expect(operatesDesktop(toolId)).toBe(true)
+  )
+  it.each(["get_app_state", "mcp__cognia-plugin-tools__zoom", "screenshot", "Bash"])(
+    "is not so for %s, which only looks or does something else",
+    (toolId) => expect(operatesDesktop(toolId)).toBe(false)
+  )
+  it("goes by what the provider's own tool is asked to do", () => {
+    for (const action of ["screenshot", "zoom", "cursor_position", "wait"]) {
+      expect(operatesDesktop("computer", { action })).toBe(false)
+    }
+    expect(operatesDesktop("computer", { action: "left_click" })).toBe(true)
+    // The plugin names its action in an object.
+    const request = { action: { kind: "click" } }
+    expect(operatesDesktop("perform_action", { request })).toBe(true)
+    expect(operatesDesktop("perform_action", request)).toBe(true)
   })
 })

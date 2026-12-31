@@ -1,5 +1,6 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { desktopWindowOf, type SessionDesktopWindow } from "@/lib/automation/desktop-window"
 import {
   remoteWorkspaceExecutionContext,
   remoteWorkspaceOf,
@@ -10,7 +11,7 @@ export function inheritableSessionConfig(
   parent: ChatSession,
   purpose: "branch" | "aside" = "branch"
 ): Partial<ChatSession> {
-  const config: Partial<ChatSession> = {
+  const config: Partial<ChatSession> & SessionDesktopWindow = {
     characterId: parent.characterId,
     teamId: parent.teamId,
     // Inherited alongside the other two identity columns: a branch continues
@@ -58,6 +59,10 @@ export function inheritableSessionConfig(
   }
   const executionContext = inheritableExecutionContext(parent)
   if (executionContext) config.executionContext = executionContext
+  // The limit to one window of the desktop (ADR-0290 §7) must not fall away. A
+  // side question leaves the desktop to the work the window was given to.
+  const window = desktopWindowOf(parent)
+  if (window !== undefined) config.desktopWindow = purpose === "aside" ? null : window
   // A side question uses one executor, never the parent's whole team or squad.
   // Ordinary branches still inherit both executor identities unchanged.
   if (purpose === "aside") {

@@ -5,7 +5,7 @@ jest.mock("@/lib/chat/conversation-channel", () => ({ conversationChannelFor: je
 import { getSession } from "@/lib/db/sessions"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { conversationChannelFor } from "@/lib/chat/conversation-channel"
-import { allowsOcrToolCall, isOcrToolAllowed } from "./ocr-tool-gate"
+import { allowsOcrToolCall, isOcrToolAllowed, restrictToDesktopWindow } from "./ocr-tool-gate"
 import type { Character } from "@cognia/agent-config-types"
 
 const char = (enableOcr?: boolean) => ({ enableOcr }) as Pick<Character, "enableOcr">
@@ -68,4 +68,45 @@ describe("live OCR tool authorization", () => {
       true
     )
   })
+})
+
+describe("work in one window", () => {
+  const entry = (pluginId: string, name: string) =>
+    ({ pluginId, name, description: "", jsonSchema: { type: "object" } }) as never
+
+  it("keeps the tools bound to a window, and none that see the rest of the screen", () => {
+    const left = restrictToDesktopWindow(
+      [
+        entry("cognia-computer-use", "perform_action"),
+        entry("cognia-computer-use", "find_text"),
+        entry("cognia-screenshot", "take_screenshot"),
+        entry("screen-recorder", "record"),
+        entry("files", "read"),
+      ],
+      (pluginId) => pluginId !== "files"
+    ).map((tool) => (tool as { name: string }).name)
+    expect(left).toEqual(["perform_action", "find_text", "read"])
+  })
+
+  it.each([null, { processId: 1, windowId: 2, appName: "Notes", title: "" }])(
+    "captures no screen, whatever arrives, with the window %j",
+    async (desktopWindow) => {
+      jest.mocked(getSession).mockResolvedValue({ desktopWindow } as never)
+      jest.mocked(resolveCharacterById).mockResolvedValue(undefined as never)
+      await expect(
+        allowsOcrToolCall("cognia-screenshot", "take_screenshot", {}, "s1")
+      ).resolves.toBe(false)
+      await expect(
+        allowsOcrToolCall("cognia-ocr", "ocr.extract", { source: { kind: "screen" } }, "s1")
+      ).resolves.toBe(false)
+      // Text in a picture it was given is no look at the screen.
+      await expect(
+        allowsOcrToolCall("cognia-ocr", "ocr.extract", { source: { kind: "data_url" } }, "s1")
+      ).resolves.toBe(true)
+      // Its own way to read the window's text checks the window itself.
+      await expect(allowsOcrToolCall("cognia-computer-use", "find_text", {}, "s1")).resolves.toBe(
+        true
+      )
+    }
+  )
 })

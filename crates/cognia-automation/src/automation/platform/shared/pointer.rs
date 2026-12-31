@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::keymap::with_held_inputs;
 use crate::automation::backend::{NativeDelivery, NativeDeliveryError};
-use crate::automation::execution::checkpoint;
+use crate::automation::execution::{checkpoint, note_pointer_move};
 use crate::automation::types::*;
 
 /// Gap between the clicks of one double or triple click. Every platform's
@@ -93,7 +93,10 @@ where
     fn move_to(&mut self, point: Point, held: bool) -> Result<()> {
         self.check(point, held)?;
         self.sent = true;
-        self.device.move_to(point)
+        note_pointer_move();
+        let moved = self.device.move_to(point);
+        note_pointer_move();
+        moved
     }
 
     /// A press or a wheel step lands wherever the pointer really is, which is

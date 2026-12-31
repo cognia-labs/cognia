@@ -1876,6 +1876,7 @@ pub fn run() {
             automation::commands::automation_kill_switch,
             automation::commands::automation_consent_respond,
             automation::commands::automation_consent_pending,
+            automation::commands::automation_ask_person,
             // ADR-0153 — the desktop operator answers a paired device's
             // escalation from their own screen. The `_rpc` arms in
             // rpc/native_tools.rs are invisible to the renderer, which

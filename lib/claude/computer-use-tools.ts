@@ -61,6 +61,17 @@ export const COMPUTER_USE_PLUGIN_TOOL_NAMES = [
   "mcp__cognia-plugin-tools__click_text",
 ] as const
 
+/**
+ * Take the chat's own prompt away for these tools, because something else asks:
+ * the desktop's consent card, or an earlier answer. What is denied stays denied.
+ */
+export function leaveAskingToDesktop(
+  opts: SendOptions,
+  tools: readonly string[] = COMPUTER_USE_PLUGIN_TOOL_NAMES
+): void {
+  opts.suppressApprovalForTools = [...new Set([...(opts.suppressApprovalForTools ?? []), ...tools])]
+}
+
 export interface ApplyComputerUseInput {
   character: Character | null | undefined
   opts: SendOptions
@@ -87,6 +98,11 @@ export interface ApplyComputerUseInput {
    * the matching term in `computerUseAllowedForChat` are what make that true.
    */
   mobileHostBlocked?: boolean
+  /**
+   * The work may use one window only (ADR-0290 §7). The native tools operate
+   * the whole screen, so they are left out.
+   */
+  inOneWindow?: boolean
   /**
    * ADR-0020 — chat session id, used to look up per-session grants
    * when `Character.computerUseSettings.chatConsentMode === "session-grant"`.
@@ -178,13 +194,10 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
     consentMode === "auto" && (forceTier ?? input.computerUseGateTier) === "perCall"
       ? [...COMPUTER_USE_PLUGIN_TOOL_NAMES]
       : []
-  if (grantSuppressions.length > 0 || autoSuppressions.length > 0) {
-    const existing = opts.suppressApprovalForTools ?? []
-    const dedup = new Set([...existing, ...grantSuppressions, ...autoSuppressions])
-    opts.suppressApprovalForTools = Array.from(dedup)
-  }
+  const suppressions = [...grantSuppressions, ...autoSuppressions]
+  if (suppressions.length > 0) leaveAskingToDesktop(opts, suppressions)
 
-  const entries = listNativeAnthropicToolEntries()
+  const entries = input.inOneWindow ? [] : listNativeAnthropicToolEntries()
   if (entries.length === 0) {
     return { opts, attachedCount: 0 }
   }

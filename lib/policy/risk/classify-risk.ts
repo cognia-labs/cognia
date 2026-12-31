@@ -100,9 +100,37 @@ const COMPUTER_USE_TOOL_IDS = new Set([
   "screenshot",
 ])
 
+/** The ones that only look. */
+const COMPUTER_USE_LOOK_IDS = new Set([
+  "get_app_state",
+  "list_apps",
+  "query_elements",
+  "expand_element",
+  "zoom",
+  "find_text",
+  "screenshot",
+])
+
 /** Whether a tool looks at or operates the screen, whatever server it comes from. */
 export function isComputerUseTool(toolName: string): boolean {
   return COMPUTER_USE_TOOL_IDS.has(normalizeToolId(toolName))
+}
+
+/** What the provider's own tool can do without touching anything. */
+const COMPUTER_LOOK_ACTIONS: ReadonlySet<unknown> = new Set([
+  "screenshot",
+  "zoom",
+  "cursor_position",
+  "wait",
+])
+
+/** Whether a call clicks or types on the screen, and does not only look at it. */
+export function operatesDesktop(toolName: string, input?: unknown): boolean {
+  return (
+    isComputerUseTool(toolName) &&
+    !COMPUTER_USE_LOOK_IDS.has(normalizeToolId(toolName)) &&
+    !COMPUTER_LOOK_ACTIONS.has((input as { action?: unknown } | null | undefined)?.action)
+  )
 }
 
 /** Shell / native command execution. See `lib/settings/builtin-tools-data.json`. */

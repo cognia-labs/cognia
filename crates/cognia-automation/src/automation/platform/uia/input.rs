@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::automation::backend::NativeDelivery;
+use crate::automation::input_monitor::OWN_INPUT;
 use crate::automation::platform::shared::keyboard;
 use crate::automation::platform::shared::pointer::{windows_wheel_delta, PointerDevice};
 use crate::automation::types::*;
@@ -173,7 +174,7 @@ fn key_event(key: GuardedKey, down: bool) -> INPUT {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OWN_INPUT,
             },
         },
     }
@@ -207,7 +208,7 @@ fn move_to(x: i32, y: i32) -> Result<()> {
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OWN_INPUT,
             },
         },
     };
@@ -232,7 +233,7 @@ fn button(button: MouseButton, transition: ButtonTransition) -> Result<()> {
                 mouseData: 0,
                 dwFlags: flag,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OWN_INPUT,
             },
         },
     };
@@ -260,7 +261,7 @@ fn send_wheel(delta: i32, horizontal: bool) -> Result<()> {
                 mouseData: delta as u32,
                 dwFlags: flag,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OWN_INPUT,
             },
         },
     };

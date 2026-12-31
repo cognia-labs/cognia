@@ -62,6 +62,20 @@ it("inherits all branch configuration while leaving thread state and identity be
   expect(config.composition).toEqual({ presetId: "minimal", authority: "plan" })
 })
 
+it("keeps the limit to one window of the desktop", () => {
+  const window = { processId: 1, windowId: 2, appName: "Notes", title: "" }
+  const limited = (desktopWindow: typeof window | null) =>
+    ({ ...parent, desktopWindow }) as ChatSession
+  expect(inheritableSessionConfig(limited(window))).toMatchObject({ desktopWindow: window })
+  expect(inheritableSessionConfig(limited(null))).toMatchObject({ desktopWindow: null })
+  // A side question works beside the one that has the window.
+  expect(inheritableSessionConfig(limited(window), "aside")).toMatchObject({ desktopWindow: null })
+  expect(
+    missingInheritedSessionConfig({ id: "aside" } as ChatSession, limited(window))
+  ).toMatchObject({ desktopWindow: null })
+  expect(inheritableSessionConfig(parent)).not.toHaveProperty("desktopWindow")
+})
+
 it("never carries the parent's verified native resume into a new conversation", () => {
   const verified = {
     ...parent,

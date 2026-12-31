@@ -24,6 +24,7 @@
 import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import type { ModelMessage } from "ai"
 import { Validator } from "jsonschema"
+import { helperDesktopLimit } from "@/lib/automation/desktop-window"
 import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { uncachedInputTokens } from "@/lib/ai/chat/usage-normalize"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
@@ -683,6 +684,7 @@ async function runToolEnabledStandalone(
       title: "Plugin Agent",
       programmaticCreator: "plugin-agent-executor",
       characterId: character.id,
+      ...(await helperDesktopLimit(config.approvalRoute?.parentSessionId)),
       // A child of a conversation in a remote folder works in that folder: its
       // session carries the binding and no local directory.
       ...(remoteWorkspace

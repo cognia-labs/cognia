@@ -642,7 +642,7 @@ mod tests {
             process_id,
         };
         let tree = backend
-            .read_application_tree(&application, TreeOpts::default())
+            .read_application_tree(&application, None, TreeOpts::default())
             .unwrap();
         let capture = backend
             .screenshot_application(

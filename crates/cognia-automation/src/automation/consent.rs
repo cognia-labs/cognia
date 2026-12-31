@@ -250,6 +250,15 @@ impl ConsentBroker {
         }
     }
 
+    /// Whether a person is being asked something for this conversation.
+    pub(crate) fn is_asking(&self, session_key: &str) -> bool {
+        let now = Instant::now();
+        self.inner.lock().pending.values().any(|pending| {
+            pending.deadline > now
+                && pending.event.prompt.session_key.as_deref() == Some(session_key)
+        })
+    }
+
     /// Block until the user responds (or `timeout_ms` elapses). Returns `true`
     /// when the user allows the call. The timeout maps to an implicit reject
     /// (fail-closed) so the renderer can't hang a Rust command forever, and so

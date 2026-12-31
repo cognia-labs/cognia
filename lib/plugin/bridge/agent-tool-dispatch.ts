@@ -917,12 +917,17 @@ async function runPluginToolExec(
         ...(request.abortSignal ? { signal: request.abortSignal } : {}),
       })
       if (answered) return { ...baseResponse, result: assertSafePluginToolResult(answered.result) }
-      const { runAskUser } = await import("@/stores/agent/ask-user-store")
-      const result = await runAskUser(request.args, {
-        sessionId: request.sessionId,
-        ...(request.toolUseId ? { toolUseId: request.toolUseId } : {}),
-        ...(request.abortSignal ? { signal: request.abortSignal } : {}),
-      })
+      const [{ runAskUser }, { whilePersonAsked }] = await Promise.all([
+        import("@/stores/agent/ask-user-store"),
+        import("@/lib/automation/ask-person"),
+      ])
+      const result = await whilePersonAsked(request.sessionId, () =>
+        runAskUser(request.args, {
+          sessionId: request.sessionId,
+          ...(request.toolUseId ? { toolUseId: request.toolUseId } : {}),
+          ...(request.abortSignal ? { signal: request.abortSignal } : {}),
+        })
+      )
       return { ...baseResponse, result: assertSafePluginToolResult(result) }
     }
     // ── Nested dispatch — `dispatch_agent` ─────────────────────────────────

@@ -678,6 +678,12 @@ impl UiSessionManager {
         })
     }
 
+    /// The process and the window that observation is of.
+    pub(crate) fn window_of(&self, session_id: &str) -> Option<(u32, Option<u64>)> {
+        let state = &self.sessions.get(session_id)?.current;
+        Some((state.app.process_id, state.surface.window_id))
+    }
+
     /// Release what nobody can use any more, and beyond the limits the sessions
     /// nobody has used for longest.
     pub(crate) fn prune(&mut self) {

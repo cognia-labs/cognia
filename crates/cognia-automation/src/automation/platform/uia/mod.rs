@@ -654,9 +654,10 @@ impl AutomationBackend for UiaBackend {
     fn read_application_tree(
         &self,
         app: &ResolvedApplication,
+        window: Option<u32>,
         opts: TreeOpts,
     ) -> Result<CollectedTree> {
-        let window = self.application_window(app, None)?;
+        let window = self.application_window(app, window)?;
         let id = window.id().map_err(native_error)?;
         driver_windows::bring_window(native_window(id))?;
         let root = self.window_root(id)?;
@@ -689,8 +690,12 @@ impl AutomationBackend for UiaBackend {
         )
     }
 
-    fn application_window_binding(&self, app: &ResolvedApplication) -> Result<ElementInfo> {
-        let window = self.application_window(app, None)?;
+    fn application_window_binding(
+        &self,
+        app: &ResolvedApplication,
+        window: Option<u32>,
+    ) -> Result<ElementInfo> {
+        let window = self.application_window(app, window)?;
         let id = window.id().map_err(native_error)?;
         driver_windows::bring_window(native_window(id))?;
         let root = self.window_root(id)?;

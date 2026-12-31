@@ -12,6 +12,9 @@ jest.mock("@/lib/automation/client", () => ({
   },
 }))
 
+const getSession = jest.fn()
+jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => getSession(id) }))
+
 import { desktop } from "@/lib/automation/client"
 import type {
   StepExecutionContext,
@@ -74,6 +77,31 @@ describe("canonical desktop workflow executors", () => {
     })
     expect(mocks.listApps).toHaveBeenNthCalledWith(2, callContext)
     await expect(list.execute(makeCtx({ target: { connectionId: " " } }))).rejects.toThrow()
+    expect(mocks.listApps).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves the desktop to work that was given one window of it", async () => {
+    const window = { processId: 1, windowId: 2, appName: "Notes", title: "" }
+    const list = getExecutor("action.desktop.listApps", 1)!
+    const act = getExecutor("action.desktop.performAction", 1)!
+    const startedBy = (session: object, params: Record<string, unknown> = {}) => {
+      getSession.mockResolvedValue({ id: "work", ...session })
+      const origin = { sessionId: "work" } as StepExecutionContext["origin"]
+      return { ...makeCtx({ request: {}, ...params }), origin }
+    }
+    for (const desktopWindow of [window, null]) {
+      const refused = startedBy({ desktopWindow })
+      await expect(list.execute(refused)).rejects.toThrow("limited to one window")
+      await expect(act.execute(refused)).rejects.toThrow("limited to one window")
+    }
+    expect(mocks.listApps).not.toHaveBeenCalled()
+    expect(mocks.performAction).not.toHaveBeenCalled()
+
+    // Another computer has a mouse of its own, and other chats have no limit.
+    await list.execute(
+      startedBy({ desktopWindow: window }, { target: { connectionId: "docker-2" } })
+    )
+    await list.execute(startedBy({}))
     expect(mocks.listApps).toHaveBeenCalledTimes(2)
   })
 

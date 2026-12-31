@@ -5,6 +5,7 @@
 
 import {
   buildPluginToolsManifest,
+  pluginReachesDesktop,
   preferredPluginToolNames,
   prepareVscodeLanguageModelTools,
   buildDispatchAgentManifestEntries,
@@ -391,4 +392,22 @@ it("prefers active plugin mode tools or explicit names only after capability fil
   expect(preferredPluginToolNames(catalog, "foreign:work", "work_runner")).toEqual([])
   expect(preferredPluginToolNames(catalog, undefined, "use work_run now")).toEqual(["work_run"])
   expect(preferredPluginToolNames([], "owner:work", "work_run")).toEqual([])
+})
+
+describe("pluginReachesDesktop", () => {
+  it("goes by the permissions a plugin declares, also those it may only ask for", () => {
+    setStore({
+      eyes: makePlugin("eyes", { manifestOverrides: { permissions: ["automation:screenshot"] } }),
+      hands: makePlugin("hands", {
+        manifestOverrides: { optionalPermissions: ["automation:click"] },
+      }),
+      files: makePlugin("files", { manifestOverrides: { permissions: ["filesystem:read"] } }),
+    })
+    expect(["eyes", "hands", "files", "gone"].map(pluginReachesDesktop)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
+  })
 })

@@ -613,6 +613,7 @@
         "lib/integrations/github-auth.ts",
         "lib/integrations/github-read-credential.ts",
         "lib/integrations/outbound-hold.ts",
+        "lib/integrations/personal-sources/grants.ts",
         "lib/integrations/personal-sources/health-probe.ts",
         "lib/integrations/personal-sources/presets.ts",
         "lib/integrations/personal-sources/radar-signals.ts",
@@ -1894,6 +1895,26 @@
       "prefix": "lib/agent-tasks/continuation.",
       "owner": "db",
       "why": "The words an attempt opens with when it goes on from an earlier one, made from the stored task and attempt. It imports only their types and the reader above, and the scheduler's agent executor sends them."
+    },
+    {
+      "prefix": "lib/agent-tasks/desktop.",
+      "owner": "scheduler",
+      "why": "Which task has the desktop, read from the task rows, their conversations and the start queue. The executor refuses an attempt with it, and the task runtime asks before it queues one."
+    },
+    {
+      "prefix": "lib/agent-tasks/outstanding-start.",
+      "owner": "scheduler",
+      "why": "Whether a start of the task waits in the Scheduler's queue or runs. It only reads the Scheduler's rows."
+    },
+    {
+      "prefix": "lib/automation/desktop-window.",
+      "owner": "db",
+      "why": "The window a conversation row gives its work, and what follows from it. It imports only types and the privacy check. The turn options, the plugin bridge, the executor and live voice all read it."
+    },
+    {
+      "prefix": "lib/automation/ask-person.",
+      "owner": "ai",
+      "why": "Tells the desktop shell that a person is being asked something for a conversation. The Scheduler and the plugin bridge ask, and it needs only the root of the conversation, its row and the transport."
     },
     {
       "prefix": "lib/artifacts/diff.",

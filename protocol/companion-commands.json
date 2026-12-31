@@ -920,6 +920,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "automation_ask_person",
+      "resource": "automation.consent",
+      "verb": "mark_waiting",
+      "arm": "automation_ask_person",
+      "target": "client",
+      "operation": "side-effect",
+      "capability": "client.local",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "transports": ["internal"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "automation_audit_snapshot",
       "resource": "automation.audit",
       "verb": "snapshot",

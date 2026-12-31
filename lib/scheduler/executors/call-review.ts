@@ -14,6 +14,7 @@ import type {
   OutboundAwareDecision,
   OutboundToolPlannerOptions,
 } from "@/lib/policy/action-review/plan-tool-call"
+import { whilePersonAsked } from "@/lib/automation/ask-person"
 import { isOnLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import type { ScheduledTask } from "@/types/scheduler"
 
@@ -52,7 +53,7 @@ export async function answerTaskRequest(
     turn.outboundPolicy,
     async (asked) =>
       (await reviewWhileOnCall(asked, turn.callChatId, turn.settings)) ??
-      turn.responder.onPermissionRequest(asked)
+      whilePersonAsked(asked.sessionId, async () => turn.responder.onPermissionRequest(asked))
   )
 }
 

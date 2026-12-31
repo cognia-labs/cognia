@@ -3,9 +3,24 @@ jest.mock("@/lib/ai/agent/execution/permissions/session-review", () => ({
   reviewSessionTool: (...args: unknown[]) => review(...args),
 }))
 
+const askPerson = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/automation/ask-person", () => ({
+  whilePersonAsked: async (id: string, answer: () => Promise<unknown>) => {
+    await askPerson(id, true)
+    return answer().finally(() => askPerson(id, false))
+  },
+}))
+jest.mock("@/lib/policy/action-review/plan-tool-call", () => ({
+  answerWithOutboundPolicy: (
+    request: unknown,
+    _policy: unknown,
+    otherwise: (request: unknown) => unknown
+  ) => otherwise(request),
+}))
+
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
 import { enterLiveVoiceCall } from "@/lib/runtime/live-voice-call"
-import { reviewWhileOnCall } from "./call-review"
+import { answerTaskRequest, reviewWhileOnCall } from "./call-review"
 
 const request = {
   type: "permission_request",
@@ -21,6 +36,7 @@ const ask = (over: Partial<PermissionRequestEvent> = {}) =>
 
 let hangUp: () => void
 beforeEach(() => {
+  askPerson.mockClear()
   review.mockReset().mockResolvedValue({ decision: "allow", source: "rule", reason: "a test run" })
   hangUp = enterLiveVoiceCall("chat")
 })
@@ -68,4 +84,33 @@ it.each([
 ])("asks a person when the review %s", async (_name, outcome) => {
   review.mockImplementation(outcome)
   await expect(ask()).resolves.toBeNull()
+})
+
+describe("answerTaskRequest", () => {
+  const onPermissionRequest = jest.fn()
+  const answer = (callChatId?: string) =>
+    answerTaskRequest(request, {
+      outboundPolicy: {} as never,
+      callChatId,
+      settings: null,
+      responder: { onPermissionRequest },
+    })
+  beforeEach(() => {
+    onPermissionRequest.mockReset().mockResolvedValue({ decision: "deny" })
+  })
+
+  it("asks a person only for what the call does not settle", async () => {
+    await expect(answer("chat")).resolves.toMatchObject({ decision: "allow" })
+    expect(onPermissionRequest).not.toHaveBeenCalled()
+    await expect(answer()).resolves.toEqual({ decision: "deny" })
+  })
+
+  it("tells the desktop that the person is asked, for as long as they are", async () => {
+    onPermissionRequest.mockImplementation(async () => {
+      expect(askPerson.mock.calls).toEqual([["task-conversation", true]])
+      return { decision: "deny" }
+    })
+    await answer()
+    expect(askPerson).toHaveBeenLastCalledWith("task-conversation", false)
+  })
 })

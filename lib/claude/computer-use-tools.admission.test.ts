@@ -361,3 +361,15 @@ describe("applyComputerUseTools — mobile master switch", () => {
     expect(getActiveComputerUseSettings("s1")).toBeNull()
   })
 })
+
+describe("work in one window (ADR-0290 §7)", () => {
+  it("gets none of the tools that operate the whole screen", () => {
+    const { attachedCount, opts } = applyComputerUseTools({
+      character: baseChar,
+      opts: emptyOpts(),
+      inOneWindow: true,
+    })
+    expect(attachedCount).toBe(0)
+    expect(opts.anthropicTools).toBeUndefined()
+  })
+})

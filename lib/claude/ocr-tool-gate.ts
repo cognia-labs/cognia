@@ -12,11 +12,13 @@
  */
 
 import type { Character } from "@cognia/agent-config-types"
+import { desktopWindowOf } from "@/lib/automation/desktop-window"
 import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import type { SessionImAuthority } from "@cognia/plugin-contract/types/connectors/binding"
 
 export const SCREENSHOT_PLUGIN_ID = "cognia-screenshot"
 export const OCR_PLUGIN_ID = "cognia-ocr"
+const COMPUTER_USE_PLUGIN_ID = "cognia-computer-use"
 
 export const SCREENSHOT_TOOL_NAMES = [
   "take_screenshot",
@@ -35,7 +37,7 @@ export function isOcrPluginTool(tool: Pick<PluginToolManifestEntry, "pluginId" |
   return (
     tool.pluginId === OCR_PLUGIN_ID ||
     (tool.pluginId === SCREENSHOT_PLUGIN_ID && tool.name === "extract_screenshot_ocr") ||
-    (tool.pluginId === "cognia-computer-use" &&
+    (tool.pluginId === COMPUTER_USE_PLUGIN_ID &&
       (tool.name === "find_text" || tool.name === "click_text"))
   )
 }
@@ -74,6 +76,21 @@ export function restrictOcrScreenTools(
     })
 }
 
+/**
+ * What is left for work that has a window of its own, or none (ADR-0290 §7):
+ * only the app-session tools are bound to a window, so every other way to the
+ * screen goes.
+ */
+export function restrictToDesktopWindow(
+  manifest: PluginToolManifestEntry[],
+  reachesDesktop: (pluginId: string) => boolean
+): PluginToolManifestEntry[] {
+  return restrictOcrScreenTools(manifest).filter(
+    ({ pluginId }) =>
+      pluginId === COMPUTER_USE_PLUGIN_ID || pluginId === OCR_PLUGIN_ID || !reachesDesktop(pluginId)
+  )
+}
+
 /** Check live session policy again at execution, after argument rewrites. */
 export async function allowsOcrToolCall(
   pluginId: string,
@@ -84,13 +101,21 @@ export async function allowsOcrToolCall(
   const isOcr = isOcrPluginTool({ pluginId, name: toolName })
   const capturesScreen =
     pluginId === SCREENSHOT_PLUGIN_ID ||
-    (pluginId === "cognia-computer-use" && isOcr) ||
+    (pluginId === COMPUTER_USE_PLUGIN_ID && isOcr) ||
     (pluginId === OCR_PLUGIN_ID &&
       (args.source as { kind?: unknown } | undefined)?.kind === "screen")
   if (!sessionId || (!isOcr && !capturesScreen)) return true
   const { getSession } = await import("@/lib/db/sessions")
   const session = await getSession(sessionId)
   if (!session) return false
+  // Its tools for one window check that window themselves.
+  if (
+    capturesScreen &&
+    pluginId !== COMPUTER_USE_PLUGIN_ID &&
+    desktopWindowOf(session) !== undefined
+  ) {
+    return false
+  }
   const { resolveCharacterById } = await import("@/lib/db/characters")
   const character = session.characterId
     ? await resolveCharacterById(session.characterId)

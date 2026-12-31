@@ -423,6 +423,22 @@ describe("AgentRunEventProducer — what a person has to know of a run (ADR-0288
     expect(failed).not.toHaveProperty("sentOutside")
   })
 
+  it("says that a step was made on the screen, also when it failed, but not when it was refused", async () => {
+    const tool = "mcp__cognia-plugin-tools__perform_action"
+    const [done, failed, refused, looked, pictured] = await finished(
+      { tool, input: { kind: "click" } },
+      { tool, input: { kind: "click" }, failed: true, result: "The window did not answer" },
+      { tool, input: { kind: "click" }, failed: true, result: "Denied by user" },
+      { tool: "mcp__cognia-plugin-tools__get_app_state", input: {} },
+      { tool: "computer", input: { action: "screenshot" } }
+    )
+    expect(done!.usedDesktop).toBe(true)
+    expect(failed!.usedDesktop).toBe(true)
+    expect(refused).not.toHaveProperty("usedDesktop")
+    expect(looked).not.toHaveProperty("usedDesktop")
+    expect(pictured).not.toHaveProperty("usedDesktop")
+  })
+
   it("follows one check through its runs, and never writes the command down", async () => {
     const payloads = await finished(
       { input: { command: "TOKEN=secret pnpm lint" }, failed: true, result: "Exit code 1" },

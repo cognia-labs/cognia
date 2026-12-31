@@ -183,10 +183,12 @@ import type {
   ImHostCapabilityId,
 } from "@/lib/db/connector-types"
 import { isInQuietRange } from "@/lib/notifications/policy/quiet-hours"
+import { desktopWindowOf } from "@/lib/automation/desktop-window"
 import {
   isOcrPluginTool,
   isOcrToolAllowed,
   restrictOcrScreenTools,
+  restrictToDesktopWindow,
 } from "@/lib/claude/ocr-tool-gate"
 import { resolveOutputStyleSnippet } from "@/lib/ai/agent/execution/output-styles"
 import {
@@ -3939,9 +3941,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // manifest below and the native-anthropic path via `applyComputerUseTools`.
   const mobileHostBlocked =
     detectHostProfile() === "mobile-companion" && appSettings?.mobileComputerUseEnabled !== true
+  // Work with a window of its own uses that one, and none without one.
+  const desktopWindow = desktopWindowOf(session)
   const computerUseAllowedForChat =
     !finalizeWindowTurn &&
-    character?.enableComputerUse === true &&
+    // The plain assistant has no setting for it. The window is the permission.
+    (character
+      ? character.enableComputerUse === true && desktopWindow !== null
+      : !!desktopWindow) &&
     !mobileHostBlocked &&
     (!imCapabilitySession || allowImComputerUse)
 
@@ -3978,6 +3985,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     try {
       const {
         buildPluginToolsManifest,
+        pluginReachesDesktop,
         preferredPluginToolNames,
         prepareVscodeLanguageModelTools,
       } = await import("@/lib/plugin/bridge/sidecar-tools-bridge")
@@ -4024,6 +4032,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             (entry) => entry.pluginId !== "cognia-computer-use" || supports(entry.name)
           )
         }
+      }
+      if (desktopWindow !== undefined) {
+        manifest = restrictToDesktopWindow(manifest, pluginReachesDesktop)
       }
       if (!ocrAllowedForChat) {
         manifest = manifest.filter((entry) => !isOcrPluginTool(entry))
@@ -4478,7 +4489,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // support) and so the External Bridge MCP path can still introspect
   // the native-anthropic-tool registry.
   try {
-    const { applyComputerUseTools } = await import("@/lib/claude/computer-use-tools")
+    const { applyComputerUseTools, leaveAskingToDesktop } =
+      await import("@/lib/claude/computer-use-tools")
+    // It may look at its window, and the desktop asks about every step there
+    // (`buildComputerUseCallContext`), because it alone can name the control.
+    if (computerUseAllowedForChat && desktopWindow) leaveAskingToDesktop(opts)
     // ADR-0020 W3 — read the tier the Rust gate applies ahead of the call
     // so `chatConsentMode: "auto"` can decide whether to suppress the
     // chat modal in favour of the Rust overlay. Best-effort: any
@@ -4502,7 +4517,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       }
     }
     const applied = applyComputerUseTools({
-      character: finalizeWindowTurn ? null : character,
+      character: finalizeWindowTurn || desktopWindow === null ? null : character,
+      inOneWindow: desktopWindow !== undefined,
       opts,
       imSession: imCapabilitySession,
       allowImComputerUse,

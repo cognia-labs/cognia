@@ -31,6 +31,7 @@ use tauri::State;
 use super::audit::{AuditEntry, AuditRing, Decision as AuditDecision};
 use super::consent::ConsentBroker;
 use super::dispatcher;
+use super::execution::OnlyWindow;
 use super::host::{self, AppHandle};
 use super::input_monitor::InputMonitor;
 use super::permission::{PermissionGate, Surface, TargetMeta, Tier};
@@ -79,8 +80,10 @@ pub struct AutomationState {
     /// hook + observation drain). Reuses `handle` for screenshots / element
     /// picks. Idle (`None` session) by default; zero cost when unused.
     pub recorder: super::record::session::RecorderState,
-    /// One passive OS input hook shared by the recorder and selection toolbar.
+    /// One passive OS input hook shared by everything that watches the input.
     pub input_monitor: InputMonitor,
+    /// Lets a person take the desktop back from a task by using it.
+    pub takeover: super::takeover::Takeover,
     /// Live plugin registry seam — answers "is plugin X installed, enabled, and
     /// what did the user grant it?" for any plugin id.
     ///
@@ -132,6 +135,7 @@ impl AutomationState {
             cua,
             recorder: super::record::session::RecorderState::default(),
             input_monitor: InputMonitor::default(),
+            takeover: super::takeover::Takeover::default(),
             plugin_facts: std::sync::Arc::new(parking_lot::Mutex::new(std::sync::Arc::new(
                 super::record::plugin_facts::NoPluginFacts,
             ))),
@@ -269,7 +273,23 @@ pub struct CallContext {
     /// can stop it without ending the run it belongs to.
     #[serde(default)]
     pub operation_id: Option<String>,
+    /// The window the person chose for this work. The call reads and uses that
+    /// window alone, and the person takes the desktop back by using it.
+    #[serde(default)]
+    pub only_window: Option<OnlyWindow>,
 }
+
+/// What a call can do inside one window. Every other command looks at or acts
+/// on the desktop as a whole.
+const ACTING_COMMAND: &str = "perform_action";
+const WINDOW_COMMANDS: [&str; 6] = [
+    "list_apps",
+    "get_app_state",
+    "query_elements",
+    "zoom",
+    "expand_element",
+    ACTING_COMMAND,
+];
 
 impl CallContext {
     #[cfg(any(feature = "tauri-host", test))]
@@ -365,6 +385,15 @@ where
         ctx.turn_key.as_deref(),
         ctx.surface() == Surface::ComputerUse && ctx.remote_connection_id().is_none(),
     )?;
+    let admission = match ctx.only_window {
+        Some(window) => {
+            if let Some(request) = &gctx.action {
+                OnlyWindow::check_input(&request.action)?;
+            }
+            keep_in_window(&admission, window, app, state, ctx, command)?
+        }
+        None => admission,
+    };
     let (admission, _operation) = match ctx.operation_id.as_deref() {
         Some(id) => {
             let (admission, operation) = admission.named(id)?;
@@ -372,7 +401,40 @@ where
         }
         None => (admission, None),
     };
-    run_with_admission(&admission, app, state, ctx, gctx, command, do_call).await
+    // Only now that everybody has agreed do the task's hands come in.
+    let takes_over = ctx.only_window.is_some() && command == ACTING_COMMAND;
+    run_with_admission(&admission, app, state, ctx, gctx, command, || {
+        if takes_over {
+            state.takeover.acting(&admission);
+        }
+        do_call()
+    })
+    .await
+}
+
+/// Tie a call to the window the person chose, and let them take over.
+fn keep_in_window(
+    admission: &super::execution::Admission,
+    window: OnlyWindow,
+    app: Option<&AppHandle>,
+    state: &AutomationState,
+    ctx: &CallContext,
+    command: &str,
+) -> Result<super::execution::Admission> {
+    // A sandbox and the private display are not where the person chose it.
+    let here = ctx.remote_connection_id().is_none() && !ctx.screen_off_mode;
+    if !here || !WINDOW_COMMANDS.contains(&command) {
+        return Err(OnlyWindow::elsewhere());
+    }
+    let sink = app.map(|app| std::sync::Arc::new(app.clone()) as _);
+    state.takeover.watch(
+        admission,
+        command == ACTING_COMMAND,
+        &state.input_monitor,
+        &state.consent,
+        sink,
+    )?;
+    Ok(admission.in_window(window))
 }
 
 // Strict window preflight resolves authoritative target facts under the
@@ -896,6 +958,24 @@ pub async fn desktop_cancel_operation(
         .handle
         .execution_control()
         .cancel_operation(&operation_id);
+    Ok(())
+}
+
+/// The renderer asks the person something for the work of this conversation, or
+/// has the answer. Until then a hand on the mouse is on its way to the answer.
+/// It says so again while it waits, because a page that is gone never says that
+/// it has the answer.
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn automation_ask_person(
+    state: State<'_, AutomationState>,
+    session_key: String,
+    question_id: String,
+    waiting: bool,
+) -> std::result::Result<(), String> {
+    state
+        .takeover
+        .ask_person(&session_key, &question_id, waiting);
     Ok(())
 }
 
@@ -1645,6 +1725,7 @@ mod tests {
             turn_key: None,
             screen_off_mode: false,
             operation_id: None,
+            only_window: None,
         };
         let facts = ctx.facts();
         assert_eq!(facts.process_name, Some("Chrome"));

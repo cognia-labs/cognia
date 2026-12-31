@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HC_ACTION,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
 };
 
 /// `ToUnicodeEx` flag bit 2: translate without mutating the keyboard state.
@@ -39,6 +39,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// 10 1607; on older builds the flag is ignored and translation still works,
 /// just with the dead-key caveat.
 const TO_UNICODE_NO_STATE_CHANGE: u32 = 1 << 2;
+
+/// Marks the input this application sends. Input that another program injects
+/// is a person's as well: that is how remote control and shared mice work.
+pub(crate) const OWN_INPUT: usize = 0x436F_676E;
 
 use super::{InputButton, InputEvent, InputModifiers};
 
@@ -63,12 +67,13 @@ fn send(sig: InputEvent) {
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        if info.flags & LLMHF_INJECTED != 0 {
+        if info.flags & LLMHF_INJECTED != 0 && info.dwExtraInfo == OWN_INPUT {
             return CallNextHookEx(None, code, wparam, lparam);
         }
         let (x, y) = (info.pt.x, info.pt.y);
         let ts = now_ms();
         let sig = match wparam.0 as u32 {
+            WM_MOUSEMOVE => Some(InputEvent::MouseMoved { x, y, ts_ms: ts }),
             WM_LBUTTONDOWN => Some(InputEvent::MouseDown {
                 x,
                 y,
@@ -167,7 +172,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         match wparam.0 as u32 {
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-                if info.flags.contains(LLKHF_INJECTED) {
+                if info.flags.contains(LLKHF_INJECTED) && info.dwExtraInfo == OWN_INPUT {
                     return CallNextHookEx(None, code, wparam, lparam);
                 }
                 let modifiers = InputModifiers {

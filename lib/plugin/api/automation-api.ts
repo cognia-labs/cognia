@@ -33,6 +33,7 @@ import {
   type SandboxRuntimeRef,
 } from "@/lib/sandbox/session-runtime"
 import { clickScreenText, findScreenText } from "@/lib/automation/ocr-click"
+import { desktopWindowOf, type DesktopWindow } from "@/lib/automation/desktop-window"
 import {
   withComputerUsePipActivity as withPipActivity,
   publishComputerUsePipFrame,
@@ -67,6 +68,8 @@ interface AutomationRuntime {
    * automation worker looks them up (`lib/chat/desktop-element-pins.ts`).
    */
   pinnedElements: (sessionId: string) => Promise<PinnedElementRequest[]>
+  /** The only window the conversation may use, `null` for none, absent for no limit. */
+  chosenWindow: (sessionId: string) => Promise<DesktopWindow | null | undefined>
 }
 
 async function conversationPinnedElements(sessionId: string): Promise<PinnedElementRequest[]> {
@@ -90,6 +93,8 @@ const defaultAutomationRuntime: AutomationRuntime = {
       sandboxSessionRuntime.decorateComputerUseContext(ref, base),
   },
   pinnedElements: conversationPinnedElements,
+  chosenWindow: async (sessionId) =>
+    desktopWindowOf(await (await import("@/lib/db/sessions")).getSession(sessionId)),
 }
 
 /**
@@ -182,6 +187,16 @@ async function buildComputerUseCallContext(
     }
   }
   if (origin?.messageId) context.turnKey = origin.messageId
+  // Read for every call, so work can never outlive or miss its limit.
+  const window = origin?.sessionId ? await runtime.chosenWindow(origin.sessionId) : undefined
+  if (window === null) {
+    throw new Error("No window was chosen for this work, so it may not use the desktop.")
+  }
+  if (window) {
+    context.onlyWindow = { processId: window.processId, windowId: window.windowId }
+    // The chat does not ask about these steps (`leaveAskingToDesktop`).
+    context.forceTier = "perCall"
+  }
 
   // Placement deliberately does NOT take the focused-session fallback: it is
   // fine for scoping consent, but here it would borrow another conversation's

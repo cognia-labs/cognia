@@ -1,11 +1,14 @@
 //! Host-owned admission and cancellation, independent of the worker FIFO.
 use super::permission::TargetMeta;
+use super::platform::shared::keymap::leaves_window;
+use super::session::UiAction;
 use super::types::{AutomationError, Point, Result};
 use parking_lot::Mutex;
+use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -67,6 +70,8 @@ struct Run {
     owner: String,
     session: String,
     cancelled: AtomicBool,
+    /// How often the run moved the pointer itself.
+    pointer_moves: AtomicU64,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +124,57 @@ impl TargetRule {
     }
 }
 
+/// The one window a person gave to a piece of work. Everything it looks at or
+/// acts on is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlyWindow {
+    pub process_id: u32,
+    pub window_id: u32,
+}
+
+impl OnlyWindow {
+    /// The chosen window is not there to be used. Another one never takes its
+    /// place.
+    pub(crate) fn gone() -> AutomationError {
+        AutomationError::PermissionDenied {
+            reason: "the window the user chose for this task is closed, minimized or on another \
+                     desktop, or the application has another one that looks the same. Stop here \
+                     and tell the user; do not use another window."
+                .into(),
+        }
+    }
+
+    pub(crate) fn elsewhere() -> AutomationError {
+        AutomationError::PermissionDenied {
+            reason: "this task may only use the window the user chose for it. list_apps names its \
+                     application. Stop here and tell the user if another window is needed."
+                .into(),
+        }
+    }
+
+    /// Refuse a shortcut that works outside the window it is typed into.
+    pub(crate) fn check_input(action: &UiAction) -> Result<()> {
+        match action {
+            UiAction::PressKey { chord } if leaves_window(&chord.0) => {
+                Err(AutomationError::PermissionDenied {
+                    reason: "this shortcut works outside the window the user chose for this task"
+                        .into(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn check(self, process_id: u32, window_id: Option<u64>) -> Result<()> {
+        if self.process_id == process_id && window_id == Some(u64::from(self.window_id)) {
+            Ok(())
+        } else {
+            Err(Self::elsewhere())
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Admission {
     control: ExecutionControl,
@@ -134,6 +190,7 @@ pub struct Admission {
     /// The call belongs to the virtual display and must never touch the
     /// physical screen.
     screen_off: bool,
+    only_window: Option<OnlyWindow>,
     target_rule: Option<Arc<TargetRule>>,
 }
 
@@ -272,6 +329,7 @@ impl ExecutionControl {
                 owner,
                 session: run_session,
                 cancelled: AtomicBool::new(false),
+                pointer_moves: AtomicU64::new(0),
             }),
         );
         true
@@ -343,6 +401,7 @@ impl ExecutionControl {
             operation: None,
             consent_wait: Duration::ZERO,
             screen_off: false,
+            only_window: None,
             target_rule: None,
         })
     }
@@ -362,6 +421,7 @@ impl ExecutionControl {
             operation: None,
             consent_wait: Duration::ZERO,
             screen_off: false,
+            only_window: None,
             target_rule: None,
         })
     }
@@ -493,6 +553,14 @@ impl Admission {
         self.screen_off
     }
 
+    /// The same call, kept to one window.
+    pub(crate) fn in_window(&self, window: OnlyWindow) -> Self {
+        Self {
+            only_window: Some(window),
+            ..self.clone()
+        }
+    }
+
     /// Whether the run this call belongs to can still make another call. A call
     /// without a run has nothing that outlives it.
     pub(crate) fn run_is_live(&self) -> bool {
@@ -506,6 +574,13 @@ impl Admission {
                 .is_some_and(|run| !run.cancelled.load(Ordering::SeqCst))
     }
 
+    /// End the run this call belongs to, with everything it still has under way.
+    pub(crate) fn revoke_session(&self) {
+        if let Some(run) = &self.run {
+            self.control.revoke_session(&run.session);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn control(&self) -> ExecutionControl {
         self.control.clone()
@@ -513,6 +588,13 @@ impl Admission {
 
     pub(crate) fn session(&self) -> Option<&str> {
         self.run.as_ref().map(|run| run.session.as_str())
+    }
+
+    /// Changes whenever the run moves the pointer.
+    pub(crate) fn pointer_moves(&self) -> u64 {
+        self.run
+            .as_ref()
+            .map_or(0, |run| run.pointer_moves.load(Ordering::SeqCst))
     }
 
     /// Whether the run this call belongs to is still allowed to act. Unlike
@@ -667,6 +749,21 @@ pub(crate) fn checkpoint() -> Result<()> {
     DELIVERY_ADMISSION.with(|current| current.borrow().as_ref().map_or(Ok(()), Admission::check))
 }
 
+/// The call on this worker thread moves the pointer. Said right before and right
+/// after, so that a movement of the person is never measured across it.
+pub(crate) fn note_pointer_move() {
+    DELIVERY_ADMISSION.with(|current| {
+        if let Some(run) = current.borrow().as_ref().and_then(|call| call.run.as_ref()) {
+            run.pointer_moves.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+}
+
+/// The window the call on this worker thread has to stay in, if it has one.
+pub(crate) fn only_window() -> Option<OnlyWindow> {
+    DELIVERY_ADMISSION.with(|current| current.borrow().as_ref()?.only_window)
+}
+
 /// Check what the call on this worker thread is about to look at or act on.
 pub(crate) fn check_target(target: TargetMeta, points: &[Point]) -> Result<()> {
     DELIVERY_ADMISSION.with(|current| {
@@ -714,6 +811,26 @@ pub(crate) fn refused() -> AutomationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_window_is_that_window_of_that_process() {
+        let chosen = OnlyWindow {
+            process_id: 7,
+            window_id: 31,
+        };
+        assert!(chosen.check(7, Some(31)).is_ok());
+        for (process_id, window_id) in [(7, Some(32)), (8, Some(31)), (7, None)] {
+            assert!(chosen.check(process_id, window_id).is_err());
+        }
+        // It stays with the call through an approval, and nothing else has it.
+        let admission = ExecutionControl::default()
+            .admit(None, None, false)
+            .unwrap();
+        assert_eq!(admission.deliver(only_window), None);
+        let kept = admission.in_window(chosen).renewed(Duration::ZERO).unwrap();
+        assert_eq!(kept.deliver(only_window), Some(chosen));
+        assert_eq!(only_window(), None);
+    }
 
     #[test]
     fn a_page_that_changed_in_the_same_window_is_judged_by_its_own_title() {

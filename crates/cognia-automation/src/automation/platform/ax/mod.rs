@@ -119,6 +119,15 @@ impl AxBackend {
         Ok(Self::default())
     }
 
+    /// The window of an application with this window server number.
+    fn numbered_window(&self, app: &AxElement, process_id: u32, number: u32) -> Result<AxElement> {
+        app.windows()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|window| self.window_number(process_id, window).ok() == Some(number))
+            .ok_or(AutomationError::ElementNotFound)
+    }
+
     /// Read `root`, or the application's current window without one.
     fn read_tree_for_application(
         &self,
@@ -544,13 +553,21 @@ impl AutomationBackend for AxBackend {
     fn read_application_tree(
         &self,
         app: &ResolvedApplication,
+        window: Option<u32>,
         opts: TreeOpts,
     ) -> Result<CollectedTree> {
         require_trust()?;
+        let root = window
+            .map(|number| {
+                let application = AxElement::application(app.process_id);
+                raw::set_messaging_timeout(&application, 0.25);
+                self.numbered_window(&application, app.process_id, number)
+            })
+            .transpose()?;
         self.read_tree_for_application(
             app.process_id,
             Some(app.display_name.as_str()),
-            None,
+            root,
             TreeBudget::from_opts(opts.max_depth),
             WINDOW_STARTUP_WAIT,
         )
@@ -623,11 +640,18 @@ impl AutomationBackend for AxBackend {
         raw::system_wide_focused_pid().ok_or(AutomationError::ElementNotFound)
     }
 
-    fn application_window_binding(&self, app: &ResolvedApplication) -> Result<ElementInfo> {
+    fn application_window_binding(
+        &self,
+        app: &ResolvedApplication,
+        window: Option<u32>,
+    ) -> Result<ElementInfo> {
         require_trust()?;
         let application = AxElement::application(app.process_id);
         raw::set_messaging_timeout(&application, 0.25);
-        let root = raw::resolve_window_root(&application);
+        let root = match window {
+            Some(number) => self.numbered_window(&application, app.process_id, number)?,
+            None => raw::resolve_window_root(&application),
+        };
         if root.role().as_deref() != Some("AXWindow") {
             return Err(AutomationError::StaleElement);
         }
@@ -1842,7 +1866,7 @@ mod tests {
         };
 
         let tree = backend
-            .read_application_tree(&application, TreeOpts::default())
+            .read_application_tree(&application, None, TreeOpts::default())
             .unwrap();
         let root = tree.roots.first().expect("one window root");
         assert!(root.control_type.is_some(), "the root has an AXRole");

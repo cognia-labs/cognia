@@ -30,6 +30,7 @@ import type {
   SystemPromptPreset,
 } from "@cognia/agent-config-types"
 import { SETTINGS_SYNC } from "@cognia/agent-config-types/settings-sync"
+import type { SessionDesktopWindow } from "@/lib/automation/desktop-window"
 import type { ChatTemplateRow } from "@/lib/db/chat-templates"
 import type { PromptOverrideBindingRow } from "@/lib/db/prompt-overrides"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
@@ -177,6 +178,8 @@ const SESSION_FIELDS = {
   asideContextCursor: "local",
   asidePinnedParentMessageIds: "local",
   asideParentClearedAt: "local",
+  // The window its work may use is one of this computer's.
+  desktopWindow: "local",
   powerPolicy: "local",
   sandboxEnabled: "local",
   workspaceConfinementEnabled: "local",
@@ -231,7 +234,7 @@ const SESSION_FIELDS = {
   importSourceDigest: "local",
   importDiverged: "local",
   importDivergedAt: "local",
-} as const satisfies Record<keyof ChatSession, FieldPolicy>
+} as const satisfies Record<keyof ChatSession | keyof SessionDesktopWindow, FieldPolicy>
 
 const MESSAGE_FIELDS = {
   id: "key",

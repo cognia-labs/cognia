@@ -42,16 +42,22 @@ import type {
   UiTreeNode,
   ZoomedRegion,
 } from "./types"
+import type { OnlyWindow } from "./desktop-window"
 import type {
-  CallContext,
+  CallContext as PluginCallContext,
   Surface,
   UiaEventPayload,
 } from "@cognia/plugin-contract/lib/automation/client"
-export type {
-  CallContext,
-  Surface,
-  UiaEventPayload,
-} from "@cognia/plugin-contract/lib/automation/client"
+export type { Surface, UiaEventPayload } from "@cognia/plugin-contract/lib/automation/client"
+
+export interface CallContext extends PluginCallContext {
+  /**
+   * The one window the conversation may use. The host refuses any call that
+   * reaches out of it. Stamped by the app from the conversation, never by a
+   * plugin.
+   */
+  onlyWindow?: OnlyWindow
+}
 
 export type SessionEngineId = "native" | "agentDesktop"
 export interface SessionEngineStatus {

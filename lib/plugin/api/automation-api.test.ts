@@ -18,6 +18,7 @@ import {
 } from "@/lib/automation/computer-use-pip"
 import { getPermissionGuard, resetPermissionGuard } from "@/lib/plugin/security"
 import { PermissionError } from "@/lib/plugin/security/permission-guard"
+import { clickScreenText } from "@/lib/automation/ocr-click"
 jest.mock("@/lib/automation/ocr-click", () => ({
   findScreenText: jest.fn(async () => ({ matches: [] })),
   clickScreenText: jest.fn(async () => ({ ok: true })),
@@ -27,6 +28,10 @@ const sessionPinsMock = jest.fn()
 jest.mock("@/lib/chat/desktop-element-pins", () => ({
   sessionDesktopElementPins: (...args: unknown[]) => sessionPinsMock(...args),
 }))
+
+/** What the conversation says about its window. */
+let conversation: object = {}
+jest.mock("@/lib/db/sessions", () => ({ getSession: async () => conversation }))
 
 const desktop = {
   capabilities: jest.fn(async () => ({ screenshot: true })),
@@ -157,6 +162,7 @@ describe("createAutomationAPI", () => {
         desktop,
         captureDisplay: jest.fn(),
         getComputerUseSettings: jest.fn(),
+        chosenWindow: async () => undefined,
         focusedSessionId: () => "strict",
         sandbox: {
           hostFallbackRuntimeRef: "local",
@@ -217,6 +223,7 @@ describe("createAutomationAPI", () => {
         desktop,
         captureDisplay,
         getComputerUseSettings,
+        chosenWindow: async () => undefined,
         focusedSessionId: jest.fn(() => undefined),
         sandbox: {
           hostFallbackRuntimeRef: "host-fallback",
@@ -291,6 +298,7 @@ describe("createAutomationAPI", () => {
       const controller = new AbortController()
       const api = createAutomationAPI(PLUGIN, {
         desktop,
+        chosenWindow: async () => undefined,
         focusedSessionId: () => "chat",
         getComputerUseSettings: () => undefined,
         sandbox: {
@@ -317,6 +325,7 @@ describe("createAutomationAPI", () => {
         desktop,
         captureDisplay: jest.fn(),
         getComputerUseSettings: jest.fn(() => undefined),
+        chosenWindow: async () => undefined,
         focusedSessionId: jest.fn(() => undefined),
         sandbox: {
           hostFallbackRuntimeRef: "host-fallback",
@@ -340,6 +349,7 @@ describe("createAutomationAPI", () => {
         getComputerUseSettings: jest.fn((sessionId?: string) =>
           sessionId === "night" ? { screenOffMode: true } : undefined
         ),
+        chosenWindow: async () => undefined,
         focusedSessionId: jest.fn(() => "night"),
         pinnedElements: jest.fn(async () => []),
         sandbox: {
@@ -372,6 +382,7 @@ describe("createAutomationAPI", () => {
         desktop,
         captureDisplay: jest.fn(),
         getComputerUseSettings,
+        chosenWindow: async () => undefined,
         focusedSessionId: jest.fn(() => "focused-chat"),
         sandbox: {
           hostFallbackRuntimeRef: "host-fallback",
@@ -403,6 +414,7 @@ describe("picture-in-picture live view", () => {
     let reads = 0
     const api = createAutomationAPI(PLUGIN, {
       desktop,
+      chosenWindow: async () => undefined,
       focusedSessionId: () => (reads++ === 0 ? "focus-a" : "focus-b"),
       getComputerUseSettings: () => undefined,
       captureDisplay: jest.fn(),
@@ -459,6 +471,7 @@ describe("picture-in-picture live view", () => {
   it("routes element and pixel actions for the same app across two authoritative desktops", async () => {
     const api = createAutomationAPI(PLUGIN, {
       desktop,
+      chosenWindow: async () => undefined,
       focusedSessionId: () => undefined,
       getComputerUseSettings: () => undefined,
       captureDisplay: jest.fn(),
@@ -607,6 +620,7 @@ describe("picture-in-picture live view", () => {
     let finishContext!: (value: unknown) => void
     const api = createAutomationAPI(PLUGIN, {
       desktop,
+      chosenWindow: async () => undefined,
       focusedSessionId: () => undefined,
       getComputerUseSettings: () => undefined,
       captureDisplay: jest.fn(),
@@ -655,6 +669,7 @@ describe("picture-in-picture live view", () => {
       )
     const api = createAutomationAPI(PLUGIN, {
       desktop,
+      chosenWindow: async () => undefined,
       focusedSessionId: () => undefined,
       getComputerUseSettings: () => undefined,
       captureDisplay: jest.fn(),
@@ -806,6 +821,7 @@ describe("pinned desktop controls (region picker)", () => {
     ])
     const sandboxed = createAutomationAPI(PLUGIN, {
       desktop,
+      chosenWindow: async () => undefined,
       focusedSessionId: () => "focused-chat",
       getComputerUseSettings: () => undefined,
       captureDisplay: jest.fn(),
@@ -837,5 +853,75 @@ describe("pinned desktop controls (region picker)", () => {
     expect(lastReadOptions()).toEqual({})
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
+  })
+})
+
+describe("work in one window (ADR-0290 §7)", () => {
+  const window = { processId: 10, windowId: 20, appName: "Notes", title: "Groceries" }
+  const origin = { sessionId: "work-1" }
+  const contextOf = (call: jest.Mock) => (call.mock.calls.at(-1) as unknown[]).at(-1)
+  const api = () => createAutomationAPI(PLUGIN)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetPermissionGuard()
+    getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, [
+      "automation:read",
+      "automation:screenshot",
+      "automation:click",
+      "automation:type",
+      "automation:pointer",
+      "automation:window",
+    ])
+    sessionPinsMock.mockResolvedValue([])
+  })
+  afterEach(() => (conversation = {}))
+
+  it("names the window in every call, also after it was changed", async () => {
+    conversation = { desktopWindow: window }
+    await api().listApps(origin)
+    expect(contextOf(desktop.listApps)).toMatchObject({
+      onlyWindow: { processId: 10, windowId: 20 },
+    })
+    conversation = { desktopWindow: { ...window, windowId: 21 } }
+    await api().listApps(origin)
+    expect(contextOf(desktop.listApps)).toMatchObject({
+      onlyWindow: { processId: 10, windowId: 21 },
+    })
+  })
+
+  it("reaches nothing without a window that was chosen", async () => {
+    conversation = { desktopWindow: null }
+    await expect(api().listApps(origin)).rejects.toThrow("No window was chosen")
+    await expect(
+      api().performAction({ kind: "click", turnToken: "x" } as never, origin)
+    ).rejects.toThrow("No window was chosen")
+    expect(desktop.listApps).not.toHaveBeenCalled()
+    expect(desktop.performAction).not.toHaveBeenCalled()
+  })
+
+  it("sets no limit for other work", async () => {
+    await api().listApps(origin)
+    expect(contextOf(desktop.listApps)).not.toHaveProperty("onlyWindow")
+  })
+
+  it("has the desktop ask about every step there, and about none of other work", async () => {
+    const step = async () => {
+      // As the plugin sends it: the reading is inside the request.
+      await api().performAction(
+        { turnToken: "t", target: { kind: "none" }, action: { kind: "click" } } as never,
+        origin
+      )
+      return (desktop.performAction.mock.calls.at(-1) as unknown[])[1]
+    }
+    expect(await step()).not.toHaveProperty("forceTier")
+    conversation = { desktopWindow: window }
+    expect(await step()).toMatchObject({ forceTier: "perCall" })
+
+    const args = { text: "Next", state: { sessionId: "s", turnToken: "t" } }
+    await api().clickText(args as never, origin)
+    expect(jest.mocked(clickScreenText).mock.calls.at(-1)![0]).toMatchObject({
+      ctx: { forceTier: "perCall" },
+    })
   })
 })

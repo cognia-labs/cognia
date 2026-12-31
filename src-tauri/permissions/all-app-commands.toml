@@ -47,6 +47,7 @@ commands.allow = [
   "agent_vendor_roots",
   "anthropic_oauth_discover",
   "anthropic_oauth_save_pkce_result",
+  "automation_ask_person",
   "automation_audit_snapshot",
   "automation_consent_pending",
   "automation_consent_respond",

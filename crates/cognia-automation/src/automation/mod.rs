@@ -42,6 +42,7 @@ pub mod selection;
 pub mod selection_events;
 pub mod session;
 pub mod session_engine;
+pub mod takeover;
 pub mod types;
 pub mod virtual_display;
 pub(crate) mod wait;

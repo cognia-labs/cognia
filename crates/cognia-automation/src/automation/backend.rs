@@ -234,12 +234,15 @@ pub trait AutomationBackend {
     fn read_tree(&self, _root: Option<ElementRef>, _opts: TreeOpts) -> Result<Vec<ElementInfo>> {
         Err(AutomationError::UnsupportedPlatform)
     }
+    /// Read `window` of the application, or its front window without one. A
+    /// window that is not there is an error, never a reason to read another.
     fn read_application_tree(
         &self,
         app: &ResolvedApplication,
+        window: Option<u32>,
         opts: TreeOpts,
     ) -> Result<CollectedTree> {
-        let _ = (app, opts);
+        let _ = (app, window, opts);
         Err(AutomationError::UnsupportedPlatform)
     }
 
@@ -257,7 +260,12 @@ pub trait AutomationBackend {
     }
 
     /// Capture only the Native window identity, without renderer activation or a tree walk.
-    fn application_window_binding(&self, _app: &ResolvedApplication) -> Result<ElementInfo> {
+    /// Which window is meant is as for [`read_application_tree`](Self::read_application_tree).
+    fn application_window_binding(
+        &self,
+        _app: &ResolvedApplication,
+        _window: Option<u32>,
+    ) -> Result<ElementInfo> {
         Err(AutomationError::UnsupportedPlatform)
     }
 
@@ -637,7 +645,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            backend.read_application_tree(&app(), TreeOpts::default()),
+            backend.read_application_tree(&app(), None, TreeOpts::default()),
             Err(AutomationError::UnsupportedPlatform)
         ));
         assert!(matches!(

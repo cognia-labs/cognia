@@ -9,6 +9,7 @@
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { requireSentAction } from "@/lib/automation/action-outcome"
 import { desktop, type CallContext } from "@/lib/automation/client"
+import { helperDesktopLimit } from "@/lib/automation/desktop-window"
 import type {
   ActionRequest,
   AppLocator,
@@ -40,8 +41,18 @@ function objectParam<T>(params: Record<string, unknown>, key: string): T {
   return value as T
 }
 
-function callContext(ctx: StepExecutionContext): CallContext {
+async function callContext(ctx: StepExecutionContext): Promise<CallContext> {
   const target = computerUseTargetSchema.parse(ctx.params.target)
+  // Work that was given one window uses it itself: a workflow it starts would
+  // be a second hand on the mouse, and in any window (ADR-0290 §7).
+  if (
+    typeof target !== "object" &&
+    (await helperDesktopLimit(ctx.origin?.sessionId)).desktopWindow === null
+  ) {
+    throw new Error(
+      "This workflow was started by work that is limited to one window, so its steps may not use the desktop."
+    )
+  }
   return {
     surface: "workflow",
     ...(typeof target === "object" && { sandboxConnectionId: target.connectionId }),
@@ -64,7 +75,7 @@ registerNodeExecutor({
   typeVersion: 1,
   observes,
   execute: async (ctx) => ({
-    output: { apps: await desktop.listApps(callContext(ctx)) },
+    output: { apps: await desktop.listApps(await callContext(ctx)) },
   }),
 })
 
@@ -81,7 +92,7 @@ registerNodeExecutor({
     const locator = objectParam<AppLocator>(ctx.params, "locator")
     const options = (ctx.params.options as GetAppStateOptions | undefined) ?? {}
     const sessionId = stringParam(ctx.params, "sessionId") ?? defaultSessionId(ctx)
-    const state = await desktop.getAppState(sessionId, locator, options, callContext(ctx))
+    const state = await desktop.getAppState(sessionId, locator, options, await callContext(ctx))
     return { output: state }
   },
 })
@@ -105,7 +116,7 @@ registerNodeExecutor({
       { sessionId, lineageId, revision },
       locator,
       limit,
-      callContext(ctx)
+      await callContext(ctx)
     )
     return { output: { nodes } }
   },
@@ -124,7 +135,7 @@ registerNodeExecutor({
       handle,
       continuationToken,
       numberParam(ctx.params, "limit"),
-      callContext(ctx)
+      await callContext(ctx)
     )
     return { output: page }
   },
@@ -137,9 +148,10 @@ registerNodeExecutor({
   retryable: false,
   execute: async (ctx) => {
     const request = objectParam<ActionRequest>(ctx.params, "request")
+    const context = await callContext(ctx)
     // What this moves on the desktop comes back as events that name nobody.
     const result = await whileActingOn(DESKTOP_SUBJECT, ctx.workflowId, () =>
-      desktop.performAction(request, callContext(ctx), ctx.signal)
+      desktop.performAction(request, context, ctx.signal)
     )
     // What was not sent, or may not have been, fails the step: the node's
     // onError and its error edge are where the author says how to go on.

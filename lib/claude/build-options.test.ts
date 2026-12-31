@@ -137,8 +137,14 @@ jest.mock("@/lib/db/mcp-servers", () => ({
 }))
 
 jest.mock("@/lib/db/teams", () => ({
+  buildBuiltInTeams: () => [],
   getTeam: jest.fn(),
   seedBuiltInTeams: jest.fn().mockResolvedValue(undefined),
+}))
+
+jest.mock("@/lib/db/peer-messages", () => ({
+  ...jest.requireActual<object>("@/lib/db/peer-messages"),
+  listPeerRoutes: async () => [],
 }))
 
 jest.mock("@/stores/agent", () => ({
@@ -191,6 +197,7 @@ jest.mock("@/lib/agent/mode-session-update", () => ({
 }))
 
 jest.mock("@/lib/plugin/bridge/sidecar-tools-bridge", () => ({
+  pluginReachesDesktop: (pluginId: string) => pluginId !== "github",
   prepareVscodeLanguageModelTools: jest.fn(async () => {}),
   buildPluginToolsManifest: jest.fn(() => []),
   preferredPluginToolNames: jest.fn(() => []),
@@ -6946,6 +6953,57 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
       .filter(notWeb)
       .sort()
     expect(names).toEqual(["bash", "computer_use", "github_pr", "text_editor", "working_set"])
+  })
+
+  describe("with a window of its own (ADR-0290 §7)", () => {
+    const desktopWindow = { processId: 1, windowId: 2, appName: "Notes", title: "" }
+    const namesFor = async (window: unknown, character?: Character) => {
+      mBuildManifest.mockReturnValue(
+        [
+          { name: "perform_action", pluginId: "cognia-computer-use" },
+          { name: "take_screenshot", pluginId: "cognia-screenshot" },
+          { name: "github_pr", pluginId: "github" },
+        ].map((tool) => ({ ...tool, description: tool.name, jsonSchema: {} }))
+      )
+      const opts = await resolveSendOptions({
+        session: makeSession({ id: "s1", desktopWindow: window } as never),
+        ...(character ? { character } : {}),
+      })
+      return {
+        names: (opts.pluginTools ?? [])
+          .map(({ name }) => name)
+          .filter((name) => /action|screenshot|github/.test(name))
+          .sort(),
+        native: opts.anthropicTools ?? [],
+        // Both spellings, for both ways a model runs.
+        desktopAsks: ["perform_action", "mcp__cognia-plugin-tools__click_text"].every((name) =>
+          opts.suppressApprovalForTools?.includes(name)
+        ),
+      }
+    }
+
+    it("works in that window alone, also as the plain assistant", async () => {
+      const expected = {
+        names: ["github_pr", "perform_action"],
+        native: [],
+        desktopAsks: true,
+      }
+      await expect(namesFor(desktopWindow)).resolves.toEqual(expected)
+      await expect(namesFor(desktopWindow, makeChar({ enableComputerUse: true }))).resolves.toEqual(
+        expected
+      )
+    })
+
+    it("does not give an agent the desktop it was not allowed", async () => {
+      const refused = await namesFor(desktopWindow, makeChar({ enableComputerUse: false }))
+      expect(refused).toEqual({ names: ["github_pr"], native: [], desktopAsks: false })
+    })
+
+    it("has no desktop at all when no window was chosen", async () => {
+      const none = { names: ["github_pr"], native: [], desktopAsks: false }
+      await expect(namesFor(null)).resolves.toEqual(none)
+      await expect(namesFor(null, makeChar({ enableComputerUse: true }))).resolves.toEqual(none)
+    })
   })
 
   it("drops computer-use plugin tools on mobile until the master switch is on", async () => {

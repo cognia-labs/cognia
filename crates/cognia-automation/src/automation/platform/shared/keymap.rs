@@ -240,6 +240,42 @@ pub fn parse_chord(raw: &str) -> Result<Vec<KeyToken>, ChordParseError> {
     Ok(out)
 }
 
+/// Whether the system or the whole application acts on `chord` instead of the
+/// window it is typed into: it switches or quits applications, moves between
+/// desktops, takes a picture of the screen, or opens something of the system.
+pub fn leaves_window(chord: &str) -> bool {
+    let Ok(tokens) = parse_chord(chord) else {
+        return false;
+    };
+    let held = |modifier| tokens.contains(&KeyToken::Modifier(modifier));
+    let (control, alt, meta) = (
+        held(Modifier::Control),
+        held(Modifier::Alt),
+        held(Modifier::Meta),
+    );
+    let macos = cfg!(target_os = "macos");
+    match tokens.last() {
+        _ if meta && cfg!(target_os = "windows") => true,
+        Some(KeyToken::Named(NamedKey::Tab)) => alt || meta,
+        Some(KeyToken::Named(NamedKey::Escape)) => control || alt || meta,
+        Some(KeyToken::Named(NamedKey::Space)) => meta || (control && macos),
+        Some(KeyToken::Named(NamedKey::F(number))) => macos && (*number == 11 || control || meta),
+        Some(KeyToken::Named(
+            NamedKey::ArrowUp | NamedKey::ArrowDown | NamedKey::ArrowLeft | NamedKey::ArrowRight,
+        )) => control && macos,
+        Some(KeyToken::Char(key)) if key.is_ascii_digit() => {
+            macos && (control || (meta && held(Modifier::Shift) && ('3'..='6').contains(key)))
+        }
+        Some(KeyToken::Char(key)) => {
+            meta && (matches!(
+                key.to_ascii_lowercase(),
+                'q' | 'h' | '`' | '#' | '$' | '%' | '^'
+            ) || control)
+        }
+        _ => false,
+    }
+}
+
 fn parse_modifier(token: &str) -> Option<Modifier> {
     match token.to_ascii_lowercase().as_str() {
         "shift" => Some(Modifier::Shift),
@@ -284,6 +320,42 @@ fn parse_function_key(lower: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortcut_for_the_system_is_told_from_one_for_the_window() {
+        for chord in ["cmd+tab", "alt+Tab", "cmd+space", "Cmd+Q", "ctrl+esc"] {
+            assert!(leaves_window(chord), "{chord}");
+        }
+        for chord in [
+            "tab",
+            "escape",
+            "ctrl+s",
+            "alt+F4",
+            "shift+tab",
+            "space",
+            "q",
+        ] {
+            assert!(!leaves_window(chord), "{chord}");
+        }
+        assert_eq!(leaves_window("cmd+s"), cfg!(target_os = "windows"));
+        // Windows keeps every chord with its own key for itself.
+        for (chord, command_key) in [
+            ("cmd+shift+3", true),
+            ("cmd+shift+5", true),
+            ("cmd+F5", true),
+            ("ctrl+left", false),
+            ("ctrl+1", false),
+            ("ctrl+F3", false),
+            ("F11", false),
+            ("ctrl+space", false),
+        ] {
+            let system = cfg!(target_os = "macos") || (command_key && cfg!(target_os = "windows"));
+            assert_eq!(leaves_window(chord), system, "{chord}");
+        }
+        for chord in ["F2", "F5", "ctrl+shift+a"] {
+            assert!(!leaves_window(chord), "{chord}");
+        }
+    }
 
     #[test]
     fn held_input_guard_stops_on_focus_drift_and_releases_modifiers() {

@@ -27,6 +27,7 @@ import {
 } from "@/lib/execution/verification/detect"
 import { parseVerificationOutput, verificationOutputText } from "@/lib/execution/verification/parse"
 import { isGithubWriteCall } from "@/lib/policy/action-review/github-targets"
+import { operatesDesktop } from "@/lib/policy/risk/classify-risk"
 import { isOutboundToolId } from "@/lib/policy/risk/outbound-tools"
 
 type Append = (runId: string, input: AppendRunEventInput) => Promise<RunEvent>
@@ -95,6 +96,8 @@ interface CallFacts {
   edits: boolean
   /** It delivers something outside this app when it succeeds (ADR-0239). */
   outbound: boolean
+  /** It clicks or types on the screen. */
+  desktop: boolean
   check?: Pick<VerificationCall, "exitStatus"> & { id: string }
 }
 
@@ -271,13 +274,14 @@ export class AgentRunEventProducer {
   private rememberFacts(toolCallId: string, toolName: string, input: unknown): void {
     const edits = editedPathsOfCall(toolName, input).length > 0
     const outbound = isOutboundToolId(toolName) || isGithubWriteCall(toolName, input)
+    const desktop = operatesDesktop(toolName, input)
     const check = this.checkOf(toolCallId, toolName, input)
-    if (!edits && !outbound && !check) return
+    if (!edits && !outbound && !desktop && !check) return
     if (this.factsByToolCall.size >= MAX_PENDING_VERIFICATIONS) {
       const oldest = this.factsByToolCall.keys().next()
       if (!oldest.done) this.factsByToolCall.delete(oldest.value)
     }
-    this.factsByToolCall.set(toolCallId, { edits, outbound, ...(check ? { check } : {}) })
+    this.factsByToolCall.set(toolCallId, { edits, outbound, desktop, ...(check ? { check } : {}) })
   }
 
   private checkOf(toolCallId: string, toolName: string, input: unknown): CallFacts["check"] {
@@ -295,8 +299,10 @@ export class AgentRunEventProducer {
 
   /**
    * What the finished call did, for who has to judge the run (ADR-0288 §5):
-   * that it wrote a file, that it sent something outside, and how a check went.
-   * Neither the command nor the recipient is written down.
+   * that it wrote a file, that it sent something outside, that it operated the
+   * screen, and how a check went. Neither the command nor the recipient is
+   * written down. A step on the screen counts unless it was refused: one that
+   * failed may have been carried out, and no answer proves what it did there.
    */
   private settledFacts(
     toolCallId: string,
@@ -306,11 +312,13 @@ export class AgentRunEventProducer {
     this.factsByToolCall.delete(toolCallId)
     if (!facts) return {}
     const ok = event.isError !== true
+    const refused = !ok && isRefusalText(verificationOutputText(event.result))
     const done = {
       ...(facts.edits && ok ? { changedFiles: true } : {}),
       ...(facts.outbound && ok ? { sentOutside: true } : {}),
+      ...(facts.desktop && !refused ? { usedDesktop: true } : {}),
     }
-    if (!facts.check || (!ok && isRefusalText(verificationOutputText(event.result)))) return done
+    if (!facts.check || refused) return done
     const { conclusion, failed } = parseVerificationOutput("package-script", event.result)
     const result = checkResultOf(facts.check, {
       ok,

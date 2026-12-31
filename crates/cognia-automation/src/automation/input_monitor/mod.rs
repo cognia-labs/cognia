@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
 
 #[cfg(target_os = "macos")]
@@ -23,6 +23,8 @@ use hook_stub::HookGuard;
 mod hook_win;
 #[cfg(target_os = "windows")]
 use hook_win::HookGuard;
+#[cfg(target_os = "windows")]
+pub(crate) use hook_win::OWN_INPUT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputButton {
@@ -186,13 +188,21 @@ pub struct InputMonitor {
     active: Arc<Mutex<Option<ActiveMonitor>>>,
     #[cfg(test)]
     synthetic: bool,
+    #[cfg(test)]
+    broken: bool,
 }
 
 impl InputMonitor {
-    fn ensure_active(&self) -> Result<(), String> {
+    /// Read the input. A subscriber is added before the returned lock goes, or
+    /// `stop_if_idle` could take the hook away from under it.
+    fn ensure_active(&self) -> Result<MutexGuard<'_, Option<ActiveMonitor>>, String> {
+        #[cfg(test)]
+        if self.broken {
+            return Err("no permission to read the input".into());
+        }
         #[cfg(test)]
         if self.synthetic {
-            return Ok(());
+            return Ok(self.active.lock());
         }
         let mut active = self.active.lock();
         if active.is_none() {
@@ -206,16 +216,16 @@ impl InputMonitor {
             });
             *active = Some(ActiveMonitor { _hook: hook, drain });
         }
-        Ok(())
+        Ok(active)
     }
 
     pub fn subscribe(&self, capacity: usize) -> Result<InputSubscription, String> {
-        self.ensure_active()?;
+        let _active = self.ensure_active()?;
         Ok(self.hub.subscribe(capacity.max(1)))
     }
 
     pub fn subscribe_safety(&self) -> Result<SafetyInputSubscription, String> {
-        self.ensure_active()?;
+        let _active = self.ensure_active()?;
         Ok(self.hub.subscribe_safety())
     }
 
@@ -235,6 +245,14 @@ impl InputMonitor {
     pub(crate) fn for_test() -> Self {
         Self {
             synthetic: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn broken_for_test() -> Self {
+        Self {
+            broken: true,
             ..Self::default()
         }
     }

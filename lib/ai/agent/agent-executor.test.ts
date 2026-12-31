@@ -1970,6 +1970,24 @@ describe("executeAgent", () => {
       })
     })
 
+    it("leaves the desktop to the work it helps with (ADR-0290 §7)", async () => {
+      const window = { processId: 1, windowId: 2, appName: "Notes", title: "" }
+      const approvalRoute = {
+        parentSessionId: "parent",
+        runId: "child",
+        subagentId: "Plan",
+        backgrounded: false,
+      }
+      mockGetSession.mockImplementation(
+        async (id) => ({ id, ...(id === "parent" ? { desktopWindow: window } : {}) }) as never
+      )
+      await executeAgent("x", { toolsEnabled: true, approvalRoute })
+      expect(mockCreateSession.mock.calls.at(-1)![0]).toHaveProperty("desktopWindow", null)
+      mockGetSession.mockImplementation(async (id) => ({ id }) as never)
+      await executeAgent("x", { toolsEnabled: true, approvalRoute })
+      expect(mockCreateSession.mock.calls.at(-1)![0]).not.toHaveProperty("desktopWindow")
+    })
+
     it("hands the resolver the run's provider and model as one pair", async () => {
       await executeAgent("x", { toolsEnabled: true, provider: "openai", model: "gpt-5.4" })
       const ctx = mockResolveSendOptions.mock.calls[0][0]

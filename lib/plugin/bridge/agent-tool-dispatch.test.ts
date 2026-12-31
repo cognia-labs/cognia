@@ -1393,6 +1393,40 @@ describe("handlePluginToolExec — ask_user elicitation", () => {
     expect(shadow).not.toHaveBeenCalled()
   })
 
+  it("tells the desktop that the person is asked for this conversation's work", async () => {
+    const order: string[] = []
+    jest.doMock("@/stores/agent/ask-user-store", () => ({
+      runAskUser: async () => {
+        order.push("asked")
+        return "Selected: Apple"
+      },
+    }))
+    jest.doMock("@/lib/automation/ask-person", () => ({
+      whilePersonAsked: async (sessionId: string, answer: () => Promise<unknown>) => {
+        order.push(`waiting ${sessionId}`)
+        const answered = await answer()
+        order.push("answered")
+        return answered
+      },
+    }))
+    try {
+      const { handlePluginToolExec: freshHandle, __setPluginToolResolverForTesting: freshSet } =
+        await import("./agent-tool-dispatch")
+      freshSet({ getTool: () => undefined })
+      const response = await freshHandle({
+        type: "plugin_tool_exec",
+        sessionId: "sess-A",
+        toolUseId: "ask-1",
+        name: "ask_user",
+        args: { question: "Pick" },
+      })
+      expect(response.result).toBe("Selected: Apple")
+      expect(order).toEqual(["waiting sess-A", "asked", "answered"])
+    } finally {
+      jest.dontMock("@/lib/automation/ask-person")
+    }
+  })
+
   it("routes ask_user to the conversation channel whose turn owns the session", async () => {
     const askUserInConversation = jest.fn().mockResolvedValue({ result: "Selected: Beta" })
     const runAskUser = jest.fn()

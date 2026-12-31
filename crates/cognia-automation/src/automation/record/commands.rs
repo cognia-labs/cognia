@@ -517,11 +517,13 @@ pub struct CaptureTarget {
 
 /// Project the live window list into pickable targets.
 ///
-/// Pure so the two rules that matter can be asserted directly:
+/// Pure so the rules that matter can be asserted directly:
 ///
 /// - **Our own windows are never offered.** Recording Cognia with Cognia would
 ///   put the recorder's own review UI — every frame it has already captured —
 ///   back into the next bundle.
+/// - **Only what a person calls a window.** The menu bar, the Dock and overlays
+///   are on screen as well, and nothing can be recorded or done in them.
 /// - **Focused first, then stable.** The picker preselects the focused window,
 ///   and the rest are ordered by app then title so the list does not reshuffle
 ///   between two refreshes of the same desktop.
@@ -531,7 +533,7 @@ pub fn capture_targets_from(
 ) -> Vec<CaptureTarget> {
     let mut targets: Vec<CaptureTarget> = windows
         .iter()
-        .filter(|w| w.pid != self_pid)
+        .filter(|w| w.pid != self_pid && w.ordinary)
         .filter(|w| !w.app_name.trim().is_empty())
         .map(|w| CaptureTarget {
             window_id: w.id,
@@ -647,6 +649,17 @@ mod tests {
         assert_eq!(targets[0].app_name, "Safari");
         assert_eq!(targets[0].window_id, 2);
         assert_eq!(targets[0].process_id, 7);
+    }
+
+    #[test]
+    fn capture_targets_leave_the_menu_bar_and_the_dock_out() {
+        let menu_bar = WindowSnapshot {
+            ordinary: false,
+            ..snap(1, 5, "Window Server", "Menubar", false)
+        };
+        let targets = capture_targets_from(&[menu_bar, snap(2, 7, "Safari", "", false)], 42);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].app_name, "Safari");
     }
 
     #[test]

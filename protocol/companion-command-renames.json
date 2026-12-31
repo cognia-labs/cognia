@@ -134,6 +134,9 @@
     "app_settings_update": {
       "to": "app.settings.update"
     },
+    "automation_ask_person": {
+      "to": "automation.consent.mark_waiting"
+    },
     "automation_audit_snapshot": {
       "to": "automation.audit.snapshot"
     },

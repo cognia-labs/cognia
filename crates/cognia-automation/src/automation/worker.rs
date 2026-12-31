@@ -30,6 +30,7 @@ use super::backend::{
 use super::background::{
     denied, Reply, WindowFacts, WindowOp as StrictWindowOp, WindowRequest, WindowScope,
 };
+use super::execution::OnlyWindow;
 use super::host::{self, AppHandle};
 use super::permission::{ScreenshotScalingSettings, TargetMeta};
 use super::platform::shared::tree_shape::{self, CollectedTree, TreeCut};
@@ -544,7 +545,11 @@ fn dispatch(
             let _ = reply.send(backend.get_focus());
         }
         Request::ListApps { reply } => {
-            let _ = reply.send(backend.list_applications());
+            let mut apps = backend.list_applications();
+            if let (Ok(apps), Some(only)) = (&mut apps, super::execution::only_window()) {
+                apps.retain(|app| app.process_id == only.process_id);
+            }
+            let _ = reply.send(apps);
         }
         Request::ReadTree { root, opts, reply } => {
             let _ = reply.send(backend.read_tree(root, opts));
@@ -907,28 +912,51 @@ fn capture_app_state_with_engine(
     if engine.uses_candidate() && options.allow_launch {
         return Err(AutomationError::UnsupportedPlatform);
     }
-    let app = match options.process_id {
+    let only = super::execution::only_window();
+    let instance = match (only, options.process_id) {
+        (Some(only), Some(id)) if id != only.process_id => return Err(OnlyWindow::elsewhere()),
+        (Some(only), _) => Some(only.process_id),
+        (None, id) => id,
+    };
+    let app = match instance {
         None => resolve_admitted_application(backend, &locator, options.allow_launch)?,
         // The caller chose this instance. No other one may stand in for it.
-        Some(process_id) => backend
-            .list_applications()?
-            .into_iter()
-            .find(|app| app.process_id == process_id && locator.names(app))
-            .ok_or(AutomationError::ElementNotFound)?,
+        Some(process_id) => {
+            let running = backend
+                .list_applications()?
+                .into_iter()
+                .find(|app| app.process_id == process_id);
+            match running {
+                Some(app) if locator.names(&app) => app,
+                Some(_) if only.is_some() => return Err(OnlyWindow::elsewhere()),
+                None if only.is_some() => return Err(OnlyWindow::gone()),
+                _ => return Err(AutomationError::ElementNotFound),
+            }
+        }
     };
     // The name the caller gave need not be the one the application has.
     refuse_hard_target(&app, None)?;
-    let CollectedTree { mut roots, mut cut } = if engine.uses_candidate() {
-        CollectedTree::complete(vec![backend.application_window_binding(&app)?])
+    let window = only.map(|only| only.window_id);
+    let read = if engine.uses_candidate() {
+        backend
+            .application_window_binding(&app, window)
+            .map(|root| CollectedTree::complete(vec![root]))
     } else {
         backend.read_application_tree(
             &app,
+            window,
             TreeOpts {
                 max_depth: options.max_depth,
                 cache_props: None,
             },
-        )?
+        )
     };
+    let CollectedTree { mut roots, mut cut } = read.map_err(|error| match error {
+        AutomationError::ElementNotFound | AutomationError::StaleElement if only.is_some() => {
+            OnlyWindow::gone()
+        }
+        error => error,
+    })?;
     let window_title = roots
         .first()
         .and_then(|root| root.window_title.as_deref())
@@ -941,6 +969,9 @@ fn capture_app_state_with_engine(
         roots.first().map(WindowHint::Element),
         ScreenshotOpts::default(),
     )?);
+    if let (Some(only), Some(capture)) = (only, &application_screenshot) {
+        only.check(app.process_id, capture.window_id)?;
+    }
     // ADR-0020 W1 redaction happens HERE, at the capture, and not at the
     // command boundary where the operator setting is read. See
     // `redact_captured_frame` for why the distinction is load-bearing.
@@ -1131,9 +1162,16 @@ fn resolve_admitted_application(
 
 /// The access rules can have changed since the observation was made.
 fn check_observed(sessions: &UiSessionManager, session_id: &str) -> Result<()> {
-    sessions
-        .target_of(session_id)
-        .map_or(Ok(()), |target| super::execution::check_target(target, &[]))
+    let Some(target) = sessions.target_of(session_id) else {
+        return Ok(());
+    };
+    if let (Some(only), Some((process_id, window_id))) = (
+        super::execution::only_window(),
+        sessions.window_of(session_id),
+    ) {
+        only.check(process_id, window_id)?;
+    }
+    super::execution::check_target(target, &[])
 }
 
 /// Refuse an application or window that automation never looks at.
@@ -1211,9 +1249,19 @@ fn perform_session_action_with_engine(
             reason: "a semantic action needs an element target; use the pixel or auto strategy for a point".into(),
         });
     }
+    let only = super::execution::only_window();
+    if only.is_some() {
+        super::execution::OnlyWindow::check_input(&request.action)?;
+    }
     let prepared = sessions
         .prepare_action(&request, turn_binding)
         .map_err(map_session_error)?;
+    if let Some(only) = only {
+        only.check(
+            prepared.state.app.process_id,
+            prepared.state.surface.window_id,
+        )?;
+    }
     let before_revision = prepared.state.revision;
     if let Decision::Deny { reason } = policy::evaluate_hard_target(HardTargetFacts {
         bundle_id: prepared.state.app.bundle_id.as_deref(),
@@ -2728,11 +2776,15 @@ pub(crate) mod tests {
         post_action_reads: Vec<(String, Option<u32>)>,
         front_window: Option<u64>,
         front_after_input: Option<u64>,
+        /// The window an observation is of.
+        read_window: u64,
         semantic_error: Option<(AutomationError, bool)>,
         bounds: Rect,
         focused_window: u64,
         focused_element: String,
         interrupt_after_first: bool,
+        /// The call of this name is cancelled once its first input arrived.
+        cancel_after_first: Option<(super::super::execution::ExecutionControl, String)>,
         panic_after_first: bool,
         pub(crate) inputs: Vec<String>,
     }
@@ -2758,6 +2810,7 @@ pub(crate) mod tests {
                 post_action_reads: Vec::new(),
                 front_window: None,
                 front_after_input: None,
+                read_window: 1,
                 semantic_error: None,
                 bounds: Rect {
                     x: 0,
@@ -2768,6 +2821,7 @@ pub(crate) mod tests {
                 focused_window: 1,
                 focused_element: "notes-window".into(),
                 interrupt_after_first: false,
+                cancel_after_first: None,
                 panic_after_first: false,
                 inputs: Vec::new(),
             }
@@ -2804,12 +2858,16 @@ pub(crate) mod tests {
                     UiAction::Click { button, count } => {
                         let point = target.point.ok_or(AutomationError::StaleElement)?;
                         for _ in 0..count.unwrap_or(1) {
+                            super::super::execution::checkpoint()?;
                             self.validate_action_target(target, kind)?;
                             emitted = true;
                             let mut live = self.control.lock();
                             live.accept(format!("click:{button:?}:{},{}", point.x, point.y));
                             if live.interrupt_after_first {
                                 live.focused_window = 2;
+                            }
+                            if let Some((control, name)) = live.cancel_after_first.take() {
+                                control.cancel_operation(&name);
                             }
                             let panic_after_first = live.panic_after_first;
                             drop(live);
@@ -2949,11 +3007,18 @@ pub(crate) mod tests {
         fn read_application_tree(
             &self,
             app: &crate::automation::session::ResolvedApplication,
+            window: Option<u32>,
             opts: TreeOpts,
         ) -> Result<CollectedTree> {
             let mut root = self.get_focus()?;
             root.process_id = Some(app.process_id);
             let mut control = self.control.lock();
+            // The application has two windows, 1 and 2.
+            control.read_window = match window {
+                None => 1,
+                Some(window @ 1..=2) => u64::from(window),
+                Some(_) => return Err(AutomationError::ElementNotFound),
+            };
             control.tree_reads += 1;
             let whole = opts.max_depth.is_none_or(|depth| depth > 1);
             root.children = (whole && !control.below.is_empty()).then(|| control.below.clone());
@@ -2974,7 +3039,8 @@ pub(crate) mod tests {
                 .lock()
                 .post_action_reads
                 .push((root.0.clone(), opts.max_depth));
-            self.read_application_tree(app, opts)
+            let window = self.control.lock().read_window as u32;
+            self.read_application_tree(app, Some(window), opts)
         }
         fn list_applications(
             &self,
@@ -3038,10 +3104,11 @@ pub(crate) mod tests {
             let mut control = self.control.lock();
             assert!(control.instances.contains(&app.process_id));
             control.captures += 1;
+            let window = control.read_window;
             drop(control);
             Ok(crate::automation::backend::ApplicationScreenshot {
                 screenshot: self.screenshot(opts)?,
-                window_id: Some(1),
+                window_id: Some(window),
                 display_id: Some("main".into()),
                 logical_bounds: self.get_focus()?.bounding_rect.unwrap(),
                 scale_factor: 2.0,
@@ -3471,6 +3538,108 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(matches!(other, AutomationError::ElementNotFound));
         assert_eq!(control.lock().tree_reads, reads);
+        h.shutdown().await;
+    }
+
+    /// Runs `call` as a call that has to stay in one window.
+    async fn inside<T>(
+        worker: &AutomationHandle,
+        process_id: u32,
+        window_id: u32,
+        call: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let admission = worker.execution_control().admit(None, None, false).unwrap();
+        admission
+            .in_window(OnlyWindow {
+                process_id,
+                window_id,
+            })
+            .scope(call)
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_task_with_a_chosen_window_sees_and_uses_nothing_else() {
+        let (h, control) = fixture_worker();
+        control.lock().instances = vec![42, 200];
+        let any = GetAppStateOptions::default;
+
+        // The front window is 1, and the chosen one is read all the same.
+        let state = inside(&h, 42, 2, look(&h, "s", any())).await.unwrap();
+        assert_eq!(state.surface.window_id, Some(2));
+        let apps = inside(&h, 42, 2, h.list_apps()).await.unwrap();
+        assert_eq!(
+            apps.iter().map(|app| app.process_id).collect::<Vec<_>>(),
+            [42]
+        );
+
+        // Another instance, another application and a new one are refused.
+        let other = GetAppStateOptions {
+            process_id: Some(200),
+            ..Default::default()
+        };
+        let mail = h.get_app_state(
+            "s".into(),
+            "turn".into(),
+            AppLocator::DisplayName {
+                display_name: "Mail".into(),
+            },
+            GetAppStateOptions {
+                allow_launch: true,
+                ..Default::default()
+            },
+            false,
+            unscaled(),
+        );
+        assert!(inside(&h, 42, 2, look(&h, "s", other)).await.is_err());
+        assert!(inside(&h, 42, 2, mail).await.is_err());
+        assert_eq!(control.lock().launches, 0);
+
+        // A window or an application that is gone is never replaced.
+        for (process_id, window_id) in [(42, 9), (77, 2)] {
+            let gone = inside(&h, process_id, window_id, look(&h, "s", any()))
+                .await
+                .unwrap_err();
+            assert_eq!(gone.to_string(), OnlyWindow::gone().to_string());
+        }
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn what_was_seen_of_another_window_is_of_no_use_to_the_task() {
+        let (h, control) = fixture_worker();
+        let state = look(&h, "s", GetAppStateOptions::default()).await.unwrap();
+        assert_eq!(state.surface.window_id, Some(1));
+        let click = UiAction::Click {
+            button: None,
+            count: None,
+        };
+        let act = |request| h.perform_action(request, "turn".into());
+
+        let query = h.query_elements(
+            "s".into(),
+            state.lineage_id.clone(),
+            state.revision,
+            Locator::default(),
+            5,
+        );
+        assert!(inside(&h, 42, 2, query).await.is_err());
+        let request = on_root(&state, click.clone(), ActionStrategy::Auto);
+        assert!(inside(&h, 42, 2, act(request)).await.is_err());
+        assert!(control.lock().inputs.is_empty());
+
+        let state = inside(&h, 42, 2, look(&h, "s", GetAppStateOptions::default()))
+            .await
+            .unwrap();
+        let switch = UiAction::PressKey {
+            chord: KeyChord("cmd+tab".into()),
+        };
+        let request = on_root(&state, switch, ActionStrategy::Auto);
+        assert!(inside(&h, 42, 2, act(request)).await.is_err());
+        assert!(control.lock().inputs.is_empty());
+        let request = on_root(&state, click, ActionStrategy::Auto);
+        inside(&h, 42, 2, act(request)).await.unwrap();
+        assert_eq!(control.lock().inputs.len(), 1);
         h.shutdown().await;
     }
 
@@ -3993,6 +4162,73 @@ pub(crate) mod tests {
                 "partial delivery must never be reported as safely not delivered"
             );
         }
+    }
+
+    /// ADR-0290 §7: whenever a stop comes, the receipt says what was sent.
+    #[tokio::test]
+    async fn a_cancelled_action_says_what_was_sent_whenever_the_stop_comes() {
+        let (h, control) = fixture_worker();
+        let execution = h.execution_control();
+        let call = execution.admit(None, None, false).unwrap();
+        let double = UiAction::Click {
+            button: None,
+            count: Some(2),
+        };
+
+        // Behind another call in the queue: nothing was sent.
+        let state = look(&h, "queued", GetAppStateOptions::default())
+            .await
+            .unwrap();
+        let (named, _guard) = call.named("queued").unwrap();
+        let held = control.lock();
+        let before = h.list_apps();
+        let action = named.scope(h.perform_action(
+            on_root(&state, double.clone(), ActionStrategy::Auto),
+            "turn".into(),
+        ));
+        let stop = async {
+            execution.cancel_operation("queued");
+            drop(held);
+        };
+        let (_, queued, ()) = tokio::join!(before, action, stop);
+        assert!(matches!(
+            queued,
+            Err(AutomationError::PermissionDenied { .. })
+        ));
+        assert!(control.lock().inputs.is_empty());
+
+        // Between its two clicks: one was sent, and it is not called undone.
+        let state = look(&h, "halfway", GetAppStateOptions::default())
+            .await
+            .unwrap();
+        let (named, _guard) = call.named("halfway").unwrap();
+        control.lock().cancel_after_first = Some((execution.clone(), "halfway".into()));
+        let halfway = named
+            .scope(h.perform_action(
+                on_root(&state, double.clone(), ActionStrategy::Auto),
+                "turn".into(),
+            ))
+            .await
+            .unwrap();
+        let disposition = |result: ActionResult| result.delivery.unwrap().disposition;
+        assert_eq!(halfway.status, ActionStatus::Unknown);
+        assert_eq!(disposition(halfway), DeliveryDisposition::Uncertain);
+        assert_eq!(control.lock().inputs.len(), 1);
+
+        // After its end: what was sent stays sent.
+        let state = look(&h, "done", GetAppStateOptions::default())
+            .await
+            .unwrap();
+        let (named, guard) = call.named("done").unwrap();
+        let done = named
+            .scope(h.perform_action(on_root(&state, double, ActionStrategy::Auto), "turn".into()))
+            .await
+            .unwrap();
+        drop(guard);
+        execution.cancel_operation("done");
+        assert_eq!(disposition(done), DeliveryDisposition::Unverified);
+        assert_eq!(control.lock().inputs.len(), 3);
+        h.shutdown().await;
     }
 
     #[tokio::test]

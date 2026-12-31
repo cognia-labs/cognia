@@ -182,6 +182,15 @@ export function buildPluginToolsManifest(
   return result
 }
 
+/** Whether a plugin may look at or operate the desktop, by the permissions it declares. */
+export function pluginReachesDesktop(pluginId: string): boolean {
+  const { permissions = [], optionalPermissions = [] } =
+    usePluginStore.getState().plugins[pluginId]?.manifest ?? {}
+  return [...permissions, ...optionalPermissions].some((permission) =>
+    permission.startsWith("automation:")
+  )
+}
+
 /** Prefer tools only within the already-admitted catalog. The mode id belongs
  * to the declaring plugin. Other modes continue to use normal tool search. */
 export function preferredPluginToolNames(
