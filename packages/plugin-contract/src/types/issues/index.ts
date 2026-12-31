@@ -581,7 +581,7 @@ export type IssueEventKind =
   | "run_cancelled"
   | "artifact_linked"
   | "deliverable_accepted"
-  /** A person accepted a run's result, or ended the work without accepting it (ADR-0288). */
+  /** A person accepted a run's result, sent it back, or ended the work there (ADR-0288). */
   | "result_judged"
   /** A person's new opinion voided an acceptance already given (ADR-0264 §4). */
   | "acceptance_scope_changed"
@@ -887,19 +887,47 @@ export interface IssueRunArtifact {
   delivery?: IssueDeliveryReceipt
 }
 
-export type ResultVerdictOutcome = "accepted" | "ended"
+/**
+ * `rework` sends the result back: the next execution goes on from it. `ended`
+ * stops the work there.
+ */
+export type ResultVerdictOutcome = "accepted" | "rework" | "ended"
 
 /**
- * A person's decision about the result of ONE execution (ADR-0288 §3). It is
+ * What was decided about the result of ONE execution (ADR-0288 §3). It is
  * stored on what was judged, a board task's attempt or an issue run, and never
  * carries over to another one.
  */
 export interface ResultVerdict {
   outcome: ResultVerdictOutcome
-  /** Always a person. */
+  /**
+   * A person. Only a `rework` can also come from an agent: the assistant that
+   * supervises the work (ADR-0288 §13).
+   */
   by: IssueActor
+  /** An agent asked for the rework, and a person confirmed that request. */
+  confirmed?: true
   at: number
-  /** Why the result was not accepted. Always present on `ended`. */
+  /** Why the result was not accepted. Always present on `rework` and `ended`. */
+  reason?: string
+}
+
+/**
+ * Why an execution goes on from an earlier one (ADR-0288 §4, §8).
+ *
+ *   continue  the earlier one was paused or did not finish
+ *   rework    its result was sent back
+ *   reopen    its result was accepted, and the work was opened again
+ */
+export type WorkContinuationKind = "continue" | "rework" | "reopen"
+
+export interface WorkContinuation {
+  kind: WorkContinuationKind
+  by: IssueActor
+  /** An agent asked for it, and a person confirmed that request. */
+  confirmed?: true
+  at: number
+  /** What has to change. Always present on `rework` and `reopen`. */
   reason?: string
 }
 
@@ -929,6 +957,8 @@ export interface IssueRun {
   pendingDispatchId?: string
   /** Secondary engine ids (e.g. the team task id for an `agent-team` run). */
   targetRef?: Record<string, string>
+  /** The earlier run of the issue this one goes on from (ADR-0288 §4). Unindexed. */
+  continues?: WorkContinuation & { runId: string }
   status: IssueRunStatus
   /** Who pressed Run. */
   by: IssueActor
@@ -961,8 +991,8 @@ export interface IssueRun {
    */
   parentRunId?: string
   /**
-   * The execution run of the engine work, once the engine started it: the
-   * child run of the latest `agent-task` attempt. Unindexed.
+   * The execution run of the engine work, once the engine started it: the run
+   * of the latest `agent-task` attempt. Unindexed.
    */
   executionRunId?: string
   /**

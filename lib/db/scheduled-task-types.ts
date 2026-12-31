@@ -76,6 +76,9 @@ export interface DBTaskExecution {
   logs: string // JSON serialized TaskExecutionLog[]
   phases?: string // JSON serialized TaskExecutionPhase[] (non-indexed)
   delivery?: string // JSON serialized TaskExecutionDeliverySummary (non-indexed)
+  cause?: string // JSON serialized TaskCause (non-indexed)
+  acceptance?: string
+  observedCommit?: string
   /**
    * `"queued"` on the placeholder row of a start an overlap policy or the
    * host cap is holding back, or `"starting"` on a row admitted before the

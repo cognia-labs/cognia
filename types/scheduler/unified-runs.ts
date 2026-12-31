@@ -13,7 +13,7 @@
  */
 
 import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
-import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
+import type { TaskExecutionAcceptance, TaskExecutionDeliverySummary } from "@/types/scheduler"
 import type { TaskExecutionPhase } from "@cognia/plugin-contract/types/scheduler/execution-phases"
 import type { ScheduledItemKind } from "./unified"
 
@@ -72,6 +72,8 @@ export interface UnifiedExecutionRun {
    * `needs-approval` for a `failed` run that stopped for want of an approver.
    */
   terminalReason?: string
+  /** What a person decided about the run's work, where one is asked (app-task executions only). */
+  acceptance?: TaskExecutionAcceptance
   /** Latency breakdown (app-task executions only); see `TaskExecutionPhase`. */
   phases?: TaskExecutionPhase[]
   /** Notification delivery outcome tracked separately from execution status. */
@@ -107,9 +109,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-/** `null` unless the run failed with terminal reason `needs-approval`. */
+/**
+ * `null` unless the run failed with terminal reason `needs-approval`. Finished
+ * work that waits to be accepted is no request to allow anything.
+ */
 export function runApprovalRequest(run: UnifiedExecutionRun): RunApprovalRequest | null {
-  if (run.status !== "failed" || run.terminalReason !== "needs-approval") return null
+  if (run.status !== "failed" || run.terminalReason !== "needs-approval" || run.acceptance) {
+    return null
+  }
   const result = isRecord(run.result) ? run.result : {}
   const denials = Array.isArray(result.needsApproval) ? result.needsApproval : []
   const tools = new Set<string>()

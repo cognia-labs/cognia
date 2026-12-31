@@ -4,6 +4,8 @@
  * Type definitions for the plugin scheduler API
  */
 
+import type { TaskEventOutcome } from "../scheduler"
+
 // =============================================================================
 // Task Trigger Types
 // =============================================================================
@@ -39,6 +41,11 @@ export interface EventTrigger {
   type: "event"
   eventType: string
   eventSource?: string
+  /**
+   * Which outcomes of a completion event (`task:completed`,
+   * `agent-team:completed`, …) run the task. Omit for a success only.
+   */
+  outcomes?: TaskEventOutcome[]
 }
 
 export type PluginTaskTrigger = CronTrigger | IntervalTrigger | OnceTrigger | EventTrigger

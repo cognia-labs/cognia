@@ -24,6 +24,7 @@ import type {
   PluginKnowledgeLocation,
 } from "./plugin-knowledge"
 import type { LspServerConfig } from "../lsp/config"
+import type { TaskEventOutcome } from "../scheduler"
 import type { ExternalAgentPresetConfig } from "../../lib/ai/agent/external/config/presets"
 import type { ProtocolAdapterFactory } from "@cognia/agent-contracts/adapter"
 import type {
@@ -1839,7 +1840,7 @@ export type PluginManifestTaskTrigger =
   | { type: "cron"; expression: string; timezone?: string }
   | { type: "interval"; seconds: number }
   | { type: "once"; runAt: string }
-  | { type: "event"; eventType: string; eventSource?: string }
+  | { type: "event"; eventType: string; eventSource?: string; outcomes?: TaskEventOutcome[] }
 
 /**
  * Configuration schema definition

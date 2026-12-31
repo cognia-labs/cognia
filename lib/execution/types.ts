@@ -156,6 +156,8 @@ export interface ExecutionLegSnapshot {
   label: string
   sessionId?: string
   runId?: string
+  /** The `dispatch_agent` run the leg is one attempt of. */
+  dispatchRunId?: string
   taskId?: string
   projectId?: string
   providerId?: string

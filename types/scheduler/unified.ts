@@ -20,7 +20,7 @@
 
 import type { TaskActionTarget } from "@/lib/scheduler/task-revision"
 import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placement/item-owner"
-import type { TaskMissedSummary, TaskTriggerType } from "@/types/scheduler"
+import type { TaskEventOutcome, TaskMissedSummary, TaskTriggerType } from "@/types/scheduler"
 
 /** Single exhaustive runtime/type authority for every unified scheduler kind. */
 export const SCHEDULED_ITEM_KINDS = [
@@ -74,6 +74,8 @@ export interface UnifiedTriggerSummary {
   intervalMs?: number
   runAtMs?: number
   eventType?: string
+  /** Outcomes an event task runs after, when it names its own. */
+  outcomes?: TaskEventOutcome[]
   timezone?: string
   excludedDates?: string[]
   /** One-shot overridden next run instant (epoch ms), when active on a recurring item. */

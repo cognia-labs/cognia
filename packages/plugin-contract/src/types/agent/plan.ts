@@ -377,6 +377,8 @@ export interface AgentPlan {
   stepHalt?: PlanStepHalt
   /** The in-session step turn currently in flight. See {@link PlanTurnDispatch}. */
   turnDispatch?: PlanTurnDispatch
+  /** The schedules behind the plan's run, when one started it. Its end starts none of them. */
+  cause?: import("../scheduler/index").TaskCause
   metadata?: Record<string, unknown>
 }
 

@@ -1168,6 +1168,8 @@ export interface WorkflowTriggeredFrom {
    * originating on the desktop itself.
    */
   deviceId?: string
+  /** The schedules behind the run, when one started it. Its end starts none of them. */
+  cause?: import("../scheduler/index").TaskCause
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

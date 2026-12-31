@@ -55,6 +55,7 @@ export interface DBScheduledTask {
   onFailureTaskIds?: string // JSON serialized string[]
   consecutiveFailures?: number
   monitorState?: string // JSON serialized TaskMonitorState (non-indexed)
+  conditionState?: string // JSON serialized TaskConditionState (non-indexed)
   /** `ScheduledTask.humanRevision`; not indexed. */
   humanRevision?: number
   /** `ScheduledTask.authorizedBy`; not indexed. */

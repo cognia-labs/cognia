@@ -9,6 +9,7 @@ import type {
 } from "@cognia/plugin-contract/types/agent-config/index"
 import type { AcpPermissionMode } from "../agent/external-agent"
 import type { GoalConfig } from "../goal"
+import type { IssuePriority } from "../issues"
 import type { TaskExecutionPhase } from "./execution-phases"
 
 // Task trigger types
@@ -119,6 +120,22 @@ export type TaskExecutionStatus =
 export type TaskExecutionTriggerSource =
   "schedule" | "run-now" | "retry" | "event" | "dependency" | "catch-up" | "remote" | "backfill"
 
+/**
+ * What a task notification reports. `needs-approval` is raised in place of
+ * `error` when a run stopped for want of an approver: it is gated by the same
+ * `notification.onError` flag, but reads as "waiting on you" rather than
+ * "broken". `conditions-unreadable` says that several starts in a row were
+ * skipped because the task's run conditions could not be read.
+ */
+export type TaskEventType =
+  | "start"
+  | "progress"
+  | "complete"
+  | "error"
+  | "needs-approval"
+  | "auto-paused"
+  | "conditions-unreadable"
+
 /** Aggregate delivery outcome for a run's notifications (separate from execution status). */
 export const TASK_DELIVERY_STATUSES = [
   "delivered",
@@ -140,7 +157,7 @@ export interface TaskChannelDeliveryRecord {
    */
   status: Exclude<TaskDeliveryStatus, "partial">
   targetId?: string
-  eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
+  eventType: TaskEventType
   attempts: number
   attemptedAt: number
   deliveredAt?: number
@@ -158,7 +175,7 @@ export interface TaskChannelDeliveryRecord {
  */
 export interface TaskExecutionDeliverySummary {
   status: TaskDeliveryStatus
-  eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
+  eventType: TaskEventType
   updatedAt: number
   resendCount?: number
   /** The definition authorized by the original notice. Older receipts without it are read-only. */
@@ -229,6 +246,13 @@ export type TaskExecutionTerminalReason =
   // start, never a failure, so it counts toward no auto-pause and the task
   // runs again once the workspace is restored.
   | "workspace-archived"
+  // A run condition did not hold (`TaskRunCondition`), or could not be read:
+  // "nothing changed" and "could not tell" are different answers. Skipped
+  // starts, which spend none of the task's runs.
+  | "no-new-commits"
+  | "no-matching-issues"
+  | "condition-unknown"
+  | "condition-timeout"
   // No executor was registered for the task type when the run was due — even
   // after the boot registration grace period.
   | "executor-not-found"
@@ -257,10 +281,18 @@ export type TaskExecutionTerminalReason =
   // (`classifyTurnResult`). `output.turnOutcome` names which. Never retried: a
   // retry replays the same turn into the same ceiling.
   | "turn-incomplete"
+  // The run finished its work and a person turned the result down (ADR-0288).
+  // What follows the run is told it failed, for this reason.
+  | "result-rejected"
   // The downstream agent timed out or lost control after the prompt may
   // already have been accepted. Never retried automatically: re-dispatching
-  // risks running side effects twice on the target agent.
+  // risks running side effects twice on the target agent. A restart that
+  // interrupted a run whose instruction was sent ends it with this too.
   | "delivery-uncertain"
+  // The agent finished its work, and saving the result or settling its
+  // workspace failed until the retries of that step ran out (ADR-0288). Never
+  // retried: a retry would do the work a second time.
+  | "result-not-saved"
 
 /**
  * Terminal reasons an executor returns for a run whose retry would only
@@ -277,6 +309,7 @@ const NON_RETRYABLE_TERMINAL_REASONS: ReadonlySet<string> = new Set<TaskExecutio
   "wakeup-refused",
   "turn-incomplete",
   "delivery-uncertain",
+  "result-not-saved",
 ])
 
 /**
@@ -450,6 +483,8 @@ export interface TestTaskPayload extends Record<string, unknown> {
  */
 export interface TaskExecutorResult {
   success: boolean
+  /** The work is done and a person decides about it: what follows waits for that. */
+  acceptance?: "pending"
   output?: Record<string, unknown>
   error?: string
   terminalReason?: TaskExecutionTerminalReason
@@ -703,6 +738,10 @@ export interface TaskNextRunOverride {
   replacesSlot?: Date
 }
 
+/** How the work a completion event tells about ended. */
+export const TASK_EVENT_OUTCOMES = ["success", "failure", "cancelled"] as const
+export type TaskEventOutcome = (typeof TASK_EVENT_OUTCOMES)[number]
+
 /**
  * Task trigger configuration
  */
@@ -718,6 +757,11 @@ export interface TaskTrigger {
   eventType?: string
   /** Event source filter */
   eventSource?: string
+  /**
+   * Which outcomes of a completion event run the task (for 'event' type).
+   * Absent: only a success. An event that tells no outcome is not filtered.
+   */
+  outcomes?: TaskEventOutcome[]
   /** Timezone for cron expressions */
   timezone?: string
   /** Task IDs that must complete successfully before this task runs */
@@ -810,6 +854,50 @@ export interface TaskStopCondition {
   matchCount?: number
 }
 
+/**
+ * Which issues a `matching-issues` condition counts: the filter a view had
+ * when it was picked, copied so that the condition reads the same on every
+ * device the task may run on. An absent or empty field keeps every issue.
+ */
+export interface TaskIssueFilter {
+  /** Text in the identifier, title or description. */
+  query?: string
+  labelIds?: string[]
+  priorities?: IssuePriority[]
+  /** `human:self`, `agent:<characterId>`, `team:<squadId>` and the like. */
+  assignees?: string[]
+  /** Where the issue comes from: `local`, `github`, `collab` and so on. */
+  sources?: string[]
+  issueProjectIds?: string[]
+  cycleIds?: string[]
+}
+
+/**
+ * Asked before an automatic start takes a workspace or reaches a model
+ * (ADR-0288 §16). Reads only what is on this device. When several are set, all
+ * must hold.
+ *
+ * - `new-commits`: the workspace's current branch has a commit the last
+ *   successful run did not see. The first run has nothing to compare and starts.
+ * - `matching-issues`: an open issue of the workspace is in this view.
+ */
+export type TaskRunCondition =
+  | { kind: "new-commits" }
+  | {
+      kind: "matching-issues"
+      /** `all`, `assigned`, `created` or `my-agents`. */
+      viewId: string
+      filter?: TaskIssueFilter
+    }
+
+/** What a task's run conditions remember between starts. */
+export interface TaskConditionState {
+  /** The newest commit the last successful run saw. */
+  seenCommit?: string
+  /** Starts in a row whose conditions could not be read. */
+  undecided?: number
+}
+
 /** Last-known condition-monitoring state persisted on the task row. */
 export interface TaskMonitorState {
   lastOutputDigest?: string
@@ -870,6 +958,11 @@ export interface TaskExecutionConfig {
   catchupWindowMs?: number
   /** Auto-pause the task with `condition-met` once this monitoring condition holds. */
   stopCondition?: TaskStopCondition
+  /**
+   * An automatic start runs only while all of these hold, and is recorded as
+   * skipped otherwise. A person's own start, a backfill and a retry go ahead.
+   */
+  conditions?: TaskRunCondition[]
 }
 
 /**
@@ -989,6 +1082,8 @@ export interface ScheduledTask {
   /** Last-known output digest and match count for change-notification / stop conditions. */
   monitorState?: TaskMonitorState
   monitorRevision?: string
+  /** What `config.conditions` remembers. Written by the scheduler only. */
+  conditionState?: TaskConditionState
   /**
    * How many times a person has edited this task (`updateTask` with
    * `source: "user"`). Agent, plugin and system writes leave it alone. It is
@@ -1024,10 +1119,26 @@ export interface ScheduledTask {
   updatedAt: Date
 }
 
+/** The chain a run belongs to: the execution it began with and every task in it, this one last. */
+export interface TaskCause {
+  rootExecutionId: string
+  ancestors: readonly string[]
+}
+
+/** What a person decided about the work of a run, where one is asked. */
+export type TaskExecutionAcceptance = "pending" | "accepted" | "rejected"
+
 /**
  * Task execution record
  */
 export interface TaskExecution {
+  /** What led to this run. Absent on runs from before it was recorded. */
+  cause?: TaskCause
+  /**
+   * Whether the work this run did waits for a person (ADR-0288 §9). While
+   * `pending`, nothing that follows the run has been told that it ended.
+   */
+  acceptance?: TaskExecutionAcceptance
   runRevision?: string
   monitorRevision?: string
   id: string
@@ -1056,6 +1167,11 @@ export interface TaskExecution {
   delivery?: TaskExecutionDeliverySummary
   /** Timestamp when a retry attempt was scheduled */
   retryScheduledAt?: Date
+  /**
+   * The workspace's newest commit when this run began, read for a
+   * `new-commits` condition. The task remembers it once the run succeeds.
+   */
+  observedCommit?: string
   startedAt: Date
   completedAt?: Date
   /** Logs from execution */

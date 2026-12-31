@@ -91,6 +91,12 @@ export function isTerminalGoalStatus(status: GoalStatus): boolean {
   )
 }
 
+/** How a goal that ended is told. One that ran into a limit did not reach its objective. */
+export function goalOutcome(status: GoalStatus): import("./scheduler/index").TaskEventOutcome {
+  if (status === "completed") return "success"
+  return status === "stopped" || status === "preempted" ? "cancelled" : "failure"
+}
+
 /**
  * Quiet-hours window during which the goal loop defers its next
  * continuation. Identical shape to `ConversationOverrideRow.quietHours` so
@@ -299,6 +305,10 @@ export interface Goal {
    * persists it without a schema-version bump (same as `subgoals`).
    */
   awaitingAcceptance?: boolean
+  /** The schedules behind the goal, when one made it. Its end starts none of them. */
+  cause?: import("./scheduler/index").TaskCause
+  /** The scheduled run that made the goal, which waits for its acceptance. */
+  schedulerExecutionId?: string
   /**
    * Decomposed checklist of the objective (subgoal decomposition). Absent
    * until the user generates it from the Subgoals tab. Stored inline as JSON
