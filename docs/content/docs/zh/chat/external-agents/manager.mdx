@@ -156,7 +156,8 @@ sequenceDiagram
 
 可选的 `onExecutorStopped` 回调是 Manager 报告执行器已停止的方式。
 当什么都没有发出时它会触发；否则要等每一次已发出的尝试都确知结束，并且在适配器能检查时确认会话的进程已停止。
-仅凭 `execute` 被拒绝或超时，从不触发它。
+仅凭 `execute` 被拒绝或超时，从不触发它。被取消的轮次在一种情况下算作已结束：协议的运行时策略设置了
+`confirmsCancelledTurns`（Codex 和 ACP），并且会话已不在执行。这些适配器在 agent 确认停止之前会一直把会话标记为忙碌。
 
 ## 分支判定
 

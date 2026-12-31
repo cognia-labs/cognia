@@ -589,6 +589,64 @@ describe("who says the executor stopped", () => {
     expect(stopped).toHaveBeenCalledTimes(1)
   })
 
+  describe("a turn the person stopped", () => {
+    const stopAfter = async (
+      end: (sessionId: string) => Partial<ExternalAgentResult> | void,
+      confirms: boolean | undefined
+    ) => {
+      const manager = await connected()
+      jest
+        .spyOn(protocolAdapterRegistry, "runtimePolicy")
+        .mockReturnValue(confirms === undefined ? {} : { confirmsCancelledTurns: confirms })
+      const controller = new AbortController()
+      const stopped = jest.fn()
+      adapter.execute.mockImplementationOnce(async (sessionId, _message, options) => {
+        adapter.sessions.get(sessionId)!.status = "executing"
+        controller.abort()
+        const fields = end(sessionId) ?? {}
+        options.onEvent?.(done({ success: false, stopReason: "cancelled" }))
+        return answer(sessionId, { success: false, stopReason: "cancelled", ...fields })
+      })
+      await manager
+        .execute("agent-1", "hi", { signal: controller.signal }, stopped)
+        .catch(() => undefined)
+      await settleMicrotasks()
+      return stopped
+    }
+    const free = (sessionId: string) => {
+      adapter.sessions.get(sessionId)!.status = "idle"
+    }
+    afterEach(() => jest.restoreAllMocks())
+
+    it("has stopped once an agent that confirms a stop freed its session", async () => {
+      expect(await stopAfter(free, true)).toHaveBeenCalledTimes(1)
+    })
+
+    it.each<[string, Parameters<typeof stopAfter>[0], boolean | undefined]>([
+      ["the agent never confirmed it", () => undefined, true],
+      ["the adapter ends a stopped turn on its own", free, undefined],
+      ["the session was closed", (id) => void adapter.sessions.delete(id), true],
+      [
+        "the agent may still be working",
+        (id) => {
+          free(id)
+          return { errorCode: "turn_delivery_uncertain", error: "no answer" }
+        },
+        true,
+      ],
+      [
+        "the connection was lost",
+        (id) => {
+          free(id)
+          adapter.connected = false
+        },
+        true,
+      ],
+    ])("is not known to have stopped when %s", async (_why, end, confirms) => {
+      expect(await stopAfter(end, confirms)).not.toHaveBeenCalled()
+    })
+  })
+
   it("confirms at once when nothing was ever sent", async () => {
     const manager = await connected()
     const stopped = jest.fn()

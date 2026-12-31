@@ -40,6 +40,13 @@ export interface AgentRuntimePolicy {
   ownsConnectionTimeout?: boolean
   ownsExecutionRetries?: boolean
   /**
+   * True when the adapter keeps a stopped turn's session `"executing"` until
+   * the agent itself confirmed the end, so a cancelled ending on a session that
+   * is idle again proves that the agent stopped. An adapter that ends a stopped
+   * turn on its own leaves this out.
+   */
+  confirmsCancelledTurns?: boolean
+  /**
    * True when `connect()` does not start or probe the runtime's local service
    * or SDK bridge until the first session opens. Manager leaves `healthStatus`
    * at `"unknown"` until a live session or explicit endpoint health probe runs.

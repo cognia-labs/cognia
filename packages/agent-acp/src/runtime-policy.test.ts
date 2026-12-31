@@ -7,3 +7,7 @@ it("exposes passive child controls without starting or resuming a session", () =
   expect(acpRuntimePolicy.authoritativeSessions?.(adapter)).toBe(false)
   expect(controls.listChildren).not.toHaveBeenCalled()
 })
+
+it("says that a cancelled turn has ended only once the agent confirmed it", () => {
+  expect(acpRuntimePolicy.confirmsCancelledTurns).toBe(true)
+})

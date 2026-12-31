@@ -20,6 +20,7 @@ export const codexRuntimePolicy: AgentRuntimePolicy = {
   serializeConnections: true,
   ownsConnectionTimeout: true,
   ownsExecutionRetries: true,
+  confirmsCancelledTurns: true,
   processWriteScope: true,
   requestedWritableRoots: (config, mode, report) =>
     mode === "acceptEdits" && config.codexOptions?.sandboxMode !== "readOnly"

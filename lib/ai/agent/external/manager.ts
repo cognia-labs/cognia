@@ -6595,6 +6595,17 @@ export class ExternalAgentManager {
           }
           // The agent reported the end of its own turn, successful or not.
           let agentEndedTurn = false
+          // The stopped turn's session is free again, which some adapters allow
+          // only once the agent said that it stopped.
+          const confirmsCancelledTurn = () => {
+            const status = adapter.getSession(session.id)?.status
+            return (
+              status !== undefined &&
+              status !== "executing" &&
+              protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
+                .confirmsCancelledTurns === true
+            )
+          }
           // Events in arrival order, each handed to the consumer once the one
           // before it was; a permission request holds the line until its hook
           // decided. Never rejects: every step catches its own failure.
@@ -6722,10 +6733,11 @@ export class ExternalAgentManager {
             (late) => {
               if (
                 late.success ||
-                (agentEndedTurn &&
-                  adapter.isConnected() &&
-                  !options?.signal?.aborted &&
-                  !this.isNonRetryableDeliveryFailure(late))
+                (adapter.isConnected() &&
+                  !this.isNonRetryableDeliveryFailure(late) &&
+                  (late.stopReason === "cancelled"
+                    ? confirmsCancelledTurn()
+                    : agentEndedTurn && !options?.signal?.aborted))
               ) {
                 settleAttempt()
               }

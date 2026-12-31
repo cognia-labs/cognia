@@ -165,7 +165,9 @@ retried by the manager.
 The optional `onExecutorStopped` callback is how the manager reports that the executor has stopped.
 It fires when nothing was ever dispatched, or once every dispatched attempt is known to have ended
 and, where the adapter can check them, the session's processes are confirmed stopped. A rejected or
-timed-out `execute` alone never fires it.
+timed-out `execute` alone never fires it. A cancelled turn counts as ended when the protocol's
+runtime policy sets `confirmsCancelledTurns` (Codex and ACP) and its session is no longer executing:
+these adapters keep a session busy until the agent has confirmed the stop.
 
 ## The Branch Decision
 

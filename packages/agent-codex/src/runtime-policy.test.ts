@@ -6,6 +6,7 @@ it("keeps native timeout/retry ownership and transmits only the Host's granted w
     codexOptions: { writableRoots: ["/ungranted"] },
   } as ExternalAgentConfig
   expect(codexRuntimePolicy.ownsExecutionRetries).toBe(true)
+  expect(codexRuntimePolicy.confirmsCancelledTurns).toBe(true)
   expect(codexRuntimePolicy.ownsConnectionTimeout).toBe(true)
   expect(
     codexRuntimePolicy.connectionConfig!(config, undefined).codexOptions?.writableRoots
