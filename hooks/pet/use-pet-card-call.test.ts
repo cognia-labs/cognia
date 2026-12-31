@@ -25,6 +25,7 @@ function fakeController() {
     setMuted: jest.fn(),
     beginPushToTalk: jest.fn(),
     endPushToTalk: jest.fn(),
+    cancelPushToTalk: jest.fn(),
     retry: jest.fn(async () => undefined),
     stop: jest.fn(async () => undefined),
   }
@@ -106,14 +107,16 @@ it("drives the controls", async () => {
   act(() => {
     t.call().start()
     t.call().toggleMute()
-    t.call().holdToTalk(true)
-    t.call().holdToTalk(false)
+    t.call().pushToTalk("begin")
+    t.call().pushToTalk("end")
+    t.call().pushToTalk("cancel")
     t.call().retry()
   })
   expect(t.options.connect).toHaveBeenCalledTimes(1)
   expect(t.controller.setMuted).toHaveBeenCalledWith(true)
   expect(t.controller.beginPushToTalk).toHaveBeenCalled()
   expect(t.controller.endPushToTalk).toHaveBeenCalled()
+  expect(t.controller.cancelPushToTalk).toHaveBeenCalled()
   expect(t.controller.retry).toHaveBeenCalled()
 })
 

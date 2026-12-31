@@ -17,6 +17,7 @@ const retryMock = jest.fn()
 const setTurnModeMock = jest.fn()
 const beginPushToTalkMock = jest.fn()
 const endPushToTalkMock = jest.fn()
+const cancelPushToTalkMock = jest.fn()
 const setInterruptionModeMock = jest.fn()
 const resumeInterruptedReplyMock = jest.fn()
 const dismissInterruptedReplyMock = jest.fn()
@@ -115,6 +116,7 @@ jest.mock("@/lib/voice/live/controller", () => ({
     setTurnMode: setTurnModeMock,
     beginPushToTalk: beginPushToTalkMock,
     endPushToTalk: endPushToTalkMock,
+    cancelPushToTalk: cancelPushToTalkMock,
     setInterruptionMode: setInterruptionModeMock,
     resumeInterruptedReply: resumeInterruptedReplyMock,
     dismissInterruptedReply: dismissInterruptedReplyMock,

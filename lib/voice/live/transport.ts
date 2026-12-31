@@ -152,18 +152,40 @@ export class LiveVoiceTransport {
   }
 
   /**
-   * Synchronously drop all queued uplink audio frames (e.g. on mute, barge-in,
-   * or tool approval hold) so stale audio cannot overtake control events (AV07).
+   * Synchronously drop the queued uplink audio nobody asked to send yet (e.g. on
+   * mute) so stale audio cannot overtake control events
+   * (AV07). An utterance that was already committed stays, whole.
    */
-  clearPendingAudio(): number {
-    const dropped = this.audioQueue.filter(
-      (item) => item.event.type === "input-audio-append"
-    ).length
-    if (this.audioQueue.length > 0) {
-      this.audioQueue = []
-      this.droppedAudioFrames += dropped
-    }
-    return dropped
+  private clearPendingAudio(): void {
+    this.droppedAudioFrames += this.audioQueue.splice(this.committedLength()).length
+  }
+
+  /** How much of the audio queue belongs to turns that were already committed. */
+  private committedLength(): number {
+    return this.audioQueue.findLastIndex((item) => item.event.type !== "input-audio-append") + 1
+  }
+
+  /**
+   * Send what was said since the last commit as one turn, and ask for the reply.
+   *
+   * Both wait behind the audio they are about. A reply request sent as an
+   * ordinary control event would overtake a backlog and ask the provider to
+   * answer a turn it has not received.
+   */
+  commitUtterance(): void {
+    if (!this.isOpen) return
+    this.queueInOrder({ type: "input-audio-commit" })
+    this.queueInOrder({ type: "response-create" })
+    void this.drainSendQueue()
+  }
+
+  /** Queue an event behind the audio before it. It never goes stale. */
+  private queueInOrder(event: RealtimeClientEvent): void {
+    this.audioQueue.push({
+      event,
+      generation: this.connectionGeneration,
+      enqueuedAt: Number.POSITIVE_INFINITY,
+    })
   }
 
   /**
@@ -346,8 +368,11 @@ export class LiveVoiceTransport {
    * Uses a prioritized two-lane outbound queue (AV07):
    * - Control events (`input-audio-clear`, `response-cancel`, `session-update`,
    *   tool outputs, etc.) always drain ahead of queued audio frames.
-   * - `input-audio-clear` and `response-cancel` immediately purge queued audio
-   *   so stale pre-mute / pre-barge-in audio never stalls or overtakes them.
+   * - `input-audio-clear` forgets what is being said: queued audio is purged, so
+   *   stale pre-mute audio never stalls or overtakes it. It follows a turn that
+   *   {@link commitUtterance} queued, which the person did send.
+   * - `response-cancel` forgets what was asked: such a queued turn goes, with its
+   *   reply request. What the person is saying now stays.
    * - Audio frames sit in a bounded TTL queue so a slow native/network send
    *   sheds stale frames instead of building an unbounded backlog.
    * - Every queued item is tagged with `connectionGeneration` so closing or
@@ -373,12 +398,17 @@ export class LiveVoiceTransport {
         this.audioQueue.splice(dropIndex, 1)
         this.droppedAudioFrames += 1
       }
-    } else if (event.type === "input-audio-commit") {
-      // Preserve order after queued audio appends without TTL shedding.
-      this.audioQueue.push({ event, generation, enqueuedAt: Number.POSITIVE_INFINITY })
+    } else if (event.type === "input-audio-clear") {
+      this.clearPendingAudio()
+      // Overtaking a committed utterance would empty the buffer it is about.
+      if (this.audioQueue.length > 0) this.queueInOrder(event)
+      else this.controlQueue.push({ event, generation })
     } else {
-      if (event.type === "input-audio-clear" || event.type === "response-cancel") {
-        this.clearPendingAudio()
+      if (event.type === "response-cancel") {
+        const asked = this.audioQueue.splice(0, this.committedLength())
+        this.droppedAudioFrames += asked.filter(
+          (item) => item.event.type === "input-audio-append"
+        ).length
       }
       this.controlQueue.push({ event, generation })
     }

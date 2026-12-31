@@ -2,10 +2,9 @@ import { createLiveVoiceAudioGate, type LiveVoiceAudioGateDeps } from "./audio-g
 
 function makeDeps(overrides: Partial<LiveVoiceAudioGateDeps> = {}) {
   const deps = {
-    setMicrophoneEnabled: jest.fn(),
+    onSuspensionChange: jest.fn(),
     cancelResponse: jest.fn(),
     interruptPlayback: jest.fn(),
-    isUserMuted: jest.fn(() => false),
     ...overrides,
   }
   return deps
@@ -25,19 +24,13 @@ describe("LiveVoiceAudioGate", () => {
       makeDeps({
         cancelResponse: jest.fn(() => void order.push("cancel")),
         interruptPlayback: jest.fn(() => void order.push("interrupt")),
-        setMicrophoneEnabled: jest.fn(() => void order.push("mic")),
+        onSuspensionChange: jest.fn(() => void order.push("mic")),
       })
     )
 
     gate.suspend()
 
     expect(order).toEqual(["cancel", "interrupt", "mic"])
-  })
-
-  it("mutes the microphone rather than stopping the track", () => {
-    const deps = makeDeps()
-    createLiveVoiceAudioGate(deps).suspend()
-    expect(deps.setMicrophoneEnabled).toHaveBeenCalledWith(false)
   })
 
   it("does not re-cancel for a second concurrent hold", () => {
@@ -49,7 +42,7 @@ describe("LiveVoiceAudioGate", () => {
     gate.suspend()
 
     expect(deps.cancelResponse).toHaveBeenCalledTimes(1)
-    expect(deps.setMicrophoneEnabled).toHaveBeenCalledTimes(1)
+    expect(deps.onSuspensionChange).toHaveBeenCalledTimes(1)
     expect(gate.holds).toBe(2)
   })
 
@@ -64,21 +57,12 @@ describe("LiveVoiceAudioGate", () => {
     // The user is still answering the second dialog — unmuting here would
     // record their answer into the conversation.
     expect(gate.suspended).toBe(true)
-    expect(deps.setMicrophoneEnabled).toHaveBeenCalledTimes(1)
+    expect(deps.onSuspensionChange).toHaveBeenCalledTimes(1)
 
     releaseB()
 
     expect(gate.suspended).toBe(false)
-    expect(deps.setMicrophoneEnabled).toHaveBeenLastCalledWith(true)
-  })
-
-  it("leaves the user muted if that is what they chose", () => {
-    const deps = makeDeps({ isUserMuted: jest.fn(() => true) })
-    const gate = createLiveVoiceAudioGate(deps)
-
-    gate.suspend()()
-
-    expect(deps.setMicrophoneEnabled).toHaveBeenLastCalledWith(false)
+    expect(deps.onSuspensionChange).toHaveBeenCalledTimes(2)
   })
 
   it("ignores a double release", () => {
@@ -92,7 +76,7 @@ describe("LiveVoiceAudioGate", () => {
     release()
 
     expect(gate.holds).toBe(1)
-    expect(deps.setMicrophoneEnabled).toHaveBeenCalledTimes(1)
+    expect(deps.onSuspensionChange).toHaveBeenCalledTimes(1)
   })
 
   it("ignores a release belonging to a session that already ended", () => {
@@ -112,15 +96,15 @@ describe("LiveVoiceAudioGate", () => {
     expect(gate.holds).toBe(0)
   })
 
-  it("does not touch audio when reset, because the session is being torn down", () => {
+  it("reports no change when reset, because the controller recomputes audio itself", () => {
     const deps = makeDeps()
     const gate = createLiveVoiceAudioGate(deps)
     gate.suspend()
-    jest.mocked(deps.setMicrophoneEnabled).mockClear()
+    jest.mocked(deps.onSuspensionChange).mockClear()
 
     gate.reset()
 
-    expect(deps.setMicrophoneEnabled).not.toHaveBeenCalled()
+    expect(deps.onSuspensionChange).not.toHaveBeenCalled()
     expect(gate.holds).toBe(0)
   })
 

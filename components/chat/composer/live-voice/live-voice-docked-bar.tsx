@@ -1,19 +1,13 @@
 "use client"
 
-import {
-  AudioWaveformIcon,
-  HandIcon,
-  Maximize2Icon,
-  MicIcon,
-  MicOffIcon,
-  PhoneOffIcon,
-} from "lucide-react"
+import { AudioWaveformIcon, Maximize2Icon, MicIcon, MicOffIcon, PhoneOffIcon } from "lucide-react"
 
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { LiveVoicePhase } from "@/lib/voice/live/reducer"
-import type { LiveVoiceTurnMode } from "@/lib/voice/live/turn-control"
+import type { LiveVoiceTurnMode, PushToTalkAction } from "@/lib/voice/live/turn-control"
+import { HoldToTalkButton } from "./hold-to-talk-button"
 import type { LiveVoiceTranslate } from "./live-voice-transparency-bar"
 
 export interface LiveVoiceDockedBarProps {
@@ -22,8 +16,7 @@ export interface LiveVoiceDockedBarProps {
   turnMode: LiveVoiceTurnMode
   pushToTalkActive: boolean
   activeDelegationCount: number
-  onBeginPushToTalk: () => void
-  onEndPushToTalk: () => void
+  onPushToTalk: (action: PushToTalkAction) => void
   onToggleMute: () => void
   onExpand: () => void
   onEndSession: () => void
@@ -41,8 +34,7 @@ export function LiveVoiceDockedBar({
   turnMode,
   pushToTalkActive,
   activeDelegationCount,
-  onBeginPushToTalk,
-  onEndPushToTalk,
+  onPushToTalk,
   onToggleMute,
   onExpand,
   onEndSession,
@@ -66,19 +58,14 @@ export function LiveVoiceDockedBar({
         </Badge>
       )}
       {turnMode === "push-to-talk" && (
-        <Button
+        <HoldToTalkButton
+          active={pushToTalkActive}
           className="h-7 gap-1 px-2 text-xs"
-          onPointerCancel={onEndPushToTalk}
-          onPointerDown={onBeginPushToTalk}
-          onPointerLeave={onEndPushToTalk}
-          onPointerUp={onEndPushToTalk}
+          disabled={muted}
+          onPushToTalk={onPushToTalk}
           size="sm"
-          type="button"
-          variant={pushToTalkActive ? "default" : "outline"}
-        >
-          <HandIcon className="size-3" />
-          {pushToTalkActive ? t("turnControl.releaseToSend") : t("turnControl.holdToTalk")}
-        </Button>
+          t={t}
+        />
       )}
       <Button
         aria-label={muted ? t("unmute") : t("mute")}

@@ -77,6 +77,7 @@ import {
   resolveEffectiveTurnMode,
   type LiveVoiceInterruptionMode,
   type LiveVoiceTurnMode,
+  type PushToTalkAction,
 } from "@/lib/voice/live/turn-control"
 import type { LiveVoiceProviderId } from "@/lib/voice/live/types"
 import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
@@ -595,32 +596,6 @@ export function LiveVoiceDialog({
     }
   }, [open, docked, callSessionId])
 
-  // Space-bar shortcut for push-to-talk when focus is not inside an editable field (PG3).
-  useEffect(() => {
-    if ((!open && !docked) || !controller || turnPrefs.turnMode !== "push-to-talk") return
-    const isEditableTarget = (target: EventTarget | null): boolean => {
-      if (!(target instanceof HTMLElement)) return false
-      const tag = target.tagName
-      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || event.repeat || isEditableTarget(event.target)) return
-      event.preventDefault()
-      controllerRef.current?.beginPushToTalk?.()
-    }
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== "Space" || isEditableTarget(event.target)) return
-      event.preventDefault()
-      controllerRef.current?.endPushToTalk?.()
-    }
-    window.addEventListener("keydown", onKeyDown)
-    window.addEventListener("keyup", onKeyUp)
-    return () => {
-      window.removeEventListener("keydown", onKeyDown)
-      window.removeEventListener("keyup", onKeyUp)
-    }
-  }, [open, docked, controller, turnPrefs.turnMode])
-
   const startSession = useCallback(async () => {
     if (triggerDisabled || controllerRef.current || startingRef.current) return
     const generation = ++startGenerationRef.current
@@ -1052,6 +1027,11 @@ export function LiveVoiceDialog({
     void controllerRef.current?.setOutputDevice?.(next).catch(() => undefined)
   }, [])
 
+  const pushToTalk = useCallback(
+    (action: PushToTalkAction) => controllerRef.current?.[`${action}PushToTalk`](),
+    []
+  )
+
   const updateTurnMode = useCallback((nextMode: LiveVoiceTurnMode) => {
     setTurnPrefs((prev) => {
       const updated = { ...prev, turnMode: nextMode }
@@ -1268,10 +1248,9 @@ export function LiveVoiceDialog({
         <LiveVoiceDockedBar
           activeDelegationCount={activeDelegationCount}
           muted={state.muted}
-          onBeginPushToTalk={() => controllerRef.current?.beginPushToTalk?.()}
-          onEndPushToTalk={() => controllerRef.current?.endPushToTalk?.()}
           onEndSession={endSession}
           onExpand={expandFromDock}
+          onPushToTalk={pushToTalk}
           onToggleMute={toggleMute}
           phase={phase}
           pushToTalkActive={Boolean(state.pushToTalkActive)}
@@ -1542,13 +1521,12 @@ export function LiveVoiceDialog({
               hasController={Boolean(controller)}
               microphoneReady={microphoneReady}
               muted={state.muted}
-              onBeginPushToTalk={() => controllerRef.current?.beginPushToTalk?.()}
-              onEndPushToTalk={() => controllerRef.current?.endPushToTalk?.()}
               onEndSession={endSession}
               onInterruptionModeChange={updateInterruptionMode}
               onMicOpenChange={(isOpen) => {
                 if (isOpen) failedMicIdRef.current = null
               }}
+              onPushToTalk={pushToTalk}
               onSelectMicrophone={selectMicrophone}
               onSelectOutputDevice={selectOutputDevice}
               onToggleMute={toggleMute}

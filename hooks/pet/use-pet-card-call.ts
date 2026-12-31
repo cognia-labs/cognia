@@ -20,6 +20,7 @@ import type { LiveVoiceCallMissing, LiveVoiceCallTranscript } from "@/lib/voice/
 import type { ConnectLiveVoiceCallOptions } from "@/lib/voice/live/call-client"
 import type { LiveVoiceController } from "@/lib/voice/live/controller"
 import type { LiveVoiceState } from "@/lib/voice/live/reducer"
+import type { PushToTalkAction } from "@/lib/voice/live/turn-control"
 
 export interface PetCardCall {
   /** A call is being made or runs. */
@@ -32,7 +33,7 @@ export interface PetCardCall {
   hangUp(): void
   toggleMute(): void
   /** Hold to talk, where the person chose that. */
-  holdToTalk(holding: boolean): void
+  pushToTalk(action: PushToTalkAction): void
   /** Try a lost connection again. */
   retry(): void
 }
@@ -184,12 +185,11 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     const live = runningRef.current?.controller
     live?.setMuted(!live.getSnapshot().muted)
   }, [])
-  const holdToTalk = useCallback((holding: boolean) => {
-    const live = runningRef.current?.controller
-    if (holding) live?.beginPushToTalk()
-    else live?.endPushToTalk()
-  }, [])
+  const pushToTalk = useCallback(
+    (action: PushToTalkAction) => runningRef.current?.controller?.[`${action}PushToTalk`](),
+    []
+  )
   const retry = useCallback(() => void runningRef.current?.controller?.retry(), [])
 
-  return { active, state, inputLevel, missing, start, hangUp, toggleMute, holdToTalk, retry }
+  return { active, state, inputLevel, missing, start, hangUp, toggleMute, pushToTalk, retry }
 }

@@ -58,6 +58,9 @@ class FakeTransport {
   send(event: RealtimeClientEvent) {
     this.sent.push(event)
   }
+  commitUtterance() {
+    this.sent.push({ type: "input-audio-commit" }, { type: "response-create" })
+  }
   close(code?: number, reason?: string) {
     this.closed = { code, reason }
   }
@@ -218,6 +221,8 @@ function harness(
     },
   }
 }
+
+const HALF_A_SECOND = Array.from({ length: 12_000 }, () => 0.2)
 
 const event = (partial: Record<string, unknown>): RealtimeServerEvent =>
   ({ raw: {}, ...partial }) as RealtimeServerEvent
@@ -1217,6 +1222,7 @@ describe("tool calling", () => {
     await h.open()
 
     h.emitServer(toolCall)
+    h.emitServer(event({ type: "response-done", responseId: "r1", status: "completed" }))
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(execute).toHaveBeenCalledWith(
@@ -1284,6 +1290,7 @@ describe("tool calling", () => {
     await h.open()
 
     h.emitServer(toolCall)
+    h.emitServer(event({ type: "response-done", responseId: "r1", status: "completed" }))
 
     const output = h.transport.eventsOfType("conversation-item-create").at(-1)
     expect(output).toMatchObject({
@@ -1463,8 +1470,8 @@ describe("tool holds and the user's own mute", () => {
   const gateOf = (controller: unknown) => (controller as { gate: Gate }).gate
 
   it("keeps a held microphone muted through a user mute and unmute", async () => {
-    // After approval the hold stays up while a slow tool executes; the mute
-    // button is reachable then and must not reopen the microphone.
+    // The mute button is reachable while an approval is asked for, and must not
+    // reopen the microphone.
     const h = harness()
     await h.controller.start()
     await h.open()
@@ -1503,6 +1510,285 @@ describe("tool holds and the user's own mute", () => {
     release()
 
     expect(h.getCapture()?.muted).toBe(true)
+  })
+})
+
+describe("a microphone that outlives its connection", () => {
+  type Gate = { suspend(): () => void }
+
+  async function reconnecting(overrides: Partial<LiveVoiceControllerOptions> = {}) {
+    const h = harness({
+      reconnectSession: async () => ({
+        session: session({ token: "fresh" }),
+        adapter: adapter(),
+        sessionConfig: {},
+      }),
+      sleep: async () => undefined,
+      ...overrides,
+    })
+    await h.controller.start()
+    await h.open()
+    const microphone = h.getCapture()!
+    return {
+      ...h,
+      microphone,
+      async reconnect() {
+        h.hooks.onClose?.({ code: 1006 })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        h.hooks.onOpen?.()
+        h.emitServer(event({ type: "session-updated" }))
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(h.getCapture()).toBe(microphone)
+        expect(h.controller.getSnapshot().phase).toBe("listening")
+      },
+    }
+  }
+
+  it("is open again when the connection dropped while an approval was asked for", async () => {
+    const h = await reconnecting()
+    h.microphone.emit([0.1])
+    ;(h.controller as unknown as { gate: Gate }).gate.suspend()
+    expect(h.microphone.muted).toBe(true)
+
+    await h.reconnect()
+
+    expect(h.microphone.muted).toBe(false)
+    const before = h.transport.eventsOfType("input-audio-append").length
+    h.microphone.emit([0.1])
+    expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(before + 1)
+  })
+
+  it("stays shut when the person muted themselves", async () => {
+    const h = await reconnecting()
+    h.microphone.emit([0.1])
+    h.controller.setMuted(true)
+
+    await h.reconnect()
+
+    expect(h.microphone.muted).toBe(true)
+    expect(h.controller.getSnapshot().muted).toBe(true)
+  })
+
+  it("drops a push-to-talk hold with the connection it was speaking to", async () => {
+    const h = await reconnecting({ turnMode: "push-to-talk" })
+    h.controller.beginPushToTalk()
+    h.microphone.emit(HALF_A_SECOND)
+
+    await h.reconnect()
+
+    expect(h.controller.getSnapshot().pushToTalkActive).toBe(false)
+    expect(h.microphone.muted).toBe(true)
+    h.controller.endPushToTalk()
+    expect(h.transport.eventsOfType("input-audio-commit")).toHaveLength(0)
+  })
+})
+
+describe("a push-to-talk hold that is not let go of", () => {
+  async function holding() {
+    const h = harness({ turnMode: "push-to-talk" })
+    await h.controller.start()
+    await h.open()
+    h.controller.beginPushToTalk()
+    h.getCapture()!.emit(HALF_A_SECOND, 0.2)
+    return { ...h, microphone: h.getCapture()! }
+  }
+  const nothingSent = (h: { transport: FakeTransport }) => {
+    expect(h.transport.eventsOfType("input-audio-commit")).toHaveLength(0)
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(0)
+    expect(h.transport.eventsOfType("input-audio-clear").length).toBeGreaterThan(0)
+  }
+
+  it("is cancelled without sending what was said", async () => {
+    const h = await holding()
+
+    h.controller.cancelPushToTalk()
+
+    nothingSent(h)
+    expect(h.microphone.muted).toBe(true)
+    expect(h.controller.getInputLevelSnapshot()).toBe(0)
+    expect(h.controller.getSnapshot()).toMatchObject({
+      pushToTalkActive: false,
+      phase: "listening",
+    })
+  })
+
+  it("does not reopen the microphone after the call was paused and resumed", async () => {
+    const h = await holding()
+
+    h.controller.pauseForLifecycle("background")
+    h.controller.resumeFromLifecycle()
+
+    nothingSent(h)
+    expect(h.microphone.muted).toBe(true)
+    expect(h.controller.getSnapshot().pushToTalkActive).toBe(false)
+  })
+
+  it("ends with a mute, and cannot start while muted", async () => {
+    const h = await holding()
+
+    h.controller.setMuted(true)
+    nothingSent(h)
+    h.controller.beginPushToTalk()
+    expect(h.controller.getSnapshot().pushToTalkActive).toBe(false)
+    h.controller.setMuted(false)
+
+    expect(h.microphone.muted).toBe(true)
+  })
+
+  it("ends when the person switches to hands-free", async () => {
+    const h = await holding()
+
+    h.controller.setTurnMode("vad")
+
+    nothingSent(h)
+    expect(h.controller.getSnapshot()).toMatchObject({ turnMode: "vad", pushToTalkActive: false })
+    expect(h.microphone.muted).toBe(false)
+  })
+})
+
+it("does not commit a tap too short to be speech, which providers refuse", async () => {
+  const h = harness({ turnMode: "push-to-talk" })
+  await h.controller.start()
+  await h.open()
+
+  h.controller.beginPushToTalk()
+  h.getCapture()!.emit(HALF_A_SECOND.slice(0, 480))
+  h.controller.endPushToTalk()
+
+  expect(h.transport.eventsOfType("input-audio-commit")).toHaveLength(0)
+  expect(h.controller.getSnapshot().phase).toBe("listening")
+})
+
+describe("one response at a time", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const created = (responseId: string) => event({ type: "response-created", responseId })
+  const done = (responseId: string, status = "completed") =>
+    event({ type: "response-done", responseId, status })
+
+  /** A call whose tool was asked for by a response that ended, and still runs. */
+  async function toolRunning(overrides: Partial<LiveVoiceControllerOptions> = {}) {
+    let finish: (result: { result: string }) => void = () => undefined
+    const h = harness({
+      toolExecution: {
+        sessionId: "s1",
+        policy: { alwaysAllowTools: ["search"] },
+        execute: () => new Promise((resolve) => (finish = resolve)),
+      },
+      ...overrides,
+    })
+    await h.controller.start()
+    await h.open()
+    h.emitServer(created("r1"))
+    h.emitServer(
+      event({
+        type: "function-call-arguments-done",
+        responseId: "r1",
+        itemId: "i1",
+        callId: "c1",
+        name: "search",
+        arguments: "{}",
+      })
+    )
+    h.emitServer(done("r1"))
+    await settle()
+    return {
+      ...h,
+      async finishTool() {
+        finish({ result: "found" })
+        await settle()
+      },
+      asked: () => h.transport.eventsOfType("response-create").length,
+    }
+  }
+
+  it("asks to go on with a tool result once the answer being given has ended", async () => {
+    const h = await toolRunning()
+    h.emitServer(created("r2"))
+
+    await h.finishTool()
+    expect(h.transport.eventsOfType("conversation-item-create")).toHaveLength(1)
+    expect(h.asked()).toBe(0)
+
+    h.emitServer(done("r2"))
+    expect(h.asked()).toBe(1)
+    h.emitServer(created("r3"))
+    h.emitServer(done("r3"))
+    expect(h.asked()).toBe(1)
+  })
+
+  it("leaves a result that lands while the person speaks to the reply they get", async () => {
+    const h = await toolRunning()
+    h.emitServer(event({ type: "speech-started" }))
+
+    await h.finishTool()
+    h.emitServer(event({ type: "speech-stopped" }))
+    h.emitServer(created("r2"))
+    h.emitServer(done("r2"))
+
+    expect(h.asked()).toBe(0)
+  })
+
+  it("asks after all when the person takes their hold back", async () => {
+    const h = await toolRunning({ turnMode: "push-to-talk" })
+    h.controller.beginPushToTalk()
+    await h.finishTool()
+    expect(h.asked()).toBe(0)
+
+    h.controller.cancelPushToTalk()
+
+    expect(h.asked()).toBe(1)
+  })
+
+  it("stops an answer that begins while the person holds to say more", async () => {
+    const h = await toolRunning({ turnMode: "push-to-talk" })
+    h.controller.beginPushToTalk()
+    h.emitServer(created("r2"))
+
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: "speaking", pushToTalkActive: true })
+
+    h.getCapture()!.emit(HALF_A_SECOND)
+    h.controller.endPushToTalk()
+    expect(h.asked()).toBe(1)
+  })
+
+  it("goes on after an approval, although asking cut the response short", async () => {
+    let approve: (answer: { approved: boolean }) => void = () => undefined
+    const h = harness({
+      toolExecution: {
+        sessionId: "s1",
+        policy: {},
+        approvals: {
+          decide: ({ onPrompt }) => {
+            onPrompt()
+            return new Promise((resolve) => (approve = resolve))
+          },
+          cancel: () => undefined,
+        },
+        execute: async () => ({ result: "found" }),
+      },
+    })
+    await h.controller.start()
+    await h.open()
+    h.emitServer(created("r1"))
+    h.emitServer(
+      event({
+        type: "function-call-arguments-done",
+        responseId: "r1",
+        itemId: "i1",
+        callId: "c1",
+        name: "search",
+        arguments: "{}",
+      })
+    )
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+    h.emitServer(done("r1", "cancelled"))
+
+    approve({ approved: true })
+    await settle()
+
+    expect(h.transport.eventsOfType("conversation-item-create")).toHaveLength(1)
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
   })
 })
 
@@ -2195,7 +2481,7 @@ describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => 
     h.controller.beginPushToTalk()
     expect(cap.isMuted).toBe(false)
     expect(h.controller.getSnapshot().pushToTalkActive).toBe(true)
-    cap.emit([0.2, 0.2], 0.2)
+    cap.emit(HALF_A_SECOND, 0.2)
     expect(h.transport.eventsOfType("input-audio-append")).toHaveLength(1)
 
     // Release PTT -> mutes, commits audio, requests response

@@ -8,8 +8,9 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { HandIcon, MicIcon, MicOffIcon, PhoneOffIcon, RefreshCwIcon } from "lucide-react"
+import { MicIcon, MicOffIcon, PhoneOffIcon, RefreshCwIcon } from "lucide-react"
 import type { Character } from "@cognia/agent-config-types"
+import { HoldToTalkButton } from "@/components/chat/composer/live-voice/hold-to-talk-button"
 import { LIVE_VOICE_ERROR_MESSAGE_KEYS } from "@/components/chat/composer/live-voice/messages"
 import { AvatarBadge } from "@/components/shared/avatar-badge"
 import { Button } from "@/components/ui/button"
@@ -186,34 +187,14 @@ export function PetCardCall({ call, pet, approval }: PetCardCallProps) {
           )}
         </Button>
         {pushToTalk ? (
-          <Button
-            variant={state.pushToTalkActive ? "default" : "outline"}
-            className="h-10 touch-none rounded-full select-none"
-            aria-pressed={state.pushToTalkActive === true}
-            onPointerDown={(event) => {
-              event.currentTarget.setPointerCapture?.(event.pointerId)
-              call.holdToTalk(true)
-            }}
-            onPointerUp={() => call.holdToTalk(false)}
-            onPointerCancel={() => call.holdToTalk(false)}
-            onKeyDown={(event) => {
-              if (event.key !== " " || event.repeat) return
-              event.preventDefault()
-              call.holdToTalk(true)
-            }}
-            onKeyUp={(event) => {
-              if (event.key !== " ") return
-              event.preventDefault()
-              call.holdToTalk(false)
-            }}
-            onBlur={() => call.holdToTalk(false)}
+          <HoldToTalkButton
+            active={state.pushToTalkActive === true}
+            className="h-10 rounded-full"
             data-testid="pet-card-call-hold"
-          >
-            <HandIcon className="size-4" aria-hidden />
-            {state.pushToTalkActive
-              ? tLive("turnControl.releaseToSend")
-              : tLive("turnControl.holdToTalk")}
-          </Button>
+            disabled={state.muted}
+            onPushToTalk={call.pushToTalk}
+            t={tLive}
+          />
         ) : null}
         <Button
           size="icon"

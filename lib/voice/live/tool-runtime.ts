@@ -307,32 +307,32 @@ export class RealtimeToolRuntime {
     const signal = this.pendingCalls.get(call.callId)?.abortController.signal
     if (!signal || signal.aborted) return { error: "tool call is no longer active" }
 
-    // Only hold the microphone when a dialog is actually going up. Muting
-    // around a tool that auto-allows would cut the user off mid-sentence for
-    // no reason they can see.
+    // Only hold the microphone while a dialog is actually up. Muting around a
+    // tool that auto-allows, or while an approved one runs, would cut the user
+    // off for no reason they can see.
     let release: (() => void) | undefined
-
+    let approval: { approved: boolean }
     try {
-      const approval = await this.approvals.decide({
+      approval = await this.approvals.decide({
         callId: call.callId,
         toolName: call.name,
         args: parsed.args,
         signal,
         onPrompt: () => (release ??= gate.suspend()),
       })
-      if (signal.aborted) return { error: "tool call is no longer active" }
-      if (!approval.approved) return { error: REALTIME_TOOL_DENIED_ERROR }
-
-      return await this.options.execute({
-        sessionId,
-        callId: call.callId,
-        name: call.name,
-        args: parsed.args,
-        signal,
-      })
     } finally {
       release?.()
     }
+    if (signal.aborted) return { error: "tool call is no longer active" }
+    if (!approval.approved) return { error: REALTIME_TOOL_DENIED_ERROR }
+
+    return await this.options.execute({
+      sessionId,
+      callId: call.callId,
+      name: call.name,
+      args: parsed.args,
+      signal,
+    })
   }
 
   private completeCall(

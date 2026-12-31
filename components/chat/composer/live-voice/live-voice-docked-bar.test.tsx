@@ -11,8 +11,7 @@ const t = (key: string, values?: Record<string, string | number>) =>
 
 describe("LiveVoiceDockedBar", () => {
   it("renders phase, active delegation badge, mute, expand, end, and PTT actions", async () => {
-    const onBeginPushToTalk = jest.fn()
-    const onEndPushToTalk = jest.fn()
+    const onPushToTalk = jest.fn()
     const onToggleMute = jest.fn()
     const onExpand = jest.fn()
     const onEndSession = jest.fn()
@@ -22,10 +21,9 @@ describe("LiveVoiceDockedBar", () => {
       <LiveVoiceDockedBar
         activeDelegationCount={2}
         muted={false}
-        onBeginPushToTalk={onBeginPushToTalk}
-        onEndPushToTalk={onEndPushToTalk}
         onEndSession={onEndSession}
         onExpand={onExpand}
+        onPushToTalk={onPushToTalk}
         onToggleMute={onToggleMute}
         phase="listening"
         pushToTalkActive={false}
@@ -40,9 +38,9 @@ describe("LiveVoiceDockedBar", () => {
 
     const ptt = screen.getByRole("button", { name: "turnControl.holdToTalk" })
     await user.pointer([{ target: ptt, keys: "[MouseLeft>]" }])
-    expect(onBeginPushToTalk).toHaveBeenCalledTimes(1)
+    expect(onPushToTalk.mock.calls).toEqual([["begin"]])
     await user.pointer([{ target: ptt, keys: "[/MouseLeft]" }])
-    expect(onEndPushToTalk).toHaveBeenCalledTimes(1)
+    expect(onPushToTalk.mock.calls).toEqual([["begin"], ["end"]])
 
     await user.click(screen.getByLabelText("mute"))
     expect(onToggleMute).toHaveBeenCalledTimes(1)

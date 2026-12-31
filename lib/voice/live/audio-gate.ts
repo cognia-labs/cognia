@@ -1,5 +1,5 @@
 /**
- * Reference-counted microphone/playback gate for tool execution.
+ * Reference-counted hold on audio while the person is asked about a tool call.
  *
  * A realtime model can emit several function calls inside one response, so
  * several approvals can be outstanding at the same time. If each of them
@@ -8,30 +8,25 @@
  * would be recorded into the conversation. The gate makes suspension a count:
  * only the 0→1 and 1→0 transitions touch audio.
  *
- * Two further rules, both learned from how these sessions actually fail:
+ * **Cancel the response before muting.** Suspending the microphone while the
+ * model is mid-sentence leaves it talking over a modal dialog. `response-cancel`
+ * goes first so the model stops, then audio is stilled.
  *
- * - **Cancel the response before muting.** Suspending the microphone while the
- *   model is mid-sentence leaves it talking over a modal dialog. `response-cancel`
- *   goes first so the model stops, then audio is stilled.
- *
- * - **Releasing restores the user's intent, not "on".** If the user muted
- *   themselves before a tool ran, the last release must leave them muted.
+ * The gate only says whether a hold is up. Whether the microphone is open is
+ * the controller's to compute, from this and the person's own mute.
  *
  * The epoch guards the case where the user ends a session and immediately
- * starts another: a release from the old session must not unmute the new one.
- * `track.enabled` is what gets toggled — never `track.stop()`, which would drop
- * the device and re-trigger the permission prompt.
+ * starts another: a release from the old session must not end a hold of the new
+ * one.
  */
 
 export interface LiveVoiceAudioGateDeps {
-  /** Toggle `track.enabled`. Never stops the track. */
-  setMicrophoneEnabled(enabled: boolean): void
+  /** The first hold went up or the last one came down: recompute the microphone. */
+  onSuspensionChange(): void
   /** Send `response-cancel` so the model stops talking over the dialog. */
   cancelResponse(): void
   /** Stop and flush queued assistant audio. */
   interruptPlayback(): void
-  /** Whether the user muted themselves, so a release does not override them. */
-  isUserMuted(): boolean
 }
 
 /** Undo a single `suspend()`. Idempotent, and inert once the epoch moves on. */
@@ -64,7 +59,7 @@ export class LiveVoiceAudioGate {
     if (this.held === 1) {
       this.deps.cancelResponse()
       this.deps.interruptPlayback()
-      this.deps.setMicrophoneEnabled(false)
+      this.deps.onSuspensionChange()
     }
 
     let released = false
@@ -77,17 +72,14 @@ export class LiveVoiceAudioGate {
       if (epoch !== this.epoch) return
       released = true
       this.held -= 1
-      if (this.held === 0) {
-        this.deps.setMicrophoneEnabled(!this.deps.isUserMuted())
-      }
+      if (this.held === 0) this.deps.onSuspensionChange()
     }
   }
 
   /**
-   * Abandon every outstanding hold, e.g. because the session ended.
-   *
-   * Deliberately does not touch audio: the session this gate belonged to is
-   * over, and its microphone is being torn down by the controller.
+   * Abandon every outstanding hold, because the connection it belonged to is
+   * over. Reports no change: the controller either tears the microphone down or
+   * recomputes it once the next connection is ready.
    */
   reset(): void {
     this.epoch += 1

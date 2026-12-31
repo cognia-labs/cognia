@@ -24,10 +24,9 @@ import {
 
 function makeGate() {
   return createLiveVoiceAudioGate({
-    setMicrophoneEnabled: jest.fn(),
+    onSuspensionChange: jest.fn(),
     cancelResponse: jest.fn(),
     interruptPlayback: jest.fn(),
-    isUserMuted: () => false,
   })
 }
 
@@ -220,9 +219,15 @@ describe("RealtimeToolRuntime", () => {
     expect(gate.holds).toBe(0)
   })
 
-  it("holds the microphone while a dialog is up and releases it after", async () => {
+  it("holds the microphone while a dialog is up, not while the approved tool runs", async () => {
     realtimeToolWillPrompt.mockReturnValue(true)
-    const { runtime, gate } = makeRuntime()
+    let heldDuringRun = -1
+    const { runtime, gate } = makeRuntime(
+      jest.fn(async () => {
+        heldDuringRun = gate.holds
+        return { result: "done" }
+      })
+    )
     let heldDuringApproval = 0
     requestRealtimeToolApproval.mockImplementation(async () => {
       heldDuringApproval = gate.holds
@@ -232,16 +237,38 @@ describe("RealtimeToolRuntime", () => {
     await runtime.handleToolCall({ callId: "c1", name: "search", arguments: "{}" })
 
     expect(heldDuringApproval).toBe(1)
-    expect(gate.holds).toBe(0)
+    expect(heldDuringRun).toBe(0)
   })
 
-  it("releases the microphone even when the tool fails", async () => {
+  it("holds the microphone until the last of several dialogs is answered", async () => {
     realtimeToolWillPrompt.mockReturnValue(true)
-    const { runtime, gate } = makeRuntime(
-      jest.fn(async () => {
-        throw new Error("boom")
-      })
+    const answers: Array<(answer: { approved: boolean }) => void> = []
+    requestRealtimeToolApproval.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve))
     )
+    let finishFirst: (result: RealtimeToolExecutionResult) => void = () => undefined
+    const { runtime, gate } = makeRuntime(
+      jest.fn(() => new Promise<RealtimeToolExecutionResult>((resolve) => (finishFirst = resolve)))
+    )
+    const first = runtime.handleToolCall({ callId: "c1", name: "search", arguments: "{}" })
+    const second = runtime.handleToolCall({ callId: "c2", name: "lookup", arguments: "{}" })
+
+    answers[0]({ approved: true })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(gate.holds).toBe(1)
+
+    answers[1]({ approved: false })
+    await second
+    expect(gate.holds).toBe(0)
+    finishFirst({ result: null })
+    await first
+  })
+
+  it("releases the microphone when asking itself fails", async () => {
+    realtimeToolWillPrompt.mockReturnValue(true)
+    requestRealtimeToolApproval.mockRejectedValue(new Error("the approval window is gone"))
+    const { runtime, gate } = makeRuntime()
 
     await runtime.handleToolCall({ callId: "c1", name: "search", arguments: "{}" })
 

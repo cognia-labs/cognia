@@ -17,7 +17,7 @@ const callOf = (state: Partial<LiveVoiceState>, over: Partial<Call> = {}): Call 
   start: jest.fn(),
   hangUp: jest.fn(),
   toggleMute: jest.fn(),
-  holdToTalk: jest.fn(),
+  pushToTalk: jest.fn(),
   retry: jest.fn(),
   ...over,
 })
@@ -70,23 +70,16 @@ it("draws the microphone's level moving, and nothing of it while muted", () => {
   }
 })
 
-it("is held to talk by pointer or space, where the person chose that", () => {
+it("is held to talk, where the person chose that", () => {
   const call = callOf({ turnMode: "push-to-talk" })
-  render(tree(call))
+  const { rerender } = render(tree(call))
   const hold = screen.getByTestId("pet-card-call-hold")
+  expect(hold).toHaveAccessibleName("Hold to talk (Space)")
   fireEvent.pointerDown(hold)
   fireEvent.pointerUp(hold)
-  fireEvent.keyDown(hold, { key: " " })
-  fireEvent.keyDown(hold, { key: " ", repeat: true })
-  fireEvent.keyUp(hold, { key: " " })
-  fireEvent.blur(hold)
-  expect((call.holdToTalk as jest.Mock).mock.calls.map(([held]) => held)).toEqual([
-    true,
-    false,
-    true,
-    false,
-    false,
-  ])
+  expect((call.pushToTalk as jest.Mock).mock.calls).toEqual([["begin"], ["end"]])
+  rerender(tree(callOf({ turnMode: "vad" })))
+  expect(screen.queryByTestId("pet-card-call-hold")).toBeNull()
 })
 
 it("says what went wrong, and offers another try only when one can help", () => {

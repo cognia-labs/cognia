@@ -161,6 +161,9 @@ export function withLiveVoiceTurnControlPrefs<T extends object>(
   }
 }
 
+/** Press, let go and send, or let go without sending. */
+export type PushToTalkAction = "begin" | "end" | "cancel"
+
 /** Clamp requested turn mode against the active provider's wire capabilities. */
 export function resolveEffectiveTurnMode(
   requested: LiveVoiceTurnMode,

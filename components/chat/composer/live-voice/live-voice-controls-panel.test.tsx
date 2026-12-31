@@ -30,8 +30,7 @@ function baseProps() {
     onMicOpenChange: jest.fn(),
     onSelectMicrophone: jest.fn(),
     onSelectOutputDevice: jest.fn(),
-    onBeginPushToTalk: jest.fn(),
-    onEndPushToTalk: jest.fn(),
+    onPushToTalk: jest.fn(),
     onToggleMute: jest.fn(),
     onEndSession: jest.fn(),
     t,
@@ -83,9 +82,9 @@ describe("LiveVoiceControlsPanel", () => {
     expect(screen.queryByTestId("live-voice-interruption-mode")).not.toBeInTheDocument()
     const ptt = screen.getByTestId("live-voice-ptt-button")
     await user.pointer([{ target: ptt, keys: "[MouseLeft>]" }])
-    expect(props.onBeginPushToTalk).toHaveBeenCalledTimes(1)
+    expect(props.onPushToTalk.mock.calls).toEqual([["begin"]])
     await user.pointer([{ target: ptt, keys: "[/MouseLeft]" }])
-    expect(props.onEndPushToTalk).toHaveBeenCalledTimes(1)
+    expect(props.onPushToTalk.mock.calls).toEqual([["begin"], ["end"]])
   })
 
   it("renders output selector when output sinks are available", () => {

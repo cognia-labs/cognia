@@ -29,8 +29,14 @@
  *   reconnect token request must not dial a fresh socket or open a microphone.
  *
  * - **The microphone is muted when the user muted it OR a tool hold is up.**
- *   Both inputs feed one computation, so unmuting during an approved tool's
- *   execution cannot reopen a held microphone.
+ *   Both inputs feed one computation, so unmuting while an approval is asked for
+ *   cannot reopen a held microphone, and a capture that outlives its connection
+ *   is recomputed when the next one is ready.
+ *
+ * - **One response at a time.** A provider refuses a second `response-create`
+ *   while it answers, and that error ends the call. The microphone stays open
+ *   while tools run, so their results can land mid-answer or mid-sentence;
+ *   {@link LiveVoiceController.requestContinuation} is where they wait.
  *
  * State is exposed as `subscribe`/`getSnapshot` so React can bind with
  * `useSyncExternalStore`. The reducer's referential stability is what keeps
@@ -106,6 +112,8 @@ import type { TelemetryEventName } from "@/lib/telemetry/events/catalog"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 
 const RECONNECT_DELAYS_MS = [0, 1_000, 2_000] as const
+/** Providers refuse to commit less audio than this, and the refusal ends the call. */
+const MIN_UTTERANCE_MS = 100
 const DEFAULT_CONTEXT_LIMITS: LiveVoiceContextLimits = {
   turnLimit: 12,
   characterLimit: 16_000,
@@ -236,6 +244,12 @@ export class LiveVoiceController {
   private lastTransportFirstAudioMs: number | null = null
   private turnMode: LiveVoiceTurnMode
   private pushToTalkActive = false
+  /** Audio sent since push-to-talk was pressed. */
+  private pushToTalkAudioMs = 0
+  /** The person is speaking, or their finished turn has no reply yet. */
+  private userTurnOpen = false
+  /** Tool results are with the provider, and it still has to be asked to go on. */
+  private continuationOwed = false
   private interruptionMode: LiveVoiceInterruptionMode
   private pendingSoftInterruptionTimer: ReturnType<typeof setTimeout> | null = null
   private textTurnCounter = 0
@@ -273,6 +287,8 @@ export class LiveVoiceController {
   private assistantPlaybackEnded = false
   private suppressAssistantOutput = false
   private suppressedResponseId: string | null = null
+  /** Cancelled to ask about one of its tool calls, whose results it still wants. */
+  private heldResponseId: string | null = null
   private pendingAssistantFinal: {
     event: Extract<RealtimeServerEvent, { type: "audio-transcript-done" | "text-done" }>
     /** Connection the final arrived on; a later commit must keep its turn id. */
@@ -293,16 +309,13 @@ export class LiveVoiceController {
    * stale by the next.
    */
   private readonly gate: LiveVoiceAudioGate = createLiveVoiceAudioGate({
-    // Suspension is combined with the user's own mute rather than written over
-    // it, so the capture's mute is always `userMuted || held`.
-    setMicrophoneEnabled: () => this.applyMicrophoneMute(),
+    onSuspensionChange: () => this.applyMicrophoneMute(),
     cancelResponse: () => {
-      if (this.assistantResponseActive) {
-        this.transport?.send({ type: "response-cancel" })
-      }
+      if (!this.assistantResponseActive) return
+      this.heldResponseId = this.assistantResponseId
+      this.transport?.send({ type: "response-cancel" })
     },
     interruptPlayback: () => this.interruptPlayback(),
-    isUserMuted: () => this.state.muted,
   })
   private toolRuntime: RealtimeToolRuntime | null = null
   private readonly track: LiveVoiceTrack
@@ -354,6 +367,9 @@ export class LiveVoiceController {
     this.pendingAudibleEouAt = null
     this.lastTransportFirstAudioMs = null
     this.pushToTalkActive = false
+    this.userTurnOpen = false
+    this.continuationOwed = false
+    this.heldResponseId = null
     this.clearPendingSoftInterruption()
     this.textTurnCounter = 0
     this.lifecyclePaused = false
@@ -395,7 +411,8 @@ export class LiveVoiceController {
           gate: this.gate,
           send: (event) => {
             if (!this.transportReadyForUplink) return
-            this.transport?.send(event)
+            if (event.type === "response-create") this.requestContinuation()
+            else this.transport?.send(event)
           },
           execute: toolExecution.execute,
           onError: (error) => this.options.onError?.(error),
@@ -443,45 +460,33 @@ export class LiveVoiceController {
   /** Mute or unmute the microphone. */
   setMuted(muted: boolean): void {
     this.setState({ ...this.state, muted })
+    if (muted) this.cancelPushToTalk()
     this.applyMicrophoneMute()
-    if (muted) {
-      this.uplinkResampler?.reset()
-      this.transport?.clearPendingAudio?.()
-      // Drop whatever partial utterance the server buffered, so unmuting cannot
-      // commit half a sentence recorded before the mute.
-      this.transport?.send({ type: "input-audio-clear" })
-      this.setInputLevel(0)
-    } else {
-      this.maybeArmFirstAudioFrameTimer()
-    }
+    if (muted) this.discardUnsentSpeech()
+    else this.maybeArmFirstAudioFrameTimer()
   }
 
   /** Switch between hands-free VAD and hold-to-talk (PG3). */
   setTurnMode(mode: LiveVoiceTurnMode): void {
     const effective = resolveEffectiveTurnMode(mode, this.activeSession.capabilities)
     if (this.turnMode === effective) return
+    this.cancelPushToTalk()
     this.turnMode = effective
-    this.pushToTalkActive = false
-    this.setState({
-      ...this.state,
-      turnMode: effective,
-      pushToTalkActive: false,
-    })
+    this.setState({ ...this.state, turnMode: effective })
     this.applyMicrophoneMute()
-    if (effective === "push-to-talk") {
-      this.uplinkResampler?.reset()
-      this.transport?.clearPendingAudio?.()
-      this.setInputLevel(0)
-    } else {
-      this.maybeArmFirstAudioFrameTimer()
-    }
+    if (effective === "push-to-talk") this.discardUnsentSpeech()
+    else this.maybeArmFirstAudioFrameTimer()
     this.sendMidCallSessionUpdateIfSupported()
   }
 
   /** Press and hold to speak in `push-to-talk` mode (PG3). */
   beginPushToTalk(): void {
     if (!this.started || this.turnMode !== "push-to-talk" || this.pushToTalkActive) return
+    // Pressed while something else keeps the microphone shut, it would hear nothing.
+    if (this.isMicrophoneHeldShut()) return
     this.pushToTalkActive = true
+    this.pushToTalkAudioMs = 0
+    this.userTurnOpen = true
     if (this.isAssistantBusy()) {
       this.bargeIn()
     }
@@ -499,24 +504,42 @@ export class LiveVoiceController {
   /** Release push-to-talk, commit buffered audio, and request a reply (PG3). */
   endPushToTalk(): void {
     if (!this.pushToTalkActive) return
+    if (
+      !this.transport?.isOpen ||
+      !this.transportReadyForUplink ||
+      this.pushToTalkAudioMs < MIN_UTTERANCE_MS
+    ) {
+      this.cancelPushToTalk()
+      return
+    }
     this.pushToTalkActive = false
     this.applyMicrophoneMute()
     this.uplinkResampler?.reset()
     this.setInputLevel(0)
-    if (this.started && this.transport?.isOpen && this.transportReadyForUplink) {
-      const now = (this.options.now ?? Date.now)()
-      this.lastEndOfUtteranceAt = now
-      this.pendingAudibleEouAt = now
-      this.transport.send({ type: "input-audio-commit" })
-      this.transport.send({ type: "response-create" })
-      this.setState({
-        ...this.state,
-        pushToTalkActive: false,
-        phase: "thinking",
-      })
-      return
-    }
-    this.setState({ ...this.state, pushToTalkActive: false })
+    const now = (this.options.now ?? Date.now)()
+    this.lastEndOfUtteranceAt = now
+    this.pendingAudibleEouAt = now
+    this.transport.commitUtterance()
+    this.setState({ ...this.state, pushToTalkActive: false, phase: "thinking" })
+  }
+
+  /**
+   * Let go of push-to-talk without sending: the press was lost (the focus moved,
+   * the window was hidden, the connection dropped), so nobody chose to end the
+   * sentence there.
+   */
+  cancelPushToTalk(): void {
+    if (!this.pushToTalkActive) return
+    this.pushToTalkActive = false
+    this.userTurnOpen = false
+    this.applyMicrophoneMute()
+    this.discardUnsentSpeech()
+    this.setState({
+      ...this.state,
+      pushToTalkActive: false,
+      phase: this.state.phase === "speaking" ? "listening" : this.state.phase,
+    })
+    this.settleContinuation()
   }
 
   /** Configure how VAD speech-started events interrupt assistant playback (PG3). */
@@ -575,6 +598,7 @@ export class LiveVoiceController {
     const now = (this.options.now ?? Date.now)()
     this.lastEndOfUtteranceAt = now
     this.pendingAudibleEouAt = now
+    this.userTurnOpen = true
 
     this.setState({
       ...this.state,
@@ -598,14 +622,10 @@ export class LiveVoiceController {
     if (!this.started) return
     this.lifecyclePaused = true
     this.clearPendingSoftInterruption()
+    this.cancelPushToTalk()
     this.applyMicrophoneMute()
-    this.uplinkResampler?.reset()
-    this.transport?.clearPendingAudio?.()
-    if (this.transport?.isOpen && this.transportReadyForUplink) {
-      this.transport.send({ type: "input-audio-clear" })
-    }
+    this.discardUnsentSpeech()
     this.playback?.pause?.()
-    this.setInputLevel(0)
     this.setState({
       ...this.state,
       audioLifecycle: {
@@ -941,6 +961,9 @@ export class LiveVoiceController {
           return
         }
       } else {
+        // The hold of a dropped connection went with it, and left no trace on
+        // the capture that outlived it.
+        this.applyMicrophoneMute()
         this.setState({
           ...this.state,
           phase: "listening",
@@ -1031,19 +1054,45 @@ export class LiveVoiceController {
     this.fail(error, "capture")
   }
 
+  /** The user's mute, a tool hold or a lifecycle pause keeps the microphone shut. */
+  private isMicrophoneHeldShut(): boolean {
+    return this.state.muted || this.gate.suspended || this.lifecyclePaused
+  }
+
   /** True whenever uplink microphone audio must be suppressed. */
   private isCaptureMuted(): boolean {
     return (
-      this.state.muted ||
-      this.gate.suspended ||
-      this.lifecyclePaused ||
-      (this.turnMode === "push-to-talk" && !this.pushToTalkActive)
+      this.isMicrophoneHeldShut() || (this.turnMode === "push-to-talk" && !this.pushToTalkActive)
     )
   }
 
   /** The capture is muted while the user muted it, PTT is released, lifecycle paused, or a tool hold is up. */
   private applyMicrophoneMute(): void {
     this.capture?.setMuted(this.isCaptureMuted())
+  }
+
+  /** Forget speech nobody sent, here and in the provider's buffer, so that a later turn cannot start with it. */
+  private discardUnsentSpeech(): void {
+    this.uplinkResampler?.reset()
+    this.setInputLevel(0)
+    if (!this.transport?.isOpen || !this.transportReadyForUplink) return
+    this.transport.send({ type: "input-audio-clear" })
+  }
+
+  /**
+   * Ask the provider to go on with the tool results it was just given.
+   *
+   * While it answers something else, the request waits for that answer to end.
+   * While the person has the turn it is not needed: the reply to them comes
+   * after the results and takes them in.
+   */
+  private requestContinuation(): void {
+    this.continuationOwed = this.assistantResponseActive || this.userTurnOpen
+    if (!this.continuationOwed) this.transport?.send({ type: "response-create" })
+  }
+
+  private settleContinuation(): void {
+    if (this.continuationOwed && this.transportReadyForUplink) this.requestContinuation()
   }
 
   private sendFrame(frame: CaptureFrame): void {
@@ -1071,6 +1120,7 @@ export class LiveVoiceController {
       if (payload.length === 0) return
     }
 
+    if (this.pushToTalkActive) this.pushToTalkAudioMs += (payload.length / wireRate) * 1000
     transport.send({ type: "input-audio-append", audio: encodeUplinkAudio(payload) })
     this.resolveFirstAudioFrame()
   }
@@ -1089,6 +1139,12 @@ export class LiveVoiceController {
     if (event.type === "response-created") {
       this.beginAssistantResponse(event.responseId)
       this.toolRuntime?.beginResponse(event.responseId)
+      if (this.pushToTalkActive) {
+        // The answer to the turn before, while the person already says more.
+        this.bargeIn()
+        this.userTurnOpen = true
+        return
+      }
     } else if (this.suppressAssistantOutput && this.isAssistantOutputEvent(event)) {
       const responseId = this.assistantEventResponseId(event)
       if (!responseId || responseId === this.suppressedResponseId) return
@@ -1141,6 +1197,7 @@ export class LiveVoiceController {
         this.playback?.endTurn()
         break
       case "speech-started": {
+        this.userTurnOpen = true
         if (this.isAssistantBusy()) {
           if (this.interruptionMode === "off") {
             return
@@ -1205,10 +1262,16 @@ export class LiveVoiceController {
         if (status === "failed" || status === "cancelled" || status === "incomplete") {
           this.pendingAssistantFinal = null
           this.interruptPlayback()
-          this.toolRuntime?.abandonResponse(event.responseId)
+          if (event.responseId === this.heldResponseId) {
+            this.toolRuntime?.endResponse(event.responseId)
+          } else {
+            this.toolRuntime?.abandonResponse(event.responseId)
+          }
+          this.settleContinuation()
         } else {
           this.playback?.endTurn()
           this.toolRuntime?.endResponse(event.responseId)
+          this.settleContinuation()
           const stillPlaying =
             this.playback?.state === "playing" || this.playback?.state === "paused"
           if (stillPlaying) {
@@ -1298,7 +1361,7 @@ export class LiveVoiceController {
           output: serializeToolOutput({ error: "tool calling is not available in this session" }),
         },
       })
-      this.transport?.send({ type: "response-create" })
+      this.requestContinuation()
       return
     }
 
@@ -1386,6 +1449,10 @@ export class LiveVoiceController {
   private resetConnectionState(): void {
     this.transportReadyForUplink = false
     this.clearPendingSoftInterruption()
+    this.cancelPushToTalk()
+    this.userTurnOpen = false
+    this.continuationOwed = false
+    this.heldResponseId = null
     this.interruptPlayback()
     this.pendingAssistantFinal = null
     this.assistantResponseActive = false
@@ -1711,6 +1778,8 @@ export class LiveVoiceController {
   }
 
   private beginAssistantResponse(responseId: string): void {
+    this.userTurnOpen = false
+    this.continuationOwed = false
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
     this.assistantResponseId = responseId

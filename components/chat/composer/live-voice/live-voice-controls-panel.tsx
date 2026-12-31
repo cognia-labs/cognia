@@ -1,13 +1,6 @@
 "use client"
 
-import {
-  AudioLinesIcon,
-  HandIcon,
-  MicIcon,
-  MicOffIcon,
-  PhoneOffIcon,
-  Volume2Icon,
-} from "lucide-react"
+import { AudioLinesIcon, MicIcon, MicOffIcon, PhoneOffIcon, Volume2Icon } from "lucide-react"
 
 import {
   MicSelector,
@@ -28,7 +21,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { LiveVoiceInterruptionMode, LiveVoiceTurnMode } from "@/lib/voice/live/turn-control"
+import type {
+  LiveVoiceInterruptionMode,
+  LiveVoiceTurnMode,
+  PushToTalkAction,
+} from "@/lib/voice/live/turn-control"
+import { HoldToTalkButton } from "./hold-to-talk-button"
 import type { LiveVoiceTranslate } from "./live-voice-transparency-bar"
 
 const INTERRUPTION_MODES: readonly LiveVoiceInterruptionMode[] = ["immediate", "confirm", "off"]
@@ -56,8 +54,7 @@ export interface LiveVoiceControlsPanelProps {
   onMicOpenChange: (open: boolean) => void
   onSelectMicrophone: (deviceId: string | undefined) => void
   onSelectOutputDevice: (deviceId: string | undefined) => void
-  onBeginPushToTalk: () => void
-  onEndPushToTalk: () => void
+  onPushToTalk: (action: PushToTalkAction) => void
   onToggleMute: () => void
   onEndSession: () => void
   t: LiveVoiceTranslate
@@ -80,8 +77,7 @@ export function LiveVoiceControlsPanel({
   onMicOpenChange,
   onSelectMicrophone,
   onSelectOutputDevice,
-  onBeginPushToTalk,
-  onEndPushToTalk,
+  onPushToTalk,
   onToggleMute,
   onEndSession,
   t,
@@ -210,20 +206,15 @@ export function LiveVoiceControlsPanel({
         )}
 
         {effectiveTurnMode === "push-to-talk" && hasController && (
-          <Button
+          <HoldToTalkButton
+            active={pushToTalkActive}
             className="h-9 gap-1.5 px-3"
             data-testid="live-voice-ptt-button"
-            onPointerCancel={onEndPushToTalk}
-            onPointerDown={onBeginPushToTalk}
-            onPointerLeave={onEndPushToTalk}
-            onPointerUp={onEndPushToTalk}
+            disabled={muted}
+            onPushToTalk={onPushToTalk}
             size="sm"
-            type="button"
-            variant={pushToTalkActive ? "default" : "outline"}
-          >
-            <HandIcon className="size-3.5" />
-            {pushToTalkActive ? t("turnControl.releaseToSend") : t("turnControl.holdToTalk")}
-          </Button>
+            t={t}
+          />
         )}
         <Button
           aria-label={muted ? t("unmute") : t("mute")}
