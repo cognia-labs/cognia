@@ -1,4 +1,4 @@
-import { collectPages, isOperation, isPage, type Page } from "./companion-paging"
+import { collectPages, isOperation, isPage, walkPages, type Page } from "./companion-paging"
 
 describe("companion paging (ADR-0175 B3)", () => {
   it("preserves an empty opaque token and refuses truncation at an item bound", async () => {
@@ -29,6 +29,22 @@ describe("companion paging (ADR-0175 B3)", () => {
     await expect(collectPages(fetchPage, { maxItems: 1, requireComplete: true })).rejects.toThrow(
       "item limit"
     )
+  })
+
+  // D01
+  it("says when it stopped before the end, and not when the end is just there", async () => {
+    const pages = async (token?: string): Promise<Page<number>> =>
+      token ? { items: [3, 4] } : { items: [1, 2], nextPageToken: "b" }
+    expect(await walkPages(pages, { maxItems: 4 })).toEqual({ items: [1, 2, 3, 4] })
+    expect(await walkPages(pages, { maxItems: 2 })).toEqual({
+      items: [1, 2],
+      stoppedAt: "item limit",
+    })
+    expect(await walkPages(pages, { maxItems: 3 })).toEqual({
+      items: [1, 2, 3],
+      stoppedAt: "item limit",
+    })
+    expect(await walkPages(pages, { maxPages: 1 })).toMatchObject({ stoppedAt: "page limit" })
   })
 
   it("recognises the page envelope and the operation document", () => {

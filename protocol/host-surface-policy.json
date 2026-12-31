@@ -277,6 +277,7 @@
     "provider_diagnostics_run_balance_script",
     "provider_diagnostics_start",
     "provider_local_engine_mutate",
+    "radar_suggestion_decide",
     "remote_desktop_binding_launch",
     "remote_desktop_local_call",
     "remote_desktop_session_open",

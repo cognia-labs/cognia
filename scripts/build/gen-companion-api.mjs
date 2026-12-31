@@ -625,8 +625,8 @@ const HOST_CATEGORIES = [
     // the things it binds are exactly this category's. Its timed triggers
     // become `scheduledTasks`, and its executors are the workflow
     // orchestrator, a Squad or one agent turn. `agents` is about runtimes and
-    // sessions, which a Bot never owns.
-    pattern: /^(workflow_|scheduled_task_|automation_|managed_desktop_|background_|bot_)/,
+    // sessions, which a Bot never owns. `radar_` is the scheduled briefing.
+    pattern: /^(workflow_|scheduled_task_|automation_|managed_desktop_|background_|bot_|radar_)/,
   },
   {
     id: "connectors",

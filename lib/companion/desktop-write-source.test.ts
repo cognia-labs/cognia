@@ -2290,9 +2290,9 @@ describe("dispatchCommand: goal lifecycle from a paired device", () => {
         goal: { id: "g1", status: "completed" },
       }
     )
-    expect(acceptance.resolveGoalAcceptance).toHaveBeenCalledWith("g1", true)
-    await dispatchCommand("goal_accept", { goalId: "g1", accepted: false })
-    expect(acceptance.resolveGoalAcceptance).toHaveBeenLastCalledWith("g1", false)
+    expect(acceptance.resolveGoalAcceptance).toHaveBeenCalledWith("g1", true, undefined)
+    await dispatchCommand("goal_accept", { goalId: "g1", accepted: false, generationId: "gen-1" })
+    expect(acceptance.resolveGoalAcceptance).toHaveBeenLastCalledWith("g1", false, "gen-1")
   })
 
   it("goal_accept answers null when the goal is gone", async () => {
@@ -4273,9 +4273,7 @@ it("routes reference-only GitHub setup to the host credential boundary", async (
   await expect(
     dispatchCommand("integration_github_account_connect_from_secret", payload)
   ).resolves.toEqual({ accountId: "github", login: "MaxQian888", health: "healthy" })
-  expect(mockGithubAccountSetup).toHaveBeenCalledWith(payload, {
-    localAuthorization: (await import("@/lib/execution/acting-authority")).LOCAL_PERSON_RUN,
-  })
+  expect(mockGithubAccountSetup).toHaveBeenCalledWith(payload)
 })
 
 it("serializes successful undefined command results as explicit JSON null", async () => {

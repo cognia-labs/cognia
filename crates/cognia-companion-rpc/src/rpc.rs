@@ -1468,6 +1468,11 @@ const KNOWN_COMMANDS: &[&str] = &[
     // so a paired device picks from this list and sends it back on
     // `goal_update`, which re-resolves it against the same list.
     "goal_verification_options",
+    // Radar suggestions of this Host, for a paired device: what waits, what one
+    // rests on, and the person's decision (`lib/radar/host-writes.ts`).
+    "radar_suggestion_list",
+    "radar_suggestion_get",
+    "radar_suggestion_decide",
     // Long-term memory (ADR-0069). Reads (search / list) + writes
     // (store / update / forget). Writes carry `external` provenance and are
     // PII-gated on the TS side; store/update/forget are CONTROL commands.
@@ -1979,6 +1984,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "goal_status",
     // The host's verifier catalog is a pure read of its published workflows.
     "goal_verification_options",
+    "radar_suggestion_list",
+    "radar_suggestion_get",
     // Memory listing is a pure read (same filter returns the same rows).
     // `memory_search` is deliberately NOT here: a search bumps each hit's
     // `lastAccessedAt`/`accessCount` (the recency signal), so it must not be
@@ -2143,6 +2150,8 @@ const CONTROL_COMMANDS: &[&str] = &[
     "goal_delete",
     "goal_continue",
     "goal_verify_retry",
+    // Accepting a Radar suggestion starts a goal on the Host.
+    "radar_suggestion_decide",
     // Rewriting the checklist the judge steers the loop by (and spending the
     // host's model budget to generate it) steers the same loop.
     "goal_subgoals_generate",

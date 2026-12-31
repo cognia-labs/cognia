@@ -578,24 +578,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_catalog_accepts_both_message_page_data_planes() {
+    fn embedded_catalog_accepts_a_page_of_stored_messages() {
         let contract = HeadlessContract::embedded().expect("embedded contract");
 
-        assert!(contract
-            .validate_output(
-                "message_get_by_session",
-                &json!({
-                    "items": [{
-                        "id": "message-a",
-                        "sessionId": "session-a",
-                        "role": "user",
-                        "content": "Hello",
-                        "createdAt": 1,
-                    }],
-                    "total": 1,
-                })
-            )
-            .is_ok());
         assert!(contract
             .validate_output(
                 "message_get_by_session",
@@ -610,6 +595,7 @@ mod tests {
                         "senderId": "character-a",
                         "senderKind": "assistant",
                         "platformMessageId": "platform-a",
+                        "platformConversationKey": "lark:bot:chat",
                         "metadata": { "minimapLabel": "Greeting" },
                         "createdAt": 2,
                     }],

@@ -2902,6 +2902,9 @@
         "platformMessageId": {
           "type": "string"
         },
+        "platformConversationKey": {
+          "type": "string"
+        },
         "collaboration": {
           "type": "object",
           "x-cognia-opaque-reason": "MessageCollaborationMetadata (ADR-0177) is the room's own author record; StoredMessage owns its shape."
@@ -19436,6 +19439,91 @@
     }
   },
   "commands": {
+    "radar_suggestion_list": {
+      "type": "object",
+      "description": "The Radar suggestions that wait for a decision, or whose task could not be started, newest report first.",
+      "required": ["suggestions", "more"],
+      "properties": {
+        "suggestions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["reportId", "generatedAt", "suggestionId", "text", "sources", "state"],
+            "properties": {
+              "reportId": { "type": "string" },
+              "generatedAt": { "type": "integer" },
+              "suggestionId": { "type": "string" },
+              "text": { "type": "string" },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "source", "at"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "source": {
+                      "type": "string",
+                      "enum": ["memory", "capture", "obligation", "external"]
+                    },
+                    "at": { "type": "number" },
+                    "rev": { "type": "string" }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "taskId": { "type": "string" },
+              "state": { "type": "string", "enum": ["pending", "dispatch-failed"] }
+            },
+            "additionalProperties": false
+          }
+        },
+        "more": {
+          "type": "boolean",
+          "description": "There are more than these. They appear as these are dealt with."
+        }
+      },
+      "additionalProperties": false
+    },
+    "radar_suggestion_get": {
+      "type": ["object", "null"],
+      "description": "What one suggestion rests on, as it is now. Null when its report is gone.",
+      "required": ["grounds", "contents"],
+      "properties": {
+        "grounds": {
+          "type": "string",
+          "enum": ["open", "settled", "changed", "unchecked", "none"]
+        },
+        "contents": {
+          "type": "array",
+          "description": "What each of its sources says now, in the order of the suggestion's sources.",
+          "items": {
+            "type": "object",
+            "required": ["state"],
+            "properties": {
+              "state": { "type": "string", "enum": ["found", "gone", "unreadable"] },
+              "text": { "type": "string" },
+              "obligation": { "type": "string", "enum": ["sla", "draft", "goal", "task"] }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "radar_suggestion_decide": {
+      "type": "object",
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "type": "string", "enum": ["done", "settled", "needs-review"] },
+        "taskId": { "type": "string", "description": "The task an accepted suggestion runs as." },
+        "grounds": {
+          "type": "string",
+          "description": "With needs-review: why the instruction has to be sent along as the person reviewed it.",
+          "enum": ["open", "settled", "changed", "unchecked", "none"]
+        }
+      },
+      "additionalProperties": false
+    },
     "remote_desktop_target_list": {
       "$ref": "#/$defs/RemoteDesktopTargetPage"
     },
@@ -24098,7 +24186,7 @@
               },
               "type": {
                 "type": "string",
-                "enum": ["tool_approval", "bot_approval"]
+                "enum": ["tool_approval", "bot_approval", "delegation_approval"]
               },
               "title": {
                 "type": "string"

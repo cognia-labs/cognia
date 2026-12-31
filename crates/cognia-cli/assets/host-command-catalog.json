@@ -388,6 +388,11 @@
       "category": "extensions"
     },
     {
+      "id": "radar",
+      "title": "Radar",
+      "category": "automation"
+    },
+    {
       "id": "recovery",
       "title": "Recovery",
       "category": "system"
@@ -27736,6 +27741,11 @@
             "maximum": 200,
             "description": "How many items to answer. Absent means the command's default."
           },
+          "interruptId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Answer this approval alone, if it still waits."
+          },
           "pageToken": {
             "type": "string",
             "minLength": 1,
@@ -27777,7 +27787,8 @@
                   "type": "string",
                   "enum": [
                     "tool_approval",
-                    "bot_approval"
+                    "bot_approval",
+                    "delegation_approval"
                   ]
                 },
                 "title": {
@@ -45933,6 +45944,11 @@
           "accepted": {
             "type": "boolean",
             "description": "true completes the goal; false requests changes and resumes it."
+          },
+          "generationId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The goal's generationId as shown to the person. A verdict on an earlier result changes nothing."
           }
         },
         "additionalProperties": false
@@ -66315,6 +66331,9 @@
                 "platformMessageId": {
                   "type": "string"
                 },
+                "platformConversationKey": {
+                  "type": "string"
+                },
                 "collaboration": {
                   "type": "object",
                   "x-cognia-opaque-reason": "MessageCollaborationMetadata (ADR-0177) is the room's own author record; StoredMessage owns its shape."
@@ -81268,6 +81287,283 @@
       "outputTyped": true
     },
     {
+      "name": "radar_suggestion_decide",
+      "category": "automation",
+      "resource": "radar",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "radar_suggestion_decide (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "suggestionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "dismissed"
+            ]
+          },
+          "instruction": {
+            "description": "What to run, as the person reviewed it. Needed unless what it rests on is unchanged.",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reportId",
+          "suggestionId",
+          "decision"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "done",
+              "settled",
+              "needs-review"
+            ]
+          },
+          "taskId": {
+            "type": "string",
+            "description": "The task an accepted suggestion runs as."
+          },
+          "grounds": {
+            "type": "string",
+            "description": "With needs-review: why the instruction has to be sent along as the person reviewed it.",
+            "enum": [
+              "open",
+              "settled",
+              "changed",
+              "unchecked",
+              "none"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "radar_suggestion_get",
+      "category": "automation",
+      "resource": "radar",
+      "target": "execution",
+      "operation": "read",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "radar_suggestion_get (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "reportId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "suggestionId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reportId",
+          "suggestionId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "What one suggestion rests on, as it is now. Null when its report is gone.",
+        "required": [
+          "grounds",
+          "contents"
+        ],
+        "properties": {
+          "grounds": {
+            "type": "string",
+            "enum": [
+              "open",
+              "settled",
+              "changed",
+              "unchecked",
+              "none"
+            ]
+          },
+          "contents": {
+            "type": "array",
+            "description": "What each of its sources says now, in the order of the suggestion's sources.",
+            "items": {
+              "type": "object",
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "found",
+                    "gone",
+                    "unreadable"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "obligation": {
+                  "type": "string",
+                  "enum": [
+                    "sla",
+                    "draft",
+                    "goal",
+                    "task"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "radar_suggestion_list",
+      "category": "automation",
+      "resource": "radar",
+      "target": "execution",
+      "operation": "read",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "radar_suggestion_list (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "description": "The Radar suggestions that wait for a decision, or whose task could not be started, newest report first.",
+        "required": [
+          "suggestions",
+          "more"
+        ],
+        "properties": {
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "reportId",
+                "generatedAt",
+                "suggestionId",
+                "text",
+                "sources",
+                "state"
+              ],
+              "properties": {
+                "reportId": {
+                  "type": "string"
+                },
+                "generatedAt": {
+                  "type": "integer"
+                },
+                "suggestionId": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "source",
+                      "at"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "enum": [
+                          "memory",
+                          "capture",
+                          "obligation",
+                          "external"
+                        ]
+                      },
+                      "at": {
+                        "type": "number"
+                      },
+                      "rev": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "dispatch-failed"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "more": {
+            "type": "boolean",
+            "description": "There are more than these. They appear as these are dealt with."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "read_agent_config",
       "category": "development",
       "resource": "agent-config",
@@ -93269,6 +93565,11 @@
               "projectId": {
                 "type": "string",
                 "minLength": 1
+              },
+              "waiting": {
+                "description": "Only those that failed and wait on the person.",
+                "type": "boolean",
+                "const": true
               }
             },
             "additionalProperties": false
@@ -135574,6 +135875,6 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "01fc1910eb4de1296f463d0df588b7ad7b7d6bd73c9ebe7e771f22f5973a7869",
-  "executionHash": "f8462861f44d7525072995357619628088b5b42197587e269741f2ce1679e643"
+  "catalogHash": "fee6382940a19a50aa9eff9c51decc99d3e87d805c808327337341bb2dd215e6",
+  "executionHash": "b325d98ec2b89854c4b04bf82ae6dc058976ef7cad43e6da294ca4908a3342c5"
 }

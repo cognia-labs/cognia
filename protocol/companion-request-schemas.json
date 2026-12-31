@@ -7839,6 +7839,11 @@
           "maximum": 200,
           "description": "How many items to answer. Absent means the command's default."
         },
+        "interruptId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Answer this approval alone, if it still waits."
+        },
         "pageToken": {
           "type": "string",
           "minLength": 1,
@@ -13327,6 +13332,11 @@
         "accepted": {
           "type": "boolean",
           "description": "true completes the goal; false requests changes and resumes it."
+        },
+        "generationId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The goal's generationId as shown to the person. A verdict on an earlier result changes nothing."
         }
       },
       "additionalProperties": false

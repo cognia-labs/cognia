@@ -2921,6 +2921,15 @@
     "proxy_test": {
       "to": "proxy.probe"
     },
+    "radar_suggestion_decide": {
+      "to": "radar.suggestion.decide"
+    },
+    "radar_suggestion_get": {
+      "to": "radar.suggestion.get"
+    },
+    "radar_suggestion_list": {
+      "to": "radar.suggestion.list"
+    },
     "read_agent_config": {
       "to": "agent.config.read"
     },

@@ -1113,6 +1113,11 @@
         "http_stream": {}
       }
     },
+    "radar": {
+      "children": {
+        "suggestion": {}
+      }
+    },
     "recorder": {
       "children": {
         "asset": {},

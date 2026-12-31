@@ -64,16 +64,27 @@ export function isOperation(value: unknown): value is Operation {
   )
 }
 
+interface WalkLimits {
+  maxItems?: number
+  maxPages?: number
+}
+
+/** What a walk read, and why it stopped when that was not the end. */
+export interface PageWalk<T> {
+  items: T[]
+  stoppedAt?: "item limit" | "page limit" | "repeated page token"
+}
+
 /**
  * Walk a paged command to its end. `fetchPage` receives the token of the page
  * to read (undefined for the first). `maxItems` bounds the walk so a caller
  * that only ever wanted "the first few hundred" cannot drain an unbounded
- * collection by accident.
+ * collection by accident; `stoppedAt` then says that there is more.
  */
-export async function collectPages<T>(
+export async function walkPages<T>(
   fetchPage: (pageToken: string | undefined) => Promise<Page<T>>,
-  options: { maxItems?: number; maxPages?: number; requireComplete?: boolean } = {}
-): Promise<T[]> {
+  options: WalkLimits = {}
+): Promise<PageWalk<T>> {
   const maxItems = options.maxItems ?? Number.POSITIVE_INFINITY
   const maxPages = options.maxPages ?? 100
   const items: T[] = []
@@ -82,22 +93,28 @@ export async function collectPages<T>(
   for (let pages = 0; pages < maxPages; pages += 1) {
     const page = await fetchPage(token)
     items.push(...page.items)
-    if (items.length >= maxItems) {
-      if (
-        options.requireComplete &&
-        (items.length > maxItems || page.nextPageToken !== undefined)
-      ) {
-        throw new Error("Incomplete collection: item limit reached")
-      }
-      return items.slice(0, maxItems)
+    const isLast = page.nextPageToken === undefined
+    if (items.length > maxItems || (items.length === maxItems && !isLast)) {
+      return { items: items.slice(0, maxItems), stoppedAt: "item limit" }
     }
-    if (page.nextPageToken === undefined) return items
-    if (options.requireComplete && seenTokens.has(page.nextPageToken)) {
-      throw new Error("Incomplete collection: repeated page token")
-    }
-    seenTokens.add(page.nextPageToken)
+    if (isLast) return { items }
+    if (seenTokens.has(page.nextPageToken!)) return { items, stoppedAt: "repeated page token" }
+    seenTokens.add(page.nextPageToken!)
     token = page.nextPageToken
   }
-  if (options.requireComplete) throw new Error("Incomplete collection: page limit reached")
+  return { items, stoppedAt: "page limit" }
+}
+
+/** {@link walkPages} for a caller that wants the items alone, or all of them or none. */
+export async function collectPages<T>(
+  fetchPage: (pageToken: string | undefined) => Promise<Page<T>>,
+  options: WalkLimits & { requireComplete?: boolean } = {}
+): Promise<T[]> {
+  const { items, stoppedAt } = await walkPages(fetchPage, options)
+  if (options.requireComplete && stoppedAt) {
+    throw new Error(
+      `Incomplete collection: ${stoppedAt}${stoppedAt.endsWith("limit") ? " reached" : ""}`
+    )
+  }
   return items
 }

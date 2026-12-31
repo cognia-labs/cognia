@@ -1065,6 +1065,22 @@ const schemas = {
     z.object({ twinId: z.string().min(1), op: z.literal("setStyleSamplePinned"), sampleId: z.string().min(1), pinned: z.boolean() }),
   ]),
 
+  radar_suggestion_list: emptyRequest,
+  radar_suggestion_get: z.object({
+    reportId: z.string().min(1),
+    suggestionId: z.string().min(1),
+  }),
+  radar_suggestion_decide: z.object({
+    reportId: z.string().min(1),
+    suggestionId: z.string().min(1),
+    decision: z.enum(["accepted", "dismissed"]),
+    instruction: z
+      .string()
+      .min(1)
+      .optional()
+      .describe("What to run, as the person reviewed it. Needed unless what it rests on is unchanged."),
+  }),
+
   scheduled_task_list: z.object({
     filter: z
       .object({
@@ -1074,6 +1090,7 @@ const schemas = {
         tags: stringArray.optional(),
         search: z.string().optional(),
         projectId: z.string().min(1).optional(),
+        waiting: z.literal(true).optional().describe("Only those that failed and wait on the person."),
       })
       .optional(),
   }),

@@ -5,6 +5,7 @@
 import "fake-indexeddb/auto"
 import { waitFor } from "@testing-library/react"
 
+import type { StoredMessage } from "@cognia/agent-config-types"
 import type { MediaResponse } from "@/lib/headless/types"
 import { messageRepository } from "@/lib/plugin/api/message-repository"
 import { getDb } from "@/lib/db/schema"
@@ -12,6 +13,7 @@ import { __resetSearchIndexerForTesting } from "@/lib/chat/search/indexer"
 import * as messageMedia from "@/lib/db/message-media"
 import { putMessageMedia } from "@/lib/db/message-media"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
+import responseSchemas from "@/protocol/companion-response-schemas.json"
 
 jest.mock("@/lib/db/message-media", () => {
   const actual = jest.requireActual("@/lib/db/message-media")
@@ -51,6 +53,29 @@ async function putExposedSession(id: string): Promise<void> {
     updatedAt: 1,
   } as never)
 }
+
+it("describes every field of a stored message in the page a device reads", () => {
+  // A field added to the row fails to compile here until the contract has it.
+  const fields: Record<keyof StoredMessage, true> = {
+    id: true,
+    sessionId: true,
+    workingSetSnapshot: true,
+    turnKey: true,
+    projectId: true,
+    role: true,
+    parts: true,
+    senderId: true,
+    senderKind: true,
+    collaboration: true,
+    platformMessageId: true,
+    platformConversationKey: true,
+    metadata: true,
+    createdAt: true,
+  }
+  expect(Object.keys(responseSchemas.$defs.BridgeMessageRow.properties).sort()).toEqual(
+    Object.keys(fields).sort()
+  )
+})
 
 describe("readSessionPage", () => {
   beforeEach(async () => {

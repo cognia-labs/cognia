@@ -282,6 +282,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "goal_update",
     "goal_status",
     "goal_verification_options",
+    "radar_suggestion_list",
+    "radar_suggestion_get",
+    "radar_suggestion_decide",
     "memory_search",
     "memory_list",
     "memory_store",
@@ -1244,6 +1247,11 @@ pub(super) async fn dispatch(
         | "goal_update"
         | "goal_status"
         | "goal_verification_options"
+        // Radar suggestions for a paired device; the TS arm is
+        // `lib/radar/host-writes.ts`. The decision is gated by CONTROL_COMMANDS.
+        | "radar_suggestion_list"
+        | "radar_suggestion_get"
+        | "radar_suggestion_decide"
         // Long-term memory (ADR-0069) — same generic bridge; TS-side dispatch
         // arms in `lib/companion/desktop-write-source.ts` delegate to the
         // shared `lib/memory/api/*` helpers (PII gate, `external` provenance,

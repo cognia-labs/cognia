@@ -1598,15 +1598,19 @@ function requireGoalId(payload: Record<string, unknown>, command: string): strin
  * (`paused` + `awaitingAcceptance`). `accepted: true` completes it,
  * `false` requests changes and resumes it. Delegates to
  * `resolveGoalAcceptance`, which is a no-op answering the current row when
- * the goal is not waiting on a verdict.
+ * the goal is not waiting on a verdict, or `generationId` names a result it has
+ * left behind.
  */
 async function goalAccept(payload: Record<string, unknown>): Promise<{ goal: unknown }> {
   const goalId = requireGoalId(payload, "goal_accept")
   if (typeof payload.accepted !== "boolean") {
     throw new Error("goal_accept.accepted must be a boolean")
   }
+  if (payload.generationId !== undefined && typeof payload.generationId !== "string") {
+    throw new Error("goal_accept.generationId must be a string")
+  }
   const { resolveGoalAcceptance } = await import("@/lib/goal/acceptance")
-  const goal = await resolveGoalAcceptance(goalId, payload.accepted)
+  const goal = await resolveGoalAcceptance(goalId, payload.accepted, payload.generationId)
   return { goal: goal ?? null }
 }
 

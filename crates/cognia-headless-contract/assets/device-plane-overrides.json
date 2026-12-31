@@ -7745,6 +7745,11 @@
             "type": "boolean",
             "description": "true completes the goal; false requests changes and resumes it."
           },
+          "generationId": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The goal's generationId as shown to the person. A verdict on an earlier result changes nothing."
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
