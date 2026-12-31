@@ -8,6 +8,10 @@ import type {
   SessionExecutionLocation,
   SessionWorkspaceBaseSpec,
 } from "@cognia/plugin-contract/types/execution-context"
+import {
+  newChatExecutionPickFor,
+  useNewChatExecutionStore,
+} from "@/stores/chat/new-chat-execution-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 
@@ -79,31 +83,25 @@ export function useNewChatExecution(): NewChatExecution {
     }
   }, [projectId, roots, rootDir])
   const declaration = declared?.projectId === projectId ? declared : null
-  const [override, setOverride] = useState<{
-    projectId: string
-    value: NewChatExecutionSelection
-  } | null>(null)
+  const pick = useNewChatExecutionStore((s) => s.pick)
+  const setPick = useNewChatExecutionStore((s) => s.setPick)
+  // It lasts as long as the shell that shows it.
+  useEffect(() => () => setPick(null), [setPick])
 
-  const value = useMemo<NewChatExecutionSelection>(() => {
-    if (!activeProject || override?.projectId !== activeProject.id) {
-      return {
+  const value = useMemo<NewChatExecutionSelection>(
+    () =>
+      newChatExecutionPickFor(activeProject, pick) ?? {
         location: remembered ?? declaration?.location ?? DEFAULT_EXECUTION_LOCATION,
         base: declaration?.base ?? { kind: "workingState" },
-      }
-    }
-    const { rootId, checkoutBranch: _branch, ...rest } = override.value
-    if (!rootId || activeProject.roots.some((root) => root.id === rootId)) return override.value
-    // The picked folder left the workspace. The bar shows the primary one in its
-    // place, as if picked, so that is what the send has to name; a branch of the
-    // other folder means nothing in it.
-    return rest
-  }, [activeProject, override, remembered, declaration])
+      },
+    [activeProject, pick, remembered, declaration]
+  )
 
   const setValue = useCallback(
     (next: NewChatExecutionSelection) => {
-      if (activeProject) setOverride({ projectId: activeProject.id, value: next })
+      if (projectId) setPick({ projectId, value: next })
     },
-    [activeProject]
+    [projectId, setPick]
   )
 
   return {

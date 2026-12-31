@@ -29,6 +29,34 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return contentEditable === "true" || contentEditable === ""
 }
 
+const SPACE_CONTROLS = [
+  "button",
+  "summary",
+  "audio",
+  "video",
+  ...[
+    "button",
+    "switch",
+    "checkbox",
+    "radio",
+    "tab",
+    "option",
+    "treeitem",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "combobox",
+  ].map((role) => `[role="${role}"]`),
+].join(",")
+
+/**
+ * True when the focused control answers to the space bar itself, by pressing,
+ * switching or choosing. A shortcut on a bare Space must leave it that.
+ */
+export function isSpaceControlTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest(SPACE_CONTROLS) !== null
+}
+
 /**
  * True when the event originated inside one of the given editor surfaces
  * (e.g. `.monaco-editor`, `.cm-editor`). Used to refuse chords that would

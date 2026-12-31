@@ -148,8 +148,11 @@ jest.mock("@/hooks/pet/use-pet-card-call", () => ({
   },
 }))
 jest.mock("./pet-card-call", () => ({
-  PetCardCall: ({ approval }: { approval?: ReactNode }) => (
-    <div data-testid="pet-card-call">{approval}</div>
+  PetCardCall: ({ approval, onOpenTasks }: { approval?: ReactNode; onOpenTasks(): void }) => (
+    <div data-testid="pet-card-call">
+      {approval}
+      <button onClick={onOpenTasks}>tasks of the call</button>
+    </div>
   ),
 }))
 beforeEach(() => {
@@ -516,10 +519,13 @@ describe("PetCardConversation", () => {
         input: {},
       }
       call = { ...call, active: true }
-      renderCard(session({ approvals: [approval] as never }))
+      const request = jest.fn(async () => ({}))
+      renderCard(session({ approvals: [approval] as never, request: request as never }))
       const view = screen.getByTestId("pet-card-call")
       expect(view).toContainElement(screen.getByTestId("pet-card-approval"))
       expect(screen.queryByTestId("pet-card-call-start")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "tasks of the call" }))
+      expect(request).toHaveBeenCalledWith("openInMain", { target: "call-tasks" })
       // Still there, only out of sight.
       expect(screen.getByRole("textbox", { hidden: true }).closest(".hidden")).not.toBeNull()
     })

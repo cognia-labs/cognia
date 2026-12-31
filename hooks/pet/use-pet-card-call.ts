@@ -16,7 +16,11 @@ import type { PetCardSession } from "@/hooks/pet/use-pet-card-session"
 import { createPetCardCallLink, type PetCardCallLink } from "@/lib/pet/card/call-link"
 import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
 import { LiveVoiceCallError, type LiveVoiceCallFailure } from "@/lib/runtime/live-voice-call"
-import type { LiveVoiceCallMissing, LiveVoiceCallTranscript } from "@/lib/voice/live/call"
+import type {
+  LiveVoiceCallMissing,
+  LiveVoiceCallTaskCount,
+  LiveVoiceCallTranscript,
+} from "@/lib/voice/live/call"
 import type { ConnectLiveVoiceCallOptions } from "@/lib/voice/live/call-client"
 import type { LiveVoiceController } from "@/lib/voice/live/controller"
 import type { LiveVoiceState } from "@/lib/voice/live/reducer"
@@ -29,9 +33,13 @@ export interface PetCardCall {
   /** Microphone loudness, 0..1. */
   inputLevel: number
   missing: LiveVoiceCallMissing | null
+  /** The work this call is about, or none. */
+  tasks: LiveVoiceCallTaskCount | null
   start(): void
   hangUp(): void
   toggleMute(): void
+  /** Quiet, and hands off the desktop. */
+  stop(): void
   /** Hold to talk, where the person chose that. */
   pushToTalk(action: PushToTalkAction): void
   /** Try a lost connection again. */
@@ -77,6 +85,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
   const [active, setActive] = useState(false)
   const [controller, setController] = useState<LiveVoiceController | null>(null)
   const [missing, setMissing] = useState<LiveVoiceCallMissing | null>(null)
+  const [tasks, setTasks] = useState<LiveVoiceCallTaskCount | null>(null)
   const state = useLiveVoiceState(controller)
   const inputLevel = useLiveVoiceInputLevel(controller)
 
@@ -92,6 +101,7 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     setActive(false)
     setController(null)
     setMissing(null)
+    setTasks(null)
     if (!tellMain) return
     const transcript = transcriptOf(live)
     const save = () =>
@@ -122,8 +132,10 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
       finish(running, false)
       optionsRef.current.onFailed(code)
     })
+    const stopTasks = link.onTasks((next) => setTasks(next.total > 0 ? next : null))
     running.stopListening = () => {
       stopEnded()
+      stopTasks()
       releaseFocus()
     }
     runningRef.current = running
@@ -189,7 +201,24 @@ export function usePetCardCall(options: PetCardCallOptions): PetCardCall {
     (action: PushToTalkAction) => runningRef.current?.controller?.[`${action}PushToTalk`](),
     []
   )
+  const stop = useCallback(() => {
+    // The voice ends here, also when the main window does not answer.
+    runningRef.current?.controller?.silence()
+    runningRef.current?.link.report({ kind: "stop" })
+  }, [])
   const retry = useCallback(() => void runningRef.current?.controller?.retry(), [])
 
-  return { active, state, inputLevel, missing, start, hangUp, toggleMute, pushToTalk, retry }
+  return {
+    active,
+    state,
+    inputLevel,
+    missing,
+    tasks,
+    start,
+    hangUp,
+    toggleMute,
+    stop,
+    pushToTalk,
+    retry,
+  }
 }

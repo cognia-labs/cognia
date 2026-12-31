@@ -8,6 +8,7 @@
  * exactly that call: the other window never sends arguments to execute.
  */
 
+import { agentTaskBoardHref } from "@/lib/agents/routes"
 import { acquireLiveVoiceFocus, isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
 import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
 import { ensureSpeechProviderKeys, speechProviderKeys } from "@/lib/speech/provider-keys"
@@ -25,6 +26,7 @@ import {
   requestRealtimeToolApproval,
 } from "./approval"
 import type {
+  LiveVoiceCallOrder,
   LiveVoiceCallPlan,
   LiveVoiceCallReport,
   LiveVoiceCallSession,
@@ -33,7 +35,8 @@ import type {
   LiveVoiceCallTranscript,
   LiveVoiceCallUpdate,
 } from "./call"
-import { listSessionVoiceDelegations, submitVoiceDelegation } from "./delegation"
+import { openCallDesk, type CallDesk, type CallVoice } from "./call-desk"
+import type { AnnouncementOutcome } from "./controller"
 import { createLiveVoiceTurnPersister, type LiveVoiceTurnPersister } from "./persist-turns"
 import { classifyLiveVoiceError, screenLiveVoiceText, type LiveVoicePhase } from "./reducer"
 import { buildLiveVoiceRuntimeBindings, type LiveVoiceRuntimeBindings } from "./runtime-bindings"
@@ -43,6 +46,7 @@ import {
   selectLiveVoiceCandidates,
   type LiveVoiceCandidate,
 } from "./session"
+import { tasksOfCall, type NumberedTask } from "./tasks"
 import type { RealtimeToolExecutionResult } from "./tool-runtime"
 import { resolveEffectiveTurnMode, type LiveVoiceTurnMode } from "./turn-control"
 import { recordLiveVoiceUsageLedger } from "./usage"
@@ -55,6 +59,11 @@ export interface LiveVoiceCallHostDeps {
   permissionMode(sessionId: string): AppSettings["permissionMode"] | null | undefined
   /** Turns were written: show them where the conversation is open. */
   onSaved(sessionId: string, messages: readonly UIMessage[]): void
+  /**
+   * The page of this window that shows the call's tasks: the one that asks for
+   * something first. None without a task, and once the call is over.
+   */
+  onTaskPage(href: string | null): void
 }
 
 export interface LiveVoiceCallHost {
@@ -87,6 +96,43 @@ interface Call {
   provider: { provider: LiveVoiceCandidate["deployment"]["provider"]; model: string } | null
   toolCalls: Map<string, { abort: AbortController; approved: LiveVoiceCallToolRequest | null }>
   releaseFocus: () => void
+  startedAt: number
+  voice: RemoteVoice
+  /** Works for the call's tasks once somebody can be talked to. */
+  desk: CallDesk | null
+}
+
+interface RemoteVoice extends CallVoice {
+  /** The other window reports how a line ended. */
+  said(line: number, outcome: AnnouncementOutcome): void
+}
+
+/** The voice of the other window, for the desk in this one. */
+function remoteVoice(order: (order: LiveVoiceCallOrder) => void): RemoteVoice {
+  const lines = new Map<number, (outcome: AnnouncementOutcome) => void>()
+  let last = 0
+  return {
+    announce: (id, text) =>
+      new Promise((settle) => {
+        const line = ++last
+        lines.set(line, settle)
+        order({ kind: "say", line, id, text })
+      }),
+    withdrawAnnouncement: (id) => order({ kind: "withdraw", id }),
+    skipReply: () => order({ kind: "skip-reply" }),
+    silence: () => order({ kind: "silence" }),
+    said(line, outcome) {
+      lines.get(line)?.(outcome)
+      lines.delete(line)
+    },
+  }
+}
+
+function taskPageOf(tasks: readonly NumberedTask[]): string | null {
+  const [asking] = tasks.flatMap(({ approvals }) => approvals)
+  if (asking) return `/agent-runs?run=${encodeURIComponent(asking.runId)}`
+  const [only, more] = tasks
+  return only ? agentTaskBoardHref(only.task.agentId, more ? undefined : only.task.id) : null
 }
 
 /** The persona, then the person's own live voice instructions, screened. */
@@ -103,10 +149,11 @@ function instructionsOf(persona: string | undefined, own: string | undefined): s
 function plain(outcome: RealtimeToolExecutionResult): RealtimeToolExecutionResult {
   if (outcome.error !== undefined) return { error: String(outcome.error) }
   if (outcome.result === undefined) return {}
+  const effect = outcome.effect ? { effect: outcome.effect } : {}
   try {
-    return { result: JSON.parse(JSON.stringify(outcome.result) ?? "null") as unknown }
+    return { result: JSON.parse(JSON.stringify(outcome.result) ?? "null") as unknown, ...effect }
   } catch {
-    return { result: String(outcome.result) }
+    return { result: String(outcome.result), ...effect }
   }
 }
 
@@ -137,7 +184,23 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
     if (current === call) current = null
     for (const toolCallId of [...call.toolCalls.keys()]) cancelToolCall(call, toolCallId)
     call.releaseFocus()
+    call.desk?.close()
+    deps.onTaskPage(null)
     deps.onPhase(null)
+  }
+
+  const openDesk = (call: Call) => {
+    call.desk = openCallDesk({
+      voice: call.voice,
+      answerAt: "in the Cognia window, which the line about the tasks on the call card opens",
+      onTasks: (all) => {
+        const tasks = tasksOfCall(all, call.startedAt)
+        const asking = tasks.filter(({ approvals }) => approvals.length > 0).length
+        deps.onTaskPage(taskPageOf(tasks))
+        deps.emit(call.id, { kind: "tasks", tasks: { total: tasks.length, asking } })
+      },
+    })
+    call.desk.at(call.sessionId)
   }
 
   const flush = async (
@@ -205,8 +268,11 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
           },
           ...(settings?.permissionMode ? { defaultPermissionMode: settings.permissionMode } : {}),
           limits,
-          onDelegate: ({ task }) => submitVoiceDelegation({ sessionId, callId, task }),
-          onCheckDelegations: () => listSessionVoiceDelegations(sessionId),
+          taskCall: {
+            callId,
+            chatId: () => sessionId,
+            ensureChat: async () => sessionId,
+          },
         })
         stale()
         const prefs = getLiveVoiceTurnControlPrefs(settings)
@@ -221,6 +287,9 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
           provider: null,
           toolCalls: new Map(),
           releaseFocus,
+          startedAt: Date.now(),
+          voice: remoteVoice((order) => deps.emit(callId, order)),
+          desk: null,
         }
         deps.onPhase("connecting")
         return {
@@ -375,7 +444,18 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
       if (call?.id !== callId) return
       switch (report.kind) {
         case "phase":
+          // It listens from the moment it is connected.
+          if (!call.desk && report.phase === "listening") openDesk(call)
           deps.onPhase(report.phase)
+          return
+        case "heard":
+          call.desk?.heard(report.utterance)
+          return
+        case "said":
+          call.voice.said(report.line, report.outcome)
+          return
+        case "stop":
+          call.desk?.stop()
           return
         case "usage":
           if (!call.provider) return

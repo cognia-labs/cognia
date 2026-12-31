@@ -4,70 +4,132 @@
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { CallTasks } from "@/hooks/voice/use-call-tasks"
 import { LiveVoiceDockedBar } from "./live-voice-docked-bar"
+
+jest.mock("./live-voice-task-list", () => ({
+  LiveVoiceTaskList: ({
+    onOpen,
+    onLeave,
+  }: {
+    onOpen: (id: string) => void
+    onLeave: () => void
+  }) => (
+    <div data-testid="live-voice-tasks">
+      <button onClick={() => onOpen("task-1")}>details</button>
+      <button onClick={onLeave}>show the run</button>
+    </div>
+  ),
+}))
+
+const NONE: CallTasks = { tasks: [], unread: false }
+const tasksWith = (...approvals: number[]) =>
+  ({
+    unread: false,
+    tasks: approvals.map((count, index) => ({
+      number: index + 1,
+      task: { id: `task-${index + 1}` },
+      approvals: Array.from({ length: count }, () => ({})),
+      queued: false,
+    })),
+  }) as unknown as CallTasks
+
+function bar(over: Partial<React.ComponentProps<typeof LiveVoiceDockedBar>> = {}) {
+  const props = {
+    onEndSession: jest.fn(),
+    onExpand: jest.fn(),
+    onOpenTask: jest.fn(),
+    onPushToTalk: jest.fn(),
+    onStop: jest.fn(),
+    onToggleMute: jest.fn(),
+  }
+  render(
+    <LiveVoiceDockedBar
+      muted={false}
+      phase="listening"
+      pushToTalkActive={false}
+      t={t}
+      tasks={NONE}
+      turnMode="vad"
+      {...props}
+      {...over}
+    />
+  )
+  return props
+}
 
 const t = (key: string, values?: Record<string, string | number>) =>
   values ? `${key}:${JSON.stringify(values)}` : key
 
 describe("LiveVoiceDockedBar", () => {
-  it("renders phase, active delegation badge, mute, expand, end, and PTT actions", async () => {
-    const onPushToTalk = jest.fn()
-    const onToggleMute = jest.fn()
-    const onExpand = jest.fn()
-    const onEndSession = jest.fn()
-    const user = userEvent.setup()
-
-    render(
-      <LiveVoiceDockedBar
-        activeDelegationCount={2}
-        muted={false}
-        onEndSession={onEndSession}
-        onExpand={onExpand}
-        onPushToTalk={onPushToTalk}
-        onToggleMute={onToggleMute}
-        phase="listening"
-        pushToTalkActive={false}
-        t={t}
-        turnMode="push-to-talk"
-      />
+  it.each<[string, Partial<React.ComponentProps<typeof LiveVoiceDockedBar>>, string]>([
+    ["the button that opens the call again", {}, "expand"],
+    ["the talk button, where the space bar talks", { turnMode: "push-to-talk" }, "hold"],
+    ["not a talk button that is off", { turnMode: "push-to-talk", muted: true }, "expand"],
+  ])("offers the focus %s", (_name, over, which) => {
+    const focusRef = React.createRef<HTMLButtonElement>()
+    bar({ focusRef, ...over })
+    expect(focusRef.current).toHaveAccessibleName(
+      which === "hold" ? "turnControl.holdToTalk" : "expand"
     )
+  })
 
-    const bar = screen.getByTestId("live-voice-docked-bar")
-    expect(bar).toHaveTextContent("phases.listening")
-    expect(bar).toHaveTextContent('delegation.activeCount:{"count":2}')
+  it("shows the phase and carries the call's controls", async () => {
+    const user = userEvent.setup()
+    const props = bar({ turnMode: "push-to-talk" })
+    expect(screen.getByTestId("live-voice-docked-bar")).toHaveTextContent("phases.listening")
 
     const ptt = screen.getByRole("button", { name: "turnControl.holdToTalk" })
     await user.pointer([{ target: ptt, keys: "[MouseLeft>]" }])
-    expect(onPushToTalk.mock.calls).toEqual([["begin"]])
+    expect(props.onPushToTalk.mock.calls).toEqual([["begin"]])
     await user.pointer([{ target: ptt, keys: "[/MouseLeft]" }])
-    expect(onPushToTalk.mock.calls).toEqual([["begin"], ["end"]])
+    expect(props.onPushToTalk.mock.calls).toEqual([["begin"], ["end"]])
 
     await user.click(screen.getByLabelText("mute"))
-    expect(onToggleMute).toHaveBeenCalledTimes(1)
-
+    expect(props.onToggleMute).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByLabelText("stopNow"))
+    expect(props.onStop).toHaveBeenCalledTimes(1)
+    expect(props.onEndSession).not.toHaveBeenCalled()
     await user.click(screen.getByLabelText("expand"))
-    expect(onExpand).toHaveBeenCalledTimes(1)
-
+    expect(props.onExpand).toHaveBeenCalledTimes(1)
     await user.click(screen.getByLabelText("end"))
-    expect(onEndSession).toHaveBeenCalledTimes(1)
+    expect(props.onEndSession).toHaveBeenCalledTimes(1)
   })
 
   it("cannot be held to talk while an approval is asked", () => {
-    render(
-      <LiveVoiceDockedBar
-        activeDelegationCount={0}
-        microphoneHeld
-        muted={false}
-        onEndSession={jest.fn()}
-        onExpand={jest.fn()}
-        onPushToTalk={jest.fn()}
-        onToggleMute={jest.fn()}
-        phase="listening"
-        pushToTalkActive={false}
-        t={t}
-        turnMode="push-to-talk"
-      />
-    )
+    bar({ microphoneHeld: true, turnMode: "push-to-talk" })
     expect(screen.getByRole("button", { name: "turnControl.holdToTalk" })).toBeDisabled()
+  })
+
+  it("has no task button without a task", () => {
+    bar()
+    expect(screen.queryByRole("button", { name: /^tasks\./ })).not.toBeInTheDocument()
+  })
+
+  it("counts the tasks, and first of all those that need the person", () => {
+    bar({ tasks: tasksWith(0, 0) })
+    expect(screen.getByRole("button", { name: 'tasks.count:{"count":2}' })).toBeInTheDocument()
+    bar({ tasks: tasksWith(0, 2) })
+    expect(screen.getByRole("button", { name: 'tasks.asking:{"count":1}' })).toBeInTheDocument()
+  })
+
+  it("does not count tasks it could not read", () => {
+    bar({ tasks: { tasks: [], unread: true } })
+    expect(screen.getByRole("button", { name: "tasks.title" })).toBeInTheDocument()
+  })
+
+  it("shows the list, which makes room for what it opens", async () => {
+    const user = userEvent.setup()
+    const props = bar({ tasks: tasksWith(0) })
+    const button = screen.getByRole("button", { name: 'tasks.count:{"count":1}' })
+
+    await user.click(button)
+    await user.click(await screen.findByRole("button", { name: "details" }))
+    expect(props.onOpenTask).toHaveBeenCalledWith("task-1")
+    expect(screen.queryByTestId("live-voice-tasks")).not.toBeInTheDocument()
+
+    await user.click(button)
+    await user.click(await screen.findByRole("button", { name: "show the run" }))
+    expect(screen.queryByTestId("live-voice-tasks")).not.toBeInTheDocument()
   })
 })

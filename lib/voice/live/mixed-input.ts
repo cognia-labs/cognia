@@ -25,8 +25,6 @@ export interface LiveVoiceMixedImageAttachment {
   mimeType: string
   /** On-device OCR text extracted from the image, screened for PII. */
   extractedText?: string
-  /** Original File kept for chat-lane handoff when delegating to the assistant. */
-  file?: File
 }
 
 export interface LoadQuotableMessagesDeps {
@@ -87,9 +85,8 @@ export interface ExtractMixedImageDeps {
  * Prepare a user-selected image attachment for mid-call mixed input.
  *
  * Uses on-device OCR through the `ocr` capability port so text inside a
- * screenshot or document reaches the live model safely without uploading raw
- * binary bytes over an audio-only socket, while retaining the `File` for full
- * multimodal delegation to the chat lane.
+ * screenshot or document reaches the live model or a task safely without
+ * uploading the picture itself.
  */
 export async function prepareLiveVoiceImageAttachment(
   file: File,
@@ -99,7 +96,6 @@ export async function prepareLiveVoiceImageAttachment(
   const base: LiveVoiceMixedImageAttachment = {
     filename: file.name || "image",
     mimeType,
-    file,
   }
   try {
     const ocr = await (deps.loadOcrPort ? deps.loadOcrPort() : loadPort("ocr"))
@@ -116,7 +112,7 @@ export async function prepareLiveVoiceImageAttachment(
       return { ...base, extractedText: screened }
     }
   } catch {
-    // Best-effort OCR: keep the attachment metadata/file even if OCR fails.
+    // Best-effort OCR: keep the attachment even if OCR fails.
   }
   return base
 }

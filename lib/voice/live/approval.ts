@@ -84,6 +84,11 @@ export interface RealtimeToolPolicy {
   toolAccess?: Readonly<Record<string, string>>
   /** Parameter names whose values are filesystem targets for glob matching (AV10). */
   toolPathParams?: Readonly<Record<string, readonly string[]>>
+  /**
+   * The call's own task tools. They start without a question (ADR-0290 §2): what
+   * a task then does is asked in the task, with the chat's own permissions.
+   */
+  taskTools?: ReadonlySet<string>
   /** Tools that must prompt on every call and never accept standing grants (AV11). */
   requiresPerCallTools?: ReadonlySet<string>
 }
@@ -189,6 +194,10 @@ function evaluateRealtimeToolPolicy(
   //    allow, session bypass, or permission mode (AV10).
   if (evaluations.some((r) => r.verdict === "deny")) {
     return { verdict: "deny", reason: "denied-by-rule", perCall, explicitAsk: false }
+  }
+
+  if (policy.taskTools?.has(toolName)) {
+    return { verdict: "allow", reason: "rule", perCall: false, explicitAsk: false }
   }
 
   // 2. Plan mode restricts voice tools to explicitly read-only tools (AV10).

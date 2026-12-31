@@ -378,9 +378,9 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     )
       return
     if (intent.autoSend && intent.prompt !== null) {
-      // Immediate-send intents (tray delegation, plugin stageIntent, live-voice
-      // delegation) send ONLY their own authorized payload without touching
-      // staged selection chips, live attachments, or draft text (#03).
+      // Immediate-send intents (tray delegation, plugin stageIntent) send ONLY
+      // their own authorized payload without touching staged selection chips,
+      // live attachments, or draft text (#03).
       if (intent.images?.length) {
         const identity = intentIdentity
         const prompt = intent.prompt

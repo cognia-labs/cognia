@@ -25,6 +25,7 @@
 
 import type { Experimental_RealtimeModelV4SessionConfig as RealtimeSessionConfig } from "@ai-sdk/provider"
 
+import { plainUtterance } from "./spoken-commands"
 import type { LiveVoiceCapabilities, LiveVoiceProviderId } from "./types"
 
 export type LiveVoiceTurnMode = "vad" | "push-to-talk"
@@ -107,12 +108,7 @@ const BACKCHANNEL_PHRASES = new Set([
  * rather than a substantive interruption that should cancel the assistant's turn.
  */
 export function isBackchannelUtterance(text: string): boolean {
-  const normalized = text
-    .trim()
-    .toLowerCase()
-    .replace(/^[\s.,!?~`"'()[\]{}。，！？、…—·“”‘’（）【】]+/g, "")
-    .replace(/[\s.,!?~`"'()[\]{}。，！？、…—·“”‘’（）【】]+$/g, "")
-    .replace(/\s+/g, " ")
+  const normalized = plainUtterance(text)
   if (!normalized || normalized.length > 24) return false
   return BACKCHANNEL_PHRASES.has(normalized)
 }

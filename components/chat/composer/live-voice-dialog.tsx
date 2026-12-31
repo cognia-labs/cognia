@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { UIMessage } from "ai"
-import Dexie from "dexie"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
 import {
   AudioWaveformIcon,
   CornerDownLeftIcon,
+  ListChecksIcon,
   MicIcon,
   Minimize2Icon,
   PlayIcon,
@@ -23,6 +24,14 @@ const Persona = dynamic(
   () => import("@/components/ai-elements/persona").then((module) => module.Persona),
   { ssr: false }
 )
+// Opened from the task list only, and it brings the diff viewer with it.
+const AgentTaskResultPanel = dynamic(
+  () =>
+    import("@/components/agent/agent-task-result-panel").then(
+      (module) => module.AgentTaskResultPanel
+    ),
+  { ssr: false }
+)
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
 import {
@@ -33,18 +42,18 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useAgentTaskGesture } from "@/hooks/agents/use-agent-task-gesture"
+import { useCallTasks } from "@/hooks/voice/use-call-tasks"
 import { useLiveVoiceInputLevel, useLiveVoiceState } from "@/hooks/voice/use-live-voice"
-import { acquireLiveVoiceFocus } from "@/lib/runtime/audio-focus"
-import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { useLiveVoiceCandidates } from "@/hooks/voice/use-live-voice-candidates"
+import { HOME_COMPOSER_DRAFT_KEY } from "@/lib/db/chat-drafts"
+import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { buildSessionHref } from "@/lib/chat/message-permalink"
+import { acquireLiveVoiceFocus, isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
+import type { CallDesk } from "@/lib/voice/live/call-desk"
+import { useLiveVoiceCallRequests } from "@/lib/voice/live/call-request"
 import type { LiveVoiceController } from "@/lib/voice/live/controller"
 import { preflightMicrophone, type MediaStreamLike } from "@/lib/voice/live/capture"
-import {
-  cancelVoiceDelegation,
-  listSessionVoiceDelegations,
-  submitVoiceDelegation,
-  type LiveVoiceDelegationRecord,
-} from "@/lib/voice/live/delegation"
 import {
   composeLiveVoiceMixedPrompt,
   loadQuotableSessionMessages,
@@ -54,15 +63,19 @@ import {
 } from "@/lib/voice/live/mixed-input"
 import {
   LiveVoiceUnavailableError,
-  explainLiveVoiceUnavailability,
   resolveLiveVoiceSession,
-  selectLiveVoiceCandidates,
   type LiveVoiceUnavailableReason,
 } from "@/lib/voice/live/session"
+import {
+  assertPickedBranchIsOut,
+  readNewCallChat,
+  type NewCallChat,
+} from "@/lib/voice/live/new-chat"
 import { buildLiveVoiceRuntimeBindings } from "@/lib/voice/live/runtime-bindings"
 import {
   archiveBlankChatLiveVoiceCall,
   createLiveVoiceTurnPersister,
+  openChatForLiveVoiceCall,
   type LiveVoiceTurnPersister,
   type LiveVoiceTurnProvenance,
 } from "@/lib/voice/live/persist-turns"
@@ -79,11 +92,13 @@ import {
   type LiveVoiceTurnMode,
   type PushToTalkAction,
 } from "@/lib/voice/live/turn-control"
+import { startVoiceTask, VoiceTaskRefusedError } from "@/lib/voice/live/task-start"
 import type { LiveVoiceProviderId } from "@/lib/voice/live/types"
 import { recordLiveVoiceUsageLedger, type LiveVoiceTransparencyInfo } from "@/lib/voice/live/usage"
 import { DEFAULT_LIVE_VOICE_SETTINGS } from "@cognia/agent-config-types"
 import { useChatStore } from "@/stores/chat/chat-store"
-import { ensureSpeechProviderKeys, useSpeechProviderKeys } from "@/lib/speech/provider-keys"
+import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+import { useSpeechProviderKeys } from "@/lib/speech/provider-keys"
 import {
   getLiveVoiceTurnControlPrefs,
   setLiveVoiceTurnControlPrefs,
@@ -97,28 +112,16 @@ import {
   LiveVoiceControlsPanel,
   type AudioOutputDeviceOption,
 } from "./live-voice/live-voice-controls-panel"
-import { LiveVoiceDelegationsPanel, shortRunId } from "./live-voice/live-voice-delegations-panel"
 import { LiveVoiceDockedBar } from "./live-voice/live-voice-docked-bar"
-import {
-  LIVE_VOICE_ERROR_MESSAGE_KEYS,
-  LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS,
-} from "./live-voice/messages"
+import { LIVE_VOICE_CALL_MESSAGE_KEYS, LIVE_VOICE_ERROR_MESSAGE_KEYS } from "./live-voice/messages"
 import { LiveVoiceMixedInput } from "./live-voice/live-voice-mixed-input"
+import { LiveVoiceTaskList } from "./live-voice/live-voice-task-list"
 import {
   LiveVoiceTransparencyBar,
   type LiveVoiceTranslate,
 } from "./live-voice/live-voice-transparency-bar"
 
-interface LiveVoiceDialogProps {
-  disabled?: boolean
-  /** Enclosing pane session id (`null` for a blank composer, `undefined` to fall back to focused chat) (LV1). */
-  sessionId?: string | null
-  onUserTranscript?: (text: string) => void
-  /** Shell-supplied hook to abort an active chat stream when cancelling a delegated task (PG2). */
-  onCancelSessionStream?: (sessionId: string) => void
-}
-
-type StartFailure = LiveVoiceUnavailableReason
+type StartFailure = LiveVoiceUnavailableReason | "busy"
 
 const PERSONA_STATE_BY_PHASE: Record<LiveVoiceState["phase"], PersonaState> = {
   idle: "asleep",
@@ -145,6 +148,7 @@ interface BlankChatCallMeta {
   provenance: LiveVoiceTurnProvenance
   startedAt: number
   scope: DatabaseScopeSnapshot
+  newChat: NewCallChat
 }
 
 function supportsOutputSinkSelection(): boolean {
@@ -156,31 +160,21 @@ function supportsOutputSinkSelection(): boolean {
   return typeof Ctor?.prototype?.setSinkId === "function"
 }
 
-export function LiveVoiceDialog({
-  disabled,
-  sessionId: paneSessionId,
-  onUserTranscript,
-  onCancelSessionStream,
-}: LiveVoiceDialogProps) {
+/**
+ * The live voice call of this window (ADR-0290). The shell holds it, so it goes
+ * on while the person opens another chat or page. A message box asks for it
+ * (`lib/voice/live/call-request.ts`).
+ */
+export function LiveVoiceDialog() {
   const t = useTranslations("chat.composer.voice.live") as unknown as LiveVoiceTranslate
   const settings = useSpeechSettingsView((s) => s)
   const providerKeys = useSpeechProviderKeys((keys) => keys)
   const saveSettings = speechSettingsView.update
-  // Bind to the enclosing composer pane's session (LV1).
-  const activeSessionId = useChatStore((store) => store.activeSessionId)
-  const sessionId = paneSessionId === undefined ? activeSessionId : paneSessionId
-  const chatStatus = useChatStore((store) =>
-    sessionId
-      ? (store.sessions?.[sessionId]?.status ??
-        (sessionId === store.activeSessionId ? store.status : "idle"))
-      : "idle"
-  )
-  const sessionPermissionMode = useChatStore((store) =>
-    sessionId
-      ? (store.sessions?.[sessionId]?.permissionMode ??
-        (sessionId === store.activeSessionId ? store.permissionMode : null))
-      : null
-  )
+  const {
+    candidates: configuredCandidates,
+    unavailable,
+    planned: plannedTransparency,
+  } = useLiveVoiceCandidates()
 
   const [open, setOpen] = useState(false)
   const [docked, setDocked] = useState(false)
@@ -205,8 +199,19 @@ export function LiveVoiceDialog({
   const [quotedMessage, setQuotedMessage] = useState<LiveVoiceQuotableMessage | null>(null)
   const [quotePickerOpen, setQuotePickerOpen] = useState(false)
   const [quotableMessages, setQuotableMessages] = useState<LiveVoiceQuotableMessage[]>([])
-  const [delegations, setDelegations] = useState<LiveVoiceDelegationRecord[]>([])
-  const [delegating, setDelegating] = useState(false)
+  const [handingOver, setHandingOver] = useState(false)
+  const [callStartedAt, setCallStartedAt] = useState(0)
+  const [openTaskId, setOpenTaskId] = useState<string | null>(null)
+  // A link in the result leads to a page, which it would cover.
+  const router = useRouter()
+  const place = `${usePathname()}?${useSearchParams()}`
+  const [openTaskPlace, setOpenTaskPlace] = useState(place)
+  if (openTaskPlace !== place) {
+    setOpenTaskPlace(place)
+    setOpenTaskId(null)
+  }
+  const callTasks = useCallTasks(callSessionId, callStartedAt)
+  const { send: sendTaskGesture, remote: tasksElsewhere, hostName } = useAgentTaskGesture()
 
   const activeCallIdRef = useRef<string | null>(null)
   const controllerRef = useRef<LiveVoiceController | null>(null)
@@ -215,6 +220,17 @@ export function LiveVoiceDialog({
   const releaseFocusRef = useRef<(() => void) | null>(null)
   const callSessionIdRef = useRef<string | null>(null)
   const callMetaRef = useRef<BlankChatCallMeta | null>(null)
+  const chatMakingRef = useRef<ReturnType<typeof openChatForLiveVoiceCall> | null>(null)
+  const deskRef = useRef<CallDesk | null>(null)
+  /** The chat the last call was asked for, to try again in. */
+  const askedChatIdRef = useRef<string | null>(null)
+  /** Without a chat: what the one it gets starts with. */
+  const askedNewChatRef = useRef<Promise<NewCallChat> | null>(null)
+  /** What to put the focus on when the bar goes: the button that asked for the call. */
+  const askedFromRef = useRef<HTMLElement | null>(null)
+  const barFocusRef = useRef<HTMLButtonElement>(null)
+  /** The dialog closes for the bar, which takes the focus, or for a task's result. */
+  const leavingForRef = useRef<"bar" | "task" | null>(null)
   const latestToolRecordsRef = useRef<RealtimeToolRecord[]>([])
   const switchingMicRef = useRef(false)
   const appliedMicIdRef = useRef<string | undefined>(settings?.selectedMicId)
@@ -330,45 +346,6 @@ export function LiveVoiceDialog({
     [providerKeys?.openai, providerKeys?.google, providerKeys?.xai]
   )
 
-  useEffect(() => {
-    void ensureSpeechProviderKeys()
-  }, [])
-
-  const hasCredential = useCallback(
-    (provider: keyof NonNullable<typeof providerKeys>) => Boolean(providerKeys?.[provider]?.trim()),
-    [providerKeys]
-  )
-  const configuredCandidates = useMemo(
-    () => selectLiveVoiceCandidates(liveVoiceSettings, { hasCredential }),
-    [liveVoiceSettings, hasCredential]
-  )
-  const unavailableReason =
-    liveVoiceSettings?.enabled && configuredCandidates.length === 0
-      ? explainLiveVoiceUnavailability(liveVoiceSettings, { hasCredential })
-      : null
-  const chatBusy = chatStatus === "streaming" || chatStatus === "awaiting_approval"
-  // PG1: do not hard-block launching Live Voice while text chat is streaming or awaiting approval.
-  const triggerDisabled = Boolean(disabled || unavailableReason)
-
-  // Pre-call disclosure from the primary eligible candidate (PG4).
-  const plannedTransparency = useMemo<LiveVoiceTransparencyInfo | null>(() => {
-    const primary = configuredCandidates[0]
-    if (!primary) return null
-    return {
-      provider: primary.deployment.provider,
-      modelOrResource: primary.modelOrResource,
-      region: primary.deployment.region,
-      transport: primary.capabilities.transport,
-      supportsTools: primary.capabilities.supportsTools,
-      supportsContextSeed: primary.capabilities.supportsContextSeed !== false,
-      supportsTextInput: primary.capabilities.supportsTextInput !== false,
-      supportsPushToTalk: primary.capabilities.supportsPushToTalk !== false,
-      supportsNonInterruptingVad: primary.capabilities.supportsNonInterruptingVad === true,
-      preCall: true,
-      toolCount: 0,
-    }
-  }, [configuredCandidates])
-
   const upsertPersistedMessages = useCallback(
     (targetSessionId: string, messages: readonly UIMessage[]) => {
       if (targetSessionId && messages.length > 0) {
@@ -435,6 +412,23 @@ export function LiveVoiceDialog({
     [t]
   )
 
+  /**
+   * Say where a call that began without a chat went. The person stays where they
+   * are: they may be writing on the welcome, or already in another chat.
+   */
+  const tellSavedAs = useCallback(
+    (chatId: string) => {
+      if (useChatStore.getState().activeSessionId === chatId) return
+      toast.success(t("savedAsChat"), {
+        action: {
+          label: t("openChat"),
+          onClick: () => router.push(`/${buildSessionHref(chatId)}`),
+        },
+      })
+    },
+    [router, t]
+  )
+
   const archiveBlankChatAfterCall = useCallback(
     (meta: BlankChatCallMeta, turns: LiveVoiceTurn[], tools: RealtimeToolRecord[]) => {
       const attempt = () => {
@@ -443,16 +437,13 @@ export function LiveVoiceDialog({
           provenance: meta.provenance,
           startedAt: meta.startedAt,
           scope: meta.scope,
+          newChat: meta.newChat,
           turns,
           toolRecords: tools,
           onPersisted: upsertPersistedMessages,
         })
           .then((createdSessionId) => {
-            if (!createdSessionId) return
-            const store = useChatStore.getState()
-            if (store.activeSessionId == null && typeof store.setActiveSession === "function") {
-              store.setActiveSession(createdSessionId)
-            }
+            if (createdSessionId) tellSavedAs(createdSessionId)
           })
           .catch(() => {
             toast.error(t("errors.saveFailed"), {
@@ -462,7 +453,7 @@ export function LiveVoiceDialog({
       }
       attempt()
     },
-    [t, upsertPersistedMessages]
+    [t, tellSavedAs, upsertPersistedMessages]
   )
 
   const endSession = useCallback(() => {
@@ -479,6 +470,10 @@ export function LiveVoiceDialog({
     const persister = persisterRef.current
     const boundCallSessionId = callSessionIdRef.current
     const blankCallMeta = callMetaRef.current
+    const chatMaking = chatMakingRef.current
+    deskRef.current?.close()
+    deskRef.current = null
+    chatMakingRef.current = null
     controllerRef.current = null
     persisterRef.current = null
     callSessionIdRef.current = null
@@ -494,12 +489,22 @@ export function LiveVoiceDialog({
 
     if (persister) {
       flushAfterCall(persister, turns, toolRecords)
+      // Made during the call, for its first task.
+      if (chatMaking && boundCallSessionId) tellSavedAs(boundCallSessionId)
     } else if (
       boundCallSessionId == null &&
       blankCallMeta &&
       (turns.length > 0 || toolRecords.length > 0)
     ) {
-      archiveBlankChatAfterCall(blankCallMeta, turns, toolRecords)
+      const archive = () => archiveBlankChatAfterCall(blankCallMeta, turns, toolRecords)
+      // Its chat is just being made for a task: one call has one chat.
+      if (chatMaking) {
+        chatMaking.then((made) => {
+          if (!made) return
+          tellSavedAs(made.sessionId)
+          flushAfterCall(made.persister, turns, toolRecords)
+        }, archive)
+      } else archive()
     }
 
     setController(null)
@@ -516,9 +521,10 @@ export function LiveVoiceDialog({
     setQuotableMessages([])
     setSaveFailed(false)
     setDocked(false)
+    setOpenTaskId(null)
     activeCallIdRef.current = null
     setOpen(false)
-  }, [archiveBlankChatAfterCall, flushAfterCall, stopPreflightStream])
+  }, [archiveBlankChatAfterCall, flushAfterCall, stopPreflightStream, tellSavedAs])
 
   useEffect(() => {
     endSessionRef.current = endSession
@@ -540,70 +546,61 @@ export function LiveVoiceDialog({
     []
   )
 
-  const upsertDelegationRecord = useCallback((record: LiveVoiceDelegationRecord) => {
-    setDelegations((prev) => {
-      const idx = prev.findIndex((item) => item.runId === record.runId)
-      if (idx < 0) return [record, ...prev]
-      const copy = [...prev]
-      copy[idx] = record
-      return copy
-    })
-  }, [])
-
-  const ensureDelegationSession = useCallback(async (): Promise<string | undefined> => {
+  /** The chat of the call. One from a blank chat gets it with its first task. */
+  const ensureChat = useCallback(async (): Promise<string> => {
     if (callSessionIdRef.current) return callSessionIdRef.current
-    const { createSession } = await import("@/lib/db/sessions")
-    const created = await createSession()
-    callSessionIdRef.current = created.id
-    setCallSessionId(created.id)
-    const store = useChatStore.getState()
-    if (store.activeSessionId == null && typeof store.setActiveSession === "function") {
-      store.setActiveSession(created.id)
-    }
-    return created.id
-  }, [])
-
-  // Watch durable delegations & child progress live while the call is open or docked (PG2).
-  useEffect(() => {
-    if ((!open && !docked) || !callSessionId) return
-    let cancelled = false
-    const refresh = () => {
-      void listSessionVoiceDelegations(callSessionId)
-        .then((rows) => {
-          if (!cancelled) setDelegations(rows)
-        })
-        .catch(() => undefined)
-    }
-    refresh()
-
-    let unsubscribe: (() => void) | null = null
-    try {
-      const subscription = Dexie.liveQuery(async () => {
-        const db = getDb()
-        const rows = await db.executionRuns.where("sessionId").equals(callSessionId).toArray()
-        return rows.map((row) => `${row.id}:${row.status}:${row.currentRevision}`).join("|")
-      }).subscribe({
-        next: () => refresh(),
-        error: () => undefined,
+    const meta = callMetaRef.current
+    if (!meta) throw new Error("no live voice call runs")
+    const talking = controllerRef.current
+    const making = (chatMakingRef.current ??= assertPickedBranchIsOut(meta.newChat).then(() =>
+      openChatForLiveVoiceCall({
+        ...meta,
+        turns: talking?.getSnapshot().turns ?? [],
+        onPersisted: upsertPersistedMessages,
+        onInvalidated: () => {
+          if (callMetaRef.current === meta) endSessionRef.current()
+        },
       })
-      unsubscribe = () => subscription.unsubscribe()
-    } catch {
-      // Dexie unavailable in minimal jsdom test harnesses — one-shot refresh already ran.
+    ))
+    let made: Awaited<typeof making>
+    try {
+      made = await making
+    } catch (error) {
+      if (chatMakingRef.current === making) chatMakingRef.current = null
+      throw error
     }
-    return () => {
-      cancelled = true
-      unsubscribe?.()
+    if (!made) throw new Error("the account changed during the call")
+    const { sessionId, persister } = made
+    // Hanging up meanwhile saves the call there.
+    if (callMetaRef.current !== meta || callSessionIdRef.current) return sessionId
+    callSessionIdRef.current = sessionId
+    persisterRef.current = persister
+    setCallSessionId(sessionId)
+    deskRef.current?.at(sessionId)
+    const active = controllerRef.current
+    if (active) {
+      trackSave(persister, persister.append(active.getSnapshot().turns, active.getToolRecords()))
     }
-  }, [open, docked, callSessionId])
+    return sessionId
+  }, [trackSave, upsertPersistedMessages])
 
   const startSession = useCallback(async () => {
-    if (triggerDisabled || controllerRef.current || startingRef.current) return
+    if (controllerRef.current || startingRef.current) return
+    // The pet card's call has the microphone. Two calls would hear each other.
+    if (isLiveVoiceFocusActive()) {
+      setStartError(null)
+      setStartFailure("busy")
+      setDocked(false)
+      setOpen(true)
+      return
+    }
     const generation = ++startGenerationRef.current
     const assertStartActive = () => {
       if (generation !== startGenerationRef.current) throw LIVE_VOICE_START_CANCELLED
     }
     startingRef.current = true
-    const boundCallSessionId = sessionId ?? null
+    const boundCallSessionId = askedChatIdRef.current
+    const askedNewChat = askedNewChatRef.current
     const callScope = captureDatabaseScope()
     const callId = crypto.randomUUID()
     activeCallIdRef.current = callId
@@ -611,6 +608,7 @@ export function LiveVoiceDialog({
     callMetaRef.current = null
     latestToolRecordsRef.current = []
     setCallSessionId(boundCallSessionId)
+    setCallStartedAt(Date.now())
     setDocked(false)
     setOpen(true)
     setMicrophoneReady(false)
@@ -630,9 +628,7 @@ export function LiveVoiceDialog({
     try {
       const candidates = configuredCandidates
       if (candidates.length === 0) {
-        throw new LiveVoiceUnavailableError(
-          explainLiveVoiceUnavailability(liveVoiceSettings, { hasCredential })
-        )
+        throw new LiveVoiceUnavailableError(unavailable ?? "disabled")
       }
 
       ttsOrchestrator.stop()
@@ -644,15 +640,22 @@ export function LiveVoiceDialog({
       assertStartActive()
       failureStage = "provider"
 
-      const { createLiveVoiceController } = await import("@/lib/voice/live/controller")
+      const [{ createLiveVoiceController }, { openCallDesk }, newChat] = await Promise.all([
+        import("@/lib/voice/live/controller"),
+        import("@/lib/voice/live/call-desk"),
+        askedNewChat,
+      ])
       assertStartActive()
+      const permissionMode = boundCallSessionId
+        ? useChatStore.getState().sessions?.[boundCallSessionId]?.permissionMode
+        : newChat?.draft.permissionMode
       const bindings = await buildLiveVoiceRuntimeBindings({
         sessionId: boundCallSessionId ?? undefined,
         supportsTools: candidates.some((candidate) => candidate.capabilities.supportsTools),
         policy: {
           toolRules: agentPermissions?.toolRules,
           alwaysAllowTools,
-          ...(sessionPermissionMode ? { permissionMode: sessionPermissionMode } : {}),
+          ...(permissionMode ? { permissionMode } : {}),
         },
         ...(defaultPermissionMode ? { defaultPermissionMode } : {}),
         limits: {
@@ -662,28 +665,7 @@ export function LiveVoiceDialog({
             liveVoiceSettings?.historyCharacterLimit ??
             DEFAULT_LIVE_VOICE_SETTINGS.historyCharacterLimit,
         },
-        onDelegate: async ({ task }) => {
-          const record = await submitVoiceDelegation({
-            sessionId: callSessionIdRef.current ?? undefined,
-            callId,
-            task,
-            ensureSession: ensureDelegationSession,
-          })
-          upsertDelegationRecord(record)
-          toast.success(
-            t(record.created ? "delegation.delegatedToast" : "delegation.deduplicatedToast", {
-              runId: shortRunId(record.runId),
-            })
-          )
-          return record
-        },
-        onCheckDelegations: async () => {
-          const targetSessionId = callSessionIdRef.current
-          if (!targetSessionId) return []
-          const rows = await listSessionVoiceDelegations(targetSessionId)
-          setDelegations(rows)
-          return rows
-        },
+        taskCall: { callId, chatId: () => callSessionIdRef.current ?? undefined, ensureChat },
       })
       assertStartActive()
 
@@ -732,7 +714,13 @@ export function LiveVoiceDialog({
             modelOrResource: initial.session.modelOrResource,
             region: initial.session.region,
           }
-          callMetaRef.current = { callId, provenance, startedAt, scope: callScope }
+          callMetaRef.current = newChat && {
+            callId,
+            provenance,
+            startedAt,
+            scope: callScope,
+            newChat,
+          }
           candidatePersister = boundCallSessionId
             ? createLiveVoiceTurnPersister({
                 sessionId: boundCallSessionId,
@@ -749,7 +737,6 @@ export function LiveVoiceDialog({
                 },
               })
             : null
-          const persisterForCall = candidatePersister
           const controllerInstance = createLiveVoiceController({
             session: initial.session,
             adapter: initial.adapter,
@@ -784,12 +771,12 @@ export function LiveVoiceDialog({
             onToolRecord: () => {
               const tools = [...controllerInstance.getToolRecords()]
               latestToolRecordsRef.current = tools
-              if (!persisterForCall) return
-              trackSave(
-                persisterForCall,
-                persisterForCall.append(controllerInstance.getSnapshot().turns, tools)
-              )
+              // A call from a blank chat gets its persister with its chat.
+              const persister = persisterRef.current
+              if (!persister) return
+              trackSave(persister, persister.append(controllerInstance.getSnapshot().turns, tools))
             },
+            onHeard: (utterance) => deskRef.current?.heard(utterance),
             reconnectSession: async ({ resumptionHandle }) => {
               // Always read the latest turn/interruption mode rather than the start closure (PG3).
               const latestPrefs = turnPrefsRef.current
@@ -869,6 +856,11 @@ export function LiveVoiceDialog({
         failureStage = lastErrorStage
         throw lastError ?? new Error("No live voice provider connected")
       }
+      deskRef.current = openCallDesk({
+        voice: next,
+        answerAt: "in the task list of the call",
+      })
+      if (boundCallSessionId) deskRef.current.at(boundCallSessionId)
 
       setTransparency({
         provider: resolved.session.provider,
@@ -920,7 +912,7 @@ export function LiveVoiceDialog({
       callMetaRef.current = null
       if (error instanceof LiveVoiceUnavailableError) {
         setStartFailure(error.reason)
-        toast.error(t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[error.reason]))
+        toast.error(t(LIVE_VOICE_CALL_MESSAGE_KEYS[error.reason]))
       } else {
         const errorInfo = classifyLiveVoiceError(
           error instanceof Error ? error : new Error(String(error)),
@@ -933,26 +925,54 @@ export function LiveVoiceDialog({
       if (generation === startGenerationRef.current) startingRef.current = false
     }
   }, [
-    triggerDisabled,
     liveVoiceSettings,
     microphoneId,
     activeOutputId,
     apiKeys,
     configuredCandidates,
     plannedTransparency,
-    sessionId,
+    unavailable,
     agentPermissions,
     alwaysAllowTools,
-    sessionPermissionMode,
     defaultPermissionMode,
-    hasCredential,
-    ensureDelegationSession,
-    upsertDelegationRecord,
+    ensureChat,
     stopPreflightStream,
     t,
     trackSave,
     upsertPersistedMessages,
   ])
+
+  // A message box asked for the call.
+  const request = useLiveVoiceCallRequests((state) => state.request)
+  const answerRequestRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    answerRequestRef.current = () => {
+      const asked = useLiveVoiceCallRequests.getState().take()
+      if (!asked) return
+      if (controllerRef.current || startingRef.current) {
+        setDocked(false)
+        setOpen(true)
+        return
+      }
+      askedChatIdRef.current = asked.chatId
+      askedNewChatRef.current = asked.chatId ? null : readNewCallChat()
+      // The start waits for it, unless it fails before that.
+      askedNewChatRef.current?.catch(() => undefined)
+      askedFromRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null
+      void startSession()
+    }
+  }, [startSession])
+  useEffect(() => {
+    if (!request) return
+    let stale = false
+    queueMicrotask(() => {
+      if (!stale) answerRequestRef.current()
+    })
+    return () => {
+      stale = true
+    }
+  }, [request])
 
   const toggleMute = useCallback(() => {
     controllerRef.current?.setMuted(!state.muted)
@@ -1089,8 +1109,15 @@ export function LiveVoiceDialog({
     }
   }, [attachedImage, mixedText, quotedMessage, t])
 
-  const delegateFromDialog = useCallback(async () => {
-    if (delegating) return
+  /** End the voice and take the hands off the desktop, as a spoken "stop" does. */
+  const stopNow = useCallback(() => {
+    if (deskRef.current) deskRef.current.stop()
+    else controllerRef.current?.silence()
+  }, [])
+
+  const handOver = useCallback(async () => {
+    const callId = activeCallIdRef.current
+    if (handingOver || !callId) return
     const prompt = composeLiveVoiceMixedPrompt({
       text: mixedText,
       quote: quotedMessage,
@@ -1101,77 +1128,83 @@ export function LiveVoiceDialog({
       return
     }
     // With nothing written, the task is what was said last.
-    const task =
+    const instructions =
       prompt.kind === "text"
         ? prompt.text
         : state.turns.findLast((turn) => turn.role === "user")?.text.trim()
-    if (!task) return
+    if (!instructions) return
 
-    setDelegating(true)
+    setHandingOver(true)
     try {
-      const callId = activeCallIdRef.current ?? crypto.randomUUID()
-      const record = await submitVoiceDelegation({
-        sessionId: callSessionIdRef.current ?? undefined,
+      const { task, start } = await startVoiceTask({
+        chatId: await ensureChat(),
         callId,
-        task,
-        ...(attachedImage?.file ? { files: [attachedImage.file] } : {}),
-        ensureSession: ensureDelegationSession,
+        requestId: crypto.randomUUID(),
+        title: mixedText.trim() || instructions,
+        instructions,
       })
-      upsertDelegationRecord(record)
       setMixedText("")
       setAttachedImage(null)
       setQuotedMessage(null)
-      toast.success(
-        t(record.created ? "delegation.delegatedToast" : "delegation.deduplicatedToast", {
-          runId: shortRunId(record.runId),
-        })
+      const more = attachedImage
+        ? {
+            description: t(
+              attachedImage.extractedText ? "tasks.imageTextOnly" : "tasks.imageLeftOut"
+            ),
+          }
+        : undefined
+      if (start && !start.ok) toast.error(t("tasks.notStarted", { title: task.title }), more)
+      else toast.success(t("tasks.started", { title: task.title }), more)
+    } catch (error) {
+      toast.error(
+        error instanceof VoiceTaskRefusedError
+          ? t(`tasks.refused.${error.reason}`)
+          : t("tasks.startFailed")
       )
-    } catch {
-      toast.error(t("delegation.delegateFailed"))
     } finally {
-      setDelegating(false)
+      setHandingOver(false)
     }
-  }, [
-    attachedImage,
-    delegating,
-    ensureDelegationSession,
-    mixedText,
-    quotedMessage,
-    state.turns,
-    t,
-    upsertDelegationRecord,
-  ])
+  }, [attachedImage, ensureChat, handingOver, mixedText, quotedMessage, state.turns, t])
 
-  const handleCancelDelegation = useCallback(
-    async (runId: string) => {
-      try {
-        const targetSessionId = callSessionIdRef.current ?? undefined
-        await cancelVoiceDelegation(runId, {
-          sessionId: targetSessionId,
-          onAbortSessionStream:
-            targetSessionId && onCancelSessionStream
-              ? () => onCancelSessionStream(targetSessionId)
-              : undefined,
-        })
-        setDelegations((prev) =>
-          prev.map((item) => (item.runId === runId ? { ...item, status: "cancelled" } : item))
-        )
-      } catch {
-        toast.error(t("delegation.cancelFailed"))
-      }
+  const insertToDraft = useCallback(
+    (text: string) => {
+      const prompt = screenLiveVoiceText(text)
+      if (!prompt) return
+      // On the welcome that is the box in front, also when the call has its chat.
+      const inFront = useChatStore.getState().activeSessionId
+      const box = (inFront && callSessionIdRef.current) || HOME_COMPOSER_DRAFT_KEY
+      useComposerIntentStore
+        .getState()
+        .stage(box, { candidateId: crypto.randomUUID(), prompt, mode: "append" })
+      toast.success(t("insertedToDraft"))
     },
-    [onCancelSessionStream, t]
+    [t]
   )
 
   const minimizeToChat = useCallback(() => {
+    leavingForRef.current = "bar"
     setOpen(false)
     setDocked(true)
   }, [])
 
+  /** Its result opens beside the page, so the call makes room for it. */
+  const showTask = useCallback((taskId: string) => {
+    leavingForRef.current = "task"
+    setOpen(false)
+    setDocked(true)
+    setOpenTaskId(taskId)
+  }, [])
+
   const expandFromDock = useCallback(() => {
+    leavingForRef.current = null
     setDocked(false)
     setOpen(true)
   }, [])
+
+  const endFromDock = useCallback(() => {
+    endSession()
+    askedFromRef.current?.focus()
+  }, [endSession])
 
   const onOpenChange = useCallback(
     (next: boolean) => {
@@ -1182,7 +1215,6 @@ export function LiveVoiceDialog({
   )
 
   const phase = startFailure || startError ? "error" : state.phase
-  const canInsertToDraft = Boolean(onUserTranscript) && (sessionId ?? null) === callSessionId
   const showContextTruncated = Boolean(degradation?.contextTruncated || state.contextTruncated)
   const displayTransparency = transparency ?? plannedTransparency
   const supportsPushToTalk = displayTransparency?.supportsPushToTalk !== false
@@ -1196,77 +1228,63 @@ export function LiveVoiceDialog({
     displayTransparency?.supportsTextInput !== false &&
     (mixedText.trim() || quotedMessage || attachedImage)
   )
-  const canDelegate = Boolean(
-    !delegating &&
+  const canHandOver = Boolean(
+    !handingOver &&
     (mixedText.trim() ||
       quotedMessage ||
       attachedImage ||
       state.turns.some((turn) => turn.role === "user"))
   )
-  const activeDelegationCount = delegations.filter(
-    (item) => item.status === "running" || item.status === "waiting" || item.status === "queued"
-  ).length
+  const openTask = callTasks.tasks.find(({ task }) => task.id === openTaskId)?.task
 
   if (!liveVoiceSettings?.enabled) return null
 
-  const triggerHint = unavailableReason
-    ? t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[unavailableReason])
-    : plannedTransparency
-      ? t("preCallHint", {
-          provider: plannedTransparency.provider,
-          region:
-            plannedTransparency.region === "cn"
-              ? t("transparency.regionCn")
-              : t("transparency.regionGlobal"),
-          transport:
-            plannedTransparency.transport === "native"
-              ? t("transparency.transportNative")
-              : t("transparency.transportBrowser"),
-        })
-      : chatBusy
-        ? t("busyConcurrentHint")
-        : t("startLive")
-
   return (
     <>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            aria-label={t("startLive")}
-            className="touch-hit size-8 shrink-0 text-muted-foreground hover:bg-muted/60 hover:text-foreground dark:hover:bg-muted/60"
-            disabled={triggerDisabled}
-            onClick={() => {
-              if (docked) expandFromDock()
-              else void startSession()
-            }}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <AudioWaveformIcon className="size-4" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{triggerHint}</TooltipContent>
-      </Tooltip>
-
       {docked && (
         <LiveVoiceDockedBar
-          activeDelegationCount={activeDelegationCount}
+          focusRef={barFocusRef}
           microphoneHeld={state.microphoneHeld}
           muted={state.muted}
-          onEndSession={endSession}
+          onEndSession={endFromDock}
           onExpand={expandFromDock}
+          onOpenTask={showTask}
           onPushToTalk={pushToTalk}
+          onStop={stopNow}
           onToggleMute={toggleMute}
           phase={phase}
           pushToTalkActive={Boolean(state.pushToTalkActive)}
           t={t}
+          tasks={callTasks}
           turnMode={effectiveTurnMode}
         />
       )}
 
+      {openTask && (
+        <AgentTaskResultPanel
+          key={openTask.id}
+          onOpenChange={(next) => {
+            if (!next) setOpenTaskId(null)
+          }}
+          open
+          returnFocus={() => barFocusRef.current}
+          send={sendTaskGesture}
+          task={openTask}
+          {...(tasksElsewhere ? { remoteHostName: hostName } : {})}
+        />
+      )}
+
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="overflow-hidden p-0 sm:max-w-lg">
+        <DialogContent
+          className="overflow-hidden p-0 sm:max-w-lg"
+          onCloseAutoFocus={(event) => {
+            const leavingFor = leavingForRef.current
+            leavingForRef.current = null
+            if (!leavingFor) return
+            event.preventDefault()
+            if (leavingFor === "bar") barFocusRef.current?.focus()
+          }}
+        >
           <DialogHeader className="border-b px-5 py-4">
             <div className="flex items-center justify-between gap-2 pr-6">
               <DialogTitle className="flex items-center gap-2">
@@ -1352,7 +1370,7 @@ export function LiveVoiceDialog({
               {(startFailure || startError || state.errorInfo) && (
                 <p role="alert" className="text-center text-xs text-destructive">
                   {startFailure
-                    ? t(LIVE_VOICE_UNAVAILABLE_MESSAGE_KEYS[startFailure])
+                    ? t(LIVE_VOICE_CALL_MESSAGE_KEYS[startFailure])
                     : t(LIVE_VOICE_ERROR_MESSAGE_KEYS[(startError ?? state.errorInfo)!.code])}
                 </p>
               )}
@@ -1454,26 +1472,21 @@ export function LiveVoiceDialog({
                       <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
                         {turn.text}
                       </span>
-                      {canInsertToDraft && (
-                        <Button
-                          aria-label={t("insertToDraft")}
-                          className={cn(
-                            "size-6 shrink-0 opacity-75 hover:opacity-100",
-                            turn.role === "user"
-                              ? "text-primary-foreground hover:bg-primary-foreground/15"
-                              : "text-muted-foreground hover:bg-background/60"
-                          )}
-                          onClick={() => {
-                            const safeText = screenLiveVoiceText(turn.text)
-                            if (safeText) onUserTranscript?.(safeText)
-                          }}
-                          size="icon"
-                          type="button"
-                          variant="ghost"
-                        >
-                          <CornerDownLeftIcon className="size-3.5" />
-                        </Button>
-                      )}
+                      <Button
+                        aria-label={t("insertToDraft")}
+                        className={cn(
+                          "size-6 shrink-0 opacity-75 hover:opacity-100",
+                          turn.role === "user"
+                            ? "text-primary-foreground hover:bg-primary-foreground/15"
+                            : "text-muted-foreground hover:bg-background/60"
+                        )}
+                        onClick={() => insertToDraft(turn.text)}
+                        size="icon"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <CornerDownLeftIcon className="size-3.5" />
+                      </Button>
                     </div>
                   ))}
                   {state.userDraft && (
@@ -1490,21 +1503,30 @@ export function LiveVoiceDialog({
               </ScrollArea>
             )}
 
-            <LiveVoiceDelegationsPanel
-              delegations={delegations}
-              onCancelDelegation={(runId) => void handleCancelDelegation(runId)}
-              t={t}
-            />
+            {(callTasks.unread || callTasks.tasks.length > 0) && (
+              <div className="max-h-56 space-y-1.5 overflow-y-auto border-t bg-muted/20 px-4 py-2.5">
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                  <ListChecksIcon className="size-3.5" aria-hidden />
+                  {t("tasks.title")}
+                </p>
+                <LiveVoiceTaskList
+                  {...callTasks}
+                  onLeave={minimizeToChat}
+                  onOpen={showTask}
+                  t={t}
+                />
+              </div>
+            )}
 
             {controller && phase !== "connecting" && (
               <LiveVoiceMixedInput
                 attachedImage={attachedImage}
                 callSessionId={callSessionId}
-                canDelegate={canDelegate}
+                canHandOver={canHandOver}
                 canSendMixedText={canSendMixedText}
                 mixedText={mixedText}
                 onAttachImage={(file) => void handleAttachImage(file)}
-                onDelegate={() => void delegateFromDialog()}
+                onHandOver={() => void handOver()}
                 onMixedTextChange={setMixedText}
                 onQuotePickerOpenChange={openQuotePicker}
                 onRemoveImage={() => setAttachedImage(null)}
@@ -1536,6 +1558,7 @@ export function LiveVoiceDialog({
               onPushToTalk={pushToTalk}
               onSelectMicrophone={selectMicrophone}
               onSelectOutputDevice={selectOutputDevice}
+              onStop={stopNow}
               onToggleMute={toggleMute}
               onTurnModeChange={updateTurnMode}
               outputDevices={outputDevices}

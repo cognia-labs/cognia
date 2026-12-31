@@ -19,6 +19,7 @@ jest.mock("@/lib/workspace/repo-declared", () => ({
 }))
 
 import { useNewChatExecution } from "./use-new-chat-execution"
+import { useNewChatExecutionStore } from "@/stores/chat/new-chat-execution-store"
 import { useProjectStore } from "@/stores/project/project-store"
 
 function seed(projects: unknown[], activeProjectId: string | null) {
@@ -166,5 +167,15 @@ describe("useNewChatExecution", () => {
 
     expect(result.current.value.location).toBe("local")
     expect(mockLoadDeclaredWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("leaves the pick where others can read it, until the shell that shows it is gone", () => {
+    seed([{ id: "p1", name: "A", roots: [{ id: "r", path: "/repo", isPrimary: true }] }], "p1")
+    const { result, unmount } = renderHook(() => useNewChatExecution())
+    const picked = { location: "managedWorktree" as const, base: { kind: "localHead" as const } }
+    act(() => result.current.setValue(picked))
+    expect(useNewChatExecutionStore.getState().pick).toEqual({ projectId: "p1", value: picked })
+    unmount()
+    expect(useNewChatExecutionStore.getState().pick).toBeNull()
   })
 })

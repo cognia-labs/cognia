@@ -35,6 +35,7 @@
  */
 
 import type { UIMessage } from "ai"
+import type { ChatSession } from "@cognia/agent-config-types"
 import {
   mergePersonalMarks,
   type PersonalMarkV1,
@@ -47,6 +48,7 @@ import {
   type DatabaseScopeSnapshot,
 } from "@/lib/db/schema"
 
+import { startCallChat, type NewCallChat } from "./new-chat"
 import type { LiveVoiceTurn } from "./reducer"
 import type { RealtimeToolRecord } from "./tool-runtime"
 import type { LiveVoiceMessageMetadata, PreparedRealtimeSession } from "./types"
@@ -97,6 +99,44 @@ export function liveVoiceMessageId(sessionId: string, callId: string, turnId: st
 /** Row id of a call's aggregate tool lifecycle message. */
 export function liveVoiceToolMessageId(sessionId: string, callId: string): string {
   return liveVoiceMessageId(sessionId, callId, "tools")
+}
+
+/**
+ * What a call that brought nothing about says. Fixed sentences, because the
+ * `errorText` of a part is transcript data, like any tool's own error output.
+ */
+const NOTHING_CAME_OF_IT: Record<Exclude<RealtimeToolRecord["status"], "completed">, string> = {
+  rejected: "Not run: it was not allowed.",
+  failed: "The tool failed.",
+  cancelled: "Cancelled before the tool returned.",
+}
+
+/**
+ * How the history shows a tool call. That a tool returned is one thing and that
+ * the work was done is another, so only the latter may look done.
+ *
+ * Deliberately omit provider arguments and result bodies. The history records
+ * lifecycle and timing without creating a new sensitive-data sink.
+ */
+function toolPartOf({ callId, name, status, effect, durationMs }: RealtimeToolRecord) {
+  const part = { type: "dynamic-tool", toolCallId: callId, toolName: name, input: {} }
+  const errorText =
+    status !== "completed"
+      ? NOTHING_CAME_OF_IT[status]
+      : effect && !effect.done
+        ? `The tool returned, but nothing was done: ${effect.what.replaceAll("-", " ")}.`
+        : undefined
+  if (errorText) return { ...part, state: "output-error", errorText }
+  return {
+    ...part,
+    state: "output-available",
+    output: {
+      status: "returned",
+      ...(effect ? { done: effect.what } : {}),
+      ...(effect?.task ? { task: effect.task } : {}),
+      durationMs,
+    },
+  }
 }
 
 function metadataFor(
@@ -161,16 +201,7 @@ export function liveVoiceTurnsToMessages(
     messages.push({
       id: liveVoiceToolMessageId(sessionId, options.callId),
       role: "assistant",
-      parts: options.toolRecords.map((record) => ({
-        type: "dynamic-tool",
-        toolCallId: record.callId,
-        toolName: record.name,
-        state: "output-available",
-        // Deliberately omit provider arguments and result bodies. The history
-        // records lifecycle and timing without creating a new sensitive-data sink.
-        input: {},
-        output: { status: record.status, durationMs: record.durationMs },
-      })),
+      parts: options.toolRecords.map(toolPartOf),
       metadata: metadataFor(sessionId, options.provenance, toolCreatedAt, inheritedMarks),
     } as UIMessage)
   }
@@ -746,68 +777,92 @@ export function createLiveVoiceTurnPersister(
   return new LiveVoiceTurnPersister(options)
 }
 
-export interface ArchiveBlankChatLiveVoiceCallOptions {
+export interface OpenChatForLiveVoiceCallOptions {
   callId: string
   provenance: LiveVoiceTurnProvenance
   startedAt: number
+  /** What was said so far. The chat is named after the user's first words. */
   turns: readonly LiveVoiceTurn[]
-  toolRecords?: readonly RealtimeToolRecord[]
+  /** What the welcome was set to when the call was asked for. */
+  newChat: NewCallChat
   scope?: DatabaseScopeSnapshot
   onPersisted?: (sessionId: string, messages: readonly UIMessage[]) => void
+  onInvalidated?: () => void
 }
 
 /**
- * Archive a Live Voice call started from a blank chat (no pre-existing
- * `sessionId`) by creating a new session inside the captured database scope
- * and flushing the complete bilateral transcript (user + assistant turns and
- * tool records) into it (LV4, BV01).
+ * Make the chat of a call that started from a blank one, in the database the
+ * call began in. `null` when that account is no longer the active one.
+ */
+export async function openChatForLiveVoiceCall(
+  options: OpenChatForLiveVoiceCallOptions
+): Promise<{ sessionId: string; persister: LiveVoiceTurnPersister } | null> {
+  const scope = options.scope ?? captureDatabaseScope()
+  const gone = () => {
+    try {
+      scope.assertActive()
+      return false
+    } catch {
+      return true
+    }
+  }
+  if (gone()) return null
+
+  const firstUserText = options.turns
+    .find((turn) => turn.role === "user" && turn.text?.trim())
+    ?.text.trim()
+  let session: ChatSession
+  try {
+    session = await startCallChat(options.newChat, {
+      ...(firstUserText ? { title: firstUserText.slice(0, 60) } : {}),
+      scope,
+    })
+  } catch (error) {
+    if (gone()) return null
+    throw error
+  }
+  return {
+    sessionId: session.id,
+    persister: createLiveVoiceTurnPersister({
+      sessionId: session.id,
+      callId: options.callId,
+      provenance: options.provenance,
+      startedAt: options.startedAt,
+      scope,
+      onPersisted: (messages) => options.onPersisted?.(session.id, messages),
+      ...(options.onInvalidated ? { onInvalidated: options.onInvalidated } : {}),
+    }),
+  }
+}
+
+export interface ArchiveBlankChatLiveVoiceCallOptions extends Omit<
+  OpenChatForLiveVoiceCallOptions,
+  "onInvalidated"
+> {
+  toolRecords?: readonly RealtimeToolRecord[]
+}
+
+/**
+ * Archive a call that ended without a chat: make one and write the complete
+ * bilateral transcript (user + assistant turns and tool records) into it (LV4,
+ * BV01).
  *
  * Returns the created `sessionId`, or `null` when nothing was spoken or the
  * captured account database scope is no longer active.
  */
-export async function archiveBlankChatLiveVoiceCall(
-  options: ArchiveBlankChatLiveVoiceCallOptions
-): Promise<string | null> {
-  const nonEmptyTurns = options.turns.filter((turn) => Boolean(turn.text?.trim()))
-  const tools = options.toolRecords ?? []
-  if (nonEmptyTurns.length === 0 && tools.length === 0) return null
+export async function archiveBlankChatLiveVoiceCall({
+  toolRecords = [],
+  ...options
+}: ArchiveBlankChatLiveVoiceCallOptions): Promise<string | null> {
+  const turns = options.turns.filter((turn) => Boolean(turn.text?.trim()))
+  if (turns.length === 0 && toolRecords.length === 0) return null
 
-  const scope = options.scope ?? captureDatabaseScope()
+  const chat = await openChatForLiveVoiceCall({ ...options, turns })
+  if (!chat) return null
   try {
-    scope.assertActive()
-  } catch {
-    return null
-  }
-
-  const [{ createSession }, { getDb }] = await Promise.all([
-    import("@/lib/db/sessions"),
-    import("@/lib/db/schema"),
-  ])
-  try {
-    scope.assertActive()
-  } catch {
-    return null
-  }
-
-  const db = getDb()
-  const firstUserText = nonEmptyTurns.find((turn) => turn.role === "user")?.text.trim()
-  const session = await createSession(
-    firstUserText ? { title: firstUserText.slice(0, 60) } : undefined,
-    { db, assertActive: scope.assertActive }
-  )
-
-  const persister = createLiveVoiceTurnPersister({
-    sessionId: session.id,
-    callId: options.callId,
-    provenance: options.provenance,
-    startedAt: options.startedAt,
-    scope,
-    onPersisted: (messages) => options.onPersisted?.(session.id, messages),
-  })
-  try {
-    await persister.flush(nonEmptyTurns, tools)
+    await chat.persister.flush(turns, toolRecords)
   } finally {
-    persister.dispose()
+    chat.persister.dispose()
   }
-  return session.id
+  return chat.sessionId
 }

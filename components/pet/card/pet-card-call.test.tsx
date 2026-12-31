@@ -14,16 +14,19 @@ const callOf = (state: Partial<LiveVoiceState>, over: Partial<Call> = {}): Call 
   state: { ...createInitialLiveVoiceState(), phase: "listening", ...state },
   inputLevel: 0,
   missing: null,
+  tasks: null,
   start: jest.fn(),
   hangUp: jest.fn(),
   toggleMute: jest.fn(),
+  stop: jest.fn(),
   pushToTalk: jest.fn(),
   retry: jest.fn(),
   ...over,
 })
+const openTasks = jest.fn()
 const tree = (call: Call) => (
   <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
-    <PetCardCall call={call} pet={pet} approval={<p>approval here</p>} />
+    <PetCardCall call={call} pet={pet} approval={<p>approval here</p>} onOpenTasks={openTasks} />
   </NextIntlClientProvider>
 )
 
@@ -107,4 +110,24 @@ it("tells what the call goes without, and the reconnect it is on", () => {
   expect(screen.getByTestId("pet-card-call-phase")).toHaveTextContent("2 of 3")
   expect(screen.getByText(/without the earlier conversation history/)).toBeInTheDocument()
   expect(screen.getByText(/2 tools are not available/)).toBeInTheDocument()
+})
+
+it("stops the voice and the work on the desktop without hanging up", () => {
+  const call = callOf({})
+  render(tree(call))
+  fireEvent.click(screen.getByRole("button", { name: "Stop speaking and desktop work" }))
+  expect(call.stop).toHaveBeenCalledTimes(1)
+  expect(call.hangUp).not.toHaveBeenCalled()
+})
+
+it("tells in one line how the call's tasks stand, and opens them in the main window", () => {
+  const { rerender } = render(tree(callOf({})))
+  expect(screen.queryByTestId("pet-card-call-tasks")).not.toBeInTheDocument()
+  rerender(tree(callOf({}, { tasks: { total: 2, asking: 0 } })))
+  expect(screen.getByTestId("pet-card-call-tasks")).toHaveTextContent("2 tasks")
+  rerender(tree(callOf({}, { tasks: { total: 2, asking: 1 } })))
+  const line = screen.getByTestId("pet-card-call-tasks")
+  expect(line).toHaveTextContent(/1 tasks? needs? you/)
+  fireEvent.click(line)
+  expect(openTasks).toHaveBeenCalledTimes(1)
 })

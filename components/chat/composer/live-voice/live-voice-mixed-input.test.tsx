@@ -20,7 +20,7 @@ function baseProps() {
       { id: "m1", role: "user" as const, preview: "Deploy checklist", text: "Deploy checklist" },
     ],
     canSendMixedText: false,
-    canDelegate: false,
+    canHandOver: false,
     onMixedTextChange: jest.fn(),
     onAttachImage: jest.fn(),
     onRemoveImage: jest.fn(),
@@ -28,18 +28,18 @@ function baseProps() {
     onQuotePickerOpenChange: jest.fn(),
     onSelectQuote: jest.fn(),
     onSendMixedInput: jest.fn(),
-    onDelegate: jest.fn(),
+    onHandOver: jest.fn(),
     t,
   }
 }
 
 describe("LiveVoiceMixedInput", () => {
-  it("types text, triggers Enter-to-send, and delegates tasks", async () => {
+  it("types text, triggers Enter-to-send, and hands tasks over", async () => {
     const props = {
       ...baseProps(),
       mixedText: "Check logs",
       canSendMixedText: true,
-      canDelegate: true,
+      canHandOver: true,
     }
     const user = userEvent.setup()
     render(<LiveVoiceMixedInput {...props} />)
@@ -48,8 +48,8 @@ describe("LiveVoiceMixedInput", () => {
     await user.type(input, "{Enter}")
     expect(props.onSendMixedInput).toHaveBeenCalledTimes(1)
 
-    await user.click(screen.getByLabelText("delegation.delegateAria"))
-    expect(props.onDelegate).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
+    expect(props.onHandOver).toHaveBeenCalledTimes(1)
   })
 
   it("renders OCR image and quote badges with removal controls", async () => {
@@ -62,7 +62,6 @@ describe("LiveVoiceMixedInput", () => {
         text: "Prev summary",
       },
       attachedImage: {
-        file: new File(["x"], "diagram.png", { type: "image/png" }),
         filename: "diagram.png",
         mimeType: "image/png",
         extractedText: "API Gateway -> Worker",

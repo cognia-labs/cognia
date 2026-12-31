@@ -230,8 +230,10 @@ const deps = () =>
       current: () => activity,
       navigate,
     },
-    calls
+    calls,
+    () => callTaskPage
   )
+let callTaskPage: string | null = null
 
 function blob(text: string, type: string) {
   const bytes = new TextEncoder().encode(text)
@@ -505,6 +507,20 @@ describe("livePetCardServiceDeps", () => {
     await live.openInMain("pet-settings")
     expect(showMainWindow).toHaveBeenCalledTimes(1)
     expect(requestPetSettings).toHaveBeenCalledWith({ pane: "pet" })
+  })
+
+  it("shows what the call handed over in the main window", async () => {
+    callTaskPage = "/agent-runs?run=execution%3Aa1"
+    await deps().openInMain("call-tasks")
+    expect(showMainWindow).toHaveBeenCalledTimes(1)
+    expect(navigate).toHaveBeenCalledWith("/agent-runs?run=execution%3Aa1")
+    expect(requestPetSettings).not.toHaveBeenCalled()
+
+    // The call ended on the way: the window still comes forward.
+    callTaskPage = null
+    await deps().openInMain("call-tasks")
+    expect(showMainWindow).toHaveBeenCalledTimes(2)
+    expect(navigate).toHaveBeenCalledTimes(1)
   })
 
   it("records the answer to the shortcut offer and opens where the shortcut is set", async () => {

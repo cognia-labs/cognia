@@ -1,5 +1,5 @@
 import type { UIMessage } from "ai"
-import { captureDatabaseScope, getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { sha256Hex } from "@cognia/plugin-contract/lib/share/hash"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
@@ -118,6 +118,11 @@ export interface NewSessionInput extends SessionSeed {
    */
   draft?: NewChatDraftSeed
   /**
+   * The account the conversation is for, taken when it was asked for. Once
+   * another one is active this is refused instead of writing it there.
+   */
+  scope?: DatabaseScopeSnapshot
+  /**
    * Remember this conversation's execution location as the workspace default
    * for the next new chat. Default `true` — the new-chat
    * selector's contract. A machine-started conversation (a project thread,
@@ -185,10 +190,13 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     seedPluginId,
     rememberChoice = true,
     draft,
+    scope: askedIn,
     ...callerSeed
   } = partial ?? {}
   const sessionSeed = withDraftSeed(callerSeed, draft)
-  const scope = initialMessage ? { ...captureDatabaseScope(), db: getDb() } : undefined
+  askedIn?.assertActive()
+  const scope =
+    initialMessage || askedIn ? { ...(askedIn ?? captureDatabaseScope()), db: getDb() } : undefined
 
   // Name the owning workspace explicitly instead of letting `createSession`
   // resolve it. `resolveScopeProjectId` reads the PERSISTED

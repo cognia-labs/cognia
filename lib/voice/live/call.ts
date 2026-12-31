@@ -18,8 +18,9 @@ import type {
 import type { LiveVoiceCallFailure } from "@/lib/runtime/live-voice-call"
 
 import type { LiveVoiceContextLimits } from "./context"
+import type { AnnouncementOutcome, HeardUtterance } from "./controller"
 import type { LiveVoicePhase, LiveVoiceTurn } from "./reducer"
-import type { RealtimeToolRecord } from "./tool-runtime"
+import type { RealtimeToolExecutionResult, RealtimeToolRecord } from "./tool-runtime"
 import type { LiveVoiceInterruptionMode, LiveVoiceTurnMode } from "./turn-control"
 import type {
   LiveVoiceCapabilities,
@@ -76,6 +77,8 @@ export interface LiveVoiceCallToolRequest {
   args: Record<string, unknown>
 }
 
+export type LiveVoiceCallToolResult = RealtimeToolExecutionResult
+
 /** What was said and done, as the controller holds it. Each send replaces the last. */
 export interface LiveVoiceCallTranscript {
   turns: LiveVoiceTurn[]
@@ -86,9 +89,32 @@ export type LiveVoiceCallReport =
   | { kind: "phase"; phase: LiveVoicePhase }
   | { kind: "usage"; operationKey: string; usage: RealtimeUsage | { seconds?: number } }
   | { kind: "event"; name: string; attributes: Record<string, string | number | boolean> }
+  /** The person said something. */
+  | { kind: "heard"; utterance: HeardUtterance }
+  /** How a line the main window wanted said has ended. */
+  | { kind: "said"; line: number; outcome: AnnouncementOutcome }
+  /** The person pressed stop. The voice has already ended. */
+  | { kind: "stop" }
+
+/** What the desk of the main window has the voice do (`./call-desk`). */
+export type LiveVoiceCallOrder =
+  /** Say this when nobody speaks. `line` names it in the report of how it ended. */
+  | { kind: "say"; line: number; id: string; text: string }
+  | { kind: "withdraw"; id: string }
+  | { kind: "skip-reply" }
+  | { kind: "silence" }
+
+/** The tasks of the call, as far as one line tells them. */
+export interface LiveVoiceCallTaskCount {
+  total: number
+  /** How many of them wait for a permission. */
+  asking: number
+}
 
 /** What the main window tells the calling window. */
 export type LiveVoiceCallUpdate =
+  | LiveVoiceCallOrder
+  | { kind: "tasks"; tasks: LiveVoiceCallTaskCount }
   /** The person is being asked about this tool call: hold the audio. */
   | { kind: "prompt"; toolCallId: string }
   /** The call must end; nothing more is saved. */

@@ -5,6 +5,7 @@ const deps = {
   onPhase: jest.fn(),
   permissionMode: () => null,
   onSaved: jest.fn(),
+  onTaskPage: jest.fn(),
 }
 const host = () => ({
   prepare: jest.fn(async () => ({ candidates: [] })),

@@ -24,18 +24,18 @@ import { prepareOwnerHistory } from "@/lib/execution/personal-visibility"
 import type { RealtimeToolPolicy } from "./approval"
 import { buildLiveVoiceContextResult, type LiveVoiceContextLimits } from "./context"
 import {
-  VOICE_DELEGATION_STATUS_TOOL,
-  VOICE_DELEGATION_STATUS_TOOL_NAME,
-  VOICE_DELEGATION_TOOL,
-  VOICE_DELEGATION_TOOL_NAME,
-  type LiveVoiceDelegationRecord,
-} from "./delegation"
+  runVoiceTaskTool,
+  VOICE_TASK_TOOL_NAMES,
+  VOICE_TASK_TOOLS,
+  type VoiceTaskCall,
+} from "./tasks"
 import { mapRealtimeTools, type DroppedTool, type PluginToolEntry } from "./tools"
 import type { RealtimeToolExecutionRequest, RealtimeToolExecutionResult } from "./tool-runtime"
 
 type PermissionMode = NonNullable<AppSettings["permissionMode"]>
 
 export interface LiveVoiceRuntimeDeps {
+  runTaskTool: typeof runVoiceTaskTool
   listMessages(sessionId: string): Promise<UIMessage[]>
   /** The tools the model may use by itself in this conversation. */
   listReadTools(sessionId: string): Promise<PluginToolEntry[]>
@@ -59,21 +59,8 @@ export interface BuildLiveVoiceRuntimeOptions {
   /** App-level fallback permission mode when the session specifies none (AV10). */
   defaultPermissionMode?: PermissionMode | null
   limits: LiveVoiceContextLimits
-  /**
-   * Optional durable voice delegation handler (PG2). When provided on a
-   * tool-capable session, advertises the built-in `delegate_to_assistant` tool
-   * so the voice model can hand off complex tasks to the bound chat agent.
-   */
-  onDelegate?(request: {
-    task: string
-    callId: string
-    signal?: AbortSignal
-  }): Promise<LiveVoiceDelegationRecord>
-  /**
-   * Optional read-only delegation progress query handler (PG2). Advertises
-   * `get_delegation_status` so the user can ask about delegated runs by voice.
-   */
-  onCheckDelegations?(request: { runId?: string }): Promise<LiveVoiceDelegationRecord[]>
+  /** The call the model hands work over from. */
+  taskCall: VoiceTaskCall
   deps?: Partial<LiveVoiceRuntimeDeps>
 }
 
@@ -101,6 +88,7 @@ export interface LiveVoiceRuntimeBindings {
 
 /** Lazy defaults — none of these are reachable from a node-env test. */
 const defaultDeps: LiveVoiceRuntimeDeps = {
+  runTaskTool: runVoiceTaskTool,
   listMessages: async (sessionId) => {
     const { listMessages } = await import("@/lib/db/messages")
     return listMessages(sessionId)
@@ -117,46 +105,6 @@ const defaultDeps: LiveVoiceRuntimeDeps = {
     const { getSession } = await import("@/lib/db/sessions")
     return getSession(sessionId)
   },
-}
-
-async function delegate(
-  onDelegate: NonNullable<BuildLiveVoiceRuntimeOptions["onDelegate"]>,
-  { args, callId, signal }: RealtimeToolExecutionRequest
-): Promise<RealtimeToolExecutionResult> {
-  const task = typeof args.task === "string" ? args.task.trim() : ""
-  if (!task) return { error: "delegate_to_assistant requires a non-empty task description" }
-  const record = await onDelegate({ task, callId, signal })
-  return {
-    result: {
-      runId: record.runId,
-      sessionId: record.sessionId,
-      status: record.status,
-      created: record.created,
-      deduplicated: !record.created,
-      dispatchedToChat: record.dispatchedToChat,
-    },
-  }
-}
-
-async function checkDelegations(
-  onCheckDelegations: NonNullable<BuildLiveVoiceRuntimeOptions["onCheckDelegations"]>,
-  { args }: RealtimeToolExecutionRequest
-): Promise<RealtimeToolExecutionResult> {
-  const runId = (typeof args.runId === "string" && args.runId.trim()) || undefined
-  const records = await onCheckDelegations({ runId })
-  return {
-    result: {
-      delegations: records
-        .filter((item) => !runId || item.runId.endsWith(runId))
-        .map(({ runId: id, status, summary, pendingApprovals, latestDetail }) => ({
-          runId: id,
-          status,
-          summary,
-          ...(pendingApprovals ? { pendingApprovals } : {}),
-          ...(latestDetail ? { latestDetail } : {}),
-        })),
-    },
-  }
 }
 
 /**
@@ -179,66 +127,58 @@ export async function buildLiveVoiceRuntimeBindings(
   }
 
   // ── Tools ────────────────────────────────────────────────────────────
-  // A provider whose tool support is dormant gets none, and without a chat
-  // session there is nowhere to attribute an approval card to.
-  const { sessionId, onDelegate, onCheckDelegations } = options
-  if (options.supportsTools && sessionId) {
+  // A provider whose tool support is dormant gets none. In a blank chat the
+  // call can only hand work over, which gives it a conversation.
+  const { sessionId, taskCall } = options
+  if (options.supportsTools) {
     let readTools: PluginToolEntry[] = []
     try {
-      readTools = await deps.listReadTools(sessionId)
+      if (sessionId) readTools = await deps.listReadTools(sessionId)
     } catch {
       // Plugin store unavailable — carry on without plugin tools, and say so.
       bindings.toolsUnavailable = true
     }
     // The call's own tools go first: they are always within the budget, and a
     // plugin tool of the same name is the duplicate.
-    const { tools, dropped, toolMeta } = mapRealtimeTools([
-      ...(onDelegate ? [VOICE_DELEGATION_TOOL] : []),
-      ...(onCheckDelegations ? [VOICE_DELEGATION_STATUS_TOOL] : []),
-      ...readTools,
-    ])
+    const { tools, dropped, toolMeta } = mapRealtimeTools([...VOICE_TASK_TOOLS, ...readTools])
     bindings.droppedTools = dropped
 
-    if (tools.length > 0) {
-      // Session lookup unavailable — continue with the explicit policy fields.
-      const session = await deps.getSession(sessionId).catch(() => undefined)
-      const permissionMode =
-        options.policy.permissionMode ?? session?.permissionMode ?? options.defaultPermissionMode
-      const cwd = options.policy.cwd ?? session?.workingDir
-      const meta = Object.entries(toolMeta)
+    // Session lookup unavailable — continue with the explicit policy fields.
+    const session = sessionId ? await deps.getSession(sessionId).catch(() => undefined) : undefined
+    const permissionMode =
+      options.policy.permissionMode ?? session?.permissionMode ?? options.defaultPermissionMode
+    const cwd = options.policy.cwd ?? session?.workingDir
+    const meta = Object.entries(toolMeta)
 
-      bindings.tools = tools
-      bindings.toolExecution = {
-        sessionId,
-        policy: {
-          ...options.policy,
-          ...(permissionMode ? { permissionMode } : {}),
-          ...(cwd ? { cwd } : {}),
-          toolAccess: Object.fromEntries(
-            meta.flatMap(([name, { access }]) => (access ? [[name, access]] : []))
-          ),
-          toolPathParams: Object.fromEntries(
-            meta.flatMap(([name, { pathParams }]) => (pathParams ? [[name, pathParams]] : []))
-          ),
-          requiresPerCallTools: new Set(
-            meta.flatMap(([name, { requiresApproval }]) => (requiresApproval ? [name] : []))
-          ),
-        },
-        allowedToolNames: new Set(tools.map((tool) => tool.name)),
-        execute: async (request) => {
-          try {
-            if (onDelegate && request.name === VOICE_DELEGATION_TOOL_NAME) {
-              return await delegate(onDelegate, request)
-            }
-            if (onCheckDelegations && request.name === VOICE_DELEGATION_STATUS_TOOL_NAME) {
-              return await checkDelegations(onCheckDelegations, request)
-            }
-            return await deps.runReadTool(request)
-          } catch (cause) {
-            return { error: cause instanceof Error ? cause.message : String(cause) }
-          }
-        },
-      }
+    bindings.tools = tools
+    bindings.toolExecution = {
+      // Only a read tool ever asks, and a blank chat has none.
+      sessionId: sessionId ?? taskCall.callId,
+      policy: {
+        ...options.policy,
+        taskTools: VOICE_TASK_TOOL_NAMES,
+        ...(permissionMode ? { permissionMode } : {}),
+        ...(cwd ? { cwd } : {}),
+        toolAccess: Object.fromEntries(
+          meta.flatMap(([name, { access }]) => (access ? [[name, access]] : []))
+        ),
+        toolPathParams: Object.fromEntries(
+          meta.flatMap(([name, { pathParams }]) => (pathParams ? [[name, pathParams]] : []))
+        ),
+        requiresPerCallTools: new Set(
+          meta.flatMap(([name, { requiresApproval }]) => (requiresApproval ? [name] : []))
+        ),
+      },
+      allowedToolNames: new Set(tools.map((tool) => tool.name)),
+      execute: async (request) => {
+        try {
+          return await (VOICE_TASK_TOOL_NAMES.has(request.name)
+            ? deps.runTaskTool(taskCall, request)
+            : deps.runReadTool(request))
+        } catch (cause) {
+          return { error: cause instanceof Error ? cause.message : String(cause) }
+        }
+      },
     }
   }
 

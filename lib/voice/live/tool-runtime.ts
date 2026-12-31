@@ -58,6 +58,7 @@ export interface RealtimeToolCall {
 
 export interface RealtimeToolExecutionRequest {
   sessionId: string
+  /** Names the tool call within the whole voice call, also across connections. */
   callId: string
   name: string
   args: Record<string, unknown>
@@ -65,9 +66,23 @@ export interface RealtimeToolExecutionRequest {
   signal: AbortSignal
 }
 
+/**
+ * What became of what the tool was to bring about. A tool can return in good
+ * order and have done nothing, for example because it asks which task is meant.
+ */
+export interface RealtimeToolEffect {
+  done: boolean
+  /** In the tool's own fixed words. Nothing the person or a result said. */
+  what: string
+  /** The number of the task it is about. */
+  task?: number
+}
+
 export interface RealtimeToolExecutionResult {
   result?: unknown
   error?: string
+  /** Set by a tool that is more than a lookup. Kept with the call, not sent. */
+  effect?: RealtimeToolEffect
 }
 
 /**
@@ -121,9 +136,12 @@ export interface RealtimeToolRuntimeOptions {
 export type RealtimeToolStatus = "completed" | "rejected" | "failed" | "cancelled"
 
 export interface RealtimeToolRecord {
+  /** Names the tool call within the whole voice call, also across connections. */
   callId: string
   name: string
+  /** How the tool came back. `completed` only says that it did. */
   status: RealtimeToolStatus
+  effect?: RealtimeToolEffect
   durationMs: number
 }
 
@@ -155,6 +173,15 @@ export class RealtimeToolRuntime {
   constructor(private readonly options: RealtimeToolRuntimeOptions) {
     this.approvals = options.approvals ?? policyApprovals(options.sessionId, options.policy)
     this.allowedToolNames = options.allowedToolNames
+  }
+
+  /**
+   * A provider may count its calls from the start again on a new connection.
+   * Everything on this side, a task made for a call or its line in the history,
+   * needs a name of its own (N08).
+   */
+  private nameOf(callId: string): string {
+    return this.epoch ? `${callId}@${this.epoch}` : callId
   }
 
   /** Update the advertised tool allowlist whenever the active connection changes (AV11). */
@@ -224,18 +251,18 @@ export class RealtimeToolRuntime {
    * so a fresh connection that restarts its call-id counter still works (CR2).
    */
   reset(): void {
-    this.epoch += 1
     const now = (this.options.now ?? Date.now)()
     for (const [callId, pending] of this.pendingCalls) {
       pending.abortController.abort(new Error("live voice tool call was cancelled"))
-      this.approvals.cancel(callId)
+      this.approvals.cancel(this.nameOf(callId))
       this.record({
-        callId,
+        callId: this.nameOf(callId),
         name: pending.name,
         status: "cancelled",
         durationMs: Math.max(0, now - pending.startedAt),
       })
     }
+    this.epoch += 1
     this.pendingCalls.clear()
     this.seenCallIds.clear()
     this.responseBatches.clear()
@@ -247,7 +274,7 @@ export class RealtimeToolRuntime {
     const pending = this.pendingCalls.get(callId)
     if (!pending) return
     pending.abortController.abort(new Error("provider cancelled the live voice tool call"))
-    this.approvals.cancel(callId)
+    this.approvals.cancel(this.nameOf(callId))
     this.pendingCalls.delete(callId)
     this.inFlight = Math.max(0, this.inFlight - 1)
     if (pending.responseId) {
@@ -258,7 +285,7 @@ export class RealtimeToolRuntime {
       }
     }
     this.record({
-      callId,
+      callId: this.nameOf(callId),
       name: pending.name,
       status: "cancelled",
       durationMs: Math.max(0, (this.options.now ?? Date.now)() - pending.startedAt),
@@ -314,9 +341,10 @@ export class RealtimeToolRuntime {
     // off for no reason they can see.
     let release: (() => void) | undefined
     let approval: { approved: boolean }
+    const callId = this.nameOf(call.callId)
     try {
       approval = await this.approvals.decide({
-        callId: call.callId,
+        callId,
         toolName: call.name,
         args: parsed.args,
         signal,
@@ -330,7 +358,7 @@ export class RealtimeToolRuntime {
 
     return await this.options.execute({
       sessionId,
-      callId: call.callId,
+      callId,
       name: call.name,
       args: parsed.args,
       signal,
@@ -350,7 +378,7 @@ export class RealtimeToolRuntime {
     const pending = this.pendingCalls.get(call.callId)
     this.pendingCalls.delete(call.callId)
     this.record({
-      callId: call.callId,
+      callId: this.nameOf(call.callId),
       name: call.name,
       status:
         outcome.error === REALTIME_TOOL_DENIED_ERROR
@@ -358,6 +386,7 @@ export class RealtimeToolRuntime {
           : outcome.error !== undefined
             ? "failed"
             : "completed",
+      ...(outcome.effect ? { effect: outcome.effect } : {}),
       durationMs: pending ? Math.max(0, (this.options.now ?? Date.now)() - pending.startedAt) : 0,
     })
 

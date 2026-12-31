@@ -2,7 +2,11 @@
 // speech module's link to the main window, over the pet card bridge.
 
 import { isLiveVoiceCallFailure, LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
-import type { LiveVoiceCallTranscript, LiveVoiceCallUpdate } from "@/lib/voice/live/call"
+import type {
+  LiveVoiceCallTaskCount,
+  LiveVoiceCallTranscript,
+  LiveVoiceCallUpdate,
+} from "@/lib/voice/live/call"
 import type { LiveVoiceCallLink } from "@/lib/voice/live/call-client"
 
 import { PetCardBridgeError, type CardBridge } from "./bridge"
@@ -30,6 +34,7 @@ export interface PetCardCallLink extends LiveVoiceCallLink {
   end(transcript: LiveVoiceCallTranscript): Promise<void>
   /** The main window ended the call by itself. */
   onEnded(listener: (error: LiveVoiceCallError) => void): () => void
+  onTasks(listener: (tasks: LiveVoiceCallTaskCount) => void): () => void
 }
 
 function callFailure(error: unknown): unknown {
@@ -75,7 +80,7 @@ export function createPetCardCallLink(deps: PetCardCallLinkDeps): PetCardCallLin
       }),
     report: (report) =>
       void ask("callReport", { callId, report }).catch(() => {
-        // A missed report costs one measurement; the next one stands alone.
+        // The main window is gone, or its call is: nobody there wants to know.
       }),
     async save(transcript) {
       await ask("callSave", { callId, transcript }, { timeoutMs: SAVE_TIMEOUT_MS })
@@ -87,9 +92,23 @@ export function createPetCardCallLink(deps: PetCardCallLinkDeps): PetCardCallLin
       onUpdate((update) => {
         if (update.kind === "prompt") listener(update.toolCallId)
       }),
+    onOrder: (listener) =>
+      onUpdate((update) => {
+        switch (update.kind) {
+          case "say":
+          case "withdraw":
+          case "skip-reply":
+          case "silence":
+            listener(update)
+        }
+      }),
     onEnded: (listener) =>
       onUpdate((update) => {
         if (update.kind === "ended") listener(new LiveVoiceCallError(update.code))
+      }),
+    onTasks: (listener) =>
+      onUpdate((update) => {
+        if (update.kind === "tasks") listener(update.tasks)
       }),
   }
 }

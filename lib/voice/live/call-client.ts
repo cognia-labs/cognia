@@ -12,6 +12,7 @@ import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
 import type {
   LiveVoiceCallCandidate,
   LiveVoiceCallMissing,
+  LiveVoiceCallOrder,
   LiveVoiceCallPlan,
   LiveVoiceCallReport,
   LiveVoiceCallSession,
@@ -37,6 +38,8 @@ export interface LiveVoiceCallLink {
   report(report: LiveVoiceCallReport): void
   /** Hear which tool calls the person is being asked about. */
   onPrompt(listener: (toolCallId: string) => void): () => void
+  /** Hear what the voice is to do. */
+  onOrder(listener: (order: LiveVoiceCallOrder) => void): () => void
 }
 
 export interface ConnectLiveVoiceCallOptions {
@@ -72,6 +75,27 @@ function callError(error: unknown, stage: "capture" | "provider"): LiveVoiceCall
 
 function stopStream(stream: MediaStreamLike | null): void {
   for (const track of stream?.getTracks() ?? []) track.stop()
+}
+
+/** The desk of the main window has only this voice. */
+function followOrder(
+  controller: LiveVoiceController,
+  order: LiveVoiceCallOrder,
+  link: LiveVoiceCallLink
+): void {
+  switch (order.kind) {
+    case "say":
+      void controller
+        .announce(order.id, order.text)
+        .then((outcome) => link.report({ kind: "said", line: order.line, outcome }))
+      return
+    case "withdraw":
+      return controller.withdrawAnnouncement(order.id)
+    case "skip-reply":
+      return controller.skipReply()
+    case "silence":
+      return controller.silence()
+  }
 }
 
 export async function connectLiveVoiceCall(
@@ -157,6 +181,7 @@ export async function connectLiveVoiceCall(
         : {}),
       onUsage: ({ operationKey, usage }) => link.report({ kind: "usage", operationKey, usage }),
       onToolRecord: () => options.onToolRecord(),
+      onHeard: (utterance) => link.report({ kind: "heard", utterance }),
       track: report,
       // This window may be put away while the person keeps talking, so hiding
       // it does not pause the call. A device that comes or goes still counts.
@@ -176,6 +201,8 @@ export async function connectLiveVoiceCall(
     })
     const hangUp = () => void controller.stop()
     signal.addEventListener("abort", hangUp, { once: true })
+    const stopOrders = link.onOrder((order) => followOrder(controller, order, link))
+    signal.addEventListener("abort", stopOrders, { once: true })
     onController(controller)
     try {
       await controller.start()
@@ -188,6 +215,8 @@ export async function connectLiveVoiceCall(
         signal.throwIfAborted()
       }
     } catch (error) {
+      signal.removeEventListener("abort", stopOrders)
+      stopOrders()
       onController(null)
       await controller.stop()
       throw error

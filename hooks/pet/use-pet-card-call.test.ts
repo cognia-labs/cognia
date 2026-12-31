@@ -28,6 +28,7 @@ function fakeController() {
     cancelPushToTalk: jest.fn(),
     retry: jest.fn(async () => undefined),
     stop: jest.fn(async () => undefined),
+    silence: jest.fn(),
   }
   const set = (next: Partial<LiveVoiceState>) => {
     state = { ...state, ...next }
@@ -39,15 +40,13 @@ function fakeController() {
 function setup(over: Partial<PetCardCallOptions> = {}) {
   const live = fakeController()
   const request = jest.fn(async (_kind: string, _body?: unknown) => ({}))
-  let publish: (callId: string, update: LiveVoiceCallUpdate) => void = () => {}
+  const listeners = new Set<(callId: string, update: LiveVoiceCallUpdate) => void>()
   let connecting: ConnectLiveVoiceCallOptions | null = null
   const options: PetCardCallOptions = {
     request: request as never,
     subscribeCall: (listener) => {
-      publish = listener
-      return () => {
-        publish = () => {}
-      }
+      listeners.add(listener)
+      return () => listeners.delete(listener)
     },
     conversationId: "s1",
     onFailed: jest.fn(),
@@ -69,8 +68,10 @@ function setup(over: Partial<PetCardCallOptions> = {}) {
     sent,
     view,
     call: () => view.result.current,
-    publish: (update: LiveVoiceCallUpdate) =>
-      publish((sent("callReport")[0] as { callId: string }).callId, update),
+    publish: (update: LiveVoiceCallUpdate) => {
+      const { callId } = sent("callReport")[0] as { callId: string }
+      for (const listener of [...listeners]) listener(callId, update)
+    },
     connecting: () => connecting!,
   }
 }
@@ -168,4 +169,26 @@ it("hangs up when the conversation leaves the card", async () => {
   expect(t.controller.stop).toHaveBeenCalled()
   expect(t.sent("callEnd")).toHaveLength(1)
   expect(isLiveVoiceFocusActive()).toBe(false)
+})
+
+it("stops the voice here and tells the main window to stop the rest", async () => {
+  const t = setup()
+  await act(async () => t.call().start())
+  act(() => t.call().stop())
+  expect(t.controller.silence).toHaveBeenCalledTimes(1)
+  expect(t.sent("callReport").at(-1)).toMatchObject({ report: { kind: "stop" } })
+  expect(t.call().active).toBe(true)
+})
+
+it("follows the call's tasks while it lasts", async () => {
+  const t = setup()
+  await act(async () => t.call().start())
+  expect(t.call().tasks).toBeNull()
+  act(() => t.publish({ kind: "tasks", tasks: { total: 2, asking: 1 } }))
+  expect(t.call().tasks).toEqual({ total: 2, asking: 1 })
+  act(() => t.publish({ kind: "tasks", tasks: { total: 0, asking: 0 } }))
+  expect(t.call().tasks).toBeNull()
+  act(() => t.publish({ kind: "tasks", tasks: { total: 1, asking: 0 } }))
+  await act(async () => t.call().hangUp())
+  expect(t.call().tasks).toBeNull()
 })

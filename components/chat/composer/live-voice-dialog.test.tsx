@@ -5,8 +5,16 @@ import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { __resetLiveVoiceFocusForTests, isLiveVoiceFocusActive } from "@/lib/runtime/audio-focus"
+import { HOME_COMPOSER_DRAFT_KEY } from "@/lib/db/chat-drafts"
+import {
+  __resetLiveVoiceFocusForTests,
+  acquireLiveVoiceFocus,
+  isLiveVoiceFocusActive,
+} from "@/lib/runtime/audio-focus"
+import type { CallTasks } from "@/hooks/voice/use-call-tasks"
+import { useLiveVoiceCallRequests } from "@/lib/voice/live/call-request"
 import type { LiveVoiceState } from "@/lib/voice/live/reducer"
+import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 
 const startMock = jest.fn()
 const stopMock = jest.fn()
@@ -24,16 +32,18 @@ const dismissInterruptedReplyMock = jest.fn()
 const sendTextMessageMock = jest.fn()
 const resumeFromLifecycleMock = jest.fn()
 const setTurnControlPrefsMock = jest.fn()
-const cancelSessionStreamMock = jest.fn()
+const silenceMock = jest.fn()
+const openDeskMock = jest.fn()
+const deskMock = { at: jest.fn(), heard: jest.fn(), stop: jest.fn(), close: jest.fn() }
 const waitUntilReadyMock = jest.fn()
 const waitUntilFirstAudioFrameMock = jest.fn()
 const resolveSessionMock = jest.fn()
 const preflightMicrophoneMock = jest.fn()
 const toastErrorMock = jest.fn()
 const toastSuccessMock = jest.fn()
-const submitVoiceDelegationMock = jest.fn()
-const cancelVoiceDelegationMock = jest.fn()
-const listSessionVoiceDelegationsMock = jest.fn()
+const startVoiceTaskMock = jest.fn()
+const openChatMock = jest.fn()
+let currentTasks: CallTasks = { tasks: [], unread: false }
 const loadQuotableSessionMessagesMock = jest.fn()
 const prepareLiveVoiceImageAttachmentMock = jest.fn()
 const screenLiveVoiceTextMock = jest.fn((text: string) =>
@@ -122,13 +132,85 @@ jest.mock("@/lib/voice/live/controller", () => ({
     dismissInterruptedReply: dismissInterruptedReplyMock,
     sendTextMessage: sendTextMessageMock,
     resumeFromLifecycle: resumeFromLifecycleMock,
+    silence: silenceMock,
   })),
 }))
 
-jest.mock("@/lib/voice/live/delegation", () => ({
-  submitVoiceDelegation: (...args: unknown[]) => submitVoiceDelegationMock(...args),
-  cancelVoiceDelegation: (...args: unknown[]) => cancelVoiceDelegationMock(...args),
-  listSessionVoiceDelegations: (...args: unknown[]) => listSessionVoiceDelegationsMock(...args),
+jest.mock("@/lib/voice/live/call-desk", () => ({
+  openCallDesk: (...args: unknown[]) => {
+    openDeskMock(...args)
+    return deskMock
+  },
+}))
+
+jest.mock("@/lib/voice/live/task-start", () => {
+  class VoiceTaskRefusedError extends Error {
+    constructor(readonly reason: string) {
+      super(reason)
+    }
+  }
+  return {
+    VoiceTaskRefusedError,
+    startVoiceTask: (...args: unknown[]) => startVoiceTaskMock(...args),
+  }
+})
+
+const useCallTasksMock = jest.fn((..._args: unknown[]) => currentTasks)
+jest.mock("@/hooks/voice/use-call-tasks", () => ({
+  useCallTasks: (...args: unknown[]) => useCallTasksMock(...args),
+}))
+jest.mock("./live-voice/live-voice-task-list", () => ({
+  LiveVoiceTaskList: ({ tasks, onOpen }: CallTasks & { onOpen: (id: string) => void }) => (
+    <ul data-testid="live-voice-tasks">
+      {tasks.map(({ task }) => (
+        <li key={task.id}>
+          <button onClick={() => onOpen(task.id)}>{task.title}</button>
+        </li>
+      ))}
+    </ul>
+  ),
+}))
+jest.mock("@/hooks/agents/use-agent-task-gesture", () => ({
+  useAgentTaskGesture: () => ({ send: jest.fn(), remote: false, hostName: null }),
+}))
+jest.mock("@/components/agent/agent-task-result-panel", () => ({
+  AgentTaskResultPanel: ({
+    task,
+    onOpenChange,
+    returnFocus,
+  }: {
+    task: { title: string }
+    onOpenChange: (open: boolean) => void
+    returnFocus: () => HTMLElement | null
+  }) => (
+    <div data-testid="task-result">
+      {task.title}
+      <button
+        onClick={() => {
+          onOpenChange(false)
+          returnFocus()?.focus()
+        }}
+      >
+        close result
+      </button>
+    </div>
+  ),
+}))
+
+const NEW_CHAT = { draft: { permissionMode: "plan" }, projectId: "p1" }
+const readNewCallChatMock = jest.fn(async () => NEW_CHAT)
+const assertPickedBranchMock = jest.fn(async (..._args: unknown[]): Promise<void> => undefined)
+jest.mock("@/lib/voice/live/new-chat", () => ({
+  readNewCallChat: () => readNewCallChatMock(),
+  assertPickedBranchIsOut: (...args: unknown[]) => assertPickedBranchMock(...args),
+}))
+
+const pushMock = jest.fn()
+let currentPlace = { path: "/", query: "" }
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: pushMock }),
+  usePathname: () => currentPlace.path,
+  useSearchParams: () => new URLSearchParams(currentPlace.query),
 }))
 
 let mixedInputRefused = false
@@ -187,9 +269,8 @@ jest.mock("@/lib/voice/live/runtime-bindings", () => ({
   buildLiveVoiceRuntimeBindings: (...args: unknown[]) => buildBindingsMock(...args),
 }))
 
-jest.mock("@/lib/voice/live/persist-turns", () => ({
-  archiveBlankChatLiveVoiceCall: (...args: unknown[]) => archiveBlankChatMock(...args),
-  createLiveVoiceTurnPersister: (options: Record<string, unknown>) => {
+jest.mock("@/lib/voice/live/persist-turns", () => {
+  const createLiveVoiceTurnPersister = (options: Record<string, unknown>) => {
     persisterOptionsMock(options)
     return {
       hasUnsavedChanges: false,
@@ -214,8 +295,18 @@ jest.mock("@/lib/voice/live/persist-turns", () => ({
         return written
       },
     }
-  },
-}))
+  }
+  return {
+    archiveBlankChatLiveVoiceCall: (...args: unknown[]) => archiveBlankChatMock(...args),
+    createLiveVoiceTurnPersister,
+    openChatForLiveVoiceCall: async (options: Record<string, unknown>) => {
+      const sessionId = await openChatMock(options)
+      return sessionId
+        ? { sessionId, persister: createLiveVoiceTurnPersister({ ...options, sessionId }) }
+        : null
+    },
+  }
+})
 
 jest.mock("@/lib/speech/settings", () => ({
   useSpeechSettingsView: (selector: (settings: Record<string, unknown>) => unknown) =>
@@ -272,7 +363,9 @@ jest.mock("@/components/ai-elements/persona", () => ({
 }))
 
 import { LiveVoiceUnavailableError } from "@/lib/voice/live/session"
+import { VoiceTaskRefusedError } from "@/lib/voice/live/task-start"
 
+import { LiveVoiceButton } from "./live-voice/live-voice-button"
 import { LiveVoiceDialog } from "./live-voice-dialog"
 
 const RESOLVED = {
@@ -290,48 +383,52 @@ const RESOLVED = {
   voice: "marin",
 }
 
-function renderDialog(
-  props: {
-    onUserTranscript?: (text: string) => void
-    onCancelSessionStream?: (sessionId: string) => void
-  } = {}
-) {
-  return render(
+/** The button of a message box, and the call that the shell holds. */
+function surfaces(button: React.ComponentProps<typeof LiveVoiceButton> = {}) {
+  return (
     <TooltipProvider>
-      <LiveVoiceDialog onCancelSessionStream={cancelSessionStreamMock} {...props} />
+      <LiveVoiceButton {...button} />
+      <LiveVoiceDialog />
     </TooltipProvider>
   )
 }
+
+function renderDialog(button?: React.ComponentProps<typeof LiveVoiceButton>) {
+  return render(surfaces(button))
+}
+
+/** What waits for the message box of a chat, or of a new one. */
+const drafted = (chatId: string) =>
+  useComposerIntentStore.getState().pendingBySession[chatId]?.prompt
+
+/** The options the running controller was made with. */
+const controllerOptions = () =>
+  jest.requireMock("@/lib/voice/live/controller").createLiveVoiceController.mock.calls.at(-1)[0]
 
 beforeEach(() => {
   jest.clearAllMocks()
   window.localStorage.clear()
   __resetLiveVoiceFocusForTests()
+  useLiveVoiceCallRequests.setState({ used: false, request: null })
+  useComposerIntentStore.setState({ pendingBySession: {}, queuedBySession: {} })
   currentState = IDLE
+  currentPlace = { path: "/", query: "" }
+  currentTasks = { tasks: [], unread: false }
   notify = undefined
   startMock.mockResolvedValue(undefined)
   stopMock.mockResolvedValue(undefined)
   setDeviceMock.mockResolvedValue(undefined)
   setOutputDeviceMock.mockResolvedValue(undefined)
   setTurnControlPrefsMock.mockResolvedValue({ turnMode: "vad", interruptionMode: "immediate" })
-  cancelSessionStreamMock.mockResolvedValue(undefined)
   sendTextMessageMock.mockReturnValue(true)
   resumeInterruptedReplyMock.mockReturnValue(true)
-  listSessionVoiceDelegationsMock.mockResolvedValue([])
-  submitVoiceDelegationMock.mockResolvedValue({
-    runId: "execution:delegation:voice:chat-1:c1:deadbeef",
-    delegationId: "voice:chat-1:c1:deadbeef",
-    sessionId: "chat-1",
-    summary: "Run tests",
-    status: "running",
-    createdAt: 1000,
-    created: true,
-    dispatchedToChat: true,
-  })
-  cancelVoiceDelegationMock.mockResolvedValue(undefined)
+  startVoiceTaskMock.mockImplementation(async ({ title }: { title: string }) => ({
+    task: { id: "task-1", title },
+    start: { ok: true, start: "running" },
+  }))
+  openChatMock.mockResolvedValue("made-chat")
   loadQuotableSessionMessagesMock.mockResolvedValue([])
   prepareLiveVoiceImageAttachmentMock.mockResolvedValue({
-    file: new File(["img"], "chart.png", { type: "image/png" }),
     filename: "chart.png",
     mimeType: "image/png",
     extractedText: "Q4 revenue: $1.2M",
@@ -386,7 +483,7 @@ describe("LiveVoiceDialog — starting a session", () => {
     const user = userEvent.setup()
     renderDialog()
 
-    expect(ensureProviderKeysMock).toHaveBeenCalledTimes(1)
+    expect(ensureProviderKeysMock).toHaveBeenCalled()
     const trigger = screen.getByLabelText("startLive")
     expect(trigger).toBeDisabled()
     await user.hover(trigger)
@@ -571,11 +668,7 @@ describe("LiveVoiceDialog — starting a session", () => {
 
   it("does nothing at all when disabled", async () => {
     const user = userEvent.setup()
-    render(
-      <TooltipProvider>
-        <LiveVoiceDialog disabled />
-      </TooltipProvider>
-    )
+    renderDialog({ disabled: true })
 
     await user.click(screen.getByLabelText("startLive"))
 
@@ -863,11 +956,7 @@ describe("LiveVoiceDialog — live conversation", () => {
     const view = renderDialog()
     await user.click(screen.getByLabelText("startLive"))
     currentSelectedMicId = "mic-2"
-    view.rerender(
-      <TooltipProvider>
-        <LiveVoiceDialog />
-      </TooltipProvider>
-    )
+    view.rerender(surfaces())
 
     await user.click(screen.getByLabelText("selectMicrophone"))
     await user.click(await screen.findByText("Built-in Mic"))
@@ -890,8 +979,7 @@ describe("LiveVoiceDialog — live conversation", () => {
 
   it("renders transcripts, preserves draft on hangup, and inserts selected text on explicit action (LV4)", async () => {
     const user = userEvent.setup()
-    const onUserTranscript = jest.fn()
-    renderDialog({ onUserTranscript })
+    renderDialog()
     await user.click(screen.getByLabelText("startLive"))
 
     act(() => {
@@ -904,20 +992,19 @@ describe("LiveVoiceDialog — live conversation", () => {
 
     expect(await screen.findByText("Check the build")).toBeInTheDocument()
     expect(screen.getByText("Working…")).toBeInTheDocument()
-    expect(onUserTranscript).not.toHaveBeenCalled()
+    expect(drafted("chat-1")).toBeUndefined()
 
     await user.click(screen.getByLabelText("insertToDraft"))
-    expect(onUserTranscript).toHaveBeenCalledWith("Check the build")
+    expect(drafted("chat-1")).toBe("Check the build")
+    expect(toastSuccessMock).toHaveBeenCalledWith("insertedToDraft")
 
-    onUserTranscript.mockClear()
     await user.click(screen.getByLabelText("end"))
-    expect(onUserTranscript).not.toHaveBeenCalled()
+    expect(drafted("chat-1")).toBe("Check the build")
   })
 
   it("inserts the final revision of a revised user turn when requested (LV4)", async () => {
     const user = userEvent.setup()
-    const onUserTranscript = jest.fn()
-    renderDialog({ onUserTranscript })
+    renderDialog()
     await user.click(screen.getByLabelText("startLive"))
 
     act(() => {
@@ -932,20 +1019,19 @@ describe("LiveVoiceDialog — live conversation", () => {
         ],
       })
     })
-    expect(onUserTranscript).not.toHaveBeenCalled()
+    expect(drafted("chat-1")).toBeUndefined()
 
     const insertButtons = screen.getAllByLabelText("insertToDraft")
     await user.click(insertButtons[0])
     await user.click(insertButtons[2])
 
-    expect(onUserTranscript.mock.calls).toEqual([["hello world"], ["and more"]])
+    expect(drafted("chat-1")).toBe("hello world\n\nand more")
   })
 
   it("screens a user transcript again before inserting it into the composer draft", async () => {
     // The transcript is model output, not the persona gated at mint time.
     const user = userEvent.setup()
-    const onUserTranscript = jest.fn()
-    renderDialog({ onUserTranscript })
+    renderDialog()
     await user.click(screen.getByLabelText("startLive"))
 
     act(() => {
@@ -956,8 +1042,7 @@ describe("LiveVoiceDialog — live conversation", () => {
     })
     await user.click(screen.getByLabelText("insertToDraft"))
 
-    expect(onUserTranscript).toHaveBeenCalledWith("Email me at [EMAIL_1]")
-    expect(onUserTranscript).not.toHaveBeenCalledWith(expect.stringContaining("alex@example.com"))
+    expect(drafted("chat-1")).toBe("Email me at [EMAIL_1]")
   })
 
   it("surfaces a mid-session error", async () => {
@@ -1252,6 +1337,7 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
     expect(archiveBlankChatMock).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: TURNS,
+        newChat: NEW_CHAT,
         provenance: {
           provider: "openai",
           modelOrResource: "gpt-realtime-2.1",
@@ -1259,7 +1345,24 @@ describe("LiveVoiceDialog — archiving the conversation", () => {
         },
       })
     )
-    await waitFor(() => expect(setActiveSessionMock).toHaveBeenCalledWith("blank-session-1"))
+  })
+
+  it("says where the call was saved instead of taking the person there", async () => {
+    currentSessionId = undefined
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ turns: TURNS }))
+    await user.click(screen.getByLabelText("end"))
+
+    await waitFor(() =>
+      expect(toastSuccessMock).toHaveBeenCalledWith("savedAsChat", {
+        action: { label: "openChat", onClick: expect.any(Function) },
+      })
+    )
+    expect(setActiveSessionMock).not.toHaveBeenCalled()
+    toastSuccessMock.mock.calls.at(-1)[1].action.onClick()
+    expect(pushMock).toHaveBeenCalledWith("/?session=blank-session-1")
   })
 
   it("still closes the dialog when archiving fails, and offers to save again", async () => {
@@ -1335,11 +1438,7 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
       "chat-right": { status: "idle" },
     }
     const user = userEvent.setup()
-    render(
-      <TooltipProvider>
-        <LiveVoiceDialog sessionId="chat-right" />
-      </TooltipProvider>
-    )
+    renderDialog({ sessionId: "chat-right" })
 
     // Left pane is busy, but right pane is idle -> trigger must stay enabled.
     const trigger = screen.getByLabelText("startLive")
@@ -1389,32 +1488,23 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     expect(isLiveVoiceFocusActive()).toBe(true)
 
     currentLiveVoiceEnabled = false
-    view.rerender(
-      <TooltipProvider>
-        <LiveVoiceDialog />
-      </TooltipProvider>
-    )
+    view.rerender(surfaces())
 
     await waitFor(() => expect(stopMock).toHaveBeenCalled())
     expect(isLiveVoiceFocusActive()).toBe(false)
   })
 
-  it("keeps archiving to session A and hides draft insertion when switching to session B mid-call (AV18)", async () => {
+  it("stays with session A when the person opens session B mid-call (AV18)", async () => {
     const user = userEvent.setup()
-    const onUserTranscript = jest.fn()
-    const view = renderDialog({ onUserTranscript })
+    const view = renderDialog()
     await user.click(screen.getByLabelText("startLive"))
     act(() => publish({ turns: [{ id: "u1", role: "user", text: "from session A" }] }))
-    expect(screen.getByLabelText("insertToDraft")).toBeInTheDocument()
 
-    // Switch focused session to B while call is still active.
     currentSessionId = "chat-2"
-    view.rerender(
-      <TooltipProvider>
-        <LiveVoiceDialog onUserTranscript={onUserTranscript} />
-      </TooltipProvider>
-    )
-    expect(screen.queryByLabelText("insertToDraft")).not.toBeInTheDocument()
+    view.rerender(surfaces())
+    await user.click(screen.getByLabelText("insertToDraft"))
+    expect(drafted("chat-1")).toBe("from session A")
+    expect(drafted("chat-2")).toBeUndefined()
 
     const projected = [
       { id: "voice:chat-1:u1", role: "user", parts: [{ type: "text", text: "from session A" }] },
@@ -1423,7 +1513,25 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     await user.click(screen.getByLabelText("end"))
 
     await waitFor(() => expect(upsertSessionMessagesMock).toHaveBeenCalledWith("chat-1", projected))
-    expect(onUserTranscript).not.toHaveBeenCalled()
+  })
+
+  it("goes on when the message box that asked for it is mounted anew", async () => {
+    const user = userEvent.setup()
+    const view = renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    view.rerender(
+      <TooltipProvider>
+        <LiveVoiceButton key="another chat" sessionId="chat-2" />
+        <LiveVoiceDialog />
+      </TooltipProvider>
+    )
+    expect(stopMock).not.toHaveBeenCalled()
+
+    // There it brings the call back in view instead of starting a second one.
+    await user.click(screen.getByLabelText("minimize"))
+    await user.click(screen.getByLabelText("startLive"))
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    expect(resolveSessionMock).toHaveBeenCalledTimes(1)
   })
 
   it("prevents a late failed candidate teardown from clobbering a newly started call (AV21)", async () => {
@@ -1487,11 +1595,7 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     await user.click(screen.getByLabelText("startLive"))
 
     currentSelectedMicId = "mic-2"
-    view.rerender(
-      <TooltipProvider>
-        <LiveVoiceDialog />
-      </TooltipProvider>
-    )
+    view.rerender(surfaces())
 
     await waitFor(() => expect(setDeviceMock).toHaveBeenCalledWith("mic-2"))
     // Switch failed -> selector must continue displaying the live hardware device ("Built-in Mic").
@@ -1615,44 +1719,6 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     expect(resumeInterruptedReplyMock).toHaveBeenCalledTimes(1)
   })
 
-  it("delegates a task durably and keeps Cancel Task separate from End Live Voice (PG2)", async () => {
-    const user = userEvent.setup()
-    renderDialog()
-
-    await user.click(screen.getByLabelText("startLive"))
-    act(() => publish({ phase: "listening" }))
-
-    await user.type(screen.getByPlaceholderText("mixedInput.placeholder"), "Run release audit")
-    await user.click(screen.getByLabelText("delegation.delegateAria"))
-
-    await waitFor(() => expect(submitVoiceDelegationMock).toHaveBeenCalledTimes(1))
-    expect(submitVoiceDelegationMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: "chat-1",
-        task: "Run release audit",
-      })
-    )
-    expect(await screen.findByTestId("live-voice-delegations")).toHaveTextContent("Run tests")
-
-    // Cancel task independently without ending Live Voice
-    await user.click(screen.getByRole("button", { name: "delegation.cancelTask" }))
-    await waitFor(() =>
-      expect(cancelVoiceDelegationMock).toHaveBeenCalledWith(
-        "execution:delegation:voice:chat-1:c1:deadbeef",
-        expect.objectContaining({
-          sessionId: "chat-1",
-          onAbortSessionStream: expect.any(Function),
-        })
-      )
-    )
-    const cancelOptions = cancelVoiceDelegationMock.mock.calls[0][1] as {
-      onAbortSessionStream?: () => void
-    }
-    cancelOptions.onAbortSessionStream?.()
-    expect(cancelSessionStreamMock).toHaveBeenCalledTimes(1)
-    expect(stopMock).not.toHaveBeenCalled()
-  })
-
   it("sends nothing in place of input that the privacy check refused", async () => {
     const user = userEvent.setup()
     renderDialog()
@@ -1668,7 +1734,7 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     mixedInputRefused = true
     try {
       await user.click(screen.getByLabelText("mixedInput.send"))
-      await user.click(screen.getByLabelText("delegation.delegateAria"))
+      await user.click(screen.getByLabelText("tasks.handOverAria"))
     } finally {
       mixedInputRefused = false
     }
@@ -1676,16 +1742,16 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     expect(toastErrorMock).toHaveBeenCalledTimes(2)
     expect(toastErrorMock).toHaveBeenCalledWith("mixedInput.refused")
     expect(sendTextMessageMock).not.toHaveBeenCalled()
-    expect(submitVoiceDelegationMock).not.toHaveBeenCalled()
+    expect(startVoiceTaskMock).not.toHaveBeenCalled()
     // What was written stays, so the person can change it.
     expect(screen.getByPlaceholderText("mixedInput.placeholder")).toHaveValue("my card number")
 
     // With nothing written, the last spoken sentence is still the task.
     await user.clear(screen.getByPlaceholderText("mixedInput.placeholder"))
-    await user.click(screen.getByLabelText("delegation.delegateAria"))
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
     await waitFor(() =>
-      expect(submitVoiceDelegationMock).toHaveBeenCalledWith(
-        expect.objectContaining({ task: "delete the old branch" })
+      expect(startVoiceTaskMock).toHaveBeenCalledWith(
+        expect.objectContaining({ instructions: "delete the old branch" })
       )
     )
   })
@@ -1737,5 +1803,272 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
         interruptionMode: "confirm",
       })
     )
+  })
+})
+
+describe("LiveVoiceDialog — handing work over (ADR-0290)", () => {
+  const callWith = async (state: Partial<LiveVoiceState> = {}) => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    act(() => publish({ phase: "listening", ...state }))
+    return user
+  }
+  const write = (user: ReturnType<typeof userEvent.setup>, text: string) =>
+    user.type(screen.getByPlaceholderText("mixedInput.placeholder"), text)
+
+  it("starts a task in the call's chat from what is written", async () => {
+    const user = await callWith()
+    await write(user, "Run release audit")
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
+
+    expect(startVoiceTaskMock).toHaveBeenCalledWith({
+      chatId: "chat-1",
+      callId: expect.any(String),
+      requestId: expect.any(String),
+      title: "Run release audit",
+      instructions: "Run release audit",
+    })
+    expect(toastSuccessMock).toHaveBeenCalledWith("tasks.started", undefined)
+    expect(screen.getByPlaceholderText("mixedInput.placeholder")).toHaveValue("")
+    expect(sendTextMessageMock).not.toHaveBeenCalled()
+  })
+
+  it("gives the text of an image to the task and says that the picture stays", async () => {
+    const user = await callWith()
+    const file = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    await user.upload(file, new File(["img"], "chart.png", { type: "image/png" }))
+    await screen.findByText(/chart\.png/)
+    await write(user, "Explain this")
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
+
+    expect(startVoiceTaskMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Explain this",
+        instructions: expect.stringContaining("Q4 revenue"),
+      })
+    )
+    expect(toastSuccessMock).toHaveBeenCalledWith("tasks.started", {
+      description: "tasks.imageTextOnly",
+    })
+  })
+
+  it.each([
+    [() => new VoiceTaskRefusedError("folder-gone", "gone"), "tasks.refused.folder-gone"],
+    [() => new Error("quota"), "tasks.startFailed"],
+  ])("says why nothing was started, and keeps what was written", async (failure, message) => {
+    startVoiceTaskMock.mockRejectedValueOnce(failure())
+    const user = await callWith()
+    await write(user, "Tidy up")
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(message))
+    expect(screen.getByPlaceholderText("mixedInput.placeholder")).toHaveValue("Tidy up")
+  })
+
+  it("does not call a task started that only got its card", async () => {
+    startVoiceTaskMock.mockResolvedValueOnce({
+      task: { id: "task-1", title: "Tidy up" },
+      start: { ok: false, reason: "did-not-start" },
+    })
+    const user = await callWith()
+    await write(user, "Tidy up")
+    await user.click(screen.getByLabelText("tasks.handOverAria"))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("tasks.notStarted", undefined))
+    expect(toastSuccessMock).not.toHaveBeenCalled()
+  })
+
+  it("gives the voice's own tools the same call", async () => {
+    await callWith()
+    const { taskCall } = buildBindingsMock.mock.calls[0][0]
+    expect(taskCall.chatId()).toBe("chat-1")
+    await expect(taskCall.ensureChat()).resolves.toBe("chat-1")
+    expect(openChatMock).not.toHaveBeenCalled()
+  })
+
+  describe("in a blank chat", () => {
+    const TURNS = [{ id: "u1", role: "user" as const, text: "Tidy the docs" }]
+    beforeEach(() => {
+      currentSessionId = undefined
+    })
+
+    it("starts with what the welcome was set to when the call was asked for", async () => {
+      await callWith({ turns: TURNS })
+      expect(readNewCallChatMock).toHaveBeenCalledTimes(1)
+      const { taskCall, policy } = buildBindingsMock.mock.calls[0][0]
+      expect(policy.permissionMode).toBe("plan")
+      await act(async () => {
+        await taskCall.ensureChat()
+      })
+      expect(openChatMock).toHaveBeenCalledWith(expect.objectContaining({ newChat: NEW_CHAT }))
+    })
+
+    it("makes no chat for a task while the picked branch is not out", async () => {
+      assertPickedBranchMock.mockRejectedValueOnce(
+        new (VoiceTaskRefusedError as unknown as new (reason: string) => Error)("branch-waiting")
+      )
+      const user = await callWith({ turns: TURNS })
+      await user.click(screen.getByLabelText("tasks.handOverAria"))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith("tasks.refused.branch-waiting")
+      )
+      expect(assertPickedBranchMock).toHaveBeenCalledWith(NEW_CHAT)
+      expect(openChatMock).not.toHaveBeenCalled()
+      expect(startVoiceTaskMock).not.toHaveBeenCalled()
+    })
+
+    it("puts a turn into the box in front once the call has its own chat", async () => {
+      const user = await callWith({ turns: TURNS })
+      const { taskCall } = buildBindingsMock.mock.calls[0][0]
+      await act(async () => {
+        await taskCall.ensureChat()
+      })
+      await user.click(screen.getByLabelText("insertToDraft"))
+      expect(drafted(HOME_COMPOSER_DRAFT_KEY)).toBe("Tidy the docs")
+      expect(drafted("made-chat")).toBeUndefined()
+    })
+
+    it("makes one chat for two tasks, saves what was said there and says so at the end", async () => {
+      const user = await callWith({ turns: TURNS })
+      const { taskCall } = buildBindingsMock.mock.calls[0][0]
+      expect(taskCall.chatId()).toBeUndefined()
+
+      let ids: string[] = []
+      await act(async () => {
+        ids = await Promise.all([taskCall.ensureChat(), taskCall.ensureChat()])
+      })
+      expect(ids).toEqual(["made-chat", "made-chat"])
+      expect(openChatMock).toHaveBeenCalledTimes(1)
+      expect(openChatMock).toHaveBeenCalledWith(expect.objectContaining({ turns: TURNS }))
+      expect(persistAppendMock).toHaveBeenCalledWith(TURNS, [])
+      expect(deskMock.at).toHaveBeenCalledWith("made-chat")
+      expect(taskCall.chatId()).toBe("made-chat")
+
+      // What the tools do from now on is saved there too.
+      currentToolRecords = [{ callId: "t1" }]
+      act(() => controllerOptions().onToolRecord())
+      expect(persistAppendMock).toHaveBeenLastCalledWith(TURNS, currentToolRecords)
+
+      expect(toastSuccessMock).not.toHaveBeenCalled()
+      await user.click(screen.getByLabelText("end"))
+      expect(toastSuccessMock).toHaveBeenCalledWith("savedAsChat", expect.anything())
+      expect(setActiveSessionMock).not.toHaveBeenCalled()
+    })
+
+    it("says nothing at the end when its chat is in front", async () => {
+      const user = await callWith({ turns: TURNS })
+      const { taskCall } = buildBindingsMock.mock.calls[0][0]
+      await act(async () => {
+        await taskCall.ensureChat()
+      })
+      currentSessionId = "made-chat"
+      await user.click(screen.getByLabelText("end"))
+      expect(toastSuccessMock).not.toHaveBeenCalled()
+    })
+
+    it("saves to the chat that was being made when the person hung up", async () => {
+      let made: (id: string) => void = () => {}
+      openChatMock.mockReturnValueOnce(new Promise((resolve) => (made = resolve)))
+      const user = await callWith({ turns: TURNS })
+      const { taskCall } = buildBindingsMock.mock.calls[0][0]
+      const chat = taskCall.ensureChat()
+      await waitFor(() => expect(openChatMock).toHaveBeenCalled())
+      await user.click(screen.getByLabelText("end"))
+      await act(async () => made("made-chat"))
+
+      await expect(chat).resolves.toBe("made-chat")
+      expect(persistFlushMock).toHaveBeenCalledWith(TURNS, [])
+      expect(archiveBlankChatMock).not.toHaveBeenCalled()
+      expect(toastSuccessMock).toHaveBeenCalledWith("savedAsChat", expect.anything())
+    })
+
+    it("can try again after the chat could not be made", async () => {
+      openChatMock.mockRejectedValueOnce(new Error("dexie is closed"))
+      await callWith({ turns: TURNS })
+      const { taskCall } = buildBindingsMock.mock.calls[0][0]
+      await expect(taskCall.ensureChat()).rejects.toThrow("dexie is closed")
+      await act(async () => {
+        await expect(taskCall.ensureChat()).resolves.toBe("made-chat")
+      })
+    })
+  })
+
+  it("has a desk for the call from the moment it is connected to its end", async () => {
+    const user = await callWith()
+    expect(openDeskMock).toHaveBeenCalledTimes(1)
+    expect(deskMock.at).toHaveBeenCalledWith("chat-1")
+    controllerOptions().onHeard({ text: "stop", command: "stop", overVoice: false })
+    expect(deskMock.heard).toHaveBeenCalledWith(expect.objectContaining({ command: "stop" }))
+
+    await user.click(screen.getByLabelText("stopNow"))
+    expect(deskMock.stop).toHaveBeenCalledTimes(1)
+    expect(stopMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByLabelText("end"))
+    expect(deskMock.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("lists the tasks, and makes room for the result of one", async () => {
+    currentTasks = {
+      unread: false,
+      tasks: [
+        { number: 1, approvals: [], queued: false, task: { id: "task-1", title: "Tidy up" } },
+      ] as never,
+    }
+    const user = await callWith()
+    expect(useCallTasksMock).toHaveBeenLastCalledWith("chat-1", expect.any(Number))
+    await user.click(screen.getByRole("button", { name: "Tidy up" }))
+
+    expect(await screen.findByTestId("task-result")).toHaveTextContent("Tidy up")
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(screen.getByTestId("live-voice-docked-bar")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "close result" }))
+    expect(screen.queryByTestId("task-result")).not.toBeInTheDocument()
+    expect(screen.getByLabelText("expand")).toHaveFocus()
+    expect(stopMock).not.toHaveBeenCalled()
+  })
+
+  it("closes the result when a link in it leads to a page", async () => {
+    currentTasks = {
+      unread: false,
+      tasks: [
+        { number: 1, approvals: [], queued: false, task: { id: "task-1", title: "Tidy up" } },
+      ] as never,
+    }
+    const user = userEvent.setup()
+    const view = renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    await user.click(await screen.findByRole("button", { name: "Tidy up" }))
+    expect(await screen.findByTestId("task-result")).toBeInTheDocument()
+
+    currentPlace = { path: "/", query: "session=chat-9" }
+    view.rerender(surfaces())
+    expect(screen.queryByTestId("task-result")).not.toBeInTheDocument()
+    expect(stopMock).not.toHaveBeenCalled()
+  })
+
+  it("does not start beside the call of the pet card", async () => {
+    const release = acquireLiveVoiceFocus("live-voice-call:pet")
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("errors.busy")
+    expect(preflightMicrophoneMock).not.toHaveBeenCalled()
+    await user.click(screen.getByLabelText("end"))
+    // The other call keeps the microphone.
+    expect(isLiveVoiceFocusActive()).toBe(true)
+
+    act(() => release())
+    await user.click(screen.getByLabelText("startLive"))
+    await waitFor(() => expect(startMock).toHaveBeenCalled())
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
+  it("hands the focus to the bar, and back to the message box at the end", async () => {
+    const user = await callWith()
+    await user.click(screen.getByLabelText("minimize"))
+    await waitFor(() => expect(screen.getByLabelText("expand")).toHaveFocus())
+    await user.click(screen.getByLabelText("end"))
+    expect(screen.getByLabelText("startLive")).toHaveFocus()
   })
 })

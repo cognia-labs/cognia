@@ -7,7 +7,12 @@
  */
 
 import { expect, test, type Page, type WebSocketRoute } from "@/tests/e2e/fixtures/test"
-import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers/db-reset"
+import {
+  readDexieRows,
+  resetCogniaDb,
+  setCogniaSettings,
+  waitForTestGlobals,
+} from "../helpers/db-reset"
 
 type Provider = "openai" | "google"
 
@@ -430,5 +435,93 @@ test.describe("web — live voice closed loop", () => {
     await retry.click()
     await expect.poll(() => provider.sockets.length).toBe(5)
     await expect(page.getByText("Listening…", { exact: true })).toBeVisible()
+  })
+
+  test("goes along to another chat, and starts nothing where no task can run", async ({ page }) => {
+    await mockOpenAIToken(page)
+    const provider = await mockOpenAISocket(page)
+    await configureLiveVoice(page, ["openai"])
+    await page.evaluate(() => window.__cogniaSeedConversation!({ title: "Voice tasks", turns: 1 }))
+    await page.getByText("Voice tasks", { exact: true }).click()
+    await expect(page.getByTestId("welcome-composer")).toHaveCount(0)
+    const composer = page.getByRole("textbox", { name: "Message", exact: true })
+    await composer.fill("a draft that is not finished")
+    await page.getByRole("button", { name: "Start live voice" }).click()
+    const call = page.getByRole("dialog", { name: "Live voice" })
+    await expect(call.getByText("Listening…", { exact: true })).toBeVisible()
+    await expect
+      .poll(() => provider.messages.map((message) => message.type))
+      .toContain("input_audio_buffer.append")
+
+    // Agents need the desktop app, so the browser says no and keeps no card.
+    provider.sockets[0].send(
+      JSON.stringify({
+        type: "response.function_call_arguments.done",
+        response_id: "start",
+        item_id: "item-start",
+        call_id: "start",
+        name: "start_task",
+        arguments: JSON.stringify({ title: "Sort the changelog", task: "Sort CHANGELOG by date" }),
+      })
+    )
+    const answer = () =>
+      provider.messages
+        .map(({ item }) => item as { type?: string; output?: string } | undefined)
+        .find((item) => item?.type === "function_call_output")?.output
+    await expect.poll(answer).toContain("Cognia desktop app")
+    expect(await readDexieRows(page, { table: "agentTasks" })).toEqual([])
+
+    await call.getByRole("button", { name: "Minimize to conversation" }).click()
+    await expect(call).toBeHidden()
+    await expect(composer).toHaveValue("a draft that is not finished")
+    await page.getByRole("button", { name: "New conversation", exact: true }).first().click()
+    await expect(page.getByTestId("welcome-composer")).toBeVisible()
+    const docked = page.getByRole("region", { name: "Active live voice controls" })
+    await expect(docked).toBeVisible()
+    await docked.getByRole("button", { name: "Expand live voice" }).click()
+    await expect(call.getByText("Listening…", { exact: true })).toBeVisible()
+    expect(provider.sockets).toHaveLength(1)
+    await call.getByRole("button", { name: "End live voice" }).click()
+    await expect(call).toBeHidden()
+    await expect(docked).toBeHidden()
+  })
+
+  test("saves a call from the home page as a conversation and leaves the page alone", async ({
+    page,
+  }) => {
+    await mockOpenAIToken(page)
+    const provider = await mockOpenAISocket(page)
+    await configureLiveVoice(page, ["openai"])
+    await openNewChat(page)
+    await page.getByRole("button", { name: "Start live voice" }).click()
+    const call = page.getByRole("dialog", { name: "Live voice" })
+    await expect(call.getByText("Listening…", { exact: true })).toBeVisible()
+    provider.sockets[0].send(
+      JSON.stringify({
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "user-1",
+        transcript: "Plan the release notes",
+      })
+    )
+    await expect(call.getByText("Plan the release notes", { exact: true })).toBeVisible()
+    await call.getByRole("button", { name: "Minimize to conversation" }).click()
+    await expect(call).toBeHidden()
+
+    const composer = page.getByRole("textbox", { name: "Message", exact: true })
+    await composer.fill("written during the call")
+    const docked = page.getByRole("region", { name: "Active live voice controls" })
+    await docked.getByRole("button", { name: "End live voice" }).click()
+
+    const saved = page.getByText("The call was saved as a conversation.", { exact: true })
+    await expect(saved).toBeVisible()
+    await expect(page.getByTestId("welcome-composer")).toBeVisible()
+    await expect(composer).toHaveValue("written during the call")
+
+    // By keyboard: other notices can lie over this one.
+    await page.getByRole("button", { name: "Open", exact: true }).press("Enter")
+    await expect(page.getByTestId("welcome-composer")).toHaveCount(0)
+    await expect(
+      page.getByRole("log").getByText("Plan the release notes", { exact: true })
+    ).toBeVisible()
   })
 })

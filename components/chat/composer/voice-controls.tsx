@@ -57,7 +57,7 @@ import { DictationCapture } from "./dictation-capture"
 import { dictationErrorMessageKey } from "./dictation-errors"
 import { SPEECH_LANGUAGES, resolveSttLanguage, type SpeechLanguageCode } from "@cognia/tts/speech"
 import { cn } from "@/lib/utils"
-import { LiveVoiceDialog } from "./live-voice-dialog"
+import { LiveVoiceButton } from "./live-voice/live-voice-button"
 
 interface VoiceControlsProps {
   onTranscription: (text: string) => void
@@ -529,11 +529,7 @@ export function VoiceControls({
       </Popover>
 
       {!dictationOnly && (
-        <LiveVoiceDialog
-          disabled={disabled || listening}
-          onUserTranscript={onTranscription}
-          sessionId={composerSessionId}
-        />
+        <LiveVoiceButton disabled={disabled || listening} sessionId={composerSessionId} />
       )}
 
       {compact ? null : (

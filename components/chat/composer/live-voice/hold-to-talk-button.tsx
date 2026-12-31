@@ -4,7 +4,8 @@
  * The push-to-talk control of a live voice call, wherever the call is shown.
  *
  * Holding the button or the space bar talks; letting go sends. The space bar
- * works in the whole window, except where the person is typing.
+ * works in the whole window, except where the person is typing and on another
+ * control that it presses.
  *
  * A release can be lost: the window loses the focus or is hidden, the pointer is
  * taken away, the control disappears. Nobody ended the sentence there, so the
@@ -17,14 +18,14 @@ import { HandIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
-import { isEditableTarget } from "@/lib/shortcuts/dom"
+import { isEditableTarget, isSpaceControlTarget } from "@/lib/shortcuts/dom"
 import { cn } from "@/lib/utils"
 import type { PushToTalkAction } from "@/lib/voice/live/turn-control"
 import type { LiveVoiceTranslate } from "./live-voice-transparency-bar"
 
 export interface HoldToTalkButtonProps extends Pick<
   ComponentProps<typeof Button>,
-  "className" | "size"
+  "autoFocus" | "className" | "ref" | "size"
 > {
   /** The call is listening because of a hold. */
   active: boolean
@@ -40,7 +41,9 @@ export function HoldToTalkButton({
   disabled = false,
   onPushToTalk,
   t,
+  autoFocus,
   className,
+  ref,
   size,
   "data-testid": testId,
 }: HoldToTalkButtonProps) {
@@ -77,6 +80,9 @@ export function HoldToTalkButton({
       }
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
       if (isEditableTarget(event.target)) return
+      const onThisButton =
+        event.target instanceof HTMLElement && event.target.dataset.holdToTalk !== undefined
+      if (!onThisButton && isSpaceControlTarget(event.target)) return
       begin("key")
       if (heldBy.current) event.preventDefault()
     }
@@ -104,7 +110,9 @@ export function HoldToTalkButton({
   return (
     <Button
       aria-pressed={active}
+      autoFocus={autoFocus}
       className={cn("touch-none select-none", className)}
+      data-hold-to-talk=""
       data-testid={testId}
       disabled={disabled}
       onLostPointerCapture={cancel}
@@ -116,6 +124,7 @@ export function HoldToTalkButton({
         begin("pointer")
       }}
       onPointerUp={() => release("pointer")}
+      ref={ref}
       size={size}
       type="button"
       variant={active ? "default" : "outline"}

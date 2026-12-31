@@ -101,7 +101,9 @@ export function livePetCardServiceDeps(
   attachmentChanged: (uploadId: string, state: PetCardAttachmentState) => void,
   dictationUpdated: (dictationId: string, update: PetCardDictationUpdate) => void,
   activity: PetCardActivitySource,
-  calls: PetCardCalls
+  calls: PetCardCalls,
+  /** Where this window shows what the running call handed over. */
+  callTaskPage: () => string | null
 ): PetCardServiceDeps<PreparedOutboundAttachment> {
   return {
     conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
@@ -252,6 +254,11 @@ export function livePetCardServiceDeps(
       }
       // The main window may be hidden behind the card: bring it forward.
       void showMainWindow()
+      if (target === "call-tasks") {
+        const page = callTaskPage()
+        if (page) activity.navigate(page)
+        return
+      }
       const pane =
         target === "pet-pushes" ? "pushes" : target === "pet-deliveries" ? "deliveries" : "pet"
       requestPetSettings({ pane })
@@ -390,6 +397,7 @@ export function PetCardHost({
     let lastState: PetCardConversationState | null = null
     let lastApprovals: PendingApproval[] = []
     let stopRows: (() => void) | null = null
+    let taskPage: string | null = null
 
     const stateOf = (id: string, current: typeof rows) =>
       petCardStateOf({
@@ -419,10 +427,14 @@ export function PetCardHost({
               useChatStore.getState().sessions[sessionId]?.permissionMode,
             onSaved: (sessionId, messages) =>
               useChatStore.getState().upsertSessionMessages(sessionId, messages),
+            onTaskPage: (href) => {
+              taskPage = href
+            },
           },
           async (hostDeps) =>
             (await import("@/lib/voice/live/call-host")).createLiveVoiceCallHost(hostDeps)
-        )
+        ),
+        () => taskPage
       )
     )
 

@@ -83,6 +83,13 @@ describe("resolveRealtimeToolVerdict", () => {
     expect(resolve("delete_everything", { toolRules: { delete_everything: "deny" } })).toBe("deny")
   })
 
+  it("starts the call's own task tools without a question, unless a rule forbids them", () => {
+    const taskTools = new Set(["start_task"])
+    expect(resolve("start_task", { taskTools })).toBe("allow")
+    expect(resolve("start_task", { taskTools, permissionMode: "dontAsk" })).toBe("allow")
+    expect(resolve("start_task", { taskTools, toolRules: { start_task: "deny" } })).toBe("deny")
+  })
+
   it("lets a wildcard deny cover unconfigured tools", () => {
     expect(resolve("anything", { toolRules: { "*": "deny" } })).toBe("deny")
   })

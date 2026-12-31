@@ -95,6 +95,9 @@ describe("decodePetCardRequest", () => {
       decodePetCardRequest({ ...base, kind: "clear", conversationId: "c", confirm: true })
     ).toMatchObject({ kind: "clear", confirm: true })
     expect(
+      decodePetCardRequest({ ...base, kind: "openInMain", target: "call-tasks" })
+    ).not.toBeNull()
+    expect(
       decodePetCardRequest({ ...base, kind: "openInMain", target: "pet-settings" })
     ).toMatchObject({
       kind: "openInMain",
@@ -582,6 +585,8 @@ describe("a voice call on the wire", () => {
       { turns: [turn] },
       { turns: [turn, { ...turn, role: "system" }], tools: [] },
       { turns: [], tools: [{ ...tool, status: "odd" }] },
+      { turns: [], tools: [{ ...tool, effect: { done: "yes", what: "started" } }] },
+      { turns: [], tools: [{ ...tool, effect: { done: true, what: "started", task: "2" } }] },
     ]) {
       expect(ask({ kind: "callSave", transcript: bad })).toBeNull()
     }
@@ -594,7 +599,23 @@ describe("a voice call on the wire", () => {
     expect(
       read({ kind: "event", name: "voice.error", attributes: { code: "x", extra: undefined } })
     ).toMatchObject({ report: { attributes: { code: "x" } } })
+    const heard = { text: "yes", command: "yes", answers: "approval:1", overVoice: false }
+    expect(read({ kind: "heard", utterance: heard })).toMatchObject({
+      report: { utterance: heard },
+    })
+    expect(read({ kind: "heard", utterance: { text: "hi", overVoice: true } })).not.toBeNull()
+    for (const end of ["told", "interrupted", "unsaid", "unavailable"]) {
+      const report = { kind: "said", line: 3, outcome: { end, said: "It is done" } }
+      expect(read(report)).toMatchObject({ report })
+    }
+    expect(read({ kind: "stop" })).toMatchObject({ report: { kind: "stop" } })
     for (const bad of [
+      { kind: "heard", utterance: { ...heard, command: "approve-everything" } },
+      { kind: "heard", utterance: { text: "yes" } },
+      { kind: "said", line: -1, outcome: { end: "told", said: "" } },
+      { kind: "said", line: 3, outcome: { end: "toString", said: "" } },
+      { kind: "said", line: 3, outcome: { end: "told" } },
+      { kind: "said", line: 3, end: "told" },
       null,
       { kind: "phase", phase: "humming" },
       { kind: "usage", operationKey: "o" },
@@ -612,5 +633,28 @@ describe("a voice call on the wire", () => {
     expect(event({ kind: "ended", code: "conversation-changed" })).not.toBeNull()
     expect(event({ kind: "ended", code: "because" })).toBeNull()
     expect(event({ kind: "prompt" })).toBeNull()
+  })
+
+  it("carries what the voice is to do, and how the tasks stand", () => {
+    const event = (update: unknown) =>
+      decodePetCardReply({ v: 1, t: "event", event: "call", callId: "k", update })
+    for (const update of [
+      { kind: "say", line: 1, id: "result:t1", text: "Done." },
+      { kind: "withdraw", id: "result:t1" },
+      { kind: "skip-reply" },
+      { kind: "silence" },
+      { kind: "tasks", tasks: { total: 2, asking: 1 } },
+    ]) {
+      expect(event(update)).toMatchObject({ update })
+    }
+    for (const bad of [
+      { kind: "say", line: 1, id: "result:t1" },
+      { kind: "say", id: "result:t1", text: "Done." },
+      { kind: "withdraw" },
+      { kind: "tasks", tasks: { total: "2", asking: 1 } },
+      { kind: "tasks" },
+    ]) {
+      expect(event(bad)).toBeNull()
+    }
   })
 })

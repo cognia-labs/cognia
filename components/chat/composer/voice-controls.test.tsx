@@ -88,10 +88,10 @@ jest.mock("@/lib/speech/settings", () => ({
 
 // Live voice is its own surface with its own suite; capture forwarded props so
 // LV1 pane-session wiring can be verified here without crossing module edges.
-const liveVoiceDialogPropsMock = jest.fn()
-jest.mock("./live-voice-dialog", () => ({
-  LiveVoiceDialog: (props: unknown) => {
-    liveVoiceDialogPropsMock(props)
+const liveVoiceButtonPropsMock = jest.fn()
+jest.mock("./live-voice/live-voice-button", () => ({
+  LiveVoiceButton: (props: unknown) => {
+    liveVoiceButtonPropsMock(props)
     return null
   },
 }))
@@ -866,8 +866,8 @@ describe("SpeechInput recognizer lifecycle", () => {
 })
 
 describe("VoiceControls — Live Voice microphone mutual exclusion (BV05)", () => {
-  it("forwards ComposerSessionProvider sessionId into LiveVoiceDialog (LV1)", async () => {
-    liveVoiceDialogPropsMock.mockClear()
+  it("asks for a call in the chat of its pane (LV1)", async () => {
+    liveVoiceButtonPropsMock.mockClear()
     const { VoiceControls } = await import("./voice-controls")
     const { ComposerSessionProvider } = await import("./composer-session-context")
     const { TooltipProvider } = await import("@/components/ui/tooltip")
@@ -880,7 +880,7 @@ describe("VoiceControls — Live Voice microphone mutual exclusion (BV05)", () =
       </TooltipProvider>
     )
 
-    expect(liveVoiceDialogPropsMock).toHaveBeenCalledWith(
+    expect(liveVoiceButtonPropsMock).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "pane-session-2" })
     )
   })

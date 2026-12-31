@@ -142,6 +142,13 @@ describe("liveVoiceTurnsToMessages", () => {
       toolRecords: [
         { callId: "call-1", name: "search", status: "completed", durationMs: 42 },
         { callId: "call-2", name: "write", status: "rejected", durationMs: 8 },
+        {
+          callId: "call-3",
+          name: "start_task",
+          status: "completed",
+          effect: { done: true, what: "started", task: 2 },
+          durationMs: 9,
+        },
       ],
     })
 
@@ -152,17 +159,43 @@ describe("liveVoiceTurnsToMessages", () => {
         toolName: "search",
         state: "output-available",
         input: {},
-        output: { status: "completed", durationMs: 42 },
+        output: { status: "returned", durationMs: 42 },
       },
       {
         type: "dynamic-tool",
         toolCallId: "call-2",
         toolName: "write",
+        state: "output-error",
+        input: {},
+        errorText: "Not run: it was not allowed.",
+      },
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-3",
+        toolName: "start_task",
         state: "output-available",
         input: {},
-        output: { status: "rejected", durationMs: 8 },
+        output: { status: "returned", done: "started", task: 2, durationMs: 9 },
       },
     ])
+  })
+
+  it.each([
+    [{ status: "failed" as const }, "The tool failed."],
+    [{ status: "cancelled" as const }, "Cancelled before the tool returned."],
+    [
+      { status: "completed" as const, effect: { done: false, what: "still-running", task: 1 } },
+      "The tool returned, but nothing was done: still running.",
+    ],
+  ])("does not show a call as done that brought nothing about: %j", (record, errorText) => {
+    const messages = liveVoiceTurnsToMessages("s1", {
+      callId: "call-a",
+      turns: [],
+      provenance: PROVENANCE,
+      startedAt: 1_000,
+      toolRecords: [{ callId: "c", name: "stop_task", durationMs: 1, ...record }],
+    })
+    expect(messages[0].parts[0]).toMatchObject({ state: "output-error", errorText })
   })
 })
 
@@ -358,8 +391,8 @@ describe("LiveVoiceTurnPersister", () => {
     await persister.flush([], [earlier])
 
     expect(commit).toHaveBeenCalledTimes(2)
-    const lastPart = (committed(commit, 1)[0].parts as Array<{ output?: { status?: string } }>)[0]
-    expect(lastPart.output?.status).toBe("cancelled")
+    const lastPart = (committed(commit, 1)[0].parts as Array<{ errorText?: string }>)[0]
+    expect(lastPart.errorText).toBe("Cancelled before the tool returned.")
   })
 
   it("does not report success when re-submitting the same snapshot after a failed write (AV15)", async () => {

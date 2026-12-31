@@ -434,6 +434,27 @@ describe("RealtimeToolRuntime", () => {
     ])
   })
 
+  it("names a call apart from the same number on an earlier connection (N08)", async () => {
+    const execute = jest.fn(async (_request: { callId: string }) => ({ result: "ok" }))
+    const { runtime, sent } = makeRuntime(execute as unknown as jest.Mock)
+    const call = { callId: "c1", name: "search", arguments: "{}" }
+
+    await runtime.handleToolCall(call)
+    runtime.reset()
+    await runtime.handleToolCall(call)
+
+    expect(execute.mock.calls.map(([{ callId }]) => callId)).toEqual(["c1", "c1@1"])
+    expect(runtime.records.map(({ callId }) => callId)).toEqual(["c1", "c1@1"])
+    // The provider only knows its own number.
+    expect(
+      sent.flatMap((event) =>
+        event.type === "conversation-item-create" && event.item.type === "function-call-output"
+          ? [event.item.callId]
+          : []
+      )
+    ).toEqual(["c1", "c1"])
+  })
+
   it("invalidates one provider-cancelled call and drops its late result", async () => {
     let releaseExecute: (value: RealtimeToolExecutionResult) => void = () => {}
     let observedSignal: AbortSignal | undefined
@@ -459,6 +480,16 @@ describe("RealtimeToolRuntime", () => {
       expect.objectContaining({ callId: "c1", name: "search", status: "cancelled" }),
     ])
     expect(sent).toEqual([])
+  })
+
+  it("keeps what came of a tool, and does not send it", async () => {
+    const effect = { done: false, what: "which-task" }
+    const { runtime, sent } = makeRuntime(
+      jest.fn(async () => ({ result: "Ask which one.", effect }))
+    )
+    await runtime.handleToolCall({ callId: "c", name: "stop_task", arguments: "{}" })
+    expect(runtime.records[0]).toMatchObject({ status: "completed", effect })
+    expect(JSON.stringify(sent)).not.toContain("which-task")
   })
 
   it("records completed, rejected and failed lifecycle outcomes", async () => {

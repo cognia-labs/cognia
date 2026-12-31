@@ -8,7 +8,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { MicIcon, MicOffIcon, PhoneOffIcon, RefreshCwIcon } from "lucide-react"
+import {
+  ListChecksIcon,
+  MicIcon,
+  MicOffIcon,
+  OctagonPauseIcon,
+  PhoneOffIcon,
+  RefreshCwIcon,
+} from "lucide-react"
 import type { Character } from "@cognia/agent-config-types"
 import { HoldToTalkButton } from "@/components/chat/composer/live-voice/hold-to-talk-button"
 import { LIVE_VOICE_ERROR_MESSAGE_KEYS } from "@/components/chat/composer/live-voice/messages"
@@ -48,12 +55,14 @@ export interface PetCardCallProps {
   pet: Character
   /** The approval the call waits for, when there is one. */
   approval?: ReactNode
+  /** Show the call's tasks in the main window, where what they ask for is allowed. */
+  onOpenTasks(): void
 }
 
-export function PetCardCall({ call, pet, approval }: PetCardCallProps) {
+export function PetCardCall({ call, pet, approval, onOpenTasks }: PetCardCallProps) {
   const t = useTranslations("pet.card.call")
   const tLive = useTranslations("chat.composer.voice.live")
-  const { state, missing } = call
+  const { state, missing, tasks } = call
   const phase = state.phase === "idle" ? "connecting" : state.phase
   const responding = phase === "responding"
   const levels = useLevels(call.inputLevel, phase !== "error" && !state.muted)
@@ -167,6 +176,21 @@ export function PetCardCall({ call, pet, approval }: PetCardCallProps) {
         ))}
       </div>
 
+      {tasks ? (
+        <Button
+          size="sm"
+          variant={tasks.asking > 0 ? "secondary" : "ghost"}
+          className="mx-3 mb-2 h-7 gap-1.5 text-xs"
+          onClick={onOpenTasks}
+          data-testid="pet-card-call-tasks"
+        >
+          <ListChecksIcon className="size-3.5" aria-hidden />
+          {tasks.asking > 0
+            ? tLive("tasks.asking", { count: tasks.asking })
+            : tLive("tasks.count", { count: tasks.total })}
+        </Button>
+      ) : null}
+
       {approval}
 
       <div className="flex items-center justify-center gap-3 border-t border-border/60 p-3">
@@ -196,6 +220,17 @@ export function PetCardCall({ call, pet, approval }: PetCardCallProps) {
             t={tLive}
           />
         ) : null}
+        <Button
+          size="icon"
+          variant="secondary"
+          className="size-10 rounded-full"
+          aria-label={tLive("stopNow")}
+          title={tLive("stopNow")}
+          onClick={call.stop}
+          data-testid="pet-card-call-stop"
+        >
+          <OctagonPauseIcon className="size-4" aria-hidden />
+        </Button>
         <Button
           size="icon"
           variant="destructive"

@@ -732,7 +732,14 @@ export function PetCardConversation({
       </header>
       {call.active ? null : notice}
 
-      {call.active ? <PetCardCall call={call} pet={pet} approval={approvalNotice} /> : null}
+      {call.active ? (
+        <PetCardCall
+          call={call}
+          pet={pet}
+          approval={approvalNotice}
+          onOpenTasks={() => void request("openInMain", { target: "call-tasks" }).catch(report)}
+        />
+      ) : null}
       <div className={cn("flex min-h-0 flex-1 flex-col", call.active && "hidden")}>
         {transcript.snapshot.mode !== "timeline" ? (
           <p className="flex-1 p-3 text-xs text-muted-foreground">{t("transcript.loading")}</p>

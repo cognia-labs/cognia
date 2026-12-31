@@ -91,6 +91,7 @@ import {
   type RealtimeToolExecutionResult,
   type RealtimeToolRecord,
 } from "./tool-runtime"
+import { spokenCommand, type SpokenCommand } from "./spoken-commands"
 import {
   LiveVoiceTransport,
   createLiveVoiceTransport,
@@ -121,6 +122,44 @@ const DEFAULT_CONTEXT_LIMITS: LiveVoiceContextLimits = {
 
 /** What a reply is asked for: something the person sent, or the results of tools. */
 type ReplyReason = "turn" | "results"
+
+/** How long it has to be quiet before the app says something by itself. */
+const QUIET_BEFORE_ANNOUNCEMENT_MS = 1_000
+const QUIET_CHECK_MS = 250
+/** The end of what the speaker plays may still reach the microphone this long. */
+const VOICE_TAIL_MS = 300
+/** The same for a provider that tells of speech only by its words, which come later. */
+const VOICE_TAIL_BEFORE_WORDS_MS = 1_200
+/** Gemini writes an utterance down bit by bit, and does not say which bit is the last. */
+const WORDS_SETTLED_MS = 800
+/** A turn or a reply of which nothing was seen for so long does not come any more. */
+const GIVEN_UP_AFTER_MS = 10_000
+/** After a "stop" the app says nothing by itself for a while. */
+const SILENCE_AFTER_STOP_MS = 10_000
+
+/**
+ * How an announcement ended: `told` to its end, `interrupted` before that,
+ * `unsaid` when none of it was to be heard, or `unavailable` where the provider
+ * takes no text or its text may not go out.
+ */
+export type AnnouncementEnd = "told" | "interrupted" | "unsaid" | "unavailable"
+
+export interface AnnouncementOutcome {
+  end: AnnouncementEnd
+  /** The words the voice found for it, as the provider wrote them down. */
+  said: string
+}
+
+/** One whole utterance of the person. */
+export interface HeardUtterance {
+  text: string
+  /** Set when it is only a word the app acts on. The voice has already ended for a stop. */
+  command?: SpokenCommand
+  /** The announcement it answers: told to its end, with nothing said after it. */
+  answers?: string
+  /** The voice was still to be heard when it began, so it may be the app's own words. */
+  overVoice: boolean
+}
 
 type ErrorEvent = Extract<RealtimeServerEvent, { type: "error" }>
 
@@ -211,6 +250,8 @@ export interface LiveVoiceControllerOptions {
   interruptionConfirmMs?: number
   onError?(error: Error): void
   onToolRecord?(record: RealtimeToolRecord): void
+  /** The person said something, and it is complete. */
+  onHeard?(utterance: HeardUtterance): void
   /** Fires whenever provider usage deltas or snapshots arrive for billing ledger sync (PG4). */
   onUsage?(event: {
     operationKey: string
@@ -305,6 +346,36 @@ export class LiveVoiceController {
   private suppressedResponseId: string | null = null
   /** Cancelled to ask about one of its tool calls, whose results it still wants. */
   private heldResponseId: string | null = null
+  /** The next reply answers something the app dealt with, so nobody hears it. */
+  private dropNextReply = false
+  /** What the app wants said, in order, once nobody speaks. */
+  private announcements: {
+    id: string
+    text: string
+    settle(outcome: AnnouncementOutcome): void
+  }[] = []
+  /** The one that is being said. */
+  private telling: {
+    id: string
+    responseId: string | null
+    /** Some of it was played. */
+    audible: boolean
+    said: string
+    settle(outcome: AnnouncementOutcome): void
+  } | null = null
+  /** The one that was told last, while nothing was said after it. */
+  private lastTold: string | null = null
+  private quietTimer: ReturnType<typeof setInterval> | null = null
+  private quietSince: number | null = null
+  private silentUntil = Number.NEGATIVE_INFINITY
+  /** The person has said or sent something no reply has begun to. */
+  private unanswered = false
+  private stallTimer: ReturnType<typeof setTimeout> | null = null
+  /** The words of an utterance that may still go on, by the item they came in. */
+  private words: { items: Map<string, string>; timer: ReturnType<typeof setTimeout> } | null = null
+  private voiceEndedAt = Number.NEGATIVE_INFINITY
+  /** How the utterance the person is making began. */
+  private utterance: Pick<HeardUtterance, "answers" | "overVoice"> | null = null
   private pendingAssistantFinal: {
     event: Extract<RealtimeServerEvent, { type: "audio-transcript-done" | "text-done" }>
     /** Connection the final arrived on; a later commit must keep its turn id. */
@@ -405,6 +476,11 @@ export class LiveVoiceController {
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
     this.pendingAssistantFinal = null
+    this.dropNextReply = false
+    this.silentUntil = Number.NEGATIVE_INFINITY
+    this.lastTold = null
+    this.utterance = null
+    this.voiceEndedAt = Number.NEGATIVE_INFINITY
     this.beginFirstAudioFrame()
     this.setState({
       ...createInitialLiveVoiceState(),
@@ -503,6 +579,9 @@ export class LiveVoiceController {
     if (this.isMicrophoneHeldShut()) return
     this.pushToTalkActive = true
     this.pushToTalkAudioMs = 0
+    this.dropNextReply = false
+    // The voice ends with the press, before the microphone opens.
+    this.utterance = this.newUtterance(false)
     if (this.isAssistantBusy()) {
       this.bargeIn()
     }
@@ -605,6 +684,7 @@ export class LiveVoiceController {
     if (!screened) return false
 
     this.clearPendingSoftInterruption()
+    this.dropNextReply = false
     if (this.isAssistantBusy()) {
       this.bargeIn()
     }
@@ -629,6 +709,60 @@ export class LiveVoiceController {
     })
     this.askForReply("turn")
     return true
+  }
+
+  /**
+   * Have the voice say something the person did not ask for just now: a result,
+   * or a question of the app. It waits until nobody speaks and is said once.
+   * `id` names it, for {@link HeardUtterance.answers} and for taking it back.
+   */
+  announce(id: string, text: string): Promise<AnnouncementOutcome> {
+    const screened = screenLiveVoiceText(text)
+    if (!this.started || !screened || this.activeSession.capabilities.supportsTextInput === false) {
+      return Promise.resolve({ end: "unavailable", said: "" })
+    }
+    return new Promise((settle) => {
+      this.announcements.push({ id, text: screened, settle })
+      this.quietTimer ??= setInterval(() => this.announceWhenQuiet(), QUIET_CHECK_MS)
+    })
+  }
+
+  /** Take back an announcement that has not begun. */
+  withdrawAnnouncement(id: string): void {
+    const waiting = this.announcements.filter((entry) => entry.id === id)
+    this.announcements = this.announcements.filter((entry) => entry.id !== id)
+    for (const entry of waiting) entry.settle({ end: "unsaid", said: "" })
+  }
+
+  /** End the voice at once. What the app wants said waits a while longer. */
+  silence(): void {
+    if (!this.started) return
+    this.silentUntil = (this.options.now ?? Date.now)() + SILENCE_AFTER_STOP_MS
+    this.skipReply()
+  }
+
+  /**
+   * End what plays, what is being made, and the reply the provider begins by
+   * itself to what was just said: the app takes care of that utterance.
+   */
+  skipReply(): void {
+    if (!this.started) return
+    this.clearPendingSoftInterruption()
+    this.replyOwed = null
+    this.dropNextReply =
+      this.replyAsked !== null ||
+      this.heardTurn !== null ||
+      (this.activeSession.capabilities.repliesOnRequest === false &&
+        this.unanswered &&
+        !this.assistantResponseActive)
+    // One that does not come must not cost the person the next one.
+    if (this.dropNextReply) this.watchForStall()
+    if (this.isAssistantBusy()) this.bargeIn()
+    this.setState({
+      ...this.state,
+      phase: this.transportReadyForUplink ? "listening" : this.state.phase,
+      assistantDraft: "",
+    })
   }
 
   /** Pause capture & playback on mobile backgrounding or OS audio interruption (PG5). */
@@ -758,6 +892,10 @@ export class LiveVoiceController {
     this.pendingAssistantFinal = null
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
+    this.endTelling("interrupted")
+    for (const entry of this.announcements.splice(0)) entry.settle({ end: "unsaid", said: "" })
+    this.clearStallTimer()
+    this.takeWords()
     // Invalidate before tearing anything down: a tool still running must not be
     // able to send its result into whatever session replaces this one, and its
     // gate release must not unmute that session's microphone.
@@ -1116,7 +1254,10 @@ export class LiveVoiceController {
    */
   private askForReply(reason: ReplyReason): void {
     if (this.activeSession.capabilities.repliesOnRequest === false) {
-      if (reason === "turn") this.transport?.send({ type: "response-create" })
+      if (reason !== "turn") return
+      this.unanswered = true
+      this.transport?.send({ type: "response-create" })
+      this.watchForStall()
       return
     }
     if (
@@ -1131,6 +1272,153 @@ export class LiveVoiceController {
     this.replyOwed = null
     this.replyAsked = reason
     this.transport?.send({ type: "response-create" })
+    this.watchForStall()
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimer !== null) clearTimeout(this.stallTimer)
+    this.stallTimer = null
+  }
+
+  /**
+   * Give up a turn or a reply of which nothing more comes. Gemini tells when a
+   * noise begins and never that it was one, and a provider may drop a request.
+   * The app would wait for either for the rest of the call.
+   */
+  private watchForStall(): void {
+    this.clearStallTimer()
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null
+      // Only Gemini leaves out the end of speech. Elsewhere the person still speaks.
+      if (this.heardTurn === "finished" || this.activeSession.provider === "google") {
+        this.heardTurn = null
+      }
+      this.unanswered = false
+      this.dropNextReply = false
+      this.replyAsked = null
+      if (this.telling?.responseId === null) this.endTelling("interrupted")
+      if (
+        !this.heardTurn &&
+        !this.isAssistantBusy() &&
+        (this.state.phase === "speaking" || this.state.phase === "thinking")
+      ) {
+        this.setState({ ...this.state, phase: "listening", userDraft: undefined })
+      }
+      this.settleReply()
+    }, GIVEN_UP_AFTER_MS)
+    ;(this.stallTimer as unknown as { unref?: () => void }).unref?.()
+  }
+
+  /** Whether something the app says now would cut nobody off. */
+  private isQuiet(): boolean {
+    return (
+      this.started &&
+      this.transport?.isOpen === true &&
+      this.transportReadyForUplink &&
+      this.state.phase === "listening" &&
+      !this.state.userDraft &&
+      !this.lifecyclePaused &&
+      !this.pushToTalkActive &&
+      !this.gate.suspended &&
+      !this.heardTurn &&
+      !this.words &&
+      !this.replyAsked &&
+      !this.replyOwed &&
+      !this.telling &&
+      !this.isAssistantBusy()
+    )
+  }
+
+  private announceWhenQuiet(): void {
+    if (this.announcements.length === 0) {
+      if (this.quietTimer !== null) clearInterval(this.quietTimer)
+      this.quietTimer = null
+      this.quietSince = null
+      return
+    }
+    const now = (this.options.now ?? Date.now)()
+    if (now < this.silentUntil || !this.isQuiet()) {
+      this.quietSince = null
+      return
+    }
+    this.quietSince ??= now
+    if (now - this.quietSince < QUIET_BEFORE_ANNOUNCEMENT_MS) return
+    this.quietSince = null
+    const { id, text, settle } = this.announcements.shift()!
+    this.telling = { id, settle, responseId: null, audible: false, said: "" }
+    this.dropNextReply = false
+    this.transport?.send({
+      type: "conversation-item-create",
+      item: { type: "text-message", role: "user", text },
+    })
+    this.askForReply("turn")
+    this.setState({ ...this.state, phase: "thinking" })
+  }
+
+  private endTelling(ended: "told" | "interrupted"): void {
+    const { telling } = this
+    if (!telling) return
+    this.telling = null
+    const end = telling.audible ? ended : "unsaid"
+    if (end === "told") {
+      this.lastTold = telling.id
+      this.utterance = null
+    }
+    telling.settle({ end, said: telling.said })
+  }
+
+  /** The reply that says the announcement was played to its end. */
+  private finishTelling(): void {
+    if (this.telling?.responseId && this.telling.responseId === this.assistantResponseId) {
+      this.endTelling("told")
+    }
+  }
+
+  private newUtterance(overVoice: boolean): Pick<HeardUtterance, "answers" | "overVoice"> {
+    return { overVoice, ...(this.lastTold ? { answers: this.lastTold } : {}) }
+  }
+
+  private isVoiceAudible(): boolean {
+    return this.playback?.state === "playing" || this.playback?.state === "paused"
+  }
+
+  /** The person begins to speak, or the first words of it arrive. */
+  private noteSpeech(tailMs: number): void {
+    this.dropNextReply = false
+    this.unanswered = true
+    const overVoice =
+      this.isVoiceAudible() || (this.options.now ?? Date.now)() - this.voiceEndedAt < tailMs
+    // Speech whose words never came may have been the app's own, so it stays in doubt.
+    this.utterance = this.newUtterance(overVoice || this.utterance?.overVoice === true)
+  }
+
+  /** Keep words of an utterance until it is known, or likely, that they are all. */
+  private gatherWords(itemId: string, transcript: string): void {
+    const items = this.words?.items ?? new Map<string, string>()
+    items.set(itemId, transcript)
+    if (this.words) clearTimeout(this.words.timer)
+    const timer = setTimeout(() => this.hear(this.takeWords()), WORDS_SETTLED_MS)
+    ;(timer as unknown as { unref?: () => void }).unref?.()
+    this.words = { items, timer }
+  }
+
+  private takeWords(): string {
+    const { words } = this
+    if (!words) return ""
+    clearTimeout(words.timer)
+    this.words = null
+    return [...words.items.values()].join("")
+  }
+
+  private hear(transcript: string): void {
+    if (!this.utterance) this.noteSpeech(VOICE_TAIL_BEFORE_WORDS_MS)
+    const began = this.utterance!
+    this.utterance = null
+    const text = screenLiveVoiceText(transcript)
+    if (!text) return
+    const command = spokenCommand(text)
+    if (command === "stop" || command === "quiet") this.silence()
+    this.options.onHeard?.({ text, ...began, ...(command ? { command } : {}) })
   }
 
   private settleReply(): void {
@@ -1189,8 +1477,10 @@ export class LiveVoiceController {
     if (event.type === "response-created") {
       this.beginAssistantResponse(event.responseId)
       this.toolRuntime?.beginResponse(event.responseId)
-      if (this.pushToTalkActive || this.replyOwed === "turn") {
-        // The answer to the turn before, while the person already says or has sent more.
+      if (this.dropNextReply || this.pushToTalkActive || this.replyOwed === "turn") {
+        // Dealt with already, or the answer to the turn before while the person
+        // says or has sent more.
+        this.dropNextReply = false
         this.bargeIn()
         this.settleReply()
         return
@@ -1201,10 +1491,12 @@ export class LiveVoiceController {
       // Gemini does not emit response-created. Its mapper advances the
       // synthetic responseId on the first event of the next model turn.
       this.beginAssistantResponse(responseId)
+      if (this.dropBegunReply()) return
     } else if (this.isAssistantOutputEvent(event)) {
       const responseId = this.assistantEventResponseId(event)
       if (responseId && responseId !== this.assistantResponseId) {
         this.beginAssistantResponse(responseId)
+        if (this.dropBegunReply()) return
       }
     }
 
@@ -1242,12 +1534,23 @@ export class LiveVoiceController {
         this.activePlaybackGeneration = this.playbackGeneration
         this.assistantItemId = event.itemId
         this.playback?.enqueueBase64(event.delta)
+        if (this.telling?.responseId === event.responseId) this.telling.audible = true
         break
       case "audio-done":
         this.playback?.endTurn()
         break
       case "speech-started": {
+        this.noteSpeech(VOICE_TAIL_MS)
+        // What was asked for before would begin over the person, who gets a reply to this.
+        if (
+          this.replyAsked !== null &&
+          (this.telling?.responseId === null || this.interruptionMode === "immediate")
+        ) {
+          this.dropNextReply = true
+        }
+        if (this.telling?.responseId === null) this.endTelling("interrupted")
         this.heardTurn = "speaking"
+        if (this.activeSession.provider === "google") this.watchForStall()
         if (this.isAssistantBusy()) {
           if (this.interruptionMode === "off") {
             return
@@ -1264,6 +1567,7 @@ export class LiveVoiceController {
         if (this.heardTurn) {
           // While it answers, the provider does not start a second reply by itself.
           this.heardTurn = this.assistantResponseActive ? null : "finished"
+          if (this.heardTurn) this.watchForStall()
           // The one it starts now takes in the results it already has.
           if (this.heardTurn && this.replyOwed === "results") this.replyOwed = null
         }
@@ -1285,12 +1589,13 @@ export class LiveVoiceController {
               serverContent?: { inputTranscription?: { finished?: unknown } }
             }
           | undefined
-        const unfinished =
-          raw?.inputTranscription?.finished === false ||
-          raw?.serverContent?.inputTranscription?.finished === false
+        const finished = (raw?.serverContent?.inputTranscription ?? raw?.inputTranscription)
+          ?.finished
+        const unfinished = finished === false
         if (this.pendingSoftInterruptionTimer !== null) {
           const transcript = event.transcript ?? ""
           if (isBackchannelUtterance(transcript)) {
+            this.utterance = null
             this.recoverFalseInterruption()
             return
           }
@@ -1307,6 +1612,19 @@ export class LiveVoiceController {
           this.lastEndOfUtteranceAt = (this.options.now ?? Date.now)()
           this.pendingAudibleEouAt = this.lastEndOfUtteranceAt
         }
+        if (!unfinished) {
+          this.setState(
+            reduceLiveVoiceServerEvent(this.state, event, { turnScope: this.turnScope() })
+          )
+          this.gatherWords(event.itemId, event.transcript ?? "")
+          if (this.activeSession.provider !== "google" || finished === true) {
+            this.hear(this.takeWords())
+            return
+          }
+        }
+        if (!this.utterance) this.noteSpeech(VOICE_TAIL_BEFORE_WORDS_MS)
+        if (!this.assistantResponseActive) this.watchForStall()
+        if (!unfinished) return
         break
       }
       case "response-done": {
@@ -1318,6 +1636,7 @@ export class LiveVoiceController {
         if (status === "failed" || status === "cancelled" || status === "incomplete") {
           this.pendingAssistantFinal = null
           this.interruptPlayback()
+          this.endTelling("interrupted")
           if (event.responseId === this.heldResponseId) {
             this.toolRuntime?.endResponse(event.responseId)
           } else {
@@ -1335,6 +1654,7 @@ export class LiveVoiceController {
             return
           }
           this.commitPendingAssistantFinal()
+          this.finishTelling()
         }
         break
       }
@@ -1342,10 +1662,15 @@ export class LiveVoiceController {
       case "text-delta":
         this.assistantResponseActive = true
         this.assistantItemId = event.itemId
+        if (this.telling?.responseId === event.responseId) this.telling.said += event.delta ?? ""
         break
       case "audio-transcript-done":
       case "text-done":
         this.assistantItemId = event.itemId
+        if (this.telling?.responseId === event.responseId) {
+          const whole = event.type === "audio-transcript-done" ? event.transcript : event.text
+          if (whole) this.telling.said = whole
+        }
         this.pendingAssistantFinal = { event, scope: this.turnScope() }
         if (this.assistantPlaybackEnded) this.commitPendingAssistantFinal()
         // A final transcript is not verified until queued audio drains (or a
@@ -1361,6 +1686,9 @@ export class LiveVoiceController {
         }
         const asked = this.replyAsked
         this.replyAsked = null
+        // The reply that was to be dropped is not made at all.
+        if (asked) this.dropNextReply = false
+        if (this.telling?.responseId === null) this.endTelling("interrupted")
         if (isAlreadyAnsweringError(event) && this.transport?.isOpen) {
           // Nothing is lost: the request goes again when that answer ends.
           this.replyOwed ??= asked ?? "results"
@@ -1443,7 +1771,7 @@ export class LiveVoiceController {
     const playback = this.playback
     if (!playback) return
 
-    const playbackActive = playback.state === "playing" || playback.state === "paused"
+    const playbackActive = this.isVoiceAudible()
     const wasResponseActive = this.assistantResponseActive
     const interrupted = playbackActive || wasResponseActive
     if (!interrupted) {
@@ -1451,6 +1779,7 @@ export class LiveVoiceController {
       return
     }
     const interruptedDraft = this.state.assistantDraft.trim()
+    this.endTelling("interrupted")
     this.suppressAssistantOutput = true
     this.suppressedResponseId = this.assistantResponseId
     if (this.assistantResponseId) {
@@ -1502,6 +1831,9 @@ export class LiveVoiceController {
 
   private interruptPlayback(): void {
     this.playbackGeneration += 1
+    if (this.isVoiceAudible()) {
+      this.voiceEndedAt = (this.options.now ?? Date.now)()
+    }
     this.playback?.interrupt()
   }
 
@@ -1517,6 +1849,12 @@ export class LiveVoiceController {
     this.replyAsked = null
     this.replyOwed = null
     this.heldResponseId = null
+    this.dropNextReply = false
+    this.unanswered = false
+    this.clearStallTimer()
+    this.takeWords()
+    this.utterance = null
+    this.endTelling("interrupted")
     this.interruptPlayback()
     this.pendingAssistantFinal = null
     this.assistantResponseActive = false
@@ -1841,10 +2179,24 @@ export class LiveVoiceController {
     return "responseId" in event && typeof event.responseId === "string" ? event.responseId : null
   }
 
+  /** End a reply that has just begun and that nobody is to hear. */
+  private dropBegunReply(): boolean {
+    if (!this.dropNextReply) return false
+    this.dropNextReply = false
+    this.bargeIn()
+    return true
+  }
+
   private beginAssistantResponse(responseId: string): void {
+    if (this.telling?.responseId === null) this.telling.responseId = responseId
+    else this.endTelling("interrupted")
+    this.lastTold = null
+    // One that was asked for says nothing about whether the person has finished.
+    if (this.replyAsked === null || this.heardTurn === "finished") this.heardTurn = null
     // What is still owed came too late for this one, and is asked for after it.
     this.replyAsked = null
-    this.heardTurn = null
+    this.unanswered = false
+    this.clearStallTimer()
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
     this.assistantResponseId = responseId
@@ -1858,10 +2210,11 @@ export class LiveVoiceController {
     // Ignore stale playback-ended callbacks from a previous/interrupted turn (AV03).
     if (this.activePlaybackGeneration !== this.playbackGeneration) return
     this.assistantPlaybackEnded = true
+    this.voiceEndedAt = (this.options.now ?? Date.now)()
     this.commitPendingAssistantFinal()
-    if (!this.assistantResponseActive && this.state.phase === "responding") {
-      this.setState({ ...this.state, phase: "listening" })
-    }
+    if (this.assistantResponseActive) return
+    if (this.state.phase === "responding") this.setState({ ...this.state, phase: "listening" })
+    this.finishTelling()
   }
 
   private handlePlaybackAudibleStart(): void {
@@ -1878,12 +2231,8 @@ export class LiveVoiceController {
   }
 
   private isAssistantBusy(): boolean {
-    const playbackState = this.playback?.state
     return (
-      this.assistantResponseActive ||
-      playbackState === "playing" ||
-      playbackState === "paused" ||
-      this.state.phase === "responding"
+      this.assistantResponseActive || this.isVoiceAudible() || this.state.phase === "responding"
     )
   }
 

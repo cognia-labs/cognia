@@ -1279,7 +1279,14 @@
       "languageLabel": "Language",
       "listening": "Listening…",
       "live": {
+        "degraded": {
+          "contextTruncated": "Earlier conversation context was trimmed to stay within the live voice budget.",
+          "droppedTools": "{count, plural, one {# tool is} other {# tools are}} not available in live voice.",
+          "history": "Started without the earlier conversation history — it could not be read.",
+          "tools": "Tools are unavailable in this call — they could not be loaded."
+        },
         "description": "Talk naturally, interrupt at any time, and keep the conversation moving hands-free.",
+        "dockedLabel": "Active live voice controls",
         "end": "End live voice",
         "errors": {
           "codes": {
@@ -1302,37 +1309,15 @@
           "sessionFailed": "The live voice connection was interrupted. End the session and try again.",
           "startFailed": "Could not start live voice. Check your provider key and microphone access.",
           "busy": "Another live voice call is running. End it first.",
-          "conversationChanged": "The conversation changed, so the call ended."
+          "conversationChanged": "The conversation changed, so the call ended.",
+          "crashed": "Live voice stopped because of a problem in the app. Start the call again."
         },
-        "busyConcurrentHint": "Start live voice (current text conversation will keep running)",
-        "busyHint": "Finish or approve the current text response before starting live voice.",
-        "degraded": {
-          "contextTruncated": "Earlier conversation context was trimmed to stay within the live voice budget.",
-          "droppedTools": "{count, plural, one {# tool is} other {# tools are}} not available in live voice.",
-          "history": "Started without the earlier conversation history — it could not be read.",
-          "tools": "Tools are unavailable in this call — they could not be loaded."
-        },
-        "delegation": {
-          "activeCount": "{count} active",
-          "activeTitle": "Delegated tasks (continue after hang-up)",
-          "cancelFailed": "Could not cancel delegated task.",
-          "cancelTask": "Cancel task",
-          "deduplicatedToast": "Already delegated as Run {runId}.",
-          "delegateAria": "Delegate task to main conversation assistant",
-          "delegateButton": "Delegate",
-          "delegateFailed": "Could not delegate task to the conversation assistant.",
-          "delegatedToast": "Delegated to assistant (Run {runId}). Continues after hang-up.",
-          "pendingApprovals": "{count} approval",
-          "statusCancelled": "Cancelled",
-          "statusCompleted": "Done",
-          "statusFailed": "Failed",
-          "statusRunning": "Running",
-          "statusWaiting": "Waiting"
-        },
-        "dockedLabel": "Active live voice controls",
         "expand": "Expand live voice",
         "inputLevel": "Microphone input level",
         "insertToDraft": "Insert into conversation input",
+        "insertedToDraft": "Added to the conversation’s message box",
+        "savedAsChat": "The call was saved as a conversation.",
+        "openChat": "Open",
         "lifecycle": {
           "backgrounded": "Paused while app is in the background.",
           "interrupted": "Paused by system audio interruption.",
@@ -1340,11 +1325,12 @@
           "routeChanged": "Audio route changed ({route}).",
           "routeChangedDefault": "Audio route changed to system default."
         },
+        "minimize": "Minimize to conversation",
         "mixedInput": {
           "attachImage": "Attach image",
           "imageNoText": "Image attached (no text detected)",
           "imageOcrReady": "OCR extracted",
-          "placeholder": "Type a message or ask to delegate…",
+          "placeholder": "Type a message or a task…",
           "quoteEmpty": "No recent messages to quote.",
           "quoteMessage": "Quote conversation message",
           "quoteTitle": "Recent conversation messages",
@@ -1352,9 +1338,8 @@
           "removeImage": "Remove image",
           "removeQuote": "Remove quote",
           "send": "Send to live voice",
-          "voiceOnlyHint": "This provider does not accept mid-call text; use Delegate to run tasks in the conversation."
+          "voiceOnlyHint": "This provider takes no text during a call. Use Hand over to start a task from it."
         },
-        "minimize": "Minimize to conversation",
         "mute": "Mute microphone",
         "noMicrophone": "No microphone found.",
         "phases": {
@@ -1374,7 +1359,42 @@
         "selectMicrophone": "Switch microphone",
         "selectOutput": "Switch speaker output",
         "startLive": "Start live voice",
+        "stopNow": "Stop speaking and desktop work",
         "systemDefaultOutput": "System default output",
+        "tasks": {
+          "title": "Tasks from this call",
+          "count": "{count, plural, one {# task} other {# tasks}}",
+          "asking": "{count, plural, one {# task needs you} other {# tasks need you}}",
+          "needsPermission": "Waits for your permission",
+          "asks": "Wants to use {tool}",
+          "inFolder": "In {folder}",
+          "allow": "Allow",
+          "deny": "Deny",
+          "openRun": "Show the run",
+          "stop": "Stop",
+          "open": "Details",
+          "unread": "The state of the tasks is unknown for now.",
+          "handOver": "Hand over",
+          "handOverAria": "Hand this over as a task that runs by itself",
+          "started": "“{title}” was handed over. It goes on after you hang up.",
+          "notStarted": "“{title}” is on the list, but it did not start.",
+          "startFailed": "The task could not be handed over.",
+          "imageTextOnly": "It got the text found in the image, not the picture.",
+          "imageLeftOut": "No text was found in the image, so the picture was left out.",
+          "refused": {
+            "private": "This holds personal data or a secret, so it was not handed over. Change it and try again.",
+            "empty": "There is nothing to hand over yet.",
+            "chat-gone": "The conversation of this call was deleted, so no task was started.",
+            "other-computer": "This conversation runs on another computer. Write the task there instead.",
+            "needs-app": "Tasks run in the Cognia desktop app. Write it in the conversation here instead.",
+            "ssh-folder": "This conversation works in a folder on an SSH machine, where a task cannot run by itself. Write it in the conversation instead.",
+            "team-chat": "Several people or agents answer in this conversation, and a task runs with one agent. Write it in the conversation instead.",
+            "other-folder": "This conversation works in a folder that is not part of its workspace, so no task was started. Add the folder to the workspace, or write it in the conversation.",
+            "folder-gone": "The folder this conversation works in is no longer in the workspace, so no task was started.",
+            "folder-unreadable": "The folder this conversation works in could not be read, so no task was started.",
+            "branch-waiting": "The folder is not on the branch you picked yet, so no task was started. Switch the folder to it, or write the first message in the conversation."
+          }
+        },
         "title": "Live voice",
         "transparency": {
           "audibleAudioMs": "Audible {ms}ms",

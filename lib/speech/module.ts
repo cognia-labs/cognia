@@ -11,8 +11,8 @@ export default defineHostModule({
   stage: "stable",
   acceptance: { realSmoke: "pending" },
   // The read-aloud engine binding and live voice, their React glue, the
-  // settings section, the live voice dialog the composer opens, and live
-  // voice's native bridge, and the provider keys with their keyring. The
+  // settings section, the live voice call the shell holds, and live voice's
+  // native bridge, and the provider keys with their keyring. The
   // phone's speech page is the Me tab's, which edits the same settings.
   owns: [
     "components/chat/composer/live-voice-dialog",
@@ -28,13 +28,26 @@ export default defineHostModule({
   ],
   // The settings section's drafts and the settings view are the settings
   // store's. (Live voice tool approvals wait in the kernel's HITL registry.)
-  dependsOn: ["ai", "settings-store"],
+  // A call hands work over as board tasks, which run where the workspace puts
+  // threads, and shows them with what they ask for (ADR-0290).
+  dependsOn: [
+    "agent",
+    "agent-runs",
+    "agent-tasks",
+    "ai",
+    "git",
+    "project-coordinator",
+    "settings-store",
+  ],
   // Mid-call mixed image attachments optionally run on-device OCR via the `ocr` port (PG1).
   requires: ["ocr?"],
-  // What the composer opens (live voice), what the character editor tries a
-  // voice with, and the speech preferences and provider keys others read.
+  // The live voice call the shell mounts and the button a composer asks for it
+  // with, what the character editor tries a voice with, and the speech
+  // preferences and provider keys others read.
   api: [
     "components/chat/composer/live-voice-dialog.tsx",
+    "components/chat/composer/live-voice/live-voice-button.tsx",
+    "lib/voice/live/call-request.ts",
     "components/settings/speech/dictation-settings.tsx",
     "components/settings/speech/microphone-selector.tsx",
     "components/settings/speech/test-tts-button.tsx",

@@ -31,6 +31,7 @@ function baseProps() {
     onSelectMicrophone: jest.fn(),
     onSelectOutputDevice: jest.fn(),
     onPushToTalk: jest.fn(),
+    onStop: jest.fn(),
     onToggleMute: jest.fn(),
     onEndSession: jest.fn(),
     t,
@@ -38,7 +39,7 @@ function baseProps() {
 }
 
 describe("LiveVoiceControlsPanel", () => {
-  it("switches turn mode, interruption mode, mute, and end session", async () => {
+  it("switches turn mode, interruption mode, mute, stops and ends the session", async () => {
     const props = baseProps()
     const user = userEvent.setup()
     render(
@@ -55,6 +56,10 @@ describe("LiveVoiceControlsPanel", () => {
 
     await user.click(screen.getByLabelText("mute"))
     expect(props.onToggleMute).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByLabelText("stopNow"))
+    expect(props.onStop).toHaveBeenCalledTimes(1)
+    expect(props.onEndSession).not.toHaveBeenCalled()
 
     await user.click(screen.getByLabelText("end"))
     expect(props.onEndSession).toHaveBeenCalledTimes(1)

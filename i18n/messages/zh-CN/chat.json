@@ -1279,7 +1279,14 @@
       "languageLabel": "语言",
       "listening": "正在聆听…",
       "live": {
+        "degraded": {
+          "contextTruncated": "较早的对话上下文已按实时语音预算截断。",
+          "droppedTools": "有 {count} 个工具无法在实时语音中使用。",
+          "history": "无法读取之前的对话记录，本次通话未带入对话上下文。",
+          "tools": "无法加载工具，本次通话不能调用工具。"
+        },
         "description": "自然连续对话，随时插话打断，免手动保持交流。",
+        "dockedLabel": "实时语音悬浮控制栏",
         "end": "结束实时语音",
         "errors": {
           "codes": {
@@ -1302,37 +1309,15 @@
           "sessionFailed": "实时语音连接已中断，请结束会话后重试。",
           "startFailed": "无法启动实时语音。请检查服务商密钥与麦克风权限。",
           "busy": "另一个实时语音通话正在进行，请先结束它。",
-          "conversationChanged": "对话已变更，通话已结束。"
+          "conversationChanged": "对话已变更，通话已结束。",
+          "crashed": "应用内部出错，实时语音已停止。请重新开始通话。"
         },
-        "busyConcurrentHint": "开始实时语音（当前文字回复将继续执行）",
-        "busyHint": "请先完成或批准当前文字回复，再启动实时语音。",
-        "degraded": {
-          "contextTruncated": "较早的对话上下文已按实时语音预算截断。",
-          "droppedTools": "有 {count} 个工具无法在实时语音中使用。",
-          "history": "无法读取之前的对话记录，本次通话未带入对话上下文。",
-          "tools": "无法加载工具，本次通话不能调用工具。"
-        },
-        "delegation": {
-          "activeCount": "{count} 个进行中",
-          "activeTitle": "已委派任务（挂断后继续执行）",
-          "cancelFailed": "无法取消已委派任务。",
-          "cancelTask": "取消任务",
-          "deduplicatedToast": "该任务已在执行中（Run {runId}）。",
-          "delegateAria": "委派给当前对话助手执行",
-          "delegateButton": "委派执行",
-          "delegateFailed": "无法委派任务给对话助手。",
-          "delegatedToast": "已委派给助手（Run {runId}），挂断后仍会继续执行。",
-          "pendingApprovals": "{count} 项待审批",
-          "statusCancelled": "已取消",
-          "statusCompleted": "已完成",
-          "statusFailed": "失败",
-          "statusRunning": "执行中",
-          "statusWaiting": "等待审批"
-        },
-        "dockedLabel": "实时语音悬浮控制栏",
         "expand": "展开实时语音",
         "inputLevel": "麦克风输入音量",
         "insertToDraft": "插入到对话输入框",
+        "insertedToDraft": "已加入对话输入框",
+        "savedAsChat": "通话已保存为一个对话。",
+        "openChat": "打开",
         "lifecycle": {
           "backgrounded": "应用进入后台，语音采集与播报已暂停。",
           "interrupted": "被系统音频或来电中断，通话已暂停。",
@@ -1340,11 +1325,12 @@
           "routeChanged": "音频设备已切换（{route}）。",
           "routeChangedDefault": "音频设备已切换为系统默认设备。"
         },
+        "minimize": "最小化到对话",
         "mixedInput": {
           "attachImage": "发送图片",
           "imageNoText": "已附图片（未识别到文字）",
           "imageOcrReady": "已识别文字",
-          "placeholder": "输入文字，或委派给助手执行…",
+          "placeholder": "输入文字，或写下要交办的任务…",
           "quoteEmpty": "暂无可引用的消息。",
           "quoteMessage": "引用对话消息",
           "quoteTitle": "最近对话消息",
@@ -1352,9 +1338,8 @@
           "removeImage": "移除图片",
           "removeQuote": "移除引用",
           "send": "发送到实时语音",
-          "voiceOnlyHint": "当前服务商不支持通话中发文字，可直接委派给助手在对话中执行。"
+          "voiceOnlyHint": "当前服务商不支持通话中发文字，可以用「交给后台」把它作为任务执行。"
         },
-        "minimize": "最小化到对话",
         "mute": "麦克风静音",
         "noMicrophone": "未找到麦克风。",
         "phases": {
@@ -1374,7 +1359,42 @@
         "selectMicrophone": "切换麦克风",
         "selectOutput": "切换输出设备",
         "startLive": "开始实时语音",
+        "stopNow": "停止播报和桌面操作",
         "systemDefaultOutput": "系统默认输出",
+        "tasks": {
+          "title": "本次通话的任务",
+          "count": "{count} 个任务",
+          "asking": "{count} 个任务等你处理",
+          "needsPermission": "等待你的许可",
+          "asks": "想使用 {tool}",
+          "inFolder": "所在文件夹：{folder}",
+          "allow": "允许",
+          "deny": "拒绝",
+          "openRun": "查看运行",
+          "stop": "停止",
+          "open": "详情",
+          "unread": "暂时不知道任务的状态。",
+          "handOver": "交给后台",
+          "handOverAria": "作为独立任务交给后台执行",
+          "started": "已交办「{title}」，挂断后会继续执行。",
+          "notStarted": "「{title}」已加入列表，但没有开始执行。",
+          "startFailed": "没能交办这个任务。",
+          "imageTextOnly": "任务只拿到了图片里的文字，没有拿到图片。",
+          "imageLeftOut": "图片里没有识别到文字，所以没有带上图片。",
+          "refused": {
+            "private": "内容包含个人信息或密钥，没有交办。请修改后重试。",
+            "empty": "还没有可以交办的内容。",
+            "chat-gone": "本次通话所在的对话已被删除，没有开始任务。",
+            "other-computer": "这个对话在另一台电脑上运行，请在那边写下任务。",
+            "needs-app": "任务要在 Cognia 桌面应用里运行。在这里请直接写进对话。",
+            "ssh-folder": "这个对话使用 SSH 机器上的文件夹，任务无法在那里独立运行。请直接在对话里写下它。",
+            "team-chat": "这个对话由多人或多个 Agent 一起回答，而任务只由一个 Agent 执行。请直接写进对话。",
+            "other-folder": "这个对话使用的文件夹不属于它所在的工作区，没有开始任务。请先把文件夹加入工作区，或直接写进对话。",
+            "folder-gone": "这个对话使用的文件夹已不在工作区里，没有开始任务。",
+            "folder-unreadable": "无法读取这个对话使用的文件夹，没有开始任务。",
+            "branch-waiting": "文件夹还没有切换到你选的分支，没有开始任务。请先切换分支，或直接在对话里写下第一条消息。"
+          }
+        },
         "title": "实时语音",
         "transparency": {
           "audibleAudioMs": "可闻 {ms}ms",

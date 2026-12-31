@@ -7,6 +7,8 @@ import { installGlobalErrorHandlers } from "@cognia/logging/global-error-handler
 interface RuntimeInitializerBoundaryProps {
   /** Human-readable identifier for crash logs. */
   name: string
+  /** For one the person asked for: they have to hear that it is gone. */
+  onFailed?: () => void
   children: ReactNode
 }
 
@@ -40,6 +42,7 @@ export class RuntimeInitializerBoundary extends Component<
       initializer: this.props.name,
       componentStack: info.componentStack ?? undefined,
     })
+    this.props.onFailed?.()
   }
 
   render(): ReactNode {

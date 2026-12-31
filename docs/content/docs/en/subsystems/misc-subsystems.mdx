@@ -115,10 +115,33 @@ connector WebSocket. Qwen and Baidu use realtime JSON adapters; Doubao uses its
 gzip binary framing. The native socket accepts text and binary frames and uses
 a caller-preallocated handle so listeners exist before the handshake.
 
-The composer trigger follows the master switch, configuration readiness and
-text-chat busy state. Starting a session stops ordinary TTS; assistant messages
-already carrying audio modality are excluded from auto-TTS. Final user speech
-is persisted in the message timeline and copied to the composer exactly once.
+The button in a composer (`live-voice-button.tsx`) follows the master switch,
+configuration readiness and text-chat busy state. It only leaves a request in
+`lib/voice/live/call-request.ts`: the shell holds the call
+(`components/shell/pending-dialogs-host.tsx`), so it goes on when another
+conversation or page opens. Starting a session stops ordinary TTS; assistant
+messages already carrying audio modality are excluded from auto-TTS. What was
+said is saved in the message timeline, and a turn reaches the composer only when
+the person puts it there.
+
+A call looks things up by itself and hands everything else over
+([ADR-0290](../adr/0290-a-call-talks-and-tasks-do-the-work)). The parts are in
+`lib/voice/live/`:
+
+- `tasks.ts` and `task-start.ts`: start, check, tell and stop a task of the
+  agent board. Each task gets a conversation of its own with the agent, model,
+  permissions and place of the chat.
+- `new-chat.ts`: the conversation of a call that started on the welcome, with
+  what was picked there. It never comes to the front by itself.
+- `spoken-commands.ts` and `spoken-approval.ts`: the words the app acts on
+  itself, a lone "stop" and the yes or no to an approval, and which approvals a
+  voice may give.
+- `call-desk.ts`: says results and approvals when nobody speaks, for a call in
+  the window and one on the pet card alike.
+
+A provider's default model is in `adapter-registry.ts`. A Qwen voice belongs to
+one generation of models, so a deployment that names a voice and no model gets
+the model of that voice.
 
 ## Push
 

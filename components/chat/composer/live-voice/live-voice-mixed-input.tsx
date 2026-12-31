@@ -22,7 +22,7 @@ export interface LiveVoiceMixedInputProps {
   quotePickerOpen: boolean
   quotableMessages: readonly LiveVoiceQuotableMessage[]
   canSendMixedText: boolean
-  canDelegate: boolean
+  canHandOver: boolean
   onMixedTextChange: (value: string) => void
   onAttachImage: (file: File | undefined) => void
   onRemoveImage: () => void
@@ -30,7 +30,8 @@ export interface LiveVoiceMixedInputProps {
   onQuotePickerOpenChange: (open: boolean) => void
   onSelectQuote: (message: LiveVoiceQuotableMessage) => void
   onSendMixedInput: () => void
-  onDelegate: () => void
+  /** Start a task from what is written, or from what was said last. */
+  onHandOver: () => void
   t: LiveVoiceTranslate
 }
 
@@ -43,7 +44,7 @@ export function LiveVoiceMixedInput({
   quotePickerOpen,
   quotableMessages,
   canSendMixedText,
-  canDelegate,
+  canHandOver,
   onMixedTextChange,
   onAttachImage,
   onRemoveImage,
@@ -51,7 +52,7 @@ export function LiveVoiceMixedInput({
   onQuotePickerOpenChange,
   onSelectQuote,
   onSendMixedInput,
-  onDelegate,
+  onHandOver,
   t,
 }: LiveVoiceMixedInputProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
@@ -190,15 +191,15 @@ export function LiveVoiceMixedInput({
           </Button>
         )}
         <Button
-          aria-label={t("delegation.delegateAria")}
+          aria-label={t("tasks.handOverAria")}
           className="h-8 shrink-0 px-2 text-xs"
-          disabled={!canDelegate}
-          onClick={onDelegate}
+          disabled={!canHandOver}
+          onClick={onHandOver}
           size="sm"
           type="button"
           variant="outline"
         >
-          {t("delegation.delegateButton")}
+          {t("tasks.handOver")}
         </Button>
       </div>
     </div>

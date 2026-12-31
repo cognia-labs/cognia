@@ -28,11 +28,14 @@ import {
 import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
 import { deleteSession } from "@/lib/db/sessions"
 import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { useChatStore } from "@/stores/chat"
 
 import {
+  archiveBlankChatLiveVoiceCall,
   createLiveVoiceTurnPersister,
   liveVoiceMessageId,
   liveVoiceToolMessageId,
+  openChatForLiveVoiceCall,
 } from "./persist-turns"
 
 const dbFixture = createRecreatedDbTestFixture()
@@ -290,4 +293,58 @@ it("propagates inherited personalMarks so anonymous share projection withholds d
   expect(JSON.stringify(projected.messages)).not.toContain("9912")
   expect(JSON.stringify(projected.messages)).toContain("[Withheld:")
   persister.dispose()
+})
+
+describe("a call that started in a blank chat", () => {
+  const TURNS = [
+    { id: "a1", role: "assistant" as const, text: "Hello" },
+    { id: "u1", role: "user" as const, text: " Tidy the docs " },
+  ]
+  const call = {
+    callId: "call-1",
+    provenance: PROVENANCE as never,
+    startedAt: 1_000,
+    turns: TURNS,
+    newChat: { draft: { permissionMode: "plan" as const, model: "gemini-4-pro" } },
+  }
+  const saidIn = async (chatId: string) =>
+    (await listMessages(chatId)).map(({ parts }) => (parts[0] as { text: string }).text)
+
+  it("gets its chat while it goes on, named after the user's first words", async () => {
+    const before = await getDb().sessions.count()
+    const onPersisted = jest.fn()
+    const { sessionId, persister } = (await openChatForLiveVoiceCall({ ...call, onPersisted }))!
+    // What the welcome was set to counts for this chat, and it stays in the back.
+    await expect(getDb().sessions.get(sessionId)).resolves.toMatchObject({
+      title: "Tidy the docs",
+      permissionMode: "plan",
+      model: "gemini-4-pro",
+    })
+    expect(useChatStore.getState().activeSessionId).toBeNull()
+    await persister.append(TURNS)
+    await persister.append([...TURNS, { id: "u2", role: "user", text: "And the tests" }])
+    await expect(saidIn(sessionId)).resolves.toEqual(["Hello", "Tidy the docs", "And the tests"])
+    expect(onPersisted).toHaveBeenCalledWith(sessionId, expect.any(Array))
+    await expect(getDb().sessions.count()).resolves.toBe(before + 1)
+    persister.dispose()
+  })
+
+  it("gets one at the end when it had none", async () => {
+    const chatId = await archiveBlankChatLiveVoiceCall(call)
+    await expect(saidIn(chatId!)).resolves.toEqual(["Hello", "Tidy the docs"])
+  })
+
+  it("leaves nothing behind when nobody spoke, or under another account", async () => {
+    const before = await getDb().sessions.count()
+    await expect(
+      archiveBlankChatLiveVoiceCall({ ...call, turns: [{ id: "u", role: "user", text: " " }] })
+    ).resolves.toBeNull()
+    const scope = {
+      assertActive: () => {
+        throw new Error("another account")
+      },
+    } as never
+    await expect(openChatForLiveVoiceCall({ ...call, scope })).resolves.toBeNull()
+    await expect(getDb().sessions.count()).resolves.toBe(before)
+  })
 })

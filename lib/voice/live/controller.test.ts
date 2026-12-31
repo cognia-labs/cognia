@@ -2919,3 +2919,361 @@ describe("LiveVoiceController product feature gaps (PG1, PG3, PG4, PG5)", () => 
     expect(disposeMonitor).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("what the app says and hears by itself (ADR-0290)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  const QUIET = 1_500
+
+  async function calling(overrides: Partial<LiveVoiceControllerOptions> = {}) {
+    const onHeard = jest.fn()
+    const h = harness({ onHeard, ...overrides })
+    await h.controller.start()
+    await h.open()
+    // A microphone that sends nothing at all ends the call.
+    h.getCapture()!.emit([0.1], 0.1)
+    const reply = (responseId: string) => {
+      h.emitServer({ type: "response-created", responseId })
+      h.emitServer({ type: "audio-delta", responseId, itemId: `${responseId}-i`, delta: "AAAA" })
+    }
+    return {
+      ...h,
+      onHeard,
+      asked: () => h.transport.eventsOfType("response-create").length,
+      told: () =>
+        h.transport.sent.flatMap((sent) =>
+          sent.type === "conversation-item-create" && sent.item.type === "text-message"
+            ? [sent.item.text]
+            : []
+        ),
+      reply,
+      /** The provider ends a reply, and the speaker plays it to its end. */
+      finish(responseId: string) {
+        h.emitServer({ type: "response-done", responseId, status: "completed" })
+        h.playback.drain()
+      },
+      say(text: string, itemId = "u1") {
+        h.emitServer({ type: "speech-started", itemId })
+        h.emitServer({ type: "speech-stopped", itemId })
+        h.emitServer({ type: "input-transcription-completed", itemId, transcript: text })
+      },
+    }
+  }
+
+  it("says something of its own only once nobody speaks", async () => {
+    const h = await calling()
+    h.reply("r1")
+    const end = h.controller.announce("a", "Task 1 is finished")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual([])
+
+    h.finish("r1")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual(["Task 1 is finished"])
+    expect(h.asked()).toBe(1)
+    // It is no words of the person.
+    expect(h.controller.getSnapshot().turns.filter((turn) => turn.role === "user")).toEqual([])
+
+    h.reply("r2")
+    h.finish("r2")
+    await expect(end).resolves.toMatchObject({ end: "told" })
+  })
+
+  it("does not begin while the person speaks, and keeps the order", async () => {
+    const h = await calling()
+    h.emitServer({ type: "speech-started", itemId: "u1" })
+    void h.controller.announce("a", "first")
+    void h.controller.announce("b", "second")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual([])
+
+    h.emitServer({ type: "speech-stopped", itemId: "u1" })
+    h.reply("r1")
+    h.finish("r1")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual(["first"])
+    h.reply("r2")
+    h.finish("r2")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual(["first", "second"])
+  })
+
+  it("says that an announcement was cut off, and does not repeat it", async () => {
+    const h = await calling()
+    const end = h.controller.announce("a", "Task 1 is finished")
+    jest.advanceTimersByTime(QUIET)
+    h.reply("r1")
+    h.emitServer({ type: "speech-started", itemId: "u1" })
+
+    await expect(end).resolves.toMatchObject({ end: "interrupted" })
+    h.emitServer({ type: "speech-stopped", itemId: "u1" })
+    h.reply("r2")
+    h.finish("r2")
+    jest.advanceTimersByTime(QUIET * 4)
+    expect(h.told()).toHaveLength(1)
+  })
+
+  it("takes back what has not begun, and ends the rest with the call", async () => {
+    const h = await calling()
+    const first = h.controller.announce("a", "one")
+    const second = h.controller.announce("b", "two")
+    h.controller.withdrawAnnouncement("a")
+    await expect(first).resolves.toMatchObject({ end: "unsaid" })
+
+    await h.controller.stop()
+    await expect(second).resolves.toMatchObject({ end: "unsaid" })
+    expect(h.told()).toEqual([])
+  })
+
+  it("does not pretend where the provider takes no text or the text may not go out", async () => {
+    const h = await calling({
+      session: session({ capabilities: { ...CAPABILITIES, supportsTextInput: false } }),
+    })
+    await expect(h.controller.announce("a", "hello")).resolves.toEqual({
+      end: "unavailable",
+      said: "",
+    })
+  })
+
+  it("skips the reply to an utterance the app takes care of, and still says the rest", async () => {
+    const h = await calling()
+    h.reply("r1")
+    void h.controller.announce("a", "Task 1 is finished")
+    h.controller.skipReply()
+    expect(h.playback.active).toBe(false)
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toEqual(["Task 1 is finished"])
+  })
+
+  it("tells which announcement an utterance answers", async () => {
+    const h = await calling()
+    void h.controller.announce("ask", "May task 1 run the tests?")
+    jest.advanceTimersByTime(QUIET)
+    h.reply("r1")
+    h.finish("r1")
+    jest.advanceTimersByTime(QUIET)
+
+    h.say("可以")
+    expect(h.onHeard).toHaveBeenLastCalledWith({
+      text: "可以",
+      command: "yes",
+      answers: "ask",
+      overVoice: false,
+    })
+
+    // The model spoke again, so a yes is about that.
+    h.reply("r2")
+    h.finish("r2")
+    jest.advanceTimersByTime(QUIET)
+    h.say("可以", "u2")
+    expect(h.onHeard).toHaveBeenLastCalledWith({ text: "可以", command: "yes", overVoice: false })
+  })
+
+  it("marks words that began over the voice, which may be its own", async () => {
+    const h = await calling()
+    h.reply("r1")
+    h.say("可以")
+    expect(h.onHeard).toHaveBeenLastCalledWith(expect.objectContaining({ overVoice: true }))
+
+    // Right after the voice ended, the microphone may still pick it up.
+    h.reply("r2")
+    h.finish("r2")
+    h.say("可以", "u2")
+    expect(h.onHeard).toHaveBeenLastCalledWith(expect.objectContaining({ overVoice: true }))
+  })
+
+  it("ends the voice at a lone stop, without waiting for the model", async () => {
+    const h = await calling()
+    h.reply("r1")
+    // The setting that keeps the voice going does not keep it from stopping.
+    h.controller.setInterruptionMode("off")
+    h.say("停")
+
+    expect(h.playback.active).toBe(false)
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+    expect(h.onHeard).toHaveBeenCalledWith(expect.objectContaining({ command: "stop" }))
+    expect(h.controller.getSnapshot().phase).toBe("listening")
+  })
+
+  it("keeps what waits to be said over a stop, and says it a while later", async () => {
+    const h = await calling()
+    h.reply("r1")
+    void h.controller.announce("a", "Task 1 is finished")
+    h.controller.silence()
+    h.emitServer({ type: "response-done", responseId: "r1", status: "cancelled" })
+    jest.advanceTimersByTime(8_000)
+    expect(h.told()).toEqual([])
+    jest.advanceTimersByTime(4_000)
+    expect(h.told()).toEqual(["Task 1 is finished"])
+  })
+
+  it("drops the reply the provider begins to that stop, and hears the next one", async () => {
+    const h = await calling()
+    h.say("停下")
+    h.reply("r1")
+    expect(h.playback.active).toBe(false)
+    expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+    h.emitServer({ type: "response-done", responseId: "r1", status: "cancelled" })
+
+    h.say("今天天气怎么样", "u2")
+    h.reply("r2")
+    expect(h.playback.active).toBe(true)
+  })
+
+  describe("with a provider that tells little of a turn", () => {
+    const gemini = () =>
+      calling({
+        session: session({
+          provider: "google",
+          capabilities: { ...CAPABILITIES, repliesOnRequest: false },
+        }),
+      })
+    type Call = Awaited<ReturnType<typeof gemini>>
+    /** Its words come as far as they are known, whole each time. */
+    const words = (h: Call, transcript: string, itemId = "u1", finished?: boolean) =>
+      h.emitServer({
+        type: "input-transcription-completed",
+        itemId,
+        transcript,
+        raw: { serverContent: { inputTranscription: { text: transcript, finished } } },
+      })
+    const audio = (h: Call, responseId: string) =>
+      h.emitServer({ type: "audio-delta", responseId, itemId: `${responseId}-i`, delta: "AAAA" })
+
+    it("ends the voice at a lone stop, and hears the next reply", async () => {
+      const h = await gemini()
+      words(h, "停")
+      audio(h, "g1")
+      jest.advanceTimersByTime(1_000)
+      expect(h.playback.active).toBe(false)
+
+      words(h, "继续说", "u2")
+      audio(h, "g2")
+      expect(h.playback.active).toBe(true)
+    })
+
+    it.each([
+      ["好像不太对", ["好", "好像", "好像不太对"]],
+      ["停掉第二个", ["停", "停掉第二个"]],
+    ])("takes no command from the first bit of %s", async (text, bits) => {
+      const h = await gemini()
+      for (const bit of bits) {
+        words(h, bit)
+        jest.advanceTimersByTime(400)
+      }
+      expect(h.onHeard).not.toHaveBeenCalled()
+      jest.advanceTimersByTime(1_000)
+      expect(h.onHeard).toHaveBeenCalledTimes(1)
+      expect(h.onHeard).toHaveBeenCalledWith({ text, overVoice: false })
+    })
+
+    it("puts an utterance together that an interruption split in two", async () => {
+      const h = await gemini()
+      words(h, "停", "u1")
+      h.emitServer({ type: "speech-started" })
+      words(h, "掉第二个", "u2")
+      jest.advanceTimersByTime(1_000)
+      expect(h.onHeard).toHaveBeenCalledTimes(1)
+      expect(h.onHeard).toHaveBeenCalledWith(expect.objectContaining({ text: "停掉第二个" }))
+    })
+
+    it("does not wait where it says that these are all the words", async () => {
+      const h = await gemini()
+      words(h, "停下", "u1", false)
+      words(h, "停下", "u1", true)
+      expect(h.onHeard).toHaveBeenCalledWith(expect.objectContaining({ command: "stop" }))
+    })
+
+    it("forgets the words of a call that ended", async () => {
+      const h = await gemini()
+      words(h, "停")
+      await h.controller.stop()
+      jest.advanceTimersByTime(1_000)
+      expect(h.onHeard).not.toHaveBeenCalled()
+    })
+
+    it("does not take a noise for somebody who speaks for the rest of the call", async () => {
+      const h = await gemini()
+      audio(h, "g1")
+      h.emitServer({ type: "speech-started" })
+      h.emitServer({ type: "response-done", responseId: "g1", status: "completed" })
+      expect(h.controller.getSnapshot().phase).toBe("speaking")
+      void h.controller.announce("a", "Task 1 is finished")
+
+      jest.advanceTimersByTime(12_000)
+      expect(h.told()).toEqual(["Task 1 is finished"])
+    })
+
+    it("does not swallow the next reply when stop is pressed and nobody said a thing", async () => {
+      const h = await gemini()
+      audio(h, "g1")
+      h.emitServer({ type: "response-done", responseId: "g1", status: "completed" })
+      h.playback.drain()
+      h.controller.silence()
+      // The words of an utterance may come after the reply to it.
+      audio(h, "g2")
+      expect(h.playback.active).toBe(true)
+    })
+  })
+
+  it("does not count an announcement nobody could hear as told", async () => {
+    const h = await calling()
+    const silent = h.controller.announce("a", "Task 1 is finished")
+    jest.advanceTimersByTime(QUIET)
+    h.emitServer({ type: "response-created", responseId: "r1" })
+    h.emitServer({ type: "response-done", responseId: "r1", status: "completed" })
+    await expect(silent).resolves.toEqual({ end: "unsaid", said: "" })
+
+    // The provider never answers this one.
+    const lost = h.controller.announce("b", "Task 2 is finished")
+    jest.advanceTimersByTime(QUIET + 10_000)
+    await expect(lost).resolves.toEqual({ end: "unsaid", said: "" })
+    void h.controller.announce("c", "Task 3 is finished")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toHaveLength(3)
+  })
+
+  it("tells which words the voice found for an announcement", async () => {
+    const h = await calling()
+    const end = h.controller.announce("a", "It wants to run npm test")
+    jest.advanceTimersByTime(QUIET)
+    h.reply("r1")
+    for (const delta of ["It wants to ", "run npm test"]) {
+      h.emitServer({ type: "audio-transcript-delta", responseId: "r1", itemId: "r1-i", delta })
+    }
+    h.finish("r1")
+    await expect(end).resolves.toEqual({ end: "told", said: "It wants to run npm test" })
+  })
+
+  it("does not begin an announcement over somebody who has just begun to speak", async () => {
+    const h = await calling()
+    const end = h.controller.announce("a", "Task 1 is finished")
+    jest.advanceTimersByTime(QUIET)
+    h.emitServer({ type: "speech-started", itemId: "u1" })
+    h.reply("r1")
+    expect(h.playback.active).toBe(false)
+    await expect(end).resolves.toMatchObject({ end: "unsaid" })
+    h.emitServer({ type: "response-done", responseId: "r1", status: "cancelled" })
+
+    // Still their turn: the next announcement waits for the reply to it.
+    void h.controller.announce("b", "Task 2 is finished")
+    jest.advanceTimersByTime(QUIET)
+    expect(h.told()).toHaveLength(1)
+    h.emitServer({ type: "speech-stopped", itemId: "u1" })
+    h.reply("r2")
+    expect(h.playback.active).toBe(true)
+  })
+
+  it("leaves a sentence with the word stop in it to the model", async () => {
+    const h = await calling()
+    h.say("停掉第二个")
+    h.reply("r1")
+    expect(h.playback.active).toBe(true)
+    expect(h.onHeard).toHaveBeenCalledWith({ text: "停掉第二个", overVoice: false })
+  })
+})

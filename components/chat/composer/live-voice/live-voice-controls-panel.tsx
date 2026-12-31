@@ -1,6 +1,13 @@
 "use client"
 
-import { AudioLinesIcon, MicIcon, MicOffIcon, PhoneOffIcon, Volume2Icon } from "lucide-react"
+import {
+  AudioLinesIcon,
+  MicIcon,
+  MicOffIcon,
+  OctagonPauseIcon,
+  PhoneOffIcon,
+  Volume2Icon,
+} from "lucide-react"
 
 import {
   MicSelector,
@@ -57,6 +64,8 @@ export interface LiveVoiceControlsPanelProps {
   onSelectMicrophone: (deviceId: string | undefined) => void
   onSelectOutputDevice: (deviceId: string | undefined) => void
   onPushToTalk: (action: PushToTalkAction) => void
+  /** Quiet, and hands off the desktop. */
+  onStop: () => void
   onToggleMute: () => void
   onEndSession: () => void
   t: LiveVoiceTranslate
@@ -81,6 +90,7 @@ export function LiveVoiceControlsPanel({
   onSelectMicrophone,
   onSelectOutputDevice,
   onPushToTalk,
+  onStop,
   onToggleMute,
   onEndSession,
   t,
@@ -211,6 +221,8 @@ export function LiveVoiceControlsPanel({
         {effectiveTurnMode === "push-to-talk" && hasController && (
           <HoldToTalkButton
             active={pushToTalkActive}
+            // With the focus here the space bar talks at once.
+            autoFocus
             className="h-9 gap-1.5 px-3"
             data-testid="live-voice-ptt-button"
             disabled={muted || microphoneHeld}
@@ -228,6 +240,17 @@ export function LiveVoiceControlsPanel({
           variant="secondary"
         >
           {muted ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
+        </Button>
+        <Button
+          aria-label={t("stopNow")}
+          disabled={!hasController}
+          onClick={onStop}
+          size="icon"
+          title={t("stopNow")}
+          type="button"
+          variant="secondary"
+        >
+          <OctagonPauseIcon className="size-4" />
         </Button>
         <Button
           aria-label={t("end")}

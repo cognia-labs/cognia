@@ -9,6 +9,7 @@ import type {
   LiveVoiceCallSession,
   LiveVoiceCallSessionRequest,
   LiveVoiceCallToolRequest,
+  LiveVoiceCallToolResult,
   LiveVoiceCallTranscript,
 } from "@/lib/voice/live/call"
 import type { LiveVoiceCallHost, LiveVoiceCallHostDeps } from "@/lib/voice/live/call-host"
@@ -20,7 +21,7 @@ export interface PetCardCalls {
   ): Promise<LiveVoiceCallPlan>
   openSession(callId: string, request: LiveVoiceCallSessionRequest): Promise<LiveVoiceCallSession>
   decideTool(callId: string, request: LiveVoiceCallToolRequest): Promise<{ approved: boolean }>
-  runTool(callId: string, toolCallId: string): Promise<{ result?: unknown; error?: string }>
+  runTool(callId: string, toolCallId: string): Promise<LiveVoiceCallToolResult>
   cancelTool(callId: string, toolCallId: string): Promise<void>
   save(callId: string, transcript: LiveVoiceCallTranscript): Promise<void>
   report(callId: string, report: LiveVoiceCallReport): Promise<void>

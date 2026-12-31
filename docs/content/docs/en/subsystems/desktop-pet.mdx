@@ -400,6 +400,9 @@ up. The composer stays mounted behind it, so its draft and files are there after
 - **Tool calls.** The main window decides each one by the same policy as a call from the composer. When the person has
   to be asked, the approval waits in the pet conversation and shows in the call view, and the card holds the audio
   meanwhile. A tool runs only with the arguments the main window approved, once.
+- **Tasks.** The call hands work over as board tasks (ADR-0290), like a call from the composer. The card shows one line
+  with how many there are and how many ask for something, and stops the voice and desktop work. The tasks themselves,
+  and approvals that need a click, open in the main window.
 - **Transcript.** Every finished turn is saved as it is said, through the live voice persister. Hanging up sends the
   whole call again, and a save that fails offers a retry. If the card disappears, the main window ends the call and
   keeps what was said.

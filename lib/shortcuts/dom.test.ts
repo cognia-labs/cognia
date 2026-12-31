@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { isEditableTarget, isInsideEditorSurface } from "./dom"
+import { isEditableTarget, isInsideEditorSurface, isSpaceControlTarget } from "./dom"
 
 function el(tag: string, attrs: Record<string, string> = {}): HTMLElement {
   const node = document.createElement(tag)
@@ -76,5 +76,32 @@ describe("isInsideEditorSurface", () => {
     document.body.appendChild(inner)
     expect(isInsideEditorSurface(inner, [".monaco-editor", ".cm-editor"])).toBe(false)
     document.body.removeChild(inner)
+  })
+})
+
+describe("isSpaceControlTarget", () => {
+  it.each([
+    ["button", {}],
+    ["summary", {}],
+    ["div", { role: "switch" }],
+    ["div", { role: "option" }],
+    ["div", { role: "menuitemcheckbox" }],
+  ])("is true for <%s %p>", (tag, attributes) => {
+    expect(isSpaceControlTarget(el(tag, attributes))).toBe(true)
+  })
+
+  it("counts what is inside such a control", () => {
+    const button = el("button")
+    const label = el("span")
+    button.append(label)
+    expect(isSpaceControlTarget(label)).toBe(true)
+  })
+
+  it("is false for the page, a link and plain text", () => {
+    expect(isSpaceControlTarget(null)).toBe(false)
+    expect(isSpaceControlTarget(window)).toBe(false)
+    expect(isSpaceControlTarget(document.body)).toBe(false)
+    expect(isSpaceControlTarget(el("a", { href: "/" }))).toBe(false)
+    expect(isSpaceControlTarget(el("p"))).toBe(false)
   })
 })

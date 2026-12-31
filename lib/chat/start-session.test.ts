@@ -1,7 +1,7 @@
 import { startNewSession } from "./start-session"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { deleteSession, getSession } from "@/lib/db/sessions"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { commitMessageDelta, listMessages } from "@/lib/db/messages"
 import { startSeededSession } from "@/lib/plugin/api/session-seed"
 import { createCharacter } from "@/lib/db/characters"
@@ -84,6 +84,23 @@ beforeEach(async () => {
 afterAll(dbFixture.dispose)
 
 describe("startNewSession", () => {
+  it("writes nothing for a caller whose account is no longer the active one", async () => {
+    const before = await getDb().sessions.count()
+    const scope = {
+      ...captureDatabaseScope(),
+      assertActive: () => {
+        throw new Error("another account")
+      },
+    }
+    await expect(startNewSession({ title: "Call", scope })).rejects.toThrow("another account")
+    await expect(getDb().sessions.count()).resolves.toBe(before)
+  })
+
+  it("does not hand the caller's account to the row", async () => {
+    const session = await startNewSession({ title: "Call", scope: captureDatabaseScope() })
+    await expect(getSession(session.id)).resolves.not.toHaveProperty("scope")
+  })
+
   it("includes the plugin seed before activation and preserves replies appended on session.created", async () => {
     const snapshots: Promise<unknown>[] = []
     const stop = useChatStore.subscribe((state, previous) => {

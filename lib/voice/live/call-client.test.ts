@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { LiveVoiceCallError } from "@/lib/runtime/live-voice-call"
-import type { LiveVoiceCallCandidate, LiveVoiceCallPlan } from "./call"
+import type { LiveVoiceCallCandidate, LiveVoiceCallOrder, LiveVoiceCallPlan } from "./call"
 import { connectLiveVoiceCall, isLiveVoiceCallAborted, type LiveVoiceCallLink } from "./call-client"
 import type { LiveVoiceController, LiveVoiceControllerOptions } from "./controller"
 
@@ -18,6 +18,7 @@ const candidate = (id: string, over: object = {}) =>
 
 function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Error> = {}) {
   const prompts = new Set<(id: string) => void>()
+  const orders = new Set<(order: LiveVoiceCallOrder) => void>()
   const plan: LiveVoiceCallPlan = {
     candidates,
     contextTranscript: "earlier",
@@ -38,6 +39,10 @@ function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Err
       prompts.add(listener)
       return () => prompts.delete(listener)
     }),
+    onOrder: jest.fn((listener: (order: LiveVoiceCallOrder) => void) => {
+      orders.add(listener)
+      return () => orders.delete(listener)
+    }),
   } satisfies LiveVoiceCallLink
   const streams: Array<{ stop: jest.Mock }> = []
   const openMicrophone = jest.fn(async () => {
@@ -49,10 +54,18 @@ function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Err
     options: LiveVoiceControllerOptions
     stop: jest.Mock
     heard: jest.Mock
+    voice: Record<"announce" | "withdrawAnnouncement" | "skipReply" | "silence", jest.Mock>
   }> = []
   const createController = (options: LiveVoiceControllerOptions) => {
     const failure = failing[controllers.length]
+    const voice = {
+      announce: jest.fn(async () => ({ end: "told", said: "It is." })),
+      withdrawAnnouncement: jest.fn(),
+      skipReply: jest.fn(),
+      silence: jest.fn(),
+    }
     const controller = {
+      ...voice,
       options,
       start: jest.fn(async () => {
         if (failure) throw failure
@@ -61,7 +74,12 @@ function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Err
       waitUntilFirstAudioFrame: jest.fn(async () => undefined),
       stop: jest.fn(async () => undefined),
     }
-    controllers.push({ options, stop: controller.stop, heard: controller.waitUntilFirstAudioFrame })
+    controllers.push({
+      options,
+      stop: controller.stop,
+      heard: controller.waitUntilFirstAudioFrame,
+      voice,
+    })
     return controller as unknown as LiveVoiceController
   }
   const abort = new AbortController()
@@ -81,6 +99,8 @@ function setup(candidates: LiveVoiceCallCandidate[], failing: Record<number, Err
   return {
     link,
     prompts,
+    orders,
+    order: (order: LiveVoiceCallOrder) => orders.forEach((listener) => listener(order)),
     streams,
     openMicrophone,
     controllers,
@@ -243,5 +263,38 @@ describe("the running controller", () => {
     expect(onBackgrounded).not.toHaveBeenCalled()
     monitor.dispose()
     Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true })
+  })
+
+  it("is the voice of the main window's desk until the call ends", async () => {
+    const call = setup([candidate("d1"), candidate("d2")], { 0: new Error("socket closed") })
+    await call.connect()
+    // The deployment that failed left nobody behind to speak twice.
+    expect(call.orders.size).toBe(1)
+    const { voice } = call.controllers[1]
+    call.order({ kind: "say", line: 7, id: "result:t1", text: "Task 1 is finished." })
+    call.order({ kind: "withdraw", id: "approval:1" })
+    call.order({ kind: "skip-reply" })
+    call.order({ kind: "silence" })
+    await Promise.resolve()
+    expect(voice.announce).toHaveBeenCalledWith("result:t1", "Task 1 is finished.")
+    expect(voice.withdrawAnnouncement).toHaveBeenCalledWith("approval:1")
+    expect(voice.skipReply).toHaveBeenCalledTimes(1)
+    expect(voice.silence).toHaveBeenCalledTimes(1)
+    expect(call.link.report).toHaveBeenCalledWith({
+      kind: "said",
+      line: 7,
+      outcome: { end: "told", said: "It is." },
+    })
+
+    call.abort.abort()
+    expect(call.orders.size).toBe(0)
+  })
+
+  it("tells the main window what the person said", async () => {
+    const call = setup([candidate("d1")])
+    await call.connect()
+    const utterance = { text: "stop", command: "stop" as const, overVoice: true }
+    call.controllers[0].options.onHeard!(utterance)
+    expect(call.link.report).toHaveBeenCalledWith({ kind: "heard", utterance })
   })
 })

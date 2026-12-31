@@ -53,9 +53,11 @@ import type {
   LiveVoiceCallSession,
   LiveVoiceCallSessionRequest,
   LiveVoiceCallToolRequest,
+  LiveVoiceCallToolResult,
   LiveVoiceCallTranscript,
   LiveVoiceCallUpdate,
 } from "@/lib/voice/live/call"
+import type { AnnouncementEnd, HeardUtterance } from "@/lib/voice/live/controller"
 import type { PetTopicStanding } from "@/types/pet/push"
 import type { OutboundAttachmentRefusal } from "@/lib/chat/attachments/prepare-outbound"
 import {
@@ -96,7 +98,13 @@ const HASH_MAX = 256
 const CODE_MAX = 64
 
 /** Where `openInMain` takes the person. */
-export type PetCardOpenTarget = "conversation" | "pet-settings" | "pet-pushes" | "pet-deliveries"
+export type PetCardOpenTarget =
+  | "conversation"
+  | "pet-settings"
+  | "pet-pushes"
+  | "pet-deliveries"
+  /** What the voice call handed over: the task that asks for something first. */
+  | "call-tasks"
 
 /** What the card offers in the picker when there is no pet. */
 export interface PetCardPickerOption {
@@ -340,7 +348,7 @@ export interface PetCardRequestMap {
   /** Run a tool call the main window approved, as it approved it. */
   callTool: {
     body: { callId: string; toolCallId: string }
-    value: { result?: unknown; error?: string }
+    value: LiveVoiceCallToolResult
   }
   callCancelTool: { body: { callId: string; toolCallId: string }; value: { cancelled: true } }
   /** The call's turns so far, for the conversation. */
@@ -534,7 +542,8 @@ function isOpenTarget(value: unknown): value is PetCardOpenTarget {
     value === "conversation" ||
     value === "pet-settings" ||
     value === "pet-pushes" ||
-    value === "pet-deliveries"
+    value === "pet-deliveries" ||
+    value === "call-tasks"
   )
 }
 
@@ -595,9 +604,32 @@ function decodeCallTranscript(value: unknown): LiveVoiceCallTranscript | null {
       isId(tool.callId) &&
       isId(tool.name) &&
       TOOL_STATUSES.includes(tool.status) &&
-      typeof tool.durationMs === "number"
+      typeof tool.durationMs === "number" &&
+      (tool.effect === undefined ||
+        (isRecord(tool.effect) &&
+          typeof tool.effect.done === "boolean" &&
+          isId(tool.effect.what) &&
+          (tool.effect.task === undefined || isCallNumber(tool.effect.task))))
   )
   return turns && tools ? (value as unknown as LiveVoiceCallTranscript) : null
+}
+
+const SPOKEN_COMMANDS: Record<NonNullable<HeardUtterance["command"]>, true> = {
+  stop: true,
+  quiet: true,
+  approve: true,
+  yes: true,
+  no: true,
+}
+const LINE_ENDS: Record<AnnouncementEnd, true> = {
+  told: true,
+  interrupted: true,
+  unsaid: true,
+  unavailable: true,
+}
+
+function isWordOf<T extends string>(words: Record<T, true>, value: unknown): value is T {
+  return typeof value === "string" && Object.hasOwn(words, value)
 }
 
 function decodeCallReport(value: unknown): LiveVoiceCallReport | null {
@@ -622,20 +654,66 @@ function decodeCallReport(value: unknown): LiveVoiceCallReport | null {
         attributes: Object.fromEntries(known) as Record<string, string | number | boolean>,
       }
     }
+    case "heard": {
+      const { utterance } = value
+      if (!isRecord(utterance)) return null
+      const { text, command, answers, overVoice } = utterance
+      if (typeof text !== "string" || typeof overVoice !== "boolean") return null
+      if (command !== undefined && !isWordOf(SPOKEN_COMMANDS, command)) return null
+      if (answers !== undefined && !isId(answers)) return null
+      return {
+        kind: "heard",
+        utterance: {
+          text,
+          overVoice,
+          ...(command ? { command } : {}),
+          ...(answers ? { answers } : {}),
+        },
+      }
+    }
+    case "said": {
+      const { line, outcome } = value
+      if (!isCallNumber(line) || !isRecord(outcome)) return null
+      const { end, said } = outcome
+      if (!isWordOf(LINE_ENDS, end) || typeof said !== "string") return null
+      return { kind: "said", line, outcome: { end, said } }
+    }
+    case "stop":
+      return { kind: "stop" }
     default:
       return null
   }
 }
 
+function isCallNumber(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
 function decodeCallUpdate(value: unknown): LiveVoiceCallUpdate | null {
   if (!isRecord(value)) return null
-  if (value.kind === "prompt" && isId(value.toolCallId)) {
-    return { kind: "prompt", toolCallId: value.toolCallId }
+  switch (value.kind) {
+    case "prompt":
+      return isId(value.toolCallId) ? { kind: "prompt", toolCallId: value.toolCallId } : null
+    case "ended":
+      return isLiveVoiceCallFailure(value.code) ? { kind: "ended", code: value.code } : null
+    case "say":
+      if (!isCallNumber(value.line) || !isId(value.id) || typeof value.text !== "string") {
+        return null
+      }
+      return { kind: "say", line: value.line, id: value.id, text: value.text }
+    case "withdraw":
+      return isId(value.id) ? { kind: "withdraw", id: value.id } : null
+    case "skip-reply":
+    case "silence":
+      return { kind: value.kind }
+    case "tasks": {
+      const { tasks } = value
+      if (!isRecord(tasks) || !isCallNumber(tasks.total) || !isCallNumber(tasks.asking)) return null
+      return { kind: "tasks", tasks: { total: tasks.total, asking: tasks.asking } }
+    }
+    default:
+      return null
   }
-  if (value.kind === "ended" && isLiveVoiceCallFailure(value.code)) {
-    return { kind: "ended", code: value.code }
-  }
-  return null
 }
 
 function decodeChoice(value: unknown): PetCardPetChoice | null {

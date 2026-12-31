@@ -75,3 +75,26 @@ it("hears only its own call", () => {
   publish("c1", { kind: "ended", code: "conversation-changed" })
   expect(ended).toHaveBeenCalledWith(expect.objectContaining({ code: "conversation-changed" }))
 })
+
+it("passes on what the voice is to do, and how the tasks stand", () => {
+  const call = link()
+  const ordered = jest.fn()
+  const stop = call.onOrder(ordered)
+  const orders: LiveVoiceCallUpdate[] = [
+    { kind: "say", line: 1, id: "a", text: "Done." },
+    { kind: "withdraw", id: "a" },
+    { kind: "skip-reply" },
+    { kind: "silence" },
+  ]
+  publish("c1", { kind: "prompt", toolCallId: "t" })
+  for (const order of orders) publish("c1", order)
+  publish("other", { kind: "silence" })
+  expect(ordered.mock.calls.map(([order]) => order)).toEqual(orders)
+  stop()
+
+  const counted = jest.fn()
+  call.onTasks(counted)
+  publish("c1", { kind: "silence" })
+  publish("c1", { kind: "tasks", tasks: { total: 2, asking: 1 } })
+  expect(counted.mock.calls).toEqual([[{ total: 2, asking: 1 }]])
+})

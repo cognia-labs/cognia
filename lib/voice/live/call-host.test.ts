@@ -83,17 +83,38 @@ jest.mock("./persist-turns", () => ({
 }))
 const recordUsage = jest.fn(async (_input: unknown) => undefined)
 jest.mock("./usage", () => ({ recordLiveVoiceUsageLedger: (input: unknown) => recordUsage(input) }))
-jest.mock("./delegation", () => ({
-  submitVoiceDelegation: jest.fn(),
-  listSessionVoiceDelegations: jest.fn(),
+
+let desk: {
+  voice: CallVoice
+  onTasks(tasks: unknown[]): void
+  at: jest.Mock
+  heard: jest.Mock
+  stop: jest.Mock
+  close: jest.Mock
+}
+const openDesk = jest.fn()
+jest.mock("./call-desk", () => ({
+  openCallDesk: (options: object) => {
+    openDesk()
+    desk = {
+      ...options,
+      at: jest.fn(),
+      heard: jest.fn(),
+      stop: jest.fn(),
+      close: jest.fn(),
+    } as never
+    return desk
+  },
 }))
 
+import type { CallVoice } from "./call-desk"
 import { createLiveVoiceCallHost } from "./call-host"
 
 const emit = jest.fn()
 const onPhase = jest.fn()
+const onTaskPage = jest.fn()
 const newHost = () =>
-  createLiveVoiceCallHost({ emit, onPhase, onSaved, permissionMode: () => "plan" })
+  createLiveVoiceCallHost({ emit, onPhase, onSaved, onTaskPage, permissionMode: () => "plan" })
 const conversation = { sessionId: "s1", persona: "You are Pebble, a stone." }
 const turns = [{ id: "t1", role: "user" as const, text: "Hi" }]
 const session = { provider: "openai", modelOrResource: "gpt-realtime", region: "global" }
@@ -224,10 +245,12 @@ describe("tool calls", () => {
     expect(requestApproval).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "s1", callId: "tc1", args: { q: "tea" } })
     )
+    const effect = { done: true, what: "started", task: 1 }
+    execute.mockResolvedValueOnce({ result: { at: new Date(0) }, effect })
     const outcome = await host.runTool("call-1", "tc1")
     expect(execute.mock.calls[0][0]).toMatchObject({ args: { q: "tea" } })
     // A result crosses as plain data.
-    expect(outcome).toEqual({ result: { at: "1970-01-01T00:00:00.000Z" } })
+    expect(outcome).toEqual({ result: { at: "1970-01-01T00:00:00.000Z" }, effect })
     await expect(host.runTool("call-1", "tc1")).resolves.toHaveProperty("error")
     expect(execute).toHaveBeenCalledTimes(1)
   })
@@ -344,4 +367,89 @@ it("passes on the phase, the usage and the call's own events", async () => {
   expect(trackEvent.mock.calls).toEqual([["voice.error", { code: "network" }]])
   host.report("other", { kind: "phase", phase: "error" })
   expect(onPhase).toHaveBeenLastCalledWith("listening")
+})
+
+describe("the desk for the call's tasks", () => {
+  const listening = async () => {
+    const host = newHost()
+    await host.prepare("call-1", conversation)
+    host.report("call-1", { kind: "phase", phase: "connecting" })
+    expect(openDesk).not.toHaveBeenCalled()
+    host.report("call-1", { kind: "phase", phase: "listening" })
+    host.report("call-1", { kind: "phase", phase: "thinking" })
+    host.report("call-1", { kind: "phase", phase: "listening" })
+    expect(openDesk).toHaveBeenCalledTimes(1)
+    return host
+  }
+
+  it("works from the first moment somebody listens to the end of the call", async () => {
+    const host = await listening()
+    expect(desk.at).toHaveBeenCalledWith("s1")
+    const utterance = { text: "yes", command: "yes" as const, overVoice: false }
+    host.report("call-1", { kind: "heard", utterance })
+    expect(desk.heard).toHaveBeenCalledWith(utterance)
+    host.report("call-1", { kind: "stop" })
+    expect(desk.stop).toHaveBeenCalledTimes(1)
+    await host.end("call-1", { turns: [], tools: [] })
+    expect(desk.close).toHaveBeenCalledTimes(1)
+    expect(onTaskPage).toHaveBeenLastCalledWith(null)
+  })
+
+  it("speaks with the card's voice, and learns how each line ended", async () => {
+    const host = await listening()
+    const first = desk.voice.announce("approval:1", "May it?")
+    const again = desk.voice.announce("approval:1", "May it?")
+    const lines = emit.mock.calls.map(([, update]) => update).filter(({ kind }) => kind === "say")
+    expect(lines).toEqual([
+      { kind: "say", line: expect.any(Number), id: "approval:1", text: "May it?" },
+      { kind: "say", line: expect.any(Number), id: "approval:1", text: "May it?" },
+    ])
+    host.report("call-1", {
+      kind: "said",
+      line: lines[1].line,
+      outcome: { end: "told", said: "a" },
+    })
+    host.report("call-1", {
+      kind: "said",
+      line: lines[0].line,
+      outcome: { end: "unsaid", said: "" },
+    })
+    await expect(first).resolves.toEqual({ end: "unsaid", said: "" })
+    await expect(again).resolves.toEqual({ end: "told", said: "a" })
+
+    desk.voice.withdrawAnnouncement("approval:1")
+    desk.voice.skipReply()
+    desk.voice.silence()
+    expect(emit.mock.calls.slice(-3)).toEqual([
+      ["call-1", { kind: "withdraw", id: "approval:1" }],
+      ["call-1", { kind: "skip-reply" }],
+      ["call-1", { kind: "silence" }],
+    ])
+  })
+
+  it("counts the call's tasks for the card, and knows where this window shows them", async () => {
+    await listening()
+    const entry = (id: string, over: object = {}, approvals: object[] = []) => ({
+      number: 1,
+      approvals,
+      task: { id, agentId: "pebble", status: "in_progress", updatedAt: 0, ...over },
+    })
+    // What was over before the call is not its business.
+    desk.onTasks([entry("old", { status: "completed" }), entry("t1")])
+    expect(emit).toHaveBeenLastCalledWith("call-1", {
+      kind: "tasks",
+      tasks: { total: 1, asking: 0 },
+    })
+    expect(onTaskPage).toHaveBeenLastCalledWith("/agents?id=pebble&mode=tasks&task=t1")
+
+    desk.onTasks([entry("t1"), entry("t2")])
+    expect(onTaskPage).toHaveBeenLastCalledWith("/agents?id=pebble&mode=tasks")
+
+    desk.onTasks([entry("t1"), entry("t2", {}, [{ runId: "execution:a2" }])])
+    expect(emit).toHaveBeenLastCalledWith("call-1", {
+      kind: "tasks",
+      tasks: { total: 2, asking: 1 },
+    })
+    expect(onTaskPage).toHaveBeenLastCalledWith("/agent-runs?run=execution%3Aa2")
+  })
 })

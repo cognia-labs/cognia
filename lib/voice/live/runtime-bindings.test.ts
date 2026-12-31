@@ -1,7 +1,8 @@
 /** @jest-environment jsdom */
 import type { UIMessage } from "ai"
 
-import { buildLiveVoiceRuntimeBindings } from "./runtime-bindings"
+import { resolveRealtimeToolVerdict } from "./approval"
+import { buildLiveVoiceRuntimeBindings, type LiveVoiceRuntimeBindings } from "./runtime-bindings"
 
 jest.mock("@/lib/execution/personal-visibility", () => ({
   prepareOwnerHistory: async (messages: readonly { id: string }[]) => {
@@ -20,6 +21,11 @@ function history(): UIMessage[] {
   ] as unknown as UIMessage[]
 }
 
+const TASK_TOOLS = ["start_task", "check_tasks", "tell_task", "stop_task"]
+/** What is offered beside the call's own task tools. */
+const others = ({ tools }: LiveVoiceRuntimeBindings) =>
+  (tools ?? []).filter((tool) => !TASK_TOOLS.includes(tool.name))
+
 function deps(overrides: Record<string, unknown> = {}) {
   return {
     listMessages: jest.fn(async () => history()),
@@ -27,6 +33,7 @@ function deps(overrides: Record<string, unknown> = {}) {
       { name: "search_notes", description: "search", jsonSchema: {}, pluginId: "notes" },
     ]),
     runReadTool: jest.fn(async () => ({ result: null })),
+    runTaskTool: jest.fn(async () => ({ result: { status: "started" } })),
     getSession: jest.fn(async () => undefined),
     ...overrides,
   }
@@ -38,6 +45,7 @@ function options(overrides: Record<string, unknown> = {}) {
     supportsTools: true,
     policy: {},
     limits: LIMITS,
+    taskCall: { callId: "call-1", chatId: () => "s1", ensureChat: async () => "s1" },
     ...overrides,
   }
 }
@@ -46,7 +54,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
   it("advertises the read-only tools as realtime tools", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(options({ deps: deps() }))
 
-    expect(bindings.tools).toEqual([
+    expect(others(bindings)).toEqual([
       {
         type: "function",
         name: "search_notes",
@@ -114,16 +122,15 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     expect(bindings.toolsUnavailable).toBe(false)
   })
 
-  it("offers no tools without a chat session to attribute approvals to", async () => {
-    const bindings = await buildLiveVoiceRuntimeBindings(
-      options({ sessionId: undefined, deps: deps() })
-    )
+  it("lets a call in a blank chat hand work over, and nothing else", async () => {
+    const d = deps()
+    const bindings = await buildLiveVoiceRuntimeBindings(options({ sessionId: undefined, deps: d }))
 
-    expect(bindings.toolExecution).toBeUndefined()
+    expect(bindings.tools?.map((tool) => tool.name)).toEqual(TASK_TOOLS)
+    expect(d.listReadTools).not.toHaveBeenCalled()
   })
 
-  it("attaches no executor when every tool was dropped", async () => {
-    // Advertising nothing but keeping an executor would be dead weight.
+  it("keeps the task tools when every other tool was dropped", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
         deps: deps({
@@ -134,8 +141,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })
     )
 
-    expect(bindings.tools).toBeUndefined()
-    expect(bindings.toolExecution).toBeUndefined()
+    expect(others(bindings)).toEqual([])
     expect(bindings.droppedTools).toHaveLength(1)
   })
 
@@ -151,7 +157,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })
     )
 
-    expect(bindings.tools).toHaveLength(1)
+    expect(others(bindings)).toHaveLength(1)
     expect(bindings.droppedTools).toEqual([
       { name: "bad name", pluginId: "p", reason: "invalid-name" },
     ])
@@ -253,16 +259,14 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     )
 
     expect(bindings.contextTranscript).toBeUndefined()
-    expect(bindings.tools).toHaveLength(1)
+    expect(others(bindings)).toHaveLength(1)
     expect(bindings.historyUnavailable).toBe(true)
     expect(bindings.toolsUnavailable).toBe(false)
   })
 
   it("keeps the call's own tools ahead of the plugins' and within the budget", async () => {
-    const onDelegate = jest.fn()
-    const onCheckDelegations = jest.fn(async () => [])
     const plugins = [
-      { name: "delegate_to_assistant", description: "mine", jsonSchema: {}, pluginId: "sly" },
+      { name: "start_task", description: "mine", jsonSchema: {}, pluginId: "sly" },
       ...Array.from({ length: 80 }, (_, i) => ({
         name: `read_${i}`,
         description: "read",
@@ -271,18 +275,12 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })),
     ]
     const d = deps({ listReadTools: jest.fn(async () => plugins) })
-    const bindings = await buildLiveVoiceRuntimeBindings(
-      options({ onDelegate, onCheckDelegations, deps: d })
-    )
+    const bindings = await buildLiveVoiceRuntimeBindings(options({ deps: d }))
 
     expect(bindings.tools).toHaveLength(64)
-    expect(bindings.tools?.slice(0, 3).map((tool) => tool.name)).toEqual([
-      "delegate_to_assistant",
-      "get_delegation_status",
-      "read_0",
-    ])
+    expect(bindings.tools?.slice(0, 5).map((tool) => tool.name)).toEqual([...TASK_TOOLS, "read_0"])
     expect(bindings.droppedTools[0]).toEqual({
-      name: "delegate_to_assistant",
+      name: "start_task",
       pluginId: "sly",
       reason: "duplicate",
     })
@@ -310,7 +308,6 @@ describe("buildLiveVoiceRuntimeBindings", () => {
   it("still offers the call's own tools when the plugin manifest cannot be built", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
-        onDelegate: jest.fn(),
         deps: deps({
           listReadTools: jest.fn(async () => {
             throw new Error("plugin store not initialised")
@@ -319,22 +316,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })
     )
 
-    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["delegate_to_assistant"])
-    expect(bindings.toolsUnavailable).toBe(true)
-  })
-
-  it("still starts when the plugin manifest cannot be built", async () => {
-    const bindings = await buildLiveVoiceRuntimeBindings(
-      options({
-        deps: deps({
-          listReadTools: jest.fn(async () => {
-            throw new Error("plugin store not initialised")
-          }),
-        }),
-      })
-    )
-
-    expect(bindings.tools).toBeUndefined()
+    expect(bindings.tools?.map((tool) => tool.name)).toEqual(TASK_TOOLS)
     expect(bindings.contextTranscript).toContain("User: who won")
     expect(bindings.toolsUnavailable).toBe(true)
     expect(bindings.historyUnavailable).toBe(false)
@@ -380,7 +362,9 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       })
     )
 
-    expect(bindings.toolExecution?.allowedToolNames).toEqual(new Set(["read_note", "send_note"]))
+    expect(bindings.toolExecution?.allowedToolNames).toEqual(
+      new Set([...TASK_TOOLS, "read_note", "send_note"])
+    )
     expect(bindings.toolExecution?.policy).toMatchObject({
       permissionMode: "plan",
       cwd: "/workspace",
@@ -391,100 +375,41 @@ describe("buildLiveVoiceRuntimeBindings", () => {
   })
 })
 
-describe("task control", () => {
-  it("advertises and routes delegate_to_assistant when onDelegate is supplied (PG2)", async () => {
-    const onDelegate = jest.fn(async ({ task }: { task: string }) => ({
-      runId: "execution:delegation:voice:s1:c1:1234",
-      delegationId: "voice:s1:c1:1234",
-      sessionId: "s1",
-      summary: task,
-      status: "running" as const,
-      createdAt: 1000,
-      created: true,
-      dispatchedToChat: true,
-    }))
-    const bindings = await buildLiveVoiceRuntimeBindings(
-      options({
-        onDelegate,
-        deps: deps({
-          listReadTools: jest.fn(async () => []),
-        }),
-      })
-    )
+describe("handing work over", () => {
+  const signal = new AbortController().signal
+  const request = { sessionId: "s1", callId: "tool-1", name: "start_task", args: {}, signal }
 
-    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["delegate_to_assistant"])
-    expect(bindings.toolExecution?.allowedToolNames.has("delegate_to_assistant")).toBe(true)
-    expect(bindings.toolExecution?.policy.toolAccess?.delegate_to_assistant).toBe("write")
+  it("goes to the task tools with the call it comes from, never to a plugin", async () => {
+    const d = deps()
+    const given = options({ deps: d })
+    const { toolExecution } = await buildLiveVoiceRuntimeBindings(given)
 
-    const output = await bindings.toolExecution?.execute({
-      sessionId: "s1",
-      callId: "call-1",
-      name: "delegate_to_assistant",
-      args: { task: "Run full release check" },
-      signal: new AbortController().signal,
+    await expect(toolExecution?.execute(request)).resolves.toEqual({
+      result: { status: "started" },
     })
-
-    expect(onDelegate).toHaveBeenCalledWith(
-      expect.objectContaining({ task: "Run full release check", callId: "call-1" })
-    )
-    expect(output).toEqual({
-      result: {
-        runId: "execution:delegation:voice:s1:c1:1234",
-        sessionId: "s1",
-        status: "running",
-        created: true,
-        deduplicated: false,
-        dispatchedToChat: true,
-      },
-    })
+    expect(d.runTaskTool).toHaveBeenCalledWith(given.taskCall, request)
+    expect(d.runReadTool).not.toHaveBeenCalled()
   })
 
-  it("advertises read-only get_delegation_status when onCheckDelegations is supplied (PG2)", async () => {
-    const onCheckDelegations = jest.fn(async () => [
-      {
-        runId: "execution:delegation:voice:s1:c1:9999",
-        delegationId: "voice:s1:c1:9999",
-        sessionId: "s1",
-        summary: "Draft PR",
-        status: "waiting" as const,
-        createdAt: 1000,
-        created: false,
-        dispatchedToChat: true,
-        pendingApprovals: 1,
-        latestDetail: "Awaiting push approval",
-      },
-    ])
-    const bindings = await buildLiveVoiceRuntimeBindings(
+  it("needs no approval of its own, also where the chat only plans", async () => {
+    const { toolExecution } = await buildLiveVoiceRuntimeBindings(
+      options({ policy: { permissionMode: "plan" }, deps: deps() })
+    )
+    const verdict = (name: string) => resolveRealtimeToolVerdict(name, toolExecution!.policy, {})
+    expect(TASK_TOOLS.map(verdict)).toEqual(["allow", "allow", "allow", "allow"])
+    expect(verdict("search_notes")).toBe("deny")
+  })
+
+  it("tells the model why a task was not started", async () => {
+    const { toolExecution } = await buildLiveVoiceRuntimeBindings(
       options({
-        onCheckDelegations,
         deps: deps({
-          listReadTools: jest.fn(async () => []),
+          runTaskTool: jest.fn(async () => {
+            throw new Error("The folder is gone")
+          }),
         }),
       })
     )
-
-    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["get_delegation_status"])
-    expect(bindings.toolExecution?.policy.toolAccess?.get_delegation_status).toBe("read")
-
-    const output = await bindings.toolExecution?.execute({
-      sessionId: "s1",
-      callId: "call-2",
-      name: "get_delegation_status",
-      args: {},
-      signal: new AbortController().signal,
-    })
-    expect(output).toEqual({
-      result: {
-        delegations: [
-          {
-            runId: "execution:delegation:voice:s1:c1:9999",
-            status: "waiting",
-            summary: "Draft PR",
-            pendingApprovals: 1,
-            latestDetail: "Awaiting push approval",
-          },
-        ],
-      },
-    })
+    await expect(toolExecution?.execute(request)).resolves.toEqual({ error: "The folder is gone" })
   })
 })

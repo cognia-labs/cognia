@@ -58,15 +58,26 @@ describe("HoldToTalkButton", () => {
   })
 
   it("talks with the space bar from anywhere in the window but a text field", () => {
-    const { actions } = setup()
+    const { actions, button } = setup()
     fireEvent.keyDown(screen.getByLabelText("message"), space)
     fireEvent.keyUp(screen.getByLabelText("message"), space)
     fireEvent.keyDown(document.body, { ...space, metaKey: true })
     expect(actions()).toEqual([])
 
-    fireEvent.keyDown(screen.getByRole("button", { name: "other" }), space)
-    fireEvent.keyUp(screen.getByRole("button", { name: "other" }), space)
-    expect(actions()).toEqual(["begin", "end"])
+    for (const target of [document.body, button]) {
+      fireEvent.keyDown(target, space)
+      fireEvent.keyUp(target, space)
+    }
+    expect(actions()).toEqual(["begin", "end", "begin", "end"])
+  })
+
+  it("leaves the space bar to another control that has the focus", () => {
+    const { actions } = setup()
+    const other = screen.getByRole("button", { name: "other" })
+    // Not prevented, so the browser presses that button.
+    expect(fireEvent.keyDown(other, space)).toBe(true)
+    expect(fireEvent.keyUp(other, space)).toBe(true)
+    expect(actions()).toEqual([])
   })
 
   it("hears the release after the focus moved into a text field, and types no spaces there", () => {
