@@ -90,6 +90,8 @@ export default defineHostModule({
     "lib/workflow/publish/publication-lifecycle.ts",
     // Host-side RPC handlers for paired-client workflow runs/edits and the
     // sync-pull guard that prevents stale pulls from overwriting queued edits.
+    // The template library stores and compares a workflow as the Host receives it.
+    "lib/workflow/remote/definition.ts",
     "lib/workflow/remote/host-commands.ts",
     "lib/workflow/remote/host-writes.ts",
     "lib/workflow/runs/human-input-source.ts",

@@ -61,7 +61,6 @@ export default defineHostModule({
     "lib/artifacts/chart-contract.ts",
     "lib/artifacts/constants.ts",
     "lib/artifacts/diff-view-model.ts",
-    "lib/artifacts/diff.ts",
     "lib/artifacts/dock-pages.ts",
     "lib/artifacts/export/index.ts",
     "lib/artifacts/format-review-receipt.ts",

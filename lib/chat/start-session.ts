@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
-import { sha256Hex } from "@/lib/share/hash"
+import { sha256Hex } from "@cognia/plugin-contract/lib/share/hash"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import { createSession, deleteSession, updateSession } from "@/lib/db/sessions"

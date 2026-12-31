@@ -10,7 +10,7 @@ import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "./schem
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { NamedLockError, withNamedLock } from "@/lib/locks/named-lock"
-import { sha256Hex } from "@/lib/share/hash"
+import { sha256Hex } from "@cognia/plugin-contract/lib/share/hash"
 import type {
   SharedLinkRow,
   SharedLinkSecretRefs,

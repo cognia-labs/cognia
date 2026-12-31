@@ -1852,6 +1852,11 @@
       "why": "Single-user data file (ADR-0250 M2): only `workflow` imports it."
     },
     {
+      "prefix": "lib/boot/mobile-boot-stages.",
+      "owner": "runtime",
+      "why": "The mobile boot store depends only on timing utilities. The runtime route boundary and the splash screen read the same target selection outcome. The shell runs the startup stages and publishes their results."
+    },
+    {
       "prefix": "lib/boot/capabilities.",
       "owner": "runtime",
       "why": "The boot capability registry imports nothing: it records which runtime capabilities were requested and are ready, and every layer asks it to bring one up (the plugin runtime before a plugin tool, command or activation event runs). It sits in the foundation beside the typed topics so the kernel and modules reach it without importing the boot shell, which keeps the initializers that report readiness (ADR-0250 §14, slash-commands manifest)."
@@ -1860,6 +1865,41 @@
       "prefix": "lib/accounts/pending-write-flush.",
       "owner": "db",
       "why": "The registry of writes an account switch waits for imports only the logger, and every layer registers with it: the settings row, the session bridges, the scheduler. It sits in the foundation beside the databases it protects, so `lib/db/settings.ts` holds a switch without importing the account layer."
+    },
+    {
+      "prefix": "lib/accounts/active-account-id.",
+      "owner": "db",
+      "why": "Which account's database is open, read from the name of the mounted database, and the broadcast that it changed. It imports only the database handle and the database names, and the foundation asks it too: `lib/db/shared-links.ts` keys its revocation outbox by account."
+    },
+    {
+      "prefix": "lib/accounts/switch-barrier.",
+      "owner": "runtime",
+      "why": "The account epoch and the teardown hooks of an account switch import nothing: a late callback compares the epoch it captured. The transport (`lib/tauri/transport-companion.ts`) drops work of the previous account with it, so it sits beside the runtime target it fences."
+    },
+    {
+      "prefix": "lib/artifacts/diff.",
+      "owner": "utils",
+      "why": "A line diff over two strings that imports only the contract types. Artifacts, prompts, source control and the plugin kernel's edit preview all render it."
+    },
+    {
+      "prefix": "lib/companion/mobile-host-binding-lifecycle.",
+      "owner": "runtime",
+      "why": "The one slot the mobile provider registers its Host-bound services in. It imports only the runtime mode's type, and `lib/runtime/standalone-mode.ts` restarts the slot when the mode changes."
+    },
+    {
+      "prefix": "lib/external-services/suspension.",
+      "owner": "db",
+      "why": "Who suspended a service connection and which status it returns to: rules over the stored row, importing only its type. `lib/db/external-services.ts` applies them on every write."
+    },
+    {
+      "prefix": "lib/workspace/workspace-removal-fence.",
+      "owner": "db",
+      "why": "The in-memory fence of a workspace removal imports nothing, and the session write guard asks it from `lib/db` callers. It sits beside the rows it protects."
+    },
+    {
+      "prefix": "lib/workspace/workspace-removal.",
+      "owner": "db",
+      "why": "The durable marker of an unfinished workspace removal lives in the project row's metadata. It imports the fence and types only, and `lib/db` reads it before it writes into a workspace."
     },
     {
       "prefix": "lib/ai/eval/artifact-crypto.",
