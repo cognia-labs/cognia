@@ -284,6 +284,7 @@
     "0285-a-workflow-run-carries-where-it-came-from",
     "0286-one-account-pays-for-a-turn-and-every-part-names-it",
     "0287-one-github-user-is-one-connection-with-a-key-per-owner",
-    "0288-a-person-accepts-the-attempt-they-saw"
+    "0288-a-person-accepts-the-attempt-they-saw",
+    "0289-a-record-goes-only-after-what-it-names-is-gone"
   ]
 }
