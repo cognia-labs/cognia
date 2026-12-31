@@ -175,6 +175,45 @@ describe("createThreadSession", () => {
     })
   })
 
+  it.each(["auto", "managedWorktree", "local"] as const)(
+    "creates nothing when the named root is gone (%s)",
+    async (threadExecution) => {
+      const { deps, startNewSession } = setup({ coordinator: { enabled: true, threadExecution } })
+      await expect(
+        createThreadSession(
+          {
+            projectId: "p1",
+            coordinatorSessionId: "coord",
+            brief,
+            rootId: "gone",
+            proposedBy: "coordinator",
+          },
+          deps
+        )
+      ).rejects.toMatchObject({
+        reason: "root-missing",
+        // The coordinator reads this, and can pick again.
+        message: expect.stringContaining("main, docs"),
+      })
+      expect(startNewSession).not.toHaveBeenCalled()
+    }
+  )
+
+  it("creates nothing when it cannot tell whether the root is a repository", async () => {
+    const { deps, startNewSession } = setup()
+    ;(deps.isGitRepo as jest.Mock).mockRejectedValue(new Error("host unreachable"))
+    await expect(
+      createThreadSession(
+        { projectId: "p1", coordinatorSessionId: "coord", brief, proposedBy: "coordinator" },
+        deps
+      )
+    ).rejects.toMatchObject({
+      reason: "root-unreachable",
+      message: expect.stringContaining("host unreachable"),
+    })
+    expect(startNewSession).not.toHaveBeenCalled()
+  })
+
   it("refuses a brief the PII gate blocks, before creating anything", async () => {
     const { deps, startNewSession } = setup()
     ;(deps.gateBrief as jest.Mock).mockReturnValue(false)

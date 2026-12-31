@@ -1,4 +1,5 @@
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { WorkspaceRootMissingError } from "@/lib/workspace/roots"
 import { resolvePullRequestWorkspaceBase } from "./pull-request-base"
 jest.mock("./pull-request-base", () => ({
   resolvePullRequestWorkspaceBase: jest.fn(async (_root, base) => base),
@@ -340,22 +341,16 @@ describe("ensureSessionExecutionBundle", () => {
     expect([...binding.aliasesBySource.keys()]).toEqual(["/repo", "/docs"])
   })
 
-  it("falls back to the primary root when the context's rootId went stale", async () => {
-    const binding = await ensureSessionExecutionBundle({
-      sessionId: "session-1",
-      context: { ...context, rootId: "removed-root" },
-      project,
-    })
-
-    expect(acquireWorkspaceBundle).toHaveBeenCalledWith(
-      expect.objectContaining({
-        roots: [
-          { logicalRootId: "app", role: "primary", sourceRoot: "/repo" },
-          { logicalRootId: "docs", role: "additional", sourceRoot: "/docs" },
-        ],
+  it("checks nothing out when the chosen root left the workspace", async () => {
+    await expect(
+      ensureSessionExecutionBundle({
+        sessionId: "session-1",
+        context: { ...context, rootId: "removed-root" },
+        project,
       })
-    )
-    expect(binding.primaryAlias).toBe("/isolated/app")
+    ).rejects.toThrow(WorkspaceRootMissingError)
+
+    expect(acquireWorkspaceBundle).not.toHaveBeenCalled()
   })
 
   it("fails closed when Project roots changed after acquisition", async () => {

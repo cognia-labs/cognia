@@ -13,7 +13,6 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import type { SessionExecutionLocation } from "@cognia/plugin-contract/types/execution-context"
-import { primaryRootOf } from "@/lib/workspace/roots"
 
 /** Hard cap on threads created per local day when the user set none. */
 export const DEFAULT_DAILY_THREAD_CAP = 20
@@ -119,21 +118,6 @@ export function isProjectPausedConfig(
   return Boolean(project?.coordinator?.paused)
 }
 
-/**
- * The root a thread works in: the named one when it belongs to the workspace,
- * otherwise the primary root. Returns undefined for a rootless workspace.
- */
-export function resolveThreadRoot(
-  project: Pick<Project, "roots">,
-  rootId: string | undefined
-): WorkspaceRoot | undefined {
-  if (rootId) {
-    const named = project.roots?.find((root) => root.id === rootId)
-    if (named) return named
-  }
-  return primaryRootOf(project)
-}
-
 export interface ThreadExecutionDeps {
   isGitRepo: (path: string) => Promise<boolean>
 }
@@ -142,23 +126,18 @@ export interface ThreadExecutionDeps {
  * Where a new thread runs. `auto` isolates a thread in a managed worktree only
  * when its root is a git repository — a non-git directory has no branch to
  * isolate onto, and a rootless workspace has nothing to isolate at all.
- * A failed probe reads as "not git": sharing the directory is the safe
- * default, never a worktree against a repo we could not see.
+ * A probe that fails is not an answer and rejects: taking it for "not git"
+ * would put a thread that asked for isolation into the person's own checkout.
  */
 export async function resolveThreadExecutionLocation(
-  project: Pick<Project, "roots" | "coordinator">,
-  rootId: string | undefined,
+  project: Pick<Project, "coordinator">,
+  root: Pick<WorkspaceRoot, "path"> | undefined,
   deps: ThreadExecutionDeps
 ): Promise<SessionExecutionLocation> {
   const mode = resolveCoordinatorConfig(project).threadExecution
   if (mode !== "auto") return mode
-  const root = resolveThreadRoot(project, rootId)
   if (!root) return "local"
-  try {
-    return (await deps.isGitRepo(root.path)) ? "managedWorktree" : "local"
-  } catch {
-    return "local"
-  }
+  return (await deps.isGitRepo(root.path)) ? "managedWorktree" : "local"
 }
 
 /** Merge a partial config patch onto the stored one, keeping `enabled` explicit. */

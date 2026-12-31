@@ -13,6 +13,31 @@ export function primaryRootOf(project: { roots?: WorkspaceRoot[] }): WorkspaceRo
   return project.roots?.find((r) => r.isPrimary) ?? project.roots?.[0]
 }
 
+/** A root somebody chose is not in the workspace any more. */
+export class WorkspaceRootMissingError extends Error {
+  constructor(readonly rootId: string) {
+    super(`The chosen folder (${rootId}) is no longer in this workspace. Choose a folder again.`)
+    this.name = "WorkspaceRootMissingError"
+  }
+}
+
+/**
+ * The root work runs in: the named one, or the primary when none was named.
+ * Undefined for a workspace without folders.
+ *
+ * Naming a root that is gone throws. Working in the primary root instead would
+ * change a repository nobody chose.
+ */
+export function namedOrPrimaryRoot(
+  project: { roots?: WorkspaceRoot[] },
+  rootId: string | undefined
+): WorkspaceRoot | undefined {
+  if (!rootId) return primaryRootOf(project)
+  const named = project.roots?.find((root) => root.id === rootId)
+  if (!named) throw new WorkspaceRootMissingError(rootId)
+  return named
+}
+
 /** Resolve the linked project and primary root for a chat/editor session. */
 export function resolveSessionProjectRoot(
   session: { projectId?: string } | null | undefined,

@@ -130,6 +130,25 @@ describe("useNewChatExecution", () => {
     expect(result.current.rootDir).toBe("/b")
   })
 
+  it("goes back to the primary root when the picked one leaves the workspace", () => {
+    const app = { id: "app", path: "/app", isPrimary: true }
+    const docs = { id: "docs", path: "/docs", isPrimary: false }
+    seed([{ id: "p1", name: "A", roots: [app, docs] }], "p1")
+    const { result } = renderHook(() => useNewChatExecution())
+    const picked = {
+      location: "local" as const,
+      base: { kind: "workingState" as const },
+      rootId: "docs",
+      checkoutBranch: "docs-only",
+    }
+    act(() => result.current.setValue(picked))
+    expect(result.current.value).toEqual(picked)
+
+    seed([{ id: "p1", name: "A", roots: [app] }], "p1")
+
+    expect(result.current.value).toEqual({ location: "local", base: { kind: "workingState" } })
+  })
+
   it("reports no root for a rootless workspace, so callers can skip the choice", () => {
     // "Local" means nothing without a directory: the session falls back to a
     // managed workspace regardless, so offering the choice would be a lie.

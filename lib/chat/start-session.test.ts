@@ -14,6 +14,7 @@ import {
   setRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
+import { WorkspaceRootMissingError } from "@/lib/workspace/roots"
 import { useSettingsStore } from "@/stores/settings"
 
 jest.mock("@/lib/plugin/messaging/message-bus", () => ({
@@ -796,54 +797,36 @@ describe("startNewSession", () => {
     expect(updateProject).not.toHaveBeenCalled()
   })
 
-  it("refuses a stale Host root before creating a chat on the primary checkout", async () => {
+  it.each([
+    ["on this device", undefined],
+    ["on a Host", { compatible: true, operations: ["host_state_submit"] }],
+  ])("refuses a root that left the workspace before writing anything, %s", async (_where, host) => {
     setRuntimeSnapshot({
       target: null,
       vaultState: "unavailable",
       connectionState: "offline",
-      host: { compatible: true, operations: ["host_state_submit"] },
+      host,
     })
-    const sessions = (await import("@/lib/db/schema")).getDb().sessions
-    const before = await sessions.count()
-    await expect(startNewSession({ rootId: "removed-root" })).rejects.toMatchObject({
-      code: "host_state_root_not_found",
-    })
-    expect(mockCreateOnHost).not.toHaveBeenCalled()
-    expect(await sessions.count()).toBe(before)
-  })
-
-  it("falls back to the primary root for an unknown rootId", async () => {
     const project = {
       id: "p_rootfb",
       name: "RootFb",
       roots: [{ id: "root-1", path: "/repo", isPrimary: true }],
-      knowledgeBase: [],
-      sessionIds: [],
-      sessionCount: 0,
-      messageCount: 0,
-      isArchived: false,
-      pinned: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      lastAccessedAt: new Date(),
     }
     jest.spyOn(useProjectStore, "getState").mockReturnValue({
       ...useProjectStore.getState(),
+      loaded: true,
       projects: [project],
       activeProjectId: project.id,
-      addSessionToProject: jest.fn(),
-      updateProject: jest.fn(),
-    } as ReturnType<typeof useProjectStore.getState>)
+    } as unknown as ReturnType<typeof useProjectStore.getState>)
+    const sessions = (await import("@/lib/db/schema")).getDb().sessions
+    const before = await sessions.count()
 
-    const session = await startNewSession({
-      executionLocation: "local",
-      rootId: "root-does-not-exist",
-    })
+    await expect(
+      startNewSession({ executionLocation: "local", rootId: "removed-root" })
+    ).rejects.toThrow(WorkspaceRootMissingError)
 
-    expect(session.executionContext).toMatchObject({
-      rootId: "root-1",
-      projectRoot: "/repo",
-    })
+    expect(mockCreateOnHost).not.toHaveBeenCalled()
+    expect(await sessions.count()).toBe(before)
   })
 
   it("drops the worktree name for local execution", async () => {

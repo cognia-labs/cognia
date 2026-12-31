@@ -84,16 +84,20 @@ export function useNewChatExecution(): NewChatExecution {
     value: NewChatExecutionSelection
   } | null>(null)
 
-  const value = useMemo<NewChatExecutionSelection>(
-    () =>
-      activeProject && override?.projectId === activeProject.id
-        ? override.value
-        : {
-            location: remembered ?? declaration?.location ?? DEFAULT_EXECUTION_LOCATION,
-            base: declaration?.base ?? { kind: "workingState" },
-          },
-    [activeProject, override, remembered, declaration]
-  )
+  const value = useMemo<NewChatExecutionSelection>(() => {
+    if (!activeProject || override?.projectId !== activeProject.id) {
+      return {
+        location: remembered ?? declaration?.location ?? DEFAULT_EXECUTION_LOCATION,
+        base: declaration?.base ?? { kind: "workingState" },
+      }
+    }
+    const { rootId, checkoutBranch: _branch, ...rest } = override.value
+    if (!rootId || activeProject.roots.some((root) => root.id === rootId)) return override.value
+    // The picked folder left the workspace. The bar shows the primary one in its
+    // place, as if picked, so that is what the send has to name; a branch of the
+    // other folder means nothing in it.
+    return rest
+  }, [activeProject, override, remembered, declaration])
 
   const setValue = useCallback(
     (next: NewChatExecutionSelection) => {

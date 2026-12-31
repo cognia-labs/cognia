@@ -20,12 +20,9 @@ import {
 import { startNewSession, type NewSessionInput } from "@/lib/chat/start-session"
 import { thinkingLevelPatch } from "@/lib/ai/thinking-level"
 import { gitIsRepo } from "@/lib/git/commands"
+import { namedOrPrimaryRoot, WorkspaceRootMissingError } from "@/lib/workspace/roots"
 import { renderSpawnedTaskPrompt, type SpawnedTaskBrief } from "@/lib/tasks/spawn-task-core"
-import {
-  resolveCoordinatorConfig,
-  resolveThreadExecutionLocation,
-  resolveThreadRoot,
-} from "./config"
+import { resolveCoordinatorConfig, resolveThreadExecutionLocation } from "./config"
 import { getProjectCoordinatorHostAdapter, type ExternalRuntimeOption } from "./host-adapter"
 import { projectAccess, type ProjectAccess } from "./project-access"
 import { resolveRoleSessionSeed, validateCoordinatorRuntimeRef } from "./runtime-choice"
@@ -88,11 +85,27 @@ export function threadWorktreeName(title: string, uniqueSuffix: string): string 
 /** Error thrown when a project thread session cannot be created due to missing context, runtime, or PII. */
 export class ThreadCreationError extends Error {
   constructor(
-    readonly reason: "workspace-missing" | "coordinator-missing" | "pii" | "runtime-unavailable",
+    readonly reason:
+      | "workspace-missing"
+      | "coordinator-missing"
+      | "pii"
+      | "runtime-unavailable"
+      | "root-missing"
+      | "root-unreachable",
     message: string
   ) {
     super(message)
     this.name = "ThreadCreationError"
+  }
+}
+
+function threadRoot(project: Pick<Project, "roots">, rootId: string | undefined) {
+  try {
+    return namedOrPrimaryRoot(project, rootId)
+  } catch (error) {
+    if (!(error instanceof WorkspaceRootMissingError)) throw error
+    const known = project.roots.map((root) => root.id).join(", ") || "none"
+    throw new ThreadCreationError("root-missing", `${error.message} Folders it has: ${known}`)
   }
 }
 
@@ -121,8 +134,15 @@ export async function createThreadSession(
   }
 
   const config = resolveCoordinatorConfig(project)
-  const root = resolveThreadRoot(project, input.rootId)
-  const location = await resolveThreadExecutionLocation(project, root?.id, deps)
+  const root = threadRoot(project, input.rootId)
+  const location = await resolveThreadExecutionLocation(project, root, deps).catch((cause) => {
+    throw new ThreadCreationError(
+      "root-unreachable",
+      `Could not check whether ${root?.path} is a git repository, so the thread was not created: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`
+    )
+  })
   const createdAt = deps.now()
   const seed = resolveRoleSessionSeed(
     config.model.threads,

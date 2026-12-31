@@ -1,6 +1,6 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
-import { primaryRootOf } from "@/lib/workspace/roots"
+import { namedOrPrimaryRoot, primaryRootOf } from "@/lib/workspace/roots"
 import type { WorkspaceProvisioning } from "./types"
 import { acquireWorkspaceBundle, getWorkspaceBundle } from "./client"
 import { runWorkspaceUserAction } from "./user-action"
@@ -130,11 +130,8 @@ export async function ensureSessionExecutionBundle(input: {
   // The context's `rootId` is the repository the chat was pointed at; the
   // bundle's primary lease must name that same root or the worktree alias the
   // turn lands in is a different repository than the one the caller chose. A
-  // stale id (root since removed) falls back to primary, matching the rule
-  // `startNewSession` applied when the context was created.
-  const primaryRoot = managedRoots
-    ? managedRoots[0]
-    : (roots.find((root) => root.id === context.rootId) ?? primaryRootOf(project))
+  // stale id (root since removed) refuses the turn for the same reason.
+  const primaryRoot = managedRoots ? managedRoots[0] : namedOrPrimaryRoot(project, context.rootId)
   if (!primaryRoot) throw new Error("managed execution requires at least one Project root")
   const requestedBase = context.execution?.base ?? { kind: "workingState" as const }
   // Loaded on use: it brings the whole GitHub client.

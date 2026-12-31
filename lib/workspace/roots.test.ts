@@ -1,5 +1,7 @@
 import {
+  namedOrPrimaryRoot,
   primaryRootOf,
+  WorkspaceRootMissingError,
   additionalDirsOf,
   allRootPaths,
   normalizeRoots,
@@ -30,6 +32,21 @@ const project = (roots: WorkspaceRoot[]): Project =>
     updatedAt: new Date(),
     lastAccessedAt: new Date(),
   }) as Project
+
+describe("namedOrPrimaryRoot", () => {
+  const p = project([root("/a", true), root("/b")])
+
+  it("answers the named root, or the primary when none was named", () => {
+    expect(namedOrPrimaryRoot(p, "root-/b")?.path).toBe("/b")
+    expect(namedOrPrimaryRoot(p, undefined)?.path).toBe("/a")
+    expect(namedOrPrimaryRoot(project([]), undefined)).toBeUndefined()
+  })
+
+  it("refuses a named root that is gone rather than answering another one", () => {
+    expect(() => namedOrPrimaryRoot(p, "root-/gone")).toThrow(WorkspaceRootMissingError)
+    expect(() => namedOrPrimaryRoot(project([]), "root-/gone")).toThrow("Choose a folder again")
+  })
+})
 
 describe("roots helpers", () => {
   it("primaryRootOf returns the primary root", () => {

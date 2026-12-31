@@ -11,7 +11,6 @@ import {
   patchCoordinatorConfig,
   resolveCoordinatorConfig,
   resolveThreadExecutionLocation,
-  resolveThreadRoot,
 } from "./config"
 
 const roots = [
@@ -84,35 +83,29 @@ describe("flags", () => {
   })
 })
 
-describe("resolveThreadRoot", () => {
-  it("returns the named root, falling back to the primary", () => {
-    expect(resolveThreadRoot(project(), "r-docs")?.path).toBe("/docs")
-    expect(resolveThreadRoot(project(), "unknown")?.path).toBe("/repo")
-    expect(resolveThreadRoot(project(), undefined)?.path).toBe("/repo")
-    expect(resolveThreadRoot(project(undefined, []), undefined)).toBeUndefined()
-  })
-})
-
 describe("resolveThreadExecutionLocation", () => {
   it("isolates a thread in a worktree when auto and the root is a git repo", async () => {
     const isGitRepo = jest.fn(async () => true)
-    await expect(resolveThreadExecutionLocation(project(), "r-docs", { isGitRepo })).resolves.toBe(
+    await expect(resolveThreadExecutionLocation(project(), roots[1], { isGitRepo })).resolves.toBe(
       "managedWorktree"
     )
     expect(isGitRepo).toHaveBeenCalledWith("/docs")
   })
 
-  it("shares the directory when auto and the root is not git, or the probe fails", async () => {
+  it("shares the directory when auto and the root is not git", async () => {
     await expect(
-      resolveThreadExecutionLocation(project(), undefined, { isGitRepo: async () => false })
+      resolveThreadExecutionLocation(project(), roots[0], { isGitRepo: async () => false })
     ).resolves.toBe("local")
+  })
+
+  it("does not take a probe that failed for an answer", async () => {
     await expect(
-      resolveThreadExecutionLocation(project(), undefined, {
+      resolveThreadExecutionLocation(project(), roots[0], {
         isGitRepo: async () => {
-          throw new Error("no bridge")
+          throw new Error("host unreachable")
         },
       })
-    ).resolves.toBe("local")
+    ).rejects.toThrow("host unreachable")
   })
 
   it("runs rootless workspaces locally", async () => {

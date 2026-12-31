@@ -34,7 +34,7 @@ import {
   defaultEnsureDefaultWorkspaceDeps,
   ensureDefaultWorkspace,
 } from "@/lib/workspace/ensure-default-workspace"
-import { primaryRootOf } from "@/lib/workspace/roots"
+import { namedOrPrimaryRoot, primaryRootOf } from "@/lib/workspace/roots"
 import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { useSettingsStore } from "@/stores/settings"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
@@ -89,8 +89,7 @@ export interface NewSessionInput extends SessionSeed {
   environment?: EnvironmentChoice
   /**
    * Workspace root the conversation runs against. Must name one of the owning
-   * workspace's `roots`. A paired client must not replace a stale selection
-   * with the primary checkout.
+   * workspace's `roots`; a stale one is refused with `WorkspaceRootMissingError`.
    */
   rootId?: string
   /**
@@ -248,19 +247,10 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   }
 
   if (rootId && !sessionSeed.executionContext) {
-    const { target, host } = getRuntimeSnapshot()
-    if (
-      target?.kind === "companion" ||
-      (!target && host?.operations.includes("host_state_submit"))
-    ) {
-      if (!store.loaded) await store.load()
-      const project = useProjectStore
-        .getState()
-        .projects.find((entry) => entry.id === seededProjectId)
-      if (!project?.roots.some((root) => root.id === rootId)) {
-        throw new HostSessionRefusedError("host_state_root_not_found")
-      }
-    }
+    if (!store.loaded) await store.load()
+    const chosen = useProjectStore.getState().projects.find((entry) => entry.id === seededProjectId)
+    // Refused here, before anything of the conversation is written.
+    namedOrPrimaryRoot({ roots: chosen?.roots }, rootId)
   }
   // A person's plain new chat in a workspace with a default agent starts as
   // that agent. Named agents/teams/squads and automated starts keep theirs.
@@ -326,11 +316,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
     let project = ownerProjectId
       ? projects.find((candidate) => candidate.id === ownerProjectId)
       : undefined
-    // A paired caller's explicit root has already been checked. Local
-    // callers keep the primary-root default for legacy workspace selections.
-    let root = project
-      ? (project.roots.find((candidate) => candidate.id === rootId) ?? primaryRootOf(project))
-      : undefined
+    let root = project ? namedOrPrimaryRoot(project, rootId) : undefined
     // Nothing on this device has a directory yet — the Default workspace ships
     // with `roots: []` and the setup line is skippable. Provision one rather
     // than handing the agent a workspace it cannot touch a file in. Off-desktop
