@@ -12,9 +12,13 @@
 //! a non-matching read no longer destroys the bytes it skipped.
 //!
 //! On-disk history is two segments (`<id>.log` current, `<id>.log.1` previous).
-//! Rotation is a rename, so it is O(1); total on-disk stays under twice the
-//! per-job cap and anything older is honestly reported as gone via
+//! Rotation is a rename, so it is O(1); total on-disk stays within the per-job
+//! cap and anything older is honestly reported as gone via
 //! [`JobOutput::log_start_offset`].
+//!
+//! While the log cannot be written or rotated, new output is dropped and
+//! counted, and a marker says so once writing works again. Nothing is ever
+//! appended past the cap, and an offset always means the same byte.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -25,9 +29,13 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use crate::limits::{
-    truncation_marker, MAX_LOG_BYTES_PER_JOB, MAX_OUTPUT_BYTES_PER_SEC, RING_CAPACITY_BYTES,
+    truncation_marker, unwritten_marker, LOG_RETRY, MAX_LOG_BYTES_PER_JOB,
+    MAX_OUTPUT_BYTES_PER_SEC, RING_CAPACITY_BYTES,
 };
 use crate::types::JobOutputSlice;
+
+/// What stays of a log that is cut without room for a copy.
+const CUT_KEEPS_BYTES: u64 = 1024 * 1024;
 
 /// Sliding one-second window rate limiter.
 ///
@@ -82,7 +90,12 @@ pub struct JobOutput {
 
     current_path: PathBuf,
     previous_path: PathBuf,
+    /// `None` until the next write opens it.
     current_file: Option<File>,
+    /// Set while the log cannot be written: when to try again.
+    log_retry_at: Option<Instant>,
+    /// Bytes dropped since then. The next marker names them.
+    unwritten: u64,
     /// Absolute offset at which the current segment begins.
     current_segment_start: u64,
     /// Absolute offset at which the previous segment begins, if one exists.
@@ -98,40 +111,30 @@ pub struct JobOutput {
 }
 
 impl JobOutput {
-    /// Open the log for `job_id` under `dir`, adopting whatever is already on
-    /// disk.
-    ///
-    /// Adoption is what makes a finished job readable after its live state is
-    /// gone — including across an app restart, which is the whole point of
-    /// persisting the log. For a brand-new job the segments do not exist, the
-    /// adopted lengths are zero, and this is an ordinary create.
-    ///
-    /// Note that offsets are rebased onto the *surviving* segments: bytes that
-    /// had already rotated off disk in a previous lifetime are gone, and
-    /// pretending otherwise would hand out offsets that can never be read.
+    /// Open the log for `job_id` under `dir`, going on after whatever is
+    /// already on disk. For a brand-new job that is nothing.
     pub fn open(dir: &Path, job_id: &str, now: Instant) -> std::io::Result<Self> {
         fs::create_dir_all(dir)?;
-        let current_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("{job_id}.log")))?;
-        let mut out = Self::existing(dir, job_id);
-        out.current_file = Some(current_file);
+        let mut out = Self::existing(dir, job_id, 0);
+        out.current_file = Some(append_to(&out.current_path)?);
         out.limiter = RateLimiter::new(now);
         Ok(out)
     }
 
     /// What is on disk of the log of `job_id`, to read or to remove. Creates
     /// nothing: the log of an ended job may be gone already.
-    pub(crate) fn existing(dir: &Path, job_id: &str) -> Self {
+    ///
+    /// `recorded` is how much the job ever wrote, by its row. What is on disk is
+    /// the end of that, so offsets handed out while the job ran stay valid after
+    /// the start of its log has rotated away. A row that was not updated before
+    /// a crash says less than the disk holds: then the disk counts.
+    pub(crate) fn existing(dir: &Path, job_id: &str, recorded: u64) -> Self {
         let mut out = Self::in_memory(RING_CAPACITY_BYTES);
         out.memory_only = false;
         out.segment_cap = MAX_LOG_BYTES_PER_JOB / 2;
         out.current_path = dir.join(format!("{job_id}.log"));
         out.previous_path = dir.join(format!("{job_id}.log.1"));
-        // The empty ring sits at the end: what is on disk is served from disk,
-        // and new appends extend from here.
-        out.refresh_from_disk();
+        out.serve_from_disk(recorded);
         out
     }
 
@@ -147,6 +150,8 @@ impl JobOutput {
             current_path: PathBuf::new(),
             previous_path: PathBuf::new(),
             current_file: None,
+            log_retry_at: None,
+            unwritten: 0,
             current_segment_start: 0,
             previous_segment_start: None,
             segment_cap: 0,
@@ -176,14 +181,26 @@ impl JobOutput {
     /// Take over what is on disk now. For a log that the job writes itself:
     /// its bytes never pass through [`Self::append`].
     pub(crate) fn refresh_from_disk(&mut self) {
-        let len_of = |p: &PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        let previous_len = len_of(&self.previous_path);
-        self.previous_segment_start = (previous_len > 0).then_some(0);
-        self.current_segment_start = previous_len;
-        self.total_bytes = previous_len + len_of(&self.current_path);
+        self.serve_from_disk(0);
+    }
+
+    /// Serve everything from disk. The empty ring sits at the end, and new
+    /// appends extend from there.
+    fn serve_from_disk(&mut self, recorded: u64) {
+        let on_disk = self.disk_bytes();
+        self.total_bytes = recorded.max(on_disk);
+        self.place_segments();
         self.ring.clear();
         self.ring_bytes = 0;
         self.ring_start_offset = self.total_bytes;
+    }
+
+    /// Work out where the segments on disk begin. They end at the last byte.
+    fn place_segments(&mut self) {
+        let previous = len_of(&self.previous_path);
+        self.current_segment_start = self.total_bytes.saturating_sub(len_of(&self.current_path));
+        self.previous_segment_start =
+            (previous > 0).then(|| self.current_segment_start.saturating_sub(previous));
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -202,9 +219,9 @@ impl JobOutput {
 
     /// Append a chunk of raw output. Returns the number of bytes accepted.
     ///
-    /// Bytes beyond the rate ceiling are dropped and accounted; a marker is
-    /// written into the log once per shedding burst so a reader can never
-    /// mistake a gap for silence.
+    /// Bytes beyond the rate ceiling, and bytes the log cannot take, are dropped
+    /// and accounted; a marker is written into the log once per burst so a
+    /// reader can never mistake a gap for silence.
     pub fn append(&mut self, chunk: &[u8], now: Instant) -> usize {
         if chunk.is_empty() {
             return 0;
@@ -219,14 +236,16 @@ impl JobOutput {
                 // Recorded through the same path as real output so it lands in
                 // both the ring and the log, at a real offset.
                 let marker = truncation_marker(dropped as u64).into_bytes();
-                self.write_accepted(&marker);
+                self.write_accepted(&marker, now);
             }
         } else {
             self.shedding = false;
         }
 
-        if accepted > 0 {
-            self.write_accepted(&chunk[..accepted]);
+        if accepted > 0 && !self.write_accepted(&chunk[..accepted], now) {
+            self.dropped_bytes += accepted as u64;
+            self.unwritten += accepted as u64;
+            return 0;
         }
         accepted
     }
@@ -234,29 +253,35 @@ impl JobOutput {
     /// Append all of `chunk`, without the rate ceiling.
     pub(crate) fn append_all(&mut self, chunk: &[u8]) {
         if !chunk.is_empty() {
-            self.write_accepted(chunk);
+            self.write_accepted(chunk, Instant::now());
         }
     }
 
-    /// Push bytes that have already cleared the rate limiter into ring + disk.
-    fn write_accepted(&mut self, bytes: &[u8]) {
-        self.total_bytes += bytes.len() as u64;
-
-        // Disk first: the log is the durable record, the ring is a cache.
-        if let Some(file) = self.current_file.as_mut() {
-            if file.write_all(bytes).is_err() {
-                // A failed log write must not take the job down; the ring still
-                // serves the live tail.
-                self.current_file = None;
+    /// Push bytes that have already cleared the rate limiter into disk + ring.
+    /// `false` when the log cannot take them: then they are in neither, or an
+    /// offset would mean another byte once the ring has moved on.
+    fn write_accepted(&mut self, bytes: &[u8], now: Instant) -> bool {
+        if !self.memory_only {
+            if self.unwritten > 0 {
+                let marker = unwritten_marker(self.unwritten).into_bytes();
+                if !self.write_to_log(&marker, now) {
+                    return false;
+                }
+                self.unwritten = 0;
+                self.keep(&marker);
+            }
+            if !self.write_to_log(bytes, now) {
+                return false;
             }
         }
-        if self.current_file.is_some()
-            && self.total_bytes - self.current_segment_start >= self.segment_cap
-        {
-            self.rotate();
-        }
+        self.keep(bytes);
+        true
+    }
 
-        // Ring: store the chunk, then evict whole chunks from the front.
+    /// Count `bytes` and store the chunk in the ring, then evict whole chunks
+    /// from its front.
+    fn keep(&mut self, bytes: &[u8]) {
+        self.total_bytes += bytes.len() as u64;
         self.ring.push_back(Bytes::copy_from_slice(bytes));
         self.ring_bytes += bytes.len();
         while self.ring_bytes > self.ring_capacity && self.ring.len() > 1 {
@@ -270,30 +295,75 @@ impl JobOutput {
         }
     }
 
-    /// Rename the current segment to the previous slot and start a fresh one.
-    /// O(1) — no data is copied.
-    fn rotate(&mut self) {
-        if let Some(mut file) = self.current_file.take() {
-            let _ = file.flush();
+    /// Append to the current segment, or to a new one when it is full. A failure
+    /// must not take the job down, and is not tried again for [`LOG_RETRY`].
+    fn write_to_log(&mut self, bytes: &[u8], now: Instant) -> bool {
+        if self.log_retry_at.is_some_and(|at| now < at) {
+            return false;
         }
-        let _ = fs::remove_file(&self.previous_path);
-        if fs::rename(&self.current_path, &self.previous_path).is_err() {
-            // Rotation failed — keep appending to the current segment rather
-            // than losing the stream. It will simply exceed the soft cap.
-            self.current_file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.current_path)
-                .ok();
-            return;
+        let written = self.open_segment().and_then(|file| file.write_all(bytes));
+        match written {
+            Ok(()) => {
+                self.log_retry_at = None;
+                true
+            }
+            Err(error) => {
+                if self.log_retry_at.is_none() {
+                    log::warn!(
+                        "jobs: {} cannot be written, dropping output: {error}",
+                        self.current_path.display()
+                    );
+                }
+                // Opened again for the next try, which also removes the part of
+                // this chunk that may have been written.
+                self.current_file = None;
+                self.log_retry_at = Some(now + LOG_RETRY);
+                false
+            }
         }
-        self.previous_segment_start = Some(self.current_segment_start);
-        self.current_segment_start = self.total_bytes;
-        self.current_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.current_path)
-            .ok();
+    }
+
+    /// The segment to append to. It holds exactly the bytes counted since its
+    /// start, and has room.
+    fn open_segment(&mut self) -> std::io::Result<&mut File> {
+        if self.total_bytes - self.current_segment_start >= self.segment_cap {
+            // O(1), no data is copied. A failure leaves both segments as they
+            // are, and the full one stays closed for new output.
+            self.current_file = None;
+            fs::rename(&self.current_path, &self.previous_path)?;
+            self.previous_segment_start = Some(self.current_segment_start);
+            self.current_segment_start = self.total_bytes;
+        }
+        if self.current_file.is_none() {
+            let file = append_to(&self.current_path)?;
+            let counted = self.total_bytes - self.current_segment_start;
+            let len = file.metadata()?.len();
+            if len > counted {
+                // The append handle cannot do that on Windows.
+                OpenOptions::new()
+                    .write(true)
+                    .open(&self.current_path)?
+                    .set_len(counted)?;
+            } else if len < counted {
+                // Somebody removed the log. What is left is its end.
+                self.place_segments();
+            }
+            self.current_file = Some(file);
+        }
+        self.current_file
+            .as_mut()
+            .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    /// The last `max_bytes` of output, for whoever gets only that. Says so when
+    /// the end is missing.
+    pub(crate) fn tail(&self, max_bytes: usize) -> String {
+        let from = self.total_bytes.saturating_sub(max_bytes as u64);
+        let mut tail = self.read_inner(from, max_bytes, false, false).data;
+        if self.unwritten > 0 {
+            tail.push_str(&unwritten_marker(self.unwritten));
+        }
+        tail
     }
 
     /// Read up to `max_bytes` starting at absolute offset `from`. A positive
@@ -399,14 +469,24 @@ impl JobOutput {
         start
     }
 
+    /// Up to `want` bytes, across the segments and the ring. Fewer only when
+    /// there are no more, or a part of them is gone.
     fn read_bytes(&self, start: u64, want: usize) -> Vec<u8> {
-        if want == 0 {
-            Vec::new()
-        } else if start >= self.ring_start_offset {
-            self.read_from_ring(start, want)
-        } else {
-            self.read_from_disk(start, want)
+        let mut out = Vec::new();
+        while out.len() < want {
+            let at = start + out.len() as u64;
+            let rest = want - out.len();
+            let part = if at >= self.ring_start_offset {
+                self.read_from_ring(at, rest)
+            } else {
+                self.read_from_disk(at, rest)
+            };
+            if part.is_empty() {
+                break;
+            }
+            out.extend(part);
         }
+        out
     }
 
     fn read_from_ring(&self, start: u64, want: usize) -> Vec<u8> {
@@ -427,8 +507,7 @@ impl JobOutput {
         out
     }
 
-    /// Serve a historical range from disk. Reads at most one segment per call;
-    /// the caller pages via `next_offset`.
+    /// Serve a historical range from disk. Reads at most one segment per call.
     fn read_from_disk(&self, start: u64, want: usize) -> Vec<u8> {
         let (path, segment_start, segment_end) = match self.previous_segment_start {
             Some(prev_start) if start < self.current_segment_start => {
@@ -474,8 +553,7 @@ impl JobOutput {
 
     /// Bytes currently on disk across both segments.
     pub fn disk_bytes(&self) -> u64 {
-        let one = |p: &PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        one(&self.current_path) + one(&self.previous_path)
+        len_of(&self.current_path) + len_of(&self.previous_path)
     }
 
     pub fn flush(&mut self) {
@@ -483,6 +561,38 @@ impl JobOutput {
             let _ = file.flush();
         }
     }
+}
+
+fn len_of(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .map_or(0, |meta| meta.len())
+}
+
+fn append_to(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// The job a file in the log directory belongs to. `None` for a name that no
+/// job log has.
+fn job_of_log(name: &std::ffi::OsStr) -> Option<&str> {
+    let name = name.to_str()?;
+    name.strip_suffix(".log")
+        .or_else(|| name.strip_suffix(".log.1"))
+        .filter(|id| uuid::Uuid::try_parse(id).is_ok())
+}
+
+/// How much disk space the log of each job takes, both segments together.
+pub(crate) fn log_sizes(dir: &Path) -> std::collections::HashMap<String, u64> {
+    let mut sizes = std::collections::HashMap::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (name, meta) = (entry.file_name(), entry.metadata());
+        if let (Some(job_id), Ok(meta)) = (job_of_log(&name), meta) {
+            *sizes.entry(job_id.to_string()).or_default() += meta.len();
+        }
+    }
+    sizes
 }
 
 fn remove_if_there(path: &Path) -> std::io::Result<()> {
@@ -507,11 +617,7 @@ pub(crate) fn remove_ownerless_logs(
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(job_id) = name
-            .to_str()
-            .and_then(|name| name.strip_suffix(".log").or(name.strip_suffix(".log.1")))
-            .filter(|id| uuid::Uuid::try_parse(id).is_ok() && !is_known(id))
-        else {
+        let Some(job_id) = job_of_log(&name).filter(|id| !is_known(id)) else {
             continue;
         };
         let settled = entry
@@ -545,32 +651,47 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
 /// Appending keeps its writes correct after [`cut_direct_log`].
 pub(crate) fn open_direct_log(dir: &Path, job_id: &str) -> std::io::Result<File> {
     fs::create_dir_all(dir)?;
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(format!("{job_id}.log")))
+    append_to(&dir.join(format!("{job_id}.log")))
 }
 
 /// Bytes in the segment that a job writes itself.
 pub(crate) fn direct_log_len(dir: &Path, job_id: &str) -> u64 {
-    fs::metadata(dir.join(format!("{job_id}.log")))
-        .map(|m| m.len())
-        .unwrap_or(0)
+    len_of(&dir.join(format!("{job_id}.log")))
 }
 
 /// Move the current segment of a log that a job writes itself into the previous
 /// slot. The job keeps its file handle, so the content is copied and the file
 /// emptied; what the job writes in between is lost. Returns how many bytes can
 /// no longer be read, which is what offsets move by.
+///
+/// The log is emptied also when there is no room for a copy, or it would go on
+/// growing. Then only its end is kept.
 pub(crate) fn cut_direct_log(dir: &Path, job_id: &str) -> std::io::Result<u64> {
     let current = dir.join(format!("{job_id}.log"));
     let previous = dir.join(format!("{job_id}.log.1"));
-    let gone = fs::metadata(&previous).map(|m| m.len()).unwrap_or(0);
-    let copied = fs::copy(&current, &previous)?;
-    let file = OpenOptions::new().write(true).open(&current)?;
-    let lost = file.metadata()?.len().saturating_sub(copied);
-    file.set_len(0)?;
-    Ok(gone + lost)
+    let gone = len_of(&previous);
+    let mut file = OpenOptions::new().read(true).write(true).open(&current)?;
+    let copied = fs::copy(&current, &previous);
+    let len = file.metadata()?.len();
+    let kept = match copied {
+        Ok(copied) => {
+            file.set_len(0)?;
+            copied
+        }
+        Err(error) => {
+            log::warn!("jobs: the log of {job_id} is cut without a copy: {error}");
+            let mut end = vec![0; len.min(CUT_KEEPS_BYTES) as usize];
+            file.seek(SeekFrom::Start(len - end.len() as u64))?;
+            let read = read_full(&mut file, &mut end)?;
+            file.set_len(0)?;
+            if fs::write(&previous, &end[..read]).is_err() {
+                // A part of it would be read as if it were the end.
+                let _ = remove_if_there(&previous);
+            }
+            len_of(&previous)
+        }
+    };
+    Ok(gone + len.saturating_sub(kept))
 }
 
 #[cfg(test)]
@@ -745,6 +866,108 @@ mod tests {
         assert_eq!(clamped.from_offset, o.log_start_offset());
     }
 
+    /// Something in the way of `path`, as a full disk is.
+    fn block(path: &Path) {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("in-the-way"), b"").unwrap();
+    }
+
+    fn unblock(path: &Path) {
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_cannot_rotate_does_not_grow_and_says_what_is_missing() {
+        let dir = TempDir::new().unwrap();
+        let now = Instant::now();
+        let mut o =
+            JobOutput::open_with_limits(dir.path(), "job-1", now, 64, 128, 1 << 20).unwrap();
+        o.append(&[b'a'; 130], now);
+        block(&o.previous_path.clone());
+
+        for _ in 0..50 {
+            assert_eq!(o.append(&[b'b'; 20], now), 0);
+        }
+        assert_eq!(
+            len_of(&o.current_path),
+            130,
+            "the full segment stays closed"
+        );
+        assert_eq!((o.total_bytes(), o.dropped_bytes()), (130, 1000));
+        assert!(o.tail(200).ends_with(&unwritten_marker(1000)));
+
+        unblock(&o.previous_path.clone());
+        assert_eq!(o.append(b"too early", now), 0);
+        let later = now + LOG_RETRY;
+        o.append(b"back\n", later);
+        let marker = unwritten_marker(1009);
+        assert_eq!(
+            o.read(0, 1 << 20).data,
+            format!("{}{marker}back\n", "a".repeat(130))
+        );
+        assert_eq!(o.dropped_bytes(), 1009);
+        // The offsets still name the same bytes once the ring has moved on.
+        o.append(&[b'c'; 100], later);
+        let at = 130 + marker.len() as u64;
+        assert_eq!(o.read(at, 5).data, "back\n");
+    }
+
+    #[test]
+    fn a_log_that_does_not_open_after_a_rotation_loses_no_offset() {
+        let dir = TempDir::new().unwrap();
+        let now = Instant::now();
+        let mut o =
+            JobOutput::open_with_limits(dir.path(), "job-1", now, 64, 128, 1 << 20).unwrap();
+        o.append(&[b'a'; 130], now);
+        // What a rotation leaves when the new file does not open.
+        fs::rename(&o.current_path, &o.previous_path).unwrap();
+        o.previous_segment_start = Some(0);
+        o.current_segment_start = 130;
+        o.current_file = None;
+        block(&o.current_path.clone());
+        assert_eq!(o.append(b"lost", now), 0);
+        unblock(&o.current_path.clone());
+
+        let later = now + LOG_RETRY;
+        o.append(&[b'b'; 70], later);
+        let marker = unwritten_marker(4);
+        assert_eq!(
+            o.read(128, 4096).data,
+            format!("aa{marker}{}", "b".repeat(70))
+        );
+        assert_eq!(o.total_bytes(), 200 + marker.len() as u64);
+    }
+
+    #[test]
+    fn offsets_stay_valid_after_the_head_rotated_away_and_the_job_ended() {
+        let dir = TempDir::new().unwrap();
+        let now = Instant::now();
+        let mut o = out(&dir, now);
+        for i in 0..30u8 {
+            o.append(&[b'a' + i % 26; 20], now);
+        }
+        o.flush();
+        let (start, live) = (o.log_start_offset(), o.read(590, 10).data);
+        assert!(start > 0);
+
+        let ended = JobOutput::existing(dir.path(), "job-1", 600);
+        assert_eq!(ended.log_start_offset(), start);
+        let page = ended.read_page(590, 10, false);
+        assert_eq!((page.from_offset, page.next_offset), (590, 600));
+        assert_eq!(page.data, live);
+        assert_eq!(ended.tail(20), "d".repeat(20));
+        // A bulk read goes across the two segments and does not stop between.
+        assert_eq!(ended.tail(4096).len() as u64, 600 - start);
+    }
+
+    #[test]
+    fn a_log_that_is_gone_ends_where_the_output_ended() {
+        let dir = TempDir::new().unwrap();
+        let page = JobOutput::existing(dir.path(), "job-1", 600).read_page(10, 100, false);
+        assert_eq!((page.from_offset, page.next_offset), (600, 600));
+        assert!(page.data.is_empty() && !page.has_more);
+    }
+
     #[test]
     fn rate_limiter_admits_up_to_the_ceiling_then_sheds_within_a_window() {
         let now = Instant::now();
@@ -899,13 +1122,28 @@ mod tests {
         writer.write_all(b"second\n").unwrap();
         reader.refresh_from_disk();
         assert_eq!(reader.total_bytes(), 13);
-        assert_eq!(reader.read(0, 100).data, "first\n");
+        assert_eq!(reader.read(0, 100).data, "first\nsecond\n");
         assert_eq!(reader.read(6, 100).data, "second\n");
 
         assert_eq!(cut_direct_log(dir.path(), "j").unwrap(), 6);
         writer.write_all(b"third\n").unwrap();
         reader.refresh_from_disk();
-        assert_eq!(reader.read(0, 100).data, "second\n");
+        assert_eq!(reader.read(0, 100).data, "second\nthird\n");
         assert_eq!(reader.read(7, 100).data, "third\n");
+    }
+
+    #[test]
+    fn a_log_without_room_for_a_copy_is_emptied_all_the_same() {
+        let dir = TempDir::new().unwrap();
+        let mut writer = open_direct_log(dir.path(), "j").unwrap();
+        writer.write_all(b"first\n").unwrap();
+        let previous = dir.path().join("j.log.1");
+        block(&previous);
+
+        assert_eq!(cut_direct_log(dir.path(), "j").unwrap(), 6);
+        assert_eq!(direct_log_len(dir.path(), "j"), 0);
+        writer.write_all(b"second\n").unwrap();
+        let after = JobOutput::existing(dir.path(), "j", 0);
+        assert_eq!(after.read_page(0, 100, false).data, "second\n");
     }
 }

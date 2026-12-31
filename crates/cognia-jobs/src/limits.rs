@@ -81,13 +81,22 @@ pub fn next_save_retry(current: Duration) -> Duration {
     current.saturating_mul(2).min(SAVE_RETRY_MAX)
 }
 
-/// Marker written into the log when the rate limiter drops bytes. Readers and
-/// tests match on this exact prefix.
+/// How every marker for missing output starts. Readers and tests match on this
+/// exact prefix.
 pub const TRUNCATION_MARKER_PREFIX: &str = "\n[cognia: output truncated —";
 
 /// Render the truncation marker for `dropped` bytes.
 pub fn truncation_marker(dropped: u64) -> String {
     format!("{TRUNCATION_MARKER_PREFIX} {dropped} bytes dropped by the rate limiter]\n")
+}
+
+/// Pause between two tries to use a log that could not be written.
+pub const LOG_RETRY: Duration = Duration::from_secs(1);
+
+/// Render the marker for `dropped` bytes that came while the log could not be
+/// written.
+pub fn unwritten_marker(dropped: u64) -> String {
+    format!("{TRUNCATION_MARKER_PREFIX} {dropped} bytes dropped: the log could not be written]\n")
 }
 
 /// Walk a poll interval up toward [`MAX_POLL_INTERVAL`], doubling each time and

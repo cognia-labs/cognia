@@ -681,7 +681,7 @@ impl JobSupervisor {
         let proof_owner = self.proof_owner_of(&record);
         let live = Arc::new(LiveJob {
             // The host that read its output is gone, so nothing is appended.
-            output: Arc::new(Mutex::new(JobOutput::existing(&self.log_dir, &record.id))),
+            output: Arc::new(Mutex::new(self.logged_output(&record))),
             notify: Arc::new(Notify::new()),
             killed: Arc::new(AtomicBool::new(false)),
             stopped_by: Mutex::new(None),
@@ -1002,14 +1002,14 @@ impl JobSupervisor {
             return Err(JobError::Store("job origin admission is closed".into()));
         }
         self.check_capacity(&req.owner)?;
-        self.enforce_log_budget();
+        self.keep_logs_within(MAX_LOG_BYTES_GLOBAL);
 
         let id = uuid::Uuid::new_v4().to_string();
         let started_at_ms = now_ms();
         let output = JobOutput::open(&self.log_dir, &id, Instant::now())
             .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?;
         // Removed again when this start leads to no job.
-        let new_log = NewLog(Some(JobOutput::existing(&self.log_dir, &id)));
+        let new_log = NewLog(Some(JobOutput::existing(&self.log_dir, &id, 0)));
         let pipes = direct.as_ref().and_then(|job| job.pipes.clone());
         let mut piped_log = None;
         let (stdout, stderr) = match &direct {
@@ -1372,13 +1372,33 @@ impl JobSupervisor {
                 output.read_page(from_offset, max_bytes, !record.status.is_terminal())
             }
             // Terminal job whose live state was dropped: what its log still has.
-            None => {
-                JobOutput::existing(&self.log_dir, job_id).read_page(from_offset, max_bytes, false)
-            }
+            None => self
+                .logged_output(&record)
+                .read_page(from_offset, max_bytes, false),
         };
         slice.status = record.status;
         slice.exit_code = record.exit_code;
         Ok(slice)
+    }
+
+    /// What the log of `record` still has. A persistent process counts from the
+    /// start of that: it writes its log itself, and its own layer keeps track of
+    /// what was cut off.
+    fn logged_output(&self, record: &JobRecord) -> JobOutput {
+        let recorded = match record.owner {
+            JobOwner::PersistentProcess { .. } => 0,
+            _ => record.total_output_bytes,
+        };
+        JobOutput::existing(&self.log_dir, &record.id, recorded)
+    }
+
+    /// The end of the output of an ended job, for whoever gets only that.
+    fn output_tail(&self, record: &JobRecord) -> String {
+        let live = self.live.lock().get(&record.id).cloned();
+        match live {
+            Some(job) => job.output.lock().tail(JOB_OUTPUT_TAIL_BYTES),
+            None => self.logged_output(record).tail(JOB_OUTPUT_TAIL_BYTES),
+        }
     }
 
     /// Long-poll for new output at or past `from_offset`, or for the job to
@@ -1693,7 +1713,7 @@ impl JobSupervisor {
     /// Drop everything kept of an ended persistent process.
     pub(crate) fn forget_direct(&self, job_id: &str) -> Result<()> {
         // The files first: without the row nobody would look for them.
-        JobOutput::existing(&self.log_dir, job_id).remove_files()?;
+        JobOutput::existing(&self.log_dir, job_id, 0).remove_files()?;
         self.store.delete(job_id)?;
         self.reaped_groups.lock().remove(job_id);
         Ok(())
@@ -1957,16 +1977,7 @@ impl JobSupervisor {
             .into_iter()
             .take(MAX_SETTLEMENTS)
             .map(|(record, delivery)| {
-                let output_tail = self
-                    .read(
-                        &record.id,
-                        record
-                            .total_output_bytes
-                            .saturating_sub(JOB_OUTPUT_TAIL_BYTES as u64),
-                        JOB_OUTPUT_TAIL_BYTES,
-                    )
-                    .ok()
-                    .map(|slice| slice.data);
+                let output_tail = Some(self.output_tail(&record));
                 JobExit {
                     ended_at_ms: record.ended_at_ms.unwrap_or(record.started_at_ms),
                     job_id: record.id,
@@ -2106,22 +2117,43 @@ impl JobSupervisor {
         group.is_some_and(|group| group.lock().has_live_member())
     }
 
-    /// Evict oldest-finished jobs' logs until the global disk budget holds.
-    fn enforce_log_budget(&self) {
-        let Ok(terminal) = self.store.list_terminal_oldest_first() else {
+    /// Whether anything can still write to the log of `job_id`: its process, a
+    /// descendant that holds its pipes, or a member of its group.
+    fn log_is_in_use(&self, job_id: &str) -> bool {
+        self.live.lock().contains_key(job_id) || self.group_is_live(job_id)
+    }
+
+    /// Delete the logs of the jobs that ended first until all logs together,
+    /// those of running jobs included, fit into `max_bytes`. The rows keep their
+    /// byte counts: a reader learns that the output is gone, not that there was
+    /// none.
+    fn keep_logs_within(&self, max_bytes: u64) {
+        let sizes = crate::output::log_sizes(&self.log_dir);
+        let mut total: u64 = sizes.values().sum();
+        if total <= max_bytes {
             return;
+        }
+        let ended = match self.store.list_terminal_oldest_first() {
+            Ok(ended) => ended,
+            Err(error) => {
+                log::warn!("jobs: the logs take {total} bytes and stay: {error}");
+                return;
+            }
         };
-        let mut total: u64 = terminal.iter().map(|r| r.total_output_bytes).sum();
-        for rec in terminal {
-            if total <= MAX_LOG_BYTES_GLOBAL {
+        for record in ended {
+            if total <= max_bytes {
                 break;
             }
-            if let Err(error) = JobOutput::existing(&self.log_dir, &rec.id).remove_files() {
-                log::warn!("jobs: the log of {} stays: {error}", rec.id);
+            let Some(size) = sizes.get(&record.id) else {
+                continue;
+            };
+            if self.log_is_in_use(&record.id) {
                 continue;
             }
-            total = total.saturating_sub(rec.total_output_bytes);
-            let _ = self.store.update_output_counters(&rec.id, 0, 0);
+            match JobOutput::existing(&self.log_dir, &record.id, 0).remove_files() {
+                Ok(()) => total = total.saturating_sub(*size),
+                Err(error) => log::warn!("jobs: the log of {} stays: {error}", record.id),
+            }
         }
     }
 }
@@ -2240,12 +2272,7 @@ impl EndReport {
                     dropped_output_bytes: out.dropped_bytes(),
                 },
             )?;
-            let output_tail = delivery.as_ref().map(|_| {
-                let from = out
-                    .total_bytes()
-                    .saturating_sub(JOB_OUTPUT_TAIL_BYTES as u64);
-                out.read(from, JOB_OUTPUT_TAIL_BYTES).data
-            });
+            let output_tail = delivery.as_ref().map(|_| out.tail(JOB_OUTPUT_TAIL_BYTES));
             Ok((settled, delivery, output_tail))
         })
         .await
@@ -3203,6 +3230,53 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn the_log_budget_counts_what_is_on_disk_and_spares_what_still_runs() {
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let fill = "head -c 1000 /dev/zero | tr '\\0' x";
+        let mut ended = Vec::new();
+        for _ in 0..3 {
+            let job = sup.spawn(sh(fill, session("s1"))).await.unwrap();
+            await_live_dropped(&sup, &job.id).await;
+            ended.push(job.id);
+        }
+        let running = sup
+            .spawn(sh(&format!("{fill}; sleep 60"), session("s1")))
+            .await
+            .unwrap();
+        sup.wait_for_output(&running.id, 999, 1, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let left = || -> Vec<&str> {
+            let sizes = crate::output::log_sizes(&sup.log_dir);
+            let has_log = |id: &&String| sizes.get(*id).is_some_and(|size| *size > 0);
+            ended.iter().filter(has_log).map(String::as_str).collect()
+        };
+
+        // The rows know nothing of the running job's output, and far too much
+        // of a log that is gone.
+        sup.store.insert(&running_row("gone", 999_999)).unwrap();
+        sup.store
+            .settle("gone", JobStatus::Exited, None, 1)
+            .unwrap();
+        sup.store
+            .update_output_counters("gone", 1 << 40, 0)
+            .unwrap();
+        sup.keep_logs_within(4_000);
+        assert_eq!(left().len(), 3);
+        sup.keep_logs_within(3_999);
+        assert_eq!(left(), [&ended[1], &ended[2]]);
+        let page = sup.read(&ended[0], 0, 100).unwrap();
+        assert_eq!((page.from_offset, page.next_offset), (1000, 1000));
+
+        sup.keep_logs_within(0);
+        assert!(left().is_empty());
+        assert_eq!(sup.read(&running.id, 0, 4096).unwrap().data.len(), 1000);
+        sup.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn exit_listeners_fire_once_with_the_terminal_verdict() {
         let dir = TempDir::new().unwrap();
         let sup = supervisor(&dir);
@@ -4072,9 +4146,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let sup = supervisor(&dir);
         let seen = exits(&sup);
+        // A byte that is no text does not end what the agent gets to read.
         let ended = sup
             .spawn_attributed(
-                sh("echo reconciled", session("s1")),
+                sh("printf 'one\\377two reconciled\\n'", session("s1")),
                 Some(origin_of("s1")),
                 Some(delivered("s1", crate::types::JobNotify::None)),
             )
@@ -4109,11 +4184,10 @@ mod tests {
             vec![ended.id.as_str()],
             "only ended, agent-started jobs of the session"
         );
-        assert!(rows[0]
-            .output_tail
-            .as_deref()
-            .unwrap_or("")
-            .contains("reconciled"));
+        assert_eq!(
+            rows[0].output_tail.as_deref(),
+            Some("one\u{fffd}two reconciled\n")
+        );
         assert_eq!(
             rows[0].delivery.as_ref().map(|delivery| delivery.notify),
             Some(crate::types::JobNotify::None)
