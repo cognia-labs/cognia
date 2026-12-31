@@ -1,4 +1,6 @@
 import type { ChatSession } from "@cognia/agent-config-types"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type {
   Project,
   ProjectCoordinatorConfig,
@@ -12,6 +14,7 @@ import {
 import {
   checkThreadCreation,
   countActiveThreads,
+  defaultThreadRuntimeDeps,
   isThreadStopping,
   messageThread,
   reopenThread,
@@ -73,6 +76,7 @@ function setup(
       table.set(id, { ...table.get(id)!, spawnedTask: { mode } })
     }),
     send: jest.fn(() => Promise.resolve(true)),
+    transcriptHasBrief: jest.fn(async () => false),
     stopTurn: jest.fn(async () => true),
     cancelQueued: jest.fn(() => false),
     hold: jest.fn((id) => held.add(id)),
@@ -576,5 +580,176 @@ describe("sendCoordinatorMessage", () => {
     })
     await expect(sendCoordinatorMessage("thread-1", "PR checks failed")).resolves.toBe(true)
     expect(submitMessage).toHaveBeenCalledWith("thread-1", "PR checks failed")
+  })
+})
+
+/** A send the test answers when it wants to. */
+function answerLater(deps: ThreadRuntimeDeps) {
+  let answer!: (taken: boolean) => void
+  ;(deps.send as jest.Mock).mockReturnValue(new Promise<boolean>((resolve) => (answer = resolve)))
+  return { answer: (taken: boolean) => answer(taken) }
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe("the project's thread limit (P01)", () => {
+  const one = { enabled: true, preferences: { maxConcurrentThreads: 1 } }
+
+  it("lets one of two starts at once take the last place", async () => {
+    const { deps } = setup([thread("t1"), thread("t2")], one)
+    const { answer } = answerLater(deps)
+    const both = [startThread("t1", "coordinator", deps), startThread("t2", "coordinator", deps)]
+    await flush()
+    answer(true)
+    await expect(Promise.all(both)).resolves.toEqual([
+      { kind: "started" },
+      { kind: "stage", reason: "over-concurrency" },
+    ])
+    expect(deps.send).toHaveBeenCalledTimes(1)
+  })
+
+  it("gives the place back when the chat refused the brief", async () => {
+    const { deps } = setup([thread("t1"), thread("t2")], one)
+    ;(deps.send as jest.Mock).mockResolvedValueOnce(false)
+    await expect(startThread("t1", "coordinator", deps)).resolves.toEqual({ kind: "not-delivered" })
+    await expect(startThread("t2", "coordinator", deps)).resolves.toEqual({ kind: "started" })
+  })
+
+  it("counts a started thread that waits for the chat runtime", async () => {
+    const { deps } = setup([thread("t1"), thread("t2")], one)
+    ;(deps.send as jest.Mock).mockReturnValue(null)
+    await expect(startThread("t1", "coordinator", deps)).resolves.toEqual({
+      kind: "pending-runtime",
+    })
+    await expect(startThread("t2", "coordinator", deps)).resolves.toMatchObject({ kind: "stage" })
+  })
+})
+
+describe("a stop while text is on its way (P02)", () => {
+  it("wins over a receipt that comes later, and stops the turn the chat started", async () => {
+    const statuses: Record<string, ChatStatus> = {}
+    const { deps, table, held } = setup([thread("t1")], undefined, statuses)
+    const { answer } = answerLater(deps)
+    const start = startThread("t1", "user", deps)
+    await flush()
+    await stopThread("t1", deps)
+    expect(deps.stopTurn).not.toHaveBeenCalled()
+    statuses.t1 = "streaming"
+    answer(true)
+    await expect(start).resolves.toEqual({ kind: "stopped" })
+    expect(deps.markRunning).not.toHaveBeenCalled()
+    expect(deps.stopTurn).toHaveBeenCalledWith("t1")
+    expect(table.get("t1")).toMatchObject({
+      attachedChild: { status: "interrupted" },
+      spawnedTask: { mode: "aside" },
+    })
+    expect(held.has("t1")).toBe(false)
+  })
+
+  it("keeps the brief for a later start when the chat had not taken it", async () => {
+    const { deps, table } = setup([thread("t1")])
+    const { answer } = answerLater(deps)
+    const start = startThread("t1", "user", deps)
+    await flush()
+    await stopThread("t1", deps)
+    answer(false)
+    await expect(start).resolves.toEqual({ kind: "stopped" })
+    expect(table.get("t1")?.spawnedTask?.pendingPrompt).toBe("# Do the thing")
+    ;(deps.send as jest.Mock).mockResolvedValue(true)
+    await expect(startThread("t1", "user", deps)).resolves.toEqual({ kind: "started" })
+  })
+
+  it("wins while the start is being recorded", async () => {
+    const { deps, table } = setup([thread("t1")])
+    const mark = (deps.markRunning as jest.Mock).getMockImplementation()!
+    ;(deps.markRunning as jest.Mock).mockImplementation(async (id: string) => {
+      await stopThread("t1", deps)
+      await mark(id)
+    })
+    await expect(startThread("t1", "user", deps)).resolves.toEqual({ kind: "stopped" })
+    expect(table.get("t1")?.attachedChild?.status).toBe("interrupted")
+  })
+
+  it("sends nothing when the stop came before the send", async () => {
+    const { deps } = setup([thread("t1")])
+    const list = deps.listThreads
+    deps.listThreads = async (id) => {
+      await stopThread("t1", deps)
+      return list(id)
+    }
+    await expect(startThread("t1", "user", deps)).resolves.toEqual({ kind: "stopped" })
+    expect(deps.send).not.toHaveBeenCalled()
+  })
+
+  it("holds for a follow-up too", async () => {
+    const { deps, table } = setup([
+      thread("t1", {
+        spawnedTask: { mode: "aside" },
+        attachedChild: { ...thread("x").attachedChild!, status: "completed" },
+      }),
+    ])
+    const { answer } = answerLater(deps)
+    const sending = messageThread("t1", "and the docs", deps)
+    await flush()
+    await stopThread("t1", deps)
+    answer(true)
+    await expect(sending).resolves.toEqual({ kind: "stopped" })
+    expect(table.get("t1")?.attachedChild?.status).toBe("interrupted")
+  })
+})
+
+describe("a brief the chat already took (P03)", () => {
+  it("is retired, not sent again, when retiring it failed the first time", async () => {
+    const { deps, table } = setup([thread("t1")])
+    ;(deps.consumeStagedPrompt as jest.Mock).mockRejectedValueOnce(new Error("disk full"))
+    await expect(startThread("t1", "user", deps)).rejects.toThrow("disk full")
+    await resumeProjectThreads("coord", deps)
+    expect(deps.send).toHaveBeenCalledTimes(1)
+    expect(table.get("t1")?.spawnedTask).toEqual({ mode: "aside" })
+  })
+
+  it("is found in the transcript after a restart", async () => {
+    const running = { ...thread("x").attachedChild!, status: "running" as const }
+    const { deps, table } = setup([thread("t1", { attachedChild: running })])
+    ;(deps.transcriptHasBrief as jest.Mock).mockResolvedValue(true)
+    await resumeProjectThreads("coord", deps)
+    expect(deps.transcriptHasBrief).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "t1" }),
+      "# Do the thing"
+    )
+    expect(deps.send).not.toHaveBeenCalled()
+    // The turn it started died with the old process.
+    expect(table.get("t1")).toMatchObject({
+      attachedChild: { status: "interrupted" },
+      spawnedTask: { mode: "aside" },
+    })
+  })
+
+  describe("in the stored transcript", () => {
+    const fixture = createDbTestFixture({ seeded: false })
+    beforeAll(fixture.initialize)
+    beforeEach(fixture.restore)
+    afterAll(fixture.dispose)
+
+    const row = (over: Record<string, unknown> = {}) =>
+      getDb().messages.put({
+        id: "m1",
+        sessionId: "t1",
+        role: "user",
+        parts: [{ type: "text", text: "# Do the thing" }],
+        metadata: { automatedTurn: { producer: "project-coordinator" } },
+        createdAt: NOW + 1,
+        ...over,
+      } as never)
+    const has = () => defaultThreadRuntimeDeps().transcriptHasBrief(thread("t1"), "# Do the thing ")
+
+    it.each([
+      ["the coordinator's own message", {}, true],
+      ["the same words typed by a person", { metadata: {} }, false],
+      ["another text", { parts: [{ type: "text", text: "other" }] }, false],
+      ["history a fork brought along", { createdAt: NOW - 1 }, false],
+    ])("%s", async (_name, over, expected) => {
+      await row(over)
+      await expect(has()).resolves.toBe(expected)
+    })
   })
 })

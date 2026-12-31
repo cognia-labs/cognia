@@ -7,7 +7,9 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import { automatedTurnProducerOf } from "@cognia/agent-config-types/automated-turn"
 import type { ChatStatus } from "@cognia/plugin-contract/stores/chat/chat-store"
+import { listMessages } from "@/lib/db/messages"
 import { getSession, listSessionBranches, updateSession } from "@/lib/db/sessions"
 import {
   consumeStagedPrompt,
@@ -54,6 +56,8 @@ export interface ThreadRuntimeDeps extends Pick<ProjectAccess, "getProject"> {
    * and false when the send refused it first.
    */
   send: (sessionId: string, text: string) => Promise<boolean> | null
+  /** Whether the thread's transcript already holds this brief as the coordinator's message. */
+  transcriptHasBrief: (thread: ChatSession, brief: string) => Promise<boolean>
   stopTurn: (sessionId: string) => Promise<boolean>
   cancelQueued: (sessionId: string) => boolean
   hold: (sessionId: string) => void
@@ -86,6 +90,7 @@ export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
     interrupt: (threadId, owner) => interruptAttachedSession(threadId, owner),
     consumeStagedPrompt: (threadId, mode) => consumeStagedPrompt(threadId, mode),
     send: sendCoordinatorMessage,
+    transcriptHasBrief,
     stopTurn: (sessionId) => getProjectCoordinatorHostAdapter().stopTurn(sessionId),
     cancelQueued: cancelQueuedChatTurn,
     hold: (sessionId) =>
@@ -96,6 +101,31 @@ export function defaultThreadRuntimeDeps(): ThreadRuntimeDeps {
     flushReports: (coordinatorSessionId) => flushThreadReports(coordinatorSessionId),
     now: Date.now,
   }
+}
+
+/**
+ * Nothing but its brief is sent to a thread before its first start, so the
+ * brief is told by its text and its writer. Older rows are a fork's history.
+ */
+async function transcriptHasBrief(thread: ChatSession, brief: string): Promise<boolean> {
+  return (await listMessages(thread.id)).some((message) => {
+    const metadata = message.metadata as { createdAt?: number } | undefined
+    return (
+      message.role === "user" &&
+      automatedTurnProducerOf(metadata) === "project-coordinator" &&
+      (metadata?.createdAt ?? thread.createdAt) >= thread.createdAt &&
+      message.parts
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("")
+        .trim() === brief.trim()
+    )
+  })
+}
+
+type ThreadSession = ChatSession & { projectThread: NonNullable<ChatSession["projectThread"]> }
+
+function isThread(session: ChatSession): session is ThreadSession {
+  return session.projectRole === "thread" && Boolean(session.projectThread)
 }
 
 function wasThreadOf(coordinatorSessionId: string) {
@@ -115,13 +145,25 @@ export async function listProjectThreads(coordinatorSessionId: string): Promise<
   return (await listSessionBranches(coordinatorSessionId)).filter(isThreadOf(coordinatorSessionId))
 }
 
-/** Threads of a coordinator with a turn in flight or waiting on a person. */
+/** Threads admitted to start whose turn is not visible yet: each holds its place. */
+const starting = new Set<string>()
+
+/** Threads of a coordinator with a turn in flight, about to have one, or waiting on a person. */
 export async function countActiveThreads(
   coordinatorSessionId: string,
   deps: Pick<ThreadRuntimeDeps, "listThreads" | "statusOf"> = defaultThreadRuntimeDeps()
 ): Promise<number> {
-  const threads = await deps.listThreads(coordinatorSessionId)
-  return threads.filter((thread) => deps.statusOf(thread.id) !== "idle").length
+  return (await deps.listThreads(coordinatorSessionId)).filter((thread) => isActive(thread, deps))
+    .length
+}
+
+function isActive(thread: ChatSession, deps: Pick<ThreadRuntimeDeps, "statusOf">): boolean {
+  return deps.statusOf(thread.id) !== "idle" || starting.has(thread.id) || awaitsRuntime(thread)
+}
+
+/** Started, with its brief waiting for the chat runtime to be mounted. */
+function awaitsRuntime(thread: ChatSession): boolean {
+  return thread.attachedChild?.status === "running" && Boolean(thread.spawnedTask?.pendingPrompt)
 }
 
 /** How many threads the coordinator created since local midnight, archived since or not. */
@@ -153,6 +195,8 @@ export type StartThreadResult =
   | Exclude<ThreadAdmission, { kind: "start" }>
   | { kind: "not-startable"; reason: "missing" | "not-thread" | "already-started" }
   | { kind: "not-delivered" }
+  /** Someone stopped the thread before the start was through. */
+  | { kind: "stopped" }
 
 /**
  * Its brief was never admitted: still staged, or stopped before anyone started
@@ -163,6 +207,29 @@ function awaitsFirstStart(thread: ChatSession): boolean {
   return (
     Boolean(thread.spawnedTask?.pendingPrompt) && (status === "staged" || status === "interrupted")
   )
+}
+
+/** Text on its way into a thread. A stop meanwhile is a stop of this too. */
+interface Submission {
+  stopped: boolean
+}
+
+const submissions = new Map<string, Set<Submission>>()
+
+/** Run one submission under a record that {@link stopThread} can reach. */
+async function withSubmission<T>(
+  threadId: string,
+  run: (submission: Submission) => Promise<T>
+): Promise<T> {
+  const submission: Submission = { stopped: false }
+  const open = submissions.get(threadId) ?? new Set()
+  submissions.set(threadId, open.add(submission))
+  try {
+    return await run(submission)
+  } finally {
+    open.delete(submission)
+    if (open.size === 0) submissions.delete(threadId)
+  }
 }
 
 /** Threads whose staged brief is being submitted right now (Start or resume). */
@@ -189,33 +256,47 @@ export async function startThread(
 ): Promise<StartThreadResult> {
   const thread = await deps.getSession(threadId)
   if (!thread) return { kind: "not-startable", reason: "missing" }
-  if (thread.projectRole !== "thread" || !thread.projectThread || !thread.projectId) {
+  if (!isThread(thread) || !thread.projectId) {
     return { kind: "not-startable", reason: "not-thread" }
   }
   if (!awaitsFirstStart(thread) || !claimDelivery(threadId)) {
     return { kind: "not-startable", reason: "already-started" }
   }
+  const { projectId, projectThread } = thread
   try {
-    const admission = admitThreadStart({
-      config: resolveCoordinatorConfig(deps.getProject(thread.projectId)),
-      running: await countActiveThreads(thread.projectThread.coordinatorSessionId, deps),
-      requestedBy,
+    return await withSubmission(threadId, async (submission): Promise<StartThreadResult> => {
+      const threads = await deps.listThreads(projectThread.coordinatorSessionId)
+      // No await between the count and the place this start takes: two starts
+      // that each counted before the other showed would both pass the limit.
+      const admission = admitThreadStart({
+        config: resolveCoordinatorConfig(deps.getProject(projectId)),
+        running: threads.filter((other) => isActive(other, deps)).length,
+        requestedBy,
+      })
+      if (admission.kind !== "start") return admission
+      starting.add(threadId)
+      // Recorded as started only once the brief is the transcript's (or, with
+      // no runtime yet, as started-but-undelivered for resume to deliver).
+      switch (await deliverStagedPrompt(thread, deps, submission, true)) {
+        case "delivered":
+          return { kind: "started" }
+        case "already-delivered":
+          return { kind: "not-startable", reason: "already-started" }
+        case "stopped":
+          return { kind: "stopped" }
+        case "no-runtime":
+          await deps.markRunning(threadId)
+          if (!submission.stopped) return { kind: "pending-runtime" }
+          await deps.interrupt(threadId, projectThread.coordinatorSessionId)
+          return { kind: "stopped" }
+        case "refused":
+          return resolveCoordinatorConfig(deps.getProject(projectId)).paused
+            ? { kind: "refuse", reason: "paused" }
+            : { kind: "not-delivered" }
+      }
     })
-    if (admission.kind !== "start") return admission
-    // Recorded as started only once the brief is the transcript's (or, with
-    // no runtime yet, as started-but-undelivered for resume to deliver).
-    switch (await deliverStagedPrompt(thread, deps, () => deps.markRunning(threadId))) {
-      case "delivered":
-        return { kind: "started" }
-      case "no-runtime":
-        await deps.markRunning(threadId)
-        return { kind: "pending-runtime" }
-      case "refused":
-        return resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused
-          ? { kind: "refuse", reason: "paused" }
-          : { kind: "not-delivered" }
-    }
   } finally {
+    starting.delete(threadId)
     delivering.delete(threadId)
   }
 }
@@ -229,35 +310,76 @@ function releaseUnlessLive(threadId: string, deps: ThreadRuntimeDeps): void {
   if (status !== "streaming" && status !== "awaiting_approval") deps.release(threadId)
 }
 
+type Submitted = "admitted" | "no-runtime" | "refused" | "stopped"
+
 /**
- * Submit a thread's staged brief and retire it once the chat admitted it; a
- * refusal leaves the brief staged. `onAdmitted` (recording the start) runs
- * before the brief is retired, so a thread is never left staged without one.
+ * Submit coordinator text into a thread and, once the chat took it, record that
+ * the thread runs. A stop that came before that was through wins: a turn the
+ * chat started all the same is stopped too, and the thread stays interrupted.
  */
-async function deliverStagedPrompt(
-  thread: ChatSession,
+async function submit(
+  thread: ThreadSession,
+  text: string,
   deps: ThreadRuntimeDeps,
-  onAdmitted?: () => Promise<void>
-): Promise<"delivered" | "no-runtime" | "refused"> {
-  const prompt = thread.spawnedTask?.pendingPrompt
-  if (!prompt) return "refused"
+  submission: Submission,
+  options: { markRunning: boolean; onTaken?: () => void }
+): Promise<Submitted> {
+  if (submission.stopped) return "stopped"
   deps.hold(thread.id)
-  const admission = deps.send(thread.id, prompt)
+  const admission = deps.send(thread.id, text)
   if (!admission) {
-    deps.release(thread.id)
+    releaseUnlessLive(thread.id, deps)
     return "no-runtime"
   }
   if (!(await admission)) {
     releaseUnlessLive(thread.id, deps)
-    return "refused"
+    return submission.stopped ? "stopped" : "refused"
   }
+  options.onTaken?.()
   try {
-    await onAdmitted?.()
+    if (options.markRunning && !submission.stopped) await deps.markRunning(thread.id)
+  } finally {
+    if (submission.stopped) await endThreadTurn(thread, deps)
+  }
+  return submission.stopped ? "stopped" : "admitted"
+}
+
+/** Briefs the chat took whose thread row still names them as staged. */
+const unretired = new Set<string>()
+
+/**
+ * Submit a thread's staged brief and retire it once the chat admitted it; a
+ * refusal leaves the brief staged. A brief that is in the transcript already
+ * (retiring it failed the last time) is retired, never sent again.
+ */
+async function deliverStagedPrompt(
+  thread: ThreadSession,
+  deps: ThreadRuntimeDeps,
+  submission: Submission,
+  markRunning: boolean
+): Promise<"delivered" | "already-delivered" | Exclude<Submitted, "admitted">> {
+  const prompt = thread.spawnedTask?.pendingPrompt
+  if (!prompt) return "refused"
+  const retire = async () => {
+    unretired.add(thread.id)
+    await deps.consumeStagedPrompt(thread.id, thread.spawnedTask?.mode ?? "aside")
+    unretired.delete(thread.id)
+  }
+  if (unretired.has(thread.id) || (await deps.transcriptHasBrief(thread, prompt))) {
+    await retire()
+    return "already-delivered"
+  }
+  let taken = false
+  try {
+    const outcome = await submit(thread, prompt, deps, submission, {
+      markRunning,
+      onTaken: () => (taken = true),
+    })
+    return outcome === "admitted" ? "delivered" : outcome
   } finally {
     // The transcript owns the brief now, whatever recording the start did.
-    await deps.consumeStagedPrompt(thread.id, thread.spawnedTask?.mode ?? "aside")
+    if (taken) await retire()
   }
-  return "delivered"
 }
 
 /** What became of a follow-up: sent, or why the thread could not take it. */
@@ -277,7 +399,7 @@ export async function messageThread(
 ): Promise<ThreadMessageResult> {
   const thread = await deps.getSession(threadId)
   if (!thread) return { kind: "not-startable", reason: "missing" }
-  if (thread.projectRole !== "thread" || !thread.projectId) {
+  if (!isThread(thread) || !thread.projectId) {
     return { kind: "not-startable", reason: "not-thread" }
   }
   if (resolveCoordinatorConfig(deps.getProject(thread.projectId)).paused) {
@@ -287,14 +409,14 @@ export async function messageThread(
     const start = await startThread(threadId, "coordinator", deps)
     if (start.kind !== "started") return start
   }
-  deps.hold(threadId)
-  const admission = deps.send(threadId, text)
-  if (!admission || !(await admission)) {
-    releaseUnlessLive(threadId, deps)
-    return { kind: "not-delivered" }
-  }
-  if (thread.attachedChild?.status !== "running") await deps.markRunning(threadId)
-  if (thread.projectThread?.resolvedAt) await reopenThread(threadId, deps)
+  const outcome = await withSubmission(threadId, (submission) =>
+    submit(thread, text, deps, submission, {
+      markRunning: thread.attachedChild?.status !== "running",
+    })
+  )
+  if (outcome === "stopped") return { kind: "stopped" }
+  if (outcome !== "admitted") return { kind: "not-delivered" }
+  if (thread.projectThread.resolvedAt) await reopenThread(threadId, deps)
   return { kind: "sent" }
 }
 
@@ -322,8 +444,14 @@ export async function stopThread(
   threadId: string,
   deps: ThreadRuntimeDeps = defaultThreadRuntimeDeps()
 ): Promise<void> {
+  for (const submission of submissions.get(threadId) ?? []) submission.stopped = true
   const thread = await deps.getSession(threadId)
-  if (thread?.projectRole !== "thread" || !thread.projectThread) return
+  if (!thread || !isThread(thread)) return
+  await endThreadTurn(thread, deps)
+}
+
+async function endThreadTurn(thread: ThreadSession, deps: ThreadRuntimeDeps): Promise<void> {
+  const threadId = thread.id
   stopping.add(threadId)
   try {
     deps.cancelQueued(threadId)
@@ -393,7 +521,7 @@ export async function resumeProjectThreads(
   coordinatorSessionId: string,
   deps: ThreadRuntimeDeps = defaultThreadRuntimeDeps()
 ): Promise<void> {
-  const threads = await deps.listThreads(coordinatorSessionId)
+  const threads = (await deps.listThreads(coordinatorSessionId)).filter(isThread)
   let recoveredReports = 0
   for (const thread of threads) {
     if (thread.attachedChild?.status === "running") {
@@ -406,7 +534,13 @@ export async function resumeProjectThreads(
         }
         if (!claimDelivery(thread.id)) continue
         try {
-          await deliverStagedPrompt(thread, deps)
+          const outcome = await withSubmission(thread.id, (submission) =>
+            deliverStagedPrompt(thread, deps, submission, false)
+          )
+          // Its turn ran, or died, with the process that delivered it.
+          if (outcome === "already-delivered" && deps.statusOf(thread.id) === "idle") {
+            await deps.interrupt(thread.id, coordinatorSessionId)
+          }
         } finally {
           delivering.delete(thread.id)
         }
@@ -418,7 +552,6 @@ export async function resumeProjectThreads(
 
     const pt = thread.projectThread
     if (
-      pt &&
       pt.resolvedAt === undefined &&
       pt.lastCompletedTurnAt !== undefined &&
       pt.lastCompletedTurnAt > (pt.lastReportAt ?? 0) &&

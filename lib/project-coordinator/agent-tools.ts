@@ -318,6 +318,8 @@ function describeStart(result: StartThreadResult): { status: string; reason?: st
         reason:
           "the thread's conversation did not accept the brief (its own error says why); the thread stays staged and can be started again",
       }
+    case "stopped":
+      return { status: "stopped", reason: "the user stopped the thread while it was starting" }
   }
 }
 
@@ -545,6 +547,8 @@ async function runCoordinatorTool(
           return fail(
             `The message was not sent: the thread has not started and waits for the user (${result.reason}); ask the user to start it`
           )
+        case "stopped":
+          return fail("The user stopped the thread while the message was on its way")
         default:
           return fail("The thread could not take a message now (runtime unavailable or busy)")
       }
