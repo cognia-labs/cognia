@@ -73,6 +73,7 @@ const KEYS = [
     consent: true,
     "assignee-changed": true,
     "delivery-owned": true,
+    "desktop-busy": true,
     "did-not-start": true,
     "ended-first": true,
     expired: true,
@@ -94,6 +95,7 @@ const KEYS = [
     "task-not-found": true,
     "transition-denied": true,
     unanswered: true,
+    "window-gone": true,
   }),
   ...keys<AgentTaskGesture["kind"] | "startQueued" | "message" | "next">("agentTaskBoard.sent", {
     start: true,
@@ -151,6 +153,7 @@ const KEYS = [
     always: true,
     "check-failed": true,
     delivery: true,
+    "desktop-used": true,
     "files-changed": true,
     issue: true,
     never: true,

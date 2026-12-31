@@ -131,3 +131,41 @@ it("briefs an engine that starts over, without an endless result", () => {
   expect(brief.length).toBeLessThan(8_600)
   expect(workBrief({ kind: "continue" })).not.toContain("What that run handed back")
 })
+
+describe("work in a window of the desktop", () => {
+  const send = (over: Partial<Parameters<typeof attemptPrompt>[0]>) =>
+    attemptPrompt({
+      prompt,
+      attempt: attempt("one"),
+      sameConversation: false,
+      desktop: { window: "Notes: Groceries" },
+      ...over,
+    })
+
+  it("is told its limits, and to look whether a step had its effect", () => {
+    const text = send({})
+    expect(text.startsWith(prompt)).toBe(true)
+    expect(text).toContain('one window of the desktop: "Notes: Groceries"')
+    expect(text).toContain("Look at the window again after every step")
+    expect(text).toContain("never repeat a step that may have worked")
+    expect(text).not.toContain("may have worked in the window since")
+    expect(send({ desktop: {} })).toContain("one window of the desktop. list_apps")
+  })
+
+  it.each([true, false])(
+    "reads the window again when it goes on, in its conversation: %s",
+    (same) => {
+      const text = send({
+        attempt: attempt("two", { continues: goesOn({ kind: "continue" }) }),
+        from,
+        sameConversation: same,
+      })
+      expect(text).toContain("The user may have worked in the window since")
+      expect(text).toContain("read it again first")
+    }
+  )
+
+  it("is said to nobody else", () => {
+    expect(send({ desktop: undefined })).toBe(prompt)
+  })
+})

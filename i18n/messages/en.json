@@ -3762,6 +3762,7 @@
       "consent": "Allow this on {host} first.",
       "consentCode": "Allow this on {host} first. Code: {code}",
       "delivery-owned": "This result is accepted together with its delivery.",
+      "desktop-busy": "Another task uses the desktop now. Start this one when that one has ended.",
       "did-not-start": "The task did not start. Try again.",
       "ended-first": "The work ended before it could be stopped.",
       "expired": "There is a newer result, or this one was already decided. Look at it again.",
@@ -3782,7 +3783,8 @@
       "still-running": "The Agent has not stopped yet. The task changes once it has.",
       "task-not-found": "The task no longer exists.",
       "transition-denied": "The change was refused on {host}. The task may have moved on.",
-      "unanswered": "No answer from {host}. Check the task before you try again."
+      "unanswered": "No answer from {host}. Check the task before you try again.",
+      "window-gone": "The window this task works in is not open any more. Continue the task on {host} and choose another one there."
     },
     "removeDependency": "Remove dependency",
     "retry": "Retry",
@@ -49614,11 +49616,12 @@
         "always": "this task asks every time",
         "check-failed": "a check failed",
         "delivery": "it is accepted with its delivery",
+        "desktop-used": "it clicked or typed on your desktop",
         "files-changed": "files changed",
         "issue": "an issue gets this result",
         "never": "this task never asks",
         "no-record": "nothing shows what the Agent did",
-        "no-risk": "the run reported no changed files, nothing sent outside and no failed check",
+        "no-risk": "the run reported no changed files, nothing sent outside, nothing done on your desktop and no failed check",
         "sent-outside": "something was sent outside",
         "unfinished": "the run did not end normally"
       }

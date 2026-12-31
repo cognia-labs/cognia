@@ -6,6 +6,7 @@ import {
   handleAgentTaskResume,
   handleAgentTaskStart,
 } from "./agent-task-write-handlers"
+import { AgentTaskDesktopError } from "@/lib/agent-tasks/desktop"
 import {
   AgentTaskIssueOwnedError,
   AgentTaskStartDeniedError,
@@ -93,6 +94,12 @@ describe("Agent task Companion write handlers", () => {
       ok: false,
       reason: "issue-owned",
     })
+    for (const reason of ["desktop-busy", "window-gone"] as const) {
+      mockStartAgentTaskNow.mockRejectedValueOnce(new AgentTaskDesktopError(reason, "Notes"))
+      await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual(
+        { ok: false, reason }
+      )
+    }
     mockStartAgentTaskNow.mockRejectedValueOnce(new Error("secret filesystem detail"))
     await expect(handleAgentTaskStart({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
       ok: false,

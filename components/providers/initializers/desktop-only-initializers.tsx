@@ -67,6 +67,14 @@ const ComputerUseKillSwitchInitializer = dynamic(
     ),
   { ssr: false }
 )
+const DesktopTakeoverInitializer = dynamic(
+  () => import("./desktop-takeover-initializer").then((m) => m.DesktopTakeoverInitializer),
+  { ssr: false }
+)
+const WindowChoiceDialog = dynamic(
+  () => import("@/components/automation/window-choice-dialog").then((m) => m.WindowChoiceDialog),
+  { ssr: false }
+)
 const TerminalBootInitializer = dynamic(
   () => import("./terminal-boot-initializer").then((m) => m.TerminalBootInitializer),
   { ssr: false }
@@ -256,6 +264,10 @@ export function DesktopOnlyInitializers() {
       {/* Consent must be reachable from chat/workflow calls before a desktop
           tools route is opened. This only subscribes to the gated broker. */}
       <ConsentOverlay />
+      {/* A task may work on the desktop whatever page is open. */}
+      <DesktopTakeoverInitializer />
+      {/* Asked for by a voice call, which may be held in the pet card. */}
+      <WindowChoiceDialog />
       {/* The region picker starts from the composer, the selection toolbar
           and a global shortcut on any route, and the host sends its results
           and end notices here alone. Its listener and command must be awake

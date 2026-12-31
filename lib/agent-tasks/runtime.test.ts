@@ -13,6 +13,7 @@ import type { ContinueIssueWorkOutcome } from "@/lib/issues/verdict"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
+import { AgentTaskDesktopError } from "./desktop"
 import {
   acceptedStart,
   agentTaskScheduleId,
@@ -384,7 +385,7 @@ describe("single-Agent task Scheduler runtime", () => {
   it("runs now through the same Scheduler executor used by background fires", async () => {
     const fx = fixture()
     await runAgentTaskNow("task-1", fx.deps)
-    expect(fx.runTaskNowMock).toHaveBeenCalledWith("scheduled-1")
+    expect(fx.runTaskNowMock).toHaveBeenCalledWith("scheduled-1", {})
   })
 
   it("keeps a start that waits for a slot in its place when it is asked for again", async () => {
@@ -656,6 +657,102 @@ describe("a task its issue started", () => {
 
     continueIssueWork.mockResolvedValueOnce({ ok: false, reason: "not-started" })
     await expect(startAgentTaskNow("task-1", deps)).rejects.toThrow(AgentTaskNotStartedError)
+  })
+})
+
+describe("a task that needs the desktop", () => {
+  const busy = new AgentTaskDesktopError("desktop-busy", "Fill the form")
+
+  it("starts nothing while another one has it", async () => {
+    const fx = fixture(task({ scheduledTaskId: "scheduled-1" }))
+    const deps = {
+      ...fx.deps,
+      worksOnDesktop: async () => true,
+      assertDesktopReady: jest.fn().mockRejectedValue(busy),
+    }
+    await expect(startAgentTaskNow("task-1", deps)).rejects.toBe(busy)
+    await expect(runAgentTaskNow("task-1", deps)).rejects.toBe(busy)
+    expect(fx.startTaskNowMock).not.toHaveBeenCalled()
+    expect(fx.runTaskNowMock).not.toHaveBeenCalled()
+
+    await expect(
+      continueAgentTask({ taskId: "task-1", attemptId: "one", kind: "continue", by: person }, deps)
+    ).resolves.toEqual({ ok: false, reason: "desktop-busy", message: "Fill the form" })
+    expect(fx.prepareNext).not.toHaveBeenCalled()
+  })
+
+  it("does not find the desktop free beside another start", async () => {
+    let held: string | undefined
+    const starting = (id: string) => {
+      const fx = fixture(task({ id, scheduledTaskId: `schedule-${id}` }))
+      return startAgentTaskNow(id, {
+        ...fx.deps,
+        worksOnDesktop: async () => true,
+        assertDesktopReady: async () => {
+          if (held) throw busy
+        },
+        startTaskNow: async () => {
+          await Promise.resolve()
+          held = id
+          return { executionId: id, status: "running" }
+        },
+      })
+    }
+    const starts = await Promise.allSettled([starting("one"), starting("two"), starting("three")])
+    expect(starts.map(({ status }) => status)).toEqual(["fulfilled", "rejected", "rejected"])
+    // One that failed does not stand in the way of the next.
+    held = undefined
+    await expect(starting("four")).resolves.toMatchObject({ executionId: "four" })
+  })
+
+  it("lets the next start look as soon as a run was accepted, not when it is over", async () => {
+    let held: string | undefined
+    const deps = (id: string) => ({
+      ...fixture(task({ id, scheduledTaskId: `schedule-${id}` })).deps,
+      worksOnDesktop: async () => true,
+      assertDesktopReady: async () => {
+        if (held) throw busy
+      },
+    })
+    let finish = () => {}
+    const run = runAgentTaskNow("one", {
+      ...deps("one"),
+      runTaskNow: (_id, options) => {
+        held = "one"
+        options!.onAccepted!()
+        return new Promise((resolve) => (finish = () => resolve({ id: "execution" })))
+      },
+    })
+    await expect(startAgentTaskNow("two", deps("two"))).rejects.toBe(busy)
+    finish()
+    await expect(run).resolves.toEqual({ id: "execution" })
+  })
+
+  it("does not go on in a window that is gone", async () => {
+    const fx = fixture(task({ scheduledTaskId: "scheduled-1" }))
+    const deps = {
+      ...fx.deps,
+      worksOnDesktop: async () => true,
+      assertDesktopReady: async () => {
+        throw new AgentTaskDesktopError("window-gone", "Notes")
+      },
+    }
+    await expect(
+      continueAgentTask({ taskId: "task-1", attemptId: "one", kind: "continue", by: person }, deps)
+    ).resolves.toEqual({ ok: false, reason: "window-gone", message: "Notes" })
+    expect(fx.prepareNext).not.toHaveBeenCalled()
+  })
+
+  it("is not asked about for other work", async () => {
+    const fx = fixture(task({ scheduledTaskId: "scheduled-1" }))
+    const assertDesktopReady = jest.fn()
+    await startAgentTaskNow("task-1", {
+      ...fx.deps,
+      worksOnDesktop: async () => false,
+      assertDesktopReady,
+    })
+    expect(assertDesktopReady).not.toHaveBeenCalled()
+    expect(fx.startTaskNowMock).toHaveBeenCalled()
   })
 })
 

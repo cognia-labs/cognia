@@ -44,7 +44,11 @@ import {
   type IssueRun,
   type WorkContinuationKind,
 } from "@cognia/plugin-contract/types/issues/index"
+import { AgentTaskDesktopError, assertDesktopFree, worksOnDesktop } from "./desktop"
 import { guardAgentTaskMove, type AgentTaskMoveDenial } from "./state-machine"
+import { assertTaskWindowOpen } from "./task-window"
+
+export { hasOutstandingStart } from "./outstanding-start"
 
 /** A person-initiated move the guard refused, carrying the guard's reason. */
 export class AgentTaskMoveDeniedError extends Error {
@@ -142,7 +146,7 @@ export interface AgentTaskRuntimeDeps {
   createTask: (input: CreateScheduledTaskInput) => Promise<{ id: string }>
   runTaskNow: (
     taskId: string,
-    expected?: TaskOccurrenceTarget & ManualRunCondition
+    options?: Partial<TaskOccurrenceTarget & ManualRunCondition> & { onAccepted?: () => void }
   ) => Promise<unknown>
   /**
    * Start the scheduled task and resolve once the Scheduler accepted it —
@@ -160,6 +164,10 @@ export interface AgentTaskRuntimeDeps {
    */
   deleteTask: (taskId: string) => Promise<boolean>
   getExecution: (executionId: string) => Promise<TaskExecution | null>
+  /** Whether the task works in a window of the desktop, which one task has at a time. */
+  worksOnDesktop?: typeof worksOnDesktop
+  /** Rejects with `AgentTaskDesktopError` while another task has it, or the window is gone. */
+  assertDesktopReady?: (task: AgentTask) => Promise<void>
   /** The execution a start of the schedule waits as, until it gets a slot. */
   waitingStart?: (scheduledTaskId: string) => Promise<string | undefined>
   /** Let the Scheduler read the verdicts it has not told anybody of yet. */
@@ -476,9 +484,9 @@ export async function runAgentTaskNow(
     }
   }
   assertStartable(latest)
-  const execution = expected
-    ? await deps.runTaskNow(scheduledTaskId, expected)
-    : await deps.runTaskNow(scheduledTaskId)
+  const execution = await startInTurn(latest, deps, (onAccepted) =>
+    deps.runTaskNow(scheduledTaskId, { ...expected, ...(onAccepted ? { onAccepted } : {}) })
+  )
   if (!execution) {
     if (review) throw new AgentTaskRunChangedError()
     throw new Error("Agent task Scheduler execution did not start")
@@ -525,10 +533,38 @@ export async function dispatchAgentTask(
     throw new Error(`Agent task cannot start while ${pendingStop}`)
   }
   const deps = providedDeps ?? defaultDeps()
-  assertStartable(await deps.getTask(taskId))
+  const task = await deps.getTask(taskId)
+  assertStartable(task)
   // Asked again, it keeps its place in the queue.
   const waiting = await deps.waitingStart?.(scheduledTaskId)
-  return waiting ? { executionId: waiting, status: "queued" } : deps.startTaskNow(scheduledTaskId)
+  if (waiting) return { executionId: waiting, status: "queued" }
+  return startInTurn(task, deps, () => deps.startTaskNow(scheduledTaskId))
+}
+
+/** Resolves once the last start of a desktop task was accepted or refused. */
+let desktopStart: Promise<void> = Promise.resolve()
+
+/**
+ * Start a task. Those that need the desktop start one after the other, so that
+ * two cannot both find it free. `onAccepted` lets the next one look, for a start
+ * that answers only when the work is over.
+ */
+async function startInTurn<T>(
+  task: AgentTask | undefined,
+  deps: AgentTaskRuntimeDeps,
+  start: (onAccepted?: () => void) => Promise<T>
+): Promise<T> {
+  if (!task || !(await deps.worksOnDesktop?.(task))) return start()
+  const before = desktopStart
+  let next = () => {}
+  desktopStart = new Promise((resolve) => (next = resolve))
+  try {
+    await before
+    await deps.assertDesktopReady?.(task)
+    return await start(next)
+  } finally {
+    next()
+  }
 }
 
 /** Take back a start that still waits for a slot. The task stays as it is. */
@@ -540,18 +576,6 @@ export async function withdrawAgentTaskStart(
   const scheduleId = (await deps.getTask(taskId))?.scheduledTaskId
   const waiting = scheduleId && (await deps.waitingStart?.(scheduleId))
   if (waiting) await deps.stopExecution(waiting, scheduleId)
-}
-
-/**
- * Whether a start of the task waits for a slot or has begun. One that waited
- * while the app was closed for long is dropped, and leaves neither.
- */
-export async function hasOutstandingStart(task: Pick<AgentTask, "scheduledTaskId">) {
-  const id = task.scheduledTaskId
-  if (!id) return false
-  // In this order: a start leaves the queue in the write that makes it live.
-  if ((await schedulerDb.getWaitingStarts([id])).size) return true
-  return (await schedulerDb.listLiveTaskExecutionIds(id)).length > 0
 }
 
 export interface ContinueAgentTaskInput {
@@ -571,6 +595,8 @@ export interface ContinueAgentTaskInput {
 export type ContinueAgentTaskDenial =
   | IssueWorkDenial
   | "not-started"
+  /** It cannot use the desktop now. Nothing changed. */
+  | AgentTaskDesktopError["reason"]
   /** The issue the work belongs to cannot run again right now. */
   | "issue-refused"
 
@@ -583,7 +609,9 @@ export async function continueAgentTask(
   input: ContinueAgentTaskInput,
   providedDeps?: AgentTaskRuntimeDeps
 ): Promise<
-  { ok: true; start: AgentTaskStart["status"] } | { ok: false; reason: ContinueAgentTaskDenial }
+  | { ok: true; start: AgentTaskStart["status"] }
+  /** `message` names the task in the way, or the application whose window is gone. */
+  | { ok: false; reason: ContinueAgentTaskDenial; message?: string }
 > {
   const deps = providedDeps ?? defaultDeps()
   const { taskId, ...how } = input
@@ -593,6 +621,14 @@ export async function continueAgentTask(
   // While that run is still going (its attempt is paused), the next attempt is part of it.
   if (run && !isActiveIssueRunStatus(run.status) && deps.continueIssueWork) {
     return deps.continueIssueWork({ ...how, runId: run.id })
+  }
+  try {
+    await deps.assertDesktopReady?.(task)
+  } catch (error) {
+    if (error instanceof AgentTaskDesktopError) {
+      return { ok: false, reason: error.reason, message: error.what }
+    }
+    throw error
   }
   const prepared = await deps.prepareNext(input)
   if (!prepared.ok) return prepared
@@ -1000,6 +1036,11 @@ function defaultDeps(): AgentTaskRuntimeDeps {
       }
     },
     getExecution: (executionId) => schedulerDb.getExecution(executionId),
+    worksOnDesktop,
+    assertDesktopReady: async (task) => {
+      await assertDesktopFree(task)
+      await assertTaskWindowOpen(task)
+    },
     waitingStart: async (id) => (await schedulerDb.getWaitingStarts([id])).get(id),
     settleAcceptances: () => scheduler.settleAcceptances(),
     reconcile: reconcileAgentTaskAttempts,

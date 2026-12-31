@@ -149,6 +149,8 @@ import {
 } from "@/lib/db/agent-tasks"
 import { attemptErrorCode } from "@/lib/agent-tasks/attempt-result"
 import { attemptPrompt } from "@/lib/agent-tasks/continuation"
+import { assertDesktopFree } from "@/lib/agent-tasks/desktop"
+import { desktopWindowOf, windowNameForModel } from "@/lib/automation/desktop-window"
 import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
 import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { acquireSessionTurnLease, type SessionTurnLease } from "@/lib/execution/session-turn-lock"
@@ -1744,6 +1746,8 @@ async function openAttempt(
       "The conversation this task works in was deleted. Give the work out again from the chat it came from."
     )
   }
+  if (task) await assertDesktopFree(task)
+  const window = desktopWindowOf(kept)
   const runtime = task?.conversationId ? kept?.runtimeRef : undefined
   if (attempt.continues && from?.sessionId && !from.unsent && !kept) {
     await placeAgentTaskAttempt(attempt.id, {
@@ -1755,6 +1759,7 @@ async function openAttempt(
       prompt: payload.prompt,
       attempt,
       sameConversation,
+      ...(window ? { desktop: { window: windowNameForModel(window) } } : {}),
       ...(from ? { from } : {}),
       ...(task ? { task } : {}),
     })

@@ -95,6 +95,8 @@
     "ended-first": "The work ended before it could be stopped.",
     "issue-owned": "This task belongs to an issue. Run the issue again.",
     "still-running": "The Agent has not stopped yet. The task changes once it has.",
+    "desktop-busy": "Another task uses the desktop now. Start this one when that one has ended.",
+    "window-gone": "The window this task works in is not open any more. Continue the task on {host} and choose another one there.",
     "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
     "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
     "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",

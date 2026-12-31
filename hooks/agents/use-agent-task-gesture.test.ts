@@ -16,6 +16,10 @@ let mockHostName: string | undefined = "Studio"
 jest.mock("@/hooks/companion/use-paired-host-name", () => ({
   usePairedHostName: () => mockHostName,
 }))
+const askForWindow = jest.fn<Promise<boolean>, [string]>()
+jest.mock("@/lib/agent-tasks/task-window", () => ({
+  askForTaskWindow: (taskId: string) => askForWindow(taskId),
+}))
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
 }))
@@ -41,6 +45,38 @@ it("sends the gesture with this device's profile and says nothing when it simply
   expect(mockDispatch).toHaveBeenCalledWith({ task, gesture: start, hostProfile: "desktop" })
   expect(toast.success).not.toHaveBeenCalled()
   expect(toast.error).not.toHaveBeenCalled()
+})
+
+describe("when the window of the task is gone", () => {
+  const gone = { ok: false, reason: "window-gone", message: "Notes" } as const
+
+  it("goes on in the one the person chooses", async () => {
+    mockDispatch.mockResolvedValueOnce(gone).mockResolvedValueOnce({ ok: true, start: "running" })
+    askForWindow.mockResolvedValue(true)
+    const { result } = renderHook(() => useAgentTaskGesture())
+    await expect(result.current.send(task, start)).resolves.toEqual({ ok: true, start: "running" })
+    expect(askForWindow).toHaveBeenCalledWith("task-1")
+    expect(mockDispatch).toHaveBeenCalledTimes(2)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("stays as it is when they choose none", async () => {
+    mockDispatch.mockResolvedValue(gone)
+    askForWindow.mockResolvedValue(false)
+    const { result } = renderHook(() => useAgentTaskGesture())
+    await expect(result.current.send(task, start)).resolves.toEqual(gone)
+    expect(mockDispatch).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("is put right on the computer that has the window", async () => {
+    mockProfile = "mobile-companion"
+    mockDispatch.mockResolvedValue(gone)
+    const { result } = renderHook(() => useAgentTaskGesture())
+    await result.current.send(task, start)
+    expect(askForWindow).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Studio"))
+  })
 })
 
 it("says when a start was accepted but waits", async () => {

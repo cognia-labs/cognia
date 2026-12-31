@@ -3762,6 +3762,7 @@
       "consent": "需要先在 {host} 上允许这个操作。",
       "consentCode": "需要先在 {host} 上允许这个操作，代码：{code}",
       "delivery-owned": "这个结果会随它所属的交付一起验收。",
+      "desktop-busy": "另一个任务正在使用桌面，等它结束后再启动这个任务。",
       "did-not-start": "任务没有开始，请重试。",
       "ended-first": "停下之前，工作已经结束。",
       "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
@@ -3782,7 +3783,8 @@
       "still-running": "Agent 还没有停下，停下后任务状态才会改变。",
       "task-not-found": "任务已不存在。",
       "transition-denied": "{host} 拒绝了这次改动，任务可能已经变化。",
-      "unanswered": "{host} 没有回应，请先查看任务再重试。"
+      "unanswered": "{host} 没有回应，请先查看任务再重试。",
+      "window-gone": "这个任务使用的窗口已经不在了。请在 {host} 上继续任务，并重新选一个窗口。"
     },
     "removeDependency": "移除依赖",
     "retry": "重试",
@@ -49614,11 +49616,12 @@
         "always": "这个任务设为每次都问",
         "check-failed": "有检查没有通过",
         "delivery": "它随所属的交付一起验收",
+        "desktop-used": "操作过你的桌面",
         "files-changed": "改动了文件",
         "issue": "结果要交给一个 Issue",
         "never": "这个任务设为从不询问",
         "no-record": "没有记录说明 Agent 做了什么",
-        "no-risk": "运行记录里没有文件改动、对外发送或未通过的检查",
+        "no-risk": "运行记录里没有文件改动、对外发送、桌面操作或未通过的检查",
         "sent-outside": "有内容发到了外部",
         "unfinished": "运行没有正常结束"
       }

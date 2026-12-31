@@ -88,6 +88,10 @@ export type AgentTaskGestureOutcome =
       reason: AgentTaskGestureDenial
       status?: AgentTaskStatus
       consentCode?: string
+      /**
+       * With `desktop-busy`, the title of the task in the way. With
+       * `window-gone`, the application that window belonged to.
+       */
       message?: string
     }
 
@@ -141,7 +145,10 @@ async function runHere(
   gesture: AgentTaskGesture,
   asked: { by: IssueActor; confirmed?: true }
 ): Promise<AgentTaskGestureOutcome> {
-  const runtime = await import("./runtime")
+  const [runtime, { AgentTaskDesktopError }] = await Promise.all([
+    import("./runtime"),
+    import("./desktop"),
+  ])
   try {
     switch (gesture.kind) {
       case "start":
@@ -177,7 +184,11 @@ async function runHere(
           ...(gesture.reason ? { reason: gesture.reason } : {}),
         })
         if (next.ok) return next
-        return { ok: false, reason: next.reason === "not-found" ? "task-not-found" : next.reason }
+        return {
+          ok: false,
+          reason: next.reason === "not-found" ? "task-not-found" : next.reason,
+          ...(next.message ? { message: next.message } : {}),
+        }
       }
       case "judge": {
         const judged = await runtime.judgeAgentTaskResult({
@@ -206,6 +217,9 @@ async function runHere(
     }
     if (error instanceof runtime.AgentTaskIssueOwnedError) {
       return { ok: false, reason: "issue-owned" }
+    }
+    if (error instanceof AgentTaskDesktopError) {
+      return { ok: false, reason: error.reason, message: error.what }
     }
     if (error instanceof runtime.AgentTaskStillRunningError) {
       return { ok: false, reason: "still-running" }

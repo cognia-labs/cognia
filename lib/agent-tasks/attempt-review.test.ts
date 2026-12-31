@@ -48,6 +48,12 @@ describe("what a run reported (ADR-0288 §5)", () => {
     expect(attemptRisks(ran(event("tool.failed", { sentOutside: true })))).toEqual([])
   })
 
+  it("has a person look at what was done on the desktop, also by a step that failed", () => {
+    for (const type of ["tool.completed", "tool.failed"] as const) {
+      expect(attemptRisks(ran(event(type, { usedDesktop: true })))).toEqual(["desktop-used"])
+    }
+  })
+
   it("counts a check as it went the last time it ran, each by itself", () => {
     expect(attemptRisks(ran(checked("test", "failed")))).toEqual(["check-failed"])
     expect(attemptRisks(ran(checked("test", "failed"), checked("test", "passed")))).toEqual([])

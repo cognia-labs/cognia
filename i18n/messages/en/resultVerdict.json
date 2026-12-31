@@ -93,10 +93,11 @@
       "unfinished": "the run did not end normally",
       "check-failed": "a check failed",
       "sent-outside": "something was sent outside",
+      "desktop-used": "it clicked or typed on your desktop",
       "files-changed": "files changed",
       "never": "this task never asks",
       "delivery": "it is accepted with its delivery",
-      "no-risk": "the run reported no changed files, nothing sent outside and no failed check"
+      "no-risk": "the run reported no changed files, nothing sent outside, nothing done on your desktop and no failed check"
     }
   }
 }

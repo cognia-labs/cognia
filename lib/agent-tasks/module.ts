@@ -8,7 +8,7 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["board", "issues"],
+  dependsOn: ["automation", "board", "issues", "skill-recorder"],
   // The runtime every start goes through, the one door for a person's gesture,
   // what an assistant can ask of a task, and the board's own rules, which its
   // page draws.
@@ -18,6 +18,8 @@ export default defineHostModule({
     "lib/agent-tasks/runtime.ts",
     "lib/agent-tasks/state-machine.ts",
     "lib/agent-tasks/supervise.ts",
+    "lib/agent-tasks/takeover.ts",
+    "lib/agent-tasks/task-window.ts",
   ],
   owns: ["lib/skills/built-in/agent-tasks/"],
   // How an assistant supervises the work it handed out.

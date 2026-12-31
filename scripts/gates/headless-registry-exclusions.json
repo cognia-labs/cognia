@@ -45,6 +45,10 @@
       "symbols": ["startRendererWorkOutbox", "installDefaultPhantomRunGuard"],
       "reason": "The renderer half of ADR-0125 durable work submission: it drains the browser-local queue of work this client originated. The brain is the receiving authority, not a submitter, and runs the server half — registered as `work-submission-outbox` in lib/headless/runtimes/initializers.ts. Running both in one process would have the brain drain its own inbox back into itself. installDefaultPhantomRunGuard repairs renderer chat-store projections using this client's HostState replica and mobile outbox (lib/chat/phantom-run-runtime.ts). Those are not the authoritative host turn state. The brain already starts HostStateService through desktop-message-source / desktop-write-source; that service acquires the host lease and settles orphaned turns before serving. Installing the renderer projection repair there would add a second lifecycle writer using client evidence instead of the host authority."
     },
+    "components/providers/initializers/desktop-takeover-initializer.tsx": {
+      "symbols": ["onTakeover"],
+      "reason": "Hears `automation:takeover` from this desktop's own automation (ADR-0290 §7): the person moved the mouse or pressed Escape twice while an agent worked in one of their windows. It pauses the task and says so in a toast. Desktop automation is one of ADR-0059 D7's recorded physical boundaries: a headless host has no pointer, no windows and no person at them."
+    },
     "components/providers/initializers/developer-mode-initializer.tsx": {
       "symbols": ["applyBootDeveloperMode"],
       "reason": "Turns the renderer's developer mode on for development builds (lib/plugin/devtools/developer-mode.ts). Developer mode gates renderer devtools/Creator surfaces the brain does not render."

@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid"
 import { addAgentTaskComment, getAgentTask } from "@/lib/db/agent-tasks"
+import { AgentTaskDesktopError } from "@/lib/agent-tasks/desktop"
 import {
   AgentTaskIssueOwnedError,
   AgentTaskStartDeniedError,
@@ -109,6 +110,7 @@ export async function handleAgentTaskStart(
     return { ok: true, executionId: start.executionId, start: start.status }
   } catch (error) {
     if (error instanceof AgentTaskIssueOwnedError) return { ok: false, reason: "issue-owned" }
+    if (error instanceof AgentTaskDesktopError) return { ok: false, reason: error.reason }
     return error instanceof AgentTaskStartDeniedError
       ? { ok: false, reason: "not-startable", status: error.status }
       : { ok: false, reason: "start-refused" }
@@ -184,7 +186,7 @@ async function goOn(
   if (!attemptId) return { ok: false, reason: "attempt-required" }
   if (!kind || !CONTINUATIONS.has(kind)) return { ok: false, reason: "invalid-payload" }
   const reason = readString(payload, "reason")
-  return continueAgentTask({
+  const next = await continueAgentTask({
     taskId: task.id,
     attemptId,
     kind: kind as WorkContinuationKind,
@@ -192,6 +194,7 @@ async function goOn(
     by: { kind: "human" },
     ...(reason ? { reason } : {}),
   })
+  return next.ok ? next : { ok: false, reason: next.reason }
 }
 
 /** A verdict from a paired device, about the attempt the person had open there. */

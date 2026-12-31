@@ -265,7 +265,7 @@ describe("why a person is asked", () => {
   it("says why nobody was asked, as what the run reported", () => {
     render(<ReviewLine review={{ asked: false, reasons: ["no-risk"] }} />)
     expect(screen.getByTestId("result-review")).toHaveTextContent(
-      "Passed without asking you: the run reported no changed files, nothing sent outside and no failed check."
+      "Passed without asking you: the run reported no changed files, nothing sent outside, nothing done on your desktop and no failed check."
     )
   })
 

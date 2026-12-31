@@ -2,6 +2,7 @@
 import type { HostProfile } from "@/lib/platform/capabilities"
 import { HostConsentRequiredError, issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
+import { AgentTaskDesktopError } from "./desktop"
 import {
   dispatchAgentTaskGesture,
   performAssistantGesture,
@@ -225,6 +226,13 @@ describe("on the computer that runs the task", () => {
       ok: false,
       reason: "issue-owned",
     })
+    const busy = { ok: false, reason: "desktop-busy", message: "Fill the form" }
+    mockStart.mockRejectedValueOnce(new AgentTaskDesktopError("desktop-busy", "Fill the form"))
+    await expect(send({ kind: "start" }, "desktop")).resolves.toEqual(busy)
+    mockContinue.mockResolvedValueOnce(busy)
+    await expect(
+      send({ kind: "continue", as: "continue", attemptId: "one" }, "desktop")
+    ).resolves.toEqual(busy)
     // The work was finished by the time the stop reached it.
     mockMove.mockResolvedValueOnce("review")
     await expect(send({ kind: "move", to: "cancelled" }, "desktop")).resolves.toEqual({

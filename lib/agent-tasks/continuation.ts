@@ -52,6 +52,26 @@ function reasonLine(work: EarlierWork): string[] {
   ]
 }
 
+/**
+ * The rules of work in one window of the desktop (ADR-0290 §7). The host
+ * refuses what leaves the window. That a step had its effect only the agent can
+ * tell, by looking.
+ */
+function desktopRules(window: string | undefined, goesOn: boolean): string[] {
+  return [
+    [
+      `You may use one window of the desktop${window ? `: ${JSON.stringify(window)}` : ""}. list_apps shows its application, and get_app_state reads it. Everything outside it is refused, also a dialog or another window of the same application. If the task needs one, say so and stop.`,
+      "Look at the window again after every step, and go on only when the step had its effect. When it had none, find out why before you try again, and never repeat a step that may have worked, such as sending or buying something.",
+      "In your result, say what you saw at the end that shows the task is done. When you did not see it, say that instead.",
+    ].join(" "),
+    ...(goesOn
+      ? [
+          "The user may have worked in the window since. What you know about it is out of date: read it again first, see which steps are already done, and only then go on.",
+        ]
+      : []),
+  ]
+}
+
 /** What an attempt sends: the task, or what to do next when it goes on from another one. */
 export function attemptPrompt(input: {
   /** What the task says. */
@@ -62,6 +82,11 @@ export function attemptPrompt(input: {
   task?: Pick<AgentTask, "comments">
   /** The conversation of `from` is still there and this attempt runs in it. */
   sameConversation: boolean
+  /** The task works in a window of the desktop. */
+  desktop?: {
+    /** Its name, when the model may read it. */
+    window?: string
+  }
 }): string {
   const { prompt, attempt, from } = input
   const earlier = earlierWorkOf(attempt, from)
@@ -71,9 +96,16 @@ export function attemptPrompt(input: {
     ...attemptInstructions(input.task, attempt.id),
   ]
   const also = instructions.length > 0 ? [`Also do this:\n\n${instructions.join("\n\n")}`] : []
-  if (!earlier) return [prompt, ...also].join("\n\n")
-  if (!input.sameConversation) return [prompt, workBrief(earlier), ...also].join("\n\n")
-  return [openingOf(earlier), ...reasonLine(earlier), ...also, CLOSING[earlier.kind]].join("\n\n")
+  const rules = input.desktop ? desktopRules(input.desktop.window, earlier !== undefined) : []
+  if (!earlier) return [prompt, ...also, ...rules].join("\n\n")
+  if (!input.sameConversation) return [prompt, workBrief(earlier), ...also, ...rules].join("\n\n")
+  return [
+    openingOf(earlier),
+    ...reasonLine(earlier),
+    ...also,
+    ...rules,
+    CLOSING[earlier.kind],
+  ].join("\n\n")
 }
 
 /** What work that starts over has to know about the work before it. */

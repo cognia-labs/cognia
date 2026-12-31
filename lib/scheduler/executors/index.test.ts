@@ -252,6 +252,10 @@ const getSettingsMock = jest.fn(async () => ({
     shellAdvanced: false,
   },
 }))
+const assertDesktopFreeMock = jest.fn(async (_task: unknown) => undefined)
+jest.mock("@/lib/agent-tasks/desktop", () => ({
+  assertDesktopFree: (task: unknown) => assertDesktopFreeMock(task),
+}))
 jest.mock("@/lib/db/settings", () => ({
   getSettings: () => getSettingsMock(),
 }))
@@ -2964,6 +2968,30 @@ describe("executeAgentTask", () => {
       expect(sendPromptMock.mock.calls[0]!.slice(0, 2)).toEqual(["chat-2", "do work"])
       expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", { sessionId: "chat-2" })
       expect(runExternalAttemptMock).not.toHaveBeenCalled()
+    })
+
+    it("is told which window of the desktop it has, and takes no other one's turn", async () => {
+      const window = { processId: 1, windowId: 2, appName: "Notes", title: "Groceries" }
+      getSessionMock.mockResolvedValue({
+        id: "chat-2",
+        projectId: "project-1",
+        desktopWindow: window,
+      })
+      emitTerminalResult("chat-2", { subtype: "success" })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(assertDesktopFreeMock).toHaveBeenCalledWith(expect.objectContaining({ id: "board-1" }))
+      expect(sendPromptMock.mock.calls[0]![1]).toContain('"Notes: Groceries"')
+
+      sendPromptMock.mockClear()
+      assertDesktopFreeMock.mockRejectedValueOnce(new Error("Another task uses the desktop: Form"))
+      await expect(executeAgentTask(board(), makeExecution(), makeSignal())).resolves.toMatchObject(
+        { success: false, error: expect.stringContaining("Another task uses the desktop") }
+      )
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(settleAgentTaskAttemptMock).toHaveBeenLastCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status: "failed" })
+      )
     })
 
     it("lets the chat's command review answer while the person is on its call", async () => {

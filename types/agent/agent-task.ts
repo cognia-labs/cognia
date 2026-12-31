@@ -22,7 +22,8 @@ export interface AgentTaskComment {
 }
 
 /** What a run reported that a person should look at before its result counts (ADR-0288 §5). */
-export type AttemptRisk = "unfinished" | "check-failed" | "sent-outside" | "files-changed"
+export type AttemptRisk =
+  "unfinished" | "check-failed" | "sent-outside" | "desktop-used" | "files-changed"
 
 /**
  * Whether a person was asked about an attempt's result, and why, or why not.

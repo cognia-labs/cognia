@@ -19,6 +19,7 @@ const RISKS = [
   "unfinished",
   "check-failed",
   "sent-outside",
+  "desktop-used",
   "files-changed",
 ] as const satisfies readonly AttemptRisk[]
 
@@ -46,6 +47,7 @@ export function attemptRisks(record: AttemptRecord, finishReason?: string): Atte
     if (changedByTheWork(event)) found.add("files-changed")
     if (type === "tool.completed" && payload.sentOutside === true) found.add("sent-outside")
     if (type === "tool.completed" || type === "tool.failed") {
+      if (payload.usedDesktop === true) found.add("desktop-used")
       const check = payload.check as { id?: unknown; result?: unknown } | undefined
       if (check) checks.set(check.id, check.result)
     }

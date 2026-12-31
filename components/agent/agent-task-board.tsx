@@ -96,6 +96,7 @@ import {
   resolveAgentTaskDropPreview,
 } from "@/lib/agent-tasks/board-model"
 import { attemptEnding, isUnfinished } from "@/lib/agent-tasks/attempt-result"
+import { AgentTaskDesktopError } from "@/lib/agent-tasks/desktop"
 import { allowedAgentTaskMoves, isAgentTaskVerdictMove } from "@/lib/agent-tasks/state-machine"
 import { columnDropId } from "@/lib/board/dnd"
 import {
@@ -245,13 +246,19 @@ function TaskCard({
   }, [focused])
 
   const actionClass = "h-6 px-2 text-[11px]"
+  // Why the desktop cannot be used, and what the person can do about it, is the gesture's to say.
+  const runReviewed = (request: AgentTaskRunReview) =>
+    runAgentTaskNow(request).catch((error) => {
+      if (error instanceof AgentTaskDesktopError) return send(task, { kind: "start" })
+      throw error
+    })
   const start = async () => {
     // What it goes on from can be an issue's work, which only the gesture knows to start.
     if (remote || task.nextAttempt || (!task.scheduledTaskId && task.scheduledFor === undefined)) {
       return send(task, { kind: "start" })
     }
     const request = await reviewAgentTaskRun(task)
-    if (!request.exception) return runAgentTaskNow(request)
+    if (!request.exception) return runReviewed(request)
     setReview(request)
   }
   const goOn = () =>
@@ -296,7 +303,7 @@ function TaskCard({
           cancelLabel={scheduler("cancel")}
           onConfirm={() => {
             setReview(null)
-            void run(() => runAgentTaskNow(review))
+            void run(() => runReviewed(review))
           }}
         />
       )}

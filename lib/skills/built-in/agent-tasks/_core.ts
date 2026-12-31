@@ -150,6 +150,10 @@ const ADVICE: Partial<Record<AgentTaskGestureDenial, string>> = {
   "issue-owned": "The issue run it belonged to has ended. Start the issue again with issue_run.",
   "issue-refused": "Its issue cannot run now. issue_get says why.",
   "assignee-changed": "The issue has another assignee now. Start it again with issue_run.",
+  "desktop-busy":
+    "Another task uses the desktop now, and one works there at a time. Nothing changed.",
+  "window-gone":
+    "The window this task works in is not open any more, so nothing changed. The user can continue it on the task board and choose another window there.",
   "still-running": "The agent was told to stop and has not stopped yet. Read the task in a moment.",
   "ended-first": "The work ended before the stop reached it. Read its result with agent_task_get.",
   "no-running-attempt":

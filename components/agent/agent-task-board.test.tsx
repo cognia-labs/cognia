@@ -131,6 +131,7 @@ jest.mock("./result-panel", () => ({
 
 import { act } from "react"
 import { toast } from "sonner"
+import { AgentTaskDesktopError } from "@/lib/agent-tasks/desktop"
 import { AgentTaskIssueOwnedError, AgentTaskRunChangedError } from "@/lib/agent-tasks/runtime"
 import { AgentTaskBoard, AgentTaskCreateForm } from "./agent-task-board"
 
@@ -288,6 +289,17 @@ it("T130 uses the bound schedule rather than inferring expiry from the board dat
   fireEvent.click(screen.getByRole("button", { name: "Start" }))
   await waitFor(() => expect(runNowMock).toHaveBeenCalledWith(review))
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+})
+
+it("leaves it to the gesture to say why the desktop cannot be used", async () => {
+  const row = { ...baseTask, scheduledTaskId: "s1", scheduledFor: 1 }
+  serveTasks([row])
+  reviewRunMock.mockResolvedValue({ task: row, schedule: { id: "s1" } })
+  runNowMock.mockRejectedValue(new AgentTaskDesktopError("window-gone", "Notes"))
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "Start" }))
+  await waitFor(() => expect(sendMock).toHaveBeenCalledWith(row, { kind: "start" }))
+  expect(toast.error).not.toHaveBeenCalled()
 })
 
 it("T130 asks for another review when the bound schedule changed", async () => {

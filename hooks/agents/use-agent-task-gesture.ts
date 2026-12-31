@@ -15,6 +15,7 @@ import {
   type AgentTaskGesture,
   type AgentTaskGestureOutcome,
 } from "@/lib/agent-tasks/dispatch"
+import { askForTaskWindow } from "@/lib/agent-tasks/task-window"
 import type { AgentTask } from "@/types/agent/agent-task"
 
 export interface AgentTaskGestureControls {
@@ -48,7 +49,12 @@ export function useAgentTaskGesture(): AgentTaskGestureControls {
 
   const send = useCallback<AgentTaskGestureControls["send"]>(
     async (task, gesture) => {
-      const outcome = await dispatchAgentTaskGesture({ task, gesture, hostProfile })
+      let outcome = await dispatchAgentTaskGesture({ task, gesture, hostProfile })
+      // The person can put this right here and now. A window of another computer is chosen there.
+      while (!outcome.ok && outcome.reason === "window-gone" && !remote) {
+        if (!(await askForTaskWindow(task.id))) return outcome
+        outcome = await dispatchAgentTaskGesture({ task, gesture, hostProfile })
+      }
       if (outcome.ok) {
         const queued = outcome.start === "queued"
         if (outcome.remote) {
@@ -91,7 +97,7 @@ export function useAgentTaskGesture(): AgentTaskGestureControls {
       }
       return outcome
     },
-    [hostName, hostProfile, t]
+    [hostName, hostProfile, remote, t]
   )
 
   return { send, remote, hostName, hostLabel }

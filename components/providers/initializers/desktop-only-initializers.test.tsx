@@ -100,7 +100,7 @@ describe("DesktopOnlyInitializers", () => {
     // GlancePublisherInitializer joined for the tray panel, ADR-0225.
     // HarnessEvolutionInitializer joined for Harness Evolution, ADR-0237.
     // Best-of-N recovery was retired. Docker inventory joins at boot.)
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(32)
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(34)
     expect(mockMarkDesktopReady).toHaveBeenCalledWith("desktop-tools")
   })
 
@@ -112,9 +112,10 @@ describe("DesktopOnlyInitializers", () => {
       container = render(<DesktopOnlyInitializers />).container
     })
     expect(container.querySelectorAll('[data-docker-inventory="true"]')).toHaveLength(1)
-    // Tray panel, glance publisher, consent overlay, region picker, dictation and Docker inventory.
+    // Tray panel, glance publisher, consent overlay, desktop takeover, the window
+    // for desktop tasks, region picker, dictation and Docker inventory.
     expect(container.querySelectorAll('[data-dictation="true"]')).toHaveLength(1)
-    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(6)
+    expect(container.querySelectorAll('[data-testid="desktop-child"]')).toHaveLength(8)
   })
 
   it("takes region picker results and end notices before any desktop-tools route", async () => {
