@@ -10,6 +10,7 @@ jest.mock("@/lib/i18n/runtime-translator", () => ({
   ),
 }))
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 jest.mock("@/lib/execution/personal-sink", () => ({
   ...jest.requireActual("@/lib/execution/personal-sink"),
   assertPersonalSink: jest.fn(async () => {}),
@@ -333,10 +334,10 @@ describe("notification-integration", () => {
       }
     )
 
-    it("passes the canonical Host execution outside the notification's public input", async () => {
+    it("passes whose content the notice holds outside the notification's public input", async () => {
       await notifyTaskEvent(mockTask, mockExecution, "error")
       expect(mockCenterNotify.mock.calls[0]?.[1]).toEqual({
-        personalContext: { executionRunId: mockExecution.id },
+        personalContext: explicitHostPersonalSinkContext("fixed-notice"),
       })
       expect(mockCenterNotify.mock.calls[0]?.[0]).not.toHaveProperty("personalContext")
     })

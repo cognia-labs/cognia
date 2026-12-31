@@ -752,13 +752,17 @@ async function driveWorkflowRun(
   const finishExistingTerminal = async (row: WorkflowRunRow): Promise<RunWorkflowResult> => {
     timeoutHandle?.()
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
-    if (cancelledHere && row.status === "cancelled")
+    if (cancelledHere && row.status === "cancelled") {
       getPluginEventHooks().dispatchWorkflowComplete(
         workflow.id,
         false,
         undefined,
         hookRun("native", "cancelled")
       )
+      void import("./workflow-completion-fanout")
+        .then((m) => m.tellWorkflowRunEnded(runId, "cancelled"))
+        .catch(() => undefined)
+    }
     await persistMirror({ runId, workflowId: workflow.id, status: row.status })
     await ackRunCompleted(runId)
     await releaseRunResources(runId, leaseFenceRef.current, workflow.id)

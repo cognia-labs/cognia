@@ -69,8 +69,8 @@ describe("event-integration", () => {
     })
 
     it("should emit event with correct parameters", async () => {
-      const eventType: SchedulerEventType = "session:completed"
-      const data = { sessionId: "test-123" }
+      const eventType: SchedulerEventType = "job:exited"
+      const data = { jobId: "test-123" }
 
       await emitSchedulerEvent(eventType, data)
 
@@ -78,8 +78,8 @@ describe("event-integration", () => {
     })
 
     it("should emit event with event source", async () => {
-      const eventType: SchedulerEventType = "sync:completed"
-      const data = { syncId: "sync-456" }
+      const eventType: SchedulerEventType = "backup:completed"
+      const data = { backupId: "backup-456" }
       const eventSource = "manual"
 
       await emitSchedulerEvent(eventType, data, eventSource)
@@ -88,7 +88,7 @@ describe("event-integration", () => {
     })
 
     it("should emit event without data", async () => {
-      const eventType: SchedulerEventType = "backup:needed"
+      const eventType: SchedulerEventType = "monitor:fired"
 
       await emitSchedulerEvent(eventType)
 
@@ -98,7 +98,7 @@ describe("event-integration", () => {
     it("should throw error when scheduler fails", async () => {
       mockTriggerEventTask.mockRejectedValueOnce(new Error("Trigger failed"))
 
-      await expect(emitSchedulerEvent("session:completed", { id: "123" })).rejects.toThrow(
+      await expect(emitSchedulerEvent("job:exited", { id: "123" })).rejects.toThrow(
         "Trigger failed"
       )
     })
@@ -142,7 +142,7 @@ describe("event-integration", () => {
     it("reads an outcome only from the events that tell one", () => {
       expect(isCompletionEventType("task:completed")).toBe(true)
       expect(isCompletionEventType("plan:completed")).toBe(true)
-      for (const type of ["session:completed", "sync:failed", "custom", "made-up:completed"])
+      for (const type of ["session:completed", "monitor:fired", "custom", "made-up:completed"])
         expect(isCompletionEventType(type)).toBe(false)
       expect(completionOutcomeOf("chat:completed", { outcome: "cancelled" })).toBe("cancelled")
       expect(completionOutcomeOf("chat:completed", { outcome: "ok" })).toBeUndefined()
@@ -153,8 +153,8 @@ describe("event-integration", () => {
 
   describe("createEventData", () => {
     it("should create event data with timestamp", () => {
-      const eventType: SchedulerEventType = "session:created"
-      const data = { sessionId: "test-789" }
+      const eventType: SchedulerEventType = "job:exited"
+      const data = { jobId: "test-789" }
 
       const result = createEventData(eventType, data)
 
@@ -177,13 +177,6 @@ describe("event-integration", () => {
   describe("isValidEventType", () => {
     it("should return true for valid event types", () => {
       const validTypes: SchedulerEventType[] = [
-        "session:created",
-        "session:completed",
-        "session:deleted",
-        "sync:started",
-        "sync:completed",
-        "sync:failed",
-        "backup:needed",
         "backup:completed",
         "workflow:completed",
         "agent:completed",
@@ -201,6 +194,10 @@ describe("event-integration", () => {
       expect(isValidEventType("invalid:event")).toBe(false)
       expect(isValidEventType("")).toBe(false)
       expect(isValidEventType("random")).toBe(false)
+      // X01: these were offered, and nothing ever sent them.
+      for (const gone of ["session:created", "sync:failed", "backup:needed"]) {
+        expect(isValidEventType(gone)).toBe(false)
+      }
     })
   })
 })

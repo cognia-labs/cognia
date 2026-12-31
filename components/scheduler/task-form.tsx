@@ -41,7 +41,7 @@ import {
   DEFAULT_EXECUTION_CONFIG,
   TASK_EVENT_OUTCOMES,
 } from "@/types/scheduler"
-import { isCompletionEventType } from "@/lib/scheduler/event-integration"
+import { isCompletionEventType, type SchedulerEventType } from "@/lib/scheduler/event-integration"
 import { defaultMaxRetries } from "@/lib/scheduler/retry-policy"
 import { OCCURRENCE_RESOLUTION_MS } from "@/lib/scheduler/occurrence"
 import { normalizeExcludedDates, resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
@@ -782,21 +782,14 @@ function taskFormInput(
 
 /** The built-in event types the form offers; the copy lives under `eventTypePresets`. */
 export const EVENT_TYPE_PRESETS = [
-  "session:created",
-  "session:completed",
-  "session:deleted",
   "chat:completed",
   "agent:completed",
   "agent-team:completed",
   "goal:completed",
   "plan:completed",
   "workflow:completed",
-  "backup:needed",
   "backup:completed",
-  "sync:started",
-  "sync:completed",
-  "sync:failed",
-] as const
+] as const satisfies readonly SchedulerEventType[]
 const EVENT_TYPE_CUSTOM = "custom"
 const MIN_INTERVAL_MINUTES = OCCURRENCE_RESOLUTION_MS / 60_000
 
@@ -1654,8 +1647,7 @@ export function TaskForm({
           {f.triggerType === "event" && (
             <div className="space-y-2 rounded-lg border border-dashed bg-muted/30 p-3">
               <Label className="text-sm">{t("eventType") || "Event Type"}</Label>
-              {/* The nine presets had copy for months while this was a bare
-                  text box. A preset fills the field; "Custom" keeps it free. */}
+              {/* A preset fills the field; "Custom" keeps it free. */}
               <Select
                 value={eventTypePreset}
                 onValueChange={(value) =>
@@ -1689,7 +1681,13 @@ export function TaskForm({
                   aria-label={t("eventTypeCustomLabel")}
                   className="h-10 transition-all focus:ring-2 focus:ring-primary/20"
                   data-testid="scheduler-event-type-custom"
+                  aria-describedby={`${scheduleId}-custom-event`}
                 />
+              )}
+              {eventTypePreset === EVENT_TYPE_CUSTOM && (
+                <p id={`${scheduleId}-custom-event`} className="text-xs text-muted-foreground">
+                  {t("eventTypeCustomHelp")}
+                </p>
               )}
               {isCompletionEventType(f.eventType) && (
                 <div

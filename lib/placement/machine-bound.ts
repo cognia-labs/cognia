@@ -137,19 +137,12 @@ const LOCAL_PROCESS_TASK_TYPES: ReadonlySet<ScheduledTaskType> = new Set(["monit
 
 /**
  * Scheduler events emitted by this machine's own activity. A host emits its
- * own `session:completed`, never this desktop's, so a task listening for one
+ * own `chat:completed`, never this desktop's, so a task listening for one
  * here would wait forever there. `connection:*` events come from connectors,
  * which move with their instances, and `custom` is emitted on request to
  * whichever host is asked.
  */
 const LOCAL_EVENT_TYPES: ReadonlySet<string> = new Set([
-  "session:created",
-  "session:completed",
-  "session:deleted",
-  "sync:started",
-  "sync:completed",
-  "sync:failed",
-  "backup:needed",
   "backup:completed",
   "workflow:completed",
   "agent:completed",

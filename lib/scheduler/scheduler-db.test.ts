@@ -94,6 +94,21 @@ describe("SchedulerDatabase", () => {
     ...overrides,
   })
 
+  it("gives the last place a source has to one of two creates at once", async () => {
+    const mine = (id: string) =>
+      createMockTask({ id, createdBy: { kind: "agent", sessionId: "s" } })
+    const quota = { source: "agent" as const, limit: 1 }
+    const create = (id: string) => schedulerDb.createTask(mine(id), undefined, "generated", quota)
+    const outcomes = await Promise.allSettled([create("q1"), create("q2")])
+    expect(outcomes.map((outcome) => outcome.status).sort()).toEqual(["fulfilled", "rejected"])
+    expect(outcomes.find((outcome) => outcome.status === "rejected")).toMatchObject({
+      reason: { code: "TASK_QUOTA_REACHED", details: { source: "agent", owned: 1, limit: 1 } },
+    })
+    // The person's own tasks take none of the agent's places.
+    await schedulerDb.createTask(createMockTask({ id: "q3" }))
+    await expect(create("q4")).rejects.toMatchObject({ code: "TASK_QUOTA_REACHED" })
+  })
+
   it("T100 refuses late attempts even after same-millisecond manual ID reuse", async () => {
     const at = new Date("2030-01-02T00:00:00.000Z")
     const task = createMockTask({ id: "reused-1" })

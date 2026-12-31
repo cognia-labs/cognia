@@ -54,6 +54,7 @@ import {
   schedulerPairingKey,
   isPairedSchedulerHostAvailable,
   setPreferredSchedulerHostTarget,
+  showScheduleOf,
   subscribeSchedulerHostTarget,
   subscribeSchedulerManagement,
 } from "./scheduler-host-target"
@@ -80,6 +81,22 @@ describe("scheduler host target", () => {
     expect(transports.handlers.size).toBe(0)
     setPreferredSchedulerHostTarget("paired")
     expect(observe).toHaveBeenCalledTimes(2)
+  })
+
+  // D08: the page kept showing this device's own schedule for a task of the Host.
+  it("shows the schedule a link is about, and leaves the choice alone when it does already", () => {
+    routing.active = true
+    setPreferredSchedulerHostTarget("local")
+    const observe = jest.fn()
+    const unsubscribe = subscribeSchedulerHostTarget(observe)
+    showScheduleOf("paired")
+    expect(getEffectiveSchedulerHostTarget()).toBe("paired")
+    expect(observe).toHaveBeenCalledTimes(1)
+    showScheduleOf("paired")
+    expect(observe).toHaveBeenCalledTimes(1)
+    showScheduleOf("local")
+    expect(getEffectiveSchedulerHostTarget()).toBe("local")
+    unsubscribe()
   })
 
   it("invalidates a managed read after a companion account round trip on one connection", () => {

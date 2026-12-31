@@ -18,9 +18,11 @@ import type {
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { resultNotSaved, runWithAgentSend, type AgentSend } from "./agent-send"
+import { inConversation } from "./conversation-turn"
 import { scheduledSessionAttribution } from "./session-attribution"
 import { withPlannedTime } from "../planned-time"
 import { whileScheduled } from "../run-cause"
+import { OpenGoalInTheWayError } from "@/lib/db/goals"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
@@ -43,6 +45,39 @@ async function isOwningProjectPaused(projectId: string | undefined): Promise<boo
     })
     return false
   }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Stops that end the work, as opposed to a time limit or this app closing. */
+const CANCELLED_BY = new Set<unknown>(["user-cancelled", "task-deleted", "overlap-cancelled"])
+
+/**
+ * Settle the goal as its run ends. Left `active`, nothing would drive it and
+ * no list would show it: closed when it never came to a turn or was cancelled,
+ * paused for the person when its work was interrupted.
+ */
+async function closeUndrivenGoal(
+  goalId: string,
+  started: boolean,
+  signal: AbortSignal,
+  error: string | undefined
+) {
+  const { getGoalRuntime } = await import("@/lib/goal/runtime")
+  const cancelled = signal.aborted && CANCELLED_BY.has(signal.reason)
+  return getGoalRuntime().endBackgroundRun(
+    goalId,
+    started && !cancelled ? "run_failed" : "run_cancelled",
+    error ?? "The scheduled run ended"
+  )
+}
+
+/** Boot recovery's half of {@link closeUndrivenGoal}: the runs died with the app. */
+export async function endInterruptedGoals(executionIds: ReadonlySet<string>): Promise<void> {
+  const { getGoalRuntime } = await import("@/lib/goal/runtime")
+  await getGoalRuntime().endInterruptedRuns(executionIds)
 }
 
 export function executeGoalTask(
@@ -123,92 +158,122 @@ async function runGoalTask(
       programmaticCreator: "scheduler-goal",
       kind: "direct",
       characterId: payload.characterId,
-      ...scheduledSessionAttribution(task, execution.id),
+      ...(await scheduledSessionAttribution(task, execution.id)),
     })
     sessionId = session.id
   }
 
-  // 2. Create the goal row (redacts the objective, persists, logs).
-  let goalId: string
-  try {
-    const goal = await getGoalRuntime().createGoal({
-      sessionId,
-      characterId: payload.characterId,
-      rawObjective: withPlannedTime(payload.objective, task, execution),
-      config: payload.config,
-      appSettings,
-      // Headless: no operator to hold turns for (ADR-0070).
-      origin: "scheduler",
-      schedule: {
-        executionId: execution.id,
-        ...(execution.cause ? { cause: execution.cause } : {}),
-      },
-    })
-    goalId = goal.id
-  } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
-  }
+  const conversationId = sessionId
+  const rawObjective = withPlannedTime(payload.objective, task, execution)
+  return inConversation(task, conversationId, signal, async () => {
+    // 2. Create the goal row (redacts the objective, persists, logs). A goal
+    // already open in the conversation is somebody's unfinished work, or a
+    // result nobody has judged: this run does not end it.
+    let goalId: string
+    try {
+      const goal = await getGoalRuntime().createGoal({
+        sessionId: conversationId,
+        keepOpen: true,
+        signal,
+        characterId: payload.characterId,
+        rawObjective,
+        config: payload.config,
+        appSettings,
+        // Headless: no operator to hold turns for (ADR-0070).
+        origin: "scheduler",
+        schedule: {
+          executionId: execution.id,
+          ...(execution.cause ? { cause: execution.cause } : {}),
+        },
+      })
+      goalId = goal.id
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+        // It is in the way until a person settles it.
+        ...(err instanceof OpenGoalInTheWayError ? { retryable: false } : {}),
+      }
+    }
 
-  log.info("Scheduler goal task → headless loop", {
-    taskId: task.id,
-    executionId: execution.id,
-    sessionId,
-    goalId,
-  })
-
-  // 3. Drive the loop to terminal. Its turns run unattended: a tool that needs
-  // approval parks for a person, and one nobody answers pauses the goal
-  // `needs_approval` with the tools named in the error and listed below.
-  // A session created here for a task that names no workspace was stamped with
-  // whichever one was active in the UI (`createSession`). That is not the
-  // task's workspace, so the loop resolves with none rather than with it.
-  const unboundRun = !payload.sessionId && !task.projectId
-  const result = await whileScheduled(sessionId, execution.cause, () =>
-    runGoalLoopHeadless({
-      sessionId,
+    log.info("Scheduler goal task → headless loop", {
+      taskId: task.id,
+      executionId: execution.id,
+      sessionId: conversationId,
       goalId,
-      appSettings,
-      signal,
-      send,
-      ...(unboundRun ? { workspace: "none" as const } : {}),
-      // Unattended (ADR-0224): requests park for a person, and every turn
-      // carries the task's permission profile.
-      unattended: {
-        label: `Scheduled task: ${task.name}`,
-        ...(payload.permissionProfile ? { permissionProfile: payload.permissionProfile } : {}),
-      },
     })
-  )
 
-  const success = result.status === "completed"
-  // A goal paused for approval is waiting on a person. Retrying would create a
-  // fresh goal and drive its loop into the same denial.
-  const needsApproval =
-    !success && (result.exit === "needs_approval" || result.awaitingAcceptance === true)
-  const output = {
-    goalId,
-    sessionId,
-    status: result.status,
-    turns: result.turns,
-    ...(result.awaitingAcceptance ? { awaitingAcceptance: true } : {}),
-    lastResponse: result.lastResponse,
-    ...(result.exit ? { exit: result.exit } : {}),
-    ...(result.needsApproval ? { needsApproval: result.needsApproval } : {}),
-  }
-  if (result.notSaved) return resultNotSaved(result.error, output)
-  return {
-    success,
-    ...(needsApproval ? { terminalReason: "needs-approval" as const } : {}),
-    ...(result.awaitingAcceptance ? { acceptance: "pending" as const } : {}),
-    output,
-    ...(success
-      ? {}
-      : {
-          error:
-            result.error ??
-            (result.awaitingAcceptance
-              ? "Goal is awaiting user acceptance of its result"
-              : `Goal ended with status: ${result.status}`),
-        }),
-  }
+    // 3. Drive the loop to terminal. Its turns run unattended: a tool that needs
+    // approval parks for a person, and one nobody answers pauses the goal
+    // `needs_approval` with the tools named in the error and listed below.
+    // A session created here for a task that names no workspace is only filed in
+    // one (`scheduledSessionAttribution`). That is not the task's workspace, so
+    // the loop resolves with none rather than with it.
+    const unboundRun = !payload.sessionId && !task.projectId
+    const loop = whileScheduled(conversationId, execution.cause, () =>
+      runGoalLoopHeadless({
+        sessionId: conversationId,
+        goalId,
+        appSettings,
+        signal,
+        send,
+        ...(unboundRun ? { workspace: "none" as const } : {}),
+        // Unattended (ADR-0224): requests park for a person, and every turn
+        // carries the task's permission profile.
+        unattended: {
+          label: `Scheduled task: ${task.name}`,
+          ...(payload.permissionProfile ? { permissionProfile: payload.permissionProfile } : {}),
+        },
+      })
+    )
+    const result = await loop.catch(async (error) => {
+      await closeUndrivenGoal(goalId, send.sent, signal, errorText(error))
+      throw error
+    })
+    const closed = await closeUndrivenGoal(goalId, send.sent, signal, result.error)
+    if (closed.changed && !send.sent) {
+      // No turn ran, so there is nothing of the goal to go on with: what failed
+      // is the task, which says why and may be tried again.
+      return {
+        success: false,
+        error: result.error ?? "The goal ended before its first turn",
+        output: { sessionId: conversationId, turns: result.turns },
+      }
+    }
+    const status = closed.goal?.status ?? result.status
+
+    const success = status === "completed"
+    // A goal paused for approval is waiting on a person. Retrying would create a
+    // fresh goal and drive its loop into the same denial.
+    const needsApproval =
+      !success && (result.exit === "needs_approval" || result.awaitingAcceptance === true)
+    const output = {
+      goalId,
+      sessionId: conversationId,
+      status,
+      turns: result.turns,
+      ...(result.awaitingAcceptance ? { awaitingAcceptance: true } : {}),
+      lastResponse: result.lastResponse,
+      ...(result.exit ? { exit: result.exit } : {}),
+      ...(result.needsApproval ? { needsApproval: result.needsApproval } : {}),
+    }
+    if (result.notSaved) return resultNotSaved(result.error, output)
+    return {
+      success,
+      // Whoever stopped or paused the goal did not ask for another one.
+      ...(success ? {} : { retryable: false }),
+      ...(needsApproval ? { terminalReason: "needs-approval" as const } : {}),
+      ...(result.awaitingAcceptance ? { acceptance: "pending" as const } : {}),
+      output,
+      ...(success
+        ? {}
+        : {
+            error:
+              result.error ??
+              (result.awaitingAcceptance
+                ? "Goal is awaiting user acceptance of its result"
+                : `Goal ended with status: ${status}`),
+          }),
+    }
+  })
 }

@@ -74,10 +74,10 @@ describe("classifyScheduledTask", () => {
 
   it("keeps a task listening for this machine's own events", () => {
     const verdict = classifyScheduledTask(
-      task({ trigger: { type: "event", eventType: "session:completed" } }),
+      task({ trigger: { type: "event", eventType: "chat:completed" } }),
       headless
     )
-    expect(verdict.reasons).toEqual([{ kind: "local-event", eventType: "session:completed" }])
+    expect(verdict.reasons).toEqual([{ kind: "local-event", eventType: "chat:completed" }])
     // Connector and custom events are emitted wherever they are asked for.
     expect(
       classifyScheduledTask(task({ trigger: { type: "event", eventType: "custom" } }), headless)

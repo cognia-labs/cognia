@@ -9,6 +9,10 @@ jest.mock("./companion-run-events", () => ({
   emitCompanionEvent: jest.fn(),
   notifyCompanionsOfRunState: (...a: unknown[]) => mockNotify(...a),
 }))
+const mockTellEnded = jest.fn(async (..._a: unknown[]) => undefined)
+jest.mock("./workflow-completion-fanout", () => ({
+  tellWorkflowRunEnded: (...a: unknown[]) => mockTellEnded(...a),
+}))
 jest.mock("@/lib/telemetry/events/track-event", () => ({
   trackEvent: (...a: unknown[]) => mockTrackEvent(...a),
 }))
@@ -122,6 +126,11 @@ describe("cancelWorkflowRun", () => {
     expect((await getDb().workflowWaitpoints.get("wait_c"))?.status).toBe("cancelled")
     const events = await getDb().workflowRunEvents.where("runId").equals("run_c").toArray()
     expect(events.map((event) => event.type)).toEqual(["run_cancelled"])
+
+    // X01: told once, by who ended it.
+    await cancelWorkflowRun("run_c", "again")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockTellEnded.mock.calls).toEqual([["run_c", "cancelled"]])
   })
 
   it("does not emit product cancelled telemetry for a draft run (WT-02, WT-08)", async () => {

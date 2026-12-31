@@ -253,7 +253,8 @@ describe("agent scheduler handlers", () => {
         type: "chat",
         createdBy: { kind: "agent", sessionId: "session-1" },
         payload: { sessionId: "session-1", prompt: "run a check" },
-      })
+      }),
+      { quota: "agent" }
     )
   })
 
@@ -314,7 +315,8 @@ describe("agent scheduler handlers", () => {
           projectId: "p-1",
           characterId: "char-1",
         }),
-      })
+      }),
+      { quota: "agent" }
     )
   })
 

@@ -3,7 +3,8 @@
  *
  * The task's own workspace, not whichever one is active in the UI when the
  * timer fires: a task set up in one repo that fired while the user was in
- * another used to land its conversation there. The origin lets the chat
+ * another used to land its conversation there. A task that names none files its
+ * conversations in one fixed place (`resolveBackgroundProjectId`). The origin lets the chat
  * header say which task opened the conversation and link back to the task and
  * run on the scheduler page.
  *
@@ -12,14 +13,15 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import { resolveBackgroundProjectId } from "@/lib/db/project-scope"
 import type { ScheduledTask } from "@/types/scheduler"
 
-export function scheduledSessionAttribution(
+export async function scheduledSessionAttribution(
   task: Pick<ScheduledTask, "id" | "name" | "projectId">,
   runId?: string
-): Pick<ChatSession, "origin"> & { projectId?: string } {
+): Promise<Pick<ChatSession, "origin"> & { projectId: string }> {
   return {
-    ...(task.projectId ? { projectId: task.projectId } : {}),
+    projectId: task.projectId || (await resolveBackgroundProjectId()),
     origin: {
       kind: "scheduled-task",
       taskId: task.id,

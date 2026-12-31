@@ -225,23 +225,26 @@ export async function createIssueWakeup(input: CreateIssueWakeupInput): Promise<
   const compiled = compileIssueWakeup(input)
   const sched = await scheduler()
   scope.assertActive()
-  return sched.createTask({
-    name: input.name?.trim() || `${issue.identifier} wakeup`,
-    description: compiled.payload.instruction.slice(0, 200),
-    type: ISSUE_WAKEUP_TASK_TYPE,
-    trigger: compiled.trigger,
-    payload: compiled.payload,
-    config: compiled.config,
-    // A fire that starts a run is visible on the issue; a pause or a refusal
-    // is the thing worth hearing about.
-    notification: { onStart: false, onComplete: false, onError: true },
-    ...(input.createdBy ? { createdBy: input.createdBy } : {}),
-    // The issue decides the workspace; the creating conversation does not.
-    projectId: issue.projectId,
-    workspaceResolved: true,
-    tags: ["issue-wakeup", issue.identifier],
-    ...(compiled.endAt ? { endAt: compiled.endAt } : {}),
-  })
+  return sched.createTask(
+    {
+      name: input.name?.trim() || `${issue.identifier} wakeup`,
+      description: compiled.payload.instruction.slice(0, 200),
+      type: ISSUE_WAKEUP_TASK_TYPE,
+      trigger: compiled.trigger,
+      payload: compiled.payload,
+      config: compiled.config,
+      // A fire that starts a run is visible on the issue; a pause or a refusal
+      // is the thing worth hearing about.
+      notification: { onStart: false, onComplete: false, onError: true },
+      ...(input.createdBy ? { createdBy: input.createdBy } : {}),
+      // The issue decides the workspace; the creating conversation does not.
+      projectId: issue.projectId,
+      workspaceResolved: true,
+      tags: ["issue-wakeup", issue.identifier],
+      ...(compiled.endAt ? { endAt: compiled.endAt } : {}),
+    },
+    { quota: input.source }
+  )
 }
 
 async function requireWakeup(taskId: string): Promise<ScheduledTask> {

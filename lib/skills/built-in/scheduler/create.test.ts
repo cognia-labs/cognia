@@ -99,7 +99,8 @@ describe("schedule.create", () => {
         status: "paused",
         endAt: new Date(endAt),
         config: { maxRuns: 17 },
-      })
+      }),
+      { quota: "agent" }
     )
     expect(outcome).toMatchObject({ task: { maxRuns: 17, endAt: new Date(endAt).toISOString() } })
   })
@@ -125,7 +126,8 @@ describe("schedule.create", () => {
     scheduler.createTask.mockResolvedValue(task({ config: { conditions } } as never))
     const outcome = await run("schedule.create", args)
     expect(scheduler.createTask).toHaveBeenCalledWith(
-      expect.objectContaining({ config: { conditions } })
+      expect.objectContaining({ config: { conditions } }),
+      { quota: "agent" }
     )
     expect(outcome).toMatchObject({ task: { conditions } })
   })
@@ -164,7 +166,8 @@ describe("schedule.create", () => {
       expect.objectContaining({
         type: "goal",
         createdBy: { kind: "agent", sessionId: "sess-1" },
-      })
+      }),
+      { quota: "agent" }
     )
   })
 
@@ -200,7 +203,8 @@ describe("schedule.create", () => {
     expect(scheduler.createTask).toHaveBeenCalledWith(
       expect.objectContaining({
         trigger: { type: "once", runAt: new Date("2026-09-05T09:00:00.000Z") },
-      })
+      }),
+      { quota: "agent" }
     )
   })
 
@@ -226,7 +230,10 @@ describe("schedule.create", () => {
       payload: { prompt: "hi" },
       paused: true,
     })
-    expect(scheduler.createTask).toHaveBeenCalledWith(expect.objectContaining({ status: "paused" }))
+    expect(scheduler.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "paused" }),
+      { quota: "agent" }
+    )
   })
 
   it("puts what will actually run on the confirmation card", async () => {

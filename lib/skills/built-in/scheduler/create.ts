@@ -105,21 +105,24 @@ const skill: BuiltInSkill<typeof schema> = {
 
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
     scope.assertActive()
-    const task = await getTaskScheduler().createTask({
-      name: args.name,
-      ...(args.description ? { description: args.description } : {}),
-      type: args.type,
-      trigger,
-      payload: args.payload,
-      ...(args.endAt ? { endAt: new Date(args.endAt) } : {}),
-      ...(args.config ? { config: args.config } : {}),
-      ...(args.tags?.length ? { tags: args.tags } : {}),
-      // Provenance, so the panel can show who authored this and the per-source
-      // quota can count it. Without the session id the user cannot trace a
-      // surprising schedule back to the conversation that created it.
-      createdBy: { kind: "agent", sessionId: ctx.sessionId },
-      status: args.paused ? "paused" : "active",
-    })
+    const task = await getTaskScheduler().createTask(
+      {
+        name: args.name,
+        ...(args.description ? { description: args.description } : {}),
+        type: args.type,
+        trigger,
+        payload: args.payload,
+        ...(args.endAt ? { endAt: new Date(args.endAt) } : {}),
+        ...(args.config ? { config: args.config } : {}),
+        ...(args.tags?.length ? { tags: args.tags } : {}),
+        // Provenance, so the panel can show who authored this and the per-source
+        // quota can count it. Without the session id the user cannot trace a
+        // surprising schedule back to the conversation that created it.
+        createdBy: { kind: "agent", sessionId: ctx.sessionId },
+        status: args.paused ? "paused" : "active",
+      },
+      { quota: "agent" }
+    )
     scope.assertActive()
 
     return {

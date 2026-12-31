@@ -7,9 +7,11 @@
 import { z } from "zod"
 
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
+import { requestRunReceipt } from "@/lib/scheduler/run-snapshot"
 import { manualRunConfirmation } from "@/lib/scheduler/sources/app-task-mapper"
 import { registerBuiltInSkill } from "../registry"
 import { SCHEDULE_TOOL } from "./tool-names"
+import type { TaskExecution } from "@/types/scheduler"
 import type { BuiltInSkill } from "../types"
 import { scheduleConfirmation, withExistingTaskWrite } from "./_core"
 
@@ -69,17 +71,27 @@ const skill: BuiltInSkill<typeof schema> = {
     withExistingTaskWrite(
       { ...args, manualRun: true },
       ctx,
-      async ({ scheduler, expected, exception }) => {
-        const run = await scheduler.runTaskNow(args.taskId, {
-          ...expected,
-          expectedManualException: exception ?? null,
-          triggerSource: "run-now",
-        })
+      async ({ scheduler, task, expected, exception }) => {
+        const start = (onAccepted?: (run: TaskExecution) => void) =>
+          scheduler.runTaskNow(args.taskId, {
+            ...expected,
+            expectedManualException: exception ?? null,
+            triggerSource: "run-now",
+            ...(onAccepted ? { onAccepted } : {}),
+          })
+        // A run in this conversation waits for the turn that is asking for it.
+        const inThisConversation =
+          !!ctx.sessionId &&
+          (task.payload as { sessionId?: unknown } | undefined)?.sessionId === ctx.sessionId
+        const run = await (inThisConversation ? requestRunReceipt(start) : start())
         if (!run) throw new Error(`The scheduler did not start ${args.taskId}.`)
         return {
           status: run.status,
           runId: run.id,
           startedAt: run.startedAt.toISOString(),
+          ...(inThisConversation && run.status === "running"
+            ? { note: "It runs in this conversation once this turn has ended." }
+            : {}),
           ...(run.terminalReason ? { terminalReason: run.terminalReason } : {}),
           ...(run.error ? { error: run.error } : {}),
           ...(run.output !== undefined ? { output: run.output } : {}),

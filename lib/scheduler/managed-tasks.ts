@@ -8,6 +8,7 @@ import type {
   ScheduledTask,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
+import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import type { TaskSchedulerImpl } from "./task-scheduler"
 import { SchedulerError } from "./errors"
 import { taskActionTarget } from "./task-revision"
@@ -20,6 +21,8 @@ import {
 } from "./maintenance-tasks"
 
 type Scheduler = Pick<TaskSchedulerImpl, "getAllTasks" | "createTask" | "updateTask">
+/** Whether the local person is saving the settings the task comes from (`local-authorization.ts`). */
+type ManagedTaskOptions = { localAuthorization?: LocalPersonRun }
 type Install = { isCurrent: () => boolean; done: Promise<void> }
 type MaintenanceReview = {
   tasks: readonly ScheduledTask[]
@@ -64,9 +67,13 @@ export async function updateManagedTask(
   scheduler: Pick<TaskSchedulerImpl, "updateTask">,
   task: ScheduledTask,
   type: ScheduledTask["type"],
-  patch: UpdateScheduledTaskInput
+  patch: UpdateScheduledTaskInput,
+  options: ManagedTaskOptions = {}
 ): Promise<ScheduledTask> {
-  const updated = await scheduler.updateTask(task.id, patch, managedTarget(task, type))
+  const updated = await scheduler.updateTask(task.id, patch, {
+    ...managedTarget(task, type),
+    ...options,
+  })
   if (!updated) throw identityCollision(task.id)
   return updated
 }
@@ -75,22 +82,29 @@ export async function updateManagedTask(
 export async function saveManagedTask(
   scheduler: Scheduler,
   next: ScheduledTask,
-  existing: ScheduledTask | null
+  existing: ScheduledTask | null,
+  options: ManagedTaskOptions = {}
 ): Promise<ScheduledTask> {
-  if (!existing) return scheduler.createTask(next)
-  return updateManagedTask(scheduler, existing, next.type, {
-    name: next.name,
-    description: next.description,
-    trigger: next.trigger,
-    payload: next.payload,
-    config: next.config,
-    clearFields:
-      existing.config?.stopCondition && !next.config.stopCondition
-        ? ["config.stopCondition"]
-        : undefined,
-    notification: next.notification,
-    tags: next.tags,
-  })
+  if (!existing) return scheduler.createTask(next, options)
+  return updateManagedTask(
+    scheduler,
+    existing,
+    next.type,
+    {
+      name: next.name,
+      description: next.description,
+      trigger: next.trigger,
+      payload: next.payload,
+      config: next.config,
+      clearFields:
+        existing.config?.stopCondition && !next.config.stopCondition
+          ? ["config.stopCondition"]
+          : undefined,
+      notification: next.notification,
+      tags: next.tags,
+    },
+    options
+  )
 }
 
 /** One local singleton per type. Retired duplicates retain their executions. */

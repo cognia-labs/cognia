@@ -21,6 +21,7 @@
  * this works in a headless host with no store mounted.
  */
 
+import { SchedulerError } from "./errors"
 import type { ScheduledTaskType, SchedulerPermissionPolicy } from "@/types/scheduler"
 import { DEFAULT_PERMISSION_POLICY } from "@/types/scheduler"
 import {
@@ -80,6 +81,24 @@ export interface TaskWriteRequest {
    * `agentToolsEnabled`, the script switch and the quota still apply.
    */
   humanConfirmed?: boolean
+}
+
+/**
+ * The last word on how many tasks a source may own, for the write itself.
+ * `authorizeTaskWrite` counts before the write, so two creates at once both
+ * see the last free place; `SchedulerDatabase.createTask` counts again in the
+ * transaction that adds the row.
+ */
+export interface TaskQuota {
+  source: TaskWriteSource
+  limit: number
+}
+
+export async function taskQuotaFor(
+  source: TaskWriteSource | undefined
+): Promise<TaskQuota | undefined> {
+  if (!source || source === "user") return undefined
+  return { source, limit: (await loadSchedulerPolicy()).maxTasksPerSource }
 }
 
 export interface TaskWriteAuthorityDeps {
@@ -189,7 +208,8 @@ export async function authorizeTaskWrite(
       return {
         allowed: false,
         reason: "quota-exceeded",
-        message: `This ${request.source} already owns ${owned} scheduled tasks, which is the configured limit of ${policy.maxTasksPerSource}.`,
+        message: SchedulerError.taskQuotaReached(request.source, owned, policy.maxTasksPerSource)
+          .message,
       }
     }
   }

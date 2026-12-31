@@ -145,6 +145,9 @@ jest.mock("./write-authority", () => ({
     maxTasksPerSource: 50,
     maxConcurrentExecutions: 5,
   })),
+  taskQuotaFor: jest.fn(async (source?: string) =>
+    source && source !== "user" ? { source, limit: 50 } : undefined
+  ),
 }))
 
 jest.mock("./task-workspace-binding", () => ({
@@ -174,6 +177,11 @@ jest.mock("./executors", () => ({ registerBuiltInExecutors: jest.fn() }))
 const mockProjectsGet = jest.fn(async (_id: string): Promise<unknown> => undefined)
 jest.mock("@/lib/db/schema", () => ({
   activeDatabaseName: () => "scheduler-test",
+  captureDatabaseScope: () => ({
+    databaseName: "scheduler-test",
+    isActive: () => true,
+    assertActive: () => undefined,
+  }),
   getDb: () => ({ projects: { get: (id: string) => mockProjectsGet(id) } }),
 }))
 

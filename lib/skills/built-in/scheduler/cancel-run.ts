@@ -64,7 +64,14 @@ const skill: BuiltInSkill<typeof schema> = {
           : await scheduler.cancelExecution(run.runId, task.id, run.runRevision ?? null)
 
       if (outcome.cancelled) {
-        return { status: "cancelled", taskId: task.id, taskName: task.name, runId: args.runId }
+        return {
+          status: "cancelled",
+          taskId: task.id,
+          taskName: task.name,
+          runId: args.runId,
+          message:
+            "The run is ending. What it had already done stays, and a goal it had started ends with it. scheduler_inspect_task shows what the run recorded.",
+        }
       }
 
       // Every refusal is returned rather than thrown, because none of them is an

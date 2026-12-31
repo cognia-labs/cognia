@@ -27,6 +27,7 @@ export type SchedulerErrorCode =
   | "MAINTENANCE_IDENTITY_COLLISION"
   | "SCHEDULE_FAILED"
   | "TASK_SAVED_NOT_SCHEDULED"
+  | "TASK_QUOTA_REACHED"
   | "SSH_WORKSPACE_UNSCHEDULABLE"
   | "UNKNOWN"
 
@@ -167,6 +168,15 @@ export class SchedulerError extends Error {
    * exists and is active, so the next scheduler start arms it; a caller that
    * retried would schedule the work twice.
    */
+  /** `owned` tasks belong to the source already, which is all it may have. */
+  static taskQuotaReached(source: string, owned: number, limit: number): SchedulerError {
+    return new SchedulerError(
+      "TASK_QUOTA_REACHED",
+      `This ${source} already owns ${owned} scheduled tasks, which is the configured limit of ${limit}.`,
+      { source, owned, limit }
+    )
+  }
+
   static taskSavedNotScheduled(taskId: string, taskName: string, error: unknown): SchedulerError {
     const cause = error instanceof Error ? error : new Error(String(error))
     return new SchedulerError(

@@ -42,6 +42,7 @@ import {
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { BackupIntervalChanged } from "@/lib/data/backup-interval"
+import { runAsScheduledRun } from "../execution-run"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { schedulerDb } from "../scheduler-db"
 import { createTaskStepRetry } from "../retry-policy"
@@ -161,7 +162,22 @@ type LegOutcome = {
 export async function executeBackupTask(
   task: ScheduledTask,
   execution: TaskExecution,
-  _signal: AbortSignal
+  signal: AbortSignal
+): Promise<ExecutorResult> {
+  const payload = (task.payload ?? {}) as Partial<BackupTaskPayload>
+  // Only a remote destination uses somebody's login, so only it needs a run.
+  return remoteLegsFor(payload.destination).length > 0
+    ? runAsScheduledRun(task, execution, signal, (runId) =>
+        runBackupTask(task, execution, signal, runId)
+      )
+    : runBackupTask(task, execution, signal)
+}
+
+async function runBackupTask(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  _signal: AbortSignal,
+  executionRunId?: string
 ): Promise<ExecutorResult> {
   const db = getDb()
   const assertActive = () => {
@@ -354,7 +370,7 @@ export async function executeBackupTask(
     const ready: BackupDestination[] = []
     for (const leg of plannedRemoteLegs.filter(pending)) {
       const readiness = await readBackupDestinationReadiness(leg, _signal, undefined, {
-        executionRunId: execution.id,
+        executionRunId,
       })
       assertActive()
       if (readiness.state === "ready" && syncPass) {
@@ -417,7 +433,7 @@ export async function executeBackupTask(
               assertActive,
               _signal,
               {
-                executionRunId: execution.id,
+                executionRunId,
               },
               scheduledDestinationPermit(entries.get(leg), settings)
             )

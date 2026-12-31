@@ -23,6 +23,8 @@
 import { sanitizeScheduledOutboundPayload } from "@cognia/a2ui-core/segment-sanitize"
 import Dexie, { RangeSet, type ObservabilitySet } from "dexie"
 import { hasBrowserWindow, hostLockManager, webLockClaims } from "@/lib/locks/ownership-claims"
+import { SchedulerError } from "./errors"
+import type { TaskQuota } from "./write-authority"
 import { newestRunFirst, applyRunDelta, selectRunWindow, RunSnapshotPages } from "./run-snapshot"
 import {
   changesTaskDefinition,
@@ -1082,7 +1084,8 @@ class SchedulerDatabase {
   async createTask(
     task: ScheduledTask,
     intervalLoop?: Loop,
-    idSource: "assigned" | "generated" = "assigned"
+    idSource: "assigned" | "generated" = "assigned",
+    quota?: TaskQuota
   ): Promise<void> {
     const checkLinks =
       idSource === "assigned" ||
@@ -1090,6 +1093,12 @@ class SchedulerDatabase {
       task.onSuccessTaskIds?.length ||
       task.onFailureTaskIds?.length
     const add = async () => {
+      if (quota) {
+        const owned = await this.tasks.where("createdBySource").equals(quota.source).count()
+        if (owned >= quota.limit) {
+          throw SchedulerError.taskQuotaReached(quota.source, owned, quota.limit)
+        }
+      }
       if (checkLinks) assertAcyclicTaskChanges(await this.getAllTasks(), [task])
       await this.tasks.add(serializeTask(task))
     }
@@ -1113,7 +1122,7 @@ class SchedulerDatabase {
       })
       return
     }
-    if (checkLinks) await this.transaction("rw", this.tasks, add)
+    if (checkLinks || quota) await this.transaction("rw", this.tasks, add)
     else await add()
   }
 
@@ -3693,7 +3702,12 @@ class SchedulerDatabase {
 
   async interruptStaleExecutions(
     now: Date = new Date(),
-    options?: { excludeExecutionIds?: ReadonlySet<string>; releasedTasks?: Set<string> }
+    options?: {
+      excludeExecutionIds?: ReadonlySet<string>
+      releasedTasks?: Set<string>
+      /** Filled with the runs found cut off. */
+      interrupted?: Set<string>
+    }
   ): Promise<number> {
     const nowIso = now.toISOString()
     const excluded = options?.excludeExecutionIds
@@ -3750,6 +3764,7 @@ class SchedulerDatabase {
         }
         const current = entry
         reconciledIds.add(current.id)
+        options?.interrupted?.add(current.id)
         await this.executions.put({
           ...current,
           ...releasedAdmission,

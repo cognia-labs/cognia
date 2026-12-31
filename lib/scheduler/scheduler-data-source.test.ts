@@ -54,7 +54,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { schedulerDb } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
 import { SchedulerApprovalCancelledError } from "./errors"
-import { getSchedulerDataSource } from "./scheduler-data-source"
+import { getSchedulerDataSource, pairedSchedulerDataSource } from "./scheduler-data-source"
 import { dispatchScheduledTaskRpc } from "./scheduled-task-rpc"
 import { makeTaskExecution } from "@/lib/storybook/fixtures/scheduler"
 import { transport } from "@/lib/tauri/transport-instance"
@@ -174,6 +174,10 @@ it("routes task reads to the active remote host and hydrates dates", async () =>
   })
   expect(tasks[0]?.createdAt).toBeInstanceOf(Date)
   expect(tasks[0]?.nextRunAt).toBeInstanceOf(Date)
+
+  const [waiting] = await pairedSchedulerDataSource.listFailedTasks()
+  expect(call).toHaveBeenLastCalledWith("scheduled_task_list", { filter: { waiting: true } })
+  expect(waiting.createdAt).toBeInstanceOf(Date)
 })
 
 it("sends task provenance hints with remote mutations", async () => {

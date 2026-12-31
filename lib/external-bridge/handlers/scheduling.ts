@@ -182,33 +182,36 @@ export async function scheduleTaskCore(
     const taskType = isImBound ? "connection:scheduled:digest" : "chat"
     await assertTaskWriteAllowed({ taskType, source: "agent", sessionId: input.sessionId })
     assertCurrent()
-    const task = await (deps.scheduler ?? getTaskScheduler()).createTask({
-      name: taskName(input),
-      description: `Created by agent session ${input.sessionId}`,
-      type: taskType,
-      trigger,
-      payload: isImBound
-        ? {
-            adapterId: binding!.adapterId!,
-            conversationKey: binding!.conversationKey!,
-            characterId: session.characterId ?? "",
-            prompt: input.prompt.trim(),
-            sessionId: session.id,
-            projectId: session.projectId ?? null,
-          }
-        : { sessionId: input.sessionId, prompt: input.prompt.trim() },
-      createdBy: { kind: "agent", sessionId: input.sessionId },
-      notification: isImBound
-        ? {
-            onStart: false,
-            onComplete: false,
-            onError: true,
-            channels: ["im"],
-            imTarget: { conversationKey: binding!.conversationKey! },
-          }
-        : undefined,
-      tags: ["agent-created"],
-    })
+    const task = await (deps.scheduler ?? getTaskScheduler()).createTask(
+      {
+        name: taskName(input),
+        description: `Created by agent session ${input.sessionId}`,
+        type: taskType,
+        trigger,
+        payload: isImBound
+          ? {
+              adapterId: binding!.adapterId!,
+              conversationKey: binding!.conversationKey!,
+              characterId: session.characterId ?? "",
+              prompt: input.prompt.trim(),
+              sessionId: session.id,
+              projectId: session.projectId ?? null,
+            }
+          : { sessionId: input.sessionId, prompt: input.prompt.trim() },
+        createdBy: { kind: "agent", sessionId: input.sessionId },
+        notification: isImBound
+          ? {
+              onStart: false,
+              onComplete: false,
+              onError: true,
+              channels: ["im"],
+              imTarget: { conversationKey: binding!.conversationKey! },
+            }
+          : undefined,
+        tags: ["agent-created"],
+      },
+      { quota: "agent" }
+    )
     return { ok: true, task: summarizeTask(task) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) }

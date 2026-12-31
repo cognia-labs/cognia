@@ -91,6 +91,7 @@ import { executeExternalSyncRenewalTask } from "@/lib/external-services/sync/ren
 import { executeGithubIssueSyncTask } from "./github-issue-sync-executor"
 import { executeRadarReportTask } from "./radar-report-executor"
 import { resultNotSaved, runWithAgentSend, type AgentSend } from "./agent-send"
+import { conversationWaitMs, takeConversation } from "./conversation-turn"
 import { executeAgentTeamTask } from "./team-executor"
 import { executeGoalTask } from "./goal-executor"
 import { scheduledSessionAttribution } from "./session-attribution"
@@ -153,8 +154,7 @@ import { assertDesktopFree } from "@/lib/agent-tasks/desktop"
 import { desktopWindowOf, windowNameForModel } from "@/lib/automation/desktop-window"
 import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
 import { sidecarNativeId } from "@/lib/chat/engine-session"
-import { acquireSessionTurnLease, type SessionTurnLease } from "@/lib/execution/session-turn-lock"
-import { unlessAborted } from "@/lib/utils/abort"
+import type { SessionTurnLease } from "@/lib/execution/session-turn-lock"
 import { getSettings } from "@/lib/db/settings"
 import { activeDatabaseSignal } from "@/lib/db/schema"
 import { resolveSendOptions } from "@/lib/claude/build-options"
@@ -502,7 +502,7 @@ async function resolveOrCreateSession(
     teamId: payload.teamId,
     ...(payload.model ? { model: payload.model, providerOverride: payload.provider } : {}),
     executionContext: payload.executionContext,
-    ...scheduledSessionAttribution(task, options.runId),
+    ...(await scheduledSessionAttribution(task, options.runId)),
   })
   return { session, created: true }
 }
@@ -1590,7 +1590,7 @@ async function executeChatTask(
   const payload = reconcileLegacyPromptFields(task.id, raw) as Partial<ChatLikeTaskPayload>
   if (!payload.prompt) return { success: false, error: "chat task requires `prompt` in payload" }
   return runWithAgentSend(task, execution, signal, (send) =>
-    runChatPrompt(task, execution, payload as ChatLikeTaskPayload, send, { signal })
+    runConversationTurn(task, execution, payload as ChatLikeTaskPayload, send, { signal })
   )
 }
 
@@ -1640,7 +1640,7 @@ async function executeAgentTask(
     agentTaskId
       ? runBoardTask(task, execution, { ...payload, agentTaskId } as BoardTaskPayload, signal, send)
       : settleAgentTurn(
-          await runChatPrompt(task, execution, payload as AgentTaskPayload, send, {
+          await runConversationTurn(task, execution, payload as AgentTaskPayload, send, {
             characterId,
             signal,
           })
@@ -1780,23 +1780,24 @@ async function openAttempt(
   }
 }
 
-/**
- * Wait for a turn a person has running in the conversation, and keep theirs
- * waiting while the attempt's runs. The wait is not the task running long.
- */
-async function takeConversation(
-  sessionId: string,
-  signal: AbortSignal
-): Promise<SessionTurnLease | null> {
-  const releaseClock = holdExecutionClock(signal)
-  const lease = acquireSessionTurnLease(sessionId)
+/** One turn of a chat, skill or agent task, which has its conversation to itself. */
+async function runConversationTurn(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  payload: ChatLikeTaskPayload,
+  send: AgentSend,
+  options: Omit<RunChatPromptOptions, "onSession"> & { signal: AbortSignal }
+): Promise<ChatExecutionResult> {
+  let release: SessionTurnLease | null | undefined
   try {
-    return await unlessAborted(lease, signal)
-  } catch (error) {
-    void lease.then((release) => release?.()).catch(() => undefined)
-    throw error
+    return await runChatPrompt(task, execution, payload, send, {
+      ...options,
+      onSession: async ({ session }) => {
+        release = await takeConversation(session.id, options.signal, conversationWaitMs(task))
+      },
+    })
   } finally {
-    releaseClock()
+    void release?.()
   }
 }
 
@@ -2029,7 +2030,7 @@ async function executeSkillTask(
   if (!payload.skillId) return { success: false, error: "skill task requires `skillId` in payload" }
   const { skillId } = payload
   return runWithAgentSend(task, execution, signal, (send) =>
-    runChatPrompt(task, execution, payload as SkillTaskPayload, send, { skillId, signal })
+    runConversationTurn(task, execution, payload as SkillTaskPayload, send, { skillId, signal })
   )
 }
 

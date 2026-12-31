@@ -272,10 +272,16 @@ async function driveGoalLoop(
     return { status: "stopped", turns: 0, error: `Session not found: ${sessionId}` }
   }
 
-  const judgeClient = buildGoalJudgeClient(session, appSettings)
+  const initial = await getGoal(goalId)
+  if (!initial) return { status: "stopped", turns: 0, error: `Goal not found: ${goalId}` }
+
+  const judgeClient = buildGoalJudgeClient(session, appSettings, {
+    model: initial.config.judgeModel,
+    provider: initial.config.judgeProvider,
+  })
   if (!judgeClient) {
     return {
-      status: "paused",
+      status: initial.status,
       turns: 0,
       error: "Goal judge client unavailable (legacy env-key setup cannot judge headlessly)",
     }
@@ -324,8 +330,6 @@ async function driveGoalLoop(
   try {
     // Defensive hard cap: maxTurns (the real bound is inside handleTurnComplete)
     // plus a small buffer for parse-error continues.
-    const initial = await getGoal(goalId)
-    if (!initial) return { status: "stopped", turns: 0, error: `Goal not found: ${goalId}` }
     // Headless runs cannot depend on the UI's asynchronous projection subscriber.
     const { syncGoalExecutionRun } = await import("@/lib/execution/agent-state-bridge")
     await syncGoalExecutionRun(initial, session)

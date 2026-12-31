@@ -98,6 +98,9 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
       { correlationSamplingKey: workflowRunSamplingKey(runId) }
     )
   }
+  void import("./workflow-completion-fanout")
+    .then((m) => m.tellWorkflowRunEnded(runId, "cancelled"))
+    .catch(() => undefined)
   await announceRunWaitsEnded(endedWaits)
   void drainWorkflowRunQueue(selected.row.workflowId).catch(() => undefined)
   void notifyCompanionsOfRunState({

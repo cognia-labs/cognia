@@ -8,9 +8,17 @@ jest.mock("@/lib/radar/briefing-notice", () => ({
   sendBriefingNotice: jest.fn(),
 }))
 jest.mock("@/lib/radar/radar-runner", () => {
-  class NoRadarModelError extends Error {}
+  class NoRadarModelError extends Error {
+    constructor(refusal = "not-configured") {
+      super(`no model: ${refusal}`)
+    }
+  }
   return { runRadarReport: jest.fn(), NoRadarModelError }
 })
+const mockRunAs = jest.fn()
+jest.mock("@/lib/scheduler/execution-run", () => ({
+  runAsScheduledRun: (...args: unknown[]) => mockRunAs(...args),
+}))
 jest.mock("@cognia/logging", () => ({
   loggers: { scheduler: { info: jest.fn(), error: jest.fn() } },
 }))
@@ -27,6 +35,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockNotice.mockResolvedValue(delivery)
   mockAllClear.mockResolvedValue(delivery)
+  mockRunAs.mockImplementation((_task, execution, _signal, work) => work(`run:${execution.id}`))
 })
 
 describe("executeRadarReportTask", () => {
@@ -39,24 +48,53 @@ describe("executeRadarReportTask", () => {
       delivery,
     })
     expect(mockNotice).toHaveBeenCalledWith("r1", "t1")
-    expect(mockRun).toHaveBeenCalledWith({ trigger: "schedule", signal })
+    // B04: the person's calendars are read as this run, which knows who approved the task.
+    expect(mockRunAs).toHaveBeenCalledWith(task, execution, signal, expect.any(Function))
+    expect(mockRun).toHaveBeenCalledWith({
+      trigger: "schedule",
+      credentialContext: { executionRunId: "run:e1" },
+      signal,
+    })
 
     await executeRadarReportTask(
       task,
       { id: "e-now", triggerSource: "run-now" } as TaskExecution,
       signal
     )
-    expect(mockRun).toHaveBeenLastCalledWith({ trigger: "manual", signal })
+    expect(mockRun).toHaveBeenLastCalledWith(expect.objectContaining({ trigger: "manual" }))
   })
 
   // R13: every reason used to be the same `skipped`.
-  it("keeps why there is no report, and what could not be read", async () => {
-    const coverage = [{ source: "gmail", status: "unavailable", reason: "failed" }]
-    mockRun.mockResolvedValue({ status: "skipped", reason: "sources-unavailable", coverage })
+  it("keeps why there is no report", async () => {
+    mockRun.mockResolvedValue({ status: "skipped", reason: "unchanged", coverage: [] })
     expect(await executeRadarReportTask(task, execution, signal)).toEqual({
       success: true,
-      output: { skipped: true, reason: "sources-unavailable", coverage },
+      output: { skipped: true, reason: "unchanged", coverage: [] },
     })
+    expect(mockNotice).not.toHaveBeenCalled()
+  })
+
+  // B09: a source that stayed silent used to count as a run that went well.
+  it("fails when the sources could not be read, and tries again only where that may help", async () => {
+    const unread = async (reason: string) => {
+      const coverage = [
+        { source: "obligation", status: "ok" },
+        { source: "gmail", status: "unavailable", reason },
+      ]
+      mockRun.mockResolvedValue({ status: "skipped", reason: "sources-unavailable", coverage })
+      return executeRadarReportTask(task, execution, signal)
+    }
+    expect(await unread("timeout")).toEqual({
+      success: false,
+      error: "Not every source could be read: gmail (timeout)",
+      retryable: true,
+      output: {
+        skipped: true,
+        reason: "sources-unavailable",
+        coverage: expect.arrayContaining([expect.objectContaining({ source: "gmail" })]),
+      },
+    })
+    expect((await unread("sign-in")).retryable).toBe(false)
     expect(mockNotice).not.toHaveBeenCalled()
   })
 
@@ -75,11 +113,19 @@ describe("executeRadarReportTask", () => {
     expect(mockNotice).not.toHaveBeenCalled()
   })
 
-  it("maps NoRadarModelError to a friendly message", async () => {
+  it("says why no model can write it, and does not try again", async () => {
     mockRun.mockRejectedValue(new NoRadarModelError())
     const r = await executeRadarReportTask(task, execution, signal)
-    expect(r.success).toBe(false)
-    expect(r.error).toMatch(/API key/i)
+    expect(r).toMatchObject({
+      success: false,
+      retryable: false,
+      error: "no model: not-configured",
+    })
+    // C12
+    mockRun.mockRejectedValue(new NoRadarModelError("data-policy"))
+    expect((await executeRadarReportTask(task, execution, signal)).error).toBe(
+      "no model: data-policy"
+    )
   })
 
   it("fails immediately without invoking runRadarReport when already aborted (F22)", async () => {

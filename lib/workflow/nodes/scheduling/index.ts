@@ -65,10 +65,10 @@ registerNodeExecutor({
     const scheduler = bindScheduler(ctx.signal)
     const input = buildSchedulerCreateInput(ctx.params)
     await assertTaskWriteAllowed({ source: "agent", taskType: input.type })
-    const task = await scheduler().createTask({
-      ...input,
-      createdBy: workflowCreator(ctx.runId),
-    })
+    const task = await scheduler().createTask(
+      { ...input, createdBy: workflowCreator(ctx.runId) },
+      { quota: "agent" }
+    )
     return { output: { taskId: task.id, task: toWorkflowScheduledTask(task) } }
   },
 })

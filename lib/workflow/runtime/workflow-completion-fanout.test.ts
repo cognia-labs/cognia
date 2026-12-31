@@ -2,6 +2,7 @@ import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual
 import {
   chainDepthOf,
   emitWorkflowCompletedFanout,
+  tellWorkflowRunEnded,
   MAX_WORKFLOW_CHAIN_DEPTH,
 } from "./workflow-completion-fanout"
 
@@ -13,6 +14,19 @@ jest.mock("./trigger-subscriptions", () => ({
 const mockDispatchTrigger = jest.fn()
 jest.mock("./trigger-bridge", () => ({
   dispatchTrigger: (...args: unknown[]) => mockDispatchTrigger(...args),
+}))
+
+const mockRun = jest.fn()
+jest.mock("@/lib/db/schema", () => ({
+  getDb: () => ({ workflowRuns: { get: async (id: string) => mockRun(id) } }),
+}))
+const mockRunCompleted = jest.fn()
+jest.mock("@/lib/scheduler/event-integration", () => ({
+  emitRunCompleted: (...args: unknown[]) => mockRunCompleted(...args),
+}))
+const mockSchedulesBehind = jest.fn()
+jest.mock("@/lib/scheduler/run-cause", () => ({
+  schedulesBehind: (...args: unknown[]) => mockSchedulesBehind(...args),
 }))
 
 const mockBotCompletion = jest.fn().mockResolvedValue({ enqueued: [], rejected: [] })
@@ -40,6 +54,9 @@ function chainedTrigger(chainDepth: number): TriggerEvent {
 
 beforeEach(() => {
   mockBotCompletion.mockClear()
+  mockRun.mockReset()
+  mockRunCompleted.mockReset().mockResolvedValue(undefined)
+  mockSchedulesBehind.mockReset().mockResolvedValue([])
   mockFindMatching.mockReset().mockReturnValue([])
   mockDispatchTrigger.mockReset().mockResolvedValue(undefined)
 })
@@ -205,5 +222,70 @@ describe("emitWorkflowCompletedFanout", () => {
       throw new Error("no runtime")
     })
     await expect(emitWorkflowCompletedFanout(base)).resolves.toBeUndefined()
+  })
+})
+
+// X01: a task that listens for a finished workflow ran only after a scheduled one.
+describe("the scheduled tasks that listen for the end of a workflow", () => {
+  const run = (over: Record<string, unknown> = {}) => ({
+    id: "run_1",
+    workflowId: "wf_a",
+    executionBinding: { invocationId: "inv" },
+    triggeredBy: { source: "ui" },
+    ...over,
+  })
+  const finished = {
+    workflow: { id: "wf_a", name: "A" },
+    runId: "run_1",
+    trigger: manualTrigger(),
+  }
+  const told = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    return mockRunCompleted.mock.calls.map(([event]) => event)
+  }
+
+  it.each([
+    ["succeeded", "success"],
+    ["failed", "failure"],
+  ] as const)("hear once that a run %s, without its words", async (status, outcome) => {
+    mockRun.mockReturnValue(run())
+    mockSchedulesBehind.mockResolvedValue(["task-1"])
+    await emitWorkflowCompletedFanout({ ...finished, status, output: "private words" })
+    expect(await told()).toEqual([
+      {
+        type: "workflow:completed",
+        runId: "run_1",
+        outcome,
+        source: "workflow",
+        cause: { rootExecutionId: "run_1", ancestors: ["task-1"] },
+        data: { workflowId: "wf_a" },
+      },
+    ])
+    expect(mockSchedulesBehind).toHaveBeenCalledWith({
+      executionRunId: "execution:workflow:run_1",
+    })
+  })
+
+  it("hear of a cancelled run", async () => {
+    mockRun.mockReturnValue(run())
+    await tellWorkflowRunEnded("run_1", "cancelled")
+    expect(await told()).toEqual([expect.objectContaining({ outcome: "cancelled" })])
+  })
+
+  it.each([
+    ["a run of a schedule, which the scheduler announces", { triggeredBy: { source: "schedule" } }],
+    ["a draft run", { executionBinding: undefined }],
+    ["a run of a part", { draftScope: { startStepId: "s" } }],
+  ])("do not hear of %s", async (_name, over) => {
+    mockRun.mockReturnValue(run(over))
+    await tellWorkflowRunEnded("run_1", "success")
+    expect(await told()).toEqual([])
+  })
+
+  it("do not hold up the workflows that wait for it", async () => {
+    mockRun.mockRejectedValue(new Error("closed"))
+    mockFindMatching.mockReturnValue([{ workflowId: "wf_b", nodeId: "n1", params: {} }])
+    await emitWorkflowCompletedFanout({ ...finished, status: "succeeded" })
+    expect(mockDispatchTrigger).toHaveBeenCalledTimes(1)
   })
 })

@@ -15,6 +15,9 @@
  *  - A workflow never triggers ITSELF (A completed → A would re-run forever;
  *    rejected per match, even when the node's filter is unscoped).
  *
+ * A scheduled task that listens for `workflow:completed` hears of the same end,
+ * and of a cancelled run too, through {@link tellWorkflowRunEnded}.
+ *
  * All workflow-runtime imports are lazy — the emitter is called from the
  * orchestrator, and the trigger bridge imports the orchestrator back, so a
  * static import would be a cycle.
@@ -74,6 +77,38 @@ export interface EmitWorkflowCompletedInput {
 }
 
 /**
+ * Tell the scheduled tasks that listen that a run of a published workflow ended
+ * (ADR-0288 §9). A run a schedule started is announced by the scheduler, with
+ * that task's own result; a draft, partial or recovery run by nobody.
+ */
+export async function tellWorkflowRunEnded(
+  runId: string,
+  outcome: import("@/types/scheduler").TaskEventOutcome
+): Promise<void> {
+  const [{ getDb }, { isFormalProductionWorkflowRun }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("./event-log"),
+  ])
+  const run = await getDb().workflowRuns.get(runId)
+  if (!run || !isFormalProductionWorkflowRun(run) || run.triggeredBy?.source === "schedule") return
+  const [{ emitRunCompleted }, { schedulesBehind }] = await Promise.all([
+    import("@/lib/scheduler/event-integration"),
+    import("@/lib/scheduler/run-cause"),
+  ])
+  await emitRunCompleted({
+    type: "workflow:completed",
+    runId,
+    outcome,
+    source: "workflow",
+    cause: {
+      rootExecutionId: runId,
+      ancestors: await schedulesBehind({ executionRunId: `execution:workflow:${runId}` }),
+    },
+    data: { workflowId: run.workflowId },
+  })
+}
+
+/**
  * Fan a terminal run state out to every matching `trigger.workflow.completed`
  * subscription. Best-effort by contract: the caller fires-and-forgets, and a
  * bad target workflow must never affect the finished run (per-match isolation)
@@ -82,6 +117,15 @@ export interface EmitWorkflowCompletedInput {
 export async function emitWorkflowCompletedFanout(
   input: EmitWorkflowCompletedInput
 ): Promise<void> {
+  void tellWorkflowRunEnded(
+    input.runId,
+    input.status === "succeeded" ? "success" : "failure"
+  ).catch((err) =>
+    log.warn?.("workflow-completion-fanout: scheduled tasks were not told", {
+      runId: input.runId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  )
   try {
     // Ordinary workflow chains carry the same host-produced lineage as their
     // Bot-started ancestor; only the known completion payload is a carrier.

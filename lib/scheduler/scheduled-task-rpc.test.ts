@@ -40,6 +40,9 @@ jest.mock("./scheduler-db", () => {
   return { schedulerDb: mockSchedulerDb }
 })
 
+const mockFailedTasks = jest.fn()
+jest.mock("@/lib/db/obligations", () => ({ listFailedTasks: () => mockFailedTasks() }))
+
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { dispatchScheduledTaskRpc, isScheduledTaskRpc } from "./scheduled-task-rpc"
 
@@ -65,6 +68,29 @@ beforeEach(() => {
 it("recognizes only the dedicated app-scheduler command family", () => {
   expect(isScheduledTaskRpc("scheduled_task_list")).toBe(true)
   expect(isScheduledTaskRpc("scheduler_list_tasks")).toBe(false)
+})
+
+// E02: a paired device asked for each task's runs to find out which one waits on the person.
+it("lists only the tasks that wait on the person when asked for those", async () => {
+  const tasks = [{ id: "a" }, { id: "b" }]
+  schedulerDb.getAllTasks.mockResolvedValue(tasks)
+  mockFailedTasks.mockResolvedValue([{ id: "b" }, { id: "of-another-list" }])
+  expect(
+    await dispatchScheduledTaskRpc("scheduled_task_list", { filter: { waiting: true } })
+  ).toEqual([tasks[1]])
+  expect(schedulerDb.getFilteredTasks).not.toHaveBeenCalled()
+
+  schedulerDb.getFilteredTasks.mockResolvedValue([tasks[0]])
+  expect(
+    await dispatchScheduledTaskRpc("scheduled_task_list", {
+      filter: { waiting: true, statuses: ["active"] },
+    })
+  ).toEqual([])
+  expect(schedulerDb.getFilteredTasks).toHaveBeenCalledWith({ statuses: ["active"] })
+
+  mockFailedTasks.mockClear()
+  await dispatchScheduledTaskRpc("scheduled_task_list", {})
+  expect(mockFailedTasks).not.toHaveBeenCalled()
 })
 
 it("requires stop confirmation for remote deletion and propagates a timeout", async () => {

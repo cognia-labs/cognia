@@ -83,6 +83,19 @@ export async function resolveScopeProjectId(
 }
 
 /**
+ * The workspace for a row nobody at the screen is making, whose author named
+ * none: the Default one, else the oldest. {@link resolveScopeProjectId} would
+ * answer the workspace open right now, so the same background work would file
+ * itself somewhere else each time the user switches.
+ */
+export async function resolveBackgroundProjectId(): Promise<string> {
+  const db = getDb()
+  if (await db.projects.get(DEFAULT_PROJECT_ID)) return DEFAULT_PROJECT_ID
+  const oldest = (await db.projects.toArray()).sort((a, b) => +a.createdAt - +b.createdAt)[0]
+  return oldest?.id ?? (await ensureDefaultProject()).id
+}
+
+/**
  * Resolve the workspace a session-child row belongs to: explicit arg →
  * the session's own `projectId` → active project → Default. Used by goal /
  * plan / loop / trace writers so a child row always inherits its session's

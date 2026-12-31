@@ -338,3 +338,30 @@ describe("schedule.run_now · preflight", () => {
     )
   })
 })
+
+it("answers at once for a task that speaks in this conversation, which waits for this turn", async () => {
+  scheduler.getTask.mockResolvedValue(task({ payload: { prompt: "hi", sessionId: "sess-1" } }))
+  const started = { id: "run-1", status: "running", startedAt: new Date(0), logs: [] }
+  scheduler.runTaskNow.mockImplementation((_id, opts) => {
+    opts.onAccepted(started)
+    return new Promise(() => undefined)
+  })
+  await expect(run("schedule.run_now", { taskId: "task-1" })).resolves.toMatchObject({
+    status: "running",
+    runId: "run-1",
+    note: expect.stringContaining("once this turn has ended"),
+  })
+})
+
+it("waits for a task that speaks elsewhere", async () => {
+  scheduler.getTask.mockResolvedValue(task({ payload: { prompt: "hi", sessionId: "other" } }))
+  scheduler.runTaskNow.mockResolvedValue({
+    id: "run-1",
+    status: "completed",
+    startedAt: new Date(0),
+  })
+  const result = await run("schedule.run_now", { taskId: "task-1" })
+  expect(result).toMatchObject({ status: "completed" })
+  expect(result).not.toHaveProperty("note")
+  expect(scheduler.runTaskNow.mock.calls.at(-1)![1]).not.toHaveProperty("onAccepted")
+})

@@ -180,7 +180,7 @@ class LocalSchedulerDataSource implements SchedulerDataSource {
             // same main-database lookup under a second timeout budget.
             workspaceResolved: true,
           },
-          { localAuthorization }
+          { localAuthorization, quota: input.createdBy?.kind }
         ),
       home,
       beforeDispatch
@@ -607,6 +607,14 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
     return rows.map(hydrateTask)
   }
 
+  /** The tasks that failed and wait on the person, as the Host tells them. */
+  async listFailedTasks(): Promise<ScheduledTask[]> {
+    const rows = await transport.call<TaskWire[]>("scheduled_task_list", {
+      filter: { waiting: true },
+    })
+    return rows.map(hydrateTask)
+  }
+
   async getExecution(executionId: string, options?: RunReadOptions): Promise<TaskExecution | null> {
     const row = await transport
       .call<ExecutionWire | null>("scheduled_task_get_run", { runId: executionId, ...options })
@@ -851,7 +859,7 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
 
 export const localDataSource: SchedulerDataSource = new LocalSchedulerDataSource()
 /** The paired host's schedule, whichever one the scheduler page is set to show. */
-export const pairedSchedulerDataSource: SchedulerDataSource = new RemoteSchedulerDataSource()
+export const pairedSchedulerDataSource = new RemoteSchedulerDataSource()
 
 /**
  * The data source for the schedule the UI currently manages: the paired /

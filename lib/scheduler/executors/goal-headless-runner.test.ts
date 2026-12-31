@@ -166,11 +166,22 @@ describe("runGoalLoopHeadless", () => {
     expect(r.error).toMatch(/Session not found/)
   })
 
-  it("returns paused when no judge client is available", async () => {
+  it("says where the goal stands when no judge client is available", async () => {
+    getGoalMock.mockResolvedValue(activeGoal)
     buildJudgeMock.mockReturnValue(null)
     const r = await runGoalLoopHeadless(input())
-    expect(r.status).toBe("paused")
+    expect(r).toMatchObject({ status: "active", turns: 0 })
     expect(r.error).toMatch(/judge client/)
+  })
+
+  it("judges with the model and provider the goal names", async () => {
+    getGoalMock.mockResolvedValue({
+      ...activeGoal,
+      config: { ...activeGoal.config, judgeModel: "judge-1", judgeProvider: "acme" },
+    })
+    buildJudgeMock.mockReturnValue(null)
+    await runGoalLoopHeadless(input())
+    expect(buildJudgeMock.mock.calls[0]?.[2]).toEqual({ model: "judge-1", provider: "acme" })
   })
 
   it("drives continue → exit and returns the terminal status", async () => {

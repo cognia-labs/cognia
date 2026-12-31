@@ -8,6 +8,7 @@ import type {
 import { LOCAL_PERSON_RUN, type LocalPersonRun } from "@/lib/execution/acting-authority"
 import type { BackfillRange } from "./backfill"
 import { isContactWindow, isLeaseStamp } from "./contact-lease"
+import { listFailedTasks } from "@/lib/db/obligations"
 import { schedulerDb, type TaskRunCounts } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
 import { requestRunReceipt } from "./run-snapshot"
@@ -183,10 +184,13 @@ export async function dispatchScheduledTaskRpc(
   const scheduler = getTaskScheduler()
   switch (command) {
     case "scheduled_task_list": {
-      const filter = payload.filter as TaskFilter | undefined
-      return filter && Object.keys(filter).length > 0
+      const { waiting, ...filter } = (payload.filter ?? {}) as TaskFilter & { waiting?: boolean }
+      const tasks = await (Object.keys(filter).length > 0
         ? schedulerDb.getFilteredTasks(filter)
-        : schedulerDb.getAllTasks()
+        : schedulerDb.getAllTasks())
+      if (!waiting) return tasks
+      const failed = new Set((await listFailedTasks()).map((task) => task.id))
+      return tasks.filter((task) => failed.has(task.id))
     }
     case "scheduled_task_get":
       return scheduler.getTask(stringField(payload, "taskId"))
@@ -255,10 +259,13 @@ export async function dispatchScheduledTaskRpc(
       const settled = await home.resolveExecutionDeliveries(rows)
       return home.isActive() ? settled : []
     }
-    case "scheduled_task_create":
-      return scheduler.createTask(reviveCreateInput(payload.input), {
+    case "scheduled_task_create": {
+      const input = reviveCreateInput(payload.input)
+      return scheduler.createTask(input, {
         localAuthorization: pairedAuthorization(payload),
+        quota: input.createdBy?.kind,
       })
+    }
     case "scheduled_task_update": {
       const { taskId, condition } = actionReference(payload, taskActionTargetWire)
       // A paired device says `source: "user"` for an edit made in its UI; any

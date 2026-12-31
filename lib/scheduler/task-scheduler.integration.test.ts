@@ -42,7 +42,7 @@ import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/
 // schema's own import graph (account-sync capture → settings → schema) and
 // reads `CogniaDB` before it is initialized, so the suite never loaded.
 // Mutable so a case can lower the host cap; read when the cap refreshes.
-const mockPolicy = { maxConcurrentExecutions: 5 }
+const mockPolicy = { maxConcurrentExecutions: 5, maxTasksPerSource: 50 }
 let mockPolicyRead: Promise<void> | undefined
 const mockListJobs = jest.fn()
 const mockKillJob = jest.fn()
@@ -56,6 +56,8 @@ jest.mock("./write-authority", () => ({
     await mockPolicyRead
     return policy
   },
+  taskQuotaFor: async (source?: string) =>
+    source && source !== "user" ? { source, limit: mockPolicy.maxTasksPerSource } : undefined,
 }))
 jest.mock("./task-workspace-binding", () => ({
   resolveTaskWorkspace: jest.fn(async () => undefined),

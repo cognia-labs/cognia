@@ -1,3 +1,5 @@
+/** @jest-environment jsdom */
+import "fake-indexeddb/auto"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 
 const isTauriMock = jest.fn(() => true)
@@ -5,6 +7,8 @@ const createSessionMock = jest.fn()
 const getSessionMock = jest.fn()
 const createGoalMock = jest.fn()
 const runGoalLoopMock = jest.fn()
+const endBackgroundRunMock = jest.fn()
+const endInterruptedRunsMock = jest.fn()
 
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -12,6 +16,10 @@ jest.mock("@/lib/platform/detect", () => ({
   isTauri: () => isTauriMock(),
 }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(async () => null) }))
+jest.mock("@/lib/db/project-scope", () => ({
+  ...jest.requireActual("@/lib/db/project-scope"),
+  resolveBackgroundProjectId: async () => "background",
+}))
 jest.mock("@/lib/db/sessions", () => ({
   createSession: (...a: unknown[]) => createSessionMock(...a),
   getSession: (...a: unknown[]) => getSessionMock(...a),
@@ -21,13 +29,19 @@ jest.mock("@/lib/db/projects", () => ({
   getAllProjects: (...a: unknown[]) => getAllProjectsMock(...a),
 }))
 jest.mock("@/lib/goal/runtime", () => ({
-  getGoalRuntime: () => ({ createGoal: (...a: unknown[]) => createGoalMock(...a) }),
+  getGoalRuntime: () => ({
+    createGoal: (...a: unknown[]) => createGoalMock(...a),
+    endBackgroundRun: (...a: unknown[]) => endBackgroundRunMock(...a),
+    endInterruptedRuns: (...a: unknown[]) => endInterruptedRunsMock(...a),
+  }),
 }))
 jest.mock("./goal-headless-runner", () => ({
   runGoalLoopHeadless: (...a: unknown[]) => runGoalLoopMock(...a),
 }))
 
-import { executeGoalTask } from "./goal-executor"
+import { endInterruptedGoals, executeGoalTask } from "./goal-executor"
+import { OpenGoalInTheWayError } from "@/lib/db/goals"
+import { acquireSessionTurnLease } from "@/lib/execution/session-turn-lock"
 import { schedulesBehind } from "../run-cause"
 import { SchedulerDatabase } from "../scheduler-db"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
@@ -51,9 +65,24 @@ beforeEach(() => {
   getAllProjectsMock.mockReset().mockResolvedValue([])
   createGoalMock.mockReset().mockResolvedValue({ id: "goal_1" })
   runGoalLoopMock.mockReset().mockResolvedValue({ status: "completed", turns: 3 })
+  endBackgroundRunMock.mockReset().mockResolvedValue({ goal: null, changed: false })
 })
 
 describe("executeGoalTask", () => {
+  it("starts no goal while another turn runs in its conversation", async () => {
+    getSessionMock.mockResolvedValue({ id: "busy" })
+    const theirs = await acquireSessionTurnLease("busy")
+    const run = executeGoalTask(
+      makeTask({ objective: "Triage", sessionId: "busy" }),
+      execution,
+      new AbortController().signal
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(createGoalMock).not.toHaveBeenCalled()
+    await theirs!()
+    await expect(run).resolves.toMatchObject({ success: true })
+  })
+
   it("gives a goal that starts late the time it was planned for", async () => {
     await executeGoalTask(
       {
@@ -190,8 +219,14 @@ describe("executeGoalTask", () => {
     type Send = { send: { begin(output: object): Promise<void> } }
 
     it("tries again only a goal whose first instruction never left", async () => {
-      runGoalLoopMock.mockResolvedValueOnce({ status: "stopped", turns: 0, error: "no judge" })
-      expect((await run()).retryable).toBeUndefined()
+      runGoalLoopMock.mockResolvedValueOnce({ status: "active", turns: 0, error: "no judge" })
+      endBackgroundRunMock.mockResolvedValueOnce({ goal: { status: "stopped" }, changed: true })
+      const unsent = await run()
+      expect(unsent).toMatchObject({ success: false, error: "no judge" })
+      expect(unsent.retryable).toBeUndefined()
+      // The failure is the task's: no goal is left for a person to act on.
+      expect(unsent.output).not.toHaveProperty("goalId")
+      expect(endBackgroundRunMock).toHaveBeenLastCalledWith("goal_1", "run_cancelled", "no judge")
       runGoalLoopMock.mockImplementationOnce(async ({ send }: Send) => {
         await send.begin({ goalId: "goal_1" })
         return { status: "active", turns: 1, error: "provider down" }
@@ -202,6 +237,44 @@ describe("executeGoalTask", () => {
         throw new Error("goal row could not be written")
       })
       expect(await run()).toMatchObject({ success: false, retryable: false })
+    })
+
+    it("does not start over a goal the person ended before its first turn", async () => {
+      runGoalLoopMock.mockResolvedValueOnce({ status: "stopped", turns: 0, stale: true })
+      endBackgroundRunMock.mockResolvedValueOnce({ goal: { status: "stopped" }, changed: false })
+      expect(await run()).toMatchObject({
+        success: false,
+        retryable: false,
+        output: { goalId: "goal_1", status: "stopped" },
+      })
+    })
+
+    it("hands a goal whose work broke off to the person, whichever way the run ended", async () => {
+      const started = async ({ send }: Send) => {
+        await send.begin({ goalId: "goal_1" })
+        return { status: "active", turns: 1, error: "provider down" }
+      }
+      runGoalLoopMock.mockImplementationOnce(started)
+      endBackgroundRunMock.mockResolvedValueOnce({ goal: { status: "paused" }, changed: true })
+      expect(await run()).toMatchObject({ output: { goalId: "goal_1", status: "paused" } })
+      expect(endBackgroundRunMock).toHaveBeenLastCalledWith("goal_1", "run_failed", "provider down")
+      runGoalLoopMock.mockImplementationOnce(async (input: Send) => {
+        await started(input)
+        throw new Error("crashed")
+      })
+      await run()
+      expect(endBackgroundRunMock).toHaveBeenLastCalledWith("goal_1", "run_failed", "crashed")
+    })
+
+    it("ends the goal with a run somebody cancelled", async () => {
+      const controller = new AbortController()
+      runGoalLoopMock.mockImplementationOnce(async ({ send }: Send) => {
+        await send.begin({ goalId: "goal_1" })
+        controller.abort("user-cancelled")
+        return { status: "paused", turns: 0, error: "aborted", stale: true }
+      })
+      await executeGoalTask(makeTask({ objective: "x" }), execution, controller.signal)
+      expect(endBackgroundRunMock).toHaveBeenLastCalledWith("goal_1", "run_cancelled", "aborted")
     })
 
     it("says that a finished turn was not saved", async () => {
@@ -261,7 +334,8 @@ describe("executeGoalTask", () => {
     )
     expect(r.success).toBe(false)
     expect(r.error).toMatch(/over budget/)
-    // An ordinary non-completion stays retryable.
+    // A new goal would start with a fresh budget for the same work.
+    expect(r.retryable).toBe(false)
     expect(r.terminalReason).toBeUndefined()
   })
 
@@ -288,6 +362,28 @@ describe("executeGoalTask", () => {
       exit: "needs_approval",
       needsApproval: [denial],
     })
+  })
+
+  it("leaves the conversation's open goal alone and waits for the person", async () => {
+    getSessionMock.mockResolvedValue({ id: "existing" })
+    createGoalMock.mockRejectedValue(
+      new OpenGoalInTheWayError({ id: "old", status: "paused", awaitingAcceptance: true })
+    )
+    const controller = new AbortController()
+    const r = await executeGoalTask(
+      makeTask({ objective: "x", sessionId: "existing" }),
+      execution,
+      controller.signal
+    )
+    expect(createGoalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ keepOpen: true, signal: controller.signal })
+    )
+    expect(r).toMatchObject({
+      success: false,
+      retryable: false,
+      error: expect.stringContaining("waits to be accepted"),
+    })
+    expect(runGoalLoopMock).not.toHaveBeenCalled()
   })
 
   it("surfaces a createGoal error", async () => {
@@ -367,6 +463,9 @@ describe("executeGoalTask · workspace attribution", () => {
       execution,
       new AbortController().signal
     )
+    expect(createSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: "background" })
+    )
     expect(runGoalLoopMock).toHaveBeenCalledWith(expect.objectContaining({ workspace: "none" }))
   })
 
@@ -379,4 +478,9 @@ describe("executeGoalTask · workspace attribution", () => {
     )
     expect(runGoalLoopMock.mock.calls[0][0]).not.toHaveProperty("workspace")
   })
+})
+
+it("hands the runs cut off by the last shutdown to the goal runtime", async () => {
+  await endInterruptedGoals(new Set(["exec_1"]))
+  expect(endInterruptedRunsMock).toHaveBeenCalledWith(new Set(["exec_1"]))
 })

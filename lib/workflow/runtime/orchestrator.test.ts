@@ -58,8 +58,10 @@ jest.mock("./stored-key-resolver", () => ({
 // REAL terminal state (and suppress partial/catch runs). Mocked so no chained
 // dispatch actually runs; behavior is covered in workflow-completion-fanout.test.ts.
 const mockEmitCompletionFanout = jest.fn(async (..._args: unknown[]) => undefined)
+const mockTellRunEnded = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("./workflow-completion-fanout", () => ({
   emitWorkflowCompletedFanout: (...args: unknown[]) => mockEmitCompletionFanout(...args),
+  tellWorkflowRunEnded: (...args: unknown[]) => mockTellRunEnded(...args),
 }))
 
 const mockRecordWorkflowBranchGovernance = jest.fn().mockResolvedValue("workflow-decision")
@@ -3957,6 +3959,8 @@ describe("runWorkflow — re-entry replays recorded routing", () => {
       callerAc.abort()
       await expect(abortPending).resolves.toMatchObject({ status: "cancelled" })
       expect((await getDb().workflowRuns.get("formal_signal_cancel"))?.status).toBe("cancelled")
+      await flushFanout()
+      expect(mockTellRunEnded).toHaveBeenLastCalledWith("formal_signal_cancel", "cancelled")
       expect(emitted.map((e) => e.name)).toEqual(["workflow.run.started", "workflow.run.cancelled"])
 
       // 3. Formal run waiting then resuming emits start ONCE and keeps original startedAt for durationMs (Rule 8).

@@ -145,7 +145,7 @@ import { calculateNextRunTime } from "@/lib/scheduler/lifecycle-plan"
 import { applyTaskEdit } from "@/lib/scheduler/task-edit"
 import { makeScheduledTask } from "@/lib/storybook/fixtures/scheduler"
 import type { UpdateScheduledTaskInput } from "@/types/scheduler"
-import { TaskForm } from "./task-form"
+import { EVENT_TYPE_PRESETS, TaskForm } from "./task-form"
 import { useProjectStore } from "@/stores/project/project-store"
 
 const hintMock = RunEstimateHint as unknown as jest.Mock
@@ -271,8 +271,24 @@ describe("TaskForm", () => {
     })
 
     it("is not asked of an event that tells no outcome", () => {
-      form({ type: "event", eventType: "session:created" })
+      form({ type: "event", eventType: "job:exited" })
       expect(screen.queryByTestId("scheduler-event-outcomes")).toBeNull()
+    })
+
+    // X01: seven of the events on offer were never sent, so the task never ran.
+    it("offers what Cognia sends, and says that another name has to come from elsewhere", () => {
+      form({ type: "event", eventType: "session:created" })
+      const presets = [
+        ...screen
+          .getAllByTestId("select-stub")
+          .find((select) => select.querySelector("option[value='goal:completed']"))!
+          .querySelectorAll("option"),
+      ].map((option) => (option as HTMLOptionElement).value)
+      expect(presets).toEqual([...EVENT_TYPE_PRESETS, "custom"])
+      expect(presets.filter((type) => /^(session|sync):|:needed$/.test(type))).toEqual([])
+      // A task made for one of them still opens, as what it is.
+      expect(screen.getByTestId("scheduler-event-type-custom")).toHaveValue("session:created")
+      expect(screen.getByText("eventTypeCustomHelp")).toBeInTheDocument()
     })
   })
 
@@ -1104,7 +1120,7 @@ describe("scheduler edit semantics", () => {
       name: "Copy",
       description: "Remove",
       type: "test",
-      trigger: { type: "event", eventType: "session:created", eventSource: "project-events" },
+      trigger: { type: "event", eventType: "build:finished", eventSource: "project-events" },
       config: { queueRetentionMs: 5000, maxRuns: 3 },
       notification: { onError: false },
       onFailureTaskIds: ["recover"],
@@ -1170,7 +1186,7 @@ describe("scheduler edit semantics", () => {
         initialValues={{
           name: "Old",
           type: "test",
-          trigger: { type: "event", eventType: "session:created" },
+          trigger: { type: "event", eventType: "build:finished" },
           endAt: new Date(Date.now() + 90_123),
         }}
         onSubmit={onSubmit}

@@ -41,6 +41,7 @@ import { loggers } from "@cognia/logging"
 import { aggregateDeliveryStatus, awaitsAcceptance, mergeDeliverySummary } from "./delivery-status"
 export { mergeDeliverySummary } from "./delivery-status"
 import { SchedulerError } from "./errors"
+import { noticePersonalContext } from "./execution-run"
 import { getRuntimeTranslator, type RuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { formatDuration } from "./format-utils"
 import { isMaintenanceTask } from "./maintenance-tasks"
@@ -337,6 +338,7 @@ export async function deliverTaskNotification(
     ...(execution.triggerSource === "catch-up" ? { isLate: true } : {}),
   }
 
+  const personalContext = await noticePersonalContext(execution)
   const imConversationKey = centerTargets.has("im") ? imTarget : undefined
   let imAllowed = Boolean(imConversationKey)
   let imError: string | undefined
@@ -344,7 +346,7 @@ export async function deliverTaskNotification(
     try {
       const { adapterId } = parseConversationKey(imConversationKey)
       await assertPersonalSink(
-        { executionRunId: execution.id },
+        personalContext,
         await resolveConnectorSinkAudience(adapterId, imConversationKey),
         { title, body, meta: schedulerMeta },
         imConversationKey
@@ -439,7 +441,7 @@ export async function deliverTaskNotification(
               : { kind: "task", id: task.id },
         },
         {
-          personalContext: { executionRunId: execution.id },
+          personalContext,
           ...(wantsIm &&
             imAllowed &&
             targets.im && {
@@ -524,7 +526,7 @@ export async function deliverTaskNotification(
         const webhookResult = await sendWebhookNotification(
           webhook,
           payload,
-          { executionRunId: execution.id },
+          personalContext,
           !options.expectedTargets,
           readResendTargets
             ? async () => {

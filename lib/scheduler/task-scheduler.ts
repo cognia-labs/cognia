@@ -50,6 +50,7 @@ import {
   getTaskTypeHostSupport,
   isDeprecatedTaskType,
 } from "./host-support"
+import { endInterruptedScheduledRuns } from "./execution-run"
 import { authorizationAfterEdit, localAuthorization } from "./local-authorization"
 import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
@@ -62,7 +63,7 @@ import {
   WORKSPACE_ARCHIVED_TERMINAL_REASON,
 } from "./archived-workspace-gate"
 import { describeOverrun, selectOverrunJobs, taskRuntimeLimitMs } from "./process-reaper"
-import { loadSchedulerPolicy, type TaskWriteSource } from "./write-authority"
+import { loadSchedulerPolicy, taskQuotaFor, type TaskWriteSource } from "./write-authority"
 import {
   activationTiming,
   calculateNextRunTime,
@@ -294,6 +295,8 @@ export interface CreateTaskOptions {
   imScheduleProvenance?: ImScheduleProvenance
   /** The local person is creating this task themselves (`local-authorization.ts`). */
   localAuthorization?: LocalPersonRun
+  /** Whose task limit this create takes a place in. Unset for the app's own tasks. */
+  quota?: TaskWriteSource
 }
 
 function scheduledTaskHookSummary(task: ScheduledTask) {
@@ -1825,10 +1828,21 @@ class TaskSchedulerImpl {
         this.staleReconcileAttempts += 1
         try {
           const releasedTasks = new Set<string>()
+          const interrupted = new Set<string>()
           const reconciled = await home.interruptStaleExecutions(new Date(), {
             excludeExecutionIds: this.postBootExecutionIds,
             releasedTasks,
+            interrupted,
           })
+          if (interrupted.size > 0) {
+            const { endInterruptedGoals } = await import("./executors/goal-executor")
+            await endInterruptedGoals(interrupted).catch((err) =>
+              log.warn("Could not settle the goals of interrupted runs", { err })
+            )
+            await endInterruptedScheduledRuns(interrupted).catch((err) =>
+              log.warn("Could not end the Host runs of interrupted runs", { err })
+            )
+          }
           if (current()) {
             for (const id of releasedTasks) {
               if (!this.armedSlots.has(id) && !this.failedAlarms.has(id))
@@ -3681,6 +3695,7 @@ class TaskSchedulerImpl {
     // A conversation in a lightweight SSH workspace runs only while this
     // desktop holds its connection: no task may target one.
     await assertScheduleTargetRunsUnattended(input.payload)
+    const quota = await taskQuotaFor(options.quota)
 
     // Catch-up defaults sit BETWEEN the global defaults and the caller's config,
     // so what a missed slot does follows from the task type unless the author
@@ -3776,7 +3791,8 @@ class TaskSchedulerImpl {
     await home.createTask(
       task,
       options.intervalLoop,
-      input.id === undefined ? "generated" : "assigned"
+      input.id === undefined ? "generated" : "assigned",
+      quota
     )
     if (!current()) return task
     if (input.id !== undefined) {
@@ -9079,8 +9095,7 @@ class TaskSchedulerImpl {
     if (
       type === "workflow:completed" ||
       type === "agent:completed" ||
-      type === "backup:completed" ||
-      type === "sync:completed"
+      type === "backup:completed"
     ) {
       void emitSchedulerEvent(type, data, task.type, cause.ancestors).catch(failed)
     }

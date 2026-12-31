@@ -76,6 +76,7 @@ it("stops a running execution and names the task it belonged to", async () => {
     taskId: "task-1",
     taskName: "Nightly backup",
     runId: "run-9",
+    message: expect.stringContaining("What it had already done stays"),
   })
   expect(scheduler.cancelExecution).toHaveBeenCalledWith("run-9", "task-1", "original")
 })

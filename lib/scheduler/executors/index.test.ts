@@ -256,6 +256,10 @@ const assertDesktopFreeMock = jest.fn(async (_task: unknown) => undefined)
 jest.mock("@/lib/agent-tasks/desktop", () => ({
   assertDesktopFree: (task: unknown) => assertDesktopFreeMock(task),
 }))
+jest.mock("@/lib/db/project-scope", () => ({
+  ...jest.requireActual("@/lib/db/project-scope"),
+  resolveBackgroundProjectId: async () => "background",
+}))
 jest.mock("@/lib/db/settings", () => ({
   getSettings: () => getSettingsMock(),
 }))
@@ -981,6 +985,25 @@ describe("executeChatTask", () => {
     expect(prompt).toMatch(/^Summarise yesterday\n\n<planned_time>/)
     expect(prompt).toContain("planned for 2026-12-21 14:30 GMT")
   })
+  it("waits for the reply that is running in its conversation instead of cutting it off", async () => {
+    getSessionMock.mockResolvedValue({ id: "busy", kind: "direct" })
+    const theirs = await acquireSessionTurnLease("busy")
+    emitTerminalResult("busy", { subtype: "success" })
+    const run = executeChatTask(
+      makeTask({ payload: { prompt: "hi", sessionId: "busy" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    await theirs!()
+    await expect(run).resolves.toMatchObject({ success: true })
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    const next = await acquireSessionTurnLease("busy", true)
+    expect(next).not.toBeNull()
+    await next!()
+  })
+
   it("reuses an existing sessionId when getSession returns a row", async () => {
     getSessionMock.mockResolvedValueOnce({ id: "reuse", title: "x" })
     emitTerminalResult("reuse")

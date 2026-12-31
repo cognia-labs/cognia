@@ -12,18 +12,13 @@ import { TASK_EVENT_OUTCOMES, type TaskCause, type TaskEventOutcome } from "@/ty
 const log = loggers.scheduler
 
 /**
- * Event types that can trigger scheduled tasks
+ * The events Cognia itself sends. Each has an owner that sends it when the
+ * thing it names really happened; a name nobody sends would leave a task
+ * waiting for ever. A script or a plugin sends events of any other name.
  */
 export const TASK_COMPLETED_EVENT = "task:completed"
 export const SCHEDULER_EVENT_TYPES = [
   TASK_COMPLETED_EVENT,
-  "session:created",
-  "session:completed",
-  "session:deleted",
-  "sync:started",
-  "sync:completed",
-  "sync:failed",
-  "backup:needed",
   "backup:completed",
   "workflow:completed",
   "agent:completed",
@@ -72,11 +67,7 @@ export interface SchedulerEventData {
  *
  * @example
  * ```ts
- * // Trigger tasks when a session completes
- * await emitSchedulerEvent('session:completed', {
- *   sessionId: 'sess-123',
- *   duration: 3600000,
- * });
+ * await emitSchedulerEvent("job:exited", { jobId: "job-123", exitCode: 0 })
  * ```
  */
 export async function emitSchedulerEvent(
@@ -105,18 +96,11 @@ export async function emitSchedulerEvent(
 }
 
 /** The events that tell how a run ended. */
-export type CompletionEventType = Exclude<
-  Extract<SchedulerEventType, `${string}:completed`>,
-  "session:completed"
->
+export type CompletionEventType = Extract<SchedulerEventType, `${string}:completed`>
 
-/** Whether an event tells how some work ended. Nothing says so of a session. */
+/** Whether an event tells how some work ended. */
 export function isCompletionEventType(eventType: string): eventType is CompletionEventType {
-  return (
-    isValidEventType(eventType) &&
-    eventType.endsWith(":completed") &&
-    eventType !== "session:completed"
-  )
+  return isValidEventType(eventType) && eventType.endsWith(":completed")
 }
 
 /**

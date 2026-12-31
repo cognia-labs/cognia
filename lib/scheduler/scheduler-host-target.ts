@@ -102,6 +102,11 @@ export function setPreferredSchedulerHostTarget(target: SchedulerHostTarget | nu
   for (const listener of listeners) listener()
 }
 
+/** On the way to the schedule by a link that is about one machine's: show that one. */
+export function showScheduleOf(target: SchedulerHostTarget): void {
+  if (getEffectiveSchedulerHostTarget() !== target) setPreferredSchedulerHostTarget(target)
+}
+
 export function schedulerManagementIdentity(): string {
   const host = pairedSchedulerHostIdentity()
   if (host !== lastManagedHost) {
