@@ -68,6 +68,17 @@ describe("executePlanTask", () => {
     )
   })
 
+  it("tells the plan which schedules are behind its run", async () => {
+    runPlanMock.mockResolvedValue({ status: "completed" })
+    const cause = { rootExecutionId: "exec_0", ancestors: ["task_1"] }
+    await executePlanTask(
+      makeTask({ planId: "p1" }),
+      { ...execution, cause },
+      new AbortController().signal
+    )
+    expect(runPlanMock).toHaveBeenCalledWith("p1", expect.objectContaining({ cause }))
+  })
+
   it("fails when the plan does not complete", async () => {
     runPlanMock.mockResolvedValue({ status: "failed" })
     const r = await executePlanTask(

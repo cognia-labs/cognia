@@ -2,14 +2,14 @@
  * Workflow fan-out for a scheduled task that just settled.
  *
  * Shaped like `lib/goal/completion-linkage.ts`, and fired from the one place
- * that sees every outcome: the `finally` in `TaskScheduler.executeTask`, inside
- * the `!shouldRetry` branch, after the execution row is committed.
+ * that sees every outcome: `TaskScheduler.announceOutcome`, after the execution
+ * row is committed and no retry follows. Work that waits for a person arrives
+ * here once they decide.
  *
  * The three obvious alternatives do not work, which is why this exists:
  *
- *  - `emitSchedulerEvent` fires only on success, and collapses the task type
- *    into a hard-coded subset. A failed task emits nothing at all, so the case
- *    an author most wants to react to is the one it cannot see.
+ *  - `emitSchedulerEvent` collapses the task type into a hard-coded subset and
+ *    does not carry the task's workspace, timing or terminal reason.
  *  - `broadcastExecutionStatus` posts on a `BroadcastChannel`, which by spec
  *    does not deliver to its own posting context, so an in-process subscriber
  *    never hears it.

@@ -183,6 +183,19 @@ describe("executeWorkflowTask", () => {
     expect(executeDeployedWorkflowMock).not.toHaveBeenCalled()
   })
 
+  it("tells the workflow run which schedules are behind it", async () => {
+    const cause = { rootExecutionId: "exec-0", ancestors: ["task-0", "task-wf"] }
+    await executeWorkflowTask(
+      makeTask({ workflowId: "wf1" }),
+      { ...makeExecution(), cause },
+      new AbortController().signal
+    )
+    expect(executeDeployedWorkflowMock.mock.calls[0][0].triggeredBy).toEqual({
+      source: "schedule",
+      cause,
+    })
+  })
+
   it("admits the run through executeDeployedWorkflow with schedule provenance", async () => {
     const r = await executeWorkflowTask(
       makeTask({ workflowId: " wf1 ", inputs: { a: 1 }, environment: " staging " }),

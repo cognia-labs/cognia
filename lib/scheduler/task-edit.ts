@@ -115,6 +115,7 @@ const clearable = new Set<TaskClearField>([
   "onSuccessTaskIds",
   "onFailureTaskIds",
   "trigger.eventSource",
+  "trigger.outcomes",
   "trigger.eventType",
   "trigger.intervalMs",
   "trigger.cronExpression",
@@ -139,6 +140,7 @@ const clearable = new Set<TaskClearField>([
   "config.queueRetentionMs",
   "config.maxRuns",
   "config.stopCondition",
+  "config.conditions",
   "config.catchupWindowMs",
   "config.pauseAfterConsecutiveFailures",
 ])

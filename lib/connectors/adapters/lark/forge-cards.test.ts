@@ -356,6 +356,7 @@ describe("forge-cards (Batch 5: Scheduler 6-State Execution Push Cards)", () => 
     ["needs-approval", "orange", "等待授权"],
     ["error", "red", "再失败 1 次自动暂停"],
     ["auto-paused", "red", "熔断保护已触发"],
+    ["conditions-unreadable", "orange", "无法判断运行条件"],
   ] as const)(
     "renders scheduler_event state %s cleanly",
     async (eventType, expectedColor, expectedText) => {

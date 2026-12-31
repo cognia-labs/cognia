@@ -9,11 +9,13 @@ import type {
   PluginBotDef,
   PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
-import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
+import type { ScheduledTask, TaskExecution, TaskExecutorResult } from "@/types/scheduler"
 
 import { dispatchBotEvent } from "@/lib/bot/events/dispatch"
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 import { claimBotDelivery } from "@/lib/db/bot-event-deliveries"
+import { provideFollowedRunHost, SCHEDULER_STOPPED_REASON } from "../followed-run"
 import { executeBotTask } from "./bot-executor"
 
 const NOW = 1_700_000_000_000
@@ -24,6 +26,47 @@ function task(payload: Record<string, unknown>): ScheduledTask {
 
 const execution = {} as TaskExecution
 const live = new AbortController().signal
+
+/** Start a tick, and hand back what it answers together with the delivery it waits for. */
+function startTick(payload: ScheduledTask, run: TaskExecution = execution, runId?: string) {
+  const controller = new AbortController()
+  const park = jest.fn()
+  const release = jest.fn()
+  let follow!: (deliveryId: string) => void
+  const followed = new Promise<string>((resolve) => (follow = resolve))
+  provideFollowedRunHost(controller.signal, {
+    ...(runId ? { runId } : {}),
+    follow: async (deliveryId) => {
+      follow(deliveryId)
+      return true
+    },
+    park: () => {
+      park()
+      return release
+    },
+  })
+  const result = executeBotTask(payload, run, controller.signal)
+  return { result, followed, stop: (reason: string) => controller.abort(reason), park, release }
+}
+
+/** Queue a tick's delivery and leave it there, as a scheduler that stops does. */
+async function queueTick(payload: ScheduledTask, run?: TaskExecution): Promise<string> {
+  const tick = startTick(payload, run)
+  const deliveryId = await tick.followed
+  tick.stop(SCHEDULER_STOPPED_REASON)
+  await expect(tick.result).rejects.toThrow("stopped waiting")
+  return deliveryId
+}
+
+/** Run a tick whose delivery ends as `end` says. */
+async function endTick(
+  payload: ScheduledTask,
+  end: Partial<BotEventDeliveryRow>
+): Promise<TaskExecutorResult> {
+  const tick = startTick(payload)
+  await getDb().botEventDeliveries.update(await tick.followed, end)
+  return tick.result
+}
 
 async function seed(triggers: PluginBotTriggerDef[]) {
   const definition: PluginBotDef = {
@@ -70,7 +113,7 @@ describe("executeBotTask", () => {
         concurrencyKey: "monitor",
       },
     ])
-    await executeBotTask(task({ installationId: "boti_1", triggerId: "poll" }), execution, live)
+    await queueTick(task({ installationId: "boti_1", triggerId: "poll" }))
     const {
       installationId: _i,
       triggerId: _t,
@@ -102,20 +145,106 @@ describe("executeBotTask", () => {
     expect(result.terminalReason).toBe("executor-failure")
   })
 
-  it("enqueues a delivery for a schedule trigger", async () => {
+  it("enqueues a delivery for a schedule trigger, and ends when that has run (O24)", async () => {
     await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
 
-    const result = await executeBotTask(
-      task({ installationId: "boti_1", triggerId: "morning" }),
-      execution,
-      live
-    )
+    const tick = startTick(task({ installationId: "boti_1", triggerId: "morning" }))
+    const ended = jest.fn()
+    void tick.result.then(ended)
+    const deliveryId = await tick.followed
 
-    expect(result.success).toBe(true)
     const rows = await getDb().botEventDeliveries.toArray()
     expect(rows).toHaveLength(1)
     expect(rows[0].envelope.source).toBe("schedule")
     expect(rows[0].envelope.type).toBe("bot.schedule")
+    // In the queue it has done nothing yet, and takes no slot meanwhile.
+    await getDb().botEventDeliveries.update(deliveryId, { status: "running" })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(ended).not.toHaveBeenCalled()
+    expect(tick.park).toHaveBeenCalledTimes(1)
+    expect(tick.release).not.toHaveBeenCalled()
+
+    await getDb().botEventDeliveries.update(deliveryId, { status: "succeeded" })
+    await expect(tick.result).resolves.toEqual({
+      success: true,
+      output: {
+        botId: "acme:digest",
+        triggerKind: "schedule",
+        deliveryId,
+        status: "succeeded",
+      },
+    })
+    expect(tick.release).toHaveBeenCalledTimes(1)
+  })
+
+  it("fails with the Bot's own error, which the scheduler does not try again", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const result = await endTick(task({ installationId: "boti_1", triggerId: "morning" }), {
+      status: "deadletter",
+      lastError: "the handler threw",
+    })
+    expect(result).toMatchObject({ success: false, error: "the handler threw", retryable: false })
+  })
+
+  it("is a skip when the delivery was folded into a later event", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const result = await endTick(task({ installationId: "boti_1", triggerId: "morning" }), {
+      status: "dismissed",
+      lastError: "coalesced",
+    })
+    expect(result).toMatchObject({ success: true, output: { skipped: "coalesced" } })
+  })
+
+  it("is cancelled when a person cancels the delivery in the Bot's queue", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const result = await endTick(task({ installationId: "boti_1", triggerId: "morning" }), {
+      status: "dismissed",
+      cancelledAt: NOW,
+      lastError: "cancelled",
+    })
+    expect(result).toMatchObject({ success: false, terminalReason: "user-cancelled" })
+  })
+
+  it("does not succeed when the delivery was removed", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const tick = startTick(task({ installationId: "boti_1", triggerId: "morning" }))
+    await getDb().botEventDeliveries.delete(await tick.followed)
+    await expect(tick.result).resolves.toMatchObject({ success: false, retryable: false })
+  })
+
+  it("cancels the delivery when a person cancels the run", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const tick = startTick(task({ installationId: "boti_1", triggerId: "morning" }))
+    const deliveryId = await tick.followed
+    tick.stop("user-cancelled")
+    await expect(tick.result).resolves.toMatchObject({
+      success: false,
+      terminalReason: "user-cancelled",
+    })
+    expect(await getDb().botEventDeliveries.get(deliveryId)).toMatchObject({
+      status: "dismissed",
+      cancelledAt: expect.any(Number),
+    })
+  })
+
+  it("leaves accepted work to the Bot when the scheduler stops, and waits for it again after", async () => {
+    await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
+    const payload = task({ installationId: "boti_1", triggerId: "morning" })
+    const deliveryId = await queueTick(payload)
+    expect((await getDb().botEventDeliveries.get(deliveryId))?.status).toBe("pending")
+
+    const resumed = startTick(
+      payload,
+      { output: { botId: "acme:digest" } } as unknown as TaskExecution,
+      deliveryId
+    )
+    expect(await resumed.followed).toBe(deliveryId)
+    await getDb().botEventDeliveries.update(deliveryId, { status: "succeeded" })
+    await expect(resumed.result).resolves.toMatchObject({
+      success: true,
+      output: { botId: "acme:digest", deliveryId },
+    })
+    expect(await getDb().botEventDeliveries.count()).toBe(1)
   })
 
   it("gives every tick started by hand its own event, so a second is not deduplicated away", async () => {
@@ -123,8 +252,8 @@ describe("executeBotTask", () => {
     const payload = task({ installationId: "boti_1", triggerId: "morning" })
     const byHand = { triggerSource: "run-now" } as TaskExecution
 
-    await executeBotTask(payload, byHand, live)
-    await executeBotTask(payload, byHand, live)
+    await queueTick(payload, byHand)
+    await queueTick(payload, byHand)
 
     expect(await getDb().botEventDeliveries.count()).toBe(2)
   })
@@ -136,10 +265,10 @@ describe("executeBotTask", () => {
     const fire = (scheduledFor: Date, triggerSource: TaskExecution["triggerSource"]) =>
       ({ scheduledFor, triggerSource }) as TaskExecution
 
-    await executeBotTask(payload, fire(slot, "schedule"), live)
+    await queueTick(payload, fire(slot, "schedule"))
     // The same slot again, reached late by the catch-up path.
-    await executeBotTask(payload, fire(slot, "catch-up"), live)
-    await executeBotTask(payload, fire(new Date(slot.getTime() + 86_400_000), "schedule"), live)
+    await queueTick(payload, fire(slot, "catch-up"))
+    await queueTick(payload, fire(new Date(slot.getTime() + 86_400_000), "schedule"))
 
     const rows = await getDb().botEventDeliveries.toArray()
     expect(rows).toHaveLength(2)
@@ -158,8 +287,8 @@ describe("executeBotTask", () => {
     await writeBotTriggerState("boti_1", "sweep", { cursor: "page-2" }, NOW)
     await writeBotTriggerState("boti_1", "stale", { lastEdgeValue: true }, NOW)
 
-    await executeBotTask(task({ installationId: "boti_1", triggerId: "sweep" }), execution, live)
-    await executeBotTask(task({ installationId: "boti_1", triggerId: "stale" }), execution, live)
+    await queueTick(task({ installationId: "boti_1", triggerId: "sweep" }))
+    await queueTick(task({ installationId: "boti_1", triggerId: "stale" }))
 
     // Copied here, a second slot queued before the first committed carried the
     // same stale cursor. `runBotDelivery` pins it when the slot starts.
@@ -176,7 +305,7 @@ describe("executeBotTask", () => {
       { id: "scan", kind: "poll", everyMs: 60_000, concurrencyKey: "monitor" },
     ])
     for (const triggerId of ["sweep", "stale", "scan"])
-      await executeBotTask(task({ installationId: "boti_1", triggerId }), execution, live)
+      await queueTick(task({ installationId: "boti_1", triggerId }))
 
     const keys = Object.fromEntries(
       (await getDb().botEventDeliveries.toArray()).map((row) => [row.triggerId, row.concurrencyKey])
@@ -216,14 +345,10 @@ describe("executeBotTask", () => {
     // Two slots due at once: a host catching up, or a run longer than the
     // interval. In parallel both read cursor 0 and handled one page twice.
     for (const minute of [0, 1]) {
-      await executeBotTask(
-        task({ installationId: "boti_1", triggerId: "sweep" }),
-        {
-          triggerSource: "schedule",
-          scheduledFor: new Date(NOW + 60_000 * minute),
-        } as TaskExecution,
-        live
-      )
+      await queueTick(task({ installationId: "boti_1", triggerId: "sweep" }), {
+        triggerSource: "schedule",
+        scheduledFor: new Date(NOW + 60_000 * minute),
+      } as TaskExecution)
     }
     const { drainBotDeliveries } = await import("@/lib/bot/runtime/delivery-runner")
     const { readBotTriggerState } = await import("@/lib/db/bot-installations")
@@ -308,18 +433,18 @@ describe("executeBotTask", () => {
     await seed([{ id: "morning", kind: "schedule", cron: "0 9 * * *" }])
     const payload = task({ installationId: "boti_1", triggerId: "morning" })
 
-    const first = await executeBotTask(
-      payload,
-      { ...execution, id: "exec_occ_1", originExecutionId: "exec_occ_1" },
-      live
-    )
-    const retry = await executeBotTask(
-      payload,
-      { ...execution, id: "exec_retry_2", retryAttempt: 1, originExecutionId: "exec_occ_1" },
-      live
-    )
-    expect(first.success).toBe(true)
-    expect(retry.success).toBe(true)
+    const first = await queueTick(payload, {
+      ...execution,
+      id: "exec_occ_1",
+      originExecutionId: "exec_occ_1",
+    })
+    const retry = await queueTick(payload, {
+      ...execution,
+      id: "exec_retry_2",
+      retryAttempt: 1,
+      originExecutionId: "exec_occ_1",
+    })
+    expect(retry).toBe(first)
     expect(await getDb().botEventDeliveries.count()).toBe(1)
   })
 })

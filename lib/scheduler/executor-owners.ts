@@ -135,3 +135,11 @@ export async function loadTaskExecutorOwner(type: string): Promise<boolean> {
   await TASK_EXECUTOR_OWNERS[type as ScheduledTaskType]!()
   return true
 }
+
+/**
+ * The issue tracker's answer to a `matching-issues` run condition. Loaded here
+ * for the reason its executor is: a run can come due before the tracker boots.
+ */
+export async function loadIssueConditionReader() {
+  return (await import("@/lib/issues/matching-issues")).hasOpenIssueInView
+}

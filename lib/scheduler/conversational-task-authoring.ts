@@ -181,6 +181,7 @@ function buildTrigger(
       type: "event",
       eventType: trigger?.eventType,
       eventSource: trigger?.eventSource,
+      ...(trigger?.outcomes ? { outcomes: trigger.outcomes } : {}),
       dependsOn: trigger?.dependsOn,
     }
   }

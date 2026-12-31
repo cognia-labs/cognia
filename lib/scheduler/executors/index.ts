@@ -78,10 +78,9 @@ import { scheduleAuthorization } from "../local-authorization"
 import { registerTaskPrewarmer } from "../prewarm"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import { isDeliveryUncertainError } from "../delivery-errors"
-import { createTaskStepRetry } from "../retry-policy"
 import { readRetryAttempts } from "../task-revision"
 import { schedulerDb } from "../scheduler-db"
-import { registerTaskExecutor, type TaskExecutor } from "../task-scheduler"
+import { getTaskScheduler, registerTaskExecutor, type TaskExecutor } from "../task-scheduler"
 import { BUILT_IN_EXECUTOR_TASK_TYPES, type BuiltInExecutorTaskType } from "../executor-owners"
 import { executePluginTask } from "./plugin-executor"
 import { executeBackupTask } from "./backup-executor"
@@ -89,6 +88,7 @@ import { executeTwinTask } from "./twin-executor"
 import { executeExternalSyncRenewalTask } from "@/lib/external-services/sync/renewal"
 import { executeGithubIssueSyncTask } from "./github-issue-sync-executor"
 import { executeRadarReportTask } from "./radar-report-executor"
+import { resultNotSaved, runWithAgentSend, type AgentSend } from "./agent-send"
 import { executeAgentTeamTask } from "./team-executor"
 import { executeGoalTask } from "./goal-executor"
 import { scheduledSessionAttribution } from "./session-attribution"
@@ -126,16 +126,28 @@ import type {
   ClaudeEvent,
   ExplicitToolAllowedEvent,
   PermissionRequestEvent,
+  SDKMessage,
+  SdkSessionIdEvent,
   SendOptions,
 } from "@cognia/agent-config-types"
 import type { OutboundToolPlannerOptions } from "@/lib/policy/action-review/plan-tool-call"
-import { createSession, getSession } from "@/lib/db/sessions"
+import { SdkToolEvents } from "@/lib/execution/sources/sdk-message"
+import { AgentRunEventProducer } from "@/lib/execution/sources/agent-turn"
+import type { AgentTaskAttempt } from "@/types/agent/agent-task"
+import { createSession, getSession, recordSidecarConversation } from "@/lib/db/sessions"
 import {
+  agentTaskAttemptRunId,
   beginAgentTaskAttempt,
-  linkAgentTaskAttemptExecution,
-  linkAgentTaskAttemptExecutionRun,
+  getAgentTask,
+  getAgentTaskAttempt,
+  placeAgentTaskAttempt,
   settleAgentTaskAttempt,
 } from "@/lib/db/agent-tasks"
+import { attemptErrorCode } from "@/lib/agent-tasks/attempt-result"
+import { attemptPrompt } from "@/lib/agent-tasks/continuation"
+import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
+import { acquireSessionTurnLease, type SessionTurnLease } from "@/lib/execution/session-turn-lock"
+import { unlessAborted } from "@/lib/utils/abort"
 import { getSettings } from "@/lib/db/settings"
 import { activeDatabaseSignal } from "@/lib/db/schema"
 import { resolveSendOptions } from "@/lib/claude/build-options"
@@ -157,6 +169,8 @@ import {
 } from "@/lib/sandbox/host-agent-placement"
 import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
+import { withPlannedTime } from "../planned-time"
+import { whileScheduled } from "../run-cause"
 import { executeTestTask } from "./test-executor"
 import { executeWorkflowTask } from "./workflow-executor"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
@@ -175,6 +189,12 @@ export type { AgentTaskPayload, SkillTaskPayload, ExternalAgentTaskPayload }
 
 type ChatExecutionResult = TaskExecutorResult
 
+/** A workspace turn is opened once, so another try of the same execution opens its own. */
+function workspaceTurnKey(execution: TaskExecution, tryNo = 1): string {
+  const run = execution.runRevision ?? execution.id
+  return tryNo > 1 ? `${run}:try-${tryNo}` : run
+}
+
 async function openScheduledWritableBundle(
   task: ScheduledTask,
   execution: TaskExecution,
@@ -186,9 +206,10 @@ async function openScheduledWritableBundle(
   // the checkout on the host (keyed by this task as its owner), which kills the
   // git it waits on instead of letting a cancelled run finish its checkout.
   signal?: AbortSignal,
-  executionRunId?: string
+  executionRunId?: string,
+  tryNo = 1
 ) {
-  const turnId = execution.runRevision ?? execution.id
+  const turnId = workspaceTurnKey(execution, tryNo)
   const origin = agentKind === "scheduled-chat" ? undefined : ({ kind: "local" } as const)
   const primaryLogicalRootId = "primary"
   // A scheduled run gets a fresh worktree with no `node_modules` every time it
@@ -224,7 +245,7 @@ async function openScheduledWritableBundle(
       runId: `scheduled:${turnId}:${agentKind}`,
       ...(executionRunId && { executionRunId }),
       turnId,
-      attemptId: "a1",
+      attemptId: `a${tryNo}`,
       surface: "scheduler",
       agentId: "scheduler",
       agentKind,
@@ -686,17 +707,46 @@ interface RunChatPromptOptions {
   skillId?: string
   signal?: AbortSignal
   /**
-   * The execution run this turn runs as, when it is a child run of a parent
-   * (ADR-0264 §5): its authority, credentials, outbound plan and workspace
-   * lease are that run's. Default: the scheduler execution's id.
+   * The open execution run this turn runs as (ADR-0288 §1): its authority,
+   * credentials, outbound plan, workspace lease, approvals and progress are
+   * that run's. Default: none, and the scheduler execution's id names the turn.
    */
   executionRunId?: string
+  /**
+   * The conversation an earlier try of this run already opened. A run has one,
+   * so a retry before anything was sent continues in it.
+   */
+  prepared?: PreparedSession
+  /** Which try of this run this is. */
+  tryNo?: number
+  /**
+   * The conversation belongs to the task and outlives this run: what was asked
+   * in it and which engine conversation it is are kept for the run that goes on
+   * from here, and a stop answers only once this turn has ended.
+   */
+  ownsConversation?: boolean
+  /** Called with the turn's conversation before anything runs in it. */
+  onSession?: (prepared: PreparedSession) => Promise<void>
+  /** Called with what the turn is sent with, before it is handed to the engine. */
+  beforeSend?: (options: SendOptions) => Promise<void>
+}
+
+/**
+ * How long a stopped turn has to end before the run gives up on knowing. Past
+ * it the run ends without the proof and says so (`stopUnconfirmed`).
+ */
+const STOP_PROOF_WAIT_MS = 60_000
+
+/** Trying again would be refused the same way. */
+function refusedTurn(error: string): ChatExecutionResult {
+  return { success: false, retryable: false, error }
 }
 
 async function runChatPrompt(
   task: ScheduledTask,
   execution: TaskExecution,
   payload: ChatLikeTaskPayload,
+  send: AgentSend,
   options: RunChatPromptOptions = {}
 ): Promise<ChatExecutionResult> {
   // Host gate: chat-style tasks drive a Claude turn through the sidecar. The
@@ -704,16 +754,15 @@ async function runChatPrompt(
   const refused = assertTaskTypeSupportedOnHost(task.type)
   if (refused) return refused
   const executionRunId = options.executionRunId ?? execution.id
+  const { signal } = options
 
-  if (!payload.prompt || !payload.prompt.trim()) {
-    return { success: false, error: "Empty prompt" }
-  }
+  if (!payload.prompt || !payload.prompt.trim()) return refusedTurn("Empty prompt")
 
   let modeSelection: ReturnType<typeof resolveAgentMode>
   try {
     modeSelection = resolveAgentMode(task.id, payload.agentModeId)
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
+    return refusedTurn(err instanceof Error ? err.message : String(err))
   }
 
   // Settings do not depend on anything the session step decides, so the read
@@ -729,14 +778,15 @@ async function runChatPrompt(
 
   // 1. Resolve / create the session. The bound agent is checked first so a
   // deleted agent fails the run before a session is minted for it.
-  const sessionResult = await measurePhase(execution, "session", () =>
-    prepareRunSession(task, payload, options.characterId, execution.id)
-  )
-  if ("error" in sessionResult) {
-    return { success: false, error: sessionResult.error }
-  }
+  const sessionResult =
+    options.prepared ??
+    (await measurePhase(execution, "session", () =>
+      prepareRunSession(task, payload, options.characterId, execution.id)
+    ))
+  if ("error" in sessionResult) return refusedTurn(sessionResult.error)
   const { session } = sessionResult
   const sessionId = session.id
+  await options.onSession?.(sessionResult)
 
   // Real schedule producers persist the owning session id, not a second copy
   // of its execution binding. Prefer an explicit frozen payload context for
@@ -750,7 +800,7 @@ async function runChatPrompt(
   // installed on it; every task write refuses such a target
   // (`../ssh-workspace-schedule.ts`), so this catches a row stored before.
   if (executionContext?.workspaceBinding?.kind === "ssh") {
-    return { success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL }
+    return refusedTurn(SSH_WORKSPACE_SCHEDULE_REFUSAL)
   }
   const canonicalExecution = executionContext?.execution
   const canonicalManaged = canonicalExecution && canonicalExecution.mode !== "local"
@@ -777,7 +827,8 @@ async function runChatPrompt(
   // A conversation this run just created was stamped by `createSession`, which
   // falls back to the UI-active workspace when the task names none. The task is
   // the authority for that session: an unbound task has no owning workspace.
-  const sessionProjectId = sessionResult.created ? task.projectId : session.projectId
+  const sessionProjectId =
+    sessionResult.created || options.ownsConversation ? task.projectId : session.projectId
   const owningProjectId = payload.executionContext?.projectId ?? sessionProjectId ?? null
   // Independent reads: the workspace load overlaps the skill check. The skill
   // verdict is still read first, so a missing skill fails the run exactly as
@@ -787,7 +838,7 @@ async function runChatPrompt(
     const missingSkill = await assertTaskSkillAvailable(options.skillId, owningProjectId)
     if (missingSkill) {
       recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
-      return { success: false, error: missingSkill }
+      return refusedTurn(missingSkill)
     }
   }
   const owning = await owningRead
@@ -796,7 +847,7 @@ async function runChatPrompt(
   // Trust gate (an unbound run is ungated). It says to rebind instead.
   if (owning.missing && owningProjectId) {
     recordPhase(execution, "send-options", sendOptionsStartedAt, Date.now())
-    return { success: false, error: missingOwningWorkspaceError(owningProjectId) }
+    return refusedTurn(missingOwningWorkspaceError(owningProjectId))
   }
   const activeProject = owning.project
   // Same gate, same workspace as an interactive turn: a schedule must not be
@@ -875,7 +926,7 @@ async function runChatPrompt(
     ? {
         taskId: executionContext.taskWorkspace.taskId,
         sessionId,
-        runId: `scheduled:${execution.runRevision ?? execution.id}`,
+        runId: `scheduled:${workspaceTurnKey(execution, options.tryNo)}`,
         agentId: "scheduler",
         agentKind: "scheduled-chat",
         workspaceRoot: boundWorkspaceRoot!,
@@ -905,7 +956,8 @@ async function runChatPrompt(
               canonicalExecution?.base,
               sessionId,
               options.signal,
-              executionRunId
+              executionRunId,
+              options.tryNo
             ).catch(() => null)
       )
     : null
@@ -1022,8 +1074,30 @@ async function runChatPrompt(
       label: `Scheduled task: ${task.name}`,
       ...(session.projectId ? { projectId: session.projectId } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.executionRunId ? { existingRunId: options.executionRunId } : {}),
     }),
   })
+  // What the turn did, on the run it runs as. Never fails the turn.
+  const progress = options.executionRunId
+    ? {
+        events: new SdkToolEvents({ withResults: true }),
+        run: new AgentRunEventProducer(options.executionRunId, undefined, {
+          ...(finalOptions.cwd ? { workspaceRoot: finalOptions.cwd } : {}),
+        }),
+      }
+    : null
+  let recorded: Promise<void> = Promise.resolve()
+  const recordProgress = (message: SDKMessage) => {
+    if (!progress) return
+    for (const event of progress.events.read(message)) {
+      recorded = progress.run.onCaptureEvent(event).catch((error) =>
+        log.warn("Scheduler: could not record an agent turn's progress", {
+          executionId: execution.id,
+          err: String(error),
+        })
+      )
+    }
+  }
   // ADR-0239: the task's outbound calls are planned in the task's own origin
   // (its root, its person-edit epoch, the conversation `/schedule` came from).
   const outboundPolicy: OutboundToolPlannerOptions = {
@@ -1046,9 +1120,53 @@ async function runChatPrompt(
   let executorStopped = false
   let observedExecutorId: string | undefined
   let sendDispatched = false
+  // A stop may only interrupt the session once it runs this turn: until then
+  // it may be serving somebody else's.
+  let stopRequested = false
+  let ownTurn: "unknown" | "running" | "over" = "unknown"
+  let ownTurnKnown!: () => void
+  const ownTurnAnswer = new Promise<void>((resolve) => {
+    ownTurnKnown = resolve
+  })
+  const interruptOwnTurn = () => {
+    if (stopRequested && ownTurn === "running") {
+      void interruptSession(sessionId).catch(() => undefined)
+    }
+  }
+  let ownTurnOver!: () => void
+  const ownTurnEnd = new Promise<void>((resolve) => {
+    ownTurnOver = resolve
+  })
+  // Somebody else's turn started in the conversation after this one was sent.
+  let servesAnother = false
+  const observeOwnTurn = (event: { type: string; turnId?: string }) => {
+    // A conversation this run opened serves no other turn.
+    const ours = event.turnId === finalOptions.turnId || (!event.turnId && sessionResult.created)
+    const ended = event.type === "session_ended" || event.type === "session_disposed"
+    if (sendDispatched && !ours && event.turnId && !ended) servesAnother = true
+    if (!sendDispatched || !ours || ownTurn === "over") return
+    if (!ended && ownTurn === "running") return
+    ownTurn = ended ? "over" : "running"
+    if (ended) ownTurnOver()
+    ownTurnKnown()
+    interruptOwnTurn()
+  }
+  /** True once nothing of this turn runs any more. False when that stays unknown. */
+  const turnStopped = async (): Promise<boolean> => {
+    if (!sendDispatched || ownTurn === "over" || executorStopped) return true
+    // The app is closing: the next start-up settles what is still open.
+    if (signal?.reason === "scheduler-stopped") return true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const unknown = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), STOP_PROOF_WAIT_MS)
+    })
+    const ended = Promise.race([ownTurnEnd, executorStop]).then(() => true)
+    return Promise.race([ended, unknown]).finally(() => clearTimeout(timer))
+  }
   let delivery: Promise<void> | undefined
   const requestOwnedDisposal = () => {
-    if (!sessionResult.created || !delivery) return
+    if (!delivery || servesAnother) return
+    if (!sessionResult.created && !options.ownsConversation) return
     // This run owns newly created conversations. A caller-supplied session
     // may already serve another turn, so its loop is never closed here.
     void delivery
@@ -1062,6 +1180,36 @@ async function runChatPrompt(
   const executorStop = new Promise<void>((resolve) => {
     confirmExecutorStop = resolve
   })
+  // What the next run in this conversation goes on from. A chat page records it
+  // too, but a Host has none.
+  let conversationKept: Promise<unknown> = Promise.resolve()
+  const keepEngineConversation = (event: SdkSessionIdEvent) => {
+    conversationKept = recordSidecarConversation(
+      sessionId,
+      event.runtimeAdapter,
+      event.sdkSessionId,
+      event.runtimeAdapter === "claude-agent-sdk"
+        ? { storage: sdkSessionStorageFromOptions(finalOptions) }
+        : {}
+    ).catch((error) =>
+      log.warn("Scheduler: could not keep a task's conversation", {
+        executionId: execution.id,
+        err: String(error),
+      })
+    )
+  }
+  /** Say in the conversation what was asked, and on a Host what came back. */
+  const writeMessage = async (id: string, role: "user" | "assistant", text: string) => {
+    try {
+      const { upsertConversationMessage } = await import("@/lib/chat/upsert-message")
+      await upsertConversationMessage(sessionId, { id, role, parts: [{ type: "text", text }] })
+    } catch (error) {
+      log.warn("Scheduler: could not write to a task's conversation", {
+        executionId: execution.id,
+        err: String(error),
+      })
+    }
+  }
   const unlisten = await onClaudeMessage((evt: ClaudeEvent) => {
     const terminal = evt as {
       type: string
@@ -1087,17 +1235,16 @@ async function runChatPrompt(
       executorStopped = true
       confirmExecutorStop()
     }
+    if (terminal.sessionId === sessionId) observeOwnTurn(terminal)
+    if (evt.type === "sidecar_exited" && sendDispatched) ownTurnOver()
     if (!collecting) return
-    if (
-      (evt as { sessionId?: string }).sessionId &&
-      (evt as { sessionId: string }).sessionId !== sessionId
-    ) {
-      return
-    }
+    if (terminal.sessionId && terminal.sessionId !== sessionId) return
     if ("turnId" in evt && evt.turnId && evt.turnId !== finalOptions.turnId) return
     if (promptSentAt !== null && firstEventAt === null) firstEventAt = Date.now()
     collected.push(evt)
+    if (evt.type === "sdk_session_id" && options.ownsConversation) keepEngineConversation(evt)
     const message = evt.type === "event" ? evt.event : evt
+    if (evt.type === "event") recordProgress(evt.event)
     const evtType = message.type
     if (evtType === "assistant") {
       const content = (message as { message?: { content?: unknown } }).message?.content
@@ -1221,17 +1368,36 @@ async function runChatPrompt(
         error: (evt as { error?: string }).error ?? "Sidecar error",
         output: { sessionId, events: collected.length, last: evt },
       })
+    } else if (evtType === "session_ended" && ownTurn === "over") {
+      // Ended without the `result` that settles a turn.
+      const ended = evt as { error?: string; sendRefused?: boolean }
+      if (ended.sendRefused) send.withdraw()
+      resolveOnce({
+        success: false,
+        error: ended.error ?? "The agent turn ended without a result",
+        output: { sessionId, events: collected.length, last: evt },
+      })
+    } else if (evtType === "sidecar_exited" && sendDispatched) {
+      resolveOnce({
+        success: false,
+        terminalReason: "delivery-uncertain",
+        error: "The agent host stopped while the turn was running",
+        output: { sessionId, events: collected.length, last: evt },
+      })
     }
   })
 
-  const { signal } = options
-
   const abortHandler = () => {
-    void interruptSession(sessionId).catch(() => undefined)
+    stopRequested = true
+    interruptOwnTurn()
     resolveOnce({
       success: false,
       error: `Chat task aborted (timeout or cancellation)`,
-      output: { sessionId, events: collected.length },
+      output: {
+        sessionId,
+        events: collected.length,
+        ...(options.ownsConversation && assistantText ? { text: assistantText } : {}),
+      },
     })
   }
 
@@ -1272,29 +1438,53 @@ async function runChatPrompt(
       teamId: payload.teamId,
       agentModeId: payload.agentModeId,
     })
+    const prompt = withPlannedTime(payload.prompt, task, execution)
+    // The turn's own id, which the engine's history leaves out as the message
+    // it is being sent.
+    if (options.ownsConversation) {
+      await writeMessage(finalOptions.turnId!, "user", prompt)
+    }
     promptSentAt = Date.now()
-    delivery = sendPrompt(sessionId, payload.prompt, finalOptions, {
+    delivery = sendPrompt(sessionId, prompt, finalOptions, {
       signal,
+      beforeDispatch: async () => {
+        await options.beforeSend?.(finalOptions)
+        await send.begin({ sessionId })
+      },
       onDispatch: () => {
         sendDispatched = true
       },
     }).catch((error) => {
       if (!sendDispatched) {
+        send.withdraw()
         executorStopped = true
         confirmExecutorStop()
       }
       throw error
     })
-    await Promise.race([delivery, finished])
-    const result = await finished
+    const answered = delivery
+    const result = await whileScheduled(sessionId, execution.cause, async () => {
+      await Promise.race([answered, finished])
+      return finished
+    })
+    await recorded
     requestOwnedDisposal()
+    if (options.ownsConversation) {
+      await conversationKept
+      const reply = result.output?.text
+      if (isHeadlessHost() && typeof reply === "string") {
+        await writeMessage(`${finalOptions.turnId}:reply`, "assistant", reply)
+      }
+      if (signal?.aborted && !(await turnStopped())) {
+        result.output = { ...result.output, stopUnconfirmed: true }
+      }
+    }
     recordTurnPhases(execution, promptSentAt, firstEventAt, Date.now())
     if (taskLease) {
+      const lease = taskLease
       try {
-        await taskLease.settle(
-          result.success ? "ready" : signal?.aborted ? "cancelled" : "failed",
-          executorStop
-        )
+        if (result.success) await send.finish(() => lease.settle("ready", executorStop))
+        else await lease.settle(signal?.aborted ? "cancelled" : "failed", executorStop)
       } catch (settleErr) {
         log.error("Scheduled chat workspace settle failed", {
           taskId: task.id,
@@ -1302,11 +1492,10 @@ async function runChatPrompt(
           error: settleErr instanceof Error ? settleErr.message : String(settleErr),
         })
         if (result.success) {
-          const error = `Workspace changes could not be settled: ${
-            settleErr instanceof Error ? settleErr.message : String(settleErr)
-          }`
-          await permissions.finish("failed", error)
-          return { success: false, error, output: result.output }
+          if (signal?.aborted) await lease.settle("cancelled", executorStop).catch(() => undefined)
+          const unsaved = resultNotSaved(settleErr, result.output)
+          await permissions.finish("failed", unsaved.error)
+          return unsaved
         }
       }
     }
@@ -1329,8 +1518,20 @@ async function runChatPrompt(
           })
         })
     }
-    await permissions.finish("failed", err instanceof Error ? err.message : String(err))
-    return { success: false, error: err instanceof Error ? err.message : String(err) }
+    const error = err instanceof Error ? err.message : String(err)
+    await permissions.finish("failed", error)
+    const stopped = !options.ownsConversation || !signal?.aborted || (await turnStopped())
+    return {
+      success: false,
+      error,
+      // The answer to the hand-over was lost, not necessarily the hand-over.
+      ...(sendDispatched
+        ? {
+            terminalReason: "delivery-uncertain" as const,
+            output: { sessionId, ...(stopped ? {} : { stopUnconfirmed: true }) },
+          }
+        : {}),
+    }
   } finally {
     collecting = false
     releaseResponder()
@@ -1342,8 +1543,12 @@ async function runChatPrompt(
         /* listener already detached */
       }
     }
-    if (!taskLease || promptSentAt === null || executorStopped) closeListener()
-    else void executorStop.then(closeListener)
+    const awaited: Promise<void>[] = []
+    if (taskLease && promptSentAt !== null && !executorStopped) awaited.push(executorStop)
+    // Stopped after the hand-over: the turn is interrupted as soon as it starts.
+    if (stopRequested && sendDispatched && ownTurn === "unknown") awaited.push(ownTurnAnswer)
+    if (awaited.length === 0) closeListener()
+    else void Promise.all(awaited).then(closeListener)
   }
 }
 
@@ -1359,7 +1564,9 @@ async function executeChatTask(
   const raw = (task.payload ?? {}) as Record<string, unknown>
   const payload = reconcileLegacyPromptFields(task.id, raw) as Partial<ChatLikeTaskPayload>
   if (!payload.prompt) return { success: false, error: "chat task requires `prompt` in payload" }
-  return runChatPrompt(task, execution, payload as ChatLikeTaskPayload, { signal })
+  return runWithAgentSend(task, execution, signal, (send) =>
+    runChatPrompt(task, execution, payload as ChatLikeTaskPayload, send, { signal })
+  )
 }
 
 /** The classified end of the turn `runChatPrompt` ran, when it reached a `result`. */
@@ -1403,102 +1610,237 @@ async function executeAgentTask(
   if (!payload.prompt) return { success: false, error: "agent task requires `prompt` in payload" }
   if (!payload.characterId)
     return { success: false, error: "agent task requires `characterId` in payload" }
-  let attemptId: string | undefined
-  if (payload.agentTaskId) {
-    try {
-      const attempt = await beginAgentTaskAttempt(payload.agentTaskId, {
-        sessionId: payload.sessionId,
-        runId: execution.id,
-      })
-      attemptId = attempt.id
-      await linkAgentTaskAttemptExecution(attempt.id, execution.id)
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : String(error) }
-    }
-  }
-  try {
-    const result = payload.parentRunId
-      ? await runAgentTaskAttemptAsChild(
-          task,
-          execution,
-          payload as AgentTaskPayload & { parentRunId: string },
-          signal,
-          attemptId
-        )
+  const { characterId, agentTaskId } = payload
+  return runWithAgentSend(task, execution, signal, async (send) =>
+    agentTaskId
+      ? runBoardTask(task, execution, { ...payload, agentTaskId } as BoardTaskPayload, signal, send)
       : settleAgentTurn(
-          await runChatPrompt(task, execution, payload as AgentTaskPayload, {
-            characterId: payload.characterId,
+          await runChatPrompt(task, execution, payload as AgentTaskPayload, send, {
+            characterId,
             signal,
           })
         )
-    if (attemptId) {
-      const finishReason = turnOutcomeOf(result)
-      await settleAgentTaskAttempt(attemptId, {
-        status: result.success ? "completed" : signal.aborted ? "cancelled" : "failed",
+  )
+}
+
+type BoardTaskPayload = AgentTaskPayload & { agentTaskId: string }
+
+/**
+ * One attempt at a board task (ADR-0288). Failures before the instruction is
+ * sent are tried again inside the attempt, so the task stays in progress and
+ * its issue stays taken until the attempt has its final outcome.
+ */
+async function runBoardTask(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  payload: BoardTaskPayload,
+  signal: AbortSignal,
+  send: AgentSend
+): Promise<ChatExecutionResult> {
+  let attempt: AgentTaskAttempt
+  try {
+    attempt = await beginAgentTaskAttempt(payload.agentTaskId, {
+      schedulerExecutionId: execution.id,
+    })
+  } catch (error) {
+    return { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  let result: ChatExecutionResult
+  try {
+    result = await runAgentTaskAttempt(task, execution, payload, signal, attempt, send)
+  } catch (error) {
+    result = { success: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  let waits = false
+  const outcome = turnOutcomeOf(result)
+  const cutOff = interruptionOf(signal)
+  const reason = result.terminalReason ?? cutOff
+  // A stop nobody could confirm is not a pause or a cancel: it may still work.
+  const stopUnconfirmed = !cutOff && result.output?.stopUnconfirmed === true
+  const calledOff = signal.aborted && !cutOff && !stopUnconfirmed
+  try {
+    await send.finish(async () => {
+      const settled = await settleAgentTaskAttempt(attempt.id, {
+        status: result.success ? "completed" : calledOff ? "cancelled" : "failed",
         result: result.output ? JSON.stringify(result.output) : undefined,
         errorCode: result.success
           ? undefined
-          : result.terminalReason === "turn-incomplete"
-            ? "agent_turn_incomplete"
-            : "agent_execution_failed",
+          : stopUnconfirmed
+            ? "agent_stop_unconfirmed"
+            : attemptErrorCode(reason),
         errorMessage: result.error,
-        ...(finishReason ? { finishReason: finishReasonOf(finishReason) } : {}),
+        ...(result.success || send.sent ? {} : { unsent: true }),
+        ...(outcome ? { finishReason: finishReasonOf(outcome) } : {}),
       })
-    }
-    return result
+      waits = settled.status === "review"
+    })
   } catch (error) {
-    if (attemptId) {
-      await settleAgentTaskAttempt(attemptId, {
-        status: signal.aborted ? "cancelled" : "failed",
-        errorCode: signal.aborted ? "agent_execution_cancelled" : "agent_execution_error",
-        errorMessage: error instanceof Error ? error.message : String(error),
-      }).catch(() => undefined)
-    }
-    throw error
+    log.error("Scheduler: could not save an agent task's attempt", {
+      taskId: task.id,
+      executionId: execution.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    if (result.success) result = resultNotSaved(error, result.output)
+    // The result itself may be what cannot be stored. The execution keeps it.
+    await settleAgentTaskAttempt(attempt.id, {
+      status: "failed",
+      errorCode: attemptErrorCode(result.terminalReason),
+      errorMessage: result.error,
+    }).catch(() => undefined)
+  }
+  // Another try would be another attempt, which only a person starts.
+  if (!result.success) return { ...result, retryable: false }
+  return waits ? { ...result, acceptance: "pending" } : result
+}
+
+/**
+ * Where an attempt runs and what it says (ADR-0288 §4, §8). One that goes on
+ * from an earlier attempt runs in that attempt's conversation. When that has
+ * been deleted it opens another, says the task again there, and records it.
+ */
+async function openAttempt(
+  payload: BoardTaskPayload,
+  attempt: AgentTaskAttempt
+): Promise<{ kept?: ChatSession; prompt: string }> {
+  const [task, from] = await Promise.all([
+    getAgentTask(payload.agentTaskId),
+    attempt.continues ? getAgentTaskAttempt(attempt.continues.attemptId) : undefined,
+  ])
+  const kept = from?.sessionId ? await getSession(from.sessionId) : undefined
+  if (attempt.continues && from?.sessionId && !from.unsent && !kept) {
+    await placeAgentTaskAttempt(attempt.id, {
+      continues: { ...attempt.continues, newConversation: true },
+    })
+  }
+  return {
+    ...(kept ? { kept } : {}),
+    prompt: attemptPrompt({
+      prompt: payload.prompt,
+      attempt,
+      sameConversation: kept !== undefined,
+      ...(from ? { from } : {}),
+      ...(task ? { task } : {}),
+    }),
   }
 }
 
 /**
- * Run one attempt of an agent task that has a parent run as a child execution
- * run of that parent (ADR-0264 §5), through the one child-run launcher.
- *
- * The child's row exists before the turn starts, so the turn's authority,
- * credentials, outbound plan and workspace lease are the child's, and the
- * parent's run-tree authority bounds them (ADR-0243). A stop of the parent or
- * the child aborts the turn; an attempt whose parent ended or is gone does
- * not start. The child settles from the turn: only a turn that completed
- * (`settleAgentTurn`) is a completed child, so a delivery root sees a turn
- * stopped by its turn or budget cap as a failed child.
+ * Wait for a turn a person has running in the conversation, and keep theirs
+ * waiting while the attempt's runs. The wait is not the task running long.
  */
-async function runAgentTaskAttemptAsChild(
+async function takeConversation(
+  sessionId: string,
+  signal: AbortSignal
+): Promise<SessionTurnLease | null> {
+  const releaseClock = holdExecutionClock(signal)
+  const lease = acquireSessionTurnLease(sessionId)
+  try {
+    return await unlessAborted(lease, signal)
+  } catch (error) {
+    void lease.then((release) => release?.()).catch(() => undefined)
+    throw error
+  } finally {
+    releaseClock()
+  }
+}
+
+/** Why a run was cut off (its time limit, the app closing) when nobody called it off. */
+function interruptionOf(signal: AbortSignal): string | undefined {
+  const reason: unknown = signal.reason
+  return reason === "execution-timeout" ||
+    reason === "scheduler-stopped" ||
+    reason === "owned-elsewhere"
+    ? reason
+    : undefined
+}
+
+/**
+ * Run one attempt of an agent task as the execution run it names
+ * (ADR-0288 §1), through the one child-run launcher.
+ *
+ * The run's row exists before the turn starts, so the turn's authority,
+ * credentials, outbound plan, workspace lease and approvals are that run's. An
+ * attempt with a parent run is its child (ADR-0264 §5): the parent's run-tree
+ * authority bounds it (ADR-0243), and one whose parent ended or is gone does
+ * not start. The run settles from the turn: only a turn that completed
+ * (`settleAgentTurn`) is a completed run, so a delivery root sees a turn
+ * stopped by its turn or budget cap as a failed child.
+ *
+ * A stop of the run, or of its parent, cancels the Scheduler execution, so the
+ * execution, the attempt and the run all end as cancelled.
+ */
+async function runAgentTaskAttempt(
   task: ScheduledTask,
   execution: TaskExecution,
-  payload: AgentTaskPayload & { parentRunId: string },
+  payload: BoardTaskPayload,
   signal: AbortSignal,
-  attemptId: string | undefined
+  attempt: AgentTaskAttempt,
+  send: AgentSend
 ): Promise<ChatExecutionResult> {
-  const { launchChildRun } = await import("@/lib/execution/launch-child-run")
+  const { kept, prompt } = await openAttempt(payload, attempt)
+  const [{ launchChildRun }, { bindToolExecutionRunSession }] = await Promise.all([
+    import("@/lib/execution/launch-child-run"),
+    import("@/lib/execution/acting-authority"),
+  ])
+  const authorization = scheduleAuthorization(task)
   let turn: ChatExecutionResult | undefined
   const launched = await launchChildRun({
-    parentRunId: payload.parentRunId,
-    childId: `agent-task:${execution.id}`,
-    title: payload.agentTaskId ?? "agent-task",
+    ...(payload.parentRunId ? { parentRunId: payload.parentRunId } : {}),
+    childId: attempt.id,
+    title: task.name,
+    ...(kept ? { sessionId: kept.id } : {}),
+    turn: {
+      runId: agentTaskAttemptRunId(attempt.id),
+      sourceId: execution.id,
+      ...(task.projectId ? { projectId: task.projectId } : {}),
+      schedule: { ...(authorization ? { authorization } : {}) },
+    },
     signal,
+    stop: async () => {
+      const { cancelled } = await getTaskScheduler().cancelExecution(execution.id, task.id)
+      if (!cancelled) throw new Error("The Scheduler does not hold this execution")
+    },
     target: {
       kind: "agent",
       label: "agent-task",
       engine: {
-        async run(stop, identity) {
-          const aborted = AbortSignal.any([signal, stop])
-          turn = settleAgentTurn(
-            await runChatPrompt(task, execution, payload, {
-              characterId: payload.characterId,
-              signal: aborted,
-              executionRunId: identity.runId,
-            })
-          )
+        // The launcher's own stop fires only from `signal` (see `stop` above),
+        // and only `signal` pauses the task's time limit while a person answers.
+        async run(_stop, identity) {
+          let prepared: PreparedSession | undefined = kept
+            ? { session: kept, created: false }
+            : undefined
+          let release: SessionTurnLease | null | undefined
+          try {
+            turn = await send.untilSent(async (tryNo) =>
+              settleAgentTurn(
+                await runChatPrompt(task, execution, { ...payload, prompt }, send, {
+                  characterId: payload.characterId,
+                  signal,
+                  executionRunId: identity.runId,
+                  tryNo,
+                  ownsConversation: true,
+                  ...(prepared ? { prepared } : {}),
+                  onSession: async (session) => {
+                    prepared = session
+                    const sessionId = session.session.id
+                    release ??= await takeConversation(sessionId, signal)
+                    await placeAgentTaskAttempt(attempt.id, { sessionId })
+                    await bindToolExecutionRunSession(identity.runId, sessionId)
+                  },
+                  beforeSend: ({ model, provider }) =>
+                    placeAgentTaskAttempt(attempt.id, {
+                      ...(model ? { model } : {}),
+                      ...(provider ? { providerId: provider } : {}),
+                    }),
+                })
+              )
+            )
+          } finally {
+            void release?.()
+          }
           if (turn.success) return { status: "completed" }
-          return aborted.aborted
+          return signal.aborted && !interruptionOf(signal) && !turn.output?.stopUnconfirmed
             ? { status: "cancelled", error: turn.error ?? "Cancelled." }
             : { status: "failed", error: turn.error ?? "The agent turn did not complete" }
         },
@@ -1509,17 +1851,9 @@ async function runAgentTaskAttemptAsChild(
     return {
       success: false,
       error:
-        `The attempt could not run under its parent run (${launched.reason}` +
+        `The attempt could not start its run (${launched.reason}` +
         `${launched.detail ? `: ${launched.detail}` : ""})`,
     }
-  }
-  if (attemptId) {
-    await linkAgentTaskAttemptExecutionRun(attemptId, launched.executionRunId).catch((error) =>
-      log.warn("Scheduler: could not link an agent task attempt to its child run", {
-        attemptId,
-        err: String(error),
-      })
-    )
   }
   const outcome = await launched.outcome
   return turn ?? { success: false, error: outcome.error ?? "The attempt ended before its turn ran" }
@@ -1534,10 +1868,10 @@ async function executeSkillTask(
   const payload = reconcileLegacyPromptFields(task.id, raw) as Partial<SkillTaskPayload>
   if (!payload.prompt) return { success: false, error: "skill task requires `prompt` in payload" }
   if (!payload.skillId) return { success: false, error: "skill task requires `skillId` in payload" }
-  return runChatPrompt(task, execution, payload as SkillTaskPayload, {
-    skillId: payload.skillId,
-    signal,
-  })
+  const { skillId } = payload
+  return runWithAgentSend(task, execution, signal, (send) =>
+    runChatPrompt(task, execution, payload as SkillTaskPayload, send, { skillId, signal })
+  )
 }
 
 function workspaceExecutor(
@@ -1648,11 +1982,23 @@ async function runScheduledScript(
   }
 }
 
-async function runScheduledExternalAgent(
+function runScheduledExternalAgent(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal,
   project: Project | null
+): Promise<ChatExecutionResult> {
+  return runWithAgentSend(task, execution, signal, (send) =>
+    runExternalAgentTurn(task, execution, signal, project, send)
+  )
+}
+
+async function runExternalAgentTurn(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  signal: AbortSignal,
+  project: Project | null,
+  send: AgentSend
 ): Promise<ChatExecutionResult> {
   const payload = (task.payload ?? {}) as Partial<ExternalAgentTaskPayload>
   if (!payload.prompt || !payload.prompt.trim()) {
@@ -1695,7 +2041,6 @@ async function runScheduledExternalAgent(
     agentId: payload.agentId,
   })
 
-  let dispatched = false
   let confirmExecutorStop!: () => void
   const executorStop = new Promise<void>((resolve) => {
     confirmExecutorStop = resolve
@@ -1809,9 +2154,13 @@ async function runScheduledExternalAgent(
     if (workspaceLease) {
       useTaskWorkspaceStore.getState().bindExecutionRun(workspaceLease.run.runId, hostRun.id)
     }
-    dispatched = true
+    await send.begin()
+    if (signal.aborted) {
+      send.withdraw()
+      signal.throwIfAborted()
+    }
     const result = await executeOnExternalAgent(
-      payload.prompt,
+      withPlannedTime(payload.prompt, task, execution),
       bindPersonalEgressOptions(
         {
           agentId: payload.agentId,
@@ -1837,6 +2186,7 @@ async function runScheduledExternalAgent(
     }
 
     if (!result) {
+      send.withdraw()
       hostRunOutcome = true
       confirmExecutorStop()
       await workspaceLease?.settle("failed", executorStop)
@@ -1900,15 +2250,14 @@ async function runScheduledExternalAgent(
       try {
         if (result.success) {
           output.workspaceCapture = "pending"
-          await home.checkpointExecution(execution, output).catch((error: unknown) => {
+          await send.keep(output).catch((error: unknown) => {
             log.error("Could not persist external-agent result before workspace capture", {
               taskId: task.id,
               executionId: execution.id,
               error,
             })
           })
-          const retry = createTaskStepRetry(task.config, execution.retryAttempt, signal)
-          await retry(() => lease.settle("ready", executorStop))
+          await send.finish(() => lease.settle("ready", executorStop))
           output.workspaceCapture = "ready"
         } else {
           await lease.settle("failed", executorStop)
@@ -1922,15 +2271,7 @@ async function runScheduledExternalAgent(
         if (result.success) {
           hostRunOutcome = signal.aborted ? "cancelled" : true
           if (signal.aborted) await lease.settle("cancelled", executorStop).catch(() => undefined)
-          return {
-            success: false,
-            // Another attempt would send the prompt to the agent a second time.
-            retryable: false,
-            output: { ...output, workspaceCapture: "failed" },
-            error: `Workspace changes could not be settled: ${
-              settleErr instanceof Error ? settleErr.message : String(settleErr)
-            }`,
-          }
+          return resultNotSaved(settleErr, { ...output, workspaceCapture: "failed" })
         }
       }
     }
@@ -1965,14 +2306,14 @@ async function runScheduledExternalAgent(
     hostRunOutcome = signal.aborted ? "cancelled" : true
     // R2B-3: pre-dispatch rejections never started an executor; confirm stop so
     // they do not stall 2s or permanently taint `in_app_executor_stop_pending`.
-    if (!dispatched) confirmExecutorStop()
+    if (!send.sent) confirmExecutorStop()
     await workspaceLease
       ?.settle(signal.aborted ? "cancelled" : "failed", executorStop)
       .catch(() => undefined)
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),
-      ...(dispatched || isDeliveryUncertainError(err)
+      ...(send.sent || isDeliveryUncertainError(err)
         ? { terminalReason: "delivery-uncertain" as const }
         : {}),
     }

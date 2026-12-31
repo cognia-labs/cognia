@@ -1,6 +1,18 @@
 import { maxTime, minTime } from "date-fns/constants"
 import { z } from "zod"
-import type { ScheduledTaskType, WorkflowTaskPayload } from "@/types/scheduler"
+import type {
+  ScheduledTaskType,
+  TaskEventOutcome,
+  TaskRunCondition,
+  WorkflowTaskPayload,
+} from "@/types/scheduler"
+
+// Types only from "@/": the companion API generator loads this file in plain Node.
+const taskEventOutcome = z.enum([
+  "success",
+  "failure",
+  "cancelled",
+]) satisfies z.ZodType<TaskEventOutcome>
 
 type NormalizedWorkflowPayload =
   { ok: true; payload: WorkflowTaskPayload } | { ok: false; error: string }
@@ -118,6 +130,7 @@ const triggerFields = {
   runAt: slotInstant,
   eventType: z.string().min(1),
   eventSource: z.string().optional(),
+  outcomes: taskEventOutcome.array().min(1).optional(),
 }
 const taskTrigger = z.discriminatedUnion("type", [
   z.object({
@@ -135,9 +148,30 @@ const taskTrigger = z.discriminatedUnion("type", [
     type: z.literal("event"),
     eventType: triggerFields.eventType,
     eventSource: triggerFields.eventSource,
+    outcomes: triggerFields.outcomes,
     ...triggerCommon,
   }),
 ])
+
+const issueIds = z.string().min(1).array().optional()
+const taskRunCondition = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("new-commits") }),
+  z.object({
+    kind: z.literal("matching-issues"),
+    viewId: z.string().min(1),
+    filter: z
+      .object({
+        query: z.string().optional(),
+        labelIds: issueIds,
+        priorities: z.enum(["none", "low", "medium", "high", "urgent"]).array().optional(),
+        assignees: issueIds,
+        sources: issueIds,
+        issueProjectIds: issueIds,
+        cycleIds: issueIds,
+      })
+      .optional(),
+  }),
+]) satisfies z.ZodType<TaskRunCondition>
 
 const taskExecutionConfig = z.object({
   timeout: z.number().int().nonnegative().optional(),
@@ -154,6 +188,7 @@ const taskExecutionConfig = z.object({
       matchCount: z.number().int().positive().optional(),
     })
     .optional(),
+  conditions: taskRunCondition.array().optional(),
   maxMissedRuns: z.number().int().nonnegative().optional(),
   allowConcurrent: z.boolean().optional(),
   overlapPolicy: z.enum(["allow", "skip", "queue-one", "queue-all", "cancel-previous"]).optional(),
@@ -238,6 +273,7 @@ export const scheduledTask = createScheduledTaskInput.omit({ workspaceResolved: 
   definitionRevision: z.string().optional(),
   intervalAnchorMs: z.number().int().min(minTime).max(maxTime).optional(),
   monitorState: taskPayload.optional(),
+  conditionState: taskPayload.optional(),
   monitorRevision: z.string().optional(),
   missedSummary: taskPayload.optional(),
   // The owning workspace travels; the importing host refuses the task when it

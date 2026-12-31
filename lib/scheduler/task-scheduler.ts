@@ -36,10 +36,13 @@ import {
   type TaskExecutionTerminalReason,
   type TaskExecutionDeliverySummary,
   type TaskExecutorResult,
+  type TaskCause,
+  type TaskEventOutcome,
   DEFAULT_EXECUTION_CONFIG,
   DEFAULT_NOTIFICATION_CONFIG,
   isRetryableTerminalReason,
 } from "@/types/scheduler"
+import { getAgentTaskPriorities, getExecutionVerdict } from "@/lib/db/agent-tasks"
 import {
   assertTaskTypeSupportedOnHost,
   DEPRECATED_TASK_TYPES,
@@ -50,6 +53,7 @@ import {
 import { authorizationAfterEdit, localAuthorization } from "./local-authorization"
 import type { LocalPersonRun } from "@/lib/execution/acting-authority"
 import { decideConcurrencyAdmission, resolveConcurrencyLimit } from "./concurrency-limit"
+import { orderWaitingStarts } from "./waiting-order"
 import { CONTACT_LOST_TERMINAL_REASON, contactLeaseLapsed } from "./contact-lease"
 import {
   archivedWorkspaceOfTask,
@@ -91,6 +95,7 @@ import {
   finishSchedulerAdmission,
   EXECUTION_LEASE_MS,
   type BufferedStartOptions,
+  type BlockedStartReason,
   type ExecutionAdmission,
   type SchedulerDatabase,
   type TaskRunCounts,
@@ -177,6 +182,12 @@ import {
 } from "@/lib/runtime/boot-replay"
 import { publishTopic } from "@/lib/runtime/topics"
 import {
+  checkRunConditions,
+  isConditionSkip,
+  omitUndecided,
+  UNDECIDED_CHECKS_BEFORE_NOTICE,
+} from "./run-conditions"
+import {
   applyJitter,
   evaluateMonitorOutcome,
   fnv1a32,
@@ -217,7 +228,7 @@ import {
   isSilentMaintenanceType,
   SILENT_MAINTENANCE_NOTIFICATION,
 } from "./maintenance-tasks"
-import { emitSchedulerEvent, TASK_COMPLETED_EVENT } from "./event-integration"
+import { completionOutcomeOf, emitSchedulerEvent, TASK_COMPLETED_EVENT } from "./event-integration"
 import { SchedulerError } from "./errors"
 import type { ScheduleRegistrationUpdate } from "@/lib/plugin/core/lifecycle-state"
 import {
@@ -357,7 +368,6 @@ import {
   durablePayloadOverride,
   serializePendingStarts,
   withdrawnStartReason,
-  type TaskCause,
   type PendingFollowedRun,
   type PendingStart,
   type PendingRetry,
@@ -379,6 +389,7 @@ import type {
   SystemTask,
   TaskOperationResponse,
 } from "@cognia/plugin-contract/types/scheduler/system-scheduler"
+import { goalOutcome, isTerminalGoalStatus } from "@cognia/plugin-contract/types/goal"
 import type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 export type { CancelExecutionOutcome } from "@cognia/plugin-contract/lib/scheduler/task-scheduler"
 
@@ -914,6 +925,13 @@ function withPayloadOverride(
   return override ? { ...task, payload: { ...task.payload, ...override } } : task
 }
 
+/** How each settled status is told. A skipped run did nothing to tell about. */
+const EXECUTION_OUTCOMES: Partial<Record<TaskExecution["status"], TaskEventOutcome>> = {
+  completed: "success",
+  failed: "failure",
+  cancelled: "cancelled",
+}
+
 type TaskDrain = { task: ScheduledTask; reason: "task-deleted" | "owned-elsewhere" }
 
 /** A buffered start waiting for the running execution to finish (queue-one / queue-all). */
@@ -935,11 +953,21 @@ interface QueuedStart {
   armedAtMs?: number
   /** The placeholder's id, reused by the run (or skipped row) this start becomes. */
   executionId: string
+  /** When it began to wait. A restart does not send it to the back. */
+  queuedAt: Date
+  /** The board task it starts, whose priority says how urgent it is. */
+  agentTaskId?: string
   /** See `ExecuteTaskContext.payloadOverride`. */
   cause?: TaskCause
   payloadOverride?: Record<string, unknown>
   /** Pinned account database this buffered start belongs to. */
   home?: SchedulerDatabase
+}
+
+/** The board task a schedule belongs to. Its card waits for a slot, whatever its overlap policy. */
+function boardTaskOf(task: ScheduledTask): string | undefined {
+  const id: unknown = task.type === "agent" ? task.payload?.agentTaskId : undefined
+  return typeof id === "string" ? id : undefined
 }
 
 function needsLocalAlarm(task: ScheduledTask) {
@@ -1707,7 +1735,7 @@ class TaskSchedulerImpl {
           ) {
             if (message.status === "cancelled")
               this.finishPendingRetry(message.taskId, message.executionId)
-            if (this.queues.size || this.retryChains.size) this.drainQueuedStart(message.taskId)
+            if (this.queues.size || this.retryChains.size) this.drainQueuedStart()
             return
           }
           if (message?.type !== "execution-cancel-request") return
@@ -1759,7 +1787,7 @@ class TaskSchedulerImpl {
             execution.status !== "running" &&
             (this.queues.size > 0 || this.retryChains.size > 0)
           )
-            this.drainQueuedStart(execution.taskId)
+            this.drainQueuedStart()
         })
       }
       this.isInitialized = true
@@ -2236,6 +2264,8 @@ class TaskSchedulerImpl {
         scheduledFor: queued.scheduledFor,
         deferNextRunUpdate: queued.deferNextRunUpdate,
         executionId: queued.executionId,
+        queuedAt: queued.queuedAt,
+        agentTaskId: boardTaskOf(task),
         ...(queued.cause && { cause: queued.cause }),
         ...(queued.payloadOverride ? { payloadOverride: queued.payloadOverride } : {}),
         home,
@@ -2288,7 +2318,7 @@ class TaskSchedulerImpl {
         `Re-queueing ${merged.length} durable buffered start(s) for ${task.name} after restart`
       )
       this.queues.set(task.id, merged)
-      this.drainQueuedStart(task.id)
+      this.drainQueuedStart()
     }
   }
 
@@ -2392,7 +2422,7 @@ class TaskSchedulerImpl {
       await waitForWorkflowDrain(start.runId)
       if (!home.isActive()) return
       await home.releaseDrainingExecution(execution.id, id)
-      if (current()) this.drainQueuedStart(task.id)
+      if (current()) this.drainQueuedStart()
     } finally {
       if (lease) clearInterval(lease)
       finishSchedulerAdmission(id)
@@ -3381,7 +3411,8 @@ class TaskSchedulerImpl {
         if (!isCurrent()) return
         expectedRunAt =
           result?.terminalReason === "catchup-window-expired" ||
-          result?.terminalReason === "dependencies-unmet"
+          result?.terminalReason === "dependencies-unmet" ||
+          isConditionSkip(result?.terminalReason)
             ? nextRunAt
             : claimed.nextRunAt
       }
@@ -4609,7 +4640,7 @@ class TaskSchedulerImpl {
         }
         if (!pass.current()) return
         if ((active && this.retryChains.has(taskId)) || this.queues.has(taskId))
-          this.drainQueuedStart(taskId)
+          this.drainQueuedStart()
         if (active && task.nextRunAt && !this.armedTaskIds.has(taskId))
           await this.armStoredTask(task, pass.version)
       } catch (error) {
@@ -5416,7 +5447,7 @@ class TaskSchedulerImpl {
       })
       const settled = await db.settlePendingStart(task, receipt, { kind: "queued" })
       this.removeBufferedStart(taskId, start)
-      if (index === 0 && queue.length) this.drainQueuedStart(taskId)
+      if (index === 0 && queue.length) this.drainQueuedStart()
       if (!settled) {
         const active = this.executionControllers.get(executionId)
         if (!start.runRevision || active?.runRevision !== start.runRevision) return false
@@ -6062,8 +6093,10 @@ class TaskSchedulerImpl {
     armedAtMs: number
   ): Promise<void> {
     const hasWork =
-      getTaskPrewarmer(task.type) !== undefined ||
-      (!executors.has(task.type) && hasTaskExecutorOwner(task.type))
+      // Whether it will run at all is only known when it is due.
+      !task.config.conditions?.length &&
+      (getTaskPrewarmer(task.type) !== undefined ||
+        (!executors.has(task.type) && hasTaskExecutorOwner(task.type)))
     const prewarmAt = hasWork ? planPrewarmAt(armedAtMs, Date.now()) : null
     if (prewarmAt === null) {
       this.disarmPrewarm(task.id)
@@ -6493,16 +6526,18 @@ class TaskSchedulerImpl {
       reserved: context.scheduledSlotClaimed,
       task,
     }
-    const skipBlocked = (reason: "dependencies-unmet" | "catchup-window-expired") =>
+    const skipBlocked = (
+      reason: BlockedStartReason,
+      message = reason === "dependencies-unmet"
+        ? "Waiting for the remaining dependencies"
+        : "The scheduled slot is outside the catch-up window"
+    ) =>
       db.skipBlockedStart(
         this.settledExecution(task, {
           ...attempt,
           status: "skipped",
           terminalReason: reason,
-          message:
-            reason === "dependencies-unmet"
-              ? "Waiting for the remaining dependencies"
-              : "The scheduled slot is outside the catch-up window",
+          message,
         }),
         {
           ...startConditions,
@@ -6524,11 +6559,36 @@ class TaskSchedulerImpl {
       const blocked = await checkDependencies()
       if (blocked) return blocked
     }
+    // Asked before the run takes a place, a workspace or a model, and again
+    // when a start that waited in line has its turn.
+    let observedCommit: string | undefined
+    if (!followed && task.config.conditions?.length) {
+      const { conditionState } = (await db.getTask(task.id)) ?? task
+      const asked =
+        !isManualTrigger(triggerSource) && triggerSource !== "backfill" && !isRetryExecution
+      const check = await checkRunConditions({ ...task, conditionState }, { asked })
+      observedCommit = check.observedCommit
+      if (check.skip) {
+        const { reason, message } = check.skip
+        const blocked = await skipBlocked(reason, message)
+        if (blocked) {
+          await this.settleQuietly(blocked, "record the condition check", () =>
+            this.recordConditionCheck(task, blocked, db)
+          )
+          if (!task.nextRunAt && context.scheduledSlotClaimed)
+            await this.finalizeClaimedScheduledRun(task, db, blocked.terminalReason)
+          return finishBlocked(blocked)
+        }
+      } else if (asked && conditionState?.undecided) {
+        await this.settleConditionCheck(task, db)
+      }
+    }
     const waitForRetryCapacity = (): TaskExecution => ({
       ...this.createQueuedPlaceholderExecution(task, executionId, {
         ...context,
         executionId,
         triggerSource,
+        queuedAt: new Date(),
       }),
       retryAttempt,
       originExecutionId: context.originExecutionId,
@@ -6540,13 +6600,14 @@ class TaskSchedulerImpl {
     const configuredOverlap = resolveOverlapPolicy(task.config)
     const overlapPolicy =
       context.backfill && configuredOverlap !== "allow" ? "skip" : configuredOverlap
+    const onBoard = boardTaskOf(task) !== undefined
     const buffer = (blockedBy: "overlap" | "concurrency") =>
       this.bufferStart(task, executionId, {
         deadlineAt: context.deadlineAt,
         expectedNextRunAt: context.expectedNextRunAt,
         expectedManualException: context.expectedManualException,
         runRevision,
-        overlapPolicy: overlapPolicy === "queue-one" ? "queue-one" : "queue-all",
+        overlapPolicy: overlapPolicy === "queue-one" || onBoard ? "queue-one" : "queue-all",
         triggerSource,
         retryAttempt,
         scheduledFor: context.scheduledFor,
@@ -6788,11 +6849,18 @@ class TaskSchedulerImpl {
     const admission = decideConcurrencyAdmission({
       runningCount,
       limit: concurrencyCap,
-      overlapPolicy,
+      overlapPolicy: onBoard ? "queue-one" : overlapPolicy,
     })
     if (!followed && !admission.admit) {
       if (isRetryExecution) return waitForRetryCapacity()
       if (context.buffered) return context.buffered.receipt
+      if (onBoard && this.queues.has(task.id)) {
+        // The one that waits keeps its place.
+        return skip({
+          terminalReason: "overlap-skipped",
+          message: "Skipped: this task already waits for a free slot",
+        })
+      }
       if (admission.disposition === "buffer") {
         // The task asked to queue, so the fire waits for a slot rather than
         // being lost. `drainQueuedStart` is capacity-aware, and a completing
@@ -6818,9 +6886,14 @@ class TaskSchedulerImpl {
       taskType: task.type,
       status: hasPreRunGate || manualStart ? "pending" : "running",
       monitorRevision: task.monitorRevision,
+      ...(observedCommit ? { observedCommit } : {}),
       input: task.payload,
       ...(originExecutionId ? { originExecutionId } : {}),
       ...(originRunRevision ? { originRunRevision } : {}),
+      cause: {
+        rootExecutionId: context.cause?.rootExecutionId ?? originExecutionId ?? executionId,
+        ancestors: [...(context.cause?.ancestors ?? []), task.id],
+      },
       startedAt: startTime,
       logs: [this.createLog("info", `Starting task execution (attempt ${retryAttempt + 1})`)],
       ...(followed
@@ -7482,6 +7555,7 @@ class TaskSchedulerImpl {
           ? "cancelled"
           : "failed"
       execution.output = result.output
+      if (result.acceptance) execution.acceptance = result.acceptance
       if (result.delivery)
         execution.delivery = mergeDeliverySummary(execution.delivery, result.delivery)
       const errorMessage =
@@ -7658,7 +7732,7 @@ class TaskSchedulerImpl {
               this.executionReleases.delete(executionId)
             }
             if (stillDraining && executionLifecycleVersion === this.lifecycleVersion && atHome()) {
-              this.drainQueuedStart(task.id)
+              this.drainQueuedStart()
             }
           }
         )
@@ -7667,7 +7741,7 @@ class TaskSchedulerImpl {
           dispatchSettlement()
           if (current()) this.broadcastExecutionStatus(task, execution)
         }
-        if (current() && (!recorded || shouldRetry)) this.drainQueuedStart(task.id)
+        if (current() && (!recorded || shouldRetry)) this.drainQueuedStart()
         if (current() && recorded && !shouldRetry) {
           const latest = await this.settleQuietly(
             execution,
@@ -7675,36 +7749,16 @@ class TaskSchedulerImpl {
             () => db.getTask(task.id)
           )
           const publish = latest && sameTaskDefinition(latest, sourceAtSettlement) && current()
-          if (publish && (execution.status === "completed" || execution.status === "failed")) {
-            const cause: TaskCause = {
-              rootExecutionId:
-                context.cause?.rootExecutionId ?? execution.originExecutionId ?? execution.id,
-              ancestors: [...(context.cause?.ancestors ?? []), task.id],
-            }
-            if (execution.status === "completed") this.emitCompletion(task, execution, cause)
-            void this.triggerDependentTasks(
-              task,
-              execution.status === "completed" ? "success" : "failure",
-              cause,
-              db,
-              executionLifecycleVersion
-            ).catch((error) => log.error("Failed to trigger dependent tasks:", error))
+          // The settle chokepoint: the row is committed, retries are excluded,
+          // and every task type and every terminal status passes through here.
+          if (execution.acceptance === "pending") {
+            // They may have decided before this row was there to say it waits.
+            void this.settleAcceptance(executionId).catch((error) =>
+              log.error("Could not read the verdict on a run:", error)
+            )
+          } else if (publish) {
+            this.announceOutcome(task, execution, db, executionLifecycleVersion)
           }
-
-          // Workflow fan-out for `trigger.scheduler.taskCompleted`. This is the
-          // settle chokepoint: the row is committed, retries are excluded, and
-          // every task type and every terminal status passes through here.
-          // `emitSchedulerEvent` cannot stand in for it, because that one fires
-          // only on success and collapses the type into a hard-coded subset, so
-          // a failed task emits nothing at all.
-          if (publish)
-            void import("./task-completion-linkage")
-              .then(({ dispatchScheduledTaskSettled }) =>
-                current() ? dispatchScheduledTaskSettled(task, execution) : undefined
-              )
-              .catch((err) => {
-                log.warn?.("Failed to fan a settled task out to workflows:", err)
-              })
 
           try {
             if (task.trigger.type === "once" && isDeferredFire(task, execution)) {
@@ -7738,7 +7792,7 @@ class TaskSchedulerImpl {
 
           // Drain one buffered start (queue-one / queue-all). A retry chain is a
           // continuation of the same logical run, so draining waits for it.
-          if (current()) this.drainQueuedStart(task.id)
+          if (current()) this.drainQueuedStart()
         }
       } finally {
         releaseSwitch?.()
@@ -7916,7 +7970,7 @@ class TaskSchedulerImpl {
     await this.executionReleases.get(start.retry.failedExecutionId)
     if (this.retryChains.get(taskId)?.get(start.retry.executionId) !== start) return
     start.state = "ready"
-    this.drainQueuedStart(taskId)
+    this.drainQueuedStart()
   }
 
   private finishPendingRetry(taskId: string, executionId: string): void {
@@ -7924,7 +7978,7 @@ class TaskSchedulerImpl {
     if (!entries?.delete(executionId)) return
     if (!entries.size) this.retryChains.delete(taskId)
     void this.armNextRetry(taskId)
-    this.drainQueuedStart(taskId)
+    this.drainQueuedStart()
   }
 
   private async dispatchRetry(taskId: string, start: RetryStart): Promise<"deferred" | void> {
@@ -8081,6 +8135,8 @@ class TaskSchedulerImpl {
       recoveryAttempts: options.recoveryAttempts,
       ...(options.armedAtMs !== undefined ? { armedAtMs: options.armedAtMs } : {}),
       executionId,
+      queuedAt: new Date(),
+      agentTaskId: boardTaskOf(task),
       ...(options.cause && { cause: options.cause }),
       ...(options.payloadOverride ? { payloadOverride: options.payloadOverride } : {}),
       home: db,
@@ -8202,24 +8258,21 @@ class TaskSchedulerImpl {
     return placeholder
   }
 
-  private drainQueuedStart(finishedTaskId?: string): void {
-    void this.drainOneBufferedStart(finishedTaskId).catch((err) => {
+  private drainQueuedStart(): void {
+    void this.drainOneBufferedStart().catch((err) => {
       log.error("Error draining a buffered start after a slot came free:", err)
     })
   }
 
   /** Leave the head in place until admission commits. Capacity and overlap are shared across pages. */
-  private async drainOneBufferedStart(finishedTaskId?: string): Promise<void> {
+  private async drainOneBufferedStart(): Promise<void> {
     if (!this.queues.size && !this.retryChains.size) return
 
     if (this.occupiedSlots() >= this.currentConcurrencyCap()) return
 
-    const candidates = new Set([
-      ...(finishedTaskId ? [finishedTaskId] : []),
-      ...this.retryChains.keys(),
-      ...this.queues.keys(),
-    ])
-    for (const taskId of candidates) {
+    // Slots that starts ahead of the next one are about to take.
+    let promised = 0
+    for (const { taskId } of await this.startsInTurn()) {
       if (this.isTaskRunning(taskId)) continue
       const retries = this.retryChains.get(taskId)
       if (retries) {
@@ -8232,6 +8285,8 @@ class TaskSchedulerImpl {
       if (!next) continue
       if (next.claiming) {
         next.drainRequested = true
+        if (!this.executionControllers.has(next.executionId)) promised += 1
+        if (this.occupiedSlots() + promised >= this.currentConcurrencyCap()) return
         continue
       }
       next.claiming = true
@@ -8297,14 +8352,38 @@ class TaskSchedulerImpl {
         throw error
       } finally {
         next.claiming = false
-        if (waiting && next.drainRequested && this.queues.get(taskId)?.[0] === next) {
-          this.drainQueuedStart(taskId)
-        } else if (!waiting && this.queues.get(taskId)?.[0] === next) {
+        let again = next.drainRequested
+        if (!waiting && this.queues.get(taskId)?.[0] === next) {
           this.removeBufferedStart(taskId, next)
-          if (this.queues.has(taskId)) this.drainQueuedStart(taskId)
+          again ||= this.queues.has(taskId)
         }
+        if (again) this.drainQueuedStart()
       }
     }
+  }
+
+  /** The tasks with a start that waits, in the order they get the free slot. */
+  private async startsInTurn(): Promise<{ taskId: string }[]> {
+    const waiting: { taskId: string; since: number; agentTaskId?: string }[] = []
+    for (const [taskId, [head]] of this.queues) {
+      // A retry chain goes on before anything new of the same task starts.
+      if (head && !this.retryChains.has(taskId))
+        waiting.push({ taskId, since: head.queuedAt.getTime(), agentTaskId: head.agentTaskId })
+    }
+    for (const [taskId, starts] of this.retryChains) {
+      const ready = [...starts.values()].find((start) => start.state === "ready")
+      if (ready) waiting.push({ taskId, since: ready.retry.availableAt.getTime() })
+    }
+    if (waiting.length < 2) return waiting
+    const board = waiting.flatMap(({ agentTaskId }) => (agentTaskId ? [agentTaskId] : []))
+    const priorities = board.length ? await getAgentTaskPriorities(board) : undefined
+    return orderWaitingStarts(
+      waiting.map((start) => ({
+        ...start,
+        priority: start.agentTaskId ? priorities?.get(start.agentTaskId) : undefined,
+      })),
+      Date.now()
+    )
   }
 
   /**
@@ -8317,7 +8396,6 @@ class TaskSchedulerImpl {
     executionId: string,
     queued: QueuedStart
   ): TaskExecution {
-    const now = new Date()
     return {
       id: executionId,
       runRevision: queued.runRevision,
@@ -8328,7 +8406,7 @@ class TaskSchedulerImpl {
       retryAttempt: 0,
       triggerSource: queued.triggerSource,
       scheduledFor: queued.scheduledFor,
-      startedAt: now,
+      startedAt: queued.queuedAt,
       logs: [
         this.createLog(
           "info",
@@ -8428,6 +8506,15 @@ class TaskSchedulerImpl {
         }
         if (budget === "dispatched" && execution.retryAttempt === 0)
           updates.runCount = current.runCount + 1
+        // Work that waits to be accepted has been done on these commits too.
+        if (
+          execution.observedCommit &&
+          (execution.status === "completed" || awaitsAcceptance(execution))
+        )
+          updates.conditionState = {
+            ...current.conditionState,
+            seenCommit: execution.observedCommit,
+          }
         if (execution.status === "completed") {
           updates.successCount = current.successCount + 1
           updates.lastError = undefined
@@ -8779,6 +8866,39 @@ class TaskSchedulerImpl {
     return this.createSettledExecution(task, { ...params, status: "skipped" }, db)
   }
 
+  /** A check that gave an answer starts the count of unreadable ones again. */
+  private settleConditionCheck(task: ScheduledTask, db: SchedulerDatabase) {
+    return db.mutateTask(task.id, ({ conditionState }) =>
+      conditionState?.undecided ? { conditionState: omitUndecided(conditionState) } : null
+    )
+  }
+
+  /**
+   * Count the starts in a row whose conditions could not be read, and tell the
+   * person once the count shows it is not a passing fault.
+   */
+  private async recordConditionCheck(
+    task: ScheduledTask,
+    receipt: TaskExecution,
+    db: SchedulerDatabase
+  ): Promise<void> {
+    if (
+      receipt.terminalReason !== "condition-unknown" &&
+      receipt.terminalReason !== "condition-timeout"
+    ) {
+      await this.settleConditionCheck(task, db)
+      return
+    }
+    const updated = await db.mutateTask(task.id, (current) => ({
+      conditionState: {
+        ...current.conditionState,
+        undecided: (current.conditionState?.undecided ?? 0) + 1,
+      },
+    }))
+    if (updated?.conditionState?.undecided === UNDECIDED_CHECKS_BEFORE_NOTICE && db.isActive())
+      await notifyTaskEvent(updated, receipt, "conditions-unreadable")
+  }
+
   /**
    * Write a row for something that ended without an execution of its own.
    *
@@ -8840,12 +8960,117 @@ class TaskSchedulerImpl {
     }
   }
 
-  private emitCompletion(task: ScheduledTask, execution: TaskExecution, cause: TaskCause): void {
+  /**
+   * Read what a person decided about the work a run did (ADR-0288 §9), and tell
+   * what follows the run, once. Work sent back for another attempt has not
+   * ended, so nothing hears of it: that attempt is a run of its own. False
+   * while nobody decided, and when the run was not waiting for anybody.
+   */
+  async settleAcceptance(executionId: string): Promise<boolean> {
+    const home = schedulerDb.pinned()
+    const version = this.lifecycleVersion
+    const current = () => home.isActive() && version === this.lifecycleVersion
+    const decision = await this.decisionOn(await home.getExecution(executionId))
+    if (!decision || !current()) return false
+    const execution = await home.settleAcceptance(
+      executionId,
+      decision === "success" ? "accepted" : "rejected"
+    )
+    if (!execution) return false
+    const task = current() ? await home.getTask(execution.taskId) : undefined
+    if (!task || !current()) return true
+    this.broadcastExecutionStatus(task, execution)
+    if (decision !== "rework") {
+      this.announceOutcome(
+        task,
+        // The run did its work. What follows hears how that work was received.
+        decision === "success"
+          ? execution
+          : {
+              ...execution,
+              status: decision === "failure" ? "failed" : "cancelled",
+              terminalReason: "result-rejected",
+            },
+        home,
+        version
+      )
+    }
+    return true
+  }
+
+  /** What a person decided about a run's work, where that is kept: on the board task or the goal. */
+  private async decisionOn(
+    execution: TaskExecution | null
+  ): Promise<TaskEventOutcome | "rework" | undefined> {
+    if (execution?.acceptance !== "pending") return undefined
+    const goalId = execution.output?.goalId
+    if (typeof goalId === "string") {
+      const { getGoal } = await import("@/lib/db/goals")
+      const goal = await getGoal(goalId)
+      // Sent back with changes, it goes on, and may ask again.
+      return goal && isTerminalGoalStatus(goal.status) ? goalOutcome(goal.status) : undefined
+    }
+    const verdict = await getExecutionVerdict(execution.id)
+    if (!verdict) return undefined
+    if (verdict.outcome === "rework") return "rework"
+    return verdict.outcome === "accepted" ? "success" : "failure"
+  }
+
+  /** Settle the runs whose verdict was given while no scheduler was there to hear it. */
+  async settleAcceptances(): Promise<void> {
+    for (const executionId of await schedulerDb.pinned().listRunsAwaitingAcceptance()) {
+      await this.settleAcceptance(executionId)
+    }
+  }
+
+  /** Tell everything that follows a run how it ended: events, linked tasks and workflows. */
+  private announceOutcome(
+    task: ScheduledTask,
+    execution: TaskExecution,
+    home: SchedulerDatabase,
+    version: number
+  ): void {
+    const cause = execution.cause ?? {
+      rootExecutionId: execution.originExecutionId ?? execution.id,
+      ancestors: [task.id],
+    }
+    const outcome = EXECUTION_OUTCOMES[execution.status]
+    if (outcome) this.emitCompletion(task, execution, outcome, cause)
+    if (outcome === "success" || outcome === "failure") {
+      void this.triggerDependentTasks(task, outcome, cause, home, version).catch((error) =>
+        log.error("Failed to trigger dependent tasks:", error)
+      )
+    }
+    // `trigger.scheduler.taskCompleted`. The events cannot stand in for it:
+    // they collapse the task type into a hard-coded subset.
+    void import("./task-completion-linkage")
+      .then(({ dispatchScheduledTaskSettled }) =>
+        home.isActive() && this.lifecycleVersion === version
+          ? dispatchScheduledTaskSettled(task, execution)
+          : undefined
+      )
+      .catch((err) => {
+        log.warn?.("Failed to fan a settled task out to workflows:", err)
+      })
+  }
+
+  /**
+   * A goal, a Squad and a plan announce their own end, with this chain, since
+   * they can go on after the run that started them. The scheduler announces the
+   * task, and the kinds of work nobody else does.
+   */
+  private emitCompletion(
+    task: ScheduledTask,
+    execution: TaskExecution,
+    outcome: TaskEventOutcome,
+    cause: TaskCause
+  ): void {
     const data = {
       taskId: task.id,
       taskName: task.name,
       executionId: execution.id,
       rootExecutionId: cause.rootExecutionId,
+      outcome,
       ...(execution.output !== undefined ? { output: execution.output } : {}),
     }
     const failed = (error: unknown) => log.error("Failed to emit post-execution event:", error)
@@ -8855,10 +9080,7 @@ class TaskSchedulerImpl {
       type === "workflow:completed" ||
       type === "agent:completed" ||
       type === "backup:completed" ||
-      type === "sync:completed" ||
-      type === "goal:completed" ||
-      type === "agent-team:completed" ||
-      type === "plan:completed"
+      type === "sync:completed"
     ) {
       void emitSchedulerEvent(type, data, task.type, cause.ancestors).catch(failed)
     }
@@ -8946,9 +9168,11 @@ class TaskSchedulerImpl {
     const home = schedulerDb.pinned()
     const version = this.lifecycleVersion
     const eventTasks = await home.getActiveEventTasks(eventType)
+    const outcome = completionOutcomeOf(eventType, payload)
     const matchesEvent = (task: ScheduledTask) =>
       task.trigger.type === "event" &&
       task.trigger.eventType === eventType &&
+      (outcome === undefined || (task.trigger.outcomes ?? ["success"]).includes(outcome)) &&
       (!task.trigger.eventSource || task.trigger.eventSource === eventSource)
     let fired = 0
 
@@ -9168,6 +9392,7 @@ class TaskSchedulerImpl {
           consecutiveFailures: _failures,
           monitorState: _monitorState,
           monitorRevision: _monitorRevision,
+          conditionState: _conditionState,
           missedSummary: _missedSummary,
           ...portable
         } = withoutHostPlacement(task)

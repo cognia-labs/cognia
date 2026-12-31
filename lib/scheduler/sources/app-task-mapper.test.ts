@@ -113,6 +113,14 @@ describe("toUnified (app-task-mapper)", () => {
     expect(pluginItem.kind).toBe("plugin")
     expect(pluginItem.status).toBe("paused")
   })
+
+  it("keeps the outcomes an event task runs on, when they are not the default", () => {
+    const trigger = { type: "event" as const, eventType: "goal:completed" }
+    expect(toUnified(makeTask({ trigger })).triggerSummary).not.toHaveProperty("outcomes")
+    expect(
+      toUnified(makeTask({ trigger: { ...trigger, outcomes: ["failure"] } })).triggerSummary
+    ).toMatchObject({ outcomes: ["failure"] })
+  })
 })
 
 it("projects the schedule deadline, remaining budget and reconciliation totals", () => {

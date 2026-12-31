@@ -76,6 +76,7 @@ import {
 } from "@/lib/ai/agent/execution/permissions/unattended-responder"
 import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
 import { holdExecutionClock } from "../execution-clock"
+import type { AgentSend } from "./agent-send"
 import {
   loadOwningWorkspace,
   missingOwningWorkspaceError,
@@ -120,6 +121,12 @@ export interface RunGoalLoopInput {
     options: SendOptions | undefined,
     captureOptions: RunAndCaptureOptions
   ) => Promise<RunAndCaptureResult>
+  /**
+   * The scheduled run's send marker (ADR-0288): saved before the first prompt
+   * leaves, and used to repeat a turn's closing step on its own. The connector
+   * driver has no scheduled run and leaves it unset.
+   */
+  send?: Pick<AgentSend, "begin" | "finish">
   /**
    * Opt-in continuation pacing. OFF by default so the scheduler path is
    * byte-for-byte unchanged (a cron firing IS the scheduled goal's pacing).
@@ -181,6 +188,8 @@ export interface RunGoalLoopResult {
   lastResponse?: string
   error?: string
   awaitingAcceptance?: boolean
+  /** The last turn finished, and keeping what it changed failed. */
+  notSaved?: boolean
   /** True when the driver exited because the goal's generation moved on (paused/stopped/updated externally). */
   stale?: boolean
   /** The goal's exit, when the loop ended on one (not on a stop, abort or error). */
@@ -491,6 +500,7 @@ async function driveGoalLoop(
         const capture = await sendTurn(sessionId, prompt, effectiveResolved, {
           onEvent: usageTracker.observe,
           signal: combinedSignal,
+          ...(input.send ? { beforeDispatch: () => input.send!.begin({ goalId, sessionId }) } : {}),
           ...(typeof input.perTurnTimeoutMs === "number"
             ? { timeoutMs: input.perTurnTimeoutMs }
             : {}),
@@ -504,14 +514,16 @@ async function driveGoalLoop(
         })
         workspaceTurn?.confirmStop()
         settledSuccess = true
-        if (workspaceTurn) {
-          await workspaceTurn.lease.settle("ready", workspaceTurn.executorStop)
-        }
         captureText = capture.text
         lastResponse = capture.text
         captureUsage = capture.usage
         tokensDelta = (capture.usage?.inputTokens ?? 0) + (capture.usage?.outputTokens ?? 0)
         budgetExceeded = capture.resultSubtype === "error_max_budget_usd"
+        if (workspaceTurn) {
+          const { lease, executorStop } = workspaceTurn
+          const settle = () => lease.settle("ready", executorStop)
+          await (input.send ? input.send.finish(settle) : settle())
+        }
       } catch (err) {
         if (workspaceTurn && !settledSuccess) {
           const isAbortOrTimeout =
@@ -534,13 +546,14 @@ async function driveGoalLoop(
         if ((err instanceof RunAndCaptureError && err.code === "aborted") || loopSignal.aborted) {
           return { status: "paused", turns, lastResponse, error: "aborted", stale: true }
         }
-        // A turn-level failure pauses the goal so the schedule's retry/notify
-        // policy can decide what to do, rather than silently looping.
+        // A turn-level failure ends the run, so the schedule's notify policy
+        // can say so, rather than silently looping.
         return {
           status: goal.status,
           turns,
           lastResponse,
           error: err instanceof Error ? err.message : String(err),
+          ...(settledSuccess ? { notSaved: true } : {}),
         }
       } finally {
         releaseDeadline()

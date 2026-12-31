@@ -1316,6 +1316,26 @@ describe("createPluginContext", () => {
         expect(engine.createTask).not.toHaveBeenCalled()
       })
 
+      it("passes on which outcomes of a completion event run the task", async () => {
+        const trigger = {
+          type: "event" as const,
+          eventType: "agent-team:completed",
+          outcomes: ["failure" as const],
+        }
+        const created = await api().createTask({ name: "n", handler: "h", trigger })
+        expect(engine.createTask.mock.calls[0][0].trigger).toEqual(trigger)
+        expect(created.trigger).toEqual(trigger)
+        for (const outcomes of [[], ["done"], "failure"]) {
+          await expect(
+            api().createTask({
+              name: "n",
+              handler: "h",
+              trigger: { ...trigger, outcomes: outcomes as never },
+            })
+          ).rejects.toThrow(/trigger.outcomes must list/)
+        }
+      })
+
       it("refuses jitter on a trigger the scheduler does not jitter", async () => {
         await expect(
           api().createTask({

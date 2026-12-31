@@ -31,6 +31,9 @@ export interface CompactRunReceipt {
   error?: string
   delivery?: TaskExecution["delivery"]
   output?: TaskExecution["output"]
+  /** A run that follows this one reads it here: work that still waits for a person has not passed. */
+  acceptance?: TaskExecution["acceptance"]
+  cause?: TaskExecution["cause"]
   /** True while the row was persisted before its executor was invoked (`dispatch: "starting"`). */
   preDispatch?: true
 }

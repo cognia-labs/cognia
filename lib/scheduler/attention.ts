@@ -41,6 +41,8 @@ export type AttentionKind =
   | "delivery-failed"
   | "missed-runs"
   | "needs-approval"
+  // The work is done and a person has to accept it (ADR-0288).
+  | "awaits-acceptance"
   | "consecutive-failures"
   | "last-run-failed"
   | "source-failed"
@@ -58,7 +60,7 @@ export interface AttentionSignal {
   /** The item this is about, when it is about one. */
   itemUnifiedId?: string
   itemName?: string
-  /** The run, for `running`, `needs-approval` and `last-run-failed`. */
+  /** The run, for `running`, `needs-approval`, `awaits-acceptance` and `last-run-failed`. */
   runUnifiedId?: string
   /** For `needs-approval`: the tools the run was refused, joined. */
   tools?: string
@@ -190,6 +192,15 @@ export function itemAttention(
       severity: "critical",
       ...base,
       detail: item.registration.error,
+    }
+  }
+  if (latestRun?.acceptance === "pending") {
+    return {
+      id: `awaits-acceptance:${item.unifiedId}`,
+      kind: "awaits-acceptance",
+      severity: "attention",
+      ...base,
+      runUnifiedId: latestRun.unifiedId,
     }
   }
   // The latest run stopped for want of an approver. Said before the failure

@@ -235,7 +235,10 @@ export async function executeWorkflowTask(
         triggerOriginAt: execution.scheduledFor?.getTime() ?? startedAt,
         payload: payload.inputs ?? {},
         signal: runAbort.signal,
-        triggeredBy: { source: "schedule" },
+        triggeredBy: {
+          source: "schedule",
+          ...(execution.cause ? { cause: execution.cause } : {}),
+        },
         reserveScheduledRun: host.reserve,
         // The workspace the task was made for, not the one open when it fires.
         ...(task.projectId ? { projectId: task.projectId } : {}),

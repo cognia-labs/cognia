@@ -27,12 +27,12 @@
  */
 
 import type { NotificationRecord } from "@/types/notifications"
-import type { ScheduledTask } from "@/types/scheduler"
+import type { ScheduledTask, TaskEventType } from "@/types/scheduler"
 import { activeDatabaseName } from "@/lib/db/schema"
 import { cascadeReadState } from "./read-state"
 
 const TASK_EVENT_KEY =
-  /^task:(.+?):(start|progress|complete|error|auto-paused|needs-approval)(?::(.+))?$/
+  /^task:(.+?):(start|progress|complete|error|auto-paused|needs-approval|conditions-unreadable)(?::(.+))?$/
 const DUE_KEY = /^pet-scheduled-due:(.+)$/
 const ROUTINE_EVENTS = new Set(["start", "progress", "complete", "due"])
 
@@ -41,7 +41,7 @@ export interface RecurringIdentity {
   /** Canonical coalescing key the producer writes today. */
   key: string
   taskId: string
-  event: "start" | "progress" | "complete" | "error" | "auto-paused" | "needs-approval" | "due"
+  event: TaskEventType | "due"
 }
 
 /** Map a row to its recurring source, or `undefined` for anything else. */

@@ -49,7 +49,7 @@ const CRON_MACROS: Record<string, string> = {
 }
 
 /** The host's IANA timezone, used when a caller omits `timezone`. */
-function localTimezone(): string {
+export function hostTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
   } catch {
@@ -484,7 +484,7 @@ function walkCalendar(
   const until = reverse ? query.latest : query.until
   if (count <= 0 || (after && until && after >= until) || usesNearestWeekday(expression)) return []
   try {
-    const zone = timezone ?? localTimezone()
+    const zone = timezone ?? hostTimeZone()
     const workflow = dialect === "workflow"
     let weekdays: number[] | undefined
     if (workflow) {
@@ -855,7 +855,7 @@ export function matchesCronExpression(expression: string, date: Date, timezone?:
   try {
     const interval = CronExpressionParser.parse(expression, {
       currentDate: new Date(target.getTime() - 1000),
-      tz: timezone ?? localTimezone(),
+      tz: timezone ?? hostTimeZone(),
     })
     const next = interval.next().toDate()
     next.setSeconds(0, 0)

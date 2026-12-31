@@ -5,7 +5,13 @@
  */
 
 import { maxTime } from "date-fns/constants"
-import type { ScheduledTaskStatus, TaskNextRunOverride, TaskTrigger } from "@/types/scheduler"
+import {
+  TASK_EVENT_OUTCOMES,
+  type ScheduledTaskStatus,
+  type TaskEventOutcome,
+  type TaskNextRunOverride,
+  type TaskTrigger,
+} from "@/types/scheduler"
 import { validateCronExpression } from "./cron-parser"
 import { OCCURRENCE_RESOLUTION_MS } from "./occurrence"
 import { validateExcludedDates } from "./runtime-policy"
@@ -73,6 +79,24 @@ function normalizeNextRunOverride(override?: TaskNextRunOverride): TaskNextRunOv
     runAt,
     ...(replacesSlot && !Number.isNaN(replacesSlot.getTime()) ? { replacesSlot } : {}),
   }
+}
+
+/** In one order, and nothing for the default, so equal triggers compare equal. */
+function normalizeOutcomes(outcomes?: TaskEventOutcome[]): TaskEventOutcome[] | undefined {
+  if (outcomes === undefined) return undefined
+  const invalid = (message: string) =>
+    SchedulerError.invalidTrigger(message, {
+      triggerType: "event",
+      field: "outcomes",
+      value: outcomes,
+    })
+  if (!Array.isArray(outcomes) || outcomes.length === 0) {
+    throw invalid("Event trigger outcomes must name at least one outcome")
+  }
+  const unknown = outcomes.find((outcome) => !TASK_EVENT_OUTCOMES.includes(outcome))
+  if (unknown !== undefined) throw invalid(`Unknown event outcome "${String(unknown)}"`)
+  const chosen = TASK_EVENT_OUTCOMES.filter((outcome) => outcomes.includes(outcome))
+  return chosen.length === 1 && chosen[0] === "success" ? undefined : chosen
 }
 
 export function isValidTimezone(timezone: string): boolean {
@@ -214,10 +238,12 @@ export function normalizeTaskTrigger(
         })
       }
 
+      const outcomes = normalizeOutcomes(trigger.outcomes)
       return {
         type: "event",
         eventType,
         eventSource: trigger.eventSource ? String(trigger.eventSource).trim() : undefined,
+        ...(outcomes ? { outcomes } : {}),
         dependsOn,
       }
     }

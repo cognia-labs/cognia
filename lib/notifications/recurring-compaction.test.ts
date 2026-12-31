@@ -48,6 +48,9 @@ describe("recurringIdentityOf", () => {
     })
     expect(recurringIdentityOf({ dedupeKey: "task:t1:complete" })?.key).toBe("task:t1:complete")
     expect(recurringIdentityOf({ dedupeKey: "task:t1:auto-paused:e" })?.event).toBe("auto-paused")
+    expect(recurringIdentityOf({ dedupeKey: "task:t1:conditions-unreadable" })?.event).toBe(
+      "conditions-unreadable"
+    )
     expect(recurringIdentityOf({ dedupeKey: "task:t1:needs-approval:e2" })).toEqual({
       key: "task:t1:needs-approval",
       taskId: "t1",

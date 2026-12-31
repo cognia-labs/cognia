@@ -9,6 +9,7 @@ import type {
   TaskChannelDeliveryRecord,
   TaskExecution,
   TaskExecutionDeliverySummary,
+  TaskEventType,
 } from "@/types/scheduler"
 import {
   assertPersonalSink,
@@ -33,6 +34,7 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { sha256String } from "@/lib/utils/hash"
 import type { FollowedNotification } from "./pending-starts"
 import { captureDatabaseScope } from "@/lib/db/schema"
+import { UNDECIDED_CHECKS_BEFORE_NOTICE } from "./run-conditions"
 import { loggers } from "@cognia/logging"
 import { aggregateDeliveryStatus, awaitsAcceptance, mergeDeliverySummary } from "./delivery-status"
 export { mergeDeliverySummary } from "./delivery-status"
@@ -64,14 +66,7 @@ export const WEBHOOK_DELIVERY_LIMITS = {
   timeoutMs: 10_000,
 } as const
 
-/**
- * `needs-approval` is raised in place of `error` when a run stopped for want of
- * an approver (terminal reason `needs-approval`). It is gated by the same
- * `notification.onError` flag, but reads as "waiting on you" rather than
- * "broken" and coalesces into its own row.
- */
-export type TaskEventType =
-  "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
+export type { TaskEventType }
 
 /** Events that report a run going as planned — not news for maintenance tasks. */
 export const ROUTINE_TASK_EVENTS: ReadonlySet<TaskEventType> = new Set([
@@ -112,7 +107,7 @@ function centerActions(
   const run: NotificationAction = {
     id: "run_now",
     label:
-      eventType === "auto-paused"
+      eventType === "auto-paused" || eventType === "conditions-unreadable"
         ? t("runOnce")
         : eventType === "error"
           ? t("retry")
@@ -147,7 +142,12 @@ function centerActions(
 
 function centerLevelFor(eventType: TaskEventType): NotificationLevel {
   if (eventType === "error") return "error"
-  if (eventType === "auto-paused" || eventType === "needs-approval") return "warning"
+  if (
+    eventType === "auto-paused" ||
+    eventType === "needs-approval" ||
+    eventType === "conditions-unreadable"
+  )
+    return "warning"
   if (eventType === "complete") return "success"
   return "info"
 }
@@ -709,6 +709,8 @@ function getNotificationContent(
       : t(kind === "error" ? "unknownError" : "noApproval")
   } else if (kind === "auto-paused") {
     values.count = task.config.pauseAfterConsecutiveFailures ?? t("several")
+  } else if (kind === "conditions-unreadable") {
+    values.count = UNDECIDED_CHECKS_BEFORE_NOTICE
   }
   return { title: t(`${kind}.title`, { name }), body: t(`${kind}.body`, values) }
 }
@@ -734,6 +736,7 @@ async function sendToastNotification(
       break
     case "auto-paused":
     case "needs-approval":
+    case "conditions-unreadable":
       toast.warning(title, { description: body })
       break
     case "start":

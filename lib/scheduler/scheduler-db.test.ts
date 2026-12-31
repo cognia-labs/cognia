@@ -2870,6 +2870,51 @@ describe("SchedulerDatabase", () => {
       expect(done!.status).toBe("completed")
     })
 
+    it("says after a restart that an instruction that was sent may have been acted on", async () => {
+      const task = createMockTask({ id: "task-sent" })
+      await schedulerDb.createTask(task)
+      const running = createMockExecution(task.id, {
+        id: "run-sent",
+        status: "running",
+        completedAt: undefined,
+      })
+      await schedulerDb.createExecution(running)
+      const kept = { sessionId: "s1", promptSent: true }
+      expect(await schedulerDb.checkpointExecution(running, kept)).toBe(true)
+
+      expect(await schedulerDb.interruptStaleExecutions()).toBe(1)
+      const uncertain = { status: "cancelled", terminalReason: "delivery-uncertain" }
+      expect(await schedulerDb.getExecution("run-sent")).toMatchObject({
+        ...uncertain,
+        output: kept,
+      })
+    })
+
+    it("keeps that mark on a Host whose run rows start empty", async () => {
+      const task = createMockTask({ id: "task-sent-host" })
+      await schedulerDb.createTask(task)
+      const running = createMockExecution(task.id, {
+        id: "run-sent-host",
+        status: "running",
+        completedAt: undefined,
+      })
+      await schedulerDb.createExecution(running)
+      await schedulerDb.checkpointExecution(running, { sessionId: "s1", promptSent: true })
+      await getDb().scheduledTaskRuns.clear()
+
+      expect(await schedulerDb.interruptStaleExecutions()).toBe(1)
+      const receipts = JSON.parse(
+        (await getDb().scheduledTasks.get(task.id))!.recentRunReceipts!
+      ) as Array<Record<string, unknown>>
+      expect(receipts).toEqual([
+        expect.objectContaining({
+          id: "run-sent-host",
+          terminalReason: "delivery-uncertain",
+          output: { promptSent: true },
+        }),
+      ])
+    })
+
     it("interruptStaleExecutions is a no-op when nothing is running", async () => {
       await schedulerDb.createExecution(
         createMockExecution("task-boot", { id: "done-2", status: "completed" })

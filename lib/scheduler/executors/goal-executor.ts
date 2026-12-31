@@ -17,7 +17,10 @@ import type {
 } from "@/types/scheduler"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
+import { resultNotSaved, runWithAgentSend, type AgentSend } from "./agent-send"
 import { scheduledSessionAttribution } from "./session-attribution"
+import { withPlannedTime } from "../planned-time"
+import { whileScheduled } from "../run-cause"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
@@ -42,10 +45,21 @@ async function isOwningProjectPaused(projectId: string | undefined): Promise<boo
   }
 }
 
-export async function executeGoalTask(
+export function executeGoalTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
+): Promise<GoalExecutionResult> {
+  return runWithAgentSend(task, execution, signal, (send) =>
+    runGoalTask(task, execution, signal, send)
+  )
+}
+
+async function runGoalTask(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  signal: AbortSignal,
+  send: AgentSend
 ): Promise<GoalExecutionResult> {
   const refused = assertTaskTypeSupportedOnHost(task.type)
   if (refused) return refused
@@ -120,11 +134,15 @@ export async function executeGoalTask(
     const goal = await getGoalRuntime().createGoal({
       sessionId,
       characterId: payload.characterId,
-      rawObjective: payload.objective,
+      rawObjective: withPlannedTime(payload.objective, task, execution),
       config: payload.config,
       appSettings,
       // Headless: no operator to hold turns for (ADR-0070).
       origin: "scheduler",
+      schedule: {
+        executionId: execution.id,
+        ...(execution.cause ? { cause: execution.cause } : {}),
+      },
     })
     goalId = goal.id
   } catch (err) {
@@ -145,38 +163,44 @@ export async function executeGoalTask(
   // whichever one was active in the UI (`createSession`). That is not the
   // task's workspace, so the loop resolves with none rather than with it.
   const unboundRun = !payload.sessionId && !task.projectId
-  const result = await runGoalLoopHeadless({
-    sessionId,
-    goalId,
-    appSettings,
-    signal,
-    ...(unboundRun ? { workspace: "none" as const } : {}),
-    // Unattended (ADR-0224): requests park for a person, and every turn
-    // carries the task's permission profile.
-    unattended: {
-      label: `Scheduled task: ${task.name}`,
-      ...(payload.permissionProfile ? { permissionProfile: payload.permissionProfile } : {}),
-    },
-  })
+  const result = await whileScheduled(sessionId, execution.cause, () =>
+    runGoalLoopHeadless({
+      sessionId,
+      goalId,
+      appSettings,
+      signal,
+      send,
+      ...(unboundRun ? { workspace: "none" as const } : {}),
+      // Unattended (ADR-0224): requests park for a person, and every turn
+      // carries the task's permission profile.
+      unattended: {
+        label: `Scheduled task: ${task.name}`,
+        ...(payload.permissionProfile ? { permissionProfile: payload.permissionProfile } : {}),
+      },
+    })
+  )
 
   const success = result.status === "completed"
   // A goal paused for approval is waiting on a person. Retrying would create a
   // fresh goal and drive its loop into the same denial.
   const needsApproval =
     !success && (result.exit === "needs_approval" || result.awaitingAcceptance === true)
+  const output = {
+    goalId,
+    sessionId,
+    status: result.status,
+    turns: result.turns,
+    ...(result.awaitingAcceptance ? { awaitingAcceptance: true } : {}),
+    lastResponse: result.lastResponse,
+    ...(result.exit ? { exit: result.exit } : {}),
+    ...(result.needsApproval ? { needsApproval: result.needsApproval } : {}),
+  }
+  if (result.notSaved) return resultNotSaved(result.error, output)
   return {
     success,
     ...(needsApproval ? { terminalReason: "needs-approval" as const } : {}),
-    output: {
-      goalId,
-      sessionId,
-      status: result.status,
-      turns: result.turns,
-      ...(result.awaitingAcceptance ? { awaitingAcceptance: true } : {}),
-      lastResponse: result.lastResponse,
-      ...(result.exit ? { exit: result.exit } : {}),
-      ...(result.needsApproval ? { needsApproval: result.needsApproval } : {}),
-    },
+    ...(result.awaitingAcceptance ? { acceptance: "pending" as const } : {}),
+    output,
     ...(success
       ? {}
       : {

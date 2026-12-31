@@ -22,6 +22,13 @@ const execution: TaskExecution = {
 }
 
 describe("scheduler run mappers", () => {
+  it("carries what a person decided about the result", () => {
+    expect(toUnifiedFromTaskExecution(execution)).not.toHaveProperty("acceptance")
+    expect(toUnifiedFromTaskExecution({ ...execution, acceptance: "pending" }).acceptance).toBe(
+      "pending"
+    )
+  })
+
   it("files a cron run under the schedule item that fired it (WF-07)", () => {
     const row = {
       id: "run-1",

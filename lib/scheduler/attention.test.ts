@@ -315,6 +315,25 @@ describe("itemAttention", () => {
     })
   })
 
+  it("names work that is done and waits for acceptance, and stops once it was judged", () => {
+    const latest = (acceptance?: UnifiedExecutionRun["acceptance"]) =>
+      itemAttention(item("app", "a"), {
+        task: task("a", {}),
+        latestRun: { ...run("app:a", "succeeded", 7), ...(acceptance ? { acceptance } : {}) },
+        hostSupport: supported,
+      })
+    expect(latest("pending")).toEqual({
+      id: "awaits-acceptance:app:a",
+      kind: "awaits-acceptance",
+      severity: "attention",
+      itemUnifiedId: "app:a",
+      itemName: "a",
+      runUnifiedId: "app:a:run:7",
+    })
+    expect(latest("accepted")).toBeNull()
+    expect(latest("rejected")).toBeNull()
+  })
+
   describe("a run that stopped for approval", () => {
     const blocked = (): UnifiedExecutionRun => ({
       ...run("app:a", "failed", 7),

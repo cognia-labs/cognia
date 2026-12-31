@@ -1323,6 +1323,20 @@ export async function renderSchedulerEventCard(
         })
       )
     }
+  } else if (eventType === "conditions-unreadable") {
+    headerTitle = `定时任务没有运行 · ${taskName}`
+    tone = "warning"
+    icon = LARK_ICON.waiting
+    tags = [{ text: "无法判断运行条件", tone: "warning" }]
+    if (bodySummary) {
+      elements.push(
+        larkCallout(
+          escapeLarkCardText(disarmLarkCardTags(bodySummary)),
+          "warning",
+          LARK_ICON.warning
+        )
+      )
+    }
   } else {
     // error
     headerTitle = `定时任务执行失败 · ${taskName}`

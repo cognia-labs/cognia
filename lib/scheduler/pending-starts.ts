@@ -26,6 +26,7 @@ import { z } from "zod"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
 import type {
   ScheduledTask,
+  TaskCause,
   TaskExecutionTerminalReason,
   TaskExecutionTriggerSource,
 } from "@/types/scheduler"
@@ -71,11 +72,6 @@ export interface PendingSlotClaim {
 }
 
 /** A retry a failed attempt scheduled and that has not begun. */
-export interface TaskCause {
-  rootExecutionId: string
-  ancestors: readonly string[]
-}
-
 export interface PendingRetry {
   kind: "retry"
   runRevision?: string

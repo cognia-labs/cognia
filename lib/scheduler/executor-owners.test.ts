@@ -150,6 +150,7 @@ import {
   BUILT_IN_EXECUTOR_TASK_TYPES,
   TASK_EXECUTOR_OWNERS,
   hasTaskExecutorOwner,
+  loadIssueConditionReader,
   loadTaskExecutorOwner,
 } from "./executor-owners"
 import { DEPRECATED_TASK_TYPES } from "./host-support"
@@ -560,4 +561,9 @@ describe("TASK_EXECUTOR_OWNERS", () => {
       "chunk failed to load"
     )
   })
+})
+
+it("loads the issue tracker's answer to a run condition without booting the tracker", async () => {
+  const { hasOpenIssueInView } = await import("@/lib/issues/matching-issues")
+  await expect(loadIssueConditionReader()).resolves.toBe(hasOpenIssueInView)
 })

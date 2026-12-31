@@ -13,13 +13,22 @@
  * there, which is what keeps a timed run and an event-driven run identical in
  * every way that matters: same lease, same retry, same journal, same approval.
  *
+ * The execution ends when the delivery does (ADR-0288 §9): a delivery in the
+ * queue has done nothing yet. It uses no slot and no time limit meanwhile,
+ * since the Bot's queue has its own, and a restarted scheduler goes on waiting
+ * for the same delivery. Accepted work belongs to the Bot: only a person who
+ * cancels this execution cancels it.
+ *
  * Placement follows the scheduler's own rule (ADR-0128): every Host owns its
  * schedule, and this executor runs wherever the task does.
  */
 
 import type { ScheduledTask, TaskExecution, TaskExecutorResult } from "@/types/scheduler"
 
-import type { BotDefinitionRow, BotInstallationRow } from "@/lib/db/bot-types"
+import { liveQuery } from "dexie"
+import type { BotDefinitionRow, BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
+import { getDb, onActiveDatabaseChange } from "@/lib/db/schema"
+import { followedRunHost } from "../followed-run"
 import { scheduledBotTickRecordId } from "../occurrence"
 
 export interface BotTaskPayload extends Record<string, unknown> {
@@ -45,6 +54,83 @@ export async function prepareBotTargetCheck() {
   }
 }
 
+/** The delivery's last row, or `undefined` when it was removed. Rejects once `signal` aborts. */
+async function deliveryEnd(
+  deliveryId: string,
+  signal: AbortSignal
+): Promise<BotEventDeliveryRow | undefined> {
+  const { isTerminalBotDelivery } = await import("@/lib/db/bot-event-deliveries")
+  const deliveries = getDb().botEventDeliveries
+  return new Promise((resolve, reject) => {
+    const finish = () => {
+      subscription.unsubscribe()
+      unsubscribe()
+      signal.removeEventListener("abort", onAbort)
+    }
+    const fail = (error: unknown) => {
+      finish()
+      reject(error)
+    }
+    const onAbort = () => fail(new Error("The scheduler stopped waiting for the delivery"))
+    const unsubscribe = onActiveDatabaseChange(() => fail(new Error("Bot account changed")))
+    const subscription = liveQuery(() => deliveries.get(deliveryId)).subscribe({
+      next: (row) => {
+        if (row && !isTerminalBotDelivery(row.status)) return
+        finish()
+        resolve(row)
+      },
+      error: fail,
+    })
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+/** Wait for an accepted delivery and report how it ended. */
+async function followDelivery(
+  delivery: { id: string; installationId: string },
+  facts: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<TaskExecutorResult> {
+  const host = followedRunHost(signal)
+  await host.follow(delivery.id)
+  const release = host.park()
+  try {
+    const ended = await deliveryEnd(delivery.id, signal).catch(async (error) => {
+      if (signal.reason !== "user-cancelled") throw error
+      const { cancelUndeliveredBotWork } = await import("@/lib/bot/runtime/run")
+      await cancelUndeliveredBotWork(delivery.installationId, [delivery.id])
+      return getDb().botEventDeliveries.get(delivery.id)
+    })
+    const output = { ...facts, deliveryId: delivery.id, ...(ended && { status: ended.status }) }
+    if (!ended) {
+      return { success: false, output, error: "The Bot delivery was removed", retryable: false }
+    }
+    if (ended.status === "succeeded") return { success: true, output }
+    if (ended.cancelledAt !== undefined) {
+      return {
+        success: false,
+        output,
+        error: "The Bot delivery was cancelled",
+        terminalReason: "user-cancelled",
+      }
+    }
+    // Folded into a later event, or turned off meanwhile: rightly never run.
+    if (ended.status === "dismissed") {
+      return { success: true, output: { ...output, skipped: ended.lastError ?? "dismissed" } }
+    }
+    // The Bot's own retry policy has been through its attempts.
+    return {
+      success: false,
+      output,
+      error: ended.lastError ?? "The Bot delivery failed",
+      retryable: false,
+    }
+  } finally {
+    release()
+  }
+}
+
 export async function executeBotTask(
   task: ScheduledTask,
   execution: TaskExecution,
@@ -59,6 +145,10 @@ export async function executeBotTask(
       error: 'A "bot" task needs both an installationId and a triggerId in its payload',
       terminalReason: "executor-failure",
     }
+  }
+  const accepted = followedRunHost(signal).runId
+  if (accepted) {
+    return followDelivery({ id: accepted, installationId }, execution.output ?? {}, signal)
   }
   if (signal.aborted) return { success: false, error: "Bot task aborted before start" }
 
@@ -191,8 +281,9 @@ export async function executeBotTask(
     return { success: false, error: `Bot installation ${installationId} is not runnable` }
   }
 
-  return {
-    success: true,
-    output: { deliveryId: delivery.id, botId: resolved.definition.id, triggerKind: trigger.kind },
-  }
+  return followDelivery(
+    delivery,
+    { botId: resolved.definition.id, triggerKind: trigger.kind },
+    signal
+  )
 }

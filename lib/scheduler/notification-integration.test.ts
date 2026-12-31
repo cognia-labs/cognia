@@ -450,6 +450,25 @@ describe("notification-integration", () => {
       )
     })
 
+    it("warns that a task did not run because its conditions could not be read", async () => {
+      const skipped = {
+        ...mockExecution,
+        status: "skipped" as const,
+        terminalReason: "condition-unknown" as const,
+      }
+
+      await notifyTaskEvent(mockTask, skipped, "conditions-unreadable")
+
+      expect(mockCenterNotify.mock.calls.map(([input]) => input)).toContainEqual(
+        expect.objectContaining({
+          level: "warning",
+          title: "Task Not Run: Test Task",
+          body: expect.stringMatching(/last 3 starts.*run history/),
+          dedupeKey: "task:task-1:conditions-unreadable",
+        })
+      )
+    })
+
     // A run that stopped for want of an approver is waiting on the user, not
     // broken: its own row, a warning, and a body that says it was not retried.
     it("warns that a run needs approval, in a row apart from failures", async () => {

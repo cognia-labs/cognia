@@ -33,6 +33,7 @@ import {
   startPastDeadline,
 } from "./runtime-policy"
 import type { BackfillCandidate } from "./backfill"
+import { isConditionSkip, omitUndecided, type ConditionSkipReason } from "./run-conditions"
 import { unifiedKindForTaskType } from "@/types/scheduler/unified"
 import { nanoid } from "nanoid"
 import type { EntityTable, Collection, Table } from "dexie"
@@ -47,6 +48,7 @@ import type {
   TaskFilter,
   TaskStatistics,
   TaskExecutionPhase,
+  TaskCause,
 } from "@/types/scheduler"
 import { isTaskExecutionPhaseName } from "@cognia/plugin-contract/types/scheduler/execution-phases"
 import type { DBScheduledTask, DBTaskExecution } from "@/lib/db/scheduled-task-types"
@@ -239,6 +241,10 @@ export interface BufferedStartOptions extends ManualRunCondition {
   decide?: (waiting: TaskExecution[]) => TaskExecution[]
   expectedNextRunAt?: string | null
 }
+
+/** Why an admitted start ends without running. It gives its run and slot back. */
+export type BlockedStartReason =
+  "dependencies-unmet" | "catchup-window-expired" | ConditionSkipReason
 
 interface ExecutionStart extends ManualRunCondition {
   backfill?: BackfillCandidate
@@ -557,7 +563,29 @@ function scriptExitStatus(output: NonNullable<TaskExecution["output"]>): TaskExe
   return Object.keys(status).length ? status : undefined
 }
 
-function compactEffectStatus({ taskType, output }: TaskExecution): TaskExecution["output"] {
+function compactEffectStatus(execution: TaskExecution): TaskExecution["output"] {
+  const status = effectStatus(execution)
+  // A restart reads it to say that an agent may have worked (`interruption`).
+  return execution.output?.promptSent === true ? { ...status, promptSent: true } : status
+}
+
+/** What an interrupted run is settled with: an instruction that was sent may have been acted on. */
+function interruption(
+  output: TaskExecution["output"],
+  error: string | undefined
+): Pick<TaskExecution, "terminalReason" | "error"> {
+  return output?.promptSent === true
+    ? {
+        terminalReason: "delivery-uncertain",
+        error: error ?? "Interrupted by app restart after the instruction was sent",
+      }
+    : {
+        terminalReason: "interrupted-on-restart",
+        error: error ?? "Interrupted by app restart",
+      }
+}
+
+function effectStatus({ taskType, output }: TaskExecution): TaskExecution["output"] {
   if (!output) return
   if (taskType === "script") return scriptExitStatus(output)
   if (taskType === "radar-report") {
@@ -574,7 +602,13 @@ function compactEffectStatus({ taskType, output }: TaskExecution): TaskExecution
     }
   }
   if (taskType !== "backup")
-    return output.awaitingAcceptance === true ? { awaitingAcceptance: true } : undefined
+    return output.awaitingAcceptance === true
+      ? {
+          awaitingAcceptance: true,
+          // The goal is what the person decides about.
+          ...(typeof output.goalId === "string" ? { goalId: output.goalId } : {}),
+        }
+      : undefined
   const flags: Record<string, unknown> = {}
   for (const [destination, result] of Object.entries(output)) {
     if (!result || typeof result !== "object" || !("status" in result)) continue
@@ -617,6 +651,9 @@ function toCompactRunReceipt(
     ...(trimmedError !== undefined ? { error: trimmedError } : {}),
     ...(execution.delivery ? { delivery: execution.delivery } : {}),
     output: compactEffectStatus(execution),
+    ...(execution.acceptance ? { acceptance: execution.acceptance } : {}),
+    // Needed again when the person has decided, which can be after a restart.
+    ...(execution.acceptance === "pending" && execution.cause ? { cause: execution.cause } : {}),
     ...(options?.preDispatch ? { preDispatch: true as const } : {}),
   }
 }
@@ -660,6 +697,8 @@ function materializeReceipt(task: DBScheduledTask, receipt: CompactRunReceipt): 
     ...(receipt.error !== undefined ? { error: receipt.error } : {}),
     ...(receipt.delivery ? { delivery: receipt.delivery } : {}),
     ...(receipt.output ? { output: receipt.output } : {}),
+    ...(receipt.acceptance ? { acceptance: receipt.acceptance } : {}),
+    ...(receipt.cause ? { cause: receipt.cause } : {}),
     logs: [],
   }
 }
@@ -1315,6 +1354,16 @@ class SchedulerDatabase {
         updated.monitorRevision = nanoid()
         updated.monitorState = undefined
       }
+      // Another workspace is another repository. Other conditions on the same
+      // one start counting unreadable checks afresh.
+      const conditionState =
+        updated.projectId !== current.projectId
+          ? undefined
+          : JSON.stringify(updated.config.conditions) !== JSON.stringify(current.config.conditions)
+            ? omitUndecided(updated.conditionState)
+            : updated.conditionState
+      const forgetsCondition = conditionState !== updated.conditionState
+      updated.conditionState = conditionState
       const serialized = serializeTask(updated)
       const changes: Record<string, unknown> = { updatedAt: serialized.updatedAt }
       if (options.beginAlarmActivation) changes.alarmActivation = options.beginAlarmActivation
@@ -1362,6 +1411,7 @@ class SchedulerDatabase {
         changes.monitorRevision = updated.monitorRevision
         changes.monitorState = undefined
       }
+      if (forgetsCondition) changes.conditionState = serialized.conditionState
       if (options.statsExecutionId) {
         await this.executions.update(options.statsExecutionId, { statsApplied: true })
         if (
@@ -1987,6 +2037,17 @@ class SchedulerDatabase {
 
   // ========== Execution Operations ==========
 
+  /** Of these tasks, the ones with a start that has not begun, each with the id it runs under. */
+  async getWaitingStarts(taskIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const rows = await this.tasks.bulkGet([...taskIds])
+    return new Map(
+      rows.flatMap((row) => {
+        const start = parsePendingStarts(row?.pendingStarts).find(({ kind }) => kind !== "follow")
+        return row && start ? [[row.id, start.executionId] as const] : []
+      })
+    )
+  }
+
   /**
    * Return the IDs of currently live (`running` or non-queued `pending`)
    * executions of `taskId` in the shared account database.
@@ -2269,6 +2330,61 @@ class SchedulerDatabase {
     })
   }
 
+  /**
+   * Record what a person decided about the work of a run that waits for it.
+   * The run, or `null` when it does not wait: already decided, or not there.
+   */
+  async settleAcceptance(
+    executionId: string,
+    acceptance: "accepted" | "rejected"
+  ): Promise<TaskExecution | null> {
+    return this.transaction("rw", [this.tasks, this.executions], async () => {
+      const row = await this.executions.get(executionId)
+      const task =
+        (row && (await this.tasks.get(row.taskId))) ??
+        (await this.tasks
+          .filter((candidate) =>
+            parseRunReceipts(candidate.recentRunReceipts).some(({ id }) => id === executionId)
+          )
+          .first())
+      const receipts = parseRunReceipts(task?.recentRunReceipts)
+      const receipt = receipts.find(({ id }) => id === executionId)
+      if ((row?.acceptance ?? receipt?.acceptance) !== "pending") return null
+      // A goal that waits for a person has not reached its end, so its run is
+      // kept as unfinished until they accept it.
+      const decided =
+        acceptance === "accepted"
+          ? { acceptance, status: "completed" as const, terminalReason: "completed" as const }
+          : { acceptance }
+      const cleared = acceptance === "accepted" ? { error: undefined } : {}
+      if (row) await this.executions.update(executionId, { ...decided, ...cleared })
+      if (task && receipt) {
+        Object.assign(receipt, decided, cleared)
+        await this.tasks.update(task.id, {
+          recentRunReceipts: JSON.stringify(receipts),
+          // The task says how its last run ended, and that is no longer a question.
+          ...(acceptance === "accepted" && receipts.at(-1) === receipt
+            ? { lastTerminalReason: "completed" }
+            : {}),
+        })
+      }
+      const settled = row
+        ? deserializeExecution({ ...row, ...decided, ...cleared })
+        : task && receipt && materializeReceipt(task, receipt)
+      return settled || null
+    })
+  }
+
+  /** The runs whose result waits for a person, as far as each task remembers its runs. */
+  async listRunsAwaitingAcceptance(): Promise<string[]> {
+    const tasks = await this.tasks.toArray()
+    return tasks.flatMap((task) =>
+      parseRunReceipts(task.recentRunReceipts)
+        .filter(({ acceptance }) => acceptance === "pending")
+        .map(({ id }) => id)
+    )
+  }
+
   private async freshDependencyBatch(
     task: DBScheduledTask,
     ids: string[]
@@ -2280,6 +2396,7 @@ class SchedulerDatabase {
       const latest = parseRunReceipts(parent.recentRunReceipts).at(-1)
       if (
         latest?.status !== "completed" ||
+        (latest.acceptance && latest.acceptance !== "accepted") ||
         latest.monitorRevision !== parent.monitorRevision ||
         task.consumedDependencies?.[parent.id] === latest.id
       )
@@ -2306,7 +2423,7 @@ class SchedulerDatabase {
       manualAdmissionId,
       consumed,
     }: {
-      skipped?: "dependencies-unmet" | "catchup-window-expired"
+      skipped?: BlockedStartReason
       reserve?: boolean
       manualAdmissionId?: string
       consumed?: Record<string, string> | null
@@ -2315,9 +2432,11 @@ class SchedulerDatabase {
     const now = new Date()
     const slot = execution.scheduledFor
     const expired = skipped === "catchup-window-expired"
+    const conditional = isConditionSkip(skipped)
     // A blocked parent join is an attempt. The same root can become eligible
-    // when the final parent commits, so only a dispatched run keeps that ID.
-    const id = skipped && admission?.causal ? nanoid() : execution.id
+    // when the final parent commits, so only a dispatched run keeps that ID,
+    // or one whose conditions were asked: that root has had its answer.
+    const id = skipped && !conditional && admission?.causal ? nanoid() : execution.id
     const receipt: TaskExecution = skipped
       ? {
           ...execution,
@@ -2348,7 +2467,7 @@ class SchedulerDatabase {
       if (
         slot &&
         execution.triggerSource === "catch-up" &&
-        skipped !== "dependencies-unmet" &&
+        (!skipped || expired) &&
         summary &&
         slot.getTime() >= (summary.startAt ?? 0) &&
         slot.getTime() <= (summary.endAt ?? summary.at)
@@ -2388,7 +2507,7 @@ class SchedulerDatabase {
         if (manualAdmissionId)
           patch.pendingManualCharges = [...(task.pendingManualCharges ?? []), manualAdmissionId]
       }
-      if (consumed && !skipped) patch.consumedDependencies = consumed
+      if (consumed && (!skipped || conditional)) patch.consumedDependencies = consumed
       await this.tasks.update(execution.taskId, patch)
     }
     return receipt
@@ -2397,7 +2516,7 @@ class SchedulerDatabase {
   async skipBlockedStart(
     execution: TaskExecution,
     admission: ExecutionStart,
-    reason: "dependencies-unmet" | "catchup-window-expired"
+    reason: BlockedStartReason
   ): Promise<TaskExecution | undefined> {
     const ids = automaticDependencies(admission.task, execution)
     if (reason === "dependencies-unmet" && !ids?.length) return
@@ -2429,7 +2548,11 @@ class SchedulerDatabase {
         })
       }
       if (existing && existing.dispatch !== "queued") return deserializeExecution(existing)
-      return this.writeDispatch(task, execution, admission, { skipped: reason })
+      const consumed =
+        isConditionSkip(reason) && ids?.length
+          ? await this.freshDependencyBatch(task, ids)
+          : undefined
+      return this.writeDispatch(task, execution, admission, { skipped: reason, consumed })
     })
   }
 
@@ -3631,8 +3754,7 @@ class SchedulerDatabase {
           ...current,
           ...releasedAdmission,
           status: "cancelled" as const,
-          terminalReason: "interrupted-on-restart" as const,
-          error: current.error ?? "Interrupted by app restart",
+          ...interruption(deserializeExecution(current).output, current.error),
           completedAt: current.completedAt ?? nowIso,
           dispatch: undefined,
         })
@@ -3686,8 +3808,7 @@ class SchedulerDatabase {
             const nextReceipt: CompactRunReceipt = {
               ...receipt,
               status: "cancelled" as const,
-              terminalReason: "interrupted-on-restart" as const,
-              error: receipt.error ?? "Interrupted by app restart",
+              ...interruption(receipt.output, receipt.error),
               completedAt: receipt.completedAt ?? nowIso,
             }
             delete nextReceipt.preDispatch
@@ -3838,6 +3959,18 @@ function deserializeNextRunOverride(
   }
 }
 
+function deserializeConditionState(serialized: string): ScheduledTask["conditionState"] {
+  try {
+    const raw = JSON.parse(serialized) as Record<string, unknown> | null
+    return {
+      ...(typeof raw?.seenCommit === "string" ? { seenCommit: raw.seenCommit } : {}),
+      ...(typeof raw?.undecided === "number" ? { undecided: raw.undecided } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
 function deserializeMonitorState(serialized: string): ScheduledTask["monitorState"] | undefined {
   try {
     const raw = JSON.parse(serialized) as Record<string, unknown>
@@ -3882,6 +4015,7 @@ function serializeTask(task: ScheduledTask): DBScheduledTask {
     missedSummary: task.missedSummary,
     monitorRevision: task.monitorRevision,
     monitorState: task.monitorState ? JSON.stringify(task.monitorState) : undefined,
+    conditionState: task.conditionState ? JSON.stringify(task.conditionState) : undefined,
     createdBy: JSON.stringify(task.createdBy ?? { kind: "user" }),
     // Denormalized so `[createdBySource+status]` can answer a per-source quota
     // without decrypting `createdBy` on every row. Defaults to "user" for the
@@ -4000,6 +4134,9 @@ function deserializeTask(dbTask: DBScheduledTask): ScheduledTask {
     missedSummary: dbTask.missedSummary,
     monitorRevision: dbTask.monitorRevision,
     monitorState: dbTask.monitorState ? deserializeMonitorState(dbTask.monitorState) : undefined,
+    ...(dbTask.conditionState && {
+      conditionState: deserializeConditionState(dbTask.conditionState),
+    }),
     createdBy: dbTask.createdBy ? JSON.parse(dbTask.createdBy) : { kind: "user" },
     projectId: dbTask.projectId,
     ...storedRunProgress(dbTask),
@@ -4097,6 +4234,9 @@ function serializeExecution(execution: TaskExecution): DBTaskExecution {
       ? { phases: JSON.stringify(execution.phases) }
       : {}),
     ...(execution.delivery ? { delivery: JSON.stringify(execution.delivery) } : {}),
+    ...(execution.cause ? { cause: JSON.stringify(execution.cause) } : {}),
+    ...(execution.acceptance ? { acceptance: execution.acceptance } : {}),
+    ...(execution.observedCommit ? { observedCommit: execution.observedCommit } : {}),
   }
 }
 
@@ -4132,6 +4272,23 @@ function deserializeExecution(dbExecution: DBTaskExecution): TaskExecution {
     })),
     ...deserializePhases(dbExecution.phases),
     ...deserializeDelivery(dbExecution.delivery),
+    ...deserializeCause(dbExecution.cause),
+    ...(dbExecution.acceptance
+      ? { acceptance: dbExecution.acceptance as TaskExecution["acceptance"] }
+      : {}),
+    ...(dbExecution.observedCommit ? { observedCommit: dbExecution.observedCommit } : {}),
+  }
+}
+
+function deserializeCause(raw: string | undefined): { cause?: TaskCause } {
+  if (!raw) return {}
+  try {
+    const cause = JSON.parse(raw) as Partial<TaskCause>
+    return typeof cause.rootExecutionId === "string" && Array.isArray(cause.ancestors)
+      ? { cause: { rootExecutionId: cause.rootExecutionId, ancestors: cause.ancestors } }
+      : {}
+  } catch {
+    return {}
   }
 }
 

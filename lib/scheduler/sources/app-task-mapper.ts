@@ -53,6 +53,7 @@ function triggerSummaryFor(task: TaskProjection): UnifiedScheduledItem["triggerS
     intervalMs: task.trigger.intervalMs,
     runAtMs: task.trigger.runAt ? task.trigger.runAt.getTime() : undefined,
     eventType: task.trigger.eventType,
+    ...(task.trigger.outcomes ? { outcomes: task.trigger.outcomes } : {}),
     timezone: task.trigger.timezone,
     ...(task.trigger.excludedDates?.length ? { excludedDates: task.trigger.excludedDates } : {}),
     ...(task.trigger.nextRunOverride

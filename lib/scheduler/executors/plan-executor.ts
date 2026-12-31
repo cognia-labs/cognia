@@ -87,6 +87,7 @@ export async function executePlanTask(
     const result = await getPlanRuntime().runPlan(payload.planId, {
       signal,
       ...(client ? { client } : {}),
+      ...(execution.cause ? { cause: execution.cause } : {}),
     })
 
     if (!result) {

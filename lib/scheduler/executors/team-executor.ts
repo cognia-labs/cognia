@@ -12,16 +12,28 @@ import type {
   TaskExecutorResult,
 } from "@/types/scheduler"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
+import { runWithAgentSend, type AgentSend } from "./agent-send"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
 
 type TeamExecutionResult = TaskExecutorResult
 
-export async function executeAgentTeamTask(
+export function executeAgentTeamTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
+): Promise<TeamExecutionResult> {
+  return runWithAgentSend(task, execution, signal, (send) =>
+    runAgentTeamTask(task, execution, signal, send)
+  )
+}
+
+async function runAgentTeamTask(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  signal: AbortSignal,
+  send: AgentSend
 ): Promise<TeamExecutionResult> {
   // Host gate: every teammate turn goes through the sidecar. A browser-only
   // shell has none, so refuse with the structured reason rather than letting
@@ -57,19 +69,24 @@ export async function executeAgentTeamTask(
     ultracode: payload.ultracode,
   })
 
+  const [{ runSquadToEnd, SquadRunRefusedError }, { buildSquadStartInput }] = await Promise.all([
+    import("@/lib/squads/squad/run-squad-to-end"),
+    import("@/lib/squads/squad/build-start-input"),
+  ])
   try {
-    const [{ runSquadToEnd }, { buildSquadStartInput }] = await Promise.all([
-      import("@/lib/squads/squad/run-squad-to-end"),
-      import("@/lib/squads/squad/build-start-input"),
-    ])
+    const runId = `run_team_scheduled_${execution.id}`
+    await send.begin({ teamId: payload.teamId, runId })
     // The execution id keys the run, so a re-fired execution waits on the
     // run it already started instead of starting another.
     const end = await runSquadToEnd(
       buildSquadStartInput({
         squadId: payload.teamId,
-        runId: `run_team_scheduled_${execution.id}`,
+        runId,
         ...(typeof payload.ultracode === "boolean" ? { ultracode: payload.ultracode } : {}),
-        surface: { kind: "scheduler" },
+        surface: {
+          kind: "scheduler",
+          ...(execution.cause ? { cause: execution.cause } : {}),
+        },
       }),
       { ...(signal ? { signal } : {}) }
     )
@@ -86,6 +103,7 @@ export async function executeAgentTeamTask(
       ...(success ? {} : { error: `Team ended with status: ${end.status}` }),
     }
   } catch (err) {
+    if (err instanceof SquadRunRefusedError) send.withdraw()
     return { success: false, error: err instanceof Error ? err.message : String(err) }
   }
 }

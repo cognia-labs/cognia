@@ -7,7 +7,19 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   finishToolExecutionRun: jest.fn(async () => undefined),
 }))
 import type { GoalPermissionResponder, RunGoalLoopInput } from "./goal-headless-runner"
+import type { RunAndCaptureOptions } from "@/lib/ai/agent/execution/capture-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+
+/** Answers instead of the real lease while a case sets one. */
+const workspaceTurn: { current?: unknown } = {}
+jest.mock("@/lib/task-workspace/run-lease", () => {
+  const actual = jest.requireActual("@/lib/task-workspace/run-lease")
+  return {
+    ...actual,
+    openSendOptionsWorkspaceTurn: async (...args: unknown[]) =>
+      workspaceTurn.current ?? actual.openSendOptionsWorkspaceTurn(...args),
+  }
+})
 
 const getGoalMock = jest.fn()
 const recordGoalUsageMock = jest.fn(async (..._args: unknown[]) => null)
@@ -187,6 +199,57 @@ describe("runGoalLoopHeadless", () => {
     // tokensDelta from usage is forwarded to the driver, which books nothing.
     expect(handleTurnCompleteMock.mock.calls[0][0].tokensDelta).toBe(7)
     expect(handleTurnCompleteMock.mock.calls[0][0]).not.toHaveProperty("usage")
+  })
+
+  describe("with the scheduled run's send marker (ADR-0288 §7)", () => {
+    const settle = jest.fn(async (..._args: unknown[]) => undefined)
+    beforeEach(() => {
+      settle.mockReset().mockResolvedValue(undefined)
+      getGoalMock.mockResolvedValue(activeGoal)
+      handleTurnCompleteMock.mockResolvedValue({
+        kind: "exit",
+        resultingStatus: "completed",
+        exit: "judge_done",
+        reason: "done",
+      })
+      workspaceTurn.current = {
+        options: { model: "m" },
+        lease: { settle },
+        executorStop: Promise.resolve(),
+        confirmStop: () => undefined,
+      }
+    })
+    afterEach(() => void delete workspaceTurn.current)
+
+    it("saves the mark at the hand-over and repeats only the workspace's closing step", async () => {
+      const begin = jest.fn(async (..._args: unknown[]) => undefined)
+      const send: RunGoalLoopInput["send"] = {
+        begin,
+        finish: async (step) => step().catch(() => step()),
+      }
+      settle.mockRejectedValueOnce(new Error("busy"))
+      runCaptureMock.mockImplementationOnce(
+        async (_id: string, _prompt: string, _options: unknown, capture: RunAndCaptureOptions) => {
+          await capture.beforeDispatch!()
+          return { text: "r1" }
+        }
+      )
+      expect(await runGoalLoopHeadless(input({ send }))).toMatchObject({ status: "completed" })
+      expect(begin).toHaveBeenCalledWith({ goalId: "g1", sessionId: "s1" })
+      expect(runCaptureMock).toHaveBeenCalledTimes(1)
+      expect(settle).toHaveBeenCalledTimes(2)
+    })
+
+    it("hands back the finished turn's answer when it could not be saved", async () => {
+      settle.mockRejectedValue(new Error("disk full"))
+      runCaptureMock.mockResolvedValueOnce({ text: "r1" })
+      expect(await runGoalLoopHeadless(input())).toMatchObject({
+        notSaved: true,
+        lastResponse: "r1",
+        error: "disk full",
+      })
+      expect(handleTurnCompleteMock).not.toHaveBeenCalled()
+    })
   })
 
   it("books each turn once, under the goal, naming who served it (F02)", async () => {

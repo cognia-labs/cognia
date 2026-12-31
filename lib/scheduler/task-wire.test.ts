@@ -12,7 +12,7 @@ import {
   updateScheduledTaskInput,
   scheduledTaskType,
 } from "./task-wire"
-import type { ScheduledTaskType } from "@/types/scheduler"
+import { TASK_EVENT_OUTCOMES, type ScheduledTaskType } from "@/types/scheduler"
 import { z } from "zod"
 
 it("serializes every scheduler kind with typed dates for import and creation", () => {
@@ -35,6 +35,12 @@ it("exports a JSON shape for partial edits and rejects invalid wall dates", () =
     trigger: { dependsOn: ["a"] },
   })
   expect(updateScheduledTaskInput.safeParse({ endAt: "2027-02-29T00:00:00Z" }).success).toBe(false)
+  const outcomes = [...TASK_EVENT_OUTCOMES]
+  expect(updateScheduledTaskInput.parse({ trigger: { outcomes } })).toEqual({
+    trigger: { outcomes },
+  })
+  for (const outcomes of [[], ["done"]])
+    expect(updateScheduledTaskInput.safeParse({ trigger: { outcomes } }).success).toBe(false)
 })
 
 it("checks delivery targets and monitor conditions without stripping executor inputs", () => {
@@ -215,4 +221,26 @@ it("T066 round-trips extended occurrence instants but rejects impossible calenda
       false
     )
   }
+})
+
+it("carries run conditions, with the filter their view had, and refuses other shapes", () => {
+  const conditions = [
+    { kind: "new-commits" },
+    {
+      kind: "matching-issues",
+      viewId: "assigned",
+      filter: { priorities: ["urgent"], issueProjectIds: ["p"] },
+    },
+  ]
+  expect(updateScheduledTaskInput.parse({ config: { conditions } })).toEqual({
+    config: { conditions },
+  })
+  for (const bad of [
+    { kind: "matching-issues" },
+    { kind: "weather" },
+    { kind: "matching-issues", viewId: "all", filter: { priorities: ["whenever"] } },
+  ])
+    expect(updateScheduledTaskInput.safeParse({ config: { conditions: [bad] } }).success).toBe(
+      false
+    )
 })

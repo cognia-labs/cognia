@@ -106,6 +106,22 @@ describe("trigger-normalizer", () => {
       ).toThrow(SchedulerError)
     })
 
+    it("keeps chosen outcomes in one order, and none for the default", () => {
+      const outcomesOf = (outcomes?: unknown) =>
+        normalizeTaskTrigger({
+          type: "event",
+          eventType: "goal:completed",
+          outcomes: outcomes as never,
+        })
+      expect(outcomesOf(["cancelled", "failure", "cancelled"])).toMatchObject({
+        outcomes: ["failure", "cancelled"],
+      })
+      expect(outcomesOf(["success"])).not.toHaveProperty("outcomes")
+      expect(outcomesOf()).not.toHaveProperty("outcomes")
+      for (const wrong of [[], ["done"], "failure"])
+        expect(() => outcomesOf(wrong)).toThrow(SchedulerError)
+    })
+
     it("normalizes interval trigger and floors interval", () => {
       const trigger = normalizeTaskTrigger({
         type: "interval",

@@ -7,6 +7,7 @@
 
 import { loggers } from "@cognia/logging"
 import { captureDatabaseScope } from "@/lib/db/schema"
+import { TASK_EVENT_OUTCOMES, type TaskCause, type TaskEventOutcome } from "@/types/scheduler"
 
 const log = loggers.scheduler
 
@@ -101,6 +102,62 @@ export async function emitSchedulerEvent(
     log.error(`Failed to emit scheduler event: ${eventType}`, error)
     throw error
   }
+}
+
+/** The events that tell how a run ended. */
+export type CompletionEventType = Exclude<
+  Extract<SchedulerEventType, `${string}:completed`>,
+  "session:completed"
+>
+
+/** Whether an event tells how some work ended. Nothing says so of a session. */
+export function isCompletionEventType(eventType: string): eventType is CompletionEventType {
+  return (
+    isValidEventType(eventType) &&
+    eventType.endsWith(":completed") &&
+    eventType !== "session:completed"
+  )
+}
+
+/**
+ * How the work an event is about ended, or `undefined` when the event is about
+ * something else or does not say. A custom event may use `outcome` for its own
+ * purpose, so only the built-in completion events are read.
+ */
+export function completionOutcomeOf(
+  eventType: string,
+  data: Record<string, unknown> | undefined
+): TaskEventOutcome | undefined {
+  if (!isCompletionEventType(eventType)) return undefined
+  return TASK_EVENT_OUTCOMES.find((outcome) => outcome === data?.outcome)
+}
+
+/**
+ * Tell that a run ended (ADR-0288 §9). The owner of the run calls this, once,
+ * when it has ended for good: a run that waits for a person has not. A task
+ * that listens runs once for each root, so telling it again does no harm.
+ */
+export function emitRunCompleted(event: {
+  type: CompletionEventType
+  runId: string
+  outcome: TaskEventOutcome
+  source: string
+  /**
+   * The schedules behind the run, none of which its end starts. The root is the
+   * scheduled execution when this run is all that execution does, and the run
+   * itself when it is a step on the way: then each step counts on its own.
+   */
+  cause?: TaskCause
+  /** Ids and counts. The words of a result stay where they are. */
+  data?: Record<string, unknown>
+}): Promise<void> {
+  const { type, runId, outcome, source, cause, data } = event
+  return emitSchedulerEvent(
+    type,
+    { ...data, runId, outcome, rootExecutionId: cause?.rootExecutionId ?? runId },
+    source,
+    cause?.ancestors ?? []
+  )
 }
 
 /**

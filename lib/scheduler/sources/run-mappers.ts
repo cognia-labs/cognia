@@ -38,6 +38,7 @@ export function toUnifiedFromTaskExecution(exec: TaskExecution): UnifiedExecutio
     logs: exec.logs.map(mapTaskExecLog),
     triggerSource: exec.triggerSource,
     ...(exec.terminalReason ? { terminalReason: exec.terminalReason } : {}),
+    ...(exec.acceptance ? { acceptance: exec.acceptance } : {}),
     ...(exec.phases && exec.phases.length > 0 ? { phases: exec.phases } : {}),
     ...(exec.delivery ? { delivery: exec.delivery } : {}),
     origin: { tableName: "scheduledTaskRuns", nativeId: exec.id },

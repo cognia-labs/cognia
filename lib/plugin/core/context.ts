@@ -3425,13 +3425,14 @@ import {
   sameTaskDefinition,
 } from "@/lib/scheduler/task-revision"
 import { createTrackedPluginTask } from "../bridge/scheduled-task-bridge"
-import type {
-  ScheduledTask,
-  TaskExecution,
-  TaskExecutionConfig,
-  TaskOverlapPolicy,
-  TaskTrigger,
-  UpdateScheduledTaskInput,
+import {
+  TASK_EVENT_OUTCOMES,
+  type ScheduledTask,
+  type TaskExecution,
+  type TaskExecutionConfig,
+  type TaskOverlapPolicy,
+  type TaskTrigger,
+  type UpdateScheduledTaskInput,
 } from "@/types/scheduler"
 
 /** The payload every plugin task row carries (`lib/scheduler/executors/plugin-executor.ts`). */
@@ -3576,10 +3577,22 @@ function mapPluginTaskTrigger(trigger: unknown): TaskTrigger {
       if (trigger.eventSource !== undefined && typeof trigger.eventSource !== "string") {
         throw schedulerInputError("trigger.eventSource must be a string")
       }
+      const { outcomes } = trigger
+      if (
+        outcomes !== undefined &&
+        (!Array.isArray(outcomes) ||
+          outcomes.length === 0 ||
+          outcomes.some((outcome) => !TASK_EVENT_OUTCOMES.includes(outcome)))
+      ) {
+        throw schedulerInputError(
+          `trigger.outcomes must list one or more of ${TASK_EVENT_OUTCOMES.join(", ")}`
+        )
+      }
       return {
         type: "event",
         eventType,
         ...(trigger.eventSource ? { eventSource: trigger.eventSource } : {}),
+        ...(outcomes ? { outcomes: [...outcomes] } : {}),
       }
     }
     default:
@@ -3727,6 +3740,7 @@ function mapStoredTrigger(task: ScheduledTask): PluginTaskTrigger {
         type: "event",
         eventType: trigger.eventType ?? "",
         ...(trigger.eventSource ? { eventSource: trigger.eventSource } : {}),
+        ...(trigger.outcomes ? { outcomes: trigger.outcomes } : {}),
       }
     default:
       throw new Error(

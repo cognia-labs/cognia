@@ -31,7 +31,7 @@ import type {
 import type { PendingStart } from "./pending-starts"
 import { scheduledOccurrenceExecutionId } from "./occurrence"
 import { followedRunHost } from "./followed-run"
-import { emitSchedulerEvent } from "./event-integration"
+import { emitRunCompleted, emitSchedulerEvent } from "./event-integration"
 import { deliverTaskNotification, notifyTaskEvent } from "./notification-integration"
 import { registerTaskPrewarmer, unregisterTaskPrewarmer } from "./prewarm"
 import { dispatchScheduledTaskSettled } from "./task-completion-linkage"
@@ -91,11 +91,19 @@ jest.mock("@/lib/radar/briefing-notice", () => ({
   sendBriefingNotice: (...args: unknown[]) => mockBriefingNotice(...args),
 }))
 jest.mock("./event-integration", () => ({
-  TASK_COMPLETED_EVENT: "task:completed",
+  ...jest.requireActual("./event-integration"),
   emitSchedulerEvent: jest.fn(async () => {}),
 }))
 jest.mock("./task-completion-linkage", () => ({
   dispatchScheduledTaskSettled: jest.fn(async () => {}),
+}))
+const mockNewCommits = jest.fn()
+jest.mock("./new-commits", () => ({
+  readNewCommits: (...args: unknown[]) => mockNewCommits(...args),
+}))
+const mockMatchingIssues = jest.fn()
+jest.mock("@/lib/issues/matching-issues", () => ({
+  hasOpenIssueInView: (...args: unknown[]) => mockMatchingIssues(...args),
 }))
 const mockScheduledTaskCreate = jest.fn()
 let mockPreRunGate: (() => Promise<boolean>) | undefined
@@ -6130,6 +6138,691 @@ describe("scheduler cascades", () => {
     await until(() => scheduler.getActiveWorkCount() === 0, "concurrent execution")
     expect(executor).toHaveBeenCalledTimes(1)
     expect(await scheduler.getTask("once")).toMatchObject({ runCount: 1, successCount: 1 })
+  })
+})
+
+// O19, O24 / ADR-0288 §9: what follows a run hears how it ended, once, and not
+// before a person decided about work that needs them.
+describe("what follows a run", () => {
+  const listener = (id: string, trigger: Partial<ScheduledTask["trigger"]> = {}) =>
+    liveDraft({
+      id,
+      nextRunAt: undefined,
+      trigger: { type: "event", eventType: "task:completed", eventSource: "source", ...trigger },
+    })
+  const source = (overrides: Partial<ScheduledTask> = {}) =>
+    liveDraft({
+      id: "source",
+      nextRunAt: undefined,
+      trigger: { type: "event", eventType: "custom" },
+      ...overrides,
+    })
+  const verdict = (executionId: string, outcome: "accepted" | "ended" | "rework") =>
+    getDb().agentTaskAttempts.put({
+      id: `attempt-${executionId}`,
+      taskId: "card",
+      attempt: 1,
+      schedulerExecutionId: executionId,
+      verdict: { outcome, at: 1 },
+    } as never)
+  /** Every task that ran, in order. The source answers with `result`. */
+  const watch = (result: (execution: TaskExecution) => Promise<TaskExecutorResult>) => {
+    const ran: string[] = []
+    registerTaskExecutor("test", async (task, execution) => {
+      ran.push(task.id)
+      return task.id === "source" ? result(execution) : { success: true }
+    })
+    return ran
+  }
+
+  beforeEach(() => {
+    jest
+      .mocked(emitSchedulerEvent)
+      .mockImplementation((type, data, from, lineage) =>
+        scheduler.triggerEventTask(type, from, data, lineage)
+      )
+    jest.mocked(dispatchScheduledTaskSettled).mockClear()
+  })
+  afterEach(async () => {
+    jest.mocked(emitSchedulerEvent).mockImplementation(async () => {})
+    await getDb().agentTaskAttempts.clear()
+    await getDb().chatGoals.clear()
+  })
+
+  it.each([
+    ["success", { success: true }, ["by-default", "on-success"]],
+    ["failure", { success: false, error: "no" }, ["on-failure"]],
+    [
+      "cancelled",
+      { success: false, error: "stopped", terminalReason: "user-cancelled" },
+      ["on-cancelled"],
+    ],
+  ] as const)("starts only the tasks that asked for %s", async (_outcome, result, expected) => {
+    await schedulerDb.createTask(source())
+    await schedulerDb.createTask(listener("by-default"))
+    for (const outcome of ["success", "failure", "cancelled"] as const)
+      await schedulerDb.createTask(listener(`on-${outcome}`, { outcomes: [outcome] }))
+    const ran = watch(async () => result)
+    await scheduler.runTaskNow("source")
+    await until(() => ran.length > expected.length, "the listeners")
+    await settle(40)
+    expect(ran.slice(1).sort()).toEqual([...expected])
+  })
+
+  it.each(["skip", "allow"] as const)(
+    "does not let a goal start itself again, with overlapPolicy %s",
+    async (overlapPolicy) =>
+      withCompletionBridge(async () => {
+        const config = { ...draft().config, overlapPolicy }
+        await schedulerDb.createTask({
+          ...listener("goal", {
+            eventType: "goal:completed",
+            eventSource: undefined,
+            outcomes: ["success", "failure", "cancelled"],
+          }),
+          config,
+        })
+        await schedulerDb.createTask(
+          listener("after-goal", { eventType: "goal:completed", eventSource: undefined })
+        )
+        const ran: string[] = []
+        registerTaskExecutor("test", async (task, execution) => {
+          ran.push(task.id)
+          // The goal tells its own end, with the chain its scheduled run gave it.
+          if (task.id === "goal") {
+            await emitRunCompleted({
+              type: "goal:completed",
+              runId: `goal-${ran.length}`,
+              outcome: "success",
+              source: "goal",
+              cause: execution.cause,
+            })
+          }
+          return { success: true }
+        })
+        await scheduler.runTaskNow("goal")
+        await until(() => ran.length >= 2, "the other listener")
+        await settle(80)
+        expect(ran).toEqual(["goal", "after-goal"])
+      })
+  )
+
+  it("starts a task once for a Squad run it follows in two ways, and is told of twice", async () =>
+    withCompletionBridge(async () => {
+      await schedulerDb.createTask(source({ onSuccessTaskIds: ["next"] }))
+      await schedulerDb.createTask({
+        ...listener("next", { eventType: "agent-team:completed", eventSource: undefined }),
+        config: { ...draft().config, overlapPolicy: "allow" },
+      })
+      const ran: string[] = []
+      registerTaskExecutor("test", async (task, execution) => {
+        ran.push(task.id)
+        if (task.id === "source") {
+          const end = {
+            type: "agent-team:completed",
+            runId: "squad-1",
+            outcome: "success",
+            source: "agent-team",
+            cause: execution.cause,
+          } as const
+          // The run ends, and the issue it is for records it.
+          await emitRunCompleted(end)
+          await emitRunCompleted(end)
+        }
+        return { success: true }
+      })
+      await scheduler.runTaskNow("source")
+      await until(() => ran.length >= 2, "the task that follows")
+      await settle(80)
+      expect(ran).toEqual(["source", "next"])
+    }))
+
+  it("does not ask an event that tells no outcome for one", async () => {
+    await schedulerDb.createTask(
+      listener("on-custom", { eventType: "custom", eventSource: undefined })
+    )
+    await schedulerDb.createTask(
+      listener("on-sync", { eventType: "sync:failed", eventSource: undefined })
+    )
+    const ran = watch(async () => ({ success: true }))
+    // A custom event may use the word for a purpose of its own.
+    await scheduler.triggerEventTask("custom", undefined, { outcome: "failure" })
+    await scheduler.triggerEventTask("sync:failed")
+    await until(() => ran.length === 2, "both listeners")
+    expect(ran.sort()).toEqual(["on-custom", "on-sync"])
+  })
+
+  const waiting = async () => {
+    await schedulerDb.createTask(
+      source({ onSuccessTaskIds: ["linked"], onFailureTaskIds: ["remedy"] })
+    )
+    for (const id of ["linked", "remedy"])
+      await schedulerDb.createTask(source({ id, trigger: { type: "event", eventType: id } }))
+    await schedulerDb.createTask(listener("heard"))
+    await schedulerDb.createTask(listener("alarm", { outcomes: ["failure"] }))
+  }
+
+  it("holds everything until the result is accepted, then tells it once", async () => {
+    await waiting()
+    const ran = watch(async () => ({ success: true, acceptance: "pending" }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await settle(40)
+    expect(ran).toEqual(["source"])
+    expect(dispatchScheduledTaskSettled).not.toHaveBeenCalled()
+    expect(await schedulerDb.getExecution(run.id)).toMatchObject({ acceptance: "pending" })
+    // Nobody decided yet, so asking changes nothing.
+    expect(await scheduler.settleAcceptance(run.id)).toBe(false)
+
+    await verdict(run.id, "accepted")
+    expect(
+      await Promise.all([scheduler.settleAcceptance(run.id), scheduler.settleAcceptance(run.id)])
+    ).toEqual(expect.arrayContaining([true, false]))
+    await until(() => ran.length === 3, "what follows")
+    expect(await scheduler.settleAcceptance(run.id)).toBe(false)
+    await settle(40)
+    expect(ran.slice(1).sort()).toEqual(["heard", "linked"])
+    expect(await schedulerDb.getExecution(run.id)).toMatchObject({
+      acceptance: "accepted",
+      status: "completed",
+    })
+    const told = jest
+      .mocked(dispatchScheduledTaskSettled)
+      .mock.calls.filter(([task]) => task.id === "source")
+    expect(told).toEqual([[expect.anything(), expect.objectContaining({ status: "completed" })]])
+  })
+
+  it("treats a rejected result as a failure for what follows", async () => {
+    await waiting()
+    const ran = watch(async () => ({ success: true, acceptance: "pending" }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await verdict(run.id, "ended")
+    await scheduler.settleAcceptance(run.id)
+    await until(() => ran.length === 3, "what follows")
+    await settle(40)
+    expect(ran.slice(1).sort()).toEqual(["alarm", "remedy"])
+    expect(dispatchScheduledTaskSettled).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "source" }),
+      expect.objectContaining({ status: "failed", terminalReason: "result-rejected" })
+    )
+    // The run itself did finish.
+    expect(await schedulerDb.getExecution(run.id)).toMatchObject({
+      acceptance: "rejected",
+      status: "completed",
+    })
+  })
+
+  it("tells nothing of work sent back for another attempt", async () => {
+    await waiting()
+    const ran = watch(async () => ({ success: true, acceptance: "pending" }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await verdict(run.id, "rework")
+    await scheduler.settleAcceptance(run.id)
+    await settle(60)
+    expect(await schedulerDb.getExecution(run.id)).toMatchObject({ acceptance: "rejected" })
+    expect(ran).toEqual(["source"])
+    expect(dispatchScheduledTaskSettled).not.toHaveBeenCalled()
+  })
+
+  it("hears a verdict that was given before the run was settled", async () => {
+    await waiting()
+    const ran = watch(async (execution) => {
+      await verdict(execution.id, "accepted")
+      return { success: true, acceptance: "pending" }
+    })
+    await scheduler.runTaskNow("source")
+    await until(() => ran.length === 3, "what follows")
+    expect(ran.slice(1).sort()).toEqual(["heard", "linked"])
+  })
+
+  it("hears a verdict that was given while no scheduler ran", async () => {
+    await waiting()
+    const ran = watch(async () => ({ success: true, acceptance: "pending" }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await settle(40)
+    scheduler.stop()
+    await verdict(run.id, "accepted")
+    await restartScheduler()
+    await scheduler.settleAcceptances()
+    await until(() => ran.length === 3, "what follows")
+    await scheduler.settleAcceptances()
+    await settle(40)
+    expect(ran.slice(1).sort()).toEqual(["heard", "linked"])
+  })
+
+  it("does not take a result that waits for a person as a dependency", async () => {
+    await schedulerDb.createTask(source())
+    await schedulerDb.createTask(
+      source({ id: "after", trigger: { type: "event", eventType: "after", dependsOn: ["source"] } })
+    )
+    const ran = watch(async () => ({ success: true, acceptance: "pending" }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await scheduler.fireEventTasks("after")
+    await until(
+      async () => (await schedulerDb.getTaskExecutions("after")).length > 0,
+      "the refusal"
+    )
+    expect(ran).toEqual(["source"])
+    await verdict(run.id, "accepted")
+    await scheduler.settleAcceptance(run.id)
+    await until(() => ran.length === 2, "the dependent task")
+    expect(ran).toEqual(["source", "after"])
+  })
+
+  it("completes the run of a goal once a person accepts the goal", async () => {
+    await waiting()
+    const goal = (status: string) => getDb().chatGoals.put({ id: "goal-1", status } as never)
+    await goal("awaiting_acceptance")
+    const ran = watch(async () => ({
+      success: false,
+      error: "The goal waits for a person",
+      output: { goalId: "goal-1", awaitingAcceptance: true },
+      acceptance: "pending",
+      retryable: false,
+    }))
+    const run = (await scheduler.runTaskNow("source"))!
+    await settle(40)
+    // Waiting is no failure: "on failure" has nothing to do yet.
+    expect(ran).toEqual(["source"])
+    await goal("active")
+    expect(await scheduler.settleAcceptance(run.id)).toBe(false)
+    await goal("completed")
+    expect(await scheduler.settleAcceptance(run.id)).toBe(true)
+    await until(() => ran.length === 3, "what follows")
+    expect(ran.slice(1).sort()).toEqual(["heard", "linked"])
+    expect(await schedulerDb.getExecution(run.id)).toMatchObject({
+      status: "completed",
+      acceptance: "accepted",
+      error: undefined,
+    })
+    expect((await schedulerDb.getTask("source"))?.lastTerminalReason).toBe("completed")
+  })
+})
+
+// O29 / ADR-0288 §11
+describe("who gets the next free slot", () => {
+  const started: string[] = []
+  // Agent tasks need the desktop app.
+  const desktop = globalThis as { window?: unknown; __TAURI_INTERNALS__?: unknown }
+  const noWindow = desktop.window === undefined
+  const card = async (id: string, priority: "low" | "normal" | "high" | "critical") => {
+    await getDb().agentTasks.put({ id: `card-${id}`, priority } as never)
+    await schedulerDb.createTask(
+      liveDraft({
+        id,
+        type: "agent",
+        payload: { prompt: "x", agentTaskId: `card-${id}` },
+        config: { ...draft().config, overlapPolicy: "skip" },
+      })
+    )
+  }
+  let busy: ReturnType<typeof latch>
+  let running: Promise<unknown>
+
+  beforeEach(async () => {
+    started.length = 0
+    busy = latch()
+    const entered = latch()
+    const execute = async (task: ScheduledTask) => {
+      if (task.id === "busy") {
+        entered.release()
+        await busy.promise
+      } else started.push(task.id)
+      return { success: true }
+    }
+    registerTaskExecutor("test", execute)
+    registerTaskExecutor("agent", execute)
+    if (noWindow) desktop.window = globalThis
+    ;(desktop.window as typeof desktop).__TAURI_INTERNALS__ = {}
+    mockPolicy.maxConcurrentExecutions = 1
+    await restartScheduler()
+    await schedulerDb.createTask(liveDraft({ id: "busy" }))
+    running = scheduler.runTaskNow("busy")
+    await entered.promise
+  })
+  afterEach(async () => {
+    busy.release()
+    await running
+    unregisterTaskExecutor("agent")
+    delete (desktop.window as typeof desktop).__TAURI_INTERNALS__
+    if (noWindow) delete desktop.window
+    await getDb().agentTasks.clear()
+  })
+
+  it("lets a card wait instead of dropping its start, and starts the urgent one first", async () => {
+    for (const [id, priority] of [
+      ["low", "low"],
+      ["first", "normal"],
+      ["critical", "critical"],
+      ["second", "normal"],
+    ] as const) {
+      await card(id, priority)
+      expect(await scheduler.runTaskNow(id)).toMatchObject({ status: "pending" })
+      await settle(3)
+    }
+    // Another task without a priority counts as normal, and comes after the two before it.
+    await schedulerDb.createTask(
+      liveDraft({ id: "plain", config: { ...draft().config, overlapPolicy: "queue-one" } })
+    )
+    await scheduler.runTaskNow("plain")
+    expect(started).toEqual([])
+
+    busy.release()
+    await until(() => started.length === 5, "every start")
+    expect(started).toEqual(["critical", "first", "second", "plain", "low"])
+  })
+
+  it("reads the priority a card has when the slot is free", async () => {
+    await card("a", "high")
+    await card("b", "low")
+    await scheduler.runTaskNow("a")
+    await scheduler.runTaskNow("b")
+    await getDb().agentTasks.update("card-b", { priority: "critical" })
+    busy.release()
+    await until(() => started.length === 2, "both starts")
+    expect(started).toEqual(["b", "a"])
+  })
+
+  it("starts what waited long before newer, more urgent work", async () => {
+    await card("old", "low")
+    await card("new", "high")
+    await scheduler.runTaskNow("old")
+    await scheduler.runTaskNow("new")
+    const queues = (scheduler as unknown as { queues: Map<string, { queuedAt: Date }[]> }).queues
+    queues.get("old")![0]!.queuedAt = new Date(Date.now() - 3 * 30 * 60_000)
+    busy.release()
+    await until(() => started.length === 2, "both starts")
+    expect(started).toEqual(["old", "new"])
+  })
+
+  it("keeps one start of a card, in its place, and gives it up on request", async () => {
+    await card("a", "normal")
+    const waiting = (await scheduler.runTaskNow("a"))!
+    expect(await schedulerDb.getWaitingStarts(["a", "busy"])).toEqual(new Map([["a", waiting.id]]))
+    expect(await scheduler.runTaskNow("a")).toMatchObject({
+      status: "skipped",
+      terminalReason: "overlap-skipped",
+    })
+    expect((await schedulerDb.getWaitingStarts(["a"])).get("a")).toBe(waiting.id)
+
+    expect(await scheduler.cancelExecution(waiting.id, "a")).toMatchObject({ cancelled: true })
+    expect((await schedulerDb.getWaitingStarts(["a"])).size).toBe(0)
+    busy.release()
+    await settle(60)
+    expect(started).toEqual([])
+  })
+
+  it("still drops a start of an ordinary task that is set to skip", async () => {
+    await schedulerDb.createTask(
+      liveDraft({ id: "plain", config: { ...draft().config, overlapPolicy: "skip" } })
+    )
+    expect(await scheduler.runTaskNow("plain")).toMatchObject({
+      status: "skipped",
+      terminalReason: "concurrency-blocked",
+    })
+  })
+})
+
+describe("run conditions (ADR-0288 §16)", () => {
+  const SLOT_MS = 60_000
+  let ran: string[]
+  let branch: string
+  let clock: ReturnType<typeof controlledTiming>
+  let outcome: TaskExecutorResult
+
+  /** The reader against a branch that only moves forward. */
+  const readBranch = async (_projectId: string, seen?: string) => ({
+    head: branch,
+    fresh: seen !== branch,
+  })
+  const conditional = (overrides: Partial<ScheduledTask> = {}) =>
+    scheduler.createTask(
+      liveDraft({
+        projectId: "ws",
+        trigger: { type: "interval", intervalMs: SLOT_MS },
+        ...overrides,
+        config: {
+          ...draft().config,
+          conditions: [{ kind: "new-commits" }],
+          ...overrides.config,
+        },
+      })
+    )
+  const history = (id = "audit-task") => schedulerDb.getTaskExecutions(id)
+  /** Fire the task's armed slot and wait for its row. */
+  const fire = async (id = "audit-task") => {
+    const task = (await schedulerDb.getTask(id))!
+    const before = (await history(id)).length
+    jest.setSystemTime(task.nextRunAt!)
+    clock.fire(id, task.nextRunAt!.getTime())
+    await until(async () => {
+      const rows = await history(id)
+      return rows.length > before && rows.every((row) => row.completedAt)
+    }, "the slot")
+    await until(() => scheduler.getActiveWorkCount() === 0, "the slot's work")
+    return (await history(id))[0]!
+  }
+
+  beforeEach(async () => {
+    ran = []
+    branch = "c1"
+    outcome = { success: true }
+    mockNewCommits.mockReset().mockImplementation(readBranch)
+    mockMatchingIssues.mockReset().mockResolvedValue(true)
+    jest.mocked(notifyTaskEvent).mockClear()
+    registerTaskExecutor("test", async (task) => {
+      ran.push(task.id)
+      return outcome
+    })
+    clock = controlledTiming()
+    await restartScheduler(clock.driver)
+    jest.useFakeTimers({ ...FAKE_DATE_ONLY, now: new Date() })
+  })
+
+  it("skips without running, says why, and gives the run back", async () => {
+    await conditional({ config: { ...draft().config, maxRuns: 2 } })
+    // The first has nothing to compare with.
+    expect(await fire()).toMatchObject({ status: "completed", observedCommit: "c1" })
+    expect(await fire()).toMatchObject({
+      status: "skipped",
+      terminalReason: "no-new-commits",
+      logs: [expect.objectContaining({ message: expect.stringContaining("c1") })],
+    })
+    expect(ran).toHaveLength(1)
+    const waiting = (await schedulerDb.getTask("audit-task"))!
+    expect(waiting).toMatchObject({ status: "active", runCount: 1, successCount: 1 })
+    expect(waiting.nextRunAt!.getTime()).toBe(Date.now() + SLOT_MS)
+
+    branch = "c2"
+    expect(await fire()).toMatchObject({ status: "completed", observedCommit: "c2" })
+    expect(await schedulerDb.getTask("audit-task")).toMatchObject({
+      conditionState: { seenCommit: "c2" },
+      runCount: 2,
+    })
+  })
+
+  it("keeps asking about the same commits until a run succeeds", async () => {
+    outcome = { success: false, error: "no" }
+    await conditional()
+    expect(await fire()).toMatchObject({ status: "failed" })
+    expect((await schedulerDb.getTask("audit-task"))?.conditionState).toBeUndefined()
+    outcome = { success: true }
+    expect(await fire()).toMatchObject({ status: "completed" })
+    expect(ran).toHaveLength(2)
+  })
+
+  it("lets a person start it regardless, and remembers what that run saw", async () => {
+    await conditional()
+    await fire()
+    expect(await scheduler.runTaskNow("audit-task")).toMatchObject({ status: "completed" })
+    branch = "c2"
+    expect(await scheduler.runTaskNow("audit-task")).toMatchObject({ status: "completed" })
+    expect(await fire()).toMatchObject({ terminalReason: "no-new-commits" })
+    expect(ran).toHaveLength(3)
+  })
+
+  it("lets a retry go on with work it has begun", async () => {
+    outcome = { success: false, error: "no" }
+    mockNewCommits.mockResolvedValueOnce({ head: "c1", fresh: true })
+    mockNewCommits.mockResolvedValue({ head: "c1", fresh: false })
+    await conditional({ config: { ...draft().config, maxRetries: 1, retryDelay: 1 } })
+    const task = (await schedulerDb.getTask("audit-task"))!
+    jest.setSystemTime(task.nextRunAt!)
+    clock.fire(task.id, task.nextRunAt!.getTime())
+    let failed: TaskExecution | undefined
+    await until(async () => {
+      failed = (await history()).find((row) => row.terminalReason === "retry-scheduled")
+      return failed !== undefined && scheduler.getActiveWorkCount() === 0
+    }, "the failed attempt")
+    outcome = { success: true }
+    jest.setSystemTime(Date.now() + 1_000)
+    clock.fire("retry:" + task.id, failed!.retryScheduledAt!.getTime())
+    await until(
+      async () => (await history()).some((row) => row.status === "completed"),
+      "the retry"
+    )
+    expect(ran).toHaveLength(2)
+  })
+
+  it("tells apart what it could not read, and says so once after the third time", async () => {
+    await conditional()
+    mockNewCommits.mockRejectedValue(new Error("not a repository"))
+    for (let start = 1; start <= 4; start++) {
+      expect(await fire()).toMatchObject({ status: "skipped", terminalReason: "condition-unknown" })
+      expect((await schedulerDb.getTask("audit-task"))?.conditionState).toEqual({
+        undecided: start,
+      })
+    }
+    const notices = () =>
+      jest
+        .mocked(notifyTaskEvent)
+        .mock.calls.filter(([, , kind]) => kind === "conditions-unreadable")
+    expect(notices()).toHaveLength(1)
+    expect(ran).toEqual([])
+
+    // One readable answer, and a new fault is a new one.
+    mockNewCommits.mockImplementation(readBranch)
+    await fire()
+    expect((await schedulerDb.getTask("audit-task"))?.conditionState).toEqual({ seenCommit: "c1" })
+    mockNewCommits.mockRejectedValue(new Error("locked"))
+    for (let start = 0; start < 3; start++) await fire()
+    expect(notices()).toHaveLength(2)
+    expect((await schedulerDb.getTask("audit-task"))?.conditionState).toEqual({
+      seenCommit: "c1",
+      undecided: 3,
+    })
+    // An unchanged branch is an answer too.
+    mockNewCommits.mockImplementation(readBranch)
+    expect(await fire()).toMatchObject({ terminalReason: "no-new-commits" })
+    expect((await schedulerDb.getTask("audit-task"))?.conditionState).toEqual({ seenCommit: "c1" })
+  })
+
+  it("ends a one-off whose condition did not hold instead of asking again", async () => {
+    mockMatchingIssues.mockResolvedValue(false)
+    const runAt = new Date(Date.now() + SLOT_MS)
+    await conditional({
+      trigger: { type: "once", runAt },
+      nextRunAt: runAt,
+      config: {
+        ...draft().config,
+        conditions: [{ kind: "matching-issues", viewId: "assigned" }],
+      },
+    })
+    expect(await fire()).toMatchObject({ status: "skipped", terminalReason: "no-matching-issues" })
+    await until(
+      async () => (await schedulerDb.getTask("audit-task"))?.status === "expired",
+      "the one-off's end"
+    )
+    expect(await schedulerDb.getTask("audit-task")).toMatchObject({
+      lastTerminalReason: "no-matching-issues",
+      runCount: 0,
+    })
+    expect(await history()).toHaveLength(1)
+    expect(mockMatchingIssues).toHaveBeenCalledWith("ws", {
+      kind: "matching-issues",
+      viewId: "assigned",
+    })
+  })
+
+  it("does not stop a run for one that has nothing to do", async () => {
+    const entered = latch()
+    const go = latch()
+    let stopped = false
+    registerTaskExecutor("test", async (_task, _execution, signal) => {
+      signal.addEventListener("abort", () => {
+        stopped = true
+      })
+      entered.release()
+      await go.promise
+      return { success: true }
+    })
+    await conditional({ config: { ...draft().config, overlapPolicy: "cancel-previous" } })
+    const running = scheduler.runTaskNow("audit-task")
+    await entered.promise
+    mockNewCommits.mockResolvedValue({ head: "c1", fresh: false })
+    const task = (await schedulerDb.getTask("audit-task"))!
+    jest.setSystemTime(task.nextRunAt!)
+    clock.fire(task.id, task.nextRunAt!.getTime())
+    await until(
+      async () => (await history()).some((row) => row.terminalReason === "no-new-commits"),
+      "the skipped slot"
+    )
+    expect(stopped).toBe(false)
+    go.release()
+    await running
+  })
+
+  it("asks a start that waited again when its turn comes", async () => {
+    const entered = latch()
+    const go = latch()
+    registerTaskExecutor("test", async (task) => {
+      ran.push(task.id)
+      if (ran.length === 1) {
+        entered.release()
+        await go.promise
+      }
+      return { success: true }
+    })
+    await conditional({ config: { ...draft().config, overlapPolicy: "queue-one" } })
+    const running = scheduler.runTaskNow("audit-task")
+    await entered.promise
+    const task = (await schedulerDb.getTask("audit-task"))!
+    jest.setSystemTime(task.nextRunAt!)
+    clock.fire(task.id, task.nextRunAt!.getTime())
+    await until(async () => (await history()).length === 2, "the waiting start")
+    go.release()
+    await running
+    // The run it waited for has seen the commit by then.
+    await until(
+      async () => (await history()).some((row) => row.terminalReason === "no-new-commits"),
+      "the waiting start's answer"
+    )
+    expect(ran).toHaveLength(1)
+    expect((await schedulerDb.getWaitingStarts([task.id])).size).toBe(0)
+  })
+
+  it("forgets the commit with the workspace, and the faults with the conditions", async () => {
+    await conditional()
+    await schedulerDb.mutateTask("audit-task", () => ({
+      conditionState: { seenCommit: "c1", undecided: 2 },
+    }))
+    const task = (await schedulerDb.getTask("audit-task"))!
+    await scheduler.updateTask(task.id, { name: "Renamed" }, { source: "user" })
+    expect((await schedulerDb.getTask(task.id))?.conditionState).toEqual({
+      seenCommit: "c1",
+      undecided: 2,
+    })
+    await scheduler.updateTask(
+      task.id,
+      {
+        config: {
+          conditions: [{ kind: "new-commits" }, { kind: "matching-issues", viewId: "all" }],
+        },
+      },
+      { source: "user" }
+    )
+    expect((await schedulerDb.getTask(task.id))?.conditionState).toEqual({ seenCommit: "c1" })
+    await schedulerDb.mutateTask(task.id, () => ({ projectId: undefined }))
+    expect((await schedulerDb.getTask(task.id))?.conditionState).toBeUndefined()
   })
 })
 

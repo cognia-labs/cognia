@@ -3,7 +3,10 @@
  */
 
 import {
+  completionOutcomeOf,
+  emitRunCompleted,
   emitSchedulerEvent,
+  isCompletionEventType,
   SCHEDULER_EVENT_TYPES,
   TASK_COMPLETED_EVENT,
   createEventData,
@@ -98,6 +101,53 @@ describe("event-integration", () => {
       await expect(emitSchedulerEvent("session:completed", { id: "123" })).rejects.toThrow(
         "Trigger failed"
       )
+    })
+  })
+
+  describe("telling that a run ended (ADR-0288 §9)", () => {
+    it("names the run as the root when no schedule is behind it", async () => {
+      await emitRunCompleted({
+        type: "agent-team:completed",
+        runId: "run-1",
+        outcome: "failure",
+        source: "agent-team",
+        data: { teamId: "t1", outcome: "not this one" },
+      })
+      expect(mockTriggerEventTask.mock.calls).toEqual([
+        [
+          "agent-team:completed",
+          "agent-team",
+          { teamId: "t1", runId: "run-1", outcome: "failure", rootExecutionId: "run-1" },
+          [],
+        ],
+      ])
+    })
+
+    it("keeps the root and the ancestors of the schedule behind it", async () => {
+      await emitRunCompleted({
+        type: "goal:completed",
+        runId: "goal-1",
+        outcome: "success",
+        source: "goal",
+        cause: { rootExecutionId: "exec-1", ancestors: ["task-1", "task-2"] },
+      })
+      expect(mockTriggerEventTask).toHaveBeenCalledWith(
+        "goal:completed",
+        "goal",
+        { runId: "goal-1", outcome: "success", rootExecutionId: "exec-1" },
+        ["task-1", "task-2"]
+      )
+    })
+
+    it("reads an outcome only from the events that tell one", () => {
+      expect(isCompletionEventType("task:completed")).toBe(true)
+      expect(isCompletionEventType("plan:completed")).toBe(true)
+      for (const type of ["session:completed", "sync:failed", "custom", "made-up:completed"])
+        expect(isCompletionEventType(type)).toBe(false)
+      expect(completionOutcomeOf("chat:completed", { outcome: "cancelled" })).toBe("cancelled")
+      expect(completionOutcomeOf("chat:completed", { outcome: "ok" })).toBeUndefined()
+      expect(completionOutcomeOf("chat:completed", undefined)).toBeUndefined()
+      expect(completionOutcomeOf("custom", { outcome: "failure" })).toBeUndefined()
     })
   })
 

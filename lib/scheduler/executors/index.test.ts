@@ -16,7 +16,7 @@
 // State lives inside the factory: `detectPlatform()` runs during module
 // import (transport selection), before a top-level `let` would be initialised.
 import "fake-indexeddb/auto"
-import { schedulerDb } from "../scheduler-db"
+import { schedulerDb, SchedulerDatabase } from "../scheduler-db"
 
 jest.mock("@/lib/platform/detect", () => {
   const hostState: { tauri: boolean; platform?: string } = { tauri: true }
@@ -51,8 +51,22 @@ jest.mock("@/lib/native/local-runtime", () => ({
   ensureSidecarReady: () => ensureSidecarReadyMock(),
 }))
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
-  sendPrompt: (sessionId: string, prompt: string, options?: unknown, delivery?: unknown) => {
+  // The order of `dispatchPrompt`: the caller's last step, the cancel check,
+  // the boundary, the hand-over.
+  sendPrompt: async (
+    sessionId: string,
+    prompt: string,
+    options?: unknown,
+    delivery?: {
+      signal?: AbortSignal
+      beforeDispatch?: () => Promise<void>
+      onDispatch?: () => void
+    }
+  ) => {
     promptDeliveryMock(delivery)
+    await delivery?.beforeDispatch?.()
+    delivery?.signal?.throwIfAborted()
+    delivery?.onDispatch?.()
     return sendPromptMock(sessionId, prompt, options)
   },
   closeSession: (...args: unknown[]) => closeSessionMock(...args),
@@ -101,33 +115,53 @@ const startToolExecutionRunMock = jest.fn(
   })
 )
 const finishToolExecutionRunMock = jest.fn(async (..._args: unknown[]) => undefined)
+const bindToolExecutionRunSessionMock = jest.fn(async (..._args: unknown[]) => undefined)
+const onCaptureEventMock = jest.fn(async (_event: unknown) => undefined)
+const mockProducerRuns: unknown[] = []
+jest.mock("@/lib/execution/sources/agent-turn", () => ({
+  AgentRunEventProducer: class {
+    constructor(runId: string) {
+      mockProducerRuns.push(runId)
+    }
+    onCaptureEvent = (event: unknown) => onCaptureEventMock(event)
+  },
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
   startToolExecutionRun: (sessionId: string | undefined, opts?: { runId?: string }) =>
     startToolExecutionRunMock(sessionId, opts),
   finishToolExecutionRun: (...args: unknown[]) => finishToolExecutionRunMock(...args),
+  bindToolExecutionRunSession: (...args: unknown[]) => bindToolExecutionRunSessionMock(...args),
 }))
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+const recordConversationMock = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/db/sessions", () => ({
   createSession: (input: unknown) => createSessionMock(input),
   getSession: (id: string) => getSessionMock(id),
+  recordSidecarConversation: (...args: unknown[]) => recordConversationMock(...args),
+}))
+const writeMessageMock = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/chat/upsert-message", () => ({
+  upsertConversationMessage: (...args: unknown[]) => writeMessageMock(...args),
 }))
 const beginAgentTaskAttemptMock = jest.fn()
-const linkAgentTaskAttemptExecutionMock = jest.fn()
-const linkAgentTaskAttemptExecutionRunMock = jest.fn()
+const placeAgentTaskAttemptMock = jest.fn()
 const settleAgentTaskAttemptMock = jest.fn()
+const getAgentTaskMock = jest.fn()
+const getAgentTaskAttemptMock = jest.fn()
 jest.mock("@/lib/db/agent-tasks", () => ({
+  getAgentTask: (...args: unknown[]) => getAgentTaskMock(...args),
+  getAgentTaskAttempt: (...args: unknown[]) => getAgentTaskAttemptMock(...args),
   beginAgentTaskAttempt: (...args: unknown[]) => beginAgentTaskAttemptMock(...args),
-  linkAgentTaskAttemptExecution: (...args: unknown[]) => linkAgentTaskAttemptExecutionMock(...args),
-  linkAgentTaskAttemptExecutionRun: (...args: unknown[]) =>
-    linkAgentTaskAttemptExecutionRunMock(...args),
+  agentTaskAttemptRunId: (attemptId: string) => `execution:${attemptId}`,
+  placeAgentTaskAttempt: (...args: unknown[]) => placeAgentTaskAttemptMock(...args),
   settleAgentTaskAttempt: (...args: unknown[]) => settleAgentTaskAttemptMock(...args),
 }))
 
 /**
  * The child-run launcher as a seam: it records what it was asked and drives
- * the caller's engine the way the real one does, under `execution:job:<id>`.
+ * the caller's engine the way the real one does, under the run the turn names.
  */
 const mockLaunchChildRun = jest.fn()
 const mockChildOutcomes: unknown[] = []
@@ -138,13 +172,14 @@ function launchChildRunDrivingTheEngine() {
   mockLaunchChildRun.mockImplementation(
     async (input: {
       childId: string
+      turn: { runId: string }
       target: {
         engine: {
           run: (stop: AbortSignal, identity: { runId: string }) => Promise<unknown>
         }
       }
     }) => {
-      const executionRunId = `execution:job:${input.childId}`
+      const executionRunId = input.turn.runId
       const outcome = input.target.engine
         .run(new AbortController().signal, { runId: executionRunId })
         .then((settled) => {
@@ -310,8 +345,12 @@ jest.mock("./backup-executor", () => ({
 }))
 
 const registerTaskExecutorMock = jest.fn()
+const cancelExecutionMock = jest.fn()
 jest.mock("../task-scheduler", () => ({
   registerTaskExecutor: (...args: unknown[]) => registerTaskExecutorMock(...args),
+  getTaskScheduler: () => ({
+    cancelExecution: (...args: unknown[]) => cancelExecutionMock(...args),
+  }),
 }))
 
 jest.mock("@cognia/logging", () => {
@@ -374,14 +413,22 @@ import {
   prewarmChatLikeTask,
   CHAT_LIKE_PREWARM_TYPES,
 } from "./index"
+import { acquireSessionTurnLease } from "@/lib/execution/session-turn-lock"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
+import { schedulesBehind } from "../run-cause"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 import { getTaskPrewarmer, unregisterTaskPrewarmer } from "../prewarm"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SendOptions } from "@cognia/agent-config-types"
 
+const checkpointExecution = SchedulerDatabase.prototype.checkpointExecution
+const checkpointExecutionMock = jest.spyOn(SchedulerDatabase.prototype, "checkpointExecution")
+
 beforeEach(() => {
+  // Most cases hand the executor an execution they did not store. One that does
+  // store it puts the real write back (`checkpointExecution`).
+  checkpointExecutionMock.mockReset().mockResolvedValue(true)
   jest.mocked(getExecutionRun).mockReset().mockResolvedValue(undefined)
   hostState.tauri = true
   hostState.platform = undefined
@@ -391,10 +438,17 @@ beforeEach(() => {
   interruptSessionMock.mockClear()
   createSessionMock.mockClear()
   beginAgentTaskAttemptMock.mockReset().mockResolvedValue({ id: "attempt-1" })
-  linkAgentTaskAttemptExecutionMock.mockReset().mockResolvedValue(undefined)
-  linkAgentTaskAttemptExecutionRunMock.mockReset().mockResolvedValue(undefined)
-  settleAgentTaskAttemptMock.mockReset().mockResolvedValue(undefined)
+  placeAgentTaskAttemptMock.mockReset().mockResolvedValue(undefined)
+  bindToolExecutionRunSessionMock.mockReset().mockResolvedValue(undefined)
+  onCaptureEventMock.mockClear()
+  cancelExecutionMock.mockReset().mockResolvedValue({ cancelled: true })
+  settleAgentTaskAttemptMock.mockReset().mockResolvedValue({ status: "completed" })
+  getAgentTaskMock.mockReset().mockResolvedValue(undefined)
+  getAgentTaskAttemptMock.mockReset().mockResolvedValue(undefined)
+  recordConversationMock.mockClear()
+  writeMessageMock.mockReset().mockResolvedValue(undefined)
   mockLaunchChildRun.mockReset()
+  launchChildRunDrivingTheEngine()
   mockChildOutcomes.length = 0
   getWorkspaceBundleMock.mockReset().mockResolvedValue({
     bundleId: "bundle-1",
@@ -515,6 +569,9 @@ function makeExecution(): TaskExecution {
 function makeSignal() {
   return new AbortController().signal
 }
+
+/** The engine's word that nothing of the turn in the run's own conversation runs any more. */
+const endOfTurn = { type: "session_ended", sessionId: "session-created" }
 
 function emitTerminalResult(sessionId = "session-created", frame: Record<string, unknown> = {}) {
   onClaudeMessageMock.mockImplementationOnce(async (cb) => {
@@ -887,6 +944,24 @@ describe("executeChatTask", () => {
     expect(ctx.capabilityGrants?.[0]?.model).toBe("m")
     expect(r.success).toBe(true)
   })
+  it("tells a backfilled run which day it stands in for", async () => {
+    emitTerminalResult()
+    await executeChatTask(
+      makeTask({
+        trigger: { type: "cron", cronExpression: "30 14 * * *", timezone: "UTC" },
+        payload: { prompt: "Summarise yesterday" },
+      }),
+      {
+        ...makeExecution(),
+        triggerSource: "backfill",
+        scheduledFor: new Date("2026-12-21T14:30:00Z"),
+      },
+      makeSignal()
+    )
+    const prompt = sendPromptMock.mock.calls[0]?.[1] as string
+    expect(prompt).toMatch(/^Summarise yesterday\n\n<planned_time>/)
+    expect(prompt).toContain("planned for 2026-12-21 14:30 GMT")
+  })
   it("reuses an existing sessionId when getSession returns a row", async () => {
     getSessionMock.mockResolvedValueOnce({ id: "reuse", title: "x" })
     emitTerminalResult("reuse")
@@ -932,7 +1007,11 @@ describe("executeChatTask", () => {
       makeExecution(),
       makeSignal()
     )
-    expect(r).toEqual({ success: false, error: SSH_WORKSPACE_SCHEDULE_REFUSAL })
+    expect(r).toEqual({
+      success: false,
+      retryable: false,
+      error: SSH_WORKSPACE_SCHEDULE_REFUSAL,
+    })
     expect(SSH_WORKSPACE_SCHEDULE_REFUSAL).toMatch(/Cognia Host/)
     // Refused before the send options are resolved: nothing ran anywhere.
     expect(resolveSendOptionsMock).not.toHaveBeenCalled()
@@ -1081,15 +1160,15 @@ describe("executeChatTask", () => {
   })
 
   it("settles cancellation while send acknowledgement is pending and forwards predispatch cancellation", async () => {
-    let rejectSend!: (error: Error) => void
-    let sent!: () => void
+    let stored!: (kept: boolean) => void
+    let storing!: () => void
     const sendStarted = new Promise<void>((resolve) => {
-      sent = resolve
+      storing = resolve
     })
-    sendPromptMock.mockImplementationOnce(() => {
-      sent()
-      return new Promise<void>((_resolve, reject) => {
-        rejectSend = reject
+    checkpointExecutionMock.mockImplementationOnce(() => {
+      storing()
+      return new Promise<boolean>((resolve) => {
+        stored = resolve
       })
     })
     onClaudeMessageMock.mockResolvedValueOnce(jest.fn())
@@ -1118,12 +1197,12 @@ describe("executeChatTask", () => {
     expect(promptDeliveryMock).toHaveBeenCalledWith(
       expect.objectContaining({ signal: controller.signal, onDispatch: expect.any(Function) })
     )
-    rejectSend(new Error("aborted before dispatch"))
-    await Promise.resolve()
+    stored(true)
     const proof = (
       settleTaskWorkspaceMock.mock.calls as unknown as Array<[string, Promise<void>]>
     )[0][1]
     await expect(proof).resolves.toBeUndefined()
+    expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
   it("hands the run's cancel to the worktree checkout", async () => {
@@ -1901,22 +1980,144 @@ describe("executeChatTask", () => {
     )
     expect(r.success).toBe(true)
   })
-  it("calls interruptSession when signal is aborted", async () => {
-    onClaudeMessageMock.mockImplementationOnce(async (_cb) => {
-      return () => undefined
+  describe("a stop (ADR-0288 §8)", () => {
+    const supplied = { payload: { prompt: "hi", sessionId: "shared" } }
+    let emit: (event: Record<string, unknown>) => void
+    const unlisten = jest.fn()
+    beforeEach(() => {
+      unlisten.mockClear()
+      getSessionMock.mockResolvedValue({ id: "shared", title: "Shared" })
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        emit = cb as typeof emit
+        return unlisten
+      })
     })
-    const controller = new AbortController()
-    const promise = executeChatTask(
-      makeTask({ payload: { prompt: "hi" } }),
-      makeExecution(),
-      controller.signal
-    )
-    controller.abort()
-    const r = await promise
-    expect(r.success).toBe(false)
-    expect(r.error).toMatch(/aborted/)
-    expect(interruptSessionMock).toHaveBeenCalledWith("session-created")
+    const sentTurnId = () => (sendPromptMock.mock.calls[0]![2] as { turnId: string }).turnId
+    const untilSent = async () => {
+      while (sendPromptMock.mock.calls.length === 0) await new Promise((r) => setTimeout(r, 0))
+    }
+
+    it("leaves a session alone when the task has sent nothing to it", async () => {
+      const controller = new AbortController()
+      checkpointExecutionMock.mockImplementationOnce(async () => {
+        controller.abort("user-cancelled")
+        return true
+      })
+      const result = await executeChatTask(makeTask(supplied), makeExecution(), controller.signal)
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/aborted/) })
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(interruptSessionMock).not.toHaveBeenCalled()
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it("interrupts the session while it runs the task's own turn", async () => {
+      const controller = new AbortController()
+      const run = executeChatTask(makeTask(supplied), makeExecution(), controller.signal)
+      await untilSent()
+      emit({ type: "executor_started", sessionId: "shared", turnId: sentTurnId() })
+      controller.abort("user-cancelled")
+      await run
+      expect(interruptSessionMock).toHaveBeenCalledTimes(1)
+      expect(interruptSessionMock).toHaveBeenCalledWith("shared")
+    })
+
+    it("waits for its own turn to start before it interrupts, never on another one", async () => {
+      const controller = new AbortController()
+      const run = executeChatTask(makeTask(supplied), makeExecution(), controller.signal)
+      await untilSent()
+      emit({ type: "executor_started", sessionId: "shared", turnId: "somebody-else" })
+      controller.abort("user-cancelled")
+      await run
+      expect(interruptSessionMock).not.toHaveBeenCalled()
+      expect(unlisten).not.toHaveBeenCalled()
+      emit({ type: "executor_started", sessionId: "shared", turnId: sentTurnId() })
+      expect(interruptSessionMock).toHaveBeenCalledTimes(1)
+      await new Promise((r) => setTimeout(r, 0))
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    })
+
+    it("has nothing to interrupt once its turn is over", async () => {
+      const controller = new AbortController()
+      const run = executeChatTask(makeTask(supplied), makeExecution(), controller.signal)
+      await untilSent()
+      emit({ type: "session_ended", sessionId: "shared", turnId: sentTurnId() })
+      controller.abort("user-cancelled")
+      await run
+      expect(interruptSessionMock).not.toHaveBeenCalled()
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    })
   })
+
+  describe("one send (ADR-0288 §7)", () => {
+    const run = (overrides: Partial<ScheduledTask> = {}) =>
+      executeChatTask(
+        makeTask({ payload: { prompt: "hi" }, ...overrides }),
+        makeExecution(),
+        makeSignal()
+      )
+
+    it("stores that it is about to send before the prompt leaves", async () => {
+      emitTerminalResult()
+      sendPromptMock.mockImplementationOnce(async () => {
+        expect(checkpointExecutionMock).toHaveBeenCalledWith(expect.anything(), {
+          sessionId: "session-created",
+          promptSent: true,
+        })
+      })
+      await expect(run()).resolves.toMatchObject({ success: true })
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("sends nothing when that cannot be stored, and may be tried again", async () => {
+      checkpointExecutionMock.mockRejectedValueOnce(new Error("quota"))
+      onClaudeMessageMock.mockResolvedValueOnce(() => undefined)
+      const result = await run()
+      expect(result).toMatchObject({ success: false, error: "quota" })
+      expect(result.retryable).toBeUndefined()
+      expect(sendPromptMock).not.toHaveBeenCalled()
+    })
+
+    it("does not repeat a turn that failed after it was sent", async () => {
+      emitTerminalResult("session-created", { is_error: true, result: "Provider overloaded" })
+      await expect(run()).resolves.toMatchObject({
+        success: false,
+        error: "Provider overloaded",
+        retryable: false,
+      })
+    })
+
+    it("does not know whether a hand-over without an answer arrived", async () => {
+      onClaudeMessageMock.mockResolvedValueOnce(() => undefined)
+      sendPromptMock.mockRejectedValueOnce(new Error("socket closed"))
+      await expect(run()).resolves.toMatchObject({
+        success: false,
+        terminalReason: "delivery-uncertain",
+        output: { sessionId: "session-created" },
+      })
+    })
+
+    it.each([
+      ["refused the send", { sendRefused: true, error: "no credentials" }, undefined],
+      ["ended without a result", { error: "stream lost" }, false],
+    ])("settles a turn the agent host %s", async (_name, frame, retryable) => {
+      emitTerminalResult("session-created", { ...frame, type: "session_ended" })
+      const result = await run()
+      expect(result).toMatchObject({ success: false, error: frame.error })
+      expect(result.retryable).toBe(retryable)
+    })
+
+    it("settles a turn whose agent host went away instead of waiting for its time limit", async () => {
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        setTimeout(() => (cb as (e: unknown) => void)({ type: "sidecar_exited" }), 0)
+        return () => undefined
+      })
+      await expect(run()).resolves.toMatchObject({
+        success: false,
+        terminalReason: "delivery-uncertain",
+      })
+    })
+  })
+
   it("does not set an internal timer for timeout", async () => {
     emitTerminalResult()
     const task = makeTask({ payload: { prompt: "hi" } })
@@ -2241,13 +2442,39 @@ describe("executeAgentTask", () => {
     expect(result.success).toBe(true)
     expect(beginAgentTaskAttemptMock).toHaveBeenCalledWith(
       "board-1",
-      expect.objectContaining({ runId: execution.id })
+      expect.objectContaining({ schedulerExecutionId: execution.id })
     )
-    expect(linkAgentTaskAttemptExecutionMock).toHaveBeenCalledWith("attempt-1", execution.id)
     expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
       "attempt-1",
       expect.objectContaining({ status: "completed" })
     )
+    // Nobody is asked about this one, so what follows it need not wait.
+    expect(result).not.toHaveProperty("acceptance")
+  })
+  it("waits for a person when the attempt went to review (ADR-0288 §9)", async () => {
+    settleAgentTaskAttemptMock.mockResolvedValue({ status: "review" })
+    emitTerminalResult()
+    const result = await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(result).toMatchObject({ success: true, acceptance: "pending" })
+  })
+  it("names the conversation as the schedule's while its turn lasts, and not after", async () => {
+    const cause = { rootExecutionId: "exec-0", ancestors: ["task-0", "task-1"] }
+    let during: readonly string[] | undefined
+    sendPromptMock.mockImplementationOnce(async (sessionId) => {
+      during = await schedulesBehind({ sessionId: sessionId as string })
+    })
+    emitTerminalResult()
+    await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c" } }),
+      { ...makeExecution(), cause },
+      makeSignal()
+    )
+    expect(during).toEqual(cause.ancestors)
+    expect(await schedulesBehind({ sessionId: "session-created" })).toEqual([])
   })
   it("records how the turn ended on the attempt (ADR-0264 §5)", async () => {
     emitTerminalResult("session-created", { subtype: "success" })
@@ -2310,9 +2537,9 @@ describe("executeAgentTask", () => {
       })
     )
   })
-  it("runs an attempt with a parent run as a child of it, under the child's identity (ADR-0264 §5)", async () => {
-    launchChildRunDrivingTheEngine()
+  it("runs an attempt as the run it names, and as a child when it has a parent (ADR-0288 §1)", async () => {
     emitTerminalResult("session-created", { subtype: "success" })
+    const signal = makeSignal()
     const result = await executeAgentTask(
       makeTask({
         payload: {
@@ -2323,23 +2550,24 @@ describe("executeAgentTask", () => {
         },
       }),
       makeExecution(),
-      makeSignal()
+      signal
     )
     expect(result.success).toBe(true)
     expect(mockLaunchChildRun).toHaveBeenCalledWith(
       expect.objectContaining({
         parentRunId: "execution:delegation:d1",
-        childId: "agent-task:exec-1",
-        title: "board-1",
+        childId: "attempt-1",
+        turn: {
+          runId: "execution:attempt-1",
+          sourceId: "exec-1",
+          schedule: {},
+        },
+        signal,
         target: expect.objectContaining({ kind: "agent", label: "agent-task" }),
       })
     )
-    expect(linkAgentTaskAttemptExecutionRunMock).toHaveBeenCalledWith(
-      "attempt-1",
-      "execution:job:agent-task:exec-1"
-    )
-    // The turn resolves its authority from the child's row, not the execution's.
-    expect(getExecutionRun).toHaveBeenCalledWith("execution:job:agent-task:exec-1")
+    // The turn resolves its authority from the attempt's run, not the execution's.
+    expect(getExecutionRun).toHaveBeenCalledWith("execution:attempt-1")
     expect(getExecutionRun).not.toHaveBeenCalledWith("exec-1")
     expect(mockChildOutcomes).toEqual([{ status: "completed" }])
     expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
@@ -2347,8 +2575,87 @@ describe("executeAgentTask", () => {
       expect.objectContaining({ status: "completed", finishReason: "completed" })
     )
   })
+  it("names the conversation on the attempt and its run before the turn is sent", async () => {
+    const order: string[] = []
+    placeAgentTaskAttemptMock.mockImplementation(async (_id: string, place: object) => {
+      order.push(`attempt:${Object.keys(place).join()}`)
+    })
+    bindToolExecutionRunSessionMock.mockImplementation(async () => {
+      order.push("run")
+    })
+    emitTerminalResult("session-created", { subtype: "success" })
+    sendPromptMock.mockImplementationOnce(async () => {
+      order.push("send")
+    })
+    await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", {
+      sessionId: "session-created",
+    })
+    expect(bindToolExecutionRunSessionMock).toHaveBeenCalledWith(
+      "execution:attempt-1",
+      "session-created"
+    )
+    expect(order.slice(0, 2)).toEqual(["attempt:sessionId", "run"])
+    expect(order.at(-1)).toBe("send")
+  })
+  it("records what the turn did, and asks for approval, on the attempt's own run", async () => {
+    onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+      setTimeout(() => {
+        const emit = (event: object) =>
+          (cb as (e: unknown) => void)({ type: "event", sessionId: "session-created", event })
+        emit({
+          type: "assistant",
+          message: {
+            content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/a" } }],
+          },
+        })
+        emit({
+          type: "user",
+          message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+        })
+        emit({ type: "result", subtype: "success" })
+      }, 0)
+      return () => undefined
+    })
+    await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(mockProducerRuns.at(-1)).toBe("execution:attempt-1")
+    expect(onCaptureEventMock.mock.calls.map(([event]) => event)).toEqual([
+      { type: "tool-call", id: "t1", toolName: "Read", input: { file_path: "/a" } },
+      {
+        type: "tool-result",
+        id: "t1",
+        toolName: "Read",
+        input: { file_path: "/a" },
+        result: "ok",
+        isError: false,
+      },
+    ])
+    expect(createUnattendedParkMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ existingRunId: "execution:attempt-1" })
+    )
+  })
+  it("stops the Scheduler execution when the run is stopped, so all three end as cancelled", async () => {
+    emitTerminalResult("session-created", { subtype: "success" })
+    await executeAgentTask(
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeExecution(),
+      makeSignal()
+    )
+    const { stop } = mockLaunchChildRun.mock.calls[0][0] as { stop: () => Promise<void> }
+    await stop()
+    expect(cancelExecutionMock).toHaveBeenCalledWith("exec-1", expect.any(String))
+    cancelExecutionMock.mockResolvedValue({ cancelled: false, reason: "not-owned-here" })
+    await expect(stop()).rejects.toThrow(/does not hold/)
+  })
   it("settles the child as failed when the turn stopped at its ceiling", async () => {
-    launchChildRunDrivingTheEngine()
     emitTerminalResult("session-created", { subtype: "error_max_turns" })
     const result = await executeAgentTask(
       makeTask({
@@ -2392,20 +2699,349 @@ describe("executeAgentTask", () => {
     expect(result).toMatchObject({ success: false })
     expect(result.error).toMatch(/parent_not_found: execution:delegation:d1/)
     expect(sendPromptMock).not.toHaveBeenCalled()
-    expect(linkAgentTaskAttemptExecutionRunMock).not.toHaveBeenCalled()
     expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
       "attempt-1",
       expect.objectContaining({ status: "failed", errorCode: "agent_execution_failed" })
     )
   })
-  it("runs an attempt without a parent outside any run tree", async () => {
+  describe("one attempt, one send (ADR-0288 §1, §7)", () => {
+    const board = (overrides: Partial<ScheduledTask> = {}) =>
+      makeTask({
+        payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" },
+        config: { ...makeTask().config, maxRetries: 2, retryDelay: 1 },
+        ...overrides,
+      })
+    const inWorktree = {
+      payload: {
+        prompt: "do work",
+        characterId: "c",
+        agentTaskId: "board-1",
+        executionContext: {
+          location: "managedWorktree",
+          projectId: "project-1",
+          projectRoot: "/repo",
+          taskWorkspace: { taskId: "task", workspaceKey: "session" },
+        },
+      },
+    }
+
+    it("tries again before the send inside the attempt, in the same conversation", async () => {
+      openWorkspaceBundleTurnLeaseMock.mockRejectedValueOnce(new Error("disk busy"))
+      emitTerminalResult("session-created", { subtype: "success" })
+      const result = await executeAgentTask(board(inWorktree), makeExecution(), makeSignal())
+      expect(result.success).toBe(true)
+      expect(beginAgentTaskAttemptMock).toHaveBeenCalledTimes(1)
+      expect(mockLaunchChildRun).toHaveBeenCalledTimes(1)
+      expect(createSessionMock).toHaveBeenCalledTimes(1)
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+      // A workspace turn is opened once, so the second try has its own.
+      const turns = openWorkspaceBundleTurnLeaseMock.mock.calls.map(
+        ([, , input]) => (input as { turnId: string }).turnId
+      )
+      expect(turns).toEqual(["exec-1", "exec-1:try-2"])
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledTimes(1)
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status: "completed" })
+      )
+    })
+
+    it("reports failure only when the tries are used up, and leaves the Scheduler none", async () => {
+      openWorkspaceBundleTurnLeaseMock.mockRejectedValue(new Error("disk busy"))
+      const result = await executeAgentTask(board(inWorktree), makeExecution(), makeSignal())
+      expect(openWorkspaceBundleTurnLeaseMock).toHaveBeenCalledTimes(3)
+      expect(result).toMatchObject({ success: false, retryable: false })
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledTimes(1)
+      // What the attempt was to go on from waits for the next one.
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status: "failed", unsent: true })
+      )
+      expect(sendPromptMock).not.toHaveBeenCalled()
+    })
+
+    it("does not wait to repeat what would be refused again", async () => {
+      resolveCharacterByIdMock.mockResolvedValue(undefined)
+      const result = await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(resolveCharacterByIdMock).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({ success: false, retryable: false })
+    })
+
+    it("sends the instruction once however often settling the workspace fails", async () => {
+      settleTaskWorkspaceMock.mockRejectedValue(new Error("disk full"))
+      emitTerminalResult("session-created", { subtype: "success", result: "All done" })
+      const result = await executeAgentTask(board(inWorktree), makeExecution(), makeSignal())
+      settleTaskWorkspaceMock.mockReset().mockResolvedValue([])
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({ success: false, terminalReason: "result-not-saved" })
+      const [, settled] = settleAgentTaskAttemptMock.mock.calls[0] as unknown as [
+        string,
+        { status: string; errorCode: string; result: string },
+      ]
+      expect(settled).toMatchObject({ status: "failed", errorCode: "agent_result_not_saved" })
+      expect(JSON.parse(settled.result)).toMatchObject({ text: "All done" })
+    })
+
+    it("saves the attempt again, never the work", async () => {
+      settleAgentTaskAttemptMock.mockRejectedValueOnce(new Error("busy"))
+      emitTerminalResult("session-created", { subtype: "success" })
+      const result = await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(result.success).toBe(true)
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledTimes(2)
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("closes the attempt without a result it cannot store, which the execution keeps", async () => {
+      settleAgentTaskAttemptMock.mockImplementation(async (_id: string, input: object) => {
+        if ("result" in input) throw new Error("too large")
+      })
+      emitTerminalResult("session-created", { subtype: "success", result: "All done" })
+      const result = await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(result).toMatchObject({
+        success: false,
+        terminalReason: "result-not-saved",
+        output: { text: "All done" },
+      })
+      expect(settleAgentTaskAttemptMock).toHaveBeenLastCalledWith("attempt-1", {
+        status: "failed",
+        errorCode: "agent_result_not_saved",
+        errorMessage: expect.stringContaining("too large"),
+      })
+    })
+
+    it.each([
+      ["user-cancelled", "cancelled", "agent_execution_failed", "cancelled"],
+      ["execution-timeout", "failed", "agent_execution_timeout", "failed"],
+      ["scheduler-stopped", "failed", "agent_execution_interrupted", "failed"],
+    ])("ends an attempt stopped by %s as %s", async (reason, status, errorCode, run) => {
+      const controller = new AbortController()
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        controller.signal.addEventListener("abort", () =>
+          setTimeout(() => (cb as (e: unknown) => void)(endOfTurn), 0)
+        )
+        return () => undefined
+      })
+      sendPromptMock.mockImplementationOnce(async () => controller.abort(reason))
+      await executeAgentTask(board(), makeExecution(), controller.signal)
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status, errorCode })
+      )
+      expect(mockChildOutcomes).toEqual([expect.objectContaining({ status: run })])
+    })
+  })
+  describe("an attempt that goes on from another one (ADR-0288 §4, §8)", () => {
+    const board = () =>
+      makeTask({
+        projectId: "project-1",
+        payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" },
+      })
+    const continues = {
+      attemptId: "attempt-0",
+      kind: "rework",
+      by: { kind: "human" },
+      at: 1,
+      reason: "Add the sources",
+    }
+    beforeEach(() => {
+      beginAgentTaskAttemptMock.mockResolvedValue({ id: "attempt-1", continues })
+      getAgentTaskAttemptMock.mockResolvedValue({
+        id: "attempt-0",
+        sessionId: "session-0",
+        result: JSON.stringify({ text: "Three findings", sessionId: "session-0" }),
+      })
+    })
+    const prompt = () => sendPromptMock.mock.calls[0]![1] as string
+
+    it("runs in that attempt's conversation and says only what has to change", async () => {
+      // Where the person has moved the conversation to since is not where the task works.
+      getSessionMock.mockResolvedValue({ id: "session-0", projectId: "elsewhere" })
+      emitTerminalResult("session-0", { subtype: "success" })
+      const result = await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(result.success).toBe(true)
+      expect(createSessionMock).not.toHaveBeenCalled()
+      expect(sendPromptMock.mock.calls[0]![0]).toBe("session-0")
+      expect(prompt()).toContain("Add the sources")
+      expect(prompt()).not.toContain("do work")
+      expect(mockLaunchChildRun).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "session-0" })
+      )
+      expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", {
+        sessionId: "session-0",
+      })
+      expect(resolveSendOptionsMock.mock.calls[0]![0]).toMatchObject({
+        activeProject: { id: "project-1" },
+      })
+    })
+
+    it("opens another conversation when that one was deleted, and says so", async () => {
+      emitTerminalResult("session-created", { subtype: "success" })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(createSessionMock).toHaveBeenCalledTimes(1)
+      expect(prompt()).toMatch(/do work.*Add the sources.*Three findings/s)
+      expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", {
+        continues: { ...continues, newConversation: true },
+      })
+    })
+
+    it("gives the attempt the instructions that waited for it", async () => {
+      beginAgentTaskAttemptMock.mockResolvedValue({ id: "attempt-1" })
+      getAgentTaskMock.mockResolvedValue({
+        comments: [
+          { id: "1", text: "Use the new API", sentTo: "next", attemptId: "attempt-1" },
+          { id: "2", text: "A note" },
+        ],
+      })
+      emitTerminalResult("session-created", { subtype: "success" })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(prompt()).toMatch(/^do work.*Use the new API/s)
+      expect(prompt()).not.toContain("A note")
+    })
+
+    it("waits for the turn a person has running in that conversation", async () => {
+      getSessionMock.mockResolvedValue({ id: "session-0" })
+      const theirs = await acquireSessionTurnLease("session-0")
+      emitTerminalResult("session-0", { subtype: "success" })
+      const run = executeAgentTask(board(), makeExecution(), makeSignal())
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      await theirs!()
+      await expect(run).resolves.toMatchObject({ success: true })
+      // And it is free again afterwards.
+      const next = await acquireSessionTurnLease("session-0", true)
+      expect(next).not.toBeNull()
+      await next!()
+    })
+  })
+
+  describe("the conversation of an attempt", () => {
+    const board = () =>
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } })
+
+    it("keeps what was asked in it and which engine conversation it is", async () => {
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        const emit = cb as (event: unknown) => void
+        setTimeout(() => {
+          emit({
+            type: "sdk_session_id",
+            sessionId: "session-created",
+            sdkSessionId: "engine-1",
+            runtimeAdapter: "claude-agent-sdk",
+          })
+          emit({ type: "result", sessionId: "session-created", subtype: "success", result: "Hi" })
+        }, 0)
+        return () => undefined
+      })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(recordConversationMock).toHaveBeenCalledWith(
+        "session-created",
+        "claude-agent-sdk",
+        "engine-1",
+        expect.anything()
+      )
+      const { turnId } = sendPromptMock.mock.calls[0]![2] as { turnId: string }
+      expect(writeMessageMock.mock.calls).toEqual([
+        [
+          "session-created",
+          { id: turnId, role: "user", parts: [{ type: "text", text: "do work" }] },
+        ],
+      ])
+    })
+
+    it("keeps the answer too on a Host, where no chat page does", async () => {
+      const globals = globalThis as Record<string, unknown>
+      globals.__COGNIA_HEADLESS__ = true
+      try {
+        emitTerminalResult("session-created", { subtype: "success", result: "All done" })
+        await executeAgentTask(board(), makeExecution(), makeSignal())
+      } finally {
+        delete globals.__COGNIA_HEADLESS__
+      }
+      expect(writeMessageMock).toHaveBeenLastCalledWith("session-created", {
+        id: expect.stringMatching(/:reply$/),
+        role: "assistant",
+        parts: [{ type: "text", text: "All done" }],
+      })
+    })
+
+    it("does not fail the work when the conversation cannot be written", async () => {
+      writeMessageMock.mockRejectedValue(new Error("disk full"))
+      emitTerminalResult("session-created", { subtype: "success" })
+      await expect(executeAgentTask(board(), makeExecution(), makeSignal())).resolves.toMatchObject(
+        { success: true }
+      )
+    })
+  })
+
+  describe("stopping an attempt (ADR-0288 §8)", () => {
+    const board = () =>
+      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } })
+    let emit: (event: Record<string, unknown>) => void
+    beforeEach(() => {
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        emit = cb as typeof emit
+        return () => undefined
+      })
+    })
+    const untilSent = async () => {
+      while (sendPromptMock.mock.calls.length === 0) await new Promise((r) => setTimeout(r, 0))
+    }
+
+    it("ends only once the agent's turn has, and keeps what it had said", async () => {
+      const controller = new AbortController()
+      const run = executeAgentTask(board(), makeExecution(), controller.signal)
+      await untilSent()
+      emit({
+        type: "event",
+        sessionId: "session-created",
+        event: { type: "assistant", message: { content: [{ type: "text", text: "Half of it" }] } },
+      })
+      controller.abort("user-cancelled")
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(interruptSessionMock).toHaveBeenCalledWith("session-created")
+      expect(settleAgentTaskAttemptMock).not.toHaveBeenCalled()
+
+      emit(endOfTurn)
+      await run
+      const [, settled] = settleAgentTaskAttemptMock.mock.calls[0] as [
+        string,
+        { status: string; result: string },
+      ]
+      expect(settled.status).toBe("cancelled")
+      expect(JSON.parse(settled.result)).toMatchObject({ text: "Half of it" })
+    })
+
+    it("does not call it stopped when nothing shows that the agent did", async () => {
+      const controller = new AbortController()
+      const run = executeAgentTask(board(), makeExecution(), controller.signal)
+      await untilSent()
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick"] })
+      try {
+        controller.abort("user-cancelled")
+        await jest.advanceTimersByTimeAsync(59_000)
+        expect(settleAgentTaskAttemptMock).not.toHaveBeenCalled()
+        await jest.advanceTimersByTimeAsync(2_000)
+      } finally {
+        jest.useRealTimers()
+      }
+      await run
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status: "failed", errorCode: "agent_stop_unconfirmed" })
+      )
+      expect(mockChildOutcomes).toEqual([expect.objectContaining({ status: "failed" })])
+    })
+  })
+
+  it("runs an agent task that is not on the board without a run of its own", async () => {
     emitTerminalResult("session-created", { subtype: "success" })
     await executeAgentTask(
-      makeTask({ payload: { prompt: "do work", characterId: "c", agentTaskId: "board-1" } }),
+      makeTask({ payload: { prompt: "do work", characterId: "c" } }),
       makeExecution(),
       makeSignal()
     )
     expect(mockLaunchChildRun).not.toHaveBeenCalled()
+    expect(beginAgentTaskAttemptMock).not.toHaveBeenCalled()
     expect(getExecutionRun).toHaveBeenCalledWith("exec-1")
   })
   it("fails without minting a session when the agent no longer exists", async () => {
@@ -2979,6 +3615,26 @@ describe("scheduled workspace identity", () => {
 })
 
 describe("executeExternalAgentTask", () => {
+  it("tells a run that makes up for a missed one when that was planned", async () => {
+    executeOnExternalAgentMock.mockResolvedValueOnce({ success: true, finalResponse: "done" })
+    await executeExternalAgentTask(
+      makeTask({
+        type: "external-agent",
+        trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "Asia/Shanghai" },
+        payload: { prompt: "Report today", agentId: "a" },
+      }),
+      {
+        ...makeExecution(),
+        triggerSource: "catch-up",
+        scheduledFor: new Date("2026-12-21T01:00:00Z"),
+      },
+      makeSignal()
+    )
+    expect(executeOnExternalAgentMock.mock.calls[0]?.[0]).toMatch(
+      /^Report today\n\n<planned_time>\nThis run was planned for 2026-12-21 09:00 GMT\+08:00/
+    )
+  })
+
   it("T005 leaves a same-ID Host journal in the new account untouched after a late completion", async () => {
     const { activateAccountDatabase, activeDatabaseName, clearAccountDatabaseSelection, getDb } =
       await import("@/lib/db/schema")
@@ -3355,6 +4011,7 @@ describe("executeExternalAgentTask", () => {
       toolCalls: [],
     })
     const execution = { ...makeExecution(), taskType: task.type }
+    checkpointExecutionMock.mockImplementation(checkpointExecution)
     await schedulerDb.createTask(task)
     await schedulerDb.createExecution(execution)
     let checkpoint: TaskExecution["output"]
@@ -3524,14 +4181,14 @@ describe("executeExternalAgentTask", () => {
       expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)
     })
 
-    it("keeps the answer and forbids another attempt when the capture keeps failing", async () => {
+    it("keeps the answer and says it was not saved when the capture keeps failing", async () => {
       executeOnExternalAgentMock.mockResolvedValueOnce(answered())
       settleTaskWorkspaceMock
         .mockRejectedValueOnce(new Error("disk full"))
         .mockRejectedValueOnce(new Error("disk full"))
       await expect(run(retriesOnce)).resolves.toMatchObject({
         success: false,
-        retryable: false,
+        terminalReason: "result-not-saved",
         error: expect.stringContaining("disk full"),
         output: { agentSession: { sessionId: "native-1" }, finalResponse: "done" },
       })
@@ -3841,7 +4498,7 @@ describe("executeExternalAgentTask", () => {
     expect(r.success).toBe(false)
     expect(r.error).toMatch(/capture disk full/)
     expect(r).toMatchObject({
-      retryable: false,
+      terminalReason: "result-not-saved",
       output: {
         finalResponse: "ok",
         agentSession: { agentId: "a", sessionId: "s", cwd: "/tmp" },

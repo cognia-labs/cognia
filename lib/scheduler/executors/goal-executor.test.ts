@@ -28,6 +28,8 @@ jest.mock("./goal-headless-runner", () => ({
 }))
 
 import { executeGoalTask } from "./goal-executor"
+import { schedulesBehind } from "../run-cause"
+import { SchedulerDatabase } from "../scheduler-db"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
 
 function makeTask(payload: Record<string, unknown>): ScheduledTask {
@@ -52,6 +54,24 @@ beforeEach(() => {
 })
 
 describe("executeGoalTask", () => {
+  it("gives a goal that starts late the time it was planned for", async () => {
+    await executeGoalTask(
+      {
+        ...makeTask({ objective: "Close today's tickets" }),
+        trigger: { timezone: "UTC" },
+      } as never,
+      {
+        ...execution,
+        triggerSource: "backfill",
+        scheduledFor: new Date("2026-12-21T09:00:00Z"),
+      },
+      new AbortController().signal
+    )
+    expect(createGoalMock.mock.calls[0]?.[0].rawObjective).toMatch(
+      /^Close today's tickets\n\n<planned_time>\nThis run was planned for 2026-12-21 09:00 GMT/
+    )
+  })
+
   it("requires a host with the sidecar capability", async () => {
     isTauriMock.mockReturnValue(false)
     const r = await executeGoalTask(
@@ -162,6 +182,45 @@ describe("executeGoalTask", () => {
     expect(createGoalMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "t1" }))
   })
 
+  describe("one send (ADR-0288 §7)", () => {
+    const checkpoint = jest.spyOn(SchedulerDatabase.prototype, "checkpointExecution")
+    beforeEach(() => void checkpoint.mockReset().mockResolvedValue(true))
+    const run = () =>
+      executeGoalTask(makeTask({ objective: "x" }), execution, new AbortController().signal)
+    type Send = { send: { begin(output: object): Promise<void> } }
+
+    it("tries again only a goal whose first instruction never left", async () => {
+      runGoalLoopMock.mockResolvedValueOnce({ status: "stopped", turns: 0, error: "no judge" })
+      expect((await run()).retryable).toBeUndefined()
+      runGoalLoopMock.mockImplementationOnce(async ({ send }: Send) => {
+        await send.begin({ goalId: "goal_1" })
+        return { status: "active", turns: 1, error: "provider down" }
+      })
+      expect(await run()).toMatchObject({ success: false, retryable: false })
+      runGoalLoopMock.mockImplementationOnce(async ({ send }: Send) => {
+        await send.begin({ goalId: "goal_1" })
+        throw new Error("goal row could not be written")
+      })
+      expect(await run()).toMatchObject({ success: false, retryable: false })
+    })
+
+    it("says that a finished turn was not saved", async () => {
+      runGoalLoopMock.mockResolvedValueOnce({
+        status: "active",
+        turns: 1,
+        lastResponse: "done",
+        error: "disk full",
+        notSaved: true,
+      })
+      expect(await run()).toMatchObject({
+        success: false,
+        terminalReason: "result-not-saved",
+        error: expect.stringContaining("disk full"),
+        output: { goalId: "goal_1", lastResponse: "done" },
+      })
+    })
+  })
+
   it("never drives a goal in a conversation bound to a lightweight SSH workspace", async () => {
     getSessionMock.mockResolvedValue({
       id: "remote",
@@ -259,6 +318,35 @@ describe("executeGoalTask", () => {
       },
     })
     expect(result.error).toContain("awaiting user acceptance")
+    // What follows the task hears of it once the person decided (ADR-0288 §9).
+    expect(result.acceptance).toBe("pending")
+  })
+
+  it("asks nobody about a goal that ended by itself", async () => {
+    const result = await executeGoalTask(
+      makeTask({ objective: "x" }),
+      execution,
+      new AbortController().signal
+    )
+    expect(result).not.toHaveProperty("acceptance")
+  })
+
+  it("hands the schedules behind the run to the goal and to what its turns start", async () => {
+    const cause = { rootExecutionId: "exec_0", ancestors: ["task_0", "task_1"] }
+    let during: readonly string[] | undefined
+    runGoalLoopMock.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+      during = await schedulesBehind({ sessionId })
+      return { status: "completed", turns: 1 }
+    })
+    await executeGoalTask(
+      makeTask({ objective: "x" }),
+      { ...execution, cause },
+      new AbortController().signal
+    )
+    expect(createGoalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ schedule: { executionId: "exec_1", cause } })
+    )
+    expect(during).toEqual(cause.ancestors)
   })
 })
 
