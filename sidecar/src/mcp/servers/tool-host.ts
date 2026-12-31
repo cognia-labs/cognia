@@ -775,6 +775,7 @@ export function createToolHostManager({
       const priorCloseProxied = active.closeProxiedMcp
       active.closeProxiedMcp = undefined
       if (priorCloseProxied) await priorCloseProxied().catch(() => {})
+      if (active.closing) throw new Error("Cognia tool host was closed during startup")
       active.proxiedTools = {}
       const upstreamEntries =
         sendOptions.mcpServers && typeof sendOptions.mcpServers === "object"
@@ -794,7 +795,9 @@ export function createToolHostManager({
           hostRpc: (hostRpc ?? undefined) as HostRpcClient | undefined,
           lifecycleHooks,
         })
-        const mcp = await buildMcpTools({
+        const starting = new AbortController()
+        const build = buildMcpTools({
+          signal: starting.signal,
           contentSafety: sendOptions.contentSafety,
           mcpServers: upstreamMap,
           gate: async (toolName, toolInput, signal) =>
@@ -819,7 +822,16 @@ export function createToolHostManager({
           },
           log,
         })
-        active.closeProxiedMcp = mcp.close
+        // Closing the lease has to reach servers that are still connecting too.
+        active.closeProxiedMcp = async () => {
+          starting.abort(new Error("Cognia tool host was closed during startup"))
+          await build.then(
+            (mcp) => mcp.close(),
+            () => {}
+          )
+        }
+        const mcp = await build
+        if (active.closing) throw new Error("Cognia tool host was closed during startup")
         for (const [serverName] of upstreamEntries) {
           active.proxiedTools[serverName] = stripServerToolPrefix(
             serverName,

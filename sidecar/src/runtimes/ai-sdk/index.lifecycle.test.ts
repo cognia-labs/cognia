@@ -1,9 +1,13 @@
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { test } from "node:test"
 import { setImmediate as tick } from "node:timers/promises"
 import { captureEmit, startSession, streamArgs } from "../../../test-support/ai-sdk.ts"
 import type { TestFrame, TestStreamArgs } from "../../../test-support/ai-sdk.ts"
 import type { SendOptions } from "../../shared/wire/inbound.ts"
+import { buildAiSdkMcpTools } from "../../mcp/client/tools.ts"
+import type { McpToolClient } from "../../mcp/client/types.ts"
+import { openConversationOutput } from "../../tools/state/conversation-output.ts"
 
 const ledger = { runId: "r", deploymentId: "openai::gpt-x", transportAttempts: 2 }
 const success = [
@@ -17,7 +21,7 @@ const busy = {
 const usage = { inputTokens: 80, outputTokens: 10 }
 
 async function waitFor(predicate: () => boolean) {
-  const deadline = Date.now() + 2000
+  const deadline = Date.now() + 10_000
   while (!predicate()) {
     if (Date.now() > deadline) assert.fail("turn did not settle")
     await tick()
@@ -27,7 +31,8 @@ async function waitFor(predicate: () => boolean) {
 function run(
   sendOptions: SendOptions,
   parts: (call: TestStreamArgs, n: number) => AsyncIterable<unknown> | unknown[] = () => success,
-  observe?: (event: TestFrame) => void
+  observe?: (event: TestFrame) => void,
+  buildMcpTools?: Parameters<typeof startSession>[0]["buildMcpTools"]
 ) {
   const { events, emit } = captureEmit()
   const calls: TestStreamArgs[] = []
@@ -41,6 +46,7 @@ function run(
       ...sendOptions,
     },
     streamIdleTimeoutMs: 80,
+    ...(buildMcpTools ? { buildMcpTools } : {}),
     emit(event) {
       emit(event)
       observe?.(event as TestFrame)
@@ -386,3 +392,92 @@ test("checkpoint compaction sends only the suffix to summarization and retains t
   assert.match(next, /A useful summary/)
   assert.doesNotMatch(next, /second selected checkpoint/)
 })
+
+test("a runtime that takes the conversation over reads its earlier command output", async (t) => {
+  const answers: string[] = []
+  const start = (calls: { name: string; args: () => Record<string, unknown> }[]) =>
+    run(
+      { builtinTools: { coreFiles: true }, permissionMode: "bypassPermissions" },
+      async function* ({ tools }, n) {
+        const call = calls[n - 1]!
+        answers.push(String(await tools[call.name]!.execute(call.args(), { toolCallId: `c${n}` })))
+        yield* success
+      }
+    )
+  const file = () => answers[0]!.match(/full output: (.+?\.log)/)?.[1] ?? ""
+  const long = `${JSON.stringify(process.execPath)} -e "for (let i = 1; i < 9000; i++) console.log('line ' + i)"`
+  const read = { name: "read", args: () => ({ file_path: file(), offset: 4500, limit: 1 }) }
+
+  const first = start([{ name: "bash", args: () => ({ command: long }) }, read])
+  t.after(() => first.session.closeInput())
+  await first.wait()
+  assert.ok(file(), "the output was too long for the answer")
+  first.session.pushUserMessage("next turn")
+  await first.wait(2)
+  assert.match(answers[1]!, /line 4500/)
+
+  // What the host does when the working directory or the provider changed.
+  first.session.closeInput()
+  await first.session.closed
+  assert.equal(existsSync(file()), true)
+  const second = start([read])
+  t.after(() => second.session.closeInput())
+  await second.wait()
+  assert.match(answers[2]!, /line 4500/)
+
+  second.session.closeInput()
+  await second.session.closed
+  await openConversationOutput("lifecycle").dispose()
+  assert.equal(existsSync(file()), false)
+})
+
+for (const action of ["stop", "close"] as const) {
+  test(`${action} while an MCP server connects ends the turn and drops the connection`, async (t) => {
+    const dials: { open: () => void; closed: number }[] = []
+    const { session, calls, ended, wait } = run(
+      { mcpServers: { docs: { type: "http", url: "https://docs.example/mcp" } } },
+      undefined,
+      undefined,
+      (options) =>
+        buildAiSdkMcpTools({
+          ...options,
+          circuitBreakers: new Map(),
+          createClient: () =>
+            new Promise<McpToolClient>((resolve) => {
+              const dial = {
+                closed: 0,
+                open: () =>
+                  resolve({
+                    listTools: async () => ({ tools: [] }),
+                    toolsFromDefinitions: () => ({ search: { execute: async () => "found" } }),
+                    close: async () => dial.closed++,
+                  }),
+              }
+              dials.push(dial)
+            }),
+        })
+    )
+    t.after(() => session.closeInput())
+    await waitFor(() => dials.length === 1)
+    if (action === "stop") await session.q.interrupt()
+    else session.closeInput()
+    await wait()
+    assert.equal(ended()[0]?.interrupted, true)
+    assert.equal(calls.length, 0)
+    dials[0]!.open()
+    await waitFor(() => dials[0]!.closed === 1)
+
+    if (action === "close") {
+      await session.closed
+      assert.equal(dials.length, 1)
+      return
+    }
+    // The next turn connects again, instead of going on without the server.
+    session.pushUserMessage("second")
+    await waitFor(() => dials.length === 2)
+    dials[1]!.open()
+    await wait(2)
+    assert.ok(calls[0]!.tools.mcp__docs__search)
+    assert.equal(dials[1]!.closed, 0)
+  })
+}

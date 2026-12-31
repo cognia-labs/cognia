@@ -27,37 +27,29 @@
 // `.claude.json` and `settings.json`, so loading them on the first turn alone
 // would change what the conversation sees between turns.
 
-import { mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { rm } from "node:fs/promises"
+import { mkdtempSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import {
+  defineTempDirFamily,
+  holdTempDir,
+  removeTempDir,
+  type TempDirFamily,
+} from "../../platform/fs/temp-dirs.ts"
 
 /** Prefix of every private home, so a leftover is recognisable in the temp dir. */
 export const PRIVATE_CONFIG_HOME_PREFIX = "cognia-incognito-"
 
-const liveHomes = new Set<string>()
-const exitCleanupInstalled = new WeakSet<object>()
-
 /**
- * Remove every home still alive when the process exits. A query that ends
- * normally releases its own; this covers a host torn down mid-turn. Only a
- * signal that kills the process outright (SIGKILL) can leave one behind, in
- * the OS temp directory.
+ * A query that ends normally releases its home, and the exit of the process
+ * removes the others. One that was killed leaves its home behind, and the next
+ * process sweeps it. `mkdtemp` ends every name with six letters or digits.
  */
-function installExitCleanup(proc: Pick<NodeJS.Process, "once">) {
-  if (exitCleanupInstalled.has(proc)) return
-  exitCleanupInstalled.add(proc)
-  proc.once("exit", () => {
-    for (const dir of liveHomes) {
-      try {
-        rmSync(dir, { recursive: true, force: true })
-      } catch {
-        // Best effort while the process is exiting.
-      }
-    }
-    liveHomes.clear()
-  })
-}
+const homesIn = (tempDir: string): TempDirFamily => ({
+  tempDir,
+  name: new RegExp(`^${PRIVATE_CONFIG_HOME_PREFIX}[A-Za-z0-9]{6}$`),
+})
+defineTempDirFamily(homesIn(tmpdir()))
 
 export interface PrivateConfigHome {
   /** The private `CLAUDE_CONFIG_DIR`. */
@@ -78,10 +70,7 @@ export interface PrivateConfigHome {
  */
 export function createPrivateConfigHome(
   env: NodeJS.ProcessEnv,
-  {
-    tempDir = tmpdir(),
-    proc = process,
-  }: { tempDir?: string; proc?: Pick<NodeJS.Process, "once"> } = {}
+  { tempDir = tmpdir() }: { tempDir?: string } = {}
 ): PrivateConfigHome {
   // `mkdtemp` creates the directory with mode 0700: only this user can read
   // what Claude Code writes into it while the query runs. Canonical, because
@@ -89,8 +78,7 @@ export function createPrivateConfigHome(
   // `path.relative` against this value (macOS's temp dir sits behind the
   // `/var` -> `/private/var` symlink).
   const dir = realpathSync(mkdtempSync(join(tempDir, PRIVATE_CONFIG_HOME_PREFIX)))
-  liveHomes.add(dir)
-  installExitCleanup(proc)
+  holdTempDir(dir, homesIn(tempDir))
   const realConfigDir = env.CLAUDE_CONFIG_DIR
   // Empty selects Claude Code's default home for the credential store.
   if (env.CLAUDE_SECURESTORAGE_CONFIG_DIR === undefined)
@@ -99,10 +87,6 @@ export function createPrivateConfigHome(
   let released: Promise<void> | undefined
   return {
     dir,
-    release: () =>
-      // A failed removal stays registered, so the exit cleanup tries again.
-      (released ??= rm(dir, { recursive: true, force: true, maxRetries: 3 }).then(() => {
-        liveHomes.delete(dir)
-      })),
+    release: () => (released ??= removeTempDir(dir)),
   }
 }

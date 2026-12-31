@@ -5,13 +5,8 @@ import fsp from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-import {
-  checkBashSpillAccess,
-  createBashSpillStore,
-  disposeSessionBashSpills,
-  getOrCreateSessionBashSpillStore,
-  isBashSpillPath,
-} from "./bash-spill.ts"
+import { checkBashSpillAccess, createBashSpillStore, isBashSpillPath } from "./bash-spill.ts"
+import { sweepTempDirs } from "../../platform/fs/temp-dirs.ts"
 
 async function tempRoot() {
   return fsp.mkdtemp(path.join(os.tmpdir(), "cognia-spill-test-"))
@@ -105,47 +100,67 @@ test("enforces per-session file count and byte quotas with FIFO eviction", async
   }
 })
 
-test("sweepExpired removes stale session dirs while sparing active ones", async () => {
+test("another process's old output goes with the first write, and every live store stays", async () => {
   const root = await tempRoot()
-  const store = createBashSpillStore({
-    sessionId: "active-session",
-    rootDir: root,
-    limits: { ttlMs: 1_000 },
-  })
+  // The last one is not a name this program gives.
+  const names = ["chat-4242-0123456789ab", "chat-4242-ba9876543210", "stale-old-session"]
+  const past = new Date(Date.now() - 25 * 60 * 60 * 1000)
+  for (const name of names) {
+    await fsp.mkdir(path.join(root, name))
+    await fsp.writeFile(path.join(root, name, "old.log"), "old\n")
+    if (name !== names[1]) await fsp.utimes(path.join(root, name), past, past)
+  }
+  const store = createBashSpillStore({ sessionId: "active session!", rootDir: root })
   try {
     const active = await store.writeSpillText("alive\n")
     assert.ok(active?.ok)
-
-    const staleDir = path.join(root, "stale-old-session")
-    await fsp.mkdir(staleDir, { recursive: true })
-    await fsp.writeFile(path.join(staleDir, "old.log"), "old\n")
-    const past = new Date(Date.now() - 10_000)
-    await fsp.utimes(staleDir, past, past)
-
-    const removed = await store.sweepExpired(Date.now())
-    assert.equal(removed, 1)
-    await assert.rejects(fsp.stat(staleDir), { code: "ENOENT" })
-    await fsp.stat(active!.path)
+    // This process never sweeps what it holds, however old it looks.
+    await fsp.utimes(store.sessionDir, past, past)
+    const place = { tempDir: path.dirname(root), folder: path.basename(root) }
+    await sweepTempDirs({ ...place, name: /^[A-Za-z0-9_-]{1,48}-\d+-[0-9a-f]{12}$/ })
+    const left = await fsp.readdir(root)
+    assert.deepEqual(left.sort(), [names[1], names[2], path.basename(store.sessionDir)].sort())
+    assert.equal(await fsp.readFile(active!.path, "utf-8"), "alive\n")
   } finally {
     await store.dispose()
     await fsp.rm(root, { recursive: true, force: true })
   }
 })
 
-test("session ownership isolates spill logs across sessions and dispose removes them", async () => {
-  const storeA = getOrCreateSessionBashSpillStore("spill-owner-a")
-  const storeB = getOrCreateSessionBashSpillStore("spill-owner-b")
+test("a store whose directory was swept while the machine slept starts over", async () => {
+  const root = await tempRoot()
+  const store = createBashSpillStore({
+    sessionId: "swept-session",
+    rootDir: root,
+    limits: { maxSessionFiles: 2 },
+  })
   try {
-    const logA = await storeA.writeSpillText("secret-from-a\n")
-    assert.ok(logA?.ok)
-    assert.equal(storeA.ownsPath(logA!.path), true)
-    assert.equal(storeB.ownsPath(logA!.path), false)
-
-    await disposeSessionBashSpills("spill-owner-a")
-    await assert.rejects(fsp.stat(logA!.path), { code: "ENOENT" })
+    const lost = [await store.writeSpillText("1"), await store.writeSpillText("2")]
+    await fsp.rm(store.sessionDir, { recursive: true })
+    const kept = [await store.writeSpillText("3"), await store.writeSpillText("4")]
+    assert.ok(lost.every((entry) => entry?.ok) && kept.every((entry) => entry?.ok))
+    assert.deepEqual(
+      store.listFiles().map((entry) => entry.path),
+      kept.map((entry) => entry!.path)
+    )
+    for (const entry of kept) await fsp.stat(entry!.path)
   } finally {
-    await disposeSessionBashSpills("spill-owner-a")
-    await disposeSessionBashSpills("spill-owner-b")
+    await store.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a store that cannot create its directory reports a failed write instead of throwing", async () => {
+  const root = await tempRoot()
+  const blocked = path.join(root, "not-a-directory")
+  await fsp.writeFile(blocked, "")
+  const store = createBashSpillStore({ sessionId: "blocked", rootDir: blocked })
+  try {
+    assert.equal(await store.writeSpillText("lost\n"), null)
+    assert.deepEqual(store.listFiles(), [])
+  } finally {
+    await store.dispose()
+    await fsp.rm(root, { recursive: true, force: true })
   }
 })
 

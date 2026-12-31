@@ -450,6 +450,8 @@ export function startAnthropicPump({
         toolSession.disposeProcesses(),
         waitForLeaderExit ? waitForLeaderExit() : proof,
       ])
+      // Every turn ends here, and most conversations go on.
+      toolSession.releaseOutput()
       // After the CLI's exit, never before: a live CLI would recreate the
       // files. The turn settles only once they are gone.
       if (releaseRuntimeFiles) {

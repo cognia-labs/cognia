@@ -1850,6 +1850,7 @@ export function dispatchAiSdk({
                   : undefined
               const generation = ++mcpGeneration
               const mcp = await buildAiSdkMcpTools({
+                signal: abortController.signal,
                 workerToolAdmission: workerAdmission,
                 ...(sendOptions.mcpSandboxNetwork
                   ? { sandboxPolicy: { enabled: true, network: sendOptions.mcpSandboxNetwork } }
@@ -1896,6 +1897,13 @@ export function dispatchAiSdk({
                   toolsCache = { ...toolsCache, ...mcp.tools } as ToolSet
               }
             } catch (err) {
+              if (abortController.signal.aborted) {
+                // The turn was stopped before the servers were up. Keep nothing
+                // of the half-built set, so that the next turn connects them.
+                resultArchive?.close()
+                toolsCache = undefined
+                throw err
+              }
               log(
                 "warn",
                 `external MCP setup failed, continuing without it: ${errorToMessage(err)}`
@@ -3203,6 +3211,8 @@ export function dispatchAiSdk({
       invalidateCompaction()
       resultArchive?.close()
       const [disposal] = await Promise.allSettled([toolSession.disposeProcesses()])
+      // The loop also ends when another runtime takes the conversation over.
+      toolSession.releaseOutput()
       // Leader-settled signal, independent of stop proof (ADR-0244): the last
       // turn's power hint may have seen jobs this disposal has since ended.
       let backgroundProcessesRunning = true

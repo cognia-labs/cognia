@@ -12,6 +12,7 @@ import {
   listPartialPatchRecoveries,
   restorePartialPatchForSession,
 } from "../tools/builtin/core-files/apply-patch.ts"
+import { closeConversationOutput } from "../tools/state/conversation-output.ts"
 import {
   configureTelemetry,
   parseTelemetryConfig,
@@ -274,6 +275,9 @@ export function routeCommand(
     return
   }
   if (msg.type === "send" && msg.options) personalEgressState(msg.options)
+  // Told here and not by the session: a Claude conversation has none between
+  // two turns, and a session also closes when its runtime is only replaced.
+  if (msg.type === "close" && msg.sessionId) closeConversationOutput(msg.sessionId)
   const handler = handlers[msg?.type]
   if (!handler) {
     logFn("warn", `unknown command type: ${msg?.type}`)

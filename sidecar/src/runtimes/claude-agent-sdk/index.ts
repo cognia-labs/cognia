@@ -4,7 +4,7 @@ import type { PendingApproval } from "../../policy/permission/approval.ts"
 import type { PendingPluginToolCalls } from "../../tools/plugin/proxy.ts"
 import type { PendingPluginHooks } from "../../hooks/kernel/types.ts"
 
-import { createToolSessionContext } from "../../tools/session.ts"
+import { createToolSessionContext, type ToolSessionContext } from "../../tools/session.ts"
 // Anthropic dispatch: thin wrapper around `@anthropic-ai/claude-agent-sdk`'s
 // `query()` plus the in-process MCP servers (cognia-tools + a2ui-bridge).
 //
@@ -50,9 +50,31 @@ import {
 export { enforceAnthropicToolSurface } from "./tool-surface.ts"
 export { anthropicPluginToolBridgeOptions } from "./plugin-bridge.ts"
 export { drainPendingRoundTrips } from "./session.ts"
-export function dispatchAnthropic(
+export function dispatchAnthropic(params: DispatchParams, runtime: RuntimeDeps = {}) {
+  const { sessionId, sendOptions, emit, log, hostRpc } = params
+  const toolSession = createToolSessionContext({
+    sendOptions,
+    log,
+    hostRpc,
+    sessionId,
+    // An in-process shell's end, for a host with no job supervisor (the CLI).
+    // A host-backed job reports through the supervisor's `jobs://exited`.
+    onBackgroundJobSettled: (settlement) =>
+      emit({ type: "background_job_settled", sessionId, settlement }),
+  })
+  try {
+    return startAnthropicRuntime(params, runtime, toolSession)
+  } catch (error) {
+    // No pump runs that would release it.
+    toolSession.releaseOutput()
+    throw error
+  }
+}
+
+function startAnthropicRuntime(
   { sessionId, firstPrompt, sendOptions, emit, log, hostRpc, waitForOutput }: DispatchParams,
-  runtime: RuntimeDeps = {}
+  runtime: RuntimeDeps,
+  toolSession: ToolSessionContext
 ) {
   const namespaceRequested = nestedNamespaceRequested(sendOptions, runtime.platform)
   const retryPolicy = unattendedRetryPolicy(sendOptions)
@@ -90,16 +112,6 @@ export function dispatchAnthropic(
   /** Late-bound so a fence denial inside a hook can stop the query built below. */
   let interruptForFence = (_error: FenceDeniedError) => {}
 
-  const toolSession = createToolSessionContext({
-    sendOptions,
-    log,
-    hostRpc,
-    sessionId,
-    // An in-process shell's end, for a host with no job supervisor (the CLI).
-    // A host-backed job reports through the supervisor's `jobs://exited`.
-    onBackgroundJobSettled: (settlement) =>
-      emit({ type: "background_job_settled", sessionId, settlement }),
-  })
   const surface = buildToolSurface({
     sendOptions,
     sessionId,

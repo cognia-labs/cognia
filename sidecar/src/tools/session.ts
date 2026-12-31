@@ -20,8 +20,7 @@ import {
   hasSessionForegroundGroups,
   hasSessionForegroundProcesses,
 } from "./state/foreground-groups.ts"
-import { disposeSessionBashSpills } from "./state/bash-spill.ts"
-import { disposeSessionPartialRecoveries } from "./builtin/core-files/apply-patch.ts"
+import { openConversationOutput } from "./state/conversation-output.ts"
 import type { HostRpcCaller } from "./state/host-background-shells.ts"
 import type { BackgroundDelivery, BackgroundJobSettlement } from "./state/background-shells.ts"
 import { randomUUID } from "node:crypto"
@@ -107,6 +106,7 @@ export function createToolSessionContext(
   let processesDisposed: Promise<void> | undefined
   let processProofUnconfirmed = false
   const processAdmission = new AbortController()
+  const output = openConversationOutput(conversationId || sessionId)
 
   function disposeResolvers() {
     if (resolversDisposed) return
@@ -190,6 +190,7 @@ export function createToolSessionContext(
         hostRpc,
         sessionId,
         delivery,
+        bashSpillStore: output.spills,
         processSignal: processAdmission.signal,
         groupProofSupported,
         lspResolver: lsp.lspResolver,
@@ -204,6 +205,12 @@ export function createToolSessionContext(
     },
     disposeResolvers,
     disposeProcesses,
+    /**
+     * This runtime ended, which does not say that the conversation did. What its
+     * tools wrote stays for the next runtime, until the conversation is closed.
+     */
+    releaseOutput: output.release,
+    /** Ends everything, for a tool session whose conversation ends with it. */
     async dispose() {
       try {
         disposeResolvers()
@@ -211,8 +218,7 @@ export function createToolSessionContext(
         try {
           await disposeProcesses()
         } finally {
-          disposeSessionPartialRecoveries(sessionId)
-          await disposeSessionBashSpills(sessionId)
+          await output.dispose()
         }
       }
     },

@@ -24,7 +24,7 @@ import {
   extractPdfText,
 } from "./read-media.ts"
 import type { CoreFileToolContext } from "./context.ts"
-import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
+import { checkBashSpillAccess } from "../../state/bash-spill.ts"
 
 export const DEFAULT_LIMIT = 2000
 export const MAX_LINE_CHARS = 2000
@@ -199,7 +199,6 @@ export function createReadTool({
   readTracker,
   model,
   provider,
-  sessionId,
   bashSpillStore,
 }: CoreFileToolContext = {}) {
   const indexes = new Map<string, TextIndex>()
@@ -209,8 +208,7 @@ export function createReadTool({
       signal?.throwIfAborted()
       const abs = resolveToolPath(cwd, args.file_path)
       assertNotSecretRead(cwd, abs)
-      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
-      const spillAccess = checkBashSpillAccess(abs, activeSpillStore)
+      const spillAccess = checkBashSpillAccess(abs, bashSpillStore)
       if (!spillAccess.allowed) {
         return toolError(spillAccess.reason, "read", {
           kind: "permission-denied",

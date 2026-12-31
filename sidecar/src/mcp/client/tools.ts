@@ -64,6 +64,7 @@ import { prepareModelToolOutput } from "../../policy/content-safety.ts"
 import { assertSafeExternalContent, ContentSafetyBlockedError } from "@cognia/content-safety"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { PassThrough, type Readable } from "node:stream"
+import { setTimeout as sleep } from "node:timers/promises"
 
 import { Experimental_StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio"
 
@@ -71,6 +72,7 @@ import { mcpToolAllowlistDenies, mcpToolGlobDenies } from "../../policy/permissi
 import { resolveForToolCall } from "../../policy/permission/resolver.ts"
 import { builtinToModelOutput } from "../../tools/adapters/ai-sdk-output.ts"
 import { markAiSdkToolSource } from "../../tools/adapters/ai-sdk-tool-search.ts"
+import { abortable } from "../../shared/deadline.ts"
 import { createLineBuffer, classifyMcpLogLine } from "./log.ts"
 import {
   createEgressGuard as createMcpEgressGuard,
@@ -276,6 +278,52 @@ function isSafeElicitationUrl(rawUrl: string | undefined): boolean {
   }
 }
 
+/** Run one step with a signal that aborts when the step takes too long or `outer` aborts. */
+async function bounded<T>(
+  step: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  timedOut: string,
+  outer: AbortSignal | undefined
+): Promise<T> {
+  const deadline = new AbortController()
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => deadline.abort(new Error(`${timedOut} after ${timeoutMs}ms`)), timeoutMs)
+      : undefined
+  try {
+    return await step(outer ? AbortSignal.any([outer, deadline.signal]) : deadline.signal)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Connect a client within `timeoutMs`, unless `signal` aborts first. When that
+ * fails, the promise rejects after the server process or request it had started
+ * has ended.
+ *
+ * The SDK's own time limit and signal cover only the `initialize` request. It
+ * waits without end for an event stream that opens and never names its endpoint.
+ */
+export async function connectOfficialClient(
+  client: OfficialMcpClient,
+  transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport,
+  { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal | undefined }
+): Promise<void> {
+  const options = timeoutMs > 0 ? { timeout: timeoutMs } : undefined
+  try {
+    await bounded(
+      (attempt) => abortable(attempt, () => client.connect(transport, options)),
+      timeoutMs,
+      "connect timed out",
+      signal
+    )
+  } catch (error) {
+    await client.close().catch(() => undefined)
+    throw error
+  }
+}
+
 /**
  * Build a live official `@modelcontextprotocol/sdk` `Client` adapted to
  * `McpToolClient` so the AI SDK rail gets native `tools/list_changed`,
@@ -285,12 +333,13 @@ function isSafeElicitationUrl(rawUrl: string | undefined): boolean {
 async function createOfficialMcpToolClient(params: {
   server: string
   entry: McpServerEntry
+  signal: AbortSignal | undefined
   stderr?: PassThrough
   fetch?: EgressGuard["fetch"]
   timeoutMs: number
   onElicitation?: McpElicitationCallback
 }): Promise<McpToolClient> {
-  const { server, entry, stderr, fetch: guardedFetch, timeoutMs, onElicitation } = params
+  const { server, entry, signal, stderr, fetch: guardedFetch, timeoutMs, onElicitation } = params
   let transport: StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
   if (entry.type === "stdio") {
     if (typeof entry.command !== "string" || !entry.command) {
@@ -396,8 +445,7 @@ async function createOfficialMcpToolClient(params: {
     })
   }
 
-  const connectOpts = timeoutMs > 0 ? { timeout: timeoutMs } : undefined
-  await client.connect(transport, connectOpts)
+  await connectOfficialClient(client, transport, { timeoutMs, signal })
 
   return {
     async listTools(options?: { params?: { cursor?: string } }): Promise<McpToolList> {
@@ -447,6 +495,7 @@ export async function buildAiSdkMcpTools({
   sandboxPolicy,
   contentSafety,
   mcpServers,
+  signal,
   gate,
   reviewToolOutput,
   allowedTools,
@@ -475,17 +524,16 @@ export async function buildAiSdkMcpTools({
   const clients: McpToolClient[] = []
   const captures: { end(): void; stream: PassThrough }[] = []
   const egressGuards: EgressGuard[] = []
-  let closed = false
+  const closing = new AbortController()
+  // Lazy servers being connected right now. Closing stops them and waits for that.
+  const dialing = new Set<Promise<unknown>>()
 
   const close = async () => {
-    closed = true
-    for (const c of clients) {
-      try {
-        await c.close()
-      } catch {
-        // best-effort teardown — a failed close shouldn't crash session end.
-      }
-    }
+    closing.abort(new Error("MCP connections are closed"))
+    await Promise.allSettled(dialing)
+    // Best effort: a failed close shouldn't crash session end. All at once, as
+    // a server that ignores its closed input takes seconds to be ended.
+    await Promise.allSettled(clients.map(async (client) => client.close()))
     for (const cap of captures) {
       try {
         cap.end()
@@ -507,6 +555,7 @@ export async function buildAiSdkMcpTools({
     }
   }
   if (!mcpServers || typeof mcpServers !== "object") return { tools, close }
+  signal?.throwIfAborted()
 
   const allowSet =
     Array.isArray(allowedTools) && allowedTools.length > 0 ? new Set(allowedTools) : null
@@ -522,8 +571,6 @@ export async function buildAiSdkMcpTools({
       ...(stderr ? { stderr } : {}),
       ...(fetch ? { fetch } : {}),
     })
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
   const diag = (server: string, level: McpLogLevel, message: string) =>
     emitMcpLog?.({ level, message, server, source: "diagnostic" })
 
@@ -559,33 +606,14 @@ export async function buildAiSdkMcpTools({
       ? entry.timeout
       : connectTimeoutMs
 
-  const connectOnce = (
-    openFn: () => Promise<McpToolClient>,
-    timeoutMs: number
-  ): Promise<McpToolClient> => {
-    if (!timeoutMs || timeoutMs <= 0) return openFn()
-    return new Promise<McpToolClient>((resolve, reject) => {
-      let done = false
-      const timer = setTimeout(() => {
-        done = true
-        reject(new Error(`connect timed out after ${timeoutMs}ms`))
-      }, timeoutMs)
-      openFn().then(
-        (client) => {
-          if (done) {
-            void Promise.resolve(client?.close?.()).catch(() => undefined)
-            return
-          }
-          clearTimeout(timer)
-          resolve(client)
-        },
-        (err) => {
-          if (done) return
-          clearTimeout(timer)
-          reject(err)
-        }
-      )
-    })
+  /** An injected factory cannot be stopped: a client it delivers too late is closed. */
+  const closeIfLate = async (opening: Promise<McpToolClient>, signal: AbortSignal) => {
+    try {
+      return await abortable(signal, () => opening)
+    } catch (error) {
+      void opening.then((late) => late?.close?.()).catch(() => undefined)
+      throw error
+    }
   }
 
   /** Filter, safety-check, and gate a server's discovered tool map. */
@@ -657,9 +685,15 @@ export async function buildAiSdkMcpTools({
 
   /**
    * Connect one server (guarded by the concurrency semaphore and circuit
-   * breaker, with up to `maxAttempts` tries and exponential backoff).
+   * breaker, with up to `maxAttempts` tries and exponential backoff). Rejects
+   * when `signal` aborts it, once what it had started has ended; that says
+   * nothing about the server, so it is neither logged nor counted against it.
    */
-  const connectServer = async (server: string, entry: McpServerEntry) => {
+  const connectServer = async (
+    server: string,
+    entry: McpServerEntry,
+    signal: AbortSignal | undefined
+  ) => {
     const cKey = circuitKey(server, entry)
     const circuit = circuitBreakers.get(cKey)
     if (circuit && circuit.openUntil > now()) {
@@ -698,11 +732,13 @@ export async function buildAiSdkMcpTools({
     }
 
     return semaphore.run(async () => {
+      signal?.throwIfAborted()
       let client: McpToolClient | null = null
       let capture: ReturnType<typeof makeStderrCapture> = null
       let egress: EgressGuard | null = null
       for (let attempt = 0; attempt < attempts && !client; attempt++) {
-        if (attempt > 0 && retryDelayMs > 0) await sleep(retryDelayMs * 2 ** (attempt - 1))
+        if (attempt > 0 && retryDelayMs > 0)
+          await sleep(retryDelayMs * 2 ** (attempt - 1), undefined, { signal })
         const thisCapture = isStdio ? makeStderrCapture(server) : null
         let thisEgress: EgressGuard | null = null
         try {
@@ -743,24 +779,29 @@ export async function buildAiSdkMcpTools({
         }
 
         try {
-          const openFn = useInjectedFactory
-            ? () => createClient!({ transport: injectedTransport! })
-            : () =>
-                createOfficialMcpToolClient({
-                  server,
-                  entry,
-                  stderr: thisCapture?.stream,
-                  fetch: thisEgress?.fetch,
-                  timeoutMs: effectiveTimeoutMs,
-                  onElicitation,
-                })
-          client = await connectOnce(openFn, effectiveTimeoutMs)
+          client = useInjectedFactory
+            ? await bounded(
+                (attempt) => closeIfLate(createClient!({ transport: injectedTransport! }), attempt),
+                effectiveTimeoutMs,
+                "connect timed out",
+                signal
+              )
+            : await createOfficialMcpToolClient({
+                server,
+                entry,
+                signal,
+                stderr: thisCapture?.stream,
+                fetch: thisEgress?.fetch,
+                timeoutMs: effectiveTimeoutMs,
+                onElicitation,
+              })
           capture = thisCapture
           egress = thisEgress
         } catch (err) {
           thisCapture?.end()
           thisCapture?.stream.destroy()
           await thisEgress?.close?.().catch(() => undefined)
+          signal?.throwIfAborted()
           if (attempt === attempts - 1 || isRedirectRefusal(err)) {
             const detail = describeConnectError(err)
             log?.("warn", `mcp "${server}" failed to connect: ${detail}`)
@@ -782,6 +823,7 @@ export async function buildAiSdkMcpTools({
         }
       }
       if (!client) return null
+      const connected = client
 
       metric({ server, event: "connect", latencyMs: now() - connectStartedAt })
 
@@ -789,32 +831,28 @@ export async function buildAiSdkMcpTools({
       let outputSchemas: ReadonlyMap<string, Record<string, unknown>>
       let annotationsByTool: ReadonlyMap<string, McpToolAnnotations>
       try {
-        const discovered =
-          effectiveTimeoutMs && effectiveTimeoutMs > 0
-            ? await Promise.race([
-                discoverServerTools(client),
-                new Promise<never>((_, reject) => {
-                  const t = setTimeout(
-                    () => reject(new Error(`tools() timed out after ${effectiveTimeoutMs}ms`)),
-                    effectiveTimeoutMs
-                  )
-                  if (typeof t.unref === "function") t.unref()
-                }),
-              ])
-            : await discoverServerTools(client)
+        const discovered = await bounded(
+          (listing) => abortable(listing, () => discoverServerTools(connected)),
+          effectiveTimeoutMs,
+          "tools() timed out",
+          signal
+        )
         serverTools = discovered.tools
         outputSchemas = discovered.outputSchemas
         annotationsByTool = discovered.annotations
       } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err)
-        log?.("warn", `mcp "${server}" tools() failed: ${detail}`)
-        diag(server, "warn", `tools() failed: ${detail}`)
-        metric({ server, event: "connect_error", error: detail })
-        recordCircuitFailure(detail)
+        if (!signal?.aborted) {
+          const detail = err instanceof Error ? err.message : String(err)
+          log?.("warn", `mcp "${server}" tools() failed: ${detail}`)
+          diag(server, "warn", `tools() failed: ${detail}`)
+          metric({ server, event: "connect_error", error: detail })
+          recordCircuitFailure(detail)
+        }
         await client.close?.().catch(() => undefined)
         capture?.end()
         capture?.stream.destroy()
         await egress?.close?.().catch(() => undefined)
+        signal?.throwIfAborted()
         return null
       }
 
@@ -825,23 +863,23 @@ export async function buildAiSdkMcpTools({
 
       // Subscribe to `notifications/tools/list_changed` so live server updates
       // refresh deferred tool definitions without crashing or busting caches.
-      // Track a monotonic sequence per server and re-check `closed` after every
+      // Track a monotonic sequence per server and re-check `closing` after every
       // await so neither an out-of-order refresh nor an in-flight discovery from
       // a closed connection can overwrite newer tool definitions (HU-07, HU-21).
       let refreshSeq = 0
       client.setToolsListChangedHandler?.(async () => {
-        if (closed) return
+        if (closing.signal.aborted) return
         const seq = ++refreshSeq
         try {
-          const refreshed = await discoverServerTools(client!)
-          if (closed || seq !== refreshSeq) return
+          const refreshed = await discoverServerTools(connected)
+          if (closing.signal.aborted || seq !== refreshSeq) return
           const nextCollected = collectServerTools(
             server,
             refreshed.tools,
             refreshed.outputSchemas,
             refreshed.annotations
           )
-          if (closed || seq !== refreshSeq) return
+          if (closing.signal.aborted || seq !== refreshSeq) return
           diag(
             server,
             "info",
@@ -850,7 +888,7 @@ export async function buildAiSdkMcpTools({
           metric({ server, event: "tools_changed" })
           onServerToolsChanged?.(server, nextCollected)
         } catch (err) {
-          if (closed) return
+          if (closing.signal.aborted) return
           diag(
             server,
             "warn",
@@ -875,30 +913,58 @@ export async function buildAiSdkMcpTools({
     entry: McpServerEntry,
     cachedList: readonly McpCachedToolMetadata[]
   ): McpTools => {
-    let livePromise: Promise<McpTools | null> | null = null
-    const ensureLiveTools = (): Promise<McpTools | null> => {
-      if (livePromise) return livePromise
-      livePromise = (async () => {
-        const connected = await connectServer(server, entry)
-        if (!connected) {
-          // Allow retry on a subsequent call unless the circuit breaker opened.
-          livePromise = null
-          return null
+    /** The one connection every call shares, and how many calls wait for it to open. */
+    interface LiveServer {
+      tools: Promise<McpTools | null>
+      opening: boolean
+      waiting: number
+      stop: AbortController
+    }
+    let live: LiveServer | null = null
+    const connectLive = async (signal: AbortSignal): Promise<McpTools | null> => {
+      const connected = await connectServer(server, entry, signal).catch((error: unknown) => {
+        if (signal.aborted) return null
+        throw error
+      })
+      if (!connected) return null
+      if (connected.client) clients.push(connected.client)
+      if (connected.capture) captures.push(connected.capture)
+      if (connected.egress) egressGuards.push(connected.egress)
+      if (!connected.hasRefreshed?.()) onServerToolsChanged?.(server, connected.tools)
+      return connected.tools
+    }
+    const openLive = (): LiveServer => {
+      const stop = new AbortController()
+      const tools = connectLive(AbortSignal.any([closing.signal, stop.signal]))
+      const opened: LiveServer = { tools, opening: true, waiting: 0, stop }
+      const settled = (connected: boolean) => {
+        opened.opening = false
+        dialing.delete(tools)
+        // Allow retry on a subsequent call unless the circuit breaker opened.
+        if (!connected && live === opened) live = null
+      }
+      dialing.add(tools)
+      void tools.then(
+        (found) => settled(found !== null),
+        () => settled(false)
+      )
+      return opened
+    }
+    const ensureLiveTools = async (signal: AbortSignal | undefined) => {
+      signal?.throwIfAborted()
+      const shared = (live ??= openLive())
+      shared.waiting += 1
+      try {
+        return await (signal ? abortable(signal, () => shared.tools) : shared.tools)
+      } finally {
+        shared.waiting -= 1
+        // Every call that waited has been stopped, so nobody needs this
+        // connection: stop opening it. A later call opens its own.
+        if (shared.opening && shared.waiting === 0) {
+          if (live === shared) live = null
+          shared.stop.abort(signal?.reason)
         }
-        if (closed) {
-          await connected.client?.close?.().catch(() => undefined)
-          connected.capture?.end()
-          connected.capture?.stream.destroy()
-          await connected.egress?.close?.().catch(() => undefined)
-          return null
-        }
-        if (connected.client) clients.push(connected.client)
-        if (connected.capture) captures.push(connected.capture)
-        if (connected.egress) egressGuards.push(connected.egress)
-        if (!connected.hasRefreshed?.()) onServerToolsChanged?.(server, connected.tools)
-        return connected.tools
-      })()
-      return livePromise
+      }
     }
 
     const lazyCollected: McpTools = {}
@@ -938,7 +1004,7 @@ export async function buildAiSdkMcpTools({
         toModelOutput: builtinToModelOutput,
         ...(annotations ? { annotations } : {}),
         execute: async (args: Record<string, unknown>, options: McpExecutionOptions) => {
-          const liveTools = await ensureLiveTools()
+          const liveTools = await ensureLiveTools(options?.abortSignal)
           if (!liveTools) {
             throw new Error(`MCP server "${server}" could not be connected`)
           }
@@ -991,7 +1057,7 @@ export async function buildAiSdkMcpTools({
   const settled = await Promise.allSettled(
     eagerEntries.map(async ([server, entry]) => ({
       server,
-      result: await connectServer(server, entry),
+      result: await connectServer(server, entry, signal),
     }))
   )
   const eagerResults = new Map<string, Awaited<ReturnType<typeof connectServer>>>()
@@ -1013,6 +1079,10 @@ export async function buildAiSdkMcpTools({
     if (connected.capture) captures.push(connected.capture)
     if (connected.egress) egressGuards.push(connected.egress)
     Object.assign(tools, connected.tools)
+  }
+  if (signal?.aborted) {
+    await close()
+    throw signal.reason
   }
 
   return { tools, close }

@@ -29,7 +29,7 @@ import { detectInteractiveCommand } from "../../../policy/shell/interactive.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import {
-  getOrCreateSessionBashSpillStore,
+  createBashSpillStore,
   type BashSpillWriter,
   type SpillStreamFactory,
 } from "../../state/bash-spill.ts"
@@ -310,7 +310,7 @@ export function createBashTool({
     hasDelivery: Boolean(delivery),
     maxTimeoutMs: bashPolicy?.maxTimeoutMs ?? MAX_TIMEOUT_MS,
   }
-  const spillStore = bashSpillStore ?? getOrCreateSessionBashSpillStore(sessionId)
+  const spillStore = bashSpillStore ?? createBashSpillStore({ sessionId })
   const inputShape = bashInputShape(policy)
   async function execBash(args: ToolArgs<typeof inputShape>, extra?: ToolHandlerExtra) {
     const abortSignal =

@@ -1,4 +1,6 @@
 import type { MCPClientConfig } from "@ai-sdk/mcp"
+import http from "node:http"
+import type { AddressInfo } from "node:net"
 import test from "node:test"
 import assert from "node:assert/strict"
 
@@ -458,3 +460,41 @@ test("callMcpToolViaClient enforces pre-aborted signal and remaining wall-clock 
   )
   assert.equal(called, false)
 })
+
+for (const ending of ["an abort", "its time limit"] as const) {
+  test(`${ending} ends the discovery of a server that accepts the request and stays silent`, async (t) => {
+    let requests = 0
+    let ended = 0
+    const server = http.createServer((_req, res) => {
+      requests += 1
+      res.on("close", () => (ended += 1))
+      // An event stream that is open and never names its endpoint.
+      res.writeHead(200, { "content-type": "text/event-stream" })
+      res.flushHeaders()
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    t.after(() => {
+      server.closeAllConnections()
+      server.close()
+    })
+    const { port } = server.address() as AddressInfo
+    const abort = new AbortController()
+    let outcome: unknown = "still waiting"
+    discoverMcpServer(
+      {
+        transport: "sse",
+        config: { url: `http://127.0.0.1:${port}/sse`, allowPrivateNetwork: true },
+      },
+      { signal: abort.signal, timeoutMs: ending === "an abort" ? 10_000 : 300 }
+    ).catch((error: Error) => (outcome = error.message))
+    const wait = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20))
+    }
+    await wait(() => requests === 1)
+    if (ending === "an abort") abort.abort(new Error("stopped"))
+    await wait(() => outcome !== "still waiting")
+    assert.match(String(outcome), ending === "an abort" ? /stopped/ : /timed out after 300ms/)
+    await wait(() => ended === 1)
+    assert.equal(ended, 1)
+  })
+}

@@ -28,7 +28,7 @@ import { toolText, type ToolResult } from "../../kernel/result.ts"
 import { createBashTool, type BashPolicy } from "./bash.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { assertToolCallWithinRoots } from "../../../policy/confinement/enforce.ts"
-import { getOrCreateSessionBashSpillStore } from "../../state/bash-spill.ts"
+import { createBashSpillStore } from "../../state/bash-spill.ts"
 import { leadingRecoverableRef } from "../../../shared/text/recoverable-ref.ts"
 
 export const VERIFICATION_BATCH_NAME = "verification_batch"
@@ -242,7 +242,8 @@ function deriveConclusion(summary: VerificationBatchSummary): {
 export function createVerificationBatchTool(
   context: CoreFileToolContext & { bashPolicy?: BashPolicy | undefined }
 ) {
-  const spillStore = context.bashSpillStore ?? getOrCreateSessionBashSpillStore(context.sessionId)
+  const spillStore =
+    context.bashSpillStore ?? createBashSpillStore({ sessionId: context.sessionId })
   const bash = createBashTool({ ...context, bashSpillStore: spillStore })
   return tool(
     VERIFICATION_BATCH_NAME,

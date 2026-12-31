@@ -35,6 +35,7 @@ import type { ReadTracker } from "../state/read-tracker.ts"
 import type { SessionTaskStore } from "../state/tasks.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../state/host-background-shells.ts"
 import type { BackgroundDelivery } from "../state/background-shells.ts"
+import type { BashSpillStore } from "../state/bash-spill.ts"
 import type { ProcessSandboxScope } from "../../platform/process/exec.ts"
 import type { LazyLspResolver } from "../../services/lsp/lazy-resolver.ts"
 import type { CodeIndex } from "../../services/code-graph/index-service.ts"
@@ -62,6 +63,7 @@ export interface CollectToolDefsOptions extends ToolPresentationOptions {
   hostRpc?: HostRpcCaller | null | undefined
   sessionId?: string | undefined
   delivery?: BackgroundDelivery | undefined
+  bashSpillStore?: BashSpillStore | undefined
   processSignal?: AbortSignal | undefined
   groupProofSupported?: boolean | undefined
   model?: string | undefined

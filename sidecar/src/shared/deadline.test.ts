@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { raceDeadline } from "./deadline.ts"
+import { abortable, raceDeadline } from "./deadline.ts"
 
 test("returns work and preserves its rejection before the deadline", async () => {
   const timeout = () => {
@@ -69,4 +69,38 @@ test("propagates a throwing timeout handler", async () => {
   } finally {
     resolve()
   }
+})
+
+test("abortable returns the work, and stops waiting for it with the signal's reason", async () => {
+  const { signal } = new AbortController()
+  assert.equal(await abortable(signal, async () => 7), 7)
+  await assert.rejects(
+    abortable(signal, () => Promise.reject(new Error("work failed"))),
+    /work failed/
+  )
+
+  const controller = new AbortController()
+  let fail!: (error: Error) => void
+  const waiting = abortable(
+    controller.signal,
+    () => new Promise<number>((_resolve, reject) => (fail = reject))
+  )
+  const stopped = assert.rejects(waiting, /stopped/)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  controller.abort(new Error("stopped"))
+  await stopped
+  // The work it left behind may still fail; nobody waits for that any more.
+  fail(new Error("late failure"))
+  await new Promise<void>((resolve) => setImmediate(resolve))
+})
+
+test("abortable starts no work once the signal is aborted", async () => {
+  let started = 0
+  const work = async () => started++
+  await assert.rejects(abortable(AbortSignal.abort(new Error("over")), work), /over/)
+  const controller = new AbortController()
+  const waiting = abortable(controller.signal, work)
+  controller.abort(new Error("stopped"))
+  await assert.rejects(waiting, /stopped/)
+  assert.equal(started, 0)
 })

@@ -14,7 +14,7 @@ import { searchFiles } from "../../../platform/fs/gitignore.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import { assertNotSecretRead } from "../../../policy/confinement/enforce.ts"
 import type { CoreFileToolContext } from "./context.ts"
-import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
+import { checkBashSpillAccess } from "../../state/bash-spill.ts"
 
 export const MAX_FILES = 1000
 
@@ -105,13 +105,12 @@ export async function enumerateGlob({
   return { files: newest.map((s) => s.rel), truncated: capped || count > MAX_FILES }
 }
 
-export function createGlobTool({ cwd, sessionId, bashSpillStore }: CoreFileToolContext) {
+export function createGlobTool({ cwd, bashSpillStore }: CoreFileToolContext) {
   async function execGlob(args: ToolArgs<typeof globShape>, extra?: unknown) {
     try {
       const root = resolveToolPath(cwd, args.path ?? ".")
       assertNotSecretRead(cwd, root)
-      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
-      const spillAccess = checkBashSpillAccess(root, activeSpillStore)
+      const spillAccess = checkBashSpillAccess(root, bashSpillStore)
       if (!spillAccess.allowed) {
         return toolError(spillAccess.reason, "glob", {
           kind: "permission-denied",

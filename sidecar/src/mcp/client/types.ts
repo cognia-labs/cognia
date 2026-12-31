@@ -120,6 +120,12 @@ export interface McpToolsOptions {
   sandboxPolicy?: { enabled?: boolean; network?: "on" | "off" | "allowlist" }
   contentSafety?: { injectionProtection: boolean }
   mcpServers?: Record<string, McpServerEntry> | undefined
+  /**
+   * Gives up the build: nothing further is started, what was started is ended,
+   * and then the build rejects with the signal's reason. It ends with the build,
+   * so an abort afterwards does not touch the connected servers.
+   */
+  signal?: AbortSignal | undefined
   gate?: McpPermissionGate
   reviewToolOutput?: McpOutputReviewer
   allowedTools?: string[]

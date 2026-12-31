@@ -7,8 +7,8 @@
 //   - a per-file byte ceiling that stops writing cleanly and records the exact
 //     retained range instead of filling disk or discarding the whole log,
 //   - a per-session file-count & total-byte quota with FIFO eviction,
-//   - TTL sweep for abandoned session directories and deterministic cleanup on
-//     session disposal (`disposeSessionBashSpills`),
+//   - removal with the conversation (`conversation-output.ts`), when the process
+//     exits, or by a later process when this one was killed (`temp-dirs.ts`),
 //   - session-ownership checks so `read` refuses cross-session spill log access.
 
 import fs, { createWriteStream } from "node:fs"
@@ -18,18 +18,30 @@ import os from "node:os"
 import path from "node:path"
 import { randomBytes } from "node:crypto"
 import { canonicalisePartial } from "../../platform/fs/paths.ts"
+import {
+  defineTempDirFamily,
+  holdTempDir,
+  removeTempDir,
+  type TempDirFamily,
+} from "../../platform/fs/temp-dirs.ts"
 
 export const BASH_SPILL_ROOT = path.join(os.tmpdir(), "cognia-bash-logs")
 export const DEFAULT_MAX_SPILL_FILE_BYTES = 10 * 1024 * 1024 // 10 MiB
 export const DEFAULT_MAX_SESSION_SPILL_BYTES = 50 * 1024 * 1024 // 50 MiB
 export const DEFAULT_MAX_SESSION_SPILL_FILES = 32
-export const DEFAULT_SPILL_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
+
+/** Session directories as {@link createBashSpillStore} names them: session, process, random part. */
+const spillDirsIn = (rootDir: string): TempDirFamily => ({
+  tempDir: path.dirname(rootDir),
+  folder: path.basename(rootDir),
+  name: /^[A-Za-z0-9_-]{1,48}-\d+-[0-9a-f]{12}$/,
+})
+defineTempDirFamily(spillDirsIn(BASH_SPILL_ROOT))
 
 export interface BashSpillLimits {
   maxFileBytes: number
   maxSessionBytes: number
   maxSessionFiles: number
-  ttlMs: number
 }
 
 export interface BashSpillRecord {
@@ -98,9 +110,7 @@ export interface BashSpillStore {
   ownsPath(absPath: string): boolean
   /** List currently retained spill files in FIFO order (oldest first). */
   listFiles(): readonly BashSpillRecord[]
-  /** Remove stale session directories under `rootDir` older than `ttlMs`. */
-  sweepExpired(nowMs?: number): Promise<number>
-  /** Delete this session's private spill directory and clear tracked entries. */
+  /** Delete this session's private spill directory. The store keeps nothing after that. */
   dispose(): Promise<void>
 }
 
@@ -174,9 +184,6 @@ export function checkBashSpillAccess(
   }
 }
 
-const activeSessionDirs = new Set<string>()
-const sessionStores = new Map<string, BashSpillStore>()
-
 export function createBashSpillStore(
   options: {
     sessionId?: string | undefined
@@ -196,23 +203,24 @@ export function createBashSpillStore(
       1,
       options.limits?.maxSessionFiles ?? DEFAULT_MAX_SESSION_SPILL_FILES
     ),
-    ttlMs: Math.max(1_000, options.limits?.ttlMs ?? DEFAULT_SPILL_TTL_MS),
   }
   const dirName = `${sanitizeSessionSegment(sessionId)}-${process.pid}-${randomBytes(6).toString("hex")}`
   const sessionDir = path.join(rootDir, dirName)
   const files: BashSpillRecord[] = []
   let dirCreated = false
-  let sweptOnce = false
+  let disposed = false
 
   const ensureSessionDir = () => {
+    // A command that outlives its session must not bring the directory back:
+    // nothing would remove it again.
+    if (disposed) throw new Error("the session's spill store is closed")
+    // Another process can have swept it while this machine slept. What it held
+    // is gone then, and must not count against the quota.
+    if (dirCreated && !fs.existsSync(sessionDir)) files.length = 0
     ensurePrivateDirSync(rootDir)
     ensurePrivateDirSync(sessionDir)
     dirCreated = true
-    activeSessionDirs.add(path.resolve(sessionDir))
-    if (!sweptOnce) {
-      sweptOnce = true
-      void sweepExpired().catch(() => {})
-    }
+    holdTempDir(sessionDir, spillDirsIn(rootDir))
   }
 
   const totalSessionBytes = () => files.reduce((sum, entry) => sum + entry.bytes, 0)
@@ -241,7 +249,6 @@ export function createBashSpillStore(
     prefix?: string | undefined
     createStream?: SpillStreamFactory | undefined
   } = {}): BashSpillWriter {
-    ensureSessionDir()
     const filePath = path.join(
       sessionDir,
       `${prefix}-${Date.now()}-${randomBytes(8).toString("hex")}.log`
@@ -268,6 +275,7 @@ export function createBashSpillStore(
     }
 
     try {
+      ensureSessionDir()
       stream = createStream(filePath, { flags: "wx", mode: 0o600, encoding: "utf-8" })
       stream.on("error", (err) => {
         markError(err)
@@ -462,37 +470,12 @@ export function createBashSpillStore(
     return isSameOrInsideDir(absPath, sessionDir)
   }
 
-  async function sweepExpired(nowMs = Date.now()): Promise<number> {
-    let entries: fs.Dirent[]
-    try {
-      entries = await fsp.readdir(rootDir, { withFileTypes: true })
-    } catch {
-      return 0
-    }
-    let removed = 0
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      const full = path.resolve(rootDir, entry.name)
-      if (full === path.resolve(sessionDir) || activeSessionDirs.has(full)) continue
-      try {
-        const st = await fsp.stat(full)
-        if (nowMs - st.mtimeMs >= limits.ttlMs) {
-          await fsp.rm(full, { recursive: true, force: true })
-          removed++
-        }
-      } catch {
-        /* ignore concurrent removal */
-      }
-    }
-    return removed
-  }
-
   async function dispose(): Promise<void> {
+    disposed = true
     files.length = 0
-    activeSessionDirs.delete(path.resolve(sessionDir))
     if (!dirCreated) return
     dirCreated = false
-    await fsp.rm(sessionDir, { recursive: true, force: true }).catch(() => {})
+    await removeTempDir(sessionDir).catch(() => {})
   }
 
   return {
@@ -504,34 +487,6 @@ export function createBashSpillStore(
     writeSpillText,
     ownsPath,
     listFiles: () => [...files],
-    sweepExpired,
     dispose,
   }
-}
-
-/** Look up an existing session's spill store without creating one. */
-export function getSessionBashSpillStore(
-  sessionId: string | undefined
-): BashSpillStore | undefined {
-  if (!sessionId) return undefined
-  return sessionStores.get(sessionId)
-}
-
-/** Return the session's shared spill store (creating one lazily when absent). */
-export function getOrCreateSessionBashSpillStore(sessionId: string | undefined): BashSpillStore {
-  if (!sessionId) return createBashSpillStore()
-  let store = sessionStores.get(sessionId)
-  if (!store) {
-    store = createBashSpillStore({ sessionId })
-    sessionStores.set(sessionId, store)
-  }
-  return store
-}
-
-/** Dispose and remove all spill logs owned by `sessionId` (called at session teardown). */
-export async function disposeSessionBashSpills(sessionId: string | undefined): Promise<void> {
-  if (!sessionId) return
-  const store = sessionStores.get(sessionId)
-  sessionStores.delete(sessionId)
-  if (store) await store.dispose()
 }

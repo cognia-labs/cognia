@@ -15,6 +15,7 @@ export interface CallOneMcpToolOptions {
   server: string
   tool: string
   input: Record<string, unknown>
+  /** Stops the call at any step, from connecting the server to running the tool. */
   signal: AbortSignal
   contentSafety?: { injectionProtection: boolean } | undefined
   workerToolAdmission?: WorkerToolAdmission | undefined
@@ -34,10 +35,12 @@ export async function callOneMcpTool(options: CallOneMcpToolOptions): Promise<un
   const entry = options.mcpServers?.[options.server]
   if (!entry || typeof entry !== "object")
     throw new Error(`MCP server ${options.server} is not configured for this session`)
+  options.signal.throwIfAborted()
   const name = `mcp__${options.server}__${options.tool}`
   const { tools, close } = await (options.build ?? buildAiSdkMcpTools)({
     mcpServers: { [options.server]: entry as McpServerEntry },
     allowedTools: [name],
+    signal: options.signal,
     ...(options.contentSafety ? { contentSafety: options.contentSafety } : {}),
     ...(options.workerToolAdmission ? { workerToolAdmission: options.workerToolAdmission } : {}),
     ...(options.log ? { log: options.log } : {}),

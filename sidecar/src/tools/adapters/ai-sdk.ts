@@ -61,6 +61,7 @@ import type { ReadTracker } from "../state/read-tracker.ts"
 import type { SessionTaskStore } from "../state/tasks.ts"
 import type { HostRpcCaller, SessionBgShellRegistry } from "../state/host-background-shells.ts"
 import type { BackgroundDelivery } from "../state/background-shells.ts"
+import type { BashSpillStore } from "../state/bash-spill.ts"
 import type { PendingPluginToolCalls, PluginToolManifestEntry } from "../plugin/proxy.ts"
 import type { ToolPermissionGate } from "../../policy/permission/ai-sdk-gate.ts"
 import type { PendingApproval } from "../../policy/permission/approval.ts"
@@ -601,6 +602,7 @@ export function buildAiSdkTools({
   emit,
   sessionId: executorId,
   delivery,
+  bashSpillStore,
   processSignal,
   groupProofSupported,
   pendingApprovals,
@@ -624,6 +626,7 @@ export function buildAiSdkTools({
   emit: (frame: Record<string, unknown>) => void
   sessionId: string
   delivery?: BackgroundDelivery | undefined
+  bashSpillStore?: BashSpillStore | undefined
   processSignal?: AbortSignal | undefined
   groupProofSupported?: boolean | undefined
   pendingApprovals?: Map<string, PendingApproval> | undefined
@@ -840,6 +843,7 @@ export function buildAiSdkTools({
     hostRpc,
     sessionId: executorId,
     delivery,
+    bashSpillStore,
     processSignal,
     groupProofSupported,
     taskStore,

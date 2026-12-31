@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { createToolHostManager } from "./tool-host.ts"
+import { buildAiSdkMcpTools } from "../client/tools.ts"
+import type { McpToolClient } from "../client/types.ts"
 import { buildAiSdkTools } from "../../tools/adapters/ai-sdk.ts"
 
 const identity = { leaseId: "renderer-lease-0123456789", ownerSessionId: "chat-owner" }
@@ -1122,3 +1124,54 @@ test("tool-host proxies upstream MCP servers at /mcp/<name> with filtered tools/
   await host.stop({ ...identity })
   assert.equal(upstreamClosed.count, 1)
 })
+
+for (const connected of [false, true]) {
+  test(`a lease stopped while it starts leaves no ${connected ? "open" : "opening"} upstream server behind`, async (t) => {
+    withoutListener(t)
+    let closed = 0
+    let dials = 0
+    const client: McpToolClient = {
+      // Connected already, and slow to list its tools.
+      listTools: () => (connected ? new Promise<never>(() => {}) : Promise.resolve({ tools: [] })),
+      toolsFromDefinitions: () => ({}),
+      close: async () => closed++,
+    }
+    let open!: () => void
+    const host = createToolHostManager({
+      emit: () => {},
+      buildMcpTools: (args) =>
+        buildAiSdkMcpTools({
+          ...args,
+          circuitBreakers: new Map(),
+          createClient: () => {
+            dials += 1
+            return connected
+              ? Promise.resolve(client)
+              : new Promise((resolve) => (open = () => resolve(client)))
+          },
+        }),
+    })
+    const starting = assert.rejects(
+      host.start({
+        ...identity,
+        sendOptions: {
+          ...options,
+          mcpServers: { github: { type: "http", url: "https://mcp.example" } } as never,
+        },
+      }),
+      /closed during startup/
+    )
+    for (let i = 0; i < 200 && dials === 0; i++) await delay(5)
+    assert.equal(dials, 1)
+    await delay(20)
+    const stoppedAt = Date.now()
+    await host.stop(identity)
+    await starting
+    assert.ok(Date.now() - stoppedAt < 1_000)
+    if (!connected) {
+      open()
+      await delay(20)
+    }
+    assert.equal(closed, 1)
+  })
+}

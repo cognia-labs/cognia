@@ -34,6 +34,7 @@ import {
   summaryVersion,
   AUTO_COMPACT_FRACTION,
 } from "../../context/compaction.ts"
+import { abortable } from "../../shared/deadline.ts"
 import { capStructuredToolText, keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
 import { planStrategy, type StrategyPlan } from "../../context/strategies.ts"
 import { queryPreCompactDecision } from "../../hooks/pre-compact.ts"
@@ -371,35 +372,6 @@ export function createCompactor({
       conversation.length >= job.snapshot.length &&
       job.snapshot.every((message, i) => isDeepStrictEqual(message, conversation[i]))
     )
-  }
-
-  // Abort also settles a non-cooperative adapter's local waiter. The provider
-  // receives the same signal; late responses cannot reach publication or billing.
-  function abortable<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
-    if (signal.aborted) return Promise.reject(signal.reason)
-    return new Promise((resolve, reject) => {
-      const abort = () => {
-        reject(signal.reason)
-        cleanup()
-      }
-      const cleanup = () => signal.removeEventListener("abort", abort)
-      signal.addEventListener("abort", abort, { once: true })
-      Promise.resolve()
-        .then(() => {
-          signal.throwIfAborted()
-          return operation()
-        })
-        .then(
-          (value) => {
-            cleanup()
-            resolve(value)
-          },
-          (error) => {
-            cleanup()
-            reject(error)
-          }
-        )
-    })
   }
 
   function postCompactionTarget() {
@@ -1099,6 +1071,8 @@ export function createCompactor({
             maxOutputTokens,
           },
           () =>
+            // The provider receives the same signal. An adapter that ignores it
+            // cannot get a late answer published or billed.
             abortable(signal, async () => {
               sentTokens = estimatedInputTokens
               const run = await summaryAdapter.start({

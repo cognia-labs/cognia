@@ -8,7 +8,7 @@ import { resolveToolPath } from "../../../platform/fs/paths.ts"
 import { assertNotSecretRead } from "../../../policy/confinement/enforce.ts"
 import { tool, type ToolArgs } from "../../kernel/define.ts"
 import type { CoreFileToolContext } from "./context.ts"
-import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
+import { checkBashSpillAccess } from "../../state/bash-spill.ts"
 
 export const MAX_ENTRIES = 500
 
@@ -36,15 +36,13 @@ export function nameGlobToRegExp(glob: string): RegExp {
 
 export function createLsTool({
   cwd,
-  sessionId,
   bashSpillStore,
-}: Pick<CoreFileToolContext, "cwd" | "sessionId" | "bashSpillStore">) {
+}: Pick<CoreFileToolContext, "cwd" | "bashSpillStore">) {
   async function execLs(args: ToolArgs<typeof lsShape>) {
     try {
       const abs = resolveToolPath(cwd, args.path ?? ".")
       assertNotSecretRead(cwd, abs)
-      const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
-      const spillAccess = checkBashSpillAccess(abs, activeSpillStore)
+      const spillAccess = checkBashSpillAccess(abs, bashSpillStore)
       if (!spillAccess.allowed) {
         return toolError(spillAccess.reason, "ls", {
           kind: "permission-denied",

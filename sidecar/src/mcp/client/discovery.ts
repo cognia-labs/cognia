@@ -65,7 +65,7 @@ import {
   validateRemoteUrl,
 } from "../../platform/net/egress-guard.ts"
 import { sandboxMcpEntry } from "./sandbox.ts"
-import { toMcpTransport } from "./tools.ts"
+import { connectOfficialClient, toMcpTransport } from "./tools.ts"
 
 const DEFAULT_TIMEOUT_MS = 15_000
 /** Upper bound on pages per list; a server that keeps paging past it is broken. */
@@ -431,7 +431,7 @@ async function openOfficialClientForEntry(
   } else {
     throw new Error(`unsupported MCP transport: ${String(entry.type ?? "unknown")}`)
   }
-  await client.connect(transport, { timeout: timeoutMs, ...(signal ? { signal } : {}) })
+  await connectOfficialClient(client, transport, { timeoutMs, signal })
   return client as unknown as OfficialMcpClientLike
 }
 

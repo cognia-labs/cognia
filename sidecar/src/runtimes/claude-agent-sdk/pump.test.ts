@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { test } from "node:test"
 import { captureClaudeRuntime } from "../../../test-support/claude-runtime.ts"
 import { startAnthropicPump } from "./pump.ts"
 import { createToolSessionContext } from "../../tools/session.ts"
+import { openConversationOutput } from "../../tools/state/conversation-output.ts"
 import {
   createTerminalReplTools,
   __setNodePtyForTesting,
@@ -866,6 +868,38 @@ test("an in-memory conversation's private files are removed after the CLI exits 
   assert.deepEqual(order, ["cli_exited", "released", "turn_settled"])
 })
 
+test("a turn leaves its long command output to the conversation's next turn", async () => {
+  type Handler = { handler: (args: unknown) => Promise<{ content: { text: string }[] }> }
+  const turn = async (name: string, args: Record<string, unknown>) => {
+    let text = ""
+    const { events } = captureClaudeRuntime(
+      { toolSurface: undefined, builtinTools: { coreFiles: true, coreFilesOnAnthropic: true } },
+      ({ options }) => ({
+        async *[Symbol.asyncIterator]() {
+          const server = options.mcpServers?.["cognia-tools"] as unknown as {
+            instance: { _registeredTools: Record<string, Handler> }
+          }
+          const result = await server.instance._registeredTools[name]!.handler(args)
+          text = result.content[0]!.text
+          yield { type: "result", subtype: "success", terminal_reason: "completed" }
+        },
+        interrupt() {},
+        close() {},
+      })
+    )
+    while (!events.some((event) => event.type === "session_disposed")) await flush()
+    return text
+  }
+  const long = `${JSON.stringify(process.execPath)} -e "for (let i = 1; i < 9000; i++) console.log('line ' + i)"`
+  const file = (await turn("bash", { command: long })).match(/full output: (.+?\.log)/)?.[1]
+  assert.ok(file, "the output was too long for the answer")
+  assert.match(await turn("read", { file_path: file, offset: 4500, limit: 1 }), /line 4500/)
+  assert.equal(existsSync(file), true)
+
+  await openConversationOutput("test-session").dispose()
+  assert.equal(existsSync(file), false)
+})
+
 test("a failed private-file removal is logged and the turn still settles", async (t) => {
   const logs: string[] = []
   const events: Record<string, unknown>[] = []
@@ -918,6 +952,7 @@ test("pump stamps last main-loop step context_tokens/context_window and summary 
     toolSession: {
       disposeResolvers() {},
       disposeProcesses: async () => {},
+      releaseOutput() {},
       hasLiveProcesses: async () => false,
       hasRunningProcesses: async () => false,
     },

@@ -22,3 +22,35 @@ export async function raceDeadline<T>(
     clearTimeout(timer)
   }
 }
+
+/**
+ * Run `operation` unless `signal` is aborted already, and stop waiting for it
+ * as soon as it is, with the signal's reason. The operation itself is not
+ * stopped: give it the same signal, and put away what it may still deliver.
+ */
+export function abortable<T>(signal: AbortSignal, operation: () => PromiseLike<T>): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      reject(signal.reason)
+      cleanup()
+    }
+    const cleanup = () => signal.removeEventListener("abort", abort)
+    signal.addEventListener("abort", abort, { once: true })
+    Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted()
+        return operation()
+      })
+      .then(
+        (value) => {
+          cleanup()
+          resolve(value)
+        },
+        (error) => {
+          cleanup()
+          reject(error)
+        }
+      )
+  })
+}

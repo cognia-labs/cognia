@@ -1,6 +1,7 @@
 import "../platform/net/install-fetch-interceptor.ts"
 import { isMainThread } from "node:worker_threads"
 import { isMainModule } from "../shared/main-module.ts"
+import { sweepAbandonedTempDirs } from "../platform/fs/temp-dirs.ts"
 import { shutdownTelemetry } from "../platform/telemetry/index.ts"
 import { createAgentHost, loadConfiguredEngines } from "../host/index.ts"
 export * from "../host/index.ts"
@@ -37,7 +38,11 @@ export function emitForTests(payload: unknown) {
 // `telemetry` message once the read loop runs (see host/router.ts).
 export function startAgentHost() {
   void loadConfiguredEngines().then(
-    () => observeHost().startAgentHost(),
+    () => {
+      observeHost().startAgentHost()
+      // After the engines, which name the directories they create.
+      void sweepAbandonedTempDirs()
+    },
     (error: unknown) => {
       console.error(error)
       process.exit(1)

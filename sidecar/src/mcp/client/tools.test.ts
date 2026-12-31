@@ -24,6 +24,8 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js"
 import { getAiSdkToolSource } from "../../tools/adapters/ai-sdk-tool-search.ts"
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import http from "node:http"
+import type { AddressInfo } from "node:net"
 import { PassThrough } from "node:stream"
 import { Experimental_StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio"
 import {
@@ -1326,4 +1328,243 @@ test("lazy connect closes client and allows retry when tools/list fails instead 
   assert.equal(await stub.execute({}, {}), "pong")
   assert.equal(attempts, 2)
   await built.close()
+})
+
+/** A client factory whose connections open only when the test says so. */
+function heldClients() {
+  const dials: Array<{ open: () => void; closed: number }> = []
+  return {
+    dials,
+    createClient: () =>
+      new Promise<Awaited<ReturnType<McpClientFactory>>>((resolve) => {
+        const dial = {
+          closed: 0,
+          open: () =>
+            resolve({
+              ...listed({ run: { description: "Run", execute: async () => "ran" } }),
+              close: async () => dial.closed++,
+            }),
+        }
+        dials.push(dial)
+      }),
+  }
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+test("an aborted build connects nothing that was still waiting for its turn, and blames no server", async () => {
+  const { dials, createClient } = heldClients()
+  const abort = new AbortController()
+  const circuitBreakers = new Map()
+  const events: string[] = []
+  const build = buildAiSdkMcpTools({
+    mcpServers: {
+      a: { type: "http", url: "https://a.example/mcp" },
+      b: { type: "http", url: "https://b.example/mcp" },
+      c: { type: "http", url: "https://c.example/mcp" },
+    },
+    maxConcurrentConnects: 1,
+    circuitBreakers,
+    createClient,
+    signal: abort.signal,
+    log: (_level, message) => events.push(message),
+    emitMcpMetric: (metric) => events.push(metric.event),
+  })
+  const failed = assert.rejects(build, /stopped/)
+  await settle()
+  assert.equal(dials.length, 1)
+  abort.abort(new Error("stopped"))
+  await failed
+  // The connection that was being opened comes up too late: it is closed.
+  dials[0]!.open()
+  await settle()
+  assert.equal(dials[0]!.closed, 1)
+  assert.equal(dials.length, 1)
+  assert.equal(circuitBreakers.size, 0)
+  assert.deepEqual(events, [])
+})
+
+test("an aborted build does not sit out the wait before the next try", async () => {
+  const abort = new AbortController()
+  const circuitBreakers = new Map()
+  let dials = 0
+  const build = buildAiSdkMcpTools({
+    mcpServers: { flaky: { type: "http", url: "https://flaky.example/mcp" } },
+    retryDelayMs: 60_000,
+    circuitBreakers,
+    createClient: async () => {
+      dials += 1
+      throw new Error("refused")
+    },
+    signal: abort.signal,
+  })
+  const failed = assert.rejects(build, /stopped/)
+  await settle()
+  const abortedAt = Date.now()
+  abort.abort(new Error("stopped"))
+  await failed
+  assert.ok(Date.now() - abortedAt < 1_000)
+  assert.equal(dials, 1)
+  assert.equal(circuitBreakers.size, 0)
+})
+
+test("an aborted build closes the servers that are connected already or listing their tools", async () => {
+  const abort = new AbortController()
+  const circuitBreakers = new Map()
+  const closed: string[] = []
+  const servers = ["ready", "listing"]
+  const build = buildAiSdkMcpTools({
+    mcpServers: {
+      ready: { type: "http", url: "https://ready.example/mcp" },
+      listing: { type: "http", url: "https://listing.example/mcp" },
+    },
+    circuitBreakers,
+    createClient: async () => {
+      const server = servers.shift()!
+      return {
+        listTools: () =>
+          server === "ready" ? Promise.resolve({ tools: [] }) : new Promise<never>(() => {}),
+        toolsFromDefinitions: () => ({}),
+        close: async () => closed.push(server),
+      }
+    },
+    signal: abort.signal,
+  })
+  const failed = assert.rejects(build, /stopped/)
+  await settle()
+  assert.deepEqual(closed, [])
+  abort.abort(new Error("stopped"))
+  await failed
+  assert.deepEqual(closed.sort(), ["listing", "ready"])
+  assert.equal(circuitBreakers.size, 0)
+})
+
+test("the signal of a build ends with it: an abort afterwards leaves the tools working", async () => {
+  const abort = new AbortController()
+  const { dials, createClient } = heldClients()
+  const build = buildAiSdkMcpTools({
+    mcpServers: { docs: { type: "http", url: "https://docs.example/mcp" } },
+    circuitBreakers: new Map(),
+    createClient,
+    signal: abort.signal,
+  })
+  await settle()
+  dials[0]!.open()
+  const { tools, close } = await build
+  abort.abort(new Error("stopped"))
+  await settle()
+  assert.equal(dials[0]!.closed, 0)
+  assert.equal(await execute(tools.mcp__docs__run, {}), "ran")
+  await close()
+  assert.equal(dials[0]!.closed, 1)
+})
+
+test("an aborted build ends the request of a server that accepts it and stays silent", async (t) => {
+  let requests = 0
+  let ended = 0
+  const server = http.createServer((_req, res) => {
+    requests += 1
+    res.on("close", () => (ended += 1))
+    // An event stream that is open and never names its endpoint.
+    res.writeHead(200, { "content-type": "text/event-stream" })
+    res.flushHeaders()
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+  })
+  const abort = new AbortController()
+  const { port } = server.address() as AddressInfo
+  const build = buildAiSdkMcpTools({
+    mcpServers: {
+      silent: { type: "sse", url: `http://127.0.0.1:${port}/sse`, allowPrivateNetwork: true },
+    },
+    circuitBreakers: new Map(),
+    signal: abort.signal,
+  })
+  const failed = assert.rejects(build, /stopped/)
+  for (let i = 0; i < 200 && requests === 0; i++) await settle()
+  assert.equal(requests, 1)
+  abort.abort(new Error("stopped"))
+  await failed
+  for (let i = 0; i < 100 && ended === 0; i++) await settle()
+  assert.equal(ended, 1)
+  assert.equal(requests, 1)
+})
+
+test("a stopped call to a lazy server stops the connection nobody else waits for", async () => {
+  const { dials, createClient } = heldClients()
+  const circuitBreakers = new Map()
+  const { tools, close } = await buildAiSdkMcpTools({
+    mcpServers: { lazy: { type: "http", url: "https://lazy.example/mcp" } },
+    lazyDeferServers: new Set(["lazy"]),
+    mcpCachedTools: { lazy: [{ name: "run", inputSchema: { type: "object" } }] },
+    circuitBreakers,
+    createClient,
+  })
+  const call = (abortSignal?: AbortSignal) =>
+    execute(tools.mcp__lazy__run, {}, {
+      toolCallId: "call",
+      messages: [],
+      context: undefined,
+      ...(abortSignal ? { abortSignal } : {}),
+    } as McpExecutionOptions)
+  const first = new AbortController()
+  const second = new AbortController()
+  const stopped = assert.rejects(call(first.signal) as Promise<unknown>, /first stopped/)
+  const waiting = call(second.signal) as Promise<unknown>
+  await settle()
+  assert.equal(dials.length, 1)
+
+  // Another call still waits for the same connection: it goes on.
+  first.abort(new Error("first stopped"))
+  await stopped
+  const alsoStopped = assert.rejects(waiting, /second stopped/)
+  await settle()
+  assert.equal(dials[0]!.closed, 0)
+
+  // The last one gives up: the connection is dropped, and no server is blamed.
+  second.abort(new Error("second stopped"))
+  await alsoStopped
+  dials[0]!.open()
+  await settle()
+  assert.equal(dials[0]!.closed, 1)
+  assert.equal(circuitBreakers.size, 0)
+  await assert.rejects(call(AbortSignal.abort(new Error("over"))) as Promise<unknown>, /over/)
+  assert.equal(dials.length, 1)
+
+  // A later call connects again and gets its answer.
+  const later = call()
+  await settle()
+  assert.equal(dials.length, 2)
+  dials[1]!.open()
+  assert.equal(await later, "ran")
+  await close()
+  assert.equal(dials[1]!.closed, 1)
+})
+
+test("closing the bridge stops a lazy server that is still trying to connect", async () => {
+  let dials = 0
+  const { tools, close } = await buildAiSdkMcpTools({
+    mcpServers: { lazy: { type: "http", url: "https://lazy.example/mcp" } },
+    lazyDeferServers: new Set(["lazy"]),
+    mcpCachedTools: { lazy: [{ name: "run", inputSchema: { type: "object" } }] },
+    circuitBreakers: new Map(),
+    retryDelayMs: 40,
+    createClient: async () => {
+      dials += 1
+      throw new Error("refused")
+    },
+  })
+  const call = assert.rejects(
+    execute(tools.mcp__lazy__run, {}) as Promise<unknown>,
+    /could not be connected/
+  )
+  await settle()
+  assert.equal(dials, 1)
+  await close()
+  await call
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(dials, 1)
 })

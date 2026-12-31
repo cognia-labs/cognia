@@ -10,6 +10,10 @@ import {
   disposeSessionPartialRecoveries,
   type PatchPartialReport,
 } from "../tools/builtin/core-files/apply-patch.ts"
+import {
+  CLOSED_OUTPUT_KEPT_MS,
+  openConversationOutput,
+} from "../tools/state/conversation-output.ts"
 import { createReadTracker } from "../tools/state/read-tracker.ts"
 import { asCallable } from "../../test-support/tool-result.ts"
 
@@ -410,4 +414,38 @@ test("Host control plane lists and restores partial apply_patch snapshots with s
     disposeSessionPartialRecoveries("exec-router-patch")
     await fsp.rm(dir, { recursive: true, force: true })
   }
+})
+
+test("closing a conversation removes its output also when no runtime is left", async (t) => {
+  const earlier = openConversationOutput("between-turns")
+  const spilled = await earlier.spills.writeSpillText("output\n")
+  earlier.release()
+  const handled: string[] = []
+  const send = (type: string) =>
+    routeCommand(
+      { type, sessionId: "between-turns" },
+      {
+        emit() {},
+        log() {},
+        sessions: new Map(),
+        handlers: { close: () => handled.push("close"), interrupt: () => handled.push("stop") },
+      }
+    )
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  send("interrupt")
+  t.mock.timers.tick(2 * CLOSED_OUTPUT_KEPT_MS)
+  await fsp.stat(spilled!.path)
+  send("close")
+  assert.deepEqual(handled, ["stop", "close"])
+  t.mock.timers.tick(CLOSED_OUTPUT_KEPT_MS)
+  t.mock.timers.reset()
+  let left = true
+  for (let i = 0; i < 200 && left; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    left = await fsp.stat(spilled!.path).then(
+      () => true,
+      () => false
+    )
+  }
+  assert.equal(left, false)
 })
