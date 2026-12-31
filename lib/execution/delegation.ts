@@ -34,6 +34,7 @@ import type {
 
 import {
   adoptExecutionRun,
+  appendRunEventInsideTransaction,
   createExecutionRun,
   getExecutionRun,
   listChildExecutionRuns,
@@ -120,16 +121,24 @@ function milestonePayload(
   }))
 }
 
+function startedEvent(key: string, now: number) {
+  return semanticRunEvent(
+    "run.started",
+    {},
+    { ts: now, sourceEventId: `delegation:${key}:started` }
+  )
+}
+
 /**
  * Take on a delegation: mint the run, bind it to the conversation, and open
  * the card in the same tick.
  *
  * The card opening is not cosmetic. `run-presentation/runner.ts` gates on
- * `snapshot.revision > binding.lastProjectedRevision`, and `createExecutionRun`
- * emits no event — so a run created and then left to plan quietly is invisible
- * for as long as planning takes, which is exactly the window in which a person
- * wonders whether their request was heard. `run.started` (plus `plan.created`
- * when a skeleton exists) takes the revision past zero immediately.
+ * `snapshot.revision > binding.lastProjectedRevision`, so a run created and
+ * then left to plan quietly is invisible for as long as planning takes, which
+ * is exactly the window in which a person wonders whether their request was
+ * heard. `run.started` (plus `plan.created` when a skeleton exists) takes the
+ * revision past zero immediately.
  */
 export async function acceptDelegation(
   input: AcceptDelegationInput
@@ -150,55 +159,70 @@ export async function acceptDelegation(
     throw new Error("A completion obligation needs a profile")
   }
 
+  const milestones = input.milestones ?? []
+  const row: ExecutionRun = {
+    id: runId,
+    ...(parent ? { parentRunId: parent.id } : {}),
+    ...(parent
+      ? recordedRunMetadata("child", { runId, parent })
+      : recordedRunMetadata(
+          input.session?.origin?.kind === "scheduled-task"
+            ? "schedule"
+            : input.session?.origin?.kind === "gateway-api"
+              ? "external-event"
+              : input.session?.platformBinding
+                ? "requester"
+                : "external-event",
+          {
+            runId,
+            ...(input.lane ? { lane: input.lane } : {}),
+            ...(input.actingPrincipal ? { actingPrincipal: input.actingPrincipal } : {}),
+            ...(input.session?.platformBinding && input.initiator?.remoteUserId
+              ? {
+                  requesters: [
+                    {
+                      kind: "platform",
+                      platform: input.session.platformBinding.platform,
+                      adapterId: input.session.platformBinding.adapterId,
+                      remoteUserId: input.initiator.remoteUserId,
+                      ...(input.initiator.principalId
+                        ? { principalId: input.initiator.principalId }
+                        : {}),
+                    },
+                  ],
+                }
+              : {}),
+          }
+        )),
+    kind: "delegation",
+    sourceId: input.delegationId,
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(input.initiator ? { initiator: input.initiator } : {}),
+    title: input.title,
+    status: "running",
+    currentRevision: 0,
+    startedAt: now,
+    updatedAt: now,
+    ...(obligationProfile
+      ? { completionObligation: { profile: obligationProfile, openedAt: now } }
+      : {}),
+  }
   try {
-    await createExecutionRun({
-      id: runId,
-      ...(parent ? { parentRunId: parent.id } : {}),
-      ...(parent
-        ? recordedRunMetadata("child", { runId, parent })
-        : recordedRunMetadata(
-            input.session?.origin?.kind === "scheduled-task"
-              ? "schedule"
-              : input.session?.origin?.kind === "gateway-api"
-                ? "external-event"
-                : input.session?.platformBinding
-                  ? "requester"
-                  : "external-event",
-            {
-              runId,
-              ...(input.lane ? { lane: input.lane } : {}),
-              ...(input.actingPrincipal ? { actingPrincipal: input.actingPrincipal } : {}),
-              ...(input.session?.platformBinding && input.initiator?.remoteUserId
-                ? {
-                    requesters: [
-                      {
-                        kind: "platform",
-                        platform: input.session.platformBinding.platform,
-                        adapterId: input.session.platformBinding.adapterId,
-                        remoteUserId: input.initiator.remoteUserId,
-                        ...(input.initiator.principalId
-                          ? { principalId: input.initiator.principalId }
-                          : {}),
-                      },
-                    ],
-                  }
-                : {}),
-            }
-          )),
-      kind: "delegation",
-      sourceId: input.delegationId,
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      ...(input.projectId ? { projectId: input.projectId } : {}),
-      ...(input.initiator ? { initiator: input.initiator } : {}),
-      title: input.title,
-      status: "running",
-      currentRevision: 0,
-      startedAt: now,
-      updatedAt: now,
-      ...(obligationProfile
-        ? { completionObligation: { profile: obligationProfile, openedAt: now } }
-        : {}),
-    })
+    // One write: a row without `run.started` is a commitment nobody can see,
+    // and a second accept would find it and start nothing.
+    await createExecutionRun(row, [
+      startedEvent(input.delegationId, now),
+      ...(milestones.length > 0
+        ? [
+            semanticRunEvent(
+              "plan.created",
+              { version: 1, steps: milestonePayload(milestones) },
+              { ts: now, sourceEventId: `delegation:${input.delegationId}:plan:1` }
+            ),
+          ]
+        : []),
+    ])
   } catch (error) {
     // Two accepts raced. The loser binds and reports `created: false` rather
     // than throwing: both callers hold the same commitment, and only one of
@@ -208,29 +232,9 @@ export async function acceptDelegation(
     return { runId, created: false }
   }
 
-  // Bind BEFORE journalling. The runner wakes on the event and projects onto
-  // bindings it can already see; the other order races the first projection.
+  // The runner projects a run onto the bindings it can see, and looks again
+  // when a binding appears, so the card opens as soon as there is one.
   if (input.session) await ensureConnectorRunBinding(runId, input.projectId, input.session)
-
-  await runEventJournal.append(
-    runId,
-    semanticRunEvent(
-      "run.started",
-      {},
-      { ts: now, sourceEventId: `delegation:${input.delegationId}:started` }
-    )
-  )
-  const milestones = input.milestones ?? []
-  if (milestones.length > 0) {
-    await runEventJournal.append(
-      runId,
-      semanticRunEvent(
-        "plan.created",
-        { version: 1, steps: milestonePayload(milestones) },
-        { ts: now, sourceEventId: `delegation:${input.delegationId}:plan:1` }
-      )
-    )
-  }
   return { runId, created: true }
 }
 
@@ -310,130 +314,129 @@ export async function promoteRunToDelegation(
   let adopted = false
   let effectiveProjectId = input.projectId
 
-  await db.transaction("rw", db.executionRuns, async () => {
-    const candidate = await db.executionRuns.get(input.candidateRunId)
-    if (!candidate) {
-      throw new Error(`Candidate run ${input.candidateRunId} not found`)
-    }
-    if (isTerminalRunStatus(candidate.status)) {
-      throw new Error(`Candidate run ${input.candidateRunId} is already terminal`)
-    }
-    if (candidate.kind === "delegation") {
-      throw new Error(`Run ${input.candidateRunId} is already a delegation`)
-    }
-    if (candidate.parentRunId && candidate.parentRunId !== delegationRunId) {
-      throw new Error(`Candidate run ${input.candidateRunId} already belongs to another parent`)
-    }
-
-    effectiveProjectId = candidate.projectId ?? input.projectId
-    const existing = await db.executionRuns.get(delegationRunId)
-    if (existing) {
-      if (candidate.parentRunId !== delegationRunId) {
-        await db.executionRuns.update(candidate.id, {
-          parentRunId: delegationRunId,
-          ...(existing.actingIdentity && candidate.actingIdentity?.rootRunId === candidate.id
-            ? {
-                actingIdentity: {
-                  ...candidate.actingIdentity,
-                  rootRunId: existing.actingIdentity.rootRunId ?? delegationRunId,
-                },
-              }
-            : {}),
-        })
-        adopted = true
+  await db.transaction(
+    "rw",
+    [db.executionRuns, db.executionRunEvents, db.notificationProjectionWork],
+    async () => {
+      const candidate = await db.executionRuns.get(input.candidateRunId)
+      if (!candidate) {
+        throw new Error(`Candidate run ${input.candidateRunId} not found`)
       }
-      return
-    }
+      if (isTerminalRunStatus(candidate.status)) {
+        throw new Error(`Candidate run ${input.candidateRunId} is already terminal`)
+      }
+      if (candidate.kind === "delegation") {
+        throw new Error(`Run ${input.candidateRunId} is already a delegation`)
+      }
+      if (candidate.parentRunId && candidate.parentRunId !== delegationRunId) {
+        throw new Error(`Candidate run ${input.candidateRunId} already belongs to another parent`)
+      }
 
-    // Preserve the candidate's exact acting identity + authority caps so
-    // lineage verification succeeds cleanly and never widens or conflicts.
-    const promotedIdentity = candidate.actingIdentity
-      ? {
-          ...candidate.actingIdentity,
-          rootRunId:
-            !candidate.actingIdentity.rootRunId ||
-            candidate.actingIdentity.rootRunId === candidate.id
-              ? delegationRunId
-              : candidate.actingIdentity.rootRunId,
-        }
-      : undefined
-
-    const fallbackMetadata = promotedIdentity
-      ? {
-          actingIdentity: promotedIdentity,
-          ...(candidate.authority ? { authority: candidate.authority } : {}),
-        }
-      : recordedRunMetadata(
-          input.session?.origin?.kind === "scheduled-task"
-            ? "schedule"
-            : input.session?.origin?.kind === "gateway-api"
-              ? "external-event"
-              : input.session?.platformBinding
-                ? "requester"
-                : "external-event",
-          {
-            runId: delegationRunId,
-            ...(input.session?.platformBinding && input.initiator?.remoteUserId
+      effectiveProjectId = candidate.projectId ?? input.projectId
+      const existing = await db.executionRuns.get(delegationRunId)
+      if (existing) {
+        if (candidate.parentRunId !== delegationRunId) {
+          await db.executionRuns.update(candidate.id, {
+            parentRunId: delegationRunId,
+            ...(existing.actingIdentity && candidate.actingIdentity?.rootRunId === candidate.id
               ? {
-                  requesters: [
-                    {
-                      kind: "platform",
-                      platform: input.session.platformBinding.platform,
-                      adapterId: input.session.platformBinding.adapterId,
-                      remoteUserId: input.initiator.remoteUserId,
-                      ...(input.initiator.principalId
-                        ? { principalId: input.initiator.principalId }
-                        : {}),
-                    },
-                  ],
+                  actingIdentity: {
+                    ...candidate.actingIdentity,
+                    rootRunId: existing.actingIdentity.rootRunId ?? delegationRunId,
+                  },
                 }
               : {}),
+          })
+          adopted = true
+        }
+        return
+      }
+
+      // Preserve the candidate's exact acting identity + authority caps so
+      // lineage verification succeeds cleanly and never widens or conflicts.
+      const promotedIdentity = candidate.actingIdentity
+        ? {
+            ...candidate.actingIdentity,
+            rootRunId:
+              !candidate.actingIdentity.rootRunId ||
+              candidate.actingIdentity.rootRunId === candidate.id
+                ? delegationRunId
+                : candidate.actingIdentity.rootRunId,
           }
-        )
+        : undefined
 
-    await db.executionRuns.add({
-      id: delegationRunId,
-      ...fallbackMetadata,
-      kind: "delegation",
-      sourceId: candidate.id,
-      ...((candidate.sessionId ?? input.sessionId)
-        ? { sessionId: candidate.sessionId ?? input.sessionId }
-        : {}),
-      ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
-      ...((candidate.initiator ?? input.initiator)
-        ? { initiator: candidate.initiator ?? input.initiator }
-        : {}),
-      title: input.title,
-      status: "running",
-      currentRevision: 0,
-      startedAt: now,
-      updatedAt: now,
-    })
+      const fallbackMetadata = promotedIdentity
+        ? {
+            actingIdentity: promotedIdentity,
+            ...(candidate.authority ? { authority: candidate.authority } : {}),
+          }
+        : recordedRunMetadata(
+            input.session?.origin?.kind === "scheduled-task"
+              ? "schedule"
+              : input.session?.origin?.kind === "gateway-api"
+                ? "external-event"
+                : input.session?.platformBinding
+                  ? "requester"
+                  : "external-event",
+            {
+              runId: delegationRunId,
+              ...(input.session?.platformBinding && input.initiator?.remoteUserId
+                ? {
+                    requesters: [
+                      {
+                        kind: "platform",
+                        platform: input.session.platformBinding.platform,
+                        adapterId: input.session.platformBinding.adapterId,
+                        remoteUserId: input.initiator.remoteUserId,
+                        ...(input.initiator.principalId
+                          ? { principalId: input.initiator.principalId }
+                          : {}),
+                      },
+                    ],
+                  }
+                : {}),
+            }
+          )
 
-    await db.executionRuns.update(candidate.id, {
-      parentRunId: delegationRunId,
-      ...(promotedIdentity
-        ? { actingIdentity: promotedIdentity }
-        : !candidate.actingIdentity && fallbackMetadata.actingIdentity
-          ? { actingIdentity: fallbackMetadata.actingIdentity }
+      await db.executionRuns.add({
+        id: delegationRunId,
+        ...fallbackMetadata,
+        kind: "delegation",
+        sourceId: candidate.id,
+        ...((candidate.sessionId ?? input.sessionId)
+          ? { sessionId: candidate.sessionId ?? input.sessionId }
           : {}),
-    })
-    created = true
-    adopted = true
-  })
+        ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
+        ...((candidate.initiator ?? input.initiator)
+          ? { initiator: candidate.initiator ?? input.initiator }
+          : {}),
+        title: input.title,
+        status: "running",
+        currentRevision: 0,
+        startedAt: now,
+        updatedAt: now,
+      })
+
+      await db.executionRuns.update(candidate.id, {
+        parentRunId: delegationRunId,
+        ...(promotedIdentity
+          ? { actingIdentity: promotedIdentity }
+          : !candidate.actingIdentity && fallbackMetadata.actingIdentity
+            ? { actingIdentity: fallbackMetadata.actingIdentity }
+            : {}),
+      })
+      await appendRunEventInsideTransaction(
+        db,
+        delegationRunId,
+        startedEvent(input.candidateRunId, now)
+      )
+      created = true
+      adopted = true
+    }
+  )
 
   if (input.session) {
     await ensureConnectorRunBinding(delegationRunId, effectiveProjectId, input.session)
-  }
-  if (created) {
-    await runEventJournal.append(
-      delegationRunId,
-      semanticRunEvent(
-        "run.started",
-        {},
-        { ts: now, sourceEventId: `delegation:${input.candidateRunId}:started` }
-      )
-    )
   }
   return { runId: delegationRunId, created, adopted }
 }
@@ -521,6 +524,14 @@ export async function hasActiveDelegationChild(delegationRunId: string): Promise
     statuses: ACTIVE_CHILD_STATUSES,
   })
   return children.length > 0
+}
+
+/** True when someone already asked this delegation to stop. */
+export async function delegationStopRequested(delegationRunId: string): Promise<boolean> {
+  const events = await listExecutionRunEvents(delegationRunId)
+  return events.some(
+    (event) => event.type === "control.accepted" && event.payload.action === "stop"
+  )
 }
 
 /**

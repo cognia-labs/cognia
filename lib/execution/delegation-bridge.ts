@@ -18,12 +18,9 @@
 import Dexie from "dexie"
 
 import {
-  currentRunBinding,
   finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
-  listExecutionRunBindings,
-  listExecutionRunEvents,
   runEventJournal,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
@@ -36,7 +33,7 @@ import type {
   RunEventType,
 } from "@cognia/plugin-contract/types/execution/run"
 
-import { currentDelegationAttempts, settleDelegation } from "./delegation"
+import { currentDelegationAttempts, delegationStopRequested, settleDelegation } from "./delegation"
 
 const TERMINAL: ReadonlySet<ExecutionRunStatus> = new Set<ExecutionRunStatus>([
   "completed",
@@ -155,25 +152,10 @@ export async function maybeSettleDelegation(delegationRunId: string): Promise<bo
   // and the control gate must still append `control.accepted` afterwards — a
   // terminal journal refuses that, correctly. So the intent is read back from
   // the journal here, which is also what makes it survive a crash in between.
-  if (!stillWorking && (await stopWasRequested(delegationRunId))) {
+  if (!stillWorking && (await delegationStopRequested(delegationRunId))) {
     if (pendingInterrupts.length > 0) {
-      if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
-        const bindings = await listExecutionRunBindings(delegationRunId)
-        const binding = currentRunBinding(bindings)
-        if (binding) {
-          const { setAssignee } = await import("@/lib/db/conversation-overrides")
-          await setAssignee(binding.conversationKey, null, {
-            adapterId: binding.adapterId,
-            via: "delegation-handoff-stop",
-          }).catch(() => undefined)
-        }
-      }
-      const stopNow = Date.now()
-      for (const interrupt of pendingInterrupts) {
-        await finishExecutionRunInterrupt(delegationRunId, interrupt.id, "expired", stopNow, {
-          sourceWinner: true,
-        }).catch(() => undefined)
-      }
+      const { closePendingInterruptsForStop } = await import("./delegation-handoff")
+      if (!(await closePendingInterruptsForStop(delegationRunId))) return false
     }
     await settleDelegation({ runId: delegationRunId, status: "cancelled" })
     return true
@@ -288,14 +270,6 @@ export async function closeCompletionObligation(input: {
   // The reconciler watches status and revision, not this field, so settle
   // here rather than wait for its next tick.
   return { outcome: "closed", settled: await maybeSettleDelegation(input.runId) }
-}
-
-/** True when someone already asked this delegation to stop. */
-async function stopWasRequested(delegationRunId: string): Promise<boolean> {
-  const events = await listExecutionRunEvents(delegationRunId)
-  return events.some(
-    (event) => event.type === "control.accepted" && event.payload.action === "stop"
-  )
 }
 
 /** Every delegation that could still change, however many there are. */

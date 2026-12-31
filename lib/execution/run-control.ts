@@ -36,6 +36,7 @@ import { safeToolActivityMetadata } from "./run-activity"
 import { getRunRetryHandler } from "./run-retry-registry"
 import { validateDeliveryAnswer } from "./delivery-decision-answer"
 import { validateSquadReviewDecision } from "./squad-review-decision"
+import { isExternalTaskPauseInterrupt } from "@cognia/plugin-contract/types/execution/run"
 import type {
   ExecutionRun,
   ExecutionRunInitiator,
@@ -67,6 +68,8 @@ export interface RunControlHandlerOutcome {
   interruptReceipt?: ActionReviewReceipt
   /** Decision observations only; invoked after the resolution CAS commits. */
   onInterruptResolved?: () => Promise<void>
+  /** `resume` of a handoff: runs the handoff had halted that did not go on. */
+  haltedRunIds?: readonly string[]
 }
 
 export type RunControlHandler = (
@@ -140,6 +143,11 @@ export interface RunControlResult {
   interruptReceipt?: ActionReviewReceipt
   /** Decision observations only; invoked after the resolution CAS commits. */
   onInterruptResolved?: () => Promise<void>
+  /**
+   * Set on an accepted hand-back that left work standing: the runs the handoff
+   * had halted and that did not go on. They need a resume or a retry.
+   */
+  haltedRunIds?: readonly string[]
 }
 
 const handlers = new Map<ExecutionRunKind, RunControlHandler>()
@@ -215,7 +223,52 @@ async function stopOneRun(
   const handler = handlers.get(run.kind)
   if (!handler) return false
   await handler(stopCommand(run, idempotencyKey, actor))
+  if (run.kind === "delegation") await recordDelegationStop(run, idempotencyKey, actor)
   return true
+}
+
+/**
+ * A delegation ends on the stop recorded in its journal (`delegation-bridge.ts`):
+ * nothing runs under its own id, so no engine reports the end. The control gate
+ * records that for the run it was asked to stop, and this does for every other
+ * delegation a tree stop reaches.
+ */
+async function recordDelegationStop(
+  run: ExecutionRun,
+  idempotencyKey: string,
+  actor: ExecutionRunInitiator
+): Promise<void> {
+  try {
+    await runEventJournal.append(
+      run.id,
+      semanticRunEvent(
+        "control.accepted",
+        { action: "stop", actorId: actorId(actor) },
+        { sourceEventId: `control:${idempotencyKey}` }
+      )
+    )
+  } catch (error) {
+    // Settled meanwhile: there is nothing left to stop.
+    const latest = await getExecutionRun(run.id)
+    if (!latest || !TERMINAL_RUN_STATUSES.has(latest.status)) throw error
+  }
+}
+
+/** Close the stopped delegations nothing works under any more, inner ones first. */
+async function settleStoppedDelegations(runIds: readonly string[]): Promise<void> {
+  if (runIds.length === 0) return
+  const { maybeSettleDelegation } = await import("./delegation-bridge")
+  for (const runId of [...runIds].reverse()) {
+    // What cannot close now is retried by the delegation reconciler.
+    await maybeSettleDelegation(runId).catch(() => false)
+  }
+}
+
+interface DescendantStop {
+  /** Live runs a stop reached. */
+  stopped: number
+  /** Live runs that refused it, or that nothing here can stop. */
+  refused: number
 }
 
 /**
@@ -224,30 +277,41 @@ async function stopOneRun(
  * launch more. Each run is stopped through its own kind's handler, as a
  * delegation forwards to its children: the authorization that matters
  * happened on the root. A run that settled meanwhile is skipped, and one that
- * refuses does not keep the rest running. Resolves how many it reached.
+ * refuses does not keep the rest running.
  */
 async function stopLiveDescendants(
   rootRunId: string,
   idempotencyKey: string,
   actor: ExecutionRunInitiator
-): Promise<number> {
+): Promise<DescendantStop> {
+  const result: DescendantStop = { stopped: 0, refused: 0 }
   const tree = await readRunSubtree(rootRunId)
-  if (!tree) return 0
-  let stopped = 0
+  if (!tree) return result
+  const delegations: string[] = []
   for (const node of flattenTree(tree.children)) {
     const current = await getExecutionRun(node.item.id).catch(() => undefined)
     if (!current || TERMINAL_RUN_STATUSES.has(current.status)) continue
+    if (current.kind === "delegation") delegations.push(current.id)
     try {
-      if (await stopOneRun(current, `${idempotencyKey}:tree:${current.id}`, actor)) stopped += 1
+      if (await stopOneRun(current, `${idempotencyKey}:tree:${current.id}`, actor)) {
+        result.stopped += 1
+        continue
+      }
     } catch {
       // Best-effort per run, like a delegation's own forwarding.
     }
+    result.refused += 1
   }
-  return stopped
+  await settleStoppedDelegations(delegations)
+  return result
 }
 
 export interface RunTreeStopResult {
-  /** The root's own handler accepted the stop. */
+  /**
+   * The root's own handler accepted the stop. For a delegation, also that no
+   * live run under it refused: those runs are all it consists of. Its stop
+   * stays on record either way, and it ends as cancelled once they have.
+   */
   stopped: boolean
   /** Why the root was not stopped. Its live descendants are stopped regardless. */
   reason?: "run_not_found" | "terminal" | "unsupported" | "unsupported_for_kind" | "source_rejected"
@@ -295,8 +359,14 @@ export async function stopRunTree(
       result = { stopped: false, reason: handlerRefusalReason(error) }
     }
   }
-  const descendantsStopped = await stopLiveDescendants(run.id, idempotencyKey, actor).catch(() => 0)
-  return { ...result, descendantsStopped }
+  const under = await stopLiveDescendants(run.id, idempotencyKey, actor).catch(
+    (): DescendantStop => ({ stopped: 0, refused: 0 })
+  )
+  if (run.kind === "delegation" && result.stopped) {
+    if (under.refused > 0) result = { stopped: false, reason: "source_rejected" }
+    else await settleStoppedDelegations([run.id])
+  }
+  return { ...result, descendantsStopped: under.stopped }
 }
 
 export class HandoffInterruptConflictError extends Error {
@@ -423,10 +493,8 @@ export const INTERRUPT_CLAIM_RENEW_INTERVAL_MS = 30_000
  *
  * Branches on the interrupt TYPE at the deadline, because "nobody answered in
  * time" does not mean the same thing for all of them. For a tool approval it
- * means deny and move on. For a `human_handoff` or a `delivery_decision`
- * (`isOverdueOnlyInterrupt`) it means a person is late — expiring a handoff
- * would silently un-assign work they still own, and expiring a decision would
- * decide for them. Those are marked overdue and left pending; see
+ * means deny and move on. For what `isOverdueOnlyInterrupt` names it means a
+ * person is late: those are marked overdue and left pending; see
  * `markOverdueParkedInterrupts` in `delegation-handoff.ts`.
  */
 export interface RecoverPendingRunInterruptsOptions {
@@ -500,7 +568,7 @@ export async function recoverPendingRunInterrupts(
       continue
     }
     const currentRun = await loadRun()
-    if (currentRun?.kind !== "agent-turn") continue
+    if (currentRun?.kind !== "agent-turn" || isExternalTaskPauseInterrupt(interrupt)) continue
     if (await isLauncherRun(currentRun.id)) {
       // `reconcileOrphanedChildRuns` ends the run itself once nobody runs it.
       const held = await heldChildRunOwnership()
@@ -971,9 +1039,7 @@ export async function executeRunControlCommandUnlocked(
       }
     } else {
       interrupt = pendingForRun
-        .filter((row) =>
-          Boolean((row.subject as { externalTaskPause?: unknown } | undefined)?.externalTaskPause)
-        )
+        .filter(isExternalTaskPauseInterrupt)
         .sort((a, b) => b.createdAt - a.createdAt)[0]
     }
     if (!interrupt) {
@@ -1037,7 +1103,9 @@ export async function executeRunControlCommandUnlocked(
     // Stopping a run stops the tree under it. A child that refuses does not
     // undo the stop the person asked for.
     if (command.action === "stop") {
-      await stopLiveDescendants(run.id, command.idempotencyKey, command.actor).catch(() => 0)
+      await stopLiveDescendants(run.id, command.idempotencyKey, command.actor).catch(
+        () => undefined
+      )
     }
   } catch (error) {
     if (interrupt && claimToken) {
@@ -1150,6 +1218,7 @@ export async function executeRunControlCommandUnlocked(
     currentRevision: accepted.seq,
     ...(steerReceiptIds.length > 0 ? { steerReceiptIds } : {}),
     ...(steerDelivery ? { steerDelivery } : {}),
+    ...(outcome?.haltedRunIds?.length ? { haltedRunIds: outcome.haltedRunIds } : {}),
   }
 }
 

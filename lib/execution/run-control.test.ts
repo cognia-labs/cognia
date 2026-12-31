@@ -2,7 +2,13 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import { createExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
+import {
+  createExecutionRun,
+  runEventJournal,
+  getExecutionRun,
+  listExecutionRunEvents,
+  semanticRunEvent,
+} from "@/lib/db/execution-runs"
 import type { ExecutionRun, RunControlCommand } from "@cognia/plugin-contract/types/execution/run"
 import {
   createRunInterrupt,
@@ -543,6 +549,73 @@ describe("tree stop (ADR-0252 §3)", () => {
     expect(result).toEqual({ stopped: false, reason: "terminal", descendantsStopped: 3 })
     expect(stopped).toEqual(["a", "a1", "c"])
     off.forEach((unregister) => unregister())
+  })
+
+  describe("delegations, which end on the stop they were asked (H04)", () => {
+    const settle = async (command: RunControlCommand) => {
+      await runEventJournal.append(command.runId, semanticRunEvent("run.cancelled", {}))
+    }
+    const statusOf = async (id: string) => (await getExecutionRun(id))?.status
+
+    it("ends an empty one and a nested one, with the stop on record", async () => {
+      await createExecutionRun(row("empty", { kind: "delegation" }))
+      await createExecutionRun(row("outer", { kind: "delegation" }))
+      await createExecutionRun(row("inner", { kind: "delegation", parentRunId: "outer" }))
+      await createExecutionRun(row("work", { parentRunId: "inner" }))
+      const off = [
+        registerRunControlHandler("delegation", async () => undefined),
+        registerRunControlHandler("job", settle),
+      ]
+      try {
+        await expect(stopRunTree("empty")).resolves.toEqual({
+          stopped: true,
+          descendantsStopped: 0,
+        })
+        expect(await statusOf("empty")).toBe("cancelled")
+
+        await expect(
+          stopRunTree("outer", { idempotencyKey: "plugin-stop", actor: { remoteUserId: "p" } })
+        ).resolves.toEqual({ stopped: true, descendantsStopped: 2 })
+        expect([await statusOf("outer"), await statusOf("inner"), await statusOf("work")]).toEqual([
+          "cancelled",
+          "cancelled",
+          "cancelled",
+        ])
+        expect(
+          (await listExecutionRunEvents("outer")).find((event) => event.type === "control.accepted")
+        ).toMatchObject({
+          payload: { action: "stop", actorId: "p" },
+          sourceEventId: "control:plugin-stop",
+        })
+      } finally {
+        off.forEach((unregister) => unregister())
+      }
+    })
+
+    it("does not call one stopped while a run under it refuses, and ends it once that has", async () => {
+      await createExecutionRun(row("held", { kind: "delegation" }))
+      await createExecutionRun(row("wedged", { parentRunId: "held" }))
+      const off = [
+        registerRunControlHandler("delegation", async () => undefined),
+        registerRunControlHandler("job", async () => {
+          throw new Error("wedged")
+        }),
+      ]
+      try {
+        await expect(stopRunTree("held")).resolves.toEqual({
+          stopped: false,
+          reason: "source_rejected",
+          descendantsStopped: 0,
+        })
+        expect(await statusOf("held")).toBe("running")
+        await runEventJournal.append("wedged", semanticRunEvent("run.failed", {}))
+        const { maybeSettleDelegation } = await import("./delegation-bridge")
+        await expect(maybeSettleDelegation("held")).resolves.toBe(true)
+        expect(await statusOf("held")).toBe("cancelled")
+      } finally {
+        off.forEach((unregister) => unregister())
+      }
+    })
   })
 
   it("reports a root its kind refused, or that nothing handles", async () => {

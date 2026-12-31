@@ -87,7 +87,14 @@ function withExecutionDatabaseRetry<T>(
   )
 }
 
-export async function createExecutionRun(run: ExecutionRun): Promise<ExecutionRun> {
+/**
+ * Add a run row. `openingEvents` are written with it or not at all: a run whose
+ * row landed without them is one no surface shows and no later call opens.
+ */
+export async function createExecutionRun(
+  run: ExecutionRun,
+  openingEvents: readonly AppendRunEventInput[] = []
+): Promise<ExecutionRun> {
   return withExecutionDatabaseRetry(async (db) => {
     let recorded = run.authority
       ? { ...run, authority: { ...run.authority, caps: "explicit-v1" as const } }
@@ -107,8 +114,23 @@ export async function createExecutionRun(run: ExecutionRun): Promise<ExecutionRu
         ...(inherited.actingIdentity ? { actingIdentity: inherited.actingIdentity } : {}),
       }
     }
-    await db.executionRuns.add(recorded)
-    return recorded
+    if (openingEvents.length === 0) {
+      await db.executionRuns.add(recorded)
+      return recorded
+    }
+    return db.transaction(
+      "rw",
+      db.executionRuns,
+      db.executionRunEvents,
+      db.notificationProjectionWork,
+      async () => {
+        await db.executionRuns.add(recorded)
+        for (const event of openingEvents) {
+          await appendRunEventInsideTransaction(db, recorded.id, event)
+        }
+        return (await db.executionRuns.get(recorded.id)) ?? recorded
+      }
+    )
   })
 }
 

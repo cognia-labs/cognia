@@ -294,6 +294,18 @@ describe("startSquadRun: one live run per Squad", () => {
   })
 })
 
+it("freezes who may approve the plan, so a retry asks the same people (H05)", async () => {
+  const h = harness()
+  await start(h, { requirePlanApprovalFloor: true, operatorOnlyPlanApproval: true })
+  expect(h.seeds[0].executionConstraints).toMatchObject({
+    requirePlanApprovalFloor: true,
+    operatorOnlyPlanApproval: true,
+  })
+  const plain = harness()
+  await start(plain)
+  expect(plain.seeds[0].executionConstraints).not.toHaveProperty("operatorOnlyPlanApproval")
+})
+
 describe("startSquadRun: fail-closed record creation", () => {
   it("writes the records before firing the lifecycle, never after", async () => {
     const order: string[] = []

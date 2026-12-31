@@ -148,6 +148,58 @@ function sources() {
   ).sort()
 }
 
+/** The nearest binding of `name` around `node`, as far as the file itself shows. */
+function bindingOf(name: string, node: ts.Node): ts.Node | undefined {
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope)) {
+      const parameter = scope.parameters.find(({ name: bound }) =>
+        ts.isIdentifier(bound)
+          ? bound.text === name
+          : bound.elements.some(
+              (element) =>
+                ts.isBindingElement(element) &&
+                ts.isIdentifier(element.name) &&
+                element.name.text === name
+            )
+      )
+      if (parameter) return parameter
+    }
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue
+    for (const statement of scope.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name) return statement
+      if (!ts.isVariableStatement(statement)) continue
+      for (const declaration of statement.declarationList.declarations)
+        if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return declaration
+    }
+  }
+  return undefined
+}
+
+/**
+ * Whether a call can take content out: one without arguments has none to take
+ * (most stores call their own `notify()`), and one of a function written in the
+ * same file is no exit itself. What that function calls is in the inventory.
+ * `prepareEgress` is the check in front of a plugin's request, so each call of
+ * it marks an exit, wherever it is written.
+ */
+function mayCarryContentOut(
+  call: ts.CallExpression,
+  expression: ts.Expression,
+  name: string
+): boolean {
+  if (name === "prepareEgress") return true
+  if (call.arguments.length === 0) return false
+  if (!ts.isIdentifier(expression)) return true
+  const binding = bindingOf(expression.text, call)
+  if (!binding) return true
+  if (ts.isFunctionDeclaration(binding)) return false
+  return !(
+    ts.isVariableDeclaration(binding) &&
+    binding.initializer &&
+    (ts.isArrowFunction(binding.initializer) || ts.isFunctionExpression(binding.initializer))
+  )
+}
+
 function callSiteInventory(text: string, file: string): string[] {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
   const aliases = new Map<string, string>()
@@ -230,7 +282,7 @@ function callSiteInventory(text: string, file: string): string[] {
         /driver$/i.test(expression.expression.getText(source))
           ? `presentation:${resolved}`
           : resolved
-      if (name && CONTENT_SINKS.has(name)) {
+      if (name && CONTENT_SINKS.has(name) && mayCarryContentOut(node, expression, name)) {
         const key = `${file} | ${owner} | ${name}`
         const index = (counts.get(key) ?? 0) + 1
         counts.set(key, index)
@@ -303,7 +355,7 @@ const REQUIRED_BOUNDARIES: Record<string, string[]> = {
     "db.actionReviewReceipts",
     "db.messages",
   ],
-  "lib/connectors/bus.ts": ["handlePersonalDisclosureCallback"],
+  "lib/connectors/bus.ts": ["handlePersonalDisclosureCallback", "mayShowRunCard(activeBinding)"],
   "lib/policy/action-review/plan-tool-call.ts": ["enforcePersonalToolCall", "assertPersonalSink"],
   "lib/policy/action-review/plan-integration.ts": ["planIntegrationWrite", "assertPersonalSink"],
   "lib/policy/action-review/plan-browser.ts": ["planBrowserSubmission", "assertPersonalSink"],
@@ -363,6 +415,35 @@ it("retains the personal check at each authoritative Host boundary", () => {
     for (const marker of required)
       expect({ file, source }).toEqual({ file, source: expect.stringContaining(marker) })
   }
+})
+
+it("leaves out only calls that take nothing out or whose function the same file shows", () => {
+  const inventory = (text: string) => callSiteInventory(text, "lib/example.ts")
+  expect(inventory("class Store { set(){ this.notify() } }")).toEqual([])
+  expect(
+    inventory(
+      "function send(text){ return fetch(url, { body: text }) } function say(){ send(text) }"
+    )
+  ).toEqual(["lib/example.ts | send | fetch | 1"])
+  expect(
+    inventory("const post = async (text) => client.deliver(text); function say(){ post(text) }")
+  ).toEqual(["lib/example.ts | post | deliver | 1"])
+  // What a parameter, an import or a method stands for is not shown here.
+  expect(inventory("function send(text){ log(text) } function say(send){ send(text) }")).toEqual([
+    "lib/example.ts | say | send | 1",
+  ])
+  expect(inventory("function say({ send }){ send(text) }")).toEqual([
+    "lib/example.ts | say | send | 1",
+  ])
+  expect(inventory("import { send } from './wire'; function say(){ send(text) }")).toEqual([
+    "lib/example.ts | say | send | 1",
+  ])
+  expect(inventory("const post = client.post; function say(){ post(text) }")).toEqual([
+    "lib/example.ts | say | post | 1",
+  ])
+  expect(inventory("function send(text){ log(text) } function say(){ client.send(text) }")).toEqual(
+    ["lib/example.ts | say | send | 1"]
+  )
 })
 
 it("pins native driver mutations and the enclosing function, not just file counts", () => {

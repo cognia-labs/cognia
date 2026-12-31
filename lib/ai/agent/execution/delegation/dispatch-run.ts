@@ -352,6 +352,7 @@ export interface StartDispatchRunParams {
 }
 
 export interface DispatchRunHandle {
+  /** Set when nothing began: the run was refused before its engine started. */
   error?: string
   runId: string
   /** Model-facing outcome text (or the started-in-background notice). */
@@ -812,6 +813,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
   // The child run (ADR-0252 §3): the launcher writes its `execution:job:` row
   // under the pinned parent, settles it from the dispatch's outcome and
   // records the dispatch. The retrying dispatch is this caller's own engine.
+  let launchRefusal: string | undefined
   const runWithRetries = async (): Promise<PluginSubagentDispatchResult> => {
     const { launchChildRun } = await import("@/lib/execution/launch-child-run")
     let result: PluginSubagentDispatchResult | undefined
@@ -845,16 +847,14 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       },
     })
     if (!launched.started) {
+      launchRefusal =
+        launched.reason === "cancelled"
+          ? "Cancelled before dispatch"
+          : `Subagent run could not start: ${launched.reason}${launched.detail ? ` (${launched.detail})` : ""}`
       return finalize(
         launched.reason === "cancelled"
-          ? cancelledResult({
-              code: "aborted",
-              retryable: false,
-              message: "Cancelled before dispatch",
-            })
-          : failedResult(
-              `Subagent run could not start: ${launched.reason}${launched.detail ? ` (${launched.detail})` : ""}`
-            )
+          ? cancelledResult({ code: "aborted", retryable: false, message: launchRefusal })
+          : failedResult(launchRefusal)
       )
     }
     const settled = await launched.outcome
@@ -944,6 +944,7 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
   return {
     runId: childRunId,
     text: renderDispatchOutcomeForModel(label, r),
+    ...(launchRefusal !== undefined ? { error: launchRefusal } : {}),
     ...(r.deliverables && r.deliverables.length > 0 ? { deliverables: r.deliverables } : {}),
   }
 }

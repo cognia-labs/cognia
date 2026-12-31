@@ -3,6 +3,7 @@ import {
   backgroundTaskInterruptedMessage,
   type BackgroundTaskControls,
   type BackgroundTaskJournalProjection,
+  type BackgroundTaskJournalRecord,
   type BackgroundTaskJournalWriter,
   type BackgroundTaskSettleInfo,
   type BackgroundTaskUsage,
@@ -18,6 +19,7 @@ import type {
   PluginDispatchErrorEnvelope,
   PluginSubagentDispatchResult,
 } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
+import type { SubagentDispatchResultWithPause } from "@/types/execution/child-run"
 
 const journal = createDexieBackgroundTaskJournal()
 
@@ -106,6 +108,7 @@ function projectDispatchResult(
 const registry = new BackgroundTaskRegistry<PluginSubagentDispatchResult>({
   journal,
   projectForJournal: projectDispatchResult,
+  resultOfSettlement: recordedResult,
   onDiscard: (runId) => emitLifecycle({ type: "settled", runId, status: "error" }),
   onSettle: (runId, meta, settle) => {
     try {
@@ -196,7 +199,9 @@ export interface CollectRendererBackgroundOptions {
  * Collect a background run's result. IDEMPOTENT: after the live entry is
  * consumed, every later collect answers from the journal (results stay
  * collectable until pruned) — a model that re-collects, or collects after a
- * completion notice, always gets the result instead of "not found".
+ * completion notice, always gets the result instead of "not found". A run that
+ * waits at an external agent answers `finishReason: "waiting"`, which is no
+ * collect: the result comes with a later call.
  */
 export async function collectRendererBackgroundResult(
   runId: string,
@@ -213,7 +218,7 @@ export async function collectRendererBackgroundResult(
         options?.authorize ? { authorize: (meta) => options.authorize!({ meta }) } : undefined
       )
       if (live) {
-        markCollected(runId)
+        if (live.finishReason !== "waiting") markCollected(runId)
         return live
       }
     } catch (err) {
@@ -232,34 +237,62 @@ export async function collectRendererBackgroundResult(
   // team-delegation journal rows share the table but are never model-facing.
   if (!record || record.host !== "renderer" || record.kind !== "subagent") return undefined
   if (options?.authorize && !(await options.authorize({ record }))) return undefined
-  if (record.status === "done") {
-    markCollected(runId)
-    const usage = pluginUsage(record.usage)
-    return {
-      text: record.resultText ?? "",
-      channel: "text",
-      toolsAvailable: false,
-      runId,
-      ...(usage ? { usage } : {}),
-    }
-  }
+  if (record.status === "running") return pausedResult(runId)
+  markCollected(runId)
+  return recordedResult(runId, record)
+}
+
+/** A settled run's result as its record tells it. */
+function recordedResult(
+  runId: string,
+  record: Pick<BackgroundTaskJournalRecord, "status" | "resultText" | "error" | "usage">
+): PluginSubagentDispatchResult {
+  const partial = record.resultText ? { partialText: record.resultText } : {}
   if (record.status === "error") {
-    markCollected(runId)
     return errorResult(runId, record.error ?? record.resultText ?? "Background run failed.", {
       code: "unknown",
       retryable: false,
-      ...(record.resultText ? { partialText: record.resultText } : {}),
+      ...partial,
     })
   }
   if (record.status === "interrupted") {
-    markCollected(runId)
     return errorResult(runId, backgroundTaskInterruptedMessage(runId), {
       code: "interrupted",
       retryable: false,
-      ...(record.resultText ? { partialText: record.resultText } : {}),
+      ...partial,
     })
   }
-  return undefined
+  const usage = pluginUsage(record.usage)
+  return {
+    text: record.resultText ?? "",
+    channel: "text",
+    toolsAvailable: false,
+    runId,
+    ...(usage ? { usage } : {}),
+  }
+}
+
+/** A run whose process is gone while its task waits at an external agent. */
+async function pausedResult(runId: string): Promise<SubagentDispatchResultWithPause | undefined> {
+  const [{ getDb }, { childJobExecutionRunId, readExternalTaskPause }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/execution/launch-child-run"),
+  ])
+  const questions = await getDb()
+    .executionRunInterrupts.where("[runId+status]")
+    .equals([childJobExecutionRunId(runId), "pending"])
+    .toArray()
+  const taskPause = questions.map((row) => readExternalTaskPause(row.subject)).find(Boolean)
+  return taskPause
+    ? {
+        text: taskPause.message ?? "",
+        channel: "external",
+        toolsAvailable: false,
+        runId,
+        finishReason: "waiting",
+        taskPause,
+      }
+    : undefined
 }
 
 /** Best-effort bookkeeping: stamp the latest successful collect. */

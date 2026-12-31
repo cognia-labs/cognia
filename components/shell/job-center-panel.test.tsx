@@ -398,6 +398,26 @@ it("surfaces collect and cancel failure states", async () => {
   expect(toastError).toHaveBeenCalledWith("Could not collect background result: network down")
 })
 
+it("says that a paused run has no result to collect yet", async () => {
+  const user = userEvent.setup()
+  collectRendererBackgroundResult.mockResolvedValueOnce({
+    text: "which branch?",
+    channel: "external",
+    toolsAvailable: false,
+    runId: "run-live",
+    finishReason: "waiting",
+  })
+  render(<JobCenterPanel />)
+  await user.click(screen.getByTestId("status-job-center"))
+  await user.click(screen.getByTestId("job-collect-run-live"))
+  await waitFor(() =>
+    expect(toastInfo).toHaveBeenCalledWith(
+      "This run is waiting for your answer. Its result comes after that."
+    )
+  )
+  expect(toastSuccess).not.toHaveBeenCalled()
+})
+
 it("shows live executions under the Running tab and counts them in the badge", async () => {
   const user = userEvent.setup()
   runningCount = 2

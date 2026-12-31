@@ -33,7 +33,11 @@ import { squadHandoffOutboxRecord } from "@/lib/background-tasks/squad-handoff-o
 
 const isSessionOpen = jest.fn(() => true)
 const sessionStatusOf = jest.fn(() => "idle")
+/** What the journal holds: the reads below pick from it as the real ones do. */
 const listBackgroundTaskRecords = jest.fn(async (): Promise<unknown[]> => [])
+const listBackgroundDeliveryBatches = jest.fn(
+  async (_sessionId: string, runIds: string[]): Promise<string[][]> => [runIds]
+)
 const reserveBackgroundTaskDelivery = jest.fn(
   async (_sessionId: string, runIds: string[], deliveryId: string) => ({ runIds, deliveryId })
 )
@@ -56,7 +60,16 @@ function registerBackgroundReplaySend(send: BackgroundReplaySend): () => void {
   })
 }
 jest.mock("@/lib/db/background-tasks", () => ({
-  listBackgroundTaskRecords: (...args: unknown[]) => listBackgroundTaskRecords(...(args as [])),
+  listBackgroundTaskRecords: async (filter: { sessionId: string; deliveryState: string }) =>
+    ((await listBackgroundTaskRecords()) as BackgroundTaskJournalRecord[]).filter(
+      (row) => row.sessionId === filter.sessionId && row.deliveryState === filter.deliveryState
+    ),
+  getBackgroundTaskRecord: async (runId: string) =>
+    ((await listBackgroundTaskRecords()) as BackgroundTaskJournalRecord[]).find(
+      (row) => row.runId === runId
+    ),
+  listBackgroundDeliveryBatches: (sessionId: string, runIds: string[]) =>
+    listBackgroundDeliveryBatches(sessionId, runIds),
   updateBackgroundTaskRecord: (...args: unknown[]) => updateBackgroundTaskRecord(...(args as [])),
   reserveBackgroundTaskDelivery: (...args: Parameters<typeof reserveBackgroundTaskDelivery>) =>
     reserveBackgroundTaskDelivery(...args),
@@ -481,6 +494,7 @@ describe("background job ends (ADR-0249)", () => {
       journal = journal.map((row) => (row.runId === runId ? { ...row, ...patch } : row))
     }) as never)
     claimDelivery.mockReset().mockResolvedValue(true)
+    listBackgroundDeliveryBatches.mockReset().mockImplementation(async (_sessionId, ids) => [ids])
     __setBackgroundJobDeliveryDepsForTesting({
       now: () => now,
       isBudgetExhausted,
@@ -579,6 +593,36 @@ describe("background job ends (ADR-0249)", () => {
     )
   })
 
+  it("judges a batch sent once by its own entries, not by a result that came later", async () => {
+    const send = jest.fn().mockResolvedValue(true)
+    registerBackgroundReplaySend(send)
+    getSession.mockResolvedValue({ id: "chat-1", projectId: "proj-1" })
+    isBudgetExhausted.mockResolvedValue(true)
+    journal = [
+      jobEnd("job-sent-once"),
+      { ...meta(), runId: "late", ...settle(), deliveryState: "pending" },
+    ]
+    listBackgroundDeliveryBatches.mockResolvedValueOnce([["shell-job:job-sent-once"], ["late"]])
+    await attemptBackgroundResultDelivery("chat-1")
+    // The refused wake stays owed; the run's result is not held back by it.
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toContain("runId late")
+    expect(send.mock.calls[0][0]).not.toContain("job-sent-once")
+    expect(journal.map((row) => row.deliveryState)).toEqual(["pending", "delivered"])
+  })
+
+  it("asks again for a conversation it could not read, and sends nothing meanwhile", async () => {
+    const send = jest.fn().mockResolvedValue(true)
+    registerBackgroundReplaySend(send)
+    journal = [{ ...meta(), runId: "run-1", ...settle(), deliveryState: "pending" }]
+    getSession.mockRejectedValueOnce(new Error("database closed"))
+    await attemptBackgroundResultDelivery("chat-1")
+    expect(send).not.toHaveBeenCalled()
+    expect(journal[0].deliveryState).toBe("pending")
+    await advance(30_000)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it("does not wake for ends that are hours old: they go with the next turn", async () => {
     const send = jest.fn().mockResolvedValue(true)
     registerBackgroundReplaySend(send)
@@ -611,6 +655,21 @@ describe("background job ends (ADR-0249)", () => {
     expect(send).toHaveBeenCalledTimes(1)
     expect(send.mock.calls[0][0]).toContain("(shellId job-old)")
     expect(send.mock.calls[0][0]).toContain("(shellId job-new)")
+  })
+
+  it("does not keep a new end waiting behind a batch of old ones", async () => {
+    const send = jest.fn().mockResolvedValue(true)
+    registerBackgroundReplaySend(send)
+    now = 24 * 60 * 60_000
+    await settleJob(jobEnd("job-old", { endedAtMs: 1_000, startedAtMs: 0 }))
+    await settleJob(jobEnd("job-new"))
+    listBackgroundDeliveryBatches.mockImplementation(async (_sessionId, ids) =>
+      ids.map((id) => [id])
+    )
+    await advance(WAKE_COALESCE_MS)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toContain("(shellId job-new)")
+    expect(send.mock.calls[0][0]).not.toContain("job-old")
   })
 
   it("leaves out a monitor end the blocking call already returned", async () => {

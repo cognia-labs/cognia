@@ -126,6 +126,8 @@ export interface StartSquadRunInput {
    * gate, never lower one.
    */
   requirePlanApprovalFloor?: boolean
+  /** The plan is answered by an adapter's operators only. Frozen, so a retry asks them too. */
+  operatorOnlyPlanApproval?: boolean
   planApprovalDelegate?: SquadPlanApprovalDelegate
   /** Create a connector conversation binding for this run (IM only). */
   bindConnectorRun?: boolean
@@ -714,6 +716,7 @@ export async function startSquadRun(
         triggeredFrom: input.triggeredFrom,
         requirePlanApprovalFloor:
           input.requirePlanApprovalFloor === true || squad.config?.requirePlanApproval === true,
+        ...(input.operatorOnlyPlanApproval ? { operatorOnlyPlanApproval: true } : {}),
         permissionCeiling,
         teamConfig: delivery?.ok ? delivery.teamConfig : ownTeamConfig,
         ...(input.session ? { sessionId: input.session.id } : {}),

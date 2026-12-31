@@ -59,14 +59,30 @@ export class RunApprovalListRequestError extends Error {
   }
 }
 
-/** Opaque to the client: the offset into the oldest-first list. */
-function encodePageToken(offset: number): string {
-  return `${PAGE_TOKEN_PREFIX}${offset}`
+type ListPosition = Pick<ExecutionRunInterrupt, "createdAt" | "id">
+
+/** Oldest first. The id tells apart what was asked in the same millisecond. */
+const inListOrder = (a: ListPosition, b: ListPosition) =>
+  a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+/**
+ * Opaque to the client: the last row of the page before. A position, not a
+ * count: what is answered while the pages are read does not move the next one.
+ */
+function encodePageToken({ createdAt, id }: ListPosition): string {
+  return `${PAGE_TOKEN_PREFIX}${createdAt}:${id}`
+}
+
+function parsePageToken(token: unknown): ListPosition | null {
+  if (typeof token !== "string" || !token.startsWith(PAGE_TOKEN_PREFIX)) return null
+  const [, createdAt, id] = /^(\d+):(.+)$/s.exec(token.slice(PAGE_TOKEN_PREFIX.length)) ?? []
+  return id ? { createdAt: Number(createdAt), id } : null
 }
 
 export function parseRunApprovalListRequest(payload: Record<string, unknown>): {
   pageSize: number
-  offset: number
+  after?: ListPosition
+  interruptId?: string
 } {
   let pageSize = RUN_APPROVAL_PAGE_SIZE_DEFAULT
   const rawSize = payload.pageSize
@@ -83,19 +99,15 @@ export function parseRunApprovalListRequest(payload: Record<string, unknown>): {
     }
     pageSize = rawSize
   }
-  let offset = 0
-  const token = payload.pageToken
-  if (token !== undefined) {
-    const parsed =
-      typeof token === "string" && token.startsWith(PAGE_TOKEN_PREFIX)
-        ? Number(token.slice(PAGE_TOKEN_PREFIX.length))
-        : Number.NaN
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      throw new RunApprovalListRequestError("pageToken is not a token this host issued")
-    }
-    offset = parsed
+  const { interruptId, pageToken } = payload
+  if (interruptId !== undefined && (typeof interruptId !== "string" || !interruptId)) {
+    throw new RunApprovalListRequestError("interruptId must be the id of an approval")
   }
-  return { pageSize, offset }
+  const after = pageToken === undefined ? undefined : parsePageToken(pageToken)
+  if (after === null) {
+    throw new RunApprovalListRequestError("pageToken is not a token this host issued")
+  }
+  return { pageSize, ...(after ? { after } : {}), ...(interruptId ? { interruptId } : {}) }
 }
 
 export interface RunApprovalSummary {
@@ -127,34 +139,43 @@ export interface RunApprovalSummary {
 }
 
 /**
- * One page of the approvals still waiting on a person, oldest first.
- *
- * The list is short in practice (a run parks one request at a time), but it
- * is a list verb and pages like one: a token is an offset into the same
- * oldest-first order, so a page boundary can shift by the rows answered in
- * between, which a caller walking every page tolerates by reloading on the
- * resolved event.
+ * One page of the approvals still waiting on a person, oldest first, or with
+ * `interruptId` that one alone while it still waits. A page costs what it
+ * holds: only its own rows are looked up.
  */
 export async function listRunApprovals(
   payload: Record<string, unknown> = {},
   now: number = Date.now()
 ): Promise<Page<RunApprovalSummary>> {
-  const { pageSize, offset } = parseRunApprovalListRequest(payload)
-  const pending = await getDb().executionRunInterrupts.where("status").equals("pending").toArray()
-  const live = pending
-    .filter((row) => isRunApprovalType(row.type) && !isInterruptExpired(row, now))
-    .sort((a, b) => a.createdAt - b.createdAt)
-  const approvals: RunApprovalSummary[] = []
-  for (const row of live) {
-    const run = await getExecutionRun(row.runId)
-    if (!run) continue
-    approvals.push(summarise(row, run.title, run.kind))
+  const { pageSize, after, interruptId } = parseRunApprovalListRequest(payload)
+  const db = getDb()
+  const pending = interruptId
+    ? [await db.executionRunInterrupts.get(interruptId)]
+    : await db.executionRunInterrupts.where("status").equals("pending").toArray()
+  const waiting = pending
+    .filter(
+      (row): row is ExecutionRunInterrupt =>
+        row?.status === "pending" &&
+        isRunApprovalType(row.type) &&
+        !isInterruptExpired(row, now) &&
+        (!after || inListOrder(row, after) > 0)
+    )
+    .sort(inListOrder)
+  const items: RunApprovalSummary[] = []
+  let read = 0
+  // A row whose run is gone is not shown, so the page is filled from the next ones.
+  while (items.length < pageSize && read < waiting.length) {
+    const rows = waiting.slice(read, read + pageSize - items.length)
+    read += rows.length
+    const runs = await db.executionRuns.bulkGet(rows.map((row) => row.runId))
+    rows.forEach((row, index) => {
+      const run = runs[index]
+      if (run) items.push(summarise(row, run.title, run.kind))
+    })
   }
-  const items = approvals.slice(offset, offset + pageSize)
-  const next = offset + pageSize
   return {
     items,
-    ...(next < approvals.length ? { nextPageToken: encodePageToken(next) } : {}),
+    ...(read < waiting.length ? { nextPageToken: encodePageToken(waiting[read - 1]) } : {}),
   }
 }
 

@@ -80,6 +80,8 @@ export type SquadStartSurface =
       characterId?: string
       permissionCeiling?: AgentPermissionCeiling
       requirePlanApprovalFloor?: boolean
+      /** Only the adapter's operators may approve the plan. */
+      operatorOnlyPlanApproval?: boolean
       planApprovalDelegate?: SquadPlanApprovalDelegate
     }
   /** A Bot's step. Its policy narrows the run and may raise the plan gate. */
@@ -126,15 +128,22 @@ export type SquadStartSurface =
   /** An evaluation case. */
   | { kind: "evaluation" }
   /**
-   * A replacement of a settled or stuck run (`retry`, a recovery decision).
-   * It keeps the replaced run's authority when the caller froze it.
+   * A replacement of a settled or stuck run (`retry`, a recovery decision),
+   * built by `startSquadReplacement`.
    */
   | {
       kind: "retry"
       /** The run it replaces, `execution:team:<id>` or the durable id. */
       replacesRunId: string
+      session?: ChatSession
       sessionId?: string
+      /** Launch with exactly what the replaced run froze. */
       executionConstraints?: AgentTeamExecutionConstraints
+      /** What the replaced run froze, to be met with what the Squad allows now. */
+      launch?: AgentTeamExecutionConstraints &
+        Pick<StartSquadRunInput, "grantInstructions" | "grantEffort">
+      initiator?: ExecutionRunInitiator
+      planApprovalDelegate?: SquadPlanApprovalDelegate
     }
   /**
    * A child run another run launched (`launchChildRun`'s `squad` target). The
@@ -234,6 +243,7 @@ function surfaceInput(
         ...(surface.characterId ? { characterId: surface.characterId } : {}),
         ...(surface.permissionCeiling ? { permissionCeiling: surface.permissionCeiling } : {}),
         ...(surface.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
+        ...(surface.operatorOnlyPlanApproval ? { operatorOnlyPlanApproval: true } : {}),
         ...(surface.planApprovalDelegate
           ? { planApprovalDelegate: surface.planApprovalDelegate }
           : {}),
@@ -292,16 +302,42 @@ function surfaceInput(
       }
     case "evaluation":
       return { origin: "evaluation", triggeredFrom: { source: "api" } }
-    case "retry":
+    case "retry": {
+      const { launch } = surface
+      const from = (surface.executionConstraints ?? launch)?.triggeredFrom
+      // The Squad's own settings bounded a run a person started here, and they
+      // are read again now. A request from outside had limits of its own.
+      const askedOutside = launch !== undefined && !["ui", "chat"].includes(from?.source ?? "ui")
       return {
-        origin: "interactive",
-        triggeredFrom: { source: "ui" },
+        // A gate a chat can answer is asked there; any other waits in the app.
+        origin: surface.planApprovalDelegate ? "im" : "interactive",
+        triggeredFrom: from ?? { source: "ui" },
         parentRunId: surface.replacesRunId,
         ...(surface.executionConstraints
           ? { executionConstraints: surface.executionConstraints }
           : {}),
-        ...sessionStub(surface.sessionId),
+        ...(askedOutside && launch.permissionCeiling
+          ? { permissionCeiling: launch.permissionCeiling }
+          : {}),
+        ...(askedOutside && launch.requirePlanApprovalFloor
+          ? { requirePlanApprovalFloor: true }
+          : {}),
+        ...(launch?.operatorOnlyPlanApproval ? { operatorOnlyPlanApproval: true } : {}),
+        ...(launch?.entryPersona ? { characterId: launch.entryPersona.id } : {}),
+        ...(launch?.knowledgeAccess ? { knowledgeAccess: launch.knowledgeAccess } : {}),
+        ...(launch?.triggerChainDepth ? { triggerChainDepth: launch.triggerChainDepth } : {}),
+        ...(launch?.grantInstructions ? { grantInstructions: launch.grantInstructions } : {}),
+        ...(launch?.grantEffort ? { grantEffort: launch.grantEffort } : {}),
+        ...(surface.initiator ? { initiator: surface.initiator } : {}),
+        ...(surface.planApprovalDelegate
+          ? { planApprovalDelegate: surface.planApprovalDelegate }
+          : {}),
+        ...(surface.session ? { session: surface.session } : sessionStub(surface.sessionId)),
+        ...(from?.source === "im" && surface.session?.platformBinding
+          ? { bindConnectorRun: true }
+          : {}),
       }
+    }
     case "child":
       return {
         origin: surface.origin,

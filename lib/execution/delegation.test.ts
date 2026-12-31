@@ -278,4 +278,48 @@ describe("delegation runs", () => {
     ).rejects.toThrow(/already terminal/)
     expect(await getExecutionRun(`execution:delegation:${doneId}`)).toBeUndefined()
   })
+
+  it("leaves no half-made delegation when its first event cannot be written (H07)", async () => {
+    const { promoteRunToDelegation } = await import("./delegation")
+    const fail = () => {
+      throw new Error("journal write failed")
+    }
+    const once = async (work: () => Promise<unknown>) => {
+      const events = getDb().executionRunEvents
+      events.hook("creating", fail)
+      try {
+        await expect(work()).rejects.toThrow("journal write failed")
+      } finally {
+        events.hook("creating").unsubscribe(fail)
+      }
+    }
+    const accept = () => acceptDelegation({ delegationId: "h07", title: "Task" })
+    await once(accept)
+    expect(await getExecutionRun(delegationExecutionRunId("h07"))).toBeUndefined()
+    const { runId, created } = await accept()
+    expect(created).toBe(true)
+    expect((await listExecutionRunEvents(runId)).map((event) => event.type)).toEqual([
+      "run.started",
+    ])
+
+    const candidateRunId = "execution:agent-turn:h07"
+    await createExecutionRun({
+      id: candidateRunId,
+      kind: "agent-turn",
+      sourceId: "h07",
+      title: "Long task",
+      status: "running",
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 1,
+    })
+    const promote = () => promoteRunToDelegation({ candidateRunId, title: "Task" })
+    await once(promote)
+    expect((await getExecutionRun(candidateRunId))?.parentRunId).toBeUndefined()
+    expect(await getExecutionRun(delegationExecutionRunId(candidateRunId))).toBeUndefined()
+    expect(await promote()).toMatchObject({ created: true, adopted: true })
+    expect((await getExecutionRun(delegationExecutionRunId(candidateRunId)))?.currentRevision).toBe(
+      1
+    )
+  })
 })

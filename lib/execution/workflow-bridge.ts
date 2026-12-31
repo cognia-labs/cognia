@@ -380,6 +380,18 @@ async function readRunSources(runs: readonly WorkflowRunRow[]): Promise<Workflow
   )
 }
 
+/**
+ * Put one workflow run in the shared journal now. The subscription does it
+ * too, a moment later; a caller that links the new run needs its row first.
+ */
+export async function projectWorkflowRun(workflowRunId: string): Promise<void> {
+  if (await getExecutionRun(workflowExecutionRunId(workflowRunId))) return
+  const run = await getDb().workflowRuns.get(workflowRunId)
+  if (!run) throw new Error(`Workflow run not found: ${workflowRunId}`)
+  const [source] = await readRunSources([run])
+  await syncWorkflowExecutionRun(source.run, source.events, source.subscriptions)
+}
+
 async function readUnfinishedRuns(): Promise<WorkflowRunSource[]> {
   return readRunSources(await listUnfinishedWorkflowRuns())
 }

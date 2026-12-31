@@ -15,6 +15,7 @@ import {
   createDexieBackgroundTaskJournal,
   getBackgroundTaskRecord,
   interruptBackgroundTasksOnBoot,
+  listBackgroundDeliveryBatches,
   listBackgroundTaskRecords,
   pruneBackgroundTaskRecords,
   recordBackgroundTaskStart,
@@ -343,6 +344,51 @@ describe("pruneBackgroundTaskRecords", () => {
     expect(remaining.map((r) => r.runId).sort()).toEqual(["live", "s2", "s3"])
   })
 
+  it("keeps a result its conversation was not given, until that conversation is gone", async () => {
+    const db = getDb()
+    await db.sessions.put({ id: "ses_1", title: "Here", createdAt: 1, updatedAt: 1 })
+    await db.backgroundTasks.bulkPut([
+      row({ runId: "owed", status: "done", settledAt: 1000, deliveryState: "pending" }),
+      row({
+        runId: "owed-to-nobody",
+        sessionId: "ses_deleted",
+        status: "done",
+        settledAt: 1000,
+        deliveryState: "pending",
+      }),
+      row({ runId: "given", status: "done", settledAt: 1000, deliveryState: "delivered" }),
+    ])
+
+    const removed = await pruneBackgroundTaskRecords({ now: 30 * DAY, maxItems: 0 })
+
+    expect(removed).toBe(2)
+    expect((await listBackgroundTaskRecords()).map((r) => r.runId)).toEqual(["owed"])
+  })
+
+  it("trims by when a run ended, and leaves recoverable work to its age", async () => {
+    const db = getDb()
+    await db.backgroundTasks.bulkPut([
+      row({ runId: "long", status: "done", startedAt: 1000, settledAt: 9000 }),
+      row({ runId: "short", status: "done", startedAt: 2000, settledAt: 2100 }),
+      row({ runId: "also-short", status: "done", startedAt: 3000, settledAt: 3100 }),
+      admissionRow({ runId: "recoverable", status: "interrupted", startedAt: 10 }),
+      admissionRow({
+        runId: "recovered",
+        status: "interrupted",
+        startedAt: 11,
+        settledAt: 12,
+        resumedByRunId: "again",
+      }),
+    ])
+
+    await pruneBackgroundTaskRecords({ now: 10_000, maxAgeMs: 0, maxItems: 1 })
+
+    expect((await listBackgroundTaskRecords()).map((r) => r.runId).sort()).toEqual([
+      "long",
+      "recoverable",
+    ])
+  })
+
   it("scopes pruning to a host when given one", async () => {
     const db = getDb()
     await db.backgroundTasks.bulkPut([
@@ -626,6 +672,61 @@ it("reserves one stable delivery batch across reload and later completions", asy
     runIds: ["b"],
   })
   expect(await reserveBackgroundTaskDelivery("wrong-session", ["b"], "wrong")).toBeNull()
+})
+
+it("lists the batches a conversation is owed: those sent once, then the rest together", async () => {
+  await getDb().backgroundTasks.bulkPut([
+    row({ runId: "new-1", status: "done", deliveryState: "pending" }),
+    row({ runId: "sent-1", status: "done", deliveryState: "pending", deliveryId: "d1" }),
+    row({ runId: "new-2", status: "error", deliveryState: "pending" }),
+    row({ runId: "sent-2", status: "done", deliveryState: "pending", deliveryId: "d1" }),
+    row({ runId: "given", status: "done", deliveryState: "delivered", deliveryId: "d0" }),
+    row({ runId: "elsewhere", status: "done", deliveryState: "pending", sessionId: "ses_2" }),
+    row({ runId: "live", status: "running", deliveryState: "pending" }),
+  ])
+  await expect(
+    listBackgroundDeliveryBatches("ses_1", [
+      "new-1",
+      "sent-1",
+      "new-2",
+      "sent-2",
+      "given",
+      "elsewhere",
+      "live",
+      "unknown",
+    ])
+  ).resolves.toEqual([
+    ["sent-1", "sent-2"],
+    ["new-1", "new-2"],
+  ])
+  await expect(listBackgroundDeliveryBatches("ses_1", ["given"])).resolves.toEqual([])
+})
+
+it("reads one conversation's owed entries without reading another's", async () => {
+  const table = getDb().backgroundTasks
+  await table.bulkPut([
+    row({ runId: "owed", status: "done", deliveryState: "pending" }),
+    row({ runId: "given", status: "done", deliveryState: "delivered" }),
+    row({ runId: "cli", host: "cli", status: "done", deliveryState: "pending" }),
+    row({ runId: "elsewhere", status: "done", deliveryState: "pending", sessionId: "ses_2" }),
+  ])
+  const read: string[] = []
+  const spy = (value: BackgroundTaskJournalRow) => {
+    read.push(value.runId)
+    return value
+  }
+  table.hook("reading", spy)
+  try {
+    const rows = await listBackgroundTaskRecords({
+      host: "renderer",
+      sessionId: "ses_1",
+      deliveryState: "pending",
+    })
+    expect(rows.map((r) => r.runId)).toEqual(["owed"])
+  } finally {
+    table.hook("reading").unsubscribe(spy)
+  }
+  expect(read).not.toContain("elsewhere")
 })
 
 it("finds the same unclaimed interrupted admission on the next boot", async () => {

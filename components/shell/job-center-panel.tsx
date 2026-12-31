@@ -940,6 +940,8 @@ function TaskRow({ record, now }: { record: BackgroundTaskJournalRecord; now: nu
       }
       if (result.finishReason === "error") {
         toast.error(result.text)
+      } else if (result.finishReason === "waiting") {
+        toast.info(t("toast.collectWaiting"))
       } else {
         toast.success(t("toast.collected"))
       }

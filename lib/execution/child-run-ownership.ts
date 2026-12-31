@@ -26,13 +26,21 @@
  * without Web Locks cannot tell another window's runs from orphans and skips
  * the reconciliation rather than guess.
  *
+ * A run whose external agent paused for an answer is no orphan: its process may
+ * be gone, but the task waits at that agent and its pending question names it
+ * (`isExternalTaskPauseInterrupt`). It stays until a person answers or stops it.
+ *
  * Only rows the launcher marked (`launchedBy: "child-run"` on the opening
  * event) are touched: `execution:job:` is also the id space of outbound
  * delivery and integration action jobs, which their own queues reconcile.
  * Rows written before the marker are not reconciled (ADR-0252: no migration).
  */
 
-import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import {
+  isExternalTaskPauseInterrupt,
+  isTerminalRunStatus,
+  type ExecutionRun,
+} from "@cognia/plugin-contract/types/execution/run"
 import {
   hasBrowserWindow,
   hostLockManager,
@@ -127,6 +135,8 @@ export interface OrphanReconcileDeps {
   isLauncherRun(runId: string): Promise<boolean>
   /** True when a `backgroundTasks` entry delivers this child's result. */
   hasOutboxEntry(childId: string): Promise<boolean>
+  /** True when the run's task waits at an external agent for a person's answer. */
+  waitsAtExternalAgent(runId: string): Promise<boolean>
   /** Settle `runId` cancelled unless it settled meanwhile. */
   settleCancelled(runId: string): Promise<boolean>
   ownership?: ChildRunOwnership
@@ -144,6 +154,12 @@ async function defaultDeps(): Promise<OrphanReconcileDeps> {
       }),
     isLauncherRun,
     hasOutboxEntry: async (childId) => Boolean(await getDb().backgroundTasks.get(childId)),
+    waitsAtExternalAgent: async (runId) =>
+      (await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([runId, "pending"])
+        .filter(isExternalTaskPauseInterrupt)
+        .count()) > 0,
     settleCancelled: async (runId) => {
       const run = await getExecutionRun(runId)
       if (!run || isTerminalRunStatus(run.status)) return false
@@ -179,6 +195,7 @@ export async function reconcileOrphanedChildRuns(deps?: OrphanReconcileDeps): Pr
     if (held.has(run.id)) continue
     if (!(await resolved.isLauncherRun(run.id).catch(() => false))) continue
     if (await resolved.hasOutboxEntry(run.sourceId).catch(() => true)) continue
+    if (await resolved.waitsAtExternalAgent(run.id).catch(() => true)) continue
     if (await resolved.settleCancelled(run.id).catch(() => false)) settled.push(run.id)
   }
   return settled

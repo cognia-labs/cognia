@@ -9,7 +9,10 @@ import { getDb } from "@/lib/db/schema"
 import { getExecutionRun } from "@/lib/db/execution-runs"
 import { getBackgroundTaskRecord } from "@/lib/db/background-tasks"
 import { redispatchBackgroundRun } from "@/lib/background-tasks/redispatch"
-import { startAcceptedRendererBackgroundRun } from "@/lib/background-tasks/renderer-subagent-registry"
+import {
+  getRendererBackgroundRunMeta,
+  startAcceptedRendererBackgroundRun,
+} from "@/lib/background-tasks/renderer-subagent-registry"
 import {
   startToolExecutionRun,
   finishToolExecutionRun,
@@ -41,6 +44,7 @@ jest.mock("@/lib/ai/agent/execution/host-environment", () => ({
 jest.mock("@/lib/plugin/registries/hook-registry", () => ({ listEnabledHookPlugins: () => [] }))
 jest.mock("@/lib/background-tasks/renderer-subagent-registry", () => ({
   startAcceptedRendererBackgroundRun: jest.fn(),
+  getRendererBackgroundRunMeta: jest.fn(),
   journalRendererForegroundRun: async (_id: string, _meta: unknown, result: Promise<unknown>) =>
     result,
 }))
@@ -372,6 +376,33 @@ it("resumes a background task with its pinned parent while a new local turn is a
   const checks = [...personalChecks.values()]
   expect(checks).toEqual([false, false])
 })
+
+it.each([
+  { owner: "desktop", allowed: true },
+  { owner: "elsewhere", allowed: false },
+])(
+  "lets only the conversation a live run belongs to continue it ($owner)",
+  async ({ owner, allowed }) => {
+    const original = await admit()
+    await getDb().executionRuns.delete(`execution:job:${original.runId}`)
+    await getDb().backgroundTasks.update(original.runId, { settledAt: Date.now() })
+    jest.mocked(getRendererBackgroundRunMeta).mockReturnValueOnce({
+      kind: "subagent",
+      subagentId: "reader",
+      prompt: "original",
+      sessionId: owner,
+      host: "renderer",
+      startedAt: 1,
+    })
+    await runDispatchAgentTool({
+      sessionId: "desktop",
+      args: { resume: original.runId, prompt: "continue" },
+    })
+    expect(getRendererBackgroundRunMeta).toHaveBeenCalledWith(original.runId)
+    const record = (await getBackgroundTaskRecord(original.runId))!
+    expect(Boolean(record.resumedByRunId)).toBe(allowed)
+  }
+)
 
 it.each(["redispatch", "resume"] as const)(
   "%s starts unparented with the journaled run's effective caps after parent pruning",

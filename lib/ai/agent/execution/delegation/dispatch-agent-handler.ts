@@ -373,7 +373,7 @@ async function resumeDispatchRun(
     [record.runId]
   )
   const framedPrompt = `${priorContext}\n\n${parsed.prompt}`
-  const { runId, text } = await startDispatchRun({
+  const { runId, text, error } = await startDispatchRun({
     subagentId: record.subagentId,
     prompt: framedPrompt,
     toolsEnabled: parsed.toolsEnabled ?? record.toolsEnabled ?? true,
@@ -385,12 +385,15 @@ async function resumeDispatchRun(
     resumeOfRunId: record.runId,
     ...(parsed.model ? { model: parsed.model } : {}),
   })
-  // Provenance: link the original row to its continuation (best-effort).
-  try {
-    const { updateBackgroundTaskRecord } = await import("@/lib/db/background-tasks")
-    await updateBackgroundTaskRecord(record.runId, { resumedByRunId: runId })
-  } catch {
-    // Journal bookkeeping only.
+  // Link the original row to its continuation, but only to one that began: a
+  // linked row is never offered for recovery again.
+  if (error === undefined) {
+    try {
+      const { updateBackgroundTaskRecord } = await import("@/lib/db/background-tasks")
+      await updateBackgroundTaskRecord(record.runId, { resumedByRunId: runId })
+    } catch {
+      // Journal bookkeeping only.
+    }
   }
   return visibleDispatchText(req, text, [runId])
 }

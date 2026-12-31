@@ -38,8 +38,11 @@ export interface ChildRunOutcome {
   text?: string
   /** Why it failed or was cancelled, in words the caller can show. */
   error?: string
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number }
   /** The engine's own deadline ended it, not a person or the parent. */
   timedOut?: boolean
+  /** Cancelled here, while the external agent did not confirm that its task ended. */
+  stopUnconfirmed?: boolean
   /** Structured remote pause metadata when `status === "waiting"`. */
   waiting?: ChildRunWaitingState
   /** True when the run finished but its report could not be read due to transient storage error. */

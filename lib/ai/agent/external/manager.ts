@@ -26,6 +26,7 @@ import type {
   AcpMcpServerHttp,
   ExternalAgentConfig,
   ExternalAgentSession,
+  ExternalAgentTaskReading,
   ExternalAgentMessage,
   ExternalAgentImageContent,
   ExternalAgentPromptAttachmentResolution,
@@ -6914,6 +6915,20 @@ export class ExternalAgentManager {
     if (parsed) return this.gatewayTasks.get(`gateway-task-${parsed.taskId}`)?.parentId === agentId
     const adapter = this.adapters.get(this.sessionOwner(agentId, sessionId))
     return adapter ? requiresReconnectAfterCancel(executionSemanticsOf(adapter)) : false
+  }
+
+  /**
+   * How one remote task of a session stands, read from its agent. `undefined`
+   * when the agent has no tasks apart from its turns, so there is nothing to
+   * read. Throws when the agent cannot be reached.
+   */
+  async readSessionTask(
+    agentId: string,
+    sessionId: string,
+    taskId: string
+  ): Promise<ExternalAgentTaskReading | undefined> {
+    const adapter = this.adapters.get(this.sessionOwner(agentId, sessionId))
+    return adapter?.readSessionTask?.(sessionId, taskId)
   }
 
   /**

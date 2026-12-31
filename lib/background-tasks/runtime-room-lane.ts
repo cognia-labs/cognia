@@ -36,11 +36,12 @@ export async function start(): Promise<() => void> {
     delivery.maybeDrainBackgroundResults(roomId, { turnSettled: true })
   )
 
-  const owed = await listBackgroundTaskRecords({ host: "renderer" }).catch(() => [])
+  const owed = await listBackgroundTaskRecords({
+    host: "renderer",
+    deliveryState: "pending",
+  }).catch(() => [])
   const rooms = new Set(
-    owed
-      .filter((row) => row.kind === "squad-handoff" && row.deliveryState === "pending")
-      .map((row) => row.sessionId)
+    owed.filter((row) => row.kind === "squad-handoff").map((row) => row.sessionId)
   )
   for (const roomId of rooms) void delivery.attemptBackgroundResultDelivery(roomId)
 

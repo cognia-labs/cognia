@@ -1081,10 +1081,29 @@ export interface RetryWorkflowRunInput {
    * started the first run.
    */
   attended?: boolean
+  /**
+   * Names this one retry of the seed run. Asking again with the same key joins
+   * the run it admitted, also after the workflow was deployed again: a caller
+   * that never learned the outcome must not start the work twice.
+   */
+  idempotencyKey?: string
   /** Called after the admission ledger has durably reserved the run id. */
   onAdmitted?: (runId: string) => unknown
   /** Called after the orchestrator has persisted the WorkflowRun row. */
   onPersisted?: (runId: string) => unknown
+}
+
+/** The invocation an earlier call of this retry admitted. */
+async function findAdmittedRetry(
+  seed: WorkflowRunRow,
+  idempotencyKey: string
+): Promise<WorkflowInvocation | undefined> {
+  if (!seed.replayedByRunIds?.length) return undefined
+  return getDb()
+    .workflowInvocations.where("runId")
+    .anyOf(seed.replayedByRunIds)
+    .filter((row) => row.idempotencyKey === idempotencyKey && row.retryOfRunId === seed.id)
+    .first()
 }
 
 /**
@@ -1103,8 +1122,15 @@ export async function retryWorkflowRun(
       `Run ${input.runId} has no immutable execution binding and can only be replayed in local debug mode`
     )
   }
+  if (input.idempotencyKey) {
+    const scope = captureDatabaseScope()
+    const admitted = await findAdmittedRetry(seed, input.idempotencyKey)
+    scope.assertActive()
+    if (admitted) return reuseInvocation(scope, admitted, input.onAdmitted, input.signal)
+  }
   const requestedRunId = `run_${nanoid(12)}`
   const common: ExecuteDeployedWorkflowInput = {
+    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     workflowId: seed.workflowId,
     entrypoint: "desktop",
     caller: input.operatedBy,

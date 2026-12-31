@@ -1234,6 +1234,37 @@ describe("ExecutionAuthority", () => {
     expect(admitted).toEqual([retry.runId])
   })
 
+  it("answers a retry asked for again with the run it admitted, also after a new deployment (H06)", async () => {
+    const workflow = await createWorkflow({ name: "Once", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    const seed = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "http",
+      caller: "client:seed",
+      triggerKind: "trigger.manual",
+      payload: { input: {} },
+    })
+    const retry = () =>
+      retryWorkflowRun({
+        runId: seed.runId,
+        mode: "current-deployment",
+        operatedBy: "operator:alice",
+        idempotencyKey: "retry-of-seed",
+      })
+    const first = await retry()
+    await updateWorkflow(workflow.id, { name: "Once more" })
+    await publishWorkflow(workflow.id, 20)
+    await expect(retry()).resolves.toMatchObject({ runId: first.runId, reused: true })
+    expect((await getDb().workflowRuns.get(seed.runId))?.replayedByRunIds).toEqual([first.runId])
+    // Without a key every press is a retry of its own.
+    const another = await retryWorkflowRun({
+      runId: seed.runId,
+      mode: "current-deployment",
+      operatedBy: "operator:alice",
+    })
+    expect(another.runId).not.toBe(first.runId)
+  })
+
   it("creates distinct original-version and current-deployment retry runs", async () => {
     const workflow = await createWorkflow({
       name: "Version one",

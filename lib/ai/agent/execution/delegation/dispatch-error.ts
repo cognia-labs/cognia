@@ -165,11 +165,14 @@ export function renderDispatchOutcomeForModel(
  * The text stays with the result; the run journal never sees it.
  */
 export function dispatchResultOutcome(result: SubagentDispatchResultWithPause): ChildRunOutcome {
+  const usage = result.usage ? { usage: result.usage } : {}
   const deliverables =
     result.deliverables && result.deliverables.length > 0
       ? { deliverables: result.deliverables }
       : {}
-  if (result.finishReason === "cancelled") return { status: "cancelled", error: result.text }
+  if (result.finishReason === "cancelled") {
+    return { status: "cancelled", error: result.text, ...usage }
+  }
   if (result.finishReason === "waiting") {
     return {
       status: "waiting",
@@ -178,7 +181,7 @@ export function dispatchResultOutcome(result: SubagentDispatchResultWithPause): 
     }
   }
   if (result.errorEnvelope || result.rejection || result.finishReason === "error") {
-    return { status: "failed", error: result.errorEnvelope?.message ?? result.text }
+    return { status: "failed", error: result.errorEnvelope?.message ?? result.text, ...usage }
   }
-  return { status: "completed", text: result.text, ...deliverables }
+  return { status: "completed", text: result.text, ...usage, ...deliverables }
 }

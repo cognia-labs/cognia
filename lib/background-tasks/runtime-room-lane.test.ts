@@ -50,11 +50,13 @@ describe("the room result-delivery runtime", () => {
     listBackgroundTaskRecords.mockResolvedValueOnce([
       { kind: "squad-handoff", deliveryState: "pending", sessionId: "room-1" },
       { kind: "squad-handoff", deliveryState: "pending", sessionId: "room-1" },
-      { kind: "squad-handoff", deliveryState: "delivered", sessionId: "room-2" },
       { kind: "subagent", deliveryState: "pending", sessionId: "chat-1" },
     ])
     await start()
-    expect(listBackgroundTaskRecords).toHaveBeenCalledWith({ host: "renderer" })
+    expect(listBackgroundTaskRecords).toHaveBeenCalledWith({
+      host: "renderer",
+      deliveryState: "pending",
+    })
     expect(attemptBackgroundResultDelivery.mock.calls).toEqual([["room-1"]])
   })
 })

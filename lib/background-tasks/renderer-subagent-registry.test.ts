@@ -19,6 +19,7 @@ import {
   journalRendererForegroundRun,
   listRendererBackgroundRuns,
   setRendererBackgroundSettleListener,
+  settleWaitingRendererBackgroundRun,
   startRendererBackgroundRun,
   startAcceptedRendererBackgroundRun,
   subscribeRendererBackgroundLifecycle,
@@ -357,6 +358,76 @@ describe("renderer subagent background registry", () => {
 
     await expect(collectRendererBackgroundResult("cli-row")).resolves.toBeUndefined()
     await expect(collectRendererBackgroundResult("running-row")).resolves.toBeUndefined()
+  })
+
+  describe("a run that waits at an external agent (R04)", () => {
+    const waiting = (runId: string): PluginSubagentDispatchResult => ({
+      text: "which branch?",
+      channel: "external",
+      toolsAvailable: false,
+      runId,
+      finishReason: "waiting",
+    })
+
+    it("answers with the pause as often as it is asked, and is not collected by it", async () => {
+      startRendererBackgroundRun("looked", meta(), Promise.resolve(waiting("looked")))
+      for (let look = 0; look < 2; look++) {
+        await expect(collectRendererBackgroundResult("looked")).resolves.toMatchObject({
+          finishReason: "waiting",
+          text: "which branch?",
+        })
+      }
+      expect((await getDb().backgroundTasks.get("looked"))?.collectedAt).toBeUndefined()
+    })
+
+    it.each([
+      [{ status: "done" as const, resultText: "merged" }, { text: "merged" }],
+      [
+        { status: "error" as const, error: "Cancelled.", interrupted: true },
+        { text: "Cancelled.", finishReason: "error" },
+      ],
+    ])("gives the first collect after the end the end: %j", async (settlement, expected) => {
+      const runId = `ended-${settlement.status}`
+      const settled = jest.fn()
+      setRendererBackgroundSettleListener(settled)
+      startRendererBackgroundRun(runId, meta(), Promise.resolve(waiting(runId)))
+      await collectRendererBackgroundResult(runId)
+      expect(settleWaitingRendererBackgroundRun(runId, settlement)).toBe(true)
+      const result = await collectRendererBackgroundResult(runId)
+      expect(result).toMatchObject(expected)
+      expect(result?.finishReason).not.toBe("waiting")
+      expect(settled).toHaveBeenCalledTimes(1)
+      expect(hasRendererBackgroundRun(runId)).toBe(false)
+    })
+
+    it("is still found after a restart, by the question it left", async () => {
+      await getDb().backgroundTasks.put({ runId: "restarted", ...meta(), mode: "background" })
+      await childRun("restarted")
+      const { createRunInterrupt } = await import("@/lib/execution/run-control")
+      await createRunInterrupt({
+        id: "q1",
+        runId: "execution:job:restarted",
+        type: "ask_user",
+        status: "pending",
+        title: "which branch?",
+        subject: {
+          externalTaskPause: {
+            reason: "input-required",
+            taskId: "t1",
+            agentId: "a2a",
+            externalSessionId: "s1",
+            message: "which branch?",
+          },
+        },
+        createdAt: 1,
+        expiresAt: Date.now() + 60_000,
+      })
+      await expect(collectRendererBackgroundResult("restarted")).resolves.toMatchObject({
+        finishReason: "waiting",
+        text: "which branch?",
+        taskPause: { taskId: "t1", agentId: "a2a" },
+      })
+    })
   })
 
   it("replays the journal after the live result was collected (idempotent collect)", async () => {

@@ -214,22 +214,16 @@ async function defaultStartReplacement(input: {
   objective: string
   executionConstraints?: AgentTeamRunRecord["executionConstraints"]
 }) {
-  const [{ startSquadRun }, { buildSquadStartInput }] = await Promise.all([
-    import("../squad/start-squad-run"),
-    import("../squad/build-start-input"),
-  ])
-  return startSquadRun(
-    buildSquadStartInput({
-      squadId: input.teamId,
-      goal: input.objective,
-      surface: {
-        kind: "retry",
-        replacesRunId: input.parentExecutionRunId,
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        ...(input.executionConstraints ? { executionConstraints: input.executionConstraints } : {}),
-      },
-    })
-  )
+  const { startSquadReplacement } = await import("../squad/replace-squad-run")
+  return startSquadReplacement({
+    teamId: input.teamId,
+    replacesRunId: input.parentExecutionRunId,
+    record: {
+      objective: input.objective,
+      ...(input.executionConstraints ? { executionConstraints: input.executionConstraints } : {}),
+    },
+    keepFrozen: true,
+  })
 }
 
 async function defaultListChildren(runId: string) {

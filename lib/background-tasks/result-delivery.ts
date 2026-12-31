@@ -47,7 +47,7 @@ import {
 } from "@/lib/background-tasks/completion-delivery"
 import { supervisorIdOf } from "@/lib/background-tasks/job-settlement"
 import { isSettledOutboxKind } from "@/lib/background-tasks/squad-handoff-outbox"
-import { WakeLimiter } from "@/lib/background-tasks/wake-policy"
+import { WAKE_MAX_AGE_MS, WakeLimiter } from "@/lib/background-tasks/wake-policy"
 import type { BackgroundJobExpiring } from "@/lib/jobs/background-jobs"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 
@@ -302,7 +302,16 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
       return
     }
 
-    const session = await readSession(sessionId)
+    const { getSession } = await import("@/lib/db/sessions")
+    let session: Awaited<ReturnType<typeof getSession>>
+    try {
+      session = await getSession(sessionId)
+    } catch {
+      // Unread, the conversation's kind and workspace are unknown: a room's
+      // result could go out as a chat turn, on nobody's budget.
+      scheduleRetry(sessionId, SESSION_READ_RETRY_MS)
+      return
+    }
     if (!session) {
       pendingBySession.delete(sessionId)
       await markDeliveryState(
@@ -328,24 +337,47 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
 
     entries = await keepClaimedJobEnds(sessionId, entries, current.consumerId())
     if (entries.length === 0) return
-    // Only job and hand-off ends are owed: taking a turn for them is a wake.
-    const wake = entries.every((entry) => entry.job || entry.squadHandoff)
-    if (wake && !(await admitWake(sessionId, entries, session))) return
-
-    const { reserveBackgroundTaskDelivery } = await import("@/lib/db/background-tasks")
-    const proposedId = computeStableDigest("background-result-delivery-v1", {
+    const { listBackgroundDeliveryBatches, reserveBackgroundTaskDelivery } =
+      await import("@/lib/db/background-tasks")
+    const batches = await listBackgroundDeliveryBatches(
       sessionId,
-      runIds: entries.map((entry) => entry.runId).sort(),
-    })
-    const batch = await reserveBackgroundTaskDelivery(
-      sessionId,
-      entries.map((entry) => entry.runId),
-      proposedId
+      entries.map((entry) => entry.runId)
     )
+    // One turn at a time: the first batch that may go is sent. A batch is
+    // judged by what is in it, never by what arrived after it was sent once.
+    let batch: { deliveryId: string; runIds: string[] } | undefined
+    let batchEntries: BackgroundResultDeliveryEntry[] = []
+    let wake = false
+    const refused = new Set<boolean>()
+    for (const candidate of batches) {
+      const members = new Set(candidate)
+      batchEntries = entries.filter((entry) => members.has(entry.runId))
+      // Only job and hand-off ends are owed: taking a turn for them is a wake.
+      wake = batchEntries.every((entry) => entry.job || entry.squadHandoff)
+      if (wake) {
+        // Old ends do not keep a new one waiting, nor the other way round.
+        const old = isTooOldToWake(batchEntries)
+        if (refused.has(old)) continue
+        if (!(await admitWake(sessionId, batchEntries, session))) {
+          refused.add(old)
+          continue
+        }
+      }
+      const reserved = await reserveBackgroundTaskDelivery(
+        sessionId,
+        candidate,
+        computeStableDigest("background-result-delivery-v1", {
+          sessionId,
+          runIds: [...candidate].sort(),
+        })
+      )
+      // Another window changed the batch meanwhile: a later drain judges it anew.
+      if (reserved?.runIds.length !== candidate.length) return
+      batch = reserved
+      break
+    }
     if (!batch) return
-    const runIds = new Set(batch.runIds)
     const { childJobExecutionRunId } = await import("@/lib/execution/launch-child-run")
-    const batchEntries = entries.filter((entry) => runIds.has(entry.runId))
     // The outbox ids are not source execution ids: agent results name job
     // runs, while hand-offs retain the actual Squad attempt's run id.
     const runResults = batchEntries.filter((entry) => !entry.job && !entry.squadHandoff)
@@ -370,7 +402,7 @@ export async function attemptBackgroundResultDelivery(sessionId: string): Promis
     // Only remove the batch acknowledged by this receipt; another completion
     // may have arrived while the controller prepared and accepted the turn.
     const pending = pendingBySession.get(sessionId)
-    for (const runId of runIds) pending?.delete(runId)
+    for (const runId of batch.runIds) pending?.delete(runId)
     if (pending?.size === 0) pendingBySession.delete(sessionId)
     await markDeliveryState(batch.runIds, "delivered")
   } catch {
@@ -394,7 +426,7 @@ async function admitWake(
   const count = entries.length
   const decision = wakeLimiter.decide(sessionId, jobDeps.now(), latestJobEnd(entries))
   if (decision.kind === "wait") {
-    scheduleWakeRetry(sessionId, decision.waitMs)
+    scheduleRetry(sessionId, decision.waitMs)
     return false
   }
   if (decision.kind !== "wake") {
@@ -414,10 +446,17 @@ function latestJobEnd(entries: readonly BackgroundResultDeliveryEntry[]): number
   return Math.max(...entries.map((entry) => (entry.job ? entry.settledAt : jobDeps.now())))
 }
 
+function isTooOldToWake(entries: readonly BackgroundResultDeliveryEntry[]): boolean {
+  return jobDeps.now() - latestJobEnd(entries) > WAKE_MAX_AGE_MS
+}
+
 /** How much of a command names it in a notification. */
 const EXPIRING_JOB_NAME_CHARS = 80
 
-function scheduleWakeRetry(sessionId: string, waitMs: number): void {
+/** A conversation row that could not be read is asked for again after this. */
+const SESSION_READ_RETRY_MS = 30_000
+
+function scheduleRetry(sessionId: string, waitMs: number): void {
   const previous = wakeTimers.get(sessionId)
   if (previous !== undefined) jobDeps.cancel(previous)
   wakeTimers.set(
@@ -472,52 +511,41 @@ async function keepClaimedJobEnds(
 /** Union of the in-memory queue and journal `pending` rows (in-memory wins). */
 async function collectDeliverable(sessionId: string): Promise<BackgroundResultDeliveryEntry[]> {
   const byRunId = new Map<string, BackgroundResultDeliveryEntry>()
-  const rows = await readJournalRows(sessionId)
-  const completed = new Set(
-    rows
-      .filter((row) => row.deliveryState && row.deliveryState !== "pending")
-      .map((row) => row.runId)
-  )
-  for (const record of rows) {
-    const entry = record.deliveryState === "pending" ? deliveryEntryFromJournal(record) : null
+  for (const record of await readOwedRows(sessionId)) {
+    const entry = deliveryEntryFromJournal(record)
     if (entry) byRunId.set(record.runId, entry)
   }
-  for (const [runId, entry] of pendingBySession.get(sessionId) ?? []) {
-    if (completed.has(runId)) pendingBySession.get(sessionId)?.delete(runId)
+  const queued = pendingBySession.get(sessionId)
+  for (const [runId, entry] of queued ?? []) {
+    if (!byRunId.has(runId) && (await wasDeliverySettled(runId))) queued?.delete(runId)
     else byRunId.set(runId, entry)
   }
   return [...byRunId.values()]
 }
 
-async function readJournalRows(sessionId: string): Promise<BackgroundTaskJournalRecord[]> {
+/** This conversation's owed rows. The read never touches another one's history. */
+async function readOwedRows(sessionId: string): Promise<BackgroundTaskJournalRecord[]> {
   try {
     const { listBackgroundTaskRecords } = await import("@/lib/db/background-tasks")
-    const rows = await listBackgroundTaskRecords({ host: "renderer" })
-    return rows.filter(
-      (row) =>
-        row.sessionId === sessionId &&
-        (row.kind === "subagent" || isSettledOutboxKind(row.kind)) &&
-        (row.status === "done" || row.status === "error")
-    )
+    const rows = await listBackgroundTaskRecords({
+      host: "renderer",
+      sessionId,
+      deliveryState: "pending",
+    })
+    return rows.filter((row) => row.kind === "subagent" || isSettledOutboxKind(row.kind))
   } catch {
     return []
   }
 }
 
-async function readSession(
-  sessionId: string
-): Promise<
-  | (Pick<import("@cognia/agent-config-types").ChatSession, "id" | "projectId"> &
-      Partial<import("@/lib/chat/room/kind").RoomKindSource>)
-  | undefined
-> {
+/** A queued result the journal says was given (or is owed to nobody) meanwhile. */
+async function wasDeliverySettled(runId: string): Promise<boolean> {
   try {
-    const { getSession } = await import("@/lib/db/sessions")
-    return await getSession(sessionId)
+    const { getBackgroundTaskRecord } = await import("@/lib/db/background-tasks")
+    const state = (await getBackgroundTaskRecord(runId))?.deliveryState
+    return state !== undefined && state !== "pending"
   } catch {
-    // If the session table is unreadable, err on the side of keeping entries
-    // pending rather than marking them orphaned.
-    return { id: sessionId }
+    return false
   }
 }
 

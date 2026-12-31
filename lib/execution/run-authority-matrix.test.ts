@@ -800,10 +800,11 @@ const families = [
           name: "Matrix",
           prompt: "Perform the task.",
           character: character.id,
+          triggers: [],
         },
         composition: { selection: { authority: "bypassPermissions" } },
         policy: { permissionProfile: wide.permissionProfile },
-        event: { id: "matrix-event", payload: {}, binding: {} },
+        event: { id: "matrix-event", triggerId: "matrix-trigger", payload: {}, binding: {} },
         config: {},
         cwd: "/matrix",
         signal: new AbortController().signal,
@@ -888,7 +889,7 @@ const families = [
         redactionMapEnc: "",
         status: "active",
         generationId: "matrix-generation",
-        config: { maxTurns: 1, maxTokens: 1000, maxJudgeFailures: 1, timeoutMs: 0 },
+        config: { maxTurns: 1, maxTokens: 1000, maxJudgeFailures: 1, timeoutMs: 60_000 },
         turnsUsed: 0,
         tokensUsed: 0,
         judgeFailureCount: 0,
@@ -1033,6 +1034,9 @@ const families = [
     run: async () => {
       const { createThreadSession } = await import("@/lib/project-coordinator/thread-session")
       const { useProjectStore } = await import("@/stores/project/project-store")
+      const { ensureRendererProjectCoordinatorHostAdapter } =
+        await import("@/hooks/project-coordinator/renderer-host-adapter")
+      ensureRendererProjectCoordinatorHostAdapter()
       const project = {
         id: "matrix-project",
         name: "Matrix",
@@ -1490,7 +1494,12 @@ it("canonical MCP server ids preserve github across parent and child resolution"
   ]
   const context = {
     session,
-    character: { ...character, mcpServerIds: ["github-id"] },
+    // A list that names no MCP tool detaches every server.
+    character: {
+      ...character,
+      allowedTools: ["A", "mcp__github__search"],
+      mcpServerIds: ["github-id"],
+    },
     preloadedEnv: {},
     preloadedMcpServers: servers,
   }
@@ -2858,7 +2867,7 @@ it("a typed service-coordinator thread retains local OAuth credential admission"
 })
 
 it.each([false, true])(
-  "cross-project typed workflow and subworkflow retain explicit caps=%s",
+  "a typed workflow and its subworkflow share the caller's project and retain explicit caps=%s",
   async (explicit) => {
     const { createWorkflow } = await import("@/lib/db/workflows")
     const { publishWorkflow } = await import("@/lib/workflow/publish/publish-workflow")
@@ -2866,13 +2875,13 @@ it.each([false, true])(
     const scope = await import("@/lib/db/project-scope")
     const definition = workflow()
     const w2 = await createWorkflow({
-      name: "Project C agent",
+      name: "Nested agent",
       nodes: definition.nodes,
       edges: [],
       settings: definition.settings,
     })
     const w1 = await createWorkflow({
-      name: "Project B caller",
+      name: "Caller",
       nodes: [
         {
           id: "sub",
@@ -2890,10 +2899,7 @@ it.each([false, true])(
     if (!explicit) await getDb().executionRuns.update("matrix-parent", { authority: undefined })
     const previousDeployments = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
     process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "0"
-    const project = jest
-      .mocked(scope.resolveScopeProjectId)
-      .mockResolvedValueOnce("project-b")
-      .mockResolvedValueOnce("project-c")
+    const project = jest.mocked(scope.resolveScopeProjectId).mockResolvedValueOnce("project-b")
     try {
       const result = (await toolFamily.run(WORKFLOW_RUNNER_TOOL_NAME, { name: w1.id, input: {} }, {
         executionRunId: "matrix-parent",
@@ -2902,12 +2908,12 @@ it.each([false, true])(
       expect(result).toMatchObject({ ok: true })
       const rows = await getDb().workflowRuns.toArray()
       const childSource = rows.find((row) => row.workflowId === w2.id)!
-      expect(childSource.projectId).toBe("project-c")
+      expect(childSource.projectId).toBe("project-b")
       const caller = await getDb().executionRuns.get(`execution:workflow:${result.runId}`)
       expect(caller).toMatchObject({ projectId: "project-b", parentRunId: "matrix-parent" })
       const child = await getDb().executionRuns.get(`execution:workflow:${childSource.id}`)
-      expect(child?.parentRunId).toBeUndefined()
-      expect(child?.actingIdentity?.rootRunId).toBe(child?.id)
+      expect(child?.parentRunId).toBe(caller!.id)
+      expect(child?.actingIdentity?.rootRunId).toBe(caller!.actingIdentity!.rootRunId)
       expect(child?.authority).toEqual(explicit ? narrow : undefined)
       const options = jest.mocked(runAndCaptureAssistantReply).mock.calls.at(-1)![2]!
       expect(options.allowedTools).toEqual(explicit ? ["A"] : ["A", "B"])

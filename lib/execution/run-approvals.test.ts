@@ -161,8 +161,63 @@ describe("run approvals", () => {
     expect(last).not.toHaveProperty("nextPageToken")
   })
 
+  describe("with many of them (D01, E01)", () => {
+    const seed = async (n: number) => {
+      await seedRun("bot-run", "bot")
+      await getDb().executionRunInterrupts.bulkPut(
+        Array.from({ length: n }, (_, i) => ({
+          id: `b${String(i).padStart(3, "0")}`,
+          runId: "bot-run",
+          type: "bot_approval" as const,
+          status: "pending" as const,
+          title: `Step ${i}`,
+          // Several in one millisecond, as when a run asks for a batch.
+          createdAt: NOW + Math.floor(i / 10),
+          expiresAt: Date.now() + 60_000,
+        }))
+      )
+    }
+
+    it("misses none when some are answered while the pages are read", async () => {
+      await seed(30)
+      const seen: string[] = []
+      let pageToken: string | undefined
+      do {
+        const page = await listRunApprovals({ pageSize: 8, ...(pageToken ? { pageToken } : {}) })
+        seen.push(...page.items.map((a) => a.interruptId))
+        // What was just shown is answered, which used to shift the next page past others.
+        await getDb().executionRunInterrupts.bulkDelete(page.items.map((a) => a.interruptId))
+        pageToken = page.nextPageToken
+      } while (pageToken)
+      expect(seen).toHaveLength(30)
+      expect(new Set(seen).size).toBe(30)
+    })
+
+    it("looks up the runs of its own page only, and passes over one whose run is gone", async () => {
+      await seed(30)
+      await getDb().executionRunInterrupts.update("b001", { runId: "gone" })
+      const single = jest.spyOn(getDb().executionRuns, "get")
+      const bulk = jest.spyOn(getDb().executionRuns, "bulkGet")
+      const page = await listRunApprovals({ pageSize: 5 })
+      expect(page.items.map((a) => a.interruptId)).toEqual(["b000", "b002", "b003", "b004", "b005"])
+      expect(single).not.toHaveBeenCalled()
+      expect(bulk.mock.calls.flatMap(([ids]) => ids)).toHaveLength(6)
+      single.mockRestore()
+      bulk.mockRestore()
+    })
+
+    it("answers one by its id while it waits", async () => {
+      await seed(3)
+      const one = async () => (await listRunApprovals({ interruptId: "b002" })).items
+      expect((await one()).map((a) => a.interruptId)).toEqual(["b002"])
+      await getDb().executionRunInterrupts.update("b002", { status: "approved" })
+      expect(await one()).toEqual([])
+      expect(await listRunApprovals({ interruptId: "never" })).toEqual({ items: [] })
+    })
+  })
+
   it("refuses a page size out of range and a token it never issued", () => {
-    expect(parseRunApprovalListRequest({})).toEqual({ pageSize: 50, offset: 0 })
+    expect(parseRunApprovalListRequest({})).toEqual({ pageSize: 50 })
     expect(() => parseRunApprovalListRequest({ pageSize: 0 })).toThrow(RunApprovalListRequestError)
     expect(() => parseRunApprovalListRequest({ pageSize: RUN_APPROVAL_PAGE_SIZE_MAX + 1 })).toThrow(
       RunApprovalListRequestError
@@ -170,9 +225,15 @@ describe("run approvals", () => {
     expect(() => parseRunApprovalListRequest({ pageToken: "o2" })).toThrow(
       "pageToken is not a token this host issued"
     )
-    expect(() => parseRunApprovalListRequest({ pageToken: "ra:-1" })).toThrow(
+    for (const pageToken of ["ra:-1", "ra:5", "ra:5:", "ra:x:id", 5]) {
+      expect(() => parseRunApprovalListRequest({ pageToken })).toThrow(RunApprovalListRequestError)
+    }
+    expect(() => parseRunApprovalListRequest({ interruptId: "" })).toThrow(
       RunApprovalListRequestError
     )
+    expect(parseRunApprovalListRequest({ pageToken: "ra:5:a:b" })).toMatchObject({
+      after: { createdAt: 5, id: "a:b" },
+    })
   })
 
   it("refuses a malformed answer before reading anything", async () => {

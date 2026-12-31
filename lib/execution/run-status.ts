@@ -40,7 +40,7 @@ export function isLiveRunStatus(status: ExecutionRunStatus): boolean {
  * questions asks here. What a person is only late with never expires.
  */
 export function isInterruptExpired(
-  row: Pick<ExecutionRunInterrupt, "type" | "expiresAt">,
+  row: Pick<ExecutionRunInterrupt, "type" | "expiresAt" | "subject">,
   now: number
 ): boolean {
   return row.expiresAt <= now && !isOverdueOnlyInterrupt(row)

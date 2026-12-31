@@ -18,18 +18,49 @@ import {
   resumeDelegationHandoff,
 } from "./delegation-handoff"
 import { recoverPendingRunInterrupts } from "./run-control"
+import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
-const setAssignee = jest.fn(async () => undefined)
+type Overrides = typeof import("@/lib/db/conversation-overrides")
+/** The real store, watched, so one write of it can be made to fail. */
+const setAssignee = jest.fn((...args: Parameters<Overrides["setAssignee"]>) =>
+  jest.requireActual<Overrides>("@/lib/db/conversation-overrides").setAssignee(...args)
+)
+/** Runs between a handoff being recorded and its chat being assigned. */
+const beforeAssigning = jest.fn(async () => undefined)
 jest.mock("@/lib/db/conversation-overrides", () => ({
-  setAssignee: (...args: unknown[]) => setAssignee(...(args as [])),
-  readForResolution: jest.fn(async () => undefined),
+  ...jest.requireActual("@/lib/db/conversation-overrides"),
+  readForResolution: async (key: string) => {
+    // Inside a transaction this is the store's own read; leave it alone.
+    if (!jest.requireActual("dexie").default.currentTransaction) await beforeAssigning()
+    return jest.requireActual<Overrides>("@/lib/db/conversation-overrides").readForResolution(key)
+  },
+  setAssignee: (...args: Parameters<Overrides["setAssignee"]>) => setAssignee(...args),
 }))
 jest.mock("@/lib/db/connector-conversation-state", () => ({
   getConnectorConversationState: jest.fn(async () => undefined),
 }))
 
+const CHAT = "adapter-1:conv-1"
+
+async function chatHolder(conversationKey = CHAT) {
+  return (
+    await getDb().conversationOverrides.where("conversationKey").equals(conversationKey).first()
+  )?.assignee
+}
+
+async function openChat(conversationKey = CHAT): Promise<void> {
+  await getDb().conversationOverrides.put({
+    id: `override:${conversationKey}`,
+    conversationKey,
+    sessionId: "s-1",
+    createdAt: 1,
+    updatedAt: 1,
+  })
+}
+
 async function bind(runId: string): Promise<void> {
   const now = Date.now()
+  await openChat()
   await putExecutionRunBinding({
     id: `binding:${runId}`,
     runId,
@@ -125,6 +156,7 @@ describe("delegation handoff", () => {
       assignee: { kind: "human", label: "Dana" },
       deliverBrief: async (input) => {
         brief = input.brief
+        return true
       },
     })
     expect(brief?.heldBy).toBe("Dana")
@@ -170,7 +202,7 @@ describe("delegation handoff", () => {
   it("parks the delegation without terminating it", async () => {
     const { runId } = await acceptDelegation({ delegationId: "d-3", title: "Task" })
     await bind(runId)
-    const deliverBrief = jest.fn(async () => undefined)
+    const deliverBrief = jest.fn(async () => true)
 
     const outcome = await handOffDelegationToHuman({
       runId,
@@ -203,6 +235,7 @@ describe("delegation handoff", () => {
       lastProjectedRevision: 0,
       createdAt: 1,
     }
+    await openChat("adapter-1:now")
     await putExecutionRunBinding({
       ...row,
       id: "a-left",
@@ -375,7 +408,7 @@ describe("delegation handoff", () => {
   it("serializes concurrent handOffDelegationToHuman calls so only one wins (ADV03)", async () => {
     const { runId } = await acceptDelegation({ delegationId: "adv03-concurrent", title: "Task" })
     await bind(runId)
-    const deliverBrief = jest.fn(async () => undefined)
+    const deliverBrief = jest.fn(async () => true)
     const [first, second] = await Promise.all([
       handOffDelegationToHuman({
         runId,
@@ -496,7 +529,7 @@ describe("delegation handoff", () => {
       updatedAt: 1,
     })
     await bind(runId)
-    const deliverBrief = jest.fn(async () => undefined)
+    const deliverBrief = jest.fn(async () => true)
     const outcome = await handOffDelegationToHuman({
       runId,
       actor,
@@ -558,6 +591,260 @@ describe("delegation handoff", () => {
       handedOff: false,
       reason: "child_stop_failed",
       blockedChildIds: ["execution:job:live-grandchild"],
+    })
+  })
+  describe("what a handoff halts, and hands back (H02)", () => {
+    const actor = { displayName: "Dana", remoteUserId: "u-dana" }
+
+    async function child(
+      id: string,
+      parentRunId: string,
+      status: ExecutionRun["status"] = "running",
+      kind: ExecutionRun["kind"] = "team"
+    ) {
+      const { createExecutionRun } = await import("@/lib/db/execution-runs")
+      await createExecutionRun({
+        id,
+        kind,
+        sourceId: id,
+        parentRunId,
+        title: id,
+        // The runtime started it: it records nobody.
+        status,
+        currentRevision: 0,
+        startedAt: 1,
+        updatedAt: 1,
+      })
+    }
+
+    /** A kind that pauses, resumes and stops by writing its own row, as an engine does. */
+    async function installEngine(refuses: Partial<Record<string, readonly string[]>> = {}) {
+      const { registerRunControlHandler } = await import("./run-control")
+      const { runEventJournal, semanticRunEvent } = await import("@/lib/db/execution-runs")
+      const seen: string[] = []
+      const type = {
+        pause: "run.paused",
+        resume: "run.resumed",
+        stop: "run.cancelled",
+      } as const
+      const dispose = registerRunControlHandler("team", async (command) => {
+        seen.push(`${command.action}:${command.runId}`)
+        if (refuses[command.action]?.includes(command.runId)) throw new Error("engine refused")
+        await runEventJournal.append(
+          command.runId,
+          semanticRunEvent(type[command.action as keyof typeof type], {}, {})
+        )
+      })
+      return { seen, dispose }
+    }
+
+    const statusOf = async (id: string) => (await getExecutionRun(id))?.status
+
+    it("sets going again what it paused, and nothing a person had paused before it", async () => {
+      const engine = await installEngine()
+      try {
+        const { runId } = await acceptDelegation({
+          delegationId: "h02-back",
+          title: "Task",
+          initiator: actor,
+        })
+        await bind(runId)
+        await child("t-live", runId)
+        await child("t-held", runId, "paused")
+        const { interruptId } = await handOffDelegationToHuman({
+          runId,
+          actor,
+          assignee: { kind: "human", id: "u-sam", label: "Sam" },
+        })
+        expect([await statusOf("t-live"), await statusOf("t-held")]).toEqual(["paused", "paused"])
+
+        await expect(
+          resumeDelegationHandoff({
+            runId,
+            interruptId: interruptId!,
+            actor: { remoteUserId: "u-sam" },
+          })
+        ).resolves.toEqual({ resumed: true })
+
+        expect([await statusOf("t-live"), await statusOf("t-held")]).toEqual(["running", "paused"])
+        // A run the runtime started records nobody, and was still paused, not killed.
+        expect(engine.seen).toEqual(["pause:t-live", "resume:t-live"])
+      } finally {
+        engine.dispose()
+      }
+    })
+
+    it("names the work that did not go on", async () => {
+      const engine = await installEngine({ pause: ["t-nopause"], resume: ["t-stuck"] })
+      try {
+        const { runId } = await acceptDelegation({
+          delegationId: "h02-left",
+          title: "Task",
+          initiator: actor,
+        })
+        await bind(runId)
+        await child("t-stuck", runId)
+        await child("t-nopause", runId)
+        const { interruptId } = await handOffDelegationToHuman({
+          runId,
+          actor,
+          assignee: { kind: "human", id: "u-sam", label: "Sam" },
+        })
+        const back = await resumeDelegationHandoff({ runId, interruptId: interruptId!, actor })
+        expect(back.resumed).toBe(true)
+        expect([...back.haltedRunIds!].sort()).toEqual(["t-nopause", "t-stuck"])
+        expect(
+          (await listExecutionRunEvents(runId)).filter(
+            (event) => event.payload.reason === "handback_incomplete"
+          )
+        ).toHaveLength(1)
+      } finally {
+        engine.dispose()
+      }
+    })
+
+    it("sets the paused runs going again when it has to be called off", async () => {
+      const engine = await installEngine({ pause: ["t-wedged"], stop: ["t-wedged"] })
+      try {
+        const { runId } = await acceptDelegation({
+          delegationId: "h02-held",
+          title: "Task",
+          initiator: actor,
+        })
+        await bind(runId)
+        await child("t-ok", runId)
+        await child("t-wedged", runId)
+        await expect(
+          handOffDelegationToHuman({
+            runId,
+            actor,
+            assignee: { kind: "human", id: "u-sam", label: "Sam" },
+          })
+        ).resolves.toEqual({
+          handedOff: false,
+          reason: "child_stop_failed",
+          blockedChildIds: ["t-wedged"],
+        })
+        expect(await statusOf("t-ok")).toBe("running")
+
+        // The same when the conversation could not be given to the person.
+        const { runId: other } = await acceptDelegation({
+          delegationId: "h02-assign",
+          title: "Task",
+          initiator: actor,
+        })
+        await bind(other)
+        await child("t-again", other)
+        setAssignee.mockRejectedValueOnce(new Error("write failed"))
+        await expect(
+          handOffDelegationToHuman({
+            runId: other,
+            actor,
+            assignee: { kind: "human", id: "u-sam", label: "Sam" },
+          })
+        ).rejects.toThrow("write failed")
+        expect(await statusOf("t-again")).toBe("running")
+      } finally {
+        engine.dispose()
+      }
+    })
+  })
+
+  describe("a stop that meets a handoff (H03)", () => {
+    const actor = { remoteUserId: "ou-owner" }
+    const person = { kind: "human" as const, id: "ou-sam", label: "Sam" }
+
+    async function stop(runId: string) {
+      const { executeRunControlCommand } = await import("./run-control")
+      return executeRunControlCommand({
+        runId,
+        action: "stop",
+        idempotencyKey: `stop:${runId}`,
+        expectedRevision: (await getExecutionRun(runId))!.currentRevision,
+        actor,
+      })
+    }
+
+    async function delegation(delegationId: string) {
+      const { runId } = await acceptDelegation({
+        delegationId,
+        title: "Task",
+        sessionId: "s-1",
+        initiator: actor,
+      })
+      await bind(runId)
+      return runId
+    }
+
+    it("gives the chat to nobody when the stop came first", async () => {
+      const { installExecutionRunControlHandlers } = await import("./control-handlers")
+      const { maybeSettleDelegation } = await import("./delegation-bridge")
+      const installed = installExecutionRunControlHandlers()
+      try {
+        const runId = await delegation("h03-between")
+        // The handoff is on record and the chat is not assigned yet.
+        beforeAssigning.mockImplementationOnce(async () => {
+          expect((await stop(runId)).accepted).toBe(true)
+        })
+        await expect(handOffDelegationToHuman({ runId, actor, assignee: person })).resolves.toEqual(
+          { handedOff: false, reason: "stopped" }
+        )
+
+        expect(await chatHolder()).toBeUndefined()
+        await expect(maybeSettleDelegation(runId)).resolves.toBe(true)
+        expect(await getExecutionRun(runId)).toMatchObject({ status: "cancelled" })
+        await expect(handOffDelegationToHuman({ runId, actor, assignee: person })).resolves.toEqual(
+          { handedOff: false, reason: "terminal" }
+        )
+      } finally {
+        installed.dispose()
+      }
+    })
+
+    it("does not end while a person still holds the chat, and tries again", async () => {
+      const { installExecutionRunControlHandlers } = await import("./control-handlers")
+      const { maybeSettleDelegation } = await import("./delegation-bridge")
+      const installed = installExecutionRunControlHandlers()
+      try {
+        const runId = await delegation("h03-release")
+        await handOffDelegationToHuman({ runId, actor, assignee: person })
+        expect(await chatHolder()).toEqual(person)
+
+        setAssignee.mockRejectedValueOnce(new Error("store unavailable"))
+        expect((await stop(runId)).accepted).toBe(true)
+        setAssignee.mockRejectedValueOnce(new Error("store unavailable"))
+        await expect(maybeSettleDelegation(runId)).resolves.toBe(false)
+        expect((await getExecutionRun(runId))?.status).not.toBe("cancelled")
+        expect(await chatHolder()).toEqual(person)
+        expect(
+          (await listExecutionRunEvents(runId)).filter(
+            (event) => event.payload.reason === "handoff_release_failed"
+          )
+        ).toHaveLength(1)
+
+        await expect(maybeSettleDelegation(runId)).resolves.toBe(true)
+        expect(await chatHolder()).toBeUndefined()
+        expect(await getExecutionRun(runId)).toMatchObject({ status: "cancelled" })
+      } finally {
+        installed.dispose()
+      }
+    })
+
+    it("leaves the chat with a person it was given to meanwhile", async () => {
+      const { installExecutionRunControlHandlers } = await import("./control-handlers")
+      const { maybeSettleDelegation } = await import("./delegation-bridge")
+      const installed = installExecutionRunControlHandlers()
+      try {
+        const runId = await delegation("h03-other")
+        await handOffDelegationToHuman({ runId, actor, assignee: person })
+        const other = { kind: "human" as const, id: "ou-kim", label: "Kim" }
+        await setAssignee(CHAT, other, { adapterId: "adapter-1" })
+        await stop(runId)
+        await expect(maybeSettleDelegation(runId)).resolves.toBe(true)
+        expect(await chatHolder()).toEqual(other)
+      } finally {
+        installed.dispose()
+      }
     })
   })
 })

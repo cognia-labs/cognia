@@ -33,10 +33,13 @@ import {
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
+import { delegationStopRequested } from "@/lib/execution/delegation"
 import { sanitizeActivityLabel } from "@/lib/execution/run-activity"
 import { flattenTree, readRunSubtree } from "@/lib/execution/run-tree"
 import {
+  isExternalTaskPauseInterrupt,
   isTerminalRunStatus,
+  type ExecutionRunBinding,
   type ExecutionRunInitiator,
   type ExecutionRunInterrupt,
   type ExecutionRunStatus,
@@ -300,22 +303,35 @@ export interface HandOffDelegationInput {
   /** SLA window; on expiry the handoff is marked overdue, never forgotten. */
   slaMs?: number
   now?: number
-  /** Injected in tests; the delivery half is a connector concern. */
+  /**
+   * Injected in tests; the delivery half is a connector concern. Resolves
+   * whether there was a chat to deliver to.
+   */
   deliverBrief?: (input: {
     conversationKey: string
     adapterId: string
     brief: DelegationHandoffBrief
     idempotencyKey: string
-  }) => Promise<void>
+  }) => Promise<boolean>
 }
 
 export interface HandOffDelegationResult {
   handedOff: boolean
   interruptId?: string
   reason?:
-    "run_not_found" | "not_a_delegation" | "already_handed_off" | "terminal" | "child_stop_failed"
+    | "run_not_found"
+    | "not_a_delegation"
+    | "already_handed_off"
+    | "terminal"
+    | "child_stop_failed"
+    /** The delegation was stopped while it was being handed over. */
+    | "stopped"
   /** Live child run ids that could not be paused or stopped before handoff (O3). */
   blockedChildIds?: string[]
+  /** The chat was sent the brief. Absent when there was no chat to send it to. */
+  briefDelivered?: boolean
+  /** Runs this attempt had halted that did not go on after it was called off. */
+  haltedRunIds?: string[]
 }
 
 const handoffLocks = new Map<string, Promise<unknown>>()
@@ -342,6 +358,256 @@ function handoffInterruptId(runId: string, now: number): string {
 }
 
 /**
+ * The runs one handoff halted, kept on its interrupt. Handing the work back
+ * sets going again what the handoff paused, and nothing a person had paused
+ * before it. A run that could only be stopped cannot go on by itself.
+ */
+interface HaltedRuns {
+  pausedRunIds: string[]
+  stoppedRunIds: string[]
+}
+
+function haltedRunsOf(subject: Record<string, unknown> | undefined): HaltedRuns {
+  const ids = (value: unknown) =>
+    Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []
+  return { pausedRunIds: ids(subject?.pausedRunIds), stoppedRunIds: ids(subject?.stoppedRunIds) }
+}
+
+const WORKING: ReadonlySet<ExecutionRunStatus> = new Set<ExecutionRunStatus>([
+  "queued",
+  "running",
+  "waiting",
+])
+
+/**
+ * Halt every live run under a delegation: pause it, or stop it when its kind
+ * has no pause (D12-04, O3). A delegation among them is skipped: it executes
+ * nothing itself, and the runs under it are in the same tree. What is still
+ * working afterwards is `blocked`, and the work may not be handed over yet.
+ */
+async function haltDescendants(
+  runId: string,
+  interruptId: string,
+  actor: ExecutionRunInitiator
+): Promise<HaltedRuns & { blocked: string[] }> {
+  const { executeRunControlCommand, stopRunTree } = await import("@/lib/execution/run-control")
+  // Whoever hands the work over was admitted on the delegation. The runs under
+  // it mostly record nobody, and would refuse a pause from anyone.
+  const operatorIds = [actor.remoteUserId, actor.platformIdentityId].filter(
+    (id): id is string => id !== undefined
+  )
+  const working = async () => {
+    const tree = await readRunSubtree(runId)
+    return (tree ? flattenTree(tree.children) : [])
+      .map((node) => node.item)
+      .filter((run) => run.kind !== "delegation" && WORKING.has(run.status))
+  }
+  const halted: HaltedRuns = { pausedRunIds: [], stoppedRunIds: [] }
+  for (const { id } of await working()) {
+    const child = await getExecutionRun(id).catch(() => undefined)
+    if (!child || !WORKING.has(child.status)) continue
+    const paused = await executeRunControlCommand(
+      {
+        runId: id,
+        action: "pause",
+        idempotencyKey: `handoff-pause:${interruptId}:${id}`,
+        expectedRevision: child.currentRevision,
+        actor,
+      },
+      { operatorIds }
+    ).catch(() => ({ accepted: false }))
+    if (paused.accepted) {
+      halted.pausedRunIds.push(id)
+      continue
+    }
+    const stop = await stopRunTree(id, {
+      actor,
+      idempotencyKey: `handoff-stop:${interruptId}:${id}`,
+    }).catch(() => ({ stopped: false }))
+    if (stop.stopped) halted.stoppedRunIds.push(id)
+  }
+  return { ...halted, blocked: (await working()).map((run) => run.id) }
+}
+
+/** Hand the runs a handoff halted over to the one that won against it. */
+async function addHaltedRuns(runId: string, halted: HaltedRuns): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.executionRunInterrupts, async () => {
+    const winner = (
+      await db.executionRunInterrupts.where("[runId+status]").equals([runId, "pending"]).toArray()
+    ).find((row) => row.type === "human_handoff")
+    if (!winner) return
+    const theirs = haltedRunsOf(winner.subject)
+    await db.executionRunInterrupts.update(winner.id, {
+      subject: {
+        ...winner.subject,
+        pausedRunIds: [...new Set([...theirs.pausedRunIds, ...halted.pausedRunIds])],
+        stoppedRunIds: [...new Set([...theirs.stoppedRunIds, ...halted.stoppedRunIds])],
+      },
+    })
+  })
+}
+
+/**
+ * Set going again what a handoff paused, and answer which of the runs it
+ * halted did not go on. A run a person resumed, stopped or retried meanwhile
+ * is theirs and is left as it is.
+ */
+async function releaseHaltedRuns(
+  halted: HaltedRuns,
+  interruptId: string,
+  actor: ExecutionRunInitiator
+): Promise<string[]> {
+  const { executeRunControlCommand } = await import("@/lib/execution/run-control")
+  const operatorIds = [actor.remoteUserId, actor.platformIdentityId].filter(
+    (id): id is string => id !== undefined
+  )
+  const still: string[] = []
+  for (const id of halted.pausedRunIds) {
+    const run = await getExecutionRun(id).catch(() => undefined)
+    if (run?.status !== "paused") continue
+    const resumed = await executeRunControlCommand(
+      {
+        runId: id,
+        action: "resume",
+        idempotencyKey: `handoff-resume:${interruptId}:${id}`,
+        expectedRevision: run.currentRevision,
+        actor,
+      },
+      { operatorIds }
+    ).catch(() => ({ accepted: false }))
+    if (!resumed.accepted) still.push(id)
+  }
+  for (const id of halted.stoppedRunIds) {
+    const run = await getExecutionRun(id).catch(() => undefined)
+    if (run && !run.retry && run.status !== "completed") still.push(id)
+  }
+  return still
+}
+
+function assigneeLabelOf(assignee: { id?: string; label?: string }): string {
+  return assignee.label ?? assignee.id ?? "a teammate"
+}
+
+/** The first of these a control can be recorded for. */
+function controlActorOf(...candidates: Array<ExecutionRunInitiator | undefined>) {
+  return (
+    candidates.find((actor) => actor?.remoteUserId || actor?.platformIdentityId) ?? {
+      remoteUserId: "system",
+    }
+  )
+}
+
+/**
+ * A handoff is two facts in two tables: the pending interrupt, and the
+ * conversation given to the person. They change together or not at all, so a
+ * stop and a handoff that meet settle on one order, in this window or another.
+ */
+async function withHandoffWrite<T>(write: () => Promise<T>): Promise<T> {
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    [
+      db.executionRunInterrupts,
+      db.executionRuns,
+      db.executionRunEvents,
+      db.notificationProjectionWork,
+      db.conversationOverrides,
+      db.connectorAudit,
+      db.conversationAssignmentEvents,
+    ],
+    write
+  )
+}
+
+/** Close a pending handoff and take its conversation back. `false` when it was closed already. */
+async function closeHandoff(input: {
+  interrupt: ExecutionRunInterrupt
+  binding: ExecutionRunBinding | undefined
+  resolution: "approve" | "deny" | "expired"
+  via: string
+  actor?: ExecutionRunInitiator
+  now: number
+  /** Leave a conversation somebody else was given meanwhile with them. */
+  onlyOwnAssignee?: boolean
+}): Promise<boolean> {
+  const { interrupt, binding } = input
+  const { readForResolution, setAssignee } = await import("@/lib/db/conversation-overrides")
+  return withHandoffWrite(async () => {
+    const latest = await getDb().executionRunInterrupts.get(interrupt.id)
+    if (latest?.status !== "pending") return false
+    if (binding) {
+      const assignee = (await readForResolution(binding.conversationKey))?.assignee
+      const own =
+        assignee?.kind === "human" &&
+        assignee.id === interrupt.subject?.assigneeId &&
+        assigneeLabelOf(assignee) === interrupt.subject?.assigneeLabel
+      if (assignee && (own || !input.onlyOwnAssignee)) {
+        await setAssignee(binding.conversationKey, null, {
+          adapterId: binding.adapterId,
+          via: input.via,
+        })
+      }
+    }
+    return finishExecutionRunInterrupt(interrupt.runId, interrupt.id, input.resolution, input.now, {
+      ...(input.actor ? { actor: input.actor } : {}),
+      sourceWinner: true,
+    })
+  })
+}
+
+/**
+ * Close everything a stopped delegation was waiting on, and take its
+ * conversation back from whoever it was handed to. `false` when that failed:
+ * the handoff then stays pending, so the delegation does not end with a person
+ * still holding its chat, and the next reconcile tries again.
+ */
+export async function closePendingInterruptsForStop(
+  runId: string,
+  now: number = Date.now()
+): Promise<boolean> {
+  const pending = await getDb()
+    .executionRunInterrupts.where("[runId+status]")
+    .equals([runId, "pending"])
+    .toArray()
+  const binding = pending.some((row) => row.type === "human_handoff")
+    ? currentRunBinding(await listExecutionRunBindings(runId))
+    : undefined
+  let closed = true
+  for (const interrupt of pending) {
+    if (interrupt.type !== "human_handoff") {
+      await finishExecutionRunInterrupt(runId, interrupt.id, "expired", now, {
+        sourceWinner: true,
+      }).catch(() => undefined)
+      continue
+    }
+    try {
+      await closeHandoff({
+        interrupt,
+        binding,
+        resolution: "expired",
+        via: "delegation-handoff-stop",
+        now,
+        onlyOwnAssignee: true,
+      })
+    } catch {
+      closed = false
+      await runEventJournal
+        .append(
+          runId,
+          semanticRunEvent(
+            "run.degraded",
+            { reason: "handoff_release_failed", interruptId: interrupt.id },
+            { ts: now, sourceEventId: `handoff:${interrupt.id}:release-failed` }
+          )
+        )
+        .catch(() => undefined)
+    }
+  }
+  return closed
+}
+
+/**
  * Park the delegation on a person.
  *
  * Ordered so a crash at any point leaves a state someone can still act on, and
@@ -360,6 +626,10 @@ export async function handOffDelegationToHuman(
       return { handedOff: false, reason: "terminal" }
     }
 
+    if (await delegationStopRequested(input.runId)) {
+      return { handedOff: false, reason: "stopped" }
+    }
+
     const existing = await getDb()
       .executionRunInterrupts.where("[runId+status]")
       .equals([input.runId, "pending"])
@@ -370,69 +640,19 @@ export async function handOffDelegationToHuman(
 
     const now = input.now ?? Date.now()
     const interruptId = handoffInterruptId(input.runId, now)
-    const label = input.assignee.label ?? input.assignee.id ?? "a teammate"
-    const {
-      createRunInterrupt,
-      executeRunControlCommand,
-      HandoffInterruptConflictError,
-      stopRunTree,
-    } = await import("@/lib/execution/run-control")
+    const label = assigneeLabelOf(input.assignee)
+    const { createRunInterrupt, HandoffInterruptConflictError } =
+      await import("@/lib/execution/run-control")
 
-    // D12-04 & O3: Pause (or stop if non-pausable, e.g. agent-turn) EVERY live
-    // descendant across the full subtree (not only direct children) and verify
-    // each one actually reached `paused` or a terminal status before confirming
-    // human takeover so autonomous execution cannot keep running behind the
-    // assignee's back.
-    const subtree = await readRunSubtree(input.runId)
-    const descendants = subtree ? flattenTree(subtree.children) : []
-    const liveDescendants = descendants.filter((node) =>
-      ["queued", "running", "waiting"].includes(node.item.status)
+    // Nothing may go on working behind the assignee's back, so every live run
+    // under the delegation halts before the work changes hands.
+    const controlActor = controlActorOf(input.actor, run.initiator)
+    const { blocked: blockedChildIds, ...halted } = await haltDescendants(
+      input.runId,
+      interruptId,
+      controlActor
     )
-    const controlActor = input.actor ?? run.initiator ?? { remoteUserId: "system" }
-    const blockedChildIds: string[] = []
-    for (const node of liveDescendants) {
-      const child = await getExecutionRun(node.item.id).catch(() => undefined)
-      if (!child || child.status === "paused" || isTerminalRunStatus(child.status)) continue
-      const paused = await executeRunControlCommand({
-        runId: child.id,
-        action: "pause",
-        idempotencyKey: `handoff-pause:${interruptId}:${child.id}`,
-        expectedRevision: child.currentRevision,
-        actor: controlActor,
-      }).catch(() => ({ accepted: false as const, reason: "unsupported" as const }))
-      if (!paused.accepted) {
-        const stopResult = await stopRunTree(child.id, {
-          actor: controlActor,
-          idempotencyKey: `handoff-stop:${interruptId}:${child.id}`,
-        }).catch(() => ({ stopped: false as const, descendantsStopped: 0 }))
-        if (!stopResult.stopped) {
-          const latestChild = await getExecutionRun(child.id).catch(() => undefined)
-          if (
-            latestChild &&
-            latestChild.status !== "paused" &&
-            !isTerminalRunStatus(latestChild.status)
-          ) {
-            blockedChildIds.push(child.id)
-          }
-        }
-      }
-    }
-    // Second verification pass: confirm no descendant anywhere in the subtree
-    // remained live (e.g. a grandchild under a paused child or a failed
-    // descendant inside stopRunTree).
-    const afterSubtree = await readRunSubtree(input.runId)
-    const afterDescendants = afterSubtree ? flattenTree(afterSubtree.children) : []
-    for (const node of afterDescendants) {
-      if (
-        ["queued", "running", "waiting"].includes(node.item.status) &&
-        !blockedChildIds.includes(node.item.id)
-      ) {
-        const latest = await getExecutionRun(node.item.id).catch(() => undefined)
-        if (latest && latest.status !== "paused" && !isTerminalRunStatus(latest.status)) {
-          blockedChildIds.push(latest.id)
-        }
-      }
-    }
+    const release = () => releaseHaltedRuns(halted, interruptId, controlActor)
 
     if (blockedChildIds.length > 0) {
       await runEventJournal
@@ -445,52 +665,73 @@ export async function handOffDelegationToHuman(
           )
         )
         .catch(() => undefined)
-      return { handedOff: false, reason: "child_stop_failed", blockedChildIds }
+      const haltedRunIds = await release()
+      return {
+        handedOff: false,
+        reason: "child_stop_failed",
+        blockedChildIds,
+        ...(haltedRunIds.length ? { haltedRunIds } : {}),
+      }
     }
 
+    const interrupt: ExecutionRunInterrupt = {
+      id: interruptId,
+      runId: input.runId,
+      ...(run.projectId ? { projectId: run.projectId } : {}),
+      type: "human_handoff",
+      status: "pending",
+      title: `Handed to ${label}`,
+      subject: {
+        ...(input.assignee.id ? { assigneeId: input.assignee.id } : {}),
+        assigneeLabel: label,
+        ...halted,
+      },
+      expiresAt: now + (input.slaMs ?? HANDOFF_SLA_MS),
+      createdAt: now,
+    }
     try {
-      await createRunInterrupt({
-        id: interruptId,
-        runId: input.runId,
-        ...(run.projectId ? { projectId: run.projectId } : {}),
-        type: "human_handoff",
-        status: "pending",
-        title: `Handed to ${label}`,
-        subject: {
-          ...(input.assignee.id ? { assigneeId: input.assignee.id } : {}),
-          ...(label ? { assigneeLabel: label } : {}),
-        },
-        expiresAt: now + (input.slaMs ?? HANDOFF_SLA_MS),
-        createdAt: now,
-      })
+      await createRunInterrupt(interrupt)
     } catch (error) {
       if (error instanceof HandoffInterruptConflictError) {
+        // Whoever closed or took the delegation decides about the runs under
+        // it: a stop ends them, and the other handoff needs them halted.
+        if (error.reason === "already_handed_off") await addHaltedRuns(input.runId, halted)
         return { handedOff: false, reason: error.reason }
       }
+      await release()
       throw error
     }
 
-    const bindings = await listExecutionRunBindings(input.runId)
-    const binding = currentRunBinding(bindings)
+    let binding: ExecutionRunBinding | undefined
+    let briefDelivered: boolean | undefined
     try {
-      if (binding && input.deliverBrief) {
-        const brief = await buildDelegationHandoffBrief(input.runId)
-        if (brief) {
-          await input.deliverBrief({
-            conversationKey: binding.conversationKey,
-            adapterId: binding.adapterId,
-            brief,
-            idempotencyKey: `delegation-handoff:${input.runId}:${interruptId}`,
-          })
-        }
-      }
-      if (binding) {
-        const { setAssignee } = await import("@/lib/db/conversation-overrides")
-        await setAssignee(binding.conversationKey, input.assignee, {
-          adapterId: binding.adapterId,
-          via: "delegation-handoff",
+      const { readForResolution, setAssignee, upsertByConversationKey } =
+        await import("@/lib/db/conversation-overrides")
+      const current = currentRunBinding(await listExecutionRunBindings(input.runId))
+      // A chat nobody has set anything on has no row to assign yet.
+      if (current && run.sessionId && !(await readForResolution(current.conversationKey))) {
+        await upsertByConversationKey({
+          conversationKey: current.conversationKey,
+          sessionId: run.sessionId,
         })
       }
+      const assigned = await withHandoffWrite(async () => {
+        const latest = await getDb().executionRunInterrupts.get(interruptId)
+        if (latest?.status !== "pending") return false
+        if (await delegationStopRequested(input.runId)) {
+          await finishExecutionRunInterrupt(input.runId, interruptId, "expired", now)
+          return false
+        }
+        if (current) {
+          await setAssignee(current.conversationKey, input.assignee, {
+            adapterId: current.adapterId,
+            via: "delegation-handoff",
+          })
+        }
+        return true
+      })
+      if (!assigned) return { handedOff: false, reason: "stopped" }
+      binding = current
     } catch (error) {
       // Compensate only if THIS handoff interrupt is still pending — if a
       // concurrent `stop` already closed it, never append `run.resumed` and
@@ -510,11 +751,31 @@ export async function handOffDelegationToHuman(
             )
           )
           .catch(() => undefined)
+        await release()
       }
       throw error
     }
 
-    return { handedOff: true, interruptId }
+    // The work has changed hands. A brief that does not arrive does not undo
+    // that; the caller says so instead.
+    if (binding && input.deliverBrief) {
+      const brief = await buildDelegationHandoffBrief(input.runId)
+      briefDelivered = brief
+        ? await input
+            .deliverBrief({
+              conversationKey: binding.conversationKey,
+              adapterId: binding.adapterId,
+              brief,
+              idempotencyKey: `delegation-handoff:${input.runId}:${interruptId}`,
+            })
+            .catch(() => false)
+        : false
+    }
+    return {
+      handedOff: true,
+      interruptId,
+      ...(briefDelivered !== undefined ? { briefDelivered } : {}),
+    }
   })
 }
 
@@ -528,14 +789,15 @@ export interface ResumeHandoffInput {
 /**
  * Hand the work back.
  *
- * Clearing the assignee happens BEFORE closing the interrupt (ADV03):
- * `setAssignee(..., null)` is idempotent whereas approving the interrupt is
- * irreversible. If writing routing fails, the interrupt stays pending so a
- * retry can still clear the assignee and restore normal routing.
+ * The conversation and the interrupt change together, so a failed write leaves
+ * a handoff that can be handed back again (ADV03). The runs the handoff paused
+ * go on after that: in the other order, a stop that won in between would leave
+ * them working under a delegation that has ended. `haltedRunIds` names those
+ * that did not go on.
  */
 export async function resumeDelegationHandoff(
   input: ResumeHandoffInput
-): Promise<{ resumed: boolean }> {
+): Promise<{ resumed: boolean; haltedRunIds?: string[] }> {
   return withDelegationHandoffLock(input.runId, async () => {
     const interrupt = await getDb().executionRunInterrupts.get(input.interruptId)
     if (!interrupt || interrupt.runId !== input.runId || interrupt.status !== "pending") {
@@ -543,20 +805,35 @@ export async function resumeDelegationHandoff(
     }
     if (interrupt.type !== "human_handoff") return { resumed: false }
 
-    const bindings = await listExecutionRunBindings(input.runId)
-    const binding = currentRunBinding(bindings)
-    if (binding) {
-      const { setAssignee } = await import("@/lib/db/conversation-overrides")
-      await setAssignee(binding.conversationKey, null, {
-        adapterId: binding.adapterId,
-        via: "delegation-handoff-return",
-      })
-    }
-
     const now = input.now ?? Date.now()
-    const { resolveRunInterruptFromSource } = await import("@/lib/execution/run-control")
-    await resolveRunInterruptFromSource(input.runId, input.interruptId, "approve", input.actor, now)
-    return { resumed: true }
+    const closed = await closeHandoff({
+      interrupt,
+      binding: currentRunBinding(await listExecutionRunBindings(input.runId)),
+      resolution: "approve",
+      via: "delegation-handoff-return",
+      ...(input.actor ? { actor: input.actor } : {}),
+      now,
+    })
+    if (!closed) return { resumed: false }
+
+    const initiator = (await getExecutionRun(input.runId))?.initiator
+    const haltedRunIds = await releaseHaltedRuns(
+      haltedRunsOf(interrupt.subject),
+      interrupt.id,
+      controlActorOf(input.actor, initiator)
+    )
+    if (haltedRunIds.length === 0) return { resumed: true }
+    await runEventJournal
+      .append(
+        input.runId,
+        semanticRunEvent(
+          "run.degraded",
+          { reason: "handback_incomplete", haltedRunIds },
+          { ts: now, sourceEventId: `handoff:${interrupt.id}:handback-incomplete` }
+        )
+      )
+      .catch(() => undefined)
+    return { resumed: true, haltedRunIds }
   })
 }
 
@@ -565,11 +842,9 @@ export async function resumeDelegationHandoff(
  *
  * `recoverPendingRunInterrupts` expires anything past its deadline, which is
  * right for a tool approval — nobody answered, deny and move on — and wrong
- * for a handoff or a delivery decision (`isOverdueOnlyInterrupt`): expiring a
- * handoff would silently un-assign work a person still owns, and expiring a
- * delivery decision would decide for them. The deadline is an SLA, so it
- * produces a visible `run.degraded` (once, by `sourceEventId`) and the
- * interrupt stays pending. Called at startup and on every delegation
+ * for what a person is only late with (`isOverdueOnlyInterrupt`). The deadline
+ * is an SLA, so it produces a visible `run.degraded` (once, by `sourceEventId`)
+ * and the interrupt stays pending. Called at startup and on every delegation
  * reconcile, so the mark lands within a tick of the due time.
  */
 export async function markOverdueParkedInterrupts(now: number = Date.now()): Promise<number> {
@@ -577,17 +852,19 @@ export async function markOverdueParkedInterrupts(now: number = Date.now()): Pro
   let marked = 0
   for (const interrupt of pending) {
     if (!isOverdueOnlyInterrupt(interrupt) || interrupt.expiresAt > now) continue
-    const handoff = interrupt.type === "human_handoff"
+    const [reason, scope] =
+      interrupt.type === "human_handoff"
+        ? ["handoff_overdue", "handoff"]
+        : isExternalTaskPauseInterrupt(interrupt)
+          ? ["external_answer_overdue", "external-pause"]
+          : ["decision_overdue", "delivery-decision"]
     try {
       await runEventJournal.append(
         interrupt.runId,
         semanticRunEvent(
           "run.degraded",
-          { reason: handoff ? "handoff_overdue" : "decision_overdue", interruptId: interrupt.id },
-          {
-            ts: now,
-            sourceEventId: `${handoff ? "handoff" : "delivery-decision"}:${interrupt.id}:overdue`,
-          }
+          { reason, interruptId: interrupt.id },
+          { ts: now, sourceEventId: `${scope}:${interrupt.id}:overdue` }
         )
       )
       marked += 1

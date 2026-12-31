@@ -134,7 +134,11 @@ jest.mock("@/lib/db/background-tasks", () => ({
   listBackgroundTaskRecords: jest.fn(async () => []),
   interruptBackgroundTasksOnBoot: jest.fn(async () => []),
 }))
-import { getBackgroundTaskRecord, updateBackgroundTaskRecord } from "@/lib/db/background-tasks"
+import {
+  admitBackgroundDispatch,
+  getBackgroundTaskRecord,
+  updateBackgroundTaskRecord,
+} from "@/lib/db/background-tasks"
 const mockGetRecord = getBackgroundTaskRecord as jest.MockedFunction<typeof getBackgroundTaskRecord>
 const mockUpdateRecord = updateBackgroundTaskRecord as jest.MockedFunction<
   typeof updateBackgroundTaskRecord
@@ -577,6 +581,27 @@ describe("runDispatchAgentTool — call modes", () => {
         expect(mockUpdateRecord).toHaveBeenCalledWith(
           "orig-1",
           expect.objectContaining({ resumedByRunId: expect.any(String) })
+        )
+      }
+    )
+
+    it.each([true, false])(
+      "leaves the original recoverable when the continuation never began (background: %s)",
+      async (background) => {
+        mockGetRecord.mockResolvedValue(finishedRecord({ status: "interrupted" }))
+        mockGetDef.mockReturnValue({ id: "coder", name: "coder", description: "d" } as never)
+        if (background) {
+          jest.mocked(admitBackgroundDispatch).mockRejectedValueOnce(new Error("disk full"))
+        } else jest.mocked(startToolExecutionRun).mockRejectedValueOnce(new Error("disk full"))
+        const out = await runDispatchAgentTool({
+          sessionId: "chat-1",
+          args: { resume: "orig-1", prompt: "go on", background },
+        })
+        expect(out).toContain("disk full")
+        expect(mockDispatch).not.toHaveBeenCalled()
+        expect(mockUpdateRecord).not.toHaveBeenCalledWith(
+          "orig-1",
+          expect.objectContaining({ resumedByRunId: expect.anything() })
         )
       }
     )

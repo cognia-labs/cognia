@@ -89,6 +89,7 @@ describe("reconcileOrphanedChildRuns", () => {
       ownership: ChildRunOwnership
       launcher?: Set<string>
       outbox?: Set<string>
+      waiting?: Set<string>
     }
   ) {
     const settled: string[] = []
@@ -96,6 +97,7 @@ describe("reconcileOrphanedChildRuns", () => {
       listOpenRuns: async () => rows,
       isLauncherRun: async (id) => options.launcher?.has(id) ?? true,
       hasOutboxEntry: async (childId) => options.outbox?.has(childId) ?? false,
+      waitsAtExternalAgent: async (id) => options.waiting?.has(id) ?? false,
       settleCancelled: async (id) => {
         settled.push(id)
         return true
@@ -127,6 +129,15 @@ describe("reconcileOrphanedChildRuns", () => {
     expect(settled).toEqual(["execution:job:orphan"])
   })
 
+  it("leaves a run whose task waits at an external agent for a person", async () => {
+    const { value, settled } = deps([run("execution:job:parked"), run("execution:job:gone")], {
+      ownership: inProcessOwnership(),
+      waiting: new Set(["execution:job:parked"]),
+    })
+    await expect(reconcileOrphanedChildRuns(value)).resolves.toEqual(["execution:job:gone"])
+    expect(settled).toEqual(["execution:job:gone"])
+  })
+
   it("picks no claims at all in a browser without Web Locks", async () => {
     // jsdom: a browser window, no `navigator.locks`.
     __resetChildRunOwnershipForTesting()
@@ -156,6 +167,7 @@ describe("reconcileOrphanedChildRuns", () => {
       },
       isLauncherRun: async () => true,
       hasOutboxEntry: async () => false,
+      waitsAtExternalAgent: async () => false,
       settleCancelled: async () => true,
       ownership: {
         hold: ownership.hold,

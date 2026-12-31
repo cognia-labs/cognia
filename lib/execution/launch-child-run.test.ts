@@ -8,17 +8,38 @@ jest.mock("@/lib/ai/agent/agent-executor", () => ({
 
 const externalExecuteMock = jest.fn()
 const externalCancelMock = jest.fn(async () => undefined)
-const externalGetAgentMock = jest.fn(
-  (_id: string): { config?: { protocol: string; autoApprovePatterns?: string[] } } | undefined => ({
-    config: { protocol: "codex-app-server" },
-  })
+// The sessions this process still holds, or `everything` for a live process.
+const liveSessions = { has: jest.fn((_id: string) => true) }
+const externalConnectMock = jest.fn(async (_id: string) => undefined)
+const externalResumeMock = jest.fn(async (_agentId: string, _sessionId: string) => undefined)
+const readSessionTaskMock = jest.fn(
+  async (..._args: unknown[]): Promise<{ taskId: string; state: string } | undefined> => undefined
 )
+const externalGetAgentMock = jest.fn<
+  | {
+      config?: { protocol: string; autoApprovePatterns?: string[] }
+      connectionStatus?: string
+      sessions?: typeof liveSessions
+    }
+  | undefined,
+  [string]
+>()
 jest.mock("@/lib/ai/agent/external/manager", () => ({
   getExternalAgentManager: () => ({
     execute: externalExecuteMock,
     cancel: externalCancelMock,
     getAgent: (id: string) => externalGetAgentMock(id),
+    connect: externalConnectMock,
+    resumeSession: externalResumeMock,
+    readSessionTask: readSessionTaskMock,
   }),
+}))
+const ensureReadyMock = jest.fn(async (_id: string): Promise<unknown> => ({
+  ok: false,
+  reason: "unknown-agent",
+}))
+jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
+  ensureExternalAgentReady: (id: string) => ensureReadyMock(id),
 }))
 
 const placeDispatchedAgentMock = jest.fn(async (..._args: unknown[]) => undefined)
@@ -79,11 +100,13 @@ import type { TwinAnswerInput } from "@/types/modules/ports/twin-answer"
 import {
   cancelParkedExternalJob,
   childJobExecutionRunId,
+  continueParkedExternalJob,
   grantFieldsSet,
   launchChildRun,
   startAgentEngine,
   type LaunchChildRunResult,
 } from "./launch-child-run"
+import { reconcileOrphanedChildRuns } from "./child-run-ownership"
 
 const PARENT_ID = "execution:team:run_team_parent"
 
@@ -130,6 +153,11 @@ beforeEach(async () => {
   await restoreDb()
   executeAgentMock.mockReset()
   externalExecuteMock.mockReset()
+  externalGetAgentMock.mockReset().mockReturnValue({
+    config: { protocol: "codex-app-server" },
+    connectionStatus: "connected",
+    sessions: liveSessions,
+  })
   placeDispatchedAgentMock.mockReset()
   placeDispatchedAgentMock.mockImplementation(async () => undefined)
   registerAgentMock.mockClear()
@@ -334,6 +362,32 @@ describe("launchChildRun: agent", () => {
       "summarise",
       expect.objectContaining({ calledFrom: null })
     )
+  })
+
+  it("registers a caller's engine that asks for it, with its owner and its usage (R05)", async () => {
+    const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 }
+    const launched = started(
+      await launchChildRun({
+        sessionId: "chat",
+        target: {
+          kind: "agent",
+          label: "reviewer",
+          background: { label: "reviewer", kind: "plugin-agent", prompt: "p", pluginId: "acme" },
+          engine: { run: async () => ({ status: "completed", text: "ok", usage }) },
+        },
+        title: "reviewer",
+        childId: "bg_engine",
+      })
+    )
+    await launched.outcome
+    expect(registerAgentMock).toHaveBeenCalledWith("bg_engine", {
+      label: "reviewer",
+      kind: "plugin-agent",
+      prompt: "p",
+      pluginId: "acme",
+      sessionId: "chat",
+    })
+    expect(finishAgentMock).toHaveBeenCalledWith("bg_engine", { text: "ok", usage })
   })
 
   it("lets the turn that waits for a background child lend it its place", async () => {
@@ -602,11 +656,6 @@ describe("launchChildRun: a caller's own agent engine", () => {
 })
 
 describe("launchChildRun: external", () => {
-  beforeEach(() => {
-    externalGetAgentMock.mockReset()
-    externalGetAgentMock.mockReturnValue({ config: { protocol: "codex-app-server" } })
-  })
-
   it("refuses unhonourable grant sub-fields before writing anything", async () => {
     const result = await launchChildRun({
       target: { kind: "external", agentId: "codex", prompt: "p" },
@@ -1590,6 +1639,165 @@ describe("launchChildRun external taskPause (F10)", () => {
     } finally {
       installed.dispose()
     }
+  })
+})
+
+describe("parked external task: what the agent says (R01-R03)", () => {
+  const pause = {
+    reason: "input-required" as const,
+    taskId: "task-1",
+    contextId: "ctx-1",
+    agentId: "a2a",
+    externalSessionId: "sess-1",
+  }
+
+  async function park(childId: string) {
+    externalExecuteMock.mockResolvedValueOnce({
+      success: true,
+      sessionId: "sess-1",
+      finalResponse: "which one?",
+      taskPause: { reason: "input-required", taskId: "task-1", contextId: "ctx-1" },
+    })
+    const launched = started(
+      await launchChildRun({
+        target: { kind: "external", agentId: "a2a", prompt: "go" },
+        title: "remote",
+        childId,
+      })
+    )
+    await launched.outcome
+    externalExecuteMock.mockReset()
+    return launched.executionRunId
+  }
+  const reasons = async (runId: string) =>
+    (await listExecutionRunEvents(runId))
+      .filter((event) => event.type === "run.degraded")
+      .map((event) => event.payload.reason)
+
+  beforeEach(() => {
+    externalCancelMock.mockClear()
+    externalResumeMock.mockClear()
+    readSessionTaskMock.mockReset().mockResolvedValue(undefined)
+    liveSessions.has.mockReturnValue(true)
+  })
+
+  it("outlives the process that launched it: the orphan sweep leaves it waiting", async () => {
+    const runId = await park("r01")
+    await expect(reconcileOrphanedChildRuns()).resolves.toEqual([])
+    expect(await getExecutionRun(runId)).toMatchObject({ status: "waiting" })
+  })
+
+  it("stays answerable after the time the person had for it", async () => {
+    const runId = await park("r01-late")
+    const later = Date.now() + 31 * 60_000
+    const { recoverPendingRunInterrupts } = await import("./run-control")
+    await recoverPendingRunInterrupts(later)
+    await recoverPendingRunInterrupts(later)
+    const [question] = await getDb().executionRunInterrupts.where("runId").equals(runId).toArray()
+    expect(question).toMatchObject({ status: "pending" })
+    expect(await reasons(runId)).toEqual(["external_answer_overdue"])
+  })
+
+  it.each([
+    [{ state: "completed", text: "SAVED" }, { status: "completed", text: "SAVED" }, "completed"],
+    [{ state: "failed", error: "broke" }, { status: "failed", error: "broke" }, "failed"],
+    [{ state: "canceled" }, { status: "cancelled" }, "cancelled"],
+  ])("takes the result of a task that ended offline: %j", async (task, outcome, status) => {
+    const runId = await park(`r02-${status}`)
+    liveSessions.has.mockReturnValue(false)
+    readSessionTaskMock.mockResolvedValue({ taskId: "task-1", ...task })
+    const continued = await continueParkedExternalJob(runId, pause, { input: "the first" })
+    expect(externalResumeMock).toHaveBeenCalledWith("a2a", "sess-1")
+    expect(externalExecuteMock).not.toHaveBeenCalled()
+    expect(continued.outcome).toMatchObject(outcome)
+    expect(await getExecutionRun(runId)).toMatchObject({ status })
+    expect(await reasons(runId)).toEqual(["external_answer_not_sent"])
+  })
+
+  it("starts nothing new when the agent forgot the task", async () => {
+    const runId = await park("r02-gone")
+    readSessionTaskMock.mockResolvedValue({ taskId: "task-1", state: "not_found" })
+    const continued = await continueParkedExternalJob(runId, pause, { input: "the first" })
+    expect(externalExecuteMock).not.toHaveBeenCalled()
+    expect(continued.outcome.status).toBe("failed")
+  })
+
+  it("keeps the question when the answer did not arrive and the task still waits", async () => {
+    const runId = await park("r02-lost")
+    readSessionTaskMock.mockResolvedValue({ taskId: "task-1", state: "paused" })
+    externalExecuteMock.mockResolvedValue({ success: false, error: "connection reset" })
+    await expect(continueParkedExternalJob(runId, pause, { input: "the first" })).rejects.toThrow(
+      "connection reset"
+    )
+    expect(await getExecutionRun(runId)).toMatchObject({ status: "waiting" })
+  })
+
+  it("does not call a task cancelled that the agent still runs", async () => {
+    const runId = await park("r03-working")
+    readSessionTaskMock.mockResolvedValue({ taskId: "task-1", state: "working" })
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick"] })
+    try {
+      const stop = cancelParkedExternalJob(runId, pause)
+      const refused = expect(stop).rejects.toThrow("has not ended yet")
+      await jest.advanceTimersByTimeAsync(10_000)
+      await refused
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(externalCancelMock).toHaveBeenCalledTimes(1)
+    expect(await getExecutionRun(runId)).toMatchObject({ status: "waiting" })
+    expect(await reasons(runId)).toEqual(["external_stop_unconfirmed"])
+  })
+
+  it("settles a stop that came too late from the finished task", async () => {
+    const runId = await park("r03-completed")
+    readSessionTaskMock.mockResolvedValue({
+      taskId: "task-1",
+      state: "completed",
+      text: "SAVED",
+    } as never)
+    await cancelParkedExternalJob(runId, pause)
+    expect(await getExecutionRun(runId)).toMatchObject({ status: "completed" })
+  })
+
+  it("lets go of a task whose agent was removed here, and says so", async () => {
+    const runId = await park("r03-removed")
+    externalGetAgentMock.mockReturnValueOnce(undefined)
+    await cancelParkedExternalJob(runId, pause)
+    expect(externalCancelMock).not.toHaveBeenCalled()
+    expect(await getExecutionRun(runId)).toMatchObject({ status: "cancelled" })
+    expect(await reasons(runId)).toEqual(["external_stop_unconfirmed"])
+  })
+
+  it.each([
+    [{ success: true, finalResponse: "done first" }, "completed", []],
+    [{ success: false, stopReason: "cancelled" }, "cancelled", []],
+    [
+      {
+        success: false,
+        stopReason: "cancelled",
+        error: "A2A task task-1 may still be running",
+        errorCode: "turn_stop_unconfirmed",
+      },
+      "cancelled",
+      ["external_stop_unconfirmed"],
+    ],
+  ])("settles a stopped turn from its answer: %j", async (result, status, notes) => {
+    const controller = new AbortController()
+    externalExecuteMock.mockImplementation(async () => {
+      controller.abort()
+      return result
+    })
+    const launched = started(
+      await launchChildRun({
+        target: { kind: "external", agentId: "a2a", prompt: "go" },
+        title: "remote",
+        signal: controller.signal,
+      })
+    )
+    await expect(launched.outcome).resolves.toMatchObject({ status })
+    expect(await getExecutionRun(launched.executionRunId)).toMatchObject({ status })
+    expect(await reasons(launched.executionRunId)).toEqual(notes)
   })
 })
 

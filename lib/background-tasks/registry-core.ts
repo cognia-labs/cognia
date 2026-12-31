@@ -252,6 +252,11 @@ export interface BackgroundTaskRegistryOptions<T> {
     meta: BackgroundTaskStartMeta,
     settle: BackgroundTaskSettleInfo
   ) => void
+  /**
+   * The value a run paused at an external agent has once that ends, for whoever
+   * collects it then. Without it a pause is collected like any other result.
+   */
+  resultOfSettlement?: (runId: string, settle: BackgroundTaskSettleInfo) => T
 }
 
 export interface BackgroundTaskControls {
@@ -270,6 +275,8 @@ interface Entry<T> {
   usage?: BackgroundTaskUsage
   controls?: BackgroundTaskControls
   cancelled?: boolean
+  /** The promise resolved with a pause, not with an end: see `settleWaiting`. */
+  waiting?: boolean
   stopLease?: () => void
 }
 
@@ -287,12 +294,15 @@ export class BackgroundTaskRegistry<T> {
     settle: BackgroundTaskSettleInfo
   ) => void
 
+  private readonly resultOfSettlement?: (runId: string, settle: BackgroundTaskSettleInfo) => T
+
   constructor(options: BackgroundTaskRegistryOptions<T>) {
     this.projectForJournal = options.projectForJournal
     this.journal = options.journal
     this.now = options.now ?? Date.now
     this.onDiscard = options.onDiscard
     this.onSettle = options.onSettle
+    this.resultOfSettlement = options.resultOfSettlement
   }
 
   start(
@@ -451,6 +461,7 @@ export class BackgroundTaskRegistry<T> {
         if (projection.waiting) {
           // Remote task paused awaiting user input/auth (ADV05): do not mark
           // the background record `done` or emit a completion settlement.
+          entry.waiting = true
           entry.resultText = projection.text
           entry.usage = projection.usage
           return
@@ -515,6 +526,10 @@ export class BackgroundTaskRegistry<T> {
     return this.runs.get(runId)?.meta
   }
 
+  /**
+   * Take a run's result, which ends its tracking here. A run that is paused
+   * answers with the pause and stays: its result is still to come.
+   */
   async collect(
     runId: string,
     options?: { authorize?: (meta: BackgroundTaskStartMeta) => boolean | Promise<boolean> }
@@ -525,7 +540,8 @@ export class BackgroundTaskRegistry<T> {
     try {
       return await entry.promise
     } finally {
-      if (this.runs.get(runId) === entry) this.runs.delete(runId)
+      const paused = this.resultOfSettlement && entry.waiting && entry.status === "running"
+      if (!paused && this.runs.get(runId) === entry) this.runs.delete(runId)
     }
   }
 
@@ -565,13 +581,17 @@ export class BackgroundTaskRegistry<T> {
     entry.settledAt = settledAt
     if (patch.resultText !== undefined) entry.resultText = patch.resultText
     if (patch.error !== undefined) entry.error = patch.error
-    this.fireOnSettle(runId, entry.meta, {
+    const settle: BackgroundTaskSettleInfo = {
       status: patch.status,
       settledAt,
       ...(patch.resultText !== undefined ? { resultText: patch.resultText } : {}),
       ...(patch.error !== undefined ? { error: patch.error } : {}),
       ...(patch.interrupted ? { interrupted: true } : {}),
-    })
+    }
+    if (this.resultOfSettlement) {
+      entry.promise = Promise.resolve(this.resultOfSettlement(runId, settle))
+    }
+    this.fireOnSettle(runId, entry.meta, settle)
     return true
   }
 

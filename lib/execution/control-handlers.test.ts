@@ -24,6 +24,7 @@ import {
 } from "@/lib/db/execution-runs"
 import { createRunInterrupt, executeRunControlCommand } from "./run-control"
 import { settleHeldSteer, steerRun } from "./steer"
+import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { registerRunRetryHandler } from "./run-retry-registry"
 
 import { __resetRunStopsForTesting, registerRunStop } from "./run-stops"
@@ -67,6 +68,7 @@ const mockStartSquadRun = jest.fn(
     }
 )
 jest.mock("@/lib/squads/squad/start-squad-run", () => ({
+  mintSquadRunId: () => "run_team_new",
   startSquadRun: (...args: unknown[]) => mockStartSquadRun(...(args as [unknown])),
 }))
 
@@ -131,6 +133,18 @@ const mockRetryWorkflowRun = jest.fn(
     triggeredBy?: unknown
     onAdmitted?: (runId: string) => void
   }) => {
+    await jest
+      .requireActual<typeof import("@/lib/db/schema")>("@/lib/db/schema")
+      .getDb()
+      .workflowRuns.put({
+        id: "wf-run-2",
+        workflowId: "wf-1",
+        status: "pending",
+        triggerKind: "trigger.manual",
+        triggerPayload: {},
+        workflowSnapshot: { id: "wf-1", name: "Publish", nodes: [], edges: [] },
+        startedAt: 7,
+      } as never)
     _input.onAdmitted?.("wf-run-2")
     // Deliberately never settles: `executeDeployedWorkflow` resolves at
     // COMPLETION, and a control command that waited for that would hold the
@@ -439,15 +453,18 @@ describe("execution source control handlers", () => {
     installed.dispose()
   })
 
-  it.each(["scheduled"] as const)(
-    "registers %s runs with the workflow cancellation handler",
-    async (kind) => {
+  it.each([true, false])(
+    "stops a scheduled run through the Scheduler (held by it: %s)",
+    async (cancelled) => {
+      const cancelExecution = jest
+        .spyOn(getTaskScheduler(), "cancelExecution")
+        .mockResolvedValue({ cancelled } as never)
       const installed = installExecutionRunControlHandlers()
       await createExecutionRun({
-        id: `${kind}-run`,
-        kind,
-        sourceId: `${kind}-source`,
-        title: "Workflow",
+        id: "scheduled-run",
+        kind: "scheduled",
+        sourceId: "exec-1",
+        title: "Nightly backup",
         status: "running",
         initiator: { remoteUserId: "operator-1" },
         currentRevision: 0,
@@ -456,16 +473,18 @@ describe("execution source control handlers", () => {
       })
 
       const result = await executeRunControlCommand({
-        runId: `${kind}-run`,
+        runId: "scheduled-run",
         action: "stop",
-        idempotencyKey: `${kind}-stop`,
+        idempotencyKey: "scheduled-stop",
         expectedRevision: 0,
         actor: { remoteUserId: "operator-1" },
       })
 
-      expect(result.accepted).toBe(true)
-      expect(mockCancelWorkflowRun).toHaveBeenCalledWith(`${kind}-source`, "im_control")
+      expect(result.accepted).toBe(cancelled)
+      expect(cancelExecution).toHaveBeenCalledWith("exec-1")
+      expect(mockCancelWorkflowRun).not.toHaveBeenCalled()
       installed.dispose()
+      cancelExecution.mockRestore()
     }
   )
 })
@@ -921,7 +940,12 @@ describe("team run control", () => {
    */
   it("retries a settled run as a new linked run through startSquadRun", async () => {
     const handlers = installExecutionRunControlHandlers()
-    mockGetAgentTeamRun.mockResolvedValue({ id: "run_team_5", teamId: "team-5", status: "failed" })
+    mockGetAgentTeamRun.mockResolvedValue({
+      id: "run_team_5",
+      teamId: "team-5",
+      status: "failed",
+      objective: "Ship the release",
+    })
     await seedTeamRun("run_team_5", { status: "failed", sessionId: "s-1" })
     await createExecutionRun({
       id: "execution:team:run_team_new",
@@ -942,6 +966,8 @@ describe("team run control", () => {
       expect.objectContaining({
         squadId: "team-5",
         parentRunId: "execution:team:run_team_5",
+        // The run's own goal, never whatever the Squad works on today (H05).
+        goal: "Ship the release",
         session: { id: "s-1" },
       })
     )
@@ -1547,6 +1573,46 @@ describe("retry mints a replacement instead of reopening a settled run", () => {
     expect(await getExecutionRun("execution:workflow:wf-run-2")).toMatchObject({
       replacesRunId: "execution:workflow:wf-run-1",
       obligationId: "execution:workflow:wf-run-1",
+    })
+    handlers.dispose()
+  })
+
+  it("links the replacement though nothing has projected it yet, and asks for one run only (H06)", async () => {
+    const handlers = installExecutionRunControlHandlers()
+    mockRetryWorkflowRun.mockClear()
+    await seedFailedWorkflow()
+    await createExecutionRun({
+      id: "execution:delegation:d6",
+      kind: "delegation",
+      sourceId: "d6",
+      title: "The brief",
+      status: "recovery_required",
+      initiator: { remoteUserId: "operator-1" },
+      currentRevision: 0,
+      startedAt: 1,
+      updatedAt: 6,
+    })
+    await getDb().executionRuns.update("execution:workflow:wf-run-1", {
+      parentRunId: "execution:delegation:d6",
+    })
+    const result = await executeRunControlCommand({
+      runId: "execution:delegation:d6",
+      action: "retry",
+      idempotencyKey: "h06-retry",
+      expectedRevision: 0,
+      actor: { remoteUserId: "operator-1" },
+    })
+    expect(result.accepted).toBe(true)
+    // The run that is replaced names the retry, whichever of the two entries asks.
+    expect(mockRetryWorkflowRun).toHaveBeenCalledTimes(1)
+    expect(mockRetryWorkflowRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        idempotencyKey: "run-control-retry:execution:workflow:wf-run-1",
+      })
+    )
+    expect(await getExecutionRun("execution:workflow:wf-run-2")).toMatchObject({
+      parentRunId: "execution:delegation:d6",
+      replacesRunId: "execution:workflow:wf-run-1",
     })
     handlers.dispose()
   })

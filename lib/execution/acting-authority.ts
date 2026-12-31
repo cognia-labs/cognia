@@ -211,6 +211,8 @@ export async function startToolExecutionRun(
     title?: string
     /** What the row projects (a Scheduler execution). Defaults to the run itself. */
     sourceId?: string
+    /** A Scheduler execution that does its own work, not an agent's turn. */
+    kind?: "scheduled"
     /**
      * The writer of a child run's row, recorded on its opening event (ids and
      * codes only) so boot reconciliation can tell the launcher's children from
@@ -365,7 +367,7 @@ export async function startToolExecutionRun(
       await db.executionRuns.add({
         id,
         sessionId,
-        kind: job ? "job" : "agent-turn",
+        kind: options.kind ?? (job ? "job" : "agent-turn"),
         sourceId: options.sourceId ?? (job ? id.slice("execution:job:".length) : id),
         title: options.title ?? "Tool execution",
         status: "running",

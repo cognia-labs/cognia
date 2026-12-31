@@ -7,11 +7,8 @@
  */
 
 import {
-  currentRunBinding,
-  finishExecutionRunInterrupt,
   getExecutionRun,
   listChildExecutionRuns,
-  listExecutionRunBindings,
   runEventJournal,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
@@ -364,7 +361,10 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
                 decision: "allow",
                 ...(command.forRequest ? { forRequest: true } : {}),
               })
-            : { decision: "deny" }
+            : {
+                decision: "deny",
+                ...(command.denyReason ? { message: command.denyReason } : {}),
+              }
         )
       ) {
         throw new Error("Agent permission request is no longer active")
@@ -384,6 +384,17 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       return
     }
     throw new UnsupportedForKindError(command.action, "workflow")
+  }
+
+  /** A Scheduler execution that does its own work: only the Scheduler can stop it. */
+  const scheduled: RunControlHandler = async (command) => {
+    if (command.action === "open_details") return
+    if (command.action !== "stop") throw new UnsupportedForKindError(command.action, "scheduled")
+    const run = await getExecutionRun(command.runId)
+    if (!run) throw new Error("Execution run not found")
+    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+    const { cancelled } = await getTaskScheduler().cancelExecution(run.sourceId)
+    if (!cancelled) throw new Error("The Scheduler does not hold this execution")
   }
 
   /**
@@ -471,20 +482,12 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     const durable = await getAgentTeamRun(run.sourceId).catch(() => undefined)
     const teamId = durable?.teamId ?? (await teamIdForExecutionRun(run.id))
     if (!teamId) throw new UnsupportedForKindError("retry", "team")
-    const [{ startSquadRun }, { buildSquadStartInput }] = await Promise.all([
-      import("@/lib/squads/squad/start-squad-run"),
-      import("@/lib/squads/squad/build-start-input"),
-    ])
-    const result = await startSquadRun(
-      buildSquadStartInput({
-        squadId: teamId,
-        surface: {
-          kind: "retry",
-          replacesRunId: run.id,
-          ...(run.sessionId ? { sessionId: run.sessionId } : {}),
-        },
-      })
-    )
+    const { startSquadReplacement } = await import("@/lib/squads/squad/replace-squad-run")
+    const result = await startSquadReplacement({
+      teamId,
+      replacesRunId: run.id,
+      ...(durable ? { record: durable } : {}),
+    })
     if (!result.started || !result.executionRunId) {
       throw new Error(result.reason ?? "source_rejected")
     }
@@ -650,6 +653,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         if (!handback.resumed) {
           throw new Error("Delegation handoff is no longer pending")
         }
+        const outcome = handback.haltedRunIds ? { haltedRunIds: handback.haltedRunIds } : undefined
         // A note attached to the return is a correction, and it travels the
         // same way every other correction does — through the engine's own
         // steering gate, never into the journal.
@@ -665,7 +669,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
             })
           }
         }
-        return
+        return outcome
       }
     }
 
@@ -698,31 +702,11 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       throw new UnsupportedForKindError(command.action, "delegation")
     }
     if (command.action === "stop") {
-      // Stopping a delegation parked on a human handoff (or any pending
-      // interrupt) must release conversation assignment and close the pending
-      // interrupts so the delegation actually transitions out of `waiting` and
-      // settles as `cancelled`.
-      const pendingInterrupts = await getDb()
-        .executionRunInterrupts.where("[runId+status]")
-        .equals([command.runId, "pending"])
-        .toArray()
-      if (pendingInterrupts.some((row) => row.type === "human_handoff")) {
-        const bindings = await listExecutionRunBindings(command.runId)
-        const binding = currentRunBinding(bindings)
-        if (binding) {
-          const { setAssignee } = await import("@/lib/db/conversation-overrides")
-          await setAssignee(binding.conversationKey, null, {
-            adapterId: binding.adapterId,
-            via: "delegation-handoff-stop",
-          }).catch(() => undefined)
-        }
-      }
-      const stopNow = Date.now()
-      for (const pendingInterrupt of pendingInterrupts) {
-        await finishExecutionRunInterrupt(command.runId, pendingInterrupt.id, "expired", stopNow, {
-          sourceWinner: true,
-        }).catch(() => undefined)
-      }
+      // What it waited on is withdrawn with it, and a chat it had handed to a
+      // person comes back, so it can settle as `cancelled`. A failed hand-back
+      // is on record and the reconciler retries it.
+      const { closePendingInterruptsForStop } = await import("./delegation-handoff")
+      await closePendingInterruptsForStop(command.runId)
       return
     }
     if (forwarded > 0 && command.action === "pause") {
@@ -764,6 +748,10 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
    *     reserved. `executeDeployedWorkflow` resolves at COMPLETION, and a
    *     control command that waited for that would hold the gate's per-run lock
    *     for the length of the workflow.
+   *
+   * A settled run is replaced once, so the run itself is the retry's key. A
+   * press whose answer got lost, or whose replacement could not be linked, is
+   * answered with the run it already started when it is made again.
    */
   const workflowRetry: RunRetryHandler = async ({ run, command }) => {
     if (!TERMINAL_RETRY_STATUSES.has(run.status)) {
@@ -772,10 +760,11 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     const seed = await getDb().workflowRuns.get(run.sourceId)
     if (!seed) throw new Error(`Workflow run not found: ${run.sourceId}`)
 
-    const [{ retryWorkflowRun }, { workflowExecutionRunId }] = await Promise.all([
-      import("@/lib/workflow/runtime/execution-authority"),
-      import("./workflow-bridge"),
-    ])
+    const [{ retryWorkflowRun }, { projectWorkflowRun, workflowExecutionRunId }] =
+      await Promise.all([
+        import("@/lib/workflow/runtime/execution-authority"),
+        import("./workflow-bridge"),
+      ])
 
     let admitted: string | undefined
     let markAdmitted: () => void = () => undefined
@@ -788,6 +777,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       operatedBy: run.initiator?.remoteUserId ?? run.initiator?.platformIdentityId ?? "run-control",
       ...(seed.triggeredBy ? { triggeredBy: seed.triggeredBy } : {}),
       attended: seesRunQuestions(command.actor),
+      idempotencyKey: `run-control-retry:${run.id}`,
       onAdmitted: (runId) => {
         admitted = runId
         markAdmitted()
@@ -798,6 +788,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
     // detached run.
     await Promise.race([reserved, execution.then(() => undefined)])
     if (!admitted) admitted = (await execution).runId
+    await projectWorkflowRun(admitted)
     return { runId: workflowExecutionRunId(admitted) }
   }
 
@@ -852,8 +843,9 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       case "team":
         return team
       case "workflow":
-      case "scheduled":
         return workflow
+      case "scheduled":
+        return scheduled
       case "goal":
         return goal
       case "plan":
@@ -1094,9 +1086,8 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
   const unregisterJob = registerRunControlHandler("job", job)
   const unregisterSecurityScan = registerRunControlHandler("security-scan", securityScan)
   const unregisterBot = registerRunControlHandler("bot", bot)
-  const unregisterWorkflows = (["workflow", "scheduled"] as const).map((kind) =>
-    registerRunControlHandler(kind, workflow)
-  )
+  const unregisterWorkflow = registerRunControlHandler("workflow", workflow)
+  const unregisterScheduled = registerRunControlHandler("scheduled", scheduled)
   const unregisterTeam = registerRunControlHandler("team", team)
   const unregisterTeamSteer = registerRunSteerEngine("team", steerSquadRun)
   const unregisterHeldSteerSettler = registerHeldSteerSettler(settleSquadHeldSteer)
@@ -1115,9 +1106,7 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
   // registry can only express a REPLACEMENT (the gate adopts the returned id
   // as a child of the original). Replaying the delivery is the real control,
   // and it belongs on the surface that shows the queue.
-  const unregisterWorkflowRetry = (["workflow", "scheduled"] as const).map((kind) =>
-    registerRunRetryHandler(kind, workflowRetry)
-  )
+  const unregisterWorkflowRetry = registerRunRetryHandler("workflow", workflowRetry)
   const unregisterDelegationRetry = registerRunRetryHandler("delegation", delegationRetry)
   // A Squad DOES register one (ADR-0169): its replacement is a new durable run
   // of the same definition, linked to the settled one, through the one launch
@@ -1147,10 +1136,11 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
       unregisterTeamSteer()
       unregisterHeldSteerSettler()
       unregisterDelegation()
-      for (const unregister of unregisterWorkflows) unregister()
+      unregisterWorkflow()
+      unregisterScheduled()
       unregisterGoal()
       unregisterPlan()
-      for (const unregister of unregisterWorkflowRetry) unregister()
+      unregisterWorkflowRetry()
       unregisterDelegationRetry()
       unregisterTeamRetry()
     },

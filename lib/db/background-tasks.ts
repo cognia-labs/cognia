@@ -182,6 +182,9 @@ export type BackgroundTaskJournalRow = Omit<BackgroundTaskJournalRecord, "status
 export interface BackgroundTaskListFilter {
   host?: BackgroundTaskJournalRow["host"]
   status?: BackgroundTaskStatus
+  /** One conversation's entries, read by index: the rest of the table stays unread. */
+  sessionId?: string
+  deliveryState?: BackgroundTaskJournalRecord["deliveryState"]
 }
 
 export async function recordBackgroundTaskStart(row: BackgroundTaskJournalRow): Promise<void> {
@@ -265,13 +268,23 @@ export async function getBackgroundTaskRecord(
 
 /** Stored entries, newest first, with no status joined. */
 async function listStoredRows(
-  host: BackgroundTaskJournalRow["host"] | undefined
+  filter: Omit<BackgroundTaskListFilter, "status">
 ): Promise<BackgroundTaskJournalRow[]> {
-  const db = getDb()
-  const rows = host
-    ? await db.backgroundTasks.where("host").equals(host).toArray()
-    : await db.backgroundTasks.toArray()
-  return rows.sort((a, b) => b.startedAt - a.startedAt)
+  const { host, sessionId, deliveryState } = filter
+  const table = getDb().backgroundTasks
+  const rows = await (
+    sessionId !== undefined
+      ? table.where("sessionId").equals(sessionId)
+      : host
+        ? table.where("host").equals(host)
+        : table.toCollection()
+  ).toArray()
+  return rows
+    .filter(
+      (row) =>
+        (!host || row.host === host) && (!deliveryState || row.deliveryState === deliveryState)
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)
 }
 
 /**
@@ -282,7 +295,7 @@ async function listStoredRows(
 export async function listBackgroundTaskRecords(
   filter: BackgroundTaskListFilter = {}
 ): Promise<BackgroundTaskJournalRecord[]> {
-  const rows = await withRunStatus(await listStoredRows(filter.host))
+  const rows = await withRunStatus(await listStoredRows(filter))
   return filter.status ? rows.filter((row) => row.status === filter.status) : rows
 }
 
@@ -489,11 +502,23 @@ export async function interruptBackgroundTasksOnBoot(
 export const BACKGROUND_TASK_PRUNE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
 export const BACKGROUND_TASK_PRUNE_MAX_ITEMS = 200
 
+/** Interrupted work that can still be started again. */
+function isRecoverable(row: BackgroundTaskJournalRow): boolean {
+  return (
+    isInterrupted(row) &&
+    row.recovery !== undefined &&
+    !row.resumedByRunId &&
+    row.cancelRequestedAt === undefined
+  )
+}
+
 /**
  * Prune settled journal rows, modeled on `pruneNotifications`: drop rows whose
  * settle (or start, for settle-less rows) is older than `maxAgeMs`, then trim
- * to the newest `maxItems`. `running` rows are never pruned. Returns the
- * number of rows removed.
+ * to the `maxItems` that settled last. Never pruned: a run that did not end,
+ * and a result its conversation was not given yet, for as long as that
+ * conversation exists. Work that can still be recovered only ages out. Returns
+ * the number of rows removed.
  */
 export async function pruneBackgroundTaskRecords(opts: {
   now: number
@@ -505,9 +530,20 @@ export async function pruneBackgroundTaskRecords(opts: {
   const maxItems = opts.maxItems ?? BACKGROUND_TASK_PRUNE_MAX_ITEMS
   const db = getDb()
   let removed = 0
+  const settledAt = (row: BackgroundTaskJournalRow) => row.settledAt ?? row.startedAt
+  // A session that is gone stays gone, so this may be read ahead.
+  const owed = [
+    ...new Set(
+      (await listStoredRows({ host: opts.host, deliveryState: "pending" })).map(
+        (row) => row.sessionId
+      )
+    ),
+  ]
+  const sessions = await db.sessions.where("id").anyOf(owed).primaryKeys()
+  const gone = new Set(owed.filter((id) => !sessions.includes(id)))
   await db.transaction("rw", db.backgroundTasks, async () => {
     // Outbox facts only: this transaction spans `backgroundTasks` alone.
-    const rows = await listStoredRows(opts.host)
+    const rows = await listStoredRows({ host: opts.host })
     // A job or hand-off entry inside its reconciliation window stays:
     // dropping it would let the next reconciliation write it again and
     // deliver it twice.
@@ -516,18 +552,20 @@ export async function pruneBackgroundTaskRecords(opts: {
     const settled = rows.filter(
       (row) =>
         !isUnsettled(row) &&
-        !(window(row) > 0 && (row.settledAt ?? row.startedAt) > opts.now - window(row))
+        !(row.deliveryState === "pending" && !gone.has(row.sessionId)) &&
+        !(window(row) > 0 && settledAt(row) > opts.now - window(row))
     )
     const doomed = new Set<string>()
     if (maxAgeMs > 0) {
       const cutoff = opts.now - maxAgeMs
       for (const row of settled) {
-        if ((row.settledAt ?? row.startedAt) < cutoff) doomed.add(row.runId)
+        if (settledAt(row) < cutoff) doomed.add(row.runId)
       }
     }
     if (maxItems > 0) {
-      // listBackgroundTaskRecords sorts newest-first by startedAt.
-      const survivors = settled.filter((row) => !doomed.has(row.runId))
+      const survivors = settled
+        .filter((row) => !doomed.has(row.runId) && !isRecoverable(row))
+        .sort((a, b) => settledAt(b) - settledAt(a))
       for (const row of survivors.slice(maxItems)) doomed.add(row.runId)
     }
     if (doomed.size > 0) {
@@ -753,6 +791,37 @@ export async function admitBackgroundDispatch(
   }
 }
 
+/**
+ * The batches a session's owed entries would go out in: each batch that was
+ * sent once under an identity of its own, then everything that never was.
+ */
+export async function listBackgroundDeliveryBatches(
+  sessionId: string,
+  runIds: string[]
+): Promise<string[][]> {
+  const batches = new Map<string | undefined, string[]>()
+  for (const row of await getDb().backgroundTasks.bulkGet(runIds)) {
+    if (!row || !isOwedTo(sessionId, row)) continue
+    const batch = batches.get(row.deliveryId)
+    if (batch) batch.push(row.runId)
+    else batches.set(row.deliveryId, [row.runId])
+  }
+  const unsent = batches.get(undefined)
+  batches.delete(undefined)
+  return [...batches.values(), ...(unsent ? [unsent] : [])]
+}
+
+function isOwedTo(sessionId: string, row: BackgroundTaskJournalRow): boolean {
+  return (
+    row.sessionId === sessionId &&
+    row.host === "renderer" &&
+    (row.kind === "subagent" || isSettledOutboxKind(row.kind)) &&
+    row.deliveryState === "pending" &&
+    !isUnsettled(row) &&
+    !isInterrupted(row)
+  )
+}
+
 /** Keep a pending batch's identity stable across reload and newly arriving results. */
 export async function reserveBackgroundTaskDelivery(
   sessionId: string,
@@ -762,16 +831,7 @@ export async function reserveBackgroundTaskDelivery(
   const db = getDb()
   return db.transaction("rw", db.backgroundTasks, async () => {
     const rows = (await db.backgroundTasks.bulkGet(runIds)).filter(
-      (row): row is BackgroundTaskJournalRow =>
-        Boolean(
-          row &&
-          row.sessionId === sessionId &&
-          row.host === "renderer" &&
-          (row.kind === "subagent" || isSettledOutboxKind(row.kind)) &&
-          row.deliveryState === "pending" &&
-          !isUnsettled(row) &&
-          !isInterrupted(row)
-        )
+      (row): row is BackgroundTaskJournalRow => Boolean(row && isOwedTo(sessionId, row))
     )
     const existingId = rows.find((row) => row.deliveryId)?.deliveryId
     const batch = existingId ? rows.filter((row) => row.deliveryId === existingId) : rows

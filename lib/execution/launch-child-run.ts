@@ -43,7 +43,9 @@
  */
 
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
+import { TURN_STOP_UNCONFIRMED_ERROR_CODE } from "@cognia/agent-runtime-kit/turn-accumulator"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
+import type { ExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import {
   foldCapabilityGrants,
   type AgentCapabilityGrantV1,
@@ -64,7 +66,12 @@ import {
 } from "@cognia/plugin-contract/types/execution/run"
 import { getDb } from "@/lib/db/schema"
 import type { BackgroundAgentKind } from "@/lib/ai/agent/background-agent-manager"
-import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
+import {
+  appendRunObservation,
+  getExecutionRun,
+  runEventJournal,
+  semanticRunEvent,
+} from "@/lib/db/execution-runs"
 import { loadPort } from "@/lib/modules/ports"
 import {
   finishToolExecutionRun,
@@ -81,6 +88,8 @@ export interface ChildRunBackgroundRegistration {
   /** The Job Center's label for the run. An id or a fixed phrase, never free text. */
   label: string
   kind: BackgroundAgentKind
+  /** The plugin the run belongs to: disabling it cancels the run. */
+  pluginId?: string
 }
 
 /**
@@ -89,7 +98,9 @@ export interface ChildRunBackgroundRegistration {
  * route and Job Center journal (`lib/ai/agent/execution/delegation/dispatch-run.ts`). The
  * launcher still writes the row, links the parent, settles the row from the
  * returned outcome and records the dispatch; a stop aborts `signal`. It
- * applies no grant: the caller resolved the run's configuration itself.
+ * applies no grant: the caller resolved the run's configuration itself. A
+ * caller without a journal of its own passes `background` for a run nobody
+ * waits for.
  */
 export interface ChildRunCallerEngine {
   run(
@@ -116,6 +127,7 @@ export type ChildRunTarget =
       engine: ChildRunCallerEngine
       /** The agent's id for the dispatch span (a subagent id). Never free text. */
       label: string
+      background?: ChildRunBackgroundRegistration & { prompt: string }
     }
   | {
       kind: "external"
@@ -567,7 +579,27 @@ function startExternalEngine(
         target.prompt,
         bindPersonalEgressOptions(execOptions, personalContext)
       )
-      if (stopped()) return { status: "cancelled", error: "Cancelled." }
+      if (stopped()) {
+        // The stop reached an agent that had already paused or answered.
+        if (result.success && result.taskPause) {
+          const waiting = {
+            ...result.taskPause,
+            agentId: target.agentId,
+            ...(result.sessionId ? { externalSessionId: result.sessionId } : {}),
+          }
+          return await stopExternalTask(waiting).catch((): ChildRunOutcome => ({
+            status: "waiting",
+            text: result.finalResponse ?? "",
+            waiting,
+          }))
+        }
+        if (result.success && result.stopReason !== "cancelled") {
+          return { status: "completed", text: result.finalResponse ?? "" }
+        }
+        return result.errorCode === TURN_STOP_UNCONFIRMED_ERROR_CODE
+          ? { status: "cancelled", error: result.error ?? "Cancelled.", stopUnconfirmed: true }
+          : { status: "cancelled", error: "Cancelled." }
+      }
       if (!result.success) {
         return {
           status: "failed",
@@ -927,14 +959,14 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
     return { started: false, reason: "journal_failed", detail: errorText(error) }
   }
 
-  // Only an agent or twin the launcher runs itself is registered here; a
-  // caller's engine keeps its own journal.
   const background =
     target.kind === "twin"
       ? target.background && { ...target.background, prompt: target.question }
-      : target.kind === "agent" && !("engine" in target)
-        ? target.background && { ...target.background, prompt: target.prompt }
-        : undefined
+      : target.kind !== "agent"
+        ? undefined
+        : "engine" in target
+          ? target.background
+          : target.background && { ...target.background, prompt: target.prompt }
   let engine: StartedChildEngine
   // Set once this launch holds the Job Center entry; a failed registration
   // (an id already registered) must not settle somebody else's entry.
@@ -950,6 +982,8 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
           label: background.label,
           kind: background.kind,
           prompt: background.prompt,
+          ...(background.pluginId ? { pluginId: background.pluginId } : {}),
+          ...(sessionId ? { sessionId } : {}),
         })
       }
       const authorityGrant = authorityToNarrowingGrant(pinnedAuthority)
@@ -1003,6 +1037,7 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
   const outcome = engine.outcome
     .catch((error: unknown): ChildRunOutcome => ({ status: "failed", error: errorText(error) }))
     .then(async (settled) => {
+      let keepOwnership = false
       unregisterStop()
       detachCaller()
       detachBackground()
@@ -1014,12 +1049,19 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
         const waitState: ChildRunWaitingState = settled.waiting ?? { reason: "input-required" }
         const interruptId = await persistExternalPauseInterrupt(executionRunId, childId, waitState)
         registerParkedExternalStop(executionRunId, waitState, interruptId)
+        // Without the durable question only this process knows the task: it
+        // keeps its claim, or the run would be swept as an orphan.
+        keepOwnership = !interruptId
       } else {
+        if (settled.stopUnconfirmed) {
+          await noteExternalTask(executionRunId, "external_stop_unconfirmed")
+        }
         if (backgroundSignal) {
           const { getBackgroundAgentManager } =
             await import("@/lib/ai/agent/background-agent-manager")
           getBackgroundAgentManager().finishAgent(childId, {
             text: settled.text ?? "",
+            ...(settled.usage ? { usage: settled.usage } : {}),
             ...(settled.status === "completed" ? {} : { error: settled.error ?? settled.status }),
           })
         }
@@ -1032,7 +1074,7 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
               : true
         ).catch(() => undefined)
       }
-      releaseOwnership()
+      if (!keepOwnership) releaseOwnership()
       emitDispatchSpan({
         target,
         executionRunId,
@@ -1055,7 +1097,7 @@ const parkedExternalStopDisposers = new Map<string, () => void>()
 export interface ParkedExternalJobSettlementEvent {
   executionRunId: string
   childId: string
-  outcome: Exclude<ChildRunOutcome, { status: "waiting" }>
+  outcome: ExternalTaskEnd
 }
 
 const parkedExternalSettlementListeners = new Set<
@@ -1212,6 +1254,134 @@ async function finishJobCenterEntryIfPresent(
   }
 }
 
+type ExternalTaskEnd = ChildRunOutcome & { status: "completed" | "failed" | "cancelled" }
+
+function isTaskEnd(outcome: ChildRunOutcome): outcome is ExternalTaskEnd {
+  return outcome.status !== "waiting"
+}
+
+/** A note for the person in the run's own history; best effort. */
+async function noteExternalTask(
+  executionRunId: string,
+  reason: "external_stop_unconfirmed" | "external_answer_not_sent"
+): Promise<void> {
+  await runEventJournal
+    .append(executionRunId, semanticRunEvent("run.degraded", { reason }))
+    .catch(() => undefined)
+}
+
+/**
+ * Bring the paused session back into this process, registering and connecting
+ * its agent when needed. False when this device no longer has the agent.
+ */
+async function attachExternalSession(
+  manager: ExternalAgentManager,
+  agentId: string,
+  sessionId: string
+): Promise<boolean> {
+  if (!manager.getAgent(agentId)) {
+    const { ensureExternalAgentReady } = await import("@/lib/agent/ensure-external-agent-ready")
+    const ready = await ensureExternalAgentReady(agentId)
+    if (!ready.ok) {
+      if (ready.reason === "unknown-agent") return false
+      throw new Error(ready.detail)
+    }
+  }
+  const instance = manager.getAgent(agentId)
+  if (!instance) return false
+  if (instance.sessions.has(sessionId)) return true
+  if (instance.connectionStatus !== "connected") await manager.connect(agentId)
+  await manager.resumeSession(agentId, sessionId)
+  return true
+}
+
+/**
+ * How the paused task ended at its agent. `open` while it did not, and
+ * `undefined` when the agent has no way to tell. An agent that cannot be
+ * reached throws: that is no answer.
+ */
+async function readExternalTaskEnd(
+  manager: ExternalAgentManager,
+  pause: ChildRunWaitingState
+): Promise<ExternalTaskEnd | "open" | "gone" | undefined> {
+  if (!pause.agentId || !pause.externalSessionId || !pause.taskId) return undefined
+  const task = await manager.readSessionTask(pause.agentId, pause.externalSessionId, pause.taskId)
+  switch (task?.state) {
+    case undefined:
+      return undefined
+    case "completed":
+      return { status: "completed", text: task.text ?? "" }
+    case "canceled":
+      return { status: "cancelled", error: "Cancelled." }
+    case "failed":
+      return { status: "failed", error: task.error ?? "The external agent reported a failure." }
+    case "not_found":
+      return "gone"
+    default:
+      return "open"
+  }
+}
+
+/** Waits between looks at a task whose agent took the stop but has not ended it yet. */
+const EXTERNAL_STOP_CHECK_DELAYS_MS = [500, 1_500, 3_000] as const
+
+/**
+ * Stop a task that waits at an external agent and tell how it really ended: it
+ * may have finished before the request came. Throws while the agent does not
+ * confirm an end, so the caller keeps the task and the stop can be repeated.
+ */
+async function stopExternalTask(pause: ChildRunWaitingState): Promise<ExternalTaskEnd> {
+  const cancelled: ExternalTaskEnd = { status: "cancelled", error: "Cancelled." }
+  if (!pause.agentId) return cancelled
+  if (!pause.externalSessionId) {
+    if (!pause.taskId && !pause.contextId) return cancelled
+    throw new Error("Waiting external task is missing externalSessionId to cancel remotely")
+  }
+  const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+  const manager = getExternalAgentManager()
+  if (!(await attachExternalSession(manager, pause.agentId, pause.externalSessionId))) {
+    // The agent was removed here, so nothing can reach its task any more.
+    return { ...cancelled, stopUnconfirmed: true }
+  }
+  await manager.cancel(pause.agentId, pause.externalSessionId)
+  for (let look = 0; ; look++) {
+    const end = await readExternalTaskEnd(manager, pause)
+    if (end === undefined || end === "gone") return cancelled
+    if (end !== "open") return end
+    const delay = EXTERNAL_STOP_CHECK_DELAYS_MS[look]
+    if (delay === undefined) {
+      throw new Error("The external agent took the stop request, but its task has not ended yet")
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay))
+  }
+}
+
+/** Settle everything that followed a parked job from how its task ended. */
+async function settleParkedExternalJob(
+  executionRunId: string,
+  outcome: ExternalTaskEnd
+): Promise<void> {
+  clearParkedExternalStop(executionRunId)
+  if (outcome.stopUnconfirmed) await noteExternalTask(executionRunId, "external_stop_unconfirmed")
+  const childId = childIdFromJobExecutionRunId(executionRunId)
+  const completed = outcome.status === "completed"
+  await finishJobCenterEntryIfPresent(childId, {
+    text: outcome.text ?? "",
+    ...(completed ? {} : { error: outcome.error ?? outcome.status }),
+  })
+  await finishToolExecutionRun(
+    executionRunId,
+    outcome.status === "cancelled" ? "cancelled" : !completed
+  ).catch(() => undefined)
+  await settleBackgroundTaskRowIfPresent(childId, {
+    status: completed ? "done" : "error",
+    ...(outcome.text !== undefined ? { resultText: outcome.text } : {}),
+    ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+    ...(outcome.status === "cancelled" ? { interrupted: true } : {}),
+  })
+  await notifyParkedExternalJobSettled({ executionRunId, childId, outcome })
+}
+
 /**
  * Cancel a parked external/A2A child job (O1). Works both in-process (via the
  * parked `runStops` entry) and after a restart (via durable interrupt metadata).
@@ -1226,38 +1396,17 @@ export async function cancelParkedExternalJob(
     deferRunSettlement?: boolean
   } = {}
 ): Promise<{ finalize: () => Promise<void> }> {
-  if (pause.agentId) {
-    const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-    const manager = getExternalAgentManager() as {
-      getAgent?: (
-        id: string
-      ) => { connectionStatus?: string; sessions?: Map<string, unknown> } | undefined
-      connect?: (id: string) => Promise<void>
-      resumeSession?: (agentId: string, sessionId: string) => Promise<unknown>
-      cancel?: (agentId: string, sessionId: string) => Promise<void>
-    }
-    if (pause.externalSessionId) {
-      const instance = manager.getAgent?.(pause.agentId)
-      if (instance && !instance.sessions?.has(pause.externalSessionId)) {
-        if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
-          await manager.connect(pause.agentId)
-        }
-        if (typeof manager.resumeSession === "function") {
-          await manager.resumeSession(pause.agentId, pause.externalSessionId)
-        }
-      }
-      if (typeof manager.cancel === "function") {
-        await manager.cancel(pause.agentId, pause.externalSessionId)
-      }
-    } else if (typeof manager.cancel === "function" && pause.taskId && !manager.getAgent) {
-      await manager.cancel(pause.agentId, pause.taskId)
-    } else if ((pause.taskId || pause.contextId) && typeof manager.cancel === "function") {
-      throw new Error("Waiting external task is missing externalSessionId to cancel remotely")
-    }
+  const releaseOwnership = await holdChildRunOwnership(executionRunId)
+  let outcome: ExternalTaskEnd
+  try {
+    outcome = await stopExternalTask(pause)
+  } catch (error) {
+    releaseOwnership()
+    await noteExternalTask(executionRunId, "external_stop_unconfirmed")
+    throw error
   }
 
   const finalize = async (): Promise<void> => {
-    clearParkedExternalStop(executionRunId)
     if (!options.skipInterruptExpire) {
       const { expireRunInterruptFromSource } = await import("@/lib/execution/run-control")
       if (options.interruptId) {
@@ -1276,19 +1425,8 @@ export async function cancelParkedExternalJob(
         }
       }
     }
-    const childId = childIdFromJobExecutionRunId(executionRunId)
-    await finishJobCenterEntryIfPresent(childId, { text: "", error: "cancelled" })
-    await finishToolExecutionRun(executionRunId, "cancelled").catch(() => undefined)
-    await settleBackgroundTaskRowIfPresent(childId, {
-      status: "error",
-      error: "Cancelled.",
-      interrupted: true,
-    })
-    await notifyParkedExternalJobSettled({
-      executionRunId,
-      childId,
-      outcome: { status: "cancelled", error: "Cancelled." },
-    })
+    await settleParkedExternalJob(executionRunId, outcome)
+    releaseOwnership()
   }
 
   if (!options.deferRunSettlement) {
@@ -1320,123 +1458,109 @@ export async function continueParkedExternalJob(
   if ((pause.taskId || pause.contextId) && !pause.externalSessionId) {
     throw new Error("Waiting external task is missing externalSessionId to continue the same task")
   }
-  const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
-  const manager = getExternalAgentManager() as ReturnType<typeof getExternalAgentManager> & {
-    getAgent?: (
-      id: string
-    ) => { connectionStatus?: string; sessions?: Map<string, unknown> } | undefined
-    connect?: (id: string) => Promise<void>
-    resumeSession?: (agentId: string, sessionId: string) => Promise<unknown>
-  }
-  if (pause.externalSessionId) {
-    const instance = manager.getAgent?.(pause.agentId)
-    if (instance && !instance.sessions?.has(pause.externalSessionId)) {
-      if (instance.connectionStatus !== "connected" && typeof manager.connect === "function") {
-        await manager.connect(pause.agentId)
-      }
-      if (typeof manager.resumeSession === "function") {
-        await manager.resumeSession(pause.agentId, pause.externalSessionId)
-      }
-    }
-  }
-  let continueOptions: import("@/lib/ai/agent/external/policy/permission-ceiling").PermissionBoundExternalExecutionOptions =
-    {
-      ...(pause.externalSessionId ? { sessionId: pause.externalSessionId } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    }
-  try {
-    const storedRun = await getExecutionRun(executionRunId)
-    if (hasAuthorityCaps(storedRun?.authority) && storedRun?.authority) {
-      const { externalAuthorityOptions, resolveExternalAuthorityMcpNames } =
-        await import("@/lib/ai/agent/external/policy/run-authority")
-      const instance = manager.getAgent?.(pause.agentId) as
-        | {
-            config?: Pick<
-              import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig,
-              "protocol" | "autoApprovePatterns"
-            >
-          }
-        | undefined
-      const namesById = await resolveExternalAuthorityMcpNames(storedRun.authority)
-      continueOptions = externalAuthorityOptions(
-        storedRun.authority,
-        continueOptions,
-        instance?.config ?? { protocol: "custom" },
-        namesById
-      )
-    }
-  } catch (error) {
-    if (error instanceof RunAuthorityError) throw error
-  }
-  const result = await manager.execute(
-    pause.agentId,
-    options.input,
-    bindPersonalEgressOptions(continueOptions, {
-      executionRunId,
-      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-    })
-  )
-
-  const childId = childIdFromJobExecutionRunId(executionRunId)
+  const releaseOwnership = await holdChildRunOwnership(executionRunId)
   let outcome: ChildRunOutcome
-  if (!result.success) {
-    outcome = {
-      status: "failed",
-      error: result.error || `external agent ${pause.agentId} returned a failure`,
-    }
-  } else if (result.taskPause) {
-    outcome = {
-      status: "waiting",
-      text: result.finalResponse ?? "",
-      waiting: {
-        ...result.taskPause,
-        agentId: pause.agentId,
-        ...((result.sessionId ?? pause.externalSessionId)
-          ? { externalSessionId: result.sessionId ?? pause.externalSessionId }
-          : {}),
-      },
-    }
-  } else {
-    outcome = {
-      status: "completed",
-      text: result.finalResponse ?? "",
-    }
+  try {
+    outcome = await answerExternalTask(executionRunId, pause, options)
+  } catch (error) {
+    releaseOwnership()
+    throw error
   }
 
   const finalize = async (): Promise<void> => {
-    if (outcome.status === "waiting") {
-      const nextWaiting = outcome.waiting ?? { reason: "input-required" }
-      const nextInterruptId = await persistExternalPauseInterrupt(
-        executionRunId,
-        childId,
-        nextWaiting
-      )
-      registerParkedExternalStop(executionRunId, nextWaiting, nextInterruptId)
+    if (isTaskEnd(outcome)) {
+      await settleParkedExternalJob(executionRunId, outcome)
+      releaseOwnership()
       return
     }
-    clearParkedExternalStop(executionRunId)
-    await finishJobCenterEntryIfPresent(childId, {
-      text: outcome.text ?? "",
-      ...(outcome.status === "completed" ? {} : { error: outcome.error ?? outcome.status }),
-    })
-    await finishToolExecutionRun(
+    const waiting = outcome.waiting ?? { reason: "input-required" }
+    const interruptId = await persistExternalPauseInterrupt(
       executionRunId,
-      outcome.status === "completed" ? false : true
-    ).catch(() => undefined)
-    await settleBackgroundTaskRowIfPresent(childId, {
-      status: outcome.status === "completed" ? "done" : "error",
-      ...(outcome.text !== undefined ? { resultText: outcome.text } : {}),
-      ...(outcome.error !== undefined ? { error: outcome.error } : {}),
-    })
-    await notifyParkedExternalJobSettled({
-      executionRunId,
-      childId,
-      outcome,
-    })
+      childIdFromJobExecutionRunId(executionRunId),
+      waiting
+    )
+    registerParkedExternalStop(executionRunId, waiting, interruptId)
+    if (interruptId) releaseOwnership()
   }
 
   if (!options.deferRunSettlement) {
     await finalize()
   }
   return { outcome, finalize }
+}
+
+/**
+ * Give a paused task its answer. A task that ended meanwhile takes none: its
+ * own result is the outcome, and the answer is not turned into new work. One
+ * that still waits after a failed attempt keeps its question, so this throws.
+ */
+async function answerExternalTask(
+  executionRunId: string,
+  pause: ChildRunWaitingState,
+  options: { input: string; sessionId?: string; signal?: AbortSignal }
+): Promise<ChildRunOutcome> {
+  const agentId = pause.agentId!
+  const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+  const manager = getExternalAgentManager()
+  if (
+    pause.externalSessionId &&
+    !(await attachExternalSession(manager, agentId, pause.externalSessionId))
+  ) {
+    throw new Error(`External agent "${agentId}" is no longer available on this device`)
+  }
+  const ended = await readExternalTaskEnd(manager, pause)
+  if (ended && ended !== "open") {
+    await noteExternalTask(executionRunId, "external_answer_not_sent")
+    return ended === "gone"
+      ? { status: "failed", error: "The external agent no longer knows this task." }
+      : ended
+  }
+
+  let execOptions: import("@/lib/ai/agent/external/policy/permission-ceiling").PermissionBoundExternalExecutionOptions =
+    {
+      ...(pause.externalSessionId ? { sessionId: pause.externalSessionId } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    }
+  const authority = (await getExecutionRun(executionRunId))?.authority
+  if (authority && hasAuthorityCaps(authority)) {
+    const { externalAuthorityOptions, resolveExternalAuthorityMcpNames } =
+      await import("@/lib/ai/agent/external/policy/run-authority")
+    execOptions = externalAuthorityOptions(
+      authority,
+      execOptions,
+      manager.getAgent(agentId)?.config ?? { protocol: "custom" },
+      await resolveExternalAuthorityMcpNames(authority)
+    )
+  }
+  const result = await manager.execute(
+    agentId,
+    options.input,
+    bindPersonalEgressOptions(execOptions, {
+      executionRunId,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+    })
+  )
+  if (!result.success) {
+    const error = result.error || `external agent ${agentId} returned a failure`
+    // Read before anything is settled: a lost connection ends no task.
+    if (ended === "open") {
+      const now = await readExternalTaskEnd(manager, pause)
+      if (now === "open") throw new Error(error)
+      if (now && now !== "gone") return now
+    }
+    return { status: "failed", error }
+  }
+  if (result.taskPause) {
+    const externalSessionId = result.sessionId ?? pause.externalSessionId
+    return {
+      status: "waiting",
+      text: result.finalResponse ?? "",
+      waiting: {
+        ...result.taskPause,
+        agentId,
+        ...(externalSessionId ? { externalSessionId } : {}),
+      },
+    }
+  }
+  return { status: "completed", text: result.finalResponse ?? "" }
 }

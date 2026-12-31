@@ -99,6 +99,7 @@ export default defineHostModule({
     "lib/squads/squad/delivery-run.ts",
     "lib/squads/squad/lead-execution.ts",
     "lib/squads/squad/plan-teammate-step.ts",
+    "lib/squads/squad/replace-squad-run.ts",
     "lib/squads/squad/resolve-turn-squad.ts",
     "lib/squads/squad/run-squad-to-end.ts",
     "lib/squads/squad/squad-control.ts",
