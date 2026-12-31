@@ -23,7 +23,7 @@ import {
   BOT_TIMED_TRIGGER_MIN_EVERY_MS,
   type PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
-import type { ScheduledTask, TaskTrigger } from "@/types/scheduler"
+import type { ScheduledTask, TaskOverlapPolicy, TaskTrigger } from "@/types/scheduler"
 import { runsHere } from "@/lib/placement/ownership"
 import { defaultsFromConfigSchema, resolveBotConfig } from "@/lib/bot/config/resolve-effective"
 import { sha256Hex } from "@/lib/share/hash"
@@ -145,6 +145,13 @@ function resolveTimedTriggerConfig(
   return { def }
 }
 
+/**
+ * Every slot is an event of its own, and the Bot's queue decides which of them
+ * run together. A slot must not be skipped because the last one's delivery is
+ * still in that queue.
+ */
+const BOT_TRIGGER_TASK_OVERLAP = "allow" satisfies TaskOverlapPolicy
+
 /** Enqueueing a delivery is routine; the Bot run owns meaningful results. */
 const BOT_TRIGGER_TASK_NOTIFICATION = {
   onStart: false,
@@ -262,12 +269,14 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
       !sameTrigger(task.trigger, want.trigger) ||
       task.status !== "active" ||
       task.notification?.onStart !== false ||
-      task.notification?.onComplete !== false
+      task.notification?.onComplete !== false ||
+      task.config?.overlapPolicy !== BOT_TRIGGER_TASK_OVERLAP
     ) {
       await api.updateTask(task.id, {
         trigger: want.trigger,
         status: "active",
         notification: { ...task.notification, onStart: false, onComplete: false },
+        config: { overlapPolicy: BOT_TRIGGER_TASK_OVERLAP },
       })
     }
   }
@@ -283,6 +292,7 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
         // Exactly the shape `executeBotTask` reads.
         payload: { installationId: installation.id, triggerId: want.def.id },
         tags: [BOT_TRIGGER_TAG, tag],
+        config: { overlapPolicy: BOT_TRIGGER_TASK_OVERLAP },
         notification: BOT_TRIGGER_TASK_NOTIFICATION,
         // So the task lists in the workspace that owns the installation rather
         // than in every one of them.
@@ -295,6 +305,7 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
       await api.updateTask(id, {
         trigger: want.trigger,
         status: "active",
+        config: { overlapPolicy: BOT_TRIGGER_TASK_OVERLAP },
         notification: BOT_TRIGGER_TASK_NOTIFICATION,
       })
     }

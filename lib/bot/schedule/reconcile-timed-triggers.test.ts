@@ -159,6 +159,17 @@ describe("syncBotTriggerSchedules", () => {
     expect(schedulerApi.updateTask).not.toHaveBeenCalled()
   })
 
+  // O24: a slot's run lasts as long as its delivery, and must not hold up the next slot.
+  it("lets one trigger's slots run side by side, on tasks made before too", async () => {
+    const bot = resolved([{ id: "poll", kind: "poll", everyMs: 60_000 }])
+    const taskId = await botTriggerTaskId("boti_1", "poll")
+    await syncBotTriggerSchedules(bot)
+    expect(tasks.get(taskId)?.config?.overlapPolicy).toBe("allow")
+    tasks.set(taskId, { ...tasks.get(taskId)!, config: undefined } as unknown as ScheduledTask)
+    await syncBotTriggerSchedules(bot)
+    expect(tasks.get(taskId)?.config?.overlapPolicy).toBe("allow")
+  })
+
   it("repairs legacy notification defaults without changing unrelated tasks", async () => {
     const bot = resolved([{ id: "poll", label: "Repository", kind: "poll", everyMs: 60_000 }])
     const taskId = await botTriggerTaskId("boti_1", "poll")
