@@ -14,7 +14,10 @@
     },
     "stepsProgress": "{completed} / {total} steps completed",
     "stop": "Stop",
-    "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}"
+    "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}",
+    "unsynced": "{count, plural, one {# run not synced yet} other {# runs not synced yet}}",
+    "unsyncedHint": "This conversation points to runs whose records have not reached this device. They are not counted as running.",
+    "partOf": "Runs doing this work"
   },
   "activity": {
     "assignment": {
@@ -339,7 +342,9 @@
       "reauthRequired": "Adapter & credentials: credential rejected — re-authenticate in Settings → Connections.",
       "recoveryClean": "Recovery queue: no stalled inbound jobs awaiting recovery.",
       "recoveryPending": "Recovery queue: {count, plural, =1 {1 stalled inbound job needs} other {# stalled inbound jobs need}} recovery before unattended delegation is clean.",
-      "title": "Delegation readiness"
+      "title": "Delegation readiness",
+      "recoveryUnknown": "Recovery queue: not read. Stalled inbound jobs may be waiting.",
+      "recoveryLoading": "Recovery queue: checking…"
     },
     "deleteOverride": "Remove override",
     "deleteOverrideConfirm": "Remove the override for this conversation? It will fall back to the adapter defaults.",
@@ -445,8 +450,8 @@
       "muted": "Muted",
       "mutedHint": "The bot stops answering this conversation entirely — no turn runs and nothing is delivered. Messages still arrive and are stored, and the bot keeps replying in its other conversations.",
       "pinned": "Pinned",
-      "proactivePush": "Proactive IM notifications",
-      "proactivePushHint": "Allow the assistant to proactively push task-complete / error / input-required events back to this conversation. Off by default.",
+      "proactivePush": "Proactive messages",
+      "proactivePushHint": "Lets scheduled tasks, workflows, agents and plugins send messages here on their own, task notifications included. Nobody confirms them first. While off, scheduled pushes and notifications are not sent and anything else waits for your approval, messages already queued included. Off by default.",
       "promoteConfirm": "These explicit values from this conversation become the adapter defaults. Existing conversation overrides are not rewritten.",
       "promotePermissionConfirm": "The promotion changes the adapter Built-in Skill ceiling or write-skill HITL default, which applies to every conversation that does not override it.",
       "promoteToAdapter": "Promote to Adapter default",
@@ -1015,7 +1020,9 @@
       "denied": "Request denied",
       "resolved": "Conversation marked resolved",
       "gone": "Request already resolved or expired",
-      "refused": "The host could not apply this decision. Refreshing the list."
+      "refused": "The host could not apply this decision. Refreshing the list.",
+      "resolveSent": "Sent to the host. The conversation is resolved there once the host has it.",
+      "waitChanged": "This conversation changed in the meantime. Check what waits there now."
     },
     "waitsForCancelled": "Waits for “{title}”, which was cancelled. Remove the dependency or cancel this task.",
     "waitsForDeleted": "Waits for a task that no longer exists. Remove the dependency or cancel this task.",
@@ -1066,11 +1073,11 @@
         "followUps": "Unfinished approvals",
         "results": "Results to accept",
         "stuckTasks": "Blocked board tasks"
-      }
+      },
+      "notSupported": "{source}: the host's version cannot list them here. Open this page on the host, or update it.",
+      "more": "{source}: there are more than are shown. They appear as you deal with these."
     },
     "briefing": {
-      "onHost": "Radar suggestions are kept on {host}. Open this page there to decide on them.",
-      "onPairedHost": "Radar suggestions are kept on the paired host. Open this page there to decide on them.",
       "settled": "This briefing has nothing left to decide."
     },
     "fromBriefing": "From the briefing of {date}",

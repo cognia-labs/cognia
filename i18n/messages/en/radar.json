@@ -46,7 +46,10 @@
     "track": "View task, results, and retry controls",
     "unavailable": "This source was deleted or archived.",
     "unreadable": "This source could not be read just now.",
-    "viewSource": "Show current source"
+    "viewSource": "Show current source",
+    "groundsChanged": "What this suggestion rests on was changed, deleted or partly dealt with since the report. Check the instruction before it runs.",
+    "groundsUnchecked": "This suggestion rests on something in another service, or that could not be read just now. Check the instruction before it runs.",
+    "reopen": "Take back"
   },
   "notify": {
     "allClearBody": "Every source was read and nothing is left to do. Turn the schedule on again whenever you want it back.",
@@ -83,7 +86,7 @@
       "lark": "Lark Calendar & Tasks",
       "outlook": "Outlook / Microsoft 365"
     },
-    "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
+    "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, unread mail and task summaries. Raw messages are never copied into reports.",
     "externalSourcesTitle": "External Radar sources",
     "onlyWhenNew": "Only when something is new",
     "onlyWhenNewDesc": "The schedule makes a report when something new needs you, or when enough new material was saved. Otherwise it makes none, sends no notice and calls no model.",
@@ -108,14 +111,17 @@
     "scheduleModeLabel": "Schedule",
     "scheduleSaveAria": "Save radar settings",
     "stopWhenClear": "Stop when nothing is left open",
-    "stopWhenClearDesc": "Once every source was read and none holds anything left to do, the schedule tells you and stops. Meetings do not keep it going.",
-    "windowDays": "Window (days)"
+    "stopWhenClearDesc": "Once every source was read in full and none holds anything left to do, the schedule tells you and stops. Meetings and unread mail do not keep it going.",
+    "windowDays": "Window (days)",
+    "loadFailed": "The radar settings could not be read, so nothing can be changed here yet.",
+    "loadRetry": "Read again"
   },
   "toast": {
     "failed": "Radar failed: {message}",
     "generated": "Radar report generated.",
-    "noModel": "No LLM API key configured. Add one in Settings → Providers.",
-    "skipped": "No report was made: {reason}"
+    "noModel": "No model can write the report here. Add a provider with an API key in Settings → Providers.",
+    "skipped": "No report was made: {reason}",
+    "modelBarred": "Not sent: your data policy allows none of your connected providers. Change it in the provider settings, or connect an allowed provider."
   },
   "settingsSection": {
     "label": "Attention Radar",
@@ -134,7 +140,9 @@
       "failed": "it gave no usable answer",
       "not-connected": "it is not connected",
       "timeout": "it did not answer in time",
-      "truncated": "it holds more than one read returns"
+      "truncated": "it holds more than one read returns",
+      "sign-in": "its sign-in is missing or has expired",
+      "not-allowed": "the run may not read it. Save the radar settings to approve the schedule, or check the permissions of its read tools"
     },
     "sources": {
       "gmail": "Gmail",
@@ -142,7 +150,8 @@
       "lark": "Lark",
       "obligation": "Your drafts, replies, goals and tasks",
       "outlook": "Outlook"
-    }
+    },
+    "omittedMail": "{source}: {count, plural, one {# more unread email is} other {# more unread emails are}} not listed here."
   },
   "schedule": {
     "allClear": "Stopped {date}: nothing was left open.",
@@ -167,8 +176,8 @@
     "nothing-to-report": "nothing is open, and nothing was saved recently.",
     "recent-report": "a report had just been made.",
     "schedule-off": "the schedule was off.",
-    "sources-changed": "what it was written from was deleted meanwhile.",
-    "sources-unavailable": "some sources could not be read, and nothing was found in the others.",
+    "sources-changed": "what it was written from was deleted, or a source was changed or switched off meanwhile.",
+    "sources-unavailable": "some sources could not be read in full, and nothing was found in the rest.",
     "too-few-items": "nothing is open, and too little was saved recently.",
     "unchanged": "nothing was new since the last report."
   },

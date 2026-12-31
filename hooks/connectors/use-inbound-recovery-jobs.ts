@@ -10,7 +10,7 @@
  * one is added here.
  */
 
-import { useEffect, useReducer } from "react"
+import { useEffect, useReducer, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -23,9 +23,21 @@ import { transport } from "@/lib/tauri/transport-instance"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
 
-const NO_RECOVERY_JOBS: InboundRecoveryJob[] = []
+/** `unavailable`: this device cannot ask the Host that has them. */
+export type RecoveryReadState = "loading" | "unavailable" | "failed" | "ready"
 
-export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryJob[] {
+export interface InboundRecoveryRead {
+  /** Only `ready` makes an empty list mean that nothing is stalled. */
+  state: RecoveryReadState
+  /** What was last read, also when reading it again failed. */
+  jobs: InboundRecoveryJob[]
+}
+
+const LOADING: InboundRecoveryRead = { state: "loading", jobs: [] }
+const UNAVAILABLE: InboundRecoveryRead = { state: "unavailable", jobs: [] }
+const NONE: InboundRecoveryRead = { state: "ready", jobs: [] }
+
+export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryRead {
   const { route, availability } = useInboxWriteReadiness("connector_inbound_recovery_resolve")
   const t = useTranslations("inbox.conversationList")
   const remote = route === "remote"
@@ -41,31 +53,28 @@ export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryJob
     }
   }, [conversationKey, remote, canRead])
   const dbEpoch = useActiveDatabaseEpoch()
-  const result = useLiveQuery<{
-    epoch: number
-    conversationKey: string
-    rows: InboundRecoveryJob[]
-    remote?: boolean
-  }>(async () => {
-    if (typeof window === "undefined" || !canRead || !conversationKey) {
-      return { epoch: dbEpoch, conversationKey, rows: [] }
+  /** Whose jobs an answer is about. */
+  const scope = `${dbEpoch}|${remote}|${conversationKey}`
+  const lastRead = useRef<{ scope: string; jobs: InboundRecoveryJob[] } | undefined>(undefined)
+  const result = useLiveQuery(async () => {
+    if (typeof window === "undefined" || !canRead || !conversationKey) return undefined
+    try {
+      const jobs = remote
+        ? (
+            await transport.call<{ jobs: InboundRecoveryJob[] }>("connector_inbound_recovery_get", {
+              conversationKey,
+            })
+          ).jobs
+        : await listInboundRecoveryJobs(conversationKey)
+      lastRead.current = { scope, jobs }
+      return { scope, state: "ready" as const, jobs }
+    } catch {
+      toast.error(t("loadFailed"), { id: "inbox-recovery-fetch" })
+      const known = lastRead.current?.scope === scope ? lastRead.current.jobs : []
+      return { scope, state: "failed" as const, jobs: known }
     }
-    if (remote) {
-      const { jobs } = await transport
-        .call<{ jobs: InboundRecoveryJob[] }>("connector_inbound_recovery_get", { conversationKey })
-        .catch(() => {
-          toast.error(t("loadFailed"), { id: "inbox-recovery-fetch" })
-          return { jobs: NO_RECOVERY_JOBS }
-        })
-      return { epoch: dbEpoch, conversationKey, rows: jobs, remote }
-    }
-    return { epoch: dbEpoch, conversationKey, rows: await listInboundRecoveryJobs(conversationKey) }
-  }, [conversationKey, dbEpoch, remote, revision, canRead])
-  return canRead &&
-    result &&
-    !!result.remote === remote &&
-    result.epoch === dbEpoch &&
-    result.conversationKey === conversationKey
-    ? result.rows
-    : NO_RECOVERY_JOBS
+  }, [scope, revision, canRead])
+  if (!conversationKey) return NONE
+  if (!canRead) return UNAVAILABLE
+  return result?.scope === scope ? result : LOADING
 }

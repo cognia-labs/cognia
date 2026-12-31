@@ -2,6 +2,7 @@
 import "fake-indexeddb/auto"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { AssistantReadiness, AssistantReadinessSheet } from "./assistant-readiness"
 
 const mockLocal = { getUpcomingTasks: jest.fn() }
@@ -10,6 +11,11 @@ jest.mock("@/lib/scheduler/scheduler-db", () => ({
   get schedulerDb() {
     return mockLocal
   },
+}))
+const mockShowScheduleOf = jest.fn()
+jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
+  ...jest.requireActual("@/lib/scheduler/scheduler-host-target"),
+  showScheduleOf: (...args: unknown[]) => mockShowScheduleOf(...args),
 }))
 jest.mock("@/lib/scheduler/scheduler-data-source", () => ({
   get pairedSchedulerDataSource() {
@@ -25,7 +31,9 @@ jest.mock("@/lib/integrations/personal-sources/health-probe", () => ({
   probeAllPersonalDataSources: (...args: unknown[]) => mockProbe(...args),
 }))
 jest.mock("@/lib/radar/source-reads", () => ({
-  lastSourceReads: async () => ({ gmail: { failure: { at: 1, reason: "not-connected" } } }),
+  lastSourceReads: async () => ({
+    gmail: { gap: { at: 1, reason: "not-connected", partial: false } },
+  }),
 }))
 let mockAdapters: unknown
 jest.mock("@/hooks/inbox/use-inbox-adapters", () => ({ useInboxAdapters: () => mockAdapters }))
@@ -128,7 +136,10 @@ it("tells what a briefing really read, and checks the connections only when aske
   expect(mockProbe).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole("button", { name: "Check the connections" }))
   expect(await screen.findByText("Re-auth needed")).toBeInTheDocument()
-  expect(mockProbe).toHaveBeenCalledWith({ hostAvailable: true })
+  expect(mockProbe).toHaveBeenCalledWith({
+    hostAvailable: true,
+    credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+  })
 })
 
 it("tells which chat accounts are connected and what they do with a message", async () => {
@@ -171,4 +182,16 @@ it("reads nothing until it is opened, and links each part to its own settings", 
   expect(link("Set up: Accounts it can read")).toContain("connectionsTab=sources")
   expect(link("Set up: Chats it answers")).toContain("connectionsTab=adapters")
   expect(link("Set up: What the pet says")).toContain("section=pet")
+})
+
+// D08: from a paired device, "Next" is the Host's schedule, and so is the page it opens.
+it.each([
+  [false, "local"],
+  [true, "paired"],
+])("opens the schedule it tells of (of the Host: %s)", async (remote, target) => {
+  mockPaired.getUpcomingTasks.mockResolvedValue([])
+  render(<AssistantReadiness remote={remote} />)
+  await screen.findByText("Nothing is planned.")
+  await userEvent.click(within(part("Next")).getByRole("link"))
+  expect(mockShowScheduleOf).toHaveBeenLastCalledWith(target)
 })

@@ -8,6 +8,7 @@ import type { PersonalResponsibilityItem } from "@/lib/inbox/responsibilities"
 import type { ResponsibilityList } from "@/hooks/inbox/responsibility-feed"
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
+import { ConversationStateConflictError } from "@/lib/db/conversation-overrides"
 import { respondRunApproval } from "@/lib/execution/run-approvals"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
@@ -59,7 +60,7 @@ jest.mock("@/hooks/inbox/use-personal-responsibilities", () => ({
   usePersonalResponsibilities: jest.fn(),
 }))
 jest.mock("@/lib/connectors/inbox-writes", () => ({
-  mutateConversationOverride: jest.fn(async () => undefined),
+  mutateConversationOverride: jest.fn(async () => ({ route: "local" })),
 }))
 jest.mock("@/lib/execution/run-approvals", () => ({
   respondRunApproval: jest.fn(async () => ({ ok: true, status: "approved" })),
@@ -74,9 +75,9 @@ jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   dismissConnectorInboundJobRecovery: (...args: unknown[]) => mockAbandon(...args),
   readInboundRecoveryEffects: (...args: unknown[]) => mockEffects(...args),
 }))
-const mockSetSchedulerHost = jest.fn()
+const mockShowScheduleOf = jest.fn()
 jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
-  setPreferredSchedulerHostTarget: (...args: unknown[]) => mockSetSchedulerHost(...args),
+  showScheduleOf: (...args: unknown[]) => mockShowScheduleOf(...args),
 }))
 
 type Approval = Extract<PersonalResponsibilityItem, { kind: "hitl_approval" }>
@@ -107,7 +108,13 @@ const overdue = (id: string): PersonalResponsibilityItem => ({
   dueAt: 60_000,
   conversationKey: id,
   sessionId: "s1",
-  override: { id, conversationKey: id, sessionId: "s1" } as never,
+  override: {
+    id,
+    conversationKey: id,
+    sessionId: "s1",
+    nextResponseDueAt: 60_000,
+    slaInboundMessageId: "m1",
+  } as never,
 })
 const unknownDelivery: PersonalResponsibilityItem = {
   id: "delivery:j1",
@@ -355,18 +362,30 @@ describe("Radar suggestions (N08, N10)", () => {
     expect(screen.queryByText("This briefing has nothing left to decide.")).not.toBeInTheDocument()
   })
 
-  it("names the Host that keeps the briefings on a paired device (N06)", () => {
+  // D04: a paired device was sent to a Host that may have no screen.
+  it("lets the paired Host's suggestions be decided here", () => {
     mockSearch = "report=r1"
-    const { unmount } = show([], { route: "remote" })
-    expect(screen.getByText(/Radar suggestions are kept on Studio Mac/)).toBeInTheDocument()
-    expect(screen.queryByTestId("needs-me-empty-clear")).not.toBeInTheDocument()
+    const { unmount } = show([radar("r1")], { route: "remote" })
+    expect(screen.getByTestId(/^stub-radar-/)).toHaveTextContent('"onHost"')
     unmount()
-    useRemoteHostStore.setState({
-      activeHostId: "h",
-      hosts: [{ id: "h", label: "Build box" }] as never,
+    show([radar("r1")])
+    expect(screen.getByTestId(/^stub-radar-/)).not.toHaveTextContent('"onHost"')
+  })
+
+  it("says when a list is short of what the Host holds, or cannot tell", () => {
+    show([], {
+      route: "remote",
+      gaps: [
+        { source: "suggestions", reason: "not-supported" },
+        { source: "approvals", reason: "more", readAt: 5 },
+      ],
     })
-    show([], { route: "remote" })
-    expect(screen.getByText(/Radar suggestions are kept on Build box/)).toBeInTheDocument()
+    const gaps = screen.getByTestId("needs-me-gaps")
+    expect(gaps).toHaveTextContent("Radar suggestions: the host's version cannot list them here")
+    expect(gaps).toHaveTextContent("Approvals on the host: there are more than are shown")
+    // Asking again changes neither.
+    expect(within(gaps).queryByRole("button")).toBeNull()
+    expect(screen.getByTestId("needs-me-empty-unsure")).toBeInTheDocument()
   })
 })
 
@@ -507,10 +526,35 @@ it("counts on how long a conversation is overdue, and marks it resolved", async 
   fireEvent.click(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1"))
   await waitFor(() =>
     expect(mutateConversationOverride).toHaveBeenCalledWith({
-      kind: "upsert",
-      input: { conversationKey: "lark:b1:c1", sessionId: "s1", status: "resolved" },
+      kind: "setStatus",
+      conversationKey: "lark:b1:c1",
+      sessionId: "s1",
+      status: "resolved",
+      expectedWait: { nextResponseDueAt: 60_000, slaInboundMessageId: "m1" },
     })
   )
+  expect(toast.success).toHaveBeenCalledWith("Conversation marked resolved")
+})
+
+// D07
+it("says when the Host has yet to resolve it, and when something else waits by now", async () => {
+  const resolve = jest.mocked(mutateConversationOverride)
+  const { unmount } = show([overdue("lark:b1:c1")], { route: "remote" })
+  resolve.mockResolvedValueOnce({ route: "remote", conversationKey: "lark:b1:c1" })
+  fireEvent.click(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1"))
+  await waitFor(() =>
+    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/^Sent to the host/))
+  )
+  expect(toast.success).not.toHaveBeenCalled()
+  unmount()
+
+  show([overdue("lark:b1:c1")])
+  resolve.mockRejectedValueOnce(new ConversationStateConflictError("lark:b1:c1", "a", "b"))
+  fireEvent.click(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1"))
+  await waitFor(() =>
+    expect(toast.info).toHaveBeenCalledWith(expect.stringMatching(/changed in the meantime/))
+  )
+  expect(toast.error).not.toHaveBeenCalled()
 })
 
 it("lets nothing be decided while no Host is reachable (A6.1)", () => {
@@ -610,11 +654,11 @@ describe("blocked work (N02)", () => {
     const task = blocked({ kind: "scheduled_task", taskId: "t 1", needsApproval: false })
     const { unmount } = show([task])
     fireEvent.click(screen.getByRole("button", { name: "Open task" }))
-    expect(mockSetSchedulerHost).not.toHaveBeenCalled()
+    expect(mockShowScheduleOf).toHaveBeenLastCalledWith("local")
     unmount()
     show([task], { route: "remote" })
     fireEvent.click(screen.getByRole("button", { name: "Open task" }))
-    expect(mockSetSchedulerHost).toHaveBeenCalledWith("paired")
+    expect(mockShowScheduleOf).toHaveBeenLastCalledWith("paired")
     expect(mockPush).toHaveBeenLastCalledWith("/scheduler?taskId=t%201")
   })
 

@@ -9,8 +9,13 @@ import {
   resolveUnknownDelivery,
 } from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
+import {
+  pairedSchedulerHostIdentity,
+  publishPairedTaskChanges,
+} from "@/lib/scheduler/scheduler-host-target"
 import { setTransport, transport } from "@/lib/tauri/transport-instance"
 import {
+  listPendingApprovals,
   registerPendingApproval,
   respondToApproval,
 } from "@/lib/workflow/runtime/approval-registry"
@@ -22,6 +27,11 @@ import {
   UNREAD_RESPONSIBILITIES,
   type ResponsibilityScope,
 } from "./responsibility-feed"
+
+jest.mock("@/lib/workflow/runtime/approval-registry", () => {
+  const actual = jest.requireActual("@/lib/workflow/runtime/approval-registry")
+  return { ...actual, listPendingApprovals: jest.fn(actual.listPendingApprovals) }
+})
 
 const local: ResponsibilityScope = { epoch: 0, route: "local", host: "" }
 const remote: ResponsibilityScope = { epoch: 0, route: "remote", host: "host-a" }
@@ -174,6 +184,44 @@ describe("this device's queues", () => {
     await until(() => expect(ids(local)).toEqual([]))
   })
 
+  // D02
+  it("does not call the workflow approvals read before the desktop shell answered", async () => {
+    let answer!: () => void
+    const native = jest.mocked(listPendingApprovals)
+    native.mockClear()
+    native
+      .mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve([]))))
+      .mockRejectedValueOnce(new Error("native plane is down"))
+    open(local)
+    await until(() => expect(getResponsibilities(local).gaps).toEqual([]))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(getResponsibilities(local).loading).toBe(true)
+    answer()
+    await settled(local)
+
+    await refreshResponsibilities(local)
+    expect(getResponsibilities(local).gaps).toEqual([
+      { source: "workflowApprovals", reason: "failed", readAt: expect.any(Number) },
+    ])
+    await refreshResponsibilities(local)
+    await until(() => expect(getResponsibilities(local).gaps).toEqual([]))
+    expect(native).toHaveBeenCalledTimes(3)
+  })
+
+  // D05
+  it("asks the runs again on a retry", async () => {
+    const where = jest.spyOn(getDb().executionRunInterrupts, "where").mockImplementationOnce(() => {
+      throw new Error("closed")
+    })
+    open(local)
+    await until(() =>
+      expect(getResponsibilities(local).gaps).toEqual([{ source: "attention", reason: "failed" }])
+    )
+    await refreshResponsibilities(local)
+    await until(() => expect(getResponsibilities(local).gaps).toEqual([]))
+    where.mockRestore()
+  })
+
   it("lists the forms this device's workflows wait on, and only those for its person", async () => {
     const form = (id: string, over: object = {}) => ({
       id,
@@ -318,7 +366,10 @@ describe("the paired Host's queues", () => {
 
   beforeEach(() => {
     call.mockClear()
-    answers = { execution_run_approval_list: () => ({ items: [approval("a")] }) }
+    answers = {
+      execution_run_approval_list: () => ({ items: [approval("a")] }),
+      radar_suggestion_list: () => ({ suggestions: [], more: false }),
+    }
     connect()
   })
   afterEach(() => setTransport(original))
@@ -362,10 +413,22 @@ describe("the paired Host's queues", () => {
       }),
       scheduled_task_list: () => [
         { ...task, id: "t", name: "Digest", status: "error", consecutiveFailures: 1 },
-        { ...task, id: "fine", name: "Fine", status: "active", consecutiveFailures: 0 },
       ],
+      radar_suggestion_list: () => ({
+        suggestions: [
+          {
+            reportId: "r",
+            generatedAt: 1,
+            suggestionId: "s",
+            text: "Answer Lee",
+            sources: [],
+            state: "pending",
+          },
+        ],
+        more: false,
+      }),
     })
-    // This device's own schedule and briefings are another machine's answer.
+    // This device's own schedule is another machine's answer.
     await getDb().scheduledTasks.put({
       id: "mine",
       name: "mine",
@@ -380,9 +443,13 @@ describe("the paired Host's queues", () => {
       "hitl:run:a",
       "hitl:workflow-approval:w",
       "hitl:workflow-form:f",
+      "radar:s",
       "recovery:j",
       "task:t",
     ])
+    // The Host tells which of its tasks failed, and no run is asked for one by one (E02).
+    expect(call).toHaveBeenCalledWith("scheduled_task_list", { filter: { waiting: true } })
+    expect(call).not.toHaveBeenCalledWith("scheduled_task_runs", expect.anything())
     expect(call).toHaveBeenCalledWith("connector_inbound_recovery_get", { all: true })
   })
 
@@ -419,6 +486,71 @@ describe("the paired Host's queues", () => {
     handlers.get("run://approval-resolved")!()
     await until(() => expect(ids(remote)).toEqual([]))
     expect(call.mock.calls.map(([command]) => command)).toEqual(["execution_run_approval_list"])
+  })
+
+  // D04
+  it("says when the Host is too old to tell of its suggestions", async () => {
+    delete answers.radar_suggestion_list
+    open(remote)
+    await settled(remote)
+    expect(getResponsibilities(remote).gaps).toEqual([
+      { source: "suggestions", reason: "not-supported" },
+    ])
+  })
+
+  // D01: the 201st approval was neither listed nor missed.
+  it("says that more approvals wait than it lists, and reads on when those run out", async () => {
+    const soon = Date.now() + 700
+    const page = Array.from({ length: 200 }, (_, i) => ({ ...approval(`a${i}`), expiresAt: soon }))
+    answers.execution_run_approval_list = () => ({ items: page, nextPageToken: "ra:1:a199" })
+    open(remote)
+    await settled(remote)
+    expect(ids(remote)).toHaveLength(200)
+    expect(getResponsibilities(remote).gaps).toEqual([
+      { source: "approvals", reason: "more", readAt: expect.any(Number) },
+    ])
+    answers.execution_run_approval_list = () => ({ items: [approval("last")] })
+    await until(() => expect(ids(remote)).toEqual(["hitl:run:last"]))
+    expect(getResponsibilities(remote).gaps).toEqual([])
+  })
+
+  // D03: a failed task showed up only once the person pressed refresh.
+  describe("the queues the Host announces nothing about", () => {
+    const commands = () => call.mock.calls.map(([command]) => command).sort()
+    const tick = async (ms: number) => {
+      await jest.advanceTimersByTimeAsync(ms)
+    }
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick"] })
+    })
+    afterEach(() => jest.useRealTimers())
+
+    it("are asked again every 30 seconds, once at a time", async () => {
+      answers.scheduled_task_list = () => new Promise(() => {})
+      open(remote)
+      await tick(1_000)
+      call.mockClear()
+      await tick(30_000)
+      expect(commands()).toEqual(["connector_inbound_recovery_get", "radar_suggestion_list"])
+      answers.scheduled_task_list = () => []
+      await refreshResponsibilities(remote)
+      call.mockClear()
+      await tick(30_000)
+      expect(commands()).toEqual([
+        "connector_inbound_recovery_get",
+        "radar_suggestion_list",
+        "scheduled_task_list",
+      ])
+    })
+
+    it("are asked at once when this device changed the Host's schedule", async () => {
+      open(remote)
+      await tick(1_000)
+      call.mockClear()
+      publishPairedTaskChanges(pairedSchedulerHostIdentity())
+      await tick(0)
+      expect(commands()).toEqual(["scheduled_task_list"])
+    })
   })
 
   it("says a queue could not be read, and since when, until it can (N03, N04)", async () => {

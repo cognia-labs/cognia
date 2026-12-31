@@ -127,6 +127,7 @@ it("follows the Host this device drives, and drops the last one's rows at once",
     expiresAt: Date.now() + 60_000,
   })
   const call = jest.fn(async (command: string) => {
+    if (command === "radar_suggestion_list") return { suggestions: [], more: false }
     if (command !== "execution_run_approval_list") throw new Error("unknown command")
     return answer()
   })

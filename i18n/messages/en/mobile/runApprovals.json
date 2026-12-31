@@ -29,5 +29,6 @@
   "linked": "From the notification you tapped",
   "linkedSettled": "The approval from the notification was already answered or has expired.",
   "linkedUnread": "Could not read the approval from the notification.",
-  "retry": "Retry"
+  "retry": "Retry",
+  "more": "More are waiting than are shown here. They appear as you answer these."
 }

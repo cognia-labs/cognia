@@ -496,7 +496,8 @@
       "rerunFailed": "无法重新运行：{reason}",
       "rerunStarted": "已在后台重新运行。",
       "sshJobNotRunning": "该命令已不在运行。",
-      "sshJobStopping": "正在停止 {host} 上的命令。"
+      "sshJobStopping": "正在停止 {host} 上的命令。",
+      "collectWaiting": "这个运行正在等你答复，答复后才会有结果。"
     },
     "trigger": "任务"
   },

@@ -2,11 +2,12 @@
   "acceptance": {
     "accept": "验收通过",
     "accepted": "已接受，目标已完成。",
-    "changesRequested": "已要求修改，目标已继续运行。",
-    "description": "评审判定目标已达成。点击「验收通过」完成目标，或「要求修改」让其继续运行。",
+    "changesRequested": "已要求修改。请在对话里写明要改什么，目标会从你的消息继续。",
+    "description": "评审判定目标已达成。点击「验收通过」完成目标，或「要求修改」并在对话里写明要改什么。",
     "failed": "无法记录你的验收结果",
     "requestChanges": "要求修改",
-    "title": "等待你的验收"
+    "title": "等待你的验收",
+    "changed": "这个目标之后又有了变化，本次没有记录。请查看它当前的结果。"
   },
   "actions": {
     "copied": "已复制目标描述",
@@ -34,7 +35,9 @@
       "preempted": "被新消息抢占",
       "timed_out": "已超时",
       "turn_limited": "回合预算用尽",
-      "user_stopped": "你已停止"
+      "user_stopped": "你已停止",
+      "run_cancelled": "背后的运行已取消",
+      "run_failed": "背后的运行失败"
     },
     "goal_created": "已创建，预算 {turns} 回合 / {tokens} token",
     "judge_evaluated": "done={done} — {reason}",
@@ -438,7 +441,8 @@
     "preempted": "已抢占",
     "stopped": "已停止",
     "timed_out": "已超时",
-    "turn_limited": "回合耗尽"
+    "turn_limited": "回合耗尽",
+    "awaitingInstruction": "等待你的消息"
   },
   "stopConfirm": {
     "body": "停止后的目标无法恢复，之后可以作为新目标再次运行。",

@@ -18,7 +18,7 @@
  * briefing a notification was about: its suggestions come first and are marked.
  */
 
-import { useRef, useState, type ReactNode } from "react"
+import { useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
@@ -51,20 +51,20 @@ import type { PersonalResponsibilityItem, ResponsibilityKind } from "@/lib/inbox
 import { agentTaskBoardHref } from "@/lib/agents/routes"
 import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
+import { ConversationStateConflictError } from "@/lib/connectors/inbox-writes/override-mutation"
 import { INBOX_WRITE_COMMANDS, type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { isRunApprovalType } from "@/lib/execution/run-approval-push"
 import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
-import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
+import { goalStatusLabelKey } from "@/lib/goal/overview-filter"
 import { inboxConversationHref, inboxSessionHref } from "@/lib/inbox/conversation-href"
 import { issueHref } from "@/lib/issues/hrefs"
 import { BRIEFING_REPORT_PARAM } from "@/lib/radar/briefing-link"
-import { setPreferredSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
+import { showScheduleOf } from "@/lib/scheduler/scheduler-host-target"
 import { transport } from "@/lib/tauri/transport-instance"
 import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { workflowRequestHref } from "@/lib/workflow/runs/workflow-push-tap"
-import { usePairedHostName } from "@/hooks/companion/use-paired-host-name"
 import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
 import { usePersonalResponsibilities } from "@/hooks/inbox/use-personal-responsibilities"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
@@ -212,18 +212,12 @@ export function NeedsMeCenter() {
           shown={filter === "radar_suggestion" || items.length === 0}
           reportId={reportId}
           list={list}
-          remote={route === "remote"}
           found={items.some(ofReport)}
         />
       </div>
 
       {filtered.length === 0 ? (
-        <NothingHere
-          list={list}
-          filter={filter}
-          remote={route === "remote"}
-          onShowAll={() => setFilter("all")}
-        />
+        <NothingHere list={list} filter={filter} onShowAll={() => setFilter("all")} />
       ) : (
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-3 p-4">
@@ -287,12 +281,16 @@ function GapNotice({
             <li key={gap.source}>
               {gap.reason === "not-permitted"
                 ? t("notPermitted", { source: t(`sources.${gap.source}`) })
-                : gap.readAt === undefined
-                  ? t("failed", { source: t(`sources.${gap.source}`) })
-                  : t("failedSince", {
-                      source: t(`sources.${gap.source}`),
-                      time: time.format(gap.readAt),
-                    })}
+                : gap.reason === "not-supported"
+                  ? t("notSupported", { source: t(`sources.${gap.source}`) })
+                  : gap.reason === "more"
+                    ? t("more", { source: t(`sources.${gap.source}`) })
+                    : gap.readAt === undefined
+                      ? t("failed", { source: t(`sources.${gap.source}`) })
+                      : t("failedSince", {
+                          source: t(`sources.${gap.source}`),
+                          time: time.format(gap.readAt),
+                        })}
             </li>
           ))}
         </ul>
@@ -316,62 +314,42 @@ function GapNotice({
   )
 }
 
-/** Where the briefing a link named went, and where a paired Host keeps its own. */
+/** Where the briefing a link named went. */
 function BriefingNotice({
   shown,
   reportId,
   list,
-  remote,
   found,
 }: {
   shown: boolean
   reportId: string | null
   list: ResponsibilityList
-  remote: boolean
   found: boolean
 }) {
   const t = useTranslations("inbox.needsMe.briefing")
-  if (!shown) return null
-  // Briefings stay on the machine that wrote them.
-  if (remote) return <HostBriefings />
   const unread = list.loading || list.gaps.some((gap) => gap.source === "suggestions")
-  if (reportId === null || found || unread) return null
-  return <Note>{t("settled")}</Note>
-}
-
-function Note({ children }: { children: ReactNode }) {
+  if (!shown || reportId === null || found || unread) return null
   return (
     <p role="status" className="text-xs text-muted-foreground">
-      {children}
+      {t("settled")}
     </p>
   )
-}
-
-/** Names the paired Host, so the person knows which machine to go to. */
-function HostBriefings() {
-  const t = useTranslations("inbox.needsMe.briefing")
-  const host = usePairedHostName()
-  return <Note>{host ? t("onHost", { host }) : t("onPairedHost")}</Note>
 }
 
 function NothingHere({
   list,
   filter,
-  remote,
   onShowAll,
 }: {
   list: ResponsibilityList
   filter: FilterKind
-  remote: boolean
   onShowAll: () => void
 }) {
   const t = useTranslations("inbox.needsMe")
   const elsewhere = list.items.length
-  // The paired Host's briefings are not read here: the notice above says where.
-  const unread = filter === "radar_suggestion" && remote
   const state = list.loading
     ? "checking"
-    : list.gaps.length > 0 || unread
+    : list.gaps.length > 0
       ? "unsure"
       : elsewhere > 0
         ? "category"
@@ -488,7 +466,7 @@ function ResponsibilityCard({
     useInboxWriteReadiness(INBOX_WRITE_COMMANDS.unfinished).availability.state === "available"
 
   if (item.kind === "radar_suggestion") {
-    const { reportId, suggestionId, generatedAt, text, sources, state } = item.suggestion
+    const { reportId, suggestionId, generatedAt, text, sources, state, taskId } = item.suggestion
     return (
       <div className="space-y-1" data-testid={`needs-me-item-${item.id}`}>
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -505,10 +483,11 @@ function ResponsibilityCard({
           suggestion={
             state === "pending"
               ? { id: suggestionId, status: "pending" }
-              : { id: suggestionId, status: "accepted", dispatchError: state }
+              : { id: suggestionId, status: "accepted", taskId, dispatchError: state }
           }
           text={text}
           sources={sources}
+          {...(route === "remote" ? { onHost: { decided: refresh } } : {})}
         />
       </div>
     )
@@ -614,7 +593,7 @@ function ResponsibilityCard({
 
   const subtitle =
     blocked?.kind === "goal"
-      ? goalStatus(isAwaitingAcceptance(blocked.goal) ? "awaitingAcceptance" : blocked.goal.status)
+      ? goalStatus(goalStatusLabelKey(blocked.goal))
       : blocked?.kind === "scheduled_task"
         ? blocked.needsApproval
           ? t("taskNeedsApproval")
@@ -779,15 +758,21 @@ function ResponsibilityCard({
                   onClick={() => {
                     if (route === "unavailable") return
                     void onRunAction(async () => {
-                      await mutateConversationOverride({
-                        kind: "upsert",
-                        input: {
+                      const { nextResponseDueAt, slaInboundMessageId } = item.override
+                      try {
+                        const sent = await mutateConversationOverride({
+                          kind: "setStatus",
                           conversationKey: item.conversationKey,
                           sessionId: item.sessionId,
                           status: "resolved",
-                        },
-                      })
-                      toast.success(t("toasts.resolved"))
+                          expectedWait: { nextResponseDueAt, slaInboundMessageId },
+                        })
+                        if (sent.route === "remote") toast.info(t("toasts.resolveSent"))
+                        else toast.success(t("toasts.resolved"))
+                      } catch (error) {
+                        if (!(error instanceof ConversationStateConflictError)) throw error
+                        toast.info(t("toasts.waitChanged"))
+                      }
                     })
                   }}
                 >
@@ -852,8 +837,8 @@ function ResponsibilityCard({
                 variant="outline"
                 className="h-7 px-2.5 text-xs"
                 onClick={() => {
-                  // The task is on the paired Host, so the schedule must show that one.
-                  if (route === "remote") setPreferredSchedulerHostTarget("paired")
+                  // The other machine may have a task of the same id.
+                  showScheduleOf(route === "remote" ? "paired" : "local")
                   onNavigate(`/scheduler?taskId=${encodeURIComponent(blocked.taskId)}`)
                 }}
               >

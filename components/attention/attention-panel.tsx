@@ -106,11 +106,9 @@ function AttentionRow({
   /**
    * Whether Dismiss can actually clear this row.
    *
-   * A `human_handoff` or a `delivery_decision` is deliberately excluded even
-   * past its deadline (`isOverdueOnlyInterrupt`): `recoverPendingRunInterrupts`
-   * refuses to expire those types for the same reason, because expiring a
-   * handoff would silently un-assign work a person still owns and expiring a
-   * delivery decision would decide for them. Fleet rows have no clearing path
+   * What a person is only late with (`isOverdueOnlyInterrupt`) is deliberately
+   * excluded even past its deadline: `recoverPendingRunInterrupts` refuses to
+   * expire it for the same reason. Fleet rows have no clearing path
    * at all. Rendering the button for either would be an affordance that does
    * nothing.
    */

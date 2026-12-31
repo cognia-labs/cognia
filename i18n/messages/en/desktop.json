@@ -496,7 +496,8 @@
       "rerunFailed": "Could not re-run: {reason}",
       "rerunStarted": "Re-running in the background.",
       "sshJobNotRunning": "That command is no longer running.",
-      "sshJobStopping": "Stopping the command on {host}."
+      "sshJobStopping": "Stopping the command on {host}.",
+      "collectWaiting": "This run is waiting for your answer. Its result comes after that."
     },
     "trigger": "Jobs"
   },

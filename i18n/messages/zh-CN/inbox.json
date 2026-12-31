@@ -14,7 +14,10 @@
     },
     "stepsProgress": "已完成 {completed} / {total} 步",
     "stop": "停止",
-    "tooltip": "{count, plural, other {本对话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}"
+    "tooltip": "{count, plural, other {本对话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}",
+    "unsynced": "{count, plural, other {# 个任务尚未同步}}",
+    "unsyncedHint": "本对话指向的任务记录还没有同步到这台设备，因此不计入运行中。",
+    "partOf": "负责这项工作的运行"
   },
   "activity": {
     "assignment": {
@@ -339,7 +342,9 @@
       "reauthRequired": "连接与凭据：凭据已被平台拒绝，请前往「设置 → 连接」重新认证。",
       "recoveryClean": "恢复队列：无待恢复的阻塞入站任务。",
       "recoveryPending": "恢复队列：当前有 {count} 个中断入站任务待恢复处理。",
-      "title": "后台委托就绪检查"
+      "title": "后台委托就绪检查",
+      "recoveryUnknown": "恢复队列：未能读取，可能仍有中断的入站任务。",
+      "recoveryLoading": "恢复队列：正在检查…"
     },
     "deleteOverride": "删除覆盖",
     "deleteOverrideConfirm": "删除该对话的覆盖？该对话将回退到适配器默认配置。",
@@ -445,8 +450,8 @@
       "muted": "静音",
       "mutedHint": "机器人完全不再回复本对话 —— 既不跑轮次也不投递。消息仍会收到并保存，机器人在其他对话里照常回复。",
       "pinned": "置顶",
-      "proactivePush": "主动 IM 通知",
-      "proactivePushHint": "允许助手将任务完成 / 出错 / 需输入等事件主动推送回此对话。默认关闭。",
+      "proactivePush": "主动发消息",
+      "proactivePushHint": "允许定时任务、工作流、智能体和插件自行向此对话发送消息（包括任务通知），发送前不再逐条确认。关闭时，定时推送和通知不会发出，其他消息等待你批准，已排队的消息也按此处理。默认关闭。",
       "promoteConfirm": "此对话中的以下显式值将成为 Adapter 默认值，已有的对话覆盖不会被改写。",
       "promotePermissionConfirm": "本次提升会改变 Adapter 的内置 Skill 上限或写入类 Skill 二次确认默认值，并作用于所有未单独覆盖的对话。",
       "promoteToAdapter": "提升为 Adapter 默认",
@@ -1015,7 +1020,9 @@
       "denied": "已拒绝请求",
       "resolved": "已标记对话为已解决",
       "gone": "该审批请求已处理或已过期",
-      "refused": "宿主未能应用该决策，正在刷新列表。"
+      "refused": "宿主未能应用该决策，正在刷新列表。",
+      "resolveSent": "已发送给宿主，宿主收到后会话才会变为已解决。",
+      "waitChanged": "该会话在此期间有变化，请查看现在等待的内容。"
     },
     "waitsForCancelled": "它等待的任务“{title}”已取消。请移除这个依赖，或取消此任务。",
     "waitsForDeleted": "它等待的任务已不存在。请移除这个依赖，或取消此任务。",
@@ -1066,11 +1073,11 @@
         "followUps": "没有完成的审批",
         "results": "待验收的结果",
         "stuckTasks": "被阻塞的看板任务"
-      }
+      },
+      "notSupported": "{source}：宿主版本不支持在此列出。请在宿主上打开此页面，或更新宿主。",
+      "more": "{source}：还有更多未显示，处理完这些后会继续出现。"
     },
     "briefing": {
-      "onHost": "雷达建议保存在 {host} 上，请在那里打开此页面处理。",
-      "onPairedHost": "雷达建议保存在已配对的主机上，请在那里打开此页面处理。",
       "settled": "这份简报没有需要你决定的事项了。"
     },
     "fromBriefing": "来自 {date} 的简报",

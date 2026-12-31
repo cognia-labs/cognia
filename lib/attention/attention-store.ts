@@ -206,6 +206,11 @@ export function getAttentionReadState(): AttentionReadState {
   return interruptsRead
 }
 
+/** Ask again for what the runs ask, when that could not be read. */
+export function retryAttentionRead(): void {
+  if (listeners.size > 0 && interruptsRead === "failed") rebindRunInterrupts()
+}
+
 export function getAttentionServerSnapshot(): readonly AttentionItem[] {
   return EMPTY_ITEMS
 }

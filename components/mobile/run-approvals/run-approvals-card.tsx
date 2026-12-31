@@ -25,8 +25,9 @@
  * can be named; a deny fences them for the rest of the request.
  *
  * The approval a tapped notification was about (`linkedId`) comes first and is
- * marked. When it no longer waits, or the list could not be read, the card says
- * so instead of leaving the tap without an answer.
+ * marked. One beyond the end of the list is asked for by its id. When it no
+ * longer waits, or could not be read, the card says so instead of leaving the
+ * tap without an answer.
  *
  * Renders nothing while nothing waits, so mounting it on a page costs that
  * page no space.
@@ -52,7 +53,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useReloadOnReconnect } from "@/hooks/companion/use-reload-on-reconnect"
 import type { RunApprovalRespondOutcome, RunApprovalSummary } from "@/lib/execution/run-approvals"
-import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
+import { isPage, walkPages, type Page } from "@/lib/tauri/companion-paging"
 import { transport } from "@/lib/tauri/transport-instance"
 import { cn } from "@/lib/utils"
 
@@ -64,8 +65,10 @@ export const RUN_APPROVAL_EVENT_CHANNELS = [
 /** More than a phone card should ever hold; a walk stops here rather than draining. */
 const MAX_APPROVALS = 200
 
-async function fetchApprovalPage(pageToken: string | undefined): Promise<Page<RunApprovalSummary>> {
-  const result = await transport.call("execution_run_approval_list", pageToken ? { pageToken } : {})
+async function fetchApprovalPage(
+  request: { pageToken?: string } | { interruptId: string }
+): Promise<Page<RunApprovalSummary>> {
+  const result = await transport.call("execution_run_approval_list", request)
   // An older host answers something else; treat it as nothing waiting
   // rather than rendering a shape this card does not know.
   return isPage(result) ? (result as Page<RunApprovalSummary>) : { items: [] }
@@ -81,26 +84,37 @@ export function RunApprovalsCard({
 }) {
   const t = useTranslations("mobile.runApprovals")
   const [approvals, setApprovals] = useState<RunApprovalSummary[]>([])
-  const [busyId, setBusyId] = useState<string | null>(null)
+  /** The list holds more than was read; the rest come up as these are answered. */
+  const [more, setMore] = useState(false)
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
+  const underWay = useRef(new Set<string>())
   const [load, setLoad] = useState<"pending" | "ready" | "failed">("pending")
-  // Answered on this card, so its absence from the list needs no explaining.
-  const [answeredId, setAnsweredId] = useState<string | null>(null)
+  // Answered on this card. A list that was read before that still has them.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set())
   const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
     const turn = Symbol()
     currentLoad.current = turn
     try {
-      const waiting = await collectPages(fetchApprovalPage, { maxItems: MAX_APPROVALS })
+      const { items, stoppedAt } = await walkPages(
+        (pageToken) => fetchApprovalPage(pageToken ? { pageToken } : {}),
+        { maxItems: MAX_APPROVALS }
+      )
+      const beyond =
+        stoppedAt && linkedId && !items.some((row) => row.interruptId === linkedId)
+          ? await fetchApprovalPage({ interruptId: linkedId }).catch(() => null)
+          : { items: [] }
       if (turn !== currentLoad.current) return
-      setApprovals(waiting)
-      setLoad("ready")
+      setApprovals([...(beyond?.items ?? []), ...items])
+      setMore(stoppedAt !== undefined)
+      setLoad(beyond ? "ready" : "failed")
     } catch {
       // Host unreachable: keep what was last seen. The connection banners
       // tell that story; a card that blanked would read as "nothing waits".
       if (turn === currentLoad.current) setLoad("failed")
     }
-  }, [])
+  }, [linkedId])
 
   useEffect(() => {
     // Deferred a tick for the same reason as the workflow card: the lint rule
@@ -120,7 +134,10 @@ export function RunApprovalsCard({
 
   const respond = useCallback(
     async (interruptId: string, decision: "approve" | "deny", forRequest?: boolean) => {
-      setBusyId(interruptId)
+      // One answer at a time for each, whatever is under way for the others.
+      if (underWay.current.has(interruptId)) return
+      underWay.current.add(interruptId)
+      setBusyIds(new Set(underWay.current))
       try {
         const result = (await transport.call("execution_run_approval_respond", {
           interruptId,
@@ -128,9 +145,9 @@ export function RunApprovalsCard({
           ...(forRequest ? { forRequest: true } : {}),
         })) as RunApprovalRespondOutcome | null
         if (result?.ok) {
-          setAnsweredId(interruptId)
-          setApprovals((prev) => prev.filter((a) => a.interruptId !== interruptId))
+          setAnswered((prev) => new Set(prev).add(interruptId))
           toast.success(result.status === "approved" ? t("approvedToast") : t("deniedToast"))
+          if (more) void reload()
         } else if (result?.reason === "gone") {
           // Answered elsewhere, or expired and denied: the list is stale.
           toast.info(t("goneToast"))
@@ -144,20 +161,22 @@ export function RunApprovalsCard({
       } catch {
         toast.error(t("respondFailedToast"))
       } finally {
-        setBusyId(null)
+        underWay.current.delete(interruptId)
+        setBusyIds(new Set(underWay.current))
       }
     },
-    [reload, t]
+    [more, reload, t]
   )
 
+  const waiting = approvals.filter((row) => !answered.has(row.interruptId))
   const isLinked = (a: RunApprovalSummary) => a.interruptId === linkedId
   const linkedMissing =
     linkedId !== undefined &&
-    linkedId !== answeredId &&
+    !answered.has(linkedId) &&
     load !== "pending" &&
-    !approvals.some(isLinked)
+    !waiting.some(isLinked)
 
-  if (approvals.length === 0 && !linkedMissing) return null
+  if (waiting.length === 0 && !linkedMissing && !more) return null
 
   return (
     <Card className={cn("space-y-3 p-3", className)} data-testid="run-approvals-card">
@@ -167,14 +186,19 @@ export function RunApprovalsCard({
           {...(load === "failed" ? { retry: { label: t("retry"), onRetry: reload } } : {})}
         />
       ) : null}
-      {approvals.length > 0 ? (
+      {waiting.length > 0 ? (
         <div className="flex items-center gap-2 text-sm font-semibold">
           <ShieldAlertIcon className="size-4 text-amber-500" aria-hidden="true" />
-          {t("heading", { count: approvals.length })}
+          {t("heading", { count: waiting.length })}
         </div>
       ) : null}
+      {more ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("more")}
+        </p>
+      ) : null}
       <ul className="space-y-4 empty:hidden">
-        {linkedFirst(approvals, isLinked).map((a) => (
+        {linkedFirst(waiting, isLinked).map((a) => (
           <li key={a.interruptId} data-testid={`run-approval-${a.interruptId}`}>
             <LinkedRow linked={isLinked(a)} className={cn("space-y-1.5", isLinked(a) && "p-2")}>
               {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
@@ -232,7 +256,7 @@ export function RunApprovalsCard({
                 <Button
                   size="sm"
                   className="flex-1"
-                  disabled={busyId === a.interruptId}
+                  disabled={busyIds.has(a.interruptId)}
                   onClick={() => void respond(a.interruptId, "approve")}
                   data-testid={`run-approval-approve-${a.interruptId}`}
                 >
@@ -244,7 +268,7 @@ export function RunApprovalsCard({
                     size="sm"
                     variant="outline"
                     className="flex-1"
-                    disabled={busyId === a.interruptId}
+                    disabled={busyIds.has(a.interruptId)}
                     onClick={() => void respond(a.interruptId, "approve", true)}
                     data-testid={`run-approval-allow-request-${a.interruptId}`}
                   >
@@ -255,7 +279,7 @@ export function RunApprovalsCard({
                   size="sm"
                   variant="outline"
                   className="flex-1"
-                  disabled={busyId === a.interruptId}
+                  disabled={busyIds.has(a.interruptId)}
                   onClick={() => void respond(a.interruptId, "deny")}
                   data-testid={`run-approval-deny-${a.interruptId}`}
                 >

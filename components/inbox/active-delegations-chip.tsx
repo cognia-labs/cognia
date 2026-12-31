@@ -18,6 +18,7 @@ import Link from "next/link"
 import {
   ChevronDownIcon,
   ChevronUpIcon,
+  CloudOffIcon,
   PauseIcon,
   PlayCircleIcon,
   PlayIcon,
@@ -31,6 +32,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { getDb } from "@/lib/db/schema"
 import { dispatchRunControl } from "@/lib/execution/run-control-dispatch"
+import { buildTree, flattenTree, readRunAncestors, type TreeNode } from "@/lib/execution/run-tree"
 import {
   isTerminalRunStatus,
   type ExecutionRun,
@@ -50,9 +52,50 @@ export interface ActiveDelegationsChipProps {
   conversationKey: string
 }
 
-interface ActiveDelegationEntry {
-  runId: string
-  run?: ExecutionRun
+interface ConversationRuns {
+  /** What the conversation has going, with the runs carrying each piece of work under it. */
+  live: TreeNode<ExecutionRun>[]
+  /** Bindings whose run this device has no record of. */
+  unsynced: number
+}
+
+const NONE: ConversationRuns = { live: [], unsynced: 0 }
+
+/**
+ * A run that works for another one shown here is part of that one: a delegated
+ * task and the turn it was made from are one piece of work, not two.
+ */
+async function readConversationRuns(conversationKey: string): Promise<ConversationRuns> {
+  const db = getDb()
+  const rows = await db.executionRunBindings
+    .where("conversationKey")
+    .equals(conversationKey)
+    .toArray()
+  const runIds = [
+    ...new Set(rows.filter((row) => LIVE_STATUSES.has(row.status)).map((row) => row.runId)),
+  ]
+  if (runIds.length === 0) return NONE
+  const loaded = await db.executionRuns.bulkGet(runIds)
+  const live = loaded.filter(
+    (run): run is ExecutionRun => run !== undefined && !isTerminalRunStatus(run.status)
+  )
+  const shown = new Set(live.map((run) => run.id))
+  const owners = new Map(
+    await Promise.all(
+      live.map(async (run) => {
+        const owner = (await readRunAncestors(run.id)).find((ancestor) => shown.has(ancestor.id))
+        return [run.id, owner?.id] as const
+      })
+    )
+  )
+  return {
+    live: buildTree(live, {
+      id: (run) => run.id,
+      parent: (run) => owners.get(run.id),
+      compare: (left, right) => left.startedAt - right.startedAt,
+    }),
+    unsynced: loaded.filter((run) => run === undefined).length,
+  }
 }
 
 export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChipProps) {
@@ -62,49 +105,20 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [errorRunId, setErrorRunId] = useState<string | null>(null)
 
-  const live =
-    useLiveQuery(async () => {
-      if (typeof window === "undefined") return []
-      const db = getDb()
-      const rows = await db.executionRunBindings
-        .where("conversationKey")
-        .equals(conversationKey)
-        .toArray()
-      const activeBindings = rows.filter((row) => LIVE_STATUSES.has(row.status))
-      const runIds = [
-        ...new Set(
-          activeBindings.map((row) => row.runId).filter((id): id is string => Boolean(id))
-        ),
-      ]
-      let runMap = new Map<string, ExecutionRun>()
-      if (runIds.length > 0 && typeof db.executionRuns?.bulkGet === "function") {
-        const loaded = await db.executionRuns.bulkGet(runIds)
-        runMap = new Map(
-          loaded
-            .filter((run): run is ExecutionRun => Boolean(run && !isTerminalRunStatus(run.status)))
-            .map((run) => [run.id, run])
-        )
-      }
-      return activeBindings.map<ActiveDelegationEntry>((row) => ({
-        runId: row.runId ?? "",
-        run: row.runId ? runMap.get(row.runId) : undefined,
-      }))
-    }, [conversationKey]) ?? []
+  const { live, unsynced } =
+    useLiveQuery(
+      async () => (typeof window === "undefined" ? NONE : readConversationRuns(conversationKey)),
+      [conversationKey]
+    ) ?? NONE
 
   const count = live.length
-  if (count === 0) return null
-
-  const controllableRuns = live
-    .map((entry) => entry.run)
-    .filter((run): run is ExecutionRun => Boolean(run))
+  if (count === 0 && unsynced === 0) return null
 
   // `/agent-runs` alone opens the list with nothing selected. With exactly one
   // live run there is no ambiguity about which one the reader means, so name
   // it; with several, the list IS the answer.
   const href =
-    count === 1 && live[0]?.runId
-      ? `/agent-runs?run=${encodeURIComponent(live[0].runId)}`
-      : "/agent-runs"
+    count === 1 ? `/agent-runs?run=${encodeURIComponent(live[0].item.id)}` : "/agent-runs"
 
   const runAction = async (run: ExecutionRun, action: RunControlAction) => {
     const key = `${run.id}:${action}`
@@ -130,24 +144,42 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge
-              variant="outline"
-              className="items-center gap-1 text-xs"
-              data-testid="active-delegations-chip"
-              data-count={count}
-              asChild
-            >
-              <Link href={href}>
-                <PlayCircleIcon className="size-3" aria-hidden />
-                {t("count", { count })}
-              </Link>
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent className="text-xs">{t("tooltip", { count })}</TooltipContent>
-        </Tooltip>
-        {controllableRuns.length > 0 && (
+        {count > 0 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge
+                variant="outline"
+                className="items-center gap-1 text-xs"
+                data-testid="active-delegations-chip"
+                data-count={count}
+                asChild
+              >
+                <Link href={href}>
+                  <PlayCircleIcon className="size-3" aria-hidden />
+                  {t("count", { count })}
+                </Link>
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs">{t("tooltip", { count })}</TooltipContent>
+          </Tooltip>
+        )}
+        {unsynced > 0 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge
+                variant="outline"
+                tabIndex={0}
+                className="items-center gap-1 text-xs text-muted-foreground"
+                data-testid="active-delegations-unsynced"
+              >
+                <CloudOffIcon className="size-3" aria-hidden />
+                {t("unsynced", { count: unsynced })}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs">{t("unsyncedHint")}</TooltipContent>
+          </Tooltip>
+        )}
+        {count > 0 && (
           <Button
             type="button"
             variant="ghost"
@@ -166,12 +198,13 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
           </Button>
         )}
       </div>
-      {expanded && controllableRuns.length > 0 && (
+      {expanded && count > 0 && (
         <Surface
           data-testid="active-delegations-panel"
           className="space-y-2 rounded-md border bg-muted/30 p-2 text-xs"
         >
-          {controllableRuns.map((run) => {
+          {live.map(({ item: run, children }) => {
+            const parts = flattenTree(children)
             const snapshot = run.latestSnapshot
             const status = snapshot?.status ?? run.status
             const actions = snapshot?.allowedActions ?? ["stop"]
@@ -247,6 +280,27 @@ export function ActiveDelegationsChip({ conversationKey }: ActiveDelegationsChip
                     </Button>
                   )}
                 </div>
+                {parts.length > 0 && (
+                  <ul
+                    aria-label={t("partOf")}
+                    className="space-y-1 border-l pl-2"
+                    data-testid={`active-delegation-parts-${run.id}`}
+                  >
+                    {parts.map(({ item: part }) => (
+                      <li key={part.id} className="flex items-center justify-between gap-2">
+                        <Link
+                          href={`/agent-runs?run=${encodeURIComponent(part.id)}`}
+                          className="truncate text-[11px] text-muted-foreground hover:underline"
+                        >
+                          {part.title}
+                        </Link>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {t(`status.${part.latestSnapshot?.status ?? part.status}` as never)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {errorRunId === run.id && (
                   <p
                     data-testid={`active-delegation-error-${run.id}`}

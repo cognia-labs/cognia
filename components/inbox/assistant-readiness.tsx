@@ -35,6 +35,7 @@ import { useInboxAdapters } from "@/hooks/inbox/use-inbox-adapters"
 import { imModePresetFor } from "@/lib/connectors/composition/im-mode-presets"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getSettings } from "@/lib/db/settings"
+import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import {
   probeAllPersonalDataSources,
   type PersonalDataSourceHealth,
@@ -48,6 +49,7 @@ import { lastSourceReads } from "@/lib/radar/source-reads"
 import { isSilentMaintenanceType } from "@/lib/scheduler/maintenance-tasks"
 import { pairedSchedulerDataSource } from "@/lib/scheduler/scheduler-data-source"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import { showScheduleOf } from "@/lib/scheduler/scheduler-host-target"
 import { connectionsHref, settingsHref } from "@/lib/settings/deep-link"
 import { isTauri } from "@/lib/tauri"
 import {
@@ -120,11 +122,13 @@ export function AssistantReadiness({ remote }: { remote: boolean }) {
 function Part({
   title,
   href,
+  onOpen,
   action,
   children,
 }: {
   title: string
   href?: string
+  onOpen?: () => void
   action?: string
   children: ReactNode
 }) {
@@ -136,6 +140,7 @@ function Part({
         {href ? (
           <Link
             href={href}
+            onClick={onOpen}
             className="shrink-0 underline"
             aria-label={t("changeAria", { part: title })}
           >
@@ -164,7 +169,12 @@ function NextRuns({ remote, epoch }: { remote: boolean; epoch: number }) {
   }, [remote, epoch, reads])
   const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" })
   return (
-    <Part title={t("next.title")} href="/scheduler" action={t("next.all")}>
+    <Part
+      title={t("next.title")}
+      href="/scheduler"
+      onOpen={() => showScheduleOf(remote ? "paired" : "local")}
+      action={t("next.all")}
+    >
       {next === undefined ? (
         <Loader2Icon className="size-3.5 animate-spin" aria-label={t("loading")} />
       ) : next === "unread" ? (
@@ -231,7 +241,11 @@ function Sources({ epoch }: { epoch: number }) {
   const check = async () => {
     setChecking(true)
     try {
-      setFound({ epoch, health: await probeAllPersonalDataSources({ hostAvailable: isTauri() }) })
+      const health = await probeAllPersonalDataSources({
+        hostAvailable: isTauri(),
+        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+      })
+      setFound({ epoch, health })
     } finally {
       setChecking(false)
     }

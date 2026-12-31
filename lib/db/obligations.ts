@@ -45,10 +45,19 @@ export async function listOpenDrafts(now: number): Promise<ConnectorDraftRow[]> 
   return rows.filter((draft) => isOpenDraft(draft, now))
 }
 
+/** One of the above, or a resumed goal that goes on only from the person's next message. */
+export function isStalledGoal(goal: Pick<Goal, "status" | "awaitingInstruction">): boolean {
+  return (
+    STALLED_GOAL_STATUSES.has(goal.status) ||
+    (goal.status === "active" && goal.awaitingInstruction === true)
+  )
+}
+
 export async function listStalledGoals(): Promise<Goal[]> {
   return getDb()
     .chatGoals.where("status")
-    .anyOf([...STALLED_GOAL_STATUSES])
+    .anyOf([...STALLED_GOAL_STATUSES, "active"])
+    .filter(isStalledGoal)
     .toArray()
 }
 
@@ -56,9 +65,6 @@ type TaskOutcome = Pick<
   DBScheduledTask,
   "id" | "type" | "status" | "consecutiveFailures" | "lastTerminalReason"
 >
-
-/** What a task's last run answered with; a stored one is still JSON. */
-type ReadLastOutput = (taskId: string) => Promise<unknown>
 
 /** Whether the task's last word is a failure. One a later run made good is not. */
 function endsInFailure(task: TaskOutcome): boolean {
@@ -70,28 +76,29 @@ function endsInFailure(task: TaskOutcome): boolean {
  * is accepted, resumed or dropped. The task's own "failed" is only how that run
  * ended, and says nothing once the goal exists.
  */
-async function handedToGoal(task: TaskOutcome, lastOutput: ReadLastOutput): Promise<boolean> {
+async function handedToGoal(task: TaskOutcome): Promise<boolean> {
   if (task.type !== "goal") return false
   // Only a goal that exists can be waiting for the person.
-  return awaitsApproval(task) || Boolean(goalIdOf(await lastOutput(task.id)))
+  if (awaitsApproval(task)) return true
+  try {
+    const last = await getDb()
+      .scheduledTaskRuns.where("[taskId+startedAt]")
+      .between([task.id, Dexie.minKey], [task.id, Dexie.maxKey])
+      .last()
+    return Boolean(goalIdOf(last?.output))
+  } catch {
+    // A run that cannot be read does not hide the task, nor any other one.
+    return false
+  }
 }
 
-async function lastStoredOutput(taskId: string): Promise<unknown> {
-  const last = await getDb()
-    .scheduledTaskRuns.where("[taskId+startedAt]")
-    .between([taskId, Dexie.minKey], [taskId, Dexie.maxKey])
-    .last()
-  return last?.output
-}
-
-/** Of `tasks`, those that failed and wait on the person themselves. */
-export async function selectFailedTasks<T extends TaskOutcome>(
-  tasks: readonly T[],
-  lastOutput: ReadLastOutput
-): Promise<T[]> {
-  const failing = tasks.filter(endsInFailure)
-  const handed = await Promise.all(failing.map((task) => handedToGoal(task, lastOutput)))
-  return failing.filter((_, index) => !handed[index])
+/** Of `tasks`, those that failed and wait on the person themselves. One run is read at a time. */
+export async function selectFailedTasks<T extends TaskOutcome>(tasks: readonly T[]): Promise<T[]> {
+  const waiting: T[] = []
+  for (const task of tasks) {
+    if (endsInFailure(task) && !(await handedToGoal(task))) waiting.push(task)
+  }
+  return waiting
 }
 
 function goalIdOf(output: unknown): string | undefined {
@@ -120,7 +127,7 @@ export async function listFailedTasks(): Promise<DBScheduledTask[]> {
     db.scheduledTasks.where("failureCount").above(0).toArray(),
   ])
   const candidates = new Map([...inError, ...everFailed].map((task) => [task.id, task]))
-  return selectFailedTasks([...candidates.values()], lastStoredOutput)
+  return selectFailedTasks([...candidates.values()])
 }
 
 /** A board task held up by a dependency that can no longer finish. */
@@ -200,13 +207,11 @@ export async function readOpenObligation(ref: string, now: number): Promise<Open
     }
     case "goal": {
       const row = await db.chatGoals.get(id)
-      return row && STALLED_GOAL_STATUSES.has(row.status) ? { kind, row } : null
+      return row && isStalledGoal(row) ? { kind, row } : null
     }
     case "task": {
       const row = await db.scheduledTasks.get(id)
-      return row && (await selectFailedTasks([row], lastStoredOutput)).length > 0
-        ? { kind, row }
-        : null
+      return row && (await selectFailedTasks([row])).length > 0 ? { kind, row } : null
     }
     default:
       return null

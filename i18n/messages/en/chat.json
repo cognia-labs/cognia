@@ -1619,7 +1619,7 @@
       "notifyChannelUnavailable": "Can't take notifications right now",
       "notifyIm": "IM notify",
       "notifyImDone": "Notify via IM when done",
-      "notifyNoChannels": "No IM conversation takes notifications yet. Turn on Proactive IM notifications in a conversation's settings, or connect a bot under Settings → Connectors first.",
+      "notifyNoChannels": "No IM conversation takes notifications yet. Turn on Proactive messages in a conversation's settings, or connect a bot under Settings → Connectors first.",
       "notifyOn": {
         "attention": "Needs input",
         "done": "On done",

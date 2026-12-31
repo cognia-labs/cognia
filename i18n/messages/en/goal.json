@@ -2,11 +2,12 @@
   "acceptance": {
     "accept": "Accept",
     "accepted": "Accepted — the goal is complete.",
-    "changesRequested": "Changes requested — the goal resumed.",
-    "description": "The judge considers the objective met. Accept to complete the goal, or request changes to keep it running.",
+    "changesRequested": "Changes requested. Write what to change in the conversation: the goal goes on from your message.",
+    "description": "The judge considers the objective met. Accept to complete the goal, or request changes and say in the conversation what to change.",
     "failed": "Couldn't record your verdict",
     "requestChanges": "Request changes",
-    "title": "Awaiting your acceptance"
+    "title": "Awaiting your acceptance",
+    "changed": "This goal has moved on since, so nothing was recorded. Look at its current result."
   },
   "actions": {
     "copied": "Objective copied",
@@ -34,7 +35,9 @@
       "preempted": "Preempted by a new message",
       "timed_out": "Timed out",
       "turn_limited": "Turn budget reached",
-      "user_stopped": "Stopped by you"
+      "user_stopped": "Stopped by you",
+      "run_cancelled": "The run behind it was cancelled",
+      "run_failed": "The run behind it failed"
     },
     "goal_created": "Created with {turns}-turn / {tokens}-token budget",
     "judge_evaluated": "done={done} — {reason}",
@@ -438,7 +441,8 @@
     "preempted": "preempted",
     "stopped": "stopped",
     "timed_out": "timed out",
-    "turn_limited": "turn limited"
+    "turn_limited": "turn limited",
+    "awaitingInstruction": "waiting for your message"
   },
   "stopConfirm": {
     "body": "A stopped goal can't be resumed. You can run it again later as a new goal.",

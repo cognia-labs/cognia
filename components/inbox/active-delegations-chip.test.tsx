@@ -31,17 +31,19 @@ jest.mock("@/lib/execution/run-control-dispatch", () => ({
   dispatchRunControl: (...args: unknown[]) => mockDispatchRunControl(...args),
 }))
 
-const rows = jest.fn(async (): Promise<Array<{ status: string; runId?: string }>> => [])
-const bulkRuns = jest.fn(
-  async (..._args: unknown[]): Promise<Array<ExecutionRun | undefined>> => []
-)
+const rows = jest.fn(async (): Promise<Array<{ status: string; runId: string }>> => [])
+/** The run rows this device has. */
+let mockRuns: ExecutionRun[] = []
+const running = (id: string, over: Partial<ExecutionRun> = {}): ExecutionRun =>
+  ({ id, kind: "agent-turn", title: id, status: "running", startedAt: 1, ...over }) as ExecutionRun
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     executionRunBindings: {
       where: () => ({ equals: () => ({ toArray: () => rows() }) }),
     },
     executionRuns: {
-      bulkGet: (...args: unknown[]) => bulkRuns(...args),
+      get: async (id: string) => mockRuns.find((run) => run.id === id),
+      bulkGet: async (ids: string[]) => ids.map((id) => mockRuns.find((run) => run.id === id)),
     },
   }),
 }))
@@ -50,7 +52,7 @@ import { ActiveDelegationsChip } from "./active-delegations-chip"
 
 beforeEach(() => {
   rows.mockReset().mockResolvedValue([])
-  bulkRuns.mockReset().mockResolvedValue([])
+  mockRuns = [running("run_1"), running("run_2")]
   mockDispatchRunControl.mockReset().mockResolvedValue({ accepted: true })
 })
 
@@ -64,10 +66,10 @@ it("renders nothing when no run is in flight", async () => {
 
 it("counts only the live bindings and links to the cockpit", async () => {
   rows.mockResolvedValue([
-    { status: "active" },
-    { status: "completed" },
-    { status: "disabled" },
-    { status: "active" },
+    { status: "active", runId: "run_1" },
+    { status: "finished", runId: "run_3" },
+    { status: "disabled", runId: "run_4" },
+    { status: "active", runId: "run_2" },
   ])
   render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
   const chip = await screen.findByTestId("active-delegations-chip")
@@ -94,19 +96,45 @@ it("falls back to the list when several are live, because the list is the answer
   expect(chip.closest("a")).toHaveAttribute("href", "/agent-runs")
 })
 
-// A binding with no run id cannot be deep-linked, and guessing one would send
-// the reader to an empty detail pane.
-it("falls back to the list when the single binding has no run id", async () => {
-  rows.mockResolvedValue([{ status: "active" }])
+// A delegated task and the turn it was made from are both bound to the chat.
+it("counts one piece of work once, with the runs doing it under it (H08)", async () => {
+  mockRuns = [
+    running("del", { kind: "delegation", title: "Migrate billing" }),
+    running("turn", { parentRunId: "wf", title: "Agent run" }),
+    running("wf", { kind: "workflow", parentRunId: "del" }),
+    running("old", { status: "completed" }),
+  ]
+  rows.mockResolvedValue([
+    { status: "active", runId: "turn" },
+    { status: "active", runId: "del" },
+    { status: "degraded", runId: "del" },
+    { status: "active", runId: "old" },
+    { status: "active", runId: "missing" },
+  ])
   render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
   const chip = await screen.findByTestId("active-delegations-chip")
-  expect(chip.closest("a")).toHaveAttribute("href", "/agent-runs")
+  expect(chip).toHaveAttribute("data-count", "1")
+  expect(chip.closest("a")).toHaveAttribute("href", "/agent-runs?run=del")
+  expect(screen.getByTestId("active-delegations-unsynced")).toHaveTextContent("unsynced:1")
+
+  fireEvent.click(screen.getByTestId("active-delegations-controls-trigger"))
+  expect(screen.getAllByTestId(/^active-delegation-row-/)).toHaveLength(1)
+  expect(screen.getByTestId("active-delegation-parts-del")).toHaveTextContent("Agent run")
+})
+
+it("reports records that have not arrived without calling them running (H08)", async () => {
+  mockRuns = []
+  rows.mockResolvedValue([{ status: "active", runId: "missing" }])
+  render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
+  expect(await screen.findByTestId("active-delegations-unsynced")).toBeInTheDocument()
+  expect(screen.queryByTestId("active-delegations-chip")).not.toBeInTheDocument()
+  expect(screen.queryByTestId("active-delegations-controls-trigger")).not.toBeInTheDocument()
 })
 
 // A degraded run is still running. Hiding it would take away the one route to
 // the cockpit at exactly the moment the thread stopped reporting progress.
 it("counts a degraded run as live", async () => {
-  rows.mockResolvedValue([{ status: "degraded" }])
+  rows.mockResolvedValue([{ status: "degraded", runId: "run_1" }])
   render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
   await waitFor(() =>
     expect(screen.getByTestId("active-delegations-chip")).toHaveAttribute("data-count", "1")
@@ -114,7 +142,10 @@ it("counts a degraded run as live", async () => {
 })
 
 it("renders nothing when every binding has settled", async () => {
-  rows.mockResolvedValue([{ status: "completed" }, { status: "disabled" }])
+  rows.mockResolvedValue([
+    { status: "finished", runId: "run_1" },
+    { status: "disabled", runId: "run_2" },
+  ])
   const { container } = render(<ActiveDelegationsChip conversationKey="telegram:tg-1:9" />)
   await waitFor(() => expect(rows).toHaveBeenCalled())
   expect(container).toBeEmptyDOMElement()
@@ -125,7 +156,7 @@ it("expands inline background progress tracking with pause, resume, and stop con
     { status: "active", runId: "del_running" },
     { status: "active", runId: "del_paused" },
   ])
-  bulkRuns.mockResolvedValue([
+  mockRuns = [
     {
       id: "del_running",
       kind: "delegation",
@@ -182,7 +213,7 @@ it("expands inline background progress tracking with pause, resume, and stop con
         allowedActions: ["resume", "stop", "open_details"],
       },
     } as ExecutionRun,
-  ])
+  ]
 
   render(<ActiveDelegationsChip conversationKey="lark:lark-1:oc_bg" />)
   const toggle = await screen.findByTestId("active-delegations-controls-trigger")

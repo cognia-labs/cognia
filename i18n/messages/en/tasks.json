@@ -42,6 +42,11 @@
     "removed": "{count} removed",
     "unchanged": "Updated the task list",
     "viewed": "Checked the task list",
-    "openPanel": "Open in Tasks panel"
-  }
+    "openPanel": "Open in Tasks panel",
+    "notApplied": "The task list was not changed"
+  },
+  "owner": "Marked for {name}",
+  "ownerHint": "A name the agent noted on this task. The work was not sent to anyone.",
+  "titleSeparator": ", ",
+  "waitsFor": "Waiting for: {titles}"
 }

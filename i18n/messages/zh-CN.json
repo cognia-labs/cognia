@@ -10919,7 +10919,7 @@
         "notifyChannelUnavailable": "所选会话暂时收不到通知",
         "notifyIm": "IM 通知",
         "notifyImDone": "完成后通过 IM 通知",
-        "notifyNoChannels": "还没有能接收通知的 IM 会话。请先在会话设置里打开「主动 IM 通知」，或到 设置 → 连接器 接入机器人。",
+        "notifyNoChannels": "还没有能接收通知的 IM 会话。请先在会话设置里打开「主动发消息」，或到 设置 → 连接器 接入机器人。",
         "notifyOn": {
           "attention": "需要我介入",
           "done": "完成时",
@@ -18230,6 +18230,7 @@
         "cleared": "已清除结束的后台任务。",
         "collectFailed": "无法收集后台结果：{error}",
         "collectMissing": "这个后台运行已不可用。",
+        "collectWaiting": "这个运行正在等你答复，答复后才会有结果。",
         "collected": "已收集后台结果。",
         "jobExtendFailed": "无法延长任务：{error}",
         "jobExtended": "这个任务可以运行到 {time}。",
@@ -26517,8 +26518,9 @@
     "acceptance": {
       "accept": "验收通过",
       "accepted": "已接受，目标已完成。",
-      "changesRequested": "已要求修改，目标已继续运行。",
-      "description": "评审判定目标已达成。点击「验收通过」完成目标，或「要求修改」让其继续运行。",
+      "changed": "这个目标之后又有了变化，本次没有记录。请查看它当前的结果。",
+      "changesRequested": "已要求修改。请在对话里写明要改什么，目标会从你的消息继续。",
+      "description": "评审判定目标已达成。点击「验收通过」完成目标，或「要求修改」并在对话里写明要改什么。",
       "failed": "无法记录你的验收结果",
       "requestChanges": "要求修改",
       "title": "等待你的验收"
@@ -26547,6 +26549,8 @@
         "judge_failed_too_many": "判定回复多次无法解析",
         "needs_approval": "需要批准",
         "preempted": "被新消息抢占",
+        "run_cancelled": "背后的运行已取消",
+        "run_failed": "背后的运行失败",
         "timed_out": "已超时",
         "turn_limited": "回合预算用尽",
         "user_stopped": "你已停止"
@@ -26947,6 +26951,7 @@
     "status": {
       "active": "进行中",
       "awaitingAcceptance": "等待验收",
+      "awaitingInstruction": "等待你的消息",
       "budget_limited": "预算耗尽",
       "completed": "已完成",
       "paused": "已暂停",
@@ -27844,6 +27849,7 @@
       "actionFailed": "无法执行运行控制，请前往运行台查看详情。",
       "count": "{count, plural, other {# 个运行中}}",
       "manageAria": "管理后台运行任务",
+      "partOf": "负责这项工作的运行",
       "pause": "暂停",
       "resume": "恢复",
       "status": {
@@ -27855,7 +27861,9 @@
       },
       "stepsProgress": "已完成 {completed} / {total} 步",
       "stop": "停止",
-      "tooltip": "{count, plural, other {本对话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}"
+      "tooltip": "{count, plural, other {本对话发起的 # 个任务还在跑。打开运行台可以干预或停止。}}",
+      "unsynced": "{count, plural, other {# 个任务尚未同步}}",
+      "unsyncedHint": "本对话指向的任务记录还没有同步到这台设备，因此不计入运行中。"
     },
     "activity": {
       "assignment": {
@@ -28242,7 +28250,9 @@
         "hostRemote": "运行宿主：常驻宿主（{host}）。",
         "reauthRequired": "连接与凭据：凭据已被平台拒绝，请前往「设置 → 连接」重新认证。",
         "recoveryClean": "恢复队列：无待恢复的阻塞入站任务。",
+        "recoveryLoading": "恢复队列：正在检查…",
         "recoveryPending": "恢复队列：当前有 {count} 个中断入站任务待恢复处理。",
+        "recoveryUnknown": "恢复队列：未能读取，可能仍有中断的入站任务。",
         "title": "后台委托就绪检查"
       },
       "deleteOverride": "删除覆盖",
@@ -28376,8 +28386,8 @@
         "muted": "静音",
         "mutedHint": "机器人完全不再回复本对话 —— 既不跑轮次也不投递。消息仍会收到并保存，机器人在其他对话里照常回复。",
         "pinned": "置顶",
-        "proactivePush": "主动 IM 通知",
-        "proactivePushHint": "允许助手将任务完成 / 出错 / 需输入等事件主动推送回此对话。默认关闭。",
+        "proactivePush": "主动发消息",
+        "proactivePushHint": "允许定时任务、工作流、智能体和插件自行向此对话发送消息（包括任务通知），发送前不再逐条确认。关闭时，定时推送和通知不会发出，其他消息等待你批准，已排队的消息也按此处理。默认关闭。",
         "promoteConfirm": "此对话中的以下显式值将成为 Adapter 默认值，已有的对话覆盖不会被改写。",
         "promoteConfirmAction": "提升",
         "promoteConfirmTitle": "提升为 Adapter 默认值？",
@@ -28771,8 +28781,6 @@
         "reviewResult": "查看并验收"
       },
       "briefing": {
-        "onHost": "雷达建议保存在 {host} 上，请在那里打开此页面处理。",
-        "onPairedHost": "雷达建议保存在已配对的主机上，请在那里打开此页面处理。",
         "settled": "这份简报没有需要你决定的事项了。"
       },
       "detailTruncated": "提案内容过长，无法在此预览；请在宿主设备上查看详情。",
@@ -28811,7 +28819,9 @@
       "gaps": {
         "failed": "{source}：读取失败",
         "failedSince": "{source}：读取失败，显示的是 {time} 的内容",
+        "more": "{source}：还有更多未显示，处理完这些后会继续出现。",
         "notPermitted": "{source}：此设备没有在主机上读取它的权限",
+        "notSupported": "{source}：宿主版本不支持在此列出。请在宿主上打开此页面，或更新宿主。",
         "retry": "重试",
         "sources": {
           "approvals": "主机上的审批",
@@ -28858,7 +28868,9 @@
         "denied": "已拒绝请求",
         "gone": "该审批请求已处理或已过期",
         "refused": "宿主未能应用该决策，正在刷新列表。",
-        "resolved": "已标记对话为已解决"
+        "resolveSent": "已发送给宿主，宿主收到后会话才会变为已解决。",
+        "resolved": "已标记对话为已解决",
+        "waitChanged": "该会话在此期间有变化，请查看现在等待的内容。"
       },
       "waitsForCancelled": "它等待的任务“{title}”已取消。请移除这个依赖，或取消此任务。",
       "waitsForDeleted": "它等待的任务已不存在。请移除这个依赖，或取消此任务。"
@@ -37011,6 +37023,7 @@
       "linked": "你点的通知",
       "linkedSettled": "通知里的审批已处理或已过期。",
       "linkedUnread": "没有读到通知里的审批。",
+      "more": "还有更多审批未在此显示，处理完这些后会继续出现。",
       "refusedToast": "宿主未接受这个答复。",
       "respondFailedToast": "无法连接宿主，请重试。",
       "retry": "重试",
@@ -48907,10 +48920,13 @@
     },
     "coverage": {
       "omitted": "{source}：还有 {count} 项未处理内容没有列在这里。",
+      "omittedMail": "{source}：还有 {count} 封未读邮件没有列在这里。",
       "partial": "{source}：{reason}。",
       "reasons": {
         "failed": "没有返回可用的结果",
+        "not-allowed": "这次运行没有读取权限。请重新保存雷达设置以授权排期，或检查只读工具的权限",
         "not-connected": "尚未连接",
+        "sign-in": "尚未登录，或登录已过期",
         "timeout": "没有及时响应",
         "truncated": "内容超出一次读取的数量"
       },
@@ -48940,6 +48956,8 @@
         "task": "{source} 中的任务。Cognia 不保存副本，请到那里核对。"
       },
       "failed": "未能完成此决定，请先检查任务状态再重试。",
+      "groundsChanged": "报告生成后，这条建议的依据被修改、删除或部分处理。执行前请先核对指令。",
+      "groundsUnchecked": "这条建议的依据在其他服务中，或暂时无法读取。执行前请先核对指令。",
       "history": "报告历史",
       "historyMore": "显示更早的报告",
       "historyOption": "{date} — {verdict}",
@@ -48956,6 +48974,7 @@
         "task": "需要你处理的定时任务"
       },
       "openSource": "打开记忆",
+      "reopen": "撤回忽略",
       "retry": "重试调度",
       "review": "核对后执行",
       "reviewLabel": "要 Cognia 做什么",
@@ -49031,13 +49050,15 @@
       "enabled": "定时生成报告",
       "enabledDesc": "按下方排期生成报告。有建议时会通知你，建议会保留在“待我处理”中。",
       "externalSourceNames": {
-        "gmail": "Gmail（待回复邮件）",
+        "gmail": "Gmail（未读邮件）",
         "google-calendar": "Google Calendar（日程）",
         "lark": "飞书日历与任务",
         "outlook": "Outlook / Microsoft 365"
       },
-      "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
+      "externalSourcesDesc": "选择哪些已连接的外部来源为报告提供日程、未读邮件和任务的只读摘要。报告不会保存邮件或日程原文。",
       "externalSourcesTitle": "纳入雷达的外部数据源",
+      "loadFailed": "暂时无法读取雷达设置，读取成功前不能在这里修改。",
+      "loadRetry": "重新读取",
       "onlyWhenNew": "仅在有新内容时生成",
       "onlyWhenNewDesc": "出现新的待处理事项，或新保存的内容足够多时，才按排期生成报告。否则不生成、不通知，也不调用模型。",
       "personalSourcesAction": "配置数据源",
@@ -49061,7 +49082,7 @@
       "scheduleModeLabel": "排期",
       "scheduleSaveAria": "保存雷达设置",
       "stopWhenClear": "全部处理完后停止",
-      "stopWhenClearDesc": "所有数据源都读取成功且没有待处理事项时，通知你并停止排期。普通会议不算待处理事项。",
+      "stopWhenClearDesc": "所有来源都已完整读取，且没有待处理的事项时，排期会通知你并停止。会议和未读邮件不会让排期继续运行。",
       "windowDays": "窗口（天）"
     },
     "settingsSection": {
@@ -49075,15 +49096,16 @@
       "nothing-to-report": "没有未处理的事项，近期也没有保存内容。",
       "recent-report": "刚刚已生成过一份报告。",
       "schedule-off": "排期已关闭。",
-      "sources-changed": "生成期间，报告所依据的内容被删除了。",
-      "sources-unavailable": "部分来源无法读取，其余来源中没有发现内容。",
+      "sources-changed": "生成期间，报告所依据的内容被删除，或有来源被更改或关闭。",
+      "sources-unavailable": "部分来源没能完整读取，其余来源中没有发现内容。",
       "too-few-items": "没有未处理的事项，近期保存的内容也太少。",
       "unchanged": "上一份报告之后没有新内容。"
     },
     "toast": {
       "failed": "雷达运行失败：{message}",
       "generated": "已生成雷达报告。",
-      "noModel": "未配置 LLM API 密钥。请在 设置 → 提供商 中添加。",
+      "modelBarred": "未发送：数据策略不允许使用任何已连接的提供商。请在提供商设置中调整策略，或连接允许使用的提供商。",
+      "noModel": "这里没有可用来生成报告的模型。请在“设置 → 提供商”中添加提供商和 API 密钥。",
       "skipped": "没有生成报告：{reason}"
     }
   },
@@ -51802,25 +51824,19 @@
     "eventSource": "事件来源过滤（可选）",
     "eventSourceLiteralPlaceholder": "来源",
     "eventType": "事件类型",
+    "eventTypeCustomHelp": "Cognia 不会自行发出这个名称的事件。有工作流或脚本发送它时，任务才会运行。",
     "eventTypeCustomLabel": "自定义事件类型…",
-    "eventTypePlaceholder": "例如 message.created、workflow.completed",
+    "eventTypePlaceholder": "例如 build:finished",
     "eventTypePresetLabel": "内置事件类型",
     "eventTypePresets": {
       "agent-team:completed": "小队完成",
       "agent:completed": "Agent 任务完成",
       "backup:completed": "备份完成",
-      "backup:needed": "需要备份",
       "chat:completed": "聊天回复完成",
       "connector:outbound": "有消息待发送时",
       "custom": "自定义",
       "goal:completed": "目标完成",
       "plan:completed": "计划完成",
-      "session:completed": "对话已结束",
-      "session:created": "对话已创建",
-      "session:deleted": "对话已删除",
-      "sync:completed": "同步完成",
-      "sync:failed": "同步失败",
-      "sync:started": "同步开始",
       "workflow:completed": "工作流完成"
     },
     "eventTypeRequired": "事件类型为必填项",
@@ -52194,7 +52210,7 @@
     "notifyDueReminder": "到点时提醒我",
     "notifyDueReminderEventHint": "到点提醒只在按时间触发的任务上生效，事件任务没有到点时间。",
     "notifyImConversation": "IM 对话",
-    "notifyImConversationHint": "留空则使用设置里的全局运维频道。该对话需已开启主动推送才会收到消息。",
+    "notifyImConversationHint": "留空则使用设置里的全局运维频道。该对话需已开启「主动发消息」才会收到消息。",
     "notifyImConversationPlaceholder": "例如 slack:ops-bot:C012AB3CD",
     "notifyOn": "通知时机",
     "notifyOnComplete": "完成时通知",
@@ -52353,9 +52369,9 @@
       },
       "imPush": {
         "conversationKey": "对话键",
-        "conversationKeyHelp": "机器人必须已与该对话有过消息往来（已持久化投递目标），且该对话的设置中已开启主动推送。",
+        "conversationKeyHelp": "机器人必须已与该对话有过消息往来（已持久化投递目标），且该对话的设置中已开启「主动发消息」。",
         "conversationKeyPlaceholder": "例如 lark:oc_xxx",
-        "guardrails": "护栏：消息离开应用前经过 PII 门控，对话的主动推送开关会被强制校验，每次执行都带幂等键，重试不会重复发送。",
+        "guardrails": "护栏：消息离开应用前经过 PII 门控，对话的「主动发消息」开关会被强制校验，每次执行都带幂等键，重试不会重复发送。",
         "idempotencyKey": "幂等键",
         "idempotencyKeyPlaceholder": "可选，例如 weekly-digest",
         "segments": "原始 segments（JSON，可选）",
@@ -59212,8 +59228,9 @@
         "larkSetupHint": "飞书日历与任务复用内置 lark-cli 与 Cognia 飞书连接器的用户 OAuth 授权。请先在「适配器」中完成飞书账号授权，再点击「探测验证」。",
         "lastRead": {
           "failed": "上次读取（{date}）失败：{reason}",
-          "never": "还没有报告读取过这个来源。",
-          "read": "上次为报告成功读取：{date}"
+          "never": "还没有报告完整读取过这个来源。",
+          "partial": "上次读取（{date}）只读到一部分：{reason}",
+          "read": "上次为报告完整读取：{date}"
         },
         "mcpAuthHint": "请在宿主终端完成交互式登录后再点击「探测验证」：",
         "openOutboundPolicy": "查看外发授权策略",
@@ -59241,17 +59258,21 @@
           }
         },
         "status": {
+          "access_refused": "无权使用登录",
           "desktop_required": "需桌面宿主",
           "disabled": "已停用",
           "missing_tools": "缺少只读工具",
+          "read_blocked": "读取被规则阻止",
           "ready": "已就绪",
           "reauth_required": "需重新认证",
           "unconfigured": "未配置",
-          "unreachable": "无法连接"
+          "unreachable": "无法连接",
+          "unverified": "未验证"
         },
         "subtitle": "为个人助理与注意力雷达接入日历、邮件与个人待办数据源。",
         "title": "个人数据源",
         "toasts": {
+          "accountChanged": "{name} 保存完成前账号已切换。请回到刚才的账号检查设置。",
           "invalidPathMultiline": "OAuth 凭据路径必须是单行文件路径，不能粘贴文件内容。",
           "invalidPathPii": "OAuth 凭据路径疑似包含密钥或个人敏感信息，请检查后重试。",
           "invalidPathSecret": "请填写 gcp-oauth.keys.json 的本地文件路径，而非原始 JSON 或密钥令牌。",
@@ -74291,6 +74312,8 @@
       "tasks": "{done}/{total} · {step}"
     },
     "completedFold": "已完成 {count} 项",
+    "owner": "标注给 {name}",
+    "ownerHint": "智能体在任务上记下的名字，并没有把工作派给对方。",
     "panel": {
       "currentTitle": "当前任务",
       "decisionsElsewhere": "此计划需在该对话所在的窗格中审批。",
@@ -74313,18 +74336,21 @@
       "skipped": "已跳过",
       "stopped": "已停止"
     },
+    "titleSeparator": "、",
     "update": {
       "added": "新增 {count} 项",
       "completed": "完成：{title}",
       "completedMany": "完成：{title} 等 {total} 项",
       "created": "任务清单 · {total} 项",
       "label": "任务清单更新",
+      "notApplied": "任务清单未改动",
       "openPanel": "在任务面板查看",
       "removed": "移除 {count} 项",
       "started": "开始：{title}",
       "unchanged": "更新了任务清单",
       "viewed": "查看了任务清单"
-    }
+    },
+    "waitsFor": "等待：{titles}"
   },
   "teamFiles": {
     "access": {

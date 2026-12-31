@@ -95,7 +95,7 @@ export function InboxNoticeArea({
 
   const degraded = useDegradedAdapters()
   const saturation = useOutboundSaturation()
-  const recoveryJobs = useInboundRecoveryJobs(conversationKey)
+  const { jobs: recoveryJobs } = useInboundRecoveryJobs(conversationKey)
   const history = useHistoryGap(conversationKey)
   const drafts = usePendingDraftsForConversation(conversationKey)
   const activityKey = suppressKinds?.includes("activity") ? undefined : conversationKey

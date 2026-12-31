@@ -25,6 +25,7 @@ import {
   subscribeAttention,
   getAttentionSnapshot,
   getAttentionReadState,
+  retryAttentionRead,
   getAttentionServerSnapshot,
   resetAttentionForTests,
 } from "./attention-store"
@@ -180,6 +181,25 @@ describe("attention-store", () => {
     await waitFor(() => expect(getAttentionReadState()).toBe("ready"))
     expect(onChange).toHaveBeenCalled()
     resubscribed()
+    where.mockRestore()
+  })
+
+  // D05: the retry button read every other queue again.
+  it("reads again on request once it failed, for whoever is still subscribed", async () => {
+    const where = jest.spyOn(getDb().executionRunInterrupts, "where")
+    where.mockImplementationOnce(() => {
+      throw new Error("closed")
+    })
+    retryAttentionRead()
+    expect(where).not.toHaveBeenCalled()
+    const unsub = subscribeAttention(jest.fn())
+    await waitFor(() => expect(getAttentionReadState()).toBe("failed"))
+    retryAttentionRead()
+    await waitFor(() => expect(getAttentionReadState()).toBe("ready"))
+    const reads = where.mock.calls.length
+    retryAttentionRead()
+    expect(where).toHaveBeenCalledTimes(reads)
+    unsub()
     where.mockRestore()
   })
 

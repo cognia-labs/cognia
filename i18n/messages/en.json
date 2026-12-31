@@ -10919,7 +10919,7 @@
         "notifyChannelUnavailable": "Can't take notifications right now",
         "notifyIm": "IM notify",
         "notifyImDone": "Notify via IM when done",
-        "notifyNoChannels": "No IM conversation takes notifications yet. Turn on Proactive IM notifications in a conversation's settings, or connect a bot under Settings → Connectors first.",
+        "notifyNoChannels": "No IM conversation takes notifications yet. Turn on Proactive messages in a conversation's settings, or connect a bot under Settings → Connectors first.",
         "notifyOn": {
           "attention": "Needs input",
           "done": "On done",
@@ -18230,6 +18230,7 @@
         "cleared": "Settled background jobs cleared.",
         "collectFailed": "Could not collect background result: {error}",
         "collectMissing": "That background run is no longer available.",
+        "collectWaiting": "This run is waiting for your answer. Its result comes after that.",
         "collected": "Background result collected.",
         "jobExtendFailed": "Could not extend the job: {error}",
         "jobExtended": "The job can run until {time}.",
@@ -26517,8 +26518,9 @@
     "acceptance": {
       "accept": "Accept",
       "accepted": "Accepted — the goal is complete.",
-      "changesRequested": "Changes requested — the goal resumed.",
-      "description": "The judge considers the objective met. Accept to complete the goal, or request changes to keep it running.",
+      "changed": "This goal has moved on since, so nothing was recorded. Look at its current result.",
+      "changesRequested": "Changes requested. Write what to change in the conversation: the goal goes on from your message.",
+      "description": "The judge considers the objective met. Accept to complete the goal, or request changes and say in the conversation what to change.",
       "failed": "Couldn't record your verdict",
       "requestChanges": "Request changes",
       "title": "Awaiting your acceptance"
@@ -26547,6 +26549,8 @@
         "judge_failed_too_many": "Too many unreadable judge replies",
         "needs_approval": "Needs approval",
         "preempted": "Preempted by a new message",
+        "run_cancelled": "The run behind it was cancelled",
+        "run_failed": "The run behind it failed",
         "timed_out": "Timed out",
         "turn_limited": "Turn budget reached",
         "user_stopped": "Stopped by you"
@@ -26947,6 +26951,7 @@
     "status": {
       "active": "active",
       "awaitingAcceptance": "awaiting acceptance",
+      "awaitingInstruction": "waiting for your message",
       "budget_limited": "budget limited",
       "completed": "completed",
       "paused": "paused",
@@ -27844,6 +27849,7 @@
       "actionFailed": "Could not apply run control. Open the cockpit to inspect.",
       "count": "{count, plural, one {# run} other {# runs}}",
       "manageAria": "Manage active background runs",
+      "partOf": "Runs doing this work",
       "pause": "Pause",
       "resume": "Resume",
       "status": {
@@ -27855,7 +27861,9 @@
       },
       "stepsProgress": "{completed} / {total} steps completed",
       "stop": "Stop",
-      "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}"
+      "tooltip": "{count, plural, one {# run started from this conversation is still going. Open the cockpit to steer or stop it.} other {# runs started from this conversation are still going. Open the cockpit to steer or stop them.}}",
+      "unsynced": "{count, plural, one {# run not synced yet} other {# runs not synced yet}}",
+      "unsyncedHint": "This conversation points to runs whose records have not reached this device. They are not counted as running."
     },
     "activity": {
       "assignment": {
@@ -28242,7 +28250,9 @@
         "hostRemote": "Runtime host: always-on host ({host}).",
         "reauthRequired": "Adapter & credentials: credential rejected — re-authenticate in Settings → Connections.",
         "recoveryClean": "Recovery queue: no stalled inbound jobs awaiting recovery.",
+        "recoveryLoading": "Recovery queue: checking…",
         "recoveryPending": "Recovery queue: {count, plural, =1 {1 stalled inbound job needs} other {# stalled inbound jobs need}} recovery before unattended delegation is clean.",
+        "recoveryUnknown": "Recovery queue: not read. Stalled inbound jobs may be waiting.",
         "title": "Delegation readiness"
       },
       "deleteOverride": "Remove override",
@@ -28376,8 +28386,8 @@
         "muted": "Muted",
         "mutedHint": "The bot stops answering this conversation entirely — no turn runs and nothing is delivered. Messages still arrive and are stored, and the bot keeps replying in its other conversations.",
         "pinned": "Pinned",
-        "proactivePush": "Proactive IM notifications",
-        "proactivePushHint": "Allow the assistant to proactively push task-complete / error / input-required events back to this conversation. Off by default.",
+        "proactivePush": "Proactive messages",
+        "proactivePushHint": "Lets scheduled tasks, workflows, agents and plugins send messages here on their own, task notifications included. Nobody confirms them first. While off, scheduled pushes and notifications are not sent and anything else waits for your approval, messages already queued included. Off by default.",
         "promoteConfirm": "These explicit values from this conversation become the adapter defaults. Existing conversation overrides are not rewritten.",
         "promoteConfirmAction": "Promote",
         "promoteConfirmTitle": "Promote to adapter defaults?",
@@ -28771,8 +28781,6 @@
         "reviewResult": "Review result"
       },
       "briefing": {
-        "onHost": "Radar suggestions are kept on {host}. Open this page there to decide on them.",
-        "onPairedHost": "Radar suggestions are kept on the paired host. Open this page there to decide on them.",
         "settled": "This briefing has nothing left to decide."
       },
       "detailTruncated": "Proposal is too large to preview inline; open on host to inspect.",
@@ -28811,7 +28819,9 @@
       "gaps": {
         "failed": "{source}: could not be read",
         "failedSince": "{source}: could not be read; shown as of {time}",
+        "more": "{source}: there are more than are shown. They appear as you deal with these.",
         "notPermitted": "{source}: this device has no permission to read it on the host",
+        "notSupported": "{source}: the host's version cannot list them here. Open this page on the host, or update it.",
         "retry": "Try again",
         "sources": {
           "approvals": "Approvals on the host",
@@ -28858,7 +28868,9 @@
         "denied": "Request denied",
         "gone": "Request already resolved or expired",
         "refused": "The host could not apply this decision. Refreshing the list.",
-        "resolved": "Conversation marked resolved"
+        "resolveSent": "Sent to the host. The conversation is resolved there once the host has it.",
+        "resolved": "Conversation marked resolved",
+        "waitChanged": "This conversation changed in the meantime. Check what waits there now."
       },
       "waitsForCancelled": "Waits for “{title}”, which was cancelled. Remove the dependency or cancel this task.",
       "waitsForDeleted": "Waits for a task that no longer exists. Remove the dependency or cancel this task."
@@ -37011,6 +37023,7 @@
       "linked": "From the notification you tapped",
       "linkedSettled": "The approval from the notification was already answered or has expired.",
       "linkedUnread": "Could not read the approval from the notification.",
+      "more": "More are waiting than are shown here. They appear as you answer these.",
       "refusedToast": "The host did not accept that answer.",
       "respondFailedToast": "Could not reach the host. Try again.",
       "retry": "Retry",
@@ -48907,10 +48920,13 @@
     },
     "coverage": {
       "omitted": "{source}: {count, plural, one {# more open item is} other {# more open items are}} not listed here.",
+      "omittedMail": "{source}: {count, plural, one {# more unread email is} other {# more unread emails are}} not listed here.",
       "partial": "{source}: {reason}.",
       "reasons": {
         "failed": "it gave no usable answer",
+        "not-allowed": "the run may not read it. Save the radar settings to approve the schedule, or check the permissions of its read tools",
         "not-connected": "it is not connected",
+        "sign-in": "its sign-in is missing or has expired",
         "timeout": "it did not answer in time",
         "truncated": "it holds more than one read returns"
       },
@@ -48940,6 +48956,8 @@
         "task": "Task in {source}. Cognia keeps no copy; check it there."
       },
       "failed": "Could not finish this decision. Check the task status before retrying.",
+      "groundsChanged": "What this suggestion rests on was changed, deleted or partly dealt with since the report. Check the instruction before it runs.",
+      "groundsUnchecked": "This suggestion rests on something in another service, or that could not be read just now. Check the instruction before it runs.",
       "history": "Report history",
       "historyMore": "Show older reports",
       "historyOption": "{date} — {verdict}",
@@ -48956,6 +48974,7 @@
         "task": "Scheduled task that needs your attention"
       },
       "openSource": "Open memory",
+      "reopen": "Take back",
       "retry": "Retry dispatch",
       "review": "Review and run",
       "reviewLabel": "What Cognia should do",
@@ -49036,8 +49055,10 @@
         "lark": "Lark Calendar & Tasks",
         "outlook": "Outlook / Microsoft 365"
       },
-      "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
+      "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, unread mail and task summaries. Raw messages are never copied into reports.",
       "externalSourcesTitle": "External Radar sources",
+      "loadFailed": "The radar settings could not be read, so nothing can be changed here yet.",
+      "loadRetry": "Read again",
       "onlyWhenNew": "Only when something is new",
       "onlyWhenNewDesc": "The schedule makes a report when something new needs you, or when enough new material was saved. Otherwise it makes none, sends no notice and calls no model.",
       "personalSourcesAction": "Configure sources",
@@ -49061,7 +49082,7 @@
       "scheduleModeLabel": "Schedule",
       "scheduleSaveAria": "Save radar settings",
       "stopWhenClear": "Stop when nothing is left open",
-      "stopWhenClearDesc": "Once every source was read and none holds anything left to do, the schedule tells you and stops. Meetings do not keep it going.",
+      "stopWhenClearDesc": "Once every source was read in full and none holds anything left to do, the schedule tells you and stops. Meetings and unread mail do not keep it going.",
       "windowDays": "Window (days)"
     },
     "settingsSection": {
@@ -49075,15 +49096,16 @@
       "nothing-to-report": "nothing is open, and nothing was saved recently.",
       "recent-report": "a report had just been made.",
       "schedule-off": "the schedule was off.",
-      "sources-changed": "what it was written from was deleted meanwhile.",
-      "sources-unavailable": "some sources could not be read, and nothing was found in the others.",
+      "sources-changed": "what it was written from was deleted, or a source was changed or switched off meanwhile.",
+      "sources-unavailable": "some sources could not be read in full, and nothing was found in the rest.",
       "too-few-items": "nothing is open, and too little was saved recently.",
       "unchanged": "nothing was new since the last report."
     },
     "toast": {
       "failed": "Radar failed: {message}",
       "generated": "Radar report generated.",
-      "noModel": "No LLM API key configured. Add one in Settings → Providers.",
+      "modelBarred": "Not sent: your data policy allows none of your connected providers. Change it in the provider settings, or connect an allowed provider.",
+      "noModel": "No model can write the report here. Add a provider with an API key in Settings → Providers.",
       "skipped": "No report was made: {reason}"
     }
   },
@@ -51802,25 +51824,19 @@
     "eventSource": "Event source filter (optional)",
     "eventSourceLiteralPlaceholder": "Source",
     "eventType": "Event Type",
+    "eventTypeCustomHelp": "Cognia does not send events of this name by itself. The task runs when a workflow or a script sends one.",
     "eventTypeCustomLabel": "Custom event type…",
-    "eventTypePlaceholder": "e.g., message.created, workflow.completed",
+    "eventTypePlaceholder": "e.g., build:finished",
     "eventTypePresetLabel": "Built-in event type",
     "eventTypePresets": {
       "agent-team:completed": "Squad completed",
       "agent:completed": "Agent completed",
       "backup:completed": "Backup completed",
-      "backup:needed": "Backup needed",
       "chat:completed": "Chat reply finished",
       "connector:outbound": "When a message is queued to send",
       "custom": "Custom",
       "goal:completed": "Goal completed",
       "plan:completed": "Plan completed",
-      "session:completed": "Conversation completed",
-      "session:created": "Conversation created",
-      "session:deleted": "Conversation deleted",
-      "sync:completed": "Sync completed",
-      "sync:failed": "Sync failed",
-      "sync:started": "Sync started",
       "workflow:completed": "Workflow completed"
     },
     "eventTypeRequired": "Event type is required",
@@ -52194,7 +52210,7 @@
     "notifyDueReminder": "Remind when due",
     "notifyDueReminderEventHint": "The due reminder only fires on schedule-based triggers; event tasks never become due.",
     "notifyImConversation": "IM conversation",
-    "notifyImConversationHint": "Leave empty to use the global ops channel from settings. The conversation must have proactive push enabled to receive anything.",
+    "notifyImConversationHint": "Leave empty to use the global ops channel from settings. The conversation must have Proactive messages turned on to receive anything.",
     "notifyImConversationPlaceholder": "e.g. slack:ops-bot:C012AB3CD",
     "notifyOn": "Notify On",
     "notifyOnComplete": "Notify on complete",
@@ -52353,9 +52369,9 @@
       },
       "imPush": {
         "conversationKey": "Conversation key",
-        "conversationKeyHelp": "The bot must already have exchanged a message with this conversation (a delivery target is persisted) and proactive push must be enabled in its conversation settings.",
+        "conversationKeyHelp": "The bot must already have exchanged a message with this conversation (a delivery target is persisted) and Proactive messages must be turned on in its conversation settings.",
         "conversationKeyPlaceholder": "e.g. lark:oc_xxx",
-        "guardrails": "Guardrails: the message passes the PII gate before it leaves the app, the conversation's proactive-push opt-in is enforced, and each execution is idempotency-keyed so a retry never double-sends.",
+        "guardrails": "Guardrails: the message passes the PII gate before it leaves the app, the conversation's Proactive messages setting is enforced, and each execution is idempotency-keyed so a retry never double-sends.",
         "idempotencyKey": "Idempotency key",
         "idempotencyKeyPlaceholder": "Optional, for example weekly-digest",
         "segments": "Raw segments (JSON, optional)",
@@ -59212,8 +59228,9 @@
         "larkSetupHint": "Lark Calendar and Tasks reuse the built-in lark-cli binary together with your Cognia Feishu Connector user OAuth token. Connect your Lark adapter under Adapters, then click Verify.",
         "lastRead": {
           "failed": "Last attempt {date} failed: {reason}",
-          "never": "No report has read this source yet.",
-          "read": "Last read for a report: {date}"
+          "never": "No report has read this source in full yet.",
+          "partial": "Last attempt {date} read only a part: {reason}",
+          "read": "Last read in full for a report: {date}"
         },
         "mcpAuthHint": "Sign in on the host terminal before verifying:",
         "openOutboundPolicy": "Outbound policy",
@@ -59241,17 +59258,21 @@
           }
         },
         "status": {
+          "access_refused": "No access",
           "desktop_required": "Host required",
           "disabled": "Disabled",
           "missing_tools": "Missing tools",
+          "read_blocked": "Reading blocked",
           "ready": "Ready",
           "reauth_required": "Re-auth needed",
           "unconfigured": "Not configured",
-          "unreachable": "Unreachable"
+          "unreachable": "Unreachable",
+          "unverified": "Not verified"
         },
         "subtitle": "Connect calendar, mail, and task sources for your personal assistant and Attention Radar.",
         "title": "Personal data sources",
         "toasts": {
+          "accountChanged": "The account changed before {name} was fully saved. Check it in the account you were using.",
           "invalidPathMultiline": "OAuth credentials path must be a single-line file path, not file contents.",
           "invalidPathPii": "OAuth credentials path appears to contain a secret or personal identifier.",
           "invalidPathSecret": "Enter the local file path to gcp-oauth.keys.json, not raw JSON or secret tokens.",
@@ -74291,6 +74312,8 @@
       "tasks": "{done}/{total} · {step}"
     },
     "completedFold": "{count} completed",
+    "owner": "Marked for {name}",
+    "ownerHint": "A name the agent noted on this task. The work was not sent to anyone.",
     "panel": {
       "currentTitle": "Current tasks",
       "decisionsElsewhere": "This plan is approved from the pane that owns this conversation.",
@@ -74313,18 +74336,21 @@
       "skipped": "Skipped",
       "stopped": "Stopped"
     },
+    "titleSeparator": ", ",
     "update": {
       "added": "{count} added",
       "completed": "Done: {title}",
       "completedMany": "Done: {title} and {more} more",
       "created": "Task list · {total, plural, one {# item} other {# items}}",
       "label": "Task list update",
+      "notApplied": "The task list was not changed",
       "openPanel": "Open in Tasks panel",
       "removed": "{count} removed",
       "started": "Started: {title}",
       "unchanged": "Updated the task list",
       "viewed": "Checked the task list"
-    }
+    },
+    "waitsFor": "Waiting for: {titles}"
   },
   "teamFiles": {
     "access": {

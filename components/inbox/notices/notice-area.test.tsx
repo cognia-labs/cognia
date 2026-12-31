@@ -54,7 +54,7 @@ jest.mock("@/hooks/connectors/use-outbound-saturation", () => ({
   useOutboundSaturation: () => ({ adapters: saturatedAdapters, dismiss: mockDismissSaturation }),
 }))
 jest.mock("@/hooks/connectors/use-inbound-recovery-jobs", () => ({
-  useInboundRecoveryJobs: () => recoveryJobs,
+  useInboundRecoveryJobs: () => ({ state: "ready", jobs: recoveryJobs }),
 }))
 jest.mock("@/hooks/connectors/use-history-gap", () => ({
   useHistoryGap: () => ({ adapterId: "bot", state: historyState, refresh: mockRefreshHistory }),

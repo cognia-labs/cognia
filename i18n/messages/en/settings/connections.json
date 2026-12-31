@@ -1679,8 +1679,9 @@
     "larkSetupHint": "Lark Calendar and Tasks reuse the built-in lark-cli binary together with your Cognia Feishu Connector user OAuth token. Connect your Lark adapter under Adapters, then click Verify.",
     "lastRead": {
       "failed": "Last attempt {date} failed: {reason}",
-      "never": "No report has read this source yet.",
-      "read": "Last read for a report: {date}"
+      "never": "No report has read this source in full yet.",
+      "read": "Last read in full for a report: {date}",
+      "partial": "Last attempt {date} read only a part: {reason}"
     },
     "mcpAuthHint": "Sign in on the host terminal before verifying:",
     "openOutboundPolicy": "Outbound policy",
@@ -1714,7 +1715,10 @@
       "ready": "Ready",
       "reauth_required": "Re-auth needed",
       "unconfigured": "Not configured",
-      "unreachable": "Unreachable"
+      "unreachable": "Unreachable",
+      "access_refused": "No access",
+      "read_blocked": "Reading blocked",
+      "unverified": "Not verified"
     },
     "subtitle": "Connect calendar, mail, and task sources for your personal assistant and Attention Radar.",
     "title": "Personal data sources",
@@ -1723,7 +1727,8 @@
       "saved": "{name} saved and enabled",
       "invalidPathMultiline": "OAuth credentials path must be a single-line file path, not file contents.",
       "invalidPathPii": "OAuth credentials path appears to contain a secret or personal identifier.",
-      "invalidPathSecret": "Enter the local file path to gcp-oauth.keys.json, not raw JSON or secret tokens."
+      "invalidPathSecret": "Enter the local file path to gcp-oauth.keys.json, not raw JSON or secret tokens.",
+      "accountChanged": "The account changed before {name} was fully saved. Check it in the account you were using."
     },
     "verifiedToolsCount": "{count} read-only tools verified",
     "verifyAction": "Verify"

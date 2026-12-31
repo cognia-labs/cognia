@@ -1619,7 +1619,7 @@
       "notifyChannelUnavailable": "所选会话暂时收不到通知",
       "notifyIm": "IM 通知",
       "notifyImDone": "完成后通过 IM 通知",
-      "notifyNoChannels": "还没有能接收通知的 IM 会话。请先在会话设置里打开「主动 IM 通知」，或到 设置 → 连接器 接入机器人。",
+      "notifyNoChannels": "还没有能接收通知的 IM 会话。请先在会话设置里打开「主动发消息」，或到 设置 → 连接器 接入机器人。",
       "notifyOn": {
         "attention": "需要我介入",
         "done": "完成时",

@@ -102,6 +102,18 @@ it("lists the goals that go no further on their own", async () => {
   expect(ids(await listStalledGoals())).toEqual(["limited", "paused"])
 })
 
+it("lists a resumed goal until the person's message starts a turn", async () => {
+  const waiting = { ...goal("resumed", "active"), awaitingInstruction: true }
+  await getDb().chatGoals.bulkPut([waiting, goal("running", "active")])
+  expect(ids(await listStalledGoals())).toEqual(["resumed"])
+  expect(await readOpenObligation(obligationRef("goal", "resumed"), NOW)).toMatchObject({
+    kind: "goal",
+  })
+  await getDb().chatGoals.update("resumed", { awaitingInstruction: false })
+  expect(await listStalledGoals()).toEqual([])
+  expect(await readOpenObligation(obligationRef("goal", "resumed"), NOW)).toBeNull()
+})
+
 describe("failed tasks", () => {
   it("lists a task whose last word is a failure, not one a later run made good", async () => {
     await getDb().scheduledTasks.bulkPut([
@@ -127,6 +139,40 @@ describe("failed tasks", () => {
       run("r", "made-a-goal", NOW - 1, { goalId: "g1" }),
     ])
     expect(ids(await listFailedTasks())).toEqual(["chat-approval", "never-made-one"])
+  })
+
+  // E02: every failing task's run was read at once, and one that failed to read lost them all.
+  it("reads one run at a time, and keeps a task whose run cannot be read", async () => {
+    await getDb().scheduledTasks.bulkPut([
+      task("a", { type: "goal" }),
+      task("b", { type: "goal" }),
+      task("c", { type: "goal" }),
+    ])
+    await getDb().scheduledTaskRuns.put(run("r", "c", NOW, { goalId: "g" }))
+    let reading = 0
+    let most = 0
+    const where = getDb().scheduledTaskRuns.where.bind(getDb().scheduledTaskRuns)
+    const spy = jest.spyOn(getDb().scheduledTaskRuns, "where").mockImplementation(((
+      index: string
+    ) => ({
+      between: (from: unknown[], to: unknown[]) => ({
+        last: async () => {
+          most = Math.max(most, ++reading)
+          try {
+            if (from[0] === "a") throw new Error("this run cannot be read")
+            return await where(index).between(from, to).last()
+          } finally {
+            reading -= 1
+          }
+        },
+      }),
+    })) as never)
+    try {
+      expect(ids(await listFailedTasks())).toEqual(["a", "b"])
+      expect(most).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

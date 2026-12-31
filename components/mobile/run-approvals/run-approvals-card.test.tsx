@@ -292,6 +292,96 @@ describe("<RunApprovalsCard />", () => {
   })
 })
 
+// D06
+describe("answering several", () => {
+  const answers = () => {
+    const pending = new Map<string, (value: unknown) => void>()
+    mockCall.mockImplementation((name: string, args: { interruptId: string }) =>
+      name === "execution_run_approval_list"
+        ? Promise.resolve({ items: [toolApproval, botApproval] })
+        : new Promise((resolve) => pending.set(args.interruptId, resolve))
+    )
+    return pending
+  }
+  const responses = () =>
+    mockCall.mock.calls.filter(([name]) => name === "execution_run_approval_respond").length
+
+  it("sends one answer for each at a time, and the others do not wait for it", async () => {
+    const user = userEvent.setup()
+    const pending = answers()
+    render(<RunApprovalsCard />)
+    const first = await screen.findByTestId("run-approval-approve-tool-interrupt:r1:q1")
+    await user.click(first)
+    await user.click(screen.getByTestId("run-approval-approve-b1"))
+    expect(responses()).toBe(2)
+    expect(first).toBeDisabled()
+    expect(screen.getByTestId("run-approval-deny-tool-interrupt:r1:q1")).toBeDisabled()
+    await act(async () => pending.get("b1")!({ ok: true, status: "approved" }))
+    expect(first).toBeDisabled()
+  })
+
+  it("does not bring back an answered one with a list that was read before", async () => {
+    const user = userEvent.setup()
+    render(<RunApprovalsCard />)
+    const approve = await screen.findByTestId("run-approval-approve-b1")
+    let late!: (value: unknown) => void
+    mockCall.mockImplementation((name: string) =>
+      name === "execution_run_approval_list"
+        ? new Promise((resolve) => (late = resolve))
+        : Promise.resolve({ ok: true, status: "approved" })
+    )
+    act(() => subscriptions.get(RUN_APPROVAL_EVENT_CHANNELS[0])?.({}))
+    await user.click(approve)
+    await waitFor(() => expect(screen.queryByTestId("run-approval-b1")).toBeNull())
+    await act(async () => late({ items: [toolApproval, botApproval] }))
+    expect(screen.getByText("1 waiting")).toBeInTheDocument()
+    expect(screen.queryByTestId("run-approval-b1")).toBeNull()
+  })
+})
+
+// D01: the 201st approval waited unseen, and a tap on its notification said it was settled.
+describe("more approvals than the card holds", () => {
+  const many = (from: number, n: number) =>
+    Array.from({ length: n }, (_, i) => ({ ...toolApproval, interruptId: `t${from + i}` }))
+  const host = (lookup: (id: string) => unknown) =>
+    mockCall.mockImplementation(
+      async (name: string, args: { pageToken?: string; interruptId?: string }) => {
+        if (name !== "execution_run_approval_list") return { ok: true, status: "approved" }
+        if (args.interruptId) return lookup(args.interruptId)
+        return args.pageToken
+          ? { items: many(200, 1) }
+          : { items: many(0, 200), nextPageToken: "ra:1:t199" }
+      }
+    )
+
+  it("says that there are more, and shows the one a notification was about", async () => {
+    host((id) => ({ items: [{ ...toolApproval, interruptId: id }] }))
+    render(<RunApprovalsCard linkedId="t200" />)
+    expect(await screen.findByTestId("run-approval-t200")).toHaveTextContent("linked")
+    expect(screen.getByRole("status")).toHaveTextContent("more")
+  })
+
+  it("does not call it settled when the Host cannot look it up", async () => {
+    host(() => {
+      throw new Error("unknown field")
+    })
+    render(<RunApprovalsCard linkedId="t200" />)
+    expect(await screen.findByText("linkedUnread")).toBeInTheDocument()
+    expect(screen.getByTestId("run-approval-t0")).toBeInTheDocument()
+  })
+
+  it("reads on once some are answered", async () => {
+    host(() => ({ items: [] }))
+    render(<RunApprovalsCard />)
+    const approve = await screen.findByTestId("run-approval-approve-t0")
+    const lists = () =>
+      mockCall.mock.calls.filter(([name]) => name === "execution_run_approval_list").length
+    const before = lists()
+    await userEvent.setup().click(approve)
+    await waitFor(() => expect(lists()).toBeGreaterThan(before))
+  })
+})
+
 describe("the approval a tapped notification was about", () => {
   it("comes first, marked and in view", async () => {
     render(<RunApprovalsCard linkedId="b1" />)

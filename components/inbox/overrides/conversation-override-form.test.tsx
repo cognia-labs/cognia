@@ -6,6 +6,11 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { getDb } from "@/lib/db/schema"
+import {
+  claimConnectorInboundJob,
+  enqueueConnectorInboundJob,
+  markConnectorInboundJobRecoveryRequired,
+} from "@/lib/db/connector-inbound-jobs"
 import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { useSettingsStore } from "@/stores/settings"
 import { ConversationOverrideForm } from "./conversation-override-form"
@@ -134,6 +139,65 @@ describe("ConversationOverrideForm", () => {
       .equals("lark:lark-1:oc_quiet_clear")
       .first()
     expect(persisted?.quietHours).toBeUndefined()
+  })
+
+  it("saves only what was changed here, leaving a newer change elsewhere alone", async () => {
+    const opened: ConversationOverrideRow = {
+      id: "co-stale",
+      conversationKey: "lark:lark-1:oc_stale",
+      sessionId: "s_stale",
+      proactivePush: true,
+      slaResponseMinutes: 30,
+      characterId: "helper",
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    await getDb().conversationOverrides.add(opened)
+    const onDone = jest.fn()
+    renderForm(
+      <ConversationOverrideForm
+        adapterId="lark-1"
+        conversationKey={opened.conversationKey}
+        sessionId={opened.sessionId}
+        initialRow={opened}
+        onDone={onDone}
+      />
+    )
+    // Meanwhile another device withdraws the permission and changes the rest.
+    await getDb().conversationOverrides.update(opened.id, {
+      proactivePush: undefined,
+      slaResponseMinutes: 5,
+      characterId: "analyst",
+      assignmentPreviousMode: "auto",
+    })
+    fireEvent.click(screen.getByTestId("conv-override-muted"))
+    fireEvent.click(screen.getByTestId("conv-override-save"))
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    const saved = await getDb().conversationOverrides.get(opened.id)
+    expect(saved).toMatchObject({
+      muted: true,
+      slaResponseMinutes: 5,
+      characterId: "analyst",
+      assignmentPreviousMode: "auto",
+    })
+    expect(saved?.proactivePush).toBeUndefined()
+    const [audit] = await getDb().connectorAudit.toArray()
+    expect(audit.fields).toMatchObject({ changedKeys: ["muted"] })
+  })
+
+  it("writes nothing when nothing was changed", async () => {
+    const onDone = jest.fn()
+    renderForm(
+      <ConversationOverrideForm
+        adapterId="lark-1"
+        conversationKey="lark:lark-1:oc_untouched"
+        sessionId="s_untouched"
+        onDone={onDone}
+      />
+    )
+    fireEvent.click(screen.getByTestId("conv-override-save"))
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    expect(await getDb().conversationOverrides.count()).toBe(0)
   })
 
   it("persists the per-conversation mute flag and clears it when toggled off", async () => {
@@ -1544,14 +1608,26 @@ describe("ConversationOverrideForm: sections", () => {
       createdAt: 1,
       updatedAt: 1,
     } as never)
-    await getDb().connectorInboundJobs.put({
-      id: "job_stalled_1",
-      adapterId: "lark-1",
-      conversationKey: "lark:lark-1:oc_delegate",
-      status: "recovery_required",
-      createdAt: 10,
-      updatedAt: 10,
-    } as never)
+    const stalled = await enqueueConnectorInboundJob(
+      {
+        platform: "lark",
+        adapterId: "lark-1",
+        selfId: "bot",
+        messageId: "om_1",
+        conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "oc_delegate" },
+        conversationKey: "lark:lark-1:oc_delegate",
+        sender: { id: "u1", platform: "lark", adapterId: "lark-1", remoteUserId: "ou_1" },
+        channel: { id: "oc_delegate", kind: "private" },
+        segments: [{ type: "text", text: "Hello" }],
+        plainText: "Hello",
+        mentions: { selfMentioned: false, users: [] },
+        timestamp: 10,
+        raw: {},
+      },
+      "queue"
+    )
+    await claimConnectorInboundJob(stalled.id, { leaseOwner: "w", leaseMs: 1_000 })
+    expect(await markConnectorInboundJobRecoveryRequired(stalled.id, "stale_lease")).toBe(true)
     await getDb().mcpServers.put({
       id: "mcp_unverified",
       name: "gmail",
@@ -1611,6 +1687,39 @@ describe("ConversationOverrideForm: sections", () => {
         "unverified"
       )
     })
+  })
+
+  // D09: a read that failed said that no message was stalled.
+  it("does not say that nothing is stalled when the Host could not be asked", async () => {
+    const restore = __setInboxWriteRouteDepsForTests({
+      isRemoteHostActive: () => true,
+      hasConnectorRuntime: () => false,
+    })
+    try {
+      render(
+        <ConversationOverrideForm
+          adapterId="lark-1"
+          conversationKey="lark:lark-1:oc_delegate"
+          sessionId="s_delegate"
+          initialRow={{
+            id: "co_del",
+            conversationKey: "lark:lark-1:oc_delegate",
+            sessionId: "s_delegate",
+            mode: "auto",
+            autonomy: "act",
+            engagement: "background",
+            createdAt: 1,
+            updatedAt: 1,
+          }}
+        />
+      )
+      const recovery = await screen.findByTestId("delegation-readiness-recovery")
+      await waitFor(() =>
+        expect(recovery).toHaveTextContent(/not read. Stalled inbound jobs may be waiting/)
+      )
+    } finally {
+      restore()
+    }
   })
 
   it("shows adapter healthy and MCP tools ready only when live heartbeat and discovered cache exist (F9)", async () => {

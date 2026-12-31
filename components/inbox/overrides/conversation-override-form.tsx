@@ -103,6 +103,7 @@ import {
 import { resolveProviderAvailability } from "@/lib/ai/model-options"
 import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { sameValue } from "@/lib/utils/stable-json"
 import { listEnabledProviderIds } from "@cognia/provider-routing/provider-model-catalog"
 import { MemberVoicesEditor, memberVoicesForTeam } from "./member-voices-editor"
 
@@ -122,6 +123,36 @@ function deriveHitlMode(value: ConversationOverrideRow["requireHitlForWrites"]):
 
 function hitlValue(mode: HitlMode): ConversationOverrideRow["requireHitlForWrites"] {
   return mode === "inherit" ? undefined : mode === "require"
+}
+
+type OverrideFields = Partial<
+  Omit<ConversationOverrideRow, "id" | "conversationKey" | "sessionId" | "createdAt" | "updatedAt">
+>
+
+/**
+ * Settings that only mean something together. Changing one of a set writes the
+ * whole set, so a row never ends up with half of one choice and half of another.
+ */
+const FIELD_SETS: readonly (readonly (keyof OverrideFields)[])[] = [
+  ["mode", "autonomy", "engagement"],
+  ["characterId", "characterDisabled"],
+  ["squadId", "squadDisabled", "workflowId", "workflowDisabled"],
+  ["characterTeamId", "memberBotAdapterIds"],
+  ["providerOverride", "modelOverride"],
+]
+
+const ROUTING_FIELDS = [...FIELD_SETS[0], ...FIELD_SETS[1], ...FIELD_SETS[2]]
+
+/** The settings of `now` that differ from `saved`, each with the rest of its set. */
+function editedFields(saved: OverrideFields, now: OverrideFields): OverrideFields {
+  const edited: OverrideFields = {}
+  for (const field of Object.keys(now) as (keyof OverrideFields)[]) {
+    if (sameValue(saved[field], now[field])) continue
+    for (const member of FIELD_SETS.find((set) => set.includes(field)) ?? [field]) {
+      Object.assign(edited, { [member]: now[member] })
+    }
+  }
+  return edited
 }
 
 interface QuietHoursDraft {
@@ -581,132 +612,129 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
   // a fresh mount with the new initial values and avoids the
   // react-hooks/set-state-in-effect anti-pattern.
 
+  /** Every setting of this form as it stands now, in the shape the row keeps it. */
+  const currentFields = (): OverrideFields => ({
+    mode: mode === "unset" ? undefined : mode,
+    // The axes routing actually reads. `mode` above stays the mirror.
+    autonomy,
+    engagement,
+    authority,
+    inboundActivationPolicy: activationPolicy === "inherit" ? undefined : activationPolicy,
+    activeRunDispatchMode: dispatchMode === "inherit" ? undefined : dispatchMode,
+    activationTtlMs: parseActivationTtlMs(activationTtlHours),
+    characterId: characterState === "character" ? characterId.trim() || undefined : undefined,
+    characterDisabled: characterState === "none" ? true : undefined,
+    squadId: targetKind === "team" ? teamId.trim() || undefined : undefined,
+    squadDisabled: targetKind === "workflow" || targetKind === "direct" ? true : undefined,
+    workflowId: targetKind === "workflow" ? workflowId.trim() || undefined : undefined,
+    workflowDisabled: targetKind === "team" || targetKind === "direct" ? true : undefined,
+    characterTeamId: characterTeamId.trim() || undefined,
+    memberBotAdapterIds: boundCharacterTeam
+      ? memberVoicesForTeam(
+          memberVoices,
+          characterTeamMembers.map((member) => member.id)
+        )
+      : undefined,
+    proactivePush: proactivePush ? true : undefined,
+    liveActivity: liveActivity ? undefined : false,
+    appendActivity: appendActivity ? undefined : false,
+    replyQuoting: replyQuoting ? undefined : false,
+    allowComputerUse: allowComputerUse ? true : undefined,
+    allowOcr: allowOcr ? undefined : false,
+    mediaModelGrant: mediaGrant,
+    a2uiEnabled: a2ui,
+    allowGoalDriving: allowGoalDriving ? true : undefined,
+    allowScheduleTools: allowScheduleTools ? true : undefined,
+    providerOverride:
+      targetKind === "team" || targetKind === "workflow"
+        ? undefined
+        : providerOverride.trim() || undefined,
+    modelOverride:
+      targetKind === "team" || targetKind === "workflow"
+        ? undefined
+        : modelOverride.trim() || undefined,
+    muted: muted ? true : undefined,
+    // inherit → undefined (the adapter / global defaults), all → "all".
+    allowedBuiltInSkillIds:
+      skillMode === "inherit" ? undefined : skillMode === "all" ? "all" : skillIds,
+    requireHitlForWrites: hitlValue(hitlMode),
+    quietHours:
+      quietHours.enabled && quietHours.from && quietHours.to && quietHours.tz
+        ? { from: quietHours.from, to: quietHours.to, tz: quietHours.tz }
+        : undefined,
+    // `undefined` clears the override, which is what "inherit everything"
+    // means; `resolveBinding` reads an absent or empty partial the same way.
+    trigger,
+    groupAutoSpeak: (() => {
+      if (!autoSpeakEnabled) return undefined
+      const minChars = parsePositiveInt(autoSpeakMinChars)
+      const cooldownSecs = parsePositiveInt(autoSpeakCooldownSecs)
+      const maxPerMinute = parsePositiveInt(autoSpeakMaxPerMinute)
+      const allowKeywords = parseKeywordList(autoSpeakAllowKeywords)
+      const blockKeywords = parseKeywordList(autoSpeakBlockKeywords)
+      const policy: GroupAutoSpeakPolicy = {
+        enabled: true,
+        ignoreBots: autoSpeakIgnoreBots,
+        ...(minChars !== undefined ? { minChars } : {}),
+        ...(cooldownSecs !== undefined ? { cooldownSecs } : {}),
+        ...(maxPerMinute !== undefined ? { maxPerMinute } : {}),
+        ...(allowKeywords.length > 0 ? { allowKeywords } : {}),
+        ...(blockKeywords.length > 0 ? { blockKeywords } : {}),
+        ...(initialRow?.groupAutoSpeak?.selectiveAbstention ? { selectiveAbstention: true } : {}),
+      }
+      return policy
+    })(),
+    qqDeveloperAdminGroup: qqDeveloperAdminGroup ? true : undefined,
+  })
+  const currentSla = (): OverrideFields => ({
+    slaResponseMinutes: parseSlaMinutes(slaMinutes),
+    // undefined = inherit the adapter default (`defaultEscalation`).
+    escalation,
+  })
+
+  // What the row held when the form opened, then what was last saved. The member voices come from the row itself: the
+  // team they are read against has not loaded yet on the first render.
+  const [savedFields, setSavedFields] = useState(() => ({
+    ...currentFields(),
+    memberBotAdapterIds: initialRow?.memberBotAdapterIds,
+  }))
+  const [savedSla, setSavedSla] = useState(currentSla)
+
   const onSave = async () => {
     setSaving(true)
     try {
-      // Resolve allowedBuiltInSkillIds based on the tri-state:
-      //   inherit   → undefined (fall back to adapter / global defaults)
-      //   all       → literal "all"
-      //   whitelist → trimmed string[]
-      let resolvedAllowed: ConversationOverrideRow["allowedBuiltInSkillIds"]
-      if (skillMode === "inherit") resolvedAllowed = undefined
-      else if (skillMode === "all") resolvedAllowed = "all"
-      else resolvedAllowed = skillIds
-      const resolvedQuietHours =
-        quietHours.enabled && quietHours.from && quietHours.to && quietHours.tz
-          ? { from: quietHours.from, to: quietHours.to, tz: quietHours.tz }
-          : undefined
-      const nextMode = mode === "unset" ? undefined : mode
-      const nextCharacterId =
-        characterState === "character" ? characterId.trim() || undefined : undefined
-      const nextCharacterDisabled = characterState === "none" ? true : undefined
-      const nextTeamId = targetKind === "team" ? teamId.trim() || undefined : undefined
-      const nextTeamDisabled =
-        targetKind === "workflow" || targetKind === "direct" ? true : undefined
-      // Explicit routing / mode edit → drop the assignment ↔ routing marker
-      // (slice 1A) so a later unassign keeps what the operator chose here.
-      // The assignee itself is untouched.
-      const routingEdited =
-        nextMode !== initialRow?.mode ||
-        autonomy !== initialRow?.autonomy ||
-        engagement !== initialRow?.engagement ||
-        nextCharacterId !== initialRow?.characterId ||
-        nextCharacterDisabled !== initialRow?.characterDisabled ||
-        nextTeamId !== initialRow?.squadId ||
-        nextTeamDisabled !== initialRow?.squadDisabled
-      await mutateConversationOverride({
-        kind: "configSection",
-        adapterId,
-        conversationKey,
-        sessionId,
-        section: "responder",
-        source: "inbox.override.editor",
-        patch: {
-          ...(routingEdited ? ASSIGNMENT_ROUTING_MARKER_CLEAR : {}),
-          mode: nextMode,
-          // The axes routing actually reads. `mode` above stays the mirror.
-          autonomy,
-          engagement,
-          authority,
-          inboundActivationPolicy: activationPolicy === "inherit" ? undefined : activationPolicy,
-          activeRunDispatchMode: dispatchMode === "inherit" ? undefined : dispatchMode,
-          activationTtlMs: parseActivationTtlMs(activationTtlHours),
-          characterId: nextCharacterId,
-          characterDisabled: nextCharacterDisabled,
-          squadId: nextTeamId,
-          squadDisabled: nextTeamDisabled,
-          workflowId: targetKind === "workflow" ? workflowId.trim() || undefined : undefined,
-          characterTeamId: characterTeamId.trim() || undefined,
-          memberBotAdapterIds: boundCharacterTeam
-            ? memberVoicesForTeam(
-                memberVoices,
-                characterTeamMembers.map((member) => member.id)
-              )
-            : undefined,
-          workflowDisabled: targetKind === "team" || targetKind === "direct" ? true : undefined,
-          proactivePush: proactivePush ? true : undefined,
-          liveActivity: liveActivity ? undefined : false,
-          appendActivity: appendActivity ? undefined : false,
-          replyQuoting: replyQuoting ? undefined : false,
-          allowComputerUse: allowComputerUse ? true : undefined,
-          allowOcr: allowOcr ? undefined : false,
-          mediaModelGrant: mediaGrant,
-          a2uiEnabled: a2ui,
-          allowGoalDriving: allowGoalDriving ? true : undefined,
-          allowScheduleTools: allowScheduleTools ? true : undefined,
-          providerOverride:
-            targetKind === "team" || targetKind === "workflow"
-              ? undefined
-              : providerOverride.trim() || undefined,
-          modelOverride:
-            targetKind === "team" || targetKind === "workflow"
-              ? undefined
-              : modelOverride.trim() || undefined,
-          muted: muted ? true : undefined,
-          allowedBuiltInSkillIds: resolvedAllowed,
-          requireHitlForWrites: hitlValue(hitlMode),
-          quietHours: resolvedQuietHours,
-          // `undefined` clears the override, which is what "inherit everything"
-          // means; `resolveBinding` reads an absent or empty partial the same way.
-          trigger,
-          groupAutoSpeak: (() => {
-            if (!autoSpeakEnabled) return undefined
-            const minChars = parsePositiveInt(autoSpeakMinChars)
-            const cooldownSecs = parsePositiveInt(autoSpeakCooldownSecs)
-            const maxPerMinute = parsePositiveInt(autoSpeakMaxPerMinute)
-            const allowKeywords = parseKeywordList(autoSpeakAllowKeywords)
-            const blockKeywords = parseKeywordList(autoSpeakBlockKeywords)
-            const policy: GroupAutoSpeakPolicy = {
-              enabled: true,
-              ignoreBots: autoSpeakIgnoreBots,
-              ...(minChars !== undefined ? { minChars } : {}),
-              ...(cooldownSecs !== undefined ? { cooldownSecs } : {}),
-              ...(maxPerMinute !== undefined ? { maxPerMinute } : {}),
-              ...(allowKeywords.length > 0 ? { allowKeywords } : {}),
-              ...(blockKeywords.length > 0 ? { blockKeywords } : {}),
-              ...(initialRow?.groupAutoSpeak?.selectiveAbstention
-                ? { selectiveAbstention: true }
-                : {}),
-            }
-            return policy
-          })(),
-          qqDeveloperAdminGroup: isQQOfficial
-            ? qqDeveloperAdminGroup
-              ? true
-              : undefined
-            : initialRow?.qqDeveloperAdminGroup,
-        },
-      })
-      await mutateConversationOverride({
-        kind: "upsert",
-        input: {
+      // Only what was changed here goes out. The row may have moved on while
+      // the form was open (a permission withdrawn on another device, a room
+      // assigned), and the rest of the form still shows the older values.
+      const responder = editedFields(savedFields, currentFields())
+      if (Object.keys(responder).length > 0) {
+        await mutateConversationOverride({
+          kind: "configSection",
+          adapterId,
           conversationKey,
           sessionId,
-          slaResponseMinutes: parseSlaMinutes(slaMinutes),
-          // undefined = inherit the adapter default (`defaultEscalation`).
-          escalation,
-        },
-      })
+          section: "responder",
+          source: "inbox.override.editor",
+          patch: {
+            // Explicit routing / mode edit → drop the assignment ↔ routing
+            // marker (slice 1A) so a later unassign keeps what the operator
+            // chose here. The assignee itself is untouched.
+            ...(ROUTING_FIELDS.some((field) => field in responder)
+              ? ASSIGNMENT_ROUTING_MARKER_CLEAR
+              : {}),
+            ...responder,
+          },
+        })
+        setSavedFields((saved) => ({ ...saved, ...responder }))
+      }
+      const sla = editedFields(savedSla, currentSla())
+      if (Object.keys(sla).length > 0) {
+        await mutateConversationOverride({
+          kind: "upsert",
+          input: { conversationKey, sessionId, ...sla },
+        })
+        setSavedSla((saved) => ({ ...saved, ...sla }))
+      }
       onDone?.()
     } finally {
       setSaving(false)
@@ -1894,7 +1922,7 @@ function DelegationReadinessStrip({
     return () => clearInterval(timer)
   }, [])
   const adapterHealth = useAdapterHealth(adapterId)
-  const recoveryJobs = useInboundRecoveryJobs(conversationKey)
+  const recovery = useInboundRecoveryJobs(conversationKey)
   const agentTeamsRecord = useAgentTeamStore((s) => s.teams)
   const availableTeams = useMemo(
     () => Object.values(agentTeamsRecord).map((team) => ({ id: team.id, name: team.name })),
@@ -1932,7 +1960,8 @@ function DelegationReadinessStrip({
         adapterHealthState: adapterHealth.current.state,
         adapterHealthAt: adapterHealth.current.at,
         reauthRequired: Boolean(adapterHealth.reauthRequired),
-        recoveryJobCount: recoveryJobs.length,
+        recoveryJobCount: recovery.jobs.length,
+        recoveryRead: recovery.state === "ready",
         targetKind,
         effectiveTargetKind,
         teamId,
@@ -1954,7 +1983,8 @@ function DelegationReadinessStrip({
     adapterHealth.current.state,
     adapterHealth.current.at,
     adapterHealth.reauthRequired,
-    recoveryJobs.length,
+    recovery.jobs.length,
+    recovery.state,
     targetKind,
     effectiveTargetKind,
     teamId,
@@ -2007,11 +2037,13 @@ function DelegationReadinessStrip({
           {t(adapterStatusKey(adapterStatus) as never)}
         </li>
         <li data-testid="delegation-readiness-recovery">
-          {recoveryJobs.length > 0
-            ? t("delegationReadiness.recoveryPending", {
-                count: recoveryJobs.length,
-              })
-            : t("delegationReadiness.recoveryClean")}
+          {recovery.jobs.length > 0
+            ? t("delegationReadiness.recoveryPending", { count: recovery.jobs.length })
+            : recovery.state === "ready"
+              ? t("delegationReadiness.recoveryClean")
+              : recovery.state === "loading"
+                ? t("delegationReadiness.recoveryLoading")
+                : t("delegationReadiness.recoveryUnknown")}
         </li>
         {report?.items.map((item) => (
           <li

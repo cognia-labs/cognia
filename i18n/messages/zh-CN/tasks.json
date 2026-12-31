@@ -42,6 +42,11 @@
     "removed": "移除 {count} 项",
     "unchanged": "更新了任务清单",
     "viewed": "查看了任务清单",
-    "openPanel": "在任务面板查看"
-  }
+    "openPanel": "在任务面板查看",
+    "notApplied": "任务清单未改动"
+  },
+  "owner": "标注给 {name}",
+  "ownerHint": "智能体在任务上记下的名字，并没有把工作派给对方。",
+  "titleSeparator": "、",
+  "waitsFor": "等待：{titles}"
 }

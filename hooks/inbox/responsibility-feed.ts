@@ -4,8 +4,8 @@
  * feed, so a change is read and put together once.
  *
  * Each queue is read, and can fail, on its own: rows it gave before stay in the
- * list, and `gaps` names it, so an empty list is only ever "nothing waits" when
- * every queue said so. Deadlines pass without a write, so the list also
+ * list, and `gaps` names it, as it does one that holds more than was read, so an
+ * empty list is only ever "nothing waits" when every queue said so. Deadlines pass without a write, so the list also
  * recomputes at the next one, and when the app comes back to the front.
  */
 
@@ -14,6 +14,7 @@ import Dexie from "dexie"
 import {
   getAttentionReadState,
   getAttentionSnapshot,
+  retryAttentionRead,
   subscribeAttention,
 } from "@/lib/attention/attention-store"
 import {
@@ -24,6 +25,7 @@ import {
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { getDb } from "@/lib/db/schema"
 import type { RunApprovalSummary } from "@/lib/execution/run-approvals"
+import { listPairedSuggestions } from "@/lib/radar/paired-suggestions"
 import {
   dropSettledSuggestions,
   listOpenRadarSuggestions,
@@ -31,7 +33,8 @@ import {
 } from "@/lib/radar/suggestions"
 import { resolveOperationAvailability } from "@/lib/runtime/operation-availability"
 import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
-import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
+import { isPage, walkPages, type Page } from "@/lib/tauri/companion-paging"
+import { subscribePairedTaskChanges } from "@/lib/scheduler/scheduler-host-target"
 import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { listApprovedWithFollowUp } from "@/lib/db/connector-drafts"
@@ -49,7 +52,6 @@ import {
   listStalledGoals,
   listStuckAgentTasks,
   nextConversationDeadline,
-  selectFailedTasks,
 } from "@/lib/db/obligations"
 import { listWaitingResults } from "@/lib/issues/waiting-results"
 import {
@@ -85,11 +87,14 @@ export type ResponsibilitySource =
   | "workflowApprovals"
   | "workflowForms"
 
-/** A queue that did not answer, so the list may lack something of it. */
+/** A queue the list may lack something of. */
 export interface ResponsibilityGap {
   source: ResponsibilitySource
-  /** `not-permitted`: the Host does not let this device read it. */
-  reason: "failed" | "not-permitted"
+  /**
+   * `not-permitted`: the Host does not let this device read it. `not-supported`:
+   * the Host is too old to be asked. `more`: it answered, and holds more.
+   */
+  reason: "failed" | "not-permitted" | "not-supported" | "more"
   /** When it last answered; its rows in the list are from then. */
   readAt?: number
 }
@@ -144,10 +149,21 @@ type Reads = { [K in ReadSource]?: SourceRead<SourceRows[K]> }
 const MAX_HOST_APPROVALS = 200
 /** `setTimeout` holds a signed 32-bit delay; a longer one fires at once. */
 const MAX_DELAY_MS = 2_147_483_647
-/** The Host pushes no event for a stalled inbound message. */
-const RECOVERY_REFRESH_MS = 30_000
+/** How often a queue is asked for whose changes the Host does not announce. */
+const HOST_REFRESH_MS = 30_000
 
-class NotPermittedError extends Error {}
+/** A queue that was not read, for a reason other than a failure. */
+class NotReadError extends Error {
+  constructor(readonly gap: ResponsibilityGap["reason"]) {
+    super(gap)
+  }
+}
+
+/** What a queue answered; `more` when it holds rows beyond these. */
+interface HostAnswer<T> {
+  rows: T
+  more?: boolean
+}
 
 /** Titles by conversation key; a title that cannot be read is not worth failing a queue for. */
 async function readTitles(
@@ -176,8 +192,8 @@ async function readTitles(
   }
 }
 
-async function readHostApprovals(): Promise<RunApprovalSummary[]> {
-  return collectPages(
+async function readHostApprovals(): Promise<HostAnswer<RunApprovalSummary[]>> {
+  const { items, stoppedAt } = await walkPages(
     async (pageToken) => {
       const page = await transport.call(
         "execution_run_approval_list",
@@ -187,48 +203,54 @@ async function readHostApprovals(): Promise<RunApprovalSummary[]> {
     },
     { maxItems: MAX_HOST_APPROVALS }
   )
+  return { rows: items, more: stoppedAt !== undefined }
 }
 
-async function readHostWorkflowApprovals(): Promise<PendingApproval[]> {
+async function readHostWorkflowApprovals(): Promise<HostAnswer<PendingApproval[]>> {
   const result = await transport.call<{ approvals?: PendingApproval[] } | null>(
     "workflow_approval_list",
     {}
   )
-  return result?.approvals ?? []
+  return { rows: result?.approvals ?? [] }
 }
 
-async function readHostWorkflowForms(): Promise<WorkflowForm[]> {
+async function readHostWorkflowForms(): Promise<HostAnswer<WorkflowForm[]>> {
   const result = await transport.call<{ requests?: WorkflowForm[] } | null>(
     "workflow_human_input_list",
     {}
   )
-  return result?.requests ?? []
+  return { rows: result?.requests ?? [] }
 }
 
-async function readHostRecoveries(): Promise<InboundRecoveryJob[]> {
+async function readHostRecoveries(): Promise<HostAnswer<InboundRecoveryJob[]>> {
   const result = await transport.call<{ jobs?: InboundRecoveryJob[] } | null>(
     "connector_inbound_recovery_get",
     { all: true }
   )
-  return result?.jobs ?? []
+  return { rows: result?.jobs ?? [] }
 }
 
-async function readHostFailedTasks(): Promise<FailedTask[]> {
+async function readHostFailedTasks(): Promise<HostAnswer<FailedTask[]>> {
   const { pairedSchedulerDataSource } = await import("@/lib/scheduler/scheduler-data-source")
-  return selectFailedTasks(
-    await pairedSchedulerDataSource.listTasks(),
-    async (taskId) => (await pairedSchedulerDataSource.getTaskExecutions(taskId, 1))[0]?.output
-  )
+  return { rows: await pairedSchedulerDataSource.listFailedTasks() }
+}
+
+async function readHostSuggestions(): Promise<HostAnswer<OpenRadarSuggestion[]>> {
+  const { suggestions, more } = await listPairedSuggestions()
+  return { rows: suggestions, more }
 }
 
 interface HostSource<K extends ReadSource> {
   command: string
-  read: () => Promise<SourceRows[K]>
-  /** The Host's own announcements that this queue changed. */
+  read: () => Promise<HostAnswer<SourceRows[K]>>
+  /** The Host's own announcements that this queue changed. Without any it is asked now and then. */
   events: readonly string[]
+  /** A Host that cannot be asked may hold something all the same, and the person has to know. */
+  mayHoldUnasked?: true
 }
 
-type HostSourceId = "approvals" | "workflowApprovals" | "workflowForms" | "recoveries" | "tasks"
+type HostSourceId =
+  "approvals" | "workflowApprovals" | "workflowForms" | "recoveries" | "tasks" | "suggestions"
 
 const HOST_SOURCES: { [K in HostSourceId]: HostSource<K> } = {
   approvals: {
@@ -252,24 +274,34 @@ const HOST_SOURCES: { [K in HostSourceId]: HostSource<K> } = {
     events: [],
   },
   tasks: { command: "scheduled_task_list", read: readHostFailedTasks, events: [] },
+  suggestions: {
+    command: "radar_suggestion_list",
+    read: readHostSuggestions,
+    events: [],
+    mayHoldUnasked: true,
+  },
 }
 const HOST_SOURCE_IDS = Object.keys(HOST_SOURCES) as HostSourceId[]
+const UNANNOUNCED = HOST_SOURCE_IDS.filter((id) => HOST_SOURCES[id].events.length === 0)
 
-/** A Host too old for a queue holds nothing in it, which is an answer and not a failure. */
-async function askHost<K extends HostSourceId>(id: K): Promise<SourceRows[K]> {
-  const { command, read }: HostSource<K> = HOST_SOURCES[id]
-  const nothing = [] as unknown as SourceRows[K]
+/** A Host too old for a queue holds nothing in it, unless it is one it only cannot tell of. */
+async function askHost<K extends HostSourceId>(id: K): Promise<HostAnswer<SourceRows[K]>> {
+  const { command, read, mayHoldUnasked }: HostSource<K> = HOST_SOURCES[id]
+  const nothing = () => {
+    if (mayHoldUnasked) throw new NotReadError("not-supported")
+    return { rows: [] as unknown as SourceRows[K] }
+  }
   const { state, reason } = resolveOperationAvailability({
     snapshot: getRuntimeSnapshot(),
     command,
   })
-  if (state === "requires-grant") throw new NotPermittedError()
-  if (reason === "operation-unavailable") return nothing
+  if (state === "requires-grant") throw new NotReadError("not-permitted")
+  if (reason === "operation-unavailable") return nothing()
   try {
     return await read()
   } catch (error) {
     const { isUnknownCommandError } = await import("@/lib/scheduler/scheduler-data-source")
-    if (isUnknownCommandError(error)) return nothing
+    if (isUnknownCommandError(error)) return nothing()
     throw error
   }
 }
@@ -286,7 +318,11 @@ class ResponsibilityFeed {
   private now = Date.now()
   private timer: ReturnType<typeof setTimeout> | undefined
   private readonly queries = new Map<string, () => void>()
+  /** The read of each queue that is under way. */
   private readonly hostTurns = new Map<HostSourceId, symbol>()
+  /** Whether the approvals the desktop shell keeps are in the database, once it answered. */
+  private nativeCopied: boolean | undefined
+  private nativeTurn: symbol | undefined
   private hostEvents: (() => void)[] = []
   private cleanups: (() => void)[] = []
 
@@ -302,18 +338,19 @@ class ResponsibilityFeed {
       // Timers are held back in a hidden or sleeping window.
       this.advance()
       if (this.remote) void this.readHost()
-      else this.copyNativeApprovals()
+      else void this.copyNativeApprovals()
     }
     document.addEventListener("visibilitychange", onVisible)
     this.cleanups.push(() => document.removeEventListener("visibilitychange", onVisible))
     if (this.remote) this.watchHost()
-    else this.copyNativeApprovals()
+    else void this.copyNativeApprovals()
     this.rebuild()
   }
 
   stop(): void {
     clearTimeout(this.timer)
     this.hostTurns.clear()
+    this.nativeTurn = undefined
     for (const off of [...this.queries.values(), ...this.hostEvents, ...this.cleanups]) off()
     this.queries.clear()
     this.hostEvents = []
@@ -324,7 +361,8 @@ class ResponsibilityFeed {
   async refresh(): Promise<void> {
     this.advance()
     this.readLocal()
-    if (this.remote) await this.readHost()
+    retryAttentionRead()
+    await (this.remote ? this.readHost() : this.copyNativeApprovals())
   }
 
   private query<T>(id: string, load: () => Promise<T>, receive: (rows: T | null) => void): void {
@@ -351,20 +389,32 @@ class ResponsibilityFeed {
   private settle<K extends ReadSource>(
     source: K,
     rows: SourceRows[K] | null,
-    gap: ResponsibilityGap["reason"] = "failed"
+    gap: ResponsibilityGap["reason"] | undefined = rows ? undefined : "failed"
   ): void {
     const before = this.reads[source] as SourceRead<SourceRows[K]> | undefined
-    const next: SourceRead<SourceRows[K]> = rows ? { rows, readAt: Date.now() } : { ...before, gap }
+    const next: SourceRead<SourceRows[K]> = {
+      ...(rows ? { rows, readAt: Date.now() } : before),
+      gap,
+    }
     ;(this.reads as Record<K, SourceRead<SourceRows[K]>>)[source] = next
     this.rebuild()
   }
 
   /**
    * The desktop shell keeps approval steps outside the window's database too.
-   * Reading them stores them, which the live query then reports.
+   * Reading them stores them, which the live query then reports. Until that is
+   * done, none in the database does not mean that none waits.
    */
-  private copyNativeApprovals(): void {
-    listPendingApprovals().catch(() => {})
+  private async copyNativeApprovals(): Promise<void> {
+    const turn = Symbol()
+    this.nativeTurn = turn
+    const copied = await listPendingApprovals().then(
+      () => true,
+      () => false
+    )
+    if (this.nativeTurn !== turn) return
+    this.nativeCopied = copied
+    this.rebuild()
   }
 
   private readLocal(): void {
@@ -387,8 +437,8 @@ class ResponsibilityFeed {
     )
     this.query("results", listWaitingResults, (rows) => this.settle("results", rows))
     this.query("stuckTasks", listStuckAgentTasks, (rows) => this.settle("stuckTasks", rows))
-    // The paired Host's schedule and briefings are not mirrored here: this
-    // device's own would be another machine's answer.
+    // The paired Host's schedule and briefings are not mirrored here, and are
+    // asked for: this device's own would be another machine's answer.
     if (this.remote) return
     this.query("tasks", listFailedTasks, (rows) => this.settle("tasks", rows))
     this.query("workflowApprovals", listStoredApprovals, (rows) =>
@@ -452,7 +502,7 @@ class ResponsibilityFeed {
   private watchHost(): void {
     const bindEvents = () => {
       for (const off of this.hostEvents) off()
-      this.hostEvents =
+      const announced =
         typeof transport.subscribe === "function"
           ? HOST_SOURCE_IDS.flatMap((id) =>
               HOST_SOURCES[id].events.map((channel) =>
@@ -460,6 +510,9 @@ class ResponsibilityFeed {
               )
             )
           : []
+      // What this device changes in the Host's schedule, it need not wait to hear.
+      const changed = subscribePairedTaskChanges(() => void this.readHostSource("tasks"))
+      this.hostEvents = [...announced, changed]
     }
     const reconnect = () => {
       // Rows read over the previous link may be another Host's.
@@ -475,16 +528,17 @@ class ResponsibilityFeed {
       if (now && !online) void this.readHost()
       online = now
     }
-    const recoveries = () => void this.readHostSource("recoveries")
     const interval = setInterval(() => {
-      if (document.visibilityState === "visible") recoveries()
-    }, RECOVERY_REFRESH_MS)
+      if (document.visibilityState !== "visible") return
+      // One that has not answered yet is not asked a second time.
+      for (const id of UNANNOUNCED) if (!this.hostTurns.has(id)) void this.readHostSource(id)
+    }, HOST_REFRESH_MS)
     this.cleanups.push(
       onTransportChange(reconnect),
       subscribeActiveRemoteTransport(reconnect),
       subscribeRuntimeSnapshot(onLink),
       () => clearInterval(interval),
-      onRemoteRecoveryResolved(recoveries)
+      onRemoteRecoveryResolved(() => void this.readHostSource("recoveries"))
     )
     void this.readHost()
   }
@@ -496,16 +550,25 @@ class ResponsibilityFeed {
   private async readHostSource<K extends HostSourceId>(id: K): Promise<void> {
     const turn = Symbol()
     this.hostTurns.set(id, turn)
-    let rows: SourceRows[K] | null = null
-    let gap: ResponsibilityGap["reason"] = "failed"
+    let answer: HostAnswer<SourceRows[K]> | null = null
+    let gap: ResponsibilityGap["reason"] | undefined
     try {
-      rows = await askHost(id)
+      answer = await askHost(id)
+      if (answer.more) gap = "more"
     } catch (error) {
-      if (error instanceof NotPermittedError) gap = "not-permitted"
+      gap = error instanceof NotReadError ? error.gap : "failed"
     }
     // A later read, another link or a closed feed has replaced this one.
     if (this.hostTurns.get(id) !== turn) return
-    this.settle(id, rows, gap)
+    this.hostTurns.delete(id)
+    this.settle(id, answer && answer.rows, gap)
+  }
+
+  /** What ran out makes room for what did not fit. */
+  private readHeldBack(): void {
+    for (const id of HOST_SOURCE_IDS) {
+      if (this.reads[id]?.gap === "more") void this.readHostSource(id)
+    }
   }
 
   /** Move the clock on: what ran out leaves, and what is newly overdue is asked for. */
@@ -560,14 +623,19 @@ class ResponsibilityFeed {
     for (const item of items) countsByKind[item.kind] += 1
     const expected = this.expected()
     const attention = getAttentionReadState()
+    const native = this.remote ? true : this.nativeCopied
     this.snapshot = {
       items,
       countsByKind,
-      loading: attention === "loading" || expected.some((source) => !this.reads[source]),
+      loading:
+        attention === "loading" ||
+        native === undefined ||
+        expected.some((source) => !this.reads[source]),
       gaps: [
         ...(attention === "failed" ? [{ source: "attention", reason: "failed" } as const] : []),
         ...expected.flatMap((source) => {
-          const { gap, readAt } = this.reads[source] ?? {}
+          const { gap: own, readAt } = this.reads[source] ?? {}
+          const gap = own ?? (source === "workflowApprovals" && native === false ? "failed" : null)
           return gap ? [{ source, reason: gap, ...(readAt !== undefined ? { readAt } : {}) }] : []
         }),
       ],
@@ -584,7 +652,10 @@ class ResponsibilityFeed {
     const deadline = nextDeadline(inputs, this.nextDueAt)
     if (deadline !== undefined) {
       const delay = Math.min(Math.max(deadline - Date.now(), 0) + 1, MAX_DELAY_MS)
-      this.timer = setTimeout(() => this.advance(), delay)
+      this.timer = setTimeout(() => {
+        this.advance()
+        if (this.remote) this.readHeldBack()
+      }, delay)
     }
     for (const listener of [...this.listeners]) listener()
   }

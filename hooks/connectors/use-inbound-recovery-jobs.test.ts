@@ -26,9 +26,10 @@ jest.mock("@/lib/db/schema", () => ({
 const mockToast = jest.fn()
 jest.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToast(...args) } }))
 let mockRoute = "local"
+let mockAvailability = "available"
 const mockCall = jest.fn()
 jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
-  useInboxWriteReadiness: () => ({ route: mockRoute, availability: { state: "available" } }),
+  useInboxWriteReadiness: () => ({ route: mockRoute, availability: { state: mockAvailability } }),
 }))
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockCall(...args) },
@@ -39,6 +40,7 @@ import { useInboundRecoveryJobs } from "./use-inbound-recovery-jobs"
 beforeEach(() => {
   jest.clearAllMocks()
   mockRoute = "local"
+  mockAvailability = "available"
   mockDbEpoch = 0
   mockToArray.mockResolvedValue([])
 })
@@ -49,28 +51,33 @@ async function runFactory(): Promise<unknown> {
   return factory()
 }
 
+/** What the hook returns once `value` is what its query last gave. */
+const read = (value: unknown, conversationKey: string | undefined = "ck") => {
+  mockUseLiveQuery.mockReturnValue(value)
+  return renderHook(() => useInboundRecoveryJobs(conversationKey)).result.current
+}
+
 describe("useInboundRecoveryJobs", () => {
-  it("returns an empty array before the query resolves", () => {
-    mockUseLiveQuery.mockReturnValue(undefined)
-    expect(renderHook(() => useInboundRecoveryJobs("ck")).result.current).toEqual([])
+  it("is loading before the query resolves, which is not an empty list", () => {
+    expect(read(undefined)).toEqual({ state: "loading", jobs: [] })
   })
 
-  it("passes rows straight through when epoch and conversationKey match", () => {
-    const rows = [{ id: "j1" }]
-    mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "ck", rows })
-    expect(renderHook(() => useInboundRecoveryJobs("ck")).result.current).toBe(rows)
+  it("passes on what was read about this conversation of this account", () => {
+    const answer = { scope: "0|false|ck", state: "ready", jobs: [{ id: "j1" }] }
+    expect(read(answer)).toBe(answer)
   })
 
-  it("drops stale-epoch rows on tick 1 after database switch (Wave 7 #5b)", () => {
+  it("drops the last account's rows on tick 1 after database switch (Wave 7 #5b)", () => {
     mockDbEpoch = 2
-    mockUseLiveQuery.mockReturnValue({ epoch: 1, conversationKey: "ck", rows: [{ id: "old" }] })
-    expect(renderHook(() => useInboundRecoveryJobs("ck")).result.current).toEqual([])
+    expect(read({ scope: "1|false|ck", state: "ready", jobs: [{ id: "old" }] })).toEqual({
+      state: "loading",
+      jobs: [],
+    })
   })
 
   it("queries the conversation for jobs awaiting recovery", async () => {
-    mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "lark:a:c1", rows: [] })
-    renderHook(() => useInboundRecoveryJobs("lark:a:c1"))
-    await runFactory()
+    read(undefined, "lark:a:c1")
+    expect(await runFactory()).toEqual({ scope: "0|false|lark:a:c1", state: "ready", jobs: [] })
 
     expect(mockJobs).toHaveBeenCalledWith("lark:a:c1", "recovery_required")
     expect(mockToArray).toHaveBeenCalled()
@@ -78,50 +85,64 @@ describe("useInboundRecoveryJobs", () => {
 
   // The non-conversation Inbox routes mount the notice area unconditionally.
   it("skips the query entirely without a conversation key", async () => {
-    mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "", rows: [] })
-    renderHook(() => useInboundRecoveryJobs(undefined))
-    await expect(runFactory()).resolves.toEqual({ epoch: 0, conversationKey: "", rows: [] })
+    expect(read(undefined, "")).toEqual({ state: "ready", jobs: [] })
+    await expect(runFactory()).resolves.toBeUndefined()
     expect(mockJobs).not.toHaveBeenCalled()
   })
 
-  it("re-subscribes when the conversation or database epoch changes", () => {
-    mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "a", rows: [] })
+  it("re-subscribes when the conversation changes", () => {
+    mockUseLiveQuery.mockReturnValue(undefined)
     const { rerender } = renderHook(({ ck }) => useInboundRecoveryJobs(ck), {
       initialProps: { ck: "a" },
     })
-    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["a", 0, false, 0, true])
+    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["0|false|a", 0, true])
     rerender({ ck: "b" })
-    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["b", 0, false, 0, true])
+    expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["0|false|b", 0, true])
   })
 })
 
 it("reads recovery from the active Host, again after a decision", async () => {
   mockRoute = "remote"
   const job = { id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 123 }
-  mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "room", rows: [{ id: "local" }] })
   mockCall.mockResolvedValueOnce({ jobs: [job] }).mockResolvedValueOnce({ changed: true })
-  const { result } = renderHook(() => useInboundRecoveryJobs("room"))
-  expect(result.current).toEqual([])
-  expect(await runFactory()).toMatchObject({ remote: true, rows: [job] })
+  // What this device keeps itself says nothing about the Host.
+  expect(read({ scope: "0|false|room", state: "ready", jobs: [{ id: "local" }] }, "room")).toEqual({
+    state: "loading",
+    jobs: [],
+  })
+  expect(await runFactory()).toEqual({ scope: "0|true|room", state: "ready", jobs: [job] })
   expect(mockCall).toHaveBeenCalledWith("connector_inbound_recovery_get", {
     conversationKey: "room",
   })
   expect(mockJobs).not.toHaveBeenCalled()
-  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["room", 0, true, 0, true])
+  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["0|true|room", 0, true])
   await act(async () => {
     await resolveRemoteRecovery(job, "dismiss")
   })
-  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["room", 0, true, 1, true])
+  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["0|true|room", 1, true])
 })
 
-it("reports a failed Host read without exposing unrelated local jobs", async () => {
+// D09: a read that failed looked like a conversation with nothing to recover.
+it("tells a failed Host read from an empty one, and keeps what it knew", async () => {
   mockRoute = "remote"
+  const job = { id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 123 }
+  read(undefined, "room")
   mockCall.mockRejectedValueOnce(new Error("offline"))
-  renderHook(() => useInboundRecoveryJobs("room"))
-  expect(await runFactory()).toMatchObject({ remote: true, rows: [] })
+  expect(await runFactory()).toEqual({ scope: "0|true|room", state: "failed", jobs: [] })
   expect(mockJobs).not.toHaveBeenCalled()
   expect(mockToast).toHaveBeenCalledWith(
     "Couldn't load conversations. Try again.",
     expect.anything()
   )
+  mockCall.mockResolvedValueOnce({ jobs: [job] }).mockRejectedValueOnce(new Error("offline"))
+  await runFactory()
+  expect(await runFactory()).toEqual({ scope: "0|true|room", state: "failed", jobs: [job] })
+})
+
+it("says when the Host cannot be asked", async () => {
+  mockRoute = "remote"
+  mockAvailability = "unavailable"
+  expect(read(undefined, "room")).toEqual({ state: "unavailable", jobs: [] })
+  await expect(runFactory()).resolves.toBeUndefined()
+  expect(mockCall).not.toHaveBeenCalled()
 })

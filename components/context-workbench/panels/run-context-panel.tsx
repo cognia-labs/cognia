@@ -110,7 +110,7 @@ export function RunContextPanel({ sessionId }: RunContextPanelProps) {
   const bundles = useLiveQuery(() => listSessionRunRetrospectives(sessionId), [sessionId], [])
   const runs = useLiveQuery(() => listExecutionRuns({ sessionId, limit: 30 }), [sessionId], [])
   const backgroundTasks = useLiveQuery(
-    async () => (await listBackgroundTaskRecords()).filter((task) => task.sessionId === sessionId),
+    () => listBackgroundTaskRecords({ sessionId }),
     [sessionId],
     []
   )
