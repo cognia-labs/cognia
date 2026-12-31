@@ -11,6 +11,7 @@ import type {
   AgentRuntimeRef,
   BuiltinEngine,
 } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   createAttachedSession,
