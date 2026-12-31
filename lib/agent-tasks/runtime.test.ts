@@ -817,14 +817,17 @@ describe("acceptedStart", () => {
     settle(execution("completed"))
   })
 
-  it("reads a buffered start as queued and a skipped or missing one as refused", async () => {
+  it("reads a buffered start as queued and one that never ran as refused", async () => {
     await expect(acceptedStart(async () => execution("pending"), "s")).resolves.toEqual({
       executionId: "ex-1",
       status: "queued",
     })
-    await expect(acceptedStart(async () => execution("skipped"), "s")).rejects.toThrow(
-      "did not start"
-    )
+    // A browser refuses the run and records it as failed.
+    for (const status of ["skipped", "failed", "cancelled"] as const) {
+      await expect(acceptedStart(async () => execution(status), "s")).rejects.toThrow(
+        "did not start"
+      )
+    }
     await expect(acceptedStart(async () => null, "s")).rejects.toThrow("did not start")
   })
 

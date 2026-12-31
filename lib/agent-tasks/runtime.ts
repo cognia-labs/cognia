@@ -697,13 +697,10 @@ export function acceptedStart(
     })
       .then((execution) => {
         if (answered) return
-        // No `onAccepted`: the start ended without running, or it was buffered.
-        if (execution && execution.status === "pending") {
+        // No `onAccepted`: the start was buffered, or it ended without running,
+        // also as `failed` when this computer cannot run agents.
+        if (execution?.status === "pending") {
           answer({ executionId: execution.id, status: "queued" })
-          return
-        }
-        if (execution && execution.status !== "skipped") {
-          answer({ executionId: execution.id, status: "running" })
           return
         }
         answered = true
