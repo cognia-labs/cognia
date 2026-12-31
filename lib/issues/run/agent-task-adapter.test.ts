@@ -130,6 +130,7 @@ function makeDeps(over: Partial<AgentTaskRunAdapterDeps> = {}) {
     cancelTask: async (id) => {
       cancelled.push(id)
     },
+    hasStart: async () => true,
     getTask: async () => undefined,
     listAttempts: async () => [],
     getBundle: async () => null,
@@ -183,6 +184,57 @@ describe("helpers", () => {
     expect(agentTaskArtifacts([attempt(), attempt({ attemptNo: 2, sessionId: "s2" })])).toEqual([
       { label: "Session (attempt 2)", href: "/?session=s2" },
     ])
+  })
+})
+
+it("links a conversation that several attempts shared once, by the last of them", () => {
+  expect(
+    agentTaskArtifacts([
+      attempt({ id: "a1", attemptNo: 1, sessionId: "s1" }),
+      attempt({ id: "a2", attemptNo: 2, sessionId: "s1" }),
+      attempt({ id: "a3", attemptNo: 3, sessionId: "s2" }),
+    ])
+  ).toMatchObject([{ label: "Session (attempt 2)" }, { label: "Session (attempt 3)" }])
+})
+
+describe("going on from an earlier run", () => {
+  it("starts that run's task again instead of making another", async () => {
+    const made = makeDeps()
+    const adapter = createAgentTaskRunAdapter(made.deps)
+    await expect(
+      adapter.start(target(), {
+        runId: "run-2",
+        by: HUMAN,
+        origin: "interactive",
+        continues: run({ status: "succeeded" }),
+      })
+    ).resolves.toEqual({ targetId: "agent-task:abc", status: "running" })
+    expect(made.started).toEqual(["agent-task:abc"])
+    expect(made.created).toEqual([])
+  })
+
+  it("leaves the task ready to be started again when the start is refused", async () => {
+    const made = makeDeps({
+      startTaskNow: async () => {
+        throw new Error("no worker")
+      },
+    })
+    await expect(
+      createAgentTaskRunAdapter(made.deps).start(target(), {
+        runId: "run-2",
+        by: HUMAN,
+        origin: "interactive",
+        continues: run(),
+      })
+    ).rejects.toThrow("no worker")
+    expect(made.cancelled).toEqual([])
+  })
+
+  it("is only for the agent that did the work", async () => {
+    const withTask = (agentId: string) =>
+      createAgentTaskRunAdapter(makeDeps({ getTask: async () => task({ agentId }) }).deps)
+    await expect(withTask("char-1").canContinue!(target(), run())).resolves.toBe(true)
+    await expect(withTask("char-2").canContinue!(target(), run())).resolves.toBe(false)
   })
 })
 
@@ -351,11 +403,23 @@ describe("run tree (ADR-0264 §5)", () => {
     })
   })
 
+  it("keeps on the task which conversation asked for the run", async () => {
+    const { deps, created } = makeDeps()
+    const dispatchedBy = { sessionId: "chat-1", runId: "run-1" }
+    await createAgentTaskRunAdapter(deps).start(target(), {
+      ...CTX,
+      origin: "agent",
+      dispatchedBy,
+    })
+    expect(created[0]).toMatchObject({ dispatchedBy })
+  })
+
   it("adds neither when the run is not in a tree", async () => {
     const { deps, created } = makeDeps()
     await createAgentTaskRunAdapter(deps).start(target(), { ...CTX, origin: "interactive" })
     expect(created[0]).not.toHaveProperty("parentRunId")
     expect(created[0]).not.toHaveProperty("executionContext")
+    expect(created[0]).not.toHaveProperty("dispatchedBy")
   })
 
   it.each([
@@ -417,17 +481,40 @@ describe("run tree (ADR-0264 §5)", () => {
     })
   })
 
-  it("does not read attempts of a task outside a tree until it settles", async () => {
-    const listAttempts = jest.fn(async () => [attempt({ executionRunId: "execution:job:x" })])
+  it("reports the run of a task outside a tree while it works (ADR-0288 §1)", async () => {
     const adapter = createAgentTaskRunAdapter(
-      makeDeps({ getTask: async () => task({ status: "in_progress" }), listAttempts }).deps
+      makeDeps({
+        getTask: async () => task({ status: "in_progress" }),
+        listAttempts: async () => [attempt({ executionRunId: "execution:a1" })],
+      }).deps
     )
-    expect(await adapter.poll(run())).toBeNull()
-    expect(listAttempts).not.toHaveBeenCalled()
+    expect(await adapter.poll(run())).toEqual({
+      status: "running",
+      executionRunId: "execution:a1",
+    })
+    expect(await adapter.poll(run({ executionRunId: "execution:a1" }))).toBeNull()
   })
 })
 
 describe("poll", () => {
+  it("does not let the issue wait for a start that left the queue without running", async () => {
+    const pending = task({ status: "pending", scheduledTaskId: "s1" })
+    const queued = run({ status: "queued" })
+    const waiting = makeDeps({ getTask: async () => pending })
+    expect(await createAgentTaskRunAdapter(waiting.deps).poll(queued)).toBeNull()
+    expect(waiting.cancelled).toEqual([])
+
+    const dropped = makeDeps({ getTask: async () => pending, hasStart: async () => false })
+    expect(await createAgentTaskRunAdapter(dropped.deps).poll(queued)).toEqual({
+      status: "failed",
+      error: "The start was withdrawn or expired before a slot was free",
+    })
+    // The card must not start later with no run watching it.
+    expect(dropped.cancelled).toEqual([pending.id])
+    // A run that already started one waits for a person here, not for a slot.
+    expect(await createAgentTaskRunAdapter(dropped.deps).poll(run())).toBeNull()
+  })
+
   it("returns null while the task is not terminal", async () => {
     for (const status of ["pending", "blocked", "in_progress", "paused"] as const) {
       const { deps } = makeDeps({ getTask: async () => task({ status }) })
@@ -553,6 +640,10 @@ describe("sessionIds", () => {
         return createdTask?.scheduledTaskId ?? scheduledTaskId
       },
       moveTask: async () => createdTask,
+      prepareNext: async () => ({ ok: false, reason: "not-found" }),
+      requestPause: async () => undefined,
+      stopExecution: async () => ({ cancelled: false, reason: "not-found" }),
+      wait: async () => undefined,
       createTask: createScheduledTask,
       runTaskNow: async () => null,
       startTaskNow: async () => ({ executionId: "exec-1", status: "running" }),

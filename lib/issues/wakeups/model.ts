@@ -626,7 +626,7 @@ export function summarizeIssueEventPayload(payload: IssueEventPayload): string {
     case "result_judged":
       return payload.outcome === "accepted"
         ? "result accepted"
-        : `result not accepted: ${truncate(payload.reason ?? "", ISSUE_WAKEUP_SUMMARY_MAX)}`
+        : `result ${payload.outcome === "rework" ? "sent back" : "not accepted"}: ${truncate(payload.reason ?? "", ISSUE_WAKEUP_SUMMARY_MAX)}`
     case "acceptance_scope_changed":
       return `new opinion (${payload.source}): the earlier acceptance no longer counts`
     case "completion_overridden":

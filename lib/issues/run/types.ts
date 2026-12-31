@@ -24,6 +24,7 @@ import type {
 } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueRunDispatch, SettleIssueRunInput } from "@/lib/db/issue-runs"
 import type { SteerTarget } from "@/lib/execution/steer"
+import type { AgentTaskDispatcher } from "@/types/agent/agent-task"
 export type { IssueRunDispatch } from "@/lib/db/issue-runs"
 
 /**
@@ -165,8 +166,19 @@ export interface IssueRunStartContext {
    * receives (`withRunBrief`), after the issue.
    */
   brief?: string
+  /**
+   * The earlier run this one goes on from (ADR-0288 §4). An engine that keeps
+   * its work item takes that item up again; the others start over, and `brief`
+   * says what has to change.
+   */
+  continues?: IssueRun
   /** Lineage when an issue wakeup started the run. Adapters store it on the row. */
   wakeup?: IssueRunWakeup
+  /**
+   * The assistant that asked for the run. An engine whose work item an
+   * assistant can supervise keeps it there (ADR-0288 §13).
+   */
+  dispatchedBy?: AgentTaskDispatcher
   /**
    * The execution run the engine work runs under as a child (ADR-0264 §5).
    * Only reaches an adapter whose `runTree.parent` is true.
@@ -258,6 +270,11 @@ export interface IssueRunAdapter {
   checkRunTree?(target: IssueRunTarget, tree: IssueRunTreeRequest): Promise<IssueRunVerdict>
   /** Whether this adapter could run the target right now. Pure w.r.t. the tracker. */
   canRun(target: IssueRunTarget): Promise<IssueRunVerdict>
+  /**
+   * Whether the work of `run` is still the assignee's to take up again. An
+   * engine that starts over leaves it out.
+   */
+  canContinue?(target: IssueRunTarget, run: IssueRun): Promise<boolean>
   /**
    * Dispatch to the engine and resolve once the engine ACCEPTED the work (not
    * when it finishes), with the engine item it created. The bridge has

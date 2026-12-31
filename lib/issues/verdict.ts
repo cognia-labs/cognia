@@ -1,5 +1,7 @@
 /**
- * The one door for a person's verdict on a result (ADR-0288 §3–§6).
+ * The one door for a person's verdict on a result (ADR-0288 §3–§6). An
+ * assistant can only send back the board tasks it supervises, never accept or
+ * end one (§13).
  *
  * A result is judged once. Work an issue started has two rows that carry the
  * verdict, the board task's attempt and the issue run, and both are written
@@ -13,17 +15,27 @@ import type {
   IssueActor,
   IssueRun,
   ResultVerdictOutcome,
+  WorkContinuationKind,
 } from "@cognia/plugin-contract/types/issues/index"
 import { isActiveIssueRunStatus } from "@cognia/plugin-contract/types/issues/index"
 import {
   getAttemptInReview,
   judgeAgentTaskAttempt,
   listAgentTaskAttempts,
+  prepareNextAgentTaskAttempt,
+  resultReasonOf,
   resultVerdictOf,
   type ResultVerdictDenial,
 } from "@/lib/db/agent-tasks"
+import { loggers } from "@cognia/logging"
+import { workBrief } from "@/lib/agent-tasks/continuation"
 import { appendIssueEvent } from "@/lib/db/issue-events"
-import { hasActiveIssueRun } from "@/lib/db/issue-runs"
+import {
+  getIssueRun,
+  hasActiveIssueRun,
+  isUnboundIssueRun,
+  type ClaimIssueRunInput,
+} from "@/lib/db/issue-runs"
 import { handBackTarget, moveIssue } from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import { isAcceptancePending } from "./state-machine"
@@ -35,9 +47,11 @@ import {
   latestIssueRun,
   type AcceptedResultWait,
 } from "./result-verdict"
+import type { IssueRunRefusalReason } from "./run/types"
 
 export interface ResultVerdictInput {
-  outcome: ResultVerdictOutcome
+  /** `rework` starts more work: see {@link continueIssueWork}. */
+  outcome: Exclude<ResultVerdictOutcome, "rework">
   /** Must be a person. */
   by: IssueActor
   /** Why the result is not accepted. Required to end the work. */
@@ -62,7 +76,9 @@ export async function judgeTaskResult(
   const run = await runAwaitingTask(input.taskId)
   if (run) return judgeRun(run.id, input, input.attemptId)
   const judged = await judgeAgentTaskAttempt(input)
-  return judged.ok ? { ok: true } : judged
+  if (!judged.ok) return judged
+  await (await import("@/lib/agent-tasks/runtime")).announceTaskVerdict(input.taskId)
+  return { ok: true }
 }
 
 /** Judge the result an issue run handed back, whatever engine ran it. */
@@ -81,7 +97,8 @@ export async function adoptTaskVerdict(runId: string): Promise<void> {
   const run = await getDb().issueRuns.get(runId)
   if (!run || run.kind !== "agent-task" || !awaitsVerdict(run)) return
   const verdict = (await listAgentTaskAttempts(run.targetId)).at(-1)?.verdict
-  if (!verdict) return
+  // One that was sent back goes on in a run of its own.
+  if (!verdict || verdict.outcome === "rework") return
   await judgeRun(runId, {
     outcome: verdict.outcome,
     by: verdict.by,
@@ -107,6 +124,26 @@ async function runAwaitingTask(taskId: string): Promise<IssueRun | undefined> {
 }
 
 async function judgeRun(
+  runId: string,
+  input: ResultVerdictInput,
+  attemptId?: string
+): Promise<JudgeResultOutcome> {
+  const judged = await recordRunVerdict(runId, input, attemptId)
+  if (judged.ok) await announceRunVerdict(runId)
+  return judged
+}
+
+/** Tell the schedules that wait for this work that a person decided about it (ADR-0288 §9). */
+async function announceRunVerdict(runId: string): Promise<void> {
+  const run = await getIssueRun(runId)
+  if (run?.kind === "agent-task") {
+    await (await import("@/lib/agent-tasks/runtime")).announceTaskVerdict(run.targetId)
+  } else if (run) {
+    await (await import("./run/registry")).announceSquadRunOf(run)
+  }
+}
+
+async function recordRunVerdict(
   runId: string,
   input: ResultVerdictInput,
   attemptId?: string
@@ -171,6 +208,208 @@ async function judgeRun(
       return { ok: true, issue: { id: issue.id, wait } }
     }
   )
+}
+
+/** An earlier run of an issue that another one goes on from (ADR-0288 §4). */
+export interface IssueContinuation {
+  runId: string
+  kind: WorkContinuationKind
+  /** A person, or the agent that supervises a board task (ADR-0288 §13). */
+  by: IssueActor
+  /** A person confirmed what the agent asked for. */
+  confirmed?: true
+  /** Required to rework a result and to open accepted work again. */
+  reason?: string
+  /** A board task's attempt the person had in front of them. Default: its latest. */
+  attemptId?: string
+}
+
+export type IssueWorkDenial =
+  | JudgeResultDenial
+  /** The issue has another assignee than the agent whose work was to go on. */
+  | "assignee-changed"
+
+/** What the person had in front of them cannot go on this way. Nothing was written. */
+export class IssueWorkDeniedError extends Error {
+  constructor(readonly reason: IssueWorkDenial) {
+    super(`The earlier run cannot go on: ${reason}`)
+    this.name = "IssueWorkDeniedError"
+  }
+}
+
+export type ContinueIssueWorkOutcome =
+  | { ok: true; start: "running" | "queued" }
+  /** `not-started`: the decision is kept, its engine did not take the start. */
+  | { ok: false; reason: IssueWorkDenial | "not-started" }
+  /** The issue cannot run now, for the reason in `refusal`. */
+  | { ok: false; reason: "issue-refused"; refusal: IssueRunRefusalReason; detail?: string }
+
+/**
+ * Go on from an earlier run of an issue: send its result back, open its
+ * accepted work again, or take up what stopped. Always another run of the
+ * issue, by the same engine. A board task goes on in its own conversation; a
+ * Squad and the GitHub loop start over and are told what has to change.
+ *
+ * A run whose engine never took it did nothing: going on from that one is
+ * trying again what it was to do.
+ */
+export async function continueIssueWork(
+  input: IssueContinuation
+): Promise<ContinueIssueWorkOutcome> {
+  const asked = await getIssueRun(input.runId)
+  const refused = asked && isUnboundIssueRun(asked) ? asked.continues : undefined
+  const run = refused ? await getIssueRun(refused.runId) : asked
+  if (!run) return { ok: false, reason: "not-found" }
+  const kind = refused?.kind ?? input.kind
+  const given = resultReasonOf(input.reason)
+  const decided = refused?.reason ?? run.verdict?.reason ?? run.continues?.reason
+  const reason = given ?? (kind === "continue" ? undefined : decided)
+  // An engine that starts over was not there for what was said before.
+  const changes = [...new Set([decided, given])].filter(Boolean).join("\n\n")
+  const { startIssueRun, IssueRunRefusedError } = await import("./run/registry")
+  try {
+    const started = await startIssueRun({
+      issueId: run.issueId,
+      adapterId: run.adapterId,
+      by: input.by,
+      origin: input.by.kind === "human" || input.confirmed ? "interactive" : "agent",
+      brief: workBrief({
+        kind,
+        by: input.by,
+        ...(changes ? { reason: changes } : {}),
+        ...(run.summary ? { result: run.summary } : {}),
+      }),
+      // Where the GitHub loop's pull request goes stays as the person chose it.
+      ...(run.kind === "github-loop" && run.targetRef
+        ? { options: { base: run.targetRef.base, stackOn: run.targetRef.stackedOn } }
+        : {}),
+      continues: { ...input, runId: run.id, kind, ...(reason ? { reason } : {}) },
+    })
+    return { ok: true, start: started.status === "running" ? "running" : "queued" }
+  } catch (error) {
+    if (error instanceof IssueWorkDeniedError) return { ok: false, reason: error.reason }
+    if (error instanceof IssueRunRefusedError) {
+      return {
+        ok: false,
+        reason: "issue-refused",
+        refusal: error.reason,
+        ...(error.detail ? { detail: error.detail } : {}),
+      }
+    }
+    loggers.app.warn("issues: the next run of an issue did not start", {
+      issueId: run.issueId,
+      runId: run.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return { ok: false, reason: "not-started" }
+  } finally {
+    // The result was sent back with the claim, whatever became of the start.
+    if (kind === "rework") await announceRunVerdict(run.id)
+  }
+}
+
+/**
+ * Write what a person decided about the earlier run, with the claim of the run
+ * that goes on from it: its verdict, the board task made ready for another
+ * attempt, and a completed issue opened again. Runs inside the claim's
+ * transaction, so none of it stands without the claim. Answers what the claim
+ * carries on. Throws {@link IssueWorkDeniedError} when that run has nothing to
+ * go on from any more.
+ */
+export async function admitIssueContinuation(
+  issueId: string,
+  continues: IssueContinuation,
+  now = Date.now()
+): Promise<Pick<ClaimIssueRunInput, "continues" | "statusBefore">> {
+  const db = getDb()
+  const { kind, by, confirmed } = continues
+  const reason = resultReasonOf(continues.reason)
+  const deny = (denial: JudgeResultDenial): never => {
+    throw new IssueWorkDeniedError(denial)
+  }
+  const runs = await db.issueRuns.where("issueId").equals(issueId).toArray()
+  const run = runs.find((row) => row.id === continues.runId)
+  if (!run) return deny("not-found")
+  // An assistant supervises board tasks. A Squad or a GitHub loop is a person's to send back.
+  if (by.kind !== "human" && run.kind !== "agent-task") return deny("person-required")
+  if (run.parentRunId) return deny("delivery-owned")
+  // A newer result, or work that is about to bring one, comes first.
+  const newer = runs.some(
+    (row) =>
+      row.startedAt > run.startedAt &&
+      (isActiveIssueRunStatus(row.status) || (row.status === "succeeded" && !row.checkedIn))
+  )
+  if (newer || !goesOnFrom(run, kind)) return deny("expired")
+  if (kind !== "continue" && !reason) return deny("reason-required")
+
+  if (run.kind === "agent-task") {
+    const attemptId =
+      continues.attemptId ?? (await listAgentTaskAttempts(run.targetId)).at(-1)?.id ?? ""
+    const prepared = await prepareNextAgentTaskAttempt({
+      taskId: run.targetId,
+      attemptId,
+      kind,
+      by,
+      ...(confirmed ? { confirmed } : {}),
+      now,
+      ...(reason ? { reason } : {}),
+    })
+    if (!prepared.ok) return deny(prepared.reason)
+  }
+  if (kind === "rework" && awaitsVerdict(run)) {
+    const decided = resultVerdictOf(
+      { outcome: "rework", by, ...(confirmed ? { confirmed } : {}), reason },
+      now
+    )
+    if (!decided.ok) return deny(decided.reason)
+    await db.issueRuns.put({ ...run, verdict: decided.verdict, updatedAt: now })
+    await appendIssueEvent({
+      issueId,
+      payload: {
+        kind: "result_judged",
+        runId: run.id,
+        outcome: "rework",
+        ...(reason ? { reason } : {}),
+        by,
+      },
+    })
+  }
+  const statusBefore = run.statusBefore ?? run.wakeup?.statusBefore
+  const issue = await db.issues.get(issueId)
+  if (kind !== "continue" && issue?.statusCategory === "completed") {
+    // Open again whether or not the engine takes the start.
+    await moveIssue({ id: issueId, to: handBackTarget(statusBefore) ?? "in_progress", by })
+  } else if (kind === "reopen" && issue?.acceptedResult) {
+    // The issue no longer completes by itself once its pull request is merged.
+    const { acceptedResult: _acceptedResult, ...open } = issue
+    await db.issues.put({ ...open, updatedAt: now })
+  }
+  return {
+    continues: {
+      runId: run.id,
+      kind,
+      by,
+      ...(confirmed ? { confirmed } : {}),
+      at: now,
+      ...(reason ? { reason } : {}),
+    },
+    ...(statusBefore ? { statusBefore } : {}),
+  }
+}
+
+/** Whether a settled run can be gone on from this way. */
+function goesOnFrom(run: IssueRun, kind: WorkContinuationKind): boolean {
+  if (isActiveIssueRunStatus(run.status)) return false
+  if (run.status === "succeeded") {
+    if (run.checkedIn) return false
+    if (awaitsVerdict(run)) return kind !== "continue"
+    // `rework` again: decided before, and the run that followed never started.
+    return run.verdict?.outcome === "accepted"
+      ? kind === "reopen"
+      : kind === "continue" || run.verdict?.outcome === kind
+  }
+  // An attempt that sent nothing keeps what it was to go on from, by its own name.
+  return kind === "continue" || run.kind === "agent-task"
 }
 
 /** What still keeps an accepted issue open. `null` when nothing does, or nothing was accepted. */

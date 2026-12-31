@@ -5,6 +5,7 @@ import {
   deliveredIssueRun,
   holdsAcceptance,
   latestIssueRun,
+  refusedContinuation,
 } from "./result-verdict"
 
 const pull = (n: number, prState?: string): IssueExternalRef => ({
@@ -57,6 +58,26 @@ describe("the result a verdict on the issue is about", () => {
     expect(holdsAcceptance(accepted, [run("a", 1), run("b", 2)])).toBe(false)
     expect(holdsAcceptance({}, [run("a", 1)])).toBe(false)
     expect(deliveredIssueRun([])).toBeUndefined()
+  })
+})
+
+describe("a start that was to go on from an earlier run", () => {
+  const continues = { runId: "a", kind: "rework", by: { kind: "human" }, at: 2, reason: "x" }
+  const run = (id: string, startedAt: number, over: object = {}) =>
+    ({ id, startedAt, status: "failed", targetId: "", ...over }) as IssueRun
+
+  it("is still to be done while its engine never took it", () => {
+    expect(refusedContinuation([run("a", 1), run("b", 2, { continues })])?.id).toBe("b")
+    // Taken, on its way, started for itself, or followed by another run.
+    for (const runs of [
+      [run("b", 2, { continues, targetId: "t" })],
+      [run("b", 2, { continues, status: "queued" })],
+      [run("b", 2)],
+      [run("b", 2, { continues }), run("c", 3, { targetId: "t" })],
+      [],
+    ]) {
+      expect(refusedContinuation(runs)).toBeUndefined()
+    }
   })
 })
 

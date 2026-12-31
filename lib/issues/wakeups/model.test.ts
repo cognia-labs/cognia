@@ -594,6 +594,9 @@ describe("summarizeIssueEventPayload", () => {
     expect(
       summarizeIssueEventPayload({ ...judged, outcome: "ended", reason: "Wrong totals" })
     ).toBe("result not accepted: Wrong totals")
+    expect(
+      summarizeIssueEventPayload({ ...judged, outcome: "rework", reason: "Add sources" })
+    ).toBe("result sent back: Add sources")
     expect(summarizeIssueEventPayload({ kind: "run_cancelled", runId: "r", adapterId: "a" })).toBe(
       "run cancelled"
     )

@@ -322,10 +322,16 @@ describe("applyIssueBulkAction", () => {
     expect(outcome).toEqual({ applied: 1, queued: 0, skipped: 0, failed: 1 })
   })
 
-  it("treats a late denial from moveIssue as a failure, not a silent success", async () => {
+  it("reports a late denial from moveIssue with its reason, not as a success", async () => {
     ;(moveIssue as jest.Mock).mockResolvedValueOnce("runtime-owned")
     const outcome = await applyIssueBulkAction([item()], { kind: "status", to: "done" }, BY)
-    expect(outcome).toEqual({ applied: 0, queued: 0, skipped: 0, failed: 1 })
+    expect(outcome).toEqual({
+      applied: 0,
+      queued: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "runtime-owned",
+    })
   })
 
   it("counts a vanished row as skipped, since nothing was written", async () => {
@@ -487,6 +493,19 @@ describe("completion hold (ADR-0264 §2)", () => {
     })
     expect(moveIssue).toHaveBeenCalledTimes(1)
     expect(moveIssue).toHaveBeenCalledWith({ id: "s2", to: "done", by: AGENT })
+  })
+
+  it("says why when only the write knows that a result waits for a person", async () => {
+    jest.mocked(moveIssue).mockResolvedValueOnce("acceptance-required")
+    await expect(
+      applyIssueBulkAction([item(), item()], { kind: "status", to: "done" }, AGENT)
+    ).resolves.toEqual({
+      applied: 1,
+      queued: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "acceptance-required",
+    })
   })
 
   it("hands a person's override reason to the writer", async () => {

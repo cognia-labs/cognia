@@ -26,6 +26,17 @@ export function latestIssueRun(runs: readonly IssueRun[]): IssueRun | undefined 
 }
 
 /**
+ * The newest start that was to go on from an earlier run and that its engine
+ * did not take. What the person asked for is still to be done.
+ */
+export function refusedContinuation(runs: readonly IssueRun[]): IssueRun | undefined {
+  const latest = latestIssueRun(runs)
+  return latest?.status === "failed" && latest.targetId === "" && latest.continues
+    ? latest
+    : undefined
+}
+
+/**
  * The run a verdict on the issue is about: the newest that handed something
  * over. One that failed, was cancelled or only checked in after it left the
  * earlier result as it was, still waiting for its verdict or accepted.

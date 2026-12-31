@@ -78,6 +78,9 @@ describe("activityValues", () => {
     expect(
       activityValues({ kind: "result_judged", outcome: "ended", reason: "Wrong totals" }, t)
     ).toMatchObject({ outcome: "ended", reason: "Wrong totals" })
+    expect(
+      activityValues({ kind: "result_judged", outcome: "rework", reason: "Add sources" }, t)
+    ).toMatchObject({ outcome: "rework", reason: "Add sources" })
     expect(activityValues({ kind: "result_judged", outcome: "accepted" }, t)).toMatchObject({
       outcome: "accepted",
       reason: "",

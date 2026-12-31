@@ -219,12 +219,16 @@ export function countApplicableItems(
   )
 }
 
-/** Whether the write landed; `false` means the issue was gone. Throws when it failed. */
+/**
+ * Whether the write landed; `false` means the issue was gone, and a denial is a
+ * rule only the write itself can see, such as a result that waits for a person.
+ * Throws when it failed.
+ */
 async function applyOne(
   sourceId: string,
   action: IssueBulkAction,
   by: IssueActor
-): Promise<boolean> {
+): Promise<boolean | IssueMoveDenial> {
   switch (action.kind) {
     case "status": {
       const denial = await moveIssue({
@@ -233,10 +237,7 @@ async function applyOne(
         by,
         ...(action.overrideReason ? { overrideReason: action.overrideReason } : {}),
       })
-      if (denial === "issue-not-found") return false
-      // The guard already passed; anything left is a genuine write failure.
-      if (denial) throw new Error(denial)
-      return true
+      return denial === "issue-not-found" ? false : (denial ?? true)
     }
     case "priority":
       return updateIssue(sourceId, { priority: action.to }, by)
@@ -327,8 +328,12 @@ export async function applyIssueBulkAction(
           reason ??= denial
           continue
         }
-        if (await applyOne(parsed.sourceId, action, by)) applied += 1
-        else skipped += 1
+        const landed = await applyOne(parsed.sourceId, action, by)
+        if (landed === true) applied += 1
+        else {
+          skipped += 1
+          if (landed) reason ??= landed
+        }
       } else {
         const source = getIssueSourceRegistry().getSource(parsed.kind)
         const mutation = toSourceMutation(action)

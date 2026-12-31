@@ -78,6 +78,8 @@ import type {
   IssueRunWorkspace,
 } from "./types"
 import { IssueRunStopUnconfirmedError, isNamedRunOrigin } from "./types"
+import type { AgentTaskDispatcher } from "@/types/agent/agent-task"
+import { admitIssueContinuation, IssueWorkDeniedError, type IssueContinuation } from "../verdict"
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { SteerTarget } from "@/lib/execution/steer"
 
@@ -296,10 +298,12 @@ export async function listIssueRunOptions(
 
 async function trackerVerdict(
   target: IssueRunTarget,
-  origin: IssueRunOrigin
+  origin: IssueRunOrigin,
+  /** A person opens a completed issue again with this start. */
+  reopens = false
 ): Promise<IssueRunVerdict> {
   const { issue } = target
-  if (issue.statusCategory === "completed" || issue.statusCategory === "canceled") {
+  if ((issue.statusCategory === "completed" && !reopens) || issue.statusCategory === "canceled") {
     return { ok: false, reason: "issue-finished" }
   }
   if (issue.triage === "pending" && !isNamedRunOrigin(origin)) {
@@ -342,8 +346,15 @@ export interface StartIssueRunInput {
   options?: Readonly<Record<string, unknown>>
   /** Text appended to what the engine receives. See `IssueRunStartContext.brief`. */
   brief?: string
+  /**
+   * The earlier run to go on from (ADR-0288 §4). What a person decided about
+   * it is written with the claim. Use `continueIssueWork`, which says why not.
+   */
+  continues?: IssueContinuation
   /** Lineage when an issue wakeup is the caller. */
   wakeup?: IssueRunWakeup
+  /** The assistant that is the caller. See `IssueRunStartContext.dispatchedBy`. */
+  dispatchedBy?: AgentTaskDispatcher
   /**
    * The execution run the engine work runs under as a child (ADR-0264 §5): a
    * delivery's root. Refused unless the adapter joins run trees and the run
@@ -455,11 +466,20 @@ export async function startIssueRun(
   if (!target) throw new Error(`Issue not found: ${input.issueId}`)
 
   scope.assertActive()
-  const blanket = await trackerVerdict(target, input.origin)
+  const { continues } = input
+  const blanket = await trackerVerdict(
+    target,
+    input.origin,
+    Boolean(continues && continues.kind !== "continue")
+  )
   if (!blanket.ok) throw new IssueRunRefusedError(blanket.reason, blanket.detail)
   scope.assertActive()
+  const earlier = continues && (await getIssueRun(continues.runId))
   const verdict = await adapter.canRun(target)
   if (!verdict.ok) throw new IssueRunRefusedError(verdict.reason, verdict.detail)
+  if (earlier && (await adapter.canContinue?.(target, earlier)) === false) {
+    throw new IssueWorkDeniedError("assignee-changed")
+  }
   const tree = await runTreeVerdict(adapter, target, input, scope)
   scope.assertActive()
   if (!tree.ok) throw new IssueRunRefusedError(tree.reason, tree.detail)
@@ -476,10 +496,13 @@ export async function startIssueRun(
   try {
     const claimed = await db.transaction(
       "rw",
-      db.issueRuns,
-      db.issues,
-      db.issueProjects,
-      db.issueEvents,
+      [
+        db.issueRuns,
+        db.issues,
+        db.issueProjects,
+        db.issueEvents,
+        ...(continues ? [db.agentTasks, db.agentTaskAttempts] : []),
+      ],
       async () => {
         // Preserve idempotency for a racing duplicate key before re-applying
         // policy checks: if the winning call already claimed (and even settled)
@@ -488,6 +511,7 @@ export async function startIssueRun(
           const prior = await findIssueRunByRequestKey(input.issueId, input.requestKey)
           if (prior) throw new IssueRunRequestKeyError(input.issueId, prior.id)
         }
+        const admitted = continues && (await admitIssueContinuation(input.issueId, continues))
         const freshIssue = await db.issues.get(input.issueId)
         if (!freshIssue) throw new Error(`Issue not found: ${input.issueId}`)
         const freshProject = await db.issueProjects.get(freshIssue.issueProjectId)
@@ -516,6 +540,7 @@ export async function startIssueRun(
           by: input.by,
           ...(input.wakeup ? { wakeup: input.wakeup } : {}),
           ...(parentRunId ? { parentRunId } : {}),
+          ...admitted,
           ...(input.requestKey ? { requestKey: input.requestKey } : {}),
         })
         scope.assertActive()
@@ -541,7 +566,9 @@ export async function startIssueRun(
       ...(input.conversation ? { conversation: input.conversation } : {}),
       ...(input.options ? { options: input.options } : {}),
       ...(input.brief ? { brief: input.brief } : {}),
+      ...(earlier ? { continues: earlier } : {}),
       ...(input.wakeup ? { wakeup: input.wakeup } : {}),
+      ...(input.dispatchedBy ? { dispatchedBy: input.dispatchedBy } : {}),
       ...(parentRunId ? { parentRunId } : {}),
       ...(input.workspace ? { workspace: { bundleId: input.workspace.bundleId.trim() } } : {}),
     })
@@ -879,7 +906,7 @@ export async function settleIssueRunAndIssue(
 ): Promise<IssueRun | undefined> {
   const scope = captureDatabaseScope()
   const db = getDb()
-  return db.transaction("rw", db.issueRuns, db.issues, db.issueEvents, async () => {
+  const run = await db.transaction("rw", db.issueRuns, db.issues, db.issueEvents, async () => {
     scope.assertActive()
     const settled = await settleIssueRun(runId, settlement, now)
     if (!settled) return undefined
@@ -895,6 +922,16 @@ export async function settleIssueRunAndIssue(
     scope.assertActive()
     return settled
   })
+  if (run) await announceSquadRunOf(run)
+  return run
+}
+
+/** A Squad run an issue waits for is told as ended once the issue knows what became of it. */
+export async function announceSquadRunOf(run: Pick<IssueRun, "kind" | "targetRef">): Promise<void> {
+  const squadRunId = run.kind === "agent-team" ? run.targetRef?.squadRunId : undefined
+  if (!squadRunId) return
+  const { announceSquadRunEnd } = await import("@/lib/squads/squad/squad-run-end")
+  await announceSquadRunEnd(squadRunId)
 }
 
 export interface ReconcileIssueRunsResult {

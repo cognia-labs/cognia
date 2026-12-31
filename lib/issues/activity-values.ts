@@ -84,7 +84,8 @@ export function activityValues(
     values.hasReason = reason ? "yes" : "no"
   }
   if (kind === "result_judged") {
-    values.outcome = payload?.outcome === "accepted" ? "accepted" : "ended"
+    const { outcome } = payload ?? {}
+    values.outcome = outcome === "accepted" || outcome === "rework" ? outcome : "ended"
     values.reason = typeof payload?.reason === "string" ? payload.reason : ""
   }
   return values

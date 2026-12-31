@@ -102,6 +102,10 @@ export interface ClaimIssueRunInput {
   wakeup?: IssueRunWakeup
   /** The execution run the engine work runs under (ADR-0264 §5). */
   parentRunId?: string
+  /** The earlier run this one goes on from (ADR-0288 §4). */
+  continues?: IssueRun["continues"]
+  /** Where the issue goes if this run hands it back: the column the earlier run took it from. */
+  statusBefore?: IssueStatus
   /**
    * The caller's idempotency key. A claim whose key a run of the same issue
    * already carries is refused with `IssueRunRequestKeyError`, checked in the
@@ -152,6 +156,8 @@ export async function claimIssueRun(input: ClaimIssueRunInput): Promise<IssueRun
     artifacts: [],
     ...(input.wakeup ? { wakeup: input.wakeup } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
+    ...(input.continues ? { continues: input.continues } : {}),
+    ...(input.statusBefore ? { statusBefore: input.statusBefore } : {}),
     ...(input.requestKey ? { requestKey: input.requestKey } : {}),
   }
   await db.transaction("rw", db.issueRuns, db.issueEvents, async () => {
@@ -199,7 +205,8 @@ export async function bindIssueRunDispatch(
       targetId: dispatch.targetId,
       status: dispatch.status,
       updatedAt: now,
-      ...(statusBefore ? { statusBefore } : {}),
+      // A claim that goes on from an earlier run already knows its column.
+      ...(statusBefore && !existing.statusBefore ? { statusBefore } : {}),
     }
     delete next.pendingDispatchId
     if (dispatch.targetRef) next.targetRef = dispatch.targetRef

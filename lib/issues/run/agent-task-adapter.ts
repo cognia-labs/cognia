@@ -9,12 +9,13 @@
  * completion event bus, so `poll` is the truth and `install.ts` re-polls when
  * the `agentTasks` table changes.
  *
+ * Each attempt runs as an execution run of its own (ADR-0288 §1). `poll`
+ * reports the latest attempt's, which the bridge records on the issue run.
+ *
  * Run trees (ADR-0264 §5): given a parent run, the AgentTask carries it and
- * each attempt runs as a child execution run of it (the scheduler launches
- * it through `launchChildRun`); given a workspace bundle, every attempt runs
+ * each attempt's run is its child; given a workspace bundle, every attempt runs
  * in that bundle, so a delivery's runs build on one another and the result
- * can be captured as a changeset. `poll` reports the latest attempt's child
- * run, which the bridge records on the issue run.
+ * can be captured as a changeset.
  *
  * Every dependency is injectable so the adapter is unit-testable without the
  * scheduler.
@@ -51,9 +52,11 @@ export function sessionHref(sessionId: string): string {
 export interface AgentTaskRunAdapterDeps {
   resolveCharacter: (id: string) => Promise<{ id: string; name: string } | undefined>
   createTask: typeof createAgentTask
-  /** Resolves once the Scheduler accepted the start (`startAgentTaskNow`), not when it settles. */
+  /** Resolves once the Scheduler accepted the start (`dispatchAgentTask`), not when it settles. */
   startTaskNow: (taskId: string) => Promise<{ status: "running" | "queued" }>
   cancelTask: (taskId: string) => Promise<void>
+  /** Whether a start of the task still waits for a slot, or has just begun. */
+  hasStart: (task: AgentTask) => Promise<boolean>
   getTask: (taskId: string) => Promise<AgentTask | undefined>
   listAttempts: (taskId: string) => Promise<AgentTaskAttempt[]>
   /** The workspace bundle a run was given, on the execution Host. */
@@ -74,23 +77,17 @@ function defaultDeps(): AgentTaskRunAdapterDeps {
   return {
     resolveCharacter: resolveCharacterById,
     createTask: createAgentTask,
-    startTaskNow: async (taskId) => (await loadRuntime()).startAgentTaskNow(taskId),
+    startTaskNow: async (taskId) => (await loadRuntime()).dispatchAgentTask(taskId),
     cancelTask: async (taskId) => {
       await (await loadRuntime()).cancelAgentTask(taskId)
     },
+    hasStart: async (task) => (await loadRuntime()).hasOutstandingStart(task),
     getTask: getAgentTask,
     listAttempts: listAgentTaskAttempts,
     getBundle: async (bundleId) =>
       (await import("@/lib/task-workspace/client")).getWorkspaceBundle(bundleId),
     now: Date.now,
   }
-}
-
-/** The child execution run of the latest attempt that has one. */
-function latestExecutionRunId(attempts: readonly AgentTaskAttempt[]): string | undefined {
-  return attempts
-    .filter((attempt) => attempt.executionRunId)
-    .sort((a, b) => b.attemptNo - a.attemptNo)[0]?.executionRunId
 }
 
 /** The prompt an AgentTask carries: identifier + title, then the description. */
@@ -105,8 +102,10 @@ export function buildAgentTaskDescription(target: IssueRunTarget): string {
 /** Artifacts an AgentTask attempt exposes: its chat session, if any. */
 export function agentTaskArtifacts(attempts: readonly AgentTaskAttempt[]): IssueRunArtifact[] {
   const artifacts: IssueRunArtifact[] = []
+  // Attempts that went on from one another share a conversation.
+  const last = new Map(attempts.map((attempt) => [attempt.sessionId, attempt.id]))
   for (const attempt of attempts) {
-    if (!attempt.sessionId) continue
+    if (!attempt.sessionId || last.get(attempt.sessionId) !== attempt.id) continue
     artifacts.push({
       label: `Session (attempt ${attempt.attemptNo})`,
       href: sessionHref(attempt.sessionId),
@@ -135,6 +134,10 @@ export function createAgentTaskRunAdapter(
     kind: "agent-task",
     runTree: { parent: true, workspace: true },
     canRun,
+    async canContinue(target, run): Promise<boolean> {
+      const task = await deps.getTask(run.targetId)
+      return !task || task.agentId === target.issue.assignee?.id
+    },
     async checkRunTree(_target, tree): Promise<IssueRunVerdict> {
       if (!tree.workspace) return { ok: true }
       const { bundleId } = tree.workspace
@@ -152,6 +155,12 @@ export function createAgentTaskRunAdapter(
       return { ok: true }
     },
     async start(target: IssueRunTarget, context: IssueRunStartContext): Promise<IssueRunDispatch> {
+      // The claim made that run's task ready for another attempt. A start that
+      // is refused leaves it so, for the person to press again.
+      if (context.continues) {
+        const taskId = context.continues.targetId
+        return { targetId: taskId, status: (await deps.startTaskNow(taskId)).status }
+      }
       const verdict = await canRun(target)
       if (!verdict.ok) throw new Error(`agent-task adapter refused: ${verdict.reason}`)
       const { issue } = target
@@ -176,6 +185,7 @@ export function createAgentTaskRunAdapter(
         tags: ["issue", `issue:${issue.id}`, issue.identifier],
         ...(context.parentRunId ? { parentRunId: context.parentRunId } : {}),
         ...(executionContext ? { executionContext } : {}),
+        ...(context.dispatchedBy ? { dispatchedBy: context.dispatchedBy } : {}),
         now: deps.now(),
       })
       // The scheduler accepting the task is the engine accepting the run. A
@@ -202,40 +212,44 @@ export function createAgentTaskRunAdapter(
     async poll(run: IssueRun): Promise<IssueRunPollResult> {
       const task = await deps.getTask(run.targetId)
       if (!task) return { status: "failed", error: "agent task no longer exists" }
-      // Only a task in a run tree has attempts with child runs to report.
-      const attempts = task.parentRunId ? await deps.listAttempts(task.id) : undefined
-      const executionRunId = attempts && latestExecutionRunId(attempts)
+      const attempts = await deps.listAttempts(task.id)
+      const latest = attempts.at(-1)
+      const executionRunId = latest?.executionRunId
       const withRun = executionRunId ? { executionRunId } : {}
       switch (task.status) {
         case "completed":
         case "review": {
-          const settled = attempts ?? (await deps.listAttempts(task.id))
-          const summary = readAttemptResult(settled.at(-1)?.result).text?.slice(0, 500)
+          const summary = readAttemptResult(latest?.result).text?.slice(0, 500)
           return {
             status: "succeeded",
             ...(summary ? { summary } : {}),
-            artifacts: agentTaskArtifacts(settled),
+            artifacts: agentTaskArtifacts(attempts),
             ...withRun,
           }
         }
-        case "failed": {
-          const settled = attempts ?? (await deps.listAttempts(task.id))
-          const latest = settled.at(-1)
+        case "failed":
           return {
             status: "failed",
             error: latest?.errorMessage ?? latest?.errorCode ?? "agent task failed",
-            artifacts: agentTaskArtifacts(settled),
+            artifacts: agentTaskArtifacts(attempts),
             ...withRun,
           }
-        }
         case "cancelled":
           return { status: "cancelled", ...withRun }
         case "in_progress":
           if (run.status === "queued") return { status: "running", ...withRun }
-          // A new attempt joined the tree under a run the row does not name yet.
+          // A new attempt runs as a run the row does not name yet.
           return executionRunId && executionRunId !== run.executionRunId
             ? { status: "running", executionRunId }
             : null
+        case "pending":
+          if (run.status !== "queued" || (await deps.hasStart(task))) return null
+          // Nothing will start it any more, and the issue must not wait for it.
+          await deps.cancelTask(task.id)
+          return {
+            status: "failed",
+            error: "The start was withdrawn or expired before a slot was free",
+          }
         default:
           return null
       }

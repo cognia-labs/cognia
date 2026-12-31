@@ -300,6 +300,29 @@ describe("claimIssueRun", () => {
 })
 
 describe("bindIssueRunDispatch", () => {
+  it("keeps where the earlier run took the issue from when it goes on from one", async () => {
+    const continues = {
+      runId: "earlier",
+      kind: "rework",
+      by: { kind: "human" },
+      at: 1,
+      reason: "Add sources",
+    } as const
+    const claim = await claimIssueRun({
+      issueId,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: { kind: "human" },
+      continues,
+      statusBefore: "backlog",
+    })
+    // The issue waited in review, which is not where a hand-back should leave it.
+    await expect(
+      bindIssueRunDispatch(claim.id, { targetId: "t", status: "running" }, "in_review")
+    ).resolves.toMatchObject({ continues, statusBefore: "backlog" })
+  })
+
   it("records the engine item and statusBefore onto the claim", async () => {
     const claim = await claimIssueRun({
       issueId,
