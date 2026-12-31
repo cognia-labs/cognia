@@ -1234,7 +1234,7 @@ describe("tool calling", () => {
         type: "function-call-output",
         callId: "call_1",
         name: "search_notes",
-        output: '{"hits":2}',
+        output: '{"result":"hits: 2"}',
       },
     })
     expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
@@ -2159,6 +2159,44 @@ describe("audit regressions (AV01-AV04, AV06, AV17, BV07, BV09, BV10, BV16, BV17
       .slice(seedsBefore)
       .map((s) => (s as { item: { text: string } }).item.text)
     expect(seeds).toEqual(["User: first revised\nUser: second"])
+  })
+
+  it("redacts what only shows when the turns stand side by side", async () => {
+    const h = harness({
+      reconnectSession: async () => ({
+        session: session({ token: "fresh" }),
+        adapter: adapter(),
+        sessionConfig: {},
+      }),
+      sleep: async () => undefined,
+    })
+    await h.controller.start()
+    await h.open()
+    h.getCapture()?.emit([0])
+
+    h.emitServer(
+      event({
+        type: "input-transcription-completed",
+        itemId: "u1",
+        transcript: "what is my passport number?",
+      })
+    )
+    h.emitServer(
+      event({ type: "input-transcription-completed", itemId: "u2", transcript: "E12345678" })
+    )
+    const seedsBefore = h.transport.eventsOfType("conversation-item-create").length
+
+    h.hooks.onClose?.({ code: 1006 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    h.hooks.onOpen?.()
+    h.emitServer(event({ type: "session-updated" }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const seeds = JSON.stringify(
+      h.transport.eventsOfType("conversation-item-create").slice(seedsBefore)
+    )
+    expect(seeds).toContain("what is my passport number?")
+    expect(seeds).not.toContain("E12345678")
   })
 
   it("enforces turn and character limits during cold reconnect seeding (BV10)", async () => {

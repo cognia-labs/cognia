@@ -127,11 +127,17 @@ export interface ComposeMixedInputOptions {
   image?: Pick<LiveVoiceMixedImageAttachment, "filename" | "extractedText"> | null
 }
 
+/** `refused`: there was input, and the privacy check does not let it out. */
+export type LiveVoiceMixedPrompt =
+  { kind: "text"; text: string } | { kind: "empty" } | { kind: "refused" }
+
 /**
  * Compose and PII-screen a mid-call mixed-input turn combining typed text,
  * an optional quoted chat message, and an optional image attachment.
  */
-export function composeLiveVoiceMixedPrompt(options: ComposeMixedInputOptions): string | null {
+export function composeLiveVoiceMixedPrompt(
+  options: ComposeMixedInputOptions
+): LiveVoiceMixedPrompt {
   const sections: string[] = []
   if (options.quote?.text.trim()) {
     const label = options.quote.role === "assistant" ? "Assistant" : "User"
@@ -149,6 +155,7 @@ export function composeLiveVoiceMixedPrompt(options: ComposeMixedInputOptions): 
   if (options.text?.trim()) {
     sections.push(options.text.trim())
   }
-  if (sections.length === 0) return null
-  return screenLiveVoiceText(sections.join("\n\n"))
+  if (sections.length === 0) return { kind: "empty" }
+  const text = screenLiveVoiceText(sections.join("\n\n"))
+  return text ? { kind: "text", text } : { kind: "refused" }
 }

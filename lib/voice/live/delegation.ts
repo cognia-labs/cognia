@@ -15,7 +15,6 @@
  *   runs through the real chat assistant with approvals, progress, and artifacts.
  */
 
-import type { Experimental_RealtimeModelV4ToolDefinition as RealtimeToolDefinition } from "@ai-sdk/provider"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { dispatchComposerAppend, type ComposerAppendDetail } from "@/lib/chat/composer-append"
@@ -40,16 +39,21 @@ import {
 import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 
 import { screenLiveVoiceText } from "./reducer"
+import type { PluginToolEntry } from "./tools"
 
 export const VOICE_DELEGATION_TOOL_NAME = "delegate_to_assistant"
 export const VOICE_DELEGATION_STATUS_TOOL_NAME = "get_delegation_status"
 
-export const VOICE_DELEGATION_TOOL_DEFINITION: RealtimeToolDefinition = {
-  type: "function",
+/** The owner named for the tools the call itself provides. */
+const LIVE_VOICE_TOOL_OWNER = "cognia-live-voice"
+
+export const VOICE_DELEGATION_TOOL: PluginToolEntry = {
   name: VOICE_DELEGATION_TOOL_NAME,
+  pluginId: LIVE_VOICE_TOOL_OWNER,
+  access: "write",
   description:
     "Hand off a complex, multi-step, file-editing, web-research, or long-running task to the main chat assistant. Returns a durable Run ID that continues running in this chat even after the voice call ends.",
-  parameters: {
+  jsonSchema: {
     type: "object",
     properties: {
       task: {
@@ -61,12 +65,13 @@ export const VOICE_DELEGATION_TOOL_DEFINITION: RealtimeToolDefinition = {
   },
 }
 
-export const VOICE_DELEGATION_STATUS_TOOL_DEFINITION: RealtimeToolDefinition = {
-  type: "function",
+export const VOICE_DELEGATION_STATUS_TOOL: PluginToolEntry = {
   name: VOICE_DELEGATION_STATUS_TOOL_NAME,
+  pluginId: LIVE_VOICE_TOOL_OWNER,
+  access: "read",
   description:
     "Check the current progress, approval waits, Run ID, and result summary of durable delegated tasks in this chat session.",
-  parameters: {
+  jsonSchema: {
     type: "object",
     properties: {
       runId: {

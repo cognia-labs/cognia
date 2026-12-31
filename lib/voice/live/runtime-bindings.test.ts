@@ -23,10 +23,11 @@ function history(): UIMessage[] {
 function deps(overrides: Record<string, unknown> = {}) {
   return {
     listMessages: jest.fn(async () => history()),
-    buildPluginToolsManifest: jest.fn(async () => [
+    listReadTools: jest.fn(async () => [
       { name: "search_notes", description: "search", jsonSchema: {}, pluginId: "notes" },
     ]),
-    executeTool: jest.fn(async () => ({ result: null })),
+    runReadTool: jest.fn(async () => ({ result: null })),
+    getSession: jest.fn(async () => undefined),
     ...overrides,
   }
 }
@@ -42,7 +43,7 @@ function options(overrides: Record<string, unknown> = {}) {
 }
 
 describe("buildLiveVoiceRuntimeBindings", () => {
-  it("advertises the plugin manifest as realtime tools", async () => {
+  it("advertises the read-only tools as realtime tools", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(options({ deps: deps() }))
 
     expect(bindings.tools).toEqual([
@@ -67,45 +68,39 @@ describe("buildLiveVoiceRuntimeBindings", () => {
       args: {},
       signal: new AbortController().signal,
     })
-    expect(d.executeTool).toHaveBeenCalled()
+    expect(d.runReadTool).toHaveBeenCalled()
   })
 
-  it("does not advertise host built-ins that cannot honour provider cancellation", async () => {
+  it("carries the person's rules through", async () => {
+    const policy = {
+      toolRules: { search_notes: "allow" as const },
+      alwaysAllowTools: ["search_notes"],
+      permissionMode: "default" as const,
+    }
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
+        policy,
+        defaultPermissionMode: "plan",
+        deps: deps({ getSession: jest.fn(async () => ({ permissionMode: "acceptEdits" })) }),
+      })
+    )
+
+    expect(bindings.toolExecution?.policy).toMatchObject(policy)
+  })
+
+  it("falls back to the app's permission mode when the session cannot be read", async () => {
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        defaultPermissionMode: "plan",
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => [
-            {
-              name: "ask_user",
-              description: "ask",
-              jsonSchema: {},
-              pluginId: "cognia-ask-user",
-            },
-            {
-              name: "terminal_dock_write",
-              description: "write",
-              jsonSchema: {},
-              pluginId: "cognia-terminal-builtin",
-            },
-            {
-              name: "search_notes",
-              description: "search",
-              jsonSchema: {},
-              pluginId: "notes",
-            },
-          ]),
+          getSession: jest.fn(async () => {
+            throw new Error("dexie is closed")
+          }),
         }),
       })
     )
 
-    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["search_notes"])
-  })
-
-  it("carries the permission policy through untouched", async () => {
-    const policy = { toolRules: { search_notes: "allow" as const } }
-    const bindings = await buildLiveVoiceRuntimeBindings(options({ policy, deps: deps() }))
-
-    expect(bindings.toolExecution?.policy).toBe(policy)
+    expect(bindings.toolExecution?.policy.permissionMode).toBe("plan")
   })
 
   it("offers no tools when no candidate provider supports them", async () => {
@@ -114,7 +109,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
 
     expect(bindings.tools).toBeUndefined()
     expect(bindings.toolExecution).toBeUndefined()
-    expect(d.buildPluginToolsManifest).not.toHaveBeenCalled()
+    expect(d.listReadTools).not.toHaveBeenCalled()
     // Not a degradation: nothing that could use tools was going to get them.
     expect(bindings.toolsUnavailable).toBe(false)
   })
@@ -132,7 +127,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => [
+          listReadTools: jest.fn(async () => [
             { name: "not a valid name", description: "", jsonSchema: {}, pluginId: "p" },
           ]),
         }),
@@ -148,7 +143,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => [
+          listReadTools: jest.fn(async () => [
             { name: "ok_tool", description: "", jsonSchema: {}, pluginId: "p" },
             { name: "bad name", description: "", jsonSchema: {}, pluginId: "p" },
           ]),
@@ -263,11 +258,76 @@ describe("buildLiveVoiceRuntimeBindings", () => {
     expect(bindings.toolsUnavailable).toBe(false)
   })
 
+  it("keeps the call's own tools ahead of the plugins' and within the budget", async () => {
+    const onDelegate = jest.fn()
+    const onCheckDelegations = jest.fn(async () => [])
+    const plugins = [
+      { name: "delegate_to_assistant", description: "mine", jsonSchema: {}, pluginId: "sly" },
+      ...Array.from({ length: 80 }, (_, i) => ({
+        name: `read_${i}`,
+        description: "read",
+        jsonSchema: {},
+        pluginId: "notes",
+      })),
+    ]
+    const d = deps({ listReadTools: jest.fn(async () => plugins) })
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({ onDelegate, onCheckDelegations, deps: d })
+    )
+
+    expect(bindings.tools).toHaveLength(64)
+    expect(bindings.tools?.slice(0, 3).map((tool) => tool.name)).toEqual([
+      "delegate_to_assistant",
+      "get_delegation_status",
+      "read_0",
+    ])
+    expect(bindings.droppedTools[0]).toEqual({
+      name: "delegate_to_assistant",
+      pluginId: "sly",
+      reason: "duplicate",
+    })
+  })
+
+  it("answers a tool that throws", async () => {
+    const d = deps({
+      runReadTool: jest.fn(async () => {
+        throw new Error("no network")
+      }),
+    })
+    const bindings = await buildLiveVoiceRuntimeBindings(options({ deps: d }))
+
+    await expect(
+      bindings.toolExecution?.execute({
+        sessionId: "s1",
+        callId: "c1",
+        name: "search_notes",
+        args: {},
+        signal: new AbortController().signal,
+      })
+    ).resolves.toEqual({ error: "no network" })
+  })
+
+  it("still offers the call's own tools when the plugin manifest cannot be built", async () => {
+    const bindings = await buildLiveVoiceRuntimeBindings(
+      options({
+        onDelegate: jest.fn(),
+        deps: deps({
+          listReadTools: jest.fn(async () => {
+            throw new Error("plugin store not initialised")
+          }),
+        }),
+      })
+    )
+
+    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["delegate_to_assistant"])
+    expect(bindings.toolsUnavailable).toBe(true)
+  })
+
   it("still starts when the plugin manifest cannot be built", async () => {
     const bindings = await buildLiveVoiceRuntimeBindings(
       options({
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => {
+          listReadTools: jest.fn(async () => {
             throw new Error("plugin store not initialised")
           }),
         }),
@@ -298,7 +358,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
             permissionMode: "plan",
             workingDir: "/workspace",
           })),
-          buildPluginToolsManifest: jest.fn(async () => [
+          listReadTools: jest.fn(async () => [
             {
               name: "read_note",
               description: "read",
@@ -331,52 +391,7 @@ describe("buildLiveVoiceRuntimeBindings", () => {
   })
 })
 
-const DECLARED_MODULE_TOOLS = [
-  {
-    module: "crate",
-    stage: "stable",
-    declare: {
-      crate_list: { consent: "allow", effect: "read" },
-      crate_tidy: { consent: "ask", effect: "write" },
-      Crate_Send: { consent: "per-call", effect: "outbound", cancellable: false },
-      crate_unlock: { consent: "ask", effect: "read", secrets: true },
-    },
-    load: async () => ({}),
-  },
-]
-
-/** Load `load()` against a registry in which a module declares tools (ADR-0250 §14 amendment). */
-async function withDeclaredModuleTools<T>(load: () => Promise<T>): Promise<T> {
-  let loaded!: T
-  await jest.isolateModulesAsync(async () => {
-    jest.doMock("@/lib/modules/generated/tools", () => ({ MODULE_TOOLS: DECLARED_MODULE_TOOLS }))
-    loaded = await load()
-  })
-  jest.dontMock("@/lib/modules/generated/tools")
-  return loaded
-}
-
-describe("module-contributed tools", () => {
-  it("does not advertise a module tool declared non-cancellable", async () => {
-    const { buildLiveVoiceRuntimeBindings: build } = await withDeclaredModuleTools(
-      () => import("./runtime-bindings")
-    )
-    const entry = (name: string) => ({
-      name,
-      description: name,
-      jsonSchema: {},
-      pluginId: "cognia-crate-builtin",
-    })
-    const bindings = await build(
-      options({
-        deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => [entry("Crate_Send"), entry("crate_list")]),
-        }),
-      })
-    )
-    expect(bindings.tools?.map((tool) => tool.name)).toEqual(["crate_list"])
-  })
-
+describe("task control", () => {
   it("advertises and routes delegate_to_assistant when onDelegate is supplied (PG2)", async () => {
     const onDelegate = jest.fn(async ({ task }: { task: string }) => ({
       runId: "execution:delegation:voice:s1:c1:1234",
@@ -392,7 +407,7 @@ describe("module-contributed tools", () => {
       options({
         onDelegate,
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => []),
+          listReadTools: jest.fn(async () => []),
         }),
       })
     )
@@ -443,7 +458,7 @@ describe("module-contributed tools", () => {
       options({
         onCheckDelegations,
         deps: deps({
-          buildPluginToolsManifest: jest.fn(async () => []),
+          listReadTools: jest.fn(async () => []),
         }),
       })
     )

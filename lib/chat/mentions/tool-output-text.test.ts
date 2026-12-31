@@ -182,6 +182,13 @@ describe("readToolOutput", () => {
     expect(long.text.length).toBeLessThan(13_000)
   })
 
+  it("keeps an empty list or object, which says that there are none", () => {
+    expect(readToolOutput({ output: { query: "tea", matches: [], meta: {} } }).text).toBe(
+      "query: tea\nmatches: []\nmeta: {}"
+    )
+    expect(readToolOutput({ output: [] }).text).toBe("")
+  })
+
   it("measures an error the same way", () => {
     expect(readToolOutput({ state: "output-error", errorText: "坏了" })).toMatchObject({
       text: "Error: 坏了",

@@ -126,6 +126,16 @@ describe("buildLiveVoiceContext", () => {
     expect(transcript).toContain("User:")
   })
 
+  it("redacts what only shows when the lines stand side by side", () => {
+    const transcript = buildLiveVoiceContext(
+      [message("assistant", "What is your passport number?"), message("user", "E12345678")],
+      LIMITS
+    )
+
+    expect(transcript).toContain("What is your passport number?")
+    expect(transcript).not.toContain("E12345678")
+  })
+
   it("keeps the rest of the conversation when one line is dropped", () => {
     const transcript = buildLiveVoiceContext(
       [message("user", "   "), message("assistant", "still here")],

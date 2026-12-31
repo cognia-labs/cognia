@@ -10621,6 +10621,7 @@
             "quoteEmpty": "暂无可引用的消息。",
             "quoteMessage": "引用对话消息",
             "quoteTitle": "最近对话消息",
+            "refused": "内容包含个人信息或密钥，没有发送。请修改后重试。",
             "removeImage": "移除图片",
             "removeQuote": "移除引用",
             "send": "发送到实时语音",

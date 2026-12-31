@@ -1,4 +1,4 @@
-import { finalizeToolSurface } from "./tool-surface-finalizer"
+import { finalizeToolSurface, surfaceAdmitsPluginTool } from "./tool-surface-finalizer"
 
 describe("finalizeToolSurface", () => {
   it("re-applies an allow filter after late contributors add candidates", () => {
@@ -23,5 +23,26 @@ describe("finalizeToolSurface", () => {
     expect(
       finalizeToolSurface({ allowedTools: ["Bash"] }, { mode: "allow", tools: ["Read"] })
     ).toEqual({ allowedTools: [], toolSurface: "none" })
+  })
+})
+
+describe("surfaceAdmitsPluginTool", () => {
+  const namespaced = "mcp__cognia-plugin-tools__search"
+
+  it("takes both aliases for one tool, and a deny of either one wins", () => {
+    expect(surfaceAdmitsPluginTool({}, "search")).toBe(true)
+    expect(surfaceAdmitsPluginTool({ allowedTools: [namespaced] }, "search")).toBe(true)
+    expect(surfaceAdmitsPluginTool({ allowedTools: ["Read"] }, "search")).toBe(false)
+    expect(
+      surfaceAdmitsPluginTool(
+        { allowedTools: ["search", namespaced], disallowedTools: [namespaced] },
+        "search"
+      )
+    ).toBe(false)
+  })
+
+  it("admits nothing on a surface without tools", () => {
+    expect(surfaceAdmitsPluginTool({ allowedTools: [] }, "search")).toBe(false)
+    expect(surfaceAdmitsPluginTool({ toolSurface: "none" }, "search")).toBe(false)
   })
 })

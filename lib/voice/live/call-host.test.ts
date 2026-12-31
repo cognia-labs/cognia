@@ -272,14 +272,6 @@ describe("tool calls", () => {
     expect(signal?.aborted).toBe(true)
     expect(cancelApproval).toHaveBeenCalledWith("s1", "tc1")
   })
-
-  it("answers a tool that throws", async () => {
-    const host = newHost()
-    await host.prepare("call-1", conversation)
-    await host.decideTool("call-1", search)
-    execute.mockRejectedValueOnce(new Error("no network"))
-    await expect(host.runTool("call-1", "tc1")).resolves.toEqual({ error: "no network" })
-  })
 })
 
 describe("the transcript", () => {

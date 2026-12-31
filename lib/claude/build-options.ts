@@ -246,7 +246,11 @@ import {
   VISUAL_OUTPUT_SKILL_IDS,
 } from "@/lib/ai/prompts/visual-output-prompts"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
-import { finalizeToolSurface } from "@/lib/ai/agent/execution/tool-surface-finalizer"
+import {
+  finalizeToolSurface,
+  pluginToolAliases,
+  surfaceAdmitsPluginTool,
+} from "@/lib/ai/agent/execution/tool-surface-finalizer"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
@@ -5732,7 +5736,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
-  const toolAliases = (name: string): string[] => [name, `mcp__cognia-plugin-tools__${name}`]
   const nonLocalSandboxTier = sandboxEnabled && sandboxBinding.shellTier !== "os"
   if (scratchWorkspace || nonLocalSandboxTier) {
     // Both model rails have host readers: SDK native names and sidecar core
@@ -5773,7 +5776,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       }
     }
     for (const name of scratchHostToolNames) {
-      for (const alias of toolAliases(name)) denied.add(alias)
+      for (const alias of pluginToolAliases(name)) denied.add(alias)
     }
     opts.disallowedTools = [...denied]
     opts.pluginTools = opts.pluginTools?.filter((tool) => !denied.has(tool.name))
@@ -5822,25 +5825,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     },
     toolFilter
   )
-  const projectedAllowed = projectedToolSurface.allowedTools
-    ? new Set(projectedToolSurface.allowedTools)
-    : null
-  const projectedDenied = new Set(projectedToolSurface.disallowedTools ?? [])
   const pluginToolNames = new Set((opts.pluginTools ?? []).map((tool) => tool.name))
-  const projectedAllowsTool = (names: readonly string[]): boolean => {
-    if (projectedToolSurface.toolSurface === "none") return false
-    // Availability is decided per NAME, and a name's two aliases (bare and
-    // namespaced) denote the SAME tool, so denying either denies the tool.
-    // The old check asked whether EVERY alias of EVERY name was denied, which
-    // a plain `disallowedTools: ["WebSearch"]` never satisfies (the fabricated
-    // `mcp__…__WebSearch` is not a route anyone ever denies), so the capability
-    // read as available and a Skill described a route the finalizer stripped.
-    return names.some((name) => {
-      const aliases = toolAliases(name)
-      if (aliases.some((alias) => projectedDenied.has(alias))) return false
-      return projectedAllowed === null || aliases.some((alias) => projectedAllowed.has(alias))
-    })
-  }
+  const projectedAllowsTool = (names: readonly string[]): boolean =>
+    names.some((name) => surfaceAdmitsPluginTool(projectedToolSurface, name))
   const projectedPluginTool = (names: readonly string[]): boolean =>
     names.some((name) => pluginToolNames.has(name)) && projectedAllowsTool(names)
 
@@ -6218,15 +6205,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   if (remoteWorkspace || (asideBinding && asideRuntime?.runtimeRef.kind === "builtin")) {
     // Standalone executes this manifest directly instead of consuming the
     // resolved tool filters, including when this aside has been unlocked.
-    const allowed = opts.allowedTools ? new Set(opts.allowedTools) : undefined
-    const denied = new Set(opts.disallowedTools ?? [])
-    opts.pluginTools = opts.pluginTools?.filter((tool) => {
-      const aliases = [tool.name, `mcp__cognia-plugin-tools__${tool.name}`]
-      return (
-        (!allowed || aliases.some((name) => allowed.has(name))) &&
-        !aliases.some((name) => denied.has(name))
-      )
-    })
+    const { allowedTools, disallowedTools } = opts
+    opts.pluginTools = opts.pluginTools?.filter((tool) =>
+      surfaceAdmitsPluginTool({ allowedTools, disallowedTools }, tool.name)
+    )
   }
 
   if (
@@ -6244,7 +6226,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     const denied = new Set(opts.disallowedTools ?? [])
     const { WEB_BUILTIN_PLUGIN_ID, isWebBuiltinTool } = await import("@/lib/web/agent-tools")
     opts.pluginTools = opts.pluginTools?.filter((tool) => {
-      const aliases = [tool.name, `mcp__cognia-plugin-tools__${tool.name}`]
+      const aliases = pluginToolAliases(tool.name)
       return (
         tool.pluginId === WEB_BUILTIN_PLUGIN_ID &&
         isWebBuiltinTool(tool.name) &&

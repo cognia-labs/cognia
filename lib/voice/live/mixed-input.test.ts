@@ -5,6 +5,14 @@ import {
   prepareLiveVoiceImageAttachment,
 } from "./mixed-input"
 
+const screenText = jest.fn((text: string): string | null => text)
+jest.mock("./reducer", () => ({
+  screenLiveVoiceText: (text: string) => {
+    const actual = jest.requireActual<typeof import("./reducer")>("./reducer")
+    return screenText(text) === null ? null : actual.screenLiveVoiceText(text)
+  },
+}))
+
 jest.mock("@/lib/execution/personal-visibility", () => ({
   prepareOwnerHistory: async (messages: readonly { id: string }[]) => {
     const { withholdForReaders } =
@@ -85,13 +93,19 @@ describe("composeLiveVoiceMixedPrompt (PG1)", () => {
       text: "Please prioritize the first two.",
     })
 
-    expect(prompt).toContain("[Quoted Assistant message]")
-    expect(prompt).toContain("[Attached image: board.png]")
-    expect(prompt).toContain("Sprint 12 checklist")
-    expect(prompt).toContain("Please prioritize the first two.")
+    expect(prompt).toEqual({
+      kind: "text",
+      text: [
+        "[Quoted Assistant message]\nWe have three open items.",
+        "[Attached image: board.png]\nSprint 12 checklist",
+        "Please prioritize the first two.",
+      ].join("\n\n"),
+    })
   })
 
-  it("returns null when all parts are empty", () => {
-    expect(composeLiveVoiceMixedPrompt({ text: "   " })).toBeNull()
+  it("tells nothing written apart from something refused", () => {
+    expect(composeLiveVoiceMixedPrompt({ text: "   " })).toEqual({ kind: "empty" })
+    screenText.mockReturnValueOnce(null)
+    expect(composeLiveVoiceMixedPrompt({ text: "send this" })).toEqual({ kind: "refused" })
   })
 })

@@ -1079,28 +1079,33 @@ export function LiveVoiceDialog({
       quote: quotedMessage,
       image: attachedImage,
     })
-    if (!prompt) return
-    const sent = active.sendTextMessage?.(prompt)
+    if (prompt.kind === "refused") toast.error(t("mixedInput.refused"))
+    if (prompt.kind !== "text") return
+    const sent = active.sendTextMessage?.(prompt.text)
     if (sent) {
       setMixedText("")
       setAttachedImage(null)
       setQuotedMessage(null)
     }
-  }, [attachedImage, mixedText, quotedMessage])
+  }, [attachedImage, mixedText, quotedMessage, t])
 
   const delegateFromDialog = useCallback(async () => {
     if (delegating) return
-    const composed =
-      composeLiveVoiceMixedPrompt({
-        text: mixedText,
-        quote: quotedMessage,
-        image: attachedImage,
-      }) ??
-      [...state.turns]
-        .reverse()
-        .find((turn) => turn.role === "user")
-        ?.text?.trim()
-    if (!composed) return
+    const prompt = composeLiveVoiceMixedPrompt({
+      text: mixedText,
+      quote: quotedMessage,
+      image: attachedImage,
+    })
+    if (prompt.kind === "refused") {
+      toast.error(t("mixedInput.refused"))
+      return
+    }
+    // With nothing written, the task is what was said last.
+    const task =
+      prompt.kind === "text"
+        ? prompt.text
+        : state.turns.findLast((turn) => turn.role === "user")?.text.trim()
+    if (!task) return
 
     setDelegating(true)
     try {
@@ -1108,7 +1113,7 @@ export function LiveVoiceDialog({
       const record = await submitVoiceDelegation({
         sessionId: callSessionIdRef.current ?? undefined,
         callId,
-        task: composed,
+        task,
         ...(attachedImage?.file ? { files: [attachedImage.file] } : {}),
         ensureSession: ensureDelegationSession,
       })

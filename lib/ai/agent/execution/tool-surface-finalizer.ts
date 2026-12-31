@@ -2,6 +2,23 @@ import type { SendOptions, ToolFilterConfig } from "@cognia/agent-config-types"
 
 type ToolSurfaceProjection = Pick<SendOptions, "allowedTools" | "disallowedTools" | "toolSurface">
 
+/** The names one plugin tool goes by: its own, and the one its MCP server gives it. */
+export function pluginToolAliases(name: string): string[] {
+  return [name, `mcp__cognia-plugin-tools__${name}`]
+}
+
+/**
+ * Whether a surface leaves a plugin tool reachable. Both aliases denote the
+ * same tool, so a deny of either one denies it.
+ */
+export function surfaceAdmitsPluginTool(surface: ToolSurfaceProjection, name: string): boolean {
+  if (surface.toolSurface === "none") return false
+  const aliases = pluginToolAliases(name)
+  if (aliases.some((alias) => surface.disallowedTools?.includes(alias))) return false
+  const { allowedTools } = surface
+  return !allowedTools || aliases.some((alias) => allowedTools.includes(alias))
+}
+
 /**
  * Seal the model-visible tool surface after every candidate contributor and
  * plugin hook has run. This function only narrows: it never grants a tool.

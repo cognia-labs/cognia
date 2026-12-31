@@ -785,16 +785,17 @@ async function runPluginToolExec(
           const { useChatStore } = await import("@/stores/chat/chat-store")
           const session = useChatStore.getState().sessions[request.sessionId]
           // A later queued user message must not take ownership of this tool's output.
-          const messageId =
-            session?.messages.findLast(
-              (message) =>
-                message.role === "assistant" &&
-                message.parts.some(
-                  (part) =>
-                    "toolCallId" in part &&
-                    part.toolCallId === (request.planCallId ?? request.toolUseId)
-                )
-            )?.id ?? session?.activeTurnMessageId
+          const messageId = request.outsideTurn
+            ? undefined
+            : (session?.messages.findLast(
+                (message) =>
+                  message.role === "assistant" &&
+                  message.parts.some(
+                    (part) =>
+                      "toolCallId" in part &&
+                      part.toolCallId === (request.planCallId ?? request.toolUseId)
+                  )
+              )?.id ?? session?.activeTurnMessageId)
           const { result } = await invokePluginTool(
             resolved.pluginId,
             request.name,
@@ -803,7 +804,12 @@ async function runPluginToolExec(
               {
                 signal: request.abortSignal,
                 executionRunId,
-                sessionId: request.sessionId,
+                ...(request.outsideTurn
+                  ? { surfaceSessionId: request.sessionId }
+                  : {
+                      sessionId: request.sessionId,
+                      sandboxRuntimeRef: request.sandboxRuntimeRef,
+                    }),
                 ...(messageId ? { messageId } : {}),
                 ...(executionRunId
                   ? {
@@ -827,7 +833,6 @@ async function runPluginToolExec(
                       },
                     }
                   : {}),
-                sandboxRuntimeRef: request.sandboxRuntimeRef,
                 reason: `chat:plugin_tool_exec:${request.name}`,
                 project: invocationProject.api,
               },

@@ -131,10 +131,13 @@ jest.mock("@/lib/voice/live/delegation", () => ({
   listSessionVoiceDelegations: (...args: unknown[]) => listSessionVoiceDelegationsMock(...args),
 }))
 
+let mixedInputRefused = false
 jest.mock("@/lib/voice/live/mixed-input", () => {
   const actual = jest.requireActual("@/lib/voice/live/mixed-input")
   return {
     ...actual,
+    composeLiveVoiceMixedPrompt: (options: unknown) =>
+      mixedInputRefused ? { kind: "refused" } : actual.composeLiveVoiceMixedPrompt(options),
     loadQuotableSessionMessages: (...args: unknown[]) => loadQuotableSessionMessagesMock(...args),
     prepareLiveVoiceImageAttachment: (...args: unknown[]) =>
       prepareLiveVoiceImageAttachmentMock(...args),
@@ -1648,6 +1651,43 @@ describe("LiveVoiceDialog — audit regressions (LV1, LV2, AV12, AV18, AV21, AV2
     cancelOptions.onAbortSessionStream?.()
     expect(cancelSessionStreamMock).toHaveBeenCalledTimes(1)
     expect(stopMock).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing in place of input that the privacy check refused", async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByLabelText("startLive"))
+    act(() =>
+      publish({
+        phase: "listening",
+        turns: [{ id: "u1", role: "user", text: "delete the old branch" }],
+      })
+    )
+    await user.type(screen.getByPlaceholderText("mixedInput.placeholder"), "my card number")
+
+    mixedInputRefused = true
+    try {
+      await user.click(screen.getByLabelText("mixedInput.send"))
+      await user.click(screen.getByLabelText("delegation.delegateAria"))
+    } finally {
+      mixedInputRefused = false
+    }
+
+    expect(toastErrorMock).toHaveBeenCalledTimes(2)
+    expect(toastErrorMock).toHaveBeenCalledWith("mixedInput.refused")
+    expect(sendTextMessageMock).not.toHaveBeenCalled()
+    expect(submitVoiceDelegationMock).not.toHaveBeenCalled()
+    // What was written stays, so the person can change it.
+    expect(screen.getByPlaceholderText("mixedInput.placeholder")).toHaveValue("my card number")
+
+    // With nothing written, the last spoken sentence is still the task.
+    await user.clear(screen.getByPlaceholderText("mixedInput.placeholder"))
+    await user.click(screen.getByLabelText("delegation.delegateAria"))
+    await waitFor(() =>
+      expect(submitVoiceDelegationMock).toHaveBeenCalledWith(
+        expect.objectContaining({ task: "delete the old branch" })
+      )
+    )
   })
 
   it("minimizes an active call to a non-blocking docked bar without ending the call (PG1, PG2)", async () => {

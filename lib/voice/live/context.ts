@@ -124,7 +124,10 @@ export function buildLiveVoiceContextResult<T extends LiveVoiceContextMessage>(
     body = entries.map((entry) => entry.line).join("\n")
   }
 
-  const rendered = `${TRANSCRIPT_HEADER}\n\n${body}`
+  // Once more as a whole: a question in one turn can give away what the
+  // number in the next one is.
+  const rendered = screenLiveVoiceText(`${TRANSCRIPT_HEADER}\n\n${body}`)
+  if (!rendered) return null
   // A single line that still busts the budget is truncated rather than dropped:
   // some context beats none, and there is no earlier line left to shed.
   if (rendered.length > limits.characterLimit) {

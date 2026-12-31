@@ -34,6 +34,13 @@ export interface PluginToolExecRequest {
   remoteExecutionContext?: RemoteExecutionContext
   /** The tool belongs to a plugin on the Host, which runs it for a paired device's turn. */
   runsOnHost?: boolean
+  /**
+   * The call belongs to no agent turn: a live voice model reads something for
+   * the person. It works in the conversation's directory and takes neither a
+   * running turn's message nor the conversation's runtime placement, so the
+   * caller checks that the conversation runs here.
+   */
+  outsideTurn?: boolean
 }
 
 /**

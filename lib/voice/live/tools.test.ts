@@ -62,7 +62,7 @@ describe("normalizeToolSchema", () => {
 
 describe("mapRealtimeTools", () => {
   it("returns nothing for an absent manifest", () => {
-    expect(mapRealtimeTools(undefined)).toEqual({ tools: [], dropped: [] })
+    expect(mapRealtimeTools(undefined)).toEqual({ tools: [], dropped: [], toolMeta: {} })
   })
 
   it("maps an entry to the vendor function shape", () => {

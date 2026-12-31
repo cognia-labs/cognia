@@ -28,13 +28,15 @@
  *   never issued makes most providers emit a fatal error frame and kill it, so
  *   results that arrive after {@link RealtimeToolRuntime.reset} are dropped.
  *
- * The PII gate is deliberately NOT re-applied around `handlePluginToolExec`:
- * every return path inside it already passes `assertSafePluginToolResult`, and
- * its production branch runs the plugin permission hierarchy and the consent
- * overlay. Adding another layer would prompt the user twice for one action.
+ * Whatever a call returns, a result, a task's state or an error, goes through
+ * {@link serializeToolOutput}: it is the only way out to the provider, so the
+ * privacy check sits there and not at each tool.
  */
 
 import type { Experimental_RealtimeModelV4ClientEvent as RealtimeClientEvent } from "@ai-sdk/provider"
+import { gateTextForModel } from "@cognia/redact"
+
+import { readToolOutput } from "@/lib/chat/mentions/tool-output-text"
 
 import type { LiveVoiceAudioGate } from "./audio-gate"
 import {
@@ -427,16 +429,47 @@ export function parseToolArguments(
   }
 }
 
-/** `function-call-output.output` is a JSON string on every provider. */
-export function serializeToolOutput(outcome: RealtimeToolExecutionResult): string {
-  if (outcome.error !== undefined) return JSON.stringify({ error: outcome.error })
+const WITHHELD_ERROR = "the tool output was withheld because it holds personal data or a secret"
+
+/**
+ * Bytes written as text: a data URL, a base64 run too long to be a word, the
+ * same wrapped into lines, and what ripgrep reports for a line that is not
+ * UTF-8. Encoded, they would pass the privacy check unread.
+ */
+const ENCODED_BYTES = [
+  /data:[^\s,"')]{0,200};base64,[A-Za-z0-9+/=_-]*/g,
+  /[A-Za-z0-9+/_-]{512,}={0,2}/g,
+  /(?:[A-Za-z0-9+/]{60,}\r?\n){3,}[A-Za-z0-9+/]*={0,2}/g,
+  /"bytes": ?"[^"]*"/g,
+]
+
+/** The start of a key whose end a tool cut off, which no pattern for a whole key finds. */
+const CUT_PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
+
+/**
+ * What the provider receives for a call, as the JSON string every provider
+ * takes. An output is read as text with its field names, because a secret is
+ * often known only by the name beside it or spreads over several values. The
+ * check runs on all of that text, and the cut to the length of a voice turn
+ * comes after it. Images and other bytes are left out: only text was agreed to.
+ */
+export function serializeToolOutput({ result, error }: RealtimeToolExecutionResult): string {
+  let text: string
   try {
-    return JSON.stringify(outcome.result ?? null)
+    // What JSON makes of a value is what a tool means by it: a date, a class.
+    const json = JSON.stringify(result ?? null)
+    text = error ?? (readToolOutput({ output: JSON.parse(json) }, Infinity).text || json)
   } catch {
     // Circular or otherwise unserializable results — report the shape problem
     // rather than sending a frame the provider will reject.
     return JSON.stringify({ error: "tool result could not be serialized" })
   }
+  for (const bytes of ENCODED_BYTES) text = text.replace(bytes, "[binary data left out]")
+  const gated = gateTextForModel(text)
+  if (!gated.ok || CUT_PRIVATE_KEY.test(gated.text))
+    return JSON.stringify({ error: WITHHELD_ERROR })
+  const cut = readToolOutput({ output: gated.text }).text
+  return JSON.stringify(error === undefined ? { result: cut } : { error: cut })
 }
 
 export function createRealtimeToolRuntime(

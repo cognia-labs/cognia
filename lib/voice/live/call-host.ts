@@ -357,8 +357,6 @@ export function createLiveVoiceCallHost(deps: LiveVoiceCallHostDeps): LiveVoiceC
             signal: entry.abort.signal,
           })
         )
-      } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) }
       } finally {
         call.toolCalls.delete(toolCallId)
       }

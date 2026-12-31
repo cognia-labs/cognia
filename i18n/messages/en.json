@@ -10621,6 +10621,7 @@
             "quoteEmpty": "No recent messages to quote.",
             "quoteMessage": "Quote conversation message",
             "quoteTitle": "Recent conversation messages",
+            "refused": "This holds personal data or a secret, so it was not sent. Change it and try again.",
             "removeImage": "Remove image",
             "removeQuote": "Remove quote",
             "send": "Send to live voice",

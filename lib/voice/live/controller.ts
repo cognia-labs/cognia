@@ -895,10 +895,16 @@ export class LiveVoiceController {
         truncated = true
         completedTranscript = lines.join("\n")
       }
-      if (completedTranscript.length > limits.characterLimit) {
-        completedTranscript = completedTranscript.slice(0, limits.characterLimit)
-        truncated = true
-      }
+    }
+
+    // Each turn was screened alone. Side by side, a question can give away
+    // what the number in the answer is.
+    completedTranscript = screenLiveVoiceText(completedTranscript) ?? ""
+    const fits =
+      resumed || limits.characterLimit <= 0 || completedTranscript.length <= limits.characterLimit
+    if (!fits) {
+      completedTranscript = completedTranscript.slice(0, limits.characterLimit)
+      truncated = true
     }
 
     if (!resumed && contextTranscript) {

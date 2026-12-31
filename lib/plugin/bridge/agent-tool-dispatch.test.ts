@@ -939,6 +939,41 @@ describe("handlePluginToolExec — unified invokePluginTool path", () => {
     }
   })
 
+  it("runs a call outside of a turn without a running turn's message or placement", async () => {
+    const { __setInvokePluginToolDepsForTesting } =
+      await import("@/lib/plugin/core/invoke-plugin-tool")
+    const { execute, deps } = makeSeamDeps()
+    // Nothing has bound a runtime: no turn runs in this conversation.
+    const unbound = { ...deps, resolveSandboxRuntimeRef: () => undefined }
+    __setInvokePluginToolDepsForTesting(unbound as never)
+    const { useChatStore } = await import("@/stores/chat/chat-store")
+    const original = useChatStore.getState().sessions
+    useChatStore.setState({
+      sessions: {
+        ...original,
+        "session-1": { activeTurnMessageId: "of-another-turn", messages: [] } as never,
+      },
+    })
+    try {
+      expect((await handlePluginToolExec(makeRequest())).error).toContain("sandbox runtime")
+      expect(execute).not.toHaveBeenCalled()
+
+      const response = await handlePluginToolExec(makeRequest({ outsideTurn: true }))
+
+      expect(response.result).toEqual({ ok: true })
+      expect(execute).toHaveBeenCalledWith(
+        { hello: "world" },
+        expect.objectContaining({
+          sessionId: undefined,
+          messageId: undefined,
+          sandboxRuntimeRef: undefined,
+        })
+      )
+    } finally {
+      useChatStore.setState({ sessions: original })
+    }
+  })
+
   it("matches the plugin's deliveries to this call only while it runs (ADR-0239)", async () => {
     const { __setInvokePluginToolDepsForTesting } =
       await import("@/lib/plugin/core/invoke-plugin-tool")

@@ -86,25 +86,101 @@ describe("parseToolArguments", () => {
 })
 
 describe("serializeToolOutput", () => {
-  it("serializes a result", () => {
-    expect(serializeToolOutput({ result: { hits: 2 } })).toBe('{"hits":2}')
+  const sent = (outcome: Parameters<typeof serializeToolOutput>[0]) =>
+    JSON.parse(serializeToolOutput(outcome)) as { result?: string; error?: string }
+
+  it("sends a result as text that keeps the name of every value", () => {
+    expect(sent({ result: { hits: 2, page: { next: null } } })).toEqual({
+      result: "hits: 2\npage.next: null",
+    })
   })
 
-  it("serializes undefined as null rather than the string 'undefined'", () => {
-    // JSON.stringify(undefined) returns undefined, which is not a valid output.
-    expect(serializeToolOutput({})).toBe("null")
+  it("says that there is nothing, rather than sending nothing", () => {
+    expect(sent({})).toEqual({ result: "null" })
+    expect(sent({ result: [] })).toEqual({ result: "[]" })
+    expect(sent({ result: { query: "a", matches: [] } })).toEqual({
+      result: "query: a\nmatches: []",
+    })
   })
 
   it("wraps an error", () => {
-    expect(serializeToolOutput({ error: "nope" })).toBe('{"error":"nope"}')
+    expect(sent({ error: "nope" })).toEqual({ error: "nope" })
   })
 
   it("reports an unserializable result instead of emitting a broken frame", () => {
     const circular: Record<string, unknown> = {}
     circular.self = circular
-    expect(JSON.parse(serializeToolOutput({ result: circular }))).toMatchObject({
-      error: expect.stringContaining("serialized"),
+    expect(sent({ result: circular }).error).toContain("serialized")
+  })
+
+  it("redacts personal data in a value, in a field name and in an error", () => {
+    const { result } = sent({
+      result: { status: "running", detail: "mail to ann@example.com", "bob@example.com": 1 },
     })
+    expect(result).toContain("status: running")
+    expect(result).not.toMatch(/ann@|bob@/)
+
+    expect(sent({ error: "no mailbox ann@example.com" }).error).not.toContain("ann@example.com")
+  })
+
+  it("redacts what only its field name gives away", () => {
+    const { result } = sent({ result: { passport: "E12345678", card: "4111111111111111" } })
+    expect(result).not.toMatch(/E12345678|4111111111111111/)
+  })
+
+  // Not a key: the letters are made up here.
+  const keyLines = Array.from({ length: 6 }, (_, line) => `MIIEvQ${line}`.padEnd(64, "Ab3+/x"))
+  const matches = (lines: string[]) => ({
+    result: { matches: lines.map((text, index) => ({ line: index + 1, text })) },
+  })
+
+  it("redacts a private key that a search returns line by line", () => {
+    const { result } = sent(
+      matches(["-----BEGIN PRIVATE KEY-----", ...keyLines, "-----END PRIVATE KEY-----", "after"])
+    )
+    expect(result).not.toContain("MIIEvQ")
+    expect(result).toContain("after")
+  })
+
+  it("withholds a private key whose end is missing", () => {
+    const outcome = matches(["-----BEGIN PRIVATE KEY-----", ...keyLines])
+    expect(sent(outcome)).toEqual({ error: expect.stringContaining("withheld") })
+    expect(sent({ error: `-----BEGIN RSA PRIVATE KEY-----\n${keyLines.join("\n")}` })).toEqual({
+      error: expect.stringContaining("withheld"),
+    })
+  })
+
+  it("finds a secret beyond the length of a voice turn before it cuts", () => {
+    const text = `${"a line\n".repeat(1_140)}token for ann@example.com ${"b".repeat(400)}`
+    const { result } = sent({ result: { text } })
+    expect(result).toContain("truncated")
+    expect(result).not.toContain("ann@")
+  })
+
+  it("leaves out images and other bytes, wherever they sit", () => {
+    const bytes = "iVBORw0KGgo".repeat(100)
+    const { result } = sent({
+      result: {
+        page: "the login page",
+        data: bytes,
+        markdown: `before ![logo](data:image/png;base64,${bytes.slice(0, 88)}) after`,
+        mail: `attached:\n${bytes.match(/.{1,76}/g)!.join("\n")}\nregards`,
+        event: JSON.stringify({ lines: { bytes: "iVBORw0KGgo=" }, line_number: 4 }),
+        bytes: 48_213,
+      },
+    })
+    expect(result).not.toContain("iVBORw0KGgo")
+    expect(result).toContain("the login page")
+    expect(result).toMatch(/before !\[logo\]\(.*\) after/)
+    expect(result).toContain("regards")
+    expect(result).toContain('"line_number":4')
+    expect(result).toContain("bytes: 48213")
+  })
+
+  it("cuts what is too long for a voice turn, and says so", () => {
+    const { result } = sent({ result: { text: "a line\n".repeat(5_000) } })
+    expect(result!.length).toBeLessThan(9_000)
+    expect(result).toContain("truncated")
   })
 })
 
@@ -127,7 +203,7 @@ describe("RealtimeToolRuntime", () => {
         type: "function-call-output",
         callId: "c1",
         name: "search",
-        output: '{"ok":true}',
+        output: '{"result":"ok: true"}',
       },
     })
   })

@@ -120,6 +120,11 @@ function walk(
     out.push(labelled(path, NESTED_OUTPUT_OMITTED))
     return
   }
+  if (path && Object.keys(value).length === 0) {
+    // `matches: []` is an answer: there are none.
+    out.push(labelled(path, Array.isArray(value) ? "[]" : "{}"))
+    return
+  }
   ancestors.add(value)
   if (Array.isArray(value)) {
     // An array is a list of siblings, not a nesting level — the same rule

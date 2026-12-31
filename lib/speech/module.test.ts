@@ -27,6 +27,7 @@ describe("speech module manifest", () => {
       "components/settings/speech/test-tts-button.tsx",
       "lib/speech/provider-keys.ts",
       "lib/speech/settings.ts",
+      "components/chat/composer/live-voice/hold-to-talk-button.tsx",
       "components/chat/composer/live-voice/messages.ts",
       "hooks/voice/use-live-voice.ts",
       "lib/voice/live/availability.ts",
@@ -36,6 +37,7 @@ describe("speech module manifest", () => {
       "lib/voice/live/capture.ts",
       "lib/voice/live/controller.ts",
       "lib/voice/live/reducer.ts",
+      "lib/voice/live/turn-control.ts",
     ])
   })
 

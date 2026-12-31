@@ -15,9 +15,8 @@
  *    would collide two tools onto one name).
  * 2. **Schemas.** A bare `{}` is a legal JSON Schema but vendors reject it.
  *    Typeless schemas are normalized to a real object schema.
- * 3. **Duplicates.** `resolveSendOptions` appends from roughly eight sources
- *    and only some of them de-duplicate. First occurrence wins, because the
- *    promoted built-ins are appended ahead of the plugin entries they supersede.
+ * 3. **Duplicates.** Two plugins may register one name. First occurrence wins,
+ *    and the call's own tools come first, so no plugin can answer for them.
  * 4. **Budget.** Tool count and serialized size are capped so a user with many
  *    plugins enabled still gets a session rather than an oversized frame.
  */
@@ -80,8 +79,8 @@ export interface RealtimeToolMapping {
   tools: RealtimeToolDefinition[]
   /** Everything that did not make it, so the UI and telemetry can say why. */
   dropped: DroppedTool[]
-  /** Optional permission metadata for admitted tools that declare it (AV10, AV11). */
-  toolMeta?: Record<string, RealtimeToolMeta>
+  /** Permission metadata of the admitted tools that declare any (AV10, AV11). */
+  toolMeta: Record<string, RealtimeToolMeta>
 }
 
 export interface MapRealtimeToolsOptions {
@@ -113,8 +112,8 @@ export function normalizeToolSchema(schema: object): JSONSchema7 {
 /**
  * Map plugin tool manifest entries onto realtime tool definitions.
  *
- * Input order is preserved rather than sorted: it encodes priority (promoted
- * built-ins first, then plugins in registry order), so truncating at the budget
+ * Input order is preserved rather than sorted: it encodes priority (the call's
+ * own tools first, then plugins in registry order), so truncating at the budget
  * drops the least important tools instead of the alphabetically last ones. The
  * result is still deterministic for a given manifest.
  */
@@ -195,5 +194,5 @@ export function mapRealtimeTools(
     }
   }
 
-  return Object.keys(toolMeta).length > 0 ? { tools, dropped, toolMeta } : { tools, dropped }
+  return { tools, dropped, toolMeta }
 }
