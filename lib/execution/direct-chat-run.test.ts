@@ -9,7 +9,7 @@ import {
   listExecutionRunEvents,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
-import { recordedRunMetadata, LOCAL_PERSON_RUN } from "./acting-authority"
+import { recordedRunMetadata, LOCAL_PERSON_RUN, startToolExecutionRun } from "./acting-authority"
 import {
   closeParkedAgentTurnRun,
   ensureDirectChatExecutionRun,
@@ -203,6 +203,18 @@ describe("direct chat execution run", () => {
     })
     await expect(getDb().executionRuns.get("run:done")).resolves.toMatchObject({
       status: "completed",
+    })
+  })
+
+  it("leaves a turn the child-run launcher drives to that launcher's reconciliation", async () => {
+    await startToolExecutionRun("session-launched", {
+      runId: "execution:attempt-1",
+      launchedBy: "child-run",
+    })
+    await getDb().executionRuns.update("execution:attempt-1", { startedAt: 1 })
+    await expect(recoverStaleDirectChatExecutionRuns(5_000, 2)).resolves.toBe(0)
+    await expect(getDb().executionRuns.get("execution:attempt-1")).resolves.toMatchObject({
+      status: "running",
     })
   })
 

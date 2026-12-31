@@ -44,7 +44,8 @@ const PATTERNS: ReadonlyArray<readonly [VerificationRunner, RegExp]> = [
 /** Tool names whose input carries a shell command. */
 const SHELL_TOOLS = new Set(["bash", "shell", "run_command", "execute_command", "terminal"])
 
-function commandOf(input: unknown): string | undefined {
+/** The command line in a shell-shaped tool's input. */
+export function commandOf(input: unknown): string | undefined {
   if (!input || typeof input !== "object") return undefined
   const record = input as Record<string, unknown>
   for (const key of ["command", "cmd", "script"]) {

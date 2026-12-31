@@ -30,7 +30,7 @@ import {
   brokerLegStandIns,
   countExecutionRowsByKind,
   journalRunRow,
-  journalSourceKey,
+  journalSourceKeys,
   runsShownByLegs,
   supersededTeamRunIds,
   schedulerExecutionRow,
@@ -167,7 +167,7 @@ function inProject(rowProjectId: string | undefined, filter: string | undefined)
  */
 export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecutionRow[] {
   const rows: UnifiedExecutionRow[] = []
-  const journalSourceKeys = new Set<string>()
+  const sourceKeys = new Set<string>()
 
   const standIns = brokerLegStandIns(input.executionRuns ?? [], input.brokerLegs)
   for (const leg of input.brokerLegs) {
@@ -179,7 +179,7 @@ export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecution
   const supersededTeamRuns = supersededTeamRunIds(input.executionRuns ?? [])
   for (const run of input.executionRuns ?? []) {
     if (!inProject(run.projectId, input.projectId)) continue
-    journalSourceKeys.add(journalSourceKey(run))
+    for (const key of journalSourceKeys(run)) sourceKeys.add(key)
     // Same run, written twice under two id conventions. See
     // `supersededTeamRunIds`.
     if (supersededTeamRuns.has(run.id)) continue
@@ -190,24 +190,24 @@ export function buildCockpitRows(input: BuildCockpitRowsInput): UnifiedExecution
   for (const run of input.workflowRuns ?? []) {
     // A team run lives in `workflowRuns` under a `__team__:` id; its journal
     // row is keyed `team:<runId>`, which `workflowRunSourceKind` already knows.
-    if (journalSourceKeys.has(`${workflowRunSourceKind(run)}:${run.id}`)) continue
+    if (sourceKeys.has(`${workflowRunSourceKind(run)}:${run.id}`)) continue
     if (!inProject(run.projectId, input.projectId)) continue
     rows.push(workflowRunRow(run))
   }
 
   for (const exec of input.schedulerExecutions ?? []) {
-    if (journalSourceKeys.has(`scheduled:${exec.id}`)) continue
+    if (sourceKeys.has(`scheduled:${exec.id}`)) continue
     rows.push(schedulerExecutionRow(exec))
   }
 
   for (const goal of input.goals ?? []) {
-    if (journalSourceKeys.has(`goal:${goal.id}`)) continue
+    if (sourceKeys.has(`goal:${goal.id}`)) continue
     if (!inProject(goal.projectId, input.projectId)) continue
     rows.push(legacyAgentRunRow(toAgentRunFromGoal(goal)))
   }
 
   for (const plan of input.plans ?? []) {
-    if (journalSourceKeys.has(`plan:${plan.id}`)) continue
+    if (sourceKeys.has(`plan:${plan.id}`)) continue
     rows.push(legacyAgentRunRow(toAgentRunFromPlan(plan)))
   }
 

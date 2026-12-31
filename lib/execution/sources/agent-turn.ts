@@ -1,4 +1,5 @@
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
+import { editedPathsOfCall } from "@/lib/chat/tool-summary"
 import {
   runEventJournal,
   semanticRunEvent,
@@ -14,10 +15,19 @@ import {
   type SafeToolActivityMetadata,
 } from "@/lib/execution/run-activity"
 import {
+  checkResultOf,
+  isRefusalText,
+  verificationOf,
+  type VerificationCall,
+} from "@/lib/execution/verification-command"
+import {
+  commandOf,
   detectVerificationRunner,
   type VerificationRunner,
 } from "@/lib/execution/verification/detect"
-import { parseVerificationOutput } from "@/lib/execution/verification/parse"
+import { parseVerificationOutput, verificationOutputText } from "@/lib/execution/verification/parse"
+import { isGithubWriteCall } from "@/lib/policy/action-review/github-targets"
+import { isOutboundToolId } from "@/lib/policy/risk/outbound-tools"
 
 type Append = (runId: string, input: AppendRunEventInput) => Promise<RunEvent>
 
@@ -76,6 +86,18 @@ export interface AgentRunEventProducerOptions {
 /** Ceiling on test-runner tool calls awaiting a result. See the field's docblock. */
 const MAX_PENDING_VERIFICATIONS = 64
 
+/** How many different checks of one run are told apart. */
+const MAX_KNOWN_CHECKS = 256
+
+/** What a tool call was for, read from its arguments, which the journal does not keep. */
+interface CallFacts {
+  /** It writes a file when it succeeds. */
+  edits: boolean
+  /** It delivers something outside this app when it succeeds (ADR-0239). */
+  outbound: boolean
+  check?: Pick<VerificationCall, "exitStatus"> & { id: string }
+}
+
 /** Capture-stream adapter that emits summaries only and drops reasoning/raw data. */
 export class AgentRunEventProducer {
   private readonly runId: string
@@ -94,6 +116,10 @@ export class AgentRunEventProducer {
    * its entry for the producer's lifetime under an id that never repeats.
    */
   private readonly verificationByToolCall = new Map<string, VerificationRunner>()
+  /** Bounded with {@link verificationByToolCall}, for the same reason. */
+  private readonly factsByToolCall = new Map<string, CallFacts>()
+  /** The first call that ran a check names it, so a later run of the same command is the same check. */
+  private readonly checkIds = new Map<string, string>()
   private readonly commentaryByMessage = new Map<string, string>()
   private readonly startedCommentary = new Set<string>()
   private pending: Promise<void> = Promise.resolve()
@@ -167,6 +193,7 @@ export class AgentRunEventProducer {
         this.runId,
         semanticRunEvent("step.started", { stepId, title: label, safeTitle: true }, { ts })
       )
+      this.rememberFacts(toolCallId, event.toolName, event.input)
       const verificationRunner = detectVerificationRunner(event.toolName, event.input)
       if (verificationRunner) {
         // Evict oldest-first once the cap is reached. A turn never has this
@@ -217,6 +244,7 @@ export class AgentRunEventProducer {
             category: metadata.category,
             summary: failed ? "Tool failed" : summary.completed,
             ...(failureReason ? { failureReason, safeFailureReason: true } : {}),
+            ...this.settledFacts(toolCallId, event),
             ...(metadata.target ? { target: metadata.target } : {}),
           },
           { ts }
@@ -238,6 +266,57 @@ export class AgentRunEventProducer {
       )
       await this.emitVerificationArtifact(toolCallId, event, ts)
     }
+  }
+
+  private rememberFacts(toolCallId: string, toolName: string, input: unknown): void {
+    const edits = editedPathsOfCall(toolName, input).length > 0
+    const outbound = isOutboundToolId(toolName) || isGithubWriteCall(toolName, input)
+    const check = this.checkOf(toolCallId, toolName, input)
+    if (!edits && !outbound && !check) return
+    if (this.factsByToolCall.size >= MAX_PENDING_VERIFICATIONS) {
+      const oldest = this.factsByToolCall.keys().next()
+      if (!oldest.done) this.factsByToolCall.delete(oldest.value)
+    }
+    this.factsByToolCall.set(toolCallId, { edits, outbound, ...(check ? { check } : {}) })
+  }
+
+  private checkOf(toolCallId: string, toolName: string, input: unknown): CallFacts["check"] {
+    if (safeToolActivityMetadata(toolName).category !== "command") return undefined
+    const command = commandOf(input)
+    const call = command ? verificationOf(command) : null
+    // One left running in the background answers before it has checked anything.
+    if (!call || (input as Record<string, unknown>).run_in_background === true) return undefined
+    const known = this.checkIds.get(call.command)
+    if (!known && this.checkIds.size < MAX_KNOWN_CHECKS) {
+      this.checkIds.set(call.command, toolCallId)
+    }
+    return { exitStatus: call.exitStatus, id: known ?? toolCallId }
+  }
+
+  /**
+   * What the finished call did, for who has to judge the run (ADR-0288 §5):
+   * that it wrote a file, that it sent something outside, and how a check went.
+   * Neither the command nor the recipient is written down.
+   */
+  private settledFacts(
+    toolCallId: string,
+    event: Extract<CaptureStreamEvent, { type: "tool-result" }>
+  ): Record<string, unknown> {
+    const facts = this.factsByToolCall.get(toolCallId)
+    this.factsByToolCall.delete(toolCallId)
+    if (!facts) return {}
+    const ok = event.isError !== true
+    const done = {
+      ...(facts.edits && ok ? { changedFiles: true } : {}),
+      ...(facts.outbound && ok ? { sentOutside: true } : {}),
+    }
+    if (!facts.check || (!ok && isRefusalText(verificationOutputText(event.result)))) return done
+    const { conclusion, failed } = parseVerificationOutput("package-script", event.result)
+    const result = checkResultOf(facts.check, {
+      ok,
+      ...(conclusion === "inconclusive" ? {} : { printedFailures: failed }),
+    })
+    return result === "unclear" ? done : { ...done, check: { id: facts.check.id, result } }
   }
 
   /**

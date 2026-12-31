@@ -1334,7 +1334,34 @@ describe("web-mode rejection", () => {
 })
 
 describe("cancellable prompt admission", () => {
-  it.each(["lock", "beforeSend"] as const)(
+  it("waits for the caller's before-dispatch step, and sends nothing when it fails", async () => {
+    callSpy.mockResolvedValue(undefined)
+    const order: string[] = []
+    const onDispatch = jest.fn(() => void order.push("dispatch"))
+    const deliver = (beforeDispatch: () => Promise<void>) =>
+      sendPrompt(
+        "session",
+        "work",
+        {},
+        {
+          transcriptRuntime: "host-owned",
+          beforeDispatch,
+          onDispatch,
+        }
+      )
+    await expect(deliver(async () => Promise.reject(new Error("not stored")))).rejects.toThrow(
+      "not stored"
+    )
+    expect(onDispatch).not.toHaveBeenCalled()
+    expect(callSpy).not.toHaveBeenCalled()
+    await deliver(async () => {
+      await Promise.resolve()
+      order.push("stored")
+    })
+    expect(order).toEqual(["stored", "dispatch"])
+  })
+
+  it.each(["lock", "beforeSend", "beforeDispatch"] as const)(
     "cannot dispatch after cancellation during %s",
     async (phase) => {
       const abort = new AbortController()
@@ -1360,10 +1387,10 @@ describe("cancellable prompt admission", () => {
         {
           signal: abort.signal,
           onDispatch,
-          ...(phase === "beforeSend"
+          ...(phase !== "lock"
             ? {
                 transcriptRuntime: "host-owned" as const,
-                beforeSend: async () => {
+                [phase]: async () => {
                   entered()
                   await gate
                 },

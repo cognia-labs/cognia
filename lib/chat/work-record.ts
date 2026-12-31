@@ -12,7 +12,7 @@
 import type { UIMessage } from "ai"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { parseTestSummary } from "@/lib/analysis/session-signals"
-import { verificationOf } from "@/lib/execution/verification-command"
+import { checkResultOf, isRefusalText, verificationOf } from "@/lib/execution/verification-command"
 import type { TaskViewItem } from "@/lib/tasks/task-view"
 import { deriveSessionTasks, taskToolKind } from "./session-tasks"
 import {
@@ -73,10 +73,6 @@ export interface WorkRecord {
   /** Files written after the last check that passed, or all of them if none did. */
   uncheckedFiles: string[]
 }
-
-/** A person or a policy refused the call. The system's own "Permission denied" is a failure. */
-const REFUSED =
-  /\b(?:user (?:rejected|denied|doesn't want)|(?:rejected|denied) by (?:the )?(?:user|policy)|requires approval)\b/i
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -143,7 +139,7 @@ export function readToolOutcomes(messages: readonly WorkMessage[]): ToolOutcome[
         ...(command ? { command } : {}),
         editedPaths: ok ? editedPathsOfPart(raw) : [],
         ok,
-        denied: !ok && (state === "output-denied" || REFUSED.test(text)),
+        denied: !ok && (state === "output-denied" || isRefusalText(text)),
         text,
         input,
       })
@@ -194,22 +190,11 @@ function checkOf(outcome: ToolOutcome): Omit<WorkCheck, "changedSince"> | null {
   const call = verificationOf(outcome.command)
   if (!call) return null
   const summary = parseTestSummary(outcome.text) ?? undefined
-  // Printed counts are the verifier's own word; the exit status may not be.
-  const certain = call.exitStatus === "own" || (call.exitStatus === "success-only" && outcome.ok)
-  const result = certain
-    ? outcome.ok && !summary?.failed
-      ? "passed"
-      : "failed"
-    : !summary
-      ? "unclear"
-      : summary.failed > 0
-        ? "failed"
-        : "passed"
   return {
     messageId: outcome.messageId,
     ...(outcome.at === undefined ? {} : { at: outcome.at }),
     command: call.command,
-    result,
+    result: checkResultOf(call, { ok: outcome.ok, printedFailures: summary?.failed }),
     ...(summary ? { summary } : {}),
   }
 }

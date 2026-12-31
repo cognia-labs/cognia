@@ -465,6 +465,72 @@ describe("launchChildRun: a caller's own agent engine", () => {
     expect(registerAgentMock).not.toHaveBeenCalled()
   })
 
+  it("runs a turn of its own under the id its owner recorded, and never replaces that run", async () => {
+    const turn = {
+      runId: "execution:attempt-1",
+      sourceId: "scheduler-execution-1",
+      projectId: "p1",
+    }
+    const identities: unknown[] = []
+    const launch = () =>
+      launchChildRun({
+        turn: { ...turn, schedule: { authorization: LOCAL_PERSON_RUN } },
+        childId: "attempt-1",
+        target: {
+          kind: "agent",
+          label: "agent-task",
+          engine: {
+            run: async (_signal, identity) => {
+              identities.push(identity)
+              await new Promise((resolve) => setTimeout(resolve))
+              expect(hasRunStop(turn.runId)).toBe(true)
+              return { status: "completed" }
+            },
+          },
+        },
+        title: "Board task",
+      })
+    const launched = started(await launch())
+    expect(launched.executionRunId).toBe(turn.runId)
+    await launched.outcome
+    expect(await getExecutionRun(turn.runId)).toMatchObject({
+      kind: "agent-turn",
+      sourceId: "scheduler-execution-1",
+      projectId: "p1",
+      status: "completed",
+      actingIdentity: {
+        trigger: "schedule",
+        authorizingPrincipal: { kind: "local-person" },
+      },
+    })
+    expect(identities).toEqual([{ runId: turn.runId }])
+    // The same attempt started again finds its run instead of opening another.
+    const again = await launch()
+    if (again.started) await again.outcome
+    expect(await getDb().executionRuns.count()).toBe(1)
+  })
+
+  it("gives a turn under a parent no session of the parent's, and no admission of its own", async () => {
+    await seedParent()
+    const launched = started(
+      await launchChildRun({
+        parentRunId: PARENT_ID,
+        turn: { runId: "execution:attempt-2", schedule: { authorization: LOCAL_PERSON_RUN } },
+        target: {
+          kind: "agent",
+          label: "agent-task",
+          engine: { run: async () => ({ status: "completed" }) },
+        },
+        title: "Board task",
+      })
+    )
+    await launched.outcome
+    const row = await getExecutionRun("execution:attempt-2")
+    expect(row).toMatchObject({ kind: "agent-turn", parentRunId: PARENT_ID })
+    expect(row?.sessionId).toBeUndefined()
+    expect(row?.actingIdentity?.trigger).toBe("child")
+  })
+
   it("refuses grants, which the caller's engine does not apply", async () => {
     const run = jest.fn()
     await expect(

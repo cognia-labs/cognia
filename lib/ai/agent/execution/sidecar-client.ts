@@ -291,6 +291,11 @@ type PromptDelivery = {
   signal?: AbortSignal
   /** Synchronous notification at the irreversible transport boundary. */
   onDispatch?: () => void
+  /**
+   * The last wait before that boundary, for a caller that stores its intention
+   * to send first. A rejection sends nothing.
+   */
+  beforeDispatch?: () => Promise<void>
   /** Renderer-only validation, inside local transcript admission's lock. */
   beforeSend?: () => Promise<void>
   /**
@@ -758,9 +763,10 @@ async function dispatchPrompt(
     delivery
   )
   if (budget) wireOptions = { ...wireOptions, runBudget: budget.bounds }
-  // No await between this check and dispatch: cancelled admission cannot
+  // No await between the checks and dispatch: cancelled admission cannot
   // lazily restart the Rust sidecar after its capture has declared it stopped.
   try {
+    if (delivery?.beforeDispatch) await delivery.beforeDispatch()
     delivery?.signal?.throwIfAborted()
     if (!pinned.isCurrent()) throw new ExecutionRouteChangedError(pinned.key)
     currentRun()

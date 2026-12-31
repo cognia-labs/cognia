@@ -1,4 +1,4 @@
-import { verificationOf } from "./verification-command"
+import { checkResultOf, isRefusalText, verificationOf } from "./verification-command"
 
 it.each([
   ["pnpm test -- lib/a.test.ts", "pnpm test -- lib/a.test.ts"],
@@ -36,4 +36,37 @@ it("knows whose exit status the shell reports", () => {
 
 it("takes the last check of several", () => {
   expect(verificationOf("pnpm lint && pnpm test")?.command).toBe("pnpm test")
+})
+
+describe("how a check went", () => {
+  const own = { exitStatus: "own" as const }
+  const chained = { exitStatus: "success-only" as const }
+  const hidden = { exitStatus: "hidden" as const }
+
+  it("believes its own exit status, and the failures it printed", () => {
+    expect(checkResultOf(own, { ok: true })).toBe("passed")
+    expect(checkResultOf(own, { ok: false })).toBe("failed")
+    expect(checkResultOf(own, { ok: true, printedFailures: 2 })).toBe("failed")
+    // Every test passed and the command still failed: a coverage limit, for one.
+    expect(checkResultOf(own, { ok: false, printedFailures: 0 })).toBe("failed")
+  })
+
+  it("does not guess when another command answered for it", () => {
+    expect(checkResultOf(chained, { ok: true })).toBe("passed")
+    expect(checkResultOf(chained, { ok: false })).toBe("unclear")
+    expect(checkResultOf(hidden, { ok: true })).toBe("unclear")
+    expect(checkResultOf(hidden, { ok: true, printedFailures: 1 })).toBe("failed")
+    expect(checkResultOf(hidden, { ok: false, printedFailures: 0 })).toBe("passed")
+  })
+})
+
+it.each([
+  ["The user rejected this command.", true],
+  ["Denied by policy", true],
+  ['A person reviewed the request to use tool "Bash" and denied it (not now).', true],
+  ['Tool "Bash" needs a human approval.', true],
+  ["bash: ./run.sh: Permission denied", false],
+  ["1 test failed", false],
+])("tells a refused call from a failed one: %s", (text, refused) => {
+  expect(isRefusalText(text)).toBe(refused)
 })

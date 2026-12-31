@@ -58,6 +58,14 @@ jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
   __esModule: true,
   getDispatchableSubagentDef: jest.fn(),
 }))
+const mockRunCompleted = jest.fn(async (_event: unknown) => undefined)
+jest.mock("@/lib/scheduler/event-integration", () => ({
+  emitRunCompleted: (event: unknown) => mockRunCompleted(event),
+}))
+const mockSchedulesBehind = jest.fn(async (_ref: unknown): Promise<readonly string[]> => [])
+jest.mock("@/lib/scheduler/run-cause", () => ({
+  schedulesBehind: (ref: unknown) => mockSchedulesBehind(ref),
+}))
 jest.mock("@/lib/db/settings", () => ({
   __esModule: true,
   getSettings: jest.fn(),
@@ -520,6 +528,41 @@ describe("startDispatchRun — retry loop", () => {
       expect.objectContaining({ status: "completed", retryCount: 1, name: "coder" }),
     ])
     expect(runs()[0].logs.some((l) => l.message.includes("Retrying after rate-limit"))).toBe(true)
+    // The failed try is not the end of the agent (O19).
+    expect(mockRunCompleted).toHaveBeenCalledTimes(1)
+    expect(mockRunCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "agent:completed", outcome: "success" })
+    )
+  })
+
+  it("tells the end under the schedules that were behind the turn that dispatched it", async () => {
+    mockSchedulesBehind.mockResolvedValueOnce(["task-1"])
+    mockDispatch.mockRejectedValue(new Error("401 unauthorized: invalid api key"))
+    const handle = await startDispatchRun({
+      subagentId: "coder",
+      prompt: "p",
+      toolsEnabled: true,
+      background: false,
+      parentSessionId: "chat-1",
+      caller: caller(),
+    })
+    await jest.advanceTimersByTimeAsync(10)
+    const runId = `execution:job:${handle.runId}`
+    expect(mockSchedulesBehind).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "chat-1" })
+    )
+    expect(mockRunCompleted.mock.calls).toEqual([
+      [
+        {
+          type: "agent:completed",
+          runId,
+          outcome: "failure",
+          source: "execution-broker",
+          cause: { rootExecutionId: runId, ancestors: ["task-1"] },
+          data: { kind: "subagent", agentId: "coder", sessionId: "chat-1" },
+        },
+      ],
+    ])
   })
 
   it("does not retry tool-capable foreground runs after a transient transport error (F03)", async () => {
@@ -650,6 +693,9 @@ describe("startDispatchRun — retry loop", () => {
     expect(mockDispatch).toHaveBeenCalledTimes(1)
     expect(handle.text).toBe("[coder] cancelled.")
     expect(runs()[0].status).toBe("cancelled")
+    expect(mockRunCompleted.mock.calls).toEqual([
+      [expect.objectContaining({ outcome: "cancelled" })],
+    ])
     expect(__liveSubagentRunCountForTesting()).toBe(0)
   })
 

@@ -16,6 +16,10 @@ jest.mock("@/stores/scheduler", () => ({
     }),
   },
 }))
+jest.mock("@/lib/agent-tasks/runtime", () => ({
+  reconcileAgentTaskRuntime: () => mockReconcileAgentTasks(),
+}))
+const mockReconcileAgentTasks = jest.fn(async () => ({ interrupted: [], settled: [] }))
 let mockRuntimeStatus = "running"
 const mockInitialize = jest.fn()
 const mockStatus = jest.fn()
@@ -121,6 +125,23 @@ it("reports degraded headless maintenance without overriding the local scheduler
     await result.stop()
   }
   expect(mockStatus).toHaveBeenCalledWith("stopped")
+})
+
+it("ends board attempts the Host left running, once the scheduler knows its executions", async () => {
+  select("scheduler")
+  mockInitialize.mockImplementationOnce(async () => {
+    expect(mockReconcileAgentTasks).not.toHaveBeenCalled()
+  })
+  mockReconcileAgentTasks.mockRejectedValueOnce(new Error("database busy"))
+  const result = await bootstrapHeadlessRuntimes(context)
+  try {
+    expect(mockReconcileAgentTasks).toHaveBeenCalledTimes(1)
+    // A failed sweep is reported, and the scheduler still runs.
+    expect(result.status()[0]).toMatchObject({ state: "running" })
+    expect(context.log).toHaveBeenCalledWith("error", expect.stringContaining("database busy"))
+  } finally {
+    await result.stop()
+  }
 })
 
 it("cleans up and reports a scheduler installation failure, then recovers on restart", async () => {

@@ -9,6 +9,7 @@ import {
   __resetChildRunOwnershipForTesting,
   CHILD_RUN_LAUNCHER_MARK,
   inProcessOwnership,
+  isLauncherRun,
   reconcileOrphanedChildRuns,
   webLockOwnership,
   type ChildRunOwnership,
@@ -92,7 +93,7 @@ describe("reconcileOrphanedChildRuns", () => {
   ) {
     const settled: string[] = []
     const value: OrphanReconcileDeps = {
-      listOpenJobRuns: async () => rows,
+      listOpenRuns: async () => rows,
       isLauncherRun: async (id) => options.launcher?.has(id) ?? true,
       hasOutboxEntry: async (childId) => options.outbox?.has(childId) ?? false,
       settleCancelled: async (id) => {
@@ -149,7 +150,7 @@ describe("reconcileOrphanedChildRuns", () => {
     const ownership = webLockOwnership(manager)
     const order: string[] = []
     const value: OrphanReconcileDeps = {
-      listOpenJobRuns: async () => {
+      listOpenRuns: async () => {
         order.push("rows")
         return []
       },
@@ -167,7 +168,7 @@ describe("reconcileOrphanedChildRuns", () => {
     await reconcileOrphanedChildRuns(value)
     // No open rows: nothing to ask about.
     expect(order).toEqual(["rows"])
-    value.listOpenJobRuns = async () => {
+    value.listOpenRuns = async () => {
       order.push("rows")
       return [run("execution:job:y")]
     }
@@ -208,6 +209,19 @@ describe("reconcileOrphanedChildRuns", () => {
         type: "run.cancelled",
         payload: { reason: "host_stopped" },
       })
+    })
+
+    it("settles an orphaned turn the launcher ran, and leaves every other turn alone", async () => {
+      await startToolExecutionRun(undefined, {
+        runId: "execution:attempt-1",
+        launchedBy: CHILD_RUN_LAUNCHER_MARK,
+      })
+      await startToolExecutionRun("chat-1", { runId: "chat-turn" })
+      await expect(isLauncherRun("execution:attempt-1")).resolves.toBe(true)
+      await expect(isLauncherRun("chat-turn")).resolves.toBe(false)
+      await expect(reconcileOrphanedChildRuns()).resolves.toEqual(["execution:attempt-1"])
+      expect((await getExecutionRun("execution:attempt-1"))?.status).toBe("cancelled")
+      expect((await getExecutionRun("chat-turn"))?.status).toBe("running")
     })
 
     it("leaves a launcher row whose child delivers through the outbox", async () => {

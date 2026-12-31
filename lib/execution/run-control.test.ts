@@ -1232,6 +1232,34 @@ describe("WP4 interrupt authority", () => {
     expect(run?.status).toBe("recovery_required")
   })
 
+  it("leaves a launched turn to its own reconciliation, and only withdraws a dead one's question", async () => {
+    const { __resetChildRunOwnershipForTesting, holdChildRunOwnership, inProcessOwnership } =
+      await import("./child-run-ownership")
+    const { semanticRunEvent } = await import("@/lib/db/execution-runs")
+    await getDb().executionRunEvents.put({
+      ...semanticRunEvent("run.started", { launchedBy: "child-run" }, { ts: 1 }),
+      id: "execution-event:wp4:tool-entry:wp4",
+      runId: "wp4",
+      revision: 0,
+    } as never)
+    await arm("tool_approval")
+    // No Web Locks in this environment: nobody can say whether the turn runs.
+    await recoverPendingRunInterrupts()
+    expect((await getDb().executionRunInterrupts.get("wp4-int"))?.status).toBe("pending")
+    __resetChildRunOwnershipForTesting(inProcessOwnership())
+    try {
+      const release = await holdChildRunOwnership("wp4")
+      await recoverPendingRunInterrupts()
+      expect((await getDb().executionRunInterrupts.get("wp4-int"))?.status).toBe("pending")
+      release()
+      await recoverPendingRunInterrupts()
+      expect((await getDb().executionRunInterrupts.get("wp4-int"))?.status).toBe("expired")
+      expect((await getDb().executionRuns.get("wp4"))?.status).not.toBe("recovery_required")
+    } finally {
+      __resetChildRunOwnershipForTesting()
+    }
+  })
+
   it("B04: expires an already-past-deadline tool_approval that still holds a dead process's fresh claim", async () => {
     await arm("tool_approval")
     const now = Date.now()

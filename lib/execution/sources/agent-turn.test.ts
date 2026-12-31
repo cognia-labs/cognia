@@ -366,3 +366,86 @@ Time:        4.2 s
     expect(artifactsIn(appended)).toHaveLength(1)
   })
 })
+
+describe("AgentRunEventProducer — what a person has to know of a run (ADR-0288 §5)", () => {
+  type Call = {
+    tool?: string
+    input: Record<string, unknown>
+    result?: unknown
+    failed?: boolean
+  }
+
+  /** The payload of each finished call. */
+  async function finished(...calls: Call[]) {
+    const appended: AppendRunEventInput[] = []
+    const producer = new AgentRunEventProducer("run", async (_runId, input) => {
+      appended.push(input)
+      return {} as never
+    })
+    for (const [index, { tool = "Bash", input, result = "", failed = false }] of calls.entries()) {
+      const call = { id: `call-${index}`, toolName: tool }
+      await producer.onCaptureEvent({ type: "tool-call", ...call, input }, 1)
+      await producer.onCaptureEvent({ type: "tool-result", ...call, result, isError: failed }, 2)
+    }
+    return appended
+      .filter(({ type }) => type === "tool.completed" || type === "tool.failed")
+      .map(({ payload }) => payload!)
+  }
+
+  const facts = (payload: Record<string, unknown>) => ({
+    changedFiles: payload.changedFiles,
+    sentOutside: payload.sentOutside,
+    check: payload.check,
+  })
+
+  it("says that a file was written, and not of a call that failed or named no file", async () => {
+    const [wrote, failed, other] = await finished(
+      { tool: "Write", input: { file_path: "/etc/hosts", content: "x" } },
+      { tool: "Edit", input: { file_path: "a.ts" }, failed: true },
+      { tool: "mcp__board__create", input: { title: "Card" } }
+    )
+    expect(wrote!.changedFiles).toBe(true)
+    expect(failed).not.toHaveProperty("changedFiles")
+    expect(other).not.toHaveProperty("changedFiles")
+  })
+
+  it("says that something was sent, by tool or by command, without saying to whom", async () => {
+    const [mail, pull, read, failed] = await finished(
+      { tool: "mcp__mail__send_email", input: { to: "someone@example.com" } },
+      { input: { command: "gh pr create --title Fix" } },
+      { input: { command: "gh pr view 12" } },
+      { tool: "mcp__mail__send_email", input: { to: "someone@example.com" }, failed: true }
+    )
+    expect(mail!.sentOutside).toBe(true)
+    expect(JSON.stringify(mail)).not.toContain("someone")
+    expect(pull!.sentOutside).toBe(true)
+    expect(read).not.toHaveProperty("sentOutside")
+    expect(failed).not.toHaveProperty("sentOutside")
+  })
+
+  it("follows one check through its runs, and never writes the command down", async () => {
+    const payloads = await finished(
+      { input: { command: "TOKEN=secret pnpm lint" }, failed: true, result: "Exit code 1" },
+      { input: { command: "pnpm typecheck" } },
+      { input: { command: "cd web && pnpm lint" } }
+    )
+    expect(payloads.map((payload) => payload.check)).toEqual([
+      { id: "call-0", result: "failed" },
+      { id: "call-1", result: "passed" },
+      { id: "call-0", result: "passed" },
+    ])
+    expect(JSON.stringify(payloads)).not.toMatch(/secret|pnpm/)
+  })
+
+  it("does not call a check failed that never ran, or that nothing can tell of", async () => {
+    const payloads = await finished(
+      { input: { command: "pnpm lint" }, failed: true, result: "Denied by policy" },
+      { input: { command: "pnpm lint | tail -5" } },
+      { input: { command: "pnpm test", run_in_background: true } },
+      { input: { command: "ls" }, failed: true }
+    )
+    expect(payloads.map(facts)).toEqual(
+      payloads.map(() => ({ changedFiles: undefined, sentOutside: undefined, check: undefined }))
+    )
+  })
+})

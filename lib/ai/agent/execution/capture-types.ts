@@ -324,6 +324,12 @@ export interface RunAndCaptureOptions {
   /** Validate the accepted source at the actual send boundary, under the transcript lock. */
   beforeSend?: () => Promise<void>
   /**
+   * The last wait before the prompt leaves this process, for a caller that
+   * stores its intention to send first. A rejection sends nothing. Middleware
+   * may answer without a dispatch, and then it never runs.
+   */
+  beforeDispatch?: () => Promise<void>
+  /**
    * Optional cancellation signal. When the signal aborts, the wrapper
    * detaches its subscription, fires `interruptSession` (best-effort),
    * and rejects with a `RunAndCaptureError({ code: "aborted" })`.

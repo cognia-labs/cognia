@@ -466,6 +466,23 @@ describe("hasAgentRunRecoveryAnchor", () => {
 })
 
 describe("reconcileCrashedAgentRuns", () => {
+  it("leaves a turn the child-run launcher drives to that launcher's reconciliation", async () => {
+    await getDb().executionRuns.put(run("run-launched", "running"))
+    await getDb().executionRunEvents.put({
+      id: "execution-event:run-launched:tool-entry:run-launched",
+      runId: "run-launched",
+      revision: 1,
+      ts: 1,
+      type: "run.started",
+      visibility: "summary",
+      payload: { launchedBy: "child-run" },
+    } as never)
+    const outcomes = await reconcileCrashedAgentRuns(1_000)
+    expect(outcomes.some((row) => row.runId === "run-launched")).toBe(false)
+    expect((await getDb().executionRuns.get("run-launched"))?.status).toBe("running")
+    await getDb().executionRuns.delete("run-launched")
+  })
+
   it("parks a cleanly-recoverable crashed run as paused with the candidate recorded — no replay", async () => {
     await getDb().executionRuns.put(run("run-clean", "running"))
     await appendCanonicalEnvelopes("run-clean", [

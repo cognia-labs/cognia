@@ -209,6 +209,8 @@ export async function startToolExecutionRun(
     /** Host-authorized confirmation, anchored to the run that issued the card. */
     confirmedSkill?: { originRunId?: string; requester: PrincipalRefV1; rootSessionId: string }
     title?: string
+    /** What the row projects (a Scheduler execution). Defaults to the run itself. */
+    sourceId?: string
     /**
      * The writer of a child run's row, recorded on its opening event (ids and
      * codes only) so boot reconciliation can tell the launcher's children from
@@ -236,7 +238,8 @@ export async function startToolExecutionRun(
     db.notificationProjectionWork,
     async () => {
       const claimed = await db.executionRuns.get(requestedId)
-      const newTurn = options.automation === "schedule" && !job
+      // The launcher's run id is recorded before the run, so it is never replaced.
+      const newTurn = options.automation === "schedule" && !job && !options.launchedBy
       const existing = newTurn ? undefined : claimed
       const id =
         newTurn && claimed ? `scheduled:${requestedId}:${crypto.randomUUID()}` : requestedId
@@ -363,7 +366,7 @@ export async function startToolExecutionRun(
         id,
         sessionId,
         kind: job ? "job" : "agent-turn",
-        sourceId: job ? id.slice("execution:job:".length) : id,
+        sourceId: options.sourceId ?? (job ? id.slice("execution:job:".length) : id),
         title: options.title ?? "Tool execution",
         status: "running",
         currentRevision: 0,
@@ -399,6 +402,24 @@ export async function startToolExecutionRun(
   await personalEgressFenced({ executionRunId: run.id })
   if (!job && sessionId) activeToolRuns.set(sessionId, run.id)
   return run
+}
+
+/**
+ * Name the conversation of a run that opened before it had one, so steering,
+ * approvals and the conversation's own tool calls find the run.
+ */
+export async function bindToolExecutionRunSession(runId: string, sessionId: string): Promise<void> {
+  const db = getDb()
+  const bound = await db.transaction("rw", db.executionRuns, async () => {
+    const run = await db.executionRuns.get(runId)
+    if (!run || isTerminalRunStatus(run.status)) return false
+    if (run.sessionId !== undefined && run.sessionId !== sessionId) {
+      throw new Error("The execution run already belongs to another conversation")
+    }
+    await db.executionRuns.update(runId, { sessionId })
+    return true
+  })
+  if (bound && getDb() === db) activeToolRuns.set(sessionId, runId)
 }
 
 /** Host enqueue only: a job keeps the exact live identity root across waits/retries.

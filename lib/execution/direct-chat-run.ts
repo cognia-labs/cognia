@@ -13,6 +13,7 @@ import {
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
 import { AgentRunEventProducer } from "@/lib/execution/sources/agent-turn"
+import { SdkToolEvents } from "@/lib/execution/sources/sdk-message"
 import {
   __resetChatCanonicalSinkForTesting,
   closeChatCanonicalLog,
@@ -20,6 +21,7 @@ import {
   recordChatCanonicalEvents,
   recordChatSdkMessage,
 } from "@/lib/chat/canonical-sink"
+import { isLauncherRun } from "./child-run-ownership"
 import { finishSharedSessionRun } from "./shared-session-access"
 import { recordedRunMetadata, LOCAL_PERSON_RUN, type LocalPersonRun } from "./acting-authority"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
@@ -48,8 +50,7 @@ interface ActiveDirectChatRun {
   /** When the turn started; a plan handed off after it is not its to settle. */
   startedAt: number
   producer: AgentRunEventProducer
-  toolCalls: Map<string, { name: string; input: Record<string, unknown> }>
-  seenToolCalls: Set<string>
+  toolEvents: SdkToolEvents
 }
 
 const activeRuns = new Map<string, ActiveDirectChatRun>()
@@ -320,8 +321,7 @@ export async function startDirectChatExecutionRun(
     runId: input.runId,
     startedAt,
     producer,
-    toolCalls: new Map(),
-    seenToolCalls: new Set(),
+    toolEvents: new SdkToolEvents(),
   })
   syncRunLock(input.runId)
   // ADR-0090 canonical event log. Opened on the SAME run id as the execution
@@ -377,60 +377,8 @@ export async function projectDirectChatSdkMessage(
     return
   }
 
-  if (message.type === "assistant") {
-    const content = (message as { message?: { content?: unknown } }).message?.content
-    if (!Array.isArray(content)) return
-    for (const block of content) {
-      if (!block || typeof block !== "object") continue
-      const toolBlock = block as Record<string, unknown>
-      if (
-        toolBlock.type !== "tool_use" ||
-        typeof toolBlock.id !== "string" ||
-        typeof toolBlock.name !== "string" ||
-        !toolBlock.input ||
-        typeof toolBlock.input !== "object"
-      ) {
-        continue
-      }
-      const input = toolBlock.input as Record<string, unknown>
-      active.toolCalls.set(toolBlock.id, { name: toolBlock.name, input })
-      if (active.seenToolCalls.has(toolBlock.id)) continue
-      active.seenToolCalls.add(toolBlock.id)
-      await active.producer.onCaptureEvent(
-        {
-          type: "tool-call",
-          id: toolBlock.id,
-          toolName: toolBlock.name,
-          input,
-        },
-        ts
-      )
-    }
-    return
-  }
-
-  if (message.type === "user") {
-    const content = (message as { message?: { content?: unknown } }).message?.content
-    if (!Array.isArray(content)) return
-    for (const block of content) {
-      if (!block || typeof block !== "object") continue
-      const resultBlock = block as Record<string, unknown>
-      if (resultBlock.type !== "tool_result" || typeof resultBlock.tool_use_id !== "string") {
-        continue
-      }
-      const call = active.toolCalls.get(resultBlock.tool_use_id)
-      await active.producer.onCaptureEvent(
-        {
-          type: "tool-result",
-          id: resultBlock.tool_use_id,
-          toolName: call?.name ?? "unknown",
-          ...(call?.input ? { input: call.input } : {}),
-          result: undefined,
-          isError: Boolean(resultBlock.is_error),
-        },
-        ts
-      )
-    }
+  for (const event of active.toolEvents.read(message)) {
+    await active.producer.onCaptureEvent(event, ts)
   }
 }
 
@@ -546,6 +494,8 @@ export async function recoverStaleDirectChatExecutionRuns(
   let recovered = 0
   for (const run of runs) {
     if (held.has(run.id) || run.startedAt >= loadedAt) continue
+    // `reconcileOrphanedChildRuns` knows whether a launched turn still runs.
+    if (await isLauncherRun(run.id)) continue
     await runEventJournal.append(
       run.id,
       semanticRunEvent(

@@ -54,3 +54,30 @@ export function verificationOf(command: string): VerificationCall | null {
   }
   return null
 }
+
+/**
+ * How a check went, from the shell's answer and the failures the verifier
+ * printed (absent when it printed no counts). The counts are its own word; the
+ * exit status may be another command's.
+ */
+export function checkResultOf(
+  call: Pick<VerificationCall, "exitStatus">,
+  answer: { ok: boolean; printedFailures?: number }
+): "passed" | "failed" | "unclear" {
+  const { ok, printedFailures } = answer
+  const certain = call.exitStatus === "own" || (call.exitStatus === "success-only" && ok)
+  if (certain) return ok && !printedFailures ? "passed" : "failed"
+  if (printedFailures === undefined) return "unclear"
+  return printedFailures > 0 ? "failed" : "passed"
+}
+
+const REFUSED =
+  /\b(?:user (?:rejected|denied|doesn't want)|(?:rejected|denied) by (?:the )?(?:user|policy)|requires approval|needs a human approval|reviewed the request to use tool "[^"]*" and denied it)(?!\w)/i
+
+/**
+ * Whether a failed call's answer says a person or a policy refused it, so it
+ * never ran. The system's own "Permission denied" is a failure.
+ */
+export function isRefusalText(text: string): boolean {
+  return REFUSED.test(text)
+}

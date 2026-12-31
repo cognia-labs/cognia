@@ -8,6 +8,7 @@ import {
   localConsoleActor,
   localConsoleOperatorIds,
   seesRunQuestions,
+  supervisingAgentActor,
 } from "./local-operator"
 
 describe("local console operator identity", () => {
@@ -134,6 +135,16 @@ describe("local console operator identity", () => {
     expect(result.accepted).toBe(true)
     unregister()
   })
+})
+
+it("does not give a supervising agent the console's name or its grant", () => {
+  const actor = supervisingAgentActor("Helper")
+  expect(actor).toEqual({
+    platformIdentityId: "cognia:supervising-agent",
+    displayName: "Helper",
+  })
+  expect(localConsoleOperatorIds()).not.toContain(actor.platformIdentityId)
+  expect(supervisingAgentActor()).not.toHaveProperty("displayName")
 })
 
 it("knows who can see the questions of a run", () => {

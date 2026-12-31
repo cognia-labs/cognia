@@ -31,6 +31,7 @@ import {
 import { reduceRunEvents } from "./run-reducer"
 import { flattenTree, readRunSubtree } from "./run-tree"
 import { hasRunStop, stopRegisteredRun } from "./run-stops"
+import { heldChildRunOwnership, isLauncherRun } from "./child-run-ownership"
 import { safeToolActivityMetadata } from "./run-activity"
 import { getRunRetryHandler } from "./run-retry-registry"
 import { validateDeliveryAnswer } from "./delivery-decision-answer"
@@ -500,6 +501,14 @@ export async function recoverPendingRunInterrupts(
     }
     const currentRun = await loadRun()
     if (currentRun?.kind !== "agent-turn") continue
+    if (await isLauncherRun(currentRun.id)) {
+      // `reconcileOrphanedChildRuns` ends the run itself once nobody runs it.
+      const held = await heldChildRunOwnership()
+      if (held && !held.has(currentRun.id)) {
+        await expireRunInterruptFromSource(currentRun.id, interrupt.id, now).catch(() => undefined)
+      }
+      continue
+    }
     // Multi-tab callers (`releaseForeignWaiterClaims: false`) cannot distinguish
     // an unclaimed non-expired approval waiting in another live tab from a
     // restarted process, so leave live waiter-backed interrupts untouched.

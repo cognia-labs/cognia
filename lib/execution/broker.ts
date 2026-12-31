@@ -994,6 +994,7 @@ export class ExecutionBroker {
       label: m.request.label,
       ...(m.request.sessionId ? { sessionId: m.request.sessionId } : {}),
       ...(m.request.runId ? { runId: m.request.runId } : {}),
+      ...(m.request.dispatchRunId ? { dispatchRunId: m.request.dispatchRunId } : {}),
       ...(m.request.taskId ? { taskId: m.request.taskId } : {}),
       ...(m.request.projectId ? { projectId: m.request.projectId } : {}),
       ...(m.request.providerId ? { providerId: m.request.providerId } : {}),

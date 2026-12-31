@@ -954,7 +954,7 @@ describe("runAndCaptureAssistantReply", () => {
     })
   })
 
-  it("aborts cleanly on signal abort and fires interruptSession", async () => {
+  it("withdraws a prompt that never left on abort, without touching the session", async () => {
     const ac = new AbortController()
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
       signal: ac.signal,
@@ -963,8 +963,46 @@ describe("runAndCaptureAssistantReply", () => {
     await Promise.resolve()
     ac.abort()
     await expect(promise).rejects.toMatchObject({ code: "aborted" })
-    expect(interruptSessionMock).toHaveBeenCalledWith(SESSION)
+    // Somebody else's turn may be running in it.
+    expect(interruptSessionMock).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
     expect(unlistenMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("aborts a send that is still being admitted instead of letting it leave", async () => {
+    let admission: AbortSignal | undefined
+    sendPromptMock.mockImplementationOnce(
+      (...args: unknown[]) =>
+        new Promise<void>((_resolve, reject) => {
+          admission = (args[3] as { signal: AbortSignal }).signal
+          admission.addEventListener("abort", () => reject(new Error("not sent")), { once: true })
+        })
+    )
+    const ac = new AbortController()
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+      signal: ac.signal,
+      timeoutMs: 1_000,
+    })
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    ac.abort()
+    await expect(promise).rejects.toMatchObject({ code: "aborted" })
+    expect(admission?.aborted).toBe(true)
+    expect(interruptSessionMock).not.toHaveBeenCalled()
+  })
+
+  it("hands the caller's before-dispatch step to the send", async () => {
+    const beforeDispatch = jest.fn(async () => undefined)
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+      timeoutMs: 1_000,
+      beforeDispatch,
+    })
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    expect(sendPromptMock.mock.calls[0]![3]).toEqual(expect.objectContaining({ beforeDispatch }))
+    fire(assistantEvent("done"))
+    fire(sessionEnded({ resultText: "done" }))
+    await expect(promise).resolves.toMatchObject({ text: "done" })
   })
 
   it("pins the subscription, the send and the interrupt to one Host and releases it with the listener", async () => {
@@ -984,6 +1022,7 @@ describe("runAndCaptureAssistantReply", () => {
     expect(route).toEqual(expect.objectContaining({ key: expect.any(String) }))
     expect(sendPromptMock.mock.calls[0]![3]).toEqual(expect.objectContaining({ route }))
     expect(settleRouteMock).not.toHaveBeenCalled()
+    await flushMicrotasks()
     ac.abort()
     await expect(promise).rejects.toMatchObject({ code: "aborted" })
     expect(interruptRouteMock).toHaveBeenCalledWith(route)
@@ -1164,8 +1203,8 @@ describe("runAndCaptureAssistantReply", () => {
       const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 50 })
       // Allow the subscribe + sendPrompt promise chain to settle so the
       // watchdog timer is registered.
-      await Promise.resolve()
-      await Promise.resolve()
+      await flushUntilSubscribed()
+      await flushMicrotasks()
       jest.advanceTimersByTime(60)
       await expect(promise).rejects.toMatchObject({ code: "session_error" })
       expect(interruptSessionMock).toHaveBeenCalledWith(SESSION)
@@ -1589,6 +1628,7 @@ describe("runAndCaptureAssistantReply", () => {
           }),
       })
       await flushUntilSubscribed()
+      await flushMicrotasks()
       fire(assistantEvent("thinking"))
       jest.advanceTimersByTime(400)
       fire(idlePermissionRequest())
@@ -1630,6 +1670,7 @@ describe("runAndCaptureAssistantReply", () => {
         onPermissionRequest: () => ({ decision: "deny" }),
       })
       await flushUntilSubscribed()
+      await flushMicrotasks()
       fire(assistantEvent("thinking"))
       jest.advanceTimersByTime(400)
       const resume = capturedTurnOf(SESSION)!.holdWallClock!()

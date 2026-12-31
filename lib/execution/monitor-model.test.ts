@@ -67,6 +67,29 @@ describe("buildExecutionMonitorModel", () => {
     expect(rows.map((r) => r.rowId)).toEqual(["scheduled:ex1", "workflow:run1", "broker:leg1"])
   })
 
+  it("shows a schedule's own turn once, as the run", () => {
+    const executionRun: ExecutionRun = {
+      id: "execution:attempt-1",
+      kind: "agent-turn",
+      sourceId: "ex1",
+      title: "Board task",
+      status: "running",
+      currentRevision: 1,
+      startedAt: 1,
+      updatedAt: 1,
+    }
+    const rows = buildExecutionMonitorModel({
+      brokerLegs: [],
+      workflowRuns: [],
+      schedulerExecutions: [exec(), exec({ id: "ex2" })],
+      executionRuns: [executionRun],
+    })
+    expect(rows.map((row) => row.runId ?? row.rowId).sort()).toEqual([
+      "execution:attempt-1",
+      "scheduled:ex2",
+    ])
+  })
+
   it("uses canonical journal rows and suppresses matching legacy workflow rows", () => {
     const executionRun: ExecutionRun = {
       id: "execution:workflow:run1",

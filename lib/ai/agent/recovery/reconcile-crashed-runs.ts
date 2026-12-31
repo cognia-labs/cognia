@@ -17,6 +17,7 @@
 
 import { getDb } from "@/lib/db/schema"
 import { runEventJournal, semanticRunEvent } from "@/lib/db/execution-runs"
+import { isLauncherRun } from "@/lib/execution/child-run-ownership"
 import { releaseRunLease } from "@/lib/workflow/runtime/run-lease"
 import type {
   AgentEventEnvelope,
@@ -394,6 +395,8 @@ export async function reconcileCrashedAgentRuns(
   const outcomes: ReconcileOutcome[] = []
   for (const run of crashed) {
     try {
+      // `reconcileOrphanedChildRuns` knows whether a launched turn still runs.
+      if (await isLauncherRun(run.id)) continue
       const events = await runEventJournal.replay(run.id)
       if (!latestRecoveryAnchor(events)) {
         const outcome: RecoverRunOutcome = {

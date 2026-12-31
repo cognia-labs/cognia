@@ -53,6 +53,8 @@ import { getKnowledgeAccessForSession } from "@/lib/knowledge-base/runtime/sessi
 import type { KnowledgeReadingAccess } from "@cognia/plugin-contract/lib/knowledge-base/runtime/progressive-reading"
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { childJobExecutionRunId } from "@/lib/execution/launch-child-run"
+import { schedulesBehind } from "@/lib/scheduler/run-cause"
+import type { TaskEventOutcome } from "@/types/scheduler"
 import {
   declareRootRunBudget,
   declareRunBudget,
@@ -386,6 +388,11 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
           : (activeDirectChatExecutionRunId(p.parentSessionId) ??
             activeToolExecutionRunId(p.parentSessionId))))
   const childRunId = p.runId ?? newRunId()
+  // Read now for the same reason: a scheduled turn names its schedules only while it lasts.
+  const schedules = schedulesBehind({
+    sessionId: rootSessionId,
+    ...(parentExecutionRunId ? { executionRunId: parentExecutionRunId } : {}),
+  }).catch((): readonly string[] => [])
   const label = p.label ?? p.subagentId
   // Every run (foreground OR background) gets a controller so the chat card's
   // Abort button can stop it via the cancel registry.
@@ -584,6 +591,18 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
   // settles — a retried attempt must never record `failed` first.
   let foregroundResultReady = false
   let foregroundFinalized = false
+  const announceEnd = async (outcome: TaskEventOutcome) => {
+    const runId = childJobExecutionRunId(childRunId)
+    const { emitRunCompleted } = await import("@/lib/scheduler/event-integration")
+    await emitRunCompleted({
+      type: "agent:completed",
+      runId,
+      outcome,
+      source: "execution-broker",
+      cause: { rootExecutionId: runId, ancestors: await schedules },
+      data: { kind: "subagent", agentId: p.subagentId, sessionId: p.parentSessionId },
+    })
+  }
   const finalize = (r: PluginSubagentDispatchResult): PluginSubagentDispatchResult => {
     if (!p.background) {
       // Foreground callers and UI consume the same fenced journal outcome.
@@ -623,6 +642,15 @@ export async function startDispatchRun(p: StartDispatchRunParams): Promise<Dispa
       })
     }
     unregisterSubagentRun(childRunId)
+    if (!r.rejection && r.finishReason !== "waiting") {
+      void announceEnd(
+        r.finishReason === "cancelled"
+          ? "cancelled"
+          : r.finishReason === "error"
+            ? "failure"
+            : "success"
+      ).catch(() => undefined)
+    }
     return r
   }
 

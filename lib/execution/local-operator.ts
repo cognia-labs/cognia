@@ -54,6 +54,19 @@ export function localConsoleActor(displayName?: string): ExecutionRunInitiator {
 }
 
 /**
+ * The actor on a message an assistant sends to a board task it supervises
+ * (ADR-0288 §13), so the run's journal does not say the person sent it. The
+ * caller has checked that the assistant may: it dispatched the task, or a
+ * person confirmed the message.
+ */
+export function supervisingAgentActor(displayName?: string): ExecutionRunInitiator {
+  return {
+    platformIdentityId: "cognia:supervising-agent",
+    ...(displayName ? { displayName } : {}),
+  }
+}
+
+/**
  * Whether an actor is at a Cognia surface, here or on a paired device, where the
  * questions of a run it starts appear. A person who presses a button in a chat
  * app carries that app's identity and sees none of them.

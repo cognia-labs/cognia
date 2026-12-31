@@ -68,6 +68,7 @@ import {
   runTriggerFromOrigin,
   startToolExecutionRun,
   startJobExecutionRun,
+  bindToolExecutionRunSession,
   finishToolExecutionRun,
   resolveRunActingIdentity,
   LOCAL_PERSON_RUN,
@@ -1223,4 +1224,19 @@ it("persists projectId from explicit option or parent without auto-inheriting pa
   })
   expect(explicit.projectId).toBe("proj-explicit")
   expect(explicit.initiator).toBeUndefined()
+})
+
+it("names the conversation of a run that opened before it had one", async () => {
+  await startToolExecutionRun(undefined, { runId: "execution:attempt-1" })
+  await bindToolExecutionRunSession("execution:attempt-1", "attempt-session")
+  expect((await getExecutionRun("execution:attempt-1"))?.sessionId).toBe("attempt-session")
+  expect(activeToolExecutionRunId("attempt-session")).toBe("execution:attempt-1")
+  await expect(
+    bindToolExecutionRunSession("execution:attempt-1", "another-session")
+  ).rejects.toThrow(/another conversation/)
+  await finishToolExecutionRun("execution:attempt-1")
+  expect(activeToolExecutionRunId("attempt-session")).toBeUndefined()
+  // An ended run executes nothing, so no conversation points at it.
+  await bindToolExecutionRunSession("execution:attempt-1", "attempt-session")
+  expect(activeToolExecutionRunId("attempt-session")).toBeUndefined()
 })

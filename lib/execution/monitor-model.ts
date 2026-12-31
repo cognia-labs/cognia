@@ -310,9 +310,13 @@ export function brokerLegRow(
   }
 }
 
-/** `${kind}:${sourceId}` — the key a legacy row is deduped against. */
-export function journalSourceKey(run: ExecutionRun): string {
-  return `${run.kind}:${run.sourceId}`
+/** `${kind}:${sourceId}` — the keys a legacy row is deduped against. */
+export function journalSourceKeys(run: ExecutionRun): string[] {
+  const keys = [`${run.kind}:${run.sourceId}`]
+  // A schedule's own turn (a board task's attempt, a scheduled external agent)
+  // names the Scheduler execution that runs it.
+  if (run.kind === "agent-turn") keys.push(`scheduled:${run.sourceId}`)
+  return keys
 }
 
 /**
@@ -425,7 +429,7 @@ export function sortExecutionRowsByRecency(rows: UnifiedExecutionRow[]): Unified
  */
 export function buildExecutionMonitorModel(input: BuildMonitorModelInput): UnifiedExecutionRow[] {
   const rows: UnifiedExecutionRow[] = []
-  const journalSourceKeys = new Set<string>()
+  const sourceKeys = new Set<string>()
 
   const standIns = brokerLegStandIns(input.executionRuns ?? [], input.brokerLegs)
   for (const leg of input.brokerLegs) {
@@ -438,21 +442,21 @@ export function buildExecutionMonitorModel(input: BuildMonitorModelInput): Unifi
   for (const run of input.executionRuns ?? []) {
     if (isTerminalRunStatus(run.status)) continue
     if (!inProject(run.projectId, input.projectId)) continue
-    journalSourceKeys.add(journalSourceKey(run))
+    for (const key of journalSourceKeys(run)) sourceKeys.add(key)
     if (supersededTeamRuns.has(run.id)) continue
     if (shownByLegs.has(run.id)) continue
     rows.push(journalRunRow(run))
   }
 
   for (const run of input.workflowRuns ?? []) {
-    if (journalSourceKeys.has(`${workflowRunSourceKind(run)}:${run.id}`)) continue
+    if (sourceKeys.has(`${workflowRunSourceKind(run)}:${run.id}`)) continue
     if (!ACTIVE_RUN_STATUSES.has(run.status)) continue
     if (!inProject(run.projectId, input.projectId)) continue
     rows.push(workflowRunRow(run))
   }
 
   for (const exec of input.schedulerExecutions ?? []) {
-    if (journalSourceKeys.has(`scheduled:${exec.id}`)) continue
+    if (sourceKeys.has(`scheduled:${exec.id}`)) continue
     if (!ACTIVE_EXEC_STATUSES.has(exec.status)) continue
     rows.push(schedulerExecutionRow(exec))
   }

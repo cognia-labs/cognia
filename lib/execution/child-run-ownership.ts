@@ -111,9 +111,18 @@ export function heldChildRunOwnership(): Promise<ReadonlySet<string> | null> {
   return currentOwnership().held()
 }
 
+/** Whether the launcher wrote this run, so it is reconciled here and nowhere else. */
+export async function isLauncherRun(runId: string): Promise<boolean> {
+  const { getDb } = await import("@/lib/db/schema")
+  const opening = await getDb().executionRunEvents.get(
+    `execution-event:${runId}:tool-entry:${runId}`
+  )
+  return opening?.type === "run.started" && opening.payload?.launchedBy === CHILD_RUN_LAUNCHER_MARK
+}
+
 export interface OrphanReconcileDeps {
-  /** Open `job` rows (queued, running, waiting, paused). */
-  listOpenJobRuns(): Promise<ExecutionRun[]>
+  /** Open rows of the kinds the launcher writes (queued, running, waiting, paused). */
+  listOpenRuns(): Promise<ExecutionRun[]>
   /** True when the row's opening event carries the launcher's mark. */
   isLauncherRun(runId: string): Promise<boolean>
   /** True when a `backgroundTasks` entry delivers this child's result. */
@@ -127,20 +136,13 @@ async function defaultDeps(): Promise<OrphanReconcileDeps> {
   const [{ listExecutionRuns, runEventJournal, semanticRunEvent, getExecutionRun }, { getDb }] =
     await Promise.all([import("@/lib/db/execution-runs"), import("@/lib/db/schema")])
   return {
-    listOpenJobRuns: () =>
+    listOpenRuns: () =>
       listExecutionRuns({
-        kinds: ["job"],
+        kinds: ["job", "agent-turn"],
         statuses: ["queued", "running", "waiting", "paused"],
         limit: Number.MAX_SAFE_INTEGER,
       }),
-    isLauncherRun: async (runId) => {
-      const opening = await getDb().executionRunEvents.get(
-        `execution-event:${runId}:tool-entry:${runId}`
-      )
-      return (
-        opening?.type === "run.started" && opening.payload?.launchedBy === CHILD_RUN_LAUNCHER_MARK
-      )
-    },
+    isLauncherRun,
     hasOutboxEntry: async (childId) => Boolean(await getDb().backgroundTasks.get(childId)),
     settleCancelled: async (runId) => {
       const run = await getExecutionRun(runId)
@@ -168,7 +170,7 @@ export async function reconcileOrphanedChildRuns(deps?: OrphanReconcileDeps): Pr
   const resolved = deps ?? (await defaultDeps())
   const claims = resolved.ownership ?? currentOwnership()
   // Rows first, claims second (see the module comment).
-  const open = await resolved.listOpenJobRuns()
+  const open = await resolved.listOpenRuns()
   if (open.length === 0) return []
   const held = await claims.held()
   if (!held) return []

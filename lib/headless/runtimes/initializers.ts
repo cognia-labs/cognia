@@ -42,6 +42,11 @@ registerHeadlessRuntime({
       if (useSchedulerStore.getState().schedulerStatus === "degraded") {
         ctx.log("warn", "Scheduler started with degraded scheduling or maintenance")
       }
+      // Attempts at board tasks whose execution ended while the Host was down.
+      const { reconcileAgentTaskRuntime } = await import("@/lib/agent-tasks/runtime")
+      await reconcileAgentTaskRuntime().catch((error) => {
+        ctx.log("error", `Failed to reconcile agent tasks: ${String(error)}`)
+      })
     } catch (error) {
       teardownBridge()
       stopSchedulerSystem()

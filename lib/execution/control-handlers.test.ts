@@ -236,6 +236,29 @@ describe("execution source control handlers", () => {
     installed.dispose()
   })
 
+  it("stops a turn the child-run launcher drives, and says so when it could not", async () => {
+    const installed = installExecutionRunControlHandlers()
+    const stopTurn = jest.fn()
+    const stop = () =>
+      installed.agent({
+        runId: "execution:attempt-1",
+        action: "stop",
+        idempotencyKey: "stop-attempt",
+        expectedRevision: 0,
+        actor: {},
+      })
+    try {
+      registerRunStop("execution:attempt-1", stopTurn)
+      await stop()
+      expect(stopTurn).toHaveBeenCalledWith("execution_run_stopped")
+      stopTurn.mockRejectedValueOnce(new Error("not held here"))
+      await expect(stop()).rejects.toThrow("could not be stopped")
+    } finally {
+      __resetRunStopsForTesting()
+      installed.dispose()
+    }
+  })
+
   it("closes a parked turn on Stop when nothing in this process runs it", async () => {
     const closeParkedAgentRun = jest.fn(async (runId: string) => runId === "run-parked")
     const installed = installExecutionRunControlHandlers({ closeParkedAgentRun })

@@ -78,6 +78,7 @@ import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identit
 import { createAgentTurnBotExecutor } from "@/lib/bot/runtime/executors/agent-turn"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import { executeChatTask } from "@/lib/scheduler/executors"
+import { SchedulerDatabase } from "@/lib/scheduler/scheduler-db"
 import { runGoalLoopHeadless } from "@/lib/scheduler/executors/goal-headless-runner"
 import { beginRemotePersonalRun } from "@/lib/ai/agent/external/runtimes/remote/remote-run-service"
 import { bindPersonalEgressOptions } from "./personal-egress"
@@ -1254,6 +1255,10 @@ async function resetMatrixFixture() {
   )
 }
 beforeEach(resetMatrixFixture)
+// The scheduled entries run executions the Scheduler never stored.
+beforeEach(
+  () => void jest.spyOn(SchedulerDatabase.prototype, "checkpointExecution").mockResolvedValue(true)
+)
 
 afterAll(async () => {
   await ExternalAgentManager.peekInstance()?.dispose()

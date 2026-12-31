@@ -820,8 +820,9 @@ async function captureAssistantReplyCore(
       // without this it continues indefinitely, leaving the session in a
       // stuck state that cascades into every subsequent turn (the renderer
       // reuses the same sessionId, the sidecar queues new messages behind
-      // the still-running turn, and every future send times out too).
-      void interruptSession(sessionId, { route }).catch(() => undefined)
+      // the still-running turn, and every future send times out too). A prompt
+      // still waiting to be sent is withdrawn instead, as on an abort.
+      if (sendDispatched) void interruptSession(sessionId, { route }).catch(() => undefined)
       finishErr(
         new RunAndCaptureError(
           `session ${sessionId} did not end within ${timeoutMs}ms`,
@@ -1125,16 +1126,18 @@ async function captureAssistantReplyCore(
     // ── Wire up abort handling first so a synchronous-abort signal
     //     short-circuits before we even subscribe.
     const abortHandler = () => {
-      // Best-effort interrupt — the sidecar may already be done.
-      void interruptSession(sessionId, { route }).catch(() => undefined)
-      // Before the prompt is sent there is no sidecar tail to drain. Once it is
-      // in flight, keep the event subscription alive until `session_ended` so
-      // the result usage emitted during interrupt is not lost. Bound the drain:
-      // a broken sidecar must never make cancellation hang indefinitely.
-      if (!promptSent) {
+      // A prompt that has not left yet is withdrawn (`cleanup` aborts its
+      // admission). There is no turn to stop, and the session may be serving
+      // somebody else's.
+      if (!sendDispatched) {
         finishErr(new RunAndCaptureError("aborted by signal", "aborted"))
         return
       }
+      // Best-effort interrupt — the sidecar may already be done. Keep the event
+      // subscription alive until `session_ended` so the result usage emitted
+      // during interrupt is not lost. Bound the drain: a broken sidecar must
+      // never make cancellation hang indefinitely.
+      void interruptSession(sessionId, { route }).catch(() => undefined)
       abortRequested = true
       if (timeoutHandle != null) {
         clearTimeout(timeoutHandle)
@@ -1954,6 +1957,7 @@ async function captureAssistantReplyCore(
             },
             ...(cap?.transcriptRuntime ? { transcriptRuntime: cap.transcriptRuntime } : {}),
             ...(cap?.beforeSend ? { beforeSend: cap.beforeSend } : {}),
+            ...(cap?.beforeDispatch ? { beforeDispatch: cap.beforeDispatch } : {}),
             ...(cap?.currentMessageId ? { messageId: cap.currentMessageId } : {}),
             route,
           }
@@ -2435,6 +2439,7 @@ async function captureBoundHostExternalReply(
     if (!settled) {
       const dispatch = async (prepared = options) => {
         await Promise.race([whenRemoteRunChannelSubscribed(runId), finished])
+        if (!settled && cap?.beforeDispatch) await cap.beforeDispatch()
         if (settled)
           throw new RunAndCaptureError(
             "Capture ownership ended before dispatch",

@@ -66,7 +66,11 @@ import { getDb } from "@/lib/db/schema"
 import type { BackgroundAgentKind } from "@/lib/ai/agent/background-agent-manager"
 import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
 import { loadPort } from "@/lib/modules/ports"
-import { finishToolExecutionRun, startToolExecutionRun } from "./acting-authority"
+import {
+  finishToolExecutionRun,
+  startToolExecutionRun,
+  type LocalPersonRun,
+} from "./acting-authority"
 import { registerRunStop, type RunStop } from "./run-stops"
 import { readCallerSession } from "./run-tree"
 import { CHILD_RUN_LAUNCHER_MARK, holdChildRunOwnership } from "./child-run-ownership"
@@ -169,6 +173,20 @@ export interface LaunchChildRunInput {
   title: string
   /** The child's own id. Defaults to a fresh one; a Squad run mints its own. */
   childId?: string
+  /**
+   * The child is a conversation of its own, such as an attempt at a board task
+   * (ADR-0288 §1). Its row is an `agent-turn`, which a person can steer as well
+   * as stop, written under the id its owner recorded first. The conversation is
+   * named by `bindToolExecutionRunSession` once it exists. Default: a `job` row.
+   */
+  turn?: {
+    runId: string
+    /** What the row projects, so a list shows the two once. Defaults to the run. */
+    sourceId?: string
+    projectId?: string
+    /** A schedule admitted it. Without a parent only: a child keeps its parent's admission. */
+    schedule?: { authorization?: LocalPersonRun }
+  }
   /** Where the dispatch span is reported. */
   surface?: SpanSurface
   /** Stops the child. Before the engine starts, nothing starts. */
@@ -740,9 +758,11 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
   let recoveryAuthority: RunAuthorityV1 | undefined
   let missingRecoveryParent = false
   try {
-    const existing = input.childId
-      ? await getExecutionRun(childJobExecutionRunId(input.childId))
-      : undefined
+    const existing = input.turn
+      ? await getExecutionRun(input.turn.runId)
+      : input.childId
+        ? await getExecutionRun(childJobExecutionRunId(input.childId))
+        : undefined
     parent = parentId ? await getExecutionRun(parentId) : undefined
     missingRecoveryParent = Boolean(
       parentId && !parent && !existing && input.missingParent === "unparented"
@@ -810,7 +830,8 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       }
     }
   }
-  const sessionId = input.sessionId ?? parent?.sessionId
+  // A turn has a conversation of its own, never the one its parent runs in.
+  const sessionId = input.sessionId ?? (input.turn ? undefined : parent?.sessionId)
   const surface = input.surface ?? "chat"
 
   if (input.target.kind === "squad") {
@@ -866,7 +887,7 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
 
   const target = input.target
   const childId = input.childId ?? crypto.randomUUID()
-  const executionRunId = childJobExecutionRunId(childId)
+  const executionRunId = input.turn?.runId ?? childJobExecutionRunId(childId)
   // Claimed before the row exists and released after it is settled, so a
   // reconciliation in any webview tells a live child from an orphan.
   const releaseOwnership = await holdChildRunOwnership(executionRunId)
@@ -883,6 +904,14 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
       ...(parent ? { parentRunId: parent.id } : {}),
       ...(resolved.authority ? { authority: resolved.authority } : {}),
       ...(pinnedAuthority ? { recoveryAuthority: pinnedAuthority } : {}),
+      ...(input.turn?.sourceId ? { sourceId: input.turn.sourceId } : {}),
+      ...(input.turn?.projectId ? { projectId: input.turn.projectId } : {}),
+      ...(input.turn?.schedule && !parent
+        ? {
+            automation: "schedule" as const,
+            scheduleAuthorization: input.turn.schedule.authorization,
+          }
+        : {}),
       title: input.title,
       launchedBy: CHILD_RUN_LAUNCHER_MARK,
     })

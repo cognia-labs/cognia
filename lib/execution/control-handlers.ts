@@ -285,6 +285,13 @@ export function installExecutionRunControlHandlers(deps: ExecutionRunControlHand
         controller.abort("execution_run_stopped")
         return
       }
+      // A turn the child-run launcher drives, such as a board task's attempt.
+      if (hasRunStop(command.runId)) {
+        if (!(await stopRegisteredRun(command.runId, "execution_run_stopped"))) {
+          throw new Error("Agent run could not be stopped")
+        }
+        return
+      }
       // A turn parked after a restart has nothing running it in any process:
       // Stop closes it instead of failing for want of a live controller.
       const closeParked =

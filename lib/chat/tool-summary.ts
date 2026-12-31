@@ -153,6 +153,13 @@ function inputPaths(name: string, input: Record<string, unknown>): string[] {
   return out
 }
 
+/** The paths a file-editing call names, by the tool's raw name. Empty for any other tool. */
+export function editedPathsOfCall(rawName: string, input: unknown): string[] {
+  const name = bareToolName(rawName).toLowerCase()
+  if (!EDIT_TOOLS.has(name) || !input || typeof input !== "object") return []
+  return inputPaths(name, input as Record<string, unknown>)
+}
+
 /**
  * The paths one message part wrote, as the agent spelled them. Empty for
  * anything but a completed file-editing call: one that failed, was denied or is
@@ -161,10 +168,8 @@ function inputPaths(name: string, input: Record<string, unknown>): string[] {
 export function editedPathsOfPart(part: unknown): string[] {
   const p = part as { type?: string; toolName?: string; state?: string; input?: unknown }
   if (p.state !== "output-available") return []
-  const name = resolveToolPartName(p)?.toLowerCase()
-  if (!name || !EDIT_TOOLS.has(name)) return []
-  if (!p.input || typeof p.input !== "object") return []
-  return inputPaths(name, p.input as Record<string, unknown>)
+  const name = resolveToolPartName(p)
+  return name ? editedPathsOfCall(name, p.input) : []
 }
 
 /** Collapse whitespace + clamp a target to keep the row single-line. */
