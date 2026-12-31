@@ -51,4 +51,23 @@ describe("LiveVoiceDockedBar", () => {
     await user.click(screen.getByLabelText("end"))
     expect(onEndSession).toHaveBeenCalledTimes(1)
   })
+
+  it("cannot be held to talk while an approval is asked", () => {
+    render(
+      <LiveVoiceDockedBar
+        activeDelegationCount={0}
+        microphoneHeld
+        muted={false}
+        onEndSession={jest.fn()}
+        onExpand={jest.fn()}
+        onPushToTalk={jest.fn()}
+        onToggleMute={jest.fn()}
+        phase="listening"
+        pushToTalkActive={false}
+        t={t}
+        turnMode="push-to-talk"
+      />
+    )
+    expect(screen.getByRole("button", { name: "turnControl.holdToTalk" })).toBeDisabled()
+  })
 })

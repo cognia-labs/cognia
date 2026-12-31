@@ -480,10 +480,12 @@ export async function handlePluginToolExec(
   request: PluginToolExecRequest,
   hostDeps: PluginToolExecHostDeps = {}
 ): Promise<PluginToolExecResponse> {
+  const run = () => runPluginToolExec(request, hostDeps)
   try {
-    return await getExecutionBroker().waitFor(request.sessionId, () =>
-      runPluginToolExec(request, hostDeps)
-    )
+    // Only a turn waits for its tool and may give up its place meanwhile.
+    return await (request.outsideTurn
+      ? run()
+      : getExecutionBroker().waitFor(request.sessionId, run))
   } finally {
     // ADR-0239: an outbound call's authorization covers what it delivers
     // while it runs, and ends when it returns.

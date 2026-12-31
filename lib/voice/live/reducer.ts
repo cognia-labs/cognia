@@ -71,6 +71,8 @@ export interface LiveVoiceState {
   /** Screened in-progress user speech transcript (e.g. Gemini `finished: false`). */
   userDraft?: string
   muted: boolean
+  /** True while the microphone is shut because a tool's approval is being asked. */
+  microphoneHeld?: boolean
   /** True when a cold reconnect had to truncate older turns to stay within context limits. */
   contextTruncated?: boolean
   error?: string

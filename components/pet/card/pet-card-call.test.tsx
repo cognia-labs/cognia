@@ -78,6 +78,8 @@ it("is held to talk, where the person chose that", () => {
   fireEvent.pointerDown(hold)
   fireEvent.pointerUp(hold)
   expect((call.pushToTalk as jest.Mock).mock.calls).toEqual([["begin"], ["end"]])
+  rerender(tree(callOf({ turnMode: "push-to-talk", microphoneHeld: true })))
+  expect(screen.getByTestId("pet-card-call-hold")).toBeDisabled()
   rerender(tree(callOf({ turnMode: "vad" })))
   expect(screen.queryByTestId("pet-card-call-hold")).toBeNull()
 })

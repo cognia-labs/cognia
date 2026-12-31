@@ -34,9 +34,9 @@
  *   is recomputed when the next one is ready.
  *
  * - **One response at a time.** A provider refuses a second `response-create`
- *   while it answers, and that error ends the call. The microphone stays open
- *   while tools run, so their results can land mid-answer or mid-sentence;
- *   {@link LiveVoiceController.requestContinuation} is where they wait.
+ *   while it answers. A released hold, a typed message and tool results can all
+ *   want one at the same moment; {@link LiveVoiceController.askForReply} is the
+ *   one place that asks, and where they wait.
  *
  * State is exposed as `subscribe`/`getSnapshot` so React can bind with
  * `useSyncExternalStore`. The reducer's referential stability is what keeps
@@ -119,9 +119,20 @@ const DEFAULT_CONTEXT_LIMITS: LiveVoiceContextLimits = {
   characterLimit: 16_000,
 }
 
-function isBenignCancelNotActiveError(
-  event: Extract<RealtimeServerEvent, { type: "error" }>
-): boolean {
+/** What a reply is asked for: something the person sent, or the results of tools. */
+type ReplyReason = "turn" | "results"
+
+type ErrorEvent = Extract<RealtimeServerEvent, { type: "error" }>
+
+/** A reply was asked for while the provider was still giving one. */
+function isAlreadyAnsweringError({ code, message }: ErrorEvent): boolean {
+  return (
+    code === "conversation_already_has_active_response" ||
+    /already has an active response/i.test(message ?? "")
+  )
+}
+
+function isBenignCancelNotActiveError(event: ErrorEvent): boolean {
   const code = (event.code ?? "").toLowerCase()
   const message = (event.message ?? "").toLowerCase()
   return (
@@ -246,10 +257,15 @@ export class LiveVoiceController {
   private pushToTalkActive = false
   /** Audio sent since push-to-talk was pressed. */
   private pushToTalkAudioMs = 0
-  /** The person is speaking, or their finished turn has no reply yet. */
-  private userTurnOpen = false
-  /** Tool results are with the provider, and it still has to be asked to go on. */
-  private continuationOwed = false
+  /**
+   * What the provider heard hands-free: the person is speaking, or has finished
+   * and gets a reply that nobody has to ask for.
+   */
+  private heardTurn: "speaking" | "finished" | null = null
+  /** The reply that was asked for and has not begun. */
+  private replyAsked: ReplyReason | null = null
+  /** The reply that has to be asked for once nothing is in its way. */
+  private replyOwed: ReplyReason | null = null
   private interruptionMode: LiveVoiceInterruptionMode
   private pendingSoftInterruptionTimer: ReturnType<typeof setTimeout> | null = null
   private textTurnCounter = 0
@@ -367,8 +383,9 @@ export class LiveVoiceController {
     this.pendingAudibleEouAt = null
     this.lastTransportFirstAudioMs = null
     this.pushToTalkActive = false
-    this.userTurnOpen = false
-    this.continuationOwed = false
+    this.heardTurn = null
+    this.replyAsked = null
+    this.replyOwed = null
     this.heldResponseId = null
     this.clearPendingSoftInterruption()
     this.textTurnCounter = 0
@@ -411,7 +428,7 @@ export class LiveVoiceController {
           gate: this.gate,
           send: (event) => {
             if (!this.transportReadyForUplink) return
-            if (event.type === "response-create") this.requestContinuation()
+            if (event.type === "response-create") this.askForReply("results")
             else this.transport?.send(event)
           },
           execute: toolExecution.execute,
@@ -486,7 +503,6 @@ export class LiveVoiceController {
     if (this.isMicrophoneHeldShut()) return
     this.pushToTalkActive = true
     this.pushToTalkAudioMs = 0
-    this.userTurnOpen = true
     if (this.isAssistantBusy()) {
       this.bargeIn()
     }
@@ -519,7 +535,8 @@ export class LiveVoiceController {
     const now = (this.options.now ?? Date.now)()
     this.lastEndOfUtteranceAt = now
     this.pendingAudibleEouAt = now
-    this.transport.commitUtterance()
+    this.transport.send({ type: "input-audio-commit" })
+    this.askForReply("turn")
     this.setState({ ...this.state, pushToTalkActive: false, phase: "thinking" })
   }
 
@@ -531,7 +548,6 @@ export class LiveVoiceController {
   cancelPushToTalk(): void {
     if (!this.pushToTalkActive) return
     this.pushToTalkActive = false
-    this.userTurnOpen = false
     this.applyMicrophoneMute()
     this.discardUnsentSpeech()
     this.setState({
@@ -539,7 +555,6 @@ export class LiveVoiceController {
       pushToTalkActive: false,
       phase: this.state.phase === "speaking" ? "listening" : this.state.phase,
     })
-    this.settleContinuation()
   }
 
   /** Configure how VAD speech-started events interrupt assistant playback (PG3). */
@@ -598,7 +613,6 @@ export class LiveVoiceController {
     const now = (this.options.now ?? Date.now)()
     this.lastEndOfUtteranceAt = now
     this.pendingAudibleEouAt = now
-    this.userTurnOpen = true
 
     this.setState({
       ...this.state,
@@ -613,7 +627,7 @@ export class LiveVoiceController {
       type: "conversation-item-create",
       item: { type: "text-message", role: "user", text: screened },
     })
-    this.transport.send({ type: "response-create" })
+    this.askForReply("turn")
     return true
   }
 
@@ -1075,6 +1089,10 @@ export class LiveVoiceController {
   /** The capture is muted while the user muted it, PTT is released, lifecycle paused, or a tool hold is up. */
   private applyMicrophoneMute(): void {
     this.capture?.setMuted(this.isCaptureMuted())
+    const microphoneHeld = this.gate.suspended
+    if (microphoneHeld !== (this.state.microphoneHeld ?? false)) {
+      this.setState({ ...this.state, microphoneHeld })
+    }
   }
 
   /** Forget speech nobody sent, here and in the provider's buffer, so that a later turn cannot start with it. */
@@ -1083,22 +1101,40 @@ export class LiveVoiceController {
     this.setInputLevel(0)
     if (!this.transport?.isOpen || !this.transportReadyForUplink) return
     this.transport.send({ type: "input-audio-clear" })
+    // The provider will not hear that sentence end, so no reply comes from it.
+    if (this.heardTurn === "speaking") this.heardTurn = null
+    this.settleReply()
   }
 
   /**
-   * Ask the provider to go on with the tool results it was just given.
+   * Ask the provider for a reply, to what the person sent or to the tool
+   * results it was just given.
    *
-   * While it answers something else, the request waits for that answer to end.
-   * While the person has the turn it is not needed: the reply to them comes
-   * after the results and takes them in.
+   * While it answers, was already asked, or the person holds to talk, the
+   * request waits. Results also wait while the provider hears the person: the
+   * reply to them comes after the results and takes them in.
    */
-  private requestContinuation(): void {
-    this.continuationOwed = this.assistantResponseActive || this.userTurnOpen
-    if (!this.continuationOwed) this.transport?.send({ type: "response-create" })
+  private askForReply(reason: ReplyReason): void {
+    if (this.activeSession.capabilities.repliesOnRequest === false) {
+      if (reason === "turn") this.transport?.send({ type: "response-create" })
+      return
+    }
+    if (
+      this.assistantResponseActive ||
+      this.replyAsked ||
+      this.pushToTalkActive ||
+      (reason === "results" && this.heardTurn)
+    ) {
+      if (this.replyOwed !== "turn") this.replyOwed = reason
+      return
+    }
+    this.replyOwed = null
+    this.replyAsked = reason
+    this.transport?.send({ type: "response-create" })
   }
 
-  private settleContinuation(): void {
-    if (this.continuationOwed && this.transportReadyForUplink) this.requestContinuation()
+  private settleReply(): void {
+    if (this.replyOwed && this.transportReadyForUplink) this.askForReply(this.replyOwed)
   }
 
   private sendFrame(frame: CaptureFrame): void {
@@ -1127,7 +1163,11 @@ export class LiveVoiceController {
     }
 
     if (this.pushToTalkActive) this.pushToTalkAudioMs += (payload.length / wireRate) * 1000
-    transport.send({ type: "input-audio-append", audio: encodeUplinkAudio(payload) })
+    // A held sentence is sent as one turn, so a slow socket may delay it but not cut it.
+    transport.send(
+      { type: "input-audio-append", audio: encodeUplinkAudio(payload) },
+      { keep: this.pushToTalkActive }
+    )
     this.resolveFirstAudioFrame()
   }
 
@@ -1139,16 +1179,20 @@ export class LiveVoiceController {
     // this connection even after a newer response has started (AV04).
     if (this.isAssistantOutputEvent(event)) {
       const responseId = this.assistantEventResponseId(event)
-      if (responseId && this.cancelledResponseIds.has(responseId)) return
+      if (responseId && this.cancelledResponseIds.has(responseId)) {
+        // It may have been in the way of the next one until now.
+        if (event.type === "response-done") this.settleReply()
+        return
+      }
     }
 
     if (event.type === "response-created") {
       this.beginAssistantResponse(event.responseId)
       this.toolRuntime?.beginResponse(event.responseId)
-      if (this.pushToTalkActive) {
-        // The answer to the turn before, while the person already says more.
+      if (this.pushToTalkActive || this.replyOwed === "turn") {
+        // The answer to the turn before, while the person already says or has sent more.
         this.bargeIn()
-        this.userTurnOpen = true
+        this.settleReply()
         return
       }
     } else if (this.suppressAssistantOutput && this.isAssistantOutputEvent(event)) {
@@ -1203,7 +1247,7 @@ export class LiveVoiceController {
         this.playback?.endTurn()
         break
       case "speech-started": {
-        this.userTurnOpen = true
+        this.heardTurn = "speaking"
         if (this.isAssistantBusy()) {
           if (this.interruptionMode === "off") {
             return
@@ -1217,6 +1261,12 @@ export class LiveVoiceController {
         break
       }
       case "speech-stopped":
+        if (this.heardTurn) {
+          // While it answers, the provider does not start a second reply by itself.
+          this.heardTurn = this.assistantResponseActive ? null : "finished"
+          // The one it starts now takes in the results it already has.
+          if (this.heardTurn && this.replyOwed === "results") this.replyOwed = null
+        }
         if (this.pendingSoftInterruptionTimer !== null) {
           // Brief sound ended before confirmation threshold — resume assistant playback (PG3).
           this.recoverFalseInterruption()
@@ -1273,11 +1323,11 @@ export class LiveVoiceController {
           } else {
             this.toolRuntime?.abandonResponse(event.responseId)
           }
-          this.settleContinuation()
+          this.settleReply()
         } else {
           this.playback?.endTurn()
           this.toolRuntime?.endResponse(event.responseId)
-          this.settleContinuation()
+          this.settleReply()
           const stillPlaying =
             this.playback?.state === "playing" || this.playback?.state === "paused"
           if (stillPlaying) {
@@ -1307,6 +1357,13 @@ export class LiveVoiceController {
       case "error": {
         // Ignore benign race where a cancel arrived right after inference finished (BV24).
         if (isBenignCancelNotActiveError(event) && this.transport?.isOpen) {
+          return
+        }
+        const asked = this.replyAsked
+        this.replyAsked = null
+        if (isAlreadyAnsweringError(event) && this.transport?.isOpen) {
+          // Nothing is lost: the request goes again when that answer ends.
+          this.replyOwed ??= asked ?? "results"
           return
         }
         const nextState = reduceLiveVoiceServerEvent(this.state, event, {
@@ -1367,7 +1424,7 @@ export class LiveVoiceController {
           output: serializeToolOutput({ error: "tool calling is not available in this session" }),
         },
       })
-      this.requestContinuation()
+      this.askForReply("results")
       return
     }
 
@@ -1456,8 +1513,9 @@ export class LiveVoiceController {
     this.transportReadyForUplink = false
     this.clearPendingSoftInterruption()
     this.cancelPushToTalk()
-    this.userTurnOpen = false
-    this.continuationOwed = false
+    this.heardTurn = null
+    this.replyAsked = null
+    this.replyOwed = null
     this.heldResponseId = null
     this.interruptPlayback()
     this.pendingAssistantFinal = null
@@ -1784,8 +1842,9 @@ export class LiveVoiceController {
   }
 
   private beginAssistantResponse(responseId: string): void {
-    this.userTurnOpen = false
-    this.continuationOwed = false
+    // What is still owed came too late for this one, and is asked for after it.
+    this.replyAsked = null
+    this.heardTurn = null
     this.suppressAssistantOutput = false
     this.suppressedResponseId = null
     this.assistantResponseId = responseId

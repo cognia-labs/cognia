@@ -13,6 +13,8 @@ import type { LiveVoiceTranslate } from "./live-voice-transparency-bar"
 export interface LiveVoiceDockedBarProps {
   phase: LiveVoicePhase
   muted: boolean
+  /** An approval is being asked, and the call hears nothing until it is answered. */
+  microphoneHeld?: boolean
   turnMode: LiveVoiceTurnMode
   pushToTalkActive: boolean
   activeDelegationCount: number
@@ -31,6 +33,7 @@ export interface LiveVoiceDockedBarProps {
 export function LiveVoiceDockedBar({
   phase,
   muted,
+  microphoneHeld = false,
   turnMode,
   pushToTalkActive,
   activeDelegationCount,
@@ -61,7 +64,7 @@ export function LiveVoiceDockedBar({
         <HoldToTalkButton
           active={pushToTalkActive}
           className="h-7 gap-1 px-2 text-xs"
-          disabled={muted}
+          disabled={muted || microphoneHeld}
           onPushToTalk={onPushToTalk}
           size="sm"
           t={t}

@@ -191,7 +191,7 @@ export function PetCardCall({ call, pet, approval }: PetCardCallProps) {
             active={state.pushToTalkActive === true}
             className="h-10 rounded-full"
             data-testid="pet-card-call-hold"
-            disabled={state.muted}
+            disabled={state.muted || state.microphoneHeld}
             onPushToTalk={call.pushToTalk}
             t={tLive}
           />

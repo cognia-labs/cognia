@@ -58,9 +58,6 @@ class FakeTransport {
   send(event: RealtimeClientEvent) {
     this.sent.push(event)
   }
-  commitUtterance() {
-    this.sent.push({ type: "input-audio-commit" }, { type: "response-create" })
-  }
   close(code?: number, reason?: string) {
     this.closed = { code, reason }
   }
@@ -1752,6 +1749,148 @@ describe("one response at a time", () => {
     expect(h.asked()).toBe(1)
   })
 
+  it("asks again for a result that came after the reply was asked for", async () => {
+    const h = await toolRunning({ turnMode: "push-to-talk" })
+    h.controller.beginPushToTalk()
+    h.getCapture()!.emit(HALF_A_SECOND)
+    h.controller.endPushToTalk()
+    expect(h.asked()).toBe(1)
+
+    await h.finishTool()
+    h.emitServer(created("r2"))
+    expect(h.asked()).toBe(1)
+
+    h.emitServer(done("r2"))
+    expect(h.asked()).toBe(2)
+  })
+
+  it("asks after the reply for a result that came when the person had finished", async () => {
+    const h = await toolRunning()
+    h.emitServer(event({ type: "speech-started" }))
+    h.emitServer(event({ type: "speech-stopped" }))
+    await h.finishTool()
+    h.emitServer(created("r2"))
+    expect(h.asked()).toBe(0)
+
+    h.emitServer(done("r2"))
+    expect(h.asked()).toBe(1)
+  })
+
+  it.each([
+    ["mutes", (h: ReturnType<typeof harness>) => h.controller.setMuted(true)],
+    [
+      "changes to push to talk",
+      (h: ReturnType<typeof harness>) => h.controller.setTurnMode("push-to-talk"),
+    ],
+    [
+      "leaves the app",
+      (h: ReturnType<typeof harness>) => h.controller.pauseForLifecycle("background"),
+    ],
+  ])("asks for the result when the person %s in the middle of a sentence", async (_, leave) => {
+    const h = await toolRunning()
+    h.emitServer(event({ type: "speech-started" }))
+    leave(h)
+
+    await h.finishTool()
+    expect(h.asked()).toBe(1)
+  })
+
+  it.each(["off", "confirm"] as const)(
+    "asks for the result after a sound that did not interrupt (%s)",
+    async (interruptionMode) => {
+      const h = await toolRunning({ interruptionMode })
+      h.emitServer(created("r2"))
+      h.emitServer(event({ type: "speech-started" }))
+      h.emitServer(event({ type: "speech-stopped" }))
+      h.emitServer(done("r2"))
+
+      await h.finishTool()
+      expect(h.asked()).toBe(1)
+    }
+  )
+
+  it("answers two quick holds with one reply, to both", async () => {
+    const h = harness({ turnMode: "push-to-talk" })
+    await h.controller.start()
+    await h.open()
+    const types = () => h.transport.sent.map(({ type }) => type)
+    const hold = () => {
+      h.controller.beginPushToTalk()
+      h.getCapture()!.emit(HALF_A_SECOND)
+      h.controller.endPushToTalk()
+    }
+    hold()
+    hold()
+    expect(h.transport.eventsOfType("input-audio-commit")).toHaveLength(2)
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
+
+    h.emitServer(created("r1"))
+    expect(types().slice(-2)).toEqual(["response-cancel", "response-create"])
+    h.emitServer(done("r1", "cancelled"))
+    h.emitServer(created("r2"))
+    h.emitServer(done("r2"))
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(2)
+  })
+
+  it("asks once for two messages typed in a row", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+    h.controller.sendTextMessage("first")
+    h.controller.sendTextMessage("second")
+
+    expect(h.transport.eventsOfType("conversation-item-create")).toHaveLength(2)
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
+  })
+
+  it("survives a refused request and repeats it when the answer in its way ends", async () => {
+    const h = harness({ turnMode: "push-to-talk" })
+    await h.controller.start()
+    await h.open()
+    h.emitServer(created("r1"))
+    h.controller.beginPushToTalk()
+    h.getCapture()!.emit(HALF_A_SECOND)
+    h.controller.endPushToTalk()
+
+    // The provider was not done with stopping the first answer.
+    h.emitServer(
+      event({
+        type: "error",
+        code: "conversation_already_has_active_response",
+        message: "Conversation already has an active response in progress: r1.",
+      })
+    )
+    expect(h.controller.getSnapshot().phase).toBe("thinking")
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(1)
+
+    h.emitServer(done("r1", "cancelled"))
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(2)
+  })
+
+  it("can ask again after a request that failed", async () => {
+    const h = harness()
+    await h.controller.start()
+    await h.open()
+    h.controller.sendTextMessage("first")
+    h.emitServer(event({ type: "error", message: "Rate limit reached" }))
+    h.controller.sendTextMessage("second")
+
+    expect(h.transport.eventsOfType("response-create")).toHaveLength(2)
+  })
+
+  it("lets a provider that goes on by itself do so, and still ends a typed turn", async () => {
+    const h = await toolRunning({
+      session: session({ capabilities: { ...CAPABILITIES, repliesOnRequest: false } }),
+    })
+    await h.finishTool()
+    expect(h.transport.eventsOfType("conversation-item-create")).toHaveLength(1)
+    expect(h.asked()).toBe(0)
+
+    h.controller.sendTextMessage("first")
+    h.controller.sendTextMessage("second")
+    expect(h.asked()).toBe(2)
+  })
+
   it("goes on after an approval, although asking cut the response short", async () => {
     let approve: (answer: { approved: boolean }) => void = () => undefined
     const h = harness({
@@ -1782,10 +1921,12 @@ describe("one response at a time", () => {
       })
     )
     expect(h.transport.eventsOfType("response-cancel")).toHaveLength(1)
+    expect(h.controller.getSnapshot().microphoneHeld).toBe(true)
     h.emitServer(done("r1", "cancelled"))
 
     approve({ approved: true })
     await settle()
+    expect(h.controller.getSnapshot().microphoneHeld).toBe(false)
 
     expect(h.transport.eventsOfType("conversation-item-create")).toHaveLength(1)
     expect(h.transport.eventsOfType("response-create")).toHaveLength(1)

@@ -1252,6 +1252,7 @@ export function LiveVoiceDialog({
       {docked && (
         <LiveVoiceDockedBar
           activeDelegationCount={activeDelegationCount}
+          microphoneHeld={state.microphoneHeld}
           muted={state.muted}
           onEndSession={endSession}
           onExpand={expandFromDock}
@@ -1525,6 +1526,7 @@ export function LiveVoiceDialog({
               effectiveTurnMode={effectiveTurnMode}
               hasController={Boolean(controller)}
               microphoneReady={microphoneReady}
+              microphoneHeld={state.microphoneHeld}
               muted={state.muted}
               onEndSession={endSession}
               onInterruptionModeChange={updateInterruptionMode}

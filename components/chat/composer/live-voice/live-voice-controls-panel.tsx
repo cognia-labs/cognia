@@ -40,6 +40,8 @@ export interface AudioOutputDeviceOption {
 export interface LiveVoiceControlsPanelProps {
   hasController: boolean
   muted: boolean
+  /** An approval is being asked, and the call hears nothing until it is answered. */
+  microphoneHeld?: boolean
   microphoneReady: boolean
   switchingMic: boolean
   activeMicId: string | undefined
@@ -63,6 +65,7 @@ export interface LiveVoiceControlsPanelProps {
 export function LiveVoiceControlsPanel({
   hasController,
   muted,
+  microphoneHeld = false,
   microphoneReady,
   switchingMic,
   activeMicId,
@@ -210,7 +213,7 @@ export function LiveVoiceControlsPanel({
             active={pushToTalkActive}
             className="h-9 gap-1.5 px-3"
             data-testid="live-voice-ptt-button"
-            disabled={muted}
+            disabled={muted || microphoneHeld}
             onPushToTalk={onPushToTalk}
             size="sm"
             t={t}

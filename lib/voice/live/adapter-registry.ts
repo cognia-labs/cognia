@@ -58,6 +58,8 @@ export const LIVE_VOICE_CAPABILITIES: Readonly<Record<LiveVoiceProviderId, LiveV
       supportsTools: true,
       supportsPushToTalk: false,
       supportsMidCallSessionUpdate: false,
+      // Asked again after a tool result, it would start its answer over.
+      repliesOnRequest: false,
       supportsNonInterruptingVad: true,
       supportsServerVad: true,
       supportsBargeIn: true,

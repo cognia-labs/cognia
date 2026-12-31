@@ -57,6 +57,13 @@ const tool = (name: string, access?: string) => ({
   ...(access ? { access } : {}),
 })
 
+const STANDARD: NonNullable<ChatSession["composition"]> = {
+  presetId: "standard",
+  authority: "default",
+  toolPresentation: "native",
+  orchestration: "direct",
+}
+
 const offered = async () => (await listLiveVoiceReadTools("s1")).map(({ name }) => name)
 
 const call = (name: string) =>
@@ -119,6 +126,15 @@ describe("listLiveVoiceReadTools", () => {
     character = { toolFilter: { mode: "deny", tools: ["read_notes"] } }
     await expect(offered()).resolves.toEqual(["search_notes"])
     session = { ...session, toolFilter: { mode: "all" } }
+    await expect(offered()).resolves.toEqual(["search_notes", "read_notes"])
+  })
+
+  it("offers nothing where the list of tools is fixed", async () => {
+    session = { id: "s1", kind: "workflow-editor" }
+    await expect(offered()).resolves.toEqual([])
+    session = { id: "s1", composition: { ...STANDARD, presetId: "minimal" } }
+    await expect(offered()).resolves.toEqual([])
+    session = { id: "s1", composition: STANDARD }
     await expect(offered()).resolves.toEqual(["search_notes", "read_notes"])
   })
 

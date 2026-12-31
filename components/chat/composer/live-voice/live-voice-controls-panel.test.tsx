@@ -87,6 +87,28 @@ describe("LiveVoiceControlsPanel", () => {
     expect(props.onPushToTalk.mock.calls).toEqual([["begin"], ["end"]])
   })
 
+  it("leaves the space bar to the approval's buttons while an approval is asked", async () => {
+    const props = {
+      ...baseProps(),
+      effectiveTurnMode: "push-to-talk" as const,
+      microphoneHeld: true,
+    }
+    const onAllow = jest.fn()
+    const user = userEvent.setup()
+    render(
+      <TooltipProvider>
+        <LiveVoiceControlsPanel {...props} />
+        <button onClick={onAllow}>Allow</button>
+      </TooltipProvider>
+    )
+    expect(screen.getByTestId("live-voice-ptt-button")).toBeDisabled()
+
+    screen.getByRole("button", { name: "Allow" }).focus()
+    await user.keyboard(" ")
+    expect(onAllow).toHaveBeenCalledTimes(1)
+    expect(props.onPushToTalk).not.toHaveBeenCalled()
+  })
+
   it("renders output selector when output sinks are available", () => {
     const props = baseProps()
     render(

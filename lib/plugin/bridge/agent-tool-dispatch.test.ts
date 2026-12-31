@@ -958,9 +958,13 @@ describe("handlePluginToolExec — unified invokePluginTool path", () => {
       expect((await handlePluginToolExec(makeRequest())).error).toContain("sandbox runtime")
       expect(execute).not.toHaveBeenCalled()
 
+      const waitFor = jest.spyOn(getExecutionBroker(), "waitFor")
       const response = await handlePluginToolExec(makeRequest({ outsideTurn: true }))
 
       expect(response.result).toEqual({ ok: true })
+      // The running turn is not the one that waits.
+      expect(waitFor).not.toHaveBeenCalled()
+      waitFor.mockRestore()
       expect(execute).toHaveBeenCalledWith(
         { hello: "world" },
         expect.objectContaining({

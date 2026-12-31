@@ -9,6 +9,8 @@
  * still runs: the agent, its limits or its place may change during the call.
  */
 
+import { MINIMAL_PRESET_ID } from "@/lib/agent/composition/preset-catalog"
+import { sessionComposition } from "@/lib/agent/session-runtime-choice"
 import { toolOwnerBeforePlugin } from "@/lib/ai/agent/execution/contributions/tool-contributions"
 import {
   finalizeToolSurface,
@@ -44,7 +46,10 @@ function onlyReads(tool: PluginToolEntry): boolean {
 export async function listLiveVoiceReadTools(sessionId: string): Promise<PluginToolEntry[]> {
   if (isRemoteHostActive() || !(await sessionRunsHere(sessionId))) return []
   const [session, settings] = await Promise.all([getSession(sessionId), getSettings()])
-  if (!session) return []
+  // A workflow conversation and a minimal agent have a fixed list of tools, and
+  // no plugin's lookup is on it.
+  if (!session || session.kind === "workflow-editor") return []
+  if (sessionComposition(session).presetId === MINIMAL_PRESET_ID) return []
   const character = session.characterId
     ? await resolveCharacterById(session.characterId)
     : undefined

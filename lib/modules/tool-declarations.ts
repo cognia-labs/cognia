@@ -6,8 +6,8 @@
  * literals beside one lazy import per family. This file answers questions
  * about them without loading any module: which module owns a name, which
  * permission classes a tool belongs to, and the name lists other kernel
- * policy derives from them (the outbound tools, a probe's denials, live
- * voice's non-cancellable tools).
+ * policy derives from them (the outbound tools, a probe's denials). Live voice
+ * asks about single tools.
  *
  * The lists cover every declared tool whatever its module's stage: a list
  * that denies or reviews a tool an `experimental` module never offers costs

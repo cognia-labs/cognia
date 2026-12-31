@@ -36,9 +36,9 @@ export interface PluginToolExecRequest {
   runsOnHost?: boolean
   /**
    * The call belongs to no agent turn: a live voice model reads something for
-   * the person. It works in the conversation's directory and takes neither a
-   * running turn's message nor the conversation's runtime placement, so the
-   * caller checks that the conversation runs here.
+   * the person. It works in the conversation's directory and leaves a running
+   * turn alone: it takes neither its message nor its runtime placement, and does
+   * not count as its wait. The caller checks that the conversation runs here.
    */
   outsideTurn?: boolean
 }

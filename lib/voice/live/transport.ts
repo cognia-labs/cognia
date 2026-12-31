@@ -122,7 +122,8 @@ export class LiveVoiceTransport {
   private audioQueue: Array<{
     event: RealtimeClientEvent
     generation: number
-    enqueuedAt: number
+    /** When it is not worth sending any more. Infinity for what must arrive. */
+    staleAt: number
   }> = []
   private draining = false
   private droppedAudioFrames = 0
@@ -157,34 +158,22 @@ export class LiveVoiceTransport {
    * (AV07). An utterance that was already committed stays, whole.
    */
   private clearPendingAudio(): void {
-    this.droppedAudioFrames += this.audioQueue.splice(this.committedLength()).length
+    const committed = this.audioQueue.findLastIndex(
+      (item) => item.event.type === "input-audio-commit"
+    )
+    const kept = this.audioQueue.filter(
+      (item, index) => index < committed || item.event.type !== "input-audio-append"
+    )
+    this.droppedAudioFrames += this.audioQueue.length - kept.length
+    this.audioQueue = kept
   }
 
-  /** How much of the audio queue belongs to turns that were already committed. */
-  private committedLength(): number {
-    return this.audioQueue.findLastIndex((item) => item.event.type !== "input-audio-append") + 1
-  }
-
-  /**
-   * Send what was said since the last commit as one turn, and ask for the reply.
-   *
-   * Both wait behind the audio they are about. A reply request sent as an
-   * ordinary control event would overtake a backlog and ask the provider to
-   * answer a turn it has not received.
-   */
-  commitUtterance(): void {
-    if (!this.isOpen) return
-    this.queueInOrder({ type: "input-audio-commit" })
-    this.queueInOrder({ type: "response-create" })
-    void this.drainSendQueue()
-  }
-
-  /** Queue an event behind the audio before it. It never goes stale. */
-  private queueInOrder(event: RealtimeClientEvent): void {
+  /** Queue an event behind the audio before it. */
+  private queueInOrder(event: RealtimeClientEvent, staleAfterMs = Number.POSITIVE_INFINITY): void {
     this.audioQueue.push({
       event,
       generation: this.connectionGeneration,
-      enqueuedAt: Number.POSITIVE_INFINITY,
+      staleAt: (this.options.now ?? Date.now)() + staleAfterMs,
     })
   }
 
@@ -368,49 +357,43 @@ export class LiveVoiceTransport {
    * Uses a prioritized two-lane outbound queue (AV07):
    * - Control events (`input-audio-clear`, `response-cancel`, `session-update`,
    *   tool outputs, etc.) always drain ahead of queued audio frames.
+   * - `input-audio-commit` and `response-create` wait behind the audio they are
+   *   about. Overtaking a backlog, they would ask the provider to answer a turn
+   *   it has not received.
    * - `input-audio-clear` forgets what is being said: queued audio is purged, so
    *   stale pre-mute audio never stalls or overtakes it. It follows a turn that
-   *   {@link commitUtterance} queued, which the person did send.
-   * - `response-cancel` forgets what was asked: such a queued turn goes, with its
-   *   reply request. What the person is saying now stays.
+   *   was committed, which the person did send.
    * - Audio frames sit in a bounded TTL queue so a slow native/network send
-   *   sheds stale frames instead of building an unbounded backlog.
+   *   sheds stale frames instead of building an unbounded backlog. A frame sent
+   *   with `keep` arrives late instead.
    * - Every queued item is tagged with `connectionGeneration` so closing or
    *   reconnecting can never leak frames onto the next socket (CR1).
    */
-  send(event: RealtimeClientEvent): void {
+  send(event: RealtimeClientEvent, { keep = false }: { keep?: boolean } = {}): void {
     if (!this.isOpen) return
-    const generation = this.connectionGeneration
-    const now = this.options.now ?? Date.now
-    const maxFrames = this.options.maxAudioQueueFrames ?? DEFAULT_MAX_AUDIO_QUEUE_FRAMES
 
-    if (event.type === "input-audio-append") {
-      this.audioQueue.push({ event, generation, enqueuedAt: now() })
-      // Shed oldest audio appends when the queue exceeds its cap.
-      while (
-        this.audioQueue.filter((item) => item.event.type === "input-audio-append").length >
-        maxFrames
-      ) {
-        const dropIndex = this.audioQueue.findIndex(
-          (item) => item.event.type === "input-audio-append"
-        )
-        if (dropIndex < 0) break
-        this.audioQueue.splice(dropIndex, 1)
+    if (event.type === "input-audio-append" && !keep) {
+      this.queueInOrder(event, this.options.maxAudioQueueAgeMs ?? DEFAULT_MAX_AUDIO_QUEUE_AGE_MS)
+      const maxFrames = this.options.maxAudioQueueFrames ?? DEFAULT_MAX_AUDIO_QUEUE_FRAMES
+      const canGoStale = this.audioQueue.filter((item) => Number.isFinite(item.staleAt))
+      // Shed the oldest frame when the queue exceeds its cap.
+      if (canGoStale.length > maxFrames) {
+        this.audioQueue.splice(this.audioQueue.indexOf(canGoStale[0]), 1)
         this.droppedAudioFrames += 1
       }
+    } else if (
+      event.type === "input-audio-append" ||
+      event.type === "input-audio-commit" ||
+      event.type === "response-create"
+    ) {
+      this.queueInOrder(event)
     } else if (event.type === "input-audio-clear") {
       this.clearPendingAudio()
       // Overtaking a committed utterance would empty the buffer it is about.
       if (this.audioQueue.length > 0) this.queueInOrder(event)
-      else this.controlQueue.push({ event, generation })
+      else this.controlQueue.push({ event, generation: this.connectionGeneration })
     } else {
-      if (event.type === "response-cancel") {
-        const asked = this.audioQueue.splice(0, this.committedLength())
-        this.droppedAudioFrames += asked.filter(
-          (item) => item.event.type === "input-audio-append"
-        ).length
-      }
-      this.controlQueue.push({ event, generation })
+      this.controlQueue.push({ event, generation: this.connectionGeneration })
     }
 
     void this.drainSendQueue()
@@ -420,7 +403,6 @@ export class LiveVoiceTransport {
     if (this.draining) return
     this.draining = true
     const now = this.options.now ?? Date.now
-    const maxAgeMs = this.options.maxAudioQueueAgeMs ?? DEFAULT_MAX_AUDIO_QUEUE_AGE_MS
 
     try {
       while (this.controlQueue.length > 0 || this.audioQueue.length > 0) {
@@ -437,7 +419,7 @@ export class LiveVoiceTransport {
           const audio = this.audioQueue.shift()
           if (!audio) continue
           if (audio.generation !== this.connectionGeneration) continue
-          if (audio.event.type === "input-audio-append" && now() - audio.enqueuedAt > maxAgeMs) {
+          if (now() > audio.staleAt) {
             this.droppedAudioFrames += 1
             continue
           }

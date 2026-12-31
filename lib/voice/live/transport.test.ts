@@ -680,12 +680,13 @@ describe("prioritized outbound queue and connection generation (AV07, CR1)", () 
 
   describe("a push-to-talk turn on a slow connection", () => {
     /** The first send hangs until released, so everything after it queues up. */
-    async function backlogged() {
+    async function backlogged(options: { now?: () => number } = {}) {
       const sent: string[] = []
-      let release: () => void = () => undefined
+      let unblock: () => void = () => undefined
       const transport = createLiveVoiceTransport({
         adapter: fakeAdapter(),
         onServerEvent: () => undefined,
+        ...options,
         openNativeSocket: async () =>
           ({
             id: "native-slow",
@@ -693,20 +694,26 @@ describe("prioritized outbound queue and connection generation (AV07, CR1)", () 
               const { type, audio } = JSON.parse(wire) as { type: string; audio?: string }
               sent.push(audio ?? type)
               if (sent.length > 1) return Promise.resolve()
-              return new Promise<void>((resolve) => (release = resolve))
+              return new Promise<void>((resolve) => (unblock = resolve))
             },
             close: async () => undefined,
           }) as never,
       })
       await transport.connect(HOST_SESSION)
-      const say = (audio: string) => transport.send({ type: "input-audio-append", audio })
+      const say = (audio: string) =>
+        transport.send({ type: "input-audio-append", audio }, { keep: true })
+      const release = () => {
+        transport.send({ type: "input-audio-commit" })
+        transport.send({ type: "response-create" })
+      }
       say("a0")
       await Promise.resolve()
       return {
         transport,
         say,
+        release,
         async finish() {
-          release()
+          unblock()
           await flush()
           return sent
         },
@@ -714,11 +721,11 @@ describe("prioritized outbound queue and connection generation (AV07, CR1)", () 
     }
 
     it("asks for the reply after the audio and its commit, and lets other events pass", async () => {
-      const { transport, say, finish } = await backlogged()
+      const { transport, say, release, finish } = await backlogged()
       say("a1")
-      transport.commitUtterance()
+      release()
       say("a2")
-      transport.commitUtterance()
+      release()
       transport.send({
         type: "conversation-item-truncate",
         itemId: "i",
@@ -739,9 +746,9 @@ describe("prioritized outbound queue and connection generation (AV07, CR1)", () 
     })
 
     it("keeps a sent turn when the next one is cleared, and clears after it", async () => {
-      const { transport, say, finish } = await backlogged()
+      const { transport, say, release, finish } = await backlogged()
       say("a1")
-      transport.commitUtterance()
+      release()
       say("a2")
       transport.send({ type: "input-audio-clear" })
 
@@ -755,22 +762,39 @@ describe("prioritized outbound queue and connection generation (AV07, CR1)", () 
       expect(transport.droppedAudioCount).toBe(1)
     })
 
-    it("withdraws an unsent turn with its reply request on cancel, not what is said since", async () => {
-      const { transport, say, finish } = await backlogged()
+    it("keeps an unsent turn when an answer is cancelled, which it does not belong to", async () => {
+      const { transport, say, release, finish } = await backlogged()
       say("a1")
-      transport.commitUtterance()
-      say("a2")
+      release()
       transport.send({ type: "response-cancel" })
 
-      expect(await finish()).toEqual(["a0", "response-cancel", "a2"])
+      expect(await finish()).toEqual([
+        "a0",
+        "response-cancel",
+        "a1",
+        "input-audio-commit",
+        "response-create",
+      ])
+    })
+
+    it("sends all of a long turn, however late", async () => {
+      let now = 0
+      const { transport, say, release, finish } = await backlogged({ now: () => now })
+      const frames = Array.from({ length: 40 }, (_, index) => `f${index}`)
+      frames.forEach(say)
+      release()
+      now = 60_000
+
+      expect(await finish()).toEqual(["a0", ...frames, "input-audio-commit", "response-create"])
+      expect(transport.droppedAudioCount).toBe(0)
     })
 
     it("sends nothing once the connection is gone", async () => {
-      const { transport, say, finish } = await backlogged()
+      const { transport, say, release, finish } = await backlogged()
       say("a1")
-      transport.commitUtterance()
+      release()
       transport.close()
-      transport.commitUtterance()
+      release()
 
       expect(await finish()).toEqual(["a0"])
     })

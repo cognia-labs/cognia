@@ -71,6 +71,12 @@ export interface LiveVoiceCapabilities {
   supportsMidCallSessionUpdate?: boolean
   /** Whether the provider can keep generating on server VAD speech-start (`interrupt_response: false` / `NO_INTERRUPTION`) (PG3). */
   supportsNonInterruptingVad?: boolean
+  /**
+   * Whether the provider answers only a `response-create`, one at a time, and
+   * refuses the next while it answers (defaults to true). Gemini goes on from a
+   * tool result by itself, and new input replaces the answer it is giving.
+   */
+  repliesOnRequest?: boolean
   supportsServerVad: boolean
   supportsBargeIn: boolean
   supportsInputTranscript: boolean
