@@ -15,7 +15,7 @@
  * only `safeObjective` (the redacted text) — never `rawObjective`.
  */
 
-import type { Goal } from "@cognia/plugin-contract/types/goal"
+import { goalOutcome, type Goal } from "@cognia/plugin-contract/types/goal"
 import type { GoalHookPayload } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { dispatchCompletionFanout } from "@/lib/runtime/completion-linkage-core"
@@ -50,26 +50,31 @@ export async function onGoalTerminal(goal: Goal): Promise<void> {
 }
 
 /**
- * Emit a `goal:completed` scheduler event so event-triggered scheduled tasks
- * (and forward chains keyed on it) can react when a goal reaches a terminal
- * status. Carries the redacted objective only — never the raw text. Lazy
- * import keeps the goal subsystem cheap; best-effort (never throws).
+ * Tell the scheduler that a goal ended: the tasks that listen for it, and the
+ * scheduled run that made the goal, when that run waits for its acceptance.
+ * Lazy import keeps the goal subsystem cheap; best-effort (never throws).
  */
 async function emitGoalCompletedSchedulerEvent(goal: Goal): Promise<void> {
   try {
-    const { emitSchedulerEvent } = await import("@/lib/scheduler/event-integration")
-    await emitSchedulerEvent(
-      "goal:completed",
-      {
+    const { emitRunCompleted } = await import("@/lib/scheduler/event-integration")
+    await emitRunCompleted({
+      type: "goal:completed",
+      runId: goal.id,
+      outcome: goalOutcome(goal.status),
+      source: "goal",
+      ...(goal.cause ? { cause: goal.cause } : {}),
+      data: {
         goalId: goal.id,
         sessionId: goal.sessionId,
         status: goal.status,
-        safeObjective: goal.safeObjective,
         turnsUsed: goal.turnsUsed,
         tokensUsed: goal.tokensUsed,
       },
-      "goal"
-    )
+    })
+    if (goal.schedulerExecutionId) {
+      const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
+      await getTaskScheduler().settleAcceptance(goal.schedulerExecutionId)
+    }
   } catch {
     // Scheduler unavailable (e.g. web-only path) — best-effort.
   }

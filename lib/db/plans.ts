@@ -122,6 +122,7 @@ export interface PlanUpdatePatch {
   stepHalt?: AgentPlan["stepHalt"]
   /** In-flight in-session step stamp; `undefined` clears it (see `stepHalt`). */
   turnDispatch?: AgentPlan["turnDispatch"]
+  cause?: AgentPlan["cause"]
   metadata?: AgentPlan["metadata"]
 }
 

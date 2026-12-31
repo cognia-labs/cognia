@@ -48,6 +48,7 @@ import type {
   PlanStepStatus,
   UpdatePlanInput,
 } from "@cognia/plugin-contract/types/agent/plan"
+import type { TaskCause, TaskEventOutcome } from "@cognia/plugin-contract/types/scheduler/index"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import {
@@ -583,6 +584,8 @@ class PlanRuntime {
       status: "approved",
       generationId: crypto.randomUUID(),
       ...(steps !== current.steps ? { steps } : {}),
+      // An earlier run of this plan may have been a schedule's. The next is not.
+      cause: undefined,
     })
     await appendPlanEvent({ planId, kind: "approved", payload: { kind: "approved" } })
     const updated = (await getPlan(planId)) ?? null
@@ -719,6 +722,10 @@ class PlanRuntime {
     })
     const updated = (await getPlan(planId)) ?? null
     void emitPlanStatus(updated)
+    // One that never ran has no end to tell.
+    if (current.status === "executing" || current.status === "paused") {
+      void emitPlanCompletedSchedulerEvent(current, "cancelled", "cancelled")
+    }
     return updated
   }
 
@@ -1024,7 +1031,13 @@ class PlanRuntime {
    */
   async runPlan(
     planId: string,
-    opts: { signal?: AbortSignal; client?: LlmClient; callerRunId?: string } = {}
+    opts: {
+      signal?: AbortSignal
+      client?: LlmClient
+      callerRunId?: string
+      /** The schedules behind this run, when one starts it. */
+      cause?: TaskCause
+    } = {}
   ): Promise<{ status: PlanStatus; output?: unknown } | null> {
     const plan = await getPlan(planId)
     if (!plan) return null
@@ -1032,7 +1045,9 @@ class PlanRuntime {
       return { status: plan.status }
     }
 
-    await updatePlan(planId, { status: "executing", generationId: crypto.randomUUID() })
+    const generationId = crypto.randomUUID()
+    const cause = opts.cause ?? (await this.causeOfCaller(planId, generationId, opts.callerRunId))
+    await updatePlan(planId, { status: "executing", generationId, ...(cause ? { cause } : {}) })
     const executing = await getPlan(planId)
     if (!executing) return null
     void emitPlanStatus(executing)
@@ -1144,6 +1159,20 @@ class PlanRuntime {
     }
   }
 
+  /** The schedules behind the run that waits for the plan, if there are any. */
+  private async causeOfCaller(
+    planId: string,
+    generationId: string,
+    callerRunId: string | undefined
+  ): Promise<TaskCause | undefined> {
+    if (!callerRunId) return undefined
+    const { schedulesBehind } = await import("@/lib/scheduler/run-cause")
+    const ancestors = await schedulesBehind({ executionRunId: callerRunId })
+    return ancestors.length
+      ? { rootExecutionId: `${planId}:${generationId}`, ancestors }
+      : undefined
+  }
+
   /**
    * Register the context the plan's own run reads (`action.plan.step.dispatch`
    * looks it up by run id). Returns its unregister.
@@ -1190,7 +1219,13 @@ class PlanRuntime {
       return "paused"
     }
     const status: PlanStatus = result.status === "succeeded" ? "completed" : "failed"
-    await this.finishPlanRun(planId, status, result.error?.message)
+    await this.finishPlanRun(
+      planId,
+      status,
+      result.error?.message,
+      // The plan keeps no such status of its own: a stopped run is a plan that did not finish.
+      result.status === "cancelled" ? "cancelled" : undefined
+    )
     return status
   }
 
@@ -1412,7 +1447,12 @@ class PlanRuntime {
    * both must emit the same exit event, companion broadcast and `plan:completed`
    * scheduler event, so a watcher cannot tell which executor ran the plan.
    */
-  async finishPlanRun(planId: string, status: PlanStatus, reason?: string): Promise<void> {
+  async finishPlanRun(
+    planId: string,
+    status: PlanStatus,
+    reason?: string,
+    outcome: TaskEventOutcome = status === "completed" ? "success" : "failure"
+  ): Promise<void> {
     const current = await getPlan(planId)
     // A concurrent pause / cancel may have already moved the plan terminal —
     // don't overwrite a user-driven cancellation with a derived failure.
@@ -1428,7 +1468,7 @@ class PlanRuntime {
     const updated = await getPlan(planId)
     this.clearGates(planId)
     void emitPlanStatus(updated ?? null)
-    void emitPlanCompletedSchedulerEvent(planId, status)
+    void emitPlanCompletedSchedulerEvent(current, status, outcome)
     if (updated) void notifyPlanTerminal(updated, status)
   }
 

@@ -67,6 +67,7 @@ import { goalDeadlineAt, timedOutReason } from "./exit-conditions"
 import { redactObjective } from "./redact-objective"
 import { decomposeObjective, toSubgoals } from "./subgoals"
 import { onGoalTerminal, toGoalHookPayload } from "./completion-linkage"
+import type { TaskCause } from "@cognia/plugin-contract/types/scheduler/index"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 
 /**
@@ -453,6 +454,8 @@ class GoalRuntime {
      * click Continue, so the goal would park forever. Defaults to interactive.
      */
     origin?: GoalRunOrigin
+    /** The scheduled run that makes this goal, with the schedules behind it. */
+    schedule?: { executionId: string; cause?: TaskCause }
   }): Promise<Goal> {
     const scope = captureDatabaseScope()
     // ── v49 IM guardrail (inbox-optimization plan) ───────────────────────
@@ -537,10 +540,14 @@ class GoalRuntime {
     })
 
     const status: GoalStatus = input.startPaused ? "paused" : "active"
+    const id = crypto.randomUUID()
+    const cause = input.schedule
+      ? input.schedule.cause
+      : await this.causeOfTurn(id, input.sessionId)
     scope.assertActive()
     const { row, replaced } = await replaceOpenGoal(
       {
-        id: crypto.randomUUID(),
+        id,
         sessionId: input.sessionId,
         characterId: input.characterId,
         rawObjective: input.rawObjective,
@@ -552,6 +559,8 @@ class GoalRuntime {
         judgeFailureCount: 0,
         config,
         generationId: crypto.randomUUID(),
+        ...(cause ? { cause } : {}),
+        ...(input.schedule ? { schedulerExecutionId: input.schedule.executionId } : {}),
       },
       risk ?? undefined
     )
@@ -559,6 +568,13 @@ class GoalRuntime {
     if (replaced) this.notifyTransition(replaced)
     void getPluginEventHooks().dispatchGoalCreate(toGoalHookPayload(row))
     return row
+  }
+
+  /** The schedules whose turn or workflow makes a goal on its way, if one does. */
+  private async causeOfTurn(goalId: string, sessionId: string): Promise<TaskCause | undefined> {
+    const { schedulesBehind } = await import("@/lib/scheduler/run-cause")
+    const ancestors = await schedulesBehind({ sessionId })
+    return ancestors.length ? { rootExecutionId: goalId, ancestors } : undefined
   }
 
   /**

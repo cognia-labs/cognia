@@ -11,9 +11,13 @@ jest.mock("@tauri-apps/api/event", () => ({ emit: (...a: unknown[]) => emit(...a
   virtual: true,
 })
 
-const emitSchedulerEvent = jest.fn()
+const emitRunCompleted = jest.fn()
+const schedulesBehind = jest.fn()
 jest.mock("@/lib/scheduler/event-integration", () => ({
-  emitSchedulerEvent: (...a: unknown[]) => emitSchedulerEvent(...a),
+  emitRunCompleted: (...a: unknown[]) => emitRunCompleted(...a),
+}))
+jest.mock("@/lib/scheduler/run-cause", () => ({
+  schedulesBehind: (...a: unknown[]) => schedulesBehind(...a),
 }))
 
 import * as detect from "@/lib/platform/detect"
@@ -46,7 +50,8 @@ function plan(over: Partial<AgentPlan> = {}): AgentPlan {
 beforeEach(() => {
   jest.clearAllMocks()
   emit.mockResolvedValue(undefined)
-  emitSchedulerEvent.mockResolvedValue(undefined)
+  emitRunCompleted.mockResolvedValue(undefined)
+  schedulesBehind.mockResolvedValue([])
   isTauriMock.mockReturnValue(true)
 })
 
@@ -78,18 +83,33 @@ describe("emitPlanStatus", () => {
 })
 
 describe("emitPlanCompletedSchedulerEvent", () => {
-  it("emits plan:completed with the terminal status", async () => {
-    await emitPlanCompletedSchedulerEvent("p1", "failed")
-    expect(emitSchedulerEvent).toHaveBeenCalledWith(
-      "plan:completed",
-      { planId: "p1", status: "failed" },
-      "plan"
-    )
+  it("names this run of the plan, how it ended and the schedules behind its conversation", async () => {
+    schedulesBehind.mockResolvedValue(["task-a"])
+    await emitPlanCompletedSchedulerEvent(plan(), "failed", "failure")
+    expect(schedulesBehind).toHaveBeenCalledWith({ sessionId: "ses_a" })
+    expect(emitRunCompleted).toHaveBeenCalledTimes(1)
+    expect(emitRunCompleted).toHaveBeenCalledWith({
+      type: "plan:completed",
+      runId: "p1:g",
+      outcome: "failure",
+      source: "plan",
+      cause: { rootExecutionId: "p1:g", ancestors: ["task-a"] },
+      data: { planId: "p1", status: "failed" },
+    })
+  })
+
+  it("keeps the schedule that ran the plan as the cause", async () => {
+    const cause = { rootExecutionId: "exec-1", ancestors: ["task-plan"] }
+    await emitPlanCompletedSchedulerEvent(plan({ cause }), "completed", "success")
+    expect(emitRunCompleted).toHaveBeenCalledWith(expect.objectContaining({ cause }))
+    expect(schedulesBehind).not.toHaveBeenCalled()
   })
 
   it("swallows a scheduler failure", async () => {
-    emitSchedulerEvent.mockRejectedValue(new Error("no scheduler"))
-    await expect(emitPlanCompletedSchedulerEvent("p1", "completed")).resolves.toBeUndefined()
+    emitRunCompleted.mockRejectedValue(new Error("no scheduler"))
+    await expect(
+      emitPlanCompletedSchedulerEvent(plan(), "completed", "success")
+    ).resolves.toBeUndefined()
   })
 })
 

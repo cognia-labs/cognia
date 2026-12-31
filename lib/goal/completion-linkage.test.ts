@@ -15,6 +15,15 @@ jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   findMatchingWorkflows: (...a: unknown[]) => findMatchingWorkflowsMock(...(a as [])),
 }))
 
+const emitRunCompletedMock = jest.fn().mockResolvedValue(undefined)
+jest.mock("@/lib/scheduler/event-integration", () => ({
+  emitRunCompleted: (...a: unknown[]) => emitRunCompletedMock(...a),
+}))
+const settleAcceptanceMock = jest.fn().mockResolvedValue(true)
+jest.mock("@/lib/scheduler/task-scheduler", () => ({
+  getTaskScheduler: () => ({ settleAcceptance: settleAcceptanceMock }),
+}))
+
 import { onGoalTerminal } from "./completion-linkage"
 
 function buildGoal(over: Partial<Goal> = {}): Goal {
@@ -42,9 +51,42 @@ beforeEach(() => {
   notifyMock.mockReset().mockResolvedValue(undefined)
   dispatchTriggerMock.mockReset().mockResolvedValue(undefined)
   findMatchingWorkflowsMock.mockReset().mockReturnValue([])
+  emitRunCompletedMock.mockClear()
+  settleAcceptanceMock.mockClear()
 })
 
 describe("onGoalTerminal", () => {
+  it.each([
+    ["completed", "success"],
+    ["stopped", "cancelled"],
+    ["preempted", "cancelled"],
+    ["budget_limited", "failure"],
+    ["turn_limited", "failure"],
+    ["timed_out", "failure"],
+  ] as const)("tells a goal that ended as %s as a %s", async (status, outcome) => {
+    await onGoalTerminal(buildGoal({ status }))
+    expect(emitRunCompletedMock.mock.calls).toEqual([
+      [
+        {
+          type: "goal:completed",
+          runId: "g1",
+          outcome,
+          source: "goal",
+          // No words of the objective, not even redacted ones.
+          data: { goalId: "g1", sessionId: "ses_a", status, turnsUsed: 4, tokensUsed: 1234 },
+        },
+      ],
+    ])
+    expect(settleAcceptanceMock).not.toHaveBeenCalled()
+  })
+
+  it("settles the scheduled run that waits for this goal, under the same chain", async () => {
+    const cause = { rootExecutionId: "exec-1", ancestors: ["task-goal"] }
+    await onGoalTerminal(buildGoal({ cause, schedulerExecutionId: "exec-1" }))
+    expect(emitRunCompletedMock).toHaveBeenCalledWith(expect.objectContaining({ cause }))
+    expect(settleAcceptanceMock.mock.calls).toEqual([["exec-1"]])
+  })
+
   it("sends a notification with the status + redacted objective", async () => {
     await onGoalTerminal(buildGoal())
     expect(notifyMock).toHaveBeenCalledTimes(1)

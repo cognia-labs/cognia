@@ -4,6 +4,7 @@ import type { AppSettings } from "@cognia/agent-config-types"
 import { __resetDbForTesting, getDb, whenSeeded } from "@/lib/db/schema"
 import { __resetRedactionKey } from "@/lib/twin/ingest/redaction-key"
 import { listGoalEvents } from "@/lib/db/goals"
+import { whileScheduled } from "@/lib/scheduler/run-cause"
 const onGoalTerminalMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("./completion-linkage", () => ({
   onGoalTerminal: (...a: unknown[]) => onGoalTerminalMock(...a),
@@ -198,6 +199,28 @@ describe("GoalRuntime.createGoal", () => {
 })
 
 // ── ADR-0070 Phase 2 — risk-driven ceremony ──────────────────────────────
+describe("GoalRuntime.createGoal — the schedules behind a goal", () => {
+  const cause = { rootExecutionId: "exec-1", ancestors: ["task-1"] }
+
+  it("keeps the scheduled run that made it", async () => {
+    const goal = await getGoalRuntime().createGoal({
+      sessionId: "s-schedule",
+      rawObjective: "tidy up",
+      schedule: { executionId: "exec-1", cause },
+    })
+    expect(goal).toMatchObject({ cause, schedulerExecutionId: "exec-1" })
+  })
+
+  it("counts a goal made in a schedule's turn as its own step on that chain", async () => {
+    const make = () => getGoalRuntime().createGoal({ sessionId: "s-turn", rawObjective: "tidy up" })
+    const during = await whileScheduled("s-turn", cause, make)
+    expect(during.cause).toEqual({ rootExecutionId: during.id, ancestors: ["task-1"] })
+    expect(during.schedulerExecutionId).toBeUndefined()
+    // What a person makes there afterwards is theirs.
+    expect((await make()).cause).toBeUndefined()
+  })
+})
+
 describe("GoalRuntime.createGoal — risk gating", () => {
   /** A character that can drive the machine → computer-use → high risk. */
   const riskyCharacter = async () => {

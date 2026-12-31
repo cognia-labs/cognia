@@ -19,7 +19,7 @@ jest.mock("./step-watchdog", () => ({
 // Same reason as runtime.test.ts: a real scheduler opens its own database and
 // hangs the next fixture restore.
 jest.mock("@/lib/scheduler/event-integration", () => ({
-  emitSchedulerEvent: jest.fn().mockResolvedValue(undefined),
+  emitRunCompleted: jest.fn().mockResolvedValue(undefined),
 }))
 
 const dbFixture = createDbTestFixture()

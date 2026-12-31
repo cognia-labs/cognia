@@ -27,6 +27,7 @@ import type {
   PlanStep,
   PlanStepHalt,
 } from "@cognia/plugin-contract/types/agent/plan"
+import type { TaskEventOutcome } from "@cognia/plugin-contract/types/scheduler/index"
 import { isTauri } from "@/lib/platform/detect"
 import { registerNotificationCommand } from "@/lib/notifications/action-registry"
 
@@ -55,17 +56,32 @@ export async function emitPlanStatus(plan: AgentPlan | null | undefined): Promis
 }
 
 /**
- * Emit a `plan:completed` scheduler event when a plan run reaches a terminal
- * status, so event-triggered scheduled tasks (and forward chains) can react.
+ * Tell the scheduled tasks that listen for it that a plan's run ended. `plan`
+ * is the row before it became terminal: its generation names this run of it.
  * Lazy import + best-effort, mirroring the goal completion linkage.
  */
 export async function emitPlanCompletedSchedulerEvent(
-  planId: string,
-  status: PlanStatus
+  plan: AgentPlan,
+  status: PlanStatus,
+  outcome: TaskEventOutcome
 ): Promise<void> {
   try {
-    const { emitSchedulerEvent } = await import("@/lib/scheduler/event-integration")
-    await emitSchedulerEvent("plan:completed", { planId, status }, "plan")
+    const [{ emitRunCompleted }, { schedulesBehind }] = await Promise.all([
+      import("@/lib/scheduler/event-integration"),
+      import("@/lib/scheduler/run-cause"),
+    ])
+    const runId = `${plan.id}:${plan.generationId}`
+    await emitRunCompleted({
+      type: "plan:completed",
+      runId,
+      outcome,
+      source: "plan",
+      cause: plan.cause ?? {
+        rootExecutionId: runId,
+        ancestors: await schedulesBehind({ sessionId: plan.sessionId }),
+      },
+      data: { planId: plan.id, status },
+    })
   } catch {
     // Scheduler unavailable (e.g. web-only path) — best-effort.
   }

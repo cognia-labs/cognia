@@ -42,10 +42,9 @@ jest.mock("@tauri-apps/api/event", () => ({ emit: jest.fn().mockResolvedValue(un
 // never resolves — the whole suite hangs. Mocked here for the same reason
 // `lib/execution/event-bridge.test.ts` mocks it: the scheduler linkage is
 // `./notify`'s contract (covered in `notify.test.ts`), not the runtime's.
-const emitSchedulerEventMock = jest.fn().mockResolvedValue(undefined)
+const emitRunCompletedMock = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/scheduler/event-integration", () => ({
-  emitSchedulerEvent: (...a: Parameters<typeof emitSchedulerEventMock>) =>
-    emitSchedulerEventMock(...a),
+  emitRunCompleted: (...a: Parameters<typeof emitRunCompletedMock>) => emitRunCompletedMock(...a),
 }))
 
 // Mock the workflow orchestrator so `runPlan` exercises its own
@@ -506,6 +505,83 @@ describe("runPlan (orchestrated)", () => {
   })
 })
 
+// O19: the end of a run is told once, says how it went, and names the schedules
+// behind it. `./notify` turns this into the event.
+describe("telling that a plan's run ended", () => {
+  const cause = { rootExecutionId: "exec-1", ancestors: ["task-plan"] }
+  const ends = () => emitRunCompletedMock.mock.calls.map(([event]) => event)
+  /** The ends told, once there is one and nothing more came after it. */
+  const told = async () => {
+    for (let tries = 0; !emitRunCompletedMock.mock.calls.length && tries < 100; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(emitRunCompletedMock).toHaveBeenCalledTimes(1)
+    return ends()
+  }
+
+  beforeEach(() => emitRunCompletedMock.mockClear())
+
+  it.each([
+    ["succeeded", "success"],
+    ["failed", "failure"],
+    ["cancelled", "cancelled"],
+  ])("says a run that %s is a %s, under the schedule that started it", async (status, outcome) => {
+    runWorkflowMock.mockResolvedValue({ runId: "x", status, output: null })
+    const rt = getPlanRuntime()
+    const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
+    await rt.runPlan(plan.id, { cause })
+    expect(await told()).toEqual([
+      expect.objectContaining({ type: "plan:completed", outcome, cause }),
+    ])
+  })
+
+  it("says a run a person cancelled was cancelled, once", async () => {
+    const rt = getPlanRuntime()
+    runWorkflowMock.mockImplementation(async () => {
+      await rt.cancelPlan(plan.id)
+      return { runId: "x", status: "cancelled", output: null }
+    })
+    const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
+    await rt.runPlan(plan.id)
+    expect((await told())[0]).toMatchObject({ outcome: "cancelled" })
+  })
+
+  it("says nothing of a plan that was cancelled before it ran", async () => {
+    const rt = getPlanRuntime()
+    const plan = await rt.createPlan(createInput())
+    await rt.cancelPlan(plan.id)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(emitRunCompletedMock).not.toHaveBeenCalled()
+  })
+
+  it("does not count the next run a person starts as the schedule's", async () => {
+    const rt = getPlanRuntime()
+    runWorkflowMock.mockResolvedValue({ runId: "x", status: "waiting", error: { message: "ask" } })
+    const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
+    await rt.runPlan(plan.id, { cause })
+    expect((await rt.getPlan(plan.id))?.cause).toEqual(cause)
+
+    await rt.approvePlan(plan.id)
+    expect((await rt.getPlan(plan.id))?.cause).toBeUndefined()
+    runWorkflowMock.mockResolvedValue({ runId: "y", status: "succeeded", output: null })
+    await rt.runPlan(plan.id)
+    const [event] = await told()
+    expect(event).toMatchObject({ outcome: "success", cause: { ancestors: [] } })
+    expect(event.cause.rootExecutionId).toBe(event.runId)
+  })
+
+  it("keeps the schedules behind the run that waits for the plan", async () => {
+    await getDb().chatGoals.put({ id: "goal-1", cause } as never)
+    runWorkflowMock.mockResolvedValue({ runId: "x", status: "succeeded", output: null })
+    const rt = getPlanRuntime()
+    const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
+    await rt.runPlan(plan.id, { callerRunId: "execution:goal:goal-1" })
+    const [event] = await told()
+    expect(event.cause).toEqual({ rootExecutionId: event.runId, ancestors: ["task-plan"] })
+  })
+})
+
 // A plan run interrupted by a crash comes back through the workflow resume
 // controller, which hands the `__plan__:` run to `resumePlanRun`.
 describe("resumePlanRun (crash recovery)", () => {
@@ -753,11 +829,7 @@ describe("sub-workflow pins", () => {
       status: "paused",
       reason: "sub-workflow run run_c is waiting for input",
     })
-    expect(emitSchedulerEventMock).not.toHaveBeenCalledWith(
-      "plan:completed",
-      expect.anything(),
-      expect.anything()
-    )
+    expect(emitRunCompletedMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1159,8 +1231,9 @@ describe("refinePlan", () => {
     const plan = await rt.createPlan(createInput({ config: { requireApproval: false } }))
     const client = fakeClient('{"steps":["recover step"],"reasoning":"route around"}')
     await rt.runPlan(plan.id, { client: client as never })
-    // Fire-and-forget refine — allow the microtask chain to settle.
-    await new Promise((r) => setTimeout(r, 20))
+    // The repair is not awaited by `runPlan`.
+    for (let i = 0; i < 100 && !(await rt.getPlan(plan.id))?.refinementCount; i++)
+      await new Promise((resolve) => setTimeout(resolve, 20))
     const after = await rt.getPlan(plan.id)
     expect(after?.refinementCount).toBe(1)
     expect(after?.status).toBe("awaiting_approval")
