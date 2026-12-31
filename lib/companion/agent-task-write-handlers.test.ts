@@ -6,7 +6,11 @@ import {
   handleAgentTaskResume,
   handleAgentTaskStart,
 } from "./agent-task-write-handlers"
-import { AgentTaskIssueOwnedError, AgentTaskStartDeniedError } from "@/lib/agent-tasks/runtime"
+import {
+  AgentTaskIssueOwnedError,
+  AgentTaskStartDeniedError,
+  AgentTaskStillRunningError,
+} from "@/lib/agent-tasks/runtime"
 
 const mockGetAgentTask = jest.fn()
 const mockApplyAgentTaskMove = jest.fn()
@@ -16,6 +20,8 @@ const mockJudgeTaskResult = jest.fn()
 const mockPauseAgentTask = jest.fn()
 const mockResumeAgentTask = jest.fn()
 const mockCancelAgentTask = jest.fn()
+const mockContinueAgentTask = jest.fn()
+const mockMessageAgentTask = jest.fn()
 
 jest.mock("@/lib/db/agent-tasks", () => ({
   getAgentTask: (...args: unknown[]) => mockGetAgentTask(...args),
@@ -24,12 +30,15 @@ jest.mock("@/lib/db/agent-tasks", () => ({
 
 jest.mock("@/lib/agent-tasks/runtime", () => ({
   AgentTaskIssueOwnedError: class extends Error {},
+  AgentTaskStillRunningError: class extends Error {},
   AgentTaskStartDeniedError: class extends Error {
     constructor(readonly status: string) {
       super(status)
     }
   },
   judgeAgentTaskResult: (...args: unknown[]) => mockJudgeTaskResult(...args),
+  continueAgentTask: (...args: unknown[]) => mockContinueAgentTask(...args),
+  messageAgentTask: (...args: unknown[]) => mockMessageAgentTask(...args),
   startAgentTaskNow: (...args: unknown[]) => mockStartAgentTaskNow(...args),
   pauseAgentTask: (...args: unknown[]) => mockPauseAgentTask(...args),
   resumeAgentTask: (...args: unknown[]) => mockResumeAgentTask(...args),
@@ -49,6 +58,8 @@ beforeEach(() => {
   mockAddAgentTaskComment.mockImplementation(async (_taskId, comment) => comment)
   mockStartAgentTaskNow.mockResolvedValue({ executionId: "execution-1", status: "running" })
   mockJudgeTaskResult.mockResolvedValue({ ok: true })
+  mockContinueAgentTask.mockResolvedValue({ ok: true, start: "running" })
+  mockMessageAgentTask.mockResolvedValue({ ok: true, commentId: "c1" })
 })
 
 describe("Agent task Companion write handlers", () => {
@@ -171,13 +182,71 @@ describe("Agent task Companion write handlers", () => {
     ).resolves.toEqual({ ok: false, reason: "transition-denied" })
   })
 
+  it("goes on from the attempt the person had open, in the way they chose", async () => {
+    const command = { agentId: "agent-1", taskId: "task-1", to: "in_progress" }
+    await expect(handleAgentTaskMove(command)).resolves.toEqual({
+      ok: false,
+      reason: "attempt-required",
+    })
+    for (const continuation of [undefined, "restart"]) {
+      await expect(
+        handleAgentTaskMove({ ...command, attemptId: "one", continuation })
+      ).resolves.toEqual({ ok: false, reason: "invalid-payload" })
+    }
+    expect(mockContinueAgentTask).not.toHaveBeenCalled()
+
+    await expect(
+      handleAgentTaskMove({
+        ...command,
+        attemptId: "one",
+        continuation: "rework",
+        reason: " Shorter ",
+      })
+    ).resolves.toEqual({ ok: true, start: "running" })
+    expect(mockContinueAgentTask).toHaveBeenCalledWith({
+      taskId: "task-1",
+      attemptId: "one",
+      kind: "rework",
+      by: { kind: "human" },
+      reason: "Shorter",
+    })
+  })
+
+  it("says who the words are for", async () => {
+    const command = { agentId: "agent-1", taskId: "task-1", text: "Skip the tests" }
+    await expect(handleAgentTaskComment({ ...command, sendTo: "agent" })).resolves.toEqual({
+      ok: true,
+      commentId: "c1",
+    })
+    expect(mockMessageAgentTask).toHaveBeenCalledWith("task-1", "Skip the tests")
+    expect(mockAddAgentTaskComment).not.toHaveBeenCalled()
+
+    await handleAgentTaskComment({ ...command, sendTo: "next" })
+    expect(mockAddAgentTaskComment).toHaveBeenCalledWith(
+      "task-1",
+      expect.objectContaining({ text: "Skip the tests", sentTo: "next" })
+    )
+    await expect(handleAgentTaskComment({ ...command, sendTo: "everyone" })).resolves.toEqual({
+      ok: false,
+      reason: "invalid-payload",
+    })
+  })
+
+  it("says when the agent has not stopped yet", async () => {
+    mockPauseAgentTask.mockRejectedValueOnce(new AgentTaskStillRunningError())
+    await expect(handleAgentTaskPause({ agentId: "agent-1", taskId: "task-1" })).resolves.toEqual({
+      ok: false,
+      reason: "still-running",
+    })
+  })
+
   it("rejects malformed payloads and runtime-owned status moves", async () => {
     await expect(handleAgentTaskStart({ taskId: "task-1" })).resolves.toEqual({
       ok: false,
       reason: "invalid-payload",
     })
     await expect(
-      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "in_progress" })
+      handleAgentTaskMove({ agentId: "agent-1", taskId: "task-1", to: "review" })
     ).resolves.toEqual({ ok: false, reason: "invalid-status" })
   })
 

@@ -9005,6 +9005,26 @@
         },
         "backfillBatchId": {
           "type": "string"
+        },
+        "acceptance": {
+          "type": "string",
+          "enum": ["pending", "accepted", "rejected"]
+        },
+        "cause": {
+          "type": "object",
+          "required": ["rootExecutionId", "ancestors"],
+          "properties": {
+            "rootExecutionId": {
+              "type": "string"
+            },
+            "ancestors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -9284,6 +9304,13 @@
         },
         "eventSource": {
           "type": "string"
+        },
+        "outcomes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["success", "failure", "cancelled"]
+          }
         },
         "timezone": {
           "type": "string"

@@ -203,6 +203,13 @@ test("a device can send the approval that an interactive command needs", () => {
   // A verdict names the attempt it is about.
   const verdict = { ...move, to: "failed", attemptId: "attempt", reason: "Wrong", adminLease: "lease" }
   assert.ok(validate("agent_task_move")(verdict))
+  // So does going on from one, with how.
+  const rework = { ...verdict, to: "in_progress", continuation: "rework" }
+  assert.ok(validate("agent_task_move")(rework))
+  assert.equal(validate("agent_task_move")({ ...rework, continuation: "restart" }), false)
+  const message = { agentId: "agent", taskId: "task", text: "Skip it", adminLease: "lease" }
+  assert.ok(validate("agent_task_comment")({ ...message, sendTo: "agent" }))
+  assert.equal(validate("agent_task_comment")({ ...message, sendTo: "everyone" }), false)
 })
 
 test("Bot mutation results distinguish a projected installation from a removal receipt", () => {
@@ -1051,6 +1058,12 @@ test("merges compatible closed-object allOf request schemas", () => {
         agentId: { type: "string", minLength: 1 },
         taskId: { type: "string", minLength: 1 },
         text: { type: "string", minLength: 1, maxLength: 4000 },
+        sendTo: {
+          type: "string",
+          enum: ["agent", "next"],
+          description:
+            "`agent`: say it to the agent working on the task now. `next`: an instruction for the next attempt. Without it, a note no agent is sent.",
+        },
       },
       additionalProperties: false,
     },

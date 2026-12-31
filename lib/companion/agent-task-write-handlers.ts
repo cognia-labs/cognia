@@ -3,14 +3,20 @@ import { addAgentTaskComment, getAgentTask } from "@/lib/db/agent-tasks"
 import {
   AgentTaskIssueOwnedError,
   AgentTaskStartDeniedError,
+  AgentTaskStillRunningError,
   applyAgentTaskMove,
   cancelAgentTask,
+  continueAgentTask,
   judgeAgentTaskResult,
+  messageAgentTask,
   pauseAgentTask,
   resumeAgentTask,
   startAgentTaskNow,
+  type AgentTaskMessageDenial,
   type AgentTaskVerdictDenial,
+  type ContinueAgentTaskDenial,
 } from "@/lib/agent-tasks/runtime"
+import type { WorkContinuationKind } from "@cognia/plugin-contract/types/issues/index"
 import { isAgentTaskVerdictMove } from "@/lib/agent-tasks/state-machine"
 import type { AgentTask, AgentTaskStatus } from "@/types/agent/agent-task"
 
@@ -25,11 +31,15 @@ export type AgentTaskCommandReason =
   | "not-startable"
   /** Its issue's run has ended, so only the issue can start the work again. */
   | "issue-owned"
-  /** The work ended before the cancel reached it, with the outcome in `status`. */
+  /** The work ended before the stop reached it, with the outcome in `status`. */
   | "ended-first"
+  /** The agent has not stopped yet. The request stands. */
+  | "still-running"
   /** A verdict that names no attempt. The client has to show the result first. */
   | "attempt-required"
   | AgentTaskVerdictDenial
+  | ContinueAgentTaskDenial
+  | AgentTaskMessageDenial
 
 export interface AgentTaskCommandResult {
   ok: boolean
@@ -41,8 +51,15 @@ export interface AgentTaskCommandResult {
   commentId?: string
 }
 
+const CONTINUATIONS: ReadonlySet<string> = new Set<WorkContinuationKind>([
+  "continue",
+  "rework",
+  "reopen",
+])
+
 const REMOTE_MOVE_STATUSES: ReadonlySet<string> = new Set([
   "pending",
+  "in_progress",
   "paused",
   "completed",
   "failed",
@@ -73,8 +90,11 @@ async function runMove(
   try {
     const status = await move(resolved.task.id)
     return status === to ? { ok: true } : { ok: false, reason: "ended-first", status }
-  } catch {
-    return { ok: false, reason: "transition-denied" }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof AgentTaskStillRunningError ? "still-running" : "transition-denied",
+    }
   }
 }
 
@@ -119,10 +139,19 @@ export async function handleAgentTaskComment(
   const resolved = await resolveScopedTask(payload)
   if ("error" in resolved) return { ok: false, reason: resolved.error }
   const text = readString(payload, "text")
-  if (!text) return { ok: false, reason: "invalid-payload" }
+  const sendTo = readString(payload, "sendTo")
+  if (!text || (sendTo && sendTo !== "agent" && sendTo !== "next")) {
+    return { ok: false, reason: "invalid-payload" }
+  }
+  if (sendTo === "agent") return messageAgentTask(resolved.task.id, text)
   const commentId = `agent-task-comment:${nanoid()}`
   try {
-    await addAgentTaskComment(resolved.task.id, { id: commentId, author: "user", text })
+    await addAgentTaskComment(resolved.task.id, {
+      id: commentId,
+      author: "user",
+      text,
+      ...(sendTo ? { sentTo: "next" as const } : {}),
+    })
     return { ok: true, commentId }
   } catch {
     return { ok: false, reason: "transition-denied" }
@@ -137,11 +166,32 @@ export async function handleAgentTaskMove(
   const to = readString(payload, "to")
   if (!to || !REMOTE_MOVE_STATUSES.has(to)) return { ok: false, reason: "invalid-status" }
   if (to === "completed" || to === "failed") return judge(resolved.task, to, payload)
+  if (to === "in_progress") return goOn(resolved.task, payload)
   // Through the runtime, so a move to paused / cancelled / pending pauses,
   // deletes or resumes the Scheduler task exactly as the board does.
   return runMove(payload, to as AgentTaskStatus, (taskId) =>
     applyAgentTaskMove(taskId, to as AgentTaskStatus)
   )
+}
+
+/** Going on from the attempt the person had open on a paired device (ADR-0288 §4, §8). */
+async function goOn(
+  task: AgentTask,
+  payload: Record<string, unknown>
+): Promise<AgentTaskCommandResult> {
+  const attemptId = readString(payload, "attemptId")
+  const kind = readString(payload, "continuation")
+  if (!attemptId) return { ok: false, reason: "attempt-required" }
+  if (!kind || !CONTINUATIONS.has(kind)) return { ok: false, reason: "invalid-payload" }
+  const reason = readString(payload, "reason")
+  return continueAgentTask({
+    taskId: task.id,
+    attemptId,
+    kind: kind as WorkContinuationKind,
+    // The device plane admits this command only with a person's approval on it.
+    by: { kind: "human" },
+    ...(reason ? { reason } : {}),
+  })
 }
 
 /** A verdict from a paired device, about the attempt the person had open there. */

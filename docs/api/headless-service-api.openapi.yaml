@@ -3927,6 +3927,13 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4000
+                sendTo:
+                  type: string
+                  enum:
+                    - agent
+                    - next
+                  description: "`agent`: say it to the agent working on the task now. `next`: an instruction for the next attempt. Without
+                    it, a note no agent is sent."
               additionalProperties: false
       responses:
         "200":
@@ -4115,6 +4122,7 @@ paths:
                   type: string
                   enum:
                     - pending
+                    - in_progress
                     - paused
                     - completed
                     - failed
@@ -4122,11 +4130,21 @@ paths:
                 attemptId:
                   type: string
                   minLength: 1
-                  description: "Required to judge a result (`to` is completed or failed): the attempt the person had open."
+                  description: "Required to judge a result (`to` is completed or failed) and to go on from an attempt (`to` is
+                    in_progress): the attempt the person had open."
+                continuation:
+                  type: string
+                  enum:
+                    - continue
+                    - rework
+                    - reopen
+                  description: "Required with `to` in_progress: go on from a paused or unfinished attempt, send its result back, or open
+                    accepted work again."
                 reason:
                   type: string
                   maxLength: 2000
-                  description: Why the result is not accepted. Required with `to` failed.
+                  description: Why the result is not accepted, or what has to change. Required with `to` failed and with `continuation`
+                    rework or reopen.
               additionalProperties: false
       responses:
         "200":
@@ -179868,6 +179886,25 @@ paths:
                       type: string
                     backfillBatchId:
                       type: string
+                    acceptance:
+                      type: string
+                      enum:
+                        - pending
+                        - accepted
+                        - rejected
+                    cause:
+                      type: object
+                      required:
+                        - rootExecutionId
+                        - ancestors
+                      properties:
+                        rootExecutionId:
+                          type: string
+                        ancestors:
+                          type: array
+                          items:
+                            type: string
+                      additionalProperties: false
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -180343,6 +180380,25 @@ paths:
                       type: string
                     backfillBatchId:
                       type: string
+                    acceptance:
+                      type: string
+                      enum:
+                        - pending
+                        - accepted
+                        - rejected
+                    cause:
+                      type: object
+                      required:
+                        - rootExecutionId
+                        - ancestors
+                      properties:
+                        rootExecutionId:
+                          type: string
+                        ancestors:
+                          type: array
+                          items:
+                            type: string
+                      additionalProperties: false
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -181344,6 +181400,15 @@ paths:
                                     minLength: 1
                                   eventSource:
                                     type: string
+                                  outcomes:
+                                    minItems: 1
+                                    type: array
+                                    items:
+                                      type: string
+                                      enum:
+                                        - success
+                                        - failure
+                                        - cancelled
                                   timezone:
                                     type: string
                                   dependsOn:
@@ -181437,6 +181502,71 @@ paths:
                                 required:
                                   - mode
                                 additionalProperties: false
+                              conditions:
+                                type: array
+                                items:
+                                  oneOf:
+                                    - type: object
+                                      properties:
+                                        kind:
+                                          type: string
+                                          const: new-commits
+                                      required:
+                                        - kind
+                                      additionalProperties: false
+                                    - type: object
+                                      properties:
+                                        kind:
+                                          type: string
+                                          const: matching-issues
+                                        viewId:
+                                          type: string
+                                          minLength: 1
+                                        filter:
+                                          type: object
+                                          properties:
+                                            query:
+                                              type: string
+                                            labelIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            priorities:
+                                              type: array
+                                              items:
+                                                type: string
+                                                enum:
+                                                  - none
+                                                  - low
+                                                  - medium
+                                                  - high
+                                                  - urgent
+                                            assignees:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            sources:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            issueProjectIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            cycleIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                          additionalProperties: false
+                                      required:
+                                        - kind
+                                        - viewId
+                                      additionalProperties: false
                               maxMissedRuns:
                                 type: integer
                                 minimum: 0
@@ -181600,6 +181730,12 @@ paths:
                             minimum: -8640000000000000
                             maximum: 8640000000000000
                           monitorState:
+                            type: object
+                            propertyNames:
+                              type: string
+                            additionalProperties: {}
+                            example: {}
+                          conditionState:
                             type: object
                             propertyNames:
                               type: string
@@ -182279,6 +182415,15 @@ paths:
                               minLength: 1
                             eventSource:
                               type: string
+                            outcomes:
+                              minItems: 1
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - success
+                                  - failure
+                                  - cancelled
                             timezone:
                               type: string
                             dependsOn:
@@ -182372,6 +182517,71 @@ paths:
                           required:
                             - mode
                           additionalProperties: false
+                        conditions:
+                          type: array
+                          items:
+                            oneOf:
+                              - type: object
+                                properties:
+                                  kind:
+                                    type: string
+                                    const: new-commits
+                                required:
+                                  - kind
+                                additionalProperties: false
+                              - type: object
+                                properties:
+                                  kind:
+                                    type: string
+                                    const: matching-issues
+                                  viewId:
+                                    type: string
+                                    minLength: 1
+                                  filter:
+                                    type: object
+                                    properties:
+                                      query:
+                                        type: string
+                                      labelIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      priorities:
+                                        type: array
+                                        items:
+                                          type: string
+                                          enum:
+                                            - none
+                                            - low
+                                            - medium
+                                            - high
+                                            - urgent
+                                      assignees:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      sources:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      issueProjectIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      cycleIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                    additionalProperties: false
+                                required:
+                                  - kind
+                                  - viewId
+                                additionalProperties: false
                         maxMissedRuns:
                           type: integer
                           minimum: 0
@@ -182715,6 +182925,14 @@ paths:
                         type: string
                       eventSource:
                         type: string
+                      outcomes:
+                        type: array
+                        items:
+                          type: string
+                          enum:
+                            - success
+                            - failure
+                            - cancelled
                       timezone:
                         type: string
                       dependsOn:
@@ -183827,6 +184045,14 @@ paths:
                               type: string
                             eventSource:
                               type: string
+                            outcomes:
+                              type: array
+                              items:
+                                type: string
+                                enum:
+                                  - success
+                                  - failure
+                                  - cancelled
                             timezone:
                               type: string
                             dependsOn:
@@ -184476,6 +184702,14 @@ paths:
                             type: string
                           eventSource:
                             type: string
+                          outcomes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - success
+                                - failure
+                                - cancelled
                           timezone:
                             type: string
                           dependsOn:
@@ -185206,6 +185440,25 @@ paths:
                         type: string
                       backfillBatchId:
                         type: string
+                      acceptance:
+                        type: string
+                        enum:
+                          - pending
+                          - accepted
+                          - rejected
+                      cause:
+                        type: object
+                        required:
+                          - rootExecutionId
+                          - ancestors
+                        properties:
+                          rootExecutionId:
+                            type: string
+                          ancestors:
+                            type: array
+                            items:
+                              type: string
+                        additionalProperties: false
                     additionalProperties: false
                   - type: "null"
         "202":
@@ -185592,6 +185845,15 @@ paths:
                                     minLength: 1
                                   eventSource:
                                     type: string
+                                  outcomes:
+                                    minItems: 1
+                                    type: array
+                                    items:
+                                      type: string
+                                      enum:
+                                        - success
+                                        - failure
+                                        - cancelled
                                   timezone:
                                     type: string
                                   dependsOn:
@@ -185685,6 +185947,71 @@ paths:
                                 required:
                                   - mode
                                 additionalProperties: false
+                              conditions:
+                                type: array
+                                items:
+                                  oneOf:
+                                    - type: object
+                                      properties:
+                                        kind:
+                                          type: string
+                                          const: new-commits
+                                      required:
+                                        - kind
+                                      additionalProperties: false
+                                    - type: object
+                                      properties:
+                                        kind:
+                                          type: string
+                                          const: matching-issues
+                                        viewId:
+                                          type: string
+                                          minLength: 1
+                                        filter:
+                                          type: object
+                                          properties:
+                                            query:
+                                              type: string
+                                            labelIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            priorities:
+                                              type: array
+                                              items:
+                                                type: string
+                                                enum:
+                                                  - none
+                                                  - low
+                                                  - medium
+                                                  - high
+                                                  - urgent
+                                            assignees:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            sources:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            issueProjectIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                            cycleIds:
+                                              type: array
+                                              items:
+                                                type: string
+                                                minLength: 1
+                                          additionalProperties: false
+                                      required:
+                                        - kind
+                                        - viewId
+                                      additionalProperties: false
                               maxMissedRuns:
                                 type: integer
                                 minimum: 0
@@ -185848,6 +186175,12 @@ paths:
                             minimum: -8640000000000000
                             maximum: 8640000000000000
                           monitorState:
+                            type: object
+                            propertyNames:
+                              type: string
+                            additionalProperties: {}
+                            example: {}
+                          conditionState:
                             type: object
                             propertyNames:
                               type: string
@@ -186368,6 +186701,14 @@ paths:
                           type: string
                         eventSource:
                           type: string
+                        outcomes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - success
+                              - failure
+                              - cancelled
                         timezone:
                           type: string
                         dependsOn:
@@ -187569,6 +187910,14 @@ paths:
                             type: string
                           eventSource:
                             type: string
+                          outcomes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - success
+                                - failure
+                                - cancelled
                           timezone:
                             type: string
                           dependsOn:
@@ -189049,6 +189398,25 @@ paths:
                         type: string
                       backfillBatchId:
                         type: string
+                      acceptance:
+                        type: string
+                        enum:
+                          - pending
+                          - accepted
+                          - rejected
+                      cause:
+                        type: object
+                        required:
+                          - rootExecutionId
+                          - ancestors
+                        properties:
+                          rootExecutionId:
+                            type: string
+                          ancestors:
+                            type: array
+                            items:
+                              type: string
+                        additionalProperties: false
                     additionalProperties: false
                   - type: "null"
         "202":
@@ -189514,6 +189882,25 @@ paths:
                           type: string
                         backfillBatchId:
                           type: string
+                        acceptance:
+                          type: string
+                          enum:
+                            - pending
+                            - accepted
+                            - rejected
+                        cause:
+                          type: object
+                          required:
+                            - rootExecutionId
+                            - ancestors
+                          properties:
+                            rootExecutionId:
+                              type: string
+                            ancestors:
+                              type: array
+                              items:
+                                type: string
+                          additionalProperties: false
                       additionalProperties: false
                   removedIds:
                     type: array
@@ -189964,6 +190351,25 @@ paths:
                       type: string
                     backfillBatchId:
                       type: string
+                    acceptance:
+                      type: string
+                      enum:
+                        - pending
+                        - accepted
+                        - rejected
+                    cause:
+                      type: object
+                      required:
+                        - rootExecutionId
+                        - ancestors
+                      properties:
+                        rootExecutionId:
+                          type: string
+                        ancestors:
+                          type: array
+                          items:
+                            type: string
+                      additionalProperties: false
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -190405,6 +190811,14 @@ paths:
                             type: string
                           eventSource:
                             type: string
+                          outcomes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - success
+                                - failure
+                                - cancelled
                           timezone:
                             type: string
                           dependsOn:
@@ -191244,6 +191658,14 @@ paths:
                           type: string
                         eventSource:
                           type: string
+                        outcomes:
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - success
+                              - failure
+                              - cancelled
                         timezone:
                           type: string
                         dependsOn:
@@ -191816,6 +192238,15 @@ paths:
                           minLength: 1
                         eventSource:
                           type: string
+                        outcomes:
+                          minItems: 1
+                          type: array
+                          items:
+                            type: string
+                            enum:
+                              - success
+                              - failure
+                              - cancelled
                       additionalProperties: false
                     payload:
                       type: object
@@ -191872,6 +192303,71 @@ paths:
                           required:
                             - mode
                           additionalProperties: false
+                        conditions:
+                          type: array
+                          items:
+                            oneOf:
+                              - type: object
+                                properties:
+                                  kind:
+                                    type: string
+                                    const: new-commits
+                                required:
+                                  - kind
+                                additionalProperties: false
+                              - type: object
+                                properties:
+                                  kind:
+                                    type: string
+                                    const: matching-issues
+                                  viewId:
+                                    type: string
+                                    minLength: 1
+                                  filter:
+                                    type: object
+                                    properties:
+                                      query:
+                                        type: string
+                                      labelIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      priorities:
+                                        type: array
+                                        items:
+                                          type: string
+                                          enum:
+                                            - none
+                                            - low
+                                            - medium
+                                            - high
+                                            - urgent
+                                      assignees:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      sources:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      issueProjectIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                      cycleIds:
+                                        type: array
+                                        items:
+                                          type: string
+                                          minLength: 1
+                                    additionalProperties: false
+                                required:
+                                  - kind
+                                  - viewId
+                                additionalProperties: false
                         maxMissedRuns:
                           type: integer
                           minimum: 0
@@ -192203,6 +192699,14 @@ paths:
                             type: string
                           eventSource:
                             type: string
+                          outcomes:
+                            type: array
+                            items:
+                              type: string
+                              enum:
+                                - success
+                                - failure
+                                - cancelled
                           timezone:
                             type: string
                           dependsOn:

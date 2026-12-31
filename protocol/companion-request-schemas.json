@@ -1034,6 +1034,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "sendTo": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "next"
+              ],
+              "description": "`agent`: say it to the agent working on the task now. `next`: an instruction for the next attempt. Without it, a note no agent is sent."
             }
           },
           "additionalProperties": false
@@ -1070,6 +1078,7 @@
               "type": "string",
               "enum": [
                 "pending",
+                "in_progress",
                 "paused",
                 "completed",
                 "failed",
@@ -1079,12 +1088,21 @@
             "attemptId": {
               "type": "string",
               "minLength": 1,
-              "description": "Required to judge a result (`to` is completed or failed): the attempt the person had open."
+              "description": "Required to judge a result (`to` is completed or failed) and to go on from an attempt (`to` is in_progress): the attempt the person had open."
+            },
+            "continuation": {
+              "type": "string",
+              "enum": [
+                "continue",
+                "rework",
+                "reopen"
+              ],
+              "description": "Required with `to` in_progress: go on from a paused or unfinished attempt, send its result back, or open accepted work again."
             },
             "reason": {
               "type": "string",
               "maxLength": 2000,
-              "description": "Why the result is not accepted. Required with `to` failed."
+              "description": "Why the result is not accepted, or what has to change. Required with `to` failed and with `continuation` rework or reopen."
             }
           },
           "additionalProperties": false
