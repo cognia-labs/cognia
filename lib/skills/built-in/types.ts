@@ -146,6 +146,23 @@ export interface BuiltInSkillContext {
   now?: number
 }
 
+/** What a skill's preflight found out about one call. */
+export interface BuiltInSkillReview {
+  /** What a confirmation is about. One given for something else is not used. */
+  confirmationTarget?: string
+  /** Replaces the skill's own surface for this call. */
+  hitlSurface?: () => A2UISegmentContent
+  /**
+   * Who has to agree to this call, when the tier alone does not say.
+   *
+   *   `none`       nobody: a `write` that only touches what this conversation
+   *                started itself. Never lifts a `destructive` confirmation.
+   *   `each-time`  a person, for this very call, whatever the channel allows
+   *                and whatever grant is remembered for the session.
+   */
+  confirmation?: "none" | "each-time"
+}
+
 /**
  * A single built-in skill. Implementations under
  * `lib/skills/built-in/<family>/<skill>.ts` call `registerBuiltInSkill()`
@@ -215,12 +232,10 @@ export interface BuiltInSkill<Args extends ZodTypeAny = ZodTypeAny> {
    * a policy that refuses it, an id that names nothing), so the user is never
    * asked to approve something that cannot succeed. In preflight,
    * `ctx.humanConfirmed` means "a person will have confirmed this before it
-   * executes" (a confirmation is about to be requested, or already was).
+   * executes" (a confirmation is about to be requested, or already was), as the
+   * tier has it before the answer's own `confirmation` applies.
    */
-  preflight?: (
-    args: z.infer<Args>,
-    ctx: BuiltInSkillContext
-  ) => Promise<void | { confirmationTarget: string; hitlSurface?: () => A2UISegmentContent }>
+  preflight?: (args: z.infer<Args>, ctx: BuiltInSkillContext) => Promise<void | BuiltInSkillReview>
   /**
    * Build the A2UI confirm surface for HITL. Required when
    * `mutation !== "read"`; the dispatcher refuses to register a write

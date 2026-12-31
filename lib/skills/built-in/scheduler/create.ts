@@ -25,7 +25,9 @@ import {
   captureScheduleScope,
   describeTrigger,
   payloadSchema,
+  describeRunConditions,
   resolveTaskWrite,
+  runConditionsSchema,
   scheduleInstant,
   taskTypeSchema,
   toAgentVisibleTask,
@@ -48,7 +50,9 @@ const schema = z.strictObject({
         .number()
         .int()
         .positive()
+        .optional()
         .describe("Run at most this many times, counting failures."),
+      conditions: runConditionsSchema.optional(),
     })
     .optional(),
   tags: z.array(z.string()).max(10).optional().describe("Optional tags for filtering."),
@@ -133,7 +137,12 @@ const skill: BuiltInSkill<typeof schema> = {
       details: [
         { label: "Runs", value: args.type },
         ...(args.endAt ? [{ label: "Stops before", value: args.endAt }] : []),
-        ...(args.config ? [{ label: "Maximum runs", value: String(args.config.maxRuns) }] : []),
+        ...(args.config?.maxRuns
+          ? [{ label: "Maximum runs", value: String(args.config.maxRuns) }]
+          : []),
+        ...(args.config?.conditions
+          ? [{ label: "Only when", value: describeRunConditions(args.config.conditions) }]
+          : []),
         ...(args.paused ? [{ label: "Starts", value: "paused, until you enable it" }] : []),
         // The payload is what will actually execute, so it belongs on the card
         // the user is approving. Truncated, because a prompt can be long and a

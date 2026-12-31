@@ -47,6 +47,7 @@ function fakeAdapter(id: string, verdict: IssueRunVerdict): IssueRunAdapter {
     canRun: async () => verdict,
     start: async () => ({ targetId: `t_${id}`, status: "running" }),
     poll: async () => null,
+    cancel: async () => undefined,
   }
 }
 
@@ -90,6 +91,32 @@ describe("issue.run", () => {
     expect(await listIssueRuns({ issueId: issue.id })).toHaveLength(1)
     // Dispatching hands the column to the runtime.
     expect(await getIssue(issue.id)).toMatchObject({ status: "in_progress" })
+  })
+
+  it("tells the engine which conversation asked, and the model which task to follow", async () => {
+    const start = jest.fn<
+      ReturnType<IssueRunAdapter["start"]>,
+      Parameters<IssueRunAdapter["start"]>
+    >(async () => ({ targetId: "task-1", status: "running" }))
+    registerIssueRunAdapter({ ...fakeAdapter("engine-a", { ok: true }), start })
+    const issue = await makeIssue()
+    const ctx = { ...CTX, executionRunId: "run-1" }
+    await expect(skill.execute({ issue: "MERC-1" } as never, ctx)).resolves.toMatchObject({
+      taskId: "task-1",
+    })
+    expect(start.mock.calls[0][1]).toMatchObject({
+      dispatchedBy: { sessionId: "s1", runId: "run-1" },
+    })
+
+    // A plugin can name any conversation, so it hands that one no work.
+    const [run] = await listIssueRuns({ issueId: issue.id })
+    await cancelIssueRun(run.id)
+    await skill.execute({ issue: "MERC-1" } as never, {
+      ...ctx,
+      outboundAuthorization: { kind: "plugin", pluginId: "p" },
+    })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(start.mock.calls[1][1]).not.toHaveProperty("dispatchedBy")
   })
 
   it("skips an engine that refuses and takes one that accepts", async () => {

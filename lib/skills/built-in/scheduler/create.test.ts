@@ -104,6 +104,32 @@ describe("schedule.create", () => {
     expect(outcome).toMatchObject({ task: { maxRuns: 17, endAt: new Date(endAt).toISOString() } })
   })
 
+  it("puts what must hold before a run on the card and in the task", async () => {
+    const create = skill("schedule.create")
+    const conditions = [
+      { kind: "new-commits" as const },
+      { kind: "matching-issues" as const, viewId: "assigned", filter: { priorities: ["urgent"] } },
+    ]
+    const args = create.inputSchema.parse({
+      type: "chat",
+      name: "triage",
+      trigger: { type: "interval", intervalMs: 60000 },
+      config: { conditions },
+      payload: { prompt: "test" },
+    })
+    const rendered = JSON.stringify(create.hitlSurface!(args as never))
+    expect(rendered).toContain("the branch has new commits")
+    expect(rendered).toContain("assigned")
+    expect(rendered).toContain("urgent")
+    expect(rendered).not.toContain("Maximum runs")
+    scheduler.createTask.mockResolvedValue(task({ config: { conditions } } as never))
+    const outcome = await run("schedule.create", args)
+    expect(scheduler.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ config: { conditions } })
+    )
+    expect(outcome).toMatchObject({ task: { conditions } })
+  })
+
   it("rejects invalid lifecycle constraints at the tool input boundary", () => {
     const create = skill("schedule.create")
     const input = {
@@ -115,6 +141,9 @@ describe("schedule.create", () => {
     for (const invalid of [
       { config: { maxRuns: 0 } },
       { config: { unsupported: 1 } },
+      { config: { conditions: [] } },
+      { config: { conditions: [{ kind: "new-commits" }, { kind: "new-commits" }] } },
+      { config: { conditions: [{ kind: "matching-issues", viewId: "someday" }] } },
       { endAt: "2031-02-29T12:00:00Z" },
       { maxRuns: 7 },
     ]) {

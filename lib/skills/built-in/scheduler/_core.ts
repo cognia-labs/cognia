@@ -23,7 +23,14 @@ import {
   type TaskActionTarget,
 } from "@/lib/scheduler/task-revision"
 
-import type { ScheduledTask, ScheduledTaskType, TaskTrigger } from "@/types/scheduler"
+import {
+  TASK_EVENT_OUTCOMES,
+  type ScheduledTask,
+  type ScheduledTaskType,
+  type TaskRunCondition,
+  type TaskTrigger,
+} from "@/types/scheduler"
+import { ISSUE_PRIORITIES } from "@cognia/plugin-contract/types/issues/index"
 import {
   manualRunException,
   visibleNextRunAt,
@@ -121,6 +128,14 @@ export const triggerSchema = z
         .describe(
           `For ${TASK_COMPLETED_EVENT}, supply the source task ID to listen only to that task.`
         ),
+      outcomes: z
+        .enum(TASK_EVENT_OUTCOMES)
+        .array()
+        .min(1)
+        .optional()
+        .describe(
+          "Which outcomes of a completion event run the task. Omit for a success only, the default."
+        ),
     }),
   ])
   .describe("When the task runs. Exactly one shape.")
@@ -158,6 +173,7 @@ export function toTaskTrigger(input: z.infer<typeof triggerSchema>): TaskTrigger
         type: "event",
         eventType: input.eventType,
         ...(input.eventSource ? { eventSource: input.eventSource } : {}),
+        ...(input.outcomes ? { outcomes: input.outcomes } : {}),
       }
   }
 }
@@ -176,6 +192,49 @@ export const payloadSchema = z
   .describe(
     "Type-specific configuration. chat: { prompt, characterId?, sessionTitle?, model?, maxTurns? }. agent: { prompt, characterId (required) }. skill: { prompt, skillId (required), characterId? }. goal: { objective, characterId? }. plan: { planId }. agent-team: { teamId }. workflow: { workflowId }. external-agent: { prompt, agentId }. im-push: { adapterId, conversationKey, text }. background-command: { command, cwd, maxRuntimeMs? } (maxRuntimeMs kills the spawned process once it has run that long; omit for no limit). backup: { backupType?, destination? }."
   )
+
+const filterIds = z.array(z.string().min(1)).max(50).optional()
+
+export const runConditionsSchema = z
+  .array(
+    z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("new-commits") }),
+      z.strictObject({
+        kind: z.literal("matching-issues"),
+        viewId: z.enum(["all", "assigned", "created", "my-agents"]),
+        filter: z
+          .strictObject({
+            query: z.string().max(200).optional(),
+            labelIds: filterIds,
+            priorities: z.array(z.enum(ISSUE_PRIORITIES)).optional(),
+            assignees: filterIds,
+            issueProjectIds: filterIds,
+            cycleIds: filterIds,
+          })
+          .optional(),
+      }),
+    ])
+  )
+  .min(1)
+  .max(2)
+  .refine((conditions) => new Set(conditions.map(({ kind }) => kind)).size === conditions.length, {
+    error: "Use each kind of condition once.",
+  })
+  .describe(
+    "Skip a due run, without calling a model, unless all of these hold. new-commits: the workspace's current branch has a commit the last successful run did not see. matching-issues: the workspace has an open issue in this view (all, assigned to the user, created by the user, or my-agents), narrowed by the filter."
+  )
+
+export function describeRunConditions(conditions: readonly TaskRunCondition[]): string {
+  return conditions
+    .map((condition) =>
+      condition.kind === "new-commits"
+        ? "the branch has new commits"
+        : `an open issue is in the "${condition.viewId}" view${
+            condition.filter ? ` with ${JSON.stringify(condition.filter)}` : ""
+          }`
+    )
+    .join(", and ")
+}
 
 /**
  * Reject a payload the executor would reject, before anyone is asked to
@@ -223,6 +282,7 @@ export interface AgentVisibleTask {
   lastRunAt?: string
   endAt?: string
   maxRuns?: number
+  conditions?: TaskRunCondition[]
   runCount: number
   successCount: number
   failureCount: number
@@ -251,6 +311,7 @@ export function toAgentVisibleTask(
     ...(task.lastRunAt ? { lastRunAt: task.lastRunAt.toISOString() } : {}),
     ...(task.endAt ? { endAt: task.endAt.toISOString() } : {}),
     ...(task.config?.maxRuns !== undefined ? { maxRuns: task.config.maxRuns } : {}),
+    ...(task.config?.conditions?.length ? { conditions: task.config.conditions } : {}),
     runCount: task.runCount,
     successCount: task.successCount,
     failureCount: task.failureCount,
@@ -361,7 +422,11 @@ export function describeTrigger(trigger: z.infer<typeof triggerSchema>): string 
       return `once at ${Number.isNaN(at.getTime()) ? trigger.runAt : at.toLocaleString("en-US", ONCE_TIME_FORMAT)}`
     }
     case "event":
-      return `on event ${trigger.eventType}${trigger.eventSource ? ` from ${trigger.eventSource}` : ""}`
+      return (
+        `on event ${trigger.eventType}` +
+        (trigger.eventSource ? ` from ${trigger.eventSource}` : "") +
+        (trigger.outcomes ? ` (${trigger.outcomes.join(" or ")})` : "")
+      )
   }
 }
 

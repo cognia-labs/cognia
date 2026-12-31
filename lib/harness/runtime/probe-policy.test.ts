@@ -88,6 +88,8 @@ describe("probeCapabilityGrant", () => {
 
   it("lists denied tools in both bare and namespaced form", () => {
     expect(PROBE_DENIED_TOOLS).toContain("dispatch_agent")
+    expect(PROBE_DENIED_TOOLS).toContain("agent_task_rework")
+    expect(PROBE_DENIED_TOOLS).not.toContain("agent_task_list")
     expect(PROBE_DENIED_TOOLS).toContain("mcp__cognia-plugin-tools__dispatch_agent")
     expect(PROBE_DENIED_TOOLS).toContain("mcp__a2ui-bridge__a2ui_handle_connector_action")
   })

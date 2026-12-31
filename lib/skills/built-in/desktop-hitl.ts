@@ -36,6 +36,8 @@ export interface DesktopSkillApprovalInput {
   sessionId: string
   skill: Pick<BuiltInSkill, "id" | "family" | "mcpToolName" | "label" | "mutation">
   args: unknown
+  /** A person confirms this very call: no remembered grant counts, and none is offered. */
+  eachTime?: boolean
   signal?: AbortSignal
 }
 
@@ -60,10 +62,8 @@ export async function requestDesktopSkillApproval(
   input: DesktopSkillApprovalInput
 ): Promise<DesktopSkillApprovalOutcome> {
   if (input.signal?.aborted) return { approved: false, reason: "user" }
-  if (
-    !isSessionGrantWithheld(input.skill) &&
-    hasSessionBypass(input.sessionId, input.skill.mcpToolName)
-  ) {
+  const eachTime = input.eachTime === true || isSessionGrantWithheld(input.skill)
+  if (!eachTime && hasSessionBypass(input.sessionId, input.skill.mcpToolName)) {
     return { approved: true, reason: "session_bypass" }
   }
 
@@ -86,7 +86,7 @@ export async function requestDesktopSkillApproval(
     // later, so each one is shown. "Allow for session" would also approve
     // writes nobody looked at, which the scheduler's confirmation rule
     // (`humanConfirmed`) deliberately does not count.
-    ...(isSessionGrantWithheld(input.skill) ? { suppressAlwaysAllowRule: true } : {}),
+    ...(eachTime ? { suppressAlwaysAllowRule: true } : {}),
   })
 
   const decision = await awaitApproval(input.sessionId, requestId, {

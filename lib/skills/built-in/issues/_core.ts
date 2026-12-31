@@ -25,6 +25,8 @@ import type { Issue, IssueActor, IssueProject } from "@cognia/plugin-contract/ty
 import type { IssueBulkAction, IssueBulkOutcome } from "@/lib/issues/bulk-actions"
 import type { IssueRunOrigin } from "@/lib/issues/run/types"
 import { githubRefOf } from "@/lib/issues/github-ref"
+import type { AgentTaskDispatcher } from "@/types/agent/agent-task"
+import { resolveBuiltInSkillRunScope } from "../context"
 import type { BuiltInSkillContext } from "../types"
 
 export const issueRefSchema = z
@@ -129,6 +131,20 @@ export function issueRunOriginOf(
 ): IssueRunOrigin {
   if (ctx.imBinding) return "im"
   return ctx.humanConfirmed === true ? "interactive" : "agent"
+}
+
+/**
+ * The conversation behind this call, as the owner of the work it starts
+ * (ADR-0288 §13): it may stop, steer, retry and rework that work without
+ * asking. A plugin can call a skill in the name of any conversation, so its
+ * calls own nothing.
+ */
+export function dispatcherOf(
+  ctx: Pick<BuiltInSkillContext, "sessionId" | "executionRunId" | "outboundAuthorization">
+): AgentTaskDispatcher | undefined {
+  if (ctx.outboundAuthorization?.kind === "plugin") return undefined
+  const { sessionId, runId } = resolveBuiltInSkillRunScope(ctx)
+  return sessionId ? { sessionId, ...(runId ? { runId } : {}) } : undefined
 }
 
 /** An issue named by identifier or id, refused when it is outside `workspaceId`. */

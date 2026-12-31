@@ -15,6 +15,7 @@ import { resolveBuiltInSkillRunScope } from "../context"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import {
+  dispatcherOf,
   issueRefSchema,
   issueRunOriginOf,
   resolveIssue,
@@ -37,9 +38,9 @@ const skill: BuiltInSkill<typeof schema> = {
   family: "issue",
   label: { en: "Run issue", "zh-CN": "执行议题" },
   description: {
-    en: "Dispatch an issue to an execution engine (a local agent task, a squad, or the GitHub loop). The issue moves to in_progress while the run is in flight and parks at in_review when it settles. Returns the run id, or the engine's reason for refusing.",
+    en: "Dispatch an issue to an execution engine (a local agent task, a squad, or the GitHub loop). The issue moves to in_progress while the run is in flight and parks at in_review when it settles. Returns the run id, or the engine's reason for refusing. A local agent task also returns its taskId, which agent_task_get, agent_task_steer, agent_task_stop, agent_task_retry and agent_task_rework take to follow the work.",
     "zh-CN":
-      "把议题派发给执行引擎（本地 agent 任务、小队或 GitHub 循环）。运行期间议题处于 in_progress，结束后停在 in_review。返回 run id，或引擎拒绝的原因。",
+      "把议题派发给执行引擎（本地 agent 任务、小队或 GitHub 循环）。运行期间议题处于 in_progress，结束后停在 in_review。返回 run id，或引擎拒绝的原因。本地 agent 任务还会返回 taskId，可用 agent_task_get、agent_task_steer、agent_task_stop、agent_task_retry 和 agent_task_rework 跟进这项工作。",
   },
   platforms: "any",
   mutation: "write",
@@ -90,6 +91,7 @@ const skill: BuiltInSkill<typeof schema> = {
       adapterId = first.adapter.id
     }
 
+    const dispatchedBy = dispatcherOf(ctx)
     try {
       const run = await startIssueRun({
         credentialContext,
@@ -97,12 +99,14 @@ const skill: BuiltInSkill<typeof schema> = {
         adapterId,
         by,
         origin,
+        ...(dispatchedBy ? { dispatchedBy } : {}),
       })
       return {
         status: issueRunDispatchOutcome(run),
         runId: run.id,
         adapterId: run.adapterId,
         kind: run.kind,
+        ...(run.kind === "agent-task" && run.targetId ? { taskId: run.targetId } : {}),
         identifier: issue.identifier,
       }
     } catch (error) {

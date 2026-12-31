@@ -18,7 +18,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue } from "@/lib/db/issues"
 import "./update"
-import { claimIssueRun } from "@/lib/db/issue-runs"
+import { bindIssueRunDispatch, claimIssueRun, settleIssueRun } from "@/lib/db/issue-runs"
 import { getIssue } from "@/lib/db/issues"
 
 const dbFixture = createDbTestFixture()
@@ -69,6 +69,24 @@ describe("issue.update", () => {
       priority: "urgent",
       status: "todo",
     })
+  })
+
+  it("cannot accept a result by completing its issue (ADR-0288 §6)", async () => {
+    const issue = await makeIssue({ status: "in_review" })
+    const claim = await claimIssueRun({
+      issueId: issue.id,
+      projectId: "w1",
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: { kind: "agent" },
+    })
+    await bindIssueRunDispatch(claim.id, { targetId: "t1", status: "running" }, "in_review")
+    await settleIssueRun(claim.id, { status: "succeeded", summary: "Done" })
+    const out = await run({ issue: "MERC-1", status: "done" })
+    expect(out.results).toEqual([
+      { field: "status", status: "refused", reason: "acceptance-required" },
+    ])
+    expect(await getIssue(issue.id)).toMatchObject({ status: "in_review" })
   })
 
   it("stages and unstages a sub-issue, and rejects a stage outside 1–1000", async () => {

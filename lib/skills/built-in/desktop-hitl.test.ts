@@ -112,6 +112,21 @@ describe("requestDesktopSkillApproval", () => {
   })
 })
 
+it("asks for a call that needs a person each time, whatever was granted", async () => {
+  grantDesktopSkillSessionBypass("s1", "im_create_chat")
+  const p = requestDesktopSkillApproval({
+    sessionId: "s1",
+    skill: SKILL,
+    args: {},
+    eachTime: true,
+  })
+  await new Promise((r) => setTimeout(r, 0))
+  const approval = mockPushApproval.mock.calls[0][0] as { requestId: string }
+  expect(approval).toMatchObject({ suppressAlwaysAllowRule: true })
+  resolveApproval("s1", approval.requestId, { decision: "allow" })
+  await expect(p).resolves.toEqual({ approved: true, reason: "user" })
+})
+
 describe("schedule writes are approved one at a time", () => {
   it("withholds the session grant for schedule writes only", () => {
     expect(isSessionGrantWithheld(SCHEDULE_WRITE)).toBe(true)

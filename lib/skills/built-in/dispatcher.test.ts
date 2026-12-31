@@ -918,6 +918,57 @@ describe("runBuiltInSkill — preflight and humanConfirmed", () => {
     }
   )
 
+  describe("a preflight that says who has to agree", () => {
+    const answers = (confirmation: "none" | "each-time", over: Partial<BuiltInSkill> = {}) => {
+      const execute = jest.fn(async () => ({ ok: true }))
+      const registered = writeSkill({
+        preflight: async () => ({ confirmationTarget: "seen", confirmation }),
+        execute,
+        ...over,
+      })
+      registerBuiltInSkill(registered)
+      return { id: registered.id, execute }
+    }
+    const args = { calendarId: "c" }
+
+    it("asks nobody about a write that only touches the caller's own work", async () => {
+      const { id, execute } = answers("none")
+      await expect(runBuiltInSkill(id, args, desktopCtx)).resolves.toMatchObject({ status: "ok" })
+      await expect(runBuiltInSkill(id, args, imCtx)).resolves.toMatchObject({ status: "ok" })
+      expect(mockDesktopApproval).not.toHaveBeenCalled()
+      expect(mockEnqueue).not.toHaveBeenCalled()
+      expect(execute).toHaveBeenCalledWith(
+        args,
+        expect.objectContaining({ humanConfirmed: false, confirmationTarget: "seen" })
+      )
+    })
+
+    it("still asks about something destructive", async () => {
+      const { id, execute } = answers("none", { mutation: "destructive" })
+      mockDesktopApproval.mockResolvedValueOnce({ approved: false, reason: "user" })
+      await expect(runBuiltInSkill(id, args, desktopCtx)).resolves.toMatchObject({
+        status: "denied",
+      })
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it("asks a person each time, also where writes need nobody", async () => {
+      const { id, execute } = answers("each-time")
+      const open = { ...imCtx, imOverrideRow: mkOverride({ requireHitlForWrites: false }) }
+      await runBuiltInSkill(id, args, open)
+      expect(mockEnqueue).toHaveBeenCalledTimes(1)
+      expect(execute).not.toHaveBeenCalled()
+      // The answer comes back for the same thing, and is not asked again.
+      await expect(
+        runBuiltInSkill(id, args, { ...open, hitlBypass: true, confirmationTarget: "seen" })
+      ).resolves.toMatchObject({ status: "ok" })
+
+      mockDesktopApproval.mockResolvedValueOnce({ approved: true, reason: "user" })
+      await runBuiltInSkill(id, args, desktopCtx)
+      expect(mockDesktopApproval).toHaveBeenCalledWith(expect.objectContaining({ eachTime: true }))
+    })
+  })
+
   it("refuses in preflight before any confirmation is asked for", async () => {
     const execute = jest.fn(async () => ({ ok: true }))
     registerBuiltInSkill(

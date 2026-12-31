@@ -128,6 +128,13 @@ describe("toTaskTrigger", () => {
       type: "event",
       eventType: "chat:completed",
     })
+    const chosen = {
+      type: "event" as const,
+      eventType: "chat:completed" as const,
+      outcomes: ["failure" as const, "cancelled" as const],
+    }
+    expect(toTaskTrigger(triggerSchema.parse(chosen))).toEqual(chosen)
+    expect(triggerSchema.safeParse({ ...chosen, outcomes: [] }).success).toBe(false)
   })
 })
 
@@ -199,6 +206,13 @@ describe("describeTrigger", () => {
     expect(describeTrigger({ type: "event", eventType: "chat:completed" })).toBe(
       "on event chat:completed"
     )
+    expect(
+      describeTrigger({
+        type: "event",
+        eventType: "chat:completed",
+        outcomes: ["failure", "cancelled"],
+      })
+    ).toBe("on event chat:completed (failure or cancelled)")
   })
 
   it("shows a one-off time on the local clock with its zone, not as GMT", () => {

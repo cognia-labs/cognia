@@ -21,6 +21,8 @@
  *                            a skill_invoke binding + return pending; else
  *                            audit + execute.
  *        - `"destructive"` → always write binding + return pending.
+ *      A skill's preflight can say that a write needs nobody (it acts on what
+ *      this conversation started) or a person every time.
  *
  * Every gate path writes a `connectorAudit` row so operators can see
  * exactly why a skill fired (or didn't). PII redaction runs on the args
@@ -76,7 +78,9 @@ export async function runBuiltInSkill(
   const now = ctx.now ?? Date.now()
   const skill = getSharedBuiltInSkillRegistry().get(skillId)
   const invocationScope =
-    skill?.family === "schedule" || skill?.id.startsWith("issue.wakeup_")
+    skill?.family === "schedule" ||
+    skill?.family === "agent_task" ||
+    skill?.id.startsWith("issue.wakeup_")
       ? captureDatabaseScope()
       : undefined
 
@@ -125,7 +129,7 @@ export async function runBuiltInSkill(
   const validArgs = parsed.data as unknown
   // Lark writes have no Host permission-list reader. A confirmation can
   // authorize an operation, but cannot disclose somebody else's content.
-  if ((skill.family.startsWith("lark") || skill.family === "issue") && skill.mutation !== "read") {
+  if (writesForOthersToRead(skill)) {
     const scope = resolveBuiltInSkillRunScope(ctx)
     try {
       await assertPersonalSink(
@@ -221,7 +225,7 @@ export async function runBuiltInSkill(
   }
 
   // 6 — Mutation-tier routing.
-  const hitlRequired = computeHitlRequired(
+  let hitlRequired = computeHitlRequired(
     skill,
     ctx.imBinding != null,
     ctx.imBinding
@@ -237,6 +241,7 @@ export async function runBuiltInSkill(
   // for, or already was (the IM callback re-fire).
   let confirmationTarget: string | undefined
   let confirmationSkill = skill
+  let confirmEachTime = false
   if (skill.preflight) {
     try {
       const reviewed = await skill.preflight(validArgs as never, {
@@ -247,6 +252,11 @@ export async function runBuiltInSkill(
       })
       confirmationTarget = reviewed?.confirmationTarget
       if (reviewed?.hitlSurface) confirmationSkill = { ...skill, hitlSurface: reviewed.hitlSurface }
+      if (reviewed?.confirmation === "none" && skill.mutation === "write") hitlRequired = false
+      if (reviewed?.confirmation === "each-time") {
+        confirmEachTime = true
+        hitlRequired = ctx.hitlBypass !== true
+      }
       if (ctx.hitlBypass && confirmationTarget !== ctx.confirmationTarget)
         throw new Error("The confirmation target changed. Request a new confirmation.")
     } catch (err) {
@@ -392,6 +402,7 @@ export async function runBuiltInSkill(
         signal: ctx.signal,
         skill,
         args: validArgs,
+        ...(confirmEachTime ? { eachTime: true } : {}),
       })
       if (cancelled()) return { status: "error", message: "Skill invocation was cancelled" }
       if (!outcome.approved) {
@@ -442,10 +453,7 @@ export async function runBuiltInSkill(
     invocationScope?.assertActive()
     // A run (or ancestor) can acquire a mark while its confirmation waits.
     // Recheck immediately before the write, even after an operator approved it.
-    if (
-      (skill.family.startsWith("lark") || skill.family === "issue") &&
-      skill.mutation !== "read"
-    ) {
+    if (writesForOthersToRead(skill)) {
       const scope = resolveBuiltInSkillRunScope(ctx)
       await assertPersonalSink(
         personalSinkHost.personalSinkContextForRun(
@@ -496,6 +504,17 @@ function channelSkillRefusalMessage(skillId: string, refusal: ChannelSkillRefusa
     case "destructive_opt_in_required":
       return `Skill "${skillId}" requires an explicit opt-in via allowedBuiltInSkillIds.`
   }
+}
+
+/**
+ * Families whose writes other people read: Lark documents and messages, the
+ * issue tracker, and the board, whose tasks carry the reason onto their issue.
+ */
+function writesForOthersToRead(skill: BuiltInSkill): boolean {
+  if (skill.mutation === "read") return false
+  return (
+    skill.family.startsWith("lark") || skill.family === "issue" || skill.family === "agent_task"
+  )
 }
 
 /**
