@@ -61,6 +61,7 @@
     "locked": "已锁定",
     "makePermanent": "设为永久环境",
     "open": "打开环境",
+    "stopAgain": "再次停止",
     "unclaimed": "未归属",
     "unclaimedHint": "没有工作区登记过这个工作树，也没有工作区打开它。",
     "knownByHint": "{tool} 也在使用这个目录。",
@@ -848,6 +849,9 @@
   "actionErrors": {
     "consentRequired": "正在等待宿主设备批准，请在该设备上用验证码 {code} 确认。",
     "consentRequiredNoCode": "正在等待宿主设备批准，请在该设备上确认后继续。",
+    "processesStillRunning": "无法确认这里的进程已停止：{processes}。没有删除任何内容。请再次停止，或自行结束进程后重试。",
+    "processWithPid": "{label}（PID {pid}）",
+    "processSeparator": "、",
     "unavailable": {
       "unknown": "该操作未能完成。",
       "readOnly": "该宿主为只读，无法进行更改。",

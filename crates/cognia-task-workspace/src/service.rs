@@ -68,12 +68,34 @@ pub struct ServiceConfig {
 /// record of, such as a process the Host keeps running (ADR-0277). Automatic
 /// maintenance leaves the workspaces around them in place.
 #[derive(Clone)]
-pub struct RootsInUse(Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>);
+pub struct RootsInUse {
+    lookup: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
+    claim: Arc<dyn Fn(&Path) -> Result<RootClaim, String> + Send + Sync>,
+}
+
+/// Keeps a directory free of new users until it is dropped.
+pub type RootClaim = Box<dyn std::any::Any + Send>;
 
 impl RootsInUse {
-    pub fn new(lookup: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static) -> Self {
-        Self(Arc::new(lookup))
+    /// `lookup` names the directories in use. `claim` closes one directory to
+    /// new users while maintenance removes it, and refuses when it is in use.
+    pub fn new(
+        lookup: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static,
+        claim: impl Fn(&Path) -> Result<RootClaim, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            lookup: Arc::new(lookup),
+            claim: Arc::new(claim),
+        }
     }
+}
+
+/// Held from the check of an archive until its directory is gone.
+struct ArchiveLocks {
+    /// Set for the scratch workspace of a conversation.
+    scratch: Option<fs::File>,
+    _admission: RunCaptureOwner,
+    _root: fs::File,
 }
 
 impl std::fmt::Debug for RootsInUse {
@@ -533,7 +555,9 @@ impl TaskWorkspaceService {
             )
             .collect();
         if let Err(error) = crate::provenance::capture::reconcile(&mut service.store.lock()) {
-            eprintln!("provenance boot reconciliation failed: {error}");
+            cognia_core::stderr_log::print(&format!(
+                "provenance boot reconciliation failed: {error}"
+            ));
             service
                 .open_recovery_failures
                 .lock()
@@ -646,7 +670,9 @@ impl TaskWorkspaceService {
             return;
         };
         if let Err(error) = crate::acquisition::insert(&self.store.lock().connection, &record) {
-            eprintln!("workspace acquisition not recorded: {error}");
+            cognia_core::stderr_log::print(&format!(
+                "workspace acquisition not recorded: {error}"
+            ));
         }
     }
 
@@ -3949,7 +3975,7 @@ impl TaskWorkspaceService {
         events.extend(self.maintain_integrations(started_at, policy));
         let records = self.registry.list().map_err(|error| error.to_string())?;
         let mut protected_workspace_ids = self.workspace_ids_with_unsettled_or_unapplied_tasks()?;
-        let in_use = self.roots_in_use.as_ref().map(|lookup| (lookup.0)()).unwrap_or_default();
+        let in_use = self.roots_in_use.as_ref().map(|users| (users.lookup)()).unwrap_or_default();
         if !in_use.is_empty() {
             protected_workspace_ids.extend(
                 records
@@ -4290,22 +4316,32 @@ impl TaskWorkspaceService {
             .map(|(record, _)| record)
     }
 
-    fn archive_managed_workspace_for_maintenance(
+    /// Whether the workspace can be archived now, before anything is changed for
+    /// it. The archive itself checks again.
+    pub fn ensure_managed_workspace_archivable(
         &self,
         workspace_id: &str,
-        automatic: bool,
-    ) -> Result<(WorkspaceRecord, bool), String> {
+    ) -> Result<WorkspaceRecord, String> {
+        self.admit_managed_workspace_archive(workspace_id)
+            .map(|(record, _)| record)
+    }
+
+    /// Lock the workspace against new runs and check that it can be archived.
+    fn admit_managed_workspace_archive(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(WorkspaceRecord, ArchiveLocks), String> {
         let mut record = self
             .registry
             .get(workspace_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("workspace {workspace_id} not found"))?;
-        let _scratch_lock = self.lock_scratch_record(&record)?;
+        let scratch = self.lock_scratch_record(&record)?;
         // Begin takes this after the scratch lock and before its root fence.
         // Holding it until the directory is gone keeps a run from starting on
         // the root, or on an alias inside it, after the check below.
-        let _admission = self.lock_run_capture_admission()?;
-        let _cold_acquisition = self.lock_cold_workspace_acquisition(Path::new(&record.execution_root), true)?;
+        let admission = self.lock_run_capture_admission()?;
+        let root = self.lock_cold_workspace_acquisition(Path::new(&record.execution_root), true)?;
         let locked_root = record.execution_root.clone();
         record = self.registry.get(workspace_id)
             .map_err(|error| error.to_string())?
@@ -4337,7 +4373,7 @@ impl TaskWorkspaceService {
                 );
             }
         }
-        if _scratch_lock.is_some() {
+        if scratch.is_some() {
             record = self
                 .registry
                 .get(workspace_id)
@@ -4388,6 +4424,15 @@ impl TaskWorkspaceService {
                 record.state
             ));
         }
+        Ok((record, ArchiveLocks { scratch, _admission: admission, _root: root }))
+    }
+
+    fn archive_managed_workspace_for_maintenance(
+        &self,
+        workspace_id: &str,
+        automatic: bool,
+    ) -> Result<(WorkspaceRecord, bool), String> {
+        let (mut record, locks) = self.admit_managed_workspace_archive(workspace_id)?;
         let execution_root = Path::new(&record.execution_root);
         if automatic
             && (record.pinned || !record.state.is_prunable()
@@ -4395,11 +4440,19 @@ impl TaskWorkspaceService {
         {
             return Err(format!("workspace {workspace_id} retained: lifecycle or task protection"));
         }
+        // Nobody asked for the end of what runs here, and nothing may start
+        // here until the directory is gone.
+        let _claim = match self.roots_in_use.as_ref().filter(|_| automatic) {
+            Some(users) => Some((users.claim)(execution_root).map_err(|error| {
+                format!("workspace {workspace_id} retained: {error}")
+            })?),
+            None => None,
+        };
         if execution_root.is_dir() {
             let policy = crate::ResourceTrackingPolicy {
                 // Snapshot forks own their Git database inside the execution
                 // root. It must survive archive, along with ignored outputs.
-                self_contained: _scratch_lock.is_some()
+                self_contained: locks.scratch.is_some()
                     || record.source_root == record.execution_root,
                 ..Default::default()
             };
@@ -4598,13 +4651,26 @@ impl TaskWorkspaceService {
         }
     }
 
-    pub fn delete_managed_workspace(&self, workspace_id: &str) -> Result<(), String> {
+    /// Whether the archived workspace can be deleted now, before anything is
+    /// changed for it. The deletion itself checks again.
+    pub fn ensure_managed_workspace_deletable(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceRecord, String> {
+        self.admit_managed_workspace_delete(workspace_id)
+            .map(|(record, _)| record)
+    }
+
+    fn admit_managed_workspace_delete(
+        &self,
+        workspace_id: &str,
+    ) -> Result<(WorkspaceRecord, fs::File), String> {
         let record = self
             .registry
             .get(workspace_id)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("workspace {workspace_id} not found"))?;
-        let _cold_acquisition = self.lock_cold_workspace_acquisition(Path::new(&record.execution_root), true)?;
+        let lock = self.lock_cold_workspace_acquisition(Path::new(&record.execution_root), true)?;
         let locked_root = record.execution_root.clone();
         let record = self.registry.get(workspace_id)
             .map_err(|error| error.to_string())?
@@ -4629,6 +4695,11 @@ impl TaskWorkspaceService {
                 "archive still owns a physical directory; retry archive before delete".into(),
             );
         }
+        Ok((record, lock))
+    }
+
+    pub fn delete_managed_workspace(&self, workspace_id: &str) -> Result<(), String> {
+        let (record, _root) = self.admit_managed_workspace_delete(workspace_id)?;
         let now = now_ms();
         self.registry
             .transition(
@@ -5435,7 +5506,9 @@ impl TaskWorkspaceService {
             ) {
                 // Receipt storage is an optional provenance channel. Keep the
                 // existing event observable even if this channel is unavailable.
-                eprintln!("provenance tool receipt capture failed: {error}");
+                cognia_core::stderr_log::print(&format!(
+                    "provenance tool receipt capture failed: {error}"
+                ));
             }
         }
         Ok(events.remove(0))
@@ -17821,7 +17894,16 @@ mod tests {
         let used = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
         let mut config = ServiceConfig::new(data.path().into());
         let lookup = Arc::clone(&used);
-        config.roots_in_use = Some(RootsInUse::new(move || lookup.lock().clone()));
+        // The second workspace gets a process after the candidates were chosen.
+        let late = Arc::new(Mutex::new(None::<PathBuf>));
+        let claimed = Arc::clone(&late);
+        config.roots_in_use = Some(RootsInUse::new(
+            move || lookup.lock().clone(),
+            move |root| match claimed.lock().as_deref() {
+                Some(used) if used == root => Err("a process runs in it".into()),
+                _ => Ok(Box::new(())),
+            },
+        ));
         let service = TaskWorkspaceService::open(config).unwrap();
         let records = ["served", "idle"]
             .map(|owner| maintenance_git_workspace(&service, source.path(), owner));
@@ -17852,6 +17934,10 @@ mod tests {
                 .unwrap()
                 .reclaimed_workspace_ids
         };
+        *late.lock() = Some(PathBuf::from(&records[1].execution_root));
+        assert!(run().is_empty());
+        assert!(Path::new(&records[1].execution_root).is_dir());
+        *late.lock() = None;
         assert_eq!(run(), [records[1].workspace_id.clone()]);
         assert!(served.is_dir());
     }

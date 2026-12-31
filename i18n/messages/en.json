@@ -85003,6 +85003,9 @@
     "actionErrors": {
       "consentRequired": "Waiting for approval on the host device. Confirm there with code {code}.",
       "consentRequiredNoCode": "Waiting for approval on the host device. Confirm it there to continue.",
+      "processSeparator": ", ",
+      "processWithPid": "{label} (PID {pid})",
+      "processesStillRunning": "{count, plural, one {A process here may still be running} other {Some processes here may still be running}}: {processes}. Nothing was deleted. Stop again, or end {count, plural, one {it} other {them}} yourself and try again.",
       "unavailable": {
         "incompatible": "The host is running an incompatible version.",
         "offline": "The host is offline. Try again once it reconnects.",
@@ -85273,6 +85276,7 @@
         "removing": "Removing",
         "restorable": "Restorable"
       },
+      "stopAgain": "Stop again",
       "title": "Execution environments",
       "unavailableTitle": "Environments aren't available here",
       "unclaimed": "No workspace",

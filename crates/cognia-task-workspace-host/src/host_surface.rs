@@ -7,6 +7,7 @@
 //! `AppHandle`. The desktop re-exports this module as `task_workspace`.
 
 use cognia_core::command_error::CommandError;
+use cognia_jobs::persistent::RootHold;
 use cognia_task_workspace::{
     apply_revision_patch, changeset_eligibility, read_confined_text, read_report_file,
     workspace_revision, AcquireWorkspaceBundle, AgentChangeset, AppliedCodeResult, ApplyCodeResult,
@@ -86,6 +87,10 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<TaskWorkspaceService>, String> {
     }));
     config.roots_in_use = Some(cognia_task_workspace::RootsInUse::new(
         cognia_jobs::host::roots_in_use,
+        |root| match cognia_jobs::host::claim_idle_root(root) {
+            Ok(claim) => Ok(Box::new(claim)),
+            Err(still) => Err(still.to_string()),
+        },
     ));
     config.code_snapshot_max_bytes = cognia_task_workspace::code_snapshot_max_bytes_from(
         std::env::var(cognia_task_workspace::CODE_SNAPSHOT_MAX_BYTES_ENV)
@@ -1751,24 +1756,30 @@ async fn rollback_workspace_branch(
         .map_err(|error| error.to_string())
 }
 
-/// End what the Host keeps running in a workspace that is about to go. Before
-/// the removal, because a running process would go on writing into it, and
-/// would keep a port of its lease.
-async fn release_workspace_processes(workspace_id: &str, forget: bool) -> Result<(), String> {
-    let id = workspace_id.to_string();
-    let record = blocking(move |service| service.get_managed_workspace(&id)).await?;
-    if let Some(record) = record {
-        cognia_jobs::host::release_root(Path::new(&record.execution_root), forget).await;
-    }
-    Ok(())
+/// End what the Host keeps running in a directory that is about to go, and keep
+/// new starts out of it for as long as the result lives. Before the removal,
+/// because a running process would go on writing into it, and would keep a port
+/// of its lease. `Err` when the end of one of them cannot be confirmed: then the
+/// directory stays.
+async fn end_processes_in(root: &Path) -> Result<Option<RootHold>, String> {
+    cognia_jobs::host::hold_root(root)
+        .await
+        .map_err(|still| still.to_string())
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_managed_archive(
     workspace_id: String,
 ) -> Result<WorkspaceRecord, String> {
-    release_workspace_processes(&workspace_id, false).await?;
-    blocking(move |service| service.archive_managed_workspace(&workspace_id)).await
+    let id = workspace_id.clone();
+    let record = blocking(move |service| service.ensure_managed_workspace_archivable(&id)).await?;
+    let hold = end_processes_in(Path::new(&record.execution_root)).await?;
+    blocking(move |service| {
+        // Their history and agreements stay for the restored workspace.
+        let _hold = hold;
+        service.archive_managed_workspace(&workspace_id)
+    })
+    .await
 }
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
@@ -1780,8 +1791,17 @@ pub async fn task_workspace_managed_restore(
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_managed_delete(workspace_id: String) -> Result<(), String> {
-    release_workspace_processes(&workspace_id, true).await?;
-    blocking(move |service| service.delete_managed_workspace(&workspace_id)).await
+    let id = workspace_id.clone();
+    let record = blocking(move |service| service.ensure_managed_workspace_deletable(&id)).await?;
+    let hold = end_processes_in(Path::new(&record.execution_root)).await?;
+    blocking(move |service| {
+        service.delete_managed_workspace(&workspace_id)?;
+        if let Some(hold) = hold {
+            hold.forget();
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// `git worktree add -b` for a manual caller, followed by its
@@ -1849,7 +1869,8 @@ pub async fn git_worktree_remove_checked(
         )
     })
     .await?;
-    cognia_jobs::host::release_root(Path::new(&path), true).await;
+    // Git reads a relative path from the repository.
+    let hold = end_processes_in(&Path::new(&repo_path).join(&path)).await?;
     let remove_res = cognia_git::worktree::remove_checked(
         &repo_path,
         &path,
@@ -1866,6 +1887,9 @@ pub async fn git_worktree_remove_checked(
         Err(err) => err.to_string().contains("was removed, but deleting branch"),
     };
     if worktree_gone {
+        if let Some(hold) = hold {
+            hold.forget();
+        }
         let context = hook_context.unwrap_or_default();
         let fields = manual_worktree_hook_fields(
             &repo_path,
@@ -3368,6 +3392,111 @@ mod tests {
             records[0].environment_kind,
             cognia_task_workspace::WorkspaceEnvironmentKind::Imported
         );
+    }
+
+    #[cfg(unix)]
+    fn sleeping_process(root: &str) -> cognia_jobs::persistent::StartPlan {
+        use cognia_jobs::persistent::*;
+        StartPlan {
+            key: InstanceKey {
+                account_id: "account".into(),
+                owner_id: "owner".into(),
+                declaration_id: "server".into(),
+                scope: ProcessScope::Workspace,
+                root: root.into(),
+                key: String::new(),
+            },
+            label: "Server".into(),
+            declaration_digest: "declaration".into(),
+            options_digest: "options".into(),
+            options: None,
+            program: "/bin/sleep".into(),
+            args: vec![Template::Text("60".into())],
+            cwd: root.into(),
+            env: Default::default(),
+            ports: Vec::new(),
+            port_block: None,
+            rules: ProcessRules {
+                ready: ReadyCheck::Alive { after_ms: 1 },
+                exposure: Exposure::Loopback,
+                start_timeout_ms: 15_000,
+                stop_signal: StopSignal::Terminate,
+                stop_timeout_ms: 1_000,
+                stdin: Stdin::Closed,
+            },
+        }
+    }
+
+    /// What is known about the processes of a workspace outlives every step that
+    /// fails, and goes with its files.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::await_holding_lock)]
+    async fn a_workspace_that_goes_away_ends_its_processes_and_forgets_them_last() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = test_guard();
+        let data = TempDir::new().unwrap();
+        let source = TempDir::new().unwrap();
+        std::fs::create_dir(source.path().join("kept")).unwrap();
+        std::fs::write(source.path().join("kept/file.txt"), "before").unwrap();
+        let service = install(data.path().to_path_buf()).unwrap();
+        cognia_jobs::host::install(data.path().to_path_buf()).unwrap();
+        let processes = cognia_jobs::host::persistent().unwrap();
+        let run = service
+            .begin_run(begin_input(&source, "process-run"))
+            .unwrap();
+        let workspace_id = run.workspace_id.clone().unwrap();
+        let root = run.execution_root.clone();
+        processes
+            .store()
+            .approve_process("account", "owner", "declaration", &root, 1)
+            .unwrap();
+        let agreed = || {
+            processes
+                .store()
+                .process_approved("account", "owner", "declaration", &root)
+                .unwrap()
+        };
+        let started = processes.start(sleeping_process(&root)).await.unwrap();
+        let state = || processes.get(&started.instance_id).map(|record| record.state);
+
+        // Neither is possible now, so nothing is stopped for it.
+        for refused in [
+            task_workspace_managed_archive(workspace_id.clone())
+                .await
+                .map(drop),
+            task_workspace_managed_delete(workspace_id.clone()).await,
+        ] {
+            refused.unwrap_err();
+            assert!(state().unwrap().is_live());
+        }
+
+        // The files stay, so what is known about the processes stays too, and
+        // the user can go on with the workspace.
+        service.settle_run(&run.run_id).unwrap();
+        let kept = Path::new(&root).join("kept");
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o500)).unwrap();
+        task_workspace_managed_archive(workspace_id.clone())
+            .await
+            .unwrap_err();
+        assert!(kept.join("file.txt").exists());
+        assert!(!state().unwrap().is_live());
+        assert!(agreed());
+        let again = processes.start(sleeping_process(&root)).await.unwrap();
+        assert!(again.state.is_live());
+
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700)).unwrap();
+        task_workspace_managed_archive(workspace_id.clone())
+            .await
+            .unwrap();
+        assert!(!Path::new(&root).exists());
+        assert!(!state().unwrap().is_live());
+        assert!(agreed());
+
+        task_workspace_managed_delete(workspace_id).await.unwrap();
+        assert_eq!(state(), None);
+        assert!(!agreed());
     }
 
     #[tokio::test]

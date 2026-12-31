@@ -29,11 +29,12 @@ mod checks;
 #[cfg(unix)]
 mod handover;
 mod ports;
+mod removal;
 pub(crate) mod store;
 pub mod types;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -44,6 +45,7 @@ use tokio::sync::Notify;
 
 use self::checks::{GroupListeners, OutputScan};
 use self::ports::Taken;
+pub use self::removal::{RootHold, RunningProcess, StillRunning};
 pub use self::store::ProcessApproval;
 pub use self::types::{
     Exposure, InstanceKey, OutputQuery, OutputStream, PersistentError, PersistentResult, PortBlock,
@@ -237,6 +239,8 @@ pub struct PersistentProcesses {
     instances: Mutex<HashMap<InstanceKey, Arc<Instance>>>,
     /// Counting and port assignment happen for one start at a time.
     admission: tokio::sync::Mutex<()>,
+    /// Directories that are about to go away. Nothing starts in or below them.
+    held_roots: Mutex<Vec<PathBuf>>,
     listeners: Mutex<Vec<ChangeListener>>,
     /// Set once the records of an earlier Host are up to date. A start waits
     /// for it, or it would find what a crash left behind and call it running.
@@ -268,6 +272,7 @@ impl PersistentProcesses {
             store,
             instances: Mutex::new(instances),
             admission: tokio::sync::Mutex::new(()),
+            held_roots: Mutex::new(Vec::new()),
             listeners: Mutex::new(Vec::new()),
             reconciled: tokio::sync::watch::Sender::new(false),
             closing: AtomicBool::new(false),
@@ -509,6 +514,11 @@ impl PersistentProcesses {
         self.launch(&instance).await
     }
 
+    /// Whether something of this instance runs, or may still run.
+    fn occupies(&self, record: &ProcessRecord) -> bool {
+        record.state.is_live() || self.is_leftover(record)
+    }
+
     /// An ended instance whose process may still run.
     fn is_leftover(&self, record: &ProcessRecord) -> bool {
         is_unconfirmed(record) && self.leftover_running(record) != Some(false)
@@ -551,7 +561,7 @@ impl PersistentProcesses {
                     continue;
                 }
                 instance.following.store(false, Ordering::SeqCst);
-                this.confirm_ended(&instance);
+                this.confirm_ended(&instance).await;
                 return;
             }
         });
@@ -559,12 +569,13 @@ impl PersistentProcesses {
 
     /// Clear up an unconfirmed stop whose process turned out to be gone. The
     /// caller holds the instance lock.
-    fn confirm_ended(&self, instance: &Instance) {
+    async fn confirm_ended(&self, instance: &Arc<Instance>) {
         if instance
             .record()
             .is_some_and(|record| is_unconfirmed(&record))
         {
-            self.set_ended(instance, ProcessState::Stopped, None, None, None);
+            self.set_ended(instance, ProcessState::Stopped, None, None, None)
+                .await;
         }
     }
 
@@ -589,7 +600,7 @@ impl PersistentProcesses {
             .collect();
         let live: Vec<&ProcessRecord> = others
             .iter()
-            .filter(|record| record.state.is_live() || self.is_leftover(record))
+            .filter(|record| self.occupies(record))
             .collect();
         let of_owner = live
             .iter()
@@ -668,10 +679,14 @@ impl PersistentProcesses {
             revision: earlier.map_or(1, |record| record.revision + 1),
             unsaved: false,
         };
-        // Stored before anything starts, so that a crash in between leaves a
-        // process whose instance is known.
-        self.store.save_process(&record)?;
-        *instance.record.lock() = Some(record.clone());
+        {
+            let held = self.held_roots.lock();
+            Self::refuse_held(&held, &plan.key.root)?;
+            // Stored before anything starts, so that a crash in between leaves
+            // a process whose instance is known.
+            self.store.save_process(&record)?;
+            *instance.record.lock() = Some(record.clone());
+        }
         self.tell(&record);
         Ok(record)
     }
@@ -879,30 +894,38 @@ impl PersistentProcesses {
                 format!("{} MiB of output between two checks", written >> 20),
             );
         }
-        if len > self.timing.log_segment {
-            let jobs = Arc::clone(&self.jobs);
-            let cut_instance = Arc::clone(instance);
-            let cut_job = job_id.to_string();
-            let cut = tokio::task::spawn_blocking(move || {
-                let _reading = cut_instance.reading.lock();
-                let moved = jobs.cut_direct_log(&cut_job)?;
-                if let Some(record) = cut_instance.record.lock().as_mut() {
-                    record.output_offset += moved;
-                }
-                Ok::<_, JobError>(())
-            })
-            .await;
-            match cut {
-                Ok(Ok(())) => {
-                    watch.log_len = 0;
-                    // Stores the moved offset.
-                    self.apply_watched(instance, job_id, |_| {});
-                }
-                Ok(Err(error)) => log::warn!("persistent processes: log of {job_id}: {error}"),
-                Err(error) => log::warn!("persistent processes: log of {job_id}: {error}"),
-            }
+        if self.cut_log(instance, job_id).await {
+            watch.log_len = 0;
+            // Stores the moved offset.
+            self.apply_watched(instance, job_id, |_| {});
         }
         Step::Go
+    }
+
+    /// Cut the log of `job_id` if it is longer than a segment. Whoever is told
+    /// so stores the record, which has the moved offset.
+    async fn cut_log(&self, instance: &Arc<Instance>, job_id: &str) -> bool {
+        if self.jobs.direct_log_len(job_id) <= self.timing.log_segment {
+            return false;
+        }
+        let jobs = Arc::clone(&self.jobs);
+        let instance = Arc::clone(instance);
+        let id = job_id.to_string();
+        let cut = tokio::task::spawn_blocking(move || {
+            let _reading = instance.reading.lock();
+            let moved = jobs.cut_direct_log(&id)?;
+            if let Some(record) = instance.record.lock().as_mut() {
+                record.output_offset += moved;
+            }
+            Ok::<_, JobError>(())
+        })
+        .await;
+        match cut {
+            Ok(Ok(())) => return true,
+            Ok(Err(error)) => log::warn!("persistent processes: log of {job_id}: {error}"),
+            Err(error) => log::warn!("persistent processes: log of {job_id}: {error}"),
+        }
+        false
     }
 
     async fn look_at_start(
@@ -1146,11 +1169,13 @@ impl PersistentProcesses {
             }
         }
         if job.is_some_and(|job| job.status == JobStatus::Killed) {
-            self.set_ended(instance, ProcessState::Stopped, None, None, None);
+            self.set_ended(instance, ProcessState::Stopped, None, None, None)
+                .await;
             return;
         }
         if !starting {
-            self.set_ended(instance, ProcessState::Exited, None, None, exit_code);
+            self.set_ended(instance, ProcessState::Exited, None, None, exit_code)
+                .await;
             return;
         }
         if let Some(holder) = holder {
@@ -1165,7 +1190,8 @@ impl PersistentProcesses {
                 Some(ProcessReason::ListenerNotOwned),
                 Some(checks::describe(&holder)),
                 exit_code,
-            );
+            )
+            .await;
             return;
         }
         // Nothing of this process is left, so a socket on its port is another
@@ -1184,7 +1210,8 @@ impl PersistentProcesses {
             Some(ProcessReason::ExitedBeforeReady),
             detail,
             exit_code,
-        );
+        )
+        .await;
     }
 
     /// Another program took `port`. Start again with the next one. The caller
@@ -1236,7 +1263,8 @@ impl PersistentProcesses {
                 Ok(_) => {}
                 Err(error) => {
                     log::warn!("persistent processes: {}: {error}", record.instance_id);
-                    self.set_ended(instance, ProcessState::Failed, lost, Some(detail), None);
+                    self.set_ended(instance, ProcessState::Failed, lost, Some(detail), None)
+                        .await;
                 }
             }
         })
@@ -1245,7 +1273,7 @@ impl PersistentProcesses {
     /// Stop the process and set how it ended. The caller holds the instance lock.
     async fn stop_locked(
         &self,
-        instance: &Instance,
+        instance: &Arc<Instance>,
         state: ProcessState,
         reason: Option<ProcessReason>,
         detail: Option<String>,
@@ -1260,7 +1288,7 @@ impl PersistentProcesses {
         if let Err(error) = self.stop_job(&before).await {
             return self.set_unconfirmed(instance, &error.to_string());
         }
-        self.set_ended(instance, state, reason, detail, None)
+        self.set_ended(instance, state, reason, detail, None).await
     }
 
     /// Stop what an instance runs, and prove that nothing of it is left.
@@ -1280,15 +1308,20 @@ impl PersistentProcesses {
         Ok(())
     }
 
-    fn set_ended(
+    /// Nothing writes to the log any more, and nobody looks at its length after
+    /// this: what came since the last look is cut now.
+    async fn set_ended(
         &self,
-        instance: &Instance,
+        instance: &Arc<Instance>,
         state: ProcessState,
         reason: Option<ProcessReason>,
         detail: Option<String>,
         exit_code: Option<i32>,
     ) -> Option<ProcessRecord> {
         *instance.attempt.lock() = None;
+        if let Some(job_id) = instance.record().and_then(|record| record.job_id) {
+            self.cut_log(instance, &job_id).await;
+        }
         self.apply(instance, |record| {
             record.state = state;
             record.reason = reason;
@@ -1343,7 +1376,7 @@ impl PersistentProcesses {
 
     async fn stop_instance(
         &self,
-        instance: &Instance,
+        instance: &Arc<Instance>,
         reason: Option<ProcessReason>,
     ) -> Option<ProcessRecord> {
         let _guard = instance.lock.lock().await;
@@ -1352,7 +1385,7 @@ impl PersistentProcesses {
             return Some(record);
         }
         if !record.state.is_live() && !self.is_leftover(&record) {
-            self.confirm_ended(instance);
+            self.confirm_ended(instance).await;
             return instance.record();
         }
         self.stop_locked(instance, ProcessState::Stopped, reason, None)
@@ -1368,9 +1401,9 @@ impl PersistentProcesses {
     ) -> Vec<ProcessRecord> {
         let mut stops = tokio::task::JoinSet::new();
         for instance in self.all() {
-            let picked = instance.record().is_some_and(|record| {
-                (record.state.is_live() || self.is_leftover(&record)) && selects(&record)
-            });
+            let picked = instance
+                .record()
+                .is_some_and(|record| selects(&record) && self.occupies(&record));
             if picked {
                 let this = Arc::clone(self);
                 stops.spawn(async move { this.stop_instance(&instance, reason).await });
@@ -1381,32 +1414,6 @@ impl PersistentProcesses {
             stopped.extend(result.ok().flatten());
         }
         stopped
-    }
-
-    /// Stop what runs in or below a directory that is about to go away.
-    /// `forget` also drops the records and the agreements given for it; without
-    /// it they are kept for a workspace that may come back.
-    pub async fn release_root(self: &Arc<Self>, root: &Path, forget: bool) {
-        let root = real_path(root);
-        let below = |record: &ProcessRecord| Path::new(&record.key.root).starts_with(&root);
-        self.stop_where(Some(ProcessReason::OwnerRemoved), below)
-            .await;
-        if !forget {
-            return;
-        }
-        let mut roots: BTreeSet<String> = self
-            .list()
-            .into_iter()
-            .filter(|record| below(record))
-            .map(|record| record.key.root)
-            .collect();
-        roots.insert(root.to_string_lossy().into_owned());
-        self.forget_where(below);
-        for root in roots {
-            if let Err(error) = self.store.revoke_process_approvals(None, None, Some(&root)) {
-                log::warn!("persistent processes: agreements for {root} stay: {error}");
-            }
-        }
     }
 
     /// Drop the ended instances that `selects` picks, with their output.
@@ -1420,7 +1427,7 @@ impl PersistentProcesses {
             let Some(record) = instance.record() else {
                 return true;
             };
-            if record.state.is_live() || self.is_leftover(&record) || !selects(&record) {
+            if !selects(&record) || self.occupies(&record) {
                 return true;
             }
             // The row of the instance goes last: it names the output.
@@ -1765,7 +1772,7 @@ impl PersistentProcesses {
                     }
                     Some(false) => {
                         let _guard = instance.lock.lock().await;
-                        self.confirm_ended(&instance);
+                        self.confirm_ended(&instance).await;
                     }
                     None => self.follow_leftover(&record.key),
                 }
@@ -1786,7 +1793,8 @@ impl PersistentProcesses {
                     Some(ProcessReason::Interrupted),
                     None,
                     None,
-                );
+                )
+                .await;
                 continue;
             };
             if !self.jobs.holds_group(&job_id) {
@@ -1956,34 +1964,11 @@ fn quote(word: &str) -> String {
     }
 }
 
-/// The path without links, also for a directory that is already gone: its
-/// parents say what the rest of the path means.
-fn real_path(path: &Path) -> std::path::PathBuf {
-    let mut missing = Vec::new();
-    let mut existing = path;
-    loop {
-        if let Ok(real) = existing.canonicalize() {
-            return missing
-                .iter()
-                .rev()
-                .fold(real, |path, name| path.join(name));
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
-    use std::path::PathBuf;
     use tempfile::TempDir;
 
     /// Not a test by itself: the processes under test run this binary with only
@@ -2068,6 +2053,12 @@ mod tests {
                 }
             }
             // In one write, so that a slow disk does not turn it into a trickle.
+            "burst" => {
+                std::thread::sleep(Duration::from_millis(100));
+                for line in 0..1000 {
+                    println!("line {line} {}", "x".repeat(200));
+                }
+            }
             "flood" => loop {
                 println!("{}", "x".repeat(4 * 1024 * 1024));
             },
@@ -2332,19 +2323,23 @@ mod tests {
         let beside = rig.settled(beside).await;
         let tree = rig.dir.path().join("tree");
 
-        rig.processes.release_root(&tree, false).await;
-        let stopped = rig.processes.get(&inside.instance_id).unwrap();
-        assert_eq!(stopped.state, ProcessState::Stopped);
-        assert_eq!(stopped.reason, Some(ProcessReason::OwnerRemoved));
-
-        // The directory never existed, like one that is already deleted.
-        rig.processes.release_root(&tree, true).await;
-        assert_eq!(rig.processes.get(&inside.instance_id), None);
         let approved = |record: &ProcessRecord| {
             store
                 .process_approved("account", "owner", "declaration", &record.key.root)
                 .unwrap()
         };
+
+        // The removal fails, so the user keeps what is known about it.
+        drop(rig.processes.hold_root(&tree).await.unwrap());
+        let stopped = rig.processes.get(&inside.instance_id).unwrap();
+        assert_eq!(stopped.state, ProcessState::Stopped);
+        assert_eq!(stopped.reason, Some(ProcessReason::OwnerRemoved));
+        assert!(!rig.output(&stopped).await.is_empty());
+        assert!(approved(&inside));
+
+        // The directory never existed, like one that is already deleted.
+        rig.processes.hold_root(&tree).await.unwrap().forget();
+        assert_eq!(rig.processes.get(&inside.instance_id), None);
         assert!(!approved(&inside));
         assert!(approved(&beside));
         assert_eq!(
@@ -2755,6 +2750,19 @@ mod tests {
             .await;
         assert_eq!(flood.reason, Some(ProcessReason::OutputFlood), "{flood:?}");
         rig.processes.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn output_right_before_the_end_is_cut_as_well() {
+        let rig = Rig::new().await;
+        let alive = ReadyCheck::Alive { after_ms: 0 };
+        let ready = rig.settled(without_port(rig.plan("burst"), alive)).await;
+        let ended = rig
+            .until(&ready.instance_id, |record| !record.state.is_live())
+            .await;
+        assert_eq!(ended.state, ProcessState::Exited, "{ended:?}");
+        assert_eq!(rig.jobs.direct_log_len(ended.job_id.as_deref().unwrap()), 0);
+        assert!(rig.output(&ended).await.contains("line 999 "));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3190,6 +3198,88 @@ mod tests {
             .until(&ready.instance_id, |record| record.reason.is_none())
             .await;
         assert_eq!(gone.state, ProcessState::Stopped);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_directory_stays_while_a_process_in_it_may_still_run() {
+        let rig = Rig::new().await;
+        let (ready, child) = leaves_a_descendant(&rig).await;
+        rig.processes
+            .store()
+            .approve_process("account", "owner", "declaration", &ready.key.root, 1)
+            .unwrap();
+        // Everything in the group is younger: nobody can prove whose it is.
+        mark_unconfirmed(&rig, ready.started_at - 60_000);
+        let rig = Rig::on(rig.dir).await;
+        let root = PathBuf::from(&ready.key.root);
+        let approved = || {
+            rig.processes
+                .store()
+                .process_approved("account", "owner", "declaration", &ready.key.root)
+                .unwrap()
+        };
+
+        assert_eq!(rig.processes.roots_in_use(), std::slice::from_ref(&root));
+        assert!(rig.processes.claim_idle_root(&root).is_err());
+        let still = rig.processes.hold_root(&root).await.err().unwrap();
+        assert_eq!(
+            still.processes,
+            [RunningProcess {
+                label: ready.label.clone(),
+                pid: ready.pid,
+            }]
+        );
+        assert_eq!(
+            still.to_string(),
+            format!(
+                r#"processes_still_running: [{{"label":"{}","pid":{}}}]"#,
+                ready.label,
+                ready.pid.unwrap()
+            )
+        );
+        assert!(rig.processes.get(&ready.instance_id).is_some());
+        assert!(approved());
+
+        // SAFETY: a process that this test started.
+        unsafe { libc::kill(child as libc::pid_t, libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runs(child) {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        rig.processes.hold_root(&root).await.unwrap().forget();
+        assert_eq!(rig.processes.get(&ready.instance_id), None);
+        assert!(!approved());
+        assert!(rig.processes.roots_in_use().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_starts_in_a_directory_that_is_being_removed() {
+        let rig = Rig::new().await;
+        let real = rig.dir.path().canonicalize().unwrap();
+        let plan = |root: &str| {
+            let mut plan = without_port(rig.plan("print"), ReadyCheck::Alive { after_ms: 1 });
+            plan.key.root = real.join(root).to_string_lossy().into_owned();
+            plan
+        };
+        let tree = rig.dir.path().join("tree");
+        let hold = rig.processes.hold_root(&tree).await.unwrap();
+        // Held twice, as by two removals at once: the first one that ends does
+        // not open the directory again.
+        drop(rig.processes.claim_idle_root(&tree).ok().unwrap());
+        let refused = rig.processes.start(plan("tree/packages/app")).await;
+        assert_eq!(reason_of(refused), ProcessReason::OwnerRemoved);
+        assert!(rig.processes.list().is_empty());
+        let beside = rig.settled(plan("tree-2")).await;
+        assert_eq!(beside.state, ProcessState::Ready);
+
+        drop(hold);
+        let inside = rig.settled(plan("tree/packages/app")).await;
+        assert_eq!(inside.state, ProcessState::Ready);
+        assert!(rig.processes.claim_idle_root(&tree).is_err());
+        // A claim that was refused leaves the directory open.
+        assert!(rig.processes.held_roots.lock().is_empty());
+        rig.processes.shutdown().await;
     }
 
     #[test]

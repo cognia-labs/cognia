@@ -41,7 +41,30 @@ describe("useWorkspaceActionController", () => {
     })
     expect(result.current.error).toBe("registry protected")
 
+    expect(result.current.stopAgain).toBeNull()
+
     act(() => result.current.clearError())
     expect(result.current.error).toBeNull()
+  })
+
+  it("offers the same action again when a process may still run", async () => {
+    const operation = jest
+      .fn<Promise<string>, []>()
+      .mockRejectedValueOnce('processes_still_running: [{"label":"Server","pid":4711}]')
+      .mockResolvedValueOnce("deleted")
+    const { result } = renderHook(() => useWorkspaceActionController())
+
+    await act(async () => {
+      await result.current.run("workspace-3", operation)
+    })
+    expect(result.current.error).toContain("Server (PID 4711)")
+    expect(result.current.error).not.toContain("processes_still_running")
+
+    await act(async () => {
+      await expect(result.current.stopAgain!()).resolves.toBe("deleted")
+    })
+    expect(operation).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBeNull()
+    expect(result.current.stopAgain).toBeNull()
   })
 })

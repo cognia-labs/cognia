@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::persistent::PersistentProcesses;
+use crate::persistent::{PersistentProcesses, RootHold, StillRunning};
 use crate::{
     JobDelivery, JobOwner, JobStore, JobSupervisor, MonitorCondition, MonitorDelivery,
     MonitorRegistry, SpawnJobRequest,
@@ -88,25 +88,27 @@ pub fn persistent() -> Option<Arc<PersistentProcesses>> {
     PERSISTENT.get().cloned()
 }
 
-/// Directories in which a persistent process runs. Automatic clean-up leaves
-/// them alone: nobody asked for the end of what runs there.
+/// Directories in which a persistent process runs or may still run. Automatic
+/// clean-up leaves them alone: nobody asked for the end of what runs there.
 pub fn roots_in_use() -> Vec<PathBuf> {
-    let Some(processes) = persistent() else {
-        return Vec::new();
-    };
-    processes
-        .list()
-        .into_iter()
-        .filter(|record| record.state.is_live())
-        .map(|record| PathBuf::from(record.key.root))
-        .collect()
+    persistent().map_or_else(Vec::new, |processes| processes.roots_in_use())
 }
 
-/// See [`PersistentProcesses::release_root`].
-pub async fn release_root(root: &Path, forget: bool) {
-    if let Some(processes) = persistent() {
-        processes.release_root(root, forget).await;
+/// See [`PersistentProcesses::hold_root`]. `Ok(None)` when this host runs no
+/// persistent processes.
+pub async fn hold_root(root: &Path) -> Result<Option<RootHold>, StillRunning> {
+    match persistent() {
+        Some(processes) => processes.hold_root(root).await.map(Some),
+        None => Ok(None),
     }
+}
+
+/// See [`PersistentProcesses::claim_idle_root`]. `Ok(None)` when this host runs
+/// no persistent processes.
+pub fn claim_idle_root(root: &Path) -> Result<Option<RootHold>, StillRunning> {
+    persistent()
+        .map(|processes| processes.claim_idle_root(root))
+        .transpose()
 }
 
 /// Stop everything at the end of the host. Persistent processes go before the

@@ -362,7 +362,14 @@ export function WorkspaceEnvironmentList({
   )
   const visibleCount = (bands ?? []).reduce((total, group) => total + group.rows.length, 0)
 
-  const { pendingKey: pendingId, error, setError, clearError, run } = useWorkspaceActionController()
+  const {
+    pendingKey: pendingId,
+    error,
+    stopAgain,
+    setError,
+    clearError,
+    run,
+  } = useWorkspaceActionController()
   // Per command, not per host. A device can hold `workspace.write` and still
   // lack the `host.admin` an interactive command needs, so `remove`, `prune`
   // and `delete` can each be available while the others are not.
@@ -1356,9 +1363,16 @@ export function WorkspaceEnvironmentList({
       ) : null}
 
       {error && canList ? (
-        <p className="text-sm text-destructive" role="alert">
-          {t("loadError", { error })}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+          <p className="min-w-0 flex-1 break-words">
+            {stopAgain ? error : t("loadError", { error })}
+          </p>
+          {stopAgain ? (
+            <Button size="sm" variant="outline" onClick={() => void stopAgain()}>
+              {t("stopAgain")}
+            </Button>
+          ) : null}
+        </div>
       ) : null}
 
       {content}

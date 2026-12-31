@@ -419,6 +419,27 @@ it("requires confirmation before deleting an archived environment", async () => 
   await waitFor(() => expect(deleteMock).toHaveBeenCalledWith("ws-1"))
 })
 
+it("keeps the workspace and offers to stop again while a process may still run", async () => {
+  listMock.mockResolvedValue([
+    { ...managed, state: "archived", allowedActions: ["restore", "delete"] },
+  ])
+  deleteMock.mockRejectedValueOnce(
+    new Error('processes_still_running: [{"label":"Server","pid":4711}]')
+  )
+  render(<WorkspaceEnvironmentList />)
+
+  fireEvent.click(await screen.findByRole("button", { name: "delete" }))
+  fireEvent.click(screen.getByRole("button", { name: "confirmDelete" }))
+  const alert = await screen.findByRole("alert")
+  expect(alert).toHaveTextContent("processesStillRunning")
+  expect(alert).not.toHaveTextContent("loadError")
+
+  fireEvent.click(within(alert).getByRole("button", { name: "stopAgain" }))
+  await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
+  expect(deleteMock).toHaveBeenLastCalledWith("ws-1")
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+})
+
 it("requires an explicit Adopt action for an imported environment", async () => {
   listMock
     .mockResolvedValueOnce([

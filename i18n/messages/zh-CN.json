@@ -85003,6 +85003,9 @@
     "actionErrors": {
       "consentRequired": "正在等待宿主设备批准，请在该设备上用验证码 {code} 确认。",
       "consentRequiredNoCode": "正在等待宿主设备批准，请在该设备上确认后继续。",
+      "processSeparator": "、",
+      "processWithPid": "{label}（PID {pid}）",
+      "processesStillRunning": "无法确认这里的进程已停止：{processes}。没有删除任何内容。请再次停止，或自行结束进程后重试。",
       "unavailable": {
         "incompatible": "宿主版本不兼容。",
         "offline": "宿主已离线，请在它重新连接后再试。",
@@ -85273,6 +85276,7 @@
         "removing": "移除中",
         "restorable": "可恢复"
       },
+      "stopAgain": "再次停止",
       "title": "执行环境",
       "unavailableTitle": "此处无法查看执行环境",
       "unclaimed": "未归属",

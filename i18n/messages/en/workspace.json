@@ -61,6 +61,7 @@
     "locked": "Locked",
     "makePermanent": "Make environment permanent",
     "open": "Open environment",
+    "stopAgain": "Stop again",
     "unclaimed": "No workspace",
     "unclaimedHint": "No workspace recorded this worktree, and none has it open.",
     "knownByHint": "{tool} works with this folder too.",
@@ -848,6 +849,9 @@
   "actionErrors": {
     "consentRequired": "Waiting for approval on the host device. Confirm there with code {code}.",
     "consentRequiredNoCode": "Waiting for approval on the host device. Confirm it there to continue.",
+    "processesStillRunning": "{count, plural, one {A process here may still be running} other {Some processes here may still be running}}: {processes}. Nothing was deleted. Stop again, or end {count, plural, one {it} other {them}} yourself and try again.",
+    "processWithPid": "{label} (PID {pid})",
+    "processSeparator": ", ",
     "unavailable": {
       "unknown": "This action could not be completed.",
       "readOnly": "This host is read-only, so it can't make changes.",
