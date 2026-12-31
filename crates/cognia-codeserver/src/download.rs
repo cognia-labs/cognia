@@ -190,11 +190,6 @@ pub fn install_dir_for(app: &tauri::AppHandle) -> Result<PathBuf> {
     Ok(code_server_root(app)?.join(CODE_SERVER_VERSION))
 }
 
-/// Sibling directories of the version installs that hold code-server's own
-/// state (`process::state_subdir`), never reclaimable as "old versions".
-#[cfg(any(feature = "tauri-host", test))]
-const STATE_DIRS: [&str; 2] = ["user-data", "extensions"];
-
 /// Install + disk state for the Pro IDE settings card.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,9 +231,30 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
+/// Whether `name` is a release version (`4.128.0`), the only name an install
+/// directory gets ([`install_dir_for`]).
+#[cfg(any(feature = "tauri-host", test))]
+fn is_release_version(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Whether `name` is a download that was never finished:
+/// `<version>-<os>-<arch>.tar.gz.partial`.
+#[cfg(any(feature = "tauri-host", test))]
+fn is_partial_download(name: &str) -> bool {
+    name.strip_suffix(".tar.gz.partial")
+        .and_then(|asset| asset.split_once('-'))
+        .is_some_and(|(version, _)| is_release_version(version))
+}
+
 /// Paths under the root that a cleanup may delete: installs of other versions
-/// and leftover partial downloads. The pinned install and the state dirs are
-/// never included.
+/// and leftover partial downloads. The root also holds the user's profiles and
+/// the proxy selection, so only names this module gives out are listed, and
+/// anything else stays.
 #[cfg(any(feature = "tauri-host", test))]
 fn reclaimable_paths(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -248,12 +264,13 @@ fn reclaimable_paths(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter(|entry| {
             let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name == CODE_SERVER_VERSION || STATE_DIRS.contains(&name.as_ref()) {
+            let Some(name) = name.to_str() else {
                 return false;
-            }
+            };
+            // `file_type` does not follow links, so a link is neither.
             entry.file_type().is_ok_and(|kind| {
-                !kind.is_symlink() && (kind.is_dir() || name.ends_with(".partial"))
+                (kind.is_dir() && is_release_version(name) && name != CODE_SERVER_VERSION)
+                    || (kind.is_file() && is_partial_download(name))
             })
         })
         .map(|entry| entry.path())
@@ -573,7 +590,7 @@ mod tests {
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(bin.join("code-server"), vec![b'x'; 10]).unwrap();
         }
-        for state in STATE_DIRS {
+        for state in ["user-data", "extensions"] {
             std::fs::create_dir_all(root.join(state)).unwrap();
             std::fs::write(root.join(state).join("settings.json"), vec![b'y'; 5]).unwrap();
         }
@@ -620,20 +637,47 @@ mod tests {
     }
 
     #[test]
-    fn reclaimable_skips_the_pinned_install_and_state_dirs() {
+    fn cleanup_removes_only_old_installs_and_their_partial_downloads() {
+        use crate::profile::{IdeProfile, ProfilePaths};
+
         let dir = seed_root();
-        let names: Vec<String> = reclaimable_paths(dir.path())
+        let root = dir.path();
+        let native = ProfilePaths::new(root, IdeProfile::Native);
+        let managed = ProfilePaths::new(root, IdeProfile::Managed);
+        let kept = [
+            binary_path_in(&root.join(CODE_SERVER_VERSION)),
+            root.join("user-data").join("settings.json"),
+            root.join("extensions").join("settings.json"),
+            native.user_data_dir.join("User").join("settings.json"),
+            native.extensions_dir.join("extensions.json"),
+            managed.user_data_dir.join("User").join("settings.json"),
+            managed.extensions_dir.join("extensions.json"),
+            crate::proxy::committed_proxy_marker(root, "acme.tools"),
+            // Nothing this app creates, so nothing it may delete.
+            root.join("notes").join("todo.md"),
+            root.join("4.100.0-backup").join("todo.md"),
+            root.join("4.100").join("todo.md"),
+            root.join("other.partial"),
+            root.join("4.100.0.partial").join("todo.md"),
+        ];
+        for path in &kept {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "keep").unwrap();
+        }
+
+        let mut names: Vec<String> = reclaimable_paths(root)
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
+        names.sort();
+        assert_eq!(names, ["4.100.0", "4.128.0-macos-arm64.tar.gz.partial"]);
 
-        assert!(names.contains(&"4.100.0".to_string()));
-        assert!(names.contains(&"4.128.0-macos-arm64.tar.gz.partial".to_string()));
-        // Never reclaim what we are about to run, or the user's editor state.
-        assert!(!names.contains(&CODE_SERVER_VERSION.to_string()));
-        for state in STATE_DIRS {
-            assert!(!names.contains(&state.to_string()));
+        remove_paths(reclaimable_paths(root)).unwrap();
+        for path in &kept {
+            assert!(path.exists(), "{} was deleted", path.display());
         }
+        assert!(!root.join("4.100.0").exists());
+        assert!(reclaimable_paths(root).is_empty());
     }
 
     #[test]
