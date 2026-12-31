@@ -49,6 +49,8 @@ export interface CreateAgentTaskInput {
   parentRunId?: string
   /** Where the attempts run (a delivery's isolated workspace). */
   executionContext?: AgentTask["executionContext"]
+  /** The conversation the first attempt runs in. */
+  conversationId?: string
   /** The assistant's conversation that asked for the work (ADR-0288 §13). */
   dispatchedBy?: AgentTask["dispatchedBy"]
   now?: number
@@ -101,6 +103,7 @@ async function addAgentTask(input: CreateAgentTaskInput): Promise<AgentTask> {
     ...(input.scheduledFor ? { scheduledFor: input.scheduledFor } : {}),
     ...(input.parentRunId?.trim() ? { parentRunId: input.parentRunId.trim() } : {}),
     ...(input.executionContext ? { executionContext: input.executionContext } : {}),
+    ...(input.conversationId ? { conversationId: input.conversationId } : {}),
     ...(input.dispatchedBy ? { dispatchedBy: input.dispatchedBy } : {}),
     latestAttemptNo: 0,
     comments: [],
@@ -128,6 +131,14 @@ export async function listAgentTasks(agentId: string): Promise<AgentTask[]> {
  */
 export async function listAgentTasksByProject(projectId: string): Promise<AgentTask[]> {
   return getDb().agentTasks.where("projectId").equals(projectId).sortBy("updatedAt")
+}
+
+/** The tasks an assistant started from this conversation, first to latest. */
+export async function listAgentTasksStartedFrom(sessionId: string): Promise<AgentTask[]> {
+  const tasks = await getDb()
+    .agentTasks.filter((task) => task.dispatchedBy?.sessionId === sessionId)
+    .toArray()
+  return tasks.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 }
 
 export function getAgentTaskAttempt(id: string): Promise<AgentTaskAttempt | undefined> {

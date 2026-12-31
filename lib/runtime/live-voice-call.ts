@@ -52,6 +52,29 @@ const PHASES = [
 /** Where a call is. `speaking` is the person, `responding` the pet or agent. */
 export type LiveVoiceCallPhase = (typeof PHASES)[number]
 
+/** Conversations somebody talks in now, in this window. */
+const talkedIn = new Map<string, number>()
+
+/**
+ * A person is on a call in this conversation. Work it hands over can ask them,
+ * so it does not run as if nobody were there (ADR-0290 §6). Returns the way out.
+ */
+export function enterLiveVoiceCall(conversationId: string): () => void {
+  talkedIn.set(conversationId, (talkedIn.get(conversationId) ?? 0) + 1)
+  let left = false
+  return () => {
+    if (left) return
+    left = true
+    const others = (talkedIn.get(conversationId) ?? 1) - 1
+    if (others > 0) talkedIn.set(conversationId, others)
+    else talkedIn.delete(conversationId)
+  }
+}
+
+export function isOnLiveVoiceCall(conversationId: string): boolean {
+  return talkedIn.has(conversationId)
+}
+
 const isOneOf =
   <T extends string>(words: readonly T[]) =>
   (value: unknown): value is T =>

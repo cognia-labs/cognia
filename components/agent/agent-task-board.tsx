@@ -23,6 +23,7 @@ import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
   ActivityIcon,
+  AudioWaveformIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   Clock3Icon,
@@ -399,6 +400,15 @@ function TaskCard({
         >
           <Spinner className="size-3" />
           {t("pauseRequested")}
+        </p>
+      )}
+      {task.dispatchedBy?.callId && (
+        <p
+          className="flex items-center gap-1 pl-5 text-[11px] text-muted-foreground"
+          data-testid="agent-task-from-call"
+        >
+          <AudioWaveformIcon className="size-3 shrink-0" aria-hidden />
+          {t("startedInCall")}
         </p>
       )}
       {waiting && (

@@ -177,6 +177,18 @@ export function renderBranchSeed(
   }
 }
 
+/** The seed as the new conversation's engine reads it, with what it is. */
+export function branchSeedBlock(
+  { kind }: Pick<NonNullable<ChatSession["branchSeed"]>, "kind">,
+  content: string
+): string {
+  const label =
+    kind === "summary"
+      ? "Summary of the conversation this thread was branched from:"
+      : "Context from the conversation this thread was branched from:"
+  return `${label}\n\n${content}`
+}
+
 /**
  * Clone the kept messages for the new session: fresh ids, and the
  * regeneration-branch bookkeeping (`branchGroupId` / `branchIndex` / `branchOwnerId`) plus the

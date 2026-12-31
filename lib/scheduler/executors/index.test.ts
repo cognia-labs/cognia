@@ -100,6 +100,11 @@ jest.mock("@/lib/ai/agent/execution/permissions/unattended-park", () => ({
   createUnattendedPark: (options: Record<string, unknown>) => createUnattendedParkMock(options),
 }))
 
+const reviewSessionToolMock = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
+jest.mock("@/lib/ai/agent/execution/permissions/session-review", () => ({
+  reviewSessionTool: (...args: unknown[]) => reviewSessionToolMock(...args),
+}))
+
 const createSessionMock = jest.fn(async (input: unknown) => ({
   id: "session-created",
   ...((input as Record<string, unknown>) ?? {}),
@@ -150,6 +155,15 @@ const placeAgentTaskAttemptMock = jest.fn()
 const settleAgentTaskAttemptMock = jest.fn()
 const getAgentTaskMock = jest.fn()
 const getAgentTaskAttemptMock = jest.fn()
+const withOwnCheckoutMock = jest.fn()
+jest.mock("./conversation-checkout", () => ({
+  ...jest.requireActual<object>("./conversation-checkout"),
+  withOwnCheckout: (...args: unknown[]) => withOwnCheckoutMock(...args),
+}))
+const runExternalAttemptMock = jest.fn()
+jest.mock("./external-attempt", () => ({
+  runExternalAttempt: (...args: unknown[]) => runExternalAttemptMock(...args),
+}))
 jest.mock("@/lib/db/agent-tasks", () => ({
   getAgentTask: (...args: unknown[]) => getAgentTaskMock(...args),
   getAgentTaskAttempt: (...args: unknown[]) => getAgentTaskAttemptMock(...args),
@@ -414,6 +428,7 @@ import {
   CHAT_LIKE_PREWARM_TYPES,
 } from "./index"
 import { acquireSessionTurnLease } from "@/lib/execution/session-turn-lock"
+import { enterLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import { schedulesBehind } from "../run-cause"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
@@ -2855,7 +2870,11 @@ describe("executeAgentTask", () => {
 
     it("runs in that attempt's conversation and says only what has to change", async () => {
       // Where the person has moved the conversation to since is not where the task works.
-      getSessionMock.mockResolvedValue({ id: "session-0", projectId: "elsewhere" })
+      getSessionMock.mockResolvedValue({
+        id: "session-0",
+        projectId: "elsewhere",
+        engineSession: { engine: "claude-agent-sdk", nativeId: "engine-0" },
+      })
       emitTerminalResult("session-0", { subtype: "success" })
       const result = await executeAgentTask(board(), makeExecution(), makeSignal())
       expect(result.success).toBe(true)
@@ -2872,6 +2891,14 @@ describe("executeAgentTask", () => {
       expect(resolveSendOptionsMock.mock.calls[0]![0]).toMatchObject({
         activeProject: { id: "project-1" },
       })
+    })
+
+    it("says the task again when that attempt never got as far as its engine", async () => {
+      getSessionMock.mockResolvedValue({ id: "session-0", projectId: "project-1" })
+      emitTerminalResult("session-0", { subtype: "success" })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(sendPromptMock.mock.calls[0]![0]).toBe("session-0")
+      expect(prompt()).toMatch(/do work.*Add the sources/s)
     })
 
     it("opens another conversation when that one was deleted, and says so", async () => {
@@ -2911,6 +2938,217 @@ describe("executeAgentTask", () => {
       const next = await acquireSessionTurnLease("session-0", true)
       expect(next).not.toBeNull()
       await next!()
+    })
+  })
+
+  describe("a task with a conversation of its own (ADR-0290 §3)", () => {
+    const board = () =>
+      makeTask({
+        projectId: "project-1",
+        payload: { prompt: "do work", characterId: "assistant", agentTaskId: "board-1" },
+      })
+    beforeEach(() => {
+      beginAgentTaskAttemptMock.mockResolvedValue({ id: "attempt-1" })
+      getAgentTaskMock.mockResolvedValue({ id: "board-1", conversationId: "chat-2" })
+    })
+
+    it("works in it from the first attempt on", async () => {
+      getSessionMock.mockResolvedValue({ id: "chat-2", projectId: "project-1" })
+      emitTerminalResult("chat-2", { subtype: "success" })
+      await expect(executeAgentTask(board(), makeExecution(), makeSignal())).resolves.toMatchObject(
+        { success: true }
+      )
+      expect(createSessionMock).not.toHaveBeenCalled()
+      // The conversation has no agent, so there is none to look for.
+      expect(resolveCharacterByIdMock).not.toHaveBeenCalled()
+      expect(sendPromptMock.mock.calls[0]!.slice(0, 2)).toEqual(["chat-2", "do work"])
+      expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", { sessionId: "chat-2" })
+      expect(runExternalAttemptMock).not.toHaveBeenCalled()
+    })
+
+    it("lets the chat's command review answer while the person is on its call", async () => {
+      getSessionMock.mockResolvedValue({ id: "chat-2", projectId: "project-1" })
+      getAgentTaskMock.mockResolvedValue({
+        id: "board-1",
+        conversationId: "chat-2",
+        dispatchedBy: { sessionId: "chat-1", callId: "call-1" },
+      })
+      reviewSessionToolMock.mockResolvedValueOnce({ decision: "allow", source: "rule", reason: "" })
+      onClaudeMessageMock.mockImplementationOnce(async (cb) => {
+        const cast = cb as (e: unknown) => void
+        const event = { sessionId: "chat-2", type: "permission_request" }
+        setTimeout(
+          () => cast({ ...event, requestId: "req-1", toolName: "Bash", input: { command: "ls" } }),
+          0
+        )
+        setTimeout(() => cast({ sessionId: "chat-2", type: "result", subtype: "success" }), 20)
+        return () => undefined
+      })
+      const hangUp = enterLiveVoiceCall("chat-1")
+      try {
+        await executeAgentTask(board(), makeExecution(), makeSignal())
+      } finally {
+        hangUp()
+      }
+      expect(reviewSessionToolMock).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: "Bash", sessionId: "chat-2" }),
+        expect.anything()
+      )
+      expect(approveToolMock).toHaveBeenCalledWith(
+        "chat-2",
+        "req-1",
+        "allow",
+        undefined,
+        undefined,
+        undefined,
+        { authority: "policy-rule" }
+      )
+      expect(parkOutcomeMock).not.toHaveBeenCalled()
+    })
+
+    it("says so when the conversation's agent is gone, and uses no other", async () => {
+      getSessionMock.mockResolvedValue({
+        id: "chat-2",
+        projectId: "project-1",
+        characterId: "writer",
+      })
+      resolveCharacterByIdMock.mockResolvedValue(undefined)
+      await expect(executeAgentTask(board(), makeExecution(), makeSignal())).resolves.toMatchObject(
+        { success: false, retryable: false, error: 'Agent "writer" not found' }
+      )
+      expect(sendPromptMock).not.toHaveBeenCalled()
+    })
+
+    it("does not do the work elsewhere when that conversation was deleted", async () => {
+      getSessionMock.mockResolvedValue(undefined)
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(createSessionMock).not.toHaveBeenCalled()
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({
+          status: "failed",
+          errorMessage: expect.stringContaining("was deleted"),
+        })
+      )
+    })
+
+    it("makes the conversation's checkout with the first attempt, and tries that again too", async () => {
+      const bare = {
+        id: "chat-2",
+        projectId: "project-1",
+        runtimeRef: { kind: "external", agentId: "codex" },
+        executionContext: { location: "managedWorktree", projectId: "project-1" },
+      }
+      const own = {
+        ...bare,
+        executionContext: { ...bare.executionContext, execution: { bundleId: "bundle-1" } },
+      }
+      getSessionMock.mockResolvedValue(bare)
+      withOwnCheckoutMock.mockRejectedValueOnce(new Error("disk busy")).mockResolvedValueOnce(own)
+      runExternalAttemptMock.mockImplementation(async ({ send }) => {
+        await send.begin()
+        return { success: true, output: { turnOutcome: { kind: "completed" } } }
+      })
+      const twice = { ...board(), config: { ...board().config, maxRetries: 1, retryDelay: 1 } }
+      await expect(executeAgentTask(twice, makeExecution(), makeSignal())).resolves.toMatchObject({
+        success: true,
+      })
+      expect(withOwnCheckoutMock).toHaveBeenCalledTimes(2)
+      expect(withOwnCheckoutMock).toHaveBeenLastCalledWith(
+        bare,
+        expect.objectContaining({ id: "project-1" }),
+        expect.objectContaining({ id: "execution:attempt-1" })
+      )
+      expect(runExternalAttemptMock).toHaveBeenCalledTimes(1)
+      expect(runExternalAttemptMock.mock.calls[0]![0]).toMatchObject({ session: own })
+    })
+
+    it("runs on the external agent the conversation belongs to", async () => {
+      const session = {
+        id: "chat-2",
+        projectId: "project-1",
+        runtimeRef: { kind: "external", agentId: "codex" },
+      }
+      getSessionMock.mockResolvedValue(session)
+      runExternalAttemptMock.mockImplementation(async ({ onModel, send }) => {
+        await onModel("gpt-x")
+        await send.begin({ sessionId: "chat-2" })
+        return {
+          success: true,
+          output: { sessionId: "chat-2", text: "Done", turnOutcome: { kind: "completed" } },
+        }
+      })
+      await expect(executeAgentTask(board(), makeExecution(), makeSignal())).resolves.toMatchObject(
+        { success: true }
+      )
+      expect(runExternalAttemptMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "codex",
+          session,
+          prompt: { whole: "do work", next: "do work" },
+          runId: "execution:attempt-1",
+        })
+      )
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", { sessionId: "chat-2" })
+      expect(placeAgentTaskAttemptMock).toHaveBeenCalledWith("attempt-1", { model: "gpt-x" })
+      expect(settleAgentTaskAttemptMock).toHaveBeenCalledWith(
+        "attempt-1",
+        expect.objectContaining({ status: "completed" })
+      )
+    })
+
+    it("sends the agent what the conversation's chat would, in the leased folder", async () => {
+      const session = {
+        id: "chat-2",
+        projectId: "somewhere-else",
+        characterId: "writer",
+        runtimeRef: { kind: "external", agentId: "codex" },
+      }
+      getSessionMock.mockResolvedValue(session)
+      resolveSendOptionsMock.mockResolvedValue({
+        systemPrompt: "You are the writer",
+        confinement: { enabled: true, roots: ["/project"] },
+        trustedWorkspaceRoots: ["/project"],
+      })
+      let options: unknown
+      runExternalAttemptMock.mockImplementation(async ({ resolveOptions, send }) => {
+        options = await resolveOptions(
+          {
+            lease: { primaryAlias: "/copy", additionalAliases: [] },
+            bundle: null,
+            root: "/project",
+          },
+          { official: true, takesTools: false },
+          { theme: "dark" }
+        )
+        await send.begin()
+        return { success: true, output: { turnOutcome: { kind: "completed" } } }
+      })
+      await executeAgentTask(board(), makeExecution(), makeSignal())
+      expect(resolveSendOptionsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session: { ...session, projectId: "project-1" },
+          appSettings: { theme: "dark" },
+          activeProject: expect.objectContaining({ id: "project-1" }),
+          agentMode: null,
+          externalRuntimeId: "codex",
+          skillRenderMode: "full",
+          personalCredentialContext: {
+            sessionId: "chat-2",
+            executionRunId: "execution:attempt-1",
+            externalEngine: true,
+          },
+        })
+      )
+      expect(options).toEqual({
+        systemPrompt: "You are the writer",
+        cwd: "/copy",
+        additionalDirectories: [],
+        confinement: { enabled: true, roots: ["/copy"] },
+        trustedWorkspaceRoots: ["/copy"],
+      })
     })
   })
 

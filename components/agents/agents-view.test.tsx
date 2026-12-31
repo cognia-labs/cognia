@@ -70,6 +70,14 @@ jest.mock("./detail/agent-detail-view", () => ({
   },
 }))
 
+let boardProps: Record<string, unknown>
+jest.mock("@/components/agent/agent-task-board", () => ({
+  AgentTaskBoard: (props: typeof boardProps) => {
+    boardProps = props
+    return <div data-testid="task-board" />
+  },
+}))
+
 let listPaneProps: Record<string, unknown> & {
   onSelect: (id: string) => void
   onCreate: () => void
@@ -281,6 +289,28 @@ describe("AgentsView detail", () => {
     expect(r.openList).toHaveBeenCalled()
     detailProps.onStartChat(alpha)
     expect(startChat).toHaveBeenCalledWith(alpha)
+  })
+})
+
+describe("AgentsView tasks of a chat without an agent", () => {
+  const board = (view: object) =>
+    render(
+      <AgentsView
+        route={route({ view: { kind: "detail", id: "assistant", ...view } as never })}
+        model={model({ selected: undefined })}
+        compact={false}
+      />
+    )
+
+  it("shows their board, with the task a link names", () => {
+    board({ mode: "tasks", taskId: "task-1" })
+    expect(screen.getByTestId("task-board")).toBeInTheDocument()
+    expect(boardProps).toMatchObject({ agentId: "assistant", focusTaskId: "task-1" })
+  })
+
+  it("has no profile to show", () => {
+    board({ mode: "overview" })
+    expect(screen.getByTestId("agent-not-found")).toBeInTheDocument()
   })
 })
 

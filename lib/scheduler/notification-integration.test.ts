@@ -23,6 +23,7 @@ import {
   deliverTaskNotification,
   mergeDeliverySummary,
   notifyTaskEvent,
+  notifyUntoldAttempt,
   testNotificationChannel,
 } from "./notification-integration"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
@@ -121,6 +122,7 @@ import {
   installScheduledNotificationCommands,
   type ScheduledNotificationCommandDeps,
 } from "./notification-commands"
+import { enterLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 const egressFixture = createDbTestFixture()
 beforeAll(egressFixture.initialize)
 afterAll(egressFixture.dispose)
@@ -171,6 +173,90 @@ describe("notification-integration", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     delete mockExecution.delivery
+  })
+
+  describe("a task started on a live voice call", () => {
+    const deliver = async (over: object = {}) => {
+      const { createAgentTask } = await import("@/lib/db/agent-tasks")
+      const id = crypto.randomUUID()
+      await createAgentTask({
+        id,
+        agentId: "assistant",
+        title: "Fix the header",
+        description: "Fix the header",
+        dispatchedBy: { sessionId: "chat-1", callId: "call-1" },
+        ...over,
+      })
+      await deliverTaskNotification(
+        {
+          ...mockTask,
+          payload: { agentTaskId: id },
+          notification: { ...mockTask.notification, channels: ["toast"] },
+        } as unknown as ScheduledTask,
+        mockExecution,
+        "complete"
+      )
+      return mockCenterNotify.mock.calls[0]![0].channels
+    }
+
+    it("tells its end by a system notification after the call, and by voice during it", async () => {
+      expect(await deliver()).toEqual(["center", "toast", "os"])
+
+      mockCenterNotify.mockClear()
+      const hangUp = enterLiveVoiceCall("chat-1")
+      expect(await deliver()).toEqual(["center", "toast"])
+      hangUp()
+    })
+
+    it("notifies afterwards of what the voice did not get to say, once", async () => {
+      const { beginAgentTaskAttempt, createAgentTask } = await import("@/lib/db/agent-tasks")
+      const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+      const id = crypto.randomUUID()
+      await createAgentTask({
+        id,
+        agentId: "assistant",
+        title: "Fix the header",
+        description: "Fix the header",
+        dispatchedBy: { sessionId: "chat-1", callId: "call-1" },
+      })
+      await beginAgentTaskAttempt(id, { schedulerExecutionId: "run-1" })
+      const schedule = (channels: string[]) =>
+        ({
+          ...mockTask,
+          payload: { agentTaskId: id },
+          notification: { ...mockTask.notification, channels },
+        }) as unknown as ScheduledTask
+      const getTask = jest.spyOn(schedulerDb, "getTask").mockResolvedValue(schedule(["toast"]))
+      const getExecution = jest.spyOn(schedulerDb, "getExecution")
+      const notified = async (over: Partial<TaskExecution>, attempt = 1) => {
+        mockCenterNotify.mockClear()
+        getExecution.mockResolvedValue({ ...mockExecution, ...over })
+        await notifyUntoldAttempt(id, attempt)
+        return mockCenterNotify.mock.calls.map(([sent]) => [sent.level, sent.channels])
+      }
+
+      expect(await notified({ status: "completed" })).toEqual([["success", ["center", "os"]]])
+      expect(await notified({ status: "failed", error: "No such file" })).toEqual([
+        ["error", ["center", "os"]],
+      ])
+      expect(
+        await notified({ status: "failed", terminalReason: "needs-approval", error: "Which?" })
+      ).toEqual([["warning", ["center", "os"]]])
+      // It has not told of its end yet, or there was no such attempt.
+      expect(await notified({ status: "running" })).toEqual([])
+      expect(await notified({ status: "completed" }, 2)).toEqual([])
+      // These channels had it already, or want nothing.
+      for (const channels of [["desktop"], ["none"]]) {
+        getTask.mockResolvedValue(schedule(channels))
+        expect(await notified({ status: "completed" })).toEqual([])
+      }
+      getTask.mockRestore()
+      getExecution.mockRestore()
+    })
+
+    it("is no reason to notify about other board tasks that way", async () => {
+      expect(await deliver({ dispatchedBy: { sessionId: "chat-1" } })).toEqual(["center", "toast"])
+    })
   })
 
   describe("notifyTaskEvent", () => {

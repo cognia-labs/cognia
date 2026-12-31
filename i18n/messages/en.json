@@ -3613,45 +3613,7 @@
     },
     "approvalLabel": "Who accepts results",
     "approvalRiskHint": "Asks when files changed, something was sent outside, a check failed or the run did not end normally.",
-    "assistantRequest": {
-      "arguments": "Raw arguments",
-      "effect": {
-        "giveUp": "The Agent stops if it is working, and the task is cancelled for good.",
-        "retry": "Another attempt goes on from the last one.",
-        "rework": "The Agent works on it again in another attempt.",
-        "steer": "The Agent working on it reads this now.",
-        "steerNext": "The next attempt starts with this. It does not start one.",
-        "stop": "The Agent stops. What it did is kept, and the work can go on later."
-      },
-      "gone": "This task no longer exists.",
-      "result": "Result so far",
-      "text": {
-        "retry": "Note",
-        "rework": "What has to change",
-        "steer": "Message"
-      },
-      "verb": {
-        "giveUp": "Give this task up",
-        "retry": "Try this task again",
-        "rework": "Send this result back",
-        "steer": "Instruct the Agent of this task",
-        "stop": "Stop this task"
-      },
-      "why": {
-        "elsewhere": "This conversation did not start the task, so the assistant asks you first.",
-        "limit": "The assistant already sent this work back {count} times in a row, so it asks you first."
-      }
-    },
     "attempt": "Attempt {number}: {status}",
-    "attemptError": {
-      "deliveryUncertain": "The instruction was sent, but how it ended is unknown. Check what the Agent did before running it again.",
-      "interrupted": "The app closed before the work ended.",
-      "resultNotSaved": "The work is done, but saving it failed. Check what changed before running it again.",
-      "stopUnconfirmed": "The Agent was told to stop, but nothing shows that it did. Check its run before starting again.",
-      "timedOut": "The task ran out of time.",
-      "turnIncomplete": "The Agent stopped before it finished."
-    },
-    "attemptFailed": "The run failed and gave no reason.",
     "attemptStatus": {
       "cancelled": "Cancelled",
       "completed": "Completed",
@@ -3663,7 +3625,6 @@
       "running": "Running"
     },
     "cancel": "Cancel",
-    "continue": "Continue",
     "create": "Add task",
     "createElsewhere": "Tasks are kept on {host}. Add new ones there.",
     "createdNotScheduled": "\"{title}\" was created, but its time was not scheduled. Schedule it again from the card.",
@@ -3681,73 +3642,36 @@
     "emptyDescription": "Add a task above to build this Agent's queue.",
     "emptyTitle": "No tasks yet",
     "error": "Task action failed: {message}",
-    "leaveQueue": "Leave the queue",
-    "message": {
-      "agent": {
-        "hint": "The Agent working on this task reads it while it works.",
-        "option": "Send to the Agent now",
-        "placeholder": "Tell the Agent…",
-        "submit": "Send"
-      },
-      "fromAssistant": "From the assistant",
-      "next": {
-        "hint": "The next attempt is started with it. It does not start one.",
-        "option": "Keep for the next attempt",
-        "placeholder": "For the next attempt…",
-        "submit": "Keep"
-      },
-      "note": {
-        "hint": "Kept with the task. It is not sent to the Agent.",
-        "option": "Leave a note",
-        "placeholder": "Leave a note…",
-        "submit": "Add note"
-      },
-      "state": {
-        "agent": "Sent to the Agent",
-        "taken": "Given to an attempt",
-        "waiting": "Waits for the next attempt"
-      },
-      "to": "What to do with it"
-    },
-    "next": {
-      "continue": "The next attempt goes on from where this one stopped.",
-      "reopen": "The next attempt goes on from the accepted result.",
-      "rework": "The next attempt reworks the result."
-    },
-    "noUnfinished": "No unfinished tasks",
     "notScheduled": "This time is not scheduled, so the task will not start by itself.",
     "notes": "Notes and instructions",
-    "onlyUnfinished": "Unfinished ({count})",
-    "openRun": "Open run",
     "orderElsewhere": "Change the order on {host}.",
     "pause": "Pause",
-    "pauseRequested": "Stopping. The Agent is still running.",
     "placement": {
-      "anotherComputer": "Another computer",
-      "autoModel": "Auto",
-      "device": "Device:",
-      "hostDefault": "That computer's default model",
       "label": "Runs on",
+      "device": "Device:",
+      "workspace": "Workspace:",
       "model": "Model:",
-      "noModel": "No model set",
-      "noWorkspace": "No workspace",
-      "otherComputer": "the other computer",
       "thisComputer": "This computer",
+      "otherComputer": "the other computer",
+      "noWorkspace": "No workspace",
       "unknownWorkspace": "Unknown workspace",
+      "autoModel": "Auto",
+      "noModel": "No model set",
+      "hostDefault": "That computer's default model",
       "why": {
         "device": "A task runs on the computer that keeps it.",
+        "workspace": "Chosen when the task was created.",
+        "workspaceDelivery": "Set by the delivery this task belongs to.",
+        "noWorkspace": "None was chosen, so it runs outside your workspaces.",
         "model": {
           "agent": "Set in this Agent's settings.",
           "app": "Your default model.",
           "auto": "Chosen for each run, by your default setting.",
           "host": "This device does not know which model that is.",
           "unset": "Choose a default model in Settings first."
-        },
-        "noWorkspace": "None was chosen, so it runs outside your workspaces.",
-        "workspace": "Chosen when the task was created.",
-        "workspaceDelivery": "Set by the delivery this task belongs to."
+        }
       },
-      "workspace": "Workspace:"
+      "anotherComputer": "Another computer"
     },
     "priority": {
       "critical": "Critical",
@@ -3755,34 +3679,34 @@
       "low": "Low",
       "normal": "Normal"
     },
-    "priorityHint": "When tasks wait for a free slot, the more urgent one starts first. Waiting raises the priority one level each half hour.",
     "priorityLabel": "Priority",
+    "priorityHint": "When tasks wait for a free slot, the more urgent one starts first. Waiting raises the priority one level each half hour.",
     "refused": {
-      "assignee-changed": "The assignee changed since that run. Start a new run instead.",
       "consent": "Allow this on {host} first.",
       "consentCode": "Allow this on {host} first. Code: {code}",
       "delivery-owned": "This result is accepted together with its delivery.",
-      "did-not-start": "The task did not start. Try again.",
-      "ended-first": "The work ended before it could be stopped.",
       "expired": "There is a newer result, or this one was already decided. Look at it again.",
       "failed": "The task did not change. Try again.",
       "host-changed": "You switched to another computer, so nothing was sent.",
-      "issue-owned": "This task belongs to an issue. Run the issue again.",
-      "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
-      "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",
-      "not-delivered": "The Agent did not take the message. Keep it for the next attempt instead.",
       "not-startable": "The task cannot start while it is \"{status}\".",
-      "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
       "offline": "Could not reach {host}. Nothing was changed.",
       "permission-denied": "This device is not allowed to do that on {host}.",
       "person-required": "Only a person can decide on a result.",
       "reason-required": "Say what is wrong with the result.",
-      "schedule-refused": "The schedule did not accept the change. Try again.",
       "start-refused": "The task did not start. Open it on the computer that runs it.",
-      "still-running": "The Agent has not stopped yet. The task changes once it has.",
       "task-not-found": "The task no longer exists.",
       "transition-denied": "The change was refused on {host}. The task may have moved on.",
-      "unanswered": "No answer from {host}. Check the task before you try again."
+      "unanswered": "No answer from {host}. Check the task before you try again.",
+      "did-not-start": "The task did not start. Try again.",
+      "schedule-refused": "The schedule did not accept the change. Try again.",
+      "ended-first": "The work ended before it could be stopped.",
+      "issue-owned": "This task belongs to an issue. Run the issue again.",
+      "still-running": "The Agent has not stopped yet. The task changes once it has.",
+      "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
+      "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
+      "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",
+      "not-delivered": "The Agent did not take the message. Keep it for the next attempt instead.",
+      "assignee-changed": "The assignee changed since that run. Start a new run instead."
     },
     "removeDependency": "Remove dependency",
     "retry": "Retry",
@@ -3792,18 +3716,17 @@
     "scheduleLabel": "Planned time (optional)",
     "sent": {
       "comment": "Note added on {host}.",
-      "continue": "Started again on {host}.",
       "judge": "Decision recorded on {host}.",
-      "message": "Sent to the Agent on {host}.",
       "move": "Changed on {host}.",
-      "next": "Kept on {host} for the next attempt.",
       "start": "Started on {host}.",
-      "startQueued": "Queued on {host}. It starts when a slot is free."
+      "startQueued": "Queued on {host}. It starts when a slot is free.",
+      "continue": "Started again on {host}.",
+      "message": "Sent to the Agent on {host}.",
+      "next": "Kept on {host} for the next attempt."
     },
     "showLatest": "Show latest",
     "start": "Start",
     "startQueued": "Queued. It starts when a slot is free.",
-    "startedInChat": "Started by the assistant in this conversation",
     "status": {
       "blocked": "Blocked",
       "cancelled": "Cancelled",
@@ -3818,10 +3741,88 @@
     "titleLabel": "Task title",
     "viewResult": "View",
     "viewResultOf": "View the result of attempt {number}",
-    "waitingForSlot": "Waiting for a free slot. It starts by itself.",
     "waitsFor": "Waits for \"{title}\" ({status})",
     "waitsForGone": "Waits for a task that no longer exists",
-    "workspaceLabel": "Workspace"
+    "workspaceLabel": "Workspace",
+    "attemptError": {
+      "deliveryUncertain": "The instruction was sent, but how it ended is unknown. Check what the Agent did before running it again.",
+      "interrupted": "The app closed before the work ended.",
+      "resultNotSaved": "The work is done, but saving it failed. Check what changed before running it again.",
+      "timedOut": "The task ran out of time.",
+      "turnIncomplete": "The Agent stopped before it finished.",
+      "stopUnconfirmed": "The Agent was told to stop, but nothing shows that it did. Check its run before starting again."
+    },
+    "attemptFailed": "The run failed and gave no reason.",
+    "openRun": "Open run",
+    "continue": "Continue",
+    "pauseRequested": "Stopping. The Agent is still running.",
+    "waitingForSlot": "Waiting for a free slot. It starts by itself.",
+    "leaveQueue": "Leave the queue",
+    "next": {
+      "continue": "The next attempt goes on from where this one stopped.",
+      "rework": "The next attempt reworks the result.",
+      "reopen": "The next attempt goes on from the accepted result."
+    },
+    "message": {
+      "to": "What to do with it",
+      "note": {
+        "option": "Leave a note",
+        "placeholder": "Leave a note…",
+        "hint": "Kept with the task. It is not sent to the Agent.",
+        "submit": "Add note"
+      },
+      "agent": {
+        "option": "Send to the Agent now",
+        "placeholder": "Tell the Agent…",
+        "hint": "The Agent working on this task reads it while it works.",
+        "submit": "Send"
+      },
+      "next": {
+        "option": "Keep for the next attempt",
+        "placeholder": "For the next attempt…",
+        "hint": "The next attempt is started with it. It does not start one.",
+        "submit": "Keep"
+      },
+      "state": {
+        "agent": "Sent to the Agent",
+        "waiting": "Waits for the next attempt",
+        "taken": "Given to an attempt"
+      },
+      "fromAssistant": "From the assistant"
+    },
+    "onlyUnfinished": "Unfinished ({count})",
+    "noUnfinished": "No unfinished tasks",
+    "startedInCall": "Handed over in a voice call",
+    "startedInChat": "Started by the assistant in this conversation",
+    "assistantRequest": {
+      "verb": {
+        "stop": "Stop this task",
+        "giveUp": "Give this task up",
+        "steer": "Instruct the Agent of this task",
+        "retry": "Try this task again",
+        "rework": "Send this result back"
+      },
+      "effect": {
+        "stop": "The Agent stops. What it did is kept, and the work can go on later.",
+        "giveUp": "The Agent stops if it is working, and the task is cancelled for good.",
+        "steer": "The Agent working on it reads this now.",
+        "steerNext": "The next attempt starts with this. It does not start one.",
+        "retry": "Another attempt goes on from the last one.",
+        "rework": "The Agent works on it again in another attempt."
+      },
+      "text": {
+        "steer": "Message",
+        "retry": "Note",
+        "rework": "What has to change"
+      },
+      "result": "Result so far",
+      "why": {
+        "elsewhere": "This conversation did not start the task, so the assistant asks you first.",
+        "limit": "The assistant already sent this work back {count} times in a row, so it asks you first."
+      },
+      "gone": "This task no longer exists.",
+      "arguments": "Raw arguments"
+    }
   },
   "agentTeam": {
     "approvalGate": {
@@ -5238,6 +5239,11 @@
       "issueHint": "To assign an issue instead, set this agent as the assignee in the issue tracker.",
       "openIssues": "Open issues",
       "title": "Assign work to {name}"
+    },
+    "assistantTasks": {
+      "description": "Work that conversations without an agent of their own handed over.",
+      "empty": "No tasks yet. Hand one over in a voice call.",
+      "title": "Tasks from conversations"
     },
     "builder": {
       "backToAgents": "Back to agents",

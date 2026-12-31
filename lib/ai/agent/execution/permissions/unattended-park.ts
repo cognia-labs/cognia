@@ -35,6 +35,7 @@ import {
   forgetRunApprovalOutbound,
   rememberRunApprovalOutbound,
 } from "@/lib/execution/run-approval-outbound"
+import { rememberParkedRequest } from "@/lib/execution/parked-requests"
 import { holdExecutionClockFor } from "@/lib/execution/execution-clock"
 import { isHumanParkControlDecision } from "./unattended-responder"
 
@@ -306,6 +307,7 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
         // interrupt becomes visible always finds a live waiter (W09).
         const waiterAbort = new AbortController()
         activeWaiters.add(waiterAbort)
+        const forgetRequest = rememberParkedRequest(interruptId, request)
         const forwardAbort = () => waiterAbort.abort()
         options.signal?.addEventListener("abort", forwardAbort, { once: true })
         try {
@@ -396,6 +398,7 @@ export function createUnattendedPark(options: UnattendedParkOptions): Unattended
           activeWaiters.delete(waiterAbort)
           options.signal?.removeEventListener("abort", forwardAbort)
           forgetRunApprovalOutbound(interruptId)
+          forgetRequest()
         }
       })()
       activeParks.add(pending)

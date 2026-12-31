@@ -1,13 +1,20 @@
 /** What a Host run offers its agent of Cognia's tools, and whose calls they are. */
-const startConversationTools = jest.fn()
+const startHost = jest.fn()
 const resolveSendOptions = jest.fn()
-jest.mock("./conversation-tools", () => ({ startConversationTools }))
+jest.mock("../../session/renderer-tool-host", () => ({
+  createRendererToolHost: () => ({
+    start: startHost,
+    pause: async () => undefined,
+    close: async () => undefined,
+  }),
+}))
 jest.mock("@/lib/claude/build-options", () => ({ resolveSendOptions }))
 jest.mock("@/lib/db/sessions", () => ({ getSession: jest.fn(async () => ({ id: "chat-1" })) }))
 jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(async () => ({})) }))
 
 import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
 
+import { __dropConversationToolsForTests } from "./conversation-tools"
 import { defaultStartHostToolHost } from "./remote-run-service"
 
 const marker = globalThis as { __COGNIA_HEADLESS__?: boolean }
@@ -27,10 +34,11 @@ const start = (executionRunId: string) =>
 
 beforeEach(() => {
   marker.__COGNIA_HEADLESS__ = true
-  startConversationTools.mockReset().mockResolvedValue({ mcpServers: [], changed: true })
+  startHost.mockReset().mockResolvedValue({ mcpServers: [], catalogFingerprint: "tools" })
 })
-afterEach(() => {
+afterEach(async () => {
   delete marker.__COGNIA_HEADLESS__
+  await __dropConversationToolsForTests()
 })
 
 it.each([
@@ -46,9 +54,10 @@ it.each([
     resolveSendOptions.mockResolvedValue({ ...resolved, pluginTools: [] })
     const runs = [`run-1-${attemptId}`, `run-2-${attemptId}`]
     for (const run of runs) {
-      await start(run)
-      const [, options] = startConversationTools.mock.lastCall!
+      const tools = await start(run)
+      const [options] = startHost.mock.lastCall!
       expect(options.sendOptions.turnId).toBe(run)
+      await tools!.release()
     }
     for (const run of runs) expect(toolCallExecutionRunId("chat-1", run, attemptId)).toBe(run)
   }
@@ -57,12 +66,12 @@ it.each([
 it("asks the tools' questions through the run, not at the Host", async () => {
   resolveSendOptions.mockResolvedValue({ pluginTools: [] })
   await start("run-ask")
-  const [, options] = startConversationTools.mock.lastCall!
+  const [options] = startHost.mock.lastCall!
   expect(options).toMatchObject({ onPermissionRequest: askPermission, askUser })
 })
 
 it("offers nothing where no agent runs", async () => {
   delete marker.__COGNIA_HEADLESS__
   await expect(start("run-3")).resolves.toBeNull()
-  expect(startConversationTools).not.toHaveBeenCalled()
+  expect(startHost).not.toHaveBeenCalled()
 })

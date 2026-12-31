@@ -35,10 +35,18 @@ export type AttemptReview =
   | { asked: true; reasons: readonly ("always" | "issue" | "no-record" | AttemptRisk)[] }
   | { asked: false; reasons: readonly ("never" | "delivery" | "no-risk")[] }
 
+/**
+ * The `agentId` of work handed over in a conversation that has no agent of its
+ * own: the plain assistant does it. No Character has this id.
+ */
+export const PLAIN_ASSISTANT_ID = "assistant"
+
 /** The assistant's conversation that started a task, and the run it did that in. */
 export interface AgentTaskDispatcher {
   sessionId: string
   runId?: string
+  /** The live voice call in which the person asked for it (ADR-0290 §2). */
+  callId?: string
 }
 
 /** The attempt another one goes on from, in the same conversation (ADR-0288 §4, §8). */
@@ -70,6 +78,12 @@ export interface AgentTask {
    * attempt runs where the scheduler places an agent task. Unindexed.
    */
   executionContext?: import("@cognia/plugin-contract/types/execution-context").SessionExecutionContext
+  /**
+   * The conversation made for the first attempt, which holds what the work runs
+   * as and with: agent, engine, model, permissions and place (ADR-0290 §3).
+   * Absent, the first attempt opens a conversation of its own. Unindexed.
+   */
+  conversationId?: string
   /**
    * The assistant that started it, which may stop, steer, retry and rework it
    * without asking (ADR-0288 §13). Absent on a task a person made. Unindexed.

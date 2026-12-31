@@ -9,6 +9,7 @@
 import { z } from "zod"
 
 import { RESULT_VERDICT_REASON_MAX } from "@/lib/agent-tasks/attempt-result"
+import { reworkRequest, type BoardTask } from "@/lib/agent-tasks/supervise"
 import { AGENT_TASK_TOOL } from "../_shared/agent-task-tools"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { registerBuiltInSkill } from "../registry"
@@ -20,7 +21,6 @@ import {
   performTaskRequest,
   reviewTaskRequest,
   taskIdSchema,
-  type BoardTask,
 } from "./_core"
 
 const schema = z.object({
@@ -42,12 +42,7 @@ function requestOf(args: Args) {
     rework: true as const,
     request: (board: BoardTask) => {
       assertOpen("rework", board, args.attemptId)
-      return {
-        kind: "continue",
-        as: "rework",
-        attemptId: args.attemptId,
-        reason: args.reason,
-      } as const
+      return reworkRequest(args.attemptId, args.reason)
     },
     title: "Send board task back",
     summary: "Send the result back and start another attempt that works on it again.",

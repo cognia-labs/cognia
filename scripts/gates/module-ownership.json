@@ -15,6 +15,7 @@
     "agent": {
       "class": "kernel",
       "api": [
+        "components/agent/agent-task-result-panel.tsx",
         "components/agent/external-agent/cognia-model-picker.tsx",
         "components/agent/external-agent/external-agent-config-pin-field.tsx",
         "components/agent/mode/runtime-selector.tsx",
@@ -28,7 +29,9 @@
         "components/agents/editor/character-editor.tsx",
         "hooks/agent/use-agent-runtime-catalog.ts",
         "hooks/agent/use-session-plan.ts",
-        "hooks/agents/use-agent-catalogs.ts"
+        "hooks/agents/use-agent-catalogs.ts",
+        "hooks/agents/use-agent-task-gesture.ts",
+        "hooks/agents/use-waiting-agent-tasks.ts"
       ]
     },
     "agent-config": {
@@ -50,6 +53,8 @@
         "components/agent-runs/agent-run-status-pill.tsx",
         "components/agent-runs/agent-runs-panel.tsx",
         "components/agent-runs/delivery-decision-dialog-host.tsx",
+        "components/agent-runs/interrupt-title.ts",
+        "components/agent-runs/run-evidence.tsx",
         "hooks/agent-runs/use-agent-runs.ts",
         "hooks/agent-runs/use-team-live-status.ts",
         "hooks/agent-runs/use-team-pr-status.ts"

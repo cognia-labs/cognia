@@ -10,12 +10,14 @@ export default defineHostModule({
   acceptance: { realSmoke: "pending" },
   dependsOn: ["board", "issues"],
   // The runtime every start goes through, the one door for a person's gesture,
-  // and the board's own rules, which its page draws.
+  // what an assistant can ask of a task, and the board's own rules, which its
+  // page draws.
   api: [
     "lib/agent-tasks/board-model.ts",
     "lib/agent-tasks/dispatch.ts",
     "lib/agent-tasks/runtime.ts",
     "lib/agent-tasks/state-machine.ts",
+    "lib/agent-tasks/supervise.ts",
   ],
   owns: ["lib/skills/built-in/agent-tasks/"],
   // How an assistant supervises the work it handed out.

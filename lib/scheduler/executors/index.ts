@@ -63,7 +63,9 @@ import {
   getWorkspaceBundle,
   type BeginTaskWorkspaceTurn,
 } from "@/lib/task-workspace/client"
+import type { WorkspaceBundle } from "@/lib/task-workspace/types"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { bundleProvisioningForPath } from "@/lib/task-workspace/workspace-provisioning"
 import { contextEnvironment } from "@/lib/db/project-environments"
 import { EnvironmentUnavailableError } from "@/lib/project-environment/environment-choice"
@@ -116,7 +118,10 @@ import {
   needsApprovalSummary,
   type UnattendedPermissionResponder,
 } from "@/lib/ai/agent/execution/permissions/unattended-responder"
-import { createUnattendedPark } from "@/lib/ai/agent/execution/permissions/unattended-park"
+import {
+  createUnattendedPark,
+  type UnattendedParkOptions,
+} from "@/lib/ai/agent/execution/permissions/unattended-park"
 import { registerCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { holdExecutionClock } from "../execution-clock"
 import type {
@@ -130,7 +135,6 @@ import type {
   SdkSessionIdEvent,
   SendOptions,
 } from "@cognia/agent-config-types"
-import type { OutboundToolPlannerOptions } from "@/lib/policy/action-review/plan-tool-call"
 import { SdkToolEvents } from "@/lib/execution/sources/sdk-message"
 import { AgentRunEventProducer } from "@/lib/execution/sources/agent-turn"
 import type { AgentTaskAttempt } from "@/types/agent/agent-task"
@@ -146,6 +150,7 @@ import {
 import { attemptErrorCode } from "@/lib/agent-tasks/attempt-result"
 import { attemptPrompt } from "@/lib/agent-tasks/continuation"
 import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
+import { sidecarNativeId } from "@/lib/chat/engine-session"
 import { acquireSessionTurnLease, type SessionTurnLease } from "@/lib/execution/session-turn-lock"
 import { unlessAborted } from "@/lib/utils/abort"
 import { getSettings } from "@/lib/db/settings"
@@ -171,6 +176,9 @@ import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "../host-support"
 import { withPlannedTime } from "../planned-time"
 import { whileScheduled } from "../run-cause"
+import { answerTaskRequest, taskOutboundPolicy } from "./call-review"
+import { lacksOwnCheckout, withOwnCheckout } from "./conversation-checkout"
+import { runExternalAttempt } from "./external-attempt"
 import { executeTestTask } from "./test-executor"
 import { executeWorkflowTask } from "./workflow-executor"
 import { SSH_WORKSPACE_SCHEDULE_REFUSAL } from "../ssh-workspace-schedule"
@@ -698,6 +706,126 @@ function recordTurnPhases(
   recordPhase(execution, "turn", promptSentAt, settledAt)
 }
 
+/** The checkout a conversation with one of its own works in. */
+function conversationBundle(
+  context: SessionExecutionContext | undefined
+): Promise<WorkspaceBundle | null> {
+  const execution = context?.execution
+  return execution && execution.mode !== "local" && execution.bundleId
+    ? getWorkspaceBundle(execution.bundleId).catch(() => null)
+    : Promise.resolve(null)
+}
+
+interface ConversationWorkspace {
+  /** Absent for a conversation that works in no folder. */
+  lease: Awaited<ReturnType<typeof openScheduledWritableBundle>> | null
+  /** The conversation's own checkout, when it has one. */
+  bundle: WorkspaceBundle | null
+  root?: string
+}
+
+/**
+ * The folder a run works in, leased for its turn.
+ *
+ * Scheduled managed-worktree runs fail closed: unlike an interactive run,
+ * there is nobody present to approve bypassing failed isolation/setup. The
+ * durable workspaceKey binds subsequent schedule fires to the same chat
+ * worktree while each execution still gets its own versioned TaskRun.
+ */
+async function leaseConversationWorkspace(
+  task: ScheduledTask,
+  execution: TaskExecution,
+  input: {
+    context: SessionExecutionContext | undefined
+    bundle: Promise<WorkspaceBundle | null>
+    sessionId: string
+    executionRunId: string
+    tryNo?: number
+    signal?: AbortSignal
+  }
+): Promise<ConversationWorkspace | { error: string }> {
+  const { context, sessionId, executionRunId, tryNo, signal } = input
+  const bundle = await input.bundle
+  if (!context) return { lease: null, bundle: null }
+  const managed = context.execution && context.execution.mode !== "local"
+  if (managed && (!bundle || bundle.state !== "active" || bundle.environmentKind === "imported")) {
+    return { error: "Scheduled workspace canonical bundle is unavailable" }
+  }
+  const primary = bundle?.leases.find((lease) => lease.role === "primary")
+  const requestedRootIds = new Set(context.execution?.roots.map((root) => root.logicalRootId) ?? [])
+  const leasedRootIds = new Set(bundle?.leases.map((lease) => lease.logicalRootId) ?? [])
+  if (
+    managed &&
+    (!primary ||
+      requestedRootIds.size !== leasedRootIds.size ||
+      [...requestedRootIds].some((rootId) => !leasedRootIds.has(rootId)))
+  ) {
+    return { error: "Scheduled workspace root leases are stale" }
+  }
+  const root = managed ? primary!.aliasPath : resolveSessionWorkspaceRoot(context)
+  if (!root) return { error: "Scheduled workspace is missing on this device" }
+  const lease = await measurePhase(execution, "workspace-lease", () =>
+    managed
+      ? openWorkspaceBundleTurnLease(bundle!, primary!.logicalRootId, {
+          taskId: context.taskWorkspace.taskId,
+          sessionId,
+          runId: `scheduled:${workspaceTurnKey(execution, tryNo)}`,
+          agentId: "scheduler",
+          agentKind: "scheduled-chat",
+          workspaceRoot: root,
+          workspaceKey: context.taskWorkspace.workspaceKey,
+          base:
+            context.location === "managedWorktree" && context.baseRef && context.baseRef !== "HEAD"
+              ? { kind: "gitRef", gitRef: context.baseRef }
+              : { kind: "workingState" },
+          executionRunId,
+          surface: "scheduler",
+          executorStopRequired: true,
+        })
+      : openScheduledWritableBundle(
+          task,
+          execution,
+          root,
+          "scheduled-chat",
+          context.execution?.base,
+          sessionId,
+          signal,
+          executionRunId,
+          tryNo
+        ).catch(() => null)
+  )
+  if (!lease) return { error: "Scheduled workspace isolation is unavailable" }
+  return { lease, bundle: managed ? bundle : null, root }
+}
+
+/** Point a turn at the folders leased for it, with everything that names them. */
+async function inLeasedWorkspace(
+  options: SendOptions,
+  { lease, bundle, root }: ConversationWorkspace,
+  project: Project | null
+): Promise<SendOptions> {
+  if (!lease) return alignConfinementRoots(options)
+  const { rebindSendOptionsWorkspace } = await import("@/lib/sandbox/session-runtime")
+  // Confinement follows the last rewrite of the folders. So does a placement
+  // that mounts the root it was bound with (ADR-0224), and the trust proof,
+  // alias by alias.
+  const placed = await rebindSendOptionsWorkspace(
+    alignConfinementRoots({
+      ...options,
+      cwd: lease.primaryAlias,
+      additionalDirectories: lease.additionalAliases,
+    })
+  )
+  return alignTrustedWorkspaceRoots(
+    placed,
+    leaseAliasesBySource(lease, {
+      canonicalBundle: bundle,
+      project,
+      boundWorkspaceRoot: root!,
+    })
+  )
+}
+
 // =============================================================================
 // Core chat-style runner — used by chat, agent, and skill executors
 // =============================================================================
@@ -725,6 +853,8 @@ interface RunChatPromptOptions {
    * from here, and a stop answers only once this turn has ended.
    */
   ownsConversation?: boolean
+  /** The chat whose live voice call the work came from (ADR-0290 §6). */
+  callChatId?: string
   /** Called with the turn's conversation before anything runs in it. */
   onSession?: (prepared: PreparedSession) => Promise<void>
   /** Called with what the turn is sent with, before it is handed to the engine. */
@@ -778,6 +908,8 @@ async function runChatPrompt(
 
   // 1. Resolve / create the session. The bound agent is checked first so a
   // deleted agent fails the run before a session is minted for it.
+  const missingAgent = options.prepared && (await assertAgentAvailable(options.characterId))
+  if (missingAgent) return refusedTurn(missingAgent)
   const sessionResult =
     options.prepared ??
     (await measurePhase(execution, "session", () =>
@@ -802,13 +934,7 @@ async function runChatPrompt(
   if (executionContext?.workspaceBinding?.kind === "ssh") {
     return refusedTurn(SSH_WORKSPACE_SCHEDULE_REFUSAL)
   }
-  const canonicalExecution = executionContext?.execution
-  const canonicalManaged = canonicalExecution && canonicalExecution.mode !== "local"
-  const canonicalBundleRead = inFlight(
-    canonicalManaged && canonicalExecution.bundleId
-      ? getWorkspaceBundle(canonicalExecution.bundleId).catch(() => null)
-      : Promise.resolve(null)
-  )
+  const canonicalBundleRead = inFlight(conversationBundle(executionContext))
   const environmentRead = inFlight(contextEnvironment(executionContext))
 
   // 2. Pull AppSettings and resolve full SendOptions through the same
@@ -886,84 +1012,16 @@ async function runChatPrompt(
   // 3. Path scope only; every capability knob went through the resolver.
   let finalOptions = applyPayloadDirectories(resolved, payload)
 
-  // Scheduled managed-worktree runs fail closed: unlike an interactive run,
-  // there is nobody present to approve bypassing failed isolation/setup. The
-  // durable workspaceKey binds subsequent schedule fires to the same chat
-  // worktree while each execution still gets its own versioned TaskRun.
-  const canonicalBundle = await canonicalBundleRead
-  if (
-    canonicalManaged &&
-    (!canonicalBundle ||
-      canonicalBundle.state !== "active" ||
-      canonicalBundle.environmentKind === "imported")
-  ) {
-    return { success: false, error: "Scheduled workspace canonical bundle is unavailable" }
-  }
-  const canonicalPrimary = canonicalBundle?.leases.find((lease) => lease.role === "primary")
-  const requestedRootIds = new Set(
-    canonicalExecution?.roots.map((root) => root.logicalRootId) ?? []
-  )
-  const canonicalRootIds = new Set(
-    canonicalBundle?.leases.map((lease) => lease.logicalRootId) ?? []
-  )
-  if (
-    canonicalManaged &&
-    (!canonicalPrimary ||
-      requestedRootIds.size !== canonicalRootIds.size ||
-      [...requestedRootIds].some((rootId) => !canonicalRootIds.has(rootId)))
-  ) {
-    return { success: false, error: "Scheduled workspace root leases are stale" }
-  }
-  const boundWorkspaceRoot = canonicalManaged
-    ? canonicalPrimary!.aliasPath
-    : executionContext
-      ? resolveSessionWorkspaceRoot(executionContext)
-      : undefined
-  if (executionContext && !boundWorkspaceRoot) {
-    return { success: false, error: "Scheduled workspace is missing on this device" }
-  }
-  const taskLeaseInput: BeginTaskWorkspaceTurn | null = executionContext
-    ? {
-        taskId: executionContext.taskWorkspace.taskId,
-        sessionId,
-        runId: `scheduled:${workspaceTurnKey(execution, options.tryNo)}`,
-        agentId: "scheduler",
-        agentKind: "scheduled-chat",
-        workspaceRoot: boundWorkspaceRoot!,
-        workspaceKey: executionContext.taskWorkspace.workspaceKey,
-        base:
-          executionContext.location === "managedWorktree" &&
-          executionContext.baseRef &&
-          executionContext.baseRef !== "HEAD"
-            ? { kind: "gitRef", gitRef: executionContext.baseRef }
-            : { kind: "workingState" },
-        executionRunId,
-        surface: "scheduler",
-      }
-    : null
-  const taskLease = taskLeaseInput
-    ? await measurePhase(execution, "workspace-lease", () =>
-        canonicalManaged
-          ? openWorkspaceBundleTurnLease(canonicalBundle!, canonicalPrimary!.logicalRootId, {
-              ...taskLeaseInput,
-              executorStopRequired: true,
-            })
-          : openScheduledWritableBundle(
-              task,
-              execution,
-              boundWorkspaceRoot!,
-              "scheduled-chat",
-              canonicalExecution?.base,
-              sessionId,
-              options.signal,
-              executionRunId,
-              options.tryNo
-            ).catch(() => null)
-      )
-    : null
-  if (executionContext && !taskLease) {
-    return { success: false, error: "Scheduled workspace isolation is unavailable" }
-  }
+  const leased = await leaseConversationWorkspace(task, execution, {
+    context: executionContext,
+    bundle: canonicalBundleRead,
+    sessionId,
+    executionRunId,
+    tryNo: options.tryNo,
+    signal: options.signal,
+  })
+  if ("error" in leased) return { success: false, error: leased.error }
+  const { lease: taskLease } = leased
   if (taskLease) {
     // The Registry scopes task/run ids per physical root. Reuse its complete
     // identity when the native host attaches the agent to the acquired turn.
@@ -985,31 +1043,9 @@ async function runChatPrompt(
       surface: run.surface ?? undefined,
       trackingPolicy: run.trackingPolicy,
     }
-    finalOptions = {
-      ...finalOptions,
-      cwd: taskLease.primaryAlias,
-      additionalDirectories: taskLease.additionalAliases,
-      taskWorkspace: hostedTurn,
-    }
+    finalOptions = { ...finalOptions, taskWorkspace: hostedTurn }
   }
-  // Last rewrite of cwd / additionalDirectories above: confinement follows it.
-  finalOptions = alignConfinementRoots(finalOptions)
-  // So does a placement that mounts the root it was bound with (ADR-0224).
-  if (taskLease) {
-    const { rebindSendOptionsWorkspace } = await import("@/lib/sandbox/session-runtime")
-    finalOptions = await rebindSendOptionsWorkspace(finalOptions)
-  }
-  // So does the trust proof, alias by alias.
-  if (taskLease) {
-    finalOptions = alignTrustedWorkspaceRoots(
-      finalOptions,
-      leaseAliasesBySource(taskLease, {
-        canonicalBundle: canonicalManaged ? canonicalBundle : null,
-        project: activeProject,
-        boundWorkspaceRoot: boundWorkspaceRoot!,
-      })
-    )
-  }
+  finalOptions = await inLeasedWorkspace(finalOptions, leased, activeProject)
 
   const chosen = await environmentRead
   if (executionContext && chosen.kind !== "none") {
@@ -1068,14 +1104,9 @@ async function runChatPrompt(
   // auto-deny or the headless Node backend's five-minute hang that surfaced as
   // "timeout or cancellation".
   const permissions = createUnattendedPermissionResponder("scheduled task", {
-    park: createUnattendedPark({
-      origin: "scheduler",
-      sessionId,
-      label: `Scheduled task: ${task.name}`,
-      ...(session.projectId ? { projectId: session.projectId } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.executionRunId ? { existingRunId: options.executionRunId } : {}),
-    }),
+    park: createUnattendedPark(
+      scheduledPark(task, session, options.executionRunId, options.signal)
+    ),
   })
   // What the turn did, on the run it runs as. Never fails the turn.
   const progress = options.executionRunId
@@ -1098,16 +1129,7 @@ async function runChatPrompt(
       )
     }
   }
-  // ADR-0239: the task's outbound calls are planned in the task's own origin
-  // (its root, its person-edit epoch, the conversation `/schedule` came from).
-  const outboundPolicy: OutboundToolPlannerOptions = {
-    unattended: true,
-    executionRunId,
-    origin: async () => {
-      const { taskPlanOrigin } = await import("@/lib/policy/action-review/plan-context")
-      return taskPlanOrigin(task)
-    },
-  }
+  const outboundPolicy = taskOutboundPolicy(task, executionRunId)
   // This turn answers its own permission requests. Registered under its turn
   // id so the desktop's chat listener stands back instead of racing it with
   // a "session not open" denial.
@@ -1276,11 +1298,12 @@ async function runChatPrompt(
               toolName: request.toolName!,
               input: request.input ?? {},
             }
-            const { answerWithOutboundPolicy } =
-              await import("@/lib/policy/action-review/plan-tool-call")
-            decision = await answerWithOutboundPolicy(ask, outboundPolicy, (r) =>
-              permissions.onPermissionRequest(r)
-            )
+            decision = await answerTaskRequest(ask, {
+              outboundPolicy,
+              callChatId: options.callChatId,
+              settings: appSettings,
+              responder: permissions,
+            })
             // An allowed outbound ask carries the grant it rests on.
             attribution =
               decision.attribution && decision.grant
@@ -1701,26 +1724,54 @@ async function runBoardTask(
 async function openAttempt(
   payload: BoardTaskPayload,
   attempt: AgentTaskAttempt
-): Promise<{ kept?: ChatSession; prompt: string }> {
+): Promise<{
+  kept?: ChatSession
+  characterId?: string
+  externalAgentId?: string
+  callChatId?: string
+  prompt: { whole: string; next: string }
+}> {
   const [task, from] = await Promise.all([
     getAgentTask(payload.agentTaskId),
     attempt.continues ? getAgentTaskAttempt(attempt.continues.attemptId) : undefined,
   ])
-  const kept = from?.sessionId ? await getSession(from.sessionId) : undefined
+  const conversation = from?.sessionId ?? task?.conversationId
+  const kept = conversation ? await getSession(conversation) : undefined
+  // The conversation made for the work says which agent, model and folder it
+  // runs with. Another one would do it differently without saying so.
+  if (task?.conversationId && !kept) {
+    throw new Error(
+      "The conversation this task works in was deleted. Give the work out again from the chat it came from."
+    )
+  }
+  const runtime = task?.conversationId ? kept?.runtimeRef : undefined
   if (attempt.continues && from?.sessionId && !from.unsent && !kept) {
     await placeAgentTaskAttempt(attempt.id, {
       continues: { ...attempt.continues, newConversation: true },
     })
   }
-  return {
-    ...(kept ? { kept } : {}),
-    prompt: attemptPrompt({
+  const wording = (sameConversation: boolean) =>
+    attemptPrompt({
       prompt: payload.prompt,
       attempt,
-      sameConversation: kept !== undefined,
+      sameConversation,
       ...(from ? { from } : {}),
       ...(task ? { task } : {}),
-    }),
+    })
+  return {
+    ...(kept ? { kept } : {}),
+    // A conversation made for the work may have no agent: the plain assistant.
+    characterId: task?.conversationId ? kept?.characterId : payload.characterId,
+    ...(runtime?.kind === "external" ? { externalAgentId: runtime.agentId } : {}),
+    ...(task?.dispatchedBy?.callId ? { callChatId: task.dispatchedBy.sessionId } : {}),
+    prompt: {
+      whole: wording(false),
+      // An attempt that failed before its engine had a conversation left nothing
+      // there to go on from. An external agent's manager tells which it is.
+      next: wording(
+        runtime?.kind === "external" || sidecarNativeId(kept?.engineSession) !== undefined
+      ),
+    },
   }
 }
 
@@ -1741,6 +1792,23 @@ async function takeConversation(
     throw error
   } finally {
     releaseClock()
+  }
+}
+
+/** Where a scheduled turn's tool requests wait for a person. */
+function scheduledPark(
+  task: ScheduledTask,
+  session: ChatSession,
+  executionRunId: string | undefined,
+  signal: AbortSignal | undefined
+): UnattendedParkOptions {
+  return {
+    origin: "scheduler",
+    sessionId: session.id,
+    label: `Scheduled task: ${task.name}`,
+    ...(session.projectId ? { projectId: session.projectId } : {}),
+    ...(signal ? { signal } : {}),
+    ...(executionRunId ? { existingRunId: executionRunId } : {}),
   }
 }
 
@@ -1777,7 +1845,10 @@ async function runAgentTaskAttempt(
   attempt: AgentTaskAttempt,
   send: AgentSend
 ): Promise<ChatExecutionResult> {
-  const { kept, prompt } = await openAttempt(payload, attempt)
+  const { kept, characterId, externalAgentId, callChatId, prompt } = await openAttempt(
+    payload,
+    attempt
+  )
   const [{ launchChildRun }, { bindToolExecutionRunSession }] = await Promise.all([
     import("@/lib/execution/launch-child-run"),
     import("@/lib/execution/acting-authority"),
@@ -1811,31 +1882,114 @@ async function runAgentTaskAttempt(
             ? { session: kept, created: false }
             : undefined
           let release: SessionTurnLease | null | undefined
-          try {
-            turn = await send.untilSent(async (tryNo) =>
-              settleAgentTurn(
-                await runChatPrompt(task, execution, { ...payload, prompt }, send, {
-                  characterId: payload.characterId,
-                  signal,
+          const enter = async (sessionId: string) => {
+            release ??= await takeConversation(sessionId, signal)
+            await placeAgentTaskAttempt(attempt.id, { sessionId })
+            await bindToolExecutionRunSession(identity.runId, sessionId)
+          }
+          const checkOut = async (session: ChatSession) => {
+            await enter(session.id)
+            const owning = await loadOwningWorkspace(task.projectId, { taskId: task.id })
+            signal.throwIfAborted()
+            // Without its workspace the turn refuses, and says so.
+            if (!owning.project) return
+            prepared = {
+              session: await withOwnCheckout(session, owning.project, {
+                id: identity.runId,
+                signal,
+              }),
+              created: false,
+            }
+          }
+          const runOnExternalAgent = async (
+            session: ChatSession,
+            agentId: string,
+            tryNo: number
+          ) => {
+            const owning = await trustedOwningWorkspace(task, "external-agent task", signal)
+            if ("error" in owning) return refusedTurn(owning.error)
+            await enter(session.id)
+            return runExternalAttempt({
+              task,
+              execution,
+              project: owning.project,
+              session,
+              agentId,
+              prompt,
+              runId: identity.runId,
+              send,
+              signal,
+              park: createUnattendedPark(scheduledPark(task, session, identity.runId, signal)),
+              leaseWorkspace: () =>
+                leaseConversationWorkspace(task, execution, {
+                  context: session.executionContext,
+                  bundle: conversationBundle(session.executionContext),
+                  sessionId: session.id,
                   executionRunId: identity.runId,
                   tryNo,
-                  ownsConversation: true,
-                  ...(prepared ? { prepared } : {}),
-                  onSession: async (session) => {
-                    prepared = session
-                    const sessionId = session.session.id
-                    release ??= await takeConversation(sessionId, signal)
-                    await placeAgentTaskAttempt(attempt.id, { sessionId })
-                    await bindToolExecutionRunSession(identity.runId, sessionId)
-                  },
-                  beforeSend: ({ model, provider }) =>
-                    placeAgentTaskAttempt(attempt.id, {
-                      ...(model ? { model } : {}),
-                      ...(provider ? { providerId: provider } : {}),
-                    }),
-                })
+                  signal,
+                }),
+              resolveOptions: async (workspace, { official, takesTools }, settings) =>
+                inLeasedWorkspace(
+                  await resolveSendOptions({
+                    executionIdentity: { runId: identity.runId, sessionId: session.id },
+                    session: { ...session, projectId: task.projectId },
+                    appSettings: withPayloadBuiltinTools(settings, payload),
+                    ...(official ? { agentMode: null } : {}),
+                    capabilityGrants: [buildSchedulerCapabilityGrant(task, payload)],
+                    activeProject: owning.project,
+                    trustedWorkspaceRoots: owning.trustedRoots,
+                    externalRuntimeId: agentId,
+                    personalCredentialContext: {
+                      sessionId: session.id,
+                      executionRunId: identity.runId,
+                      externalEngine: true,
+                    },
+                    skillRenderMode: takesTools ? "hybrid" : "full",
+                  }),
+                  workspace,
+                  owning.project
+                ),
+              ...(callChatId ? { callChatId } : {}),
+              onModel: async (model) => {
+                if (model) await placeAgentTaskAttempt(attempt.id, { model })
+              },
+            })
+          }
+          try {
+            turn = await send.untilSent(async (tryNo) => {
+              const refused = assertTaskTypeSupportedOnHost(task.type)
+              if (refused) return refused
+              if (prepared && lacksOwnCheckout(prepared.session)) await checkOut(prepared.session)
+              return settleAgentTurn(
+                prepared && externalAgentId
+                  ? await runOnExternalAgent(prepared.session, externalAgentId, tryNo)
+                  : await runChatPrompt(
+                      task,
+                      execution,
+                      { ...payload, prompt: prompt.next },
+                      send,
+                      {
+                        characterId,
+                        signal,
+                        executionRunId: identity.runId,
+                        tryNo,
+                        ownsConversation: true,
+                        ...(callChatId ? { callChatId } : {}),
+                        ...(prepared ? { prepared } : {}),
+                        onSession: async (session) => {
+                          prepared = session
+                          await enter(session.session.id)
+                        },
+                        beforeSend: ({ model, provider }) =>
+                          placeAgentTaskAttempt(attempt.id, {
+                            ...(model ? { model } : {}),
+                            ...(provider ? { providerId: provider } : {}),
+                          }),
+                      }
+                    )
               )
-            )
+            })
           } finally {
             void release?.()
           }
@@ -1874,6 +2028,24 @@ async function executeSkillTask(
   )
 }
 
+/** The workspace of work this app cannot hold to reading: it is there, and a person trusts it. */
+async function trustedOwningWorkspace(
+  task: ScheduledTask,
+  name: string,
+  signal: AbortSignal
+): Promise<{ project: Project | null; trustedRoots: string[] } | { error: string }> {
+  if (!task.projectId) return { project: null, trustedRoots: [] }
+  const context = { taskId: task.id }
+  const owning = await loadOwningWorkspace(task.projectId, context)
+  // Stopped, perhaps by a move to another account, whose Host must not see this path.
+  if (signal.aborted) return { error: `Scheduled ${name} stopped before it started` }
+  if (owning.missing) return { error: missingOwningWorkspaceError(task.projectId) }
+  const trust = await resolveScheduledWorkspaceTrust(owning, context)
+  return trust.restricted
+    ? { error: `Scheduled ${name} refused: target workspace is restricted (untrusted).` }
+    : { project: owning.project, trustedRoots: trust.trustedRoots }
+}
+
 function workspaceExecutor(
   name: "script" | "external-agent task",
   execute: (
@@ -1893,24 +2065,10 @@ function workspaceExecutor(
     }
     const signal = activeDatabaseSignal(callerSignal)
     if (signal.aborted) return aborted
-    let project: Project | null = null
-    if (task.projectId) {
-      const context = { taskId: task.id }
-      const owning = await loadOwningWorkspace(task.projectId, context)
-      if (signal.aborted) return aborted
-      if (owning.missing)
-        return { success: false, error: missingOwningWorkspaceError(task.projectId) }
-      const trust = await resolveScheduledWorkspaceTrust(owning, context)
-      if (signal.aborted) return aborted
-      if (trust.restricted) {
-        return {
-          success: false,
-          error: `Scheduled ${name} refused: target workspace is restricted (untrusted).`,
-        }
-      }
-      project = owning.project
-    }
-    return execute(task, execution, signal, project)
+    const owning = await trustedOwningWorkspace(task, name, signal)
+    if (signal.aborted) return aborted
+    if ("error" in owning) return { success: false, error: owning.error }
+    return execute(task, execution, signal, owning.project)
   }
 }
 

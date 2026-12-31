@@ -100,6 +100,11 @@ const COMPUTER_USE_TOOL_IDS = new Set([
   "screenshot",
 ])
 
+/** Whether a tool looks at or operates the screen, whatever server it comes from. */
+export function isComputerUseTool(toolName: string): boolean {
+  return COMPUTER_USE_TOOL_IDS.has(normalizeToolId(toolName))
+}
+
 /** Shell / native command execution. See `lib/settings/builtin-tools-data.json`. */
 const NATIVE_COMMAND_TOOL_IDS = new Set([
   "verification_batch",

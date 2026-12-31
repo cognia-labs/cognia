@@ -185,6 +185,7 @@
   },
   "onlyUnfinished": "Unfinished ({count})",
   "noUnfinished": "No unfinished tasks",
+  "startedInCall": "Handed over in a voice call",
   "startedInChat": "Started by the assistant in this conversation",
   "assistantRequest": {
     "verb": {

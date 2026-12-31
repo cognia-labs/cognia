@@ -1,7 +1,9 @@
 import {
+  enterLiveVoiceCall,
   isLiveVoiceCallAvailability,
   isLiveVoiceCallFailure,
   isLiveVoiceCallPhase,
+  isOnLiveVoiceCall,
   LIVE_VOICE_CALL_FAILURES,
   LiveVoiceCallError,
 } from "./live-voice-call"
@@ -21,4 +23,17 @@ it("knows its own words and nothing else", () => {
 
 it("says why in an error", () => {
   expect(new LiveVoiceCallError("busy")).toMatchObject({ name: "LiveVoiceCallError", code: "busy" })
+})
+
+it("knows in which conversations somebody talks", () => {
+  expect(isOnLiveVoiceCall("c1")).toBe(false)
+  const leave = enterLiveVoiceCall("c1")
+  const leaveOther = enterLiveVoiceCall("c1")
+  leave()
+  // Said twice, it counts once.
+  leave()
+  expect(isOnLiveVoiceCall("c1")).toBe(true)
+  expect(isOnLiveVoiceCall("c2")).toBe(false)
+  leaveOther()
+  expect(isOnLiveVoiceCall("c1")).toBe(false)
 })

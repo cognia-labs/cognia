@@ -6,6 +6,12 @@
  * turn left the agent with an address that no longer answered, or made it
  * start again for every message.
  */
+import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
+import type { ExternalAgentCapabilityProfileV1 } from "@cognia/agent-config-types/external-agent-capability"
+import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
+import { bindToolCallRun } from "@/lib/execution/acting-authority"
+import { deduplicateExternalBridgeBuiltins } from "../../capability/bridge-dedup"
+import { buildDeclaredCapabilityProfile } from "../../capability/capability-profile"
 import {
   createRendererToolHost,
   type RendererToolHost,
@@ -87,6 +93,55 @@ export async function startConversationTools(
       }
     },
   }
+}
+
+/** What the agent can do, when Cognia's tools can be offered to it. */
+export function toolTakingProfile(
+  protocol: ExternalAgentConfig["protocol"]
+): ExternalAgentCapabilityProfileV1 | null {
+  const profile = buildDeclaredCapabilityProfile({ protocol })
+  const level = profile.effective.mcp.level
+  return level === "native" || level === "equivalent" ? profile : null
+}
+
+export interface TurnToolsInput extends Pick<
+  RendererToolHostStartOptions,
+  "signal" | "onPermissionRequest" | "askUser"
+> {
+  chatSessionId: string
+  executionRunId: string
+  agentId: string
+  profile: ExternalAgentCapabilityProfileV1
+  /** The turn as `resolveSendOptions` answered it. */
+  resolved: SendOptions
+  settings: AppSettings | null | undefined
+}
+
+/** Offer the tools of a turn no chat page drives to its agent. */
+export function startTurnTools(input: TurnToolsInput): Promise<ConversationTools> {
+  const { chatSessionId, executionRunId, agentId, profile, resolved, settings, ...answers } = input
+  // A call of these tools belongs to this turn's run: the guards that ask what
+  // the run may do and which private content it holds refuse a call of no run.
+  bindToolCallRun(
+    chatSessionId,
+    executionRunId,
+    executionRunId,
+    resolved.execution?.identity?.attemptId
+  )
+  return startConversationTools(chatSessionId, {
+    agentId,
+    deferSandbox: true,
+    sendOptions: {
+      ...resolved,
+      turnId: executionRunId,
+      builtinTools: deduplicateExternalBridgeBuiltins(
+        resolved.builtinTools,
+        profile,
+        settings?.externalAgentBridgeFullBuiltins === true
+      ),
+    },
+    ...answers,
+  })
 }
 
 /** Test seam. */

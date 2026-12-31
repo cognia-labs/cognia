@@ -49,7 +49,6 @@ import {
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { runBuiltInSkill } from "../dispatcher"
 import type { BuiltInSkillContext } from "../types"
-import { openRequests } from "./_core"
 import "./index"
 
 const dbFixture = createDbTestFixture()
@@ -183,24 +182,4 @@ it("refuses what cannot be done before anybody is asked", async () => {
     message: expect.stringContaining("another computer"),
   })
   expect(mockApproval).not.toHaveBeenCalled()
-})
-
-it("offers for each state only what an assistant may do", async () => {
-  const task = await seed()
-  const attempt = { id: "a", taskId: "t1", attemptNo: 1, status: "review" } as never
-  const open = (over: object, attempts: never[] = [attempt], queued = false) =>
-    openRequests({ task: { ...task, ...over }, attempts, queued })
-  expect(open({ status: "in_progress" })).toEqual(["steer", "stop"])
-  expect(open({ status: "in_progress", pauseRequestedAt: 1 })).toEqual([])
-  expect(open({ status: "paused" })).toEqual(["retry"])
-  expect(open({ status: "failed" })).toEqual(["retry"])
-  // The first start is a person's.
-  expect(open({ status: "pending" })).toEqual([])
-  expect(open({ status: "pending" }, [], true)).toEqual(["stop"])
-  expect(open({ status: "pending", nextAttempt: { attemptId: "a" } })).toEqual(["retry"])
-  expect(open({ status: "review" })).toEqual(["rework"])
-  expect(open({ status: "review", parentRunId: "delivery" })).toEqual([])
-  const decided = { ...(attempt as object), verdict: { outcome: "accepted" } } as never
-  expect(open({ status: "completed" }, [decided])).toEqual([])
-  expect(open({ status: "cancelled" })).toEqual([])
 })

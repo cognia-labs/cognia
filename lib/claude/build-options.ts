@@ -245,6 +245,7 @@ import {
   buildVisualOutputSection,
   VISUAL_OUTPUT_SKILL_IDS,
 } from "@/lib/ai/prompts/visual-output-prompts"
+import { branchSeedBlock } from "@/lib/chat/branch-session"
 import { resolveMessageDisplayOptions } from "@/lib/chat/message-display"
 import {
   finalizeToolSurface,
@@ -5561,11 +5562,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     })
   }
   if (session?.branchSeed?.content && !resumeId && !forkFromId) {
-    const label =
-      session.branchSeed.kind === "summary"
-        ? "Summary of the conversation this thread was branched from:"
-        : "Context from the conversation this thread was branched from:"
-    const seedBlock = `${label}\n\n${await historyText("branch-seed", session.branchSeed.content, session.id, undefined, true)}`
+    const seedBlock = branchSeedBlock(
+      session.branchSeed,
+      await historyText("branch-seed", session.branchSeed.content, session.id, undefined, true)
+    )
     opts.appendSystemPrompt = appendStableSection(
       opts.appendSystemPrompt,
       seedBlock,

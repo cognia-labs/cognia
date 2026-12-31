@@ -9,6 +9,7 @@
 
 import { useTranslations } from "next-intl"
 import { ArrowLeftIcon, Loader2Icon } from "lucide-react"
+import { AgentTaskBoard } from "@/components/agent/agent-task-board"
 import { MobileSpotIcon } from "@/components/mobile/mobile-spot-icon"
 import { Button } from "@/components/ui/button"
 import {
@@ -19,10 +20,13 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty"
+import { cn } from "@/lib/utils"
+import { PLAIN_ASSISTANT_ID } from "@/types/agent/agent-task"
 import type { AgentsRouteState } from "@/hooks/agents/use-agents-route-state"
 import type { AgentsConsoleModel } from "@/hooks/agents/use-agents-console-model"
 import { AgentListPane } from "./agent-list-pane"
 import { AgentDetailView } from "./detail/agent-detail-view"
+import { AgentSectionEmpty } from "./detail/agent-section"
 import { AgentCreateChooser } from "./create/agent-create-chooser"
 import { AgentBlankCreate } from "./create/agent-blank-create"
 import { AgentBuilderSetup } from "@/components/agent-builder/agent-builder-setup"
@@ -107,6 +111,31 @@ export function AgentsView({
   }
 
   if (view.kind === "detail") {
+    // A chat without an agent hands work over too. Nobody's profile holds it.
+    if (view.id === PLAIN_ASSISTANT_ID && view.mode === "tasks") {
+      return (
+        <div className="flex h-full min-h-0 flex-col" data-testid="assistant-task-board">
+          <header className={cn("shrink-0 border-b", compact ? "px-4 py-3" : "px-6 py-5")}>
+            <h2 className="text-lg leading-tight font-semibold">{t("assistantTasks.title")}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{t("assistantTasks.description")}</p>
+          </header>
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 flex-col overflow-hidden",
+              compact ? "p-4" : "px-6 py-5"
+            )}
+          >
+            <AgentTaskBoard
+              agentId={PLAIN_ASSISTANT_ID}
+              showCreateForm={false}
+              {...(view.taskId ? { focusTaskId: view.taskId } : {})}
+              className="flex-1"
+              emptyState={<AgentSectionEmpty>{t("assistantTasks.empty")}</AgentSectionEmpty>}
+            />
+          </div>
+        </div>
+      )
+    }
     if (!model.selected) {
       // Deleted in another window, or a stale link: say so rather than show a
       // blank centre.

@@ -12,12 +12,15 @@
 
 import { z } from "zod"
 
-import type { AgentTask, AgentTaskAttempt } from "@/types/agent/agent-task"
-import type {
-  AgentTaskGesture,
-  AgentTaskGestureDenial,
-  AgentTaskGestureOutcome,
-} from "@/lib/agent-tasks/dispatch"
+import type { AgentTask } from "@/types/agent/agent-task"
+import type { AgentTaskGestureDenial, AgentTaskGestureOutcome } from "@/lib/agent-tasks/dispatch"
+import {
+  carryOut,
+  openRequests,
+  readBoardTask,
+  type AssistantRequest,
+  type BoardTask,
+} from "@/lib/agent-tasks/supervise"
 import type { AgentTaskWriteVerb } from "../_shared/agent-task-tools"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { dispatcherOf, resolveIssueActor, resolveWorkspaceId } from "../issues/_core"
@@ -50,34 +53,15 @@ export function isOwnTask(task: Pick<AgentTask, "dispatchedBy">, ctx: Caller): b
   return caller !== undefined && task.dispatchedBy?.sessionId === caller.sessionId
 }
 
-/** A board task as it stands. */
-export interface BoardTask {
-  task: AgentTask
-  /** From first to latest. */
-  attempts: readonly AgentTaskAttempt[]
-  /** Its start waits for a free slot. */
-  queued: boolean
-}
-
 /** A task of this conversation's workspace. */
 export async function resolveBoardTask(taskId: string, ctx: Caller): Promise<BoardTask> {
-  const [workspaceId, { getAgentTask, listAgentTaskAttempts }] = await Promise.all([
-    resolveWorkspaceId(ctx),
-    import("@/lib/db/agent-tasks"),
-  ])
-  const task = await getAgentTask(taskId)
-  if (!task) throw new Error(`No board task ${taskId}. Use agent_task_list first.`)
-  if (task.projectId !== workspaceId) {
+  const [workspaceId, board] = await Promise.all([resolveWorkspaceId(ctx), readBoardTask(taskId)])
+  if (!board) throw new Error(`No board task ${taskId}. Use agent_task_list first.`)
+  if (board.task.projectId !== workspaceId) {
     throw new Error(`Board task ${taskId} belongs to another workspace`)
   }
-  const queued =
-    task.status === "pending" &&
-    (await (await import("@/lib/agent-tasks/runtime")).hasOutstandingStart(task))
-  return { task, attempts: await listAgentTaskAttempts(taskId), queued }
+  return board
 }
-
-/** `withdraw`: take back a start that still waits for a slot. */
-type AssistantRequest = Exclude<AgentTaskGesture, { kind: "judge" }> | "withdraw"
 
 /** What one of the tools is about to do to a task it has read. */
 interface TaskRequest {
@@ -148,23 +132,13 @@ export async function performTaskRequest(
   if (ctx.confirmationTarget !== targetOf(task)) {
     throw new Error("The task went on to another attempt meanwhile. Read it again first.")
   }
-  const gesture = request(board)
-  if (gesture === "withdraw") {
-    await (await import("@/lib/agent-tasks/runtime")).withdrawAgentTaskStart(taskId)
-    return { status: "done" as const, taskId }
-  }
-  const [{ performAssistantGesture }, by] = await Promise.all([
-    import("@/lib/agent-tasks/dispatch"),
-    resolveIssueActor(ctx),
-  ])
+  const wanted = request(board)
+  const by = await resolveIssueActor(ctx)
   ctx.invocationScope?.assertActive()
-  const outcome = await performAssistantGesture({
-    taskId: task.id,
-    gesture,
-    by,
-    confirmed: ctx.humanConfirmed === true,
-  })
-  return reportOf(taskId, outcome)
+  return reportOf(
+    taskId,
+    await carryOut(taskId, wanted, { by, confirmed: ctx.humanConfirmed === true })
+  )
 }
 
 /** What the model should know about a refusal it can do something about. */
@@ -196,26 +170,6 @@ function reportOf(taskId: string, outcome: AgentTaskGestureOutcome) {
     reason: outcome.reason,
     ...(outcome.status ? { taskStatus: outcome.status } : {}),
     ...(advice ? { message: advice } : outcome.message ? { message: outcome.message } : {}),
-  }
-}
-
-/** What an assistant can do about a task as it stands. */
-export function openRequests({ task, attempts, queued }: BoardTask): AgentTaskWriteVerb[] {
-  const latest = attempts.at(-1)
-  switch (task.status) {
-    case "in_progress":
-      return task.pauseRequestedAt === undefined ? ["steer", "stop"] : []
-    case "paused":
-    case "failed":
-      return ["retry"]
-    case "pending":
-      // The first start is a person's (ADR-0288 §11).
-      return queued ? ["stop"] : task.nextAttempt ? ["retry"] : []
-    case "review":
-    case "completed":
-      return latest && !latest.verdict && !task.parentRunId ? ["rework"] : []
-    default:
-      return []
   }
 }
 

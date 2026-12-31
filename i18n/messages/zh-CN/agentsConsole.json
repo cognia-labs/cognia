@@ -12,6 +12,11 @@
     "openIssues": "打开议题",
     "title": "给 {name} 分配工作"
   },
+  "assistantTasks": {
+    "description": "没有指定 Agent 的对话交办的工作。",
+    "empty": "还没有任务。可以在语音通话中交办一个。",
+    "title": "对话交办的任务"
+  },
   "builder": {
     "backToAgents": "返回 Agent",
     "cancel": "取消",

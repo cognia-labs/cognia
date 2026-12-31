@@ -47,6 +47,7 @@ export default defineHostModule({
     "lib/project-coordinator/host-adapter.ts",
     "lib/project-coordinator/host-controller.ts",
     "lib/project-coordinator/project-access.ts",
+    "lib/project-coordinator/thread-session.ts",
     "lib/project-coordinator/user-actions.ts",
   ],
   // The coordinator's and a thread's agent tools. Coordination is something

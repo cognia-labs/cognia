@@ -891,25 +891,18 @@ export async function defaultStartHostToolHost(input: {
   const { isTauri } = await import("@/lib/tauri")
   if (!isHeadlessHost() && !isTauri()) return null
   const [
-    { buildDeclaredCapabilityProfile },
-    { deduplicateExternalBridgeBuiltins },
-    { startConversationTools },
+    { startTurnTools, toolTakingProfile },
     { getSession },
     { getSettings },
     { resolveSendOptions },
-    { bindToolCallRun },
   ] = await Promise.all([
-    import("../../capability/capability-profile"),
-    import("../../capability/bridge-dedup"),
     import("./conversation-tools"),
     import("@/lib/db/sessions"),
     import("@/lib/db/settings"),
     import("@/lib/claude/build-options"),
-    import("@/lib/execution/acting-authority"),
   ])
-  const profile = buildDeclaredCapabilityProfile({ protocol: input.config.protocol })
-  const mcpLevel = profile.effective.mcp.level
-  if (mcpLevel !== "native" && mcpLevel !== "equivalent") return null
+  const profile = toolTakingProfile(input.config.protocol)
+  if (!profile) return null
 
   const [session, appSettings] = await Promise.all([
     getSession(input.run.chatSessionId).catch(() => undefined),
@@ -926,29 +919,16 @@ export async function defaultStartHostToolHost(input: {
     },
     ...(input.workingDirectory ? { cwdOverride: input.workingDirectory } : {}),
   })
-  // A call of these tools belongs to this turn's run: the guards that ask what
-  // the run may do and which private content it holds refuse a call of no run.
-  const turnId = input.executionRunId
-  bindToolCallRun(
-    input.run.chatSessionId,
-    turnId,
-    input.executionRunId,
-    resolved.execution?.identity?.attemptId
-  )
-  const bridgedSendOptions = {
-    ...resolved,
-    turnId,
-    ...(input.workingDirectory ? { cwd: input.workingDirectory } : {}),
-    builtinTools: deduplicateExternalBridgeBuiltins(
-      resolved.builtinTools,
-      profile,
-      appSettings?.externalAgentBridgeFullBuiltins === true
-    ),
-  }
-  return startConversationTools(input.run.chatSessionId, {
+  return startTurnTools({
+    chatSessionId: input.run.chatSessionId,
+    executionRunId: input.executionRunId,
     agentId: input.agentId,
-    deferSandbox: true,
-    sendOptions: bridgedSendOptions,
+    profile,
+    resolved: {
+      ...resolved,
+      ...(input.workingDirectory ? { cwd: input.workingDirectory } : {}),
+    },
+    settings: appSettings,
     signal: input.signal,
     onPermissionRequest: input.askPermission,
     askUser: input.askUser,

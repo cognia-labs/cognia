@@ -33,7 +33,9 @@ import { truncateInline } from "@/lib/error/serialize-error"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { sha256String } from "@/lib/utils/hash"
 import type { FollowedNotification } from "./pending-starts"
+import { getAgentTask, listAgentTaskAttempts } from "@/lib/db/agent-tasks"
 import { captureDatabaseScope } from "@/lib/db/schema"
+import { isOnLiveVoiceCall } from "@/lib/runtime/live-voice-call"
 import { UNDECIDED_CHECKS_BEFORE_NOTICE } from "./run-conditions"
 import { loggers } from "@cognia/logging"
 import { aggregateDeliveryStatus, awaitsAcceptance, mergeDeliverySummary } from "./delivery-status"
@@ -197,6 +199,26 @@ export interface DeliverTaskNotificationOptions {
 }
 
 /**
+ * A task that was started on a live voice call also tells by a system
+ * notification how it went, once nobody is on that call (ADR-0290 §8). During
+ * the call the voice says it.
+ */
+async function channelsOf(task: ScheduledTask): Promise<readonly NotificationChannel[]> {
+  const channels = task.notification.channels ?? []
+  const agentTaskId = task.payload?.agentTaskId
+  if (
+    typeof agentTaskId !== "string" ||
+    !channels.length ||
+    channels.includes("none") ||
+    channels.includes("desktop")
+  ) {
+    return channels
+  }
+  const from = (await getAgentTask(agentTaskId).catch(() => undefined))?.dispatchedBy
+  return from?.callId && !isOnLiveVoiceCall(from.sessionId) ? [...channels, "desktop"] : channels
+}
+
+/**
  * Deliver notifications for a task event and return a structured per-channel
  * delivery summary (separate from the execution's own status).
  *
@@ -211,7 +233,8 @@ export async function deliverTaskNotification(
   options: DeliverTaskNotificationOptions = {}
 ): Promise<TaskExecutionDeliverySummary> {
   const now = Date.now()
-  const channels = options.channels ?? task.notification.channels ?? []
+  const scope = captureDatabaseScope()
+  const channels = options.channels ?? (await channelsOf(task))
 
   if (channels.includes("none") || channels.length === 0) {
     return {
@@ -231,7 +254,6 @@ export async function deliverTaskNotification(
     }
   }
 
-  const scope = captureDatabaseScope()
   const t = await getRuntimeTranslator("scheduler.notify")
   const { title, body } = getNotificationContent(t, task, execution, eventType)
   const records: TaskChannelDeliveryRecord[] = []
@@ -580,6 +602,32 @@ export async function notifyTaskEvent(
   if (summary.channels.some((record) => record.channel !== "none")) {
     execution.delivery = mergeDeliverySummary(execution.delivery, summary, false)
   }
+}
+
+/**
+ * The system notification of an attempt that ended during a live voice call and
+ * that the voice did not get to say before the call was over (ADR-0290 §8).
+ */
+export async function notifyUntoldAttempt(agentTaskId: string, attemptNo: number): Promise<void> {
+  const attempts = await listAgentTaskAttempts(agentTaskId)
+  const executionId = attempts.find((row) => row.attemptNo === attemptNo)?.schedulerExecutionId
+  const { schedulerDb } = await import("./scheduler-db")
+  const execution = executionId && (await schedulerDb.getExecution(executionId))
+  // One that is still to settle tells by itself, now that nobody is on the call.
+  if (!execution || execution.status === "pending" || execution.status === "running") return
+  const task = await schedulerDb.getTask(execution.taskId)
+  if (!task || task.notification.channels?.includes("desktop")) return
+  if (!(await channelsOf(task)).includes("desktop")) return
+  await deliverTaskNotification(
+    task,
+    execution,
+    execution.status === "completed"
+      ? "complete"
+      : execution.terminalReason === "needs-approval"
+        ? "needs-approval"
+        : "error",
+    { channels: ["desktop"] }
+  )
 }
 
 export async function captureFollowedNotification(

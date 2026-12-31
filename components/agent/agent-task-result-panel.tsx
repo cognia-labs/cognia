@@ -171,7 +171,7 @@ export function AgentTaskResultPanel({
             href={sessionHref(task.dispatchedBy.sessionId)}
             className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
-            {t("startedInChat")}
+            {t(task.dispatchedBy.callId ? "startedInCall" : "startedInChat")}
           </Link>
         </p>
       ) : null}

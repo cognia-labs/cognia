@@ -85,6 +85,13 @@ it("leads back to the conversation whose assistant started the task", () => {
     "href",
     "/?session=chat-1"
   )
+  view.rerender(
+    panel({ task: { ...task, dispatchedBy: { sessionId: "chat-1", callId: "call-1" } } })
+  )
+  expect(screen.getByRole("link", { name: "Handed over in a voice call" })).toHaveAttribute(
+    "href",
+    "/?session=chat-1"
+  )
 })
 
 it("says why it asks about the attempt it shows", () => {

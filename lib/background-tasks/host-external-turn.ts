@@ -35,14 +35,19 @@ import type {
   AcpPermissionRequest,
   AcpPermissionResponse,
   ExternalAgentResult,
-  ExternalAgentTokenUsage,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { FrozenExternalDispatchContext } from "@/lib/work-submission/service"
-import type { HostExternalSession, HostSessionRuntimeResolution } from "./host-session-runtime"
+import type { HostSessionRuntimeResolution } from "./host-session-runtime"
 import { hydrateAgentConfig } from "@/stores/agent/external-agent-store/selectors"
 import type { StoredExternalAgentConfig } from "@/stores/agent/external-agent-store/types"
 import { emitHostExternalTurnEnded } from "@/lib/ai/agent/external/session/external-turn-events"
 import { pickPermissionOptionId } from "@/lib/ai/agent/external/session/chat-decision-bridge"
+import {
+  bookExternalTurnUsage,
+  externalReplyMessage,
+  keepExternalConversation,
+  type ExternalTurnUsage,
+} from "@/lib/ai/agent/external/session/unattended-turn"
 import {
   createUnattendedPark,
   UNATTENDED_PARK_TTL_MS,
@@ -124,18 +129,7 @@ export interface HostExternalTurnDeps {
     hostRevision?: string,
     previousSessionId?: string
   ) => Promise<void>
-  recordUsage: (input: {
-    sessionId: string
-    messageId: string
-    usage: ExternalAgentTokenUsage
-    /** The session the turn ran in: a gateway task link says who paid. */
-    externalSessionId?: string
-    model?: string
-    agentId: string
-    projectId?: string
-    durationMs?: number
-    at: number
-  }) => Promise<void>
+  recordUsage: (input: ExternalTurnUsage) => Promise<void>
   emitTurnEnded: (sessionId: string) => void
   now: () => number
   newMessageId: () => string
@@ -149,12 +143,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
     { mountHostConfigAgent },
     { placeDispatchedAgent },
     { commitMessageDelta },
-    { updateEngineSession },
-    { externalLinks, withExternalConversation },
-    { recordExternalAgentUsage },
-    { externalAgentProviderId, isGatewaySessionLink, rememberGatewaySession },
     { getSettings },
-    { getDb },
   ] = await Promise.all([
     import("@/lib/work-submission/chat-adapter"),
     import("@/lib/ai/agent/external/manager"),
@@ -162,12 +151,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
     import("@/lib/ai/agent/external/config/host-config-mount"),
     import("@/lib/sandbox/host-agent-placement"),
     import("@/lib/db/messages"),
-    import("@/lib/db/sessions"),
-    import("@/lib/chat/engine-session"),
-    import("@/lib/db/session-usage"),
-    import("@/lib/ai/agent/external/session/session-models"),
     import("@/lib/db/settings"),
-    import("@/lib/db/schema"),
   ])
   const manager = getExternalAgentManager()
   return {
@@ -184,49 +168,8 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
     runAutoMode: runAutoModeForTool,
     createPark: createUnattendedPark,
     writeAssistantRow: (sessionId, row) => commitMessageDelta(sessionId, { upserts: [row] }),
-    updateExternalLink: async (sessionId, agentId, nativeId, hostRevision, previousSessionId) => {
-      const db = getDb()
-      await db.transaction("rw", db.sessions, async () => {
-        await updateEngineSession(sessionId, (current) => {
-          const link = externalLinks(current).find(
-            (entry) => entry.agentId === agentId && entry.nativeId === nativeId
-          ) ?? { agentId, nativeId }
-          const { sessions } = rememberGatewaySession(current, link)
-          return withExternalConversation(current, link, sessions)
-        })
-        if (hostRevision === undefined) return
-        await db.sessions
-          .where("id")
-          .equals(sessionId)
-          .modify((row: HostExternalSession) => {
-            const owners = (row.remoteExternalOwners ??= {})
-            const key = `${agentId}:${nativeId}`
-            // A wake has no caller identity. Keep the paired owner even if the
-            // harness rotates its session id, without replacing an existing owner.
-            const previous = previousSessionId
-              ? owners[`${agentId}:${previousSessionId}`]
-              : undefined
-            owners[key] = {
-              ...(owners[key] ?? previous),
-              revision: hostRevision,
-              updatedAt: Date.now(),
-            }
-          })
-      })
-    },
-    recordUsage: async (input) => {
-      await recordExternalAgentUsage({
-        sessionId: input.sessionId,
-        messageId: input.messageId,
-        usage: input.usage,
-        ...(input.model ? { model: input.model } : {}),
-        payer: isGatewaySessionLink(input.externalSessionId) ? "cognia" : "agent",
-        providerId: externalAgentProviderId(input.agentId),
-        ...(input.projectId ? { projectId: input.projectId } : {}),
-        ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
-        at: input.at,
-      })
-    },
+    updateExternalLink: keepExternalConversation,
+    recordUsage: bookExternalTurnUsage,
     emitTurnEnded: emitHostExternalTurnEnded,
     now: Date.now,
     newMessageId: () => `assistant:${crypto.randomUUID()}`,
@@ -411,24 +354,16 @@ export async function runHostExternalAutomatedTurn(
 
     const completedAt = deps.now()
     const assistantId = deps.newMessageId()
-    const assistantRow: UIMessage | undefined = result.finalResponse?.trim()
-      ? {
+    const assistantRow = result.finalResponse?.trim()
+      ? externalReplyMessage({
           id: assistantId,
-          role: "assistant",
-          parts: [
-            { type: "text", text: result.finalResponse, state: "done" },
-          ] as UIMessage["parts"],
-          metadata: {
-            run: {
-              providerId: "external",
-              startedAt,
-              completedAt,
-              ...(options.model ? { modelId: options.model } : {}),
-              ...(responder.needsApproval() ? { finishReason: NEEDS_APPROVAL_STATUS } : {}),
-            },
-            externalAgent: { agentId },
-          },
-        }
+          text: result.finalResponse,
+          agentId,
+          startedAt,
+          completedAt,
+          ...(options.model ? { model: options.model } : {}),
+          needsApproval: responder.needsApproval(),
+        })
       : undefined
     const nextSessionId = result.sessionId ?? target.externalSessionId
     const writeTranscript = async () => {

@@ -13,6 +13,7 @@ import {
   listAgentTaskAttempts,
   listAgentTasks,
   listAgentTasksByProject,
+  listAgentTasksStartedFrom,
   moveAgentTask,
   placeAgentTaskAttempt,
   prepareNextAgentTaskAttempt,
@@ -59,6 +60,33 @@ describe("single-Agent task persistence", () => {
     const { id } = await createAgentTask({ ...form, dispatchedBy })
     expect(await getAgentTask(id)).toMatchObject({ dispatchedBy })
     expect(await createAgentTask(form)).not.toHaveProperty("dispatchedBy")
+  })
+
+  it("lists what one conversation started, first to latest", async () => {
+    const from = (sessionId: string, id: string, now: number) =>
+      createAgentTask({
+        id,
+        agentId: "a",
+        title: id,
+        description: "",
+        dispatchedBy: { sessionId },
+        now,
+      })
+    await from("chat-1", "second", 20)
+    await from("chat-2", "other", 15)
+    await from("chat-1", "first", 10)
+    await createAgentTask({ id: "by-hand", agentId: "a", title: "x", description: "" })
+    expect((await listAgentTasksStartedFrom("chat-1")).map(({ id }) => id)).toEqual([
+      "first",
+      "second",
+    ])
+  })
+
+  it("keeps the conversation that was made for the work, and only then", async () => {
+    const form = { agentId: "a", title: "x", description: "" }
+    const { id } = await createAgentTask({ ...form, conversationId: "chat-2" })
+    expect(await getAgentTask(id)).toMatchObject({ conversationId: "chat-2" })
+    expect(await createAgentTask(form)).not.toHaveProperty("conversationId")
   })
 
   it("lists tasks by workspace, skipping rows that never carried a projectId", async () => {

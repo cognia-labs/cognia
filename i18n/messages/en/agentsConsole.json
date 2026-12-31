@@ -12,6 +12,11 @@
     "openIssues": "Open issues",
     "title": "Assign work to {name}"
   },
+  "assistantTasks": {
+    "description": "Work that conversations without an agent of their own handed over.",
+    "empty": "No tasks yet. Hand one over in a voice call.",
+    "title": "Tasks from conversations"
+  },
   "builder": {
     "backToAgents": "Back to agents",
     "cancel": "Cancel",

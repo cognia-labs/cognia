@@ -18,6 +18,7 @@ import { observeActingAuthority, snapshotActingAuthority } from "@/lib/execution
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
 
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
+import { parkedRequest } from "@/lib/execution/parked-requests"
 import {
   UNATTENDED_PARK_TTL_MS,
   UNATTENDED_SIDECAR_APPROVAL_TTL_MS,
@@ -78,6 +79,25 @@ describe("unattended park", () => {
     await park.finish("completed")
     await expect(park.park(request())).resolves.toEqual({ kind: "withdrawn" })
     expect(deps.openRun).not.toHaveBeenCalled()
+  })
+  it("lets this window read what is asked, for as long as it waits", async () => {
+    const id = parkedInterruptId("run-1", "req-1")
+    const { deps } = harness(() => ({ decision: "allow" }))
+    const asked = request()
+    let seen: unknown
+    deps.createInterrupt = jest.fn(async () => {
+      seen = parkedRequest(id)
+    })
+    const park = createUnattendedPark({
+      origin: "scheduler",
+      sessionId: "s1",
+      label: "Task",
+      existingRunId: "run-1",
+      deps: { ...deps, verifyExistingRun: async () => {} },
+    })
+    await park.park(asked)
+    expect(seen).toBe(asked)
+    expect(parkedRequest(id)).toBeUndefined()
   })
   it("leaves the sidecar's own ceiling a little past the park's", () => {
     expect(UNATTENDED_SIDECAR_APPROVAL_TTL_MS).toBeGreaterThan(UNATTENDED_PARK_TTL_MS)

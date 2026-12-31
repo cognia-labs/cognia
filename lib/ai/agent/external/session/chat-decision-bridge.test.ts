@@ -17,6 +17,7 @@ import {
   forgetSettledExternalApprovals,
   getExternalApprovalTarget,
   hasStructuredUserInput,
+  structuredQuestions,
   isExternalAgentApprovalRequestId,
   pickPermissionOptionId,
   elicitationCancelResponse,
@@ -656,6 +657,8 @@ describe("structured user-input and MCP elicitation permission forms (F7)", () =
       },
     })
     expect(hasStructuredUserInput(reqEvent.request)).toBe(true)
+    expect(structuredQuestions(reqEvent.request)).toEqual(["Which environment?", "Deploy token"])
+    expect(structuredQuestions(event({ id: "p", requestId: "p" }).request)).toEqual([])
 
     const pending = registerExternalUserInputPermission({
       agentId: "codex-1",

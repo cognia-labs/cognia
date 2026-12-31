@@ -1,4 +1,4 @@
-import { classifyRisk, type RiskInput } from "./classify-risk"
+import { classifyRisk, isComputerUseTool, type RiskInput } from "./classify-risk"
 import { COMPUTER_USE_PLUGIN_TOOL_NAMES } from "@/lib/claude/computer-use-tools"
 import type { RiskSurfaceId } from "./risk-surfaces"
 
@@ -89,6 +89,7 @@ describe("classifyRisk", () => {
         const i = input({ toolIds: [toolId] })
         expect(classifyRisk(i).tier).toBe("high")
         expect(surfaceIds(i)).toContain("computer-use")
+        expect(isComputerUseTool(toolId)).toBe(true)
       }
     )
 

@@ -183,6 +183,19 @@ it("shows a started task that waits for a slot, and lets it leave the queue", as
   await waitFor(() => expect(withdrawMock).toHaveBeenCalledWith("task-1"))
 })
 
+it("says of a task that it was handed over in a call", () => {
+  useLiveQueryMock.mockReturnValue([
+    { ...baseTask, dispatchedBy: { sessionId: "chat-1", callId: "call-1" } },
+  ])
+  const view = render(<AgentTaskBoard agentId="agent-1" />)
+  expect(screen.getByTestId("agent-task-from-call")).toHaveTextContent(
+    "Handed over in a voice call"
+  )
+  useLiveQueryMock.mockReturnValue([{ ...baseTask, dispatchedBy: { sessionId: "chat-1" } }])
+  view.rerender(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  expect(screen.queryByTestId("agent-task-from-call")).not.toBeInTheDocument()
+})
+
 it("says what a priority does", () => {
   render(<AgentTaskCreateForm agentId="agent-1" onCreated={jest.fn()} />)
   expect(screen.getByText(/the more urgent one starts first/)).toBeInTheDocument()

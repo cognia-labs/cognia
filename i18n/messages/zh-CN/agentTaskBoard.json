@@ -185,6 +185,7 @@
   },
   "onlyUnfinished": "没有做完（{count}）",
   "noUnfinished": "没有未做完的任务",
+  "startedInCall": "在语音通话中交办",
   "startedInChat": "由助手在这个对话中派发",
   "assistantRequest": {
     "verb": {

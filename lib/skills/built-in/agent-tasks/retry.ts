@@ -5,6 +5,7 @@
 
 import { z } from "zod"
 
+import { retryRequest, type BoardTask } from "@/lib/agent-tasks/supervise"
 import { AGENT_TASK_TOOL } from "../_shared/agent-task-tools"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { registerBuiltInSkill } from "../registry"
@@ -16,7 +17,6 @@ import {
   performTaskRequest,
   reviewTaskRequest,
   taskIdSchema,
-  type BoardTask,
 } from "./_core"
 
 const schema = z.object({
@@ -38,15 +38,7 @@ function requestOf(args: Args) {
     taskId: args.taskId,
     request: (board: BoardTask) => {
       assertOpen("retry", board, args.attemptId)
-      // Decided earlier, and the start that should have followed did not happen.
-      const waiting = board.task.status === "pending" && board.task.nextAttempt
-      if (waiting && !args.note) return { kind: "start" } as const
-      return {
-        kind: "continue",
-        as: waiting ? waiting.kind : "continue",
-        attemptId: args.attemptId,
-        ...(args.note ? { reason: args.note } : {}),
-      } as const
+      return retryRequest(board, args.attemptId, args.note)
     },
     title: "Retry board task",
     summary: "Start another attempt that goes on from the last one.",

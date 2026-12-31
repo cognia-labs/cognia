@@ -33,8 +33,7 @@ import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { handleTurnComplete } from "@/lib/goal/turn-driver"
 import { defaultLifecycleFirer } from "@/lib/ai/agent/execution/hooks/lifecycle-firer"
-import { runAutoModeForTool } from "@/lib/ai/agent/execution/permissions/auto-mode-runner"
-import { getPluginCommandRulesets } from "@/lib/plugin/registries/command-safety-registry"
+import { reviewSessionTool } from "@/lib/ai/agent/execution/permissions/session-review"
 import { parseSuggestedDelay } from "@/lib/goal/prompts"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import { useFusionCollabStore } from "@/stores/chat/fusion-collab-store"
@@ -102,7 +101,6 @@ import { driveInSessionPlanAfterTurn, takePlanStepTurn } from "./plan-turn-settl
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { getSession, recordSidecarConversation } from "@/lib/db/sessions"
 import { takeRewindableStart } from "@/lib/chat/native-rewind"
-import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import {
   acknowledgeTranscriptRuntime,
   withTranscriptRuntimeLock,
@@ -279,13 +277,6 @@ export interface StreamCoalescing {
   holdTurnLease?: (work: () => void) => void
 }
 
-/**
- * Upper bound on how long the renderer waits for Auto-mode's optional model
- * judge before giving up and showing the manual approval modal. Prevents a
- * wedged utility-LLM call from freezing a turn with no visible dialog.
- */
-export const AUTO_MODE_DECISION_TIMEOUT_MS = 12_000
-
 export function isArtifactAutoCreateEnabled(
   artifacts: { autoCreate?: boolean; agentAuthoring?: boolean } | null | undefined
 ): boolean {
@@ -375,43 +366,7 @@ export async function tryAutoModeDecision(
   respond?: (decision: "allow" | "deny", message?: string) => Promise<void>
 ): Promise<boolean> {
   try {
-    const settings = useSettingsStore.getState().settings
-    const { buildUtilityLlmClient } = await import("@/lib/ai/generation/utility-client")
-    const judgeClient = buildUtilityLlmClient({
-      session: null,
-      appSettings: settings,
-      override: settings?.agentPermissions?.autoApprove?.judgeModel,
-      featureId: "command-safety",
-    })
-    // The model judge tier (`rules+model`) has no internal timeout, so a wedged
-    // utility-LLM fetch would otherwise hang this handler forever with NO
-    // approval dialog shown. Bound it: on timeout fall through to the manual
-    // modal (treat as undecided) instead of swallowing the request.
-    const decision = await Promise.race([
-      runAutoModeForTool({
-        toolName: evt.toolName,
-        input: evt.input,
-        settings,
-        client: judgeClient,
-        locale: settings?.language,
-        pluginRules: getPluginCommandRulesets(),
-        // Where the command starts: the session's effective working directory,
-        // the same chain the send path resolves. Read only when the
-        // request is a shell command under Auto-mode.
-        resolveCwd: async () => {
-          const session = await getSession(evt.sessionId)
-          return session ? resolveEffectiveCwdForSession(session) : undefined
-        },
-        // The judge cache is scoped to this session's instruction epoch — a
-        // mid-turn steer bumps it, so a verdict reached under the instruction
-        // the user just redirected away from is never reused.
-        contextKey: evt.sessionId,
-        promptContext: { sessionId: evt.sessionId },
-      }),
-      new Promise<null>((resolve) => {
-        setTimeout(() => resolve(null), AUTO_MODE_DECISION_TIMEOUT_MS)
-      }),
-    ])
+    const decision = await reviewSessionTool(evt, useSettingsStore.getState().settings)
     if (decision && decision.decision === "allow") {
       // A per-call tool is a person's decision every time: fall through to
       // the prompt instead of letting a rule or the judge answer for them.

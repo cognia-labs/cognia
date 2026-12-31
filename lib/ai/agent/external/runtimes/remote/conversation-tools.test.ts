@@ -4,6 +4,7 @@ import {
   __dropConversationToolsForTests,
   MAX_KEPT_TOOL_HOSTS,
   startConversationTools,
+  toolTakingProfile,
 } from "./conversation-tools"
 
 interface FakeHost extends RendererToolHost {
@@ -132,4 +133,9 @@ it("ends the longest unused address over the limit, never one in use", async () 
   expect(hosts[0].close).not.toHaveBeenCalled()
   expect(hosts[1].close).toHaveBeenCalledTimes(1)
   expect(hosts[2].close).not.toHaveBeenCalled()
+})
+
+it("offers Cognia's tools only to an agent that can take them", () => {
+  expect(toolTakingProfile("acp")).not.toBeNull()
+  expect(toolTakingProfile("unheard-of" as never)).toBeNull()
 })

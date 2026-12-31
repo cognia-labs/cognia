@@ -97,6 +97,44 @@ function childExecutionContext(
   }
 }
 
+/**
+ * What the parent conversation said, as the context a child starts with, and
+ * whose personal content is in it. The caller puts the text through the privacy
+ * check before a child gets it.
+ */
+export async function inheritedBranchSeed(
+  parent: ChatSession,
+  scope: {
+    /** The last so many messages. Default: all of them. */
+    turns?: number
+    localAuthorization?: LocalPersonRun
+  } = {},
+  deps: Pick<AttachedSessionDeps, "listMessages"> = defaultAttachedSessionDeps()
+): Promise<NonNullable<ChatSession["branchSeed"]> | undefined> {
+  const history = (await deps.listMessages(parent.id)).map((message) => ({
+    ...message,
+    sessionId: parent.id,
+  }))
+  const { messages } =
+    scope.localAuthorization === LOCAL_PERSON_RUN
+      ? await prepareOwnerHistory(history, { session: parent })
+      : await preparePersonalHistory(parent.id, history, { session: parent })
+  const kept = scope.turns === undefined ? messages : messages.slice(-scope.turns)
+  const { content } = renderBranchSeed(kept)
+  if (!content) return undefined
+  const personalMarks = mergePersonalMarks(
+    ...kept.map(
+      (message) =>
+        (message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks
+    )
+  )
+  return {
+    kind: "transcript",
+    content,
+    ...(personalMarks.length ? { personalMarks } : {}),
+  }
+}
+
 export async function createAttachedSession(
   input: CreateAttachedSessionInput,
   deps: AttachedSessionDeps = defaultAttachedSessionDeps()
@@ -112,48 +150,19 @@ export async function createAttachedSession(
   const parent = await deps.getSession(parentSessionId)
   if (!parent) throw new Error(`Parent session ${parentSessionId} was not found`)
 
-  const visibleParentHistory = (messages: UIMessage[]) =>
-    input.localAuthorization === LOCAL_PERSON_RUN
-      ? prepareOwnerHistory(messages, { session: parent })
-      : preparePersonalHistory(parentSessionId, messages, { session: parent })
-
-  let inheritedContent: string | undefined
-  let inheritedMarks: PersonalMarkV1[] = []
-  if (input.context.mode === "last-n") {
-    const { messages } = await visibleParentHistory(
-      (await deps.listMessages(parentSessionId)).map((message) => ({
-        ...message,
-        sessionId: parentSessionId,
-      }))
-    )
-    const kept = messages.slice(-input.context.turns)
-    inheritedMarks = mergePersonalMarks(
-      ...kept.map(
-        (message) =>
-          (message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks
-      )
-    )
-    inheritedContent = renderBranchSeed(kept).content || undefined
-    if (inheritedContent && !deps.gateInheritedContent(inheritedContent)) {
-      throw new Error("The attached-session context was blocked by the PII redaction gate")
-    }
-  } else if (input.context.mode === "full") {
-    const { messages } = await visibleParentHistory(
-      (await deps.listMessages(parentSessionId)).map((message) => ({
-        ...message,
-        sessionId: parentSessionId,
-      }))
-    )
-    inheritedMarks = mergePersonalMarks(
-      ...messages.map(
-        (message) =>
-          (message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks
-      )
-    )
-    inheritedContent = renderBranchSeed(messages).content || undefined
-    if (inheritedContent && !deps.gateInheritedContent(inheritedContent)) {
-      throw new Error("The attached-session context was blocked by the PII redaction gate")
-    }
+  const seed =
+    input.context.mode === "none"
+      ? undefined
+      : await inheritedBranchSeed(
+          parent,
+          {
+            ...(input.context.mode === "last-n" ? { turns: input.context.turns } : {}),
+            ...(input.localAuthorization ? { localAuthorization: input.localAuthorization } : {}),
+          },
+          deps
+        )
+  if (seed && !deps.gateInheritedContent(seed.content)) {
+    throw new Error("The attached-session context was blocked by the PII redaction gate")
   }
 
   const child = await deps.createChild({ kind: "session", sessionId: parentSessionId }, title)
@@ -188,13 +197,7 @@ export async function createAttachedSession(
   // The SDK's retained history includes native tool payloads and may outlive
   // edits or truncation of the persisted transcript. Gating our local mirror
   // cannot certify that opaque history, so inherit only the gated rendering.
-  if (inheritedContent) {
-    patch.branchSeed = {
-      kind: "transcript",
-      content: inheritedContent,
-      ...(inheritedMarks.length ? { personalMarks: inheritedMarks } : {}),
-    }
-  }
+  if (seed) patch.branchSeed = seed
   try {
     await deps.updateSession(child.id, patch)
   } catch (error) {

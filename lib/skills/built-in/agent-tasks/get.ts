@@ -7,13 +7,13 @@ import { z } from "zod"
 
 import { readAttemptResult } from "@/lib/agent-tasks/attempt-result"
 import type { AgentTaskAttempt } from "@/types/agent/agent-task"
+import { openRequests } from "@/lib/agent-tasks/supervise"
 import { AGENT_TASK_TOOL } from "../_shared/agent-task-tools"
 import { registerBuiltInSkill } from "../registry"
 import type { BuiltInSkill } from "../types"
 import {
   AGENT_TASK_FAMILY,
   agentNames,
-  openRequests,
   resolveBoardTask,
   summariseTask,
   taskIdSchema,

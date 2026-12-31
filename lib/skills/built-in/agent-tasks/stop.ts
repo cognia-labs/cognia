@@ -7,6 +7,7 @@
 import { z } from "zod"
 
 import { guardAgentTaskMove } from "@/lib/agent-tasks/state-machine"
+import { stopRequest, type BoardTask } from "@/lib/agent-tasks/supervise"
 import { AGENT_TASK_TOOL } from "../_shared/agent-task-tools"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
 import { registerBuiltInSkill } from "../registry"
@@ -17,7 +18,6 @@ import {
   performTaskRequest,
   reviewTaskRequest,
   taskIdSchema,
-  type BoardTask,
 } from "./_core"
 
 const schema = z.object({
@@ -44,7 +44,7 @@ function requestOf(args: Args) {
         return { kind: "move", to: "cancelled" } as const
       }
       assertOpen("stop", board)
-      return board.queued ? ("withdraw" as const) : ({ kind: "move", to: "paused" } as const)
+      return stopRequest(board)
     },
     title: args.giveUp ? "Give up board task" : "Stop board task",
     summary: args.giveUp

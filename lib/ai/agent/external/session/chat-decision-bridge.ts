@@ -546,7 +546,13 @@ function parseStructuredUserInputQuestions(
  * `question.*`) rather than an approve/deny tool capability ask.
  */
 export function hasStructuredUserInput(request: AcpPermissionRequest | undefined): boolean {
-  return Boolean(request && parseStructuredUserInputQuestions(request))
+  return structuredQuestions(request).length > 0
+}
+
+/** What such a request asks, one text per question. Empty for a plain permission request. */
+export function structuredQuestions(request: AcpPermissionRequest | undefined): string[] {
+  const questions = request ? parseStructuredUserInputQuestions(request) : null
+  return (questions ?? []).map(({ prompt }) => prompt)
 }
 
 /**
