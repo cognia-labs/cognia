@@ -143,13 +143,9 @@ export function installImRoomDelivery(deps: InstallImRoomDeliveryDeps): () => vo
     deps.owedSessions ??
     (async () => {
       const { listBackgroundTaskRecords } = await import("@/lib/db/background-tasks")
-      const owed = await listBackgroundTaskRecords({ host: "renderer" })
+      const owed = await listBackgroundTaskRecords({ host: "renderer", deliveryState: "pending" })
       return [
-        ...new Set(
-          owed
-            .filter((row) => row.kind === "squad-handoff" && row.deliveryState === "pending")
-            .map((row) => row.sessionId)
-        ),
+        ...new Set(owed.filter((row) => row.kind === "squad-handoff").map((row) => row.sessionId)),
       ]
     })
   const consumerId = deps.consumerId ?? (() => `im-room:${getDb().name}`)

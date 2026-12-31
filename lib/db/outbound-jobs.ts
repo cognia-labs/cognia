@@ -1049,11 +1049,24 @@ export async function recoverStaleSendingJobs(
  * not duplicated. Uses the indexed `idempotencyKey` column.
  */
 export async function findDeliveredByIdempotencyKey(
+  conversationKey: string,
   idempotencyKey: string,
   excludeJobId?: string
 ): Promise<OutboundJobRow | undefined> {
   const rows = await getDb().outboundQueue.where("idempotencyKey").equals(idempotencyKey).toArray()
-  return rows.find((r) => r.id !== excludeJobId && r.status === "sent")
+  // The same key in another conversation is another message.
+  return rows.find(
+    (r) => r.id !== excludeJobId && r.conversationKey === conversationKey && r.status === "sent"
+  )
+}
+
+/**
+ * A key somebody chose themselves, as one message of one conversation. A
+ * platform compares keys across a whole bot, so the same choice made for two
+ * conversations must reach it as two keys.
+ */
+export function chosenIdempotencyKey(key: string, conversationKey: string): string {
+  return `${key}@${conversationKey}`
 }
 
 /** Whether this Host still has `row` to deliver: a mirrored row is its own Host's work. */

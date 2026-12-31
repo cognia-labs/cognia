@@ -133,7 +133,10 @@ export async function offerPersonalToolDisclosure(
     authorization: { kind: "origin-reply", inboundConversationKey: prepared.conversationKey },
     personalContext: context,
   })
-  await sendPersonalDeliveryNotice(adapter, args.conversationKey, request, true)
+  await sendPersonalDeliveryNotice(adapter, args.conversationKey, request, true, {
+    source: "ai-run",
+    authorization: { kind: "system-notice", inboundConversationKey: args.conversationKey },
+  })
   return true
 }
 async function labels() {

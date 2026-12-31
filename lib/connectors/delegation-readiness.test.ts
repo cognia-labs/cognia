@@ -245,6 +245,30 @@ describe("delegation-readiness (F9)", () => {
     })
   })
 
+  // D09
+  it("is not ready while nobody could say whether messages are stalled", async () => {
+    const readiness = (recoveryRead: boolean) =>
+      evaluateDelegationReadiness(
+        {
+          adapterRow: makeAdapter({ type: "telegram" as never }),
+          adapterHealthState: "running",
+          reauthRequired: false,
+          recoveryJobCount: 0,
+          recoveryRead,
+          targetKind: "direct",
+          directModelReady: true,
+          skillMode: "all",
+          mcpServers: [],
+          mcpCapabilities: [],
+          mcpAuditRows: [],
+          now: 1,
+        },
+        {}
+      )
+    expect((await readiness(true)).ready).toBe(true)
+    expect((await readiness(false)).ready).toBe(false)
+  })
+
   it.each([
     [{ modelOverride: "work" }, "work"],
     [{ modelOverride: "gpt-5", providerOverride: "openai" }, "openai · gpt-5"],

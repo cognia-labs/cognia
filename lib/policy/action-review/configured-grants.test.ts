@@ -11,6 +11,8 @@ import {
   configuredGithubGrants,
   configuredPolicyGrants,
   configuredSiteGrants,
+  currentGrantLists,
+  listedRecipients,
   listsRecipient,
   readOutboundSiteGrants,
   recipientGrant,
@@ -33,6 +35,11 @@ const mockListCapabilityGrants = jest.fn()
 jest.mock("@/lib/db/external-services", () => ({
   listServiceConnections: (...args: unknown[]) => mockListServiceConnections(...args),
   listCapabilityGrants: (...args: unknown[]) => mockListCapabilityGrants(...args),
+}))
+
+const mockGetBotInstallation = jest.fn()
+jest.mock("@/lib/db/bot-installations", () => ({
+  getBotInstallation: (id: string) => mockGetBotInstallation(id),
 }))
 
 const CHAT = conversationTarget("lark:bot-a:oc_1")!
@@ -477,5 +484,38 @@ describe("cross-target proactivePush isolation and Bot originThread", () => {
     } finally {
       end()
     }
+  })
+})
+
+describe("the lists as they stand now", () => {
+  const listed = (key: string) => [
+    {
+      recipient: conversationTarget(key)! as OutboundRecipientGrant["recipient"],
+      addedAt: 1,
+      addedBy: "local-user" as const,
+    },
+  ]
+
+  it("reads a bot account's list by its ref, and nothing for an unknown ref", async () => {
+    const adapterRecipients = async (id: string) =>
+      id === "bot-a" ? listed("lark:bot-a:oc_1") : undefined
+    expect(await listedRecipients("adapter:bot-a", { adapterRecipients })).toHaveLength(1)
+    expect(await listedRecipients("adapter:gone", { adapterRecipients })).toEqual([])
+    expect(await listedRecipients("proactive-push:lark:bot-a:oc_1", { adapterRecipients })).toEqual(
+      []
+    )
+  })
+
+  it("replaces an installed Bot's list with the current one and drops an emptied list", async () => {
+    const installed = recipientGrantList("bot:one", listed("lark:bot-a:oc_1"))!
+    const emptied = recipientGrantList("bot:two", listed("lark:bot-a:oc_2"))!
+    const team = { ...installed, policyRef: "team:ops" }
+    mockGetBotInstallation.mockImplementation(async (id: string) => ({
+      outboundRecipients: id === "one" ? listed("lark:bot-a:oc_9") : [],
+    }))
+    expect(await currentGrantLists([installed, emptied, team])).toEqual([
+      recipientGrantList("bot:one", listed("lark:bot-a:oc_9")),
+      team,
+    ])
   })
 })

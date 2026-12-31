@@ -17,6 +17,7 @@ import type {
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { resolveScheduledNoticeI18n } from "./scheduled-notice-i18n"
 import { connectorVendor } from "./vendor-contribution"
+import type { NoticeStanding } from "./delivery-gateway"
 
 async function runningAdapter(adapterId: string): Promise<PlatformAdapter | undefined> {
   const { getBus } = await import("./bus")
@@ -84,6 +85,7 @@ export async function sendPersonalDeliveryNotice(
   conversationKey: string,
   original: OutboundRequest,
   sentPrivately: boolean,
+  standing: NoticeStanding,
   signal?: AbortSignal
 ): Promise<void> {
   signal?.throwIfAborted()
@@ -107,13 +109,13 @@ export async function sendPersonalDeliveryNotice(
     { request: notice, adapter }
   )
   if (decision.outcome !== "allow") return
-  const { enqueueGoverned } = await import("./delivery-gateway")
-  await enqueueGoverned(
+  const { enqueueNotice } = await import("./delivery-gateway")
+  await enqueueNotice(
     {
+      ...standing,
       adapterId: adapter.id,
       conversationKey,
       request: notice,
-      source: "manual",
       personalContext: explicitHostPersonalSinkContext("fixed-notice"),
     },
     { signal }

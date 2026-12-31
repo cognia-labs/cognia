@@ -295,6 +295,7 @@ it("retains the Host workflow execution on a draft instead of accepting a parame
   await getExecutor("action.connector.draft" as never, 1)!.execute({
     runId: "host-workflow",
     stepId: "draft-step",
+    signal: new AbortController().signal,
     params: {
       conversationKey: "lark:bot:oc_group",
       sessionId: "session",
@@ -340,12 +341,54 @@ it("rejects malformed conversationKey in action.connector.draft as non-retryable
   })
 })
 
+describe("a run cancelled before a connector node acts", () => {
+  const cancelled = new Error("cancelled")
+  const run = (kind: string, params: Record<string, unknown>) => {
+    const controller = new AbortController()
+    controller.abort(cancelled)
+    return getExecutor(kind as never, 1)!.execute({
+      runId: "run-a01",
+      stepId: "step",
+      signal: controller.signal,
+      params: { adapterId: "bot", messageId: "m1", ...params },
+    } as never)
+  }
+
+  it("keeps no draft", async () => {
+    await expect(
+      run("action.connector.draft", {
+        conversationKey: "lark:bot:oc_group",
+        sessionId: "session",
+        content: "late",
+      })
+    ).rejects.toBe(cancelled)
+    expect(mockCreateDraft).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["action.connector.reaction", { emoji: "ok" }],
+    ["action.connector.reaction", { op: "remove", reactionId: "r1" }],
+    ["action.connector.delete", {}],
+  ])("leaves the platform alone: %s %o", async (kind, params) => {
+    const { getBus } = await import("@/lib/connectors/bus")
+    const effects = (
+      ["addReactionOutbound", "removeReactionOutbound", "deleteOutbound"] as const
+    ).map((name) => jest.spyOn(getBus(), name).mockResolvedValue({ ok: true } as never))
+    await expect(run(kind, params)).rejects.toBe(cancelled)
+    for (const effect of effects) {
+      expect(effect).not.toHaveBeenCalled()
+      effect.mockRestore()
+    }
+  })
+})
+
 describe("where workflow connector nodes deliver (F01)", () => {
   const TOPIC_KEY = "telegram:tg:-1001:42"
   const draftNode = (params: Record<string, unknown>) =>
     getExecutor("action.connector.draft" as never, 1)!.execute({
       runId: "run-f01",
       stepId: "draft-step",
+      signal: new AbortController().signal,
       params: { conversationKey: TOPIC_KEY, sessionId: "wf-chat", content: "hello", ...params },
     } as never)
   const previewOf = () =>

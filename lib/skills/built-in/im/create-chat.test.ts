@@ -69,7 +69,7 @@ function skill() {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockOutboundSettings = {}
+  mockOutboundSettings = { agentPermissions: { outboundAuthorization: "shadow" } }
   __resetAuthorizedToolCallsForTesting()
   mPii.mockReturnValue(true)
   mResolve.mockResolvedValue({

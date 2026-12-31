@@ -37,6 +37,7 @@ import type {
   ConversationReference,
 } from "@cognia/plugin-contract/types/connectors/event"
 import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type { ExecutionRunInitiator } from "@cognia/plugin-contract/types/execution/run"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { appendAudit } from "@/lib/connectors/audit"
@@ -578,6 +579,45 @@ export function makeImPermissionResponder(
     if (expired && !ctx.signal?.aborted && ctx.onUnanswered) return ctx.onUnanswered(req)
     return decision
   }
+}
+
+/**
+ * Answer a parked approval from a card, through the same control command the
+ * desktop and a paired phone use. The callback guard has established who may
+ * press the card, so the presser counts as the run's operator here.
+ */
+export async function answerParkedApproval(input: {
+  runId: string
+  interruptId: string
+  decision: ToolApprovalDecision
+  denyReason?: string
+  triggerId: string
+  actor: ExecutionRunInitiator
+}): Promise<{ granted: boolean; resolved: boolean }> {
+  const [{ executeRunControlCommand }, { getExecutionRun }] = await Promise.all([
+    import("@/lib/execution/run-control"),
+    import("@/lib/db/execution-runs"),
+  ])
+  const run = await getExecutionRun(input.runId)
+  if (!run) return { granted: false, resolved: false }
+  const approves = input.decision !== "deny"
+  const operatorIds = [input.actor.remoteUserId, input.actor.platformIdentityId].filter(
+    (id) => id !== undefined
+  )
+  const result = await executeRunControlCommand(
+    {
+      runId: run.id,
+      action: approves ? "approve" : "deny",
+      interruptId: input.interruptId,
+      idempotencyKey: input.triggerId,
+      expectedRevision: run.currentRevision,
+      actor: input.actor,
+      ...(input.decision === "allow_request" ? { forRequest: true } : {}),
+      ...(input.denyReason ? { denyReason: input.denyReason } : {}),
+    },
+    { operatorIds }
+  )
+  return { granted: approves && result.accepted, resolved: result.accepted }
 }
 
 /**

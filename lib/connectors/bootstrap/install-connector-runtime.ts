@@ -111,6 +111,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { installExecutionControlPlane } from "@/lib/execution/install-execution-control"
 import { onAgentRunResumed } from "@/lib/execution/run-resume-listeners"
 import { installDelegationBridge } from "@/lib/execution/delegation-bridge"
+import { registerImPlanChannel } from "@/lib/squads/squad/replace-squad-run"
 import { recoverPendingRunInterrupts } from "@/lib/execution/run-control"
 import { startWorkflowApprovalRecovery } from "@/lib/connectors/hitl/workflow-approval-handler"
 import {
@@ -377,6 +378,7 @@ export function installConnectorRuntime(
   let resumeReconnect: ResumeReconnectHandle | null = null
   let stopWorkflowExecutionBridge: (() => void) | null = null
   let stopDelegationBridge: (() => void) | null = null
+  let stopImPlanChannel: (() => void) | null = null
   let stopExecutionRunPresentationRunner: (() => void) | null = null
   let stopNotificationWorker: (() => void) | null = null
   let stopWorkflowApprovalRecovery: (() => void) | null = null
@@ -594,6 +596,8 @@ export function installConnectorRuntime(
       stopWorkflowExecutionBridge = null
       stopDelegationBridge?.()
       stopDelegationBridge = null
+      stopImPlanChannel?.()
+      stopImPlanChannel = null
       stopExecutionRunPresentationRunner?.()
       stopExecutionRunPresentationRunner = null
       stopNotificationWorker?.()
@@ -984,6 +988,10 @@ export function installConnectorRuntime(
     // runner owns native projection, coalescing, cursor commits, and fallback.
     if (!cancelled) {
       stopWorkflowExecutionBridge = startWorkflowExecutionBridge()
+      // A retried Squad run asks about its plan in the chat it came from.
+      stopImPlanChannel = registerImPlanChannel(async (input) =>
+        (await import("@/lib/connectors/team-dispatch")).imPlanApprovalDelegate(input)
+      )
       // Background child runs (subagent / plugin-agent / team-delegation) need
       // no bridge: `launchChildRun` writes and settles their `kind: "job"` row
       // itself (ADR-0252).

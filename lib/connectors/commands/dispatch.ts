@@ -41,6 +41,7 @@ import {
 import { SshWorkspaceChannelRefusal } from "@/lib/connectors/ssh-workspace-channel"
 import { isVerifiedHostOwnerPlatformUser } from "@/lib/db/platform-identities"
 import {
+  hasUnmovedContinuity,
   migrateSessionContinuityToPrivateDm,
   type CrossChannelContinuityMigrationResult,
 } from "@/lib/connectors/cross-channel-continuity"
@@ -173,6 +174,7 @@ export interface ControlCommandDeps {
     event: NormalizedInboundEvent,
     session: ChatSession
   ) => Promise<CrossChannelContinuityMigrationResult>
+  hasUnmovedContinuity?: typeof hasUnmovedContinuity
 }
 
 async function loadAgentTopicStatus(
@@ -795,12 +797,21 @@ export async function maybeHandleControlCommand(
         return true
       }
       const explicitIndexMatch = /^#(\d+)$/.exec(arg.trim())
+      // Moved here by an earlier try that left something behind elsewhere.
+      let unfinished: ChatSession | undefined
       if (!explicitIndexMatch) {
         const sessions = await listSessions(event.conversationKey)
         const sameChatTarget =
           sessions.find((s) => s.id === arg || s.id.startsWith(arg)) ??
           sessions.find((s) => s.title.toLowerCase().includes(arg.toLowerCase()))
-        if (sameChatTarget) {
+        if (
+          sameChatTarget &&
+          isPrivateDm &&
+          (await verifyHostOwner(event)) &&
+          (await (deps.hasUnmovedContinuity ?? hasUnmovedContinuity)(event, sameChatTarget))
+        )
+          unfinished = sameChatTarget
+        if (sameChatTarget && !unfinished) {
           if (chatSessions) await refreshSession(sameChatTarget, event)
           await patchOverride(
             event.conversationKey,
@@ -836,7 +847,14 @@ export async function maybeHandleControlCommand(
       const entries = await listContinuableSessions(20)
       const numericMatch = /^#?(\d+)$/.exec(arg.trim())
       let matchedEntry: (typeof entries)[number] | undefined
-      if (numericMatch) {
+      if (unfinished) {
+        const { id } = unfinished
+        matchedEntry = entries.find((e) => e.session.id === id) ?? {
+          session: unfinished,
+          originKind: "im",
+          originLabel: event.platform,
+        }
+      } else if (numericMatch) {
         const index = Number(numericMatch[1]) - 1
         const snapKey = crossChannelSnapshotKey(event)
         const snap = crossChannelSnapshots.get(snapKey)

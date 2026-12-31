@@ -30,6 +30,7 @@ import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
   ConversationStateConflictError,
   addLabel,
+  assertShownWait,
   deleteByConversationKey,
   effectiveStatus,
   patchConversationOverride,
@@ -46,6 +47,7 @@ import {
   type ConversationConfigSource,
   type ConversationOverrideInput,
   type ConversationStatus,
+  type ShownWait,
 } from "@/lib/db/conversation-overrides"
 
 export { ConversationStateConflictError }
@@ -75,6 +77,8 @@ export type ConversationOverrideMutation =
       operationId?: string
       /** Apply only while the row's latest status change is this operation (F10 Undo). */
       expectedOperationId?: string
+      /** Apply only while the unanswered message the person was shown still waits. */
+      expectedWait?: ShownWait
     }
   | {
       kind: "setAssignee"
@@ -125,7 +129,9 @@ export function conversationKeyOfMutation(mutation: unknown): string | undefined
 export function hasOverridePrecondition(mutation: ConversationOverrideMutation): boolean {
   return (
     mutation.kind === "setStatus" &&
-    (mutation.expectedStatus !== undefined || mutation.expectedOperationId !== undefined)
+    (mutation.expectedStatus !== undefined ||
+      mutation.expectedOperationId !== undefined ||
+      mutation.expectedWait !== undefined)
   )
 }
 
@@ -234,6 +240,11 @@ export function isConversationOverrideMutation(
   if (!key) return false
   const isObject = (v: unknown): boolean => !!v && typeof v === "object" && !Array.isArray(v)
   const optionalString = (v: unknown): boolean => v === undefined || typeof v === "string"
+  const isExpectedWait = (v: unknown): boolean => {
+    if (!isObject(v)) return false
+    const wait = v as { nextResponseDueAt?: unknown; slaInboundMessageId?: unknown }
+    return typeof wait.nextResponseDueAt === "number" && optionalString(wait.slaInboundMessageId)
+  }
   switch (m.kind as ConversationOverrideMutationKind) {
     case "upsert":
       return isObject(m.input) && typeof (m.input as { sessionId?: unknown }).sessionId === "string"
@@ -255,7 +266,8 @@ export function isConversationOverrideMutation(
         (m.expectedStatus === undefined ||
           ["open", "pending", "snoozed", "resolved"].includes(m.expectedStatus as string)) &&
         optionalString(m.operationId) &&
-        optionalString(m.expectedOperationId)
+        optionalString(m.expectedOperationId) &&
+        (m.expectedWait === undefined || isExpectedWait(m.expectedWait))
       )
     case "setAssignee": {
       const assignee = m.assignee
@@ -342,6 +354,7 @@ async function applyOverrideMutation(
         expectedStatus: mutation.expectedStatus,
         operationId: mutation.operationId,
         expectedOperationId: mutation.expectedOperationId,
+        expectedWait: mutation.expectedWait,
       })
       return readForResolution(mutation.conversationKey)
     case "setAssignee":
@@ -453,6 +466,9 @@ async function applyOptimisticMutation(relayed: ConversationOverrideMutation): P
           `${mutation.expectedStatus ?? currentStatus}@${mutation.expectedOperationId}`,
           `${currentStatus}@${existing?.statusOperationId ?? "none"}`
         )
+      }
+      if (mutation.expectedWait) {
+        assertShownWait(mutation.conversationKey, existing, mutation.expectedWait)
       }
       if (existing) await patchConversationOverride(mutation.conversationKey, statusPatch)
       return

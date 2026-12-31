@@ -1378,6 +1378,62 @@ it("follows a run it may not show without posting progress or a terminal message
   expect(deps.resolveDriver).not.toHaveBeenCalled()
 })
 
+describe("a run whose delegation has the card (H08)", () => {
+  const driver = () => ({
+    capabilities: { interactiveControls: true },
+    open: jest.fn(async () => ({ platformMessageId: "new-card" })),
+    update: jest.fn(async (ref: unknown) => ref as never),
+    finish: jest.fn(async (ref: unknown) => ref as never),
+  })
+  const carried = (native: ReturnType<typeof driver>) => ({
+    checkPersonal: jest.fn(async () => true),
+    deliverFallback: jest.fn(),
+    saveBinding: jest.fn(),
+    resolveDriver: () => native as never,
+    nativeEnabled: () => true,
+    recordDegraded: jest.fn(),
+    isCarriedByDelegation: jest.fn(async () => true),
+  })
+
+  it("opens no card of its own, and still routes controls", async () => {
+    const native = driver()
+    const deps = carried(native)
+    const row = await projectExecutionRunBinding(
+      { ...binding, platformMessageId: undefined },
+      snapshot,
+      deps
+    )
+    expect(row).toMatchObject({ deliveryMode: "none", status: "active" })
+    expect(native.open).not.toHaveBeenCalled()
+    expect(deps.deliverFallback).not.toHaveBeenCalled()
+  })
+
+  it("says once on an earlier card where the work went, without controls", async () => {
+    const native = driver()
+    const deps = carried(native)
+    const own = { ...binding, deliveryMode: "native" as const, platformMessageId: "old-card" }
+    const row = await projectExecutionRunBinding(own, snapshot, deps)
+    expect(native.update).toHaveBeenCalledTimes(1)
+    const [, shown] = native.update.mock.calls[0] as unknown as [unknown, RunProjectionSnapshot]
+    expect(shown.allowedActions).toEqual([])
+    expect(shown.summary).toMatch(/delegated task|委派任务/)
+    expect(row.deliveryMode).toBe("none")
+    await projectExecutionRunBinding(row, { ...snapshot, revision: snapshot.revision + 1 }, deps)
+    expect(native.update).toHaveBeenCalledTimes(1)
+  })
+
+  it("lets an earlier card end by itself when the run is already over", async () => {
+    const native = driver()
+    const row = await projectExecutionRunBinding(
+      { ...binding, deliveryMode: "native", platformMessageId: "old-card" },
+      { ...snapshot, status: "completed" },
+      carried(native)
+    )
+    expect(native.finish).toHaveBeenCalledTimes(1)
+    expect(row.status).toBe("finished")
+  })
+})
+
 it("does not bypass a mid-call taint when a native presentation fails over", async () => {
   const deliverFallback = jest.fn()
   const checkPersonal = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)

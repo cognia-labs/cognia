@@ -82,11 +82,16 @@ export const CONTROL_COMMAND_SPECS: readonly ControlCommandSpec[] = [
     name: "handoff",
     readonly: false,
     nativeExposed: false,
-    usage: "/handoff [name] | back [note]",
+    usage: "/handoff [run:<id>] [name] | back [note]",
   },
   // Same reasoning: a menu item for a verb that only means something while
   // work is in flight would be a menu item that usually fails.
-  { name: "delegate", readonly: false, nativeExposed: false, usage: "/delegate [title]" },
+  {
+    name: "delegate",
+    readonly: false,
+    nativeExposed: false,
+    usage: "/delegate [run:<id>] [title]",
+  },
   // Read-only for the gate: it changes only the sender's own authorization,
   // so a person who may not reconfigure the bot can still manage their own.
   { name: "auth", readonly: true, nativeExposed: false, usage: "/auth | /auth revoke" },

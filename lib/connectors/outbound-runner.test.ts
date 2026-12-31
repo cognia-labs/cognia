@@ -85,6 +85,7 @@ import {
   type EnqueueInput,
 } from "@/lib/db/outbound-jobs"
 import { listRecent } from "@/lib/db/connector-audit"
+import { movedApprovalKey } from "./hitl/moved-approval"
 import { landedChatsOf, sessionOfDeliveredMessage, wasDeliveredByUs } from "./delivered-messages"
 import {
   __resetAdapterRuntimeStateForTesting,
@@ -978,6 +979,104 @@ describe("outbound-runner — authorization mode transitions", () => {
     expect(planner).not.toHaveBeenCalled()
     expect(adapter.send).toHaveBeenCalledTimes(1)
     expect((await getDb().outboundQueue.get(job.id))?.status).toBe("sent")
+  })
+
+  describe("a job a person's recipient list let through", () => {
+    const listed = [
+      {
+        recipient: {
+          kind: "conversation" as const,
+          channel: "telegram",
+          recipient: "conv:telegram:auth:chat",
+        },
+        addedAt: 1,
+        addedBy: "local-user" as const,
+      },
+    ]
+    const allowedByList = () =>
+      legacyJob({
+        authorizationProvenance: { ...shadowProvenance("allow"), mode: "enforce" },
+        authorizedBy: {
+          authority: "configured",
+          grantScope: "configured",
+          policyRef: "adapter:auth",
+        } as never,
+      })
+    const run = (adapter: PlatformAdapter, mode: "enforce" | "shadow" = "enforce") => {
+      const settings = () => ({ agentPermissions: { outboundAuthorization: mode } })
+      return runOnce(new Map([["auth", adapter]]), {
+        settings,
+        planDelivery: realPlanner(settings as never),
+      })
+    }
+
+    it("goes out while the list still names its chat", async () => {
+      await seedInstance("auth", { outboundRecipients: listed })
+      const job = await allowedByList()
+      const adapter = authAdapter()
+      await run(adapter)
+      expect(adapter.send).toHaveBeenCalledTimes(1)
+      expect((await getDb().outboundQueue.get(job.id))?.status).toBe("sent")
+    })
+
+    it("waits for a person once the chat was taken off the list", async () => {
+      await seedInstance("auth", { outboundRecipients: [] })
+      const job = await allowedByList()
+      const adapter = authAdapter()
+      await run(adapter)
+      expect(adapter.send).not.toHaveBeenCalled()
+      expect(await getDb().outboundQueue.get(job.id)).toMatchObject({
+        status: "deadlettered",
+        lastErrorCode: "authorization",
+      })
+      expect(await getDb().connectorDrafts.count()).toBe(1)
+    })
+
+    it("is stopped when the list shrinks between its claim and the wire", async () => {
+      await seedInstance("auth", { outboundRecipients: listed })
+      const job = await allowedByList()
+      const adapter = authAdapter()
+      mockConnectorDecision.mockImplementation(async () => {
+        await getDb().adapterInstances.update("auth", { outboundRecipients: [] })
+        return { action: "allow" }
+      })
+      await run(adapter)
+      await run(adapter)
+      expect(adapter.send).not.toHaveBeenCalled()
+      expect(await getDb().outboundQueue.get(job.id)).toMatchObject({
+        status: "deadlettered",
+        lastErrorCode: "authorization",
+      })
+    })
+
+    it("still goes out, on nobody's authority, while authorization is only recorded", async () => {
+      await seedInstance("auth", { outboundRecipients: [] })
+      const job = await allowedByList()
+      const adapter = authAdapter()
+      await run(adapter, "shadow")
+      expect(adapter.send).toHaveBeenCalledTimes(1)
+      expect((await getDb().outboundQueue.get(job.id))?.status).toBe("sent")
+    })
+  })
+
+  it("plans a schedule's send although it is marked manual", async () => {
+    const job = await legacyJob({
+      source: "manual",
+      authorizationProvenance: shadowProvenance("draft", {
+        kind: "unattended",
+        ownerRef: "task:digest",
+      }),
+    })
+    const adapter = authAdapter()
+    await runOnce(new Map([["auth", adapter]]), {
+      settings: enforceSettings,
+      planDelivery: realPlanner(),
+    })
+    expect(adapter.send).not.toHaveBeenCalled()
+    expect(await getDb().outboundQueue.get(job.id)).toMatchObject({
+      status: "deadlettered",
+      lastErrorCode: "authorization",
+    })
   })
 
   it("persists newly allowed authority and receipt before sending", async () => {
@@ -2093,10 +2192,49 @@ describe("outbound-runner — idempotency cache", () => {
 
       expect(callCount).toBe(1)
       expect(jobs.every((job) => job.status === "sent")).toBe(true)
+
+      // The same key in another conversation is another message.
+      await enqueue(adapterId, `telegram:${adapterId}:other`, key)
+      await waitForJobs((rows) => rows.length === 3 && rows.every((job) => job.status === "sent"))
+      expect(callCount).toBe(2)
     } finally {
       stop()
       await promise
     }
+  })
+
+  it("drops a moved approval card whose question was answered while it waited", async () => {
+    const adapterId = "a_moved"
+    const adapter = makeAdapter(adapterId, async () => ({ ok: true, platformMessageId: "pm" }))
+    const card = async (surfaceId: string, status: "pending" | "resolved") => {
+      await getDb().executionRunInterrupts.put({
+        id: `ask-${surfaceId}`,
+        runId: "run",
+        type: "tool_approval",
+        status,
+        title: "Run a command",
+        createdAt: 1,
+      } as never)
+      await getDb().connectorCallbackBindings.put({
+        id: `${adapterId}:${surfaceId}`,
+        adapterId,
+        actionId: surfaceId,
+        surfaceId,
+        kind: "tool_approve",
+        payload: { interruptId: `ask-${surfaceId}`, moved: true },
+        createdAt: 1,
+      } as never)
+      return enqueue(adapterId, `telegram:${adapterId}:${surfaceId}`, movedApprovalKey(surfaceId))
+    }
+    const answered = await card("answered", "resolved")
+    const waiting = await card("waiting", "pending")
+    await runOnce(new Map([[adapterId, adapter]]))
+    expect(adapter.send).toHaveBeenCalledTimes(1)
+    expect((await getDb().outboundQueue.get(waiting.id))?.status).toBe("sent")
+    expect(await getDb().outboundQueue.get(answered.id)).toMatchObject({
+      status: "deadlettered",
+      lastErrorCode: "card_settled_before_send",
+    })
   })
 })
 

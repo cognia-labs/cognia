@@ -40,6 +40,7 @@ import {
   safeStepActivityId,
   sanitizeActivityLabel,
 } from "@/lib/execution/run-activity"
+import { readRunAncestors } from "@/lib/execution/run-tree"
 
 const TERMINAL = new Set<RunProjectionSnapshot["status"]>(["completed", "failed", "cancelled"])
 const COALESCE_MS = 2_000
@@ -75,6 +76,8 @@ export interface ProjectionDependencies {
   deliverMilestone?(binding: ExecutionRunBinding, snapshot: RunProjectionSnapshot): Promise<void>
   recordDegraded(binding: ExecutionRunBinding, reason: string): Promise<void> | void
   nativeEnabled(binding: ExecutionRunBinding): boolean
+  /** Whether the card of the delegation this run works for is in the same conversation. */
+  isCarriedByDelegation?(binding: ExecutionRunBinding): Promise<boolean>
   resolveQueueDepth?(binding: ExecutionRunBinding): Promise<number>
 }
 
@@ -327,6 +330,34 @@ function isOneBotGroupAgentTurn(
   )
 }
 
+/** The last word on the card of a run whose delegation reports from now on. */
+async function foldCard(
+  binding: ExecutionRunBinding,
+  snapshot: RunProjectionSnapshot,
+  deps: ProjectionDependencies
+): Promise<void> {
+  const locale = snapshot.locale ?? binding.locale
+  if (!(await deps.checkPersonal(binding, snapshot))) return
+  const projection = projectImSafeSnapshot({ ...snapshot, ...(locale ? { locale } : {}) })
+  const last: RunProjectionSnapshot = {
+    ...projection.snapshot,
+    summary: locale?.toLowerCase().startsWith("zh")
+      ? "已并入委派任务，后续进度见该任务的卡片"
+      : "Part of a delegated task now. Its card has the progress.",
+    allowedActions: [],
+  }
+  try {
+    const driver =
+      binding.deliveryMode === "native" && deps.nativeEnabled(binding)
+        ? deps.resolveDriver(binding)
+        : undefined
+    if (driver) await driver.update(presentationRef(binding), last)
+    else if (binding.deliveryMode === "card-edit") await deps.deliverFallback(binding, last)
+  } catch (error) {
+    await deps.recordDegraded(binding, errorMessage(error))
+  }
+}
+
 function isRetryProjectionPending(
   binding: ExecutionRunBinding,
   retry: ExecutionRun["retry"]
@@ -352,9 +383,20 @@ export async function projectExecutionRunBinding(
   }
   // Nothing to show here: the reply streams by itself (QQ C2C), or the chat
   // turned its card off. The binding only routes controls to the run.
-  if (binding.deliveryMode === "none") {
+  const isTerminalSnapshot = TERMINAL.has(snapshot.status)
+  // One delegation is one card. A run under it that has a card from before it
+  // was delegated ends that card itself, or says there where the work went.
+  const carried =
+    binding.deliveryMode !== "none" && (await deps.isCarriedByDelegation?.(binding)) === true
+  const foldsCard = carried && !isTerminalSnapshot && binding.platformMessageId !== undefined
+  if (foldsCard) await foldCard(binding, snapshot, deps)
+  if (
+    binding.deliveryMode === "none" ||
+    (carried && (foldsCard || binding.platformMessageId === undefined))
+  ) {
     const control: ExecutionRunBinding = {
       ...binding,
+      deliveryMode: "none",
       status: TERMINAL.has(snapshot.status) ? "finished" : "active",
       lastProjectedRevision: snapshot.revision,
       presentationState: {
@@ -763,19 +805,22 @@ function nativeEnabled(): boolean {
   }
 }
 
+/** Whether the people in the binding's chat may see what its run found (ADR-0243). */
+export async function mayShowRunCard(binding: ExecutionRunBinding): Promise<boolean> {
+  const result = await checkConnectorPersonalSink(
+    { executionRunId: binding.runId },
+    binding.adapterId,
+    binding.conversationKey,
+    // Native drivers generate vendor payloads internally; no exact bytes are
+    // available here. A refusal is deliberately not disclosable.
+    undefined,
+    { adapter: getRunningAdapter(binding.adapterId)?.adapter }
+  )
+  return result.outcome === "allow"
+}
+
 const defaultDependencies: ProjectionDependencies = {
-  async checkPersonal(binding) {
-    const result = await checkConnectorPersonalSink(
-      { executionRunId: binding.runId },
-      binding.adapterId,
-      binding.conversationKey,
-      // Native drivers generate vendor payloads internally; no exact bytes are
-      // available here. A refusal is deliberately not disclosable.
-      undefined,
-      { adapter: getRunningAdapter(binding.adapterId)?.adapter }
-    )
-    return result.outcome === "allow"
-  },
+  checkPersonal: mayShowRunCard,
   async deliverPersonalNotice(binding) {
     if (!binding.deliveryTarget) return
     await enqueueOutbound(
@@ -805,6 +850,19 @@ const defaultDependencies: ProjectionDependencies = {
   },
   deliverFallback,
   deliverMilestone,
+  async isCarriedByDelegation(binding) {
+    for (const ancestor of await readRunAncestors(binding.runId)) {
+      if (ancestor.kind !== "delegation") continue
+      const bindings = await listExecutionRunBindings(ancestor.id)
+      if (
+        bindings.some(
+          (row) => row.conversationKey === binding.conversationKey && row.status !== "disabled"
+        )
+      )
+        return true
+    }
+    return false
+  },
   async saveBinding(binding) {
     const current = await getDb().executionRunBindings.get(binding.id)
     if (current?.status === "disabled" && binding.status !== "disabled") return

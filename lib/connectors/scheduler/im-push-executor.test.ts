@@ -33,6 +33,7 @@ import { getConnectorConversationState } from "@/lib/db/connector-conversation-s
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { enqueueAuthorized } from "@/lib/connectors/delivery-gateway"
 import { appendAudit } from "@/lib/connectors/audit"
+import { getDb } from "@/lib/db/schema"
 
 const deliveryTarget = {
   address: { adapterId: "lark-1", platform: "lark" },
@@ -147,6 +148,14 @@ describe("executeImPushTask", () => {
       new AbortController().signal
     )
     expect(r.success).toBe(true)
+    // The push is a run of its own, which its content is checked against.
+    const [{ personalContext }] = jest.mocked(deps.enqueue).mock.calls[0]
+    const runId = personalContext!.executionRunId!
+    expect(await getDb().executionRuns.get(runId)).toMatchObject({
+      kind: "scheduled",
+      sourceId: "exec-im",
+      status: "completed",
+    })
     expect(deps.enqueue).toHaveBeenCalledWith(
       {
         adapterId: "lark-1",
@@ -159,7 +168,7 @@ describe("executeImPushTask", () => {
         },
         source: "manual",
         proactivePushKey: "c1",
-        personalContext: { executionRunId: "exec-im" },
+        personalContext: { executionRunId: runId },
         // Nobody watches the push when it fires: the task's own origin decides.
         authorization: {
           kind: "unattended",
@@ -169,7 +178,7 @@ describe("executeImPushTask", () => {
       },
       {
         signal: expect.any(AbortSignal),
-        executionContext: { executionRunId: "exec-im", automation: "schedule" },
+        executionContext: { executionRunId: runId },
       }
     )
     expect(deps.audit).toHaveBeenCalledWith(expect.objectContaining({ kind: "notify.im_pushed" }))
@@ -190,12 +199,12 @@ describe("executeImPushTask", () => {
     expect(deps.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationKey: "c2",
-        request: expect.objectContaining({ segments, metadata: { idempotencyKey: "k9:exec-im" } }),
+        request: expect.objectContaining({
+          segments,
+          metadata: { idempotencyKey: "k9@c2:exec-im" },
+        }),
       }),
-      {
-        signal: expect.any(AbortSignal),
-        executionContext: { executionRunId: "exec-im", automation: "schedule" },
-      }
+      expect.anything()
     )
   })
 
@@ -276,6 +285,10 @@ describe("executeImPushTask", () => {
       success: false,
       error: "queue closed",
       output: { adapterId: "lark-1" },
+    })
+    const [{ personalContext }] = jest.mocked(deps.enqueue).mock.calls[0]
+    expect(await getDb().executionRuns.get(personalContext!.executionRunId!)).toMatchObject({
+      status: "failed",
     })
   })
 
@@ -389,7 +402,7 @@ describe("executeImPushTask", () => {
     }
     expect(
       jest.mocked(deps.enqueue).mock.calls.map(([input]) => input.request.metadata?.idempotencyKey)
-    ).toEqual(["digest:monday", "digest:tuesday", "digest"])
+    ).toEqual(["digest@c1:monday", "digest@c1:tuesday", "digest@c1"])
   })
 })
 

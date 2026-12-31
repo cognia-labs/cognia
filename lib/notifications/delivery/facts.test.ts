@@ -11,7 +11,7 @@ function run(over: Partial<ExecutionRun> = {}): ExecutionRun {
   return {
     id: over.id ?? "r1",
     kind: over.kind ?? "workflow",
-    sourceId: "src",
+    sourceId: over.sourceId ?? "src",
     title: over.title ?? "Deploy run",
     status: over.status ?? "running",
     currentRevision: 1,
@@ -56,6 +56,14 @@ describe("deriveFactFromRunEvent", () => {
     expect(
       deriveFactFromRunEvent(run({ id: "execution:job:outbound:oqj_1" }), event("run.started"))
     ).toBeNull()
+  })
+
+  it("leaves a run the Scheduler opened for its own work to the task's own notice", () => {
+    const own = run({ id: "exec-1", sourceId: "exec-1", kind: "scheduled" })
+    expect(deriveFactFromRunEvent(own, event("run.failed"))).toBeNull()
+    // The turn of a scheduled chat is projected by nobody else.
+    const turn = run({ id: "scheduled:exec-1", sourceId: "exec-1", kind: "scheduled" })
+    expect(deriveFactFromRunEvent(turn, event("run.failed"))).not.toBeNull()
   })
 
   it("maps run.failed to an error-level terminal fact", () => {

@@ -49,6 +49,7 @@ import { createMutex, computeBackoffDelay } from "@cognia/primitives"
 import { isInQuietRange, msUntilQuietRangeEnd } from "@/lib/notifications/policy/quiet-hours"
 import { placeMessage } from "./message-placement"
 import { connectorVendor } from "./vendor-contribution"
+import { movedApprovalClosed } from "./hitl/moved-approval"
 import {
   checkConnectorPersonalSink,
   narrowPersonalDelivery,
@@ -86,6 +87,7 @@ import {
   resolveUnknownDelivery,
   listAwaitingDeliveryVerdict,
   reconcileOutboundJobExecutions,
+  chosenIdempotencyKey,
   findDeliveredByIdempotencyKey,
   findNextActiveOutboundSibling,
   isActiveOutboundRow,
@@ -103,6 +105,7 @@ import { cancelTimersFor } from "@/lib/db/notification-timers"
 import {
   ConnectorDeliveryDeniedError,
   enqueueGoverned as enqueueOutbound,
+  noticeStandingOf,
 } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
@@ -913,20 +916,36 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     return false
   }
 
-  /** Re-plan only shadow-held, unplanned or unknown legacy automation before a claim. */
+  /** Whether the list that allowed this job was shortened, or turned off, since. */
+  async function grantWithdrawn(job: OutboundJobRow): Promise<boolean> {
+    const policyRef = job.authorizedBy?.policyRef
+    // A job tied to the push opt-in is dropped with it (`proactive_push_off`).
+    if (!policyRef || policyRef === `proactive-push:${job.proactivePushKey}`) return false
+    const { policyGrantHolds } = await import("@/lib/policy/action-review/plan-delivery")
+    return !(await policyGrantHolds(policyRef, job.conversationKey))
+  }
+
+  /**
+   * Re-plan before a claim: shadow-held, unplanned or unknown legacy
+   * automation, and a job whose grant a person withdrew while it waited.
+   */
   async function authorizeJob(
     job: OutboundJobRow,
     request: OutboundJobRow["request"],
     /** The `sending` claim this runner holds on the job (a reroute between claim and send). */
     claimedAt?: number
   ): Promise<boolean> {
-    if (job.source === "manual" || job.source === "draft-approved") return true
     const previous = job.authorizationProvenance
+    // A person's own send. A schedule or a notice may carry the same source,
+    // but it names what authorizes it.
+    if ((job.source === "manual" || job.source === "draft-approved") && !previous?.authorization)
+      return true
     const needsPlan = previous
       ? previous.plan === "unplanned" ||
         (previous.mode === "shadow" && previous.plan !== "allow" && previous.plan !== "exempt")
       : !job.authorizedBy
-    if (!needsPlan) return true
+    const withdrawn = !needsPlan && (await grantWithdrawn(job))
+    if (!needsPlan && !withdrawn) return true
 
     const { readAppSettings } = await import("@/lib/policy/action-review/plan-context")
     const { resolveMessagingOutboundMode } = await import("@/lib/policy/action-review/policy")
@@ -946,6 +965,13 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       }
       visited.add(authorization)
       authorization = readStoredAuthorization(authorization.from.provenance?.authorization)
+    }
+    if (authorization?.kind === "unattended" && authorization.policyGrants) {
+      const { currentGrantLists } = await import("@/lib/policy/action-review/configured-grants")
+      authorization = {
+        ...authorization,
+        policyGrants: await currentGrantLists(authorization.policyGrants),
+      }
     }
 
     const settings = await (opts.settings ?? readAppSettings)()
@@ -967,7 +993,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               unattended: true,
               crossConversation: true,
             })
-    if (effectiveMode !== "enforce") return true
+    if (effectiveMode !== "enforce") {
+      // Not enforced, so it goes out all the same, on no list's authority.
+      if (withdrawn) job.authorizedBy = undefined
+      return true
+    }
     let decision: DeliveryDecision
     try {
       const input: DeliveryPlanInput = {
@@ -1067,12 +1097,6 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           "personal_withheld",
           "Personal content cannot enter a Host draft",
           claimedAt
-        )
-        await sendPersonalDeliveryNotice(
-          opts.adapters.get(job.adapterId),
-          job.conversationKey,
-          request,
-          false
         )
         return false
       }
@@ -1208,7 +1232,13 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         })
         .catch(() => undefined)
     if (!draft) {
-      await sendPersonalDeliveryNotice(adapter, job.conversationKey, request, false)
+      await sendPersonalDeliveryNotice(
+        adapter,
+        job.conversationKey,
+        request,
+        false,
+        noticeStandingOf(job)
+      )
       return
     }
     await deleteOutboundJob(job.id)
@@ -1442,14 +1472,15 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     const initialCardLifecycle = readOutboundJobCardLifecycle(job)
+    const cardAnswered =
+      initialCardLifecycle.pendingCardSettlement !== undefined ||
+      (await movedApprovalClosed(job.idempotencyKey, now))
     if (
-      initialCardLifecycle.pendingCardSettlement ||
+      cardAnswered ||
       (initialCardLifecycle.expiresAt !== undefined && initialCardLifecycle.expiresAt <= now)
     ) {
-      const reason = initialCardLifecycle.pendingCardSettlement
-        ? "card_settled_before_send"
-        : "card_expired_before_send"
-      const message = initialCardLifecycle.pendingCardSettlement
+      const reason = cardAnswered ? "card_settled_before_send" : "card_expired_before_send"
+      const message = cardAnswered
         ? "Approval card settled before delivery"
         : "Approval card expired before delivery"
       await markDeadlettered(job.id, reason, message)
@@ -1607,8 +1638,9 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     const { breaker, bucket } = adapterRuntime
 
     // ── Idempotency short-circuit ─────────────────────────────────────────
-    if (idempotencyCache.has(idempotencyKey)) {
-      const platformMsgId = idempotencyCache.get(idempotencyKey)
+    const deliveredAs = chosenIdempotencyKey(idempotencyKey, conversationKey)
+    if (idempotencyCache.has(deliveredAs)) {
+      const platformMsgId = idempotencyCache.get(deliveredAs)
       await markSent(job.id, platformMsgId)
       try {
         opts.onDelivered?.(conversationKey)
@@ -1654,11 +1686,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     //     platform (dead-lettered `platform_4xx`) rather than delivered twice.
     const deliveredJob = job.platformMessageId
       ? job
-      : await findDeliveredByIdempotencyKey(idempotencyKey, job.id)
+      : await findDeliveredByIdempotencyKey(conversationKey, idempotencyKey, job.id)
     if (deliveredJob) {
       const rowEvidence = deliveredJob.platformMessageId
       await markSent(job.id, rowEvidence)
-      idempotencyCache.set(idempotencyKey, rowEvidence)
+      idempotencyCache.set(deliveredAs, rowEvidence)
       try {
         opts.onDelivered?.(conversationKey)
       } catch {
@@ -2103,7 +2135,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         adapter,
         destination.conversationKey,
         destination.request,
-        sentPrivately
+        sentPrivately,
+        noticeStandingOf(job, destination.conversationKey)
       )
     }
     if (personalDecision.outcome !== "allow" && !narrowed) {
@@ -2191,6 +2224,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       | "not_owned"
       | "notification_revoked"
       | "proactive_push_off"
+      | "authorization_withdrawn"
       | "taken_over"
       | "reply_policy_unavailable"
       | "muted"
@@ -2231,6 +2265,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           preWireAbort = opts.signal.aborted ? "stopped" : "proactive_push_off"
           return false
         }
+      }
+      const withdrawn = await raceRunnerSignal(grantWithdrawn(job))
+      if (withdrawn || opts.signal.aborted) {
+        preWireAbort = opts.signal.aborted ? "stopped" : "authorization_withdrawn"
+        return false
       }
       // L13: Re-read adapter & conversation suppression LIVE (uncached) after
       // acquiring the send semaphore so mutes or quiet hours enabled while the
@@ -2328,7 +2367,10 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           return false
         }
         const lifecycle = readOutboundJobCardLifecycle(freshJob)
-        if (lifecycle.pendingCardSettlement) {
+        const answered =
+          lifecycle.pendingCardSettlement !== undefined ||
+          (await raceRunnerSignal(movedApprovalClosed(job.idempotencyKey, wireNow)))
+        if (answered) {
           preWireAbort = "card_settled"
           return false
         }
@@ -2469,6 +2511,17 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           idempotencyKey,
           reason: "opt_in_off",
         })
+        return
+      }
+      if (preWireAbort === "authorization_withdrawn") {
+        // Planned again on the next pass, by what still authorizes it.
+        await unclaimSending(
+          job.id,
+          now,
+          "authorization_withdrawn",
+          "What allowed this delivery was withdrawn",
+          clock()
+        )
         return
       }
       if (preWireAbort === "connection_off") {
@@ -2688,7 +2741,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       }
       breaker.recordSuccess()
       adapterRuntime.reauthRecorded = false
-      idempotencyCache.set(idempotencyKey, platformMsgId)
+      idempotencyCache.set(deliveredAs, platformMsgId)
       await appendAudit({
         adapterId,
         kind: "delivery.success",

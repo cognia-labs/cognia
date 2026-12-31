@@ -22,8 +22,10 @@ import {
   mintSquadRunId,
   startSquadRun,
   type StartSquadRunDeps,
+  type SquadPlanApprovalDecision,
   type SquadPlanApprovalRequest,
 } from "@/lib/squads/squad/start-squad-run"
+import type { ImPlanChannelInput } from "@/lib/squads/squad/replace-squad-run"
 import { buildSquadStartInput } from "@/lib/squads/squad/build-start-input"
 
 export interface StartTeamRunFromIMInput {
@@ -90,6 +92,38 @@ export interface StartTeamRunFromIMResult {
 export type StartTeamRunFromIMDeps = StartSquadRunDeps
 
 /**
+ * Give the lifecycle a way to ASK. `origin: "im"` alone puts a run under the
+ * headless policy, whose plan gate fails fast on the premise that there is no
+ * human: true for a 3am scheduler run, false for a chat thread with a person
+ * in it and a working approval channel. Supplying the delegate is the proof of
+ * that channel; without a delivery target there is genuinely no surface to ask
+ * on, so the fail-fast behaviour stands.
+ */
+export function imPlanApprovalDelegate(
+  input: ImPlanChannelInput
+): ((request: SquadPlanApprovalRequest) => Promise<SquadPlanApprovalDecision>) | undefined {
+  const binding = input.session?.platformBinding
+  const deliveryTarget = binding?.deliveryTarget
+  const conversationRef = deliveryTarget?.conversationRef ?? binding?.conversationRef
+  if (!conversationRef) return undefined
+  return async (request) => {
+    const { makeImPlanApprovalDelegate } = await import("@/lib/connectors/hitl/plan-approval")
+    return makeImPlanApprovalDelegate({
+      runId: input.runId,
+      teamId: input.teamId,
+      ...(input.session ? { sessionId: input.session.id } : {}),
+      objective: input.objective,
+      adapterId: input.adapterId,
+      conversationKey: input.conversationKey,
+      conversationRef,
+      ...(deliveryTarget ? { deliveryTarget } : {}),
+      ...(input.initiatorUserId ? { initiatorUserId: input.initiatorUserId } : {}),
+      ...(input.operatorOnly ? { operatorOnly: true } : {}),
+    })(request)
+  }
+}
+
+/**
  * Kick off a team run for an inbound IM message. Fire-and-forget: the lifecycle
  * is launched but NOT awaited (a team run can take minutes; the connector
  * runtime must ack the inbound event fast). Progress + final result flow back
@@ -130,32 +164,16 @@ export async function startTeamRunFromIM(
   // deterministic `runId` so retries never launch a second Squad run (ADV08/O2).
   const runId = input.runId?.trim() || mintSquadRunId()
 
-  // Give the lifecycle a way to ASK. `origin: "im"` alone put this run under
-  // the headless policy, whose plan gate fails fast on the premise that there
-  // is no human — true for a 3am scheduler run, false for a chat thread with a
-  // person in it and a working approval channel. Supplying the delegate is the
-  // proof of that channel; without a delivery target there is genuinely no
-  // surface to ask on, so the old fail-fast behaviour stands.
-  const deliveryTarget = session?.platformBinding?.deliveryTarget
-  const conversationRef =
-    deliveryTarget?.conversationRef ?? session?.platformBinding?.conversationRef
-  const planApprovalDelegate = conversationRef
-    ? async (request: SquadPlanApprovalRequest) => {
-        const { makeImPlanApprovalDelegate } = await import("@/lib/connectors/hitl/plan-approval")
-        return makeImPlanApprovalDelegate({
-          runId,
-          teamId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-          objective: input.goal.trim() || teamId,
-          adapterId: input.adapterId,
-          conversationKey: input.conversationKey,
-          conversationRef,
-          ...(deliveryTarget ? { deliveryTarget } : {}),
-          ...(input.initiatorUserId ? { initiatorUserId: input.initiatorUserId } : {}),
-          ...(input.operatorOnlyPlanApproval ? { operatorOnly: true } : {}),
-        })(request)
-      }
-    : undefined
+  const planApprovalDelegate = imPlanApprovalDelegate({
+    runId,
+    teamId,
+    objective: input.goal.trim() || teamId,
+    adapterId: input.adapterId,
+    conversationKey: input.conversationKey,
+    ...(session ? { session } : {}),
+    ...(input.initiatorUserId ? { initiatorUserId: input.initiatorUserId } : {}),
+    ...(input.operatorOnlyPlanApproval ? { operatorOnly: true } : {}),
+  })
 
   // An IM surface binds the run to its conversation: the presentation runner
   // keys off a connector binding, chat does not.
@@ -173,6 +191,7 @@ export async function startTeamRunFromIM(
         ...(input.characterId ? { characterId: input.characterId } : {}),
         ...(input.permissionCeiling ? { permissionCeiling: input.permissionCeiling } : {}),
         ...(input.requirePlanApprovalFloor ? { requirePlanApprovalFloor: true } : {}),
+        ...(input.operatorOnlyPlanApproval ? { operatorOnlyPlanApproval: true } : {}),
         ...(planApprovalDelegate ? { planApprovalDelegate } : {}),
       },
     }),

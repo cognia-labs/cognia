@@ -237,6 +237,8 @@ export function deriveFactFromRunEvent(
   event: RunEvent
 ): DerivedNotificationFact | null {
   if (run.id.startsWith("execution:job:outbound:")) return null
+  // The Scheduler announces its own executions, as the task's settings say.
+  if (run.kind === "scheduled" && run.id === run.sourceId) return null
   const spec = EVENT_SPECS[event.type]
   if (!spec) return null
 

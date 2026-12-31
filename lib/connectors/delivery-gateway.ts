@@ -134,6 +134,38 @@ export type GovernedEnqueueInput =
   | (GovernedBase & { source: AutomatedSource; authorization: OutboundAuthorization })
 
 /**
+ * What lets a delivery reach its conversation. The fixed text that stands in
+ * for one withheld for its personal content goes there on this alone.
+ */
+export type NoticeStanding = (
+  | { source: HumanSource; authorization?: OutboundAuthorization }
+  | { source: AutomatedSource; authorization: OutboundAuthorization }
+) &
+  Pick<EnqueueInput, "proactivePushKey">
+
+/** The standing of a job already queued: what authorized it covers its chat. */
+export function noticeStandingOf(
+  job: Pick<
+    OutboundJobRow,
+    "source" | "conversationKey" | "authorizedBy" | "authorizationProvenance" | "proactivePushKey"
+  >,
+  conversationKey: string = job.conversationKey
+): NoticeStanding {
+  return {
+    source: job.source,
+    authorization: {
+      kind: "rerouted",
+      from: {
+        conversationKey,
+        ...(job.authorizedBy ? { authorizedBy: job.authorizedBy } : {}),
+        ...(job.authorizationProvenance ? { provenance: job.authorizationProvenance } : {}),
+      },
+    },
+    ...(job.proactivePushKey ? { proactivePushKey: job.proactivePushKey } : {}),
+  }
+}
+
+/**
  * A delivery that is either queued or refused, never drafted: a person's own
  * send, a reply or notice into the conversation it answers, or a job the
  * outbound runner moves to a sibling bot of the same chat.
@@ -170,6 +202,8 @@ export interface ImmediateDeliveryInput {
    */
   source: OutboundJobSource
   authorization: OutboundAuthorization
+  /** Stops it until the moment it is sent; what was sent stays sent. */
+  signal?: AbortSignal
   /** The audit row the send leaves. */
   auditKind: "delivery.forward_direct" | "delivery.urgent_direct" | "delivery.stream_authorized"
   auditFields?: Record<string, unknown>
@@ -325,7 +359,18 @@ export interface GovernedForwardInput {
   forward: ForwardMessageInput
   source: AutomatedSource
   authorization: OutboundAuthorization
+  signal?: AbortSignal
   auditFields?: Record<string, unknown>
+}
+
+function noticeStanding(input: GovernedEnqueueInput | ImmediateDeliveryInput): NoticeStanding {
+  return {
+    source: input.source,
+    authorization: input.authorization,
+    ...("proactivePushKey" in input && input.proactivePushKey
+      ? { proactivePushKey: input.proactivePushKey }
+      : {}),
+  } as NoticeStanding
 }
 
 function toPlanInput(input: GovernedEnqueueInput): DeliveryPlanInput {
@@ -416,6 +461,22 @@ export class ConnectorDeliveryGateway {
   ): Promise<EnqueueGovernedResult> {
     const [result] = await this.deliver([input], options)
     return result
+  }
+
+  /**
+   * Queue the fixed text that stands in for a delivery withheld for its
+   * personal content. The text is exempt from that check alone: where the
+   * delivery itself could not have gone, nothing is sent and nothing drafted.
+   */
+  async enqueueNotice(
+    input: GovernedEnqueueInput,
+    options?: OutboundEnqueueOptions
+  ): Promise<void> {
+    try {
+      await this.deliver([input], options, { immediate: true })
+    } catch (error) {
+      if (!(error instanceof ConnectorDeliveryDeniedError)) throw error
+    }
   }
 
   /**
@@ -546,6 +607,7 @@ export class ConnectorDeliveryGateway {
         source: input.source,
         authorization: input.authorization,
         personalContext: input.personalContext,
+        ...(input.signal ? { signal: input.signal } : {}),
         auditKind: "delivery.forward_direct",
         ...(input.auditFields ? { auditFields: input.auditFields } : {}),
       },
@@ -647,8 +709,10 @@ export class ConnectorDeliveryGateway {
     input: ImmediateDeliveryInput,
     send: (narrowedRequest?: OutboundRequest) => Promise<OutboundResult>
   ): Promise<OutboundResult> {
+    const { signal, ...message } = input
+    signal?.throwIfAborted()
     input = {
-      ...structuredClone(input),
+      ...structuredClone(message),
       personalContext: withPersonalSinkAttempt(input.personalContext),
     }
     const personalContext = input.personalContext
@@ -692,7 +756,13 @@ export class ConnectorDeliveryGateway {
           { request: input.request, adapter }
         )
       if (input.request && input.conversationKey)
-        await sendPersonalDeliveryNotice(adapter, input.conversationKey, input.request, false)
+        await sendPersonalDeliveryNotice(
+          adapter,
+          input.conversationKey,
+          input.request,
+          false,
+          noticeStanding(input)
+        )
       return {
         ok: false,
         error: {
@@ -760,7 +830,13 @@ export class ConnectorDeliveryGateway {
       ).catch(() => undefined)
     if (finalPersonal.outcome === "withhold" || (finalPersonal.outcome === "narrow" && !narrowed)) {
       if (input.request && input.conversationKey)
-        await sendPersonalDeliveryNotice(adapter, input.conversationKey, input.request, false)
+        await sendPersonalDeliveryNotice(
+          adapter,
+          input.conversationKey,
+          input.request,
+          false,
+          noticeStanding(input)
+        )
       return {
         ok: false,
         error: {
@@ -786,13 +862,15 @@ export class ConnectorDeliveryGateway {
         narrowed.request,
         { adapterId: input.adapterId, conversationKey: input.conversationKey }
       )
+    signal?.throwIfAborted()
     const result = await send(narrowed?.request)
     if (narrowed && input.request && input.conversationKey)
       await sendPersonalDeliveryNotice(
         adapter,
         input.conversationKey,
         input.request,
-        result.ok
+        result.ok,
+        noticeStanding(input)
       ).catch((error) => console.warn("[outbound] personal notice delivery failed", error))
     await Promise.resolve(
       this.dependencies.appendAudit({
@@ -824,7 +902,7 @@ export class ConnectorDeliveryGateway {
   private async deliver(
     inputs: readonly GovernedEnqueueInput[],
     options?: OutboundEnqueueOptions,
-    { oneDraft = false }: { oneDraft?: boolean } = {}
+    { oneDraft = false, immediate = false }: { oneDraft?: boolean; immediate?: boolean } = {}
   ): Promise<EnqueueGovernedResult[]> {
     options?.signal?.throwIfAborted()
     if (inputs.length === 0) return []
@@ -880,7 +958,7 @@ export class ConnectorDeliveryGateway {
             idempotencyKey: `${original.request.metadata.idempotencyKey}:personal-notice`,
           },
         },
-        source: "manual",
+        ...noticeStanding(original),
         personalContext: explicitHostPersonalSinkContext("fixed-notice"),
       }
       if (!narrowed) {
@@ -894,7 +972,7 @@ export class ConnectorDeliveryGateway {
           )
         // A refusal cannot transfer the original claim, approve a draft,
         // settle a card, or count as a response to the inbound message.
-        await this.deliver([noticeInput], { signal: options?.signal })
+        await this.enqueueNotice(noticeInput, { signal: options?.signal })
         throw new ConnectorDeliveryDeniedError(original.source, "personal")
       }
       prepared.push({
@@ -916,7 +994,12 @@ export class ConnectorDeliveryGateway {
     }
     inputs = prepared
     const decisions = await Promise.all(
-      planningInputs.map((input) => this.dependencies.planDelivery(toPlanInput(input)))
+      planningInputs.map((input) =>
+        this.dependencies.planDelivery({
+          ...toPlanInput(input),
+          ...(immediate ? { immediate: true } : {}),
+        })
+      )
     )
     options?.signal?.throwIfAborted()
 
@@ -1026,17 +1109,9 @@ export class ConnectorDeliveryGateway {
         { kind: "connector-draft", conversationKey: input.conversationKey }
       )
       options?.signal?.throwIfAborted()
-      if (draftPersonal.outcome !== "allow") {
-        const original = planningInputs[index]
-        await sendPersonalDeliveryNotice(
-          await this.dependencies.getAdapter(original.adapterId),
-          original.conversationKey,
-          original.request,
-          false,
-          options?.signal
-        )
-        throw new ConnectorDeliveryDeniedError(original.source, "personal")
-      }
+      // Nothing authorized this conversation, so it is not told about it either.
+      if (draftPersonal.outcome !== "allow")
+        throw new ConnectorDeliveryDeniedError(planningInputs[index].source, "personal")
       const draft = await this.dependencies.createDraft({
         personalExecutionRunId: input.personalContext?.executionRunId,
         conversationKey: input.conversationKey,
@@ -1171,6 +1246,14 @@ export function enqueueAuthorized(
   options?: OutboundEnqueueOptions
 ): Promise<EnqueueGovernedResult> {
   return getConnectorDeliveryGateway().enqueueAuthorized(input, options)
+}
+
+/** Function seam for a withheld delivery's notice ({@link ConnectorDeliveryGateway.enqueueNotice}). */
+export function enqueueNotice(
+  input: GovernedEnqueueInput,
+  options?: OutboundEnqueueOptions
+): Promise<void> {
+  return getConnectorDeliveryGateway().enqueueNotice(input, options)
 }
 
 /** Function seam for one answer in parts ({@link ConnectorDeliveryGateway.enqueueAnswer}). */

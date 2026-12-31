@@ -221,7 +221,6 @@ beforeEach(async () => {
   // delete the active DB so Dexie reopens at v38 and every test starts
   // with empty outboundQueue / connectorAudit tables.
   await restoreDb()
-  await startToolExecutionRun(undefined, { runId: "e1", automation: "schedule" })
   await startToolExecutionRun(mockSession.id, { runId: "digest-fixture", automation: "schedule" })
   registeredExecutors.clear()
   sessionLookup = jest.fn(async (_key: string) => mockSession)
@@ -518,7 +517,11 @@ describe("connection:outbound:send executor", () => {
     const jobs = await sent()
     expect(jobs).toHaveLength(1)
     expect(jobs[0].request.conversationRef.platform).toBe("discord")
-    expect(jobs[0].idempotencyKey).toBe("idem_001")
+    expect(jobs[0].idempotencyKey).toBe(`idem_001@${conversationKey}`)
+    // No run was made up for the test: the send opened its own and ended it.
+    expect(await getDb().executionRuns.where("sourceId").equals("e1").toArray()).toMatchObject([
+      { kind: "scheduled", status: "completed" },
+    ])
 
     // On a recurring task the same fixed key covers one occurrence, retries included.
     const recurring = makeTask(undefined, { type: "cron", cronExpression: "0 9 * * *" })
@@ -526,8 +529,8 @@ describe("connection:outbound:send executor", () => {
       await callExecutor("connection:outbound:send", recurring, makeExecution(payload))
     }
     expect((await sent()).map((job) => job.idempotencyKey).sort()).toEqual([
-      "idem_001",
-      "idem_001:e1",
+      `idem_001@${conversationKey}`,
+      `idem_001@${conversationKey}:e1`,
     ])
   })
 

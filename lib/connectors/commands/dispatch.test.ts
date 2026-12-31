@@ -135,6 +135,8 @@ function harness(
       audits.push({ kind: e.kind, command: e.fields?.command })
     }) as unknown as ControlCommandDeps["audit"],
     now: () => 1000,
+    isVerifiedHostOwner: async () => false,
+    hasUnmovedContinuity: async () => false,
     patchOverride: (async (_key: string, patch: Record<string, unknown>, sessionId?: string) => {
       patches.push({ patch, sessionId })
       return {} as ConversationOverrideRow
@@ -1864,6 +1866,47 @@ describe("verified Host-owner cross-channel continuation (F8)", () => {
     expect(rebind).not.toHaveBeenCalled()
     expect(h.patches).toHaveLength(0)
     expect(h.enqueued[0].text).toContain("/sessions all")
+  })
+
+  it("finishes a move that left an approval behind when the same session is resumed again", async () => {
+    const moved = session("sess_moved", "Ops Deploy")
+    const migrate = jest.fn(async () => ({
+      migratedRunIds: [],
+      retargetedGoalDriverCount: 0,
+      migratedApprovalCount: 1,
+      failedApprovalCount: 0,
+    }))
+    const resume = async (deps: Partial<ControlCommandDeps>) => {
+      const h = harness({ sessions: [moved], active: moved })
+      await maybeHandleControlCommand(
+        makeEvent({ plainText: "/resume sess_moved" }),
+        makeAdapter(),
+        undefined,
+        RESOLVED,
+        {
+          ...h.deps,
+          listContinuableSessions: async () => [],
+          rebindCrossChannelSession: async (_event, target) => target,
+          migrateCrossChannelContinuity: migrate,
+          ...deps,
+        }
+      )
+      return h
+    }
+
+    await resume({ isVerifiedHostOwner: async () => true, hasUnmovedContinuity: async () => true })
+    expect(migrate).toHaveBeenCalledTimes(1)
+
+    // Nothing left behind, or somebody else asking: an ordinary switch.
+    await resume({ isVerifiedHostOwner: async () => true })
+    const other = await resume({
+      isVerifiedHostOwner: async () => false,
+      hasUnmovedContinuity: async () => true,
+    })
+    expect(migrate).toHaveBeenCalledTimes(1)
+    expect(other.patches).toEqual([
+      { patch: { activeSessionId: "sess_moved" }, sessionId: "sess_moved" },
+    ])
   })
 
   it("D12-06: surfaces a visible degraded warning when continuity migration throws or fails approvals", async () => {

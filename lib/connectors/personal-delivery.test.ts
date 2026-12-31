@@ -5,6 +5,7 @@ jest.mock("sonner", () => ({
 import { toast } from "sonner"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import { useSettingsStore } from "@/stores/settings"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
@@ -12,7 +13,7 @@ import type {
   OutboundRequest,
   PlatformAdapter,
 } from "@cognia/plugin-contract/types/connectors/index"
-import { ConnectorDeliveryGateway, getConnectorDeliveryGateway } from "./delivery-gateway"
+import { ConnectorDeliveryGateway } from "./delivery-gateway"
 import { outboundReceipt } from "@/lib/policy/action-review/outbound-receipt"
 import {
   checkConnectorPersonalSink,
@@ -28,6 +29,7 @@ beforeAll(fixture.initialize)
 beforeEach(async () => {
   await fixture.restore()
   adapters.clear()
+  useSettingsStore.setState({ settings: undefined as never })
 })
 afterAll(fixture.dispose)
 
@@ -238,7 +240,7 @@ it("withholds two people's content and does not treat operator approval as discl
   ).toMatchObject({ outcome: "withhold" })
 })
 
-async function enqueueForeignDraft(signal?: AbortSignal) {
+async function enqueueForeignDraft() {
   const a = adapter()
   const context = await marked()
   await getDb().executionRuns.update(context.executionRunId, {
@@ -263,49 +265,23 @@ async function enqueueForeignDraft(signal?: AbortSignal) {
   })
   const gateway = new ConnectorDeliveryGateway({
     getAdapter: () => a,
-    planDelivery: async (input) =>
-      input.source === "manual"
-        ? { action: "send", provenance: { mode: "enforce", plan: "exempt" } }
-        : { action: "draft", draftSessionId: "host", receipt },
+    planDelivery: async () => ({ action: "draft", draftSessionId: "host", receipt }),
   })
-  return gateway.enqueueAuthorized(
-    {
-      adapterId: "bot",
-      conversationKey: key,
-      request: request(),
-      source: "ai-run",
-      authorization: { kind: "unattended", ownerRef: "notification:task-result" },
-      personalContext: context,
-    },
-    { signal }
-  )
+  return gateway.enqueueAuthorized({
+    adapterId: "bot",
+    conversationKey: key,
+    request: request(),
+    source: "ai-run",
+    authorization: { kind: "unattended", ownerRef: "notification:task-result" },
+    personalContext: context,
+  })
 }
-
-it("T005 cancels the fixed notice if the original notification is aborted during draft refusal", async () => {
-  const moved = new AbortController()
-  const gateway = getConnectorDeliveryGateway()
-  const enqueue = gateway.enqueue.bind(gateway)
-  const notice = jest.spyOn(gateway, "enqueue").mockImplementationOnce((input, options) => {
-    moved.abort()
-    return enqueue(input, options)
-  })
-  try {
-    const result = await enqueueForeignDraft(moved.signal).catch((error) => error)
-    expect(notice).toHaveBeenCalledTimes(1)
-    expect(await getDb().connectorDrafts.count()).toBe(0)
-    expect(await getDb().outboundQueue.count()).toBe(0)
-    expect(result).toBe(moved.signal.reason)
-  } finally {
-    notice.mockRestore()
-  }
-})
 
 it("refuses a foreign person's private content at the Host draft boundary", async () => {
   await expect(enqueueForeignDraft()).rejects.toMatchObject({ reason: "personal" })
   expect(await getDb().connectorDrafts.count()).toBe(0)
-  const queued = await getDb().outboundQueue.toArray()
-  expect(queued).toHaveLength(1)
-  expect(JSON.stringify(queued[0].request)).not.toContain("private detail")
+  // Nothing authorized this chat, so it does not hear about it either.
+  expect(await getDb().outboundQueue.count()).toBe(0)
   expect(
     (await getDb().actionReviewReceipts.toArray()).some(
       (row) =>
@@ -313,6 +289,26 @@ it("refuses a foreign person's private content at the Host draft boundary", asyn
         (row.personal.originalTarget as { kind?: string })?.kind === "connector-draft"
     )
   ).toBe(true)
+})
+
+it("sends the fixed notice only where the withheld message itself could have gone", async () => {
+  const a = adapter()
+  const unattended = {
+    source: "ai-run" as const,
+    authorization: { kind: "unattended" as const, ownerRef: "task:digest" },
+  }
+  useSettingsStore.setState({
+    settings: { agentPermissions: { outboundAuthorization: "enforce" } } as never,
+  })
+  await sendPersonalDeliveryNotice(a, key, request(), false, unattended)
+  expect(await getDb().outboundQueue.count()).toBe(0)
+  expect(await getDb().connectorDrafts.count()).toBe(0)
+
+  const cancelled = new AbortController()
+  cancelled.abort(new Error("cancelled"))
+  await expect(
+    sendPersonalDeliveryNotice(a, key, request(), false, unattended, cancelled.signal)
+  ).rejects.toThrow("cancelled")
 })
 
 it("supports segment-array immediate payloads and explicit content-free Host notices", async () => {
@@ -324,7 +320,10 @@ it("supports segment-array immediate payloads and explicit content-free Host not
       adapter: a,
     })
   ).toMatchObject({ outcome: "withhold" })
-  await sendPersonalDeliveryNotice(a, key, request(), true)
+  await sendPersonalDeliveryNotice(a, key, request(), true, {
+    source: "ai-run",
+    authorization: { kind: "origin-reply", inboundConversationKey: key },
+  })
   const notices = await getDb().outboundQueue.toArray()
   expect(notices).toHaveLength(1)
   expect(notices[0].request.segments).toEqual([

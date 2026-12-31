@@ -11,7 +11,11 @@ import {
   __resetConnectorGoalDriversForTesting,
   startConnectorGoalDriver,
 } from "@/lib/connectors/commands/goal"
-import { migrateSessionContinuityToPrivateDm } from "./cross-channel-continuity"
+import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
+import {
+  hasUnmovedContinuity,
+  migrateSessionContinuityToPrivateDm,
+} from "./cross-channel-continuity"
 
 const dbFixture = createDbTestFixture()
 
@@ -67,6 +71,19 @@ function makeReboundSession(id: string): ChatSession {
   }
 }
 
+/** A question a live run waits on, as its engine records it. */
+async function putInterrupt(
+  row: Pick<ExecutionRunInterrupt, "id" | "runId" | "type" | "requestDigest"> &
+    Partial<ExecutionRunInterrupt>
+): Promise<void> {
+  await getDb().executionRunInterrupts.put({
+    status: "pending",
+    title: row.id,
+    createdAt: 250,
+    ...row,
+  } as ExecutionRunInterrupt)
+}
+
 describe("migrateSessionContinuityToPrivateDm (F8)", () => {
   it("migrates active Goal/Team run bindings to the private DM, disables old channel bindings, and re-surfaces pending approvals", async () => {
     const db = getDb()
@@ -112,6 +129,12 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
     })
 
     // 3. Pending plan_approve callbacks sitting on the old Lark channel
+    await putInterrupt({
+      id: "plan-interrupt:team-run-1:1",
+      runId: teamExecRunId,
+      type: "plan_approval",
+      requestDigest: "plan-approval:team-run-1:1",
+    })
     await recordCallbackBinding({
       adapterId: "lark-1",
       actionId: "plan_approve:old123",
@@ -333,6 +356,13 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
       updatedAt: now,
     } as never)
 
+    await putInterrupt({
+      id: interruptId,
+      runId,
+      type: "tool_approval",
+      requestDigest: "req-a13",
+      expiresAt: now + 60_000,
+    })
     rememberRunApprovalOutbound(interruptId, {
       enforced: true,
       targets: [{ kind: "conversation", channel: "lark", recipient: "conv:lark:lark-1:oc_ops" }],
@@ -454,6 +484,12 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
       startedAt: 100,
       updatedAt: 200,
     })
+    await putInterrupt({
+      id: "tool-interrupt:d1206",
+      runId: "execution:agent-turn:d1206",
+      type: "tool_approval",
+      requestDigest: "req-d1206",
+    })
     await recordCallbackBinding({
       adapterId: "lark-1",
       actionId: "tapa:oldd1206",
@@ -493,5 +529,157 @@ describe("migrateSessionContinuityToPrivateDm (F8)", () => {
     expect(second.migratedApprovalCount).toBe(1)
     expect(second.failedApprovalCount).toBe(0)
     expect(succeedingEnqueue).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a tool question shown in the old chat", () => {
+    const RUN = "execution:agent-turn:ask"
+    const session = makeReboundSession("sess-ask")
+    const buttonsHere = async () =>
+      (await getDb().connectorCallbackBindings.toArray()).filter(
+        (row) => row.conversationKey === NEW_DM_KEY
+      )
+
+    beforeEach(async () => {
+      await getDb().sessions.put(session)
+      await createExecutionRun({
+        id: RUN,
+        kind: "agent-turn",
+        sourceId: "ask",
+        sessionId: session.id,
+        title: "Ask",
+        status: "waiting",
+        currentRevision: 1,
+        startedAt: 100,
+        updatedAt: 200,
+      })
+      await putInterrupt({
+        id: "tool-interrupt:ask",
+        runId: RUN,
+        type: "tool_approval",
+        requestDigest: "req-ask",
+        expiresAt: 90_000,
+      })
+      for (const [decision, componentId] of [
+        ["allow", "allow"],
+        ["deny", "deny"],
+      ]) {
+        await recordCallbackBinding({
+          adapterId: "lark-1",
+          actionId: `old-${decision}`,
+          surfaceId: "tool_approve:old:ask",
+          componentId,
+          conversationKey: OLD_CHAT_KEY,
+          kind: "tool_approve",
+          payload: {
+            sessionId: session.id,
+            requestId: "req-ask",
+            toolName: "bash",
+            decision,
+            interruptId: "tool-interrupt:ask",
+            runId: RUN,
+          },
+          expiresAt: 90_000,
+        })
+      }
+    })
+
+    /** Queue the card for real, so a later move can find it. */
+    const queue = () =>
+      jest.fn(
+        async (input: {
+          request: { metadata: { idempotencyKey: string } }
+          expiresAt?: number
+        }) => {
+          const { idempotencyKey } = input.request.metadata
+          await getDb().outboundQueue.put({
+            id: idempotencyKey,
+            idempotencyKey,
+            conversationKey: NEW_DM_KEY,
+            status: "pending",
+          } as never)
+          return { id: idempotencyKey } as never
+        }
+      )
+
+    it("moves it with every button, still expiring when the question does", async () => {
+      const enqueue = queue()
+      const result = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+        now: () => 10_000,
+        enqueue: enqueue as never,
+      })
+      expect(result).toMatchObject({ migratedApprovalCount: 1, failedApprovalCount: 0 })
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ expiresAt: 90_000 }))
+      expect((await buttonsHere()).map((row) => [row.componentId, row.expiresAt]).sort()).toEqual([
+        ["allow", 90_000],
+        ["deny", 90_000],
+      ])
+      expect(await hasUnmovedContinuity(makePrivateDmEvent(), session, 10_000)).toBe(false)
+    })
+
+    it("sends no second card when the move runs again", async () => {
+      const enqueue = queue()
+      const deps = { now: () => 10_000, enqueue: enqueue as never }
+      await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, deps)
+      const again = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, deps)
+      expect(again).toMatchObject({ migratedApprovalCount: 0, failedApprovalCount: 0 })
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      expect(await buttonsHere()).toHaveLength(2)
+    })
+
+    it("keeps no half card when one button cannot be stored", async () => {
+      let recorded = 0
+      const enqueue = queue()
+      const result = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+        now: () => 10_000,
+        enqueue: enqueue as never,
+        recordBinding: async (input) => {
+          recorded += 1
+          if (recorded === 2) throw new Error("storage full")
+          return recordCallbackBinding(input)
+        },
+      })
+      expect(result).toMatchObject({ migratedApprovalCount: 0, failedApprovalCount: 1 })
+      expect(await buttonsHere()).toHaveLength(0)
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(await hasUnmovedContinuity(makePrivateDmEvent(), session, 10_000)).toBe(true)
+    })
+
+    it("sends the card once more when the app closed between its buttons and the card", async () => {
+      const closed = new Promise<never>(() => undefined)
+      void migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+        now: () => 10_000,
+        enqueue: (() => closed) as never,
+      })
+      for (let i = 0; i < 100 && (await buttonsHere()).length < 2; i++)
+        await new Promise((r) => setTimeout(r, 5))
+      const [orphan] = await buttonsHere()
+      expect(await hasUnmovedContinuity(makePrivateDmEvent(), session, 10_000)).toBe(true)
+
+      const enqueue = queue()
+      const result = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+        now: () => 11_000,
+        enqueue: enqueue as never,
+      })
+      expect(result.migratedApprovalCount).toBe(1)
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      const buttons = await buttonsHere()
+      expect(buttons).toHaveLength(2)
+      expect(buttons.map((row) => row.surfaceId)).not.toContain(orphan.surfaceId)
+    })
+
+    it.each<[string, Partial<ExecutionRunInterrupt>]>([
+      ["answered", { status: "approved" }],
+      ["expired", { expiresAt: 5_000 }],
+    ])("leaves a question alone that was %s meanwhile", async (_name, change) => {
+      await getDb().executionRunInterrupts.update("tool-interrupt:ask", change)
+      const enqueue = queue()
+      const result = await migrateSessionContinuityToPrivateDm(makePrivateDmEvent(), session, {
+        now: () => 10_000,
+        enqueue: enqueue as never,
+      })
+      expect(result).toMatchObject({ migratedApprovalCount: 0, failedApprovalCount: 0 })
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(await buttonsHere()).toHaveLength(0)
+    })
   })
 })

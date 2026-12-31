@@ -5313,9 +5313,12 @@ export class ConnectorBus {
           presentationState: nextPresentationState,
         })
         const { getRunningAdapter } = await import("@/lib/connectors/lifecycle")
+        const { mayShowRunCard, projectImSafeSnapshot } =
+          await import("@/lib/connectors/run-presentation/runner")
         const runningAdapter = getRunningAdapter(event.adapterId)
         const presentationDriver = runningAdapter?.adapter.runPresentation
-        if (presentationDriver) {
+        // Another view of the card is the run's content sent once more.
+        if (presentationDriver && (await mayShowRunCard(activeBinding))) {
           const ref = {
             ...(activeBinding.platformMessageId
               ? { platformMessageId: activeBinding.platformMessageId }
@@ -5336,7 +5339,6 @@ export class ConnectorBus {
                 : {}),
             },
           }
-          const { projectImSafeSnapshot } = await import("@/lib/connectors/run-presentation/runner")
           const projected = projectImSafeSnapshot(existingRun.latestSnapshot)
           await presentationDriver
             .update(ref, projected.snapshot, {
@@ -5887,10 +5889,11 @@ export class ConnectorBus {
       const decision = String(resolvedBinding.payload?.["decision"] ?? "deny") as
         "allow" | "deny" | "allow_session" | "allow_request"
       try {
-        const [{ applyToolApprovalCallback }, { resolveApproval }] = await Promise.all([
-          import("@/lib/connectors/hitl/tool-approval"),
-          import("@/lib/ai/agent/execution/hitl/approval-registry"),
-        ])
+        const [{ applyToolApprovalCallback, answerParkedApproval }, { resolveApproval }] =
+          await Promise.all([
+            import("@/lib/connectors/hitl/tool-approval"),
+            import("@/lib/ai/agent/execution/hitl/approval-registry"),
+          ])
         const rawDenyReason =
           decision === "deny" && typeof event.payload?.denyReason === "string"
             ? event.payload.denyReason.trim().slice(0, 500)
@@ -5918,21 +5921,44 @@ export class ConnectorBus {
             return false
           }
         }
-        const { granted, resolved } = applyToolApprovalCallback({
-          sessionId,
-          requestId,
-          toolName,
-          decision,
-          ...(rawDenyReason ? { reason: rawDenyReason } : {}),
-          resolve: resolveApproval,
-        })
+        const interruptId = resolvedBinding.payload?.["interruptId"]
+        const approvalRunId = resolvedBinding.payload?.["runId"]
+        const { parkedRequest } = await import("@/lib/execution/parked-requests")
+        // A turn nobody watches takes its answer from the control gate alone:
+        // it is what records the decision for every other place that shows it.
+        const parked =
+          typeof interruptId === "string" &&
+          typeof approvalRunId === "string" &&
+          parkedRequest(interruptId) !== undefined
+        const { granted, resolved } = parked
+          ? await answerParkedApproval({
+              runId: approvalRunId,
+              interruptId,
+              decision,
+              ...(rawDenyReason ? { denyReason: rawDenyReason } : {}),
+              triggerId: event.triggerId,
+              actor: {
+                platformIdentityId: event.user.id,
+                remoteUserId: event.user.remoteUserId,
+                ...(event.user.displayName ? { displayName: event.user.displayName } : {}),
+              },
+            })
+          : applyToolApprovalCallback({
+              sessionId,
+              requestId,
+              toolName,
+              decision,
+              ...(rawDenyReason ? { reason: rawDenyReason } : {}),
+              resolve: resolveApproval,
+            })
         decide(
           resolved
             ? { status: "accepted", kind: resolvedBinding.kind, decision }
             : { status: "expired" }
         )
-        if (!resolved && event.originatingMessageId) {
-          await settleCallbackCard("expired")
+        // Only the turn's own card is closed by the turn.
+        if (event.originatingMessageId && (!resolved || parked)) {
+          await settleCallbackCard(!resolved ? "expired" : granted ? "approved" : "denied")
         }
         await appendAudit({
           adapterId: event.adapterId,

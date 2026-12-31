@@ -150,45 +150,62 @@ export type ConversationOverrideInput = Omit<
 >
 
 /**
+ * Set the named fields on a conversation's row, or make the row with them.
+ *
+ * The row is read again inside the transaction that writes it: two changes to
+ * different fields at once both stay, and neither puts back what the other
+ * replaced.
+ */
+async function mergeOverrideFields(
+  conversationKey: string,
+  fields: Partial<ConversationOverrideInput>,
+  sessionId: string
+): Promise<ConversationOverrideRow> {
+  const db = getDb()
+  const known = await readForResolution(conversationKey)
+  // Workspace isolation (Dexie v86): per-conversation routing belongs to the
+  // session's workspace. Connector CONFIG (adapter instances/credentials)
+  // stays profile-shared — only this routing row is per-project. Read here
+  // because the transaction below does not hold the `sessions` table.
+  const projectId = known
+    ? known.projectId
+    : (fields.projectId ?? (await resolveSessionProjectId(sessionId)))
+  const row = await db.transaction("rw", db.conversationOverrides, async () => {
+    const now = Date.now()
+    const current = await readForResolution(conversationKey)
+    const next: ConversationOverrideRow = current
+      ? {
+          ...current,
+          ...fields,
+          ...statusOwnershipOf(fields),
+          id: current.id,
+          conversationKey,
+          createdAt: current.createdAt,
+          updatedAt: now,
+        }
+      : {
+          sessionId,
+          ...fields,
+          id: newId(),
+          conversationKey,
+          projectId: fields.projectId ?? projectId,
+          createdAt: now,
+          updatedAt: now,
+        }
+    await db.conversationOverrides.put(next)
+    return next
+  })
+  invalidate(conversationKey)
+  return row
+}
+
+/**
  * Create or update the override row for a conversation key. Bumps `updatedAt`.
  */
 export async function upsertByConversationKey(
   input: ConversationOverrideInput
 ): Promise<ConversationOverrideRow> {
-  const db = getDb()
-  const now = Date.now()
-  const existing = await db.conversationOverrides
-    .where("conversationKey")
-    .equals(input.conversationKey)
-    .first()
-
-  if (existing) {
-    const updated: ConversationOverrideRow = {
-      ...existing,
-      ...input,
-      ...statusOwnershipOf(input),
-      id: existing.id,
-      createdAt: existing.createdAt,
-      updatedAt: now,
-    }
-    await db.conversationOverrides.put(updated)
-    invalidate(input.conversationKey)
-    return updated
-  }
-
-  const row: ConversationOverrideRow = {
-    id: newId(),
-    ...input,
-    // Workspace isolation (Dexie v86): per-conversation routing belongs to the
-    // session's workspace. Connector CONFIG (adapter instances/credentials)
-    // stays profile-shared — only this routing row is per-project.
-    projectId: input.projectId ?? (await resolveSessionProjectId(input.sessionId)),
-    createdAt: now,
-    updatedAt: now,
-  }
-  await db.conversationOverrides.add(row)
-  invalidate(input.conversationKey)
-  return row
+  return mergeOverrideFields(input.conversationKey, input, input.sessionId)
 }
 
 /**
@@ -288,17 +305,8 @@ export async function patchConversationOverride(
   patch: Partial<Omit<ConversationOverrideRow, "id" | "conversationKey" | "createdAt">>,
   sessionId?: string
 ): Promise<ConversationOverrideRow> {
-  const db = getDb()
   const row = await ensureRow(conversationKey, sessionId)
-  const updated: ConversationOverrideRow = {
-    ...row,
-    ...patch,
-    ...statusOwnershipOf(patch),
-    updatedAt: Date.now(),
-  }
-  await db.conversationOverrides.put(updated)
-  invalidate(conversationKey)
-  return updated
+  return mergeOverrideFields(conversationKey, patch, row.sessionId)
 }
 
 /**
@@ -378,9 +386,8 @@ export async function updateConversationConfigSection(input: {
       if (input.expectedSlaWait) {
         assertSlaWaitOpen(input.conversationKey, current, input.expectedSlaWait)
       }
-      const latest = current ?? existing
-      const row: ConversationOverrideRow = latest
-        ? { ...latest, ...input.patch, updatedAt: now }
+      const row: ConversationOverrideRow = current
+        ? { ...current, ...input.patch, updatedAt: now }
         : {
             id: newId(),
             conversationKey: input.conversationKey,
@@ -508,6 +515,32 @@ export interface SetStatusOptions {
    * (Resolve → reopen → Resolve), which `expectedStatus` alone cannot see.
    */
   expectedOperationId?: string
+  /**
+   * The unanswered message the person was shown. Reject when it was answered
+   * since: what waits now, if anything, is another one they have not seen.
+   */
+  expectedWait?: ShownWait
+}
+
+/** The wait for an answer that a list showed. Being escalated does not make it another one. */
+export type ShownWait = Pick<SlaWait, "nextResponseDueAt" | "slaInboundMessageId">
+
+export function assertShownWait(
+  conversationKey: string,
+  row: ConversationOverrideRow | undefined,
+  { nextResponseDueAt, slaInboundMessageId }: ShownWait
+): void {
+  if (
+    row?.nextResponseDueAt === nextResponseDueAt &&
+    row?.slaInboundMessageId === slaInboundMessageId
+  ) {
+    return
+  }
+  throw new ConversationStateConflictError(
+    conversationKey,
+    `sla-wait@${nextResponseDueAt ?? "none"}`,
+    `sla-wait@${row?.nextResponseDueAt ?? "none"}`
+  )
 }
 
 /** Set the lifecycle status; emits a `status.*` trail entry on an actual change. */
@@ -548,6 +581,7 @@ export async function setStatus(
           `${fromStatus}@${existing?.statusOperationId ?? "none"}`
         )
       }
+      if (opts.expectedWait) assertShownWait(conversationKey, existing, opts.expectedWait)
       if (!existing) {
         if (!opts.sessionId) {
           throw new Error(

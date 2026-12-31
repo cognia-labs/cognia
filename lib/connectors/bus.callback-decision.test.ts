@@ -24,7 +24,8 @@ import {
   notifyCallbackDenied,
   notifyRunControlRejected,
 } from "./callback-authorization"
-import { applyToolApprovalCallback } from "./hitl/tool-approval"
+import { answerParkedApproval, applyToolApprovalCallback } from "./hitl/tool-approval"
+import { rememberParkedRequest } from "@/lib/execution/parked-requests"
 import { applyPlanApprovalCallback } from "./hitl/plan-approval"
 import { applyAskUserCallback } from "./hitl/ask-user-question"
 import { handleWorkflowApprovalCallback } from "@/lib/connectors/hitl/workflow-approval-handler"
@@ -89,7 +90,10 @@ jest.mock("./callback-authorization", () => ({
   resolveLarkCallbackConversation: jest.fn(async () => null),
 }))
 jest.mock("./hitl/approval-card-state", () => ({ settleApprovalCard: jest.fn() }))
-jest.mock("./hitl/tool-approval", () => ({ applyToolApprovalCallback: jest.fn() }))
+jest.mock("./hitl/tool-approval", () => ({
+  applyToolApprovalCallback: jest.fn(),
+  answerParkedApproval: jest.fn(),
+}))
 jest.mock("./hitl/plan-approval", () => ({ applyPlanApprovalCallback: jest.fn() }))
 jest.mock("./hitl/ask-user-question", () => ({ applyAskUserCallback: jest.fn() }))
 jest.mock("./hitl/ask-user-registry", () => ({ getPendingAskUserBySurface: jest.fn() }))
@@ -534,6 +538,44 @@ describe("ConnectorBus callback decisions", () => {
       })
     }
   )
+
+  it("answers a turn nobody watches through the control gate, not its waiter alone", async () => {
+    const onDecision = jest.fn()
+    jest.mocked(resolveCallbackBinding).mockResolvedValue(
+      binding("tool_approve", {
+        sessionId: "session",
+        requestId: "request",
+        toolName: "Bash",
+        decision: "deny",
+        interruptId: "ask",
+        runId: "run",
+      })
+    )
+    jest.mocked(applyToolApprovalCallback).mockClear()
+    jest.mocked(answerParkedApproval).mockResolvedValue({ granted: false, resolved: true })
+    const forget = rememberParkedRequest("ask", { requestId: "request" } as never)
+    try {
+      await getBus().dispatchConnectorCallback(event({ payload: { denyReason: "wrong room" } }), {
+        onDecision,
+      })
+    } finally {
+      forget()
+    }
+    expect(applyToolApprovalCallback).not.toHaveBeenCalled()
+    expect(answerParkedApproval).toHaveBeenCalledWith({
+      runId: "run",
+      interruptId: "ask",
+      decision: "deny",
+      denyReason: "wrong room",
+      triggerId: "button-click",
+      actor: { platformIdentityId: "identity", remoteUserId: "user" },
+    })
+    expect(onDecision).toHaveBeenCalledWith({
+      status: "accepted",
+      kind: "tool_approve",
+      decision: "deny",
+    })
+  })
 
   it.each(["tool_approve", "plan_approve"] as const)(
     "reports expired for a stale %s gate",

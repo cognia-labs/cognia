@@ -66,6 +66,8 @@ import {
   resolveScheduledNoticeI18n,
 } from "@/lib/connectors/scheduled-notice-i18n"
 import { isLateDelivery } from "@/lib/scheduler/catchup-policy"
+import { runAsScheduledRun } from "@/lib/scheduler/execution-run"
+import { chosenIdempotencyKey } from "@/lib/db/outbound-jobs"
 import { findOriginSession, type SessionOrigin } from "./session-bindings"
 import { incompleteRunStop, withIncompleteNote } from "./ai-loop/incomplete-run"
 import { registerImElicitationContext } from "./hitl/im-elicitation-context"
@@ -187,10 +189,9 @@ async function handleOutboundSend(
 
   const logicalId = execution.originExecutionId ?? execution.id
   // A fixed key names the message, not one slot of it (as in `im-push-executor`).
+  const chosenKey = idempotencyKey && chosenIdempotencyKey(idempotencyKey, conversationKey)
   const resolvedIdempotencyKey =
-    idempotencyKey && task.trigger.type === "once"
-      ? idempotencyKey
-      : `${idempotencyKey ?? task.id}:${logicalId}`
+    chosenKey && task.trigger.type === "once" ? chosenKey : `${chosenKey ?? task.id}:${logicalId}`
   try {
     const existingRows = await getDb()
       .outboundQueue.where("idempotencyKey")
@@ -207,49 +208,51 @@ async function handleOutboundSend(
       return { success: true, output: { jobId: existing.id, reused: true } }
     }
 
-    const result = await enqueueAuthorized(
-      {
-        adapterId,
-        conversationKey,
-        request: {
-          conversationRef: deliveryTarget.conversationRef,
-          deliveryTarget,
-          segments: sanitizeOutboundSegments(segments),
-          metadata: {
-            idempotencyKey: resolvedIdempotencyKey,
+    return await runAsScheduledRun(task, execution, signal, async (runId) => {
+      const result = await enqueueAuthorized(
+        {
+          adapterId,
+          conversationKey,
+          request: {
+            conversationRef: deliveryTarget.conversationRef,
+            deliveryTarget,
+            segments: sanitizeOutboundSegments(segments),
+            metadata: {
+              idempotencyKey: resolvedIdempotencyKey,
+            },
           },
+          source: payload.source ?? "manual",
+          sourceWorkflow: payload.source === "workflow" ? payload.sourceWorkflow : undefined,
+          // Whoever wrote the task, nobody is watching when it fires (ADR-0239).
+          authorization: {
+            kind: "unattended",
+            ownerRef: `task:${task.id}`,
+            origin: taskPlanOrigin(task),
+          },
+          personalContext: { executionRunId: runId },
         },
-        source: payload.source ?? "manual",
-        sourceWorkflow: payload.source === "workflow" ? payload.sourceWorkflow : undefined,
-        // Whoever wrote the task, nobody is watching when it fires (ADR-0239).
-        authorization: {
-          kind: "unattended",
-          ownerRef: `task:${task.id}`,
-          origin: taskPlanOrigin(task),
-        },
-        personalContext: { executionRunId: execution.id },
-      },
-      {
-        ...(signal ? { signal } : {}),
-        executionContext: { executionRunId: execution.id },
+        {
+          ...(signal ? { signal } : {}),
+          executionContext: { executionRunId: runId },
+        }
+      )
+      if (result.kind === "drafted") {
+        // Held for a person to approve: the task did what it can, so it is not
+        // retried into a second draft.
+        return { success: true, output: { draftId: result.draft.id, heldAsDraft: true } }
       }
-    )
-    if (result.kind === "drafted") {
-      // Held for a person to approve: the task did what it can, so it is not
-      // retried into a second draft.
-      return { success: true, output: { draftId: result.draft.id, heldAsDraft: true } }
-    }
-    const job = result.job
+      const job = result.job
 
-    await appendAudit({
-      adapterId,
-      kind: "outbound.enqueued",
-      at: now,
-      conversationKey,
-      message: `scheduler:outbound:send jobId=${job.id}`,
-    }).catch(() => undefined)
+      await appendAudit({
+        adapterId,
+        kind: "outbound.enqueued",
+        at: now,
+        conversationKey,
+        message: `scheduler:outbound:send jobId=${job.id}`,
+      }).catch(() => undefined)
 
-    return { success: true, output: { jobId: job.id } }
+      return { success: true, output: { jobId: job.id } }
+    })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return { success: false, error: msg }

@@ -16,6 +16,7 @@ import {
   CONVERSATION_OVERRIDE_MUTATION_KINDS,
   applyConversationOverrideMutation,
   applyOptimisticOverrideMutation,
+  hasOverridePrecondition,
   conversationKeyOfMutation,
   decodeOverrideMutationClears,
   encodeOverrideMutationClears,
@@ -75,6 +76,12 @@ describe("isConversationOverrideMutation — wire validation", () => {
       {
         kind: "setStatus",
         conversationKey: KEY,
+        status: "resolved",
+        expectedWait: { nextResponseDueAt: 5, slaInboundMessageId: "m" },
+      },
+      {
+        kind: "setStatus",
+        conversationKey: KEY,
         status: "open",
         expectedStatus: "resolved",
         expectedOperationId: "op-1",
@@ -115,6 +122,8 @@ describe("isConversationOverrideMutation — wire validation", () => {
       { kind: "setStatus", conversationKey: KEY, status: "snoozed", snoozeUntil: "soon" },
       { kind: "setStatus", conversationKey: KEY, status: "resolved", operationId: 7 },
       { kind: "setStatus", conversationKey: KEY, status: "open", expectedOperationId: {} },
+      { kind: "setStatus", conversationKey: KEY, status: "resolved", expectedWait: {} },
+      { kind: "setStatus", conversationKey: KEY, status: "resolved", expectedWait: 5 },
       { kind: "configSection", conversationKey: KEY, patch: {}, section: "behavior" }, // no adapterId
       { kind: "configSection", adapterId: "a", conversationKey: KEY, patch: {}, section: "nope" },
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "robot", id: "x" } },
@@ -360,6 +369,33 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     row = await readForResolution(KEY)
     expect(row?.status).toBe("open")
     expect(row?.statusOperationId).toBeUndefined()
+  })
+
+  // D07
+  it("resolves only the wait the person was shown, on the Host and in the mirror", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: SESSION,
+      status: "open",
+      nextResponseDueAt: 90_000,
+      slaInboundMessageId: "m2",
+    })
+    const mutation = {
+      kind: "setStatus" as const,
+      conversationKey: KEY,
+      status: "resolved" as const,
+      expectedWait: { nextResponseDueAt: 60_000, slaInboundMessageId: "m1" },
+    }
+    expect(hasOverridePrecondition(mutation)).toBe(true)
+    for (const apply of [applyConversationOverrideMutation, applyOptimisticOverrideMutation]) {
+      await expect(apply(mutation)).rejects.toMatchObject({ code: "conversation_state_conflict" })
+      expect((await readForResolution(KEY))?.status).toBe("open")
+    }
+    await applyOptimisticOverrideMutation({
+      ...mutation,
+      expectedWait: { nextResponseDueAt: 90_000, slaInboundMessageId: "m2" },
+    })
+    expect((await readForResolution(KEY))?.status).toBe("resolved")
   })
 })
 

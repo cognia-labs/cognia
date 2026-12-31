@@ -1803,11 +1803,15 @@ describe("outbound-jobs", () => {
         conversationKey: "conv_ev",
         request: makeRequest("shared-key"),
       })
-      const hit = await findDeliveredByIdempotencyKey("shared-key", retry.id)
+      const hit = await findDeliveredByIdempotencyKey("conv_ev", "shared-key", retry.id)
       expect(hit?.id).toBe(delivered.id)
       expect(hit?.platformMessageId).toBe("pm_evidence")
       // The caller row itself never matches.
-      expect(await findDeliveredByIdempotencyKey("shared-key", delivered.id)).toBeUndefined()
+      expect(
+        await findDeliveredByIdempotencyKey("conv_ev", "shared-key", delivered.id)
+      ).toBeUndefined()
+      // The same key in another conversation is another message.
+      expect(await findDeliveredByIdempotencyKey("conv_other", "shared-key")).toBeUndefined()
     })
 
     it("retains send evidence even without an editable platform id", async () => {
@@ -1816,9 +1820,9 @@ describe("outbound-jobs", () => {
         conversationKey: "conv_ev2",
         request: makeRequest("key-2"),
       })
-      expect(await findDeliveredByIdempotencyKey("key-2")).toBeUndefined()
+      expect(await findDeliveredByIdempotencyKey("conv_ev2", "key-2")).toBeUndefined()
       await markSent(pending.id)
-      const evidence = await findDeliveredByIdempotencyKey("key-2")
+      const evidence = await findDeliveredByIdempotencyKey("conv_ev2", "key-2")
       expect(evidence?.id).toBe(pending.id)
       expect(evidence?.platformMessageId).toBeUndefined()
     })

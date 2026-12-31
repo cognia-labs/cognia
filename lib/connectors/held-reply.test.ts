@@ -163,6 +163,9 @@ describe("holdReplyAsDraft", () => {
     mockCheck.mockResolvedValue({ outcome: "deny" })
     await expect(holdReplyAsDraft(input)).resolves.toBeNull()
     await expect(getDb().connectorDrafts.count()).resolves.toBe(0)
-    expect(mockNotice).toHaveBeenCalledWith(undefined, input.conversationKey, request, false)
+    expect(mockNotice).toHaveBeenCalledWith(undefined, input.conversationKey, request, false, {
+      source: "ai-run",
+      authorization: { kind: "origin-reply", inboundConversationKey: input.conversationKey },
+    })
   })
 })

@@ -6,18 +6,37 @@
  * reason those do: a subcommand grammar plus a durable side effect is more
  * than a `case` should carry.
  *
- * Scoped to the conversation's own open delegation, found through the run
- * BINDING. That is deliberate: the binding is what makes a run belong to this
- * thread, and it is the same lookup `callback-authorization` uses — so
- * `/handoff` can never reach a run the caller could not already control from
- * here.
+ * Scoped to the conversation's own delegations, found through the run
+ * BINDING: the binding is what makes a run belong to this thread, and it is the
+ * same lookup `callback-authorization` uses, so `/handoff` can never reach a
+ * run the caller could not already control from here. Of those, a quoted card
+ * or `run:<id>` names the one that is meant. Without either, the only one it
+ * can be is taken, and with several the person is asked.
  *
  * Bilingual literals, like every other command reply: the bus runs headless in
  * the webview with no next-intl context (see `render.ts`).
  */
 
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
-import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+
+import { readRunAncestors } from "@/lib/execution/run-tree"
+
+import {
+  cachedRunReader,
+  defaultGetRun,
+  listAllBindings,
+  loadBoundRuns,
+  matchesRunRef,
+  mayActOnRun,
+  runChoiceLines,
+  runsOfCard,
+  runsOfMessage,
+  splitRunReference,
+  uniqueRuns,
+  type BoundRunBinding,
+  type GetRun,
+} from "./bound-runs"
 
 export interface ResolvedHandoffAssignee {
   id: string
@@ -25,11 +44,11 @@ export interface ResolvedHandoffAssignee {
 }
 
 export interface HandoffCommandDeps {
-  listBindings?: (conversationKey: string) => Promise<Array<{ runId: string; adapterId: string }>>
+  listBindings?: (conversationKey: string) => Promise<BoundRunBinding[]>
   getRun?: (runId: string) => Promise<ExecutionRun | undefined>
   listPendingInterrupts?: (
     runId: string
-  ) => Promise<Array<{ id: string; type: string; createdAt: number }>>
+  ) => Promise<Array<{ id: string; type: string; subject?: Record<string, unknown> }>>
   handOff?: typeof import("@/lib/execution/delegation-handoff").handOffDelegationToHuman
   execute?: typeof import("@/lib/execution/run-control").executeRunControlCommand
   resolveAssignee?: (
@@ -53,71 +72,162 @@ export interface HandoffCommandInput {
   deps?: HandoffCommandDeps
 }
 
-const OPEN = new Set(["queued", "running", "waiting", "paused", "recovery_required"])
-
-async function defaultListBindings(conversationKey: string) {
-  const { getDb } = await import("@/lib/db/schema")
-  const rows = await getDb()
-    .executionRunBindings.where("conversationKey")
-    .equals(conversationKey)
-    .toArray()
-  return rows
-    .filter((row) => row.status === "active" || row.status === "degraded")
-    .sort((left, right) => right.updatedAt - left.updatedAt)
-    .map((row) => ({ runId: row.runId, adapterId: row.adapterId }))
-}
-
 async function defaultListPendingInterrupts(runId: string) {
   const { getDb } = await import("@/lib/db/schema")
   return getDb().executionRunInterrupts.where("[runId+status]").equals([runId, "pending"]).toArray()
 }
 
-/** The newest open delegation this thread can see, if any. */
-async function findOpenDelegation(
-  conversationKey: string,
-  deps: HandoffCommandDeps
-): Promise<ExecutionRun | undefined> {
-  const listBindings = deps.listBindings ?? defaultListBindings
-  const getRun =
-    deps.getRun ??
-    (async (runId: string) => (await import("@/lib/db/execution-runs")).getExecutionRun(runId))
-  for (const binding of await listBindings(conversationKey)) {
-    const run = await getRun(binding.runId)
-    if (run?.kind === "delegation" && OPEN.has(run.status)) return run
+/** The delegation a run is part of, itself included. */
+async function delegationOf(run: ExecutionRun, getRun: GetRun): Promise<ExecutionRun | undefined> {
+  if (run.kind === "delegation") return run
+  const ancestors = await readRunAncestors(run.id, { getRun, listChildren: async () => [] })
+  return ancestors.find((ancestor) => ancestor.kind === "delegation")
+}
+
+interface DelegationChoice {
+  run: ExecutionRun
+  /** The person it is with now, when it is with one. */
+  handoff?: { id: string; heldBySender: boolean }
+}
+
+/**
+ * The delegation the command is about, or `undefined` after saying why there
+ * is none. A reference that names a delegation is never swapped for another
+ * one, and a guess between several is never made.
+ */
+async function chooseDelegation(
+  input: HandoffCommandInput,
+  runRef: string | undefined,
+  isReturn: boolean
+): Promise<DelegationChoice | undefined> {
+  const { event, reply } = input
+  const deps = input.deps ?? {}
+  const operatorIds = deps.operatorIds ?? []
+  const getRun = cachedRunReader(deps.getRun ?? defaultGetRun)
+  const listPending = deps.listPendingInterrupts ?? defaultListPendingInterrupts
+  const bound = await loadBoundRuns(
+    await (deps.listBindings ?? listAllBindings)(event.conversationKey),
+    getRun
+  )
+  const command = (run: ExecutionRun) => `/handoff run:${run.id}${isReturn ? " back" : ""}`
+  const delegationsOf = async (runs: readonly ExecutionRun[]) =>
+    uniqueRuns(
+      (await Promise.all(runs.map((run) => delegationOf(run, getRun)))).filter(
+        (run): run is ExecutionRun => run !== undefined
+      )
+    )
+  const choice = async (run: ExecutionRun): Promise<DelegationChoice> => {
+    const handoff = (await listPending(run.id)).find((row) => row.type === "human_handoff")
+    return {
+      run,
+      ...(handoff
+        ? {
+            handoff: {
+              id: handoff.id,
+              heldBySender: handoff.subject?.assigneeId === event.sender.remoteUserId,
+            },
+          }
+        : {}),
+    }
   }
+  const mayChoose = ({ run, handoff }: DelegationChoice) =>
+    mayActOnRun(run, event.sender, operatorIds) || (isReturn && handoff?.heldBySender === true)
+
+  const boundRuns = uniqueRuns(bound.map(({ run }) => run))
+  const isOpen = (run: ExecutionRun) => !isTerminalRunStatus(run.status)
+  const quoted = event.replyTo?.messageId?.trim()
+  let named: ExecutionRun[] = []
+  if (runRef) {
+    named = boundRuns.filter((run) => matchesRunRef(run, runRef))
+  } else if (quoted) {
+    named = runsOfCard(bound, quoted)
+    if (named.length === 0) {
+      // On several platforms every message of a thread quotes its first one.
+      // That message points at the work it asked for, and says nothing any
+      // more once that work has ended.
+      const asked = runsOfMessage(bound, quoted)
+      if ((await delegationsOf(asked)).some(isOpen)) named = asked
+    }
+  }
+  if (runRef && named.length === 0) {
+    await reply(
+      `未在此会话找到任务 ${runRef} / No task matching ${runRef} in this chat`,
+      "unknown",
+      { reason: "run_not_found" }
+    )
+    return undefined
+  }
+  const candidates = await delegationsOf(named.length > 0 ? named : boundRuns)
+  const open = candidates.filter(isOpen)
+  if (named.length > 0 && open.length === 0) {
+    await reply(
+      candidates.length > 0
+        ? "所引用的委派任务已经结束 / The delegated task you referred to has ended"
+        : "所引用的任务不是委派任务，请先用 /delegate 转为委派 / That is not a delegated task — turn it into one with /delegate first",
+      "unknown",
+      { reason: candidates.length > 0 ? "delegation_ended" : "not_a_delegation" }
+    )
+    return undefined
+  }
+  if (open.length === 0) {
+    await reply("此会话没有进行中的委派任务 / No delegated task is running in this chat", "unknown")
+    return undefined
+  }
+
+  const choices = await Promise.all(open.map(choice))
+  const fitting = choices.filter((entry) => (entry.handoff !== undefined) === isReturn)
+  if (fitting.length === 0) {
+    await reply(
+      isReturn
+        ? "该任务没有交给任何人 / That task is not handed off"
+        : "该任务已经交给别人了 / That task is already handed off",
+      "unknown"
+    )
+    return undefined
+  }
+  const allowed = fitting.filter(mayChoose)
+  if (allowed.length === 0) {
+    await reply(
+      isReturn
+        ? "只有接手人、任务发起人或管理员可以交还 / Only the person holding it, its initiator or an operator can hand it back"
+        : "只有该任务的发起人或管理员可以转交 / Only the task's initiator or an operator can hand it over",
+      "denied",
+      { reason: "forbidden" }
+    )
+    return undefined
+  }
+  // Handing back what one holds oneself is the plain reading of `back`.
+  const own = isReturn ? allowed.filter((entry) => entry.handoff?.heldBySender) : []
+  const picked = own.length === 1 ? own : allowed
+  if (picked.length === 1) return picked[0]
+  const runs = picked.map(({ run }) => run)
+  await reply(
+    `有多项委派任务，请回复对应卡片或指定任务 / Several delegated tasks fit — reply to a card or name one:\n${runChoiceLines(runs, command)}`,
+    "unknown",
+    { reason: "ambiguous_candidate", candidateRunIds: runs.map((run) => run.id) }
+  )
   return undefined
 }
 
 export async function handleHandoffCommand(input: HandoffCommandInput): Promise<void> {
   const deps = input.deps ?? {}
-  const arg = input.arg.trim()
-  const run = await findOpenDelegation(input.event.conversationKey, deps)
-  if (!run) {
-    await input.reply(
-      "此会话没有进行中的委派任务 / No delegated task is running in this chat",
-      "unknown"
-    )
-    return
-  }
-
-  const listPending = deps.listPendingInterrupts ?? defaultListPendingInterrupts
-  const pending = await listPending(run.id)
-  const handoff = pending.find((interrupt) => interrupt.type === "human_handoff")
-
-  const [head, ...rest] = arg.split(/\s+/)
+  // `run:<id>` may stand before the verb or after it.
+  const leading = splitRunReference(input.arg)
+  const [head, ...tail] = leading.rest.split(/\s+/)
   const isReturn = head?.toLowerCase() === "back" || head === "交还"
 
+  const trailing = isReturn ? splitRunReference(tail.join(" ")) : { rest: leading.rest }
+  const chosen = await chooseDelegation(input, leading.runRef ?? trailing.runRef, isReturn)
+  if (!chosen) return
+  const { run, handoff } = chosen
+  const arg = trailing.rest
+
   if (isReturn) {
-    if (!handoff) {
-      await input.reply("该任务没有交给任何人 / That task is not handed off", "unknown")
-      return
-    }
     const execute =
       deps.execute ??
       (async (
         ...args: Parameters<typeof import("@/lib/execution/run-control").executeRunControlCommand>
       ) => (await import("@/lib/execution/run-control")).executeRunControlCommand(...args))
-    const note = rest.join(" ").trim()
     const result = await execute(
       {
         runId: run.id,
@@ -129,23 +239,25 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
           remoteUserId: input.event.sender.remoteUserId,
           displayName: input.event.sender.displayName,
         },
-        interruptId: handoff.id,
-        ...(note ? { steerMessage: note } : {}),
+        ...(handoff ? { interruptId: handoff.id } : {}),
+        ...(arg ? { steerMessage: arg } : {}),
       },
       { operatorIds: [...(deps.operatorIds ?? [])] }
     )
+    if (!result.accepted) {
+      await input.reply("交还未被接受 / The handback was not accepted", "denied", {
+        reason: result.reason,
+      })
+      return
+    }
+    const halted = result.haltedRunIds ?? []
     await input.reply(
-      result.accepted
+      halted.length === 0
         ? "已交还，任务继续 / Handed back, the task continues"
-        : "交还未被接受 / The handback was not accepted",
-      result.accepted ? "applied" : "denied",
-      result.accepted ? undefined : { reason: result.reason }
+        : `已交还，但有 ${halted.length} 个子任务没有继续，请在任务卡片上恢复或重试 / Handed back, but ${halted.length} subtask(s) did not go on — resume or retry them on the task card`,
+      "applied",
+      halted.length === 0 ? undefined : { haltedRunIds: halted }
     )
-    return
-  }
-
-  if (handoff) {
-    await input.reply("该任务已经交给别人了 / That task is already handed off", "unknown")
     return
   }
 
@@ -205,22 +317,37 @@ export async function handleHandoffCommand(input: HandoffCommandInput): Promise<
       remoteUserId: input.event.sender.remoteUserId,
       displayName: input.event.sender.displayName,
     },
-    deliverBrief: await defaultBriefDeliverer(input.event.conversationKey),
+    deliverBrief: await defaultBriefDeliverer(input.event),
   })
 
+  if (outcome.handedOff) {
+    const back = '回复「/handoff back」交还 / reply "/handoff back" to take it back'
+    // Who holds the task and whether they were told are two facts.
+    await input.reply(
+      outcome.briefDelivered === false
+        ? `已交给 ${label} / Handed to ${label}。任务说明没能发到会话，请在应用里查看 / The brief could not be sent here, see it in the app。${back}`
+        : `已交给 ${label} / Handed to ${label}。${back}`,
+      "applied",
+      outcome.briefDelivered === false ? { briefDelivered: false } : undefined
+    )
+    return
+  }
+  const standing = outcome.haltedRunIds?.length ?? 0
   await input.reply(
-    outcome.handedOff
-      ? `已交给 ${label} / Handed to ${label}。回复「/handoff back」交还 / reply "/handoff back" to take it back`
-      : outcome.reason === "child_stop_failed"
-        ? "子任务尚未停止，无法完成人工接管，请先停止子任务后重试 / Could not stop active child tasks yet — handoff was held so execution does not continue unattended"
+    outcome.reason === "child_stop_failed"
+      ? "子任务尚未停止，无法完成人工接管，请先停止子任务后重试 / Could not stop active child tasks yet — handoff was held so execution does not continue unattended" +
+          (standing > 0
+            ? `。另有 ${standing} 个子任务已停下且未能恢复 / ${standing} other subtask(s) had stopped and did not go on`
+            : "")
+      : outcome.reason === "stopped"
+        ? "该任务已被停止，没有转交 / That task was stopped, so it was not handed over"
         : "无法交接该任务 / That task cannot be handed off",
-    outcome.handedOff ? "applied" : outcome.reason === "child_stop_failed" ? "denied" : "unknown",
-    outcome.handedOff
-      ? undefined
-      : {
-          reason: outcome.reason,
-          ...(outcome.blockedChildIds?.length ? { blockedChildIds: outcome.blockedChildIds } : {}),
-        }
+    outcome.reason === "child_stop_failed" ? "denied" : "unknown",
+    {
+      reason: outcome.reason,
+      ...(outcome.blockedChildIds?.length ? { blockedChildIds: outcome.blockedChildIds } : {}),
+      ...(standing > 0 ? { haltedRunIds: outcome.haltedRunIds } : {}),
+    }
   )
 }
 
@@ -345,7 +472,7 @@ async function defaultResolveHandoffAssignee(
  * failure message and can carry a stack, which is exactly why the stopped-run
  * note every platform receives does not print it either.
  */
-async function defaultBriefDeliverer(commandConversationKey: string) {
+async function defaultBriefDeliverer(event: NormalizedInboundEvent) {
   const [{ renderHandoffBrief }, { enqueueGoverned }, { getDb }] = await Promise.all([
     import("@/lib/execution/delegation-handoff"),
     import("@/lib/connectors/delivery-gateway"),
@@ -356,15 +483,18 @@ async function defaultBriefDeliverer(commandConversationKey: string) {
     adapterId: string
     brief: import("@/lib/execution/delegation-handoff").DelegationHandoffBrief
     idempotencyKey: string
-  }): Promise<void> => {
+  }): Promise<boolean> => {
     const binding = (
       await getDb()
         .executionRunBindings.where("conversationKey")
         .equals(input.conversationKey)
         .toArray()
     ).find((row) => row.runId === input.brief.runId)
-    const conversationRef = binding?.deliveryTarget?.conversationRef
-    if (!conversationRef) return
+    // A binding without an address is still answered where the command came from.
+    const conversationRef =
+      binding?.deliveryTarget?.conversationRef ??
+      (input.conversationKey === event.conversationKey ? event.conversationRef : undefined)
+    if (!conversationRef) return false
     await enqueueGoverned({
       personalContext: { executionRunId: input.brief.runId },
       adapterId: input.adapterId,
@@ -385,7 +515,8 @@ async function defaultBriefDeliverer(commandConversationKey: string) {
       },
       source: "ai-run",
       // The brief answers the `/handoff` command, in the chat it came from.
-      authorization: { kind: "system-notice", inboundConversationKey: commandConversationKey },
+      authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
     })
+    return true
   }
 }

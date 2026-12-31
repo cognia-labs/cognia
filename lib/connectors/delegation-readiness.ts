@@ -84,6 +84,8 @@ export interface EvaluateDelegationReadinessInput {
   maxHeartbeatAgeMs?: number
   reauthRequired: boolean
   recoveryJobCount?: number
+  /** `false` while nobody could say how many jobs are stalled. */
+  recoveryRead?: boolean
   targetKind: "inherit" | ImExecutionTarget["kind"]
   effectiveTargetKind?: ImExecutionTarget["kind"]
   teamId?: string
@@ -518,6 +520,7 @@ export async function evaluateDelegationReadiness(
   const ready =
     adapterStatus === "ready" &&
     recoveryJobCount === 0 &&
+    input.recoveryRead !== false &&
     items.every((item) => item.status === "ready")
 
   return { adapterStatus, items, ready }

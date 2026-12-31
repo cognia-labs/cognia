@@ -84,7 +84,12 @@ import {
   toReviewTarget,
   type OutboundTarget,
 } from "./outbound-targets"
-import { configuredPolicyGrants, liveBotRun } from "./configured-grants"
+import {
+  configuredPolicyGrants,
+  defaultProactivePush,
+  listedRecipients,
+  liveBotRun,
+} from "./configured-grants"
 import {
   buildActionReviewPlanContext,
   readAppSettings,
@@ -265,6 +270,25 @@ export function sameChat(a: string, b: string): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * Whether the list that allowed a queued delivery still holds its chat. A
+ * person may shorten a list, or turn proactive pushes off, while the delivery
+ * waits. A copy moved to a sibling bot rests on the list of the bot it was
+ * first planned for, so only the chat is compared.
+ */
+export async function policyGrantHolds(
+  policyRef: string,
+  conversationKey: string
+): Promise<boolean> {
+  const [, optedIn] = /^proactive-push:(.+)$/.exec(policyRef) ?? []
+  if (optedIn) return sameChat(optedIn, conversationKey) && defaultProactivePush(optedIn)
+  return (await listedRecipients(policyRef)).some(
+    ({ recipient }) =>
+      recipient.kind === "conversation" &&
+      sameChat(recipient.recipient.replace(/^conv:/, ""), conversationKey)
+  )
 }
 
 function unknownRecipient(input: DeliveryPlanInput): OutboundTarget {

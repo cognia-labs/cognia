@@ -117,8 +117,6 @@ registerNodeExecutor({
     if (!adapterId) throw nonRetryable("action.connector.send requires 'adapterId'")
     if (!rawConversationKey) throw nonRetryable("action.connector.send requires 'conversationKey'")
     if (!content) throw nonRetryable("action.connector.send requires non-empty 'content'")
-    const idempotencyKey =
-      params.idempotencyKey?.trim() || `${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`
     // An explicit `threadId` param targets a thread inside the conversation
     // and extends the FIFO lane key; the address is then resolved for that
     // thread's own key (`workflowDeliveryAddress`).
@@ -147,6 +145,11 @@ registerNodeExecutor({
           threadId
         )
       : rawConversationKey
+    const { chosenIdempotencyKey } = await import("@/lib/db/outbound-jobs")
+    const chosenKey = params.idempotencyKey?.trim()
+    const idempotencyKey = chosenKey
+      ? chosenIdempotencyKey(chosenKey, conversationKey)
+      : `${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`
     const address = await workflowDeliveryAddress(
       conversationKey,
       { ...parsedKey, threadId },
@@ -277,7 +280,11 @@ registerNodeExecutor({
           }),
         },
       },
-      { executionContext: { executionRunId: `execution:workflow:${ctx.runId}` } }
+      {
+        // A cancel that comes before the queue write leaves nothing queued.
+        signal: ctx.signal,
+        executionContext: { executionRunId: `execution:workflow:${ctx.runId}` },
+      }
     )
     if (delivered.kind === "drafted") {
       return {
@@ -385,6 +392,7 @@ registerNodeExecutor({
       content,
       { kind: "connector-draft", conversationKey }
     )
+    ctx.signal.throwIfAborted()
     const draft = await createDraft({
       personalExecutionRunId: `execution:workflow:${ctx.runId}`,
       conversationKey,
@@ -431,6 +439,7 @@ registerNodeExecutor({
       const reactionId = params.reactionId?.trim()
       if (!reactionId)
         throw nonRetryable("action.connector.reaction op='remove' requires 'reactionId'")
+      ctx.signal.throwIfAborted()
       const result = await getBus().removeReactionOutbound(adapterId, messageId, reactionId)
       if (!result.ok) {
         const err = result.error
@@ -443,6 +452,7 @@ registerNodeExecutor({
     }
     const emoji = params.emoji?.trim()
     if (!emoji) throw nonRetryable("action.connector.reaction requires 'emoji'")
+    ctx.signal.throwIfAborted()
     const result = await getBus().addReactionOutbound(adapterId, messageId, emoji)
     if (!result.ok) {
       const err = result.error
@@ -479,6 +489,7 @@ registerNodeExecutor({
     if (!adapterId) throw nonRetryable("action.connector.delete requires 'adapterId'")
     if (!messageId) throw nonRetryable("action.connector.delete requires 'messageId'")
     const { getBus } = await import("@/lib/connectors/bus")
+    ctx.signal.throwIfAborted()
     const result = await getBus().deleteOutbound(adapterId, messageId)
     if (!result.ok) {
       const err = result.error
@@ -541,6 +552,7 @@ registerNodeExecutor({
     ])
     const run = await getDb().workflowRuns.get(ctx.runId)
     const result = await forwardGoverned({
+      signal: ctx.signal,
       personalContext: { executionRunId: `execution:workflow:${ctx.runId}` },
       adapterId,
       forward: {

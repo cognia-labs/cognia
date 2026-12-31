@@ -24,7 +24,6 @@ import {
   PLAN_REJECT_PREFIX,
   buildPlanApprovalSurface,
   getLivePlanApprovalPreview,
-  type PlanApprovalDecision,
 } from "@/lib/connectors/hitl/plan-approval"
 import {
   TOOL_ALLOW_REQUEST_PREFIX,
@@ -32,7 +31,6 @@ import {
   TOOL_APPROVE_PREFIX,
   TOOL_DENY_PREFIX,
   buildToolApprovalSurface,
-  type ToolApprovalDecision,
 } from "@/lib/connectors/hitl/tool-approval"
 import { runApprovalOutbound } from "@/lib/execution/run-approval-outbound"
 import { outboundGrantableForRequest } from "@/lib/policy/action-review/policy"
@@ -41,7 +39,13 @@ import {
   type NormalizedInboundEvent,
 } from "@cognia/plugin-contract/types/connectors/event"
 import { newIdempotencyKey } from "@cognia/plugin-contract/types/connectors/outbound"
-import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import type { PersonalSinkContext } from "@cognia/plugin-contract/types/execution/personal-sink"
+import {
+  isTerminalRunStatus,
+  type ExecutionRun,
+  type ExecutionRunInterrupt,
+} from "@cognia/plugin-contract/types/execution/run"
+import { approvalIsOpen, movedApprovalKey } from "@/lib/connectors/hitl/moved-approval"
 
 export interface CrossChannelContinuityMigrationDeps {
   enqueue?: typeof enqueueOutbound
@@ -63,11 +67,17 @@ function executionBindingId(runId: string, adapterId: string, conversationKey: s
   return `execution-binding:${runId}:${adapterId}:${conversationKey}`
 }
 
-function decisionActionPrefix(
+interface DecisionButton {
+  actionId: string
+  componentId: string
+  allowedAction: "approve" | "cancel"
+}
+
+function decisionButton(
   kind: "plan_approve" | "tool_approve",
   decision: string,
   bindingId: string
-): { actionId: string; componentId: string; allowedAction: "approve" | "cancel" } | null {
+): DecisionButton | null {
   if (kind === "plan_approve") {
     if (decision === "approve") {
       return {
@@ -116,6 +126,18 @@ function decisionActionPrefix(
   return null
 }
 
+/**
+ * Whether the card behind a button went out. The app may close between a moved
+ * card's buttons and the card; any other card is queued by its own turn.
+ */
+async function cardWentOut(
+  row: Pick<ConnectorCallbackBindingRow, "payload" | "surfaceId">
+): Promise<boolean> {
+  if (row.payload?.moved !== true) return true
+  const queue = getDb().outboundQueue.where("idempotencyKey")
+  return (await queue.equals(movedApprovalKey(row.surfaceId)).count()) > 0
+}
+
 function callbackBelongsToSessionOrRuns(
   row: ConnectorCallbackBindingRow,
   sessionId: string,
@@ -131,6 +153,153 @@ function callbackBelongsToSessionOrRuns(
     return true
   }
   return false
+}
+
+/**
+ * Every live run of a session, by id. A Squad run started from the session may
+ * be linked through its durable row alone, without a `sessionId`.
+ */
+async function liveRunsOf(sessionId: string): Promise<ExecutionRun[]> {
+  const db = getDb()
+  const directRuns = await db.executionRuns
+    .filter((run) => run.sessionId === sessionId && !isTerminalRunStatus(run.status))
+    .toArray()
+    .catch(() => [] as ExecutionRun[])
+  const teamRuns = await db.agentTeamRuns
+    .filter((row) => row.executionConstraints?.triggeredFrom?.sessionId === sessionId)
+    .toArray()
+    .catch(() => [])
+  const runById = new Map(directRuns.map((run) => [run.id, run]))
+  for (const teamRun of teamRuns) {
+    const teamExecRunId = `execution:team:${teamRun.id}`
+    if (runById.has(teamExecRunId)) continue
+    const existing = await db.executionRuns.get(teamExecRunId).catch(() => undefined)
+    if (existing && !isTerminalRunStatus(existing.status)) runById.set(existing.id, existing)
+  }
+  return [...runById.values()]
+}
+
+/** The approvals the session's live runs wait for, answerable on a card. */
+async function openInterruptsOf(
+  runs: readonly ExecutionRun[],
+  now: number
+): Promise<{ run: ExecutionRun; interrupt: ExecutionRunInterrupt }[]> {
+  const found = await Promise.all(
+    runs.map(async (run) => {
+      const rows = await getDb()
+        .executionRunInterrupts.where("[runId+status]")
+        .equals([run.id, "pending"])
+        .toArray()
+        .catch(() => [] as ExecutionRunInterrupt[])
+      return rows
+        .filter(
+          (row) =>
+            (row.type === "tool_approval" || row.type === "plan_approval") &&
+            (row.expiresAt === undefined || row.expiresAt > now)
+        )
+        .map((interrupt) => ({ run, interrupt }))
+    })
+  )
+  return found.flat()
+}
+
+type OpenInterrupts = Awaited<ReturnType<typeof openInterruptsOf>>
+
+/** What a button's decision answers: the same key whichever card carries it. */
+function requestKey(row: Pick<ConnectorCallbackBindingRow, "kind" | "payload" | "surfaceId">) {
+  return `${row.kind}:${String(row.payload?.requestId ?? row.surfaceId)}`
+}
+
+/** The interrupt a card's button answers, when its run recorded one. */
+function interruptBehind(
+  row: Pick<ConnectorCallbackBindingRow, "kind" | "payload">,
+  open: OpenInterrupts
+): ExecutionRunInterrupt | undefined {
+  const { interruptId, requestId, runId } = row.payload ?? {}
+  if (row.kind === "plan_approve")
+    return open.find(
+      ({ run, interrupt }) =>
+        interrupt.type === "plan_approval" && (run.id === runId || run.sourceId === runId)
+    )?.interrupt
+  return open.find(({ interrupt }) =>
+    typeof interruptId === "string"
+      ? interrupt.id === interruptId
+      : interrupt.type === "tool_approval" && interrupt.requestDigest === requestId
+  )?.interrupt
+}
+
+/** The buttons still waiting for the session's answer, on any conversation. */
+async function openButtonsOf(
+  sessionId: string,
+  runs: readonly ExecutionRun[],
+  open: OpenInterrupts,
+  now: number
+): Promise<ConnectorCallbackBindingRow[]> {
+  const runIds = new Set(runs.map((run) => run.id))
+  const sourceIds = new Set(runs.map((run) => run.sourceId).filter(Boolean))
+  const rows = await getDb()
+    .connectorCallbackBindings.where("kind")
+    .anyOf("plan_approve", "tool_approve")
+    .filter(
+      (row) =>
+        row.consumedAt === undefined &&
+        (row.expiresAt === undefined || row.expiresAt > now) &&
+        callbackBelongsToSessionOrRuns(row, sessionId, runIds, sourceIds)
+    )
+    .toArray()
+    .catch(() => [] as ConnectorCallbackBindingRow[])
+  const waiting = await Promise.all(
+    rows.map(
+      async (row) =>
+        interruptBehind(row, open) !== undefined || (await approvalIsOpen(row.payload, now))
+    )
+  )
+  return rows.filter((_, index) => waiting[index])
+}
+
+/**
+ * Whether an earlier move of this session to the conversation left something
+ * behind: a card or an approval that only another conversation shows, or an
+ * approval of a moved run that no card shows at all.
+ */
+export async function hasUnmovedContinuity(
+  event: Pick<NormalizedInboundEvent, "conversationKey">,
+  session: Pick<ChatSession, "id">,
+  now: number = Date.now()
+): Promise<boolean> {
+  const runs = await liveRunsOf(session.id)
+  const open = await openInterruptsOf(runs, now)
+  const buttons = await openButtonsOf(session.id, runs, open, now)
+  const isHere = (row: { conversationKey?: string }) =>
+    row.conversationKey === event.conversationKey
+  const here = new Set<string>()
+  for (const row of buttons.filter(isHere)) if (await cardWentOut(row)) here.add(requestKey(row))
+  if (buttons.some((row) => !here.has(requestKey(row)))) return true
+  for (const run of runs) {
+    const bindings = await getDb().executionRunBindings.where("runId").equals(run.id).toArray()
+    const live = bindings.filter((row) => row.status === "active" || row.status === "degraded")
+    if (live.some((row) => !isHere(row))) return true
+    if (!live.some(isHere)) continue
+    if (
+      open.some(
+        ({ interrupt }) =>
+          interrupt.runId === run.id && !here.has(requestKey(interruptButton(interrupt)))
+      )
+    )
+      return true
+  }
+  return false
+}
+
+/** An interrupt as the button that would answer it. */
+function interruptButton(
+  interrupt: ExecutionRunInterrupt
+): Pick<ConnectorCallbackBindingRow, "kind" | "payload" | "surfaceId"> {
+  return {
+    kind: interrupt.type === "plan_approval" ? "plan_approve" : "tool_approve",
+    payload: { requestId: interrupt.requestDigest ?? interrupt.id },
+    surfaceId: interrupt.id,
+  }
 }
 
 /**
@@ -160,33 +329,7 @@ export async function migrateSessionContinuityToPrivateDm(
   }
 
   // 2. Collect every non-terminal execution run associated with this session.
-  const directRuns = await db.executionRuns
-    .filter((run) => run.sessionId === session.id && !isTerminalRunStatus(run.status))
-    .toArray()
-    .catch(() => [] as ExecutionRun[])
-
-  // Also include durable Agent Team runs launched from this session whose
-  // ExecutionRun may be linked via `execution:team:<teamRunId>` without sessionId.
-  const teamRuns = await db.agentTeamRuns
-    .filter((row) => row.executionConstraints?.triggeredFrom?.sessionId === session.id)
-    .toArray()
-    .catch(() => [])
-  const runById = new Map<string, ExecutionRun>()
-  for (const run of directRuns) {
-    runById.set(run.id, run)
-  }
-  for (const teamRun of teamRuns) {
-    const teamExecRunId = `execution:team:${teamRun.id}`
-    if (runById.has(teamExecRunId)) continue
-    const existing = await db.executionRuns.get(teamExecRunId).catch(() => undefined)
-    if (existing && !isTerminalRunStatus(existing.status)) {
-      runById.set(existing.id, existing)
-    }
-  }
-
-  const activeRuns = [...runById.values()]
-  const activeRunIds = new Set(activeRuns.map((run) => run.id))
-  const activeSourceIds = new Set(activeRuns.map((run) => run.sourceId).filter(Boolean))
+  const activeRuns = await liveRunsOf(session.id)
 
   // 3. D12-06: Atomically write the new DM binding and disable old channel
   // bindings inside ONE rw transaction so a failure writing the new binding
@@ -197,24 +340,26 @@ export async function migrateSessionContinuityToPrivateDm(
     await db.transaction("rw", db.executionRunBindings, async () => {
       const existingBindings = await db.executionRunBindings.where("runId").equals(run.id).toArray()
       const existingTarget = existingBindings.find((row) => row.id === targetBindingId)
-      await db.executionRunBindings.put({
-        id: targetBindingId,
-        runId: run.id,
-        ...(run.projectId ? { projectId: run.projectId } : {}),
-        adapterId: event.adapterId,
-        conversationKey: event.conversationKey,
-        status: "active",
-        deliveryMode: showsCards ? "native" : "none",
-        ...(deliveryTarget.sourceMessageId
-          ? { sourceMessageId: deliveryTarget.sourceMessageId }
-          : {}),
-        deliveryTarget,
-        ...(event.sender.remoteUserId ? { recipientUserId: event.sender.remoteUserId } : {}),
-        // Reset to 0 so `run-presentation/runner` projects a fresh progress card in this DM.
-        lastProjectedRevision: 0,
-        createdAt: existingTarget?.createdAt ?? now,
-        updatedAt: now,
-      })
+      // Moved by an earlier try: its progress card is here already.
+      if (existingTarget?.status !== "active")
+        await db.executionRunBindings.put({
+          id: targetBindingId,
+          runId: run.id,
+          ...(run.projectId ? { projectId: run.projectId } : {}),
+          adapterId: event.adapterId,
+          conversationKey: event.conversationKey,
+          status: "active",
+          deliveryMode: showsCards ? "native" : "none",
+          ...(deliveryTarget.sourceMessageId
+            ? { sourceMessageId: deliveryTarget.sourceMessageId }
+            : {}),
+          deliveryTarget,
+          ...(event.sender.remoteUserId ? { recipientUserId: event.sender.remoteUserId } : {}),
+          // Reset to 0 so `run-presentation/runner` projects a fresh progress card in this DM.
+          lastProjectedRevision: 0,
+          createdAt: existingTarget?.createdAt ?? now,
+          updatedAt: now,
+        })
       for (const binding of existingBindings) {
         if (
           binding.id !== targetBindingId &&
@@ -239,25 +384,69 @@ export async function migrateSessionContinuityToPrivateDm(
   // 5. Re-surface pending approval callbacks & interrupts in the new private DM.
   let migratedApprovalCount = 0
   let failedApprovalCount = 0
+  /** Put one whole card in the DM: its buttons together, then the card itself. */
+  const sendCard = async (card: {
+    kind: "plan_approve" | "tool_approve"
+    bindingId: string
+    buttons: { button: DecisionButton; payload: ConnectorCallbackBindingRow["payload"] }[]
+    actorScope: ConnectorCallbackBindingRow["actorScope"]
+    surface: ReturnType<typeof buildPlanApprovalSurface>
+    expiresAt?: number
+    personalContext: PersonalSinkContext
+  }): Promise<void> => {
+    const surfaceId = `${card.kind}:${event.conversationKey}:${card.bindingId}`
+    const expiry = card.expiresAt !== undefined ? { expiresAt: card.expiresAt } : {}
+    try {
+      await db.transaction("rw", db.connectorCallbackBindings, () =>
+        Promise.all(
+          card.buttons.map(({ button, payload }) =>
+            recordBinding({
+              adapterId: event.adapterId,
+              actionId: button.actionId,
+              surfaceId,
+              componentId: button.componentId,
+              conversationKey: event.conversationKey,
+              kind: card.kind,
+              payload: { ...payload, moved: true },
+              actorScope: card.actorScope,
+              allowedActions: [button.allowedAction],
+              ...expiry,
+            })
+          )
+        )
+      )
+      await enqueue({
+        personalContext: card.personalContext,
+        adapterId: event.adapterId,
+        conversationKey: event.conversationKey,
+        request: {
+          conversationRef: event.conversationRef,
+          deliveryTarget,
+          segments: [buildA2UISegment(surfaceId, card.surface)],
+          metadata: { idempotencyKey: movedApprovalKey(surfaceId) },
+        },
+        source: "ai-run",
+        ...expiry,
+        authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
+      })
+      migratedApprovalCount += 1
+    } catch {
+      // Roll back the buttons so a retried `/resume` does not take the card
+      // that never went out for one that is here already.
+      failedApprovalCount += 1
+      await deleteButtons(surfaceId).catch(() => undefined)
+    }
+  }
+  const deleteButtons = (surfaceId: string) =>
+    db.connectorCallbackBindings.where("surfaceId").equals(surfaceId).delete()
+
+  const openInterrupts = await openInterruptsOf(activeRuns, now)
   const surfacedRequestKeys = new Set<string>()
-
-  const pendingCallbacks = await db.connectorCallbackBindings
-    .filter(
-      (row) =>
-        (row.kind === "plan_approve" || row.kind === "tool_approve") &&
-        row.consumedAt === undefined &&
-        (row.expiresAt === undefined || row.expiresAt > now) &&
-        callbackBelongsToSessionOrRuns(row, session.id, activeRunIds, activeSourceIds)
-    )
-    .toArray()
-    .catch(() => [] as ConnectorCallbackBindingRow[])
-
-  const alreadyOnCurrentDm = new Set<string>()
   const groupsBySurface = new Map<string, ConnectorCallbackBindingRow[]>()
-  for (const row of pendingCallbacks) {
-    const reqKey = `${row.kind}:${String(row.payload?.requestId ?? row.surfaceId)}`
+  for (const row of await openButtonsOf(session.id, activeRuns, openInterrupts, now)) {
     if (row.conversationKey === event.conversationKey) {
-      alreadyOnCurrentDm.add(reqKey)
+      if (await cardWentOut(row)) surfacedRequestKeys.add(requestKey(row))
+      else await deleteButtons(row.surfaceId)
       continue
     }
     const list = groupsBySurface.get(row.surfaceId) ?? []
@@ -268,350 +457,157 @@ export async function migrateSessionContinuityToPrivateDm(
   for (const rows of groupsBySurface.values()) {
     const sample = rows[0]
     if (!sample || (sample.kind !== "plan_approve" && sample.kind !== "tool_approve")) continue
-    const reqKey = `${sample.kind}:${String(sample.payload?.requestId ?? sample.surfaceId)}`
-    if (alreadyOnCurrentDm.has(reqKey) || surfacedRequestKeys.has(reqKey)) continue
+    const { kind } = sample
+    const reqKey = requestKey(sample)
+    if (surfacedRequestKeys.has(reqKey)) continue
     surfacedRequestKeys.add(reqKey)
 
     const bindingId = newIdempotencyKey().slice(0, 8)
-    const nextSurfaceId = `${sample.kind}:${event.conversationKey}:${bindingId}`
     const operatorOnly = sample.actorScope?.mode === "operators"
-    const nextActorScope =
-      operatorOnly || !event.sender.remoteUserId
-        ? { mode: "operators" as const }
-        : { mode: "initiator" as const, allowedUserIds: [event.sender.remoteUserId] }
-
-    const remappedButtons = rows
-      .map((row) => {
-        const decision = String(row.payload?.decision ?? "")
-        const mapped = decisionActionPrefix(
-          sample.kind as "plan_approve" | "tool_approve",
-          decision,
-          bindingId
-        )
-        return mapped ? { row, mapped, decision } : null
-      })
-      .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-
-    if (remappedButtons.length === 0) continue
-
-    await Promise.all(
-      remappedButtons.map(({ row, mapped }) =>
-        recordBinding({
-          adapterId: event.adapterId,
-          actionId: mapped.actionId,
-          surfaceId: nextSurfaceId,
-          componentId: mapped.componentId,
-          conversationKey: event.conversationKey,
-          kind: sample.kind,
-          payload: { ...(row.payload ?? {}) },
-          actorScope: nextActorScope,
-          allowedActions: [mapped.allowedAction],
-          ...(row.expiresAt !== undefined ? { expiresAt: row.expiresAt } : {}),
-        })
-      )
-    )
+    const buttons = rows.flatMap((row) => {
+      const button = decisionButton(kind, String(row.payload?.decision ?? ""), bindingId)
+      return button ? [{ button, payload: { ...(row.payload ?? {}) } }] : []
+    })
+    if (buttons.length === 0) continue
+    const decisions = new Set(buttons.map(({ payload }) => payload.decision))
+    const interrupt = interruptBehind(sample, openInterrupts)
+    const text = (key: string) => {
+      const value = sample.payload?.[key]
+      return typeof value === "string" && value.length > 0 ? value : undefined
+    }
 
     let surface: ReturnType<typeof buildPlanApprovalSurface>
-    if (sample.kind === "plan_approve") {
-      const planRunId = typeof sample.payload?.runId === "string" ? sample.payload.runId : ""
-      const planReqId =
-        typeof sample.payload?.requestId === "string" ? sample.payload.requestId : ""
+    if (kind === "plan_approve") {
+      const planRunId = text("runId")
+      const planReqId = text("requestId")
       const livePreview =
         planRunId && planReqId ? getLivePlanApprovalPreview(planRunId, planReqId) : undefined
-      const payloadRevision =
-        typeof sample.payload?.revision === "number" && Number.isFinite(sample.payload.revision)
-          ? sample.payload.revision
-          : undefined
-      const payloadRiskReason =
-        typeof sample.payload?.riskReason === "string" && sample.payload.riskReason.length > 0
-          ? sample.payload.riskReason
-          : undefined
-      const payloadObjective =
-        typeof sample.payload?.objective === "string" && sample.payload.objective.length > 0
-          ? sample.payload.objective
-          : undefined
-      const matchingInterrupt = await (async () => {
-        const matchedRun = activeRuns.find((r) => r.id === planRunId || r.sourceId === planRunId)
-        if (!matchedRun) return undefined
-        const rows = await db.executionRunInterrupts
-          .where("[runId+status]")
-          .equals([matchedRun.id, "pending"])
-          .toArray()
-          .catch(() => [])
-        return rows.find((i) => i.type === "plan_approval")
-      })()
-      const interruptSubject = matchingInterrupt?.subject as
-        { revision?: number; riskReason?: string } | undefined
-      const revision =
-        livePreview?.revision ??
-        payloadRevision ??
-        (typeof interruptSubject?.revision === "number" ? interruptSubject.revision : 1)
+      const payloadRevision = sample.payload?.revision
+      const subject = interrupt?.subject as { revision?: number; riskReason?: string } | undefined
       const riskReason =
         livePreview?.riskReason ??
-        payloadRiskReason ??
-        (typeof interruptSubject?.riskReason === "string" ? interruptSubject.riskReason : undefined)
-      const objective =
-        livePreview?.objective ??
-        payloadObjective ??
-        activeRuns.find(
-          (r) => r.id === sample.payload?.runId || r.sourceId === sample.payload?.runId
-        )?.title ??
-        session.title ??
-        "Team run"
+        text("riskReason") ??
+        (typeof subject?.riskReason === "string" ? subject.riskReason : undefined)
       surface = buildPlanApprovalSurface({
         bindingId,
-        objective,
+        objective:
+          livePreview?.objective ??
+          text("objective") ??
+          activeRuns.find((run) => run.id === planRunId || run.sourceId === planRunId)?.title ??
+          session.title ??
+          "Team run",
         planText:
           livePreview?.planText ??
           "继续处理原会话中的待批准计划，请点击下方按钮批准或拒绝。 / Pending plan approval migrated from your previous channel. Approve or reject below.",
         ...(riskReason ? { riskReason } : {}),
         operatorOnly: livePreview?.operatorOnly ?? operatorOnly,
-        revision,
+        revision:
+          livePreview?.revision ??
+          (typeof payloadRevision === "number" && Number.isFinite(payloadRevision)
+            ? payloadRevision
+            : typeof subject?.revision === "number"
+              ? subject.revision
+              : 1),
       })
     } else {
-      const sampleInterruptId =
-        typeof sample.payload?.interruptId === "string" ? sample.payload.interruptId : undefined
-      let resolvedInterruptId = sampleInterruptId
-      if (!resolvedInterruptId && typeof sample.payload?.requestId === "string") {
-        for (const run of activeRuns) {
-          const rows = await db.executionRunInterrupts
-            .where("[runId+status]")
-            .equals([run.id, "pending"])
-            .toArray()
-            .catch(() => [])
-          const found = rows.find(
-            (i) => i.type === "tool_approval" && i.requestDigest === sample.payload?.requestId
-          )
-          if (found) {
-            resolvedInterruptId = found.id
-            break
-          }
-        }
-      }
-      const outbound = resolvedInterruptId ? runApprovalOutbound(resolvedInterruptId) : undefined
-      const allowForRequest =
-        remappedButtons.some((b) => b.decision === "allow_request") &&
-        (!outbound || outboundGrantableForRequest(outbound))
+      const interruptId = text("interruptId") ?? interrupt?.id
+      const outbound = interruptId ? runApprovalOutbound(interruptId) : undefined
       surface = buildToolApprovalSurface({
         bindingId,
-        toolName: String(sample.payload?.toolName ?? "tool"),
-        perCall: !remappedButtons.some((b) => b.decision === "allow_session"),
+        toolName: text("toolName") ?? "tool",
+        perCall: !decisions.has("allow_session"),
         ...(outbound ? { recipients: outbound.targets } : {}),
-        allowForRequest,
+        allowForRequest:
+          decisions.has("allow_request") && (!outbound || outboundGrantableForRequest(outbound)),
       })
     }
 
-    const approvalRunId =
-      typeof sample.payload?.runId === "string" ? sample.payload.runId : undefined
-    const writtenIds = remappedButtons.map(({ mapped }) => `${event.adapterId}:${mapped.actionId}`)
-    try {
-      await enqueue({
-        personalContext: approvalRunId
-          ? { executionRunId: approvalRunId }
-          : personalSinkHost.sessionPersonalSinkContext(session.id),
-        adapterId: event.adapterId,
-        conversationKey: event.conversationKey,
-        request: {
-          conversationRef: event.conversationRef,
-          deliveryTarget,
-          segments: [buildA2UISegment(nextSurfaceId, surface)],
-          metadata: { idempotencyKey: newIdempotencyKey() },
-        },
-        source: "ai-run",
-        authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
-      })
-      migratedApprovalCount += 1
-    } catch {
-      // Roll back newly written bindings so a retry `/resume` does not
-      // treat this failed re-emission as already present on the DM.
-      failedApprovalCount += 1
-      await db.connectorCallbackBindings.bulkDelete(writtenIds).catch(() => undefined)
-    }
+    const approvalRunId = text("runId")
+    await sendCard({
+      kind,
+      bindingId,
+      buttons,
+      actorScope:
+        operatorOnly || !event.sender.remoteUserId
+          ? { mode: "operators" }
+          : { mode: "initiator", allowedUserIds: [event.sender.remoteUserId] },
+      surface,
+      ...(sample.expiresAt !== undefined ? { expiresAt: sample.expiresAt } : {}),
+      personalContext: approvalRunId
+        ? { executionRunId: approvalRunId }
+        : personalSinkHost.sessionPersonalSinkContext(session.id),
+    })
   }
 
-  // Also check Desktop-originated pending tool/plan interrupts that never had an IM card yet.
-  for (const run of activeRuns) {
-    const interrupts = await db.executionRunInterrupts
-      .where("[runId+status]")
-      .equals([run.id, "pending"])
-      .toArray()
-      .catch(() => [])
-    for (const interrupt of interrupts) {
-      if (interrupt.expiresAt !== undefined && interrupt.expiresAt <= now) continue
-      if (interrupt.type !== "tool_approval" && interrupt.type !== "plan_approval") continue
-      const kind = interrupt.type === "plan_approval" ? "plan_approve" : "tool_approve"
-      const reqId = interrupt.requestDigest ?? interrupt.id
-      const reqKey = `${kind}:${reqId}`
-      if (alreadyOnCurrentDm.has(reqKey) || surfacedRequestKeys.has(reqKey)) continue
-      surfacedRequestKeys.add(reqKey)
-
-      const bindingId = newIdempotencyKey().slice(0, 8)
-      const nextSurfaceId = `${kind}:${event.conversationKey}:${bindingId}`
-      const actorScope = event.sender.remoteUserId
+  // Also Desktop-originated pending tool/plan interrupts that never had an IM card yet.
+  for (const { run, interrupt } of openInterrupts) {
+    const reqKey = requestKey(interruptButton(interrupt))
+    if (surfacedRequestKeys.has(reqKey)) continue
+    surfacedRequestKeys.add(reqKey)
+    const kind = interrupt.type === "plan_approval" ? "plan_approve" : "tool_approve"
+    const requestId = interrupt.requestDigest ?? interrupt.id
+    const bindingId = newIdempotencyKey().slice(0, 8)
+    const card = {
+      kind,
+      bindingId,
+      actorScope: event.sender.remoteUserId
         ? { mode: "initiator" as const, allowedUserIds: [event.sender.remoteUserId] }
-        : { mode: "operators" as const }
-
-      if (kind === "plan_approve") {
-        const planButtons: Array<{
-          decision: PlanApprovalDecision
-          actionId: string
-          componentId: string
-          allowed: "approve" | "cancel"
-        }> = [
-          {
-            decision: "approve",
-            actionId: PLAN_APPROVE_PREFIX + bindingId,
-            componentId: "approve",
-            allowed: "approve",
-          },
-          {
-            decision: "reject",
-            actionId: PLAN_REJECT_PREFIX + bindingId,
-            componentId: "reject",
-            allowed: "cancel",
-          },
-        ]
-        await Promise.all(
-          planButtons.map((btn) =>
-            recordBinding({
-              adapterId: event.adapterId,
-              actionId: btn.actionId,
-              surfaceId: nextSurfaceId,
-              componentId: btn.componentId,
-              conversationKey: event.conversationKey,
-              kind: "plan_approve",
-              payload: {
-                runId: run.sourceId || run.id,
-                requestId: reqId,
-                decision: btn.decision,
-              },
-              actorScope,
-              allowedActions: [btn.allowed],
-              expiresAt: interrupt.expiresAt,
-            })
-          )
-        )
-        const subject = interrupt.subject as { revision?: number; riskReason?: string } | undefined
-        const planRunKey = run.sourceId || run.id
-        const livePreview = getLivePlanApprovalPreview(planRunKey, reqId)
-        const revision =
-          livePreview?.revision ?? (typeof subject?.revision === "number" ? subject.revision : 1)
-        const riskReason =
-          livePreview?.riskReason ??
-          (typeof subject?.riskReason === "string" ? subject.riskReason : undefined)
-        const surface = buildPlanApprovalSurface({
+        : { mode: "operators" as const },
+      ...(interrupt.expiresAt !== undefined ? { expiresAt: interrupt.expiresAt } : {}),
+    } as const
+    if (kind === "plan_approve") {
+      const planRunKey = run.sourceId || run.id
+      const subject = interrupt.subject as { revision?: number; riskReason?: string } | undefined
+      const livePreview = getLivePlanApprovalPreview(planRunKey, requestId)
+      const riskReason =
+        livePreview?.riskReason ??
+        (typeof subject?.riskReason === "string" ? subject.riskReason : undefined)
+      await sendCard({
+        ...card,
+        buttons: (["approve", "reject"] as const).map((decision) => ({
+          button: decisionButton(kind, decision, bindingId)!,
+          payload: { runId: planRunKey, requestId, decision, interruptId: interrupt.id },
+        })),
+        surface: buildPlanApprovalSurface({
           bindingId,
           objective: livePreview?.objective ?? (run.title || session.title),
           planText: livePreview?.planText ?? (interrupt.title || "Pending plan approval"),
           ...(riskReason ? { riskReason } : {}),
           ...(livePreview?.operatorOnly ? { operatorOnly: true } : {}),
-          revision,
-        })
-        const planWrittenIds = planButtons.map((btn) => `${event.adapterId}:${btn.actionId}`)
-        try {
-          await enqueue({
-            personalContext: { executionRunId: run.id },
-            adapterId: event.adapterId,
-            conversationKey: event.conversationKey,
-            request: {
-              conversationRef: event.conversationRef,
-              deliveryTarget,
-              segments: [buildA2UISegment(nextSurfaceId, surface)],
-              metadata: { idempotencyKey: newIdempotencyKey() },
-            },
-            source: "ai-run",
-            authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
-          })
-          migratedApprovalCount += 1
-        } catch {
-          failedApprovalCount += 1
-          await db.connectorCallbackBindings.bulkDelete(planWrittenIds).catch(() => undefined)
-        }
-      } else {
-        const toolName = interrupt.toolName || interrupt.title || "tool"
-        const outbound = runApprovalOutbound(interrupt.id)
-        const allowForRequest = outboundGrantableForRequest(outbound)
-        const toolButtons: Array<{
-          decision: ToolApprovalDecision
-          actionId: string
-          componentId: string
-          allowed: "approve" | "cancel"
-        }> = [
-          {
-            decision: "allow",
-            actionId: TOOL_APPROVE_PREFIX + bindingId,
-            componentId: "allow",
-            allowed: "approve",
-          },
-          {
-            decision: "deny",
-            actionId: TOOL_DENY_PREFIX + bindingId,
-            componentId: "deny",
-            allowed: "cancel",
-          },
-          ...(allowForRequest
-            ? [
-                {
-                  decision: "allow_request" as const,
-                  actionId: TOOL_ALLOW_REQUEST_PREFIX + bindingId,
-                  componentId: "allowRequest",
-                  allowed: "approve" as const,
-                },
-              ]
-            : []),
-        ]
-        await Promise.all(
-          toolButtons.map((btn) =>
-            recordBinding({
-              adapterId: event.adapterId,
-              actionId: btn.actionId,
-              surfaceId: nextSurfaceId,
-              componentId: btn.componentId,
-              conversationKey: event.conversationKey,
-              kind: "tool_approve",
-              payload: {
-                sessionId: session.id,
-                requestId: reqId,
-                toolName,
-                decision: btn.decision,
-                interruptId: interrupt.id,
-                runId: run.id,
-              },
-              actorScope,
-              allowedActions: [btn.allowed],
-              expiresAt: interrupt.expiresAt,
-            })
-          )
-        )
-        const surface = buildToolApprovalSurface({
-          bindingId,
-          toolName,
-          perCall: true,
-          ...(outbound ? { recipients: outbound.targets } : {}),
-          allowForRequest,
-        })
-        const toolWrittenIds = toolButtons.map((btn) => `${event.adapterId}:${btn.actionId}`)
-        try {
-          await enqueue({
-            personalContext: personalSinkHost.sessionPersonalSinkContext(session.id),
-            adapterId: event.adapterId,
-            conversationKey: event.conversationKey,
-            request: {
-              conversationRef: event.conversationRef,
-              deliveryTarget,
-              segments: [buildA2UISegment(nextSurfaceId, surface)],
-              metadata: { idempotencyKey: newIdempotencyKey() },
-            },
-            source: "ai-run",
-            authorization: { kind: "system-notice", inboundConversationKey: event.conversationKey },
-          })
-          migratedApprovalCount += 1
-        } catch {
-          failedApprovalCount += 1
-          await db.connectorCallbackBindings.bulkDelete(toolWrittenIds).catch(() => undefined)
-        }
-      }
+          revision:
+            livePreview?.revision ?? (typeof subject?.revision === "number" ? subject.revision : 1),
+        }),
+        personalContext: { executionRunId: run.id },
+      })
+      continue
     }
+    const toolName = interrupt.toolName || interrupt.title || "tool"
+    const outbound = runApprovalOutbound(interrupt.id)
+    const allowForRequest = outboundGrantableForRequest(outbound)
+    await sendCard({
+      ...card,
+      buttons: (["allow", "deny", ...(allowForRequest ? ["allow_request"] : [])] as const).map(
+        (decision) => ({
+          button: decisionButton(kind, decision, bindingId)!,
+          payload: {
+            sessionId: session.id,
+            requestId,
+            toolName,
+            decision,
+            interruptId: interrupt.id,
+            runId: run.id,
+          },
+        })
+      ),
+      surface: buildToolApprovalSurface({
+        bindingId,
+        toolName,
+        perCall: true,
+        ...(outbound ? { recipients: outbound.targets } : {}),
+        allowForRequest,
+      }),
+      personalContext: personalSinkHost.sessionPersonalSinkContext(session.id),
+    })
   }
 
   return {

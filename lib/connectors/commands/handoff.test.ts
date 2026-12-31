@@ -285,4 +285,196 @@ describe("/handoff", () => {
       { reason: "child_stop_failed", blockedChildIds: ["execution:job:child-1"] }
     )
   })
+
+  describe("which delegation is meant (H01)", () => {
+    const one = delegation({
+      id: "execution:delegation:one",
+      title: "Migrate billing",
+      initiator: { remoteUserId: "ou-user" },
+    })
+    const two = delegation({
+      id: "execution:delegation:two",
+      title: "Rewrite docs",
+      initiator: { remoteUserId: "ou-other" },
+    })
+    const three = delegation({
+      id: "execution:delegation:three",
+      title: "Clean up",
+      initiator: { remoteUserId: "ou-user" },
+    })
+    const runs = new Map([one, two, three].map((run) => [run.id, run]))
+    const several = (over: Partial<HandoffCommandDeps> = {}, ids = [...runs.keys()]) =>
+      deps({
+        // Newest first: the one the command must not pick for being newest.
+        listBindings: async () =>
+          ids.map((runId) => ({ runId, platformMessageId: `card:${runId}` })).reverse(),
+        getRun: async (runId) => runs.get(runId),
+        ...over,
+      })
+    const run = async (
+      arg: string,
+      over: Partial<HandoffCommandDeps>,
+      quoted?: string,
+      ids?: string[]
+    ) => {
+      const reply = jest.fn(async (..._args: unknown[]) => undefined)
+      const handOff = jest.fn(async (_input: { runId: string }) => ({
+        handedOff: true,
+        interruptId: "i-1",
+      }))
+      const used = several({ handOff: handOff as never, ...over }, ids)
+      await handleHandoffCommand({
+        event: {
+          ...event(),
+          ...(quoted ? { replyTo: { messageId: quoted, snippet: "" } } : {}),
+        },
+        arg,
+        reply,
+        deps: used,
+      })
+      return { reply, handedOff: handOff.mock.calls.map(([input]) => input.runId) }
+    }
+
+    it("takes the quoted card's task, not the newest one", async () => {
+      expect((await run("", {}, "card:execution:delegation:one")).handedOff).toEqual([one.id])
+      expect((await run("run:three", {})).handedOff).toEqual([three.id])
+    })
+
+    it("asks when several fit, offering only what the sender may hand over", async () => {
+      const { reply, handedOff } = await run("", {})
+      expect(handedOff).toEqual([])
+      expect(reply).toHaveBeenCalledWith(
+        expect.stringContaining("/handoff run:execution:delegation:one"),
+        "unknown",
+        expect.objectContaining({
+          reason: "ambiguous_candidate",
+          candidateRunIds: [three.id, one.id],
+        })
+      )
+      expect(String(reply.mock.calls[0][0])).not.toContain("Rewrite docs")
+    })
+
+    it("refuses somebody else's task, and lets an operator hand it over", async () => {
+      const refused = await run("run:two", {})
+      expect(refused.handedOff).toEqual([])
+      expect(refused.reply).toHaveBeenCalledWith(expect.any(String), "denied", {
+        reason: "forbidden",
+      })
+      expect((await run("run:two", { operatorIds: ["ou-user"] })).handedOff).toEqual([two.id])
+    })
+
+    it("does not swap an ended or unknown task for another one", async () => {
+      const ended = { ...one, status: "completed" as const }
+      const old = await run(
+        "",
+        { getRun: async (id) => (id === one.id ? ended : runs.get(id)) },
+        "card:execution:delegation:one"
+      )
+      expect(old.handedOff).toEqual([])
+      expect(old.reply).toHaveBeenCalledWith(expect.any(String), "unknown", {
+        reason: "delegation_ended",
+      })
+      expect((await run("run:nowhere", {})).reply).toHaveBeenCalledWith(
+        expect.stringContaining("nowhere"),
+        "unknown",
+        { reason: "run_not_found" }
+      )
+    })
+
+    it("reads a quote of the message that opened the thread as no choice at all", async () => {
+      const first = { ...three, status: "completed" as const }
+      const { handedOff } = await run(
+        "",
+        {
+          listBindings: async () => [
+            { runId: one.id, sourceMessageId: "om-later" },
+            { runId: three.id, sourceMessageId: "om-root" },
+          ],
+          getRun: async (id) => (id === three.id ? first : runs.get(id)),
+        },
+        "om-root"
+      )
+      expect(handedOff).toEqual([one.id])
+    })
+
+    it("hands over the delegation a quoted child run works for", async () => {
+      const child = {
+        ...delegation({ id: "execution:agent-turn:c", parentRunId: one.id }),
+        kind: "agent-turn" as const,
+      }
+      const { handedOff } = await run(
+        "",
+        {
+          listBindings: async () => [
+            { runId: child.id, platformMessageId: "card:child" },
+            { runId: three.id, platformMessageId: "card:three" },
+          ],
+          getRun: async (id) => (id === child.id ? child : runs.get(id)),
+        },
+        "card:child"
+      )
+      expect(handedOff).toEqual([one.id])
+    })
+
+    it("hands back the task the sender holds, though others are handed over too", async () => {
+      const execute = jest.fn(async (_command: { runId: string; steerMessage?: string }) => ({
+        accepted: true,
+      }))
+      const listPendingInterrupts = async (runId: string) => [
+        {
+          id: `i:${runId}`,
+          type: "human_handoff",
+          subject: { assigneeId: runId === two.id ? "ou-user" : "ou-sam" },
+        },
+      ]
+      await run("back all done", { execute: execute as never, listPendingInterrupts })
+      expect(execute.mock.calls[0][0]).toMatchObject({
+        runId: two.id,
+        interruptId: `i:${two.id}`,
+        steerMessage: "all done",
+      })
+      await run("back run:three", { execute: execute as never, listPendingInterrupts })
+      expect(execute.mock.calls[1][0]).toMatchObject({ runId: three.id })
+      expect(execute.mock.calls[1][0].steerMessage).toBeUndefined()
+    })
+  })
+
+  it("says who holds the task and that the brief did not arrive, as two facts (H01)", async () => {
+    const reply = jest.fn(async () => undefined)
+    await handleHandoffCommand({
+      event: event(),
+      arg: "",
+      reply,
+      deps: deps({
+        handOff: jest.fn(async () => ({
+          handedOff: true,
+          interruptId: "i-1",
+          briefDelivered: false,
+        })),
+      }),
+    })
+    expect(reply).toHaveBeenCalledWith(
+      expect.stringMatching(/Dana[\s\S]*没能发到会话/),
+      "applied",
+      {
+        briefDelivered: false,
+      }
+    )
+  })
+
+  it("says which subtasks did not go on after a hand-back (H02)", async () => {
+    const reply = jest.fn(async () => undefined)
+    await handleHandoffCommand({
+      event: event(),
+      arg: "back",
+      reply,
+      deps: deps({
+        listPendingInterrupts: async () => [{ id: "i-1", type: "human_handoff" }],
+        execute: jest.fn(async () => ({ accepted: true, haltedRunIds: ["t-1", "t-2"] })),
+      }),
+    })
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining("2 个子任务没有继续"), "applied", {
+      haltedRunIds: ["t-1", "t-2"],
+    })
+  })
 })

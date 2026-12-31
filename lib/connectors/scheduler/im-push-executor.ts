@@ -42,6 +42,7 @@ import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/se
 import { hasNoLeakingPii } from "@cognia/redact"
 import { loggers } from "@cognia/logging"
 import { assertTaskTypeSupportedOnHost } from "@/lib/scheduler/host-support"
+import { runAsScheduledRun } from "@/lib/scheduler/execution-run"
 
 const log = loggers.scheduler
 
@@ -113,12 +114,14 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
 
     // Lazy imports keep the connector runtime graph out of the scheduler
     // executor module graph at load time.
-    const [conversationStateMod, overridesMod, gatewayMod, auditMod] = await Promise.all([
-      import("@/lib/db/connector-conversation-state"),
-      import("@/lib/db/conversation-overrides"),
-      import("@/lib/connectors/delivery-gateway"),
-      import("@/lib/connectors/audit"),
-    ])
+    const [conversationStateMod, overridesMod, gatewayMod, auditMod, outboundJobsMod] =
+      await Promise.all([
+        import("@/lib/db/connector-conversation-state"),
+        import("@/lib/db/conversation-overrides"),
+        import("@/lib/connectors/delivery-gateway"),
+        import("@/lib/connectors/audit"),
+        import("@/lib/db/outbound-jobs"),
+      ])
     const getConversationState =
       deps.getConversationState ?? conversationStateMod.getConnectorConversationState
     const readOverride = deps.readOverride ?? overridesMod.readForResolution
@@ -176,11 +179,12 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
     const logicalId = execution.originExecutionId ?? execution.id
     // A fixed key names the message, not one slot of it: a recurring task sends
     // once per occurrence, a retry of an occurrence never again.
+    const chosenKey =
+      normalized.idempotencyKey &&
+      outboundJobsMod.chosenIdempotencyKey(normalized.idempotencyKey, conversationKey)
     const idempotencyKey =
-      normalized.idempotencyKey && task.trigger.type === "once"
-        ? normalized.idempotencyKey
-        : `${normalized.idempotencyKey ?? task.id}:${logicalId}`
-    try {
+      chosenKey && task.trigger.type === "once" ? chosenKey : `${chosenKey ?? task.id}:${logicalId}`
+    const push = async (runId: string): Promise<TaskExecutorResult> => {
       const { taskPlanOrigin } = await import("@/lib/policy/action-review/plan-context")
       if (signal.aborted) return { success: false, error: "IM push aborted" }
       const delivered = await enqueue(
@@ -195,7 +199,7 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
           },
           source: "manual",
           proactivePushKey: conversationKey,
-          personalContext: { executionRunId: execution.id },
+          personalContext: { executionRunId: runId },
           authorization: {
             kind: "unattended",
             ownerRef: `task:${task.id}`,
@@ -204,7 +208,7 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
         },
         {
           signal,
-          executionContext: { executionRunId: execution.id, automation: "schedule" },
+          executionContext: { executionRunId: runId },
         }
       )
       if (delivered.kind === "drafted") {
@@ -263,6 +267,9 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
           idempotencyKey,
         },
       }
+    }
+    try {
+      return await runAsScheduledRun(task, execution, signal, push)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       log.error("Scheduler im-push failed to enqueue", { taskId: task.id, error: message })

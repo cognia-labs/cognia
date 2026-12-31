@@ -28,6 +28,8 @@ jest.mock("./personal-disclosure", () => ({
   handlePersonalDisclosureCallback: jest.fn(async () => true),
 }))
 import { createExecutionRun } from "@/lib/db/execution-runs"
+import { registerRunningAdapter, unregisterRunningAdapter } from "./lifecycle"
+import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import { registerRunControlHandler } from "@/lib/execution/run-control"
 import { parseLarkInteractiveCallback } from "./adapters/lark/parse"
 import { parseSlackInteractivePayload } from "./adapters/slack/parse"
@@ -1241,6 +1243,106 @@ describe("ConnectorBus.dispatchConnectorCallback", () => {
       workflowView: "pipeline",
       workflowViewStep: 1,
     })
+  })
+
+  it.each([
+    ["sends the other view to a chat that may see the run", false, 1],
+    ["does not send a run with personal content once more for a view", true, 0],
+  ])("%s", async (_name, personal, updates) => {
+    await getDb().executionRuns.put({
+      id: "run-view",
+      kind: "workflow",
+      sourceId: "wf-1",
+      title: "Release workflow",
+      status: "running",
+      currentRevision: 2,
+      startedAt: 1,
+      updatedAt: 2,
+      actingIdentity: {
+        schemaVersion: 1,
+        rootRunId: "run-view",
+        lane: "service",
+        trigger: "external-event",
+        requesters: [],
+        authorityRevision: 0,
+      },
+      ...(personal
+        ? {
+            personalMarks: [
+              { person: { kind: "local-person" }, source: "private-read", markedAt: 1 },
+            ],
+          }
+        : {}),
+      latestSnapshot: {
+        runId: "run-view",
+        kind: "workflow",
+        title: "Release workflow",
+        status: "running",
+        revision: 2,
+        startedAt: 1,
+        updatedAt: 2,
+        elapsedMs: 1000,
+        progress: { completed: 1, total: 2, trustworthy: true },
+        activeSteps: [],
+        recentSteps: [],
+        pendingSteps: [],
+        pendingStepCount: 0,
+        activities: [],
+        artifacts: [],
+        allowedActions: ["open_details"],
+      },
+    })
+    await getDb().executionRunBindings.put({
+      id: "view-binding",
+      runId: "run-view",
+      adapterId: "adp_tg",
+      conversationKey: "telegram:adp_tg:c1",
+      platformMessageId: "msg_1",
+      status: "active",
+      deliveryMode: "native",
+      presentationState: { workflowView: "dag", workflowViewStep: 0 },
+      lastProjectedRevision: 2,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const update = jest.fn(async () => undefined)
+    registerRunningAdapter("adp_tg", {
+      adapter: {
+        id: "adp_tg",
+        meta: { type: "telegram" },
+        stop: jest.fn(async () => undefined),
+        resolvePersonalAudience: async () => ({ kind: "group" }),
+        runPresentation: {
+          capabilities: { interactiveControls: true },
+          open: jest.fn(),
+          update,
+          finish: jest.fn(),
+        },
+      } as unknown as PlatformAdapter,
+      abortController: new AbortController(),
+      restart: jest.fn(),
+    })
+    const decisions: string[] = []
+    try {
+      await getBus().dispatchConnectorCallback(
+        makeEvent({
+          triggerId: "run:run-view:workflow_view:pipeline:2:0",
+          surfaceId: "execution-run:run-view",
+          value: "workflow_view",
+          payload: {
+            runId: "run-view",
+            action: "workflow_view",
+            workflowView: "pipeline",
+            revision: 2,
+          },
+        }),
+        { onDecision: (decision) => decisions.push(decision.status) }
+      )
+    } finally {
+      unregisterRunningAdapter("adp_tg")
+    }
+    expect(decisions).toEqual(["accepted"])
+    expect(update).toHaveBeenCalledTimes(updates)
   })
 
   it("audits callback.handler_failed when handler throws", async () => {

@@ -153,6 +153,31 @@ describe("conversation-overrides", () => {
       expect(patched.activeSessionId).toBe("sess_switched")
     })
 
+    it("keeps both of two changes made at once", async () => {
+      const key = "telegram:adp_1:chat_123"
+      await upsertByConversationKey({ ...baseInput(), proactivePush: true })
+      // One device withdraws the permission while another binds a project.
+      await Promise.all([
+        patchConversationOverride(key, { proactivePush: undefined }),
+        patchConversationOverride(key, { issueProjectId: "project-1" }),
+        upsertByConversationKey({ conversationKey: key, sessionId: "sess_1", muted: true }),
+      ])
+      const row = await readForResolution(key)
+      expect(row).toMatchObject({ issueProjectId: "project-1", muted: true })
+      expect(row?.proactivePush).toBeUndefined()
+    })
+
+    it("makes one row when two first changes meet", async () => {
+      const key = "telegram:adp_1:fresh"
+      await Promise.all([
+        patchConversationOverride(key, { muted: true }, "sess_1"),
+        patchConversationOverride(key, { pinned: true }, "sess_1"),
+      ])
+      expect(
+        await getDb().conversationOverrides.where("conversationKey").equals(key).toArray()
+      ).toMatchObject([{ muted: true, pinned: true, sessionId: "sess_1" }])
+    })
+
     it("binds and clears workflowId for /workflow", async () => {
       await upsertByConversationKey(baseInput())
       const bound = await patchConversationOverride("telegram:adp_1:chat_123", {
@@ -442,6 +467,26 @@ describe("conversation-overrides — CRM (v83)", () => {
     const row = await readForResolution(KEY)
     expect(row?.status).toBe("resolved")
     expect(row?.statusOperationId).toBe("op-second")
+  })
+
+  // D07: a second message arrived, and the first one's "resolved" closed it unseen.
+  it("setStatus refuses once something else waits than the person was shown", async () => {
+    const shown = { nextResponseDueAt: 60_000, slaInboundMessageId: "m1" }
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      status: "open",
+      nextResponseDueAt: 90_000,
+      slaInboundMessageId: "m2",
+    })
+    await expect(setStatus(KEY, "resolved", { expectedWait: shown })).rejects.toMatchObject({
+      code: "conversation_state_conflict",
+    })
+    expect((await readForResolution(KEY))?.status).toBe("open")
+
+    await patchConversationOverride(KEY, { ...shown, escalatedAt: 61_000 })
+    await setStatus(KEY, "resolved", { expectedWait: shown })
+    expect((await readForResolution(KEY))?.status).toBe("resolved")
   })
 
   it("every status write that names no operation ends the previous one's claim (F10)", async () => {

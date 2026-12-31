@@ -146,7 +146,10 @@ export async function holdReplyAsDraft(input: {
     conversationKey,
   })
   if (decision.outcome !== "allow") {
-    await sendPersonalDeliveryNotice(input.adapter, conversationKey, request, false)
+    await sendPersonalDeliveryNotice(input.adapter, conversationKey, request, false, {
+      source: "ai-run",
+      authorization: { kind: "origin-reply", inboundConversationKey: conversationKey },
+    })
     return null
   }
   return createDraft({

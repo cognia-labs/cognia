@@ -122,9 +122,38 @@ async function defaultAdapterRecipients(
   return (await getAdapterInstance(adapterId))?.outboundRecipients
 }
 
-async function defaultProactivePush(conversationKey: string): Promise<boolean> {
+export async function defaultProactivePush(conversationKey: string): Promise<boolean> {
   const { readForResolution } = await import("@/lib/db/conversation-overrides")
   return (await readForResolution(conversationKey))?.proactivePush === true
+}
+
+/** A list named by its ref, as it stands now; empty when it is gone or grants nothing. */
+export async function listedRecipients(
+  policyRef: string,
+  deps: Pick<ConfiguredGrantDeps, "adapterRecipients"> = {}
+): Promise<readonly OutboundRecipientGrant[]> {
+  const [, kind, id] = /^(adapter|bot):(.+)$/.exec(policyRef) ?? []
+  if (kind === "adapter")
+    return (await (deps.adapterRecipients ?? defaultAdapterRecipients)(id)) ?? []
+  if (kind === "bot") {
+    const { getBotInstallation } = await import("@/lib/db/bot-installations")
+    return (await getBotInstallation(id))?.outboundRecipients ?? []
+  }
+  return []
+}
+
+/** The lists a sender was planned with, as they stand now. */
+export async function currentGrantLists(
+  lists: readonly OutboundPolicyGrantList[]
+): Promise<OutboundPolicyGrantList[]> {
+  const current = await Promise.all(
+    lists.map(async (list) =>
+      list.policyRef.startsWith("bot:")
+        ? recipientGrantList(list.policyRef, await listedRecipients(list.policyRef))
+        : list
+    )
+  )
+  return current.filter((list) => list !== undefined)
 }
 
 /** The conversation key a conversation target names, thread dropped. */

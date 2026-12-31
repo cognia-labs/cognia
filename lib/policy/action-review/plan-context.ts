@@ -13,10 +13,10 @@
  *   caller from the lists in `configured-grants.ts` (a Bot installation's, a
  *   connector instance's, a conversation's proactive-push opt-in). A delivery
  *   outside the origin thread that no list grants drafts or parks.
- * - **Mode**: `agentPermissions.outboundAuthorization`, `shadow` unless it is
- *   exactly `enforce` (`readOutboundAuthorizationMode`), read from the app's
- *   settings store by default ({@link readAppSettings}). Only the Settings →
- *   Security card writes it.
+ * - **Mode**: `agentPermissions.outboundAuthorization`, resolved by
+ *   `resolveMessagingOutboundMode` (unset enforces unattended and
+ *   cross-conversation sends), read from the app's settings store by default
+ *   ({@link readAppSettings}). Only the Settings → Security card writes it.
  */
 
 import {
