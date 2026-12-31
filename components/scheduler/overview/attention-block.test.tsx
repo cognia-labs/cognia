@@ -151,6 +151,20 @@ describe("AttentionBlock", () => {
     expect(onSelectItem).toHaveBeenCalledWith("app:n")
   })
 
+  it("names finished work that waits for acceptance", () => {
+    render(
+      <AttentionBlock
+        signals={[
+          signal({ kind: "awaits-acceptance", itemUnifiedId: "app:n", itemName: "Nightly" }),
+        ]}
+        onSelectItem={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("attention-awaits-acceptance")).toHaveTextContent(
+      "Nightly is done and waits for you to accept the result"
+    )
+  })
+
   it("says why an issue wakeup stopped itself", () => {
     render(
       <AttentionBlock

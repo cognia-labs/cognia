@@ -20,14 +20,7 @@
 
 import { useCallback, useRef, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
-import {
-  AlertTriangleIcon,
-  CheckCircle2Icon,
-  ChevronRightIcon,
-  CircleHelpIcon,
-  FileIcon,
-  XCircleIcon,
-} from "lucide-react"
+import { ChevronRightIcon } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
 import Link from "next/link"
@@ -51,12 +44,7 @@ import { RunOperationsTab } from "./run-operations-tab"
 import { RunNotificationsTab } from "./run-notifications-tab"
 import { useExecutionRunDetail } from "@/hooks/agent-runs/use-execution-run-detail"
 import { useHostProfile } from "@/hooks/use-host-profile"
-import {
-  changeKindLabelKey,
-  changesAreComplete,
-  countedChanges,
-  unlistedChangesState,
-} from "@/lib/execution/run-detail-model"
+import { changesAreComplete, unlistedChangesState } from "@/lib/execution/run-detail-model"
 import { remoteSessionChangesHref } from "@/lib/companion/remote-session-link"
 import { runKindLabelKey } from "@/lib/execution/cockpit-model"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
@@ -68,10 +56,17 @@ import {
   type DeliveryDecisionAnswer,
   type ExecutionRunInterrupt,
   type RunControlAction,
-  type RunVerificationConclusion,
   type SquadReviewDecision,
 } from "@cognia/plugin-contract/types/execution/run"
 import { interruptTitleOf } from "./interrupt-title"
+import {
+  RunActivityList,
+  RunChangeCounts,
+  RunChangeList,
+  RunChangesIncomplete,
+  RunTestList,
+  UNLISTED_CHANGES_LABEL,
+} from "./run-evidence"
 import { RunMasthead } from "./run-masthead"
 import { SquadReviewForm, isRenderableSquadReview } from "./squad-review-form"
 import {
@@ -87,21 +82,6 @@ import type { BotWorkspaceSnapshot } from "@/lib/plugin/workspace/bot-run"
 
 /** Verbs that steer the run itself. Answering what it asks is the dock's (`run-dock.tsx`). */
 const CONTROL_ORDER: readonly RunControlAction[] = ["pause", "resume", "retry", "stop"]
-
-const CONCLUSION_ICON: Record<RunVerificationConclusion, typeof CheckCircle2Icon> = {
-  passed: CheckCircle2Icon,
-  failed: XCircleIcon,
-  inconclusive: CircleHelpIcon,
-}
-
-const CONCLUSION_CLASS: Record<RunVerificationConclusion, string> = {
-  passed: "text-emerald-600 dark:text-emerald-400",
-  failed: "text-red-600 dark:text-red-400",
-  // Deliberately amber, not green: output that could not be parsed is a
-  // question, and colouring it like a pass is exactly the silent green the
-  // verification projection exists to avoid.
-  inconclusive: "text-amber-600 dark:text-amber-400",
-}
 
 export interface RunDetailPaneProps {
   row: UnifiedExecutionRow
@@ -634,27 +614,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
               empty={detail.activities.length === 0}
               label={isLoading ? t("detail.loading") : t("detail.noActivity")}
             >
-              <ul className="space-y-1">
-                {detail.activities.map((activity) => (
-                  <li
-                    key={activity.id}
-                    className="flex items-center gap-2 rounded border px-2 py-1 text-xs"
-                  >
-                    <Badge variant="outline" className="shrink-0 text-[10px]">
-                      {t(`activityCategory.${activity.category}`)}
-                    </Badge>
-                    <span className="min-w-0 flex-1 truncate">{activity.label}</span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {t(`activityStatus.${activity.status}`)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              {detail.omittedActivityCount > 0 && (
-                <p className="pt-2 text-xs text-muted-foreground">
-                  {t("detail.activityOmitted", { count: detail.omittedActivityCount })}
-                </p>
-              )}
+              <RunActivityList detail={detail} />
             </EmptyOr>
           </Unavailable>
         </TabsContent>
@@ -664,12 +624,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
             when={!journalAvailable && !isLoading && !botSnapshot && !snapshotError}
             label={t("detail.journalUnavailable")}
           >
-            {!changesAreComplete(detail.changeSummary) && (
-              <p className="mb-2 flex items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-400">
-                <AlertTriangleIcon className="size-3.5 shrink-0" />
-                {t("detail.changesIncomplete")}
-              </p>
-            )}
+            {!changesAreComplete(detail.changeSummary) && <RunChangesIncomplete />}
             {snapshotError && (
               <p role="status" className="mb-2 text-xs text-amber-700 dark:text-amber-400">
                 {t("detail.changesIncomplete")} {snapshotError}
@@ -682,14 +637,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
                 </p>
               ) : unlistedChanges === "counted" ? (
                 <div className="space-y-2 py-2 text-xs" data-testid="run-changes-counted">
-                  <div className="flex flex-wrap gap-1.5">
-                    {countedChanges(detail.changeSummary).map(({ kind, times }) => (
-                      <Badge key={kind} variant="outline">
-                        {t("detail.changeTimes", { kind: t(`changeKind.${kind}`), count: times })}
-                      </Badge>
-                    ))}
-                  </div>
-                  <p>{t("detail.changesUnnamed")}</p>
+                  <RunChangeCounts summary={detail.changeSummary} />
                   {changesSessionId && (
                     <Button asChild size="sm" variant="outline">
                       <Link href={remoteSessionChangesHref(changesSessionId, run?.id ?? row.runId)}>
@@ -709,27 +657,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
               )
             ) : (
               <>
-                <ul className="space-y-1">
-                  {journalChanges.map((change) => (
-                    <li
-                      key={change.path}
-                      className="flex items-center gap-2 rounded border px-2 py-1 text-xs"
-                    >
-                      <FileIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate font-mono">{change.path}</span>
-                      {change.sensitive && (
-                        <Badge variant="outline" className="shrink-0 text-[10px]">
-                          {t("detail.sensitive")}
-                        </Badge>
-                      )}
-                      {changeKindLabelKey(change.changeKind) && (
-                        <span className="shrink-0 text-muted-foreground">
-                          {t(`changeKind.${changeKindLabelKey(change.changeKind)}`)}
-                        </span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
+                <RunChangeList changes={journalChanges} />
                 {botSnapshot && <BotSnapshotDetail snapshot={botSnapshot} />}
               </>
             )}
@@ -742,41 +670,7 @@ export function RunDetailPane({ row, actions }: RunDetailPaneProps) {
             label={t("detail.noTests")}
           >
             <>
-              <ul className="space-y-1">
-                {detail.verifications.map((artifact) => {
-                  const summary = artifact.verification
-                  const Icon = CONCLUSION_ICON[summary.conclusion]
-                  return (
-                    <li
-                      key={artifact.id}
-                      className="flex items-center gap-2 rounded border px-2 py-1 text-xs"
-                    >
-                      <Icon
-                        className={cn("size-3.5 shrink-0", CONCLUSION_CLASS[summary.conclusion])}
-                      />
-                      <span
-                        className={cn("shrink-0 font-medium", CONCLUSION_CLASS[summary.conclusion])}
-                      >
-                        {t(`tests.${summary.conclusion}`)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                        {summary.conclusion === "inconclusive"
-                          ? t("tests.inconclusiveHint")
-                          : t("tests.counts", {
-                              passed: summary.passed,
-                              failed: summary.failed,
-                              skipped: summary.skipped,
-                            })}
-                      </span>
-                      {summary.durationMs !== undefined && (
-                        <span className="shrink-0 tabular-nums text-muted-foreground">
-                          {formatDuration(summary.durationMs)}
-                        </span>
-                      )}
-                    </li>
-                  )
-                })}
-              </ul>
+              <RunTestList verifications={detail.verifications} />
               {botTests.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs text-amber-700 dark:text-amber-400">
@@ -1063,13 +957,6 @@ function waitingReasonLabel(
   const key = `waitingReasons.${code}` as const
   return typeof t.has === "function" && t.has(key as never) ? t(key as never) : code
 }
-
-const UNLISTED_CHANGES_LABEL = {
-  none: "detail.noChanges",
-  uncertain: "detail.changesUncertain",
-  pending: "detail.changesPending",
-  untracked: "detail.changesUntracked",
-} as const
 
 function SectionCount({ value }: { value: number }) {
   if (value === 0) return null

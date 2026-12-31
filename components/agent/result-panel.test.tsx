@@ -7,7 +7,16 @@ jest.mock("@/components/chat/markdown-renderer", () => ({
   MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
 }))
 
-import { ResultPanel, VerdictLine, type ResultPanelProps } from "./result-panel"
+import {
+  ContinuesLine,
+  ResultPanel,
+  ReviewLine,
+  VerdictLine,
+  type ResultAction,
+  type ResultPanelProps,
+} from "./result-panel"
+
+const REVIEW: readonly ResultAction[] = ["end", "rework", "accept"]
 
 const verdict: ResultVerdict = {
   outcome: "ended",
@@ -29,14 +38,28 @@ function Host(props: Partial<ResultPanelProps> & { keepOpener?: boolean }) {
 }
 
 it("shows the result before it can be accepted", async () => {
-  const onJudge = jest.fn(async () => true)
+  const onAct = jest.fn(async () => true)
   const view = render(
-    <ResultPanel title="Report" open loading onOpenChange={jest.fn()} onJudge={onJudge} />
+    <ResultPanel
+      title="Report"
+      open
+      loading
+      onOpenChange={jest.fn()}
+      actions={REVIEW}
+      onAct={onAct}
+    />
   )
   expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument()
 
   view.rerender(
-    <ResultPanel title="Report" open text="All done" onOpenChange={jest.fn()} onJudge={onJudge} />
+    <ResultPanel
+      title="Report"
+      open
+      text="All done"
+      onOpenChange={jest.fn()}
+      actions={REVIEW}
+      onAct={onAct}
+    />
   )
   expect(screen.getByTestId("result-panel-text")).toHaveTextContent("All done")
   expect(screen.getByRole("button", { name: "Accept" })).toBeEnabled()
@@ -50,23 +73,41 @@ it("offers no decision when none is asked for", () => {
 
 it("closes once the decision is recorded, and sends one for two presses", async () => {
   let record!: (done: boolean) => void
-  const onJudge = jest.fn(() => new Promise<boolean>((resolve) => (record = resolve)))
+  const onAct = jest.fn(() => new Promise<boolean>((resolve) => (record = resolve)))
   const onOpenChange = jest.fn()
-  render(<ResultPanel title="Report" open text="x" onOpenChange={onOpenChange} onJudge={onJudge} />)
+  render(
+    <ResultPanel
+      title="Report"
+      open
+      text="x"
+      onOpenChange={onOpenChange}
+      actions={REVIEW}
+      onAct={onAct}
+    />
+  )
   const accept = screen.getByRole("button", { name: "Accept" })
   fireEvent.click(accept)
   fireEvent.click(accept)
-  expect(onJudge).toHaveBeenCalledTimes(1)
-  expect(onJudge).toHaveBeenCalledWith("accepted", undefined)
+  expect(onAct).toHaveBeenCalledTimes(1)
+  expect(onAct).toHaveBeenCalledWith("accept", undefined)
   expect(onOpenChange).not.toHaveBeenCalled()
   await act(async () => record(true))
   expect(onOpenChange).toHaveBeenCalledWith(false)
 })
 
 it("asks what is wrong before it ends the work, and keeps the words when refused", async () => {
-  const onJudge = jest.fn(async () => false)
+  const onAct = jest.fn(async () => false)
   const onOpenChange = jest.fn()
-  render(<ResultPanel title="Report" open text="x" onOpenChange={onOpenChange} onJudge={onJudge} />)
+  render(
+    <ResultPanel
+      title="Report"
+      open
+      text="x"
+      onOpenChange={onOpenChange}
+      actions={REVIEW}
+      onAct={onAct}
+    />
+  )
   fireEvent.click(screen.getByRole("button", { name: "Reject and end…" }))
   const confirm = screen.getByRole("button", { name: "Reject and end" })
   const reason = screen.getByLabelText("What is wrong with it?")
@@ -75,13 +116,91 @@ it("asks what is wrong before it ends the work, and keeps the words when refused
   expect(confirm).toBeDisabled()
   fireEvent.change(reason, { target: { value: " The totals are wrong " } })
   fireEvent.click(confirm)
-  await waitFor(() => expect(onJudge).toHaveBeenCalledWith("ended", "The totals are wrong"))
+  await waitFor(() => expect(onAct).toHaveBeenCalledWith("end", "The totals are wrong"))
   await waitFor(() => expect(confirm).toBeEnabled())
   expect(reason).toHaveValue(" The totals are wrong ")
   expect(onOpenChange).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByRole("button", { name: "Back" }))
   expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument()
+})
+
+it.each([
+  ["rework", "Rework…", "What has to change?", "Send back"],
+  ["reopen", "Reopen…", "What is left to do?", "Reopen"],
+] as const)("needs words to %s", async (action, open, label, confirm) => {
+  const onAct = jest.fn(async () => true)
+  const onOpenChange = jest.fn()
+  render(
+    <ResultPanel
+      title="Report"
+      open
+      text="x"
+      onOpenChange={onOpenChange}
+      actions={[action]}
+      onAct={onAct}
+    />
+  )
+  fireEvent.click(screen.getByRole("button", { name: open }))
+  expect(screen.getByRole("button", { name: confirm })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText(label), { target: { value: "Add the sources" } })
+  fireEvent.click(screen.getByRole("button", { name: confirm }))
+  await waitFor(() => expect(onAct).toHaveBeenCalledWith(action, "Add the sources"))
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+})
+
+it("says before it opens accepted work again that nothing is recalled", () => {
+  render(
+    <ResultPanel
+      title="Report"
+      open
+      text="x"
+      onOpenChange={jest.fn()}
+      actions={["reopen"]}
+      onAct={jest.fn()}
+    />
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Reopen…" }))
+  expect(screen.getByLabelText("What is left to do?")).toHaveAccessibleDescription(
+    /Work that already started because of it is not recalled/
+  )
+})
+
+it("goes on with or without more words", async () => {
+  const onAct = jest.fn(async () => false)
+  render(
+    <ResultPanel
+      title="Report"
+      open
+      text="x"
+      onOpenChange={jest.fn()}
+      actions={["continue"]}
+      onAct={onAct}
+    />
+  )
+  fireEvent.click(screen.getByRole("button", { name: "Continue…" }))
+  const go = screen.getByRole("button", { name: "Continue" })
+  fireEvent.click(go)
+  await waitFor(() => expect(onAct).toHaveBeenCalledWith("continue", undefined))
+  await waitFor(() => expect(go).toBeEnabled())
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Skip the tests" } })
+  fireEvent.click(go)
+  await waitFor(() => expect(onAct).toHaveBeenLastCalledWith("continue", "Skip the tests"))
+})
+
+it("drops a decision that is no longer open while its reason is written", () => {
+  const props = {
+    title: "Report",
+    open: true,
+    text: "x",
+    onOpenChange: jest.fn(),
+    onAct: jest.fn(),
+  }
+  const view = render(<ResultPanel {...props} actions={REVIEW} />)
+  fireEvent.click(screen.getByRole("button", { name: "Rework…" }))
+  view.rerender(<ResultPanel {...props} actions={["reopen"]} />)
+  expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "Reopen…" })).toBeInTheDocument()
 })
 
 it("says there are no words, and where to look instead", () => {
@@ -94,6 +213,24 @@ it("says there are no words, and where to look instead", () => {
   )
   expect(screen.getByTestId("result-panel-empty")).toHaveTextContent("Open the conversation")
   expect(screen.getByTestId("result-panel-conversation")).toHaveAttribute("href", "/?session=s1")
+})
+
+it("says that the assistant sent it back, and whether a person agreed", () => {
+  const by = { kind: "agent" as const, id: "helper" }
+  const sentBack = { ...verdict, outcome: "rework" as const, by }
+  const view = render(<VerdictLine verdict={sentBack} />)
+  expect(view.container).toHaveTextContent(/Sent back by the assistant/)
+  expect(view.container).not.toHaveTextContent(/confirmed by a person/)
+  view.rerender(<VerdictLine verdict={{ ...sentBack, confirmed: true }} />)
+  expect(view.container).toHaveTextContent(/confirmed by a person/)
+
+  const continues = { kind: "rework" as const, by, at: 1, reason: "Add the sources" }
+  view.rerender(<ContinuesLine continues={continues} />)
+  expect(view.container).toHaveTextContent("The assistant asked for this.")
+  view.rerender(<ContinuesLine continues={{ ...continues, confirmed: true }} />)
+  expect(view.container).toHaveTextContent("and a person confirmed it")
+  view.rerender(<ContinuesLine continues={{ ...continues, by: { kind: "human" } }} />)
+  expect(view.container).not.toHaveTextContent("assistant")
 })
 
 it("shows why failed work stopped and what was decided", () => {
@@ -117,6 +254,51 @@ it("words an acceptance without a reason", () => {
   expect(screen.getByTestId("result-verdict-accepted")).toHaveTextContent(/^Accepted /)
 })
 
+describe("why a person is asked", () => {
+  it("names every reason in one sentence", () => {
+    render(<ReviewLine review={{ asked: true, reasons: ["check-failed", "files-changed"] }} />)
+    expect(screen.getByTestId("result-review")).toHaveTextContent(
+      "Waits for your decision: a check failed, files changed."
+    )
+  })
+
+  it("says why nobody was asked, as what the run reported", () => {
+    render(<ReviewLine review={{ asked: false, reasons: ["no-risk"] }} />)
+    expect(screen.getByTestId("result-review")).toHaveTextContent(
+      "Passed without asking you: the run reported no changed files, nothing sent outside and no failed check."
+    )
+  })
+
+  it("gives way to the decision", () => {
+    const review = { asked: true, reasons: ["files-changed"] } as const
+    const view = render(<ResultPanel open onOpenChange={jest.fn()} title="Work" review={review} />)
+    expect(screen.getByTestId("result-review")).toBeInTheDocument()
+    view.rerender(
+      <ResultPanel open onOpenChange={jest.fn()} title="Work" review={review} verdict={verdict} />
+    )
+    expect(screen.queryByTestId("result-review")).toBeNull()
+    expect(screen.getByTestId("result-verdict-ended")).toBeInTheDocument()
+  })
+})
+
+it("says what work goes on from, with what was asked", () => {
+  const view = render(
+    <ContinuesLine
+      continues={{ kind: "rework", by: { kind: "human" }, at: 1, reason: "Add the sources" }}
+    />
+  )
+  expect(screen.getByTestId("result-continues")).toHaveTextContent("Reworks the result before it.")
+  expect(screen.getByTestId("result-continues")).toHaveTextContent("Add the sources")
+  view.rerender(
+    <ContinuesLine
+      continues={{ kind: "continue", by: { kind: "human" }, at: 1, newConversation: true }}
+    />
+  )
+  expect(screen.getByTestId("result-continues")).toHaveTextContent(
+    /The earlier conversation is gone/
+  )
+})
+
 describe("focus", () => {
   it("starts on the result, not in a text field", () => {
     render(
@@ -129,7 +311,7 @@ describe("focus", () => {
 
   it("opens, decides and closes from the keyboard, and goes back to where it was", async () => {
     const user = userEvent.setup()
-    render(<Host text="x" onJudge={async () => true} />)
+    render(<Host text="x" actions={REVIEW} onAct={async () => true} />)
     screen.getByRole("button", { name: "Open it" }).focus()
     await user.keyboard("{Enter}")
     await screen.findByRole("dialog")

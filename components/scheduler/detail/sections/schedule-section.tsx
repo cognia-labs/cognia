@@ -12,6 +12,7 @@
 import { useTranslations } from "next-intl"
 
 import { FactList, FactRow } from "@/components/surface/fact-list"
+import { findIssueView } from "@/lib/issues/views"
 import { describeCronExpression } from "@/lib/scheduler/cron-parser"
 import { formatInterval } from "@/lib/scheduler/format-utils"
 import { resolveMissedRunPolicy, resolveOverlapPolicy } from "@/lib/scheduler/runtime-policy"
@@ -48,6 +49,7 @@ export interface ScheduleSectionProps {
 export function ScheduleSection({ item, task }: ScheduleSectionProps) {
   const t = useTranslations("scheduler")
   const tCron = useTranslations("scheduler.cronDescribe")
+  const tViews = useTranslations("issues.views")
   const triggerText = useTriggerText()
 
   const schedule = ((): string => {
@@ -142,6 +144,22 @@ export function ScheduleSection({ item, task }: ScheduleSectionProps) {
                 const matched = task.monitorState?.stopConditionMatches ?? 0
                 return required > 1 ? `${withPattern} · ${matched}/${required}` : withPattern
               })()}
+            </FactRow>
+          ) : null}
+          {task.config.conditions?.length ? (
+            <FactRow label={t("runConditions.title")}>
+              {[
+                ...task.config.conditions.map((condition) =>
+                  condition.kind === "new-commits"
+                    ? t("runConditions.newCommits")
+                    : t("runConditions.issueInView", {
+                        view: tViews(findIssueView(condition.viewId)?.labelKey ?? "all"),
+                      })
+                ),
+                ...(task.conditionState?.undecided
+                  ? [t("runConditions.undecided", { count: task.conditionState.undecided })]
+                  : []),
+              ].reduce((first, second) => t("runConditions.and", { first, second }))}
             </FactRow>
           ) : null}
           {task.monitorState?.lastOutputPreview ? (

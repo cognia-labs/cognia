@@ -29,15 +29,19 @@ import {
   type UpdateScheduledTaskInput,
   type ScheduledTask,
   type ScheduledTaskType,
+  type TaskEventOutcome,
   type TaskMissedRunPolicy,
   type TaskOverlapPolicy,
+  type TaskRunCondition,
   type TaskStopCondition,
   type TaskTrigger,
   type TaskTriggerType,
   type NotificationChannel,
   CRON_PRESETS,
   DEFAULT_EXECUTION_CONFIG,
+  TASK_EVENT_OUTCOMES,
 } from "@/types/scheduler"
+import { isCompletionEventType } from "@/lib/scheduler/event-integration"
 import { defaultMaxRetries } from "@/lib/scheduler/retry-policy"
 import { OCCURRENCE_RESOLUTION_MS } from "@/lib/scheduler/occurrence"
 import { normalizeExcludedDates, resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
@@ -109,7 +113,9 @@ import {
   parseCronExpression,
 } from "@/lib/scheduler/cron-parser"
 import { TriggerPreview } from "@/components/scheduler/trigger-preview"
+import { RunConditionsField } from "@/components/scheduler/run-conditions-field"
 import { TaskTagsInput } from "@/components/scheduler/task-tags-input"
+import { useProjectStore } from "@/stores/project/project-store"
 import { testNotificationChannel } from "@/lib/scheduler/notification-integration"
 import {
   TASK_TEMPLATES,
@@ -323,6 +329,13 @@ function TaskChipSelect({
   )
 }
 
+/** What an event task runs after when it names no outcome. */
+const DEFAULT_EVENT_OUTCOMES: readonly TaskEventOutcome[] = ["success"]
+
+function isDefaultOutcomes(outcomes: readonly TaskEventOutcome[]): boolean {
+  return outcomes.length === 1 && outcomes[0] === "success"
+}
+
 interface TaskFormState {
   name: string
   description: string
@@ -337,6 +350,7 @@ interface TaskFormState {
   runAtDate: string
   runAtTime: string
   eventType: string
+  eventOutcomes: TaskEventOutcome[]
   timezone: string
   payloadJson: string
   /** Structured-mode draft for chat / agent / skill task types. */
@@ -408,6 +422,8 @@ interface TaskFormState {
   stopConditionPattern: string
   stopConditionMatchCount: number
   stopConditionError: string | null
+  /** What must hold before a due run starts. */
+  conditions: TaskRunCondition[]
   /**
    * Always submitted, empty included: an edit that removes the last tag must
    * clear them, and `undefined` would leave the stored ones in place.
@@ -542,6 +558,7 @@ function createInitialState(
     runAtTime: initialValues?.trigger?.runAt ? toLocalTimeInput(initialValues.trigger.runAt) : "",
     // Editing an event task used to reset this to blank.
     eventType: initialValues?.trigger?.eventType || "",
+    eventOutcomes: [...(initialValues?.trigger?.outcomes ?? DEFAULT_EVENT_OUTCOMES)],
     timezone: initialValues?.trigger?.timezone || defaultTimezone || "UTC",
     payloadJson: initialValues?.payload ? JSON.stringify(initialValues.payload, null, 2) : "{}",
     chatLikeDraft: isChatLikeTaskType(initialType)
@@ -613,6 +630,7 @@ function createInitialState(
     stopConditionPattern: initialValues?.config?.stopCondition?.pattern ?? "",
     stopConditionMatchCount: initialValues?.config?.stopCondition?.matchCount ?? 1,
     stopConditionError: null,
+    conditions: initialValues?.config?.conditions ?? [],
     tags: initialValues?.tags ? [...initialValues.tags] : [],
     endAtDate: initialValues?.endAt ? toLocalDateInput(initialValues.endAt) : "",
     endAtTime: initialValues?.endAt ? toLocalTimeInput(initialValues.endAt) : "",
@@ -642,6 +660,7 @@ function taskFormSchedule(
     | "runAtDate"
     | "runAtTime"
     | "eventType"
+    | "eventOutcomes"
     | "endAtDate"
     | "endAtTime"
   >,
@@ -670,6 +689,11 @@ function taskFormSchedule(
       break
     case "event":
       trigger.eventType = f.eventType
+      if (isCompletionEventType(f.eventType) && !isDefaultOutcomes(f.eventOutcomes))
+        trigger.outcomes = f.eventOutcomes
+      // Set from a chat or by an import; the form has no field for it.
+      if (initialValues?.trigger?.eventSource && initialValues.trigger.eventType === f.eventType)
+        trigger.eventSource = initialValues.trigger.eventSource
       break
     case "once":
       if (f.runAtDate && f.runAtTime)
@@ -726,6 +750,7 @@ function taskFormInput(
                 : {}),
             }
           : undefined,
+      conditions: f.conditions.length > 0 ? f.conditions : undefined,
     },
     notification: {
       onStart: f.notifyOnStart,
@@ -760,7 +785,11 @@ export const EVENT_TYPE_PRESETS = [
   "session:created",
   "session:completed",
   "session:deleted",
+  "chat:completed",
   "agent:completed",
+  "agent-team:completed",
+  "goal:completed",
+  "plan:completed",
   "workflow:completed",
   "backup:needed",
   "backup:completed",
@@ -797,6 +826,13 @@ export function TaskForm({
   }))
   const { initialValues, defaultTimezone, initialForm } = baseline
   const [f, updateForm] = useReducer(formReducer, initialForm)
+  // Where the scheduler will bind the task: an existing one keeps its
+  // workspace, or its lack of one, and a new one takes the open workspace.
+  const activeProjectId = useProjectStore((state) => state.activeProjectId)
+  const workspaceId =
+    editing || initialValues?.workspaceResolved
+      ? initialValues?.projectId
+      : (initialValues?.projectId ?? activeProjectId ?? undefined)
   const runPreview = useMemo(() => {
     const { trigger, endAt } = taskFormSchedule(
       {
@@ -810,6 +846,7 @@ export function TaskForm({
         runAtDate: f.runAtDate,
         runAtTime: f.runAtTime,
         eventType: f.eventType,
+        eventOutcomes: f.eventOutcomes,
         endAtDate: f.endAtDate,
         endAtTime: f.endAtTime,
       },
@@ -846,6 +883,7 @@ export function TaskForm({
     f.runAtDate,
     f.runAtTime,
     f.eventType,
+    f.eventOutcomes,
     f.endAtDate,
     f.endAtTime,
     f.maxRuns,
@@ -1206,6 +1244,9 @@ export function TaskForm({
       case "event":
         if (!f.eventType.trim()) {
           errors.triggerError = t("eventTypeRequired") || "Event type is required"
+          hasErrors = true
+        } else if (isCompletionEventType(f.eventType) && f.eventOutcomes.length === 0) {
+          errors.triggerError = t("eventOutcomesRequired")
           hasErrors = true
         }
         break
@@ -1649,6 +1690,45 @@ export function TaskForm({
                   className="h-10 transition-all focus:ring-2 focus:ring-primary/20"
                   data-testid="scheduler-event-type-custom"
                 />
+              )}
+              {isCompletionEventType(f.eventType) && (
+                <div
+                  role="group"
+                  aria-labelledby={`${scheduleId}-outcomes`}
+                  className="space-y-2 pt-1"
+                  data-testid="scheduler-event-outcomes"
+                >
+                  <Label id={`${scheduleId}-outcomes`} className="text-sm">
+                    {t("eventOutcomesLabel")}
+                  </Label>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2">
+                    {TASK_EVENT_OUTCOMES.map((outcome) => (
+                      <div key={outcome} className="flex items-center gap-2">
+                        <Checkbox
+                          id={`${scheduleId}-outcome-${outcome}`}
+                          checked={f.eventOutcomes.includes(outcome)}
+                          onCheckedChange={(checked) =>
+                            updateForm({
+                              eventOutcomes: TASK_EVENT_OUTCOMES.filter((known) =>
+                                known === outcome
+                                  ? checked === true
+                                  : f.eventOutcomes.includes(known)
+                              ),
+                              triggerError: null,
+                            })
+                          }
+                        />
+                        <Label
+                          htmlFor={`${scheduleId}-outcome-${outcome}`}
+                          className="text-sm font-normal"
+                        >
+                          {t(`eventOutcomes.${outcome}`)}
+                        </Label>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{t("eventOutcomesHelp")}</p>
+                </div>
               )}
             </div>
           )}
@@ -2518,6 +2598,13 @@ export function TaskForm({
                 />
               </div>
             )}
+            <div className="sm:col-span-2">
+              <RunConditionsField
+                value={f.conditions}
+                onChange={(conditions) => updateForm({ conditions })}
+                workspaceId={workspaceId}
+              />
+            </div>
           </div>
 
           {/* Task Dependencies */}

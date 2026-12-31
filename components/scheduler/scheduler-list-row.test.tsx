@@ -126,6 +126,7 @@ describe("SchedulerListRow", () => {
       ["unsupported-type", {}, "Cannot run on this host"],
       ["running", {}, "Running now"],
       ["running", { processCount: 2 }, "Running now, 2 live processes"],
+      ["awaits-acceptance", {}, "Waiting for you to accept the result"],
       ["needs-approval", {}, "Waiting for your approval"],
       ["needs-approval", { tools: "Bash, Edit" }, "Waiting for approval to use Bash, Edit"],
       ["needs-approval", { roots: "/repo" }, "Waiting for you to trust /repo"],

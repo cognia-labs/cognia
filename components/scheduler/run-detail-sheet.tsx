@@ -136,7 +136,9 @@ export function RunDetailSheet({
   // A run that stopped for want of an approver keeps its session link and
   // result: the conversation is where the user sees what it was about to do.
   const approval = runApprovalRequest(run)
-  const showResult = run.result !== undefined && (run.status !== "failed" || approval !== null)
+  const showResult =
+    run.result !== undefined &&
+    (run.status !== "failed" || approval !== null || run.acceptance === "pending")
   const index = runs.findIndex((candidate) => candidate.unifiedId === run.unifiedId)
   const previous = index > 0 ? runs[index - 1] : undefined
   const next = index >= 0 && index < runs.length - 1 ? runs[index + 1] : undefined
@@ -384,6 +386,20 @@ export function RunDetailSheet({
             </section>
           ) : null}
 
+          {run.acceptance === "pending" ? (
+            <Surface asChild>
+              <section
+                className="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-xs"
+                data-testid="run-sheet-acceptance"
+              >
+                <h3 className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                  {tApproval("acceptancePill")}
+                </h3>
+                <p className="mt-1 text-muted-foreground">{tApproval("acceptance")}</p>
+              </section>
+            </Surface>
+          ) : null}
+
           {approval ? (
             <Surface asChild>
               <section
@@ -442,7 +458,7 @@ export function RunDetailSheet({
             </section>
           ) : null}
 
-          {run.error && !approval ? (
+          {run.error && !approval && run.acceptance !== "pending" ? (
             <section data-testid="run-sheet-error">
               <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-red-600 dark:text-red-400">
                 {t("error")}

@@ -27,6 +27,10 @@ import {
   applyPatchFiles,
 } from "@/components/chat/message-parts/mcp-renderers/apply-patch-card"
 import {
+  AgentTaskApprovalPreview,
+  isAgentTaskApprovalTool,
+} from "@/components/chat/decisions/agent-task-approval-preview"
+import {
   isScheduleApprovalTool,
   ScheduledTaskApprovalPreview,
 } from "@/components/chat/decisions/scheduled-task-approval-preview"
@@ -236,9 +240,12 @@ export function ToolInputPreview({ approval }: { approval: PendingApproval }) {
   // A schedule write (built-in `schedule.*` skill): name the task and say the
   // schedule in words instead of dumping `{ "taskId": "…" }`.
   // The SDK's own permission prompt names it through the plugin-tools bridge.
-  const scheduleName = name.replace(/^mcp__cognia-plugin-tools__/, "")
-  if (isScheduleApprovalTool(scheduleName)) {
-    return <ScheduledTaskApprovalPreview toolName={scheduleName} input={input} />
+  const skillName = name.replace(/^mcp__cognia-plugin-tools__/, "")
+  if (isScheduleApprovalTool(skillName)) {
+    return <ScheduledTaskApprovalPreview toolName={skillName} input={input} />
+  }
+  if (isAgentTaskApprovalTool(skillName)) {
+    return <AgentTaskApprovalPreview toolName={skillName} input={input} />
   }
 
   if (Object.keys(input).length === 0) {

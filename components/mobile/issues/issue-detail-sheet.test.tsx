@@ -3,6 +3,7 @@
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${Object.values(vars).join(",")}` : key,
+  useFormatter: () => ({ dateTime: (at: number) => String(at) }),
 }))
 
 let eventsResult: unknown[] = []
@@ -208,9 +209,11 @@ describe("IssueDetailSheet", () => {
           status: "failed",
           summary: "half the tests",
           error: "boom",
+          verdict: { outcome: "rework", by: { kind: "human" }, at: 5, reason: "Add the rest" },
         },
       ]
       renderSheet()
+      expect(screen.getByTestId("result-verdict-rework")).toHaveTextContent("Add the rest")
       expect(screen.getByTestId("issues-mobile-detail-runs")).toBeInTheDocument()
       expect(screen.getByTestId("issues-mobile-run-failed")).toBeInTheDocument()
       expect(screen.getByText("run.status.failed")).toBeInTheDocument()

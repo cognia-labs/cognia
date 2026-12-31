@@ -1,19 +1,25 @@
 "use client"
 
 /**
- * What a piece of agent work handed back, and the one place a person accepts
- * it or ends it (ADR-0288). The task board and the issue panel both open it,
- * so nobody judges a result they have not been shown.
+ * What a piece of agent work handed back, and the one place a person decides
+ * what happens to it: accept it, send it back, end it, go on with it or open it
+ * again (ADR-0288). The task board and the issue panel both open it, so nobody
+ * judges a result they have not been shown.
  */
 
 import { useId, useRef, useState } from "react"
 import Link from "next/link"
 import { useFormatter, useTranslations } from "next-intl"
-import { CheckIcon, CircleSlashIcon, MessageSquareIcon } from "lucide-react"
-import type {
-  ResultVerdict,
-  ResultVerdictOutcome,
-} from "@cognia/plugin-contract/types/issues/index"
+import {
+  CheckIcon,
+  CircleHelpIcon,
+  CircleSlashIcon,
+  MessageSquareIcon,
+  PlayIcon,
+  RotateCcwIcon,
+  Undo2Icon,
+} from "lucide-react"
+import type { ResultVerdict, WorkContinuation } from "@cognia/plugin-contract/types/issues/index"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -28,6 +34,24 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { RESULT_VERDICT_REASON_MAX } from "@/lib/agent-tasks/attempt-result"
+import type { AttemptReview } from "@/types/agent/agent-task"
+
+/**
+ * What a person can do with the result in front of them. `continue` takes up
+ * work that stopped, `reopen` goes back to work that was accepted.
+ */
+export type ResultAction = "accept" | "rework" | "end" | "continue" | "reopen"
+
+/** Actions that mean nothing without the person's words. */
+const NEEDS_REASON: ReadonlySet<ResultAction> = new Set(["rework", "end", "reopen"])
+
+const ACTION_ICONS = {
+  accept: CheckIcon,
+  rework: Undo2Icon,
+  end: CircleSlashIcon,
+  continue: PlayIcon,
+  reopen: RotateCcwIcon,
+} as const satisfies Record<ResultAction, typeof CheckIcon>
 
 export interface ResultPanelProps {
   open: boolean
@@ -36,19 +60,29 @@ export interface ResultPanelProps {
   subtitle?: string
   /** The result is still being read. */
   loading?: boolean
+  /** The work has not ended, so there is no result yet. */
+  running?: boolean
   /** What the agent said. Absent when it ended without words. */
   text?: string
   /** Why the work stopped, when it failed. */
   error?: string
+  /** What the engine reported behind `error`, in its own words. */
+  errorDetail?: string
   conversationHref?: string
   /** Said above the result: it is not the latest one, for example. */
   notice?: React.ReactNode
+  /** The earlier work this went on from. */
+  continues?: WorkContinuation & { newConversation?: true }
   verdict?: ResultVerdict
+  /** Why a person is asked about this result, or why nobody was. Shown until there is a verdict. */
+  review?: AttemptReview
+  /** What a person can do now, the least likely first. */
+  actions?: readonly ResultAction[]
   /**
-   * Present while the result waits for a person. Resolves true once the
-   * decision is recorded, which closes the panel; the caller says why not.
+   * Carries one out, with what the person wrote. Resolves true once it is
+   * recorded, which closes the panel; the caller says why not.
    */
-  onJudge?: (outcome: ResultVerdictOutcome, reason?: string) => Promise<boolean>
+  onAct?: (action: ResultAction, text?: string) => Promise<boolean>
   /** Where focus goes when the element that opened the panel is gone. */
   returnFocus?: () => HTMLElement | null
   children?: React.ReactNode
@@ -60,12 +94,17 @@ export function ResultPanel({
   title,
   subtitle,
   loading = false,
+  running = false,
   text,
   error,
+  errorDetail,
   conversationHref,
   notice,
+  continues,
   verdict,
-  onJudge,
+  review,
+  actions = [],
+  onAct,
   returnFocus,
   children,
 }: ResultPanelProps) {
@@ -109,13 +148,19 @@ export function ResultPanel({
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
         >
           {notice}
-          {verdict ? <VerdictLine verdict={verdict} /> : null}
+          {continues ? <ContinuesLine continues={continues} /> : null}
+          {verdict ? (
+            <VerdictLine verdict={verdict} />
+          ) : review ? (
+            <ReviewLine review={review} />
+          ) : null}
           {error ? (
             <p
               className="rounded-md border border-destructive/40 bg-destructive/5 p-2 text-sm break-words text-destructive"
               data-testid="result-panel-error"
             >
               {error}
+              {errorDetail ? <span className="mt-1 block text-xs">{errorDetail}</span> : null}
             </p>
           ) : null}
           {loading ? (
@@ -129,7 +174,7 @@ export function ResultPanel({
             </div>
           ) : (
             <p className="text-sm text-muted-foreground" data-testid="result-panel-empty">
-              {conversationHref ? t("noTextOpen") : t("noText")}
+              {running ? t("stillRunning") : conversationHref ? t("noTextOpen") : t("noText")}
             </p>
           )}
           {conversationHref ? (
@@ -142,20 +187,31 @@ export function ResultPanel({
           ) : null}
           {children}
         </div>
-        {onJudge && !loading ? (
-          <VerdictActions onJudge={onJudge} onDone={() => onOpenChange(false)} />
+        {onAct && actions.length > 0 && !loading ? (
+          <ResultActions actions={actions} onAct={onAct} onDone={() => onOpenChange(false)} />
         ) : null}
       </SheetContent>
     </Sheet>
   )
 }
 
-/** Who decided, when, and why, in one line. */
+const VERDICT_ICONS = {
+  accepted: ACTION_ICONS.accept,
+  rework: ACTION_ICONS.rework,
+  ended: ACTION_ICONS.end,
+} as const satisfies Record<ResultVerdict["outcome"], typeof CheckIcon>
+
+/** Only sending back can be an assistant's doing (ADR-0288 §13). */
+function decidedAs(verdict: ResultVerdict) {
+  if (verdict.outcome !== "rework" || verdict.by.kind === "human") return verdict.outcome
+  return verdict.confirmed ? "reworkConfirmed" : "reworkByAssistant"
+}
+
+/** What was decided, when, and why, in one line. */
 export function VerdictLine({ verdict }: { verdict: ResultVerdict }) {
   const t = useTranslations("resultVerdict")
   const format = useFormatter()
-  const accepted = verdict.outcome === "accepted"
-  const Icon = accepted ? CheckIcon : CircleSlashIcon
+  const Icon = VERDICT_ICONS[verdict.outcome]
   return (
     <p
       className="flex items-start gap-1.5 text-xs text-muted-foreground"
@@ -163,7 +219,7 @@ export function VerdictLine({ verdict }: { verdict: ResultVerdict }) {
     >
       <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
       <span className="min-w-0 break-words">
-        {t(`decided.${verdict.outcome}`, {
+        {t(`decided.${decidedAs(verdict)}`, {
           at: format.dateTime(verdict.at, { dateStyle: "medium", timeStyle: "short" }),
         })}
         {verdict.reason ? <span className="block">{verdict.reason}</span> : null}
@@ -172,24 +228,75 @@ export function VerdictLine({ verdict }: { verdict: ResultVerdict }) {
   )
 }
 
-function VerdictActions({
-  onJudge,
+/** Why a person is asked about a result, or why nobody was (ADR-0288 §5). */
+export function ReviewLine({ review }: { review: AttemptReview }) {
+  const t = useTranslations("resultVerdict")
+  const format = useFormatter()
+  const Icon = review.asked ? CircleHelpIcon : CheckIcon
+  return (
+    <p
+      className="flex items-start gap-1.5 text-xs text-muted-foreground"
+      data-testid="result-review"
+    >
+      <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
+      <span className="min-w-0 break-words">
+        {t(review.asked ? "why.asked" : "why.notAsked", {
+          reasons: format.list(review.reasons.map((reason) => t(`why.reason.${reason}`))),
+        })}
+      </span>
+    </p>
+  )
+}
+
+/** What this work goes on from, and what was asked of it. */
+export function ContinuesLine({
+  continues,
+}: {
+  continues: WorkContinuation & { newConversation?: true }
+}) {
+  const t = useTranslations("resultVerdict")
+  return (
+    <p className="text-xs break-words text-muted-foreground" data-testid="result-continues">
+      {t(`continues.${continues.kind}`)}
+      {continues.by.kind === "agent" ? (
+        <> {t(continues.confirmed ? "continues.byAssistantConfirmed" : "continues.byAssistant")}</>
+      ) : null}
+      {continues.reason ? (
+        <span className="block whitespace-pre-wrap">{continues.reason}</span>
+      ) : null}
+      {continues.newConversation ? (
+        <span className="block">{t("continues.newConversation")}</span>
+      ) : null}
+    </p>
+  )
+}
+
+function ResultActions({
+  actions,
+  onAct,
   onDone,
 }: {
-  onJudge: NonNullable<ResultPanelProps["onJudge"]>
+  actions: readonly ResultAction[]
+  onAct: NonNullable<ResultPanelProps["onAct"]>
   onDone: () => void
 }) {
   const t = useTranslations("resultVerdict")
-  const reasonId = useId()
-  const [ending, setEnding] = useState(false)
-  const [reason, setReason] = useState("")
+  const textId = useId()
+  const hintId = useId()
+  /** The action whose words are being written. */
+  const [writing, setWriting] = useState<Exclude<ResultAction, "accept"> | null>(null)
+  const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
+  // The result can be decided elsewhere while the reason is being written.
+  const open = writing && actions.includes(writing) ? writing : null
+  const required = open !== null && NEEDS_REASON.has(open)
 
-  const judge = async (outcome: ResultVerdictOutcome) => {
+  const act = async (action: ResultAction) => {
     if (busy) return
     setBusy(true)
     try {
-      if (await onJudge(outcome, outcome === "ended" ? reason.trim() : undefined)) onDone()
+      const words = action === "accept" ? "" : text.trim()
+      if (await onAct(action, words || undefined)) onDone()
     } finally {
       setBusy(false)
     }
@@ -197,49 +304,64 @@ function VerdictActions({
 
   return (
     <SheetFooter className="border-t pb-[max(1rem,env(safe-area-inset-bottom))]">
-      {ending ? (
+      {open ? (
         <form
           className="flex flex-col gap-2"
           onSubmit={(event) => {
             event.preventDefault()
-            if (reason.trim()) void judge("ended")
+            if (!required || text.trim()) void act(open)
           }}
         >
-          <Label htmlFor={reasonId}>{t("reasonLabel")}</Label>
+          <Label htmlFor={textId}>{t(`write.${open}.label`)}</Label>
           <Textarea
-            id={reasonId}
+            id={textId}
             autoFocus
-            required
+            required={required}
             rows={3}
             maxLength={RESULT_VERDICT_REASON_MAX}
-            value={reason}
+            value={text}
             disabled={busy}
-            onChange={(event) => setReason(event.target.value)}
+            aria-describedby={hintId}
+            onChange={(event) => setText(event.target.value)}
           />
-          <p className="text-xs text-muted-foreground">{t("endHint")}</p>
+          <p id={hintId} className="text-xs text-muted-foreground">
+            {t(`write.${open}.hint`)}
+          </p>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" disabled={busy} onClick={() => setEnding(false)}>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setWriting(null)}>
               {t("back")}
             </Button>
-            <Button type="submit" variant="destructive" disabled={busy || !reason.trim()}>
+            <Button
+              type="submit"
+              variant={open === "end" ? "destructive" : "default"}
+              disabled={busy || (required && !text.trim())}
+            >
               {busy ? <Spinner className="size-3.5" /> : null}
-              {t("confirmEnd")}
+              {t(`write.${open}.confirm`)}
             </Button>
           </div>
         </form>
       ) : (
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="outline" disabled={busy} onClick={() => setEnding(true)}>
-            {t("end")}
-          </Button>
-          <Button type="button" disabled={busy} onClick={() => void judge("accepted")}>
-            {busy ? (
-              <Spinner className="size-3.5" />
-            ) : (
-              <CheckIcon className="size-3.5" aria-hidden />
-            )}
-            {t("accept")}
-          </Button>
+          {actions.map((action, index) => {
+            const Icon = ACTION_ICONS[action]
+            return (
+              <Button
+                key={action}
+                type="button"
+                variant={index === actions.length - 1 ? "default" : "outline"}
+                disabled={busy}
+                onClick={() => (action === "accept" ? void act(action) : setWriting(action))}
+              >
+                {busy && action === "accept" ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  <Icon className="size-3.5" aria-hidden />
+                )}
+                {t(`action.${action}`)}
+              </Button>
+            )
+          })}
         </div>
       )}
     </SheetFooter>

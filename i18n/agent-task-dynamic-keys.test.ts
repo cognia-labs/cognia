@@ -7,17 +7,24 @@
 import enMessages from "./messages/en.json"
 import zhMessages from "./messages/zh-CN.json"
 
+import type { ResultAction } from "@/components/agent/result-panel"
+import type { AttemptEnding } from "@/lib/agent-tasks/attempt-result"
 import type { AgentTaskGesture, AgentTaskGestureDenial } from "@/lib/agent-tasks/dispatch"
 import type { AgentTaskMoveDenial } from "@/lib/agent-tasks/state-machine"
 import type { AcceptedResultWait } from "@/lib/issues/result-verdict"
-import type { JudgeResultDenial } from "@/lib/issues/verdict"
+import type { IssueWorkDenial } from "@/lib/issues/verdict"
+import type { AgentTaskWriteVerb } from "@/lib/skills/built-in/_shared/agent-task-tools"
 import type {
   AgentTaskApprovalPolicy,
   AgentTaskAttemptStatus,
   AgentTaskPriority,
   AgentTaskStatus,
+  AttemptReview,
 } from "@/types/agent/agent-task"
-import type { ResultVerdictOutcome } from "@cognia/plugin-contract/types/issues/index"
+import type {
+  ResultVerdictOutcome,
+  WorkContinuationKind,
+} from "@cognia/plugin-contract/types/issues/index"
 
 /** A member missing from the map is a type error. */
 const keys = <K extends string>(prefix: string, members: Record<K, true>) =>
@@ -64,6 +71,7 @@ const KEYS = [
   // A refused move has words of its own, above.
   ...keys<Exclude<AgentTaskGestureDenial, AgentTaskMoveDenial>>("agentTaskBoard.refused", {
     consent: true,
+    "assignee-changed": true,
     "delivery-owned": true,
     "did-not-start": true,
     "ended-first": true,
@@ -71,30 +79,85 @@ const KEYS = [
     failed: true,
     "host-changed": true,
     "issue-owned": true,
+    "issue-refused": true,
+    "no-running-attempt": true,
+    "not-delivered": true,
     "not-startable": true,
+    "not-started": true,
     offline: true,
     "permission-denied": true,
     "person-required": true,
     "reason-required": true,
     "schedule-refused": true,
     "start-refused": true,
+    "still-running": true,
     "task-not-found": true,
     "transition-denied": true,
     unanswered: true,
   }),
-  ...keys<AgentTaskGesture["kind"] | "startQueued">("agentTaskBoard.sent", {
+  ...keys<AgentTaskGesture["kind"] | "startQueued" | "message" | "next">("agentTaskBoard.sent", {
     start: true,
     startQueued: true,
     move: true,
     comment: true,
+    message: true,
+    next: true,
+    continue: true,
     judge: true,
   }),
-  ...keys<JudgeResultDenial>("resultVerdict.refused", {
+  ...keys<WorkContinuationKind>("agentTaskBoard.next", {
+    continue: true,
+    rework: true,
+    reopen: true,
+  }),
+  ...keys<AttemptEnding>("agentTaskBoard.attemptError", {
+    deliveryUncertain: true,
+    interrupted: true,
+    resultNotSaved: true,
+    stopUnconfirmed: true,
+    timedOut: true,
+    turnIncomplete: true,
+  }),
+  ...["option", "placeholder", "hint", "submit"].flatMap((part) =>
+    ["note", "agent", "next"].map((purpose) => `agentTaskBoard.message.${purpose}.${part}`)
+  ),
+  ...["agent", "waiting", "taken"].map((state) => `agentTaskBoard.message.state.${state}`),
+  ...keys<ResultAction>("resultVerdict.action", {
+    accept: true,
+    rework: true,
+    end: true,
+    continue: true,
+    reopen: true,
+  }),
+  ...["label", "hint", "confirm"].flatMap((part) =>
+    ["rework", "end", "continue", "reopen"].map((action) => `resultVerdict.write.${action}.${part}`)
+  ),
+  ...keys<WorkContinuationKind | "newConversation">("resultVerdict.continues", {
+    continue: true,
+    rework: true,
+    reopen: true,
+    newConversation: true,
+  }),
+  ...keys<IssueWorkDenial | "not-started">("resultVerdict.refused", {
+    "assignee-changed": true,
     "delivery-owned": true,
     expired: true,
     "not-found": true,
+    "not-started": true,
     "person-required": true,
     "reason-required": true,
+  }),
+  ...keys<AttemptReview["reasons"][number]>("resultVerdict.why.reason", {
+    always: true,
+    "check-failed": true,
+    delivery: true,
+    "files-changed": true,
+    issue: true,
+    never: true,
+    "no-record": true,
+    "no-risk": true,
+    "sent-outside": true,
+    unfinished: true,
   }),
   ...keys<AcceptedResultWait>("resultVerdict.wait", {
     merge: true,
@@ -102,9 +165,37 @@ const KEYS = [
     "pull-request-closed": true,
     "sub-issues": true,
   }),
-  ...["decided", "judged"].flatMap((family) =>
-    keys<ResultVerdictOutcome>(`resultVerdict.${family}`, { accepted: true, ended: true })
-  ),
+  ...keys<ResultVerdictOutcome>("resultVerdict.decided", {
+    accepted: true,
+    rework: true,
+    ended: true,
+  }),
+  "resultVerdict.decided.reworkByAssistant",
+  "resultVerdict.decided.reworkConfirmed",
+  ...keys<AgentTaskWriteVerb | "giveUp">("agentTaskBoard.assistantRequest.verb", {
+    stop: true,
+    giveUp: true,
+    steer: true,
+    retry: true,
+    rework: true,
+  }),
+  ...keys<AgentTaskWriteVerb | "giveUp" | "steerNext">("agentTaskBoard.assistantRequest.effect", {
+    stop: true,
+    giveUp: true,
+    steer: true,
+    steerNext: true,
+    retry: true,
+    rework: true,
+  }),
+  ...keys<Exclude<AgentTaskWriteVerb, "stop">>("agentTaskBoard.assistantRequest.text", {
+    steer: true,
+    retry: true,
+    rework: true,
+  }),
+  ...keys<Exclude<ResultVerdictOutcome, "rework">>("resultVerdict.judged", {
+    accepted: true,
+    ended: true,
+  }),
 ]
 
 const lookup = (messages: unknown, path: string) =>

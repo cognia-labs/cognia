@@ -463,5 +463,10 @@
     "collapse": "Collapse",
     "expand": "Expand",
     "more": "{count, number} more"
+  },
+  "evidence": {
+    "title": "What the run did",
+    "open": "Open the run",
+    "ranOn": "Ran on {place}"
   }
 }

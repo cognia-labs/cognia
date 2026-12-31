@@ -168,6 +168,28 @@ describe("RunDetailSheet", () => {
     expect(screen.queryByTestId("run-sheet-stack")).toBeNull()
   })
 
+  it("says that the result waits for acceptance, and shows it instead of an error", () => {
+    render(
+      <RunDetailSheet
+        open
+        onOpenChange={() => {}}
+        run={makeRun({
+          status: "failed",
+          terminalReason: "needs-approval",
+          acceptance: "pending",
+          error: { message: "Goal is awaiting user acceptance" },
+          result: { text: "All tidy" },
+        })}
+      />
+    )
+    expect(screen.getByTestId("run-sheet-acceptance")).toHaveTextContent(
+      "Waiting for you to accept the result"
+    )
+    expect(screen.queryByTestId("run-sheet-error")).toBeNull()
+    expect(screen.queryByTestId("run-sheet-approval")).toBeNull()
+    expect(screen.getByTestId("run-sheet-result")).toHaveTextContent("All tidy")
+  })
+
   describe("a run that stopped for approval", () => {
     const blocked = (result: unknown) =>
       makeRun({

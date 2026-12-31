@@ -146,6 +146,7 @@ import { applyTaskEdit } from "@/lib/scheduler/task-edit"
 import { makeScheduledTask } from "@/lib/storybook/fixtures/scheduler"
 import type { UpdateScheduledTaskInput } from "@/types/scheduler"
 import { TaskForm } from "./task-form"
+import { useProjectStore } from "@/stores/project/project-store"
 
 const hintMock = RunEstimateHint as unknown as jest.Mock
 
@@ -223,6 +224,56 @@ describe("TaskForm", () => {
     expect((presetSelect as HTMLSelectElement).value).toBe("backup:completed")
     fireEvent.change(presetSelect, { target: { value: "custom" } })
     expect((screen.getByTestId("scheduler-event-type-custom") as HTMLInputElement).value).toBe("")
+  })
+
+  describe("the outcomes a completion event runs the task on", () => {
+    const form = (trigger: Record<string, unknown>, onSubmit = jest.fn()) => {
+      render(
+        <TaskForm
+          initialValues={{ name: "After", type: "test", trigger: trigger as never }}
+          onSubmit={onSubmit}
+          onCancel={jest.fn()}
+        />
+      )
+      return onSubmit
+    }
+    const box = (outcome: string) =>
+      screen.getByRole("checkbox", { name: `eventOutcomes.${outcome}` })
+    const save = () => fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    const goal = { type: "event", eventType: "goal:completed" }
+
+    it("is success alone unless chosen otherwise, and then says nothing about it", () => {
+      const onSubmit = form(goal)
+      expect(screen.getByTestId("scheduler-event-outcomes")).toHaveAccessibleName(
+        "eventOutcomesLabel"
+      )
+      expect(box("success")).toBeChecked()
+      expect(box("failure")).not.toBeChecked()
+      save()
+      expect(onSubmit.mock.calls[0][0].trigger).toMatchObject(goal)
+      expect(onSubmit.mock.calls[0][0].trigger).not.toHaveProperty("outcomes")
+    })
+
+    it("sends the ones that were chosen, and needs at least one", () => {
+      const onSubmit = form({ ...goal, outcomes: ["failure"] })
+      expect(box("failure")).toBeChecked()
+      fireEvent.click(box("failure"))
+      save()
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(screen.getByText("eventOutcomesRequired")).toBeInTheDocument()
+      fireEvent.click(box("cancelled"))
+      fireEvent.click(box("success"))
+      save()
+      expect(onSubmit.mock.calls[0][0].trigger).toMatchObject({
+        ...goal,
+        outcomes: ["success", "cancelled"],
+      })
+    })
+
+    it("is not asked of an event that tells no outcome", () => {
+      form({ type: "event", eventType: "session:created" })
+      expect(screen.queryByTestId("scheduler-event-outcomes")).toBeNull()
+    })
   })
 
   it("labels the progress notification inert for every type but plugin", () => {
@@ -930,6 +981,62 @@ describe("TaskForm — excluded dates and condition monitoring", () => {
         }),
       })
     )
+  })
+})
+
+describe("run conditions", () => {
+  const config = { timeout: 1_000, maxRetries: 0, retryDelay: 0, runMissedOnStartup: false }
+  const mount = (props: Partial<React.ComponentProps<typeof TaskForm>>) => {
+    const onSubmit = jest.fn()
+    render(<TaskForm onSubmit={onSubmit} onCancel={jest.fn()} {...props} />)
+    return onSubmit
+  }
+  const toggle = () => screen.getByTestId("scheduler-condition-new-commits")
+
+  afterEach(() => useProjectStore.setState({ activeProjectId: null }))
+
+  it("sends what a new task in the open workspace asks", () => {
+    useProjectStore.setState({ activeProjectId: "ws" })
+    const onSubmit = mount({
+      initialValues: { name: "Nightly", type: "test", trigger: { type: "event", eventType: "x" } },
+    })
+    fireEvent.click(toggle())
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ conditions: [{ kind: "new-commits" }] }),
+      })
+    )
+  })
+
+  it("clears the last condition of an existing task", () => {
+    const onSubmit = mount({
+      editing: true,
+      initialValues: {
+        name: "Nightly",
+        type: "test",
+        projectId: "ws",
+        trigger: { type: "event", eventType: "x" },
+        config: { ...config, conditions: [{ kind: "new-commits" }] },
+      },
+    })
+    fireEvent.click(toggle())
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    expect(onSubmit).toHaveBeenCalledWith({ clearFields: ["config.conditions"] })
+  })
+
+  it("does not lend an existing task the open workspace", () => {
+    useProjectStore.setState({ activeProjectId: "ws" })
+    mount({
+      editing: true,
+      initialValues: {
+        name: "Nightly",
+        type: "test",
+        trigger: { type: "event", eventType: "x" },
+        config,
+      },
+    })
+    expect(toggle()).toBeDisabled()
   })
 })
 

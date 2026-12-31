@@ -49,6 +49,33 @@ describe("RunRow", () => {
     expect(screen.getByTestId("run-status-failed")).toBeInTheDocument()
   })
 
+  it("reads as waiting for the person once the work is done, and not as a crash", () => {
+    const { rerender } = render(<RunRow run={run({ acceptance: "pending" })} onOpen={jest.fn()} />)
+    expect(screen.getByTestId("run-status-awaits-acceptance")).toHaveTextContent("To accept")
+    expect(screen.getByText(/Tasks that follow it start after that/)).toBeInTheDocument()
+    // A goal that waits is not finished, and its row says "failed" until it is accepted.
+    rerender(
+      <RunRow
+        run={run({
+          acceptance: "pending",
+          status: "failed",
+          terminalReason: "needs-approval",
+          error: { message: "Goal is awaiting user acceptance" },
+        })}
+        onOpen={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("run-status-awaits-acceptance")).toBeInTheDocument()
+    expect(screen.queryByTestId("run-status-failed")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("run-row-error")).not.toBeInTheDocument()
+  })
+
+  it("says that the result of a finished run was turned down", () => {
+    render(<RunRow run={run({ acceptance: "rejected" })} onOpen={jest.fn()} />)
+    expect(screen.queryByTestId("run-status-awaits-acceptance")).not.toBeInTheDocument()
+    expect(screen.getByText(/the result was turned down/)).toBeInTheDocument()
+  })
+
   describe("a run that stopped for approval", () => {
     const blocked = (result: unknown) =>
       run({
@@ -165,6 +192,16 @@ describe("RunRow", () => {
       />
     )
     expect(screen.getByTestId("run-row-reason")).toHaveTextContent("Skipped by overlap policy")
+  })
+
+  it.each([
+    ["no-new-commits", "Skipped: no new commits since the last successful run"],
+    ["no-matching-issues", "Skipped: no open issue is in the view"],
+    ["condition-unknown", "Skipped: could not tell whether the run conditions hold"],
+    ["condition-timeout", "reading them took too long"],
+  ])("tells an unchanged condition from an unreadable one: %s", (terminalReason, text) => {
+    render(<RunRow run={run({ status: "skipped", terminalReason })} onOpen={jest.fn()} />)
+    expect(screen.getByTestId("run-row-reason")).toHaveTextContent(text)
   })
 
   it("offers Stop only on a running row when the caller can cancel", () => {

@@ -1,11 +1,11 @@
 {
-  "addNote": "添加备注",
   "approval": {
     "auto": "成功后自动通过",
     "manual": "始终由我验收",
     "on-risk": "有风险时由我验收"
   },
   "approvalLabel": "验收方式",
+  "approvalRiskHint": "改动了文件、向外发送了内容、检查没有通过，或者运行没有正常结束时会问你。",
   "attempt": "第 {number} 次：{status}",
   "attemptStatus": {
     "cancelled": "已取消",
@@ -36,10 +36,7 @@
   "emptyTitle": "暂无任务",
   "error": "任务操作失败：{message}",
   "notScheduled": "计划时间没有生效，到时不会自动开始。",
-  "noteHint": "备注只留在任务上，不会发给 Agent。",
-  "noteLabel": "备注",
-  "notePlaceholder": "写一条备注…",
-  "notes": "备注",
+  "notes": "备注和指令",
   "orderElsewhere": "请在 {host} 上调整顺序。",
   "pause": "暂停",
   "placement": {
@@ -76,6 +73,7 @@
     "normal": "普通"
   },
   "priorityLabel": "优先级",
+  "priorityHint": "多个任务等待空位时，优先级高的先开始。每等待半小时，优先级提高一级。",
   "refused": {
     "consent": "需要先在 {host} 上允许这个操作。",
     "consentCode": "需要先在 {host} 上允许这个操作，代码：{code}",
@@ -94,11 +92,16 @@
     "unanswered": "{host} 没有回应，请先查看任务再重试。",
     "did-not-start": "任务没有开始，请重试。",
     "schedule-refused": "定时计划没有接受这次改动，请重试。",
-    "ended-first": "取消之前，工作已经结束。",
-    "issue-owned": "这个任务属于一个议题，请重新运行那个议题。"
+    "ended-first": "停下之前，工作已经结束。",
+    "issue-owned": "这个任务属于一个议题，请重新运行那个议题。",
+    "still-running": "Agent 还没有停下，停下后任务状态才会改变。",
+    "not-started": "你的决定已保存，但下一次执行没有开始，请从卡片上再次开始。",
+    "issue-refused": "这个任务所属的议题现在不能运行，请打开议题查看原因。",
+    "no-running-attempt": "现在没有 Agent 能接收这条消息，可以排到下一次。",
+    "not-delivered": "Agent 没有接收这条消息，可以排到下一次。",
+    "assignee-changed": "负责人在那次运行后变了，请重新开始一次运行。"
   },
   "removeDependency": "移除依赖",
-  "resume": "继续",
   "retry": "重试",
   "reviewResult": "查看并验收",
   "runChanged": "任务或定时计划已变更，请重新查看后再执行。",
@@ -109,11 +112,14 @@
     "judge": "决定已记录到 {host}。",
     "move": "已在 {host} 上更改。",
     "start": "已在 {host} 上开始。",
-    "startQueued": "已在 {host} 上排队，前一次执行结束后开始。"
+    "startQueued": "已在 {host} 上排队，有空位时自动开始。",
+    "continue": "已在 {host} 上开始下一次执行。",
+    "message": "已发给 {host} 上的 Agent。",
+    "next": "已保存到 {host}，留给下一次执行。"
   },
   "showLatest": "查看最新",
   "start": "开始",
-  "startQueued": "已排队，前一次执行结束后开始。",
+  "startQueued": "已排队，有空位时自动开始。",
   "status": {
     "blocked": "阻塞",
     "cancelled": "已取消",
@@ -131,5 +137,82 @@
   "waitsFor": "等待「{title}」（{status}）",
   "waitsForGone": "等待的任务已不存在",
   "workspaceLabel": "工作区",
-  "attemptFailed": "执行失败，没有给出原因。"
+  "attemptError": {
+    "deliveryUncertain": "指令已发送，但不知道结果。再次运行前，请先检查 Agent 做了什么。",
+    "interrupted": "应用在工作结束前关闭了。",
+    "resultNotSaved": "工作已完成，但保存失败。再次运行前，请先检查改动。",
+    "timedOut": "任务超出了时间限制。",
+    "turnIncomplete": "Agent 没有做完就停下了。",
+    "stopUnconfirmed": "已要求 Agent 停下，但无法确认它是否停下。再次开始前，请先查看执行记录。"
+  },
+  "attemptFailed": "执行失败，没有给出原因。",
+  "openRun": "执行记录",
+  "continue": "继续",
+  "pauseRequested": "正在停下，Agent 还在运行。",
+  "waitingForSlot": "正在等待空位，轮到后会自动开始。",
+  "leaveQueue": "退出排队",
+  "next": {
+    "continue": "下一次会从停下的地方接着做。",
+    "rework": "下一次会按意见返工。",
+    "reopen": "下一次会在已通过的结果上继续做。"
+  },
+  "message": {
+    "to": "用途",
+    "note": {
+      "option": "留作备注",
+      "placeholder": "写一条备注…",
+      "hint": "备注只留在任务上，不会发给 Agent。",
+      "submit": "添加备注"
+    },
+    "agent": {
+      "option": "现在发给 Agent",
+      "placeholder": "告诉 Agent…",
+      "hint": "正在执行这个任务的 Agent 会在工作中读到它。",
+      "submit": "发送"
+    },
+    "next": {
+      "option": "排到下一次",
+      "placeholder": "写给下一次执行…",
+      "hint": "下一次执行开始时会带上它，不会因此开始执行。",
+      "submit": "排入"
+    },
+    "state": {
+      "agent": "已发给 Agent",
+      "waiting": "等待下一次执行",
+      "taken": "已交给执行"
+    },
+    "fromAssistant": "来自助手"
+  },
+  "onlyUnfinished": "没有做完（{count}）",
+  "noUnfinished": "没有未做完的任务",
+  "startedInChat": "由助手在这个对话中派发",
+  "assistantRequest": {
+    "verb": {
+      "stop": "停止这个任务",
+      "giveUp": "放弃这个任务",
+      "steer": "向这个任务追加指令",
+      "retry": "重试这个任务",
+      "rework": "退回这个结果"
+    },
+    "effect": {
+      "stop": "Agent 会停下，已经做的内容会保留，之后可以继续。",
+      "giveUp": "如果 Agent 正在工作会先停下，然后彻底取消任务。",
+      "steer": "正在执行这个任务的 Agent 会立即读到它。",
+      "steerNext": "下一次执行开始时会带上它，不会因此开始执行。",
+      "retry": "会接着上一次再执行一次。",
+      "rework": "Agent 会再执行一次来返工。"
+    },
+    "text": {
+      "steer": "指令",
+      "retry": "补充说明",
+      "rework": "需要改什么"
+    },
+    "result": "目前的结果",
+    "why": {
+      "elsewhere": "这个任务不是由这个对话派发的，所以助手先来问你。",
+      "limit": "助手已经连续退回 {count} 次，所以这次先来问你。"
+    },
+    "gone": "任务已不存在。",
+    "arguments": "原始参数"
+  }
 }

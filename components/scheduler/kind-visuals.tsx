@@ -11,7 +11,7 @@
  * attention severity.
  */
 
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import {
   ArchiveIcon,
   BotIcon,
@@ -169,6 +169,7 @@ export const SEVERITY_TONE: Record<
  */
 export function useTriggerText(): (trigger: UnifiedTriggerSummary) => string {
   const t = useTranslations("scheduler")
+  const format = useFormatter()
   return (trigger) => {
     switch (trigger.type) {
       case "cron":
@@ -182,10 +183,18 @@ export function useTriggerText(): (trigger: UnifiedTriggerSummary) => string {
         // not its wire id. Only colon ids are presets; a dotted id cannot be
         // a message key.
         const preset = `eventTypePresets.${trigger.eventType ?? ""}`
-        if (trigger.eventType && !trigger.eventType.includes(".") && t.has(preset)) {
-          return t(preset)
-        }
-        return trigger.eventType ?? t("triggerTypes.event")
+        const event =
+          trigger.eventType && !trigger.eventType.includes(".") && t.has(preset)
+            ? t(preset)
+            : (trigger.eventType ?? t("triggerTypes.event"))
+        if (!trigger.outcomes) return event
+        return t("eventWithOutcomes", {
+          event,
+          outcomes: format.list(
+            trigger.outcomes.map((outcome) => t(`eventOutcomes.${outcome}`)),
+            { type: "disjunction" }
+          ),
+        })
       }
       default:
         return trigger.type

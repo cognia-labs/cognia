@@ -3266,6 +3266,11 @@
     },
     "empty": "No runs yet.",
     "emptyFiltered": "No runs match these filters.",
+    "evidence": {
+      "open": "Open the run",
+      "ranOn": "Ran on {place}",
+      "title": "What the run did"
+    },
     "filters": {
       "all": "All",
       "allKinds": "All kinds",
@@ -3601,14 +3606,51 @@
     "waiting": "Waiting"
   },
   "agentTaskBoard": {
-    "addNote": "Add note",
     "approval": {
       "auto": "Accept successful results automatically",
       "manual": "Always ask me",
       "on-risk": "Ask me about risky results"
     },
     "approvalLabel": "Who accepts results",
+    "approvalRiskHint": "Asks when files changed, something was sent outside, a check failed or the run did not end normally.",
+    "assistantRequest": {
+      "arguments": "Raw arguments",
+      "effect": {
+        "giveUp": "The Agent stops if it is working, and the task is cancelled for good.",
+        "retry": "Another attempt goes on from the last one.",
+        "rework": "The Agent works on it again in another attempt.",
+        "steer": "The Agent working on it reads this now.",
+        "steerNext": "The next attempt starts with this. It does not start one.",
+        "stop": "The Agent stops. What it did is kept, and the work can go on later."
+      },
+      "gone": "This task no longer exists.",
+      "result": "Result so far",
+      "text": {
+        "retry": "Note",
+        "rework": "What has to change",
+        "steer": "Message"
+      },
+      "verb": {
+        "giveUp": "Give this task up",
+        "retry": "Try this task again",
+        "rework": "Send this result back",
+        "steer": "Instruct the Agent of this task",
+        "stop": "Stop this task"
+      },
+      "why": {
+        "elsewhere": "This conversation did not start the task, so the assistant asks you first.",
+        "limit": "The assistant already sent this work back {count} times in a row, so it asks you first."
+      }
+    },
     "attempt": "Attempt {number}: {status}",
+    "attemptError": {
+      "deliveryUncertain": "The instruction was sent, but how it ended is unknown. Check what the Agent did before running it again.",
+      "interrupted": "The app closed before the work ended.",
+      "resultNotSaved": "The work is done, but saving it failed. Check what changed before running it again.",
+      "stopUnconfirmed": "The Agent was told to stop, but nothing shows that it did. Check its run before starting again.",
+      "timedOut": "The task ran out of time.",
+      "turnIncomplete": "The Agent stopped before it finished."
+    },
     "attemptFailed": "The run failed and gave no reason.",
     "attemptStatus": {
       "cancelled": "Cancelled",
@@ -3621,6 +3663,7 @@
       "running": "Running"
     },
     "cancel": "Cancel",
+    "continue": "Continue",
     "create": "Add task",
     "createElsewhere": "Tasks are kept on {host}. Add new ones there.",
     "createdNotScheduled": "\"{title}\" was created, but its time was not scheduled. Schedule it again from the card.",
@@ -3638,13 +3681,47 @@
     "emptyDescription": "Add a task above to build this Agent's queue.",
     "emptyTitle": "No tasks yet",
     "error": "Task action failed: {message}",
+    "leaveQueue": "Leave the queue",
+    "message": {
+      "agent": {
+        "hint": "The Agent working on this task reads it while it works.",
+        "option": "Send to the Agent now",
+        "placeholder": "Tell the Agent…",
+        "submit": "Send"
+      },
+      "fromAssistant": "From the assistant",
+      "next": {
+        "hint": "The next attempt is started with it. It does not start one.",
+        "option": "Keep for the next attempt",
+        "placeholder": "For the next attempt…",
+        "submit": "Keep"
+      },
+      "note": {
+        "hint": "Kept with the task. It is not sent to the Agent.",
+        "option": "Leave a note",
+        "placeholder": "Leave a note…",
+        "submit": "Add note"
+      },
+      "state": {
+        "agent": "Sent to the Agent",
+        "taken": "Given to an attempt",
+        "waiting": "Waits for the next attempt"
+      },
+      "to": "What to do with it"
+    },
+    "next": {
+      "continue": "The next attempt goes on from where this one stopped.",
+      "reopen": "The next attempt goes on from the accepted result.",
+      "rework": "The next attempt reworks the result."
+    },
+    "noUnfinished": "No unfinished tasks",
     "notScheduled": "This time is not scheduled, so the task will not start by itself.",
-    "noteHint": "Kept with the task. It is not sent to the Agent.",
-    "noteLabel": "Note",
-    "notePlaceholder": "Leave a note…",
-    "notes": "Notes",
+    "notes": "Notes and instructions",
+    "onlyUnfinished": "Unfinished ({count})",
+    "openRun": "Open run",
     "orderElsewhere": "Change the order on {host}.",
     "pause": "Pause",
+    "pauseRequested": "Stopping. The Agent is still running.",
     "placement": {
       "anotherComputer": "Another computer",
       "autoModel": "Auto",
@@ -3678,30 +3755,36 @@
       "low": "Low",
       "normal": "Normal"
     },
+    "priorityHint": "When tasks wait for a free slot, the more urgent one starts first. Waiting raises the priority one level each half hour.",
     "priorityLabel": "Priority",
     "refused": {
+      "assignee-changed": "The assignee changed since that run. Start a new run instead.",
       "consent": "Allow this on {host} first.",
       "consentCode": "Allow this on {host} first. Code: {code}",
       "delivery-owned": "This result is accepted together with its delivery.",
       "did-not-start": "The task did not start. Try again.",
-      "ended-first": "The work ended before it could be cancelled.",
+      "ended-first": "The work ended before it could be stopped.",
       "expired": "There is a newer result, or this one was already decided. Look at it again.",
       "failed": "The task did not change. Try again.",
       "host-changed": "You switched to another computer, so nothing was sent.",
       "issue-owned": "This task belongs to an issue. Run the issue again.",
+      "issue-refused": "The issue this task belongs to cannot run now. Open the issue to see why.",
+      "no-running-attempt": "No Agent is taking messages for this task now. Keep it for the next attempt instead.",
+      "not-delivered": "The Agent did not take the message. Keep it for the next attempt instead.",
       "not-startable": "The task cannot start while it is \"{status}\".",
+      "not-started": "Your decision is kept, but the next attempt did not start. Start it again from the card.",
       "offline": "Could not reach {host}. Nothing was changed.",
       "permission-denied": "This device is not allowed to do that on {host}.",
       "person-required": "Only a person can decide on a result.",
       "reason-required": "Say what is wrong with the result.",
       "schedule-refused": "The schedule did not accept the change. Try again.",
       "start-refused": "The task did not start. Open it on the computer that runs it.",
+      "still-running": "The Agent has not stopped yet. The task changes once it has.",
       "task-not-found": "The task no longer exists.",
       "transition-denied": "The change was refused on {host}. The task may have moved on.",
       "unanswered": "No answer from {host}. Check the task before you try again."
     },
     "removeDependency": "Remove dependency",
-    "resume": "Resume",
     "retry": "Retry",
     "reviewResult": "Review result",
     "runChanged": "The task or schedule changed. Review it again.",
@@ -3709,14 +3792,18 @@
     "scheduleLabel": "Planned time (optional)",
     "sent": {
       "comment": "Note added on {host}.",
+      "continue": "Started again on {host}.",
       "judge": "Decision recorded on {host}.",
+      "message": "Sent to the Agent on {host}.",
       "move": "Changed on {host}.",
+      "next": "Kept on {host} for the next attempt.",
       "start": "Started on {host}.",
-      "startQueued": "Queued on {host}. It starts when the run before it ends."
+      "startQueued": "Queued on {host}. It starts when a slot is free."
     },
     "showLatest": "Show latest",
     "start": "Start",
-    "startQueued": "Queued. It starts when the run before it ends.",
+    "startQueued": "Queued. It starts when a slot is free.",
+    "startedInChat": "Started by the assistant in this conversation",
     "status": {
       "blocked": "Blocked",
       "cancelled": "Cancelled",
@@ -3731,6 +3818,7 @@
     "titleLabel": "Task title",
     "viewResult": "View",
     "viewResultOf": "View the result of attempt {number}",
+    "waitingForSlot": "Waiting for a free slot. It starts by itself.",
     "waitsFor": "Waits for \"{title}\" ({status})",
     "waitsForGone": "Waits for a task that no longer exists",
     "workspaceLabel": "Workspace"
@@ -29885,7 +29973,7 @@
       "priority_changed": "changed priority from {from} to {to}",
       "project_changed": "moved this to another project",
       "reassigned": "reassigned this from {from} to {to}",
-      "result_judged": "{outcome, select, accepted {accepted the result} other {rejected the result and ended the work: {reason}}}",
+      "result_judged": "{outcome, select, accepted {accepted the result} rework {sent the result back: {reason}} other {rejected the result and ended the work: {reason}}}",
       "run_cancelled": "cancelled an agent run",
       "run_checked_in": "a periodic run checked in",
       "run_failed": "an agent run failed",
@@ -30570,6 +30658,7 @@
       "forceRelease": "Force release",
       "loading": "Checking which engines can run this issue…",
       "noAdapters": "No execution engine is registered yet.",
+      "open": "Open run",
       "refusal": {
         "adapter-missing": "That execution engine is not available.",
         "assignee-kind-mismatch": "Assign this issue to a matching agent or squad first.",
@@ -30866,7 +30955,7 @@
         "priority_changed": "priority changes",
         "project_changed": "project changes",
         "reassigned": "reassigned",
-        "result_judged": "result accepted or rejected",
+        "result_judged": "result accepted, sent back or rejected",
         "run_cancelled": "run cancelled",
         "run_checked_in": "run checked in",
         "run_failed": "run failed",
@@ -49383,20 +49472,35 @@
     }
   },
   "resultVerdict": {
-    "accept": "Accept",
+    "action": {
+      "accept": "Accept",
+      "continue": "Continue…",
+      "end": "Reject and end…",
+      "reopen": "Reopen…",
+      "rework": "Rework…"
+    },
     "back": "Back",
     "checkingPullRequest": "Accepted. The state of its pull request is read next.",
-    "confirmEnd": "Reject and end",
+    "continues": {
+      "byAssistant": "The assistant asked for this.",
+      "byAssistantConfirmed": "The assistant asked for this, and a person confirmed it.",
+      "continue": "Goes on from the attempt before it.",
+      "newConversation": "The earlier conversation is gone, so this one started in a new one and was told what was handed back before.",
+      "reopen": "Opened again after it was completed.",
+      "rework": "Reworks the result before it."
+    },
     "decided": {
       "accepted": "Accepted {at}",
-      "ended": "Rejected and ended {at}"
+      "ended": "Rejected and ended {at}",
+      "rework": "Sent back {at}",
+      "reworkByAssistant": "Sent back by the assistant {at}",
+      "reworkConfirmed": "Sent back by the assistant {at}, confirmed by a person"
     },
     "description": "What the Agent handed back.",
-    "elsewhere": "Accept this result on the computer that keeps the issue.",
-    "end": "Reject and end…",
-    "endHint": "The work stops here. The reason is kept with this result.",
+    "elsewhere": "Decide on this result on the computer that keeps the issue.",
     "excerpt": "This is only the start of the result.",
     "failed": "The decision was not saved. Try again.",
+    "goOn": "Look and continue",
     "judged": {
       "accepted": "Result accepted.",
       "ended": "Result rejected. The work has ended."
@@ -49404,17 +49508,24 @@
     "loading": "Loading the result…",
     "noText": "The Agent left no text.",
     "noTextOpen": "The Agent left no text. Open the conversation to see what it did.",
+    "notRestarted": "The run that was to follow did not start.",
     "openConversation": "Open conversation",
-    "reasonLabel": "What is wrong with it?",
+    "paused": "The work is paused.",
+    "queued": "Queued. It starts by itself.",
     "refused": {
+      "assignee-changed": "The assignee changed since that run. Start a new run instead.",
       "delivery-owned": "This result is accepted together with its delivery.",
       "expired": "There is a newer result, or this one was already decided. Look at it again.",
       "not-found": "The run no longer exists.",
+      "not-started": "Your decision is kept, but the next run did not start. Try again.",
       "person-required": "Only a person can decide on a result.",
       "reason-required": "Say what is wrong with the result."
     },
     "result": "Result",
     "review": "Review result",
+    "started": "The Agent is working on it again.",
+    "stillRunning": "Still running. The result shows here when it is done.",
+    "unfinished": "The last run did not finish.",
     "view": "View result",
     "wait": {
       "merge": "Accepted. The issue completes when the pull request is merged.",
@@ -49422,7 +49533,45 @@
       "pull-request-closed": "Accepted, but the pull request was closed without merging. Decide what happens next.",
       "sub-issues": "Accepted. The issue completes when its sub-issues are finished."
     },
-    "waiting": "A result is waiting for your decision."
+    "waiting": "A result is waiting for your decision.",
+    "why": {
+      "asked": "Waits for your decision: {reasons}.",
+      "notAsked": "Passed without asking you: {reasons}.",
+      "reason": {
+        "always": "this task asks every time",
+        "check-failed": "a check failed",
+        "delivery": "it is accepted with its delivery",
+        "files-changed": "files changed",
+        "issue": "an issue gets this result",
+        "never": "this task never asks",
+        "no-record": "nothing shows what the Agent did",
+        "no-risk": "the run reported no changed files, nothing sent outside and no failed check",
+        "sent-outside": "something was sent outside",
+        "unfinished": "the run did not end normally"
+      }
+    },
+    "write": {
+      "continue": {
+        "confirm": "Continue",
+        "hint": "The Agent goes on from here in another attempt.",
+        "label": "Anything to add? (optional)"
+      },
+      "end": {
+        "confirm": "Reject and end",
+        "hint": "The work stops here. The reason is kept with this result.",
+        "label": "What is wrong with it?"
+      },
+      "reopen": {
+        "confirm": "Reopen",
+        "hint": "The Agent goes on from this result in another attempt. Work that already started because of it is not recalled.",
+        "label": "What is left to do?"
+      },
+      "rework": {
+        "confirm": "Send back",
+        "hint": "The Agent works on it again with this. The result and your reason are kept.",
+        "label": "What has to change?"
+      }
+    }
   },
   "retrieval": {
     "settings": {
@@ -51034,6 +51183,8 @@
     "appArgs": "Application Arguments",
     "appPath": "Application Path",
     "approval": {
+      "acceptance": "Waiting for you to accept the result. Tasks that follow it start after that.",
+      "acceptancePill": "To accept",
       "answerBody": "The agent stopped its task to ask you something. Answer in chat and it goes on from there. Running the task again starts over from the beginning.",
       "answerTitle": "Waiting for your answer",
       "awaitsAnswer": "The agent is waiting for your answer",
@@ -51060,6 +51211,7 @@
       "block": {
         "autoPaused": "{name} paused itself after {count} consecutive failures",
         "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
+        "awaitsAcceptance": "{name} is done and waits for you to accept the result",
         "connectionRemoved": "{name} is paused: the connection it sends through was removed",
         "consecutiveFailures": "{name} has failed {count} times in a row",
         "deliveryFailed": "{name} ran, but notification delivery failed",
@@ -51090,6 +51242,7 @@
       "emptyTitle": "Nothing needs you",
       "row": {
         "autoPaused": "Paused itself after {count} failures",
+        "awaitsAcceptance": "Waiting for you to accept the result",
         "connectionRemoved": "Paused: the connection it sends through was removed",
         "consecutiveFailures": "{count} failures in a row",
         "deliveryFailed": "Notification delivery failed",
@@ -51386,6 +51539,7 @@
       "events": {
         "auto-paused": "Auto-paused",
         "complete": "Completed",
+        "conditions-unreadable": "Conditions not readable",
         "error": "Failed",
         "needs-approval": "Approval needed",
         "progress": "In progress",
@@ -51539,6 +51693,14 @@
     "error": "Error",
     "errorDescription": "The scheduler encountered an unexpected error. This may be caused by a database issue or corrupted data.",
     "errorTitle": "Something went wrong",
+    "eventOutcomes": {
+      "cancelled": "Cancelled",
+      "failure": "Failed",
+      "success": "Succeeded"
+    },
+    "eventOutcomesHelp": "Work that needs your acceptance counts as succeeded once you accept it.",
+    "eventOutcomesLabel": "Run when the outcome is",
+    "eventOutcomesRequired": "Choose at least one outcome",
     "eventSource": "Event source filter (optional)",
     "eventSourceLiteralPlaceholder": "Source",
     "eventType": "Event Type",
@@ -51546,11 +51708,15 @@
     "eventTypePlaceholder": "e.g., message.created, workflow.completed",
     "eventTypePresetLabel": "Built-in event type",
     "eventTypePresets": {
+      "agent-team:completed": "Squad completed",
       "agent:completed": "Agent completed",
       "backup:completed": "Backup completed",
       "backup:needed": "Backup needed",
+      "chat:completed": "Chat reply finished",
       "connector:outbound": "When a message is queued to send",
       "custom": "Custom",
+      "goal:completed": "Goal completed",
+      "plan:completed": "Plan completed",
       "session:completed": "Conversation completed",
       "session:created": "Conversation created",
       "session:deleted": "Conversation deleted",
@@ -51560,6 +51726,7 @@
       "workflow:completed": "Workflow completed"
     },
     "eventTypeRequired": "Event type is required",
+    "eventWithOutcomes": "{event} ({outcomes})",
     "every": "Every {interval}",
     "execution": {
       "input": "Input",
@@ -51885,6 +52052,10 @@
         "title": "Task Completed: {name}"
       },
       "completed": "Completed successfully.",
+      "conditions-unreadable": {
+        "body": "The last {count} starts of “{name}” were skipped because its run conditions could not be read. Its run history says why. Running it yourself ignores the conditions.",
+        "title": "Task Not Run: {name}"
+      },
       "duration": "Completed in {time}.",
       "error": {
         "body": "The scheduled task “{name}” failed: {reason}",
@@ -52327,6 +52498,21 @@
       "workflow-run": "Open the workflow run"
     },
     "runAt": "Run At",
+    "runConditions": {
+      "and": "{first}; {second}",
+      "filterCount": "{count, plural, =0 {No filter} one {# filter} other {# filters}}",
+      "help": "Checked when an automatic run is due. If a condition does not hold, or cannot be read, the run is skipped and no model is called. Runs you start yourself, backfills and retries go ahead.",
+      "issueInView": "An open issue is in “{view}”",
+      "matchingIssues": "An issue is in a view",
+      "matchingIssuesHint": "Counts open issues in the task's workspace. The view's filter is copied when you choose it, so later changes on the board do not affect this task.",
+      "newCommits": "The workspace has new commits",
+      "newCommitsHint": "Compares the current branch with the newest commit the last successful run saw. The first run always goes ahead. Commits made during a run count as new.",
+      "noWorkspace": "Conditions read the task's workspace, and this task has none.",
+      "title": "Run only when",
+      "undecided": "{count, plural, one {Could not be read at the last start} other {Could not be read at the last # starts}}",
+      "useCurrentFilter": "Use the view's current filter",
+      "view": "Issue view"
+    },
     "runLevelAdmin": "Administrator",
     "runLevelUser": "User",
     "runMissedOnStartup": "Run missed on startup",
@@ -52663,6 +52849,8 @@
       "catchupWindowExpired": "Skipped: missed slot outside catch-up window",
       "concurrencyBlocked": "Skipped: host concurrency limit reached",
       "conditionMet": "Paused: monitor stop condition satisfied",
+      "conditionTimeout": "Skipped: could not tell whether the run conditions hold, reading them took too long",
+      "conditionUnknown": "Skipped: could not tell whether the run conditions hold",
       "contactLost": "Skipped: out of contact with the device it was moved from",
       "deliveryUncertain": "The agent may have received this task. Check before retrying.",
       "deprecatedType": "Skipped: deprecated task type",
@@ -52677,6 +52865,8 @@
       "missedRunCoalesced": "Skipped: coalesced into latest missed slot",
       "missedRunSkipped": "Skipped: missed run policy",
       "needsApproval": "Stopped: waiting for approval",
+      "noMatchingIssues": "Skipped: no open issue is in the view",
+      "noNewCommits": "Skipped: no new commits since the last successful run",
       "occurrenceSkipped": "Skipped: next occurrence skipped by user",
       "onceExpired": "Skipped: one-time schedule expired",
       "overlapCancelled": "Cancelled by a newer run",
@@ -52684,6 +52874,8 @@
       "ownedElsewhere": "Skipped: owned by another host",
       "pluginVetoed": "Skipped: denied by plugin",
       "queueExpired": "Skipped: queued start expired before resume",
+      "resultNotSaved": "The work is done, but saving it failed. Check the result before running again.",
+      "resultRejected": "The work was done, and the result was turned down.",
       "retryChainActive": "Skipped: retry chain active",
       "retryScheduled": "Failed: retry scheduled",
       "retryUnavailable": "Failed. Could not save this retry.",

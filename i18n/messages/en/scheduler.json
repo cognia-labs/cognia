@@ -25,6 +25,8 @@
   "appArgs": "Application Arguments",
   "appPath": "Application Path",
   "approval": {
+    "acceptance": "Waiting for you to accept the result. Tasks that follow it start after that.",
+    "acceptancePill": "To accept",
     "deniedTools": "Refused tools",
     "fallback": "Stopped for your approval",
     "hintTools": "Add them to the task's allowed tools, or raise its permission mode.",
@@ -276,7 +278,8 @@
       "complete": "Completed",
       "error": "Failed",
       "needs-approval": "Approval needed",
-      "auto-paused": "Auto-paused"
+      "auto-paused": "Auto-paused",
+      "conditions-unreadable": "Conditions not readable"
     }
   },
   "cloneSuccess": "Duplicated as “{name}”",
@@ -397,6 +400,14 @@
   "error": "Error",
   "errorDescription": "The scheduler encountered an unexpected error. This may be caused by a database issue or corrupted data.",
   "errorTitle": "Something went wrong",
+  "eventOutcomes": {
+    "cancelled": "Cancelled",
+    "failure": "Failed",
+    "success": "Succeeded"
+  },
+  "eventOutcomesHelp": "Work that needs your acceptance counts as succeeded once you accept it.",
+  "eventOutcomesLabel": "Run when the outcome is",
+  "eventOutcomesRequired": "Choose at least one outcome",
   "eventSource": "Event source filter (optional)",
   "eventSourceLiteralPlaceholder": "Source",
   "eventType": "Event Type",
@@ -404,11 +415,15 @@
   "eventTypePlaceholder": "e.g., message.created, workflow.completed",
   "eventTypePresetLabel": "Built-in event type",
   "eventTypePresets": {
+    "agent-team:completed": "Squad completed",
     "agent:completed": "Agent completed",
     "backup:completed": "Backup completed",
     "backup:needed": "Backup needed",
+    "chat:completed": "Chat reply finished",
     "connector:outbound": "When a message is queued to send",
     "custom": "Custom",
+    "goal:completed": "Goal completed",
+    "plan:completed": "Plan completed",
     "session:completed": "Conversation completed",
     "session:created": "Conversation created",
     "session:deleted": "Conversation deleted",
@@ -418,6 +433,7 @@
     "workflow:completed": "Workflow completed"
   },
   "eventTypeRequired": "Event type is required",
+  "eventWithOutcomes": "{event} ({outcomes})",
   "every": "Every {interval}",
   "execution": {
     "input": "Input",
@@ -683,7 +699,11 @@
       "title": "Notification Test",
       "body": "This is a test notification from the scheduler."
     },
-    "unknownError": "Unknown error"
+    "unknownError": "Unknown error",
+    "conditions-unreadable": {
+      "title": "Task Not Run: {name}",
+      "body": "The last {count} starts of “{name}” were skipped because its run conditions could not be read. Its run history says why. Running it yourself ignores the conditions."
+    }
   },
   "notifyChannels": {
     "desktop": "Desktop",
@@ -1313,16 +1333,22 @@
     "runtimeExceeded": "Stopped after exceeding the time limit.",
     "unsupportedOnHost": "This host cannot run this task type.",
     "deliveryUncertain": "The agent may have received this task. Check before retrying.",
+    "resultNotSaved": "The work is done, but saving it failed. Check the result before running again.",
     "turnIncomplete": "The agent stopped before finishing the task.",
     "wakeupPausedLoop": "Paused to prevent a repeating wake-up.",
     "wakeupPausedRate": "Paused after reaching the hourly wake-up limit.",
     "wakeupPausedIssueClosed": "Paused because the issue is closed.",
     "wakeupDeferred": "Waiting for the current run to finish.",
     "wakeupRefused": "The agent could not accept this issue.",
+    "resultRejected": "The work was done, and the result was turned down.",
     "retryScheduled": "Failed: retry scheduled",
     "schedulerStopped": "Cancelled: scheduler stopped",
     "userCancelled": "Cancelled by user",
-    "contactLost": "Skipped: out of contact with the device it was moved from"
+    "contactLost": "Skipped: out of contact with the device it was moved from",
+    "noNewCommits": "Skipped: no new commits since the last successful run",
+    "noMatchingIssues": "Skipped: no open issue is in the view",
+    "conditionUnknown": "Skipped: could not tell whether the run conditions hold",
+    "conditionTimeout": "Skipped: could not tell whether the run conditions hold, reading them took too long"
   },
   "testChannel": "Test",
   "testFailed": "Test failed",
@@ -1489,6 +1515,7 @@
     },
     "block": {
       "autoPaused": "{name} paused itself after {count} consecutive failures",
+      "awaitsAcceptance": "{name} is done and waits for you to accept the result",
       "connectionRemoved": "{name} is paused: the connection it sends through was removed",
       "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
       "consecutiveFailures": "{name} has failed {count} times in a row",
@@ -1520,6 +1547,7 @@
     "emptyTitle": "Nothing needs you",
     "row": {
       "autoPaused": "Paused itself after {count} failures",
+      "awaitsAcceptance": "Waiting for you to accept the result",
       "connectionRemoved": "Paused: the connection it sends through was removed",
       "consecutiveFailures": "{count} failures in a row",
       "deliveryFailed": "Notification delivery failed",
@@ -1856,5 +1884,20 @@
     "effect": "This manual run counts toward the total, even if it fails. This does not restart the automatic schedule or set a new run time.",
     "systemEffect": "This requests one run from the system scheduler without setting a new run time.",
     "confirm": "Run once"
+  },
+  "runConditions": {
+    "title": "Run only when",
+    "help": "Checked when an automatic run is due. If a condition does not hold, or cannot be read, the run is skipped and no model is called. Runs you start yourself, backfills and retries go ahead.",
+    "newCommits": "The workspace has new commits",
+    "newCommitsHint": "Compares the current branch with the newest commit the last successful run saw. The first run always goes ahead. Commits made during a run count as new.",
+    "matchingIssues": "An issue is in a view",
+    "matchingIssuesHint": "Counts open issues in the task's workspace. The view's filter is copied when you choose it, so later changes on the board do not affect this task.",
+    "view": "Issue view",
+    "filterCount": "{count, plural, =0 {No filter} one {# filter} other {# filters}}",
+    "useCurrentFilter": "Use the view's current filter",
+    "noWorkspace": "Conditions read the task's workspace, and this task has none.",
+    "undecided": "{count, plural, one {Could not be read at the last start} other {Could not be read at the last # starts}}",
+    "and": "{first}; {second}",
+    "issueInView": "An open issue is in “{view}”"
   }
 }

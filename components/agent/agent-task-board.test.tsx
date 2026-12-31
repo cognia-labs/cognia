@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { AgentTask } from "@/types/agent/agent-task"
 
@@ -54,6 +54,7 @@ let mockTaskIds = 0
 jest.mock("@/lib/db/agent-tasks", () => ({
   listAgentTasks: jest.fn(),
   listAgentTaskAttempts: jest.fn(),
+  agentTaskAttemptRunId: (attemptId: string) => `execution:${attemptId}`,
   newAgentTaskId: () => `agent-task:${(mockTaskIds += 1)}`,
   createAgentTask: (...args: unknown[]) => createAgentTaskMock(...args),
   reorderAgentTasks: (...args: unknown[]) => reorderAgentTasksMock(...args),
@@ -62,12 +63,14 @@ jest.mock("@/lib/db/agent-tasks", () => ({
 const runNowMock = jest.fn()
 const reviewRunMock = jest.fn()
 const ensureScheduleMock = jest.fn()
+const withdrawMock = jest.fn()
 jest.mock("@/lib/agent-tasks/runtime", () => ({
   AgentTaskIssueOwnedError: class extends Error {},
   AgentTaskRunChangedError: class extends Error {},
   reviewAgentTaskRun: (...args: unknown[]) => reviewRunMock(...args),
   runAgentTaskNow: (...args: unknown[]) => runNowMock(...args),
   ensureAgentTaskSchedule: (...args: unknown[]) => ensureScheduleMock(...args),
+  withdrawAgentTaskStart: (...args: unknown[]) => withdrawMock(...args),
 }))
 const sendMock = jest.fn()
 let mockRemote = false
@@ -83,6 +86,10 @@ const placementMock = jest.fn((..._args: unknown[]) => ({
   device: "This computer",
   model: "Claude Sonnet",
   modelSource: "agent",
+}))
+let mockWaiting: string[] = []
+jest.mock("@/hooks/agents/use-waiting-agent-tasks", () => ({
+  useWaitingAgentTasks: () => new Set(mockWaiting),
 }))
 jest.mock("@/hooks/agents/use-agent-task-placement", () => ({
   useAgentTaskPlacement: (...args: unknown[]) => placementMock(...args),
@@ -115,7 +122,12 @@ jest.mock("./agent-task-result-panel", () => {
     },
   }
 })
-jest.mock("./result-panel", () => ({ VerdictLine: () => <p data-testid="verdict-line" /> }))
+jest.mock("./result-panel", () => ({
+  VerdictLine: () => <p data-testid="verdict-line" />,
+  ReviewLine: ({ review }: { review: { reasons: string[] } }) => (
+    <p data-testid="review-line">{review.reasons.join()}</p>
+  ),
+}))
 
 import { act } from "react"
 import { toast } from "sonner"
@@ -149,6 +161,8 @@ beforeEach(() => {
   removeDependencyMock.mockReset().mockResolvedValue(undefined)
   sendMock.mockReset().mockResolvedValue({ ok: true })
   mockRemote = false
+  mockWaiting = []
+  withdrawMock.mockReset().mockResolvedValue(undefined)
   mockProjects = []
   mockActiveProjectId = null
   mockTaskIds = 0
@@ -156,6 +170,22 @@ beforeEach(() => {
   reviewRunMock.mockReset()
   ensureScheduleMock.mockReset().mockResolvedValue("scheduled-1")
   placementMock.mockClear()
+})
+
+it("shows a started task that waits for a slot, and lets it leave the queue", async () => {
+  mockWaiting = ["task-1"]
+  useLiveQueryMock.mockReturnValue([baseTask])
+  render(<AgentTaskBoard agentId="agent-1" />)
+  expect(screen.getByTestId("agent-task-waiting")).toHaveTextContent("Waiting for a free slot")
+  // It was started already. Pressing again would only ask for the same thing.
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Leave the queue" }))
+  await waitFor(() => expect(withdrawMock).toHaveBeenCalledWith("task-1"))
+})
+
+it("says what a priority does", () => {
+  render(<AgentTaskCreateForm agentId="agent-1" onCreated={jest.fn()} />)
+  expect(screen.getByText(/the more urgent one starts first/)).toBeInTheDocument()
 })
 
 it("creates an immediate durable task from the board form", async () => {
@@ -277,7 +307,8 @@ it("moves a dropped card, with the place it landed", () => {
 
 it.each<[AgentTask["status"], string, AgentTask["status"]]>([
   ["in_progress", "Pause", "paused"],
-  ["paused", "Resume", "pending"],
+  // Paused before tasks kept their attempts' ids: ready to start, as before.
+  ["paused", "Continue", "pending"],
   ["blocked", "Cancel", "cancelled"],
 ])("moves a %s card with its %s button", async (status, name, to) => {
   serveTasks([{ ...baseTask, status }])
@@ -289,6 +320,145 @@ it.each<[AgentTask["status"], string, AgentTask["status"]]>([
       to,
     })
   )
+})
+
+describe("work that stopped", () => {
+  const stopped = { ...baseTask, latestAttemptNo: 2, latestAttemptId: "attempt-2" }
+
+  it.each<[string, Partial<AgentTask>]>([
+    ["paused", { status: "paused" }],
+    ["cut off", { status: "failed", lastErrorCode: "agent_execution_timeout" }],
+  ])("goes on from the last attempt of a %s task", async (_, over) => {
+    const row = { ...stopped, ...over }
+    serveTasks([row])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    await waitFor(() =>
+      expect(sendMock).toHaveBeenCalledWith(row, {
+        kind: "continue",
+        as: "continue",
+        attemptId: "attempt-2",
+      })
+    )
+  })
+
+  it("says why it stopped, and still offers to start over", () => {
+    serveTasks([{ ...stopped, status: "failed", lastErrorCode: "agent_turn_incomplete" }])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    expect(screen.getByTestId("agent-task-ending")).toHaveTextContent(
+      "The Agent stopped before it finished."
+    )
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+  })
+
+  it.each<[string, Partial<AgentTask>]>([
+    ["failed by itself", { lastErrorCode: "agent_execution_failed" }],
+    ["finished without keeping its result", { lastErrorCode: "agent_result_not_saved" }],
+    ["a person ended", {}],
+  ])("only starts over one that %s", (_, over) => {
+    serveTasks([{ ...stopped, status: "failed", ...over }])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
+    expect(screen.queryByTestId("agent-task-only-unfinished")).not.toBeInTheDocument()
+  })
+
+  it("shows only the unfinished ones when asked", () => {
+    serveTasks([
+      { ...baseTask, id: "other", title: "Other" },
+      { ...stopped, status: "failed", lastErrorCode: "agent_execution_interrupted" },
+    ])
+    const view = render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    const toggle = screen.getByRole("button", { name: "Unfinished (1)" })
+    expect(toggle).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId("agent-task-other")).not.toBeInTheDocument()
+    expect(screen.getByTestId("agent-task-task-1")).toBeInTheDocument()
+
+    // The last one went on: the filter stays until the person takes it off.
+    serveTasks([{ ...baseTask, id: "other", title: "Other" }])
+    view.rerender(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    expect(screen.getByText("No unfinished tasks")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Unfinished (0)" }))
+    expect(screen.getByTestId("agent-task-other")).toBeInTheDocument()
+  })
+
+  it("says a pause is on its way, not that the task is paused", () => {
+    serveTasks([
+      { ...stopped, status: "in_progress", activeAttemptId: "attempt-2", pauseRequestedAt: 5 },
+    ])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    expect(screen.getByTestId("agent-task-stopping")).toHaveTextContent(
+      "Stopping. The Agent is still running."
+    )
+  })
+
+  it("says what the next attempt is for, and starts it even when the task has a schedule", async () => {
+    const row: AgentTask = {
+      ...stopped,
+      status: "pending",
+      scheduledTaskId: "s1",
+      nextAttempt: {
+        attemptId: "attempt-2",
+        kind: "rework",
+        by: { kind: "human" },
+        at: 1,
+        reason: "Add the sources",
+      },
+    }
+    serveTasks([row])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    expect(screen.getByTestId("agent-task-next-attempt")).toHaveTextContent("Add the sources")
+    fireEvent.click(screen.getByRole("button", { name: "Start" }))
+    await waitFor(() => expect(sendMock).toHaveBeenCalledWith(row, { kind: "start" }))
+    expect(reviewRunMock).not.toHaveBeenCalled()
+  })
+})
+
+it("opens the result of a completed task, where it can be opened again", async () => {
+  serveTasks([{ ...baseTask, status: "completed", latestAttemptNo: 1 }])
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  fireEvent.click(screen.getByRole("button", { name: "View" }))
+  expect(await screen.findByTestId("result-panel")).toHaveTextContent("task-1:latest")
+})
+
+describe("why a person was asked, or not", () => {
+  const card = (over: Partial<AgentTask>) => {
+    serveTasks([{ ...baseTask, latestAttemptNo: 1, ...over }])
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  }
+
+  it("is on a card that waits, and on one that passed by itself", () => {
+    card({ status: "review", review: { asked: true, reasons: ["files-changed"] } })
+    expect(screen.getByTestId("review-line")).toHaveTextContent("files-changed")
+    cleanup()
+    card({ status: "completed", review: { asked: false, reasons: ["no-risk"] } })
+    expect(screen.getByTestId("review-line")).toHaveTextContent("no-risk")
+  })
+
+  it("is gone once somebody decided or the work goes on", () => {
+    const review = { asked: true, reasons: ["files-changed"] } as const
+    card({ status: "completed", review })
+    expect(screen.queryByTestId("review-line")).toBeNull()
+    cleanup()
+    card({ status: "in_progress", review })
+    expect(screen.queryByTestId("review-line")).toBeNull()
+  })
+
+  it("is kept for an earlier attempt that nobody was asked about", () => {
+    const review = { asked: false, reasons: ["no-risk"] }
+    useLiveQueryMock.mockImplementation((_query: unknown, deps: unknown[]) =>
+      deps[0] === "agent-1"
+        ? [{ ...baseTask, latestAttemptNo: 2 }]
+        : [
+            { id: "one", attemptNo: 1, status: "completed", result: "x", review },
+            { id: "two", attemptNo: 2, status: "completed", result: "y", review },
+          ]
+    )
+    render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+    fireEvent.click(screen.getByRole("button", { name: "2 attempts · 0 notes" }))
+    expect(screen.getAllByTestId("review-line")).toHaveLength(1)
+  })
 })
 
 describe("a result that waits for a person", () => {
@@ -418,6 +588,15 @@ it("greys out columns the dragged card may not enter and marks where it would la
   expect(screen.getByTestId("agent-task-overlay")).toHaveTextContent("Research")
 })
 
+it("opens the run of the attempt that works now, by the id the attempt gives it", () => {
+  serveTasks([{ ...baseTask, status: "in_progress", activeAttemptId: "attempt-1" }])
+  render(<AgentTaskBoard agentId="agent-1" showCreateForm={false} />)
+  expect(screen.getByRole("link", { name: "Open run" })).toHaveAttribute(
+    "href",
+    "/agent-runs?run=execution%3Aattempt-1"
+  )
+})
+
 it("reads attempts only for the card a person unfolds", () => {
   const cards = Array.from({ length: 150 }, (_, index) => ({
     ...baseTask,
@@ -512,6 +691,15 @@ describe("on a device that holds a copy of the board", () => {
     expect(screen.queryByRole("button", { name: "Remove dependency" })).toBeNull()
     expect(screen.queryByRole("button", { name: "Schedule again" })).toBeNull()
   })
+})
+
+it("says what counts as a risk where the policy is chosen", () => {
+  render(<AgentTaskCreateForm agentId="agent-1" />)
+  const hint = screen.getByText(/^Asks when files changed/)
+  expect(hint.id).not.toBe("")
+  expect(document.querySelector(`[aria-describedby="${hint.id}"]`)).toHaveTextContent(
+    "Ask me about risky results"
+  )
 })
 
 describe("creating a task", () => {

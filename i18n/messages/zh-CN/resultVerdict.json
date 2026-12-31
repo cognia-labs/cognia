@@ -1,15 +1,14 @@
 {
-  "accept": "通过",
   "back": "返回",
-  "confirmEnd": "驳回并结束",
   "decided": {
     "accepted": "{at} 已通过",
-    "ended": "{at} 已驳回并结束"
+    "ended": "{at} 已驳回并结束",
+    "rework": "{at} 已退回返工",
+    "reworkByAssistant": "{at} 由助手退回返工",
+    "reworkConfirmed": "{at} 由助手退回返工，已经人确认"
   },
   "description": "Agent 交回的结果。",
-  "elsewhere": "请在保存这个议题的电脑上验收。",
-  "end": "驳回并结束…",
-  "endHint": "工作到此结束，理由会和这次结果一起保留。",
+  "elsewhere": "请在保存这个议题的电脑上处理这个结果。",
   "excerpt": "这里只有结果的开头。",
   "judged": {
     "accepted": "结果已通过。",
@@ -19,13 +18,14 @@
   "noText": "Agent 没有留下文字。",
   "noTextOpen": "Agent 没有留下文字，请打开对话查看它做了什么。",
   "openConversation": "打开对话",
-  "reasonLabel": "哪里不符合要求？",
   "refused": {
     "delivery-owned": "这个结果会随它所属的交付一起验收。",
     "expired": "已有更新的结果，或者这次结果已经处理过，请重新查看。",
     "not-found": "这次运行已不存在。",
     "person-required": "只有人可以验收结果。",
-    "reason-required": "请说明结果哪里不符合要求。"
+    "reason-required": "请说明结果哪里不符合要求。",
+    "not-started": "你的决定已保存，但下一次执行没有开始，请重试。",
+    "assignee-changed": "负责人在那次运行后变了，请重新开始一次运行。"
   },
   "result": "结果",
   "review": "查看并验收",
@@ -38,5 +38,65 @@
   },
   "waiting": "有一个结果等你决定。",
   "failed": "决定没有保存，请重试。",
-  "checkingPullRequest": "已通过，接下来会读取拉取请求的状态。"
+  "checkingPullRequest": "已通过，接下来会读取拉取请求的状态。",
+  "stillRunning": "还在运行，完成后结果会显示在这里。",
+  "action": {
+    "accept": "通过",
+    "rework": "返工…",
+    "end": "驳回并结束…",
+    "continue": "继续…",
+    "reopen": "重新打开…"
+  },
+  "write": {
+    "rework": {
+      "label": "需要改什么？",
+      "hint": "Agent 会按这条意见再执行一次，这次的结果和意见都会保留。",
+      "confirm": "返工"
+    },
+    "end": {
+      "label": "哪里不符合要求？",
+      "hint": "工作到此结束，理由会和这次结果一起保留。",
+      "confirm": "驳回并结束"
+    },
+    "continue": {
+      "label": "要补充什么吗？（可选）",
+      "hint": "Agent 会从这里接着再执行一次。",
+      "confirm": "继续"
+    },
+    "reopen": {
+      "label": "还有什么要做？",
+      "hint": "Agent 会在这个结果的基础上再执行一次。因为它而开始的其他工作不会撤回。",
+      "confirm": "重新打开"
+    }
+  },
+  "started": "已开始下一次执行。",
+  "queued": "已排队，轮到后会自动开始。",
+  "unfinished": "最近一次运行没有做完。",
+  "paused": "工作已暂停。",
+  "notRestarted": "接下来的运行没有开始。",
+  "goOn": "查看并继续",
+  "continues": {
+    "continue": "接着上一次做。",
+    "rework": "按意见返工上一次的结果。",
+    "reopen": "完成之后重新打开。",
+    "newConversation": "之前的对话已不存在，这次在新对话里开始，并带上了之前的结果。",
+    "byAssistant": "由助手提出。",
+    "byAssistantConfirmed": "由助手提出，已经人确认。"
+  },
+  "why": {
+    "asked": "等你决定：{reasons}。",
+    "notAsked": "没有问你就通过了：{reasons}。",
+    "reason": {
+      "always": "这个任务设为每次都问",
+      "issue": "结果要交给一个 Issue",
+      "no-record": "没有记录说明 Agent 做了什么",
+      "unfinished": "运行没有正常结束",
+      "check-failed": "有检查没有通过",
+      "sent-outside": "有内容发到了外部",
+      "files-changed": "改动了文件",
+      "never": "这个任务设为从不询问",
+      "delivery": "它随所属的交付一起验收",
+      "no-risk": "运行记录里没有文件改动、对外发送或未通过的检查"
+    }
+  }
 }

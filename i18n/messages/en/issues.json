@@ -180,7 +180,7 @@
     "work_settled": "an agent turn on this issue finished: {to}",
     "wakeup_fired": "a wakeup fired ({delivery})",
     "run_checked_in": "a periodic run checked in",
-    "result_judged": "{outcome, select, accepted {accepted the result} other {rejected the result and ended the work: {reason}}}",
+    "result_judged": "{outcome, select, accepted {accepted the result} rework {sent the result back: {reason}} other {rejected the result and ended the work: {reason}}}",
     "deliverable_accepted": "confirmed a delivered version",
     "acceptance_scope_changed": "raised a new opinion, so the earlier acceptance no longer counts",
     "completion_overridden": "{hasReason, select, yes {completed this before a delivery was accepted: {reason}} other {completed this before a delivery was accepted}}"
@@ -648,7 +648,8 @@
     "takeoverReasonLabel": "Takeover reason",
     "takeoverReasonPlaceholder": "Why it is safe to release this run lock",
     "forceRelease": "Force release",
-    "takenOver": "Run lock released by manual takeover"
+    "takenOver": "Run lock released by manual takeover",
+    "open": "Open run"
   },
   "notify": {
     "open": "Open issue",
@@ -1092,7 +1093,7 @@
       "child_status_changed": "sub-issue status changes",
       "child_stage_changed": "sub-issue stage changes",
       "child_removed": "sub-issues leaving",
-      "result_judged": "result accepted or rejected",
+      "result_judged": "result accepted, sent back or rejected",
       "deliverable_accepted": "confirmed a delivered version",
       "acceptance_scope_changed": "a new opinion voided an acceptance",
       "completion_overridden": "completed without acceptance"

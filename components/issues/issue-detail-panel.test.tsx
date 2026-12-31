@@ -560,6 +560,31 @@ describe("IssueDetailPanel", () => {
     )
   })
 
+  it("opens the same run the board and the run page show", () => {
+    const row = (id: string, executionRunId?: string) =>
+      ({
+        id,
+        issueId: "i1",
+        projectId: "workspace-1",
+        adapterId: "agent-task",
+        kind: "agent-task",
+        targetId: `task-${id}`,
+        status: "running",
+        by: { kind: "human" },
+        startedAt: 1,
+        updatedAt: 2,
+        artifacts: [],
+        ...(executionRunId ? { executionRunId } : {}),
+      }) as IssueRun
+    runsValue = [row("run-1", "execution:attempt-1"), row("run-2")]
+    render(<IssueDetailPanel item={item({})} />)
+    expect(screen.getByTestId("issue-run-open-run-1")).toHaveAttribute(
+      "href",
+      "/agent-runs?run=execution%3Aattempt-1"
+    )
+    expect(screen.queryByTestId("issue-run-open-run-2")).not.toBeInTheDocument()
+  })
+
   it("publishes a run only after an explicit click in a shared workspace", async () => {
     const user = userEvent.setup()
     const project: IssueProject = {

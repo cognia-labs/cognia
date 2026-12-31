@@ -59,6 +59,8 @@ export function useAttentionSentence(): (signal: AttentionSignal) => string {
           name,
           count: signal.countIsLowerBound ? `${signal.count}+` : (signal.count ?? 0),
         })
+      case "awaits-acceptance":
+        return t("awaitsAcceptance", { name })
       case "needs-approval":
         if (signal.tools && signal.roots) {
           return t("needsApprovalToolsAndTrust", { name, tools: signal.tools, roots: signal.roots })

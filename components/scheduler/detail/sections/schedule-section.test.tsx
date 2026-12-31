@@ -66,6 +66,30 @@ describe("ScheduleSection", () => {
     expect(screen.getByText("Overlap policy")).toBeInTheDocument()
   })
 
+  it("says what must hold before a run, and that it could not be read lately", () => {
+    const config = {
+      timeout: 1,
+      maxRetries: 0,
+      retryDelay: 0,
+      runMissedOnStartup: false,
+      conditions: [
+        { kind: "new-commits" as const },
+        { kind: "matching-issues" as const, viewId: "assigned" },
+      ],
+    }
+    const { rerender } = render(<ScheduleSection item={item()} task={task({ config })} />)
+    expect(screen.getByText("Run only when")).toBeInTheDocument()
+    expect(
+      screen.getByText("The workspace has new commits; An open issue is in “Assigned”")
+    ).toBeInTheDocument()
+    rerender(
+      <ScheduleSection item={item()} task={task({ config, conditionState: { undecided: 2 } })} />
+    )
+    expect(screen.getByText(/Could not be read at the last 2 starts/)).toBeInTheDocument()
+    rerender(<ScheduleSection item={item()} task={task()} />)
+    expect(screen.queryByText("Run only when")).not.toBeInTheDocument()
+  })
+
   it("formats a day-long catch-up window in days", () => {
     render(
       <ScheduleSection

@@ -25,6 +25,8 @@
   "appArgs": "应用参数",
   "appPath": "应用路径",
   "approval": {
+    "acceptance": "等待你验收结果。之后的任务会在验收后开始。",
+    "acceptancePill": "待验收",
     "deniedTools": "被拒绝的工具",
     "fallback": "已停止，等待你的批准",
     "hintTools": "把它们加入任务的允许工具列表，或提高任务的权限模式。",
@@ -276,7 +278,8 @@
       "complete": "完成",
       "error": "失败",
       "needs-approval": "需要审批",
-      "auto-paused": "自动暂停"
+      "auto-paused": "自动暂停",
+      "conditions-unreadable": "无法判断条件"
     }
   },
   "cloneSuccess": "已创建副本“{name}”",
@@ -397,6 +400,14 @@
   "error": "错误",
   "errorDescription": "调度器遇到意外错误。这可能是数据库问题或数据损坏导致的。",
   "errorTitle": "出了点问题",
+  "eventOutcomes": {
+    "cancelled": "已取消",
+    "failure": "失败",
+    "success": "成功"
+  },
+  "eventOutcomesHelp": "需要你验收的工作，在你通过之后才算成功。",
+  "eventOutcomesLabel": "在哪些结果时触发",
+  "eventOutcomesRequired": "请至少选择一种结果",
   "eventSource": "事件来源过滤（可选）",
   "eventSourceLiteralPlaceholder": "来源",
   "eventType": "事件类型",
@@ -404,11 +415,15 @@
   "eventTypePlaceholder": "例如 message.created、workflow.completed",
   "eventTypePresetLabel": "内置事件类型",
   "eventTypePresets": {
+    "agent-team:completed": "小队完成",
     "agent:completed": "Agent 任务完成",
     "backup:completed": "备份完成",
     "backup:needed": "需要备份",
+    "chat:completed": "聊天回复完成",
     "connector:outbound": "有消息待发送时",
     "custom": "自定义",
+    "goal:completed": "目标完成",
+    "plan:completed": "计划完成",
     "session:completed": "对话已结束",
     "session:created": "对话已创建",
     "session:deleted": "对话已删除",
@@ -418,6 +433,7 @@
     "workflow:completed": "工作流完成"
   },
   "eventTypeRequired": "事件类型为必填项",
+  "eventWithOutcomes": "{event}（{outcomes}）",
   "every": "每 {interval}",
   "execution": {
     "input": "输入",
@@ -683,7 +699,11 @@
       "title": "通知测试",
       "body": "这是一条来自定时任务的测试通知。"
     },
-    "unknownError": "未知错误"
+    "unknownError": "未知错误",
+    "conditions-unreadable": {
+      "title": "任务没有运行 · {name}",
+      "body": "定时任务“{name}”连续 {count} 次无法判断运行条件，因此都没有运行。每次的原因可在运行历史中查看。手动运行不受条件限制。"
+    }
   },
   "notifyChannels": {
     "desktop": "桌面通知",
@@ -1313,16 +1333,22 @@
     "runtimeExceeded": "超过运行时限，已停止。",
     "unsupportedOnHost": "当前主机不支持此任务类型。",
     "deliveryUncertain": "智能体可能已收到此任务，请确认后再重试。",
+    "resultNotSaved": "工作已完成，但保存失败。再次运行前请先检查结果。",
     "turnIncomplete": "智能体已停止，任务尚未完成。",
     "wakeupPausedLoop": "为避免重复唤醒，已暂停。",
     "wakeupPausedRate": "达到每小时唤醒上限，已暂停。",
     "wakeupPausedIssueClosed": "关联事项已关闭，已暂停唤醒。",
     "wakeupDeferred": "正在等待当前执行结束。",
     "wakeupRefused": "智能体无法接收此事项。",
+    "resultRejected": "工作已做完，结果被驳回。",
     "retryScheduled": "失败：已安排重试",
     "schedulerStopped": "已取消：调度器已停止",
     "userCancelled": "用户已取消",
-    "contactLost": "已跳过：与移出它的设备失联"
+    "contactLost": "已跳过：与移出它的设备失联",
+    "noNewCommits": "已跳过：上次成功运行后没有新提交",
+    "noMatchingIssues": "已跳过：视图中没有未完成的 Issue",
+    "conditionUnknown": "已跳过：无法判断是否满足运行条件",
+    "conditionTimeout": "已跳过：读取超时，无法判断是否满足运行条件"
   },
   "testChannel": "测试",
   "testFailed": "测试失败",
@@ -1489,6 +1515,7 @@
     },
     "block": {
       "autoPaused": "{name} 连续失败 {count} 次后已自动暂停",
+      "awaitsAcceptance": "{name} 已完成，等待你验收结果",
       "connectionRemoved": "{name} 已暂停：它使用的连接已被删除",
       "awaitingConfirmation": "{count} 个系统任务等待你确认",
       "consecutiveFailures": "{name} 已连续失败 {count} 次",
@@ -1520,6 +1547,7 @@
     "emptyTitle": "没有需要你处理的事",
     "row": {
       "autoPaused": "连续失败 {count} 次后已自动暂停",
+      "awaitsAcceptance": "等待你验收结果",
       "connectionRemoved": "已暂停：它使用的连接已被删除",
       "consecutiveFailures": "已连续失败 {count} 次",
       "deliveryFailed": "通知交付失败",
@@ -1856,5 +1884,20 @@
     "effect": "本次手动执行计入累计次数，失败也计入。本次执行不会恢复自动调度，也不会设置新的执行时间。",
     "systemEffect": "本次只向系统调度器请求执行一次，不会设置新的执行时间。",
     "confirm": "仅执行一次"
+  },
+  "runConditions": {
+    "title": "运行前条件",
+    "help": "到时间自动运行前检查。条件不满足或无法读取时跳过，不调用模型。你手动运行、补跑和重试时不检查。",
+    "newCommits": "工作区有新提交",
+    "newCommitsHint": "将当前分支与上次成功运行时看到的最新提交比较。第一次直接运行。运行期间产生的提交也算新提交。",
+    "matchingIssues": "视图中有 Issue",
+    "matchingIssuesHint": "只统计任务所属工作区中未完成的 Issue。选择视图时会复制它的筛选条件，之后在看板上修改不影响这个任务。",
+    "view": "Issue 视图",
+    "filterCount": "{count, plural, =0 {没有筛选} other {# 项筛选}}",
+    "useCurrentFilter": "改用视图现在的筛选",
+    "noWorkspace": "条件需要读取任务所属的工作区，这个任务没有工作区。",
+    "undecided": "最近连续 {count} 次无法读取",
+    "and": "{first}；{second}",
+    "issueInView": "“{view}”视图中有未完成的 Issue"
   }
 }

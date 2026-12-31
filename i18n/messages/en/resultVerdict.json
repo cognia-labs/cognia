@@ -1,15 +1,14 @@
 {
-  "accept": "Accept",
   "back": "Back",
-  "confirmEnd": "Reject and end",
   "decided": {
     "accepted": "Accepted {at}",
-    "ended": "Rejected and ended {at}"
+    "ended": "Rejected and ended {at}",
+    "rework": "Sent back {at}",
+    "reworkByAssistant": "Sent back by the assistant {at}",
+    "reworkConfirmed": "Sent back by the assistant {at}, confirmed by a person"
   },
   "description": "What the Agent handed back.",
-  "elsewhere": "Accept this result on the computer that keeps the issue.",
-  "end": "Reject and end…",
-  "endHint": "The work stops here. The reason is kept with this result.",
+  "elsewhere": "Decide on this result on the computer that keeps the issue.",
   "excerpt": "This is only the start of the result.",
   "judged": {
     "accepted": "Result accepted.",
@@ -19,13 +18,14 @@
   "noText": "The Agent left no text.",
   "noTextOpen": "The Agent left no text. Open the conversation to see what it did.",
   "openConversation": "Open conversation",
-  "reasonLabel": "What is wrong with it?",
   "refused": {
     "delivery-owned": "This result is accepted together with its delivery.",
     "expired": "There is a newer result, or this one was already decided. Look at it again.",
     "not-found": "The run no longer exists.",
     "person-required": "Only a person can decide on a result.",
-    "reason-required": "Say what is wrong with the result."
+    "reason-required": "Say what is wrong with the result.",
+    "not-started": "Your decision is kept, but the next run did not start. Try again.",
+    "assignee-changed": "The assignee changed since that run. Start a new run instead."
   },
   "result": "Result",
   "review": "Review result",
@@ -38,5 +38,65 @@
   },
   "waiting": "A result is waiting for your decision.",
   "failed": "The decision was not saved. Try again.",
-  "checkingPullRequest": "Accepted. The state of its pull request is read next."
+  "checkingPullRequest": "Accepted. The state of its pull request is read next.",
+  "stillRunning": "Still running. The result shows here when it is done.",
+  "action": {
+    "accept": "Accept",
+    "rework": "Rework…",
+    "end": "Reject and end…",
+    "continue": "Continue…",
+    "reopen": "Reopen…"
+  },
+  "write": {
+    "rework": {
+      "label": "What has to change?",
+      "hint": "The Agent works on it again with this. The result and your reason are kept.",
+      "confirm": "Send back"
+    },
+    "end": {
+      "label": "What is wrong with it?",
+      "hint": "The work stops here. The reason is kept with this result.",
+      "confirm": "Reject and end"
+    },
+    "continue": {
+      "label": "Anything to add? (optional)",
+      "hint": "The Agent goes on from here in another attempt.",
+      "confirm": "Continue"
+    },
+    "reopen": {
+      "label": "What is left to do?",
+      "hint": "The Agent goes on from this result in another attempt. Work that already started because of it is not recalled.",
+      "confirm": "Reopen"
+    }
+  },
+  "started": "The Agent is working on it again.",
+  "queued": "Queued. It starts by itself.",
+  "unfinished": "The last run did not finish.",
+  "paused": "The work is paused.",
+  "notRestarted": "The run that was to follow did not start.",
+  "goOn": "Look and continue",
+  "continues": {
+    "continue": "Goes on from the attempt before it.",
+    "rework": "Reworks the result before it.",
+    "reopen": "Opened again after it was completed.",
+    "newConversation": "The earlier conversation is gone, so this one started in a new one and was told what was handed back before.",
+    "byAssistant": "The assistant asked for this.",
+    "byAssistantConfirmed": "The assistant asked for this, and a person confirmed it."
+  },
+  "why": {
+    "asked": "Waits for your decision: {reasons}.",
+    "notAsked": "Passed without asking you: {reasons}.",
+    "reason": {
+      "always": "this task asks every time",
+      "issue": "an issue gets this result",
+      "no-record": "nothing shows what the Agent did",
+      "unfinished": "the run did not end normally",
+      "check-failed": "a check failed",
+      "sent-outside": "something was sent outside",
+      "files-changed": "files changed",
+      "never": "this task never asks",
+      "delivery": "it is accepted with its delivery",
+      "no-risk": "the run reported no changed files, nothing sent outside and no failed check"
+    }
+  }
 }

@@ -21,6 +21,7 @@ import Link from "next/link"
 import { useTranslations } from "next-intl"
 
 import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-glyphs"
+import { VerdictLine } from "@/components/agent/result-panel"
 import { IssueRunResult } from "@/components/issues/runs/issue-run-result"
 import { LabelChip } from "@/components/labels/label-chip"
 import { Badge } from "@/components/ui/badge"
@@ -280,6 +281,7 @@ export function IssueDetailSheet({
                           <span className="text-muted-foreground">{run.summary}</span>
                         ) : null}
                         {run.error ? <span className="text-destructive">{run.error}</span> : null}
+                        {run.verdict ? <VerdictLine verdict={run.verdict} /> : null}
                       </li>
                     ))}
                   </ol>

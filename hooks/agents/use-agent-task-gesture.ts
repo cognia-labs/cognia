@@ -30,6 +30,12 @@ export interface AgentTaskGestureControls {
   hostLabel: string
 }
 
+/** What a gesture became, for the sentence that says another computer did it. */
+function sentAs(gesture: AgentTaskGesture) {
+  if (gesture.kind !== "comment" || !gesture.sendTo) return gesture.kind
+  return gesture.sendTo === "agent" ? "message" : "next"
+}
+
 export function useAgentTaskGesture(): AgentTaskGestureControls {
   const t = useTranslations("agentTaskBoard")
   const hostProfile = useHostProfile()
@@ -46,7 +52,7 @@ export function useAgentTaskGesture(): AgentTaskGestureControls {
       if (outcome.ok) {
         const queued = outcome.start === "queued"
         if (outcome.remote) {
-          toast.success(t(`sent.${queued ? "startQueued" : gesture.kind}`, { host: hostName }))
+          toast.success(t(`sent.${queued ? "startQueued" : sentAs(gesture)}`, { host: hostName }))
         } else if (queued) toast.success(t("startQueued"))
         return outcome
       }
@@ -75,6 +81,10 @@ export function useAgentTaskGesture(): AgentTaskGestureControls {
           toast.error(
             outcome.message ? t("error", { message: outcome.message }) : t("refused.failed")
           )
+          break
+        // Not refused: the stop is on its way, and the task follows it.
+        case "still-running":
+          toast.info(t("refused.still-running"))
           break
         default:
           toast.error(t(`refused.${outcome.reason}`, { host: hostName }))

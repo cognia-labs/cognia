@@ -16,7 +16,9 @@ let mockHostName: string | undefined = "Studio"
 jest.mock("@/hooks/companion/use-paired-host-name", () => ({
   usePairedHostName: () => mockHostName,
 }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() },
+}))
 
 import { toast } from "sonner"
 import { useAgentTaskGesture } from "./use-agent-task-gesture"
@@ -45,7 +47,7 @@ it("says when a start was accepted but waits", async () => {
   mockDispatch.mockResolvedValue({ ok: true, start: "queued" })
   const { result } = renderHook(() => useAgentTaskGesture())
   await result.current.send(task, start)
-  expect(toast.success).toHaveBeenCalledWith("Queued. It starts when the run before it ends.")
+  expect(toast.success).toHaveBeenCalledWith("Queued. It starts when a slot is free.")
 })
 
 it.each<[HostProfile, boolean, boolean]>([
@@ -75,7 +77,7 @@ it("names the computer that did it", async () => {
   mockDispatch.mockResolvedValue({ ok: true, remote: true, start: "queued" })
   await result.current.send(task, start)
   expect(toast.success).toHaveBeenLastCalledWith(
-    "Queued on the other computer. It starts when the run before it ends."
+    "Queued on the other computer. It starts when a slot is free."
   )
 })
 
@@ -103,6 +105,14 @@ it.each<[Extract<AgentTaskGestureOutcome, { ok: false }>, string]>([
   ],
   [{ ok: false, reason: "did-not-start" }, "The task did not start. Try again."],
   [{ ok: false, reason: "schedule-refused" }, "The schedule did not accept the change. Try again."],
+  [
+    { ok: false, reason: "not-started" },
+    "Your decision is kept, but the next attempt did not start. Start it again from the card.",
+  ],
+  [
+    { ok: false, reason: "not-delivered" },
+    "The Agent did not take the message. Keep it for the next attempt instead.",
+  ],
   [{ ok: false, reason: "failed", message: "disk full" }, "Task action failed: disk full"],
   [{ ok: false, reason: "failed" }, "The task did not change. Try again."],
 ])("says why it was refused: %j", async (outcome, text) => {
@@ -111,4 +121,26 @@ it.each<[Extract<AgentTaskGestureOutcome, { ok: false }>, string]>([
   await expect(result.current.send(task, start)).resolves.toBe(outcome)
   expect(toast.error).toHaveBeenCalledWith(text)
   expect(toast.success).not.toHaveBeenCalled()
+})
+
+it("does not call a stop that is still on its way refused", async () => {
+  mockDispatch.mockResolvedValue({ ok: false, reason: "still-running" })
+  const { result } = renderHook(() => useAgentTaskGesture())
+  await result.current.send(task, { kind: "move", to: "paused" })
+  expect(toast.info).toHaveBeenCalledWith(
+    "The Agent has not stopped yet. The task changes once it has."
+  )
+  expect(toast.error).not.toHaveBeenCalled()
+})
+
+it("says what became of words sent to another computer", async () => {
+  mockProfile = "mobile-companion"
+  mockDispatch.mockResolvedValue({ ok: true, remote: true })
+  const { result } = renderHook(() => useAgentTaskGesture())
+  await result.current.send(task, { kind: "comment", text: "x", sendTo: "agent" })
+  expect(toast.success).toHaveBeenLastCalledWith("Sent to the Agent on Studio.")
+  await result.current.send(task, { kind: "comment", text: "x", sendTo: "next" })
+  expect(toast.success).toHaveBeenLastCalledWith("Kept on Studio for the next attempt.")
+  await result.current.send(task, { kind: "continue", as: "rework", attemptId: "a1", reason: "x" })
+  expect(toast.success).toHaveBeenLastCalledWith("Started again on Studio.")
 })

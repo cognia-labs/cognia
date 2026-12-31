@@ -15,24 +15,29 @@
  * cards read no attempts.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import {
+  ActivityIcon,
   CalendarClockIcon,
   ChevronDownIcon,
+  Clock3Icon,
   FileCheckIcon,
   HistoryIcon,
   LinkIcon,
   ListTodoIcon,
   MessageSquareIcon,
   PlayIcon,
+  RotateCcwIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Surface } from "@/components/surface/surface"
+import { runHref } from "@/components/agent-runs/run-evidence"
 import { ConfirmActionDialog } from "@/components/shared/confirm-action-dialog"
 import {
   KanbanBoard,
@@ -51,7 +56,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
+import { Toggle } from "@/components/ui/toggle"
 import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-glyphs"
 import {
   useAgentTaskGesture,
@@ -61,7 +68,9 @@ import {
   useAgentTaskPlacement,
   type AgentTaskPlacement,
 } from "@/hooks/agents/use-agent-task-placement"
+import { useWaitingAgentTasks } from "@/hooks/agents/use-waiting-agent-tasks"
 import {
+  agentTaskAttemptRunId,
   createAgentTask,
   listAgentTaskAttempts,
   listAgentTasks,
@@ -76,6 +85,7 @@ import {
   ensureAgentTaskSchedule,
   reviewAgentTaskRun,
   runAgentTaskNow,
+  withdrawAgentTaskStart,
 } from "@/lib/agent-tasks/runtime"
 import { manualRunConfirmation } from "@/lib/scheduler/sources/app-task-mapper"
 import {
@@ -84,6 +94,7 @@ import {
   resolveAgentTaskDrop,
   resolveAgentTaskDropPreview,
 } from "@/lib/agent-tasks/board-model"
+import { attemptEnding, isUnfinished } from "@/lib/agent-tasks/attempt-result"
 import { allowedAgentTaskMoves, isAgentTaskVerdictMove } from "@/lib/agent-tasks/state-machine"
 import { columnDropId } from "@/lib/board/dnd"
 import {
@@ -96,7 +107,7 @@ import { useProjectStore } from "@/stores/project/project-store"
 import type { AgentTask, AgentTaskPriority, AgentTaskStatus } from "@/types/agent/agent-task"
 import { AgentTaskNotes } from "./agent-task-notes"
 import { AgentTaskResultPanel } from "./agent-task-result-panel"
-import { VerdictLine } from "./result-panel"
+import { ReviewLine, VerdictLine } from "./result-panel"
 
 type TaskColumnModel = KanbanColumnModel<AgentTaskStatus, AgentTask>
 type TaskDrag = KanbanDragState<AgentTask>
@@ -145,6 +156,22 @@ function TaskCardPreview({ task }: { task: AgentTask }) {
   )
 }
 
+/** Completed by its policy, without a person looking at the result. */
+function passedUnasked(task: AgentTask): boolean {
+  return task.status === "completed" && task.review?.asked === false
+}
+
+/** The last attempt stopped half way, so going on from it is what the card offers first. */
+function isUnfinishedTask(task: AgentTask): boolean {
+  return (
+    task.status === "failed" &&
+    task.latestAttemptId !== undefined &&
+    // An attempt that sent nothing left the one before it to go on from.
+    task.nextAttempt === undefined &&
+    isUnfinished(task.lastErrorCode)
+  )
+}
+
 const cardElementId = (taskId: string) => `agent-task-card-${taskId}`
 
 interface TaskCardProps {
@@ -154,6 +181,8 @@ interface TaskCardProps {
   workspaceName: (projectId: string) => string | undefined
   /** The unfinished tasks a blocked one waits for. `undefined`: that task is gone. */
   waitsFor: readonly { id: string; task: AgentTask | undefined }[]
+  /** It was started and waits for a free slot on this computer. */
+  waiting: boolean
   /** A link named this task: bring it into view. */
   focused: boolean
   onOpenResult: (attemptId?: string) => void
@@ -165,6 +194,7 @@ function TaskCard({
   placement,
   workspaceName,
   waitsFor,
+  waiting,
   focused,
   onOpenResult,
 }: TaskCardProps) {
@@ -215,14 +245,23 @@ function TaskCard({
 
   const actionClass = "h-6 px-2 text-[11px]"
   const start = async () => {
-    if (remote || (!task.scheduledTaskId && task.scheduledFor === undefined)) {
+    // What it goes on from can be an issue's work, which only the gesture knows to start.
+    if (remote || task.nextAttempt || (!task.scheduledTaskId && task.scheduledFor === undefined)) {
       return send(task, { kind: "start" })
     }
     const request = await reviewAgentTaskRun(task)
     if (!request.exception) return runAgentTaskNow(request)
     setReview(request)
   }
-  const startable = task.status === "pending" || task.status === "failed"
+  const goOn = () =>
+    task.latestAttemptId
+      ? void run(() =>
+          send(task, { kind: "continue", as: "continue", attemptId: task.latestAttemptId! })
+        )
+      : move("pending")
+  const startable = !waiting && (task.status === "pending" || task.status === "failed")
+  const unfinished = isUnfinishedTask(task)
+  const ending = task.status === "failed" ? attemptEnding(task.lastErrorCode) : undefined
   const unscheduled =
     task.scheduledFor !== undefined &&
     !task.scheduledTaskId &&
@@ -343,6 +382,43 @@ function TaskCard({
           ))}
         </ul>
       )}
+      {ending && (
+        <p
+          className="flex items-start gap-1 pl-5 text-[11px] text-destructive"
+          data-testid="agent-task-ending"
+        >
+          <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+          <span className="min-w-0">{t(`attemptError.${ending}`)}</span>
+        </p>
+      )}
+      {task.pauseRequestedAt !== undefined && (
+        <p
+          role="status"
+          className="flex items-center gap-1 pl-5 text-[11px] text-muted-foreground"
+          data-testid="agent-task-stopping"
+        >
+          <Spinner className="size-3" />
+          {t("pauseRequested")}
+        </p>
+      )}
+      {waiting && (
+        <p
+          role="status"
+          className="flex items-center gap-1 pl-5 text-[11px] text-muted-foreground"
+          data-testid="agent-task-waiting"
+        >
+          <Clock3Icon className="size-3 shrink-0" aria-hidden />
+          {t("waitingForSlot")}
+        </p>
+      )}
+      {startable && task.nextAttempt && (
+        <p className="pl-5 text-[11px] text-muted-foreground" data-testid="agent-task-next-attempt">
+          {t(`next.${task.nextAttempt.kind}`)}
+          {task.nextAttempt.reason ? (
+            <span className="line-clamp-2 break-words">{task.nextAttempt.reason}</span>
+          ) : null}
+        </p>
+      )}
       {task.resultPreview && task.latestAttemptNo > 0 && (
         <p
           className="line-clamp-3 rounded bg-muted px-2 py-1 text-xs break-words"
@@ -351,15 +427,40 @@ function TaskCard({
           {task.resultPreview}
         </p>
       )}
+      {task.review && (task.status === "review" || passedUnasked(task)) && (
+        <ReviewLine review={task.review} />
+      )}
       <div className="flex flex-wrap items-center gap-1">
-        {startable && (
-          <Button size="sm" className={actionClass} disabled={busy} onClick={() => void run(start)}>
-            <PlayIcon className="size-3" /> {task.status === "failed" ? t("retry") : t("start")}
+        {(task.status === "paused" || unfinished) && (
+          <Button size="sm" className={actionClass} disabled={busy} onClick={goOn}>
+            <PlayIcon className="size-3" aria-hidden /> {t("continue")}
           </Button>
         )}
-        {task.status === "paused" && (
-          <Button size="sm" className={actionClass} disabled={busy} onClick={() => move("pending")}>
-            {t("resume")}
+        {startable && (
+          <Button
+            size="sm"
+            variant={unfinished ? "outline" : "default"}
+            className={actionClass}
+            disabled={busy}
+            onClick={() => void run(start)}
+          >
+            {unfinished ? (
+              <RotateCcwIcon className="size-3" aria-hidden />
+            ) : (
+              <PlayIcon className="size-3" aria-hidden />
+            )}{" "}
+            {task.status === "failed" ? t("retry") : t("start")}
+          </Button>
+        )}
+        {waiting && (
+          <Button
+            size="sm"
+            variant="outline"
+            className={actionClass}
+            disabled={busy}
+            onClick={() => void run(() => withdrawAgentTaskStart(task.id))}
+          >
+            {t("leaveQueue")}
           </Button>
         )}
         {task.status === "in_progress" && (
@@ -373,9 +474,26 @@ function TaskCard({
             {t("pause")}
           </Button>
         )}
+        {task.status === "in_progress" && task.activeAttemptId && (
+          <Button asChild size="sm" variant="outline" className={actionClass}>
+            <Link href={runHref(agentTaskAttemptRunId(task.activeAttemptId))}>
+              <ActivityIcon className="size-3" aria-hidden /> {t("openRun")}
+            </Link>
+          </Button>
+        )}
         {task.status === "review" && (
           <Button size="sm" className={actionClass} onClick={() => onOpenResult()}>
             <FileCheckIcon className="size-3" /> {t("reviewResult")}
+          </Button>
+        )}
+        {task.status === "completed" && task.latestAttemptNo > 0 && (
+          <Button
+            size="sm"
+            variant="outline"
+            className={actionClass}
+            onClick={() => onOpenResult()}
+          >
+            <FileCheckIcon className="size-3" aria-hidden /> {t("viewResult")}
           </Button>
         )}
         {allowedAgentTaskMoves(task.status).includes("cancelled") && (
@@ -485,7 +603,7 @@ function TaskAttempts({
   if (!attempts?.length) return null
   return (
     <ol className="space-y-1.5">
-      {[...attempts].reverse().map((attempt) => (
+      {[...attempts].reverse().map((attempt, index) => (
         <li key={attempt.id} className="space-y-0.5">
           <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
             {t("attempt", {
@@ -504,7 +622,12 @@ function TaskAttempts({
               </Button>
             )}
           </div>
-          {attempt.verdict ? <VerdictLine verdict={attempt.verdict} /> : null}
+          {attempt.verdict ? (
+            <VerdictLine verdict={attempt.verdict} />
+          ) : attempt.review && index > 0 ? (
+            // The card itself says it of the latest one.
+            <ReviewLine review={attempt.review} />
+          ) : null}
         </li>
       ))}
     </ol>
@@ -532,6 +655,8 @@ export function AgentTaskCreateForm({
   const [description, setDescription] = useState("")
   const [priority, setPriority] = useState<AgentTaskPriority>("normal")
   const [approvalPolicy, setApprovalPolicy] = useState<AgentTask["approvalPolicy"]>("on-risk")
+  const riskHintId = useId()
+  const priorityHintId = useId()
   const [scheduledFor, setScheduledFor] = useState("")
   const [dependencies, setDependencies] = useState<string[]>([])
   // Taken before the first press, so pressing again finds the same task.
@@ -617,7 +742,7 @@ export function AgentTaskCreateForm({
       <div className="space-y-1">
         <Label>{t("priorityLabel")}</Label>
         <Select value={priority} onValueChange={(value) => setPriority(value as AgentTaskPriority)}>
-          <SelectTrigger>
+          <SelectTrigger aria-describedby={priorityHintId}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -628,6 +753,9 @@ export function AgentTaskCreateForm({
             ))}
           </SelectContent>
         </Select>
+        <p id={priorityHintId} className="text-[11px] text-muted-foreground">
+          {t("priorityHint")}
+        </p>
       </div>
       <div className="space-y-1 sm:col-span-2">
         <Label htmlFor={`agent-task-description-${agentId}`}>{t("descriptionLabel")}</Label>
@@ -643,7 +771,9 @@ export function AgentTaskCreateForm({
           value={approvalPolicy}
           onValueChange={(value) => setApprovalPolicy(value as AgentTask["approvalPolicy"])}
         >
-          <SelectTrigger>
+          <SelectTrigger
+            {...(approvalPolicy === "on-risk" ? { "aria-describedby": riskHintId } : {})}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -654,6 +784,11 @@ export function AgentTaskCreateForm({
             ))}
           </SelectContent>
         </Select>
+        {approvalPolicy === "on-risk" && (
+          <p id={riskHintId} className="text-xs text-muted-foreground">
+            {t("approvalRiskHint")}
+          </p>
+        )}
       </div>
       <div className="space-y-1">
         <Label htmlFor={`agent-task-workspace-${agentId}`}>{t("workspaceLabel")}</Label>
@@ -739,6 +874,7 @@ export function AgentTaskBoard({
 }) {
   const t = useTranslations("agentTaskBoard")
   const tasks = useLiveQuery(() => listAgentTasks(agentId), [agentId]) ?? EMPTY_TASKS
+  const waiting = useWaitingAgentTasks(tasks)
   const controls = useAgentTaskGesture()
   const { send, remote, hostName, hostLabel } = controls
   const placement = useAgentTaskPlacement(agentId, remote ? hostLabel : undefined)
@@ -764,10 +900,14 @@ export function AgentTaskBoard({
     setResultOpen(true)
   }, [])
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
+  const unfinishedCount = useMemo(() => tasks.filter(isUnfinishedTask).length, [tasks])
+  const [onlyUnfinished, setOnlyUnfinished] = useState(false)
   const columns = useMemo<TaskColumnModel[]>(
     () =>
-      buildAgentTaskColumns(tasks).map((column) => ({ id: column.status, items: column.tasks })),
-    [tasks]
+      buildAgentTaskColumns(onlyUnfinished ? tasks.filter(isUnfinishedTask) : tasks).map(
+        (column) => ({ id: column.status, items: column.tasks })
+      ),
+    [onlyUnfinished, tasks]
   )
 
   // Once per link. The rows can arrive after the board does.
@@ -831,6 +971,18 @@ export function AgentTaskBoard({
   return (
     <div className={cn("flex min-h-0 flex-col gap-4", className)} data-testid="agent-task-board">
       {showCreateForm ? <AgentTaskCreateForm agentId={agentId} /> : null}
+      {unfinishedCount > 0 || onlyUnfinished ? (
+        <Toggle
+          size="sm"
+          variant="outline"
+          className="w-fit"
+          pressed={onlyUnfinished}
+          onPressedChange={setOnlyUnfinished}
+          data-testid="agent-task-only-unfinished"
+        >
+          {t("onlyUnfinished", { count: unfinishedCount })}
+        </Toggle>
+      ) : null}
       <KanbanBoard<AgentTaskStatus, AgentTask>
         columns={columns}
         itemId={taskId}
@@ -855,6 +1007,7 @@ export function AgentTaskBoard({
                     .filter((row) => row.task?.status !== "completed")
                 : []
             }
+            waiting={waiting.has(task.id)}
             focused={task.id === focusTaskId}
             onOpenResult={(attemptId) => openResult(task.id, attemptId)}
           />
@@ -864,12 +1017,16 @@ export function AgentTaskBoard({
         insertionIndex={insertionIndex}
         onDrop={handleDrop}
         emptyState={
-          emptyState ?? (
-            <div className="rounded-lg border border-dashed p-8 text-center">
-              <ListTodoIcon className="mx-auto mb-2 size-6 text-muted-foreground" />
-              <p className="text-sm font-medium">{t("emptyTitle")}</p>
-              <p className="text-xs text-muted-foreground">{t("emptyDescription")}</p>
-            </div>
+          onlyUnfinished ? (
+            <p className="p-8 text-center text-sm text-muted-foreground">{t("noUnfinished")}</p>
+          ) : (
+            (emptyState ?? (
+              <div className="rounded-lg border border-dashed p-8 text-center">
+                <ListTodoIcon className="mx-auto mb-2 size-6 text-muted-foreground" />
+                <p className="text-sm font-medium">{t("emptyTitle")}</p>
+                <p className="text-xs text-muted-foreground">{t("emptyDescription")}</p>
+              </div>
+            ))
           )
         }
         emptyText={t("emptyColumn")}
@@ -885,6 +1042,7 @@ export function AgentTaskBoard({
           open={resultOpen}
           onOpenChange={setResultOpen}
           send={send}
+          {...(remote ? { remoteHostName: hostLabel } : {})}
           // A verdict moves the card to another column, so look it up again.
           returnFocus={() => document.getElementById(cardElementId(result.taskId))}
         />

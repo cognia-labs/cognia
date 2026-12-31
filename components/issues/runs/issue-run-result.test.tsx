@@ -3,9 +3,12 @@ import type { IssueRun } from "@cognia/plugin-contract/types/issues/index"
 
 let mockWait: string | null = null
 let mockStored: unknown
+let mockPausedTask: string | undefined
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: (query: () => unknown, _deps: unknown[], initial: unknown) => {
     void query()
+    // The result card asks which task is paused before it shows a run at all.
+    if (_deps.length === 1) return mockPausedTask
     return initial === null ? mockWait : mockStored
   },
 }))
@@ -30,9 +33,11 @@ jest.mock("@/lib/issues/accepted-pull-requests", () => ({
   refreshAcceptedPullRequests: (options: unknown) => mockRefresh(options),
 }))
 const mockJudge = jest.fn()
+const mockContinue = jest.fn()
 jest.mock("@/lib/issues/verdict", () => ({
   acceptedIssueWait: jest.fn(async () => null),
   judgeIssueRunResult: (...args: unknown[]) => mockJudge(...args),
+  continueIssueWork: (...args: unknown[]) => mockContinue(...args),
 }))
 jest.mock("@/lib/issues/run/agent-task-adapter", () => ({
   sessionHref: (id: string) => `/?session=${id}`,
@@ -42,6 +47,17 @@ jest.mock("@/components/chat/markdown-renderer", () => ({
 }))
 jest.mock("../deliverables/issue-run-artifact-link", () => ({
   IssueRunArtifactLink: ({ artifact }: { artifact: { label: string } }) => <i>{artifact.label}</i>,
+}))
+jest.mock("@/components/agent/attempt-evidence", () => ({
+  AttemptEvidence: ({ attempt }: { attempt: { executionRunId: string } }) => (
+    <p data-testid="attempt-evidence">{attempt.executionRunId}</p>
+  ),
+}))
+jest.mock("@/hooks/agent-runs/use-execution-run-detail", () => ({
+  useExecutionRunDetail: () => ({}),
+}))
+jest.mock("@/components/agent-runs/run-evidence", () => ({
+  RunEvidence: ({ runId }: { runId: string }) => <p data-testid="run-evidence">{runId}</p>,
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
@@ -76,7 +92,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockWait = null
   mockStored = undefined
+  mockPausedTask = undefined
   mockRemote = false
+  mockContinue.mockResolvedValue({ ok: true, start: "running" })
   mockJudge.mockResolvedValue({ ok: true, issue: { id: "iss-1", wait: null } })
   send.mockResolvedValue({ ok: true, remote: true })
 })
@@ -113,6 +131,22 @@ it("shows the whole answer of a board task's run, not its excerpt", () => {
   expect(mockListAttempts).toHaveBeenCalled()
   expect(screen.getByTestId("result-panel-text")).toHaveTextContent("The whole answer")
   expect(screen.getByTestId("result-panel-conversation")).toHaveAttribute("href", "/?session=s1")
+})
+
+it("says what to look at in a board task's result", () => {
+  mockStored = {
+    task: { id: "task-1", agentId: "a" },
+    attempt: {
+      id: "attempt-1",
+      result: JSON.stringify({ text: "Done" }),
+      review: { asked: true, reasons: ["issue", "check-failed"] },
+    },
+  }
+  render(<IssueRunResult issue={issue} runs={[taskRun]} />)
+  fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+  expect(screen.getByTestId("result-review")).toHaveTextContent(
+    "Waits for your decision: an issue gets this result, a check failed."
+  )
 })
 
 it("links each thing the run left once", () => {
@@ -206,10 +240,13 @@ it("says it is looking when nobody read the pull request yet", async () => {
   )
 })
 
-it("asks nothing for work that is running, failed, under a delivery or on a finished issue", () => {
+it("asks nothing for work that runs, never started, is under a delivery or on a finished issue", () => {
   for (const [latest, over] of [
     [run({ status: "running" }), {}],
-    [run({ status: "failed" }), {}],
+    [run({ status: "failed", targetId: "" }), {}],
+    [run({ status: "failed", parentRunId: "delivery" }), {}],
+    [run({ status: "failed" }), { statusCategory: "completed" }],
+    [run({ status: "cancelled" }), {}],
     [run({ parentRunId: "delivery" }), {}],
     [run({ checkedIn: true }), {}],
     [run(), { statusCategory: "completed" }],
@@ -257,7 +294,166 @@ describe("on a device that holds a copy of the issue", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review result" }))
     expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument()
     expect(
-      screen.getByText("Accept this result on the computer that keeps the issue.")
+      screen.getByText("Decide on this result on the computer that keeps the issue.")
     ).toBeInTheDocument()
+  })
+})
+
+it("shows what the run did, whichever engine ran it", () => {
+  mockStored = {
+    task: { id: "task-1", agentId: "a" },
+    attempt: { id: "attempt-1", executionRunId: "execution:attempt-1" },
+  }
+  const view = render(<IssueRunResult issue={issue} runs={[taskRun]} />)
+  fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+  expect(screen.getByTestId("attempt-evidence")).toHaveTextContent("execution:attempt-1")
+  view.unmount()
+
+  mockStored = null
+  render(<IssueRunResult issue={issue} runs={[run({ executionRunId: "execution:team:1" })]} />)
+  fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+  expect(screen.getByTestId("run-evidence")).toHaveTextContent("execution:team:1")
+})
+
+describe("work that goes on", () => {
+  const human = { kind: "human" as const }
+  const attempt = { id: "attempt-1", executionRunId: "execution:attempt-1", result: "Answer" }
+  const task = { id: "task-1", agentId: "a" }
+
+  it("sends a result back as another run of the issue", async () => {
+    render(<IssueRunResult issue={issue} runs={[run()]} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+    fireEvent.click(screen.getByRole("button", { name: "Rework…" }))
+    fireEvent.change(screen.getByLabelText("What has to change?"), {
+      target: { value: "Handle the empty case" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send back" }))
+    await waitFor(() =>
+      expect(mockContinue).toHaveBeenCalledWith({
+        runId: "run-1",
+        kind: "rework",
+        by: human,
+        reason: "Handle the empty case",
+      })
+    )
+    expect(toast.success).toHaveBeenCalledWith("The Agent is working on it again.")
+  })
+
+  it("opens an accepted issue again, naming the attempt it shows", async () => {
+    mockStored = { task, attempt }
+    render(
+      <IssueRunResult
+        issue={{ ...issue, statusCategory: "completed" }}
+        runs={[{ ...taskRun, verdict: { outcome: "accepted", by: human, at: 3 } }]}
+      />
+    )
+    fireEvent.click(screen.getByRole("button", { name: "View result" }))
+    fireEvent.click(screen.getByRole("button", { name: "Reopen…" }))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Also on mobile" } })
+    fireEvent.click(screen.getByRole("button", { name: "Reopen" }))
+    await waitFor(() =>
+      expect(mockContinue).toHaveBeenCalledWith({
+        runId: "run-1",
+        kind: "reopen",
+        by: human,
+        attemptId: "attempt-1",
+        reason: "Also on mobile",
+      })
+    )
+  })
+
+  it("goes on from a run that did not finish", async () => {
+    render(<IssueRunResult issue={issue} runs={[run({ status: "failed", error: "Timed out" })]} />)
+    expect(screen.getByText("The last run did not finish.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Look and continue" }))
+    expect(screen.getByTestId("result-panel-error")).toHaveTextContent("Timed out")
+    fireEvent.click(screen.getByRole("button", { name: "Continue…" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    await waitFor(() =>
+      expect(mockContinue).toHaveBeenCalledWith({ runId: "run-1", kind: "continue", by: human })
+    )
+  })
+
+  it("tries again a rework its engine did not take", async () => {
+    const sentBack = run({
+      verdict: { outcome: "rework", by: human, at: 3, reason: "Wrong totals" },
+    })
+    const refused = run({
+      id: "run-2",
+      startedAt: 4,
+      targetId: "",
+      status: "failed",
+      summary: undefined,
+      continues: { runId: "run-1", kind: "rework", by: human, at: 4, reason: "Wrong totals" },
+    })
+    render(<IssueRunResult issue={issue} runs={[refused, sentBack]} />)
+    expect(screen.getByTestId("result-verdict-rework")).toHaveTextContent("Wrong totals")
+    expect(screen.getByText("The run that was to follow did not start.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Look and continue" }))
+    // What it was to go on from, not the empty start.
+    expect(screen.getByTestId("result-panel-text")).toHaveTextContent("Fixed the login")
+    fireEvent.click(screen.getByRole("button", { name: "Continue…" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    await waitFor(() =>
+      expect(mockContinue).toHaveBeenCalledWith({ runId: "run-2", kind: "rework", by: human })
+    )
+  })
+
+  it("goes on with a paused task inside the run it belongs to", async () => {
+    mockPausedTask = "task-1"
+    mockStored = { task, attempt }
+    render(<IssueRunResult issue={issue} runs={[{ ...taskRun, status: "running" }]} />)
+    expect(screen.getByText("The work is paused.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Look and continue" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue…" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith(task, {
+        kind: "continue",
+        as: "continue",
+        attemptId: "attempt-1",
+      })
+    )
+    expect(mockContinue).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      { ok: false, reason: "issue-refused", refusal: "blocked", detail: "MERC-9" },
+      "Blocked by MERC-9. Finish those issues first.",
+    ],
+    [{ ok: false, reason: "not-started" }, /Your decision is kept/],
+    [{ ok: false, reason: "assignee-changed" }, /The assignee changed since that run/],
+  ])("says why it did not go on: %j", async (answer, text) => {
+    mockContinue.mockResolvedValue(answer)
+    render(<IssueRunResult issue={issue} runs={[run({ status: "failed" })]} />)
+    fireEvent.click(screen.getByRole("button", { name: "Look and continue" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue…" }))
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        typeof text === "string" ? text : expect.stringMatching(text)
+      )
+    )
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+  })
+
+  it("sends a rework to the computer that keeps the issue", async () => {
+    mockRemote = true
+    mockStored = { task, attempt }
+    render(<IssueRunResult issue={issue} runs={[taskRun]} />)
+    fireEvent.click(screen.getByRole("button", { name: "Review result" }))
+    fireEvent.click(screen.getByRole("button", { name: "Rework…" }))
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Shorter" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send back" }))
+    await waitFor(() =>
+      expect(send).toHaveBeenCalledWith(task, {
+        kind: "continue",
+        as: "rework",
+        attemptId: "attempt-1",
+        reason: "Shorter",
+      })
+    )
+    expect(mockContinue).not.toHaveBeenCalled()
   })
 })

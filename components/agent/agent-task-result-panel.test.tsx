@@ -10,6 +10,19 @@ jest.mock("@/lib/issues/run/agent-task-adapter", () => ({
 jest.mock("@/components/chat/markdown-renderer", () => ({
   MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
 }))
+jest.mock("./attempt-evidence", () => ({
+  AttemptEvidence: ({
+    attempt,
+    remoteHostName,
+  }: {
+    attempt: { executionRunId: string }
+    remoteHostName?: string
+  }) => (
+    <p data-testid="attempt-evidence">
+      {attempt.executionRunId}@{remoteHostName ?? "here"}
+    </p>
+  ),
+}))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 import { toast } from "sonner"
@@ -62,6 +75,24 @@ it("shows what the Agent said, not the stored envelope, and judges that attempt"
     })
   )
   expect(toast.success).toHaveBeenCalledWith("Result accepted.")
+})
+
+it("leads back to the conversation whose assistant started the task", () => {
+  const view = render(panel())
+  expect(screen.queryByText(/Started by the assistant/)).not.toBeInTheDocument()
+  view.rerender(panel({ task: { ...task, dispatchedBy: { sessionId: "chat-1" } } }))
+  expect(screen.getByRole("link", { name: /Started by the assistant/ })).toHaveAttribute(
+    "href",
+    "/?session=chat-1"
+  )
+})
+
+it("says why it asks about the attempt it shows", () => {
+  useLiveQueryMock.mockReturnValue([
+    attempt(1, { review: { asked: true, reasons: ["sent-outside"] } }),
+  ])
+  render(panel())
+  expect(screen.getByTestId("result-review")).toHaveTextContent("something was sent outside")
 })
 
 it("stays on the attempt it opened with and offers the newer one", () => {
@@ -122,4 +153,116 @@ it("says why an attempt failed, and waits for the attempts to load", () => {
   ])
   view.rerender(panel({ task: { ...task, status: "failed" } }))
   expect(screen.getByTestId("result-panel-error")).toHaveTextContent("Out of credit")
+})
+
+it.each([
+  ["failed", "agent_result_not_saved", "The work is done, but saving it failed."],
+  ["interrupted", "agent_delivery_uncertain", "The instruction was sent"],
+  ["interrupted", "execution_missing", "The app closed"],
+  ["failed", "agent_turn_incomplete", "The Agent stopped before it finished."],
+  ["failed", "agent_stop_unconfirmed", "nothing shows that it did"],
+] as const)(
+  "says what a person has to know about an attempt that %s (%s)",
+  (status, code, text) => {
+    useLiveQueryMock.mockReturnValue([
+      attempt(1, { status, result: undefined, errorCode: code, errorMessage: "disk full" }),
+    ])
+    render(panel({ task: { ...task, status: "failed" } }))
+    expect(screen.getByTestId("result-panel-error")).toHaveTextContent(text)
+    expect(screen.getByTestId("result-panel-error")).toHaveTextContent("disk full")
+  }
+)
+
+it("shows what the attempt did, from the run it ran as", () => {
+  useLiveQueryMock.mockReturnValue([attempt(1, { executionRunId: "execution:attempt-1" })])
+  const view = render(panel())
+  expect(screen.getByTestId("attempt-evidence")).toHaveTextContent("execution:attempt-1@here")
+  view.rerender(panel({ remoteHostName: "Studio" }))
+  expect(screen.getByTestId("attempt-evidence")).toHaveTextContent("@Studio")
+  // An attempt from before every attempt had a run.
+  useLiveQueryMock.mockReturnValue([attempt(1)])
+  view.rerender(panel())
+  expect(screen.queryByTestId("attempt-evidence")).not.toBeInTheDocument()
+})
+
+it("says a running attempt has no result yet, not that the Agent said nothing", () => {
+  useLiveQueryMock.mockReturnValue([attempt(1, { status: "running", result: undefined })])
+  render(panel())
+  expect(screen.getByTestId("result-panel-empty")).toHaveTextContent("Still running.")
+})
+
+it("sends a result back with the reason, as another attempt", async () => {
+  send.mockResolvedValue({ ok: true, start: "running" })
+  render(panel())
+  fireEvent.click(screen.getByRole("button", { name: "Rework…" }))
+  fireEvent.change(screen.getByLabelText("What has to change?"), {
+    target: { value: "Add the sources" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "Send back" }))
+  await waitFor(() =>
+    expect(send).toHaveBeenCalledWith(task, {
+      kind: "continue",
+      as: "rework",
+      attemptId: "attempt-1",
+      reason: "Add the sources",
+    })
+  )
+  expect(toast.success).toHaveBeenCalledWith("The Agent is working on it again.")
+})
+
+it.each([
+  ["paused", "paused", ["Continue…"]],
+  ["failed", "interrupted", ["Continue…"]],
+  ["completed", "completed", ["Reopen…"]],
+  ["review", "review", ["Reject and end…", "Rework…", "Accept"]],
+  ["pending", "failed", []],
+  ["cancelled", "cancelled", []],
+] as const)("offers what a person can do with a %s task", (status, attemptStatus, names) => {
+  useLiveQueryMock.mockReturnValue([attempt(1, { status: attemptStatus })])
+  render(panel({ task: { ...task, status } }))
+  for (const name of ["Continue…", "Reopen…", "Reject and end…", "Rework…", "Accept"]) {
+    const button = screen.queryByRole("button", { name })
+    if ((names as readonly string[]).includes(name)) expect(button).toBeInTheDocument()
+    else expect(button).not.toBeInTheDocument()
+  }
+})
+
+it("leaves work under a delivery to that delivery", () => {
+  useLiveQueryMock.mockReturnValue([attempt(1, { status: "completed" })])
+  render(panel({ task: { ...task, status: "completed", parentRunId: "root" } }))
+  expect(screen.queryByRole("button", { name: "Reopen…" })).not.toBeInTheDocument()
+})
+
+it("shows every round of a result that was sent back twice", () => {
+  const by = { kind: "human" as const }
+  const back = (reason: string) => ({ outcome: "rework" as const, by, at: 1, reason })
+  const goesOn = (no: number, reason: string) => ({
+    attemptId: `attempt-${no}`,
+    kind: "rework" as const,
+    by,
+    at: 1,
+    reason,
+  })
+  useLiveQueryMock.mockReturnValue([
+    attempt(1, { status: "failed", verdict: back("Add sources") }),
+    attempt(2, {
+      status: "failed",
+      verdict: back("Shorter"),
+      continues: goesOn(1, "Add sources"),
+    }),
+    attempt(3, { continues: goesOn(2, "Shorter") }),
+  ])
+  for (const [no, came, decided] of [
+    [1, null, "Add sources"],
+    [2, "Add sources", "Shorter"],
+    [3, "Shorter", null],
+  ] as const) {
+    const view = render(panel({ attemptId: `attempt-${no}` }))
+    expect(screen.getByTestId("result-panel-text")).toHaveTextContent(`Result ${no}`)
+    if (came) expect(screen.getByTestId("result-continues")).toHaveTextContent(came)
+    else expect(screen.queryByTestId("result-continues")).not.toBeInTheDocument()
+    if (decided) expect(screen.getByTestId("result-verdict-rework")).toHaveTextContent(decided)
+    else expect(screen.queryByTestId("result-verdict-rework")).not.toBeInTheDocument()
+    view.unmount()
+  }
 })

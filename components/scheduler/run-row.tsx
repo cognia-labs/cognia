@@ -41,7 +41,8 @@ export function RunOutcomePill({
   className?: string
 }) {
   const t = useTranslations("scheduler.approval")
-  if (!runApprovalRequest(run)) {
+  const waits = run.acceptance === "pending"
+  if (!waits && !runApprovalRequest(run)) {
     return <RunStatusPill status={toRunStatusPill(run.status)} className={className} />
   }
   return (
@@ -51,10 +52,10 @@ export function RunOutcomePill({
         "gap-1.5 border-amber-500/40 bg-amber-500/15 font-normal text-amber-700 dark:text-amber-400",
         className
       )}
-      data-testid="run-status-needs-approval"
+      data-testid={waits ? "run-status-awaits-acceptance" : "run-status-needs-approval"}
     >
       <HandIcon className="size-3" aria-hidden="true" />
-      {t("pill")}
+      {t(waits ? "acceptancePill" : "pill")}
     </Badge>
   )
 }
@@ -87,6 +88,7 @@ const TERMINAL_REASON_KEYS = {
   "runtime-exceeded": "runtimeExceeded",
   "unsupported-on-host": "unsupportedOnHost",
   "delivery-uncertain": "deliveryUncertain",
+  "result-not-saved": "resultNotSaved",
   "turn-incomplete": "turnIncomplete",
   "wakeup-paused-loop": "wakeupPausedLoop",
   "wakeup-paused-rate": "wakeupPausedRate",
@@ -105,6 +107,10 @@ const TERMINAL_REASON_KEYS = {
   "owned-elsewhere": "ownedElsewhere",
   "contact-lost": "contactLost",
   "workspace-archived": "workspaceArchived",
+  "no-new-commits": "noNewCommits",
+  "no-matching-issues": "noMatchingIssues",
+  "condition-unknown": "conditionUnknown",
+  "condition-timeout": "conditionTimeout",
   "plugin-vetoed": "pluginVetoed",
   "once-expired": "onceExpired",
   "manual-review-changed": "manualReviewChanged",
@@ -112,6 +118,7 @@ const TERMINAL_REASON_KEYS = {
   ended: "ended",
   "executor-not-found": "executorNotFound",
   "executor-failure": "executorFailure",
+  "result-rejected": "resultRejected",
   "execution-error": "executionError",
   "deprecated-type": "deprecatedType",
 } as const satisfies Record<Exclude<TaskExecutionTerminalReason, "completed">, string> &
@@ -171,12 +178,16 @@ export function RunRow({
   const isRunning = run.status === "running"
   const approval = runApprovalRequest(run)
   const dispositionReason =
-    !approval &&
-    (run.status === "skipped" || run.status === "cancelled" || run.status === "failed") &&
-    run.terminalReason &&
-    run.terminalReason !== "completed"
-      ? terminalReasonLabel(run.terminalReason)
-      : null
+    run.acceptance === "pending"
+      ? t("approval.acceptance")
+      : run.acceptance === "rejected"
+        ? terminalReasonLabel("result-rejected")
+        : !approval &&
+            (run.status === "skipped" || run.status === "cancelled" || run.status === "failed") &&
+            run.terminalReason &&
+            run.terminalReason !== "completed"
+          ? terminalReasonLabel(run.terminalReason)
+          : null
 
   return (
     <div
@@ -239,7 +250,7 @@ export function RunRow({
             >
               {approvalLine(approval)}
             </span>
-          ) : run.status === "failed" && run.error?.message ? (
+          ) : run.status === "failed" && !run.acceptance && run.error?.message ? (
             <span
               className="mt-0.5 block truncate text-[11px] text-red-600 dark:text-red-400"
               data-testid="run-row-error"

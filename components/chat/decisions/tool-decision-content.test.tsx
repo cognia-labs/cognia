@@ -24,6 +24,12 @@ jest.mock("@/components/ai-elements/code-block", () => ({
   ),
 }))
 
+jest.mock("@/components/chat/decisions/agent-task-approval-preview", () => ({
+  isAgentTaskApprovalTool: (name: string) => name === "agent_task_rework",
+  AgentTaskApprovalPreview: ({ toolName }: { toolName: string }) => (
+    <div data-testid="board-task-preview" data-tool={toolName} />
+  ),
+}))
 jest.mock("@/components/chat/decisions/scheduled-task-approval-preview", () => ({
   isScheduleApprovalTool: (name: string) =>
     ["scheduler_create_task", "scheduler_delete_task"].includes(name),
@@ -166,6 +172,15 @@ describe("<ToolDecisionContent />", () => {
     expect(screen.queryByText(/ls -la/)).not.toBeInTheDocument()
     expect(screen.getByText("Bash")).toBeInTheDocument()
   })
+})
+
+it("shows what an assistant wants to do to a board task, not its ids", () => {
+  render(
+    <ToolDecisionContent
+      approval={approval({ toolName: "agent_task_rework", input: { taskId: "t1" } })}
+    />
+  )
+  expect(screen.getByTestId("board-task-preview")).toHaveAttribute("data-tool", "agent_task_rework")
 })
 
 describe("<ToolDecisionContent /> · schedule writes", () => {

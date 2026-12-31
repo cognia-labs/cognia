@@ -97,6 +97,8 @@ import { IssueTriageRow } from "./triage/issue-triage-row"
 import { IssueDeliverablesSection } from "./deliverables/issue-deliverables-section"
 import { PluginExtensionSlot } from "@/components/plugins/plugin-extension-slot"
 import { issueSlotContext } from "./issue-slot-context"
+import { VerdictLine } from "@/components/agent/result-panel"
+import { runHref } from "@/components/agent-runs/run-evidence"
 import { IssueRunArtifactLink } from "./deliverables/issue-run-artifact-link"
 import { IssueRunResult } from "./runs/issue-run-result"
 import { IssueRunStrip } from "./runs/issue-run-strip"
@@ -817,8 +819,18 @@ export function IssueDetailPanel({
                           </Button>
                         ) : null}
                       </span>
+                      {run.executionRunId ? (
+                        <Link
+                          href={runHref(run.executionRunId)}
+                          className="w-fit underline underline-offset-2"
+                          data-testid={`issue-run-open-${run.id}`}
+                        >
+                          {t("run.open")}
+                        </Link>
+                      ) : null}
                       {run.summary ? <p className="line-clamp-3">{run.summary}</p> : null}
                       {run.error ? <p className="text-destructive">{run.error}</p> : null}
+                      {run.verdict ? <VerdictLine verdict={run.verdict} /> : null}
                       {run.artifacts.length > 0 ? (
                         <span className="flex flex-wrap gap-2">
                           {run.artifacts.map((artifact) => (

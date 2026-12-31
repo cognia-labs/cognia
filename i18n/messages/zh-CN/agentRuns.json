@@ -463,5 +463,10 @@
     "collapse": "收起",
     "expand": "展开",
     "more": "还有 {count, number} 个"
+  },
+  "evidence": {
+    "title": "执行过程",
+    "open": "打开执行记录",
+    "ranOn": "运行位置：{place}"
   }
 }

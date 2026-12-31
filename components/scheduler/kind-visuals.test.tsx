@@ -66,6 +66,14 @@ describe("kind visuals", () => {
     expect(result.current({ type: "event", eventType: "connector:outbound" })).toBe(
       "When a message is queued to send"
     )
+    // Only a choice other than the default is worth naming.
+    expect(
+      result.current({
+        type: "event",
+        eventType: "backup:completed",
+        outcomes: ["failure", "cancelled"],
+      })
+    ).toMatch(/^Backup completed \(Failed.*Cancelled\)$/)
     expect(result.current({ type: "once" })).toBe("One Time")
     expect(result.current({ type: "once", runAtMs: Date.UTC(2026, 0, 1) })).toMatch(/2026|1\//)
   })

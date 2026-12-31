@@ -180,7 +180,7 @@
     "work_settled": "处理此事项的 Agent 回合已结束：{to}",
     "wakeup_fired": "触发了一个唤醒（{delivery}）",
     "run_checked_in": "周期运行已签到",
-    "result_judged": "{outcome, select, accepted {通过了结果} other {驳回了结果并结束工作：{reason}}}",
+    "result_judged": "{outcome, select, accepted {通过了结果} rework {退回了结果：{reason}} other {驳回了结果并结束工作：{reason}}}",
     "deliverable_accepted": "确认了交付版本",
     "acceptance_scope_changed": "提出了新意见，之前的验收不再有效",
     "completion_overridden": "{hasReason, select, yes {在交付被接受前将其完成：{reason}} other {在交付被接受前将其完成}}"
@@ -648,7 +648,8 @@
     "takeoverReasonLabel": "接管原因",
     "takeoverReasonPlaceholder": "说明为何可以安全释放运行锁",
     "forceRelease": "强制释放",
-    "takenOver": "已通过人工接管释放运行锁"
+    "takenOver": "已通过人工接管释放运行锁",
+    "open": "打开执行记录"
   },
   "notify": {
     "open": "打开议题",
@@ -1092,7 +1093,7 @@
       "child_status_changed": "子议题状态变化",
       "child_stage_changed": "子议题阶段变化",
       "child_removed": "子议题移出",
-      "result_judged": "结果已验收或驳回",
+      "result_judged": "结果已验收、退回或驳回",
       "deliverable_accepted": "确认了交付版本",
       "acceptance_scope_changed": "新意见使验收失效",
       "completion_overridden": "未经验收即完成"
