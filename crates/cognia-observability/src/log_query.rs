@@ -137,7 +137,7 @@ pub fn list_log_dir(dir: &Path) -> Vec<NativeLogFileInfo> {
     files
 }
 
-fn log_file_path(file: NativeLogFile, dir: &Path) -> PathBuf {
+pub(crate) fn log_file_path(file: NativeLogFile, dir: &Path) -> PathBuf {
     dir.join(match file {
         NativeLogFile::Structured => STRUCTURED_LOG_FILE,
         NativeLogFile::Plain => PLAIN_LOG_FILE,

@@ -31,6 +31,7 @@ pub fn send_meta(_bytes: &[u8]) {}
 mod desktop_impl {
     use crate::crash::report::{self, CrashKind, CrashReport, MonitorMeta};
     use crate::crash::system_info;
+    use cognia_core::stderr_log::print;
     use std::fs::{self, File};
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
@@ -68,14 +69,16 @@ mod desktop_impl {
             .name("crash-context-reader".into())
             .spawn(move || read_snapshots(io::stdin().lock(), &reader_meta))
         {
-            eprintln!("crash-monitor: failed to start context reader: {error}");
+            print(&format!(
+                "crash-monitor: failed to start context reader: {error}"
+            ));
             return;
         }
         let socket = minidumper::SocketName::path(socket_path);
         let mut server = match minidumper::Server::with_name(socket) {
             Ok(server) => server,
             Err(error) => {
-                eprintln!("crash-monitor: failed to bind socket: {error}");
+                print(&format!("crash-monitor: failed to bind socket: {error}"));
                 return;
             }
         };
@@ -86,7 +89,7 @@ mod desktop_impl {
             stem: Mutex::new(None),
         };
         if let Err(error) = server.run(Box::new(handler), &shutdown, None) {
-            eprintln!("crash-monitor: server loop error: {error}");
+            print(&format!("crash-monitor: server loop error: {error}"));
         }
     }
 
@@ -274,7 +277,9 @@ mod desktop_impl {
                 extra: meta.extra,
             };
             if let Err(error) = crash.write_to(&dir, &stem) {
-                eprintln!("crash-monitor: failed to write companion report: {error}");
+                print(&format!(
+                    "crash-monitor: failed to write companion report: {error}"
+                ));
             }
         }
     }
@@ -310,7 +315,9 @@ mod desktop_impl {
                     self.write_companion(&md_bin.path);
                 }
                 Err(error) => {
-                    eprintln!("crash-monitor: failed to write minidump: {error:#}");
+                    print(&format!(
+                        "crash-monitor: failed to write minidump: {error:#}"
+                    ));
                 }
             }
             // One dump per crashed client; tear the monitor down.

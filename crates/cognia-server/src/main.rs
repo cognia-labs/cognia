@@ -1250,6 +1250,9 @@ fn configured_local_account_id(cli: Option<String>, environment: Option<String>)
 /// instead of flattening the lot to INFO.
 struct StderrLogger;
 
+/// Size the installed service's log may reach, and one previous part as well.
+const SERVER_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 const ANSI_RESET: &str = "\x1b[0m";
 const ANSI_DIM: &str = "\x1b[2m";
 
@@ -1314,16 +1317,12 @@ impl log::Log for StderrLogger {
             } else {
                 format!("[{target}] {raw_message}")
             };
-            eprintln!(
-                "{}",
-                format_log_line(
-                    &time,
-                    record.level(),
-                    &rendered,
-                    *STDERR_COLOR.get().unwrap_or(&false),
-                )
-            );
-            cognia_terminal::terminal_host_service::bound_owned_terminal_host_log();
+            cognia_core::stderr_log::print(&format_log_line(
+                &time,
+                record.level(),
+                &rendered,
+                *STDERR_COLOR.get().unwrap_or(&false),
+            ));
             // Mirror `log::*` records into `cognia-structured.log` under the
             // shared per-target level filter + rotation + redaction writer.
             cognia_observability::logging::tracing_setup::record_log_record(record);
@@ -1376,7 +1375,7 @@ fn init_logger() -> log::LevelFilter {
         log::set_max_level(level);
     }
     if let Some(warning) = warning {
-        eprintln!("[cognia-server] {warning}");
+        cognia_core::stderr_log::print(&format!("[cognia-server] {warning}"));
     }
     level
 }
@@ -1434,6 +1433,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cli = Cli::parse();
     if matches!(cli.command, CliCommand::Serve { .. }) {
+        // The service definition appends all output to this file and leaves its
+        // size to the server.
+        cognia_core::stderr_log::own(
+            cognia_host_service::server::server_log_path(&data_dir()),
+            SERVER_LOG_MAX_BYTES,
+        );
         // Before anything that can fail or change state: a version on trial
         // may not get through its own start (ADR-0224).
         cognia_server::host_launch::settle_version(service_managed());

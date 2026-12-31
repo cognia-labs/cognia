@@ -37,6 +37,7 @@ desktop-host = [
   "dep:url",
   "dep:tempfile",
   "dep:cognia-core",
+  "cognia-core/stderr-log",
   "dep:cognia-instrument",
   "dep:cognia-net",
   "dep:cognia-secrets",

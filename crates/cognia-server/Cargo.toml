@@ -53,7 +53,7 @@ workspace-runtime-exec = [
 cognia-agent-state = { path = "../cognia-agent-state" }
 cognia-companion = { path = "../cognia-companion" }
 cognia-companion-rpc = { path = "../cognia-companion-rpc" }
-cognia-core = { path = "../cognia-core", features = ["signal"] }
+cognia-core = { path = "../cognia-core", features = ["signal", "stderr-log"] }
 cognia-exec-sandbox = { path = "../cognia-exec-sandbox" }
 cognia-external-agent = { path = "../cognia-external-agent" }
 # The image reference grammar the production image check parses with (F05).

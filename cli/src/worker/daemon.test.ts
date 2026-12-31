@@ -165,6 +165,46 @@ describe("runWorkerDaemon", () => {
     expect(log).not.toContain("secret-ticket")
   })
 
+  describe("when one of its files cannot be written", () => {
+    const inTheWay = (file: string) => fs.mkdirSync(file, { recursive: true })
+    const clear = (file: string) => fs.rmSync(file, { recursive: true })
+
+    it("gives the profile back when the log does not open", async () => {
+      inTheWay(paths().logFile)
+      await expect(run(async () => undefined)).rejects.toThrow("EISDIR")
+      expect(profileIsOwned(paths())).toBe(false)
+      expect(readExit(paths())).toMatchObject({
+        reason: "failed",
+        error: expect.stringContaining("EISDIR"),
+        endedAt: expect.any(Number),
+      })
+
+      clear(paths().logFile)
+      await expect(run(async () => undefined)).resolves.toMatchObject({ reason: "stopped" })
+    })
+
+    it("restores the output and gives the profile back when the exit is not saved", async () => {
+      const output = [process.stdout.write, process.stderr.write]
+      inTheWay(paths().exitFile)
+      await expect(run(async () => undefined)).rejects.toThrow("last-exit.json")
+      expect([process.stdout.write, process.stderr.write]).toEqual(output)
+      expect(profileIsOwned(paths())).toBe(false)
+
+      clear(paths().exitFile)
+      await expect(run(async () => undefined)).resolves.toMatchObject({ reason: "stopped" })
+    })
+
+    it("reports what ended the run, not what the cleanup met", async () => {
+      inTheWay(paths().exitFile)
+      await expect(
+        run(async () => {
+          throw new Error("the Host refused this device")
+        })
+      ).rejects.toThrow("the Host refused this device")
+      expect(profileIsOwned(paths())).toBe(false)
+    })
+  })
+
   it("explains why work cannot be placed here", async () => {
     await run(async ({ onActivity }) => {
       const reason = () => workerDaemonStatus(launch(), { service }).unavailableReason

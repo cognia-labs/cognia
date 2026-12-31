@@ -1,6 +1,8 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cognia_observability::perf::trace;
+
 fn main() {
     // `pnpm tauri:debug:agent --sandbox` only: move every per-user location
     // under the run's throwaway home before anything below resolves a path
@@ -37,19 +39,14 @@ fn main() {
 
     // Dial9 tokio telemetry — production flight recorder for async performance
     // analysis. Requires `tokio_unstable` flag in `.cargo/config.toml`.
-    let trace_dir = dirs::data_dir()
-        .map(|d| d.join("cognia").join("traces"))
-        .unwrap_or_else(|| std::path::PathBuf::from("cognia-traces"));
-    if let Err(e) = std::fs::create_dir_all(&trace_dir) {
-        eprintln!("dial9: failed to create trace directory: {e}");
-    }
-
+    let trace_dir = trace::trace_dir();
     let (recorder, rt) =
         build_traced_runtime(&trace_dir).expect("dial9 traced runtime failed to start");
 
     // Wire Tauri's async dispatcher to the dial9-traced runtime so every
     // spawned task (commands, sidecars, connectors, workflows) is instrumented.
     tauri::async_runtime::set(rt.handle().clone());
+    rt.handle().spawn(trace::retire_legacy_traces(trace_dir));
 
     // The tao/wry event loop MUST be created on the main thread on Windows,
     // so run Tauri directly here — not inside `rt.block_on`, which would hop
@@ -66,9 +63,9 @@ fn build_traced_runtime(trace_dir: &std::path::Path) -> std::io::Result<dial9::A
     use dial9::Dial9HandleTokioExt;
 
     let writer = dial9::DiskBuffer::builder()
-        .base_path(trace_dir.join("trace.bin"))
-        .max_file_size(20 * 1024 * 1024)
-        .max_total_size(100 * 1024 * 1024)
+        .base_path(trace::recorder_dir(trace_dir))
+        .max_file_size(trace::TRACE_SEGMENT_BYTES)
+        .max_total_size(trace::TRACE_TOTAL_BYTES)
         .build();
     let recorder = dial9::recorder_or_disabled(writer).build();
     let mut builder = tokio::runtime::Builder::new_multi_thread();
@@ -81,7 +78,7 @@ fn build_traced_runtime(trace_dir: &std::path::Path) -> std::io::Result<dial9::A
 
 #[cfg(test)]
 mod tests {
-    use super::build_traced_runtime;
+    use super::{build_traced_runtime, trace};
 
     #[test]
     fn traced_runtime_executes_tasks_and_timers() {
@@ -98,6 +95,13 @@ mod tests {
         assert_eq!(result, 42);
         drop(runtime);
         drop(recorder);
+
+        // What the recorder wrote is what the performance panel offers.
+        let written = trace::list(directory.path());
+        assert_eq!(written.len(), 1);
+        trace::TraceStore::default()
+            .open(directory.path(), written[0].trace_id.clone())
+            .unwrap();
     }
 
     #[test]

@@ -151,22 +151,22 @@ pub async fn crash_logging_diagnostics() -> Result<CrashLoggingDiagnostics, Stri
     })
 }
 
-/// Sum the bytes of every `*.log` file in the persistent log directory.
+/// Sum the bytes of every log file in the persistent log directory.
 fn log_dir_bytes() -> u64 {
-    let Some(dir) = crate::logging::native_bootstrap::log_dir() else {
-        return 0;
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+    crate::logging::native_bootstrap::log_dir().map_or(0, |dir| log_bytes_in(&dir))
+}
+
+fn log_bytes_in(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
     entries
         .flatten()
         .filter(|e| {
-            e.path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext == "log")
-                .unwrap_or(false)
+            // Older builds set some archives aside as `.log.bak`.
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(".log") || name.ends_with(".log.bak")
         })
         .filter_map(|e| e.metadata().ok().map(|m| m.len()))
         .sum()
@@ -257,6 +257,20 @@ mod tests {
         assert!(validate_stem("a/b").is_err());
         assert!(validate_stem("a\\b").is_err());
         assert!(validate_stem("C:evil").is_err());
+    }
+
+    #[test]
+    fn the_log_footprint_counts_archives_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "cognia.log",
+            "cognia_2026-06-01_00-00-00.log",
+            "cognia_2026-06-01_00-00-00.log.bak",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.path().join(name), b"12345").unwrap();
+        }
+        assert_eq!(log_bytes_in(dir.path()), 15);
     }
 
     #[test]

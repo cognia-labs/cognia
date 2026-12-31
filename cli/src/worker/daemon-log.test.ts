@@ -35,6 +35,101 @@ describe("RotatingLog", () => {
   })
 })
 
+describe("RotatingLog when its file fails", () => {
+  /** Make the next `count` opens of the log fail, the way a full fd table does. */
+  function failOpens(count: number) {
+    const open = fs.openSync
+    let left = count
+    return jest.spyOn(fs, "openSync").mockImplementation(((...args: Parameters<typeof open>) => {
+      if (args[0] === file && left > 0) {
+        left -= 1
+        throw Object.assign(new Error("too many open files"), { code: "EMFILE" })
+      }
+      return open(...args)
+    }) as typeof open)
+  }
+
+  afterEach(() => jest.restoreAllMocks())
+
+  it("never touches the file that got its old number", () => {
+    const log = new RotatingLog(file, 10)
+    log.write("aaaaaaaa\n")
+    failOpens(1)
+    log.write("bbbb\n")
+
+    // The number the rotation gave back is the next one handed out.
+    const unrelated = path.join(dir, "unrelated")
+    const fd = fs.openSync(unrelated, "w+")
+    fs.writeSync(fd, "mine\n")
+    log.write("x\n")
+    log.destroy()
+
+    expect(fs.readFileSync(unrelated, "utf8")).toBe("mine\n")
+    expect(() => fs.fstatSync(fd)).not.toThrow()
+    fs.closeSync(fd)
+  })
+
+  it("goes on after the file opens again and says how much is missing", () => {
+    const log = new RotatingLog(file, 10)
+    log.write("aaaaaaaa\n")
+    failOpens(2)
+    log.write("bbbb\n")
+    log.write("cc\n")
+    log.write("dd\n")
+    log.destroy()
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(JSON.parse(lines[0]!)).toEqual({ at: expect.any(Number), event: "log_lost", bytes: 8 })
+    expect(lines.slice(1)).toEqual(["dd", ""])
+    expect(fs.readFileSync(`${file}.1`, "utf8")).toBe("aaaaaaaa\n")
+  })
+
+  it("closes its file once, however the rotation ends", () => {
+    const close = jest.spyOn(fs, "closeSync")
+    const log = new RotatingLog(file, 10)
+    log.write("aaaaaaaa\n")
+    failOpens(1)
+    log.write("bbbb\n")
+    log.destroy()
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it("starts a new line after one the disk cut short", () => {
+    const log = new RotatingLog(file)
+    // A disk that fills up takes part of the line, then refuses the rest.
+    const write = fs.writeSync
+    jest
+      .spyOn(fs, "writeSync")
+      .mockImplementationOnce(((fd: number, data: Buffer) =>
+        write(fd, data.subarray(0, 3))) as typeof write)
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" })
+      })
+    log.write("first\n")
+    log.write("second\n")
+    log.destroy()
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(lines[0]).toBe("fir")
+    expect(JSON.parse(lines[1]!)).toMatchObject({ event: "log_lost", bytes: 6 })
+    expect(lines[2]).toBe("second")
+  })
+
+  it("keeps its size bound while the previous generation cannot be replaced", () => {
+    const log = new RotatingLog(file, 10)
+    log.write("aaaaaaaa\n")
+    const rename = jest.spyOn(fs, "renameSync").mockImplementation(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" })
+    })
+    for (let i = 0; i < 100; i += 1) log.write("bbbb\n")
+    expect(fs.statSync(file).size).toBeLessThanOrEqual(10)
+    rename.mockRestore()
+    log.write("cc\n")
+    log.destroy()
+    expect(fs.readFileSync(file, "utf8")).toContain('"bytes":500')
+  })
+})
+
 describe("rotateLog", () => {
   it("leaves a missing or empty log alone", () => {
     rotateLog(file)

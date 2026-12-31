@@ -11,11 +11,10 @@
 //! `platform::PLATFORM_LOGGING_STATE`). Changing levels rebuilds the tracing
 //! callsite interest cache so the new thresholds take effect immediately.
 
-use std::fs::{create_dir_all, OpenOptions};
+use std::fs::create_dir_all;
 use std::io::{self, Write};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -32,13 +31,10 @@ use tracing_subscriber::registry::Registry;
 #[cfg(feature = "otel-export")]
 use tracing_subscriber::reload;
 
-use crate::log_query::STRUCTURED_LOG_FILE;
+use crate::log_query::NativeLogFile;
 use crate::logging::log_dir;
+use crate::logging::rotating_file::RotatingLogFile;
 use crate::privacy::{redact_json_line, redact_text};
-
-const STRUCTURED_LOG_ROTATED_PREFIX: &str = "cognia-structured_";
-const STRUCTURED_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
-const STRUCTURED_LOG_KEEP: usize = 5;
 
 /// A single per-target level rule. `target` is matched as a hierarchy prefix
 /// (segments split on `:` / `::`), `level` is one of trace/debug/info/warn/error
@@ -155,122 +151,23 @@ fn event_enabled(meta: &Metadata<'_>) -> bool {
     meta.level() <= &threshold
 }
 
-struct RotatingLogFile {
-    path: PathBuf,
-    file: std::fs::File,
-    written_bytes: u64,
-    max_bytes: u64,
-    keep_rotated: usize,
-}
-
-impl RotatingLogFile {
-    fn open(path: PathBuf, max_bytes: u64, keep_rotated: usize) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let written_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
-        Ok(Self {
-            path,
-            file,
-            written_bytes,
-            max_bytes,
-            keep_rotated,
-        })
-    }
-
-    fn maybe_rotate(&mut self, incoming_len: u64) -> io::Result<()> {
-        if self.max_bytes == 0
-            || self.written_bytes == 0
-            || self.written_bytes + incoming_len <= self.max_bytes
-        {
-            return Ok(());
-        }
-        let _ = self.file.flush();
-        let Some(parent) = self.path.parent() else {
-            return Ok(());
-        };
-        let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S-%3f");
-        let mut rotated = parent.join(format!("{STRUCTURED_LOG_ROTATED_PREFIX}{stamp}.log"));
-        let mut suffix = 1usize;
-        while rotated.exists() {
-            rotated = parent.join(format!(
-                "{STRUCTURED_LOG_ROTATED_PREFIX}{stamp}-{suffix}.log"
-            ));
-            suffix += 1;
-        }
-        if std::fs::rename(&self.path, &rotated).is_err() {
-            // Preserve true file size if rename failed (e.g. locked file on Windows)
-            // rather than zeroing `written_bytes` and letting the file grow unbounded.
-            self.written_bytes = self
-                .file
-                .metadata()
-                .map(|m| m.len())
-                .unwrap_or(self.written_bytes);
-            return Ok(());
-        }
-        prune_rotated_structured_logs(parent, self.keep_rotated);
-        if let Ok(fresh) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            self.written_bytes = fresh.metadata().map(|m| m.len()).unwrap_or(0);
-            self.file = fresh;
-        }
-        Ok(())
-    }
-
-    fn write_redacted(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let raw = String::from_utf8_lossy(buf);
-        let redacted = redact_json_line(&raw);
-        let bytes = redacted.as_bytes();
-        let _ = self.maybe_rotate(bytes.len() as u64);
-        self.file.write_all(bytes)?;
-        self.written_bytes += bytes.len() as u64;
-        // Report original buf.len() to satisfy std::io::Write contract.
-        Ok(buf.len())
-    }
-}
-
-fn prune_rotated_structured_logs(dir: &std::path::Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut rotated: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.starts_with(STRUCTURED_LOG_ROTATED_PREFIX) && name.ends_with(".log")
-                })
-        })
-        .collect();
-    if rotated.len() <= keep {
-        return;
-    }
-    rotated.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    for old in rotated.into_iter().skip(keep) {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
 #[derive(Clone)]
 struct SharedFileWriter(Arc<Mutex<RotatingLogFile>>);
 
 impl Write for SharedFileWriter {
+    /// Takes one whole line. Never fails: `tracing` reports a failed write with
+    /// `eprintln!`, which panics when stderr is gone as well.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.0.lock() {
-            Ok(mut file) => file.write_redacted(buf),
-            // A poisoned lock must not crash the logging path; drop the line.
-            Err(_) => Ok(buf.len()),
-        }
+        let line = redact_json_line(&String::from_utf8_lossy(buf));
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write(&line);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match self.0.lock() {
-            Ok(mut state) => state.file.flush(),
-            Err(_) => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -281,12 +178,10 @@ impl<'a> MakeWriter<'a> for SharedFileWriter {
     }
 }
 
-fn structured_log_path() -> Option<PathBuf> {
+fn open_structured_log() -> Option<RotatingLogFile> {
     let dir = log_dir()?;
-    if create_dir_all(&dir).is_err() {
-        return None;
-    }
-    Some(dir.join(STRUCTURED_LOG_FILE))
+    create_dir_all(&dir).ok()?;
+    RotatingLogFile::open(&dir, NativeLogFile::Structured).ok()
 }
 
 /// Install the structured tracing subscriber. Idempotent and safe to call once
@@ -297,16 +192,10 @@ pub fn init() -> bool {
         return true;
     }
 
-    let Some(path) = structured_log_path() else {
+    let Some(file) = open_structured_log() else {
         return false;
     };
-    let rotating = match RotatingLogFile::open(path, STRUCTURED_LOG_MAX_BYTES, STRUCTURED_LOG_KEEP)
-    {
-        Ok(file) => file,
-        Err(_) => return false,
-    };
-
-    let writer = SharedFileWriter(Arc::new(Mutex::new(rotating)));
+    let writer = SharedFileWriter(Arc::new(Mutex::new(file)));
 
     #[cfg(feature = "otel-export")]
     let installed = {
@@ -348,7 +237,7 @@ pub fn init() -> bool {
         tracing::subscriber::set_global_default(subscriber).is_ok()
     };
     if !installed {
-        eprintln!(
+        log::warn!(
             "native_logging: structured tracing subscriber not installed (a global subscriber may already be active)"
         );
         return false;
@@ -453,6 +342,7 @@ pub fn set_levels(rules: Vec<TargetLevel>, default_level: Option<String>) -> Tra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::log_query::STRUCTURED_LOG_FILE;
 
     fn state(default: Level, rules: &[(&str, Level)]) -> TracingState {
         TracingState {
@@ -516,59 +406,21 @@ mod tests {
     }
 
     #[test]
-    fn rotating_structured_writer_redacts_secrets_and_caps_rotated_files() {
+    fn the_structured_log_holds_no_secret_and_keeps_its_line_ends() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STRUCTURED_LOG_FILE);
-        let mut writer = RotatingLogFile::open(path.clone(), 80, 2).unwrap();
-
-        for i in 0..5 {
+        let file = RotatingLogFile::open(dir.path(), NativeLogFile::Structured).unwrap();
+        let mut writer = SharedFileWriter(Arc::new(Mutex::new(file)));
+        for i in 0..2 {
             let line = format!(
                 "{{\"i\":{i},\"msg\":\"Bearer secretToken12345 sk-abcdefghijklmnopqrstuvwxyz0123 user@example.com\"}}\n"
             );
-            writer.write_redacted(line.as_bytes()).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            assert_eq!(writer.write(line.as_bytes()).unwrap(), line.len());
         }
 
-        let live = std::fs::read_to_string(&path).unwrap();
+        let live = std::fs::read_to_string(dir.path().join(STRUCTURED_LOG_FILE)).unwrap();
+        assert_eq!(live.lines().count(), 2);
         assert!(!live.contains("secretToken12345"));
         assert!(!live.contains("sk-abcdefghijklmnopqrstuvwxyz0123"));
         assert!(!live.contains("user@example.com"));
-
-        let rotated_count = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with(STRUCTURED_LOG_ROTATED_PREFIX))
-            })
-            .count();
-        assert!(
-            rotated_count <= 2,
-            "expected <= 2 rotated files, got {rotated_count}"
-        );
-    }
-
-    #[test]
-    fn rapid_same_millisecond_rotations_do_not_overwrite_each_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STRUCTURED_LOG_FILE);
-        let mut writer = RotatingLogFile::open(path, 20, 10).unwrap();
-
-        for i in 0..4 {
-            let line = format!("{{\"i\":{i},\"msg\":\"rapid rotation burst\"}}\n");
-            writer.write_redacted(line.as_bytes()).unwrap();
-        }
-
-        let rotated_count = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .is_some_and(|n| n.starts_with(STRUCTURED_LOG_ROTATED_PREFIX))
-            })
-            .count();
-        assert_eq!(rotated_count, 3);
     }
 }

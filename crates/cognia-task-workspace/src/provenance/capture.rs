@@ -280,10 +280,12 @@ pub fn before_segments(store: &mut WorkspaceStore, operation_key: &str, path: &s
 
 /// A failed capture is observable even when the mutation itself could not prepare.
 pub fn warn_gap(store: &mut WorkspaceStore, operation_key: &str, error: &str) {
-    eprintln!("task workspace provenance capture gap: {error}");
+    cognia_core::stderr_log::print(&format!("task workspace provenance capture gap: {error}"));
     let result = store.connection.execute_batch("CREATE TABLE IF NOT EXISTS provenance_capture_gaps(operation_key TEXT PRIMARY KEY, completeness TEXT NOT NULL CHECK(completeness='gap'), reason TEXT NOT NULL)")
         .and_then(|_| store.connection.execute("INSERT INTO provenance_capture_gaps VALUES(?1,'gap',?2) ON CONFLICT(operation_key) DO UPDATE SET reason=excluded.reason", params![operation_key, error]));
-    if let Err(error) = result { eprintln!("task workspace provenance gap persistence failed: {error}"); }
+    if let Err(error) = result {
+        cognia_core::stderr_log::print(&format!("task workspace provenance gap persistence failed: {error}"));
+    }
     let _ = store.provenance().abort_mutation(operation_key, true);
 }
 

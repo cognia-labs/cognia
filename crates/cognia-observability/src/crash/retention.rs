@@ -1,14 +1,15 @@
 //! Crash-report + rotated-log retention.
 //!
-//! Nothing pruned crash reports or rotated log files before this module, so
-//! `crash-reports/` and the `cognia_*.log` rotation set grew without bound.
-//! Mature desktop apps cap both by age and count. The two entry points
-//! ([`prune_crash_reports`], [`prune_rotated_logs`]) are pure over an injected
-//! `now`, so they unit-test against a tempdir without a real clock.
+//! Nothing pruned crash reports before this module, so `crash-reports/` grew
+//! without bound. Mature desktop apps cap them by age and count.
+//! [`prune_crash_reports`] is pure over an injected `now`, so it unit-tests
+//! against a tempdir without a real clock.
 //!
-//! `tauri-plugin-log`'s `RotationStrategy::KeepAll` keeps every rotated file
-//! (it can't "keep N"), so [`prune_rotated_logs`] supplies the missing cap.
+//! The log writer prunes its archives whenever it adds one.
+//! [`prune_rotated_logs`] does the same at startup, for what an older build
+//! left behind.
 
+use crate::log_query::NativeLogFile;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,12 +31,8 @@ impl Default for RetentionPolicy {
     }
 }
 
-/// How many rotated `cognia_*.log` files to keep (the live `cognia.log` is
-/// never touched).
-pub const ROTATED_LOG_KEEP: usize = 5;
-
-/// Live log file size cap before `tauri-plugin-log` rotates (bytes).
-pub const LOG_MAX_FILE_SIZE: u128 = 5 * 1024 * 1024;
+/// How many rotated files of each log to keep (the live one is never touched).
+pub const ROTATED_LOG_KEEP: usize = crate::logging::rotating_file::LOG_ARCHIVES_KEPT;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PruneOutcome {
@@ -179,39 +176,13 @@ pub fn prune_crash_reports(
     outcome
 }
 
-/// Delete rotated `cognia_*.log` files beyond the newest `keep`. The live
-/// `cognia.log` (no underscore suffix) is never removed. Returns the count
-/// deleted.
+/// Delete the rotated files of `cognia.log` and `cognia-structured.log` beyond
+/// the newest `keep` of each. Returns the count deleted.
 pub fn prune_rotated_logs(log_dir: &Path, keep: usize) -> usize {
-    let Ok(entries) = std::fs::read_dir(log_dir) else {
-        return 0;
-    };
-    let mut rotated: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-                return false;
-            };
-            // Rotated files look like `cognia_<timestamp>.log`; the live file
-            // is exactly `cognia.log`.
-            name.starts_with("cognia_") && name.ends_with(".log")
-        })
-        .collect();
-
-    if rotated.len() <= keep {
-        return 0;
-    }
-
-    // Newest first by filename (embedded timestamps sort lexicographically).
-    rotated.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-    let mut deleted = 0usize;
-    for path in rotated.into_iter().skip(keep) {
-        if std::fs::remove_file(&path).is_ok() {
-            deleted += 1;
-        }
-    }
-    deleted
+    [NativeLogFile::Plain, NativeLogFile::Structured]
+        .into_iter()
+        .map(|log| crate::logging::rotating_file::prune_archives(log_dir, log, keep))
+        .sum()
 }
 
 #[cfg(test)]
@@ -387,16 +358,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join("cognia.log"), "live");
         for day in ["01", "02", "03", "04", "05", "06", "07"] {
-            write(
-                &dir.path()
-                    .join(format!("cognia_2026-06-{day}_00-00-00.log")),
-                "old",
-            );
+            for log in ["cognia", "cognia-structured"] {
+                write(
+                    &dir.path().join(format!("{log}_2026-06-{day}_00-00-00.log")),
+                    "old",
+                );
+            }
         }
 
         let deleted = prune_rotated_logs(dir.path(), ROTATED_LOG_KEEP);
 
-        assert_eq!(deleted, 2); // 7 rotated - keep 5
+        assert_eq!(deleted, 4); // 7 rotated - keep 5, of each log
         assert!(dir.path().join("cognia.log").exists()); // live file untouched
         assert!(dir.path().join("cognia_2026-06-07_00-00-00.log").exists());
         assert!(!dir.path().join("cognia_2026-06-01_00-00-00.log").exists());

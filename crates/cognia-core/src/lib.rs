@@ -26,5 +26,7 @@ pub mod sandbox_home;
 pub mod shutdown_signal;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
+#[cfg(feature = "stderr-log")]
+pub mod stderr_log;
 pub mod supervision_backoff;
 pub mod workspace_env;

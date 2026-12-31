@@ -566,8 +566,11 @@ fn link_or_copy_mirror(source: &Path, dest: &Path) -> Result<Vec<String>, String
             Ok(()) => return Ok(vec![dest.to_string_lossy().to_string()]),
             Err(e) => {
                 // Fall through to copy below if the symlink call fails
-                // (e.g. cross-filesystem on some exotic mount).
-                eprintln!(
+                // (e.g. cross-filesystem on some exotic mount). `eprintln!`
+                // would panic in a host whose stderr is on a full disk.
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
                     "[skills] symlink {} -> {} failed ({}); falling back to copy",
                     dest.display(),
                     source.display(),

@@ -162,6 +162,12 @@ fn service_path(layout: &HostLayout, platform: ServicePlatform) -> String {
     entries.join(":")
 }
 
+/// The file the service manager appends the server's output to. It only ever
+/// adds to it; the running server keeps it within bounds.
+pub fn server_log_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("logs").join("cognia-server.log")
+}
+
 /// The service definition for a server host install.
 pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatform) -> ServiceSpec {
     let mut env = BTreeMap::from([
@@ -216,7 +222,7 @@ pub fn server_service_spec(opts: &ServerServiceOptions, platform: ServicePlatfor
         args,
         env,
         working_directory: Some(opts.data_dir.clone()),
-        log_path: Some(opts.data_dir.join("logs").join("cognia-server.log")),
+        log_path: Some(server_log_path(&opts.data_dir)),
         run_as: opts.run_as.clone(),
         credentials,
         restart: RestartPolicy::Always,

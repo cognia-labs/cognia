@@ -1,12 +1,13 @@
 //! Native logging — top-level module.
 //!
-//! Wires `tauri-plugin-log` to a configured set of targets (stdout / file /
-//! webview) and a fern Dispatch chain that mirrors records to the OS-native
+//! Wires `tauri-plugin-log` to a configured set of targets (stdout / webview),
+//! our own log files and a fern Dispatch chain that mirrors records to the OS-native
 //! platform logger (Windows EventLog / macOS OSLog / Linux journald). The
 //! frontend's unified logger consumes the webview target via the
 //! `log://log` event and merges those records into the in-app log panel.
 //!
 //! The module is organised as:
+//! - `rotating_file` — the one writer of the log files, bounded while it runs
 //! - `platform` — cross-platform PlatformLogger trait + per-OS impls
 //! - `native_bootstrap` — bootstrap planner (Full/Fallback/Disabled) and
 //!   global readiness state queryable from the frontend
@@ -20,14 +21,13 @@ pub mod native_bootstrap;
 #[cfg(feature = "desktop-host")]
 pub mod platform;
 pub mod query;
+pub mod rotating_file;
 pub mod tracing_setup;
 
 #[cfg(feature = "desktop-host")]
-use crate::crash::retention::LOG_MAX_FILE_SIZE;
-#[cfg(feature = "desktop-host")]
 use tauri::App;
 #[cfg(feature = "desktop-host")]
-use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy};
+use tauri_plugin_log::Builder as LogBuilder;
 
 /// Bootstrap native logging. Plans the active targets, installs the
 /// `tauri-plugin-log` plugin with the resolved targets, registers the
@@ -36,10 +36,12 @@ use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy};
 ///
 /// Run unconditionally (release + debug). The bootstrap planner downgrades
 /// to a `Fallback` (stdout + webview only) if the persistent log directory
-/// can't be prepared, and to `Disabled` if `should_register` is false.
+/// can't be prepared or `cognia.log` doesn't open, and to `Disabled` if
+/// `should_register` is false.
 #[cfg(feature = "desktop-host")]
 pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let mut plan = native_bootstrap::plan_native_logging_bootstrap(true);
+    let plain_log = plan.open_plain_log();
 
     // `LogBuilder::default()` already seeds `[Stdout, LogDir(None)]`. Using
     // `.target(...)` would append, producing duplicate stdout/file writes —
@@ -48,14 +50,11 @@ pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let targets = plan
         .targets()
         .into_iter()
+        .chain(plain_log)
         .chain(std::iter::once(platform::dispatch_target()))
         .chain(std::iter::once(
             tracing_setup::structured_log_dispatch_target(),
         ));
-    // Cap the live `cognia.log` and let the plugin rotate. KeepAll preserves
-    // every rotated file (the plugin can't "keep N"); the startup
-    // `prune_rotated_logs` sweep supplies the missing count cap so the
-    // rotation set stays bounded.
     let builder = LogBuilder::default()
         .level(log::LevelFilter::Info)
         // `fontdb::Database::load_system_fonts` (used by `os_list_fonts`) walks
@@ -64,22 +63,16 @@ pub fn bootstrap(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         // Center) that no TrueType parser accepts — the face is simply skipped,
         // so the warning is pure noise. Silence fontdb below Error.
         .level_for("fontdb", log::LevelFilter::Error)
-        .max_file_size(LOG_MAX_FILE_SIZE)
-        .rotation_strategy(RotationStrategy::KeepAll)
         .targets(targets);
 
     if let Err(error) = app.handle().plugin(builder.build()) {
         // The `log` crate has no installed backend when `tauri-plugin-log`
         // fails to register, so write to stderr AND downgrade readiness so the
         // UI never reports Healthy/Full for a failed plugin install.
-        eprintln!("native_logging: failed to install tauri-plugin-log: {error}");
-        plan.mode = native_bootstrap::NativeLoggingBootstrapMode::Fallback;
-        plan.health = native_bootstrap::NativeLoggingHealth::Degraded;
-        plan.active_targets.clear();
-        plan.fallback_reason = Some(native_bootstrap::NativeLoggingFallbackReason {
-            code: "plugin_install_failed".to_string(),
-            message: platform::sanitize_error_message(error.to_string()),
-        });
+        cognia_core::stderr_log::print(&format!(
+            "native_logging: failed to install tauri-plugin-log: {error}"
+        ));
+        plan.fall_back("plugin_install_failed", error.to_string(), &[]);
     }
 
     native_bootstrap::apply_native_logging_bootstrap(&plan);

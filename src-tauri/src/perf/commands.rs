@@ -69,11 +69,6 @@ fn host_port(
 
 static OPEN_TRACES: Lazy<TraceStore> = Lazy::new(TraceStore::default);
 
-/// The directory dial9 writes binary traces into (mirrors `main.rs`).
-fn trace_dir() -> Option<std::path::PathBuf> {
-    dirs::data_dir().map(|d| d.join("cognia").join("traces"))
-}
-
 #[tauri::command]
 pub fn perf_snapshot(state: tauri::State<'_, PerfState>) -> Result<PerfSnapshot, String> {
     state.sampler.snapshot(None, None, super::now_ms())
@@ -163,16 +158,12 @@ pub async fn perf_system_details() -> Result<SystemDetails, String> {
 
 #[tauri::command]
 pub fn perf_list_traces() -> Result<Vec<TraceFile>, String> {
-    let Some(dir) = trace_dir() else {
-        return Ok(Vec::new());
-    };
-    Ok(trace::list(&dir))
+    Ok(trace::list(&trace::trace_dir()))
 }
 
 #[tauri::command]
 pub fn perf_trace_open(trace_id: String) -> Result<TraceHandle, String> {
-    let dir = trace_dir().ok_or("trace_dir_unavailable")?;
-    OPEN_TRACES.open(&dir, trace_id)
+    OPEN_TRACES.open(&trace::trace_dir(), trace_id)
 }
 
 #[tauri::command]
@@ -191,7 +182,7 @@ pub fn perf_trace_close(handle_id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn perf_open_trace_dir(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = trace_dir().ok_or("trace_dir_unavailable")?;
+    let dir = trace::trace_dir();
     // Best-effort create so "open folder" works even before the first trace.
     let _ = std::fs::create_dir_all(&dir);
     app.opener()
@@ -202,14 +193,6 @@ pub async fn perf_open_trace_dir(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn trace_dir_ends_with_expected_segments() {
-        if let Some(dir) = trace_dir() {
-            assert!(dir.ends_with("traces"));
-            assert!(dir.to_string_lossy().contains("cognia"));
-        }
-    }
 
     #[test]
     fn perf_snapshot_struct_serializes_camel_case() {

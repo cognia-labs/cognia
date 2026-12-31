@@ -111,6 +111,19 @@ export interface RunDaemonOptions {
   driftPollMs?: number
 }
 
+/** Run every step, whatever the ones before it met, and return their errors. */
+function runEach(steps: Iterable<() => void>): unknown[] {
+  const errors: unknown[] = []
+  for (const step of steps) {
+    try {
+      step()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  return errors
+}
+
 /** Be the daemon of a profile until told to stop. Null: another process is. */
 export async function runWorkerDaemon(options: RunDaemonOptions): Promise<DaemonExit | null> {
   const profile = normalizeProfile(options.profile)
@@ -119,67 +132,91 @@ export async function runWorkerDaemon(options: RunDaemonOptions): Promise<Daemon
   const releaseProfile = await claimProfile(paths)
   if (!releaseProfile) return null
 
-  const crashed = readRecord(paths)
-  if (crashed) recordExit(paths, crashOf(crashed))
-
+  const instanceId = randomUUID()
   const startedAt = Date.now()
-  const version = installedVersion(options.scriptPath) ?? options.version
-  const log = new RotatingLog(paths.logFile)
-  const releaseOutput = options.mode === "foreground" ? undefined : captureProcessOutput(log)
-  const diagnostic =
-    options.mode === "foreground"
-      ? new Writable({
-          write(chunk, _encoding, done) {
-            log.write(chunk)
-            process.stderr.write(chunk, () => done())
-          },
-        })
-      : log
-  let record: DaemonRecord = {
-    instanceId: randomUUID(),
-    pid: process.pid,
-    profile,
-    startedAt,
-    version,
-    supervised: options.mode === "supervised",
-    phase: "starting",
-    phaseSince: startedAt,
-  }
-  const event = (name: string, fields: Record<string, unknown> = {}) =>
-    diagnostic.write(
-      `${JSON.stringify({ at: Date.now(), instance: record.instanceId, event: name, ...fields })}\n`
-    )
-  const publish = (update: Partial<WorkerActivity>) => {
-    const phaseChanged = update.phase !== undefined && update.phase !== record.phase
-    const lastError = update.lastError && {
-      ...update.lastError,
-      message: withoutTicket(update.lastError.message),
-    }
-    record = {
-      ...record,
-      ...update,
-      ...(phaseChanged ? { phaseSince: Date.now() } : {}),
-      ...(lastError ? { lastError } : {}),
-      // The first time counts: it is how long this run took to be useful.
-      readyAt: record.readyAt ?? update.readyAt,
-    }
-    writeRecord(paths, record)
-    if (lastError) event("fault", { message: lastError.message })
-    if (phaseChanged) event("phase", { phase: record.phase })
-  }
-
-  const stop = new AbortController()
-  const hold = new Hold()
-  const applyControl = () => {
-    const control = readControl(paths)
-    hold.set("paused", control.paused)
-    if (control.stopInstance === record.instanceId) stop.abort()
-  }
-  const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal
+  let readyAt: number | undefined
   let nextVersion: string | undefined
-  const cleanup: Array<() => void> = []
   let exit: DaemonExit | undefined
+  const endedBy = (reason: DaemonExit["reason"], error?: string): DaemonExit => ({
+    instanceId,
+    startedAt,
+    endedAt: Date.now(),
+    reason,
+    ...(error === undefined ? {} : { error }),
+    ...(readyAt ? { readyAt } : {}),
+  })
+  // Undone in reverse, each step on its own: one that failed and took the rest
+  // with it would keep the profile for as long as this process lives.
+  const cleanup: Array<() => void> = [
+    releaseProfile,
+    () => {
+      if (exit) recordExit(paths, exit)
+    },
+  ]
+  let failure: { error: unknown } | undefined
   try {
+    const crashed = readRecord(paths)
+    if (crashed) recordExit(paths, crashOf(crashed))
+
+    const version = installedVersion(options.scriptPath) ?? options.version
+    const log = new RotatingLog(paths.logFile)
+    cleanup.push(() => log.destroy())
+    if (options.mode !== "foreground") cleanup.push(captureProcessOutput(log))
+    const diagnostic =
+      options.mode === "foreground"
+        ? new Writable({
+            write(chunk, _encoding, done) {
+              log.write(chunk)
+              process.stderr.write(chunk, () => done())
+            },
+          })
+        : log
+    let record: DaemonRecord = {
+      instanceId,
+      pid: process.pid,
+      profile,
+      startedAt,
+      version,
+      supervised: options.mode === "supervised",
+      phase: "starting",
+      phaseSince: startedAt,
+    }
+    const event = (name: string, fields: Record<string, unknown> = {}) =>
+      diagnostic.write(
+        `${JSON.stringify({ at: Date.now(), instance: instanceId, event: name, ...fields })}\n`
+      )
+    cleanup.push(() => {
+      if (!exit) return
+      event("exited", { reason: exit.reason, ...(exit.error ? { message: exit.error } : {}) })
+    })
+    const publish = (update: Partial<WorkerActivity>) => {
+      const phaseChanged = update.phase !== undefined && update.phase !== record.phase
+      const lastError = update.lastError && {
+        ...update.lastError,
+        message: withoutTicket(update.lastError.message),
+      }
+      // The first time counts: it is how long this run took to be useful.
+      readyAt ??= update.readyAt
+      record = {
+        ...record,
+        ...update,
+        ...(phaseChanged ? { phaseSince: Date.now() } : {}),
+        ...(lastError ? { lastError } : {}),
+        readyAt,
+      }
+      writeRecord(paths, record)
+      if (lastError) event("fault", { message: lastError.message })
+      if (phaseChanged) event("phase", { phase: record.phase })
+    }
+
+    const stop = new AbortController()
+    const hold = new Hold()
+    const applyControl = () => {
+      const control = readControl(paths)
+      hold.set("paused", control.paused)
+      if (control.stopInstance === instanceId) stop.abort()
+    }
+    const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal
     writeRecord(paths, record)
     event("started", { version, pid: process.pid, mode: options.mode })
     cleanup.push(watchControl(paths, applyControl))
@@ -215,34 +252,15 @@ export async function runWorkerDaemon(options: RunDaemonOptions): Promise<Daemon
         if (update.phase === "paused" && nextVersion !== undefined) stop.abort()
       },
     })
-    exit = {
-      instanceId: record.instanceId,
-      startedAt,
-      endedAt: Date.now(),
-      reason: nextVersion === undefined ? "stopped" : "version_restart",
-      ...(record.readyAt ? { readyAt: record.readyAt } : {}),
-    }
-    return exit
+    exit = endedBy(nextVersion === undefined ? "stopped" : "version_restart")
   } catch (error) {
-    exit = {
-      instanceId: record.instanceId,
-      startedAt,
-      endedAt: Date.now(),
-      reason: "failed",
-      error: errorMessage(error),
-      ...(record.readyAt ? { readyAt: record.readyAt } : {}),
-    }
-    throw error
-  } finally {
-    for (const undo of cleanup.reverse()) undo()
-    if (exit) {
-      event("exited", { reason: exit.reason, ...(exit.error ? { message: exit.error } : {}) })
-      recordExit(paths, exit)
-    }
-    releaseOutput?.()
-    log.destroy()
-    releaseProfile()
+    exit = endedBy("failed", errorMessage(error))
+    failure = { error }
   }
+  const [unfinished] = runEach(cleanup.reverse())
+  if (failure) throw failure.error
+  if (unfinished !== undefined) throw unfinished
+  return exit
 }
 
 export interface StartDaemonResult {

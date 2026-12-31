@@ -18,6 +18,7 @@ use crate::host::{ClientIdentity, TerminalHost, TerminalHostConfig};
 use crate::host_wire::serve_host_stream;
 use crate::session::{PathInjection, SessionOrigin, SpawnRequest};
 use base64::Engine;
+use cognia_core::stderr_log;
 use cognia_secrets::keychain_access::{
     read_password, read_password_without_prompt, write_password_without_prompt, KeychainError,
 };
@@ -173,7 +174,7 @@ pub fn terminal_host_log_path() -> PathBuf {
 }
 
 /// Open the host log for a host about to be spawned, appending. The host keeps
-/// it within bounds from then on ([`bound_owned_terminal_host_log`]).
+/// it within bounds from then on ([`run_terminal_host`]).
 pub fn open_terminal_host_log() -> Result<(std::fs::File, PathBuf), String> {
     open_terminal_host_log_in(&terminal_host_data_dir())
 }
@@ -183,7 +184,8 @@ fn open_terminal_host_log_in(dir: &Path) -> Result<(std::fs::File, PathBuf), Str
         .map_err(|error| format!("terminal host data directory failed: {error}"))?;
     set_owner_only_dir(dir)?;
     let path = dir.join(HOST_LOG_FILE);
-    bound_host_log(&path).map_err(|error| format!("terminal host log rotation failed: {error}"))?;
+    stderr_log::bound(&path, HOST_LOG_ROTATE_BYTES)
+        .map_err(|error| format!("terminal host log rotation failed: {error}"))?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -197,50 +199,6 @@ fn open_terminal_host_log_in(dir: &Path) -> Result<(std::fs::File, PathBuf), Str
     // `mode` applies only on create; tighten a file left by an older build.
     set_owner_only_file(&path)?;
     Ok((file, path))
-}
-
-/// Empty a log past [`HOST_LOG_ROTATE_BYTES`] after copying it to `.1`.
-///
-/// Copied and truncated rather than renamed: the writer is a descriptor some
-/// process inherited as its stderr, which would follow the renamed file and go
-/// on growing it. An append descriptor carries on at the new end instead.
-fn bound_host_log(path: &Path) -> std::io::Result<()> {
-    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > HOST_LOG_ROTATE_BYTES) {
-        return Ok(());
-    }
-    // A disk with no room for the copy still gets its space back.
-    let kept = std::fs::copy(path, path.with_file_name(format!("{HOST_LOG_FILE}.1")));
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)?
-        .set_len(0)?;
-    kept.map(|_| ())
-}
-
-/// The host log, once this process knows its own stderr goes there.
-static OWNED_HOST_LOG: OnceLock<PathBuf> = OnceLock::new();
-static HOST_LOG_ROTATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-
-/// Take charge of the host log if it is where this process's stderr goes. A
-/// host started by a login service or from a shell writes somewhere else.
-fn own_terminal_host_log() {
-    let path = terminal_host_log_path();
-    let is_stderr = same_file::Handle::stderr()
-        .and_then(|stderr| Ok(stderr == same_file::Handle::from_path(&path)?))
-        .unwrap_or(false);
-    if is_stderr {
-        let _ = OWNED_HOST_LOG.set(path);
-    }
-}
-
-/// Keep the log this host writes within bounds. The host binaries' loggers call
-/// this after every line; it does nothing in a process that owns no host log.
-/// A failure stays silent, since the log is where it would be reported.
-pub fn bound_owned_terminal_host_log() {
-    if let Some(path) = OWNED_HOST_LOG.get() {
-        let _rotating = HOST_LOG_ROTATION.lock();
-        let _ = bound_host_log(path);
-    }
 }
 
 pub fn load_terminal_host_settings() -> Result<TerminalHostSettings, String> {
@@ -713,7 +671,7 @@ pub fn ssh_known_hosts_path() -> PathBuf {
 }
 
 pub async fn run_terminal_host(endpoint: String) -> Result<(), String> {
-    own_terminal_host_log();
+    stderr_log::own(terminal_host_log_path(), HOST_LOG_ROTATE_BYTES);
     let (host, script_dir, known_hosts_path, diagnostics) = tokio::task::spawn_blocking(|| {
         // Fail before opening a listener if this daemon cannot authenticate any
         // client. Explicit startup has already cached its interactive grant;
@@ -1706,27 +1664,6 @@ mod tests {
                 .len(),
             HOST_LOG_ROTATE_BYTES + 1
         );
-    }
-
-    #[test]
-    fn a_running_hosts_log_stays_bounded_while_it_writes() {
-        use std::io::Write;
-
-        let dir = tempfile::tempdir().unwrap();
-        // The descriptor a spawned host inherits as its stderr and never reopens.
-        let (mut stderr, path) = open_terminal_host_log_in(dir.path()).unwrap();
-        let line = vec![b'x'; 64 * 1024];
-        for _ in 0..100 {
-            stderr.write_all(&line).unwrap();
-            bound_host_log(&path).unwrap();
-        }
-        stderr.write_all(b"last line\n").unwrap();
-
-        let bound = HOST_LOG_ROTATE_BYTES + line.len() as u64;
-        let previous = dir.path().join(format!("{HOST_LOG_FILE}.1"));
-        assert!(std::fs::metadata(&path).unwrap().len() <= bound);
-        assert!(std::fs::metadata(&previous).unwrap().len() <= bound);
-        assert!(std::fs::read(&path).unwrap().ends_with(b"last line\n"));
     }
 
     #[cfg(unix)]

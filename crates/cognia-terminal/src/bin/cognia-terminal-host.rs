@@ -76,16 +76,12 @@ impl log::Log for StderrLogger {
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
             let time = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
-            eprintln!(
-                "{}",
-                format_log_line(
-                    &time,
-                    record.level(),
-                    &record.args().to_string(),
-                    *STDERR_COLOR.get().unwrap_or(&false),
-                )
-            );
-            cognia_terminal::terminal_host_service::bound_owned_terminal_host_log();
+            cognia_core::stderr_log::print(&format_log_line(
+                &time,
+                record.level(),
+                &record.args().to_string(),
+                *STDERR_COLOR.get().unwrap_or(&false),
+            ));
         }
     }
 

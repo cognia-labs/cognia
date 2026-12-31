@@ -24,43 +24,83 @@ export function rotateLog(file: string): void {
 /**
  * Appends to `file`, rotating while it runs. Only the process that owns the
  * daemon profile writes here, so the size it tracks is the file's real size.
+ *
+ * What cannot be written is dropped, never kept: a full disk must not take the
+ * worker down with its log. The first line written after that says how much.
  */
 export class RotatingLog extends Writable {
-  private fd: number
-  private size: number
+  /**
+   * Null from the moment the file is closed until it is open again. The system
+   * gives the number to the next file anyone opens, so it is never used twice.
+   */
+  private fd: number | null = null
+  private size = 0
+  private lostBytes = 0
+  /** The file ends inside a line, which a failed write left there. */
+  private cutShort = false
 
   constructor(
     private readonly file: string,
     private readonly maxBytes = MAX_LOG_BYTES
   ) {
     super({ decodeStrings: true })
-    this.fd = fs.openSync(file, "a", 0o600)
-    this.size = fs.fstatSync(this.fd).size
+    this.open()
   }
 
   override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error) => void): void {
     try {
-      if (this.size > 0 && this.size + chunk.length > this.maxBytes) this.rotate()
-      fs.writeSync(this.fd, chunk)
-      this.size += chunk.length
+      this.append(chunk)
     } catch {
-      // A full or read-only disk must not take the worker down with its log.
+      this.lostBytes += chunk.length
+      this.release()
     }
     done()
   }
 
   override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
-    fs.closeSync(this.fd)
+    this.release()
     done(error)
   }
 
-  private rotate(): void {
-    fs.closeSync(this.fd)
-    try {
+  private append(chunk: Buffer): void {
+    let fd = this.fd ?? this.open()
+    if (this.size > 0 && this.size + chunk.length > this.maxBytes) {
+      this.release()
       rotateLog(this.file)
-    } finally {
-      this.fd = fs.openSync(this.file, "a", 0o600)
-      this.size = fs.fstatSync(this.fd).size
+      fd = this.open()
+    }
+    if (this.lostBytes > 0) {
+      const lost = JSON.stringify({ at: Date.now(), event: "log_lost", bytes: this.lostBytes })
+      this.writeAll(fd, Buffer.from(`${this.cutShort && this.size > 0 ? "\n" : ""}${lost}\n`))
+      this.lostBytes = 0
+    }
+    this.writeAll(fd, chunk)
+  }
+
+  private writeAll(fd: number, data: Buffer): void {
+    for (let written = 0; written < data.length;) {
+      const count = fs.writeSync(fd, data, written)
+      written += count
+      this.size += count
+      this.cutShort = written < data.length
+    }
+  }
+
+  private open(): number {
+    const fd = fs.openSync(this.file, "a", 0o600)
+    this.fd = fd
+    this.size = fs.fstatSync(fd).size
+    return fd
+  }
+
+  private release(): void {
+    const fd = this.fd
+    this.fd = null
+    if (fd === null) return
+    try {
+      fs.closeSync(fd)
+    } catch {
+      // The number is given up either way, and a log has nowhere to report to.
     }
   }
 }
