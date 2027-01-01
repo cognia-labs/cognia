@@ -29,7 +29,7 @@ describe("MathInline", () => {
     const { container } = render(
       <TooltipProvider>
         <p>
-          <MathInline content="$x^2$" />
+          <MathInline content="x^2" />
         </p>
       </TooltipProvider>
     )
@@ -45,6 +45,23 @@ describe("MathInline", () => {
     )
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith("x^2")
     expect(container.querySelector("p div, p pre, p figure, a button")).toBeNull()
+  })
+
+  it("takes the formula as it is, an escaped dollar at its end included", async () => {
+    for (const formula of ["a = 5\\$", "\\$5", "x\\ "]) {
+      const { container, unmount } = render(
+        <TooltipProvider>
+          <MathInline content={formula} />
+        </TooltipProvider>
+      )
+      expect(container.querySelector(".katex annotation")?.textContent).toBe(formula)
+      const expression = container.querySelector('[role="math"]')!
+      fireEvent.mouseEnter(expression)
+      fireEvent.click(expression)
+      await waitFor(() => expect(container.querySelector(".text-success")).toBeInTheDocument())
+      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(formula)
+      unmount()
+    }
   })
 
   it("preserves link navigation without nested focus or copy controls", () => {

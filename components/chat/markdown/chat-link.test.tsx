@@ -391,3 +391,60 @@ describe("ChatLink in-app references", () => {
     )
   })
 })
+
+describe("links inside the message", () => {
+  const original = Element.prototype.scrollIntoView
+  const scrollIntoView = jest.fn()
+  beforeEach(() => {
+    scrollIntoView.mockClear()
+    Element.prototype.scrollIntoView = scrollIntoView
+  })
+  afterEach(() => {
+    Element.prototype.scrollIntoView = original
+  })
+
+  // The untrusted URL policy empties a relative `href`; the mark is the app's own.
+  it("goes to the anchor the message marked, whatever the URL policy left of the href", () => {
+    render(
+      <div data-anchor-scope="m1">
+        <ChatLink
+          href=""
+          data-message-anchor="m1-安装"
+          id="m1-footnote_fnref-1"
+          aria-describedby="m1-footnote_label"
+          className="own"
+        >
+          1
+        </ChatLink>
+        <h2 id="m1-安装">安装</h2>
+      </div>
+    )
+    const link = screen.getByText("1")
+    expect(link).toHaveAttribute("href", `#m1-${encodeURI("安装")}`)
+    expect(link).toHaveAttribute("id", "m1-footnote_fnref-1")
+    expect(link).toHaveAttribute("aria-describedby", "m1-footnote_label")
+    expect(link).toHaveClass("chat-link", "own")
+    expect(link).not.toHaveAttribute("target")
+    // The transcript stops following its live end for a click on this mark.
+    expect(link).toHaveAttribute("data-scroll-disclosure")
+
+    expect(fireEvent.click(link)).toBe(false)
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("heading")).toHaveFocus()
+    expect(window.location.hash).toBe("")
+  })
+
+  it("leaves a modified click to the browser", () => {
+    render(<ChatLink data-message-anchor="m1-setup">setup</ChatLink>)
+    expect(fireEvent.click(screen.getByText("setup"), { metaKey: true })).toBe(true)
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it("draws an anchor its author wrote as a place, not as a link", () => {
+    render(<ChatLink id="m1-here">here</ChatLink>)
+    const place = screen.getByText("here")
+    expect(place).toHaveAttribute("id", "m1-here")
+    expect(place).not.toHaveAttribute("href")
+    expect(place).not.toHaveClass("chat-link")
+  })
+})

@@ -90,6 +90,28 @@ export interface SharedMarkdownComponentOptions {
   isStreaming?: boolean
 }
 
+/** Clears the sticky chat header when a link in the message goes to the element. */
+const ANCHOR_CLASS = "scroll-mt-20"
+
+/** `id` and the scroll margin for an element whose author may have made it an anchor. */
+function anchorProps(id: string | undefined): { id?: string; className?: string } {
+  return id ? { id, className: ANCHOR_CLASS } : {}
+}
+
+/**
+ * The anchor of an element drawn by a block renderer, which has no single DOM
+ * node of its own to carry the id.
+ */
+function withAnchor(id: string | undefined, block: React.ReactElement): React.ReactElement {
+  if (!id) return block
+  return (
+    <>
+      <span {...anchorProps(id)} />
+      {block}
+    </>
+  )
+}
+
 /**
  * `<details>` needs a translated fallback when the markdown omits `<summary>`.
  * A module-scope component (rather than a hook call inside the factory) keeps
@@ -489,41 +511,50 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
   } = options
 
   return {
-    img({ src, alt, title }: MarkdownElementProps<"img">) {
+    img({ src, alt, title, id }: MarkdownElementProps<"img">) {
       if (!src || typeof src !== "string") return null
       if (enableVideoEmbed && isVideoUrl(src)) {
-        return <SafeVideoBlock src={src} title={title || alt} />
+        return withAnchor(id, <SafeVideoBlock src={src} title={title || alt} />)
       }
       if (enableAudioEmbed && isAudioUrl(src)) {
-        return <SafeAudioBlock src={src} title={title || alt} />
+        return withAnchor(id, <SafeAudioBlock src={src} title={title || alt} />)
       }
       if (enableEnhancedImages) {
-        return <SafeImageBlock src={src} alt={alt || ""} title={title} />
+        return withAnchor(id, <SafeImageBlock src={src} alt={alt || ""} title={title} />)
       }
 
       return (
         // eslint-disable-next-line @next/next/no-img-element -- markdown sources lack the fixed dimensions that next/image requires; ImageBlock above is the optimised path
-        <img src={src} alt={alt || ""} title={title} loading="lazy" />
+        <img {...anchorProps(id)} src={src} alt={alt || ""} title={title} loading="lazy" />
       )
     },
-    blockquote({ children }: MarkdownElementProps<"blockquote">) {
+    blockquote({ children, id }: MarkdownElementProps<"blockquote">) {
       if (enableAlerts && children) {
         const alertInfo = extractAlertFromChildren(children)
         if (alertInfo) {
-          return <SafeAlertBlock type={alertInfo.type}>{alertInfo.children}</SafeAlertBlock>
+          return withAnchor(
+            id,
+            <SafeAlertBlock type={alertInfo.type}>{alertInfo.children}</SafeAlertBlock>
+          )
         }
       }
       // The accent rule and the muted italic are Cognia's, so they stay as
       // utilities (which outrank typeset's `:where()` rules); the indent and
       // the vertical rhythm are generic, so typeset owns them.
       return (
-        <blockquote className="border-l-2 border-foreground/15 italic text-muted-foreground">
+        <blockquote
+          id={id}
+          className={cn(
+            "border-l-2 border-foreground/15 italic text-muted-foreground",
+            id && ANCHOR_CLASS
+          )}
+        >
           {children}
         </blockquote>
       )
     },
-    details({ children }: MarkdownElementProps<"details">) {
-      return <MarkdownDetails>{children}</MarkdownDetails>
+    details({ children, id }: MarkdownElementProps<"details">) {
+      return withAnchor(id, <MarkdownDetails>{children}</MarkdownDetails>)
     },
     kbd({ children }: MarkdownElementProps<"kbd">) {
       return <KbdInline>{children}</KbdInline>
@@ -531,28 +562,37 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
     // Marker glyphs, indent and item spacing all come from typeset, which also
     // varies the marker by nesting depth (disc → circle → square) — something
     // the flat `list-disc` never did.
-    ul({ children }: MarkdownElementProps<"ul">) {
-      return <ul>{children}</ul>
+    ul({ children, id }: MarkdownElementProps<"ul">) {
+      return <ul {...anchorProps(id)}>{children}</ul>
     },
-    ol({ children, start }: MarkdownElementProps<"ol">) {
-      return <ol start={start}>{children}</ol>
+    ol({ children, start, id }: MarkdownElementProps<"ol">) {
+      return (
+        <ol {...anchorProps(id)} start={start}>
+          {children}
+        </ol>
+      )
     },
-    li({ children }: MarkdownElementProps<"li">) {
+    li({ children, id }: MarkdownElementProps<"li">) {
       // GFM task-list items (`- [ ]` / `- [x]`) arrive with a disabled
       // checkbox `<input>` as the first child. Route those to the styled
       // TaskListItem; everything else stays a plain list item.
       const task = parseTaskListItem(children)
       if (task) {
-        return <TaskListItem checked={task.checked}>{task.label}</TaskListItem>
+        return (
+          <TaskListItem {...anchorProps(id)} checked={task.checked}>
+            {task.label}
+          </TaskListItem>
+        )
       }
-      return <li>{children}</li>
+      return <li {...anchorProps(id)}>{children}</li>
     },
     // Tables draw in the shared `RichBlockFrame` (ADR-0218): rounded, row
     // separators only, a tinted header, row hover and a hover toolbar over the
     // corner. The frame is `not-typeset`, so the cell padding (from the
     // block-density variables) is the only padding, first column included.
-    table({ children, node }: MarkdownElementProps<"table">) {
-      return (
+    table({ children, node, id }: MarkdownElementProps<"table">) {
+      return withAnchor(
+        id,
         <MarkdownTable node={node} isStreaming={isStreaming}>
           {children}
         </MarkdownTable>
@@ -561,10 +601,11 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
     tbody({ children }: MarkdownElementProps<"tbody">) {
       return <MarkdownTableBody>{children}</MarkdownTableBody>
     },
-    th({ children, align, colSpan, rowSpan, style }: MarkdownElementProps<"th">) {
+    th({ children, align, colSpan, rowSpan, style, id }: MarkdownElementProps<"th">) {
       const textAlign = safeTableAlignment(style?.textAlign, align)
       return (
         <th
+          id={id}
           align={textAlign}
           colSpan={colSpan}
           rowSpan={rowSpan}
@@ -575,10 +616,11 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
         </th>
       )
     },
-    td({ children, align, colSpan, rowSpan, style }: MarkdownElementProps<"td">) {
+    td({ children, align, colSpan, rowSpan, style, id }: MarkdownElementProps<"td">) {
       const textAlign = safeTableAlignment(style?.textAlign, align)
       return (
         <td
+          id={id}
           align={textAlign}
           colSpan={colSpan}
           rowSpan={rowSpan}
@@ -589,7 +631,7 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
         </td>
       )
     },
-    p({ children, node }: MarkdownElementProps<"p">) {
+    p({ children, node, id }: MarkdownElementProps<"p">) {
       // Markdown images are phrasing nodes, but the rich renderers produce
       // figures and block controls (including their loading/error states).
       // Inspect the HAST, including linked/emphasized images, before choosing
@@ -608,27 +650,30 @@ export function createSharedMarkdownComponents(options: SharedMarkdownComponentO
         return element.children?.some(containsBlockMedia) ?? false
       }
       if (node && typeof node === "object" && containsBlockMedia(node as MarkdownAstNode)) {
-        return <div data-markdown-paragraph>{children}</div>
+        return (
+          <div {...anchorProps(id)} data-markdown-paragraph>
+            {children}
+          </div>
+        )
       }
-      return <p>{children}</p>
+      return <p {...anchorProps(id)}>{children}</p>
     },
-    hr() {
-      return <hr />
+    hr({ id }: MarkdownElementProps<"hr">) {
+      return <hr {...anchorProps(id)} />
     },
     // Size, weight and rhythm come from typeset, whose scale is `em`-relative
     // and so tracks the container — the old absolute `text-2xl`/`text-xl` set
     // did not, and rendered the same 24px heading in a 14px chat turn and a
     // 16px README. Two things typeset cannot supply stay as utilities:
     //
-    //   - `scroll-mt-20` clears the sticky chat header when a permalink jumps
-    //     to a heading. typeset sets `scroll-margin-block-start` to one flow
+    //   - `scroll-mt-20` clears the sticky chat header when a link in the
+    //     message jumps to a heading. typeset sets `scroll-margin-block-start` to one flow
     //     step (~14px), which lands the target under the header.
     //   - h6's uppercase + letter-spacing is a label treatment this product
     //     does not use, so it is neutralised. The 0.8125em size stays, or h6
     //     would end up larger than h5.
     //
-    // `id` is populated by `rehypeMarkdownHeadingIds` on the finalised branch
-    // only; mid-stream it is simply absent, which costs nothing.
+    // `id` comes from `rehypeMessageAnchors`, on both branches.
     h1({ children, id }: MarkdownElementProps<"h1">) {
       return (
         <h1 id={id} className="scroll-mt-20">

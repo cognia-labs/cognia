@@ -1,22 +1,53 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { CODE_AUTO_RENDER_MAX_LINES, CodeBlock } from "./code-block"
-import { highlightCached, clearHighlightCache } from "@/lib/shiki/highlight-cache"
+import { CODE_CHUNK_LINES, clearHighlightCache, codeHighlight } from "@/lib/shiki/highlight-cache"
 
-// Delegate to the real cache by default (so the seed tests use real shiki-mock
-// highlighting) but keep `highlightCached` overridable for the reject path.
-jest.mock("@/lib/shiki/highlight-cache", () => {
-  const actual = jest.requireActual("@/lib/shiki/highlight-cache")
-  return { ...actual, highlightCached: jest.fn(actual.highlightCached) }
+// Every line is one token, coloured per theme, so what is drawn says by itself
+// whether it came from the highlighter.
+const tokenize = (code: string, _options?: unknown) => ({
+  tokens: code
+    .split("\n")
+    .map((line) =>
+      line
+        ? [{ content: line, htmlStyle: { "--shiki-light": "#111111", "--shiki-dark": "#eeeeee" } }]
+        : []
+    ),
 })
+const codeToTokens = jest.fn(tokenize)
+const getSingletonHighlighter = jest.fn(async (_options: unknown) => ({
+  codeToTokens,
+  getTheme: () => ({ fg: "#000000" }),
+}))
+jest.mock("shiki", () => ({
+  bundledLanguages: { ts: true, javascript: true },
+  isSpecialLang: () => false,
+  guessEmbeddedLanguages: () => [],
+  getSingletonHighlighter: (options: unknown) => getSingletonHighlighter(options),
+}))
 
-// Shiki is mocked at the project level (jest.config.ts moduleNameMapper) —
-// we don't need to mock it again. The mock returns synchronously so non-
-// streaming renders complete their highlight pass before the assertion.
+beforeEach(() => {
+  clearHighlightCache()
+  codeToTokens.mockReset().mockImplementation(tokenize)
+})
 
 function renderInProvider(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>)
 }
+
+/** Highlight a snippet before anything draws it, as an earlier mount did. */
+const highlighted = (code: string) =>
+  new Promise<void>((resolve) => void codeHighlight(code, "ts").watch(0, resolve))
+
+/** The texts of the coloured lines. */
+const colouredLines = (root: ParentNode) =>
+  Array.from(root.querySelectorAll<HTMLElement>(".shiki .line > span[style]"), (token) => {
+    expect(token.style.getPropertyValue("--shiki-light")).toBe("#111111")
+    expect(token.style.getPropertyValue("--shiki-dark")).toBe("#eeeeee")
+    return token.textContent
+  })
+
+const shownCode = (root: ParentNode) => root.querySelector("pre code")!.textContent!
 
 describe("CodeBlock", () => {
   it("copies full document content through the portal and can reveal a truncated tail", async () => {
@@ -102,10 +133,14 @@ describe("CodeBlock", () => {
     expect(container.querySelector(".code-scroll-x")).toBeTruthy()
   })
 
-  it.each([{ isStreaming: true }, { highlightLines: [1] }])(
-    "keeps the manual code scroll region keyboard-reachable with %j",
-    (props) => {
-      renderInProvider(<CodeBlock code="const value = 1" language="ts" {...props} />)
+  it.each([true, false])(
+    "keeps the code scroll region keyboard-reachable (isStreaming=%s)",
+    async (isStreaming) => {
+      await highlighted("const value = 1")
+      const { container } = renderInProvider(
+        <CodeBlock code="const value = 1" language="ts" isStreaming={isStreaming} />
+      )
+      expect(colouredLines(container)).toHaveLength(isStreaming ? 0 : 1)
       const region = screen.getByRole("region", { name: "Code in ts" })
       region.focus()
       expect(region).toHaveFocus()
@@ -132,200 +167,214 @@ describe("CodeBlock", () => {
       expect(container.textContent).toContain("still streaming")
     })
 
-    it("renders the same code path regardless of streaming flag (smoke test)", () => {
-      const { container: streamingContainer } = renderInProvider(
-        <CodeBlock code="line one" language="ts" isStreaming />
+    it("colours the code only once it is no longer streaming", async () => {
+      const block = (isStreaming: boolean) => (
+        <TooltipProvider>
+          <CodeBlock code="line one" language="ts" isStreaming={isStreaming} />
+        </TooltipProvider>
       )
-      const { container: idleContainer } = renderInProvider(
-        <CodeBlock code="line one" language="ts" isStreaming={false} />
-      )
-      // Both renders contain the same code text. The streaming path never
-      // calls Shiki (verified by integration); the idle path does.
-      expect(streamingContainer.textContent).toContain("line one")
-      expect(idleContainer.textContent).toContain("line one")
-    })
-
-    it("defaults isStreaming to false (idle highlight path)", () => {
-      const { container } = renderInProvider(<CodeBlock code="const y = 2" language="ts" />)
-      expect(container.querySelector("pre")).toBeTruthy()
+      const { container, rerender } = render(block(true))
+      await act(async () => {})
+      expect(codeToTokens).not.toHaveBeenCalled()
+      expect(shownCode(container)).toBe("line one")
+      rerender(block(false))
+      await waitFor(() => expect(colouredLines(container)).toEqual(["line one"]))
     })
   })
 
   describe("highlight cache (flash-free remount)", () => {
-    beforeEach(() => {
-      clearHighlightCache()
+    it("is coloured on the first paint when the snippet was highlighted before", async () => {
+      await highlighted("const cached = 1")
+      const { container } = renderInProvider(<CodeBlock code="const cached = 1" language="ts" />)
+      expect(colouredLines(container)).toEqual(["const cached = 1"])
     })
 
-    it("seeds the Shiki HTML synchronously from cache on mount", async () => {
-      // Simulate a prior mount having already highlighted this snippet.
-      await highlightCached("const cached = 1", "ts")
-
-      // Line numbers OFF routes to the Shiki dangerouslySetInnerHTML path,
-      // which only renders when `highlight` state is non-null. A synchronous
-      // cache seed means it's present on the very first paint (no flash).
-      const { container } = renderInProvider(
-        <CodeBlock code="const cached = 1" language="ts" showLineNumbers={false} />
-      )
-
-      // The mock shiki emits one <pre> per theme (light + dark).
-      expect(container.querySelectorAll("pre").length).toBeGreaterThanOrEqual(2)
-      expect(container.innerHTML).toContain("const cached = 1")
+    it("draws one tree for both themes", async () => {
+      await highlighted("const once = 1")
+      const { container } = renderInProvider(<CodeBlock code="const once = 1" language="ts" />)
+      expect(container.querySelectorAll("pre")).toHaveLength(1)
+      expect(container.textContent!.split("const once = 1")).toHaveLength(2)
     })
 
     it("never displays the previous snippet while a replacement highlight is pending", async () => {
-      await highlightCached("const original = 1", "ts")
+      await highlighted("const original = 1")
       const { container, rerender } = renderInProvider(
-        <CodeBlock code="const original = 1" language="ts" showLineNumbers={false} />
-      )
-      let complete!: (value: { light: string; dark: string }) => void
-      ;(highlightCached as jest.Mock).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            complete = resolve
-          })
+        <CodeBlock code="const original = 1" language="ts" />
       )
       rerender(
         <TooltipProvider>
-          <CodeBlock code="const replacement = 2" language="ts" showLineNumbers={false} />
+          <CodeBlock code="const replacement = 2" language="ts" />
         </TooltipProvider>
       )
-      expect(container.textContent).toContain("const replacement = 2")
-      expect(container.textContent).not.toContain("const original = 1")
-      complete({
-        light: "<pre>const replacement = 2</pre>",
-        dark: "<pre>const replacement = 2</pre>",
+      expect(shownCode(container)).toBe("const replacement = 2")
+      expect(colouredLines(container)).toEqual([])
+      await waitFor(() => expect(colouredLines(container)).toEqual(["const replacement = 2"]))
+    })
+
+    it.each(["loads", "fails"])("ignores an obsolete highlight that later %s", async (outcome) => {
+      let open!: () => void
+      const gate = new Promise<void>((resolve) => (open = resolve))
+      const highlighter = await getSingletonHighlighter({})
+      getSingletonHighlighter.mockImplementationOnce(async () => {
+        await gate
+        if (outcome === "fails") throw new Error("obsolete highlight failed")
+        return highlighter
       })
-      await waitFor(() => expect(container.querySelectorAll("pre")).toHaveLength(2))
+      const { container, rerender } = renderInProvider(<CodeBlock code="obsolete" language="ts" />)
+      rerender(
+        <TooltipProvider>
+          <CodeBlock code="current" language="ts" />
+        </TooltipProvider>
+      )
+      open()
+      await waitFor(() => expect(colouredLines(container)).toEqual(["current"]))
+      expect(shownCode(container)).toBe("current")
+      expect(codeToTokens).toHaveBeenCalledTimes(1)
     })
 
-    it.each(["resolve", "reject"])(
-      "ignores an obsolete highlight that later %ss",
-      async (outcome) => {
-        let resolveOld!: (value: { light: string; dark: string }) => void
-        let rejectOld!: (reason: Error) => void
-        let resolveNew!: (value: { light: string; dark: string }) => void
-        ;(highlightCached as jest.Mock)
-          .mockImplementationOnce(
-            () =>
-              new Promise((resolve, reject) => {
-                resolveOld = resolve
-                rejectOld = reject
-              })
-          )
-          .mockImplementationOnce(
-            () =>
-              new Promise((resolve) => {
-                resolveNew = resolve
-              })
-          )
-        const { container, rerender } = renderInProvider(
-          <CodeBlock code="obsolete" language="ts" showLineNumbers={false} />
-        )
-        rerender(
-          <TooltipProvider>
-            <CodeBlock code="current" language="ts" showLineNumbers={false} />
-          </TooltipProvider>
-        )
-        await act(async () =>
-          resolveNew({ light: "<pre>current</pre>", dark: "<pre>current</pre>" })
-        )
-        expect(container.querySelectorAll("pre")).toHaveLength(2)
-        await act(async () => {
-          if (outcome === "resolve")
-            resolveOld({ light: "<pre>obsolete</pre>", dark: "<pre>obsolete</pre>" })
-          else rejectOld(new Error("obsolete highlight failed"))
-        })
-        expect(container.querySelectorAll("pre")).toHaveLength(2)
-        expect(container.textContent).toContain("current")
-        expect(container.textContent).not.toContain("obsolete")
-      }
-    )
-
-    it("falls back to plain-pre for a cold snippet not yet in cache", () => {
-      const { container } = renderInProvider(
-        <CodeBlock code="const cold = 2" language="ts" showLineNumbers={false} />
-      )
-      // Cold: no cached highlight, so the single plain-pre fallback renders.
-      expect(container.querySelectorAll("pre").length).toBe(1)
-      expect(container.textContent).toContain("const cold = 2")
-    })
-
-    it("keeps the plain-pre fallback when highlighting rejects", async () => {
-      ;(highlightCached as jest.Mock).mockRejectedValueOnce(new Error("shiki boom"))
-
-      const { container, findByText } = renderInProvider(
-        <CodeBlock code="const broken = 3" language="ts" showLineNumbers={false} />
-      )
-      // The async reject resolves to setHighlight(null); the component must not
-      // crash and keeps showing the code via the plain-pre fallback.
-      await findByText(/const broken = 3/)
-      expect(container.querySelector("pre")).toBeTruthy()
+    it("keeps a snippet that cannot be highlighted readable", async () => {
+      codeToTokens.mockImplementationOnce(() => {
+        throw new Error("shiki boom")
+      })
+      const { container } = renderInProvider(<CodeBlock code="const broken = 3" language="ts" />)
+      await waitFor(() => expect(codeToTokens).toHaveBeenCalled())
+      await act(async () => {})
+      expect(shownCode(container)).toBe("const broken = 3")
+      expect(colouredLines(container)).toEqual([])
     })
   })
 
   // Regression: finalized code blocks default to `showLineNumbers`, and the
-  // Shiki-coloured path used to render *only* when line numbers were OFF — so
-  // the default view dropped all syntax colour, rendering through a plain
-  // <table>. Colour + line numbers must now co-exist (line numbers come from a
-  // CSS counter on Shiki's per-line `.line` spans, keyed off `.code-line-numbers`).
+  // coloured path used to render *only* when line numbers were OFF.
   describe("syntax highlighting with line numbers", () => {
+    it.each([true, false])("colours the code with line numbers %s", async (showLineNumbers) => {
+      await highlighted("const n = 1")
+      const { container } = renderInProvider(
+        <CodeBlock code="const n = 1" language="ts" showLineNumbers={showLineNumbers} />
+      )
+      expect(colouredLines(container)).toEqual(["const n = 1"])
+      expect(container.querySelectorAll(".code-line-numbers")).toHaveLength(showLineNumbers ? 1 : 0)
+    })
+
+    it("keeps the same lines and numbers without colours (streaming)", () => {
+      const { container } = renderInProvider(
+        <CodeBlock code={"a\n\nb"} language="ts" showLineNumbers isStreaming />
+      )
+      expect(container.querySelector(".code-line-numbers")).toBeInTheDocument()
+      const lines = Array.from(container.querySelectorAll(".line"))
+      expect(lines.map((line) => line.textContent)).toEqual(["a", "", "b"])
+      expect(lines.map((line) => line.getAttribute("data-line"))).toEqual(["1", "2", "3"])
+      expect(shownCode(container)).toBe("a\n\nb")
+    })
+  })
+
+  describe("code longer than the screen", () => {
+    let notify!: (inView: Record<number, boolean>) => void
+    const observers = new Set<Element[]>()
+    const OriginalObserver = globalThis.IntersectionObserver
+
     beforeEach(() => {
-      clearHighlightCache()
+      observers.clear()
+      globalThis.IntersectionObserver = class {
+        private readonly targets: Element[] = []
+        constructor(callback: (entries: unknown[]) => void) {
+          observers.add(this.targets)
+          notify = (inView) =>
+            act(() =>
+              callback(
+                this.targets
+                  .filter((target) => Number(target.getAttribute("data-code-chunk")) in inView)
+                  .map((target) => ({
+                    target,
+                    isIntersecting: inView[Number(target.getAttribute("data-code-chunk"))],
+                  }))
+              )
+            )
+        }
+        observe(target: Element) {
+          this.targets.push(target)
+        }
+        disconnect() {
+          observers.delete(this.targets)
+        }
+      } as unknown as typeof IntersectionObserver
+    })
+    afterEach(() => {
+      globalThis.IntersectionObserver = OriginalObserver
     })
 
-    it("renders Shiki-highlighted HTML even with line numbers on (the default)", async () => {
-      await highlightCached("const lit = 1", "ts")
-      const { container } = renderInProvider(
-        <CodeBlock code="const lit = 1" language="ts" showLineNumbers />
+    const count = CODE_CHUNK_LINES * 6
+    const code = Array.from({ length: count }, (_, index) => `line ${index}`).join("\n")
+    const chunk = (root: ParentNode, index: number) =>
+      root.querySelector(`[data-code-chunk="${index}"]`)!
+    /** Chunks that are drawn line by line. */
+    const drawn = (root: ParentNode) =>
+      Array.from(root.querySelectorAll("[data-code-chunk]"))
+        .filter((element) => element.querySelector(".line"))
+        .map((element) => Number(element.getAttribute("data-code-chunk")))
+
+    it("draws and highlights only the lines near the screen, and all of the text", async () => {
+      const { container } = renderInProvider(<CodeBlock code={code} language="ts" />)
+      expect(drawn(container)).toEqual([0, 1])
+      expect(shownCode(container)).toBe(code)
+      await waitFor(() => expect(colouredLines(container)).toHaveLength(CODE_CHUNK_LINES * 2))
+      expect(codeToTokens).toHaveBeenCalledTimes(2)
+
+      notify({ 0: false, 1: false, 3: true, 4: false })
+      expect(drawn(container)).toEqual([2, 3, 4])
+      expect(chunk(container, 3).querySelector(".line")).toHaveAttribute(
+        "data-line",
+        String(CODE_CHUNK_LINES * 3 + 1)
       )
-      // Shiki path: one <pre> per theme (light + dark) from the mock, and NOT
-      // the manual line-number <table> that renders code without any colour.
-      expect(container.querySelectorAll("pre").length).toBeGreaterThanOrEqual(2)
-      expect(container.querySelector("table")).toBeNull()
+      await waitFor(() => expect(colouredLines(container)).toHaveLength(CODE_CHUNK_LINES * 3))
+      // One text node where nobody looks, and not a character more or less.
+      expect(chunk(container, 0).childNodes).toHaveLength(1)
+      expect(shownCode(container)).toBe(code)
+      expect(codeToTokens).toHaveBeenCalledTimes(5)
     })
 
-    it("keeps highlighted code keyboard-reachable after the async render", async () => {
-      await highlightCached("const value = 1", "ts")
-      renderInProvider(<CodeBlock code="const value = 1" language="ts" />)
-      const region = screen.getByRole("region", { name: "Code in ts" })
-      region.focus()
-      expect(region).toHaveFocus()
-      expect(region.querySelectorAll("pre")).toHaveLength(2)
+    it("keeps what it drew while the whole block is out of view", () => {
+      const { container } = renderInProvider(<CodeBlock code={code} language="ts" />)
+      notify({ 3: true })
+      const line = chunk(container, 3).querySelector(".line")
+      notify({ 3: false })
+      expect(drawn(container)).toEqual([2, 3, 4])
+      expect(chunk(container, 3).querySelector(".line")).toBe(line)
     })
 
-    it("marks the highlighted container with the line-number affordance class when line numbers are on", async () => {
-      await highlightCached("const n = 1", "ts")
-      const { container } = renderInProvider(
-        <CodeBlock code="const n = 1" language="ts" showLineNumbers />
-      )
-      expect(container.querySelector(".code-line-numbers")).toBeTruthy()
+    it("leaves the nodes a selection was made in alone until it is gone", () => {
+      const { container } = renderInProvider(<CodeBlock code={code} language="ts" />)
+      const anchor = chunk(container, 0).querySelectorAll(".line")[30].firstChild!
+      const selection = document.getSelection()!
+      selection.setBaseAndExtent(anchor, 2, chunk(container, 1).querySelector(".line")!, 0)
+      notify({ 0: false, 1: false, 4: true })
+      expect(drawn(container)).toEqual([0, 1, 2, 3, 4, 5])
+      expect(anchor.isConnected).toBe(true)
+      expect(selection.anchorNode).toBe(anchor)
+      selection.removeAllRanges()
+      notify({ 5: true })
+      expect(drawn(container)).toEqual([3, 4, 5])
     })
 
-    it("omits the line-number affordance class when line numbers are off", async () => {
-      await highlightCached("const f = 1", "ts")
-      const { container } = renderInProvider(
-        <CodeBlock code="const f = 1" language="ts" showLineNumbers={false} />
-      )
-      expect(container.querySelector(".code-line-numbers")).toBeNull()
-      expect(container.querySelectorAll("pre").length).toBeGreaterThanOrEqual(2)
+    it("follows the lines that are added when everything is shown", () => {
+      const huge = Array.from({ length: CODE_AUTO_RENDER_MAX_LINES + 1 }, () => "x").join("\n")
+      const { container } = renderInProvider(<CodeBlock code={huge} isStreaming />)
+      fireEvent.click(screen.getByRole("button", { name: /show all/i }))
+      const last = CODE_AUTO_RENDER_MAX_LINES / CODE_CHUNK_LINES
+      expect(observers.size).toBe(1)
+      notify({ [last]: true })
+      expect(drawn(container)).toEqual([last - 1, last])
     })
 
-    it("falls back to the manual line-numbered table when highlighting is unavailable (streaming)", () => {
-      const { container } = renderInProvider(
-        <CodeBlock code={"a\nb"} language="ts" showLineNumbers isStreaming />
-      )
-      // Streaming skips Shiki, so the line-numbered table fallback still renders.
-      expect(container.querySelector("table")).toBeTruthy()
-    })
-
-    it("keeps the manual line-highlight table path when highlightLines is set", async () => {
-      await highlightCached("a\nb\nc", "ts")
-      const { container } = renderInProvider(
-        <CodeBlock code={"a\nb\nc"} language="ts" showLineNumbers highlightLines={[2]} />
-      )
-      // Explicit per-line emphasis still uses the table (bg on chosen lines);
-      // this opt-in path intentionally renders without Shiki colour.
-      expect(container.querySelector("table")).toBeTruthy()
+    it("watches the full-screen view by itself", () => {
+      const { container } = renderInProvider(<CodeBlock code={code} language="ts" />)
+      fireEvent.click(screen.getByRole("button", { name: "View fullscreen" }))
+      const body = screen.getByTestId("code-fullscreen-body")
+      expect(observers.size).toBe(2)
+      notify({ 5: true })
+      expect(drawn(body)).toEqual([4, 5])
+      expect(drawn(container)).toEqual([0, 1])
+      expect(shownCode(body)).toBe(code)
     })
   })
 
@@ -340,22 +389,9 @@ describe("CodeBlock", () => {
         <CodeBlock code={hugeCode} showLineNumbers isStreaming />
       )
 
-      const rows = container.querySelectorAll("tbody tr")
+      const rows = shownCode(container).split("\n")
       expect(rows).toHaveLength(CODE_AUTO_RENDER_MAX_LINES)
-      expect(container.textContent).toContain(`line ${CODE_AUTO_RENDER_MAX_LINES - 1}`)
-      expect(container.textContent).not.toContain(`line ${CODE_AUTO_RENDER_MAX_LINES}\n`)
-    })
-
-    it("highlights only the visible slice, not the whole block", async () => {
-      const highlightMock = highlightCached as jest.MockedFunction<typeof highlightCached>
-      highlightMock.mockClear()
-
-      renderInProvider(<CodeBlock code={hugeCode} language="ts" />)
-
-      await Promise.resolve()
-      for (const call of highlightMock.mock.calls) {
-        expect(call[0].split("\n")).toHaveLength(CODE_AUTO_RENDER_MAX_LINES)
-      }
+      expect(rows.at(-1)).toBe(`line ${CODE_AUTO_RENDER_MAX_LINES - 1}`)
     })
 
     it("offers a way out and renders everything once taken", () => {
@@ -365,7 +401,7 @@ describe("CodeBlock", () => {
 
       fireEvent.click(getByRole("button", { name: /show all/i }))
 
-      expect(container.querySelectorAll("tbody tr")).toHaveLength(CODE_AUTO_RENDER_MAX_LINES + 500)
+      expect(shownCode(container)).toBe(hugeCode)
       // The escape hatch is spent, not sticky chrome.
       expect(container.textContent).not.toMatch(/Showing the first/i)
     })
@@ -379,7 +415,7 @@ describe("CodeBlock", () => {
       )
 
       expect(queryByRole("button", { name: /show all/i })).toBeNull()
-      expect(container.querySelectorAll("tbody tr")).toHaveLength(CODE_AUTO_RENDER_MAX_LINES)
+      expect(shownCode(container)).toBe(atLimit)
     })
 
     it("counts CRLF and a trailing empty line at the truncation boundary", () => {
@@ -387,9 +423,10 @@ describe("CodeBlock", () => {
       const { container, getByRole } = renderInProvider(
         <CodeBlock code={value} showLineNumbers isStreaming />
       )
-      expect(container.querySelectorAll("tbody tr")).toHaveLength(CODE_AUTO_RENDER_MAX_LINES)
+      const shown = Array(CODE_AUTO_RENDER_MAX_LINES).fill("row").join("\n")
+      expect(shownCode(container)).toBe(shown)
       fireEvent.click(getByRole("button", { name: /show all/i }))
-      expect(container.querySelectorAll("tbody tr")).toHaveLength(CODE_AUTO_RENDER_MAX_LINES + 1)
+      expect(shownCode(container)).toBe(`${shown}\n`)
     })
 
     it("copies the whole block, not the truncated view", async () => {
@@ -410,29 +447,40 @@ describe("CodeBlock", () => {
 
   describe("ADR-0218 frame options", () => {
     it("does not request another highlight when only the global colour mode flips", async () => {
-      clearHighlightCache()
-      ;(highlightCached as jest.Mock).mockClear()
       const { container } = renderInProvider(<CodeBlock code="const stable = 42" language="ts" />)
-      await waitFor(() => expect(container.querySelectorAll("pre")).toHaveLength(2))
-      const calls = (highlightCached as jest.Mock).mock.calls.length
-      const nodes = Array.from(container.querySelectorAll("pre"))
+      await waitFor(() => expect(colouredLines(container)).toHaveLength(1))
+      const before = container.querySelector(".line > span")
       const wasDark = document.documentElement.classList.contains("dark")
       try {
-        document.documentElement.classList.toggle("dark")
-        expect(Array.from(container.querySelectorAll("pre"))).toEqual(nodes)
-        expect(highlightCached).toHaveBeenCalledTimes(calls)
+        await act(async () => void document.documentElement.classList.toggle("dark"))
+        expect(container.querySelector(".line > span")).toBe(before)
+        expect(codeToTokens).toHaveBeenCalledTimes(1)
       } finally {
         document.documentElement.classList.toggle("dark", wasDark)
       }
     })
 
-    it("highlights with the theme pair it is given", async () => {
-      clearHighlightCache()
-      const github = { light: "github-light-default", dark: "github-dark-default" }
-      ;(highlightCached as jest.Mock).mockClear()
-      renderInProvider(<CodeBlock code="const themed = 1" language="ts" theme={github} />)
-      await waitFor(() =>
-        expect(highlightCached).toHaveBeenCalledWith("const themed = 1", "ts", github)
+    it("highlights with the theme pair it is given, and again when it changes", async () => {
+      const block = (theme?: { light: string; dark: string }) => (
+        <TooltipProvider>
+          <CodeBlock code="const themed = 1" language="ts" theme={theme} />
+        </TooltipProvider>
+      )
+      const { container, rerender } = render(block({ light: "nord", dark: "dracula" }))
+      await waitFor(() => expect(colouredLines(container)).toHaveLength(1))
+      expect(codeToTokens).toHaveBeenLastCalledWith(
+        "const themed = 1",
+        expect.objectContaining({ themes: { light: "nord", dark: "dracula" } })
+      )
+      // An equal pair is the same theme.
+      rerender(block({ light: "nord", dark: "dracula" }))
+      await act(async () => {})
+      expect(codeToTokens).toHaveBeenCalledTimes(1)
+      rerender(block({ light: "nord", dark: "monokai" }))
+      await waitFor(() => expect(codeToTokens).toHaveBeenCalledTimes(2))
+      expect(codeToTokens).toHaveBeenLastCalledWith(
+        "const themed = 1",
+        expect.objectContaining({ themes: { light: "nord", dark: "monokai" } })
       )
     })
 
@@ -501,13 +549,8 @@ describe("CodeBlock", () => {
   // the toolbar toggles are per-block overrides layered on top, so a settings
   // change after mount still reaches an untouched block.
   describe("settings-driven defaults with per-block override", () => {
-    /** Wrap is expressed on the `<pre>` (fallback path) or as a `[&>pre]:` rule
-     *  on the highlighted wrapper — either way the class string carries it. */
     const isWrapped = (container: HTMLElement) =>
-      /whitespace-pre-wrap/.test(
-        (container.querySelector('[role="region"]')?.className ?? "") +
-          (container.querySelector("pre")?.className ?? "")
-      )
+      container.querySelector("pre")!.classList.contains("whitespace-pre-wrap")
 
     it("wraps by default when wrapLines is set and follows a later prop change", async () => {
       const { container, rerender } = renderInProvider(
@@ -538,58 +581,48 @@ describe("CodeBlock", () => {
   })
 
   describe("gutter numbering", () => {
-    beforeEach(() => {
-      clearHighlightCache()
-    })
+    const numbers = (root: ParentNode) =>
+      Array.from(root.querySelectorAll(".code-line-numbers .line"), (line) =>
+        line.getAttribute("data-line")
+      )
+    const gutterWidth = (root: ParentNode) =>
+      root.querySelector<HTMLElement>(".code-line-numbers")!.style.getPropertyValue("--code-gutter")
 
-    it("starts the fallback table gutter at startLineNumber", () => {
+    it.each([true, false])("starts at startLineNumber (isStreaming=%s)", async (isStreaming) => {
+      await highlighted("a\nb")
       const { container } = renderInProvider(
-        <CodeBlock code={"a\nb"} language="ts" isStreaming startLineNumber={40} />
+        <CodeBlock code={"a\nb"} language="ts" isStreaming={isStreaming} startLineNumber={40} />
       )
-      const gutter = Array.from(container.querySelectorAll("td[aria-hidden='true']")).map(
-        (td) => td.textContent
-      )
-      expect(gutter).toEqual(["40", "41"])
+      expect(numbers(container)).toEqual(["40", "41"])
     })
 
-    it("offsets the Shiki line counter for a window that does not start at 1", async () => {
-      await highlightCached("const w = 1", "ts")
-      const { container } = renderInProvider(
-        <CodeBlock code="const w = 1" language="ts" startLineNumber={40} />
+    it("is as wide as the last number, for every line of the code", () => {
+      const block = (code: string, startLineNumber?: number) => (
+        <TooltipProvider>
+          <CodeBlock code={code} startLineNumber={startLineNumber} />
+        </TooltipProvider>
       )
-      const surface = container.querySelector(".code-line-numbers") as HTMLElement
-      expect(surface.style.getPropertyValue("--code-line-offset")).toBe("39")
-      expect(surface.className).toContain("counter-reset:shiki-line_var(--code-line-offset)")
-    })
-
-    it("leaves the Shiki counter alone for a block that starts at 1", async () => {
-      await highlightCached("const v = 1", "ts")
-      const { container } = renderInProvider(<CodeBlock code="const v = 1" language="ts" />)
-      const surface = container.querySelector(".code-line-numbers") as HTMLElement
-      expect(surface.style.getPropertyValue("--code-line-offset")).toBe("")
+      const { container, rerender } = render(block("a"))
+      expect(gutterWidth(container)).toBe("2ch")
+      rerender(block("a\nb", 99))
+      expect(gutterWidth(container)).toBe("3ch")
+      // The hidden tail counts too, so showing it does not move the code.
+      rerender(block("x\n".repeat(CODE_AUTO_RENDER_MAX_LINES * 5)))
+      expect(gutterWidth(container)).toBe("5ch")
     })
   })
 
   describe("surface", () => {
-    beforeEach(() => {
-      clearHighlightCache()
-    })
-
-    it("paints the theme-token surface over Shiki's own theme background", async () => {
-      await highlightCached("const s = 1", "ts")
-      const { container } = renderInProvider(<CodeBlock code="const s = 1" language="ts" />)
-      const surface = within(container).getByRole("region", { name: "Code in ts" })
-      expect(surface.className).toContain("bg-muted/40")
-      // The `<pre>` is nested in the per-theme wrapper, so only a descendant
-      // selector reaches it; `[&>pre]` never matched.
-      expect(surface.className).toContain("[&_pre]:bg-transparent!")
-      expect(surface.className).not.toContain("[&>pre]")
-    })
-
-    it("uses the same surface on the plain fallback", () => {
-      const { container } = renderInProvider(<CodeBlock code="x" language="ts" isStreaming />)
-      expect(container.querySelector("pre")?.className).toContain("bg-muted/40")
-    })
+    it.each([true, false])(
+      "paints the theme-token surface, not Shiki's background (isStreaming=%s)",
+      async (isStreaming) => {
+        await highlighted("const s = 1")
+        renderInProvider(<CodeBlock code="const s = 1" language="ts" isStreaming={isStreaming} />)
+        const surface = screen.getByRole("region", { name: "Code in ts" })
+        expect(surface.className).toContain("bg-muted/40")
+        expect(surface.style.backgroundColor).toBe("")
+      }
+    )
   })
 
   describe("fullscreen", () => {

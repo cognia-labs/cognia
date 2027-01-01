@@ -1,14 +1,15 @@
 "use client"
 
-import { memo, useMemo } from "react"
+import { memo, useId, useMemo } from "react"
 
 import { MessageResponse } from "@/components/ai-elements/message"
-import { createStreamingComponents } from "@/components/chat/streaming-text-part"
+import { createStreamingComponents, StreamingBlock } from "@/components/chat/streaming-text-part"
 import { useMessageRenderContext } from "@/components/chat/message-render-context"
 import { useMessageDisplay } from "@/hooks/chat/use-message-display"
 import { cn } from "@/lib/utils"
 
 import { resolveChatStreamdownConfig } from "./chat-streamdown-config"
+import { createStreamingDocument } from "./streaming-document"
 
 /**
  * Assistant Markdown outside the chat transcript (the pet's replies, the
@@ -36,9 +37,12 @@ export const ChatMarkdownResponse = memo(function ChatMarkdownResponse({
     () => createStreamingComponents(null, isAnimating, undefined, true),
     [isAnimating]
   )
-  const source = useMemo(() => config.preprocess(children), [config, children])
+  const scope = useId()
+  const document = useMemo(() => createStreamingDocument(scope), [scope])
   return (
     <MessageResponse
+      {...document.props(streamdown)}
+      BlockComponent={StreamingBlock}
       className={cn(config.knobClassName, className)}
       components={components}
       controls={{ table: false }}
@@ -46,10 +50,9 @@ export const ChatMarkdownResponse = memo(function ChatMarkdownResponse({
       lineNumbers={streamdown.lineNumbers}
       mode={isAnimating ? "streaming" : "static"}
       plugins={streamdown.plugins}
-      rehypePlugins={streamdown.rehypePlugins}
       urlTransform={streamdown.urlTransform}
     >
-      {source}
+      {children}
     </MessageResponse>
   )
 })

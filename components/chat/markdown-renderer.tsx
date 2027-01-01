@@ -10,7 +10,7 @@
  * Streaming text uses streamdown (see ai-elements/message MessageResponse).
  */
 
-import { createContext, memo, useContext, useMemo } from "react"
+import { createContext, memo, useContext, useId, useMemo } from "react"
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
 import ReactMarkdown from "react-markdown"
@@ -33,10 +33,14 @@ import { documentAssetUrlTransform } from "@/components/chat/markdown/rendering-
 import { useMessageRenderContext } from "@/components/chat/message-render-context"
 import {
   rehypeMarkdownMentions,
-  type HeadingIdRegistry,
   type MarkdownMention,
-  type MarkdownPluggable,
 } from "@/components/chat/markdown/markdown-plugins"
+import {
+  anchorScope as toAnchorScope,
+  chatRemarkRehypeOptions,
+  withMessageAnchors,
+  type AnchorNames,
+} from "@/components/chat/markdown/message-anchors"
 import { ArtifactCreateButton } from "@/components/artifacts/artifact-create-button"
 import { ChatLink } from "@/components/chat/markdown/chat-link"
 import type { ProjectFileReference } from "@/lib/files/project-file-reference"
@@ -216,11 +220,19 @@ export interface MarkdownRendererProps {
    */
   untrustedMath?: boolean
   /**
-   * This tree is one section of a message drawn as several (a long finished
-   * reply mounted lazily): its headings are numbered after the sections
-   * before it, through the message's registry, so their ids match one tree's.
+   * Prefix of every id in the text: headings, footnotes and written anchors,
+   * and the links between them. Two messages on the page both have a "Setup".
+   * Pass an id that survives a remount (the message's, with the part's index),
+   * so a place in the message keeps its address; without one the instance uses
+   * its own.
    */
-  headingIds?: { registry: HeadingIdRegistry; index: number }
+  anchorScope?: string
+  /**
+   * This tree is one section of a message drawn as several (a long finished
+   * reply mounted lazily): the names its anchors got in the message's one
+   * ordered pass (`createMessageAnchorIndex`). Keep the array stable.
+   */
+  anchorNames?: AnchorNames
   /**
    * Names `@Name` may refer to (a user's message naming characters): each is
    * drawn as a mention inside the Markdown. Keep the array stable.
@@ -228,27 +240,6 @@ export interface MarkdownRendererProps {
   mentions?: readonly MarkdownMention[]
   /** See `MarkdownDocumentAssets`. */
   documentAssets?: MarkdownDocumentAssets
-}
-
-const mentionLists = new WeakMap<object, WeakMap<readonly MarkdownMention[], MarkdownPluggable[]>>()
-
-/** `plugins` plus the mention step for `mentions`; stable per pair. */
-function withMentions(
-  plugins: MarkdownPluggable[],
-  mentions: readonly MarkdownMention[] | undefined
-): MarkdownPluggable[] {
-  if (!mentions?.length) return plugins
-  let byMentions = mentionLists.get(plugins)
-  if (!byMentions) {
-    byMentions = new WeakMap()
-    mentionLists.set(plugins, byMentions)
-  }
-  let combined = byMentions.get(mentions)
-  if (!combined) {
-    combined = [...plugins, [rehypeMarkdownMentions, { mentions }]]
-    byMentions.set(mentions, combined)
-  }
-  return combined
 }
 
 /**
@@ -286,7 +277,8 @@ function MarkdownRendererBody({
   onOpenProjectFile,
   untrusted = false,
   untrustedMath = false,
-  headingIds,
+  anchorScope,
+  anchorNames,
   mentions,
   documentAssets,
 }: MarkdownRendererProps) {
@@ -309,13 +301,13 @@ function MarkdownRendererBody({
     { untrusted, untrustedMath }
   )
   const enableMath = config.math
-  const processedContent = useMemo(() => config.preprocess(content), [config, content])
-  const rehypePlugins = withMentions(
-    headingIds
-      ? headingIds.registry.withPlugins(config.rehypePluginsForSections, headingIds.index)
-      : config.rehypePlugins,
-    mentions
-  )
+  const ownScope = useId()
+  const scope = toAnchorScope(anchorScope ?? ownScope)
+  const rehypePlugins = useMemo(() => {
+    const plugins = withMessageAnchors(config.rehypePlugins, { scope, names: anchorNames })
+    if (mentions?.length) plugins.push([rehypeMarkdownMentions, { mentions }])
+    return plugins
+  }, [anchorNames, config, mentions, scope])
 
   const urlTransform = useMemo(
     () =>
@@ -386,14 +378,17 @@ function MarkdownRendererBody({
   return (
     <div
       className={cn("markdown-renderer typeset", rhythm === "chat" && "typeset-chat", className)}
+      data-anchor-message={messageId}
+      data-anchor-scope={scope}
     >
       <ReactMarkdown
         remarkPlugins={config.remarkPlugins}
+        remarkRehypeOptions={chatRemarkRehypeOptions}
         rehypePlugins={rehypePlugins}
         components={components}
         urlTransform={urlTransform}
       >
-        {processedContent}
+        {content}
       </ReactMarkdown>
     </div>
   )
@@ -577,13 +572,12 @@ function buildComponents(
         </MarkdownCodeBlockContext.Provider>
       )
     },
-    a({ href, children, ...rest }) {
-      const inlineLink = (rest as Record<string, unknown>)["data-inline-link"]
+    a({ href, children, node: _node, ...rest }) {
       return (
         <InlineMathLinkContext.Provider value={true}>
           <ChatLink
+            {...rest}
             href={href}
-            data-inline-link={typeof inlineLink === "string" ? inlineLink : undefined}
             projectRoot={projectRoot}
             onOpenProjectFile={onOpenProjectFile}
             messageId={messageId}

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { act, render, screen } from "@testing-library/react"
-import { createElement, type ReactNode } from "react"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import { createElement, memo, useContext, type ComponentType, type ReactNode } from "react"
 
 const mockStreamdownParser = jest.fn((markdown: string) =>
   markdown.split(/(\n\n+)/).filter((block) => block.length > 0)
@@ -19,9 +19,10 @@ jest.mock(
 
 // Stub MessageResponse so we can inspect what gets passed in.
 const mockMessageResponse = jest.fn()
-// Set to draw these blocks through the `BlockComponent` the part hands in,
-// inside the part's own tree (so its context reaches them).
-let mockRenderBlocks: Array<Record<string, unknown>> | null = null
+// Set to draw blocks through the `BlockComponent` the part hands in, from the
+// props it was handed with.
+let mockRenderBlocks: ((props: Record<string, unknown>) => Array<Record<string, unknown>>) | null =
+  null
 jest.mock("@/components/ai-elements/message", () => ({
   MessageResponse: (props: {
     children: ReactNode
@@ -32,7 +33,10 @@ jest.mock("@/components/ai-elements/message", () => ({
     return (
       <div data-testid="msg-response">
         {props.children}
-        {Block && mockRenderBlocks?.map((block, index) => <Block key={index} {...block} />)}
+        {Block &&
+          mockRenderBlocks?.(props as never).map((block, index) => (
+            <Block key={index} {...block} />
+          ))}
       </div>
     )
   },
@@ -45,10 +49,18 @@ jest.mock("@/components/chat/motion/motion-reveal", () => ({
 }))
 
 const mockMarkdownRenderer = jest.fn()
+// Set to mount this inside every finished tree.
+let mockInsideRenderer: ComponentType | null = null
 jest.mock("./markdown-renderer", () => ({
   MarkdownRenderer: (props: { content: string }) => {
     mockMarkdownRenderer(props)
-    return <div data-testid="finalized-markdown-content">{props.content}</div>
+    const Inside = mockInsideRenderer
+    return (
+      <div data-testid="finalized-markdown-content">
+        {props.content}
+        {Inside && <Inside />}
+      </div>
+    )
   },
 }))
 jest.mock("./markdown/rendering-policy", () => ({
@@ -64,6 +76,12 @@ import {
   blockRendersCode,
   createStreamingComponents,
 } from "./streaming-text-part"
+import { MessageAnchorRevealContext } from "@/components/chat/markdown/message-anchor-navigation"
+import { remarkChatMath, shieldMath } from "@/components/chat/markdown/latex-math"
+import {
+  rehypeMessageAnchors,
+  type MessageAnchorOptions,
+} from "@/components/chat/markdown/message-anchors"
 import {
   selectStreamdownPlugins,
   streamdownPlugins,
@@ -90,7 +108,7 @@ const MARKDOWN_DEFAULTS: MessageMarkdownOptions = {
 }
 
 describe("StreamingTextPart", () => {
-  it("refreshes link metadata when only the message identity changes", () => {
+  it("refreshes link metadata when only the message identity changes", async () => {
     const { rerender } = render(<StreamingTextPart text="same" messageId="first" isStreaming />)
     const first = mockMessageResponse.mock.calls.at(-1)?.[0].components
     rerender(<StreamingTextPart text="same" messageId="second" isStreaming />)
@@ -107,9 +125,13 @@ describe("StreamingTextPart", () => {
     })
     const Anchor = second.a as React.ComponentType<{ href: string; children: ReactNode }>
     render(<Anchor href="https://example.com/pr/1">Review</Anchor>)
-    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute(
-      "data-message-id",
-      "second"
+    // The plugin surface loads when a matcher first claims a link; the plain
+    // link stands in until then.
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute(
+        "data-message-id",
+        "second"
+      )
     )
   })
 
@@ -211,7 +233,7 @@ describe("StreamingTextPart", () => {
       controls: { table: false },
       isAnimating: false,
       mode: "streaming",
-      rehypePlugins: ["shared-rehype"],
+      rehypePlugins: ["shared-rehype", [rehypeMessageAnchors, { scope: expect.any(String) }]],
     })
   })
 
@@ -222,7 +244,7 @@ describe("StreamingTextPart", () => {
       controls: { table: false },
       isAnimating: true,
       mode: "streaming",
-      rehypePlugins: ["shared-rehype"],
+      rehypePlugins: ["shared-rehype", [rehypeMessageAnchors, { scope: expect.any(String) }]],
     })
   })
 
@@ -418,53 +440,137 @@ describe("StreamingTextPart and the shared configuration (D7)", () => {
     mockRenderBlocks = null
   })
 
-  it("normalises LaTeX delimiters before Streamdown parses, as the finished branch does", () => {
-    render(<StreamingTextPart text={"area \\[x^2\\] and \\(y\\)"} isStreaming />)
-    const props = mockMessageResponse.mock.calls.at(-1)?.[0] as { children: string }
-    expect(props.children).toBe("area $$x^2$$ and $y$")
+  it("hands Streamdown the text as written, with the syntax and completion that read its math", () => {
+    const text = "area \\[x^2\\] and `\\(y\\)`, open \\[ a_1"
+    render(<StreamingTextPart text={text} isStreaming />)
+    const props = mockMessageResponse.mock.calls.at(-1)?.[0] as {
+      children: string
+      plugins: { math?: { remarkPlugin: unknown } }
+      parseMarkdownIntoBlocksFn: (text: string) => string[]
+      remend: { handlers: Array<{ handle: (text: string) => string }> }
+    }
+    expect(props.children).toBe(text)
+    expect(props.plugins.math?.remarkPlugin).toBe(remarkChatMath)
+    // What the completion pass hides, the block parser shows again.
+    const shielded = props.remend.handlers[0].handle(text)
+    expect(shielded).toBe(shieldMath(text, true))
+    expect(shielded).not.toBe(text)
+    expect(props.parseMarkdownIntoBlocksFn(shielded).join("")).toBe(text)
   })
 
   it("leaves LaTeX alone when math is off", () => {
     render(
       <StreamingTextPart
-        text={"\\[x\\]"}
+        text={"$x$ \\[x\\]"}
         isStreaming
         markdown={{ ...MARKDOWN_DEFAULTS, math: false }}
       />
     )
-    const props = mockMessageResponse.mock.calls.at(-1)?.[0] as { children: string }
-    expect(props.children).toBe("\\[x\\]")
+    const props = mockMessageResponse.mock.calls.at(-1)?.[0] as {
+      children: string
+      plugins: object
+      remend: { handlers: Array<{ handle: (text: string) => string }> }
+    }
+    expect(props.children).toBe("$x$ \\[x\\]")
+    expect(props.plugins).not.toHaveProperty("math")
+    // Escaped brackets are still hidden from the link completion; `$` is text.
+    expect(props.remend.handlers[0].handle("$x$ \\[x\\]")).toBe(shieldMath("$x$ \\[x\\]", false))
   })
 
-  it("gives each block a heading-id step that continues from the blocks before it", () => {
-    const seen: unknown[][] = []
-    mockRenderBlocks = [
-      { index: 0, content: "## Setup", rehypePlugins: ["shared-rehype"] },
-      { index: 1, content: "## Setup", rehypePlugins: ["shared-rehype"] },
-    ]
-    const blocks = jest.requireMock("streamdown") as { Block: unknown }
-    const original = blocks.Block
-    blocks.Block = function RecordingBlock(props: { rehypePlugins: unknown[] }) {
-      seen.push(props.rehypePlugins)
-      return null
+  describe("anchors", () => {
+    type Blocks = { Block: unknown }
+    const streamdown = jest.requireMock("streamdown") as Blocks
+    const original = streamdown.Block
+    let drawn: Map<number, { content: string; rehypePlugins: unknown[]; renders: number }>
+
+    /** Draws the blocks Streamdown would: what its block parser returns, through the part's own block. */
+    function streamInto(view: ReturnType<typeof render> | null, text: string) {
+      const element = (
+        <StreamingTextPart text={text} messageId="m1" anchorScope="m1-0" isStreaming />
+      )
+      const plugins = ["shared-rehype", [rehypeMessageAnchors, { scope: "m1-0" }]]
+      mockRenderBlocks = (props) =>
+        (props.parseMarkdownIntoBlocksFn as (text: string) => string[])(text).map(
+          (content, index) => ({
+            index,
+            content,
+            rehypePlugins: (listsByBlock[index] ??= plugins),
+            chatDocument: props.chatDocument,
+          })
+        )
+      if (view) view.rerender(element)
+      else view = render(element)
+      return view
     }
-    try {
-      render(<StreamingTextPart text={"## Setup\n\n## Setup"} isStreaming />)
-    } finally {
-      blocks.Block = original
-    }
-    expect(seen).toHaveLength(2)
-    for (const list of seen) {
-      expect(list[0]).toBe("shared-rehype")
-      expect(list).toHaveLength(2)
-    }
-    const { rehypeMarkdownHeadingIds } = jest.requireActual(
-      "./markdown/markdown-plugins"
-    ) as typeof import("./markdown/markdown-plugins")
-    // The seed rides as a JSON option on the one named step: Streamdown caches
-    // a processor per plugin name and options, so a closure would be shared.
-    expect(seen[0][1]).toBe(rehypeMarkdownHeadingIds)
-    expect(seen[1][1]).toEqual([rehypeMarkdownHeadingIds, { seed: [["setup", 1]] }])
+    let listsByBlock: unknown[][]
+    const namesOf = (index: number) =>
+      (drawn.get(index)!.rehypePlugins.at(-1) as [unknown, MessageAnchorOptions])[1].names
+
+    beforeEach(() => {
+      drawn = new Map()
+      listsByBlock = []
+      streamdown.Block = memo(function RecordingBlock(props: {
+        index: number
+        content: string
+        rehypePlugins: unknown[]
+      }) {
+        const renders = (drawn.get(props.index)?.renders ?? 0) + 1
+        drawn.set(props.index, { ...props, renders })
+        return null
+      })
+    })
+    afterEach(() => {
+      streamdown.Block = original
+      mockRenderBlocks = null
+    })
+
+    it("hands each block the names its anchors have in the whole reply", () => {
+      streamInto(null, "## Setup\n\nprose\n\n## Setup\n\n## Setup-1")
+      const headings = [...drawn.values()].filter(({ content }) => content.startsWith("#"))
+      expect(headings).toHaveLength(3)
+      // The names ride as JSON options on the one named step: Streamdown caches
+      // a processor per plugin name and options, so a closure would be shared.
+      expect(headings.map(({ rehypePlugins }) => rehypePlugins)).toEqual(
+        [
+          ["setup", "setup"],
+          ["setup", "setup-1"],
+          ["setup-1", "setup-1-1"],
+        ].map((name) => ["shared-rehype", [rehypeMessageAnchors, { scope: "m1-0", names: [name] }]])
+      )
+      // A block without anchors keeps the shared list, and its processor.
+      const prose = [...drawn.values()].find(({ content }) => content === "prose")!
+      expect(prose.rehypePlugins).toBe(listsByBlock[2])
+    })
+
+    it("draws a settled block once while the blocks after it grow", () => {
+      const view = streamInto(null, "## Setup\n\nSee [it][doc].\n\n## Se")
+      for (const tail of ["tup", "tup\n\nmore", "tup\n\nmore text\n\n## Setup"]) {
+        streamInto(view, `## Setup\n\nSee [it][doc].\n\n## Se${tail}`)
+      }
+      expect(drawn.get(0)!.renders).toBe(1)
+      expect(drawn.get(2)!.renders).toBe(1)
+    })
+
+    it("draws only the blocks a late link definition changes", () => {
+      const before = "## Setup\n\nSee [it][doc].\n\nplain\n\n"
+      const view = streamInto(null, before)
+      const settled = drawn.get(0)!.renders
+      streamInto(view, `${before}[doc]: https://example.com/doc`)
+      expect(drawn.get(0)!.renders).toBe(settled)
+      expect(drawn.get(2)!.content).toBe("[doc]: https://example.com/doc\n\nSee [it][doc].")
+      expect(drawn.get(2)!.renders).toBe(2)
+    })
+
+    it("names a heading anew when a late definition changes its text and the ones after it", () => {
+      const before = "## [Setup][a]\n\n## Setup\n\n"
+      const view = streamInto(null, before)
+      expect(namesOf(0)).toEqual([["setupa", "setupa"]])
+      expect(namesOf(2)).toEqual([["setup", "setup"]])
+      // The second heading's own source does not change, only its name.
+      streamInto(view, `${before}[a]: https://example.com`)
+      expect(namesOf(0)).toEqual([["setup", "setup"]])
+      expect(namesOf(2)).toEqual([["setup", "setup-1"]])
+    })
   })
 
   it("hands onOpenProjectFile to links and code spans", () => {
@@ -498,16 +604,53 @@ describe("layoutLongText", () => {
 })
 
 describe("FinalizedLongTextPart", () => {
-  it("numbers every section's headings through one registry", () => {
+  it("names every section's anchors in one pass, under the message's scope", () => {
     const text = Array.from({ length: 20 }, (_, index) => `## Setup ${index % 2}`).join("\n\n")
     mockMarkdownRenderer.mockClear()
-    render(<FinalizedLongTextPart text={text} messageId="m1" />)
+    render(<FinalizedLongTextPart text={text} messageId="m1" anchorScope="m1-0" />)
 
-    const slots = mockMarkdownRenderer.mock.calls.map(
-      ([props]) => (props as { headingIds?: { registry: unknown; index: number } }).headingIds
+    const sections = mockMarkdownRenderer.mock.calls.map(
+      ([props]) => props as { anchorScope: string; anchorNames: Array<[string, string]> }
     )
-    expect(slots.map((slot) => slot?.index)).toEqual([0, 1, 2])
-    expect(new Set(slots.map((slot) => slot?.registry)).size).toBe(1)
+    expect(sections).toHaveLength(3)
+    expect(new Set(sections.map(({ anchorScope }) => anchorScope))).toEqual(new Set(["m1-0"]))
+    const names = sections.flatMap(({ anchorNames }) => anchorNames.map(([, name]) => name))
+    expect(names).toHaveLength(new Set(names).size)
+    expect(names.slice(0, 4)).toEqual(["setup-0", "setup-1", "setup-0-1", "setup-1-1"])
+  })
+
+  it("mounts a deferred section when a link goes to an anchor inside it", () => {
+    const text = [
+      "start",
+      ...Array.from({ length: 80 }, (_, index) => `paragraph ${index}`),
+      "## Far",
+    ].join("\n\n")
+    const OriginalObserver = global.IntersectionObserver
+    global.IntersectionObserver = class {
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof IntersectionObserver
+    let reveal: ((name: string) => boolean) | null = null
+    mockInsideRenderer = function Probe() {
+      reveal = useContext(MessageAnchorRevealContext)
+      return null
+    }
+    try {
+      render(<FinalizedLongTextPart text={text} messageId="m1" />)
+      const mounted = () =>
+        screen.getAllByTestId("finalized-markdown-section").map((section) => section.textContent)
+      expect(mounted().join("")).not.toContain("## Far")
+      let found: boolean[] = []
+      act(() => {
+        found = [reveal!("nowhere"), reveal!("far")]
+      })
+      expect(found).toEqual([false, true])
+      expect(mounted()).toHaveLength(4)
+      expect(mounted().join("")).toContain("## Far")
+    } finally {
+      mockInsideRenderer = null
+      global.IntersectionObserver = OriginalObserver
+    }
   })
 
   it("renders a reply with footnotes as one tree", () => {
@@ -516,7 +659,7 @@ describe("FinalizedLongTextPart", () => {
     render(<FinalizedLongTextPart text={text} />)
     expect(mockMarkdownRenderer).toHaveBeenCalledTimes(1)
     expect(mockMarkdownRenderer.mock.calls[0][0]).toMatchObject({ content: text })
-    expect(mockMarkdownRenderer.mock.calls[0][0]).not.toHaveProperty("headingIds")
+    expect(mockMarkdownRenderer.mock.calls[0][0]).not.toHaveProperty("anchorNames")
   })
 
   it("mounts initial sections and defers distant Markdown until it approaches the viewport", () => {
@@ -693,6 +836,56 @@ describe("markdown knobs (ADR-0127)", () => {
     for (const name of used) {
       expect(bundle).toContain(`"data-streamdown":"${name}"`)
     }
+  })
+
+  it("keeps Streamdown's code toolbar inside the block that clips it, header on or off", () => {
+    // Streamdown takes the toolbar out of the flow, so a negative offset or
+    // margin puts it past the block's edge, unseen and out of reach.
+    const distDir = path.join(process.cwd(), "node_modules", "streamdown", "dist")
+    const bundle = readdirSync(distDir)
+      .filter((file) => file.endsWith(".js"))
+      .map((file) => readFileSync(path.join(distDir, file), "utf8"))
+      .join("\n")
+    expect(bundle).toMatch(
+      /"pointer-events-none absolute [^"]*"\),children:\w+\("div",\{[^{}]*"data-streamdown":"code-block-actions"/
+    )
+
+    const css = readFileSync(path.join(process.cwd(), "app/globals.css"), "utf8")
+    const rules = css
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .match(/^\[data-[^{}]*\{[^{}]*\}/gm)!
+      .filter((rule) => rule.includes('[data-streamdown="code-block'))
+    const { container } = render(
+      <div>
+        <style>{rules.join("\n")}</style>
+        <div data-streamdown="code-block">
+          <div data-streamdown="code-block-header" />
+          <div>
+            <div data-streamdown="code-block-actions" />
+          </div>
+        </div>
+      </div>
+    )
+    const block = container.querySelector('[data-streamdown="code-block"]')!
+    const [header, toolbar] = block.children
+    expect(getComputedStyle(block).overflow).toBe("hidden")
+    const box = () => {
+      const { top, right, height, marginTop, marginBottom } = getComputedStyle(toolbar)
+      return { top, right, height, margins: [marginTop, marginBottom] }
+    }
+
+    // Over the header row, centred in it.
+    expect(getComputedStyle(header).height).toBe("2rem")
+    expect(box()).toEqual({ top: "0px", right: "0.75rem", height: "2rem", margins: ["", ""] })
+    // Floating over the top of the code.
+    container.firstElementChild!.setAttribute("data-block-header", "off")
+    expect(getComputedStyle(header).display).toBe("none")
+    expect(box()).toEqual({
+      top: "0.375rem",
+      right: "0.375rem",
+      height: "auto",
+      margins: ["", ""],
+    })
   })
 
   it("re-renders when only the markdown knobs change (memo comparator)", () => {

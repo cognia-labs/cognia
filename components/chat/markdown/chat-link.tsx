@@ -10,7 +10,12 @@ import {
   useChatLinkOptions,
 } from "@/components/chat/markdown/chat-link-options"
 import { ProjectFileLink } from "@/components/chat/project-file-link"
+import {
+  goToMessageAnchor,
+  MessageAnchorRevealContext,
+} from "@/components/chat/markdown/message-anchor-navigation"
 import { ExternalLink } from "@/components/shared/external-link"
+import { cn } from "@/lib/utils"
 import { describeLink } from "@/lib/chat/link-display"
 import {
   parseProjectFileReference,
@@ -49,6 +54,37 @@ interface ChatLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
   allowPlugins?: boolean
   /** Set by `rehypeInlineLinks`: the link was found in text, not written as one. */
   "data-inline-link"?: string
+  /** Set by `rehypeMessageAnchors`: the id of the element in this message the link goes to. */
+  "data-message-anchor"?: string
+}
+
+/**
+ * A link to a heading, footnote or anchor in the same message. The app follows
+ * it, so the page's address stays as it is.
+ */
+function MessageAnchorLink({
+  target,
+  className,
+  onClick,
+  ...props
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { target: string }) {
+  const reveal = useContext(MessageAnchorRevealContext)
+  return (
+    <a
+      {...props}
+      href={`#${encodeURI(target)}`}
+      className={cn("chat-link", props.id && "scroll-mt-20", className)}
+      data-chat-link="message"
+      // Leaves the live end of the transcript, as a disclosure does.
+      data-scroll-disclosure
+      onClick={(event) => {
+        onClick?.(event)
+        if (event.defaultPrevented || !isDocumentPrimaryClick(event)) return
+        event.preventDefault()
+        goToMessageAnchor(event.currentTarget, target, reveal)
+      }}
+    />
+  )
 }
 
 /**
@@ -57,15 +93,18 @@ interface ChatLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
  * when their renderer's memoized components object has not changed.
  */
 export function ChatLink({
-  href = "",
+  href: writtenHref,
   children,
   projectRoot,
   onOpenProjectFile,
   messageId,
   isStreaming,
   allowPlugins = true,
+  className,
+  "data-message-anchor": messageAnchor,
   ...props
 }: ChatLinkProps) {
+  const href = writtenHref ?? ""
   const revision = useSyncExternalStore(
     subscribeLinkMatchers,
     getLinkMatchersRevision,
@@ -75,6 +114,21 @@ export function ChatLink({
   useSyncExternalStore(subscribeInlineLinks, getInlineLinksRevision, getInlineLinksRevision)
   const linkOptions = useChatLinkOptions()
   const sessionId = useContext(ChatDocumentSessionContext)
+  if (messageAnchor) {
+    return (
+      <MessageAnchorLink {...props} className={className} target={messageAnchor}>
+        {children}
+      </MessageAnchorLink>
+    )
+  }
+  // `<a id="here">`: a place to link to, not a link.
+  if (writtenHref === undefined && props.id) {
+    return (
+      <a id={props.id} className="scroll-mt-20">
+        {children}
+      </a>
+    )
+  }
   // Before the project-file check: an in-app address starts with `/` too.
   const inline = href ? resolveInlineLinkHref(href) : undefined
   if (inline) {
@@ -109,7 +163,7 @@ export function ChatLink({
   const fallbackLink = (
     <ExternalLink
       href={href}
-      className="chat-link"
+      className={cn("chat-link", className)}
       preferEmbedded
       title={isBareUrl ? href : undefined}
       data-chat-link={isWebLink ? "web" : "other"}

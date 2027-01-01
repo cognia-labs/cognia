@@ -1,241 +1,384 @@
-// Override the project-wide shiki mock with a jest.fn we can drive per-test
-// (the default mirrors __mocks__/shiki.js: resolve to `<pre><code>…</code></pre>`).
-const loadLanguageMock = jest.fn()
+// The project-wide mock has no tokenizer, and Shiki itself cannot load in Jest.
+// `highlight-cache.heavy.test.ts` runs the real one.
+const codeToTokens = jest.fn()
+const loadLanguage = jest.fn()
+const getSingletonHighlighter = jest.fn()
+const guessEmbeddedLanguages = jest.fn()
 jest.mock("shiki", () => ({
-  codeToHtml: jest.fn(async (code: string) => `<pre><code>${code}</code></pre>`),
-  bundledLanguages: { ts: true, js: true, python: true },
-  getSingletonHighlighter: jest.fn(async () => ({ loadLanguage: loadLanguageMock })),
+  bundledLanguages: { ts: true, js: true, python: true, markdown: true },
+  isSpecialLang: (language: string) => language === "text",
+  guessEmbeddedLanguages: (...args: unknown[]) => guessEmbeddedLanguages(...args),
+  getSingletonHighlighter: (...args: unknown[]) => getSingletonHighlighter(...args),
 }))
 
-import { codeToHtml } from "shiki"
-import { CHAT_CODE_THEME } from "@/lib/chat/code-theme"
 import { chatCodeThemeInputs } from "./chat-code-themes"
+import { CHAT_CODE_THEME } from "@/lib/chat/code-theme"
 import {
-  getCachedHighlight,
-  highlightCached,
-  clearHighlightCache,
+  CODE_CHUNK_LINES,
+  MAX_TOKENIZED_CHARS,
   __resetPluginGrammarLoadsForTesting,
+  clearHighlightCache,
+  codeHighlight,
+  splitCodeChunks,
+  type CodeHighlight,
 } from "./highlight-cache"
 import { registerGrammar, __resetGrammarsForTesting } from "@/lib/plugin/bridge/grammars-bridge"
 
-describe("highlight-cache", () => {
-  beforeEach(() => {
-    clearHighlightCache()
-    ;(codeToHtml as jest.Mock)
-      .mockReset()
-      .mockImplementation(async (code: string) => `<pre><code>${code}</code></pre>`)
+type Token = { content: string; htmlStyle?: Record<string, string> }
+
+/** Words in one colour each, blanks without any, and the lines seen so far as the state. */
+function tokenize(code: string, { grammarState = 0 }: { grammarState?: number } = {}) {
+  const lines = code.split("\n")
+  const tokens = lines.map((line) =>
+    (line.match(/\s+|\S+/g) ?? []).map((content): Token => ({
+      content,
+      htmlStyle: content.trim() ? { "--shiki-light": `l-${content}` } : {},
+    }))
+  )
+  return { tokens, grammarState: grammarState + lines.length }
+}
+
+/** Watch chunk `index` until it is there. */
+const ready = (highlight: CodeHighlight, index = 0) =>
+  new Promise<void>((resolve) => {
+    const stop = highlight.watch(index, () => {
+      stop()
+      resolve()
+    })
+    if (highlight.chunk(index)) {
+      stop()
+      resolve()
+    }
   })
 
-  it("misses synchronously before anything is highlighted", () => {
-    expect(getCachedHighlight("const x = 1", "ts")).toBeUndefined()
+/** Let everything that can run without being waited for run. */
+const settle = async () => {
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+const textOf = (highlight: CodeHighlight, index = 0) =>
+  highlight.chunk(index)?.map((line) => line.map(({ text }) => text).join(""))
+
+const numbered = (count: number) =>
+  Array.from({ length: count }, (_, index) => `line ${index}`).join("\n")
+
+beforeEach(() => {
+  clearHighlightCache()
+  __resetPluginGrammarLoadsForTesting()
+  __resetGrammarsForTesting()
+  codeToTokens.mockReset().mockImplementation(tokenize)
+  loadLanguage.mockReset()
+  guessEmbeddedLanguages.mockReset().mockReturnValue([])
+  getSingletonHighlighter.mockReset().mockResolvedValue({
+    codeToTokens,
+    loadLanguage,
+    getTheme: (name: string) => ({ fg: `fg-${name}` }),
   })
+})
 
-  it("highlights to light + dark HTML and caches the result", async () => {
-    const result = await highlightCached("const x = 1", "ts")
-    expect(result.light).toContain("const x = 1")
-    expect(result.dark).toContain("const x = 1")
+describe("splitCodeChunks", () => {
+  it.each([0, 1, CODE_CHUNK_LINES - 1, CODE_CHUNK_LINES, CODE_CHUNK_LINES + 1, 130])(
+    "cuts %i line feeds into chunks that join back to the code",
+    (feeds) => {
+      const code = Array.from({ length: feeds + 1 }, (_, line) => `l${line}`).join("\n")
+      const { chunks, totalLines } = splitCodeChunks(code)
+      expect(totalLines).toBe(feeds + 1)
+      expect(chunks.join("\n")).toBe(code)
+      expect(chunks).toHaveLength(Math.ceil((feeds + 1) / CODE_CHUNK_LINES))
+      for (const chunk of chunks.slice(0, -1)) {
+        expect(chunk.split("\n")).toHaveLength(CODE_CHUNK_LINES)
+      }
+    }
+  )
 
-    // Now the synchronous lookup hits — this is the flash-free remount path.
-    const cached = getCachedHighlight("const x = 1", "ts")
-    expect(cached).toBe(result)
+  it("counts a trailing empty line and drops only the carriage return of a CRLF", () => {
+    expect(splitCodeChunks("a\r\nb\rc\r\n")).toEqual({ chunks: ["a\nb\rc\n"], totalLines: 3 })
+    expect(splitCodeChunks("")).toEqual({ chunks: [""], totalLines: 1 })
   })
+})
 
-  it("returns the same cached object reference on repeat calls", async () => {
-    const a = await highlightCached("same code", "js")
-    const b = await highlightCached("same code", "js")
-    expect(b).toBe(a)
-  })
-
-  it("de-dupes concurrent in-flight requests for the same key", async () => {
-    const [a, b] = await Promise.all([
-      highlightCached("racing", "ts"),
-      highlightCached("racing", "ts"),
+describe("codeHighlight", () => {
+  it("colours both themes in one pass", async () => {
+    const highlight = codeHighlight("const x", "ts")
+    expect(highlight.chunk(0)).toBeUndefined()
+    await ready(highlight)
+    expect(highlight.chunk(0)).toEqual([
+      [
+        { text: "const ", style: { "--shiki-light": "l-const" } },
+        { text: "x", style: { "--shiki-light": "l-x" } },
+      ],
     ])
-    expect(a).toBe(b)
+    const [light, dark] = chatCodeThemeInputs(CHAT_CODE_THEME) as Array<{ name: string }>
+    expect(getSingletonHighlighter).toHaveBeenCalledWith({ langs: ["ts"], themes: [light, dark] })
+    expect(codeToTokens).toHaveBeenCalledTimes(1)
+    expect(codeToTokens).toHaveBeenCalledWith(
+      "const x",
+      expect.objectContaining({
+        lang: "ts",
+        themes: { light: light.name, dark: dark.name },
+        defaultColor: false,
+      })
+    )
   })
 
-  it("keys on the theme pair and highlights with the requested themes", async () => {
+  it("does nothing until somebody watches", async () => {
+    codeHighlight("const x", "ts")
+    await settle()
+    expect(getSingletonHighlighter).not.toHaveBeenCalled()
+  })
+
+  it("is the same object for the same code, theme and language, ready or not", async () => {
+    const first = codeHighlight("same", "ts")
+    const second = codeHighlight("same", "ts")
+    expect(second).toBe(first)
+    await Promise.all([ready(first), ready(second)])
+    const lines = first.chunk(0)
+    expect(codeHighlight("same", "ts").chunk(0)).toBe(lines)
+    expect(codeToTokens).toHaveBeenCalledTimes(1)
+  })
+
+  it("is another one for another language or another theme pair", async () => {
     const github = { light: "github-light-default", dark: "github-dark-default" }
-    const byDefault = await highlightCached("themed", "ts")
-    const byGithub = await highlightCached("themed", "ts", github)
-    expect(byGithub).not.toBe(byDefault)
-    expect(getCachedHighlight("themed", "ts")).toBe(byDefault)
-    expect(getCachedHighlight("themed", "ts", github)).toBe(byGithub)
-    const themes = (codeToHtml as jest.Mock).mock.calls.map(([, opts]) => opts.theme)
-    expect(themes).toEqual([
-      ...chatCodeThemeInputs(CHAT_CODE_THEME),
-      ...chatCodeThemeInputs(github),
-    ])
-  })
-
-  it("keys on language so the same code under different langs is distinct", async () => {
-    const ts = await highlightCached("value", "ts")
-    const py = await highlightCached("value", "python")
-    expect(getCachedHighlight("value", "ts")).toBe(ts)
-    expect(getCachedHighlight("value", "python")).toBe(py)
-    expect(ts).not.toBe(py)
-  })
-
-  it("distinguishes snippets with different lengths and tails", async () => {
-    // >100 chars exercises the tail slice in the cache key.
-    const long = "x".repeat(120) + "_END"
-    const result = await highlightCached(long, "ts")
-    expect(getCachedHighlight(long, "ts")).toBe(result)
-    // A snippet sharing the same head but different length/tail must not collide.
-    const other = "x".repeat(140) + "_OTHER"
-    const otherResult = await highlightCached(other, "ts")
-    expect(otherResult).not.toBe(result)
+    const ts = codeHighlight("value", "ts")
+    const python = codeHighlight("value", "python")
+    const themed = codeHighlight("value", "ts", github)
+    expect(new Set([ts, python, themed]).size).toBe(3)
+    await ready(themed)
+    expect(getSingletonHighlighter).toHaveBeenCalledWith({
+      langs: ["ts"],
+      themes: chatCodeThemeInputs(github),
+    })
   })
 
   it.each([false, true])(
     "keeps equal-length snippets with identical ends distinct (concurrent=%s)",
     async (concurrent) => {
-      const first = "x".repeat(100) + "FIRST" + "y".repeat(100)
-      const second = "x".repeat(100) + "OTHER" + "y".repeat(100)
-      const firstTask = highlightCached(first, "ts")
-      if (!concurrent) await firstTask
-      const [a, b] = await Promise.all([firstTask, highlightCached(second, "ts")])
-      expect(a.light).toContain("FIRST")
-      expect(b.light).toContain("OTHER")
-      expect(getCachedHighlight(first, "ts")).toBe(a)
-      expect(getCachedHighlight(second, "ts")).toBe(b)
+      const first = codeHighlight("x".repeat(100) + "FIRST" + "y".repeat(100), "ts")
+      const second = codeHighlight("x".repeat(100) + "OTHER" + "y".repeat(100), "ts")
+      if (concurrent) await Promise.all([ready(first), ready(second)])
+      else {
+        await ready(first)
+        await ready(second)
+      }
+      expect(textOf(first)![0]).toContain("FIRST")
+      expect(textOf(second)![0]).toContain("OTHER")
     }
   )
 
-  it("evicts large results by payload weight while keeping recently reused code", async () => {
-    const output = "x".repeat(1_000_000)
-    ;(codeToHtml as jest.Mock).mockResolvedValue(output)
-    const first = await highlightCached("first", "ts")
-    await highlightCached("second", "ts")
-    await highlightCached("third", "ts")
-    await highlightCached("fourth", "ts")
-    expect(getCachedHighlight("first", "ts")).toBe(first)
-    await highlightCached("fifth", "ts")
-    expect(getCachedHighlight("first", "ts")).toBe(first)
-    expect(getCachedHighlight("second", "ts") === undefined).toBe(true)
-    expect(getCachedHighlight("fifth", "ts")).toBeDefined()
-  })
-
-  it("returns oversized highlights without retaining or evicting useful cached code", async () => {
-    const small = await highlightCached("small", "ts")
-    const output = "x".repeat(5_000_000)
-    ;(codeToHtml as jest.Mock).mockResolvedValue(output)
-    const result = await highlightCached("huge", "ts")
-    expect(result).toEqual({ light: output, dark: output })
-    expect(getCachedHighlight("huge", "ts") === undefined).toBe(true)
-    expect(getCachedHighlight("small", "ts")).toBe(small)
-  })
-
-  it("includes retained source keys in the budget even when highlighted output is small", async () => {
-    const source = "x".repeat(9 * 1024 * 1024)
-    ;(codeToHtml as jest.Mock).mockResolvedValue("<pre />")
-    await highlightCached(source, "ts")
-    expect(getCachedHighlight(source, "ts") === undefined).toBe(true)
-  })
-
-  it("retains the 300-entry ceiling for small highlights", async () => {
-    for (let index = 0; index < 301; index += 1) {
-      await highlightCached(`small-${index}`, "ts")
-    }
-    expect(getCachedHighlight("small-0", "ts")).toBeUndefined()
-    expect(getCachedHighlight("small-1", "ts")).toBeDefined()
-    expect(getCachedHighlight("small-300", "ts")).toBeDefined()
-  })
-
-  it("does not repopulate a cleared cache with active or queued old work", async () => {
-    let release!: (value: string) => void
-    let started!: () => void
-    const start = new Promise<void>((resolve) => {
-      started = resolve
+  it("draws a token without a colour in the theme's own foreground", async () => {
+    codeToTokens.mockReturnValue({ tokens: [[{ content: "plain", htmlStyle: {} }]] })
+    const highlight = codeHighlight("plain", "text")
+    await ready(highlight)
+    expect(getSingletonHighlighter).toHaveBeenCalledWith(
+      expect.objectContaining({ langs: ["text"] })
+    )
+    const [light, dark] = chatCodeThemeInputs(CHAT_CODE_THEME) as Array<{ name: string }>
+    expect(highlight.chunk(0)![0][0].style).toEqual({
+      "--shiki-light": `fg-${light.name}`,
+      "--shiki-dark": `fg-${dark.name}`,
     })
-    ;(codeToHtml as jest.Mock).mockImplementationOnce(() => {
-      started()
-      return new Promise<string>((resolve) => {
-        release = resolve
-      })
-    })
-    const active = highlightCached("active", "ts")
-    const queued = highlightCached("queued", "ts")
-    await start
-    clearHighlightCache()
-    release("active light")
-    await Promise.all([active, queued])
-    expect(getCachedHighlight("active", "ts")).toBeUndefined()
-    expect(getCachedHighlight("queued", "ts")).toBeUndefined()
   })
 
-  it("old work cannot remove a newer pending request after clearing", async () => {
-    let releaseOld!: (value: string) => void
-    let releaseNew!: (value: string) => void
-    let startOld!: () => void
-    let startNew!: () => void
-    const oldStarted = new Promise<void>((resolve) => {
-      startOld = resolve
+  it("joins tokens that look the same, and blanks unless they would show", async () => {
+    const red = { "--shiki-light": "red" }
+    const marked = { "--shiki-light": "red", "--shiki-light-text-decoration": "underline" }
+    codeToTokens.mockReturnValue({
+      tokens: [
+        [
+          { content: "  ", htmlStyle: {} },
+          { content: "a", htmlStyle: { ...red } },
+          { content: "b", htmlStyle: { ...red } },
+          { content: " ", htmlStyle: {} },
+          { content: "c", htmlStyle: marked },
+          { content: " ", htmlStyle: {} },
+          { content: "d", htmlStyle: marked },
+        ],
+      ],
     })
-    const newStarted = new Promise<void>((resolve) => {
-      startNew = resolve
-    })
-    const mock = codeToHtml as jest.Mock
-    mock
-      .mockImplementationOnce(() => {
-        startOld()
-        return new Promise<string>((resolve) => {
-          releaseOld = resolve
-        })
-      })
-      .mockResolvedValueOnce("old dark")
-      .mockImplementationOnce(() => {
-        startNew()
-        return new Promise<string>((resolve) => {
-          releaseNew = resolve
-        })
-      })
-      .mockRejectedValueOnce(new Error("new highlight failed"))
-    const old = highlightCached("same", "ts")
-    await oldStarted
-    clearHighlightCache()
-    const fresh = highlightCached("same", "ts")
-    releaseOld("old light")
-    await old
-    await newStarted
-    const duplicate = highlightCached("same", "ts")
-    const results = Promise.allSettled([fresh, duplicate])
-    releaseNew("new light")
-    expect(await results).toEqual([
-      { status: "rejected", reason: new Error("new highlight failed") },
-      { status: "rejected", reason: new Error("new highlight failed") },
-    ])
-    expect(mock).toHaveBeenCalledTimes(4)
-  })
-
-  it("propagates highlight failure, does not cache it, and clears the in-flight entry", async () => {
-    ;(codeToHtml as jest.Mock).mockRejectedValueOnce(new Error("shiki boom"))
-    await expect(highlightCached("boom", "ts")).rejects.toThrow("shiki boom")
-    expect(getCachedHighlight("boom", "ts")).toBeUndefined()
-    // In-flight entry was cleared, so a later attempt succeeds and caches.
-    const result = await highlightCached("boom", "ts")
-    expect(result.light).toContain("boom")
-    expect(getCachedHighlight("boom", "ts")).toBe(result)
-  })
-
-  it("clearHighlightCache drops cached entries", async () => {
-    await highlightCached("temp", "ts")
-    expect(getCachedHighlight("temp", "ts")).toBeDefined()
-    clearHighlightCache()
-    expect(getCachedHighlight("temp", "ts")).toBeUndefined()
+    const highlight = codeHighlight("  ab c d", "ts")
+    await ready(highlight)
+    const [line] = highlight.chunk(0)!
+    expect(line.map(({ text }) => text)).toEqual(["  ab ", "c", " ", "d"])
+    expect(line[0].style).toEqual(red)
+    expect(line[1].style).toBe(line[3].style)
   })
 })
 
-// ── W5.1: plugin grammar loading through the shiki singleton ─────────────────
-describe("plugin grammar seam (W5.1)", () => {
-  beforeEach(() => {
-    clearHighlightCache()
-    __resetPluginGrammarLoadsForTesting()
-    __resetGrammarsForTesting()
-    loadLanguageMock.mockClear()
+describe("progress", () => {
+  const long = numbered(CODE_CHUNK_LINES * 4)
+
+  it("goes only as far as it is watched, and carries the grammar on from there", async () => {
+    const highlight = codeHighlight(long, "ts")
+    await ready(highlight, 1)
+    await settle()
+    expect(codeToTokens).toHaveBeenCalledTimes(2)
+    expect(textOf(highlight, 1)![0]).toBe(`line ${CODE_CHUNK_LINES}`)
+    expect(highlight.chunk(2)).toBeUndefined()
+
+    await ready(highlight, 3)
+    expect(codeToTokens.mock.calls.map(([, { grammarState }]) => grammarState)).toEqual([
+      undefined,
+      CODE_CHUNK_LINES,
+      CODE_CHUNK_LINES * 2,
+      CODE_CHUNK_LINES * 3,
+    ])
   })
 
+  it("stops when nobody watches any more, and resumes", async () => {
+    const highlight = codeHighlight(long, "ts")
+    const onReady = jest.fn()
+    const stop = highlight.watch(3, onReady)
+    await ready(highlight, 0)
+    stop()
+    await settle()
+    expect(highlight.chunk(3)).toBeUndefined()
+    await ready(highlight, 3)
+    expect(onReady).not.toHaveBeenCalled()
+    expect(codeToTokens).toHaveBeenCalledTimes(4)
+  })
+
+  it("tells a watcher once, when its own chunk is ready", async () => {
+    const highlight = codeHighlight(long, "ts")
+    const ready0 = jest.fn()
+    const ready2 = jest.fn(() => expect(highlight.chunk(2)).toBeDefined())
+    highlight.watch(0, ready0)
+    highlight.watch(2, ready2)
+    await settle()
+    expect(ready0).toHaveBeenCalledTimes(1)
+    expect(ready2).toHaveBeenCalledTimes(1)
+  })
+
+  it("hands the thread back between pieces of bounded size", async () => {
+    // Two lines fit together, a third does not, and one alone is over the limit.
+    const wide = "x".repeat(MAX_TOKENIZED_CHARS * 0.4)
+    const code = [wide, wide, wide, "y".repeat(MAX_TOKENIZED_CHARS + 1), "z"].join("\n")
+    const turns: number[] = []
+    let turn = 0
+    const timer = setInterval(() => turn++, 0)
+    codeToTokens.mockImplementation((text, options) => {
+      turns.push(turn)
+      return tokenize(text, options)
+    })
+    const highlight = codeHighlight(code, "ts")
+    await ready(highlight)
+    clearInterval(timer)
+    expect(codeToTokens.mock.calls.map(([text]) => text.split("\n").length)).toEqual([2, 1, 1, 1])
+    expect(codeToTokens.mock.calls[0][1]).toMatchObject({
+      tokenizeMaxLineLength: MAX_TOKENIZED_CHARS,
+    })
+    expect(new Set(turns).size).toBe(turns.length)
+    expect(textOf(highlight)!.join("\n")).toBe(code)
+  })
+
+  it("works on one snippet at a time", async () => {
+    // N concurrent tokenisations do not finish sooner than N sequential ones;
+    // they fuse into one long main-thread block. Scrolling a code-heavy
+    // transcript mounts a screenful of distinct fences at once.
+    const order: string[] = []
+    codeToTokens.mockImplementation((text: string, options) => {
+      order.push(text[0])
+      return tokenize(text, options)
+    })
+    const snippet = (name: string) =>
+      Array(CODE_CHUNK_LINES * 2)
+        .fill(name)
+        .join("\n")
+    await Promise.all(["a", "b", "c"].map((name) => ready(codeHighlight(snippet(name), "ts"), 1)))
+    expect(order).toEqual(["a", "a", "b", "b", "c", "c"])
+  })
+})
+
+describe("what is kept", () => {
+  /** Code whose tokens weigh about a quarter of the budget. */
+  const heavy = async (name: string) => {
+    codeToTokens.mockReturnValueOnce({
+      tokens: [[{ content: "x".repeat(2_000_000), htmlStyle: {} }]],
+    })
+    const highlight = codeHighlight(name, "ts")
+    await ready(highlight)
+    return highlight
+  }
+
+  it("evicts by weight while keeping recently reused code", async () => {
+    const first = await heavy("first")
+    const second = await heavy("second")
+    await heavy("third")
+    await heavy("fourth")
+    expect(codeHighlight("first", "ts")).toBe(first)
+    await heavy("fifth")
+    expect(codeHighlight("first", "ts")).toBe(first)
+    expect(codeHighlight("second", "ts")).not.toBe(second)
+  })
+
+  it("finishes oversized code without retaining it or evicting useful code", async () => {
+    const small = codeHighlight("small", "ts")
+    await ready(small)
+    codeToTokens.mockReturnValue({
+      tokens: [[{ content: "x".repeat(9_000_000), htmlStyle: {} }]],
+    })
+    const huge = codeHighlight("huge", "ts")
+    await ready(huge)
+    expect(huge.chunk(0)).toBeDefined()
+    expect(codeHighlight("huge", "ts")).not.toBe(huge)
+    expect(codeHighlight("small", "ts")).toBe(small)
+  })
+
+  it("counts the source against the budget", () => {
+    const source = "x".repeat(9 * 1024 * 1024)
+    expect(codeHighlight(source, "ts")).not.toBe(codeHighlight(source, "ts"))
+  })
+
+  it("keeps at most 300 snippets", () => {
+    const kept = Array.from({ length: 301 }, (_, index) => codeHighlight(`small-${index}`, "ts"))
+    expect(codeHighlight("small-300", "ts")).toBe(kept[300])
+    expect(codeHighlight("small-1", "ts")).toBe(kept[1])
+    expect(codeHighlight("small-0", "ts")).not.toBe(kept[0])
+  })
+
+  it("does not put unfinished work back into a cleared cache", async () => {
+    const active = codeHighlight(numbered(CODE_CHUNK_LINES * 2), "ts")
+    const queued = codeHighlight("queued", "ts")
+    const work = Promise.all([ready(active, 1), ready(queued)])
+    await ready(active, 0)
+    clearHighlightCache()
+    await work
+    expect(codeHighlight(numbered(CODE_CHUNK_LINES * 2), "ts")).not.toBe(active)
+    expect(codeHighlight("queued", "ts")).not.toBe(queued)
+  })
+
+  it("leaves code plain when it cannot be highlighted, and tries again for the next block", async () => {
+    codeToTokens.mockImplementationOnce(() => {
+      throw new Error("shiki boom")
+    })
+    const broken = codeHighlight("boom", "ts")
+    const onReady = jest.fn()
+    broken.watch(0, onReady)
+    const fine = codeHighlight("fine", "ts")
+    await ready(fine)
+    expect(onReady).not.toHaveBeenCalled()
+    expect(broken.chunk(0)).toBeUndefined()
+
+    const again = codeHighlight("boom", "ts")
+    expect(again).not.toBe(broken)
+    await ready(again)
+    expect(textOf(again)).toEqual(["boom"])
+  })
+})
+
+describe("languages", () => {
+  it("loads the languages a document embeds", async () => {
+    guessEmbeddedLanguages.mockReturnValue(["ts"])
+    await ready(codeHighlight("```ts\na\n```", "markdown"))
+    expect(loadLanguage).toHaveBeenCalledWith("ts")
+  })
+
+  // W5.1: plugin grammar loading through the shiki singleton.
   it("loads a registered plugin grammar for a non-bundled language once", async () => {
+    // Shiki refuses a highlighter for a name outside its bundle.
+    getSingletonHighlighter.mockImplementation(async ({ langs = [] }: { langs?: string[] }) => {
+      if (langs.includes("svelte")) throw new Error("Language `svelte` is not in the bundle")
+      return { codeToTokens, loadLanguage, getTheme: () => ({ fg: "ink" }) }
+    })
     registerGrammar({
       pluginId: "p1",
       scopeName: "source.svelte",
@@ -243,75 +386,19 @@ describe("plugin grammar seam (W5.1)", () => {
       grammarPath: "syntaxes/svelte.json",
       payload: JSON.stringify({ scopeName: "source.svelte", patterns: [] }),
     })
-    await highlightCached("<div/>", "svelte")
-    await highlightCached("<span/>", "svelte")
-    expect(loadLanguageMock).toHaveBeenCalledTimes(1)
-    expect(loadLanguageMock).toHaveBeenCalledWith(
+    const highlight = codeHighlight("<div/>", "svelte")
+    await ready(highlight)
+    await ready(codeHighlight("<span/>", "svelte"))
+    expect(textOf(highlight)).toEqual(["<div/>"])
+    expect(loadLanguage).toHaveBeenCalledTimes(1)
+    expect(loadLanguage).toHaveBeenCalledWith(
       expect.objectContaining({ name: "svelte", scopeName: "source.svelte" })
     )
   })
 
-  it("does not touch the singleton for bundled or unknown languages", async () => {
-    await highlightCached("x", "ts")
-    await highlightCached("y", "not-a-language")
-    expect(loadLanguageMock).not.toHaveBeenCalled()
-  })
-
-  describe("serialization gate", () => {
-    it("runs distinct snippets one at a time rather than interleaving them", async () => {
-      // N concurrent tokenisations do not finish sooner than N sequential ones;
-      // they fuse into one long main-thread block instead of N the browser can
-      // schedule around. Scrolling a code-heavy transcript mounts a screenful
-      // of distinct fences at once, each of them two passes.
-      const mock = codeToHtml as jest.Mock
-      mock.mockClear()
-      let concurrent = 0
-      let peak = 0
-      mock.mockImplementation(async (code: string) => {
-        concurrent += 1
-        peak = Math.max(peak, concurrent)
-        await Promise.resolve()
-        concurrent -= 1
-        return `<pre><code>${code}</code></pre>`
-      })
-
-      await Promise.all([
-        highlightCached("const a = 1", "ts"),
-        highlightCached("const b = 2", "ts"),
-        highlightCached("const c = 3", "ts"),
-      ])
-
-      expect(peak).toBe(1)
-    })
-
-    it("re-checks the cache after waiting its turn", async () => {
-      // A duplicate that queued behind an identical pass must not tokenise
-      // again once that pass has filled the cache.
-      const mock = codeToHtml as jest.Mock
-      mock.mockClear()
-      mock.mockImplementation(async (code: string) => `<pre><code>${code}</code></pre>`)
-
-      // Distinct in-flight keys (the inflight map only de-dupes identical ones),
-      // then a third call for a key the first already cached.
-      await highlightCached("shared", "ts")
-      const callsAfterFirst = mock.mock.calls.length
-      await highlightCached("shared", "ts")
-
-      expect(mock.mock.calls.length).toBe(callsAfterFirst)
-    })
-
-    it("keeps the queue usable after a failed highlight", async () => {
-      const mock = codeToHtml as jest.Mock
-      mock.mockClear()
-      mock.mockImplementationOnce(async () => {
-        throw new Error("tokenise failed")
-      })
-      mock.mockImplementation(async (code: string) => `<pre><code>${code}</code></pre>`)
-
-      await expect(highlightCached("boom", "ts")).rejects.toThrow("tokenise failed")
-      await expect(highlightCached("fine", "ts")).resolves.toMatchObject({
-        light: expect.stringContaining("fine"),
-      })
-    })
+  it("does not load a grammar for bundled or unknown languages", async () => {
+    await ready(codeHighlight("x", "ts"))
+    await ready(codeHighlight("y", "not-a-language"))
+    expect(loadLanguage).not.toHaveBeenCalled()
   })
 })

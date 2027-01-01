@@ -47,6 +47,119 @@ const definitions = [
   "[^1]: The source.",
 ].join("\n\n")
 
+// What the source writes literally: no delimiter in it is math (R01).
+const literals = [
+  "Call `\\(x\\)`, ``\\[y\\] ` z``, `$a$` and `$$b$$`.",
+  '```js title="regex"\nconst re = /\\(hi\\)|\\[a-z\\]/g // $1 and $$\n\\[\n  x\n\\]\n```',
+  "~~~tex\n\\(a\\) \\[b\\]\n$$\nc\n$$\n~~~",
+  "    indented \\(x\\)\n    \\[y\\] $z$",
+  "- item\n\n  ```sh\n  grep '\\(a\\)' $HOME\n  ```\n\n  - nested `\\[n\\]`",
+  "> ```\n> \\[q\\]\n> ```",
+  "| a | b |\n|---|---|\n| `\\(t\\)` | `$u$` |",
+  "Escaped \\\\(x\\\\) and \\\\[2pt], \\$5 and \\$6.",
+].join("\n\n")
+
+// Every delimiter, alone on its lines and inside a sentence (R12).
+const formulas = [
+  "Inline \\(a_1\\), $b$, \\[c\\] and $$d$$ in a sentence.",
+  "\\[e^2\\]",
+  "$$f^2$$",
+  "\\[\ng\n+ h\n- i\n\\]",
+  "$$\nj\n= k\n$$",
+  "\\[ [0, 1) \\\\[2pt] \\text{ if \\(l>0\\)} \\]",
+  "Text above\n\\[m\\]\ntext below with \\(5~cm\\).",
+  "1. one $n$\n\n   \\[\n   o\n   + p\n   \\]\n\n2. two\n\n   - $$q$$",
+  "> \\[\n> r\n> > s\n> \\]",
+  "| a | b |\n|---|---|\n| \\(t\\) | $u$ |",
+  "\\[not closed and $5",
+].join("\n\n")
+
+// Two headings called Setup and one called Setup-1, links to each, anchors the
+// author wrote, and footnotes (R09, R10).
+const anchors = [
+  "[one](#setup) [two](#setup-1) [three](#setup-1-1) [four](#%E5%AE%89%E8%A3%85) [own](#own)",
+  "## Setup",
+  "## Setup",
+  "## Setup-1",
+  "## 安装",
+  "## Price $x_1$ of \\(y\\)",
+  '<a id="own"></a>Here.',
+  '<p id="own">Again.</p>',
+  "- [ ] task[^a]",
+  "A claim.[^a] Another.[^b]",
+  "[^a]: The source.\n\n    More of it.",
+  "[^b]: Other.",
+  "## Setup",
+].join("\n\n")
+
+// Definitions after, before, between and inside other blocks (R11).
+const references = [
+  "1. See [the guide][Guide]",
+  "2. and ![pic][image]",
+  "Plain.",
+  "## About [the guide][guide]",
+  "## About the guide",
+  "`[guide]` stays code.",
+  '[guide]: https://example.com/guide "Guide"',
+  "> [quoted]: https://example.com/quoted",
+  "[image]: https://example.com/i.png",
+  "Later [again][guide], [quoted] and [unknown].",
+  "[guide]: https://example.com/second",
+  "End [guide].",
+].join("\n\n")
+
+/** What a reader gets, whichever engine drew it. */
+function outline(container: Element) {
+  const copy = container.cloneNode(true) as Element
+  const math: string[] = []
+  const code: string[] = []
+  for (const formula of copy.querySelectorAll(
+    '[data-chunk="MathBlock"], [data-chunk="MathInline"], .katex-display, .katex'
+  )) {
+    if (!copy.contains(formula)) continue
+    const kind = formula.matches('[data-chunk="MathBlock"], .katex-display') ? "display" : "inline"
+    const source = formula.querySelector("annotation") ?? formula
+    math.push(`${kind} ${source.textContent?.trim()}`)
+    formula.replaceWith("[math]")
+  }
+  for (const block of copy.querySelectorAll('pre, [data-streamdown="code-block"]')) {
+    if (!copy.contains(block)) continue
+    const lines = block.querySelectorAll('[data-streamdown="code-block-body"] code > span')
+    code.push(
+      lines.length
+        ? [...lines].map((line) => line.textContent).join("\n")
+        : (block.textContent ?? "")
+    )
+    block.replaceWith("[code]")
+  }
+  const links = [...copy.querySelectorAll("a[href]")].map((link) => [
+    link.textContent,
+    decodeURI(link.getAttribute("href")!),
+  ])
+  return {
+    math,
+    code,
+    inlineCode: [...copy.querySelectorAll("[data-markdown-inline-code]")].map(
+      (span) => span.textContent
+    ),
+    links,
+    images: copy.querySelectorAll("figure").length,
+    ids: [...copy.querySelectorAll("[data-anchor-scope] [id]")]
+      .map((element) => element.id)
+      .filter((id) => !id.startsWith("radix-")),
+    // Links whose target is missing, or not the first element with its id.
+    dangling: links.filter(
+      ([, href]) =>
+        href!.startsWith("#") &&
+        [...copy.querySelectorAll("[id]")].filter((element) => `#${element.id}` === href).length !==
+          1
+    ),
+    looseItems: copy.querySelectorAll("li > p").length,
+    // Blocks drawn apart have no line break between them.
+    text: (copy.textContent ?? "").replace(/\s+/g, ""),
+  }
+}
+
 function summarize(container: Element) {
   const count = (selector: string) => container.querySelectorAll(selector).length
   return {
@@ -83,6 +196,8 @@ async function main() {
     cancelAnimationFrame: (handle: number) => clearTimeout(handle),
     IS_REACT_ACT_ENVIRONMENT: true,
   })
+  // Streamdown follows the end of an open fence; jsdom does not lay out.
+  dom.window.Element.prototype.scrollTo ??= () => undefined
   if (!dom.window.matchMedia) {
     Object.assign(dom.window, {
       matchMedia: () => ({
@@ -104,26 +219,64 @@ async function main() {
   console.warn = () => undefined
   console.error = (...args: unknown[]) => errors.push(args.map(String).join(" "))
 
-  async function draw(element: React.ReactElement) {
+  async function drawWith<T>(
+    frames: readonly React.ReactElement[],
+    read: (container: HTMLElement) => T,
+    onFrame?: (container: HTMLElement) => void
+  ): Promise<T> {
     const container = document.createElement("div")
     document.body.append(container)
     const root = createRoot(container)
-    await act(async () =>
-      root.render(
-        <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
-          <TooltipProvider>{element}</TooltipProvider>
-        </NextIntlClientProvider>
+    for (const element of frames) {
+      await act(async () =>
+        root.render(
+          <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
+            <TooltipProvider>{element}</TooltipProvider>
+          </NextIntlClientProvider>
+        )
       )
-    )
+      onFrame?.(container)
+    }
     // Lazy sections mount on the next frame without IntersectionObserver.
     for (let frame = 0; frame < 4; frame++) {
       await act(async () => new Promise((resolve) => setTimeout(resolve, 5)))
     }
-    const summary = summarize(container)
-    const sections = container.querySelectorAll('[data-testid="finalized-markdown-section"]').length
+    const result = read(container)
     await act(async () => root.unmount())
     container.remove()
-    return { ...summary, sections }
+    return result
+  }
+
+  async function draw(element: React.ReactElement) {
+    return drawWith([element], (container) => ({
+      ...summarize(container),
+      sections: container.querySelectorAll('[data-testid="finalized-markdown-section"]').length,
+    }))
+  }
+
+  /** The same text finished, and streamed a character at a time. */
+  async function compare(content: string) {
+    const frames = Array.from(content, (_, end) => (
+      <StreamingTextPart
+        key="streaming"
+        text={content.slice(0, end + 1)}
+        anchorScope="m1-0"
+        isStreaming
+      />
+    ))
+    // Frames where the completion of unfinished Markdown reached into a formula
+    // or a code span, or the stand-ins that keep it out reached the page.
+    let corrupted = 0
+    return {
+      finalized: await drawWith(
+        [<MarkdownRenderer key="finalized" content={content} anchorScope="m1-0" />],
+        outline
+      ),
+      streaming: await drawWith(frames, outline, (container) => {
+        if (/streamdown:incomplete|[\uFDD0-\uFDEF]/.test(container.innerHTML)) corrupted++
+      }),
+      corrupted,
+    }
   }
 
   try {
@@ -142,6 +295,21 @@ async function main() {
         sections: await draw(<FinalizedLongTextPart text={definitions} />),
         streaming: await draw(<StreamingTextPart text={definitions} isStreaming />),
       },
+      literals: await compare(literals),
+      formulas: await compare(formulas),
+      anchors: await compare(anchors),
+      references: await compare(references),
+      // Two messages with the same text, and one drawn in sections.
+      page: await drawWith(
+        [
+          <React.Fragment key="page">
+            <MarkdownRenderer content={long} anchorScope="m1-0" />
+            <FinalizedLongTextPart text={long} anchorScope="m2-0" />
+            <StreamingTextPart text={long} anchorScope="m3-0" isStreaming />
+          </React.Fragment>,
+        ],
+        (container) => outline(container).ids
+      ),
       mentions: await (async () => {
         const container = document.createElement("div")
         document.body.append(container)

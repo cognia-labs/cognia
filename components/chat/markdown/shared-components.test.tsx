@@ -488,12 +488,12 @@ describe("createSharedMarkdownComponents — headings", () => {
     expect(screen.getByRole("heading", { level: 6 })).toHaveClass("normal-case", "tracking-normal")
   })
 
-  it("passes a rehype-assigned id through and omits it mid-stream", () => {
+  it("passes an assigned id through and sets none for a heading without one", () => {
     const { h2: H2 } = createSharedMarkdownComponents()
     const { rerender } = renderNode(<H2 id="why-it-broke">Why it broke</H2>)
     expect(screen.getByRole("heading", { level: 2 })).toHaveAttribute("id", "why-it-broke")
 
-    // The streaming branch runs no `rehypeMarkdownHeadingIds`, so `id` is absent.
+    // `rehypeMessageAnchors` names no heading without letters or digits.
     rerender(
       <NextIntlClientProvider locale="en" messages={messages}>
         <H2>Why it broke</H2>

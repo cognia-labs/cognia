@@ -271,7 +271,11 @@ for (const variant of ["default", "github"]) {
       '// Synthetic comment\nexport const marker = "你好"\nconst total = 42'
     )
     await page.getByRole("button", { name: /^(Confirm|确认)$/ }).click()
-    await expect(page.locator('[data-code-phase="finalized"] pre.shiki')).toHaveCount(2)
+    await expect(page.locator('[data-code-phase="finalized"] pre.shiki')).toHaveCount(1)
+    // The block is there at once; its colours follow.
+    await expect(
+      page.locator('[data-code-phase="finalized"] pre.shiki .line > span[style]').first()
+    ).toBeAttached()
     const finalized = await codeInk(page, '[data-code-phase="finalized"]')
     expect(finalized).toEqual(streamed)
     const result = await new AxeBuilder({ page })
@@ -372,7 +376,7 @@ test("@critical @a11y code scroll regions are reachable by keyboard", async ({
   for (const id of [
     "ai-elements-codeblock--changed-middle",
     "chat-renderers-codeblock--streaming",
-    "chat-renderers-codeblock--highlighted-lines",
+    "chat-renderers-codeblock--with-line-numbers",
   ]) {
     await openStory(page, id, testInfo.project.metadata)
     const region = page.getByRole("region")

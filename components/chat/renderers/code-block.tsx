@@ -1,6 +1,17 @@
 "use client"
 
-import { useState, memo, useCallback, useRef, useEffect, useMemo } from "react"
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type RefObject,
+} from "react"
 import { createPortal } from "react-dom"
 import { useTranslations } from "next-intl"
 import { Code2, Expand, ListOrdered, WrapText } from "lucide-react"
@@ -15,9 +26,10 @@ import { downloadFile } from "@/lib/files/download"
 import { loggers } from "@cognia/logging"
 import { CHAT_CODE_THEME, type ChatCodeThemePair } from "@/lib/chat/code-theme"
 import {
-  getCachedHighlight,
-  highlightCached,
-  type HighlightHtml,
+  CODE_CHUNK_LINES,
+  codeHighlight,
+  splitCodeChunks,
+  type CodeHighlight,
 } from "@/lib/shiki/highlight-cache"
 
 export interface CodeBlockProps {
@@ -28,7 +40,7 @@ export interface CodeBlockProps {
   /**
    * Number the gutter shows on the first line (default 1). A file-tool read of
    * an `offset` window passes the window's first line so the gutter keeps the
-   * file's own numbering. `highlightLines` uses the same numbering.
+   * file's own numbering.
    */
   startLineNumber?: number
   /**
@@ -38,14 +50,11 @@ export interface CodeBlockProps {
    * touched.
    */
   wrapLines?: boolean
-  highlightLines?: number[]
   filename?: string
   /**
-   * When true, skip async Shiki highlighting and fall back to plain
-   * `<pre>` rendering. Set by the parent MarkdownRenderer when the host
-   * message is actively streaming — without this gate, each token append
-   * triggers a fresh `codeToHtml()` call that re-parses the entire block.
-   * Once streaming finalises, the parent flips the flag and Shiki kicks in.
+   * When true, the code is drawn without syntax colours. Set by the parent
+   * MarkdownRenderer while the host message is streaming: every append makes
+   * the source a different one, which would be tokenized from its first line.
    */
   isStreaming?: boolean
   /**
@@ -85,11 +94,9 @@ export interface CodeBlockProps {
  * Lines rendered before the block truncates itself.
  *
  * A tool that dumps a whole file can hand the transcript tens of thousands of
- * lines. Every one of them is a Shiki parse and a DOM row, on the main thread,
- * for a block the reader is usually scrolling past — the benchmark's
- * robustness tier measured an 8-second frame on a single 10k-line fence. The
- * cap is render-only: copy, download, search and export all still see the whole
- * thing.
+ * lines, and even as plain text every one of them is laid out, for a block the
+ * reader is usually scrolling past. The cap is render-only: copy, download,
+ * search and export all still see the whole thing.
  */
 export const CODE_AUTO_RENDER_MAX_LINES = 2000
 
@@ -100,6 +107,185 @@ export const CODE_AUTO_RENDER_MAX_LINES = 2000
  */
 const CODE_SURFACE = "bg-muted/40"
 
+/** Chunks drawn in full before the observer has said which are on screen. */
+const FIRST_CHUNKS = { from: 0, to: 1 }
+
+/** Is any of `element` selected? */
+function isSelected(element: Element): boolean {
+  const selection = document.getSelection()
+  return !!selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(element)
+}
+
+/**
+ * The chunks on screen and one more on each side. While the block is out of
+ * view the last range stands, so coming back to it shows what was there.
+ */
+function useChunksInView(codeRef: RefObject<HTMLElement | null>, count: number) {
+  const [range, setRange] = useState(FIRST_CHUNKS)
+  useEffect(() => {
+    const code = codeRef.current
+    if (!code || count <= FIRST_CHUNKS.to + 1) return
+    const inView = new Set<number>()
+    const options: IntersectionObserverInit & { scrollMargin: string } = {
+      // Counted from the edge of every scroller around the block, where the
+      // browser supports it. `rootMargin` would only widen the window itself.
+      scrollMargin: "50% 0px",
+    }
+    const observer = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        const index = Number((target as HTMLElement).dataset.codeChunk)
+        if (isIntersecting) inView.add(index)
+        else inView.delete(index)
+      }
+      if (inView.size === 0) return
+      const near = { from: Math.min(...inView) - 1, to: Math.max(...inView) + 1 }
+      // A selection ends in the nodes it was made in. Redrawing the chunk it
+      // started in, scrolled away while the reader drags on, would move it.
+      const keep = isSelected(code)
+      setRange((current) => {
+        const next = keep
+          ? { from: Math.min(near.from, current.from), to: Math.max(near.to, current.to) }
+          : near
+        return next.from === current.from && next.to === current.to ? current : next
+      })
+    }, options)
+    for (const chunk of code.children) observer.observe(chunk)
+    return () => observer.disconnect()
+  }, [codeRef, count])
+  return range
+}
+
+interface CodeChunkProps {
+  /** The chunk's source, without the line feed after it. */
+  text: string
+  index: number
+  isLast: boolean
+  /** Number of the chunk's first line in the gutter. */
+  firstLine: number
+  inView: boolean
+  highlight: CodeHighlight | null
+}
+
+/**
+ * Up to `CODE_CHUNK_LINES` lines: numbered and coloured near the viewport, one
+ * piece of text elsewhere. Both have the same characters in the same places, so
+ * selecting, searching and the height do not depend on which one is drawn.
+ */
+const CodeChunk = memo(function CodeChunk({
+  text,
+  index,
+  isLast,
+  firstLine,
+  inView,
+  highlight,
+}: CodeChunkProps) {
+  const watched = inView ? highlight : null
+  const coloured = useSyncExternalStore(
+    useCallback(
+      (onReady: () => void) => watched?.watch(index, onReady) ?? (() => {}),
+      [watched, index]
+    ),
+    () => watched?.chunk(index),
+    () => undefined
+  )
+  if (!inView) return isLast ? text : `${text}\n`
+
+  const lines = coloured ?? text.split("\n")
+  return lines.map((line, at) => (
+    <Fragment key={at}>
+      <span className="line" data-line={firstLine + at}>
+        {typeof line === "string"
+          ? line
+          : line.map((token, position) => (
+              <span key={position} style={token.style as CSSProperties}>
+                {token.text}
+              </span>
+            ))}
+      </span>
+      {isLast && at === lines.length - 1 ? null : "\n"}
+    </Fragment>
+  ))
+})
+
+interface CodeSurfaceProps {
+  chunks: readonly string[]
+  language?: string
+  label: string
+  highlight: CodeHighlight | null
+  showLineNumbers: boolean
+  startLineNumber: number
+  lastLineNumber: number
+  wordWrap: boolean
+  compact: boolean
+  className: string
+}
+
+function CodeSurface({
+  chunks,
+  language,
+  label,
+  highlight,
+  showLineNumbers,
+  startLineNumber,
+  lastLineNumber,
+  wordWrap,
+  compact,
+  className,
+}: CodeSurfaceProps) {
+  const codeRef = useRef<HTMLElement>(null)
+  const { from, to } = useChunksInView(codeRef, chunks.length)
+  return (
+    <pre
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className={cn(
+        "code-scroll-x m-0 overflow-x-auto font-mono",
+        className,
+        compact ? "p-2.5 text-xs" : "p-4 text-sm",
+        wordWrap && "whitespace-pre-wrap wrap-break-word",
+        // globals.css: the tokens' colours, and the gutter.
+        highlight && "shiki",
+        showLineNumbers && "code-line-numbers"
+      )}
+      style={
+        showLineNumbers
+          ? ({
+              "--code-gutter": `${Math.max(2, String(lastLineNumber).length)}ch`,
+            } as CSSProperties)
+          : undefined
+      }
+    >
+      <code
+        ref={codeRef}
+        className={language ? `language-${language}` : undefined}
+        role="code"
+        aria-label={label}
+      >
+        {chunks.map((text, index) => {
+          const chunk = (
+            <CodeChunk
+              key={index}
+              text={text}
+              index={index}
+              isLast={index === chunks.length - 1}
+              firstLine={startLineNumber + index * CODE_CHUNK_LINES}
+              inView={index >= from && index <= to}
+              highlight={highlight}
+            />
+          )
+          if (chunks.length === 1) return chunk
+          return (
+            <span key={index} data-code-chunk={index} className="block">
+              {chunk}
+            </span>
+          )
+        })}
+      </code>
+    </pre>
+  )
+}
+
 export const CodeBlock = memo(function CodeBlock({
   code,
   language,
@@ -107,7 +293,6 @@ export const CodeBlock = memo(function CodeBlock({
   showLineNumbers = true,
   startLineNumber = 1,
   wrapLines = false,
-  highlightLines = [],
   filename,
   isStreaming = false,
   compact = false,
@@ -132,91 +317,20 @@ export const CodeBlock = memo(function CodeBlock({
   const setLocalShowLineNumbers = (next: boolean) => setLineNumbersOverride(next)
   const [showAllLines, setShowAllLines] = useState(false)
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
-  const codeRef = useRef<HTMLPreElement>(null)
 
-  // Count without retaining an array for the hidden tail. Toolbar changes
-  // reuse this scan; only the rendered prefix is split into individual lines.
-  const { totalLines, previewEnd } = useMemo(() => {
-    let totalLines = 1
-    let previewEnd = code.length
-    let from = 0
-    for (
-      let newline = code.indexOf("\n", from);
-      newline !== -1;
-      newline = code.indexOf("\n", from)
-    ) {
-      if (totalLines === CODE_AUTO_RENDER_MAX_LINES) previewEnd = newline
-      totalLines++
-      from = newline + 1
-    }
-    return { totalLines, previewEnd }
-  }, [code])
+  const { chunks, totalLines } = useMemo(() => splitCodeChunks(code), [code])
   const truncated = !showAllLines && totalLines > CODE_AUTO_RENDER_MAX_LINES
-  const visibleCode = truncated ? code.slice(0, previewEnd) : code
-  const lines = useMemo(() => visibleCode.split("\n"), [visibleCode])
+  const shownChunks = useMemo(
+    () => (truncated ? chunks.slice(0, CODE_AUTO_RENDER_MAX_LINES / CODE_CHUNK_LINES) : chunks),
+    [chunks, truncated]
+  )
 
-  // Seed synchronously from the shared highlight cache: when a virtualized row
-  // scrolls back into view, an already-highlighted snippet paints coloured on
-  // the very first frame (no flash of unstyled <pre>). A cold snippet starts
-  // null and fills in once the async pass below resolves.
-  const [highlight, setHighlight] = useState<{
-    code: string
-    language: string
-    theme: ChatCodeThemePair
-    html: HighlightHtml
-  } | null>(() => {
-    const html =
-      language && visibleCode && !isStreaming
-        ? getCachedHighlight(visibleCode, language, theme)
-        : undefined
-    return html && language ? { code: visibleCode, language, theme, html } : null
-  })
-
-  useEffect(() => {
-    // During streaming, skip Shiki entirely — the block's content is still
-    // growing and a fresh highlight per token is the most expensive part of
-    // the streaming render path. The plain-pre fallback below still renders
-    // the code with line numbers and copy/download affordances, so there is no
-    // visual gap; only the syntax colours are deferred. Theme/colour parity
-    // with the streaming Streamdown view comes from the shared theme pair
-    // (ADR-0218), baked into the cache key.
-    if (!language || !visibleCode || isStreaming) {
-      setHighlight(null)
-      return
-    }
-
-    const cached = getCachedHighlight(visibleCode, language, theme)
-    if (cached) {
-      setHighlight({ code: visibleCode, language, theme, html: cached })
-      return
-    }
-
-    let cancelled = false
-    void highlightCached(visibleCode, language, theme)
-      .then((result) => {
-        if (!cancelled) setHighlight({ code: visibleCode, language, theme, html: result })
-      })
-      .catch(() => {
-        if (!cancelled) setHighlight(null)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [visibleCode, language, isStreaming, theme])
-
-  // A prop change must show the new source immediately, while its async
-  // highlight is pending; retaining the previous HTML would display old code.
-  const currentHighlight =
-    !isStreaming &&
-    highlight?.code === visibleCode &&
-    highlight.language === language &&
-    highlight.theme.light === theme.light &&
-    highlight.theme.dark === theme.dark
-      ? highlight.html
-      : null
-  const highlightedHtml = currentHighlight?.light ?? ""
-  const darkHighlightedHtml = currentHighlight?.dark ?? ""
+  const { light, dark } = theme
+  const highlight = useMemo(
+    () =>
+      language && code && !isStreaming ? codeHighlight(code, language, { light, dark }) : null,
+    [code, language, isStreaming, light, dark]
+  )
 
   const handleCopy = useCallback(async () => {
     await copy(code)
@@ -228,139 +342,22 @@ export const CodeBlock = memo(function CodeBlock({
     downloadFile(name, code, "text/plain;charset=utf-8")
   }, [code, language, filename])
 
-  const isLineHighlighted = useCallback(
-    (lineNumber: number) => highlightLines.includes(lineNumber),
-    [highlightLines]
-  )
-
-  const hasHighlighting = Boolean(highlightedHtml && darkHighlightedHtml)
   const langLabel = language || t("plainText")
   const documentView = presentation === "document"
 
-  const renderCode = useCallback(
-    (inFullscreen = false) => {
-      // Shiki HTML path. Line numbers are layered on via the `.code-line-numbers`
-      // CSS counter (globals.css) targeting Shiki's per-line `.line` spans, so
-      // colour and line numbers co-exist — the default `showLineNumbers` view no
-      // longer drops syntax colour. `highlightLines` (explicit per-line emphasis)
-      // is the one case that still needs the manual table below, so it opts out.
-      if (hasHighlighting && highlightLines.length === 0) {
-        // Shiki's `<pre>` sits one level down (inside the light / dark theme
-        // wrappers), so the rules target `[&_pre]` — a `[&>pre]` selector never
-        // matched, which let each theme's own background (one-dark-pro's blue
-        // slate) and zero padding through instead of the app's surface.
-        const offsetGutter = localShowLineNumbers && startLineNumber !== 1
-        return (
-          <div
-            className={cn(
-              "code-scroll-x overflow-x-auto",
-              documentView && !inFullscreen ? "bg-transparent" : CODE_SURFACE,
-              compact ? "text-xs" : "text-sm",
-              compact ? "[&_pre]:p-2.5" : "[&_pre]:p-4",
-              "[&_pre]:m-0 [&_pre]:bg-transparent!",
-              "[&_code]:font-mono",
-              compact ? "[&_code]:text-xs" : "[&_code]:text-sm",
-              localShowLineNumbers && "code-line-numbers",
-              // The gutter counter (globals.css) resets to 0 per `<code>`; an
-              // offset window resets it to `start - 1` instead.
-              offsetGutter && "[&_.shiki_code]:[counter-reset:shiki-line_var(--code-line-offset)]!",
-              wordWrap && "[&_pre]:whitespace-pre-wrap"
-            )}
-            style={
-              offsetGutter
-                ? ({ "--code-line-offset": String(startLineNumber - 1) } as React.CSSProperties)
-                : undefined
-            }
-            role="region"
-            aria-label={t("ariaInLanguage", { language: langLabel })}
-            tabIndex={0}
-          >
-            <div className="dark:hidden" dangerouslySetInnerHTML={{ __html: highlightedHtml }} />
-            <div
-              className="hidden dark:block"
-              dangerouslySetInnerHTML={{ __html: darkHighlightedHtml }}
-            />
-          </div>
-        )
-      }
-
-      // Manual line-numbered fallback.
-      return (
-        <pre
-          ref={inFullscreen ? undefined : codeRef}
-          role="region"
-          aria-label={t("ariaInLanguage", { language: langLabel })}
-          tabIndex={0}
-          className={cn(
-            "code-scroll-x overflow-x-auto font-mono",
-            documentView && !inFullscreen ? "bg-transparent" : CODE_SURFACE,
-            compact ? "p-2.5 text-xs" : "p-4 text-sm",
-            wordWrap && "whitespace-pre-wrap wrap-break-word"
-          )}
-        >
-          <code
-            className={language ? `language-${language}` : undefined}
-            role="code"
-            aria-label={t("ariaInLanguage", { language: langLabel })}
-          >
-            {localShowLineNumbers ? (
-              <table className="border-collapse w-full" role="presentation">
-                <tbody>
-                  {lines.map((line, i) => (
-                    <tr
-                      key={i}
-                      className={cn(
-                        compact ? "leading-5" : "leading-relaxed",
-                        isLineHighlighted(startLineNumber + i) && "bg-primary/10"
-                      )}
-                    >
-                      <td
-                        className={cn(
-                          "text-right text-muted-foreground select-none align-top border-r border-muted",
-                          compact ? "pr-2 w-6" : "pr-4 w-8 mr-2"
-                        )}
-                        aria-hidden="true"
-                      >
-                        {startLineNumber + i}
-                      </td>
-                      <td
-                        className={cn(
-                          compact ? "pl-2" : "pl-4",
-                          wordWrap ? "whitespace-pre-wrap" : "whitespace-pre"
-                        )}
-                      >
-                        {line || " "}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : (
-              <span className={wordWrap ? "whitespace-pre-wrap" : "whitespace-pre"}>
-                {visibleCode}
-              </span>
-            )}
-          </code>
-        </pre>
-      )
-    },
-    [
-      visibleCode,
-      language,
-      langLabel,
-      lines,
-      localShowLineNumbers,
-      wordWrap,
-      isLineHighlighted,
-      highlightLines,
-      hasHighlighting,
-      highlightedHtml,
-      darkHighlightedHtml,
-      compact,
-      startLineNumber,
-      t,
-      documentView,
-    ]
+  const renderCode = (inFullscreen: boolean) => (
+    <CodeSurface
+      chunks={shownChunks}
+      language={language}
+      label={t("ariaInLanguage", { language: langLabel })}
+      highlight={highlight}
+      showLineNumbers={localShowLineNumbers}
+      startLineNumber={startLineNumber}
+      lastLineNumber={startLineNumber + totalLines - 1}
+      wordWrap={wordWrap}
+      compact={compact}
+      className={documentView && !inFullscreen ? "bg-transparent" : CODE_SURFACE}
+    />
   )
 
   const truncationFooter = truncated ? (

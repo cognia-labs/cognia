@@ -5,8 +5,8 @@
  * finished text and Streamdown for text still arriving (the streaming answer,
  * reasoning, the pet's replies, the skill editor's suggestions). Both used to
  * assemble their plugin lists, URL policy and fence renderers on their own,
- * and the two drifted: the streaming branch had no LaTeX preprocessing, no
- * `diff` fence, no heading ids, and reasoning had no fence renderers at all.
+ * and the two drifted: the streaming branch read fewer LaTeX delimiters, had no
+ * `diff` fence and no heading ids, and reasoning had no fence renderers at all.
  *
  * This module turns the resolved display knobs (`messageDisplay.markdown`) and
  * the text's trust into everything both engines read; `chat-streamdown-config.ts`
@@ -22,7 +22,6 @@
 
 import type { Options as ReactMarkdownOptions } from "react-markdown"
 import remarkGfm from "remark-gfm"
-import remarkMath from "remark-math"
 import rehypeRaw from "rehype-raw"
 import rehypeSanitize from "rehype-sanitize"
 import { cjk } from "@streamdown/cjk"
@@ -35,11 +34,8 @@ import type {
   MessageMathFontScale,
 } from "@cognia/plugin-contract/types/appearance/index"
 
-import {
-  preprocessLatex,
-  rehypeMarkdownHeadingIds,
-  remarkLimitUntrustedDepth,
-} from "./markdown-plugins"
+import { remarkChatMath } from "./latex-math"
+import { remarkLimitUntrustedDepth } from "./markdown-plugins"
 import { rehypeInlineLinks } from "./rehype-inline-links"
 import {
   chatMarkdownSanitizeSchema,
@@ -70,17 +66,10 @@ export interface ChatMarkdownConfig {
   readonly math: boolean
   readonly untrusted: boolean
   readonly codeTheme: ChatCodeThemePair
-  /** Applied to the source before either engine parses it. */
-  readonly preprocess: (content: string) => string
   /** react-markdown (`MarkdownRenderer`). */
   readonly remarkPlugins: RemarkPlugins
+  /** Without the anchor step, which needs the message; see `withMessageAnchors`. */
   readonly rehypePlugins: RehypePlugins
-  /**
-   * {@link rehypePlugins} without the heading-id step, for a message drawn as
-   * several trees that number their headings through one
-   * `createHeadingIdRegistry` instead.
-   */
-  readonly rehypePluginsForSections: RehypePlugins
   readonly urlTransform: UrlTransform
   /**
    * Typography plus the knobs Streamdown takes only as classes: code soft-wrap
@@ -113,33 +102,22 @@ const baseRemarkPlugins: RemarkPlugins = [
   remarkGfm,
   ...cjk.remarkPluginsAfter,
 ]
-const mathRemarkPlugins: RemarkPlugins = [...baseRemarkPlugins, remarkMath]
+const mathRemarkPlugins: RemarkPlugins = [...baseRemarkPlugins, remarkChatMath]
 const untrustedRemarkPlugins: RemarkPlugins = [...baseRemarkPlugins, remarkLimitUntrustedDepth]
-const untrustedMathRemarkPlugins: RemarkPlugins = [...untrustedRemarkPlugins, remarkMath]
+const untrustedMathRemarkPlugins: RemarkPlugins = [...untrustedRemarkPlugins, remarkChatMath]
 
 // In-app references are linked after sanitization, so their marks survive it.
-// Heading ids come last, from the sanitized text.
-const finishedSectionRehypePlugins: RehypePlugins = [
+const finishedRehypePlugins: RehypePlugins = [
   rehypeRaw,
   [rehypeSanitize, chatMarkdownSanitizeSchema],
   rehypeInlineLinks,
 ]
-const finishedRehypePlugins: RehypePlugins = [
-  ...finishedSectionRehypePlugins,
-  rehypeMarkdownHeadingIds,
-]
 // Without rehype-raw, react-markdown drops HTML in the source: no element (and
 // no allow-listed `style`) from a third party reaches the DOM.
-const untrustedSectionRehypePlugins: RehypePlugins = [
+const untrustedRehypePlugins: RehypePlugins = [
   [rehypeSanitize, chatMarkdownSanitizeSchema],
   rehypeInlineLinks,
 ]
-const untrustedRehypePlugins: RehypePlugins = [
-  ...untrustedSectionRehypePlugins,
-  rehypeMarkdownHeadingIds,
-]
-
-const identity = (content: string) => content
 
 const cache = new Map<string, ChatMarkdownConfig>()
 const CACHE_LIMIT = 64
@@ -195,7 +173,6 @@ export function resolveChatMarkdownConfig(
     math,
     untrusted: resolvedTrust.untrusted,
     codeTheme: resolveChatCodeTheme(options.codeTheme),
-    preprocess: math ? preprocessLatex : identity,
     remarkPlugins: resolvedTrust.untrusted
       ? math
         ? untrustedMathRemarkPlugins
@@ -204,9 +181,6 @@ export function resolveChatMarkdownConfig(
         ? mathRemarkPlugins
         : baseRemarkPlugins,
     rehypePlugins: resolvedTrust.untrusted ? untrustedRehypePlugins : finishedRehypePlugins,
-    rehypePluginsForSections: resolvedTrust.untrusted
-      ? untrustedSectionRehypePlugins
-      : finishedSectionRehypePlugins,
     urlTransform: resolvedTrust.untrusted
       ? untrustedMarkdownUrlTransform
       : chatMarkdownUrlTransform,

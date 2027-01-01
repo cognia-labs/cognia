@@ -18,28 +18,41 @@ import { selectStreamdownPlugins } from "./streamdown-plugins"
 import type { MessageMarkdownOptions } from "@cognia/plugin-contract/types/appearance/index"
 
 import { resolveChatMarkdownConfig, type ChatMarkdownConfig } from "./chat-markdown-config"
+import { remarkChatMath, shieldMath } from "./latex-math"
 import { chatMarkdownUrlTransform, chatStreamdownRehypePlugins } from "./rendering-policy"
 import { withStreamingFenceRenderers } from "./streaming-fence-renderers"
 
 export interface ChatStreamdownConfig {
   readonly config: ChatMarkdownConfig
   readonly plugins: PluginConfig
-  /**
-   * Heading ids are added per block by the streaming branch (one Streamdown
-   * block is one tree; see `createHeadingIdRegistry`), so they are not here.
-   */
+  /** Without the anchor step, which needs the message; see `streaming-document.ts`. */
   readonly rehypePlugins: NonNullable<StreamdownProps["rehypePlugins"]>
   readonly urlTransform: NonNullable<StreamdownProps["urlTransform"]>
   readonly lineNumbers: boolean
+  /**
+   * Streamdown's completion of unfinished Markdown, kept out of formulas. What
+   * it hands on is still shielded: the block parser of `streaming-document.ts`
+   * undoes that, so the two always go together.
+   */
+  readonly remend: NonNullable<StreamdownProps["remend"]>
 }
 
 /**
- * Streamdown's math plugin with single-dollar inline math, as remark-math reads
- * it in the finished branch. The stock plugin turns it off, so `$x^2$` (and
- * `\(x^2\)`, which `preprocessLatex` rewrites to it) stayed text while a reply
- * streamed and became math the moment it finished.
+ * Streamdown's math plugin with the chat's own syntax (`latex-math.ts`), the
+ * one the finished branch parses with. The stock plugin reads neither `$x^2$`
+ * nor `\(x^2\)`, so both stayed text while a reply streamed.
  */
-export const chatStreamdownMath = createMathPlugin({ singleDollarTextMath: true })
+export const chatStreamdownMath: NonNullable<PluginConfig["math"]> = {
+  ...createMathPlugin(),
+  remarkPlugin: remarkChatMath,
+}
+
+/** Runs before every completion `remend` ships (their priorities start at 0). */
+const shieldedCompletion = (math: boolean): ChatStreamdownConfig["remend"] => ({
+  handlers: [{ name: "chat-math", priority: -1, handle: (text) => shieldMath(text, math) }],
+})
+const completionWithMath = shieldedCompletion(true)
+const completionWithoutMath = shieldedCompletion(false)
 
 const derived = new WeakMap<ChatMarkdownConfig, ChatStreamdownConfig>()
 
@@ -80,6 +93,7 @@ export function resolveChatStreamdownConfig(
     rehypePlugins: chatStreamdownRehypePlugins,
     urlTransform: chatMarkdownUrlTransform,
     lineNumbers: options.codeLineNumbers,
+    remend: config.math ? completionWithMath : completionWithoutMath,
   }
   derived.set(config, streamdown)
   return streamdown

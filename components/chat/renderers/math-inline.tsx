@@ -12,6 +12,7 @@ import { useCopy } from "@/hooks/ui/use-copy"
 import { loggers } from "@cognia/logging"
 
 interface MathInlineProps {
+  /** The formula, without its delimiters. */
   content: string
   className?: string
   scale?: number
@@ -29,36 +30,27 @@ function MathInlineBase({
   const [isHovered, setIsHovered] = useState(false)
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
 
-  const cleanContent = useMemo(() => {
-    return content
-      .replace(/^\$/, "")
-      .replace(/\$$/, "")
-      .replace(/^\\\(/, "")
-      .replace(/\\\)$/, "")
-      .trim()
-  }, [content])
-
   const result = useMemo(() => {
-    return renderMathSafe(cleanContent, false, { trust: false })
-  }, [cleanContent])
+    return renderMathSafe(content, false, { trust: false })
+  }, [content])
 
   const handleCopy = useCallback(
     async (e: React.MouseEvent) => {
       e.preventDefault()
       e.stopPropagation()
-      await copy(cleanContent)
+      await copy(content)
     },
-    [copy, cleanContent]
+    [copy, content]
   )
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault()
-        void copy(cleanContent)
+        void copy(content)
       }
     },
-    [copy, cleanContent]
+    [copy, content]
   )
 
   if (result.error) {
@@ -71,7 +63,7 @@ function MathInlineBase({
               className
             )}
             role="math"
-            aria-label={t("invalidLabel", { tex: cleanContent })}
+            aria-label={t("invalidLabel", { tex: content })}
           >
             {content}
           </code>
@@ -99,7 +91,7 @@ function MathInlineBase({
           )}
           style={scaleStyle}
           role="math"
-          aria-label={t("expressionLabelInline", { tex: cleanContent })}
+          aria-label={t("expressionLabelInline", { tex: content })}
           tabIndex={inLink ? undefined : 0}
           onClick={inLink ? undefined : handleCopy}
           onKeyDown={inLink ? undefined : handleKeyDown}
@@ -122,7 +114,7 @@ function MathInlineBase({
       </TooltipTrigger>
       <TooltipContent>
         <div className="text-xs space-y-1">
-          <p className="font-mono bg-muted px-1.5 py-0.5 rounded">{cleanContent}</p>
+          <p className="font-mono bg-muted px-1.5 py-0.5 rounded">{content}</p>
           {!inLink && <p className="text-muted-foreground">{t("clickToCopy")}</p>}
         </div>
       </TooltipContent>

@@ -43,6 +43,16 @@ describe("MathBlock", () => {
     expect(screen.getByText("x^2", { selector: "code" })).toBeInTheDocument()
   })
 
+  it.each([
+    ["\\[\n x^2 \n\\]", "x^2"],
+    ["5\\$", "5\\$"],
+    ["\n\\$\\$ a\\ \n", "\\$\\$ a\\ "],
+    ["$$5\\$$$", "5\\$"],
+  ])("reads %j as the formula %j", (content, formula) => {
+    renderBlock(content)
+    expect(renderMathSafe).toHaveBeenCalledWith(formula, true, { trust: false })
+  })
+
   it("copies the cleaned LaTeX when the copy button is pressed", () => {
     renderBlock("$$a+b$$")
     fireEvent.click(screen.getByRole("button", { name: /copy/i }))

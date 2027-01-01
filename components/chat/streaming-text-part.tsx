@@ -19,9 +19,19 @@
  * routes through `<MarkdownRenderer>` for the finalised message.
  */
 
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
+import { flushSync } from "react-dom"
 import { estimateMarkdownHeight } from "@/lib/chat/row-height-estimate"
-import { Block, parseMarkdownIntoBlocks, type AnimateOptions, type BlockProps } from "streamdown"
+import { Block, type AnimateOptions, type BlockProps } from "streamdown"
 import { MessageResponse, type MessageResponseProps } from "@/components/ai-elements/message"
 import {
   createSharedMarkdownComponents,
@@ -37,15 +47,21 @@ import type {
 } from "@cognia/plugin-contract/types/appearance/index"
 import type { ProjectFileReference } from "@/lib/files/project-file-reference"
 import { resolveChatStreamdownConfig } from "@/components/chat/markdown/chat-streamdown-config"
+import type { MarkdownMention } from "@/components/chat/markdown/markdown-plugins"
 import {
-  createHeadingIdRegistry,
-  type HeadingIdRegistry,
-  type MarkdownMention,
-} from "@/components/chat/markdown/markdown-plugins"
+  anchorScope as toAnchorScope,
+  createMessageAnchorIndex,
+  withMessageAnchors,
+  type AnchorNames,
+} from "@/components/chat/markdown/message-anchors"
+import { MessageAnchorRevealContext } from "@/components/chat/markdown/message-anchor-navigation"
 import {
-  createIncrementalMarkdownBlockParser,
-  type MarkdownBlockParser,
-} from "./incremental-markdown-blocks"
+  createLinkedBlockParser,
+  createStreamingDocument,
+  STREAMING_DOCUMENT_PROP,
+  type StreamingDocument,
+} from "@/components/chat/markdown/streaming-document"
+import { splitMarkdownBlocks } from "./incremental-markdown-blocks"
 import {
   FENCE_THROTTLE_MS,
   inkActive,
@@ -66,24 +82,21 @@ interface Props {
   richControls?: MessageRichControls
   /** ADR-0127 — resolved `messageDisplay.markdown` knobs (both renderers read them). */
   markdown?: MessageMarkdownOptions
+  /** See `MarkdownRendererProps.anchorScope`. */
+  anchorScope?: string
 }
 
 interface FinalizedProps {
   text: string
   messageId?: string
+  /** See `MarkdownRendererProps.anchorScope`. */
+  anchorScope?: string
   projectRoot?: string | null
   onOpenProjectFile?: (target: ProjectFileReference) => void
   markdown?: MessageMarkdownOptions
   /** Names drawn as `@mentions` (a user's message); see `MarkdownRenderer`. */
   mentions?: readonly MarkdownMention[]
 }
-
-/**
- * The message's heading-id registry, read by each streaming block: Streamdown
- * renders every block as its own tree, so a block numbers its headings after
- * the blocks before it (`setup`, `setup-1`), matching the finished renderer.
- */
-const StreamingHeadingIdsContext = createContext<HeadingIdRegistry | null>(null)
 
 export const FINALIZED_MARKDOWN_LAZY_THRESHOLD = 64 * 1024
 const FINALIZED_BLOCKS_PER_SECTION = 8
@@ -163,27 +176,47 @@ export function blockRendersCode(content: unknown): boolean {
 /**
  * It also applies the per-block streaming policy (`streaming-block-policy.ts`):
  * a block before the tail renders without its animate plugin, and a large open
- * fence advances on a timer.
+ * fence advances on a timer. And it gives the block the anchor names its
+ * message assigned it (`streaming-document.ts`).
  *
  * Exported for tests.
  */
 export const StreamingBlock = memo(function StreamingBlock({
   [TAIL_BLOCK_ATTR]: tailIndex,
+  [STREAMING_DOCUMENT_PROP]: document,
   ...props
-}: BlockProps & { [TAIL_BLOCK_ATTR]?: number }) {
-  const headingIds = useContext(StreamingHeadingIdsContext)
-  const settled = props.animatePlugin != null && isSettledBlock(props.index, tailIndex)
+}: BlockProps & {
+  [TAIL_BLOCK_ATTR]?: number
+  [STREAMING_DOCUMENT_PROP]?: StreamingDocument
+}) {
+  const { index } = props
+  const names = useSyncExternalStore(
+    document?.subscribe ?? noSubscription,
+    () => document?.namesOf(index) ?? null,
+    () => document?.namesOf(index) ?? null
+  )
+  // After any block's commit: a late definition can rename an earlier one.
+  useEffect(() => document?.publish())
+  // The tree that gathers the footnotes takes over blocks whose reveal has
+  // already run.
+  const settled =
+    props.animatePlugin != null &&
+    (isSettledBlock(index, tailIndex) || document?.holdsFootnotes(index) === true)
   const throttle = isLargeOpenFence(props.content, props.isIncomplete)
   const content = useThrottledText(props.content, throttle, FENCE_THROTTLE_MS)
   const ownPlugins = settled
     ? settledRehypePlugins(props.rehypePlugins, props.animatePlugin!)
     : props.rehypePlugins
-  // Seeded from the blocks before this one, which rendered first and
-  // registered their sources. Stable per (list, seed), so a settled block keeps
-  // its props and skips re-rendering while the tail streams.
-  headingIds?.setSource(props.index, props.content)
-  const rehypePlugins =
-    headingIds && ownPlugins ? headingIds.withPlugins(ownPlugins, props.index) : ownPlugins
+  // Stable per (list, names), so a settled block keeps its props and skips
+  // re-rendering while the tail streams.
+  const scope = document?.scope
+  const rehypePlugins = useMemo(
+    () =>
+      ownPlugins && names && scope !== undefined
+        ? withMessageAnchors(ownPlugins, { scope, names })
+        : ownPlugins,
+    [names, ownPlugins, scope]
+  )
   const block = settled ? (
     <Block {...props} animatePlugin={null} content={content} rehypePlugins={rehypePlugins} />
   ) : (
@@ -192,6 +225,8 @@ export const StreamingBlock = memo(function StreamingBlock({
   if (!blockRendersCode(props.content)) return block
   return <div className="not-typeset">{block}</div>
 })
+
+const noSubscription = () => () => undefined
 
 /** A deferred section never reserves less than one short paragraph. */
 const MIN_SECTION_PLACEHOLDER_PX = 48
@@ -203,44 +238,48 @@ function FinalizedMarkdownSection({
   projectRoot,
   onOpenProjectFile,
   markdown,
-  headingIds,
+  anchorScope,
+  anchorNames,
   mentions,
 }: {
   content: string
+  /** Mounted from the start, or because a link went to an anchor inside. */
   eager: boolean
   messageId?: string
   projectRoot?: string | null
   onOpenProjectFile?: (target: ProjectFileReference) => void
   markdown?: MessageMarkdownOptions
   mentions?: readonly MarkdownMention[]
-  headingIds: { registry: HeadingIdRegistry; index: number }
+  anchorScope: string
+  anchorNames: AnchorNames
 }) {
   const rootRef = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(eager)
+  const [nearViewport, setNearViewport] = useState(false)
+  const visible = eager || nearViewport
   const placeholderHeight = useMemo(
     () => Math.max(MIN_SECTION_PLACEHOLDER_PX, Math.round(estimateMarkdownHeight(content))),
     [content]
   )
 
   useEffect(() => {
-    if (visible || eager) return
+    if (visible) return
     const element = rootRef.current
     if (!element) return
     if (typeof IntersectionObserver === "undefined") {
-      const frame = requestAnimationFrame(() => setVisible(true))
+      const frame = requestAnimationFrame(() => setNearViewport(true))
       return () => cancelAnimationFrame(frame)
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return
-        setVisible(true)
+        setNearViewport(true)
         observer.disconnect()
       },
       { rootMargin: "1200px 0px" }
     )
     observer.observe(element)
     return () => observer.disconnect()
-  }, [eager, visible])
+  }, [visible])
 
   return (
     <div
@@ -259,7 +298,8 @@ function FinalizedMarkdownSection({
           projectRoot={projectRoot}
           onOpenProjectFile={onOpenProjectFile}
           markdown={markdown}
-          headingIds={headingIds}
+          anchorScope={anchorScope}
+          anchorNames={anchorNames}
           mentions={mentions}
           className="size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
         />
@@ -276,15 +316,13 @@ const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m
  * tree), or `null` when it must render as one tree.
  *
  * A tree resolves link references and footnotes only against definitions in
- * itself, so a reply with any definition renders whole. Streamdown's block
- * parser makes the same call (it returns such a text as one block); this does
- * not rely on it. Heading ids are numbered across sections through one
- * registry.
+ * itself, so a reply with any definition renders whole. Anchors are named
+ * across sections in one pass.
  *
  * Exported for tests.
  */
 export function layoutLongText(text: string): string[] | null {
-  const blocks = parseMarkdownIntoBlocks(text)
+  const blocks = splitMarkdownBlocks(text)
   if (blocks.some((block) => !blockRendersCode(block) && DEFINITION.test(block))) return null
   const sections: string[] = []
   for (let index = 0; index < blocks.length; index += FINALIZED_BLOCKS_PER_SECTION) {
@@ -293,30 +331,41 @@ export function layoutLongText(text: string): string[] | null {
   return sections
 }
 
+const NO_ANCHORS: AnchorNames = []
+
 /**
  * Finalized long-form Markdown keeps the authoritative sanitized renderer, but
- * mounts parsed block groups only as they approach the viewport. Heading ids
- * resolve across the whole reply (see {@link layoutLongText}).
+ * mounts parsed block groups only as they approach the viewport. Anchors
+ * resolve across the whole reply (see {@link layoutLongText}), and a link to
+ * one in a section that has not mounted yet mounts it.
  */
 export const FinalizedLongTextPart = memo(function FinalizedLongTextPart({
   text,
   messageId,
+  anchorScope,
   projectRoot,
   onOpenProjectFile,
   markdown,
   mentions,
 }: FinalizedProps) {
+  const ownScope = useId()
+  const scope = toAnchorScope(anchorScope ?? ownScope)
   const layout = useMemo(() => layoutLongText(text), [text])
-  // One registry per reply text: each section's headings continue from the
-  // sections before it, whichever mounted first.
-  const registry = useMemo(() => {
-    const created = createHeadingIdRegistry()
-    if (layout) created.setSources(layout)
-    return created
+  const anchors = useMemo(() => {
+    const index = createMessageAnchorIndex()
+    if (layout) index.update(layout)
+    return index
   }, [layout])
-  const slots = useMemo(
-    () => layout?.map((_, index) => ({ registry, index })) ?? [],
-    [layout, registry]
+  const [revealed, setRevealed] = useState<ReadonlySet<number>>(new Set())
+  const reveal = useCallback(
+    (name: string) => {
+      const section = anchors.treeOf(name)
+      if (section === -1) return false
+      // The caller looks for the element as soon as this returns.
+      flushSync(() => setRevealed((current) => new Set(current).add(section)))
+      return true
+    },
+    [anchors]
   )
 
   if (!layout) {
@@ -324,6 +373,7 @@ export const FinalizedLongTextPart = memo(function FinalizedLongTextPart({
       <MarkdownRenderer
         content={text}
         messageId={messageId}
+        anchorScope={scope}
         projectRoot={projectRoot}
         onOpenProjectFile={onOpenProjectFile}
         markdown={markdown}
@@ -333,19 +383,24 @@ export const FinalizedLongTextPart = memo(function FinalizedLongTextPart({
     )
   }
 
-  return layout.map((content, index) => (
-    <FinalizedMarkdownSection
-      key={`${index}:${content.length}`}
-      content={content}
-      eager={index < FINALIZED_EAGER_SECTIONS}
-      messageId={messageId}
-      projectRoot={projectRoot}
-      onOpenProjectFile={onOpenProjectFile}
-      markdown={markdown}
-      headingIds={slots[index]}
-      mentions={mentions}
-    />
-  ))
+  return (
+    <MessageAnchorRevealContext.Provider value={reveal}>
+      {layout.map((content, index) => (
+        <FinalizedMarkdownSection
+          key={`${index}:${content.length}`}
+          content={content}
+          eager={index < FINALIZED_EAGER_SECTIONS || revealed.has(index)}
+          messageId={messageId}
+          projectRoot={projectRoot}
+          onOpenProjectFile={onOpenProjectFile}
+          markdown={markdown}
+          anchorScope={scope}
+          anchorNames={anchors.namesOf(index) ?? NO_ANCHORS}
+          mentions={mentions}
+        />
+      ))}
+    </MessageAnchorRevealContext.Provider>
+  )
 })
 
 type StreamdownComponents = NonNullable<MessageResponseProps["components"]>
@@ -404,21 +459,18 @@ function StreamingTextPartInner({
   onOpenProjectFile,
   richControls = "hover",
   markdown,
+  anchorScope,
 }: Props) {
-  const [parser] = useState<MarkdownBlockParser>(() =>
-    createIncrementalMarkdownBlockParser(parseMarkdownIntoBlocks)
-  )
-  // Its own instance: Streamdown's parser sees the remended text, this one the
-  // raw text, and each reuses its own last frame.
-  const [tailParser] = useState<MarkdownBlockParser>(() =>
-    createIncrementalMarkdownBlockParser(parseMarkdownIntoBlocks)
-  )
+  const ownScope = useId()
+  const scope = anchorScope ?? ownScope
+  const document = useMemo(() => createStreamingDocument(scope), [scope])
+  // Its own instance: the document sees the remended text, this one the raw
+  // text, and each reuses its own last frame.
+  const [tailParser] = useState(createLinkedBlockParser)
   const components = useMemo(
     () => createStreamingComponents(projectRoot, isStreaming, messageId, true, onOpenProjectFile),
     [isStreaming, projectRoot, messageId, onOpenProjectFile]
   )
-  // One heading-id registry per reply: blocks number their headings in order.
-  const [headingIds] = useState<HeadingIdRegistry>(createHeadingIdRegistry)
   // ADR-0127 / D7: the same configuration the finished branch reads — plugin
   // sets with the app's fence renderers (mermaid, inline charts, diffs,
   // A2UI), the sanitize and URL policy, line numbers, and the knobs that reach
@@ -427,10 +479,6 @@ function StreamingTextPartInner({
   // `<MathInline>`, a React element this branch never mounts.
   const streamdown = resolveChatStreamdownConfig(markdown)
   const { config } = streamdown
-  // LaTeX delimiters are normalised before Streamdown sees the text, as the
-  // finished branch does; only complete pairs change, so the stable prefix the
-  // block parser reuses stays stable.
-  const source = useMemo(() => config.preprocess(text), [config, text])
   // ADR-0138 — the caret is Streamdown's own (`caret="block"`), not a hand-rolled
   // element. Ours was a sibling of `<MessageResponse>` inside `MessageContent`'s
   // flex column, so it held a permanent 16px row plus an 8px gap under the reply
@@ -444,38 +492,36 @@ function StreamingTextPartInner({
   // utility (no dependency on `animate-caret-blink`). It drops the ink reveal
   // too: text then lands sharp the moment it arrives.
   //
-  // Ink runs on the trailing block only, and not at all past `INK_REPLY_LIMIT`
-  //. The tail index rides to every block as `data-tail-block`; it comes
-  // from the preprocessed text before remend, which splits into the same blocks
-  // as the remended text Streamdown renders. Were they ever to differ, a block would only lose (or
+  // Ink runs on the trailing block only, and not at all past `INK_REPLY_LIMIT`.
+  // The tail index rides to every block as `data-tail-block`; it comes from the
+  // text before remend, which splits into the same blocks as the remended text
+  // Streamdown renders. Were they ever to differ, a block would only lose (or
   // keep) the reveal, never its text.
   const { reduce } = useFlowMotion()
   const ink = inkActive({ text, isStreaming, reduceMotion: reduce })
-  const tailIndex = ink ? tailParser(source).length - 1 : undefined
+  const tailIndex = ink ? tailParser(text).contents.length - 1 : undefined
   return (
-    <StreamingHeadingIdsContext.Provider value={headingIds}>
-      <MessageResponse
-        animated={ink ? STREAMING_INK_ANIMATION : false}
-        {...{ [TAIL_BLOCK_ATTR]: tailIndex }}
-        BlockComponent={StreamingBlock}
-        caret="block"
-        className={cn(config.className, !reduce && "[&>*:last-child]:after:animate-pulse")}
-        components={components}
-        controls={richControls === "hidden" ? false : { table: false }}
-        data-rich-controls={richControls}
-        isAnimating={isStreaming}
-        lineNumbers={streamdown.lineNumbers}
-        // ADR-0218: the same `codeMaxHeight` cap the finalised block reads.
-        codeBlockMaxHeight="var(--rich-code-max-h)"
-        mode="streaming"
-        parseMarkdownIntoBlocksFn={parser}
-        plugins={streamdown.plugins}
-        rehypePlugins={streamdown.rehypePlugins}
-        urlTransform={streamdown.urlTransform}
-      >
-        {source}
-      </MessageResponse>
-    </StreamingHeadingIdsContext.Provider>
+    <MessageResponse
+      {...document.props(streamdown)}
+      animated={ink ? STREAMING_INK_ANIMATION : false}
+      {...{ [TAIL_BLOCK_ATTR]: tailIndex }}
+      BlockComponent={StreamingBlock}
+      caret="block"
+      className={cn(config.className, !reduce && "[&>*:last-child]:after:animate-pulse")}
+      components={components}
+      controls={richControls === "hidden" ? false : { table: false }}
+      data-anchor-message={messageId}
+      data-rich-controls={richControls}
+      isAnimating={isStreaming}
+      lineNumbers={streamdown.lineNumbers}
+      // ADR-0218: the same `codeMaxHeight` cap the finalised block reads.
+      codeBlockMaxHeight="var(--rich-code-max-h)"
+      mode="streaming"
+      plugins={streamdown.plugins}
+      urlTransform={streamdown.urlTransform}
+    >
+      {text}
+    </MessageResponse>
   )
 }
 
@@ -488,6 +534,7 @@ export const StreamingTextPart = memo(
     prev.projectRoot === next.projectRoot &&
     prev.onOpenProjectFile === next.onOpenProjectFile &&
     prev.richControls === next.richControls &&
-    prev.markdown === next.markdown
+    prev.markdown === next.markdown &&
+    prev.anchorScope === next.anchorScope
 )
 StreamingTextPart.displayName = "StreamingTextPart"

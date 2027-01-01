@@ -26,6 +26,9 @@ export interface MathBlockProps {
   alignment?: "center" | "left"
 }
 
+/** A whole formula in its delimiters, as a math artifact stores it. */
+const DELIMITED = /^\s*(?:\$\$([\s\S]*)\$\$|\\\[([\s\S]*)\\\])\s*$/
+
 function MathBlockBase({ content, className, scale = 1, alignment = "center" }: MathBlockProps) {
   const t = useTranslations("chat.renderers.math")
   const [isFullscreen, setIsFullscreen] = useState(false)
@@ -33,12 +36,11 @@ function MathBlockBase({ content, className, scale = 1, alignment = "center" }: 
   const { copied, copy } = useCopy({ logger: loggers.chat, scope: "chat" })
 
   const cleanContent = useMemo(() => {
-    return content
-      .replace(/^\$\$/, "")
-      .replace(/\$\$$/, "")
-      .replace(/^\\\[/, "")
-      .replace(/\\\]$/, "")
-      .trim()
+    const delimited = DELIMITED.exec(content)
+    // `\ ` at the end is a space the author wrote, not padding.
+    return (delimited ? (delimited[1] ?? delimited[2]) : content)
+      .trimStart()
+      .replace(/(\\\s)\s*$|\s+$/, "$1")
   }, [content])
 
   const result = useMemo(() => {

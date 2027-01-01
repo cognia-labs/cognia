@@ -146,19 +146,36 @@ jest.mock("@/lib/tauri/opener", () => ({
   openExternal: jest.fn(async () => undefined),
 }))
 
-import { act, render, screen, fireEvent } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render as renderBare,
+  screen,
+  waitFor,
+  type RenderOptions,
+} from "@testing-library/react"
 import React from "react"
 import { MarkdownRenderer } from "./markdown-renderer"
+import {
+  rehypeMessageAnchors,
+  type AnchorNames,
+  type MessageAnchorOptions,
+} from "./markdown/message-anchors"
 import { parseTaskListItem } from "./markdown/shared-components"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { openExternal } from "@/lib/tauri/opener"
 import { clearAllLinkMatchers, registerLinkMatcher } from "@/lib/plugin/api/link-matchers"
 
 const mockOpenExternal = openExternal as jest.Mock
 
+/** The app's root provides tooltips; a table's toolbar uses them. */
+const render = (element: React.ReactElement, options?: RenderOptions) =>
+  renderBare(element, { wrapper: TooltipProvider, ...options })
+
 describe("MarkdownRenderer", () => {
   afterEach(() => act(() => clearAllLinkMatchers()))
 
-  it("updates finalized links on plugin registration with message metadata", () => {
+  it("updates finalized links on plugin registration with message metadata", async () => {
     const renderer = jest.fn(({ href, children, messageId, isStreaming }) => (
       <a href={href} data-message-id={messageId} data-streaming={String(isStreaming)}>
         {children}
@@ -174,9 +191,13 @@ describe("MarkdownRenderer", () => {
         component: renderer,
       })
     })
-    expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute(
-      "data-message-id",
-      "final-message"
+    // The plugin surface loads when a matcher first claims a link; the plain
+    // link stands in until then.
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute(
+        "data-message-id",
+        "final-message"
+      )
     )
     expect(screen.getByRole("link", { name: "Review" })).toHaveAttribute("data-streaming", "false")
     expect(container.querySelector("p div")).toBeNull()
@@ -261,12 +282,17 @@ describe("MarkdownRenderer", () => {
     expect(count()).toBe(withRaw - 1)
   })
 
-  it("normalizes both LaTeX delimiter styles only when math is enabled", () => {
-    const { rerender } = render(<MarkdownRenderer content={"\\(x^2\\) and \\[y^2\\]"} />)
-    expect(screen.getByText("$x^2$ and $$y^2$$")).toBeInTheDocument()
+  it("parses LaTeX as syntax, leaving the source as written, only when math is enabled", () => {
+    const source = "\\(x^2\\) and \\[y^2\\]"
+    const remarkOrder = () =>
+      screen.getByTestId("react-markdown-config").dataset.remarkOrder?.split(",")
+    const { rerender } = render(<MarkdownRenderer content={source} />)
+    expect(screen.getByText(source)).toBeInTheDocument()
+    expect(remarkOrder()).toContain("remarkChatMath")
 
-    rerender(<MarkdownRenderer content={"\\(x^2\\) and \\[y^2\\]"} enableMath={false} />)
-    expect(screen.getByText("\\(x^2\\) and \\[y^2\\]")).toBeInTheDocument()
+    rerender(<MarkdownRenderer content={source} enableMath={false} />)
+    expect(screen.getByText(source)).toBeInTheDocument()
+    expect(remarkOrder()).not.toContain("remarkChatMath")
   })
 
   // ── external links ──────────────────────────────────────────────────────────
@@ -460,22 +486,22 @@ describe("MarkdownRenderer", () => {
     expect(document.querySelector("[data-test='a2ui-block']")).toBeTruthy()
   })
 
-  it("does not run LaTeX preprocessing or file links on untrusted text", () => {
-    render(<MarkdownRenderer untrusted content={"\\[Approve\\] costs $5 and $10"} />)
-    expect(screen.queryByText(/\$\$Approve\$\$/)).toBeNull()
-  })
-
-  it("keeps LaTeX for untrusted documents that opt in, with the rest still restricted", () => {
-    const { rerender } = render(<MarkdownRenderer content="x" />)
+  it("reads LaTeX in untrusted text only for documents that opt in, with the rest restricted", () => {
     const config = () => screen.getByTestId("react-markdown-config").dataset
+    const readsMath = () => config().remarkOrder?.split(",").includes("remarkChatMath")
+    const { rerender } = render(<MarkdownRenderer content="x" />)
     const trustedRehype = Number(config().rehypeCount)
+    rerender(<MarkdownRenderer untrusted content={"\\[Approve\\] costs $5 and $10"} />)
+    expect(readsMath()).toBe(false)
+    expect(screen.getByText("\\[Approve\\] costs $5 and $10")).toBeInTheDocument()
+
     rerender(<MarkdownRenderer untrusted untrustedMath content={"\\(x^2\\) costs"} />)
-    expect(screen.getByText("$x^2$ costs")).toBeInTheDocument()
+    expect(readsMath()).toBe(true)
     // Raw HTML is still dropped.
     expect(Number(config().rehypeCount)).toBe(trustedRehype - 1)
     // Ignored without `untrusted`.
     rerender(<MarkdownRenderer untrustedMath enableMath={false} content={"\\(x^2\\)"} />)
-    expect(screen.getByText("\\(x^2\\)")).toBeInTheDocument()
+    expect(readsMath()).toBe(false)
   })
 
   it("shows an A2UI fence from a third party as code, never as a live surface", () => {
@@ -784,55 +810,58 @@ describe("parseTaskListItem", () => {
   })
 })
 
-describe("headingIds (one message drawn as several trees)", () => {
+describe("anchors", () => {
   // The Jest react-markdown stand-in ignores plugins, so this pins the wiring;
-  // the numbering itself is covered by `markdown/markdown-plugins.test.ts` and
-  // the real-engine parity fixture.
-  function renderedRehypePlugins(element: React.ReactElement): unknown[] {
-    render(element)
+  // the ids and links are covered by `markdown/message-anchors.test.ts` and the
+  // real-engine matrix in `markdown-renderer.heavy.test.ts`.
+  const anchorStep = () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mock = require("react-markdown") as { lastRehypePlugins?: unknown[] }
-    return mock.lastRehypePlugins ?? []
+    const steps = (mock.lastRehypePlugins ?? []).filter(
+      (plugin): plugin is [unknown, MessageAnchorOptions] =>
+        Array.isArray(plugin) && plugin[0] === rehypeMessageAnchors
+    )
+    expect(steps).toHaveLength(1)
+    return steps[0][1]
   }
 
-  it("numbers a section's headings through the message's registry", () => {
-    const { createHeadingIdRegistry, rehypeMarkdownHeadingIds } = jest.requireActual(
-      "./markdown/markdown-plugins"
-    ) as typeof import("./markdown/markdown-plugins")
-    const registry = createHeadingIdRegistry()
-    registry.setSources(["## Setup\n", "## Setup\n"])
-    const plugins = renderedRehypePlugins(
-      <MarkdownRenderer content={"## Setup"} headingIds={{ registry, index: 1 }} />
+  it("prefixes ids with the scope it is given, and says so on its root", () => {
+    const { container } = render(
+      <MarkdownRenderer content="## Setup" anchorScope="msg 1/a-0" messageId="msg 1/a" />
     )
-    const isHeadingStep = (plugin: unknown) =>
-      plugin === rehypeMarkdownHeadingIds ||
-      (Array.isArray(plugin) && plugin[0] === rehypeMarkdownHeadingIds)
-    expect(plugins.at(-1)).toEqual([rehypeMarkdownHeadingIds, { seed: [["setup", 1]] }])
-    expect(plugins.filter(isHeadingStep)).toHaveLength(1)
+    expect(anchorStep()).toEqual({ scope: "msg_1_a-0", names: undefined })
+    const root = container.querySelector("[data-anchor-scope]")
+    expect(root).toHaveAttribute("data-anchor-scope", "msg_1_a-0")
+    expect(root).toHaveAttribute("data-anchor-message", "msg 1/a")
   })
 
-  it("numbers headings on its own without a registry", () => {
-    const { rehypeMarkdownHeadingIds } = jest.requireActual(
-      "./markdown/markdown-plugins"
-    ) as typeof import("./markdown/markdown-plugins")
-    expect(renderedRehypePlugins(<MarkdownRenderer content={"## Setup"} />).at(-1)).toBe(
-      rehypeMarkdownHeadingIds
-    )
+  it("keeps two renderers without a scope apart", () => {
+    const scopes = [1, 2].map(() => {
+      render(<MarkdownRenderer content="## Setup" />)
+      return anchorStep().scope
+    })
+    expect(new Set(scopes).size).toBe(2)
+  })
+
+  it("gives a section the names its message assigned", () => {
+    const names: AnchorNames = [["setup", "setup-1"]]
+    render(<MarkdownRenderer content="## Setup" anchorScope="m-0" anchorNames={names} />)
+    expect(anchorStep()).toEqual({ scope: "m-0", names })
   })
 })
 
 describe("mentions", () => {
-  it("adds one mention step after the configuration's plugins, stable per list", () => {
+  it("adds one mention step after the configuration's plugins, stable while nothing changes", () => {
     const { rehypeMarkdownMentions } = jest.requireActual(
       "./markdown/markdown-plugins"
     ) as typeof import("./markdown/markdown-plugins")
     const mentions = [{ name: "Alice" }]
-    render(<MarkdownRenderer content="hi @Alice" mentions={mentions} />)
+    const { rerender } = render(<MarkdownRenderer content="hi @Alice" mentions={mentions} />)
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mock = require("react-markdown") as { lastRehypePlugins?: unknown[] }
     const first = mock.lastRehypePlugins!
     expect(first.at(-1)).toEqual([rehypeMarkdownMentions, { mentions }])
-    render(<MarkdownRenderer content="again @Alice" mentions={mentions} />)
+    rerender(<MarkdownRenderer content="again @Alice" mentions={mentions} />)
     expect(mock.lastRehypePlugins).toBe(first)
   })
 })

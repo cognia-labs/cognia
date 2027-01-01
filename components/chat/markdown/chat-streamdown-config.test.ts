@@ -1,5 +1,6 @@
 import { resolveChatMarkdownConfig } from "./chat-markdown-config"
 import { chatStreamdownMath, resolveChatStreamdownConfig } from "./chat-streamdown-config"
+import { remarkChatMath, shieldMath } from "./latex-math"
 import { chatMarkdownUrlTransform, chatStreamdownRehypePlugins } from "./rendering-policy"
 
 jest.mock("./streaming-fence-renderers", () => ({
@@ -36,11 +37,23 @@ describe("resolveChatStreamdownConfig", () => {
     })
   })
 
-  it("reads single-dollar inline math while streaming, as the finished branch does", () => {
-    expect(chatStreamdownMath).toMatchObject({ options: { singleDollarTextMath: true } })
+  it("parses math while streaming with the syntax the finished branch uses", () => {
+    expect(chatStreamdownMath.remarkPlugin).toBe(remarkChatMath)
     expect(resolveChatStreamdownConfig({ mathCopy: false }).plugins.math).toBe(chatStreamdownMath)
     expect(
       resolveChatStreamdownConfig({ math: false, mathCopy: false }).plugins
     ).not.toHaveProperty("math")
+  })
+
+  it("hides what is not Markdown from the completion pass, before its own handlers", () => {
+    const text = "$x_1$ and \\[y"
+    for (const math of [true, false]) {
+      const { remend } = resolveChatStreamdownConfig({ math })
+      const [handler] = remend.handlers!
+      expect(handler.priority).toBeLessThan(0)
+      expect(handler.handle(text)).toBe(shieldMath(text, math))
+      // The same object every time: Streamdown completes the text again on a new one.
+      expect(resolveChatStreamdownConfig({ math, charts: false }).remend).toBe(remend)
+    }
   })
 })

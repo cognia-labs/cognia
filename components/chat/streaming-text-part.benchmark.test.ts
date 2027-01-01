@@ -40,6 +40,7 @@ benchmarkDescribe("streaming Markdown cost", () => {
           "--main-fields=module,main",
           '--define:process.env.NODE_ENV="production"',
           "--loader:.css=empty",
+          "--loader:.module.css=empty",
           "--external:jest-environment-jsdom",
           "--outfile=" + bundle,
         ],

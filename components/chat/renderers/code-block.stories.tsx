@@ -42,9 +42,9 @@ const meta = {
   ],
   play: async ({ canvasElement, args }) => {
     await expect(within(canvasElement).getByRole("figure")).toBeVisible()
-    if (args.language && !args.isStreaming && !args.highlightLines?.length) {
+    if (args.language && !args.isStreaming) {
       await waitFor(
-        () => expect(canvasElement.querySelector("pre.shiki span[style]")).toBeInTheDocument(),
+        () => expect(canvasElement.querySelector("pre.shiki .line > span")).toBeInTheDocument(),
         { timeout: 10000 }
       )
     }
@@ -60,11 +60,7 @@ export const WithLineNumbers: Story = {
   args: { showLineNumbers: true, filename: "greet.ts" },
 }
 
-export const HighlightedLines: Story = {
-  args: { showLineNumbers: true, highlightLines: [2, 4] },
-}
-
-// While streaming, Shiki is skipped — plain <pre> with line numbers.
+// While streaming, Shiki is skipped: the same lines without colours.
 export const Streaming: Story = {
   args: { isStreaming: true },
 }

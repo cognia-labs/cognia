@@ -26,6 +26,9 @@ describe("MarkdownRenderer integration", () => {
           "--platform=node",
           "--format=cjs",
           "--log-level=error",
+          // KaTeX's stylesheet and fonts, and the app's: nothing here reads CSS.
+          "--loader:.css=empty",
+          "--loader:.module.css=empty",
           "--outfile=" + bundle,
         ],
         { encoding: "utf8" }
@@ -87,7 +90,9 @@ describe("MarkdownRenderer integration", () => {
       }
       export function CodeBlock({ code }) { return <pre>{code}</pre> }
       export function ArtifactCreateButton() { return null }
-      export function ChatLink({ href, children }) { return <a href={href}>{children}</a> }
+      export function ChatLink({
+        projectRoot, onOpenProjectFile, messageId, isStreaming, allowPlugins, ...props
+      }) { return <a {...props} /> }
     `
     )
     let output = ""
@@ -100,6 +105,8 @@ describe("MarkdownRenderer integration", () => {
           "--platform=node",
           "--format=cjs",
           "--log-level=error",
+          "--loader:.css=empty",
+          "--loader:.module.css=empty",
           "--external:jest-environment-jsdom",
           ...[
             "math-inline",
@@ -128,7 +135,28 @@ describe("MarkdownRenderer integration", () => {
       rmSync(tempDir, { force: true, recursive: true })
     }
     type Summary = Record<string, unknown> & { headingIds: string[]; sections: number }
+    interface Outline {
+      math: string[]
+      code: string[]
+      inlineCode: string[]
+      links: Array<[text: string, href: string]>
+      images: number
+      ids: string[]
+      dangling: unknown[]
+      looseItems: number
+      text: string
+    }
+    interface Comparison {
+      finalized: Outline
+      streaming: Outline
+      corrupted: number
+    }
     const result = JSON.parse(output.split("\nMARKDOWN_MATRIX_RESULT=").at(-1)!) as {
+      literals: Comparison
+      formulas: Comparison
+      anchors: Comparison
+      references: Comparison
+      page: string[]
       features: { finalized: Summary; streaming: Summary }
       long: { finalized: Summary; sections: Summary; streaming: Summary }
       definitions: { finalized: Summary; sections: Summary; streaming: Summary }
@@ -136,13 +164,20 @@ describe("MarkdownRenderer integration", () => {
       errors: string[]
     }
     const withoutSections = ({ sections: _sections, ...rest }: Summary) => rest
+    /** Ids without their message's scope, which differs per renderer here. */
+    const names = (drawn: Summary) =>
+      drawn.headingIds.map((id) => id.replace(/^_r_\w+_-|^r\w+-/, ""))
 
     expect(result.errors).toEqual([])
-    expect(withoutSections(result.features.streaming)).toEqual(
-      withoutSections(result.features.finalized)
-    )
+    expect({
+      ...withoutSections(result.features.streaming),
+      headingIds: names(result.features.streaming),
+    }).toEqual({
+      ...withoutSections(result.features.finalized),
+      headingIds: names(result.features.finalized),
+    })
+    expect(names(result.features.finalized)).toEqual(["setup", "setup-1", "setup-2"])
     expect(result.features.finalized).toMatchObject({
-      headingIds: ["setup", "setup-1", "setup-2"],
       math: 2,
       rawLatex: false,
       diff: 1,
@@ -155,7 +190,7 @@ describe("MarkdownRenderer integration", () => {
     const ids = Array.from({ length: 12 }, (_, index) => (index ? `setup-${index}` : "setup"))
     expect(result.long.sections.sections).toBe(3)
     for (const drawn of [result.long.finalized, result.long.sections, result.long.streaming]) {
-      expect(drawn.headingIds).toEqual(ids)
+      expect(names(drawn)).toEqual(ids)
     }
 
     // A mention keeps the Markdown around it; links and code stay literal.
@@ -171,12 +206,93 @@ describe("MarkdownRenderer integration", () => {
       result.definitions.streaming,
     ]) {
       // GFM adds its own (screen-reader) "Footnotes" heading with a fixed id.
-      expect(drawn).toMatchObject({
-        headingIds: [...ids, "user-content-footnote-label"],
-        reference: 1,
-        footnotes: 1,
-      })
+      expect(names(drawn)).toEqual([...ids, "footnote_label"])
+      expect(drawn).toMatchObject({ reference: 1, footnotes: 1 })
     }
+
+    // Streamed a character at a time, every text ends as its finished render,
+    // and no frame on the way shows a repair of the unfinished Markdown in it.
+    for (const text of ["literals", "formulas", "anchors", "references"] as const) {
+      const { finalized, streaming, corrupted } = result[text]
+      expect({ section: text, ...streaming }).toEqual({ section: text, ...finalized })
+      expect({ text, corrupted }).toEqual({ text, corrupted: 0 })
+    }
+
+    // R01: what the author wrote literally reaches the page as written.
+    expect(result.literals.finalized).toMatchObject({
+      math: [],
+      code: [
+        "const re = /\\(hi\\)|\\[a-z\\]/g // $1 and $$\n\\[\n  x\n\\]",
+        "\\(a\\) \\[b\\]\n$$\nc\n$$",
+        "indented \\(x\\)\n\\[y\\] $z$",
+        "grep '\\(a\\)' $HOME",
+        "\\[q\\]",
+      ],
+      inlineCode: ["\\(x\\)", "\\[y\\] ` z", "$a$", "$$b$$", "\\[n\\]", "\\(t\\)", "$u$"],
+    })
+    expect(result.literals.finalized.text).toContain("Escaped\\(x\\)and\\[2pt],$5and$6.")
+
+    // R12: a formula alone on its lines is display math, on one line or more;
+    // inside a sentence it is inline. Same component on both paths.
+    expect(result.formulas.finalized.math).toEqual([
+      ...["a_1", "b", "c", "d"].map((formula) => `inline ${formula}`),
+      "display e^2",
+      "display f^2",
+      "display g\n+ h\n- i",
+      "display j\n= k",
+      "display [0, 1) \\\\[2pt] \\text{ if \\(l>0\\)}",
+      "display m",
+      "inline 5~cm",
+      "inline n",
+      "display o\n+ p",
+      "display q",
+      "display r\n> s",
+      "inline t",
+      "inline u",
+    ])
+    expect(result.formulas.finalized.text).toContain("[notclosedand$5")
+
+    // R09, R10: every id once, and every link inside the message reaches it.
+    const { ids: anchorIds, links, dangling } = result.anchors.finalized
+    expect(new Set(anchorIds).size).toBe(anchorIds.length)
+    expect(anchorIds).toEqual(
+      expect.arrayContaining(
+        ["setup", "setup-1", "setup-1-1", "setup-2", "安装", "own", "own-1", "price-x-1-of-y"].map(
+          (name) => `m1-0-${name}`
+        )
+      )
+    )
+    expect(dangling).toEqual([])
+    expect(links).toEqual(
+      [
+        ["one", "setup"],
+        ["two", "setup-1"],
+        ["three", "setup-1-1"],
+        ["four", "安装"],
+        ["own", "own"],
+        ["1", "footnote_fn-a"],
+        ["1", "footnote_fn-a"],
+        ["2", "footnote_fn-b"],
+        ["↩", "footnote_fnref-a"],
+        ["↩2", "footnote_fnref-a-2"],
+        ["↩", "footnote_fnref-b"],
+      ].map(([label, name]) => [label, `#m1-0-${name}`])
+    )
+    expect(new Set(result.page).size).toBe(36)
+
+    // R11: blocks drawn before their definition arrived.
+    expect(result.references.finalized).toMatchObject({
+      images: 1,
+      inlineCode: ["[guide]"],
+      links: [
+        ["the guide", "https://example.com/guide"],
+        ["the guide", "https://example.com/guide"],
+        ["again", "https://example.com/guide"],
+        ["quoted", "https://example.com/quoted"],
+        ["guide", "https://example.com/guide"],
+      ],
+      ids: ["m1-0-about-the-guide", "m1-0-about-the-guide-1"],
+    })
   }, 30000)
 
   it("keeps real Markdown loading, success and error states valid through SSR and hydration", () => {
@@ -215,6 +331,8 @@ describe("MarkdownRenderer integration", () => {
           "--platform=node",
           "--format=cjs",
           "--log-level=error",
+          "--loader:.css=empty",
+          "--loader:.module.css=empty",
           "--external:jest-environment-jsdom",
           ...[
             "math-inline",

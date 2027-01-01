@@ -3558,21 +3558,36 @@ html[data-shell-view-transition-shrink~="cognia-terminal-outlet-end"]::view-tran
   .wf-touch-canvas [data-testid^="wf-node-toolbar-"] {
     display: none;
   }
-  /* Line numbers for Shiki-highlighted code blocks. Shiki wraps every source
-     line in `<span class="line">`, so a CSS counter lets syntax colour and
-     line numbers co-exist — the finalized `CodeBlock` (which defaults to
-     showing line numbers) keeps full highlighting instead of falling back to a
-     colourless table. Gated behind `.code-line-numbers` so the number gutter
-     only appears when the user wants it. Both the light and dark `<pre>` carry
-     their own `<code>`, so the counter resets per element. */
-  .code-line-numbers .shiki code {
-    counter-reset: shiki-line;
+  /* The chat `CodeBlock` draws one tree for both themes: each token carries
+     its two colours as variables (`lib/shiki/highlight-cache.ts`). */
+  .shiki .line > span {
+    color: var(--shiki-light);
+    background-color: var(--shiki-light-bg);
+    font-style: var(--shiki-light-font-style);
+    font-weight: var(--shiki-light-font-weight);
+    text-decoration: var(--shiki-light-text-decoration);
   }
-  .code-line-numbers .shiki .line::before {
-    counter-increment: shiki-line;
-    content: counter(shiki-line);
+  .dark .shiki .line > span {
+    color: var(--shiki-dark);
+    background-color: var(--shiki-dark-bg);
+    font-style: var(--shiki-dark-font-style);
+    font-weight: var(--shiki-dark-font-weight);
+    text-decoration: var(--shiki-dark-text-decoration);
+  }
+  /* The gutter is padding that the numbers hang into, so a wrapped line, a line
+     past 99 and a chunk without numbers all start at the same place. Aligned to
+     the baseline, the numbers would make a chunk half a pixel taller in WebKit. */
+  .code-line-numbers code {
+    display: block;
+    padding-left: calc(var(--code-gutter) + 1.25rem);
+  }
+  .code-line-numbers .line::before {
+    content: attr(data-line);
+    content: attr(data-line) / "";
     display: inline-block;
-    min-width: 2ch;
+    vertical-align: top;
+    width: var(--code-gutter);
+    margin-left: calc(-1 * (var(--code-gutter) + 1.25rem));
     margin-right: 1.25rem;
     text-align: right;
     color: var(--muted-foreground);
@@ -5165,10 +5180,12 @@ html[data-reduce-motion="true"] [data-sd-animate-marker]::marker {
   font-weight: 500;
   color: color-mix(in oklab, var(--foreground) 80%, transparent);
 }
+/* Streamdown lays the actions over the block, out of the flow; this is the box
+ * of the header row. The block clips, so no edge of it may be outside. */
 [data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"]) {
   top: 0;
-  margin-top: -2rem;
-  padding-inline-end: 0.375rem;
+  right: 0.75rem;
+  height: 2rem;
 }
 [data-streamdown="code-block-actions"] {
   gap: 0.125rem;
@@ -5249,15 +5266,12 @@ html[data-reduce-motion="true"] [data-sd-animate-marker]::marker {
   box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   backdrop-filter: blur(4px);
 }
-/* Streamdown's sticky actions row sat in the header (`margin-top: -2rem`);
- * with the header gone it pins to the body's top edge and takes no height. */
 [data-block-header="off"]
   [data-streamdown="code-block"]
   > div:has(> [data-streamdown="code-block-actions"]) {
   top: 0.375rem;
-  margin-top: 0;
-  margin-bottom: -2rem;
-  padding-inline-end: 0.375rem;
+  right: 0.375rem;
+  height: auto;
 }
 /* A floating toolbar sits over content, so with headers off it is hover-only
  * even when rich controls are `always` (some presets pin header toolbars):

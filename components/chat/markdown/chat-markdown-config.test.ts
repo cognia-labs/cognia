@@ -4,7 +4,7 @@ import path from "node:path"
 import { MESSAGE_MATH_FONT_SCALES } from "@cognia/plugin-contract/types/appearance/index"
 
 import { mathScaleClass, resolveChatMarkdownConfig } from "./chat-markdown-config"
-import { preprocessLatex, rehypeMarkdownHeadingIds } from "./markdown-plugins"
+import { remarkChatMath } from "./latex-math"
 import { chatMarkdownUrlTransform, untrustedMarkdownUrlTransform } from "./rendering-policy"
 
 describe("resolveChatMarkdownConfig", () => {
@@ -12,9 +12,7 @@ describe("resolveChatMarkdownConfig", () => {
     const config = resolveChatMarkdownConfig()
     expect(config.options.math).toBe(true)
     expect(config.math).toBe(true)
-    expect(config.preprocess).toBe(preprocessLatex)
-    expect(config.rehypePlugins.at(-1)).toBe(rehypeMarkdownHeadingIds)
-    expect(config.rehypePluginsForSections).not.toContain(rehypeMarkdownHeadingIds)
+    expect(config.remarkPlugins.at(-1)).toBe(remarkChatMath)
     expect(config.urlTransform).toBe(chatMarkdownUrlTransform)
     expect(config.className).toContain("typeset typeset-chat")
     expect(resolveChatMarkdownConfig({})).toBe(config)
@@ -36,14 +34,14 @@ describe("resolveChatMarkdownConfig", () => {
   it("restricts untrusted text and keeps math off unless it is a document", () => {
     const untrusted = resolveChatMarkdownConfig(undefined, { untrusted: true })
     expect(untrusted.math).toBe(false)
-    expect(untrusted.preprocess("\\[x\\]")).toBe("\\[x\\]")
+    expect(untrusted.remarkPlugins).not.toContain(remarkChatMath)
     expect(untrusted.urlTransform).toBe(untrustedMarkdownUrlTransform)
     expect(untrusted.rehypePlugins).not.toBe(resolveChatMarkdownConfig().rehypePlugins)
 
-    expect(
-      resolveChatMarkdownConfig(undefined, { untrusted: true, untrustedMath: true }).math
-    ).toBe(true)
-    expect(resolveChatMarkdownConfig({ math: false }).preprocess("\\[x\\]")).toBe("\\[x\\]")
+    const document = resolveChatMarkdownConfig(undefined, { untrusted: true, untrustedMath: true })
+    expect(document.math).toBe(true)
+    expect(document.remarkPlugins).toContain(remarkChatMath)
+    expect(resolveChatMarkdownConfig({ math: false }).remarkPlugins).not.toContain(remarkChatMath)
   })
 })
 

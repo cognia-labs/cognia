@@ -157,3 +157,25 @@ Each phase is a `workflow-ai:chat:*` User Timing measure. The Renderer collector
 ### The workload a bar holds (§5)
 
 The `@perf` suite's results name their dataset (fixture version, tier, sizes), the trigger (local, CI event, gated) and the workload the seeded conversation actually carries: text, code and image bytes, code blocks, charts, table rows and tool calls (`measurePerfWorkload`, `lib/dev/chat-perf-fixtures.ts`). A named tier fails a run whose workload fell below the tier's own, so an override can no longer shrink the 200 KB code block and keep the bar; `CHAT_PERF_TIER=custom` runs any size without a bar. Long tasks and layout shift are recorded as unsupported where the engine lacks them, and a gated bar on them fails instead of passing on 0.
+
+## Amendment — 2027-01-01: math is syntax, anchors belong to a message, code is drawn in view
+
+### LaTeX delimiters are parsed, not replaced
+
+Rewriting `\(…\)` to `$…$` before parsing also rewrote code: a fence, its copy button and its download carried text the author never wrote. `remarkChatMath` (`components/chat/markdown/latex-math.ts`) reads `$…$`, `$$…$$`, `\(…\)` and `\[…\]` as Markdown syntax in both engines. Code, escapes and unclosed delimiters stay literal. A formula alone on its line is display math. There is no `preprocess` step in the configuration any more.
+
+### One name space per message
+
+Every id in a message (headings, footnotes, anchors its author wrote) carries the message's scope, and a name is given once, in one pass over the message's source, whichever section or block mounts first (`message-anchors.ts`). Links inside the message are followed by the app, which mounts a deferred section when the target is in one. The streaming engine hands each block the link definitions it refers to, so a reference resolves the same way before and after the reply ends.
+
+### Code blocks
+
+One highlighting pass colours both themes: a token carries its two colours as CSS variables, so there is one tree instead of two. A block is tokenized in chunks of 50 lines, only as far as somebody is looking, and hands the thread back after every step; chunks off screen are plain text of the same size (`lib/shiki/highlight-cache.ts`, `CodeBlock`).
+
+### A streamed frame does not read the history
+
+`useTranscriptShape` separates the rows to draw, which are new on every frame, from their order and structure, which hold still while a reply only grows. Virtualizer keys, the timeline, agent names and unread markers hang off the latter. The find bar re-reads only the messages that changed.
+
+### What the opening bar measures
+
+The `@perf` suite records when the message the link names is visible, when the rows stop moving, when the Composer takes input and when code on screen is coloured, each with its long tasks. The bar for a 2000-message session is also read from the sidebar of a running app (`sidebarOpen`): a cold start takes the same time for 20 messages as for 2000, so `openMs` alone says little about the conversation. The scroll sweep begins once the app has finished starting. The streamed reply goes through the adapter, the coalescer, the message table and completion, and must land byte for byte. The `agent` tier carries ten tool calls a turn with long output, failures and images.

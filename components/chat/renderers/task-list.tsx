@@ -26,18 +26,21 @@ import { Square, SquareCheck } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface TaskListItemProps {
+  /** Set when a link in the message goes to this row. */
+  id?: string
   checked: boolean
   children: React.ReactNode
   className?: string
 }
 
 export const TaskListItem = memo(function TaskListItem({
+  id,
   checked,
   children,
   className,
 }: TaskListItemProps) {
   return (
-    <li className={cn("flex items-start gap-2 list-none", className)}>
+    <li id={id} className={cn("flex items-start gap-2 list-none", className)}>
       {checked ? (
         // `em` sizing tracks the chat text size; `text-success` follows the
         // theme instead of a fixed green (ADR-0218).
